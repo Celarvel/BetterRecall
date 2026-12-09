@@ -23,7 +23,6 @@ use windows::core::{PCWSTR, PWSTR};
 
 use crate::settings::Settings;
 
-/// Resolves a Windows path lexically using `GetFullPathNameW` (matching .NET `Path.GetFullPath`).
 pub fn full_path(path: &Path) -> io::Result<PathBuf> {
     if path.as_os_str().is_empty() {
         return Err(io::Error::new(
@@ -51,7 +50,6 @@ pub fn full_path(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// True when `p` is a fully qualified Windows path (matching .NET `Path.IsPathFullyQualified`).
 pub(crate) fn is_path_fully_qualified(p: &str) -> bool {
     let b = p.as_bytes();
     if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
@@ -101,7 +99,6 @@ impl Drop for LocalMem {
     }
 }
 
-/// Exe paths relative to the install dir. Trust checks compare full image paths against these.
 pub struct InstallLayout;
 
 impl InstallLayout {
@@ -119,13 +116,9 @@ impl InstallLayout {
     pub const DEV_BUILD_MARKER: &'static str = ".devbuild";
     pub const INSTALL_MARKER: &'static str = ".install";
     pub const ALLOW_DEFAULT_HOME_FLAG: &'static str = "--allow-default-home";
-    /// Passed by Setup when it starts the agent (sweep 9 review 3): such an agent waits for Setup
-    /// to release `SETUP_MUTEX`; any other start exits at once while Setup runs.
     pub const FROM_SETUP_FLAG: &'static str = "--from-setup";
-    /// Agent exit code for a start refused because Setup is running (review 3).
     pub const SETUP_RUNNING_EXIT_CODE: i32 = 4;
 
-    /// Default per-user install folder: `%LOCALAPPDATA%\Programs\BetterRecall`.
     pub fn default_install_dir() -> PathBuf {
         local_app_data().join("Programs").join("BetterRecall")
     }
@@ -135,7 +128,6 @@ impl InstallLayout {
         full_path(&joined).unwrap_or(joined)
     }
 
-    /// A launcher install folder name: `<version>-<hash12>` (12 lower-case hex digits).
     pub fn is_version_folder(name: &str) -> bool {
         let Some(dash) = name.rfind('-') else {
             return false;
@@ -151,8 +143,6 @@ impl InstallLayout {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
     }
 
-    /// Resolves SUBST drives, junctions and symlinks via `GetFinalPathNameByHandleW`; for a path
-    /// not created yet, resolves its nearest existing ancestor and appends the rest.
     pub fn real_path(path: &Path) -> PathBuf {
         if path.to_string_lossy().trim().is_empty() {
             return path.to_path_buf();
@@ -187,8 +177,6 @@ impl InstallLayout {
         full
     }
 
-    /// True when a dev build (`.devbuild` marker present) would open the default data folder
-    /// without `--allow-default-home` and without the installer's `.install` marker.
     pub fn refuses_home(install_dir: &Path, home: &Path, allow_default_home: bool) -> bool {
         if allow_default_home
             || !DataPaths::is_default_home(home)
@@ -230,7 +218,6 @@ fn final_path(path: &Path) -> Option<PathBuf> {
     let s = OsString::from_wide(&buf[..n as usize])
         .to_string_lossy()
         .into_owned();
-    // Sweep 8 S6-1: `get` so a non-ASCII char at byte 7 (`\\?\D:\软件`) cannot panic.
     let cleaned = if s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\")) {
         format!(r"\\{}", &s[8..])
     } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
@@ -245,7 +232,6 @@ fn final_path(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Data dir layout. `BETTERRECALL_HOME` overrides `%LOCALAPPDATA%\BetterRecall`.
 pub struct DataPaths;
 
 impl DataPaths {
@@ -328,14 +314,10 @@ impl DataPaths {
         home.join("cache").join("compiled")
     }
 
-    /// Writable per-user working directory (`<home>\cache\run`) kept outside the install folder
-    /// so GPU/driver dump files never land in the signed install tree.
     pub fn run_dir(home: &Path) -> PathBuf {
         home.join("cache").join("run")
     }
 
-    /// Creates [`Self::run_dir`] on demand and returns it, falling back to `std::env::temp_dir()`
-    /// if the folder cannot be created.
     pub fn ensure_run_dir(home: &Path) -> PathBuf {
         let dir = Self::run_dir(home);
         if std::fs::create_dir_all(&dir).is_ok() {
@@ -353,17 +335,14 @@ impl DataPaths {
         home.join("cache").join("nsfw.json")
     }
 
-    /// The worker's CPU thread benchmark result (0.4.5), read at worker start for Auto.
     pub fn cpu_threads_cache(home: &Path) -> PathBuf {
         home.join("cache").join("cpu-threads.json")
     }
 
-    /// Model files the worker wanted but the models folder leaves out (0.4.3).
     pub fn models_needed(home: &Path) -> PathBuf {
         home.join("cache").join("models-needed.json")
     }
 
-    /// Model files the worker loaded, per component (0.4.3, post-benchmark pruning).
     pub fn models_used(home: &Path) -> PathBuf {
         home.join("cache").join("models-used.json")
     }
@@ -384,7 +363,6 @@ impl DataPaths {
         Self::updates_dir(home).join("trust")
     }
 
-    /// 0.4.5: stored hybrid (post-quantum) trust chain, kept apart from the classical one.
     pub fn trust_pq_dir(home: &Path) -> PathBuf {
         Self::updates_dir(home).join("trust-pq")
     }
@@ -401,7 +379,6 @@ impl DataPaths {
         home.join("agent.pid")
     }
 
-    /// Taint marker created when Developer Mode is turned on; removed only when all data is deleted.
     pub fn developer_mode_used_file(home: &Path) -> PathBuf {
         home.join("developer-mode-used")
     }
@@ -411,20 +388,17 @@ impl DataPaths {
     }
 }
 
-/// Pipe and single-instance naming helpers.
 pub struct PipeNames;
 
 impl PipeNames {
     pub const AGENT_MUTEX: &'static str = r"Local\BetterRecall.Agent";
     pub const SETUP_MUTEX: &'static str = r"Local\BetterRecall.Setup";
-    // B1: scoped setup lock for installer-vs-installer exclusion.
     pub const SETUP_LOCK: &'static str = r"Local\BetterRecall.SetupLock";
     pub const SHOW_LAUNCHER_EVENT: &'static str = r"Local\BetterRecall.UI.ShowLauncher";
     pub const UI_INSTANCE_KEY: &'static str = "BetterRecall.UI";
     pub const AGENT_QUIT_EVENT: &'static str = r"Local\BetterRecall.Agent.Quit";
     pub const UI_QUIT_EVENT: &'static str = r"Local\BetterRecall.UI.Quit";
 
-    /// Current Windows user SID string (e.g. `S-1-5-21-...`).
     pub fn user_sid() -> io::Result<String> {
         unsafe {
             let mut token = HANDLE::default();
@@ -461,7 +435,6 @@ impl PipeNames {
         }
     }
 
-    /// Strips `\\.\pipe\` or `\pipe\` prefixes (case-insensitive).
     pub fn base(configured: &str) -> &str {
         for prefix in [r"\\.\pipe\", r"\pipe\"] {
             if configured.len() >= prefix.len()
@@ -474,7 +447,6 @@ impl PipeNames {
         configured
     }
 
-    /// Base names a configured public pipe may not take: they belong to the UI, MCP and worker pipes.
     pub fn reserved(configured_base: &str) -> bool {
         let b = Self::base(configured_base);
         ["BetterRecall.ui", "BetterRecall.mcp", "BetterRecall.worker"]
@@ -498,7 +470,6 @@ impl PipeNames {
         Self::scoped(&format!("BetterRecall.ui.{sid}"), home)
     }
 
-    /// Generates a new private worker pipe name `BetterRecall.worker.<32 hex>`.
     pub fn new_worker() -> String {
         let mut bytes = [0u8; 16];
         let status = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
@@ -520,7 +491,6 @@ impl PipeNames {
         Self::scoped(Self::SETUP_MUTEX, home)
     }
 
-    // B1: scoped setup lock mirroring setup_mutex_for.
     pub fn setup_lock_for(home: &Path) -> String {
         Self::scoped(Self::SETUP_LOCK, home)
     }
@@ -541,7 +511,6 @@ impl PipeNames {
         Self::scoped(Self::UI_QUIT_EVENT, home)
     }
 
-    /// `name` for the default data folder, else `name + "." + 16 uppercase hex of SHA-256 over the full upper-case path`.
     pub fn scoped(name: &str, home: &Path) -> String {
         if DataPaths::is_default_home(home) {
             return name.to_string();

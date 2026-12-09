@@ -76,11 +76,8 @@ use crate::wizard::model::{
 const WM_APP_STEP: u32 = WM_APP + 1;
 const WM_APP_BYTES: u32 = WM_APP + 2;
 const WM_APP_DONE: u32 = WM_APP + 3;
-/// Posted by `apply_buttons` on end pages: runs [`expose_finish_button`] after the sheet
-/// has shown Finish.
 const WM_APP_FINISH_BUTTON: u32 = WM_APP + 4;
 
-// On 64-bit Windows, DWLP_MSGRESULT = 0, DWLP_DLGPROC = 8, DWLP_USER = 16.
 const DWLP_MSGRESULT_IDX: WINDOW_LONG_PTR_INDEX = WINDOW_LONG_PTR_INDEX(DWLP_MSGRESULT as i32);
 const DWLP_USER_IDX: WINDOW_LONG_PTR_INDEX =
     WINDOW_LONG_PTR_INDEX((std::mem::size_of::<isize>() * 2) as i32);
@@ -92,8 +89,6 @@ struct WizardState {
     licence_text: String,
     catalog: Option<Catalog>,
     dev_catalog: Option<Catalog>,
-    /// Sweep 13 N11: the model selection Setup will write, for the Models page sizes.
-    /// 0.4.6 S6: one per edition; [`WizardState::planned_for`] picks the chosen one.
     planned: PlannedSelections,
     model: WizardModel,
     gate: Arc<CancelGate>,
@@ -104,19 +99,14 @@ struct WizardState {
     worker_handle: Option<JoinHandle<()>>,
     finish_message: Option<FinishMessage>,
     exit_code: i32,
-    /// System check page bullets (stage 1 hardware check); empty when the page is not shown.
     hw_lines: String,
-    /// Windows build the edition floors were judged against (plan 0.4.2 item 9).
     windows_build: u32,
     page_count: usize,
-    /// Hardware check stage 2 verdict, set by the worker thread.
     speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
-    /// Feature tour while models download; `None` when the payload has no valid deck.
     tour: Option<crate::wizard::tour_player::TourPlayer>,
 }
 
 impl WizardState {
-    /// 0.4.6 S6: the planned selection for the edition picked in the wizard.
     fn planned_for(&self) -> Option<&br_fetch::Selection> {
         self.planned.for_edition(self.model.edition)
     }
@@ -130,8 +120,6 @@ struct WizardProgress {
     bytes_done: Arc<AtomicU64>,
     bytes_total: Arc<AtomicU64>,
     speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
-    /// Sweep 8 S7-1 (recheck): the bar position last posted; a chunk that does not move the
-    /// bar posts nothing (it was one window message per download chunk).
     last_pos: AtomicU64,
 }
 
@@ -176,7 +164,6 @@ impl Progress for WizardProgress {
     }
 }
 
-/// Runs the interactive Windows Aero Wizard and returns the process exit code.
 pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
     let icc = INITCOMMONCONTROLSEX {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -203,13 +190,11 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
     let dev_catalog = load_dev_catalog(&args).ok().flatten();
     let catalog = dev_catalog.clone().or_else(|| Catalog::embedded().ok());
 
-    // C2: preselect the effective mode (inspecting disk for Full-only models).
     let existing_model_mode = match args.action {
         Action::Modify => Some(effective_model_mode(&ctx, catalog.as_ref())),
         Action::Install => detect_existing_model_mode(&ctx, catalog.as_ref()),
         Action::Uninstall => None,
     };
-    // Stage 1 hardware check (0.4.1): fresh installs and upgrades only.
     let probed = (args.action != Action::Uninstall).then(hwcheck::probe);
     let (hw_lines, hardware_warns) = match (&probed, args.action) {
         (Some(hw), Action::Install) => {
@@ -219,7 +204,6 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         }
         _ => (String::new(), false),
     };
-    // 0.4.6 S6: planned for both editions; the wizard's edition choice picks one.
     let planned = probed
         .as_ref()
         .map(|hw| {
@@ -237,8 +221,6 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         })
         .unwrap_or_default();
 
-    // Plan 0.4.2 item 9: edition choice. A build below every floor is shown on the System check
-    // page (Next disabled); `/edition=full` on a Lite-only build is refused before the wizard.
     let windows_build = effective_build(args.dev_windows_build);
     let fresh_install = read_install_marker(&ctx.install_dir).is_none()
         && crate::edition::kept_data_edition(&ctx).is_none();
@@ -270,7 +252,6 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         cli_model_mode: args.model_mode,
         cli_delete_data: args.delete_data,
         cli_keep_models: args.keep_models,
-        // A dev or test root never starts the app (`Ctx::from_dev_root` sets `start_after` false).
         cli_no_run: args.no_run || !ctx.start_after,
         licence_found,
         fresh_install,
@@ -357,7 +338,6 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         ..Default::default()
     };
 
-    // Plan 0.4.4 item 5: dark when Windows apps are dark.
     crate::wizard::dark::init(windows_build);
     unsafe {
         let _ = PropertySheetW(&mut psh);
@@ -454,7 +434,6 @@ unsafe extern "system" fn syscheck_proc(
             let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
                 return 0;
             };
-            // Edition choice (plan 0.4.2 item 9).
             set_item_text(hwnd, IDC_SYSCHECK_FULL, strings::SYSCHECK_EDITION_FULL);
             set_item_text(
                 hwnd,
@@ -480,7 +459,6 @@ unsafe extern "system" fn syscheck_proc(
             };
             set_item_text(hwnd, IDC_SYSCHECK_EDITION_NOTE, &note);
             check_only_edition_radio(hwnd, state.model.edition);
-            // Hardware issues (stage 1), only when it warned.
             let warned = !state.hw_lines.is_empty();
             set_item_text(hwnd, IDC_SYSCHECK_INTRO, strings::SYSCHECK_INTRO);
             set_item_text(hwnd, IDC_SYSCHECK_LIST, &state.hw_lines);
@@ -510,7 +488,6 @@ unsafe extern "system" fn syscheck_proc(
                 }
                 return 1;
             }
-            // The choice is what is checked when the page is left (arrow keys included).
             if code == PSN_KILLACTIVE
                 && let Some(state) = unsafe { page_state(hwnd) }
             {
@@ -566,14 +543,11 @@ unsafe extern "system" fn models_proc(
             let code = notify_code(lparam);
             if code == PSN_SETACTIVE {
                 if let Some(state) = unsafe { page_state(hwnd) } {
-                    // The edition may have changed on the System check page (Back and Next).
                     label_models_page(hwnd, state);
                     apply_buttons(hwnd, state.model.buttons_for(PageId::Models));
                 }
                 return 1;
             }
-            // N9 (sweep 6 retest): the choice is what is checked when the page is left, whether
-            // it was clicked or moved with the arrow keys.
             if code == PSN_KILLACTIVE
                 && let Some(state) = unsafe { page_state(hwnd) }
             {
@@ -789,7 +763,6 @@ unsafe extern "system" fn progress_proc(
             if code == PSN_QUERYCANCEL {
                 if let Some(state) = unsafe { page_state(hwnd) } {
                     if state.model.can_cancel() {
-                        // Checkpoint 5 C1: route the press by the step the worker is really in.
                         let label = match state.gate.press() {
                             Press::StopDownload
                                 if state.model.current_step == Some(Step::CheckingSpeed) =>
@@ -805,8 +778,6 @@ unsafe extern "system" fn progress_proc(
                             set_sheet_cancel(hwnd, false, true);
                         }
                     }
-                    // Always block immediate sheet close on Progress; the worker posts WM_APP_DONE
-                    // once cleanup finishes and advances to the Finish page.
                     unsafe {
                         SetWindowLongPtrW(hwnd, DWLP_MSGRESULT_IDX, 1);
                     }
@@ -837,7 +808,6 @@ unsafe extern "system" fn progress_proc(
                 && let Some(state) = (unsafe { page_state(hwnd) })
             {
                 state.model.on_step(step);
-                // Plan 0.4.2 item 3: the tour plays only while models download.
                 if step == Step::DownloadingModels {
                     if state.tour.is_none() {
                         state.tour = crate::wizard::tour_player::TourPlayer::load(&state.exe);
@@ -873,8 +843,6 @@ unsafe extern "system" fn progress_proc(
                     set_item_text(hwnd, IDC_PROGRESS_DETAIL, "");
                 }
                 apply_buttons(hwnd, state.model.buttons_for(PageId::Progress));
-                // Sweep 8 S7-18 (recheck): a step that arrives after Cancel was pressed keeps
-                // "Cancelling..." and the disabled Cancel button.
                 if state.gate.cancelled() && step != Step::Done {
                     set_item_text(hwnd, IDC_PROGRESS_STATUS, strings::PROGRESS_CANCELLING);
                     set_sheet_cancel(hwnd, false, true);
@@ -920,7 +888,6 @@ unsafe extern "system" fn progress_proc(
                             _ => exit_code::OK,
                         };
                         let mut msg = format_finish_outcome(state.model.action, outcome);
-                        // Plan 0.4.2 item 9: name the edition ("BetterRecall Lite 0.4.2 ...").
                         if let Outcome::Installed { version, .. } = outcome
                             && state.model.edition == Edition::Lite
                         {
@@ -1002,7 +969,6 @@ unsafe extern "system" fn finish_proc(
                     &state.ctx.home,
                     &format!("wizard: Finish button found={found}"),
                 );
-                // 0.4.6 C7c: to diagnose a miss, name the buttons that were there (once).
                 static LISTED: std::sync::atomic::AtomicBool =
                     std::sync::atomic::AtomicBool::new(false);
                 if !found && !LISTED.swap(true, Ordering::Relaxed) {
@@ -1102,7 +1068,6 @@ fn set_finish_header(hwnd: HWND, page_count: usize, header: &str) {
             Some(LPARAM(wide.as_ptr() as isize)),
         );
     }
-    // 0.4.6 S5: the new title must go through the dark pass.
     crate::wizard::dark::repaint_frame(hwnd);
 }
 
@@ -1135,8 +1100,6 @@ fn apply_buttons(hwnd: HWND, buttons: WizardButtons) {
             WPARAM(0),
             LPARAM(flags as isize),
         );
-        // Posted after PSM_SETWIZBUTTONS so it runs after it: hides the dead Back arrow and
-        // shows Finish on end pages (sweep 12 V28).
         let (show, mask) = WizardModel::show_flags(&buttons);
         let _ = PostMessageW(
             Some(sheet),
@@ -1149,7 +1112,6 @@ fn apply_buttons(hwnd: HWND, buttons: WizardButtons) {
         }
     }
     if buttons.finish {
-        // An explicit label also gives the Finish button its accessible name (sweep 11 U34).
         let finish_wide = to_wide_nul(strings::BTN_FINISH);
         unsafe {
             SendMessageW(
@@ -1169,20 +1131,13 @@ fn apply_buttons(hwnd: HWND, buttons: WizardButtons) {
             Some(LPARAM(cancel_wide.as_ptr() as isize)),
         );
     }
-    // N7: end pages (Finish, Cancelled, Uninstall Complete) show Finish alone, no dead Cancel.
     set_sheet_cancel(hwnd, buttons.cancel, !buttons.finish);
-    // 0.4.6 S5: every page activation and step runs here; repaint the header and button bar
-    // dark once the posted button changes have run (never on byte ticks, to avoid flicker).
     crate::wizard::dark::repaint_frame(hwnd);
 }
 
-/// `PSWIZB_CANCEL`: the Cancel button for `PSM_SETBUTTONTEXTW`.
 const PSWIZB_CANCEL_BTN: usize = 0x10;
-/// Aero wizard only: show or hide wizard buttons (`wParam` shown, `lParam` affected).
 const PSM_SHOWWIZBUTTONS: u32 = 0x0400 + 138;
 
-/// The wizard's Finish button: the Win32 button labelled Finish anywhere under `root` (the
-/// Aero wizard nests its command buttons in a child window, so `GetDlgItem(sheet, ..)` misses it).
 fn find_finish_button(root: HWND) -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumChildWindows, GetClassNameW, GetWindowTextW,
@@ -1212,8 +1167,6 @@ fn find_finish_button(root: HWND) -> Option<HWND> {
     (found != 0).then_some(HWND(found as *mut c_void))
 }
 
-/// 0.4.6 C7c: class and text of every child under `root` whose class contains "Button", for
-/// the log when [`find_finish_button`] finds nothing.
 fn list_buttons(root: HWND) -> Vec<String> {
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumChildWindows, GetClassNameW, GetWindowTextW,
@@ -1242,8 +1195,6 @@ fn list_buttons(root: HWND) -> Vec<String> {
     out
 }
 
-/// Sweep 11 U34: UI Automation did not list Finish on the Complete page. Make sure the Finish
-/// button is a shown, enabled tab stop and the default button, and give it the focus.
 fn expose_finish_button(page: HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
         DM_SETDEFID, GetDlgCtrlID, WM_NEXTDLGCTL, WS_TABSTOP,
@@ -1251,9 +1202,6 @@ fn expose_finish_button(page: HWND) -> bool {
     let Ok(sheet) = (unsafe { GetParent(page) }) else {
         return false;
     };
-    // 0.4.6 C7c: in an Aero wizard the page's parent is a `CtrlNotifySink` host and the button
-    // bar sits in other hosts under the root `NativeHWNDHost` (see `dark::page_init`), so search
-    // from the root. The sheet still takes `DM_SETDEFID` and `WM_NEXTDLGCTL`.
     let root = unsafe { GetAncestor(page, GA_ROOT) };
     let Some(button) = find_finish_button(if root.0.is_null() { sheet } else { root }) else {
         return false;
@@ -1283,8 +1231,6 @@ fn expose_finish_button(page: HWND) -> bool {
 }
 
 fn set_sheet_cancel(hwnd: HWND, enabled: bool, visible: bool) {
-    // Aero wizard buttons have no control id, so `GetDlgItem(sheet, IDCANCEL)` finds nothing
-    // (sweep 6 retest of N7). The sheet's own messages show/hide and enable/disable them.
     const PSM_ENABLEWIZBUTTONS: u32 = 0x0400 + 139;
     const PSWIZB_CANCEL: usize = 0x10;
     let Ok(sheet) = (unsafe { GetParent(hwnd) }) else {
@@ -1306,8 +1252,6 @@ fn set_sheet_cancel(hwnd: HWND, enabled: bool, visible: bool) {
     }
 }
 
-/// N7: the dialog selects all text of a read-only edit when it takes focus on page activation;
-/// posted after activation, this puts the caret at the start with nothing selected.
 fn clear_selection_later(hwnd: HWND, ids: &[u16]) {
     const EM_SETSEL: u32 = 0x00B1;
     for &id in ids {
@@ -1409,7 +1353,6 @@ fn check_only_edition_radio(hwnd: HWND, edition: Edition) {
     }
 }
 
-/// The model mode a Models page radio stands for in the current edition.
 fn models_radio_mode(id: u16, state: &WizardState) -> Option<ModelMode> {
     match state.model.edition {
         Edition::Lite => lite_model_mode_from_radio(id, state.model.model_mode),
@@ -1417,8 +1360,6 @@ fn models_radio_mode(id: u16, state: &WizardState) -> Option<ModelMode> {
     }
 }
 
-/// Models page labels for the edition: Full/Minimal/Later, or in Lite one "Lite models" radio
-/// (the Full radio) and Later, with Minimal hidden.
 fn label_models_page(hwnd: HWND, state: &WizardState) {
     let cat = state.catalog.as_ref();
     let planned = state.planned_for();
@@ -1459,7 +1400,6 @@ fn label_models_page(hwnd: HWND, state: &WizardState) {
 
 fn ready_summary(state: &WizardState) -> String {
     let cat = state.catalog.as_ref();
-    // 0.4.6 S6: the same plan as the Models page labels.
     let planned = state.planned_for();
     match state.model.edition {
         Edition::Lite => strings::ready_lite_models_summary(state.model.model_mode, cat, planned),
@@ -1467,7 +1407,6 @@ fn ready_summary(state: &WizardState) -> String {
     }
 }
 
-/// Top of a dialog control in its parent's client coordinates.
 fn item_top(hwnd: HWND, id: u16) -> Option<(HWND, i32, i32)> {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::ScreenToClient;
@@ -1483,9 +1422,6 @@ fn item_top(hwnd: HWND, id: u16) -> Option<(HWND, i32, i32)> {
     Some((ctrl, p.x, p.y))
 }
 
-/// Recheck W5: in Lite the Minimal radio is hidden; Later moves up into its slot so no gap is
-/// left, and goes back below Minimal in Full. Stateless: the template spaces the three radios
-/// evenly, so Later sits one step (Full to Minimal) below Minimal.
 fn restack_later_radio(hwnd: HWND, lite: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{
         SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
@@ -1528,8 +1464,6 @@ fn show_item(hwnd: HWND, id: u16, visible: bool) {
     }
 }
 
-/// C2: Show which Full-only components will be removed and their size when the user picks
-/// Minimal during Modify while Full-only components are present on disk.
 fn update_models_note(hwnd: HWND, state: &WizardState) {
     if state.model.action == Action::Modify
         && state.model.model_mode == ModelMode::Minimal

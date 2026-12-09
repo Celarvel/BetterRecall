@@ -1,6 +1,4 @@
-#![allow(clippy::too_many_arguments, clippy::identity_op, clippy::cloned_ref_to_slice_refs)] // test helpers and readable index math
-// SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+#![allow(clippy::too_many_arguments, clippy::identity_op, clippy::cloned_ref_to_slice_refs)]
 
 mod common;
 
@@ -25,8 +23,6 @@ use br_worker::inference::{DeviceInfo, DeviceKind, IInferenceBackend};
 use br_worker::models::manifest::ModelManifest;
 use br_worker::protocol::WorkerError;
 use common::{ScopedDir, adapter, dev};
-
-// ---- UnitTests: NsfwGateTests ----
 
 #[test]
 fn device_order_matches_setting_and_available_devices() {
@@ -245,8 +241,6 @@ fn manifest_onnx_map_picks_the_onnx_twin_only_on_onnx_runtime() {
     assert_eq!("text.xml", ModelManifest::default().file_for("text.xml", true));
 }
 
-// ---- UnitTests: DevicePolicyTests ----
-
 fn outcome(
     d: &DeviceInfo,
     model: &str,
@@ -353,7 +347,6 @@ fn choose_fastest_passing_primary() {
             .device
             .id
     );
-    // Passing NPU wins even when CPU is faster (keep CPU free).
     o[0].image_ms = 10.0;
     o[0].text_ms = 1.0;
     assert_eq!(
@@ -471,8 +464,6 @@ fn choose_siglip_on_npu_when_primary_vision_fails_there() {
     );
     assert!(DevicePolicy::choose(&[o[1].clone(), o[3].clone()], "embeddinggemma-2", "siglip2-base").is_none());
 }
-
-// ---- UnitTests: DeviceCacheTests ----
 
 #[test]
 fn roundtrip_and_invalidation() {
@@ -640,7 +631,6 @@ fn key_ids_change_with_every_part_and_adapter_setting() {
         .id()
     );
 
-    // Non-auto GPU adapter is folded into setting_of and changes the cache key id.
     assert_eq!("gpu", DeviceCacheKey::setting_of("gpu", "auto"));
     assert_eq!("auto", DeviceCacheKey::setting_of("auto", "AUTO"));
     assert_eq!("gpu|RTX 3050", DeviceCacheKey::setting_of("gpu", " RTX 3050 "));
@@ -751,8 +741,6 @@ fn bench_device_reports_model_split_and_compile_fields() {
     assert!(cached.compile_ms.is_none());
     assert_eq!(Some("siglip2-base"), cached.model.as_deref());
 }
-
-// ---- GpuSelectionTests ----
 
 fn dev_id(d: Option<&DeviceInfo>) -> String {
     match d {
@@ -972,8 +960,6 @@ fn onnx_runtime_refuses_openvino_ir_with_a_clear_message() {
 }
 
 
-// ---- First-compile markers and the full-speed guard ----
-
 fn shapes(items: &[(&str, &[i64])]) -> std::collections::HashMap<String, Vec<i64>> {
     items.iter().map(|(k, v)| (k.to_string(), v.to_vec())).collect()
 }
@@ -1027,7 +1013,6 @@ fn full_speed_lifts_on_the_first_guard_and_restores_on_the_last() {
     assert_eq!(None, FullSpeed::transition(1, true));
     assert_eq!(None, FullSpeed::transition(2, false));
     assert_eq!(Some(true), FullSpeed::transition(1, false));
-    // Hardening never ran in this process: the guards only count.
     let before = FullSpeed::depth();
     {
         let _a = FullSpeed::begin("test a");
@@ -1036,8 +1021,6 @@ fn full_speed_lifts_on_the_first_guard_and_restores_on_the_last() {
     }
     assert_eq!(before, FullSpeed::depth());
 }
-
-// ---- 0.4.4: CPU topology (no hybrid-CPU assumption) ----
 
 fn topo(classes: &[u8]) -> br_worker::hosting::CpuTopology {
     br_worker::hosting::CpuTopology::from_classes(classes, 8)
@@ -1049,23 +1032,19 @@ fn prop<'a>(p: &'a [(&'static str, String)], key: &str) -> Option<&'a str> {
 
 #[test]
 fn cpu_topology_counts_efficiency_classes() {
-    // Core Ultra 7 265K: 8 P-cores (class 1), 12 E-cores (class 0).
     let mut hybrid = vec![1u8; 8];
     hybrid.extend([0u8; 12]);
     let t = topo(&hybrid);
     assert!(t.hybrid());
     assert_eq!((20, 12, 2), (t.logical, t.efficiency, t.classes));
     assert_eq!("cpu: hybrid, 20 logical, 12 efficiency", t.log_line());
-    // Meteor Lake style: three classes; the lowest one counts as efficiency.
     let mtl = topo(&[2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]);
     assert!(mtl.hybrid());
     assert_eq!(2, mtl.efficiency);
-    // Ryzen and older Intel: one class.
     let ryzen = topo(&[0u8; 16]);
     assert!(!ryzen.hybrid());
     assert_eq!((16, 0), (ryzen.logical, ryzen.efficiency));
     assert_eq!("cpu: uniform, 16 logical, 0 efficiency", ryzen.log_line());
-    // Probe failed: uniform with the fallback count.
     let unknown = topo(&[]);
     assert!(!unknown.hybrid());
     assert_eq!(8, unknown.logical);
@@ -1075,11 +1054,8 @@ fn cpu_topology_counts_efficiency_classes() {
 fn background_threads_follow_the_topology() {
     let mut hybrid = vec![1u8; 8];
     hybrid.extend([0u8; 12]);
-    // 0.4.4-beta.hotfix1: every efficiency core (12 of 20 here; 0.4.4-beta used 4).
     assert_eq!(12, topo(&hybrid).background_threads());
-    // Hybrid with only two efficiency cores (the lowest class): those two.
     assert_eq!(2, topo(&[2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]).background_threads());
-    // Uniform: a quarter of the logical processors, at least two, no cap of four.
     assert_eq!(2, topo(&[0u8; 4]).background_threads());
     assert_eq!(2, topo(&[0u8; 8]).background_threads());
     assert_eq!(4, topo(&[0u8; 16]).background_threads());
@@ -1087,28 +1063,21 @@ fn background_threads_follow_the_topology() {
     assert_eq!(2, topo(&[0u8; 1]).background_threads());
 }
 
-// ---- 0.4.5: `inference.cpuThreads` ----
-
 #[test]
 fn cpu_threads_setting_and_auto_resolve_per_cpu() {
     use br_worker::hosting::ThreadSource;
     let mut hybrid = vec![1u8; 8];
     hybrid.extend([0u8; 12]);
     let uniform = topo(&[0u8; 16]);
-    // Auto on a hybrid CPU: every efficiency core; a benchmark result is not used there.
     assert_eq!((12, ThreadSource::AutoHybrid), topo(&hybrid).resolve_threads(0, None));
     assert_eq!((12, ThreadSource::AutoHybrid), topo(&hybrid).resolve_threads(0, Some(3)));
-    // Auto on a uniform CPU: the benchmark's pick, else a quarter of the logical processors.
     assert_eq!((6, ThreadSource::AutoBench), uniform.resolve_threads(0, Some(6)));
     assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(0, None));
-    // A pick outside 1..=logical (another PC's file) is ignored.
     assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(0, Some(0)));
     assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(0, Some(32)));
-    // A user value wins on any CPU, capped at the logical processors.
     assert_eq!((3, ThreadSource::Setting), topo(&hybrid).resolve_threads(3, None));
     assert_eq!((10, ThreadSource::Setting), uniform.resolve_threads(10, Some(6)));
     assert_eq!((16, ThreadSource::Setting), uniform.resolve_threads(64, None));
-    // A negative value (never valid) is Auto.
     assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(-1, None));
 }
 
@@ -1120,7 +1089,6 @@ fn ecore_only_unless_the_user_wants_more_threads_than_efficiency_cores() {
     assert!(h.ecore_only_with(12));
     assert!(h.ecore_only_with(4));
     assert!(!h.ecore_only_with(16));
-    // Two efficiency cores: Auto's 2 to 4 threads keep ECORE_ONLY as in 0.4.4.
     let two = topo(&[2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]);
     assert!(two.ecore_only_with(two.background_threads()));
     assert!(!topo(&[0u8; 16]).ecore_only_with(4));
@@ -1154,7 +1122,6 @@ fn openvino_cpu_props_use_ecore_only_on_hybrid_cpus_only() {
     assert_eq!(None, prop(&u, "SCHEDULING_CORE_TYPE"));
     assert_eq!(Some("3"), prop(&u, "INFERENCE_NUM_THREADS"));
     assert_eq!(Some("NO"), prop(&u, "ENABLE_CPU_PINNING"));
-    // Accelerators never get CPU thread settings.
     for kind in [DeviceKind::Npu, DeviceKind::Gpu] {
         let a = OpenVinoBackend::properties_for_cpu(kind, None, &topo(&hybrid));
         assert_eq!(None, prop(&a, "SCHEDULING_CORE_TYPE"));
@@ -1198,7 +1165,6 @@ fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
     assert!(!DevicePolicy::accept_precision(0.949, false));
     assert!(!DevicePolicy::accept_precision(0.99, true));
 
-    // Both pass: auto picks the faster one (int8 at 25 ms < fp16 at 40 ms).
     let both_pass = vec![
         PrecisionCandidate {
             precision: "fp16".into(),
@@ -1219,7 +1185,6 @@ fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
     assert_eq!("int8", chosen.precision);
     assert!(!fell_back);
 
-    // Faster int8 fails self-test: auto picks passing fp16.
     let int8_bad = vec![
         PrecisionCandidate {
             precision: "fp16".into(),
@@ -1265,7 +1230,6 @@ fn precision_resolve_forced_falls_back_when_failing() {
     assert_eq!("fp16", chosen.precision);
     assert!(fell_back);
 
-    // Forced fp16 passes -> no fallback.
     let (chosen, fell_back) = DevicePolicy::choose_precision("fp16", &cands).unwrap();
     assert_eq!("fp16", chosen.precision);
     assert!(!fell_back);
@@ -1286,11 +1250,9 @@ fn openvino_onnx_path_uses_null_weights_and_per_budget_compile_cache_markers() {
     fs::write(&xml, b"xml").unwrap();
     fs::write(&bin, b"bin").unwrap();
 
-    // OpenVINO reads `.onnx` directly with a null weights pointer, and `.xml` with its `.bin`.
     assert_eq!(None, OpenVinoBackend::weights_path_for(&onnx));
     assert_eq!(Some(bin), OpenVinoBackend::weights_path_for(&xml));
 
-    // One `vision.onnx` reshapes to each budget's `maxPatches` and gets a distinct cache marker.
     let cache = tmp.path().join("compiled");
     let mut markers = HashSet::new();
     for (tokens, max_patches) in [(70, 630), (140, 1260), (280, 2520)] {
@@ -1318,8 +1280,6 @@ fn openvino_onnx_path_uses_null_weights_and_per_budget_compile_cache_markers() {
     }
     assert_eq!(3, markers.len());
 }
-
-// ---------------- 0.4.6 C7a: device=auto competes every GPU ----------------
 
 #[test]
 fn auto_with_npu_lists_npu_then_every_gpu_then_cpu() {

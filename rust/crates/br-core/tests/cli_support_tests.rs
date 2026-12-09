@@ -10,7 +10,6 @@ use br_core::{AgentPresence, CliPurge, CliPurgeOptions};
 
 use common::TempHome;
 
-/// Regression B10.
 #[test]
 fn cli_purge_applies_to_previews_and_takes_yes() {
     assert!(CliPurge::applies(&["purge", "last", "60"]));
@@ -21,7 +20,6 @@ fn cli_purge_applies_to_previews_and_takes_yes() {
     assert_eq!(vec!["purge", "last", "60"], words);
 }
 
-/// Regression B10.
 #[test]
 fn cli_purge_with_yes_confirms_on_the_same_connection() {
     let mut sent = Vec::new();
@@ -47,7 +45,6 @@ fn cli_purge_with_yes_confirms_on_the_same_connection() {
     assert_eq!(vec!["purge last 60", "purge confirm tok1"], sent);
 }
 
-/// Regression B10.
 #[test]
 fn cli_purge_prompt_yes_deletes_and_no_keeps() {
     let mut sent_yes = Vec::new();

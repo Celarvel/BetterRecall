@@ -257,8 +257,6 @@ fn maintenance_runs_thinning_with_settings() {
     assert!(t.store().get(&b).expect("g").is_some());
 }
 
-// ---- Sweep3KTests.StoreCompactionSweep3Tests ----
-
 fn legacy_month(t: &TempStore, count: usize, keep: usize) -> (String, Vec<(String, Vec<u8>)>) {
     let now = Utc::now();
     let month = now.format("%Y-%m").to_string();
@@ -488,8 +486,6 @@ fn store_db_vacuum_respects_the_ram_budget() {
     assert!(after < before / 2, "{after} vs {before}");
 }
 
-// ---- Sweep2GTests store cases ----
-
 #[test]
 fn maintenance_sweeps_keyframes_whose_row_is_gone() {
     let t = TempStore::new();
@@ -635,7 +631,6 @@ impl VectorIndex for BlockingIndex {
     }
 }
 
-/// Regression C4.
 #[test]
 fn encrypted_store_cancel_maintenance_and_bounded_checkpoint_do_not_deadlock() {
     let home = TempHome::new(None);

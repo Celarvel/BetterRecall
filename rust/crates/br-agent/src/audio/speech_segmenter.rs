@@ -10,11 +10,9 @@ use zeroize::Zeroize;
 
 use crate::audio::wasapi::PcmFormat;
 
-/// Raw PCM vec helpers that zero vacated capacity/elements (CA-S2).
 pub struct Pcm;
 
 impl Pcm {
-    /// Zeroes the whole backing buffer (including spare capacity), then empties the vec.
     pub fn wipe(v: &mut Vec<f32>) {
         v.zeroize();
         let cap = v.capacity();
@@ -26,7 +24,6 @@ impl Pcm {
         v.clear();
     }
 
-    /// Removes the first `n` elements and zeroes the vacated tail.
     pub fn remove_head(v: &mut Vec<f32>, n: usize) {
         if n == 0 {
             return;
@@ -42,7 +39,6 @@ impl Pcm {
         }
     }
 
-    /// Appends `data`, explicitly zeroing the old backing buffer if reallocation is needed.
     pub fn append(v: &mut Vec<f32>, data: &[f32]) {
         if v.len() + data.len() > v.capacity() {
             let new_cap = (v.capacity() * 2).max(v.len() + data.len());
@@ -55,7 +51,6 @@ impl Pcm {
     }
 }
 
-/// Converts interleaved PCM to 16 kHz mono float32 (`Audio.Resampler`).
 pub struct Resampler {
     in_rate: i32,
     channels: i32,
@@ -84,7 +79,6 @@ impl Resampler {
         Pcm::wipe(&mut self.mono);
     }
 
-    /// Appends resampled output for this chunk to `output`. Leftover input carries to the next call.
     pub fn process(&mut self, data: &[u8], frames: usize, silent: bool, output: &mut Vec<f32>) {
         let ch = self.channels.max(1) as usize;
         for f in 0..frames {
@@ -149,7 +143,6 @@ impl Resampler {
     }
 }
 
-/// One finished speech segment in 16 kHz mono float32.
 #[derive(Debug, Clone)]
 pub struct SpeechSegment {
     pub samples: Vec<f32>,
@@ -166,9 +159,6 @@ impl SpeechSegment {
 
 type MaxSegmentFn = Arc<dyn Fn() -> i32 + Send + Sync>;
 
-/// Energy pre-gate and segmenter on 16 kHz mono float: 20 ms frames, adaptive noise floor,
-/// segments end after 2 s of silence or at `max_segment_s` (0.4.6 A1: longer segments, fewer
-/// Whisper calls; the 30 s Whisper window costs about the same for 1 s or 30 s of audio).
 pub struct SpeechSegmenter {
     max_segment_s: MaxSegmentFn,
     pending: Vec<f32>,
@@ -186,10 +176,10 @@ pub struct SpeechSegmenter {
 
 impl SpeechSegmenter {
     pub const RATE: i32 = 16_000;
-    pub const FRAME_SAMPLES: usize = (Self::RATE / 50) as usize; // 320 (20 ms)
-    const PRE_ROLL_FRAMES: usize = 10; // 200 ms
-    const END_SILENCE_FRAMES: i32 = 100; // 2 s (0.4.6 A1)
-    const MIN_SPEECH_FRAMES: i32 = 15; // 300 ms
+    pub const FRAME_SAMPLES: usize = (Self::RATE / 50) as usize;
+    const PRE_ROLL_FRAMES: usize = 10;
+    const END_SILENCE_FRAMES: i32 = 100;
+    const MIN_SPEECH_FRAMES: i32 = 15;
 
     pub fn new(max_segment_s: MaxSegmentFn) -> Self {
         Self {
@@ -279,8 +269,6 @@ impl SpeechSegmenter {
             if !speech {
                 return;
             }
-            // 0.4.6 A1: sized for a whole `max_segment_s` segment so it does not regrow (each
-            // regrow copies and wipes the old buffer).
             let cap = ((self.max_segment_s)().clamp(5, 30) * Self::RATE) as usize;
             let mut seg = Vec::with_capacity(cap);
             self.seg_start =
@@ -315,8 +303,6 @@ impl SpeechSegmenter {
                 .saturating_sub(drop_frames * Self::FRAME_SAMPLES)
                 .max(Self::FRAME_SAMPLES)
                 .min(seg_len);
-            // 0.4.6 A1: zero and cut the dropped silence tail first, so emit() ends the
-            // segment instead of copying the tail into a new max-size buffer just to wipe it.
             if let Some(seg) = self.seg.as_mut() {
                 seg[keep..].fill(0.0);
                 seg.truncate(keep);
@@ -385,9 +371,6 @@ impl SpeechSegmenter {
         self.clear_pre_roll();
     }
 
-    /// For tests: runs `clear()`, then returns true if nothing is buffered and the pending
-    /// buffer's whole allocation is zero. Clearing first matters: `Pcm::wipe` writes zeros over
-    /// the full capacity, so only then is every byte read here initialized.
     pub fn buffered_pcm_zeroed_for_test(&mut self) -> bool {
         self.clear();
         if self.seg.is_some() || !self.pending.is_empty() || !self.pre_roll.is_empty() {

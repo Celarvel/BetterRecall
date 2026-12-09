@@ -13,7 +13,6 @@ use crate::replay::fmp4_writer::PacketSource;
 use crate::replay::packet_ring::{LockedScratch, PacketRing, RingPacket, RingPin};
 use crate::replay::video_stream::VideoStream;
 
-/// Audio track source for the mux: an AAC ring plus its format.
 #[derive(Clone)]
 pub struct AudioRingSource {
     pub ring: Arc<PacketRing>,
@@ -25,8 +24,6 @@ pub struct AudioRingSource {
 pub struct ReplayMux;
 
 impl ReplayMux {
-    /// Snapshots every ring from `(now - seconds)` and writes one fragmented MP4.
-    /// Returns duration in ms.
     pub fn save<W: Write + ?Sized>(
         output: &mut W,
         video: &[Arc<VideoStream>],
@@ -36,7 +33,6 @@ impl ReplayMux {
         let now = OutputCapture::qpc_100ns(qpc());
         let from = now - (seconds as i64) * 10_000_000;
 
-        // 0.4.6 N3: read the live rings one fragment at a time (no second copy of the ring).
         let video_snaps: Vec<RingView<'_>> =
             video.iter().map(|v| RingView::new(v.ring(), from)).collect();
         let audio_snap: Option<RingView<'_>> = audio.map(|a| RingView::new(&a.ring, from));
@@ -72,8 +68,6 @@ impl ReplayMux {
     }
 }
 
-/// 0.4.6 N3: a pinned index into a live [`PacketRing`]; the writer reads each fragment from the
-/// ring under its lock instead of copying the whole window first.
 pub struct RingView<'a> {
     ring: &'a PacketRing,
     index: Vec<RingPacket>,

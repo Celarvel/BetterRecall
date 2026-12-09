@@ -2,7 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! MCP pipe verbs of plan 0.4.2 item 7.3: `tools`, `client {json}` and `tool <name> {json}`.
-//! The agent enforces every switch, lock, limit and approval; the MCP server only relays.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -23,21 +22,16 @@ use crate::ipc::mcp_gate::{McpApprovalRequest, McpClientInfo};
 use crate::ipc::pipe_stream::PipeStream;
 use crate::log::Log;
 
-/// Longest period one call may cover.
 const MAX_PERIOD: ChronoDuration = ChronoDuration::hours(24);
-/// A gap longer than this ends a span at its last capture plus one capture interval.
 const SPAN_GAP_MS: i64 = 5 * 60 * 1000;
-/// Rows read for one period before spans are built.
 const PERIOD_ROWS: i32 = 50_000;
 const MAX_PAUSE_MINUTES: i64 = 60;
 
 impl CommandProcessor {
     pub const ERR_TOOL_OFF: &'static str = "This tool is turned off in BetterRecall.";
     pub const ERR_TOOL_DENIED: &'static str = "The user did not allow this request.";
-    /// Sweep 11: a lock (or panic) during the prompt voids the answer, even an Allow.
     pub const ERR_TOOL_LOCKED: &'static str =
         "BetterRecall was locked before this request could run. Try again after unlocking.";
-    /// Sweep 11: the tool was switched off while its prompt was open.
     pub const ERR_TOOL_TURNED_OFF: &'static str =
         "This tool was turned off before the request could run.";
     pub const ERR_TOOL_UNKNOWN: &'static str = "Unknown tool.";
@@ -66,7 +60,6 @@ impl CommandProcessor {
         Reply::ok(CoreJson::to_string(&self.mcp_tools_state()).unwrap())
     }
 
-    /// `client {"name":"Claude Desktop"}`: the name from the MCP handshake, kept as a claim only.
     pub(super) fn mcp_client_verb(&self, s: &mut ClientSession, rest: &str) -> Reply {
         let Ok(Value::Object(o)) = serde_json::from_str::<Value>(rest.trim()) else {
             return Reply::err(Self::USAGE_CLIENT);
@@ -81,10 +74,8 @@ impl CommandProcessor {
     pub const USAGE_MCP_APPROVALS: &'static str =
         "Usage: mcp-approvals | mcp-approvals remove <client>";
 
-    /// UI: `mcp-approvals` lists stored "Always" approvals; `remove <client>` deletes one client's.
     pub(super) fn mcp_approvals_verb(&self, s: &ClientSession, rest: &str) -> Reply {
         let rest = rest.trim();
-        // Sweep 10 L4: answers nothing while locked, like other UI verbs.
         if let Some(locked) = self.lock_error(PipeKind::Ui) {
             return Reply::err(locked);
         }
@@ -107,7 +98,6 @@ impl CommandProcessor {
         Reply::ok(CoreJson::to_string(&json!({ "items": self.mcp_gate.standing() })).unwrap())
     }
 
-    /// `Some(error)` when an existing MCP verb's tool is switched off.
     pub(super) fn mcp_switch_error(&self, s: &ClientSession, tool: &str) -> Option<Reply> {
         (s.kind == PipeKind::Mcp && !self.live().mcp.tool_on(tool))
             .then(|| Reply::err(Self::ERR_TOOL_OFF))
@@ -122,7 +112,6 @@ impl CommandProcessor {
         s.mcp_client.clone().unwrap_or_else(McpClientInfo::unknown)
     }
 
-    /// Runs the approval rule of `def`: bypass, standing approval, or a prompt.
     fn mcp_authorize(
         &self,
         s: &mut ClientSession,
@@ -153,20 +142,12 @@ impl CommandProcessor {
             client: client.clone(),
             detail,
         };
-        // Sweep 10 M5: the prompt can stay open for a minute. A lock or panic while it is open
-        // (even one already undone by an unlock), a tool switched off meanwhile, or a client that
-        // hung up all void the answer; nothing is recorded then.
-        // 0.4.3: only a lock of the pipes voids the answer; the UI relocking in the background
-        // (the prompt itself takes the front) does not.
         let epoch = self.pipe_lock_epoch.load(Ordering::SeqCst);
         let locked_since = || {
             self.pipe_lock_epoch.load(Ordering::SeqCst) != epoch
                 || self.lock_error(PipeKind::Mcp).is_some()
         };
         let turned_off = || !self.live().mcp.tool_on(def.name);
-        // Sweep 11: the prompt closes by itself (as Deny) once nothing can use its answer: the
-        // client hung up, a lock or panic came, or the tool was switched off.
-        // C4: a killed client (or its relay) closes the pipe; `ct` alone never saw that.
         let peer = s.peer.clone();
         let hung_up = || ct.is_cancelled() || peer.as_ref().is_some_and(PipeStream::peer_gone);
         let abandoned = || hung_up() || locked_since() || turned_off();
@@ -195,15 +176,12 @@ impl CommandProcessor {
         }
     }
 
-    /// `tool <name> {json}`.
     pub(super) fn mcp_tool_verb(
         &self,
         s: &mut ClientSession,
         rest: &str,
         ct: &CancelToken,
     ) -> Reply {
-        // Envelope form from the MCP server (one pipe connection per call, so the handshake name
-        // travels with every call): {"name":"...","args":{...},"client":"..."}.
         let (name, args) = if rest.trim_start().starts_with('{') {
             let Ok(Value::Object(mut env)) = serde_json::from_str::<Value>(rest.trim()) else {
                 return Reply::err(Self::USAGE_TOOL);
@@ -238,17 +216,14 @@ impl CommandProcessor {
         if !self.live().mcp.tool_on(def.name) {
             return Reply::err(Self::ERR_TOOL_OFF);
         }
-        // Locking and resuming never need the history; everything else answers nothing while locked.
         if !matches!(def.name, "lock" | "resume_capture")
             && let Some(locked) = self.lock_error(PipeKind::Mcp)
         {
             return Reply::err(locked);
         }
-        // Images leave only redacted: no image redactor, no image tools.
         if def.group == "images" && !self.d.redactor.as_ref().is_some_and(|r| r.redacts_images()) {
             return Reply::err(Self::ERR_IMAGES_UNCHECKED);
         }
-        // Validate before asking, so the user is never asked about a call that would fail.
         let period = match def.name {
             "app_timeline" | "list_apps" | "get_transcript" | "get_images" => {
                 match self.mcp_period(&args) {
@@ -281,9 +256,6 @@ impl CommandProcessor {
         if let Err(r) = self.mcp_authorize(s, def, detail.clone(), ct) {
             return r;
         }
-        // Sweep 12 Ac2: settings may have changed while the prompt was open (another call, the
-        // UI). Check the patch again against the current values and refuse when the change the
-        // user approved is not the change that would happen now.
         if let Some(ref patch) = settings_patch {
             let Value::Object(map) = patch else {
                 return Reply::err(Self::ERR_INTERNAL);
@@ -376,12 +348,10 @@ impl CommandProcessor {
     }
 
     pub const ERR_IMAGES_UNCHECKED: &'static str = "Images are sent only after on-screen text reading has checked them, and it is off, not installed or failed.";
-    /// Sweep 13 N22: the client went away while its images were being made.
     pub const ERR_CLIENT_GONE: &'static str = "The client disconnected before the images were sent.";
     pub const ERR_IMAGE_RATE: &'static str =
         "Too many images: at most 60 images per minute. Try again in a minute.";
 
-    /// Image width sent: the 768 px thumbnail, or the full keyframe with `mcp.fullImages`.
     fn mcp_image_width(&self) -> i32 {
         if self.live().mcp.full_images {
             FULL_IMAGE_MAX_WIDTH
@@ -390,7 +360,6 @@ impl CommandProcessor {
         }
     }
 
-    /// One redacted image of capture `id`; `None` when it has no keyframe or redaction failed.
     fn mcp_redacted_image(&self, id: &str, ct: &CancelToken) -> Option<ThumbData> {
         let width = self.mcp_image_width();
         let raw = if width > THUMB_MAX_WIDTH {
@@ -435,7 +404,6 @@ impl CommandProcessor {
         })
     }
 
-    /// Redacted images for `metas`, after taking them from the client's per-minute budget.
     fn mcp_images_for(
         &self,
         s: &mut ClientSession,
@@ -446,13 +414,8 @@ impl CommandProcessor {
         if !self.mcp_gate.take_images(&client, metas.len()) {
             return Err(Self::ERR_IMAGE_RATE.to_string());
         }
-        // Sweep 10 L20: the MCP server reads at most 16 MiB per reply; stop adding images well
-        // before that (full-size images can be large) and count the rest as skipped.
         const REPLY_IMAGE_BUDGET: usize = 12 * 1024 * 1024;
-        // Sweep 13 N2: a Lock or Panic after the approval stops the images; none leave.
         let lock_ct = self.lock_token(s.kind);
-        // Sweep 13 N22: a client that hung up (killed, its app closed) stops the work too, and
-        // no audit row then claims images that never left.
         let peer = s.peer.clone();
         let hung_up = || ct.is_cancelled() || peer.as_ref().is_some_and(PipeStream::peer_gone);
         let mut items = Vec::new();
@@ -583,7 +546,6 @@ impl CommandProcessor {
         if !self.mcp_gate.take_images(&client, 1) {
             return Err(Self::ERR_IMAGE_RATE.to_string());
         }
-        // Sweep 13 N2: a Lock or Panic after the approval stops the screenshot.
         let lock_ct = self.lock_token(s.kind);
         let raw = self.d.agent.mcp_capture_app(app, ct).map_err(|e| match e {
             crate::traits::AgentError::NotSupported => {
@@ -644,9 +606,6 @@ impl CommandProcessor {
         self.mcp_images_for(s, metas, ct)
     }
 
-    /// Checks a `change_settings` patch against plan 0.4.2 item 7.3: only capture, replay, audio,
-    /// retention and look settings; redaction only stronger; never anything that stops capture,
-    /// deletes history, or touches security, IPC, MCP, AI, deny lists or OS Integrity.
     fn mcp_settings_patch(&self, args: &Map<String, Value>) -> Result<Value, String> {
         let Some(Value::Object(patch)) = args.get("settings") else {
             return Err("Give settings as {\"group\":{\"key\":value}}.".to_string());
@@ -665,8 +624,6 @@ impl CommandProcessor {
                 if old.is_null() {
                     return Err(format!("Unknown setting {full}."));
                 }
-                // Sweep 10 M8: never stop or blind capture, never turn a microphone or system
-                // audio on, never start or speed up deletion, never weaken a privacy filter.
                 let int = value.as_i64();
                 let ok = match (group.as_str(), key.as_str()) {
                     ("capture", "intervalMs") => int.is_some_and(|n| (500..=10_000).contains(&n)),
@@ -680,7 +637,6 @@ impl CommandProcessor {
                     ("audio", "system" | "mic") => value == &Value::Bool(false),
                     ("audio", "language" | "maxSegmentS") => true,
                     ("ui", k) => matches!(k, "theme" | "catppuccinAccent"),
-                    // 0 means thinning is off: 0 -> anything would start deleting.
                     ("retention", "progressiveAfterDays") => {
                         int.zip(old.as_i64()).is_some_and(|(n, o)| o != 0 && n >= o)
                     }
@@ -696,7 +652,6 @@ impl CommandProcessor {
         Ok(Value::Object(patch.clone()))
     }
 
-    /// Prompt text for a `change_settings` patch: one line per key, old value -> new value.
     fn mcp_settings_detail(&self, patch: &Value) -> String {
         let cur = serde_json::to_value(self.settings()).unwrap_or(Value::Null);
         let mut out = String::from("It will change:");
@@ -713,7 +668,6 @@ impl CommandProcessor {
         out
     }
 
-    /// `from` (required) and `to` (default now), at most 24 h apart.
     fn mcp_period(&self, args: &Map<String, Value>) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
         let from = Self::try_iso(args.get("from")?.as_str()?)?;
         let to = match args.get("to") {
@@ -858,14 +812,10 @@ impl CommandProcessor {
     }
 }
 
-/// Image tools return at most this many images per call.
 const MAX_IMAGES_PER_CALL: usize = 20;
-/// The thumbnailer's largest width.
 const THUMB_MAX_WIDTH: i32 = 1280;
-/// `mcp.fullImages`: the stored keyframe up to this width, else the largest thumbnail.
 const FULL_IMAGE_MAX_WIDTH: i32 = 2048;
 
-/// At most `n` items spread evenly over `list` (first and last kept).
 fn spread<T>(list: &[T], n: usize) -> Vec<&T> {
     if list.len() <= n {
         return list.iter().collect();
@@ -882,7 +832,6 @@ fn meta_json(c: &br_contracts::CaptureMeta) -> Value {
     json!({ "id": c.id, "ts": br_contracts::utc_timestamp::format_utc(&c.ts), "app": c.app, "title": c.title })
 }
 
-/// `group.key, group.key` of a settings patch, for the audit line.
 fn patch_keys(patch: &Value) -> String {
     let mut keys = Vec::new();
     if let Some(groups) = patch.as_object() {
@@ -895,7 +844,6 @@ fn patch_keys(patch: &Value) -> String {
     keys.join(", ")
 }
 
-/// Keeps the handshake name (a claim only), without control characters, at most 80 characters.
 fn set_claim(s: &mut ClientSession, name: &str) {
     let clean: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
     s.mcp_claim = (!clean.trim().is_empty()).then(|| clean.trim().to_string());
@@ -904,7 +852,6 @@ fn set_claim(s: &mut ClientSession, name: &str) {
     }
 }
 
-/// Merges consecutive screen captures (oldest first) with the same app, title and site.
 pub(crate) fn build_spans(
     rows: &[br_contracts::CaptureMeta],
     period_end: DateTime<Utc>,
@@ -944,7 +891,6 @@ pub(crate) fn build_spans(
     spans
 }
 
-/// Time in front per app, most used first.
 pub(crate) fn app_uses(spans: &[AppSpan]) -> Vec<AppUse> {
     let mut by_app: HashMap<&str, AppUse> = HashMap::new();
     for sp in spans {

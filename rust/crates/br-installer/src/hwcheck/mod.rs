@@ -2,30 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 //! Installer hardware check, stage 1 (0.4.1 plan): CPU cores, installed RAM, and the AI accelerator
-//! against the limits below. The accelerator is an Intel NPU (Core Ultra; the worker runs the
-//! models on it through OpenVINO, so it needs no GPU) or else the best discrete GPU, judged by its
-//! theoretical FP32 TFLOPS. Other NPUs are not used by the worker yet and do not count. Stage 2 (a
-//! measured run of the app's own models after they are downloaded) decides for GPUs this stage
-//! does not know, and measures the NPU.
-//!
-//! The README's minimum (4 cores, 8 GB) is what the app runs on at all; the limits here are where
-//! Setup starts warning that the experience is not guaranteed.
-//!
-//! # Where the GPU limit comes from
-//!
-//! The default Full workload: one monitor, `capture.intervalMs` 2000, `inference.imageTokens` 140,
-//! transcription on.
-//! - Image embedding (EmbeddingGemma-2 vision, about 168 M parameters, 1260 patches at 140 tokens):
-//!   `2 * 168e6 * 1260` for the dense layers plus about 0.09 TFLOP of attention, about 0.51 TFLOP per
-//!   keyframe. The fusion pass through the text tower adds about 0.04 TFLOP. The export report's CPU
-//!   timings for 70, 140 and 280 tokens scale the same way (265, 565, 1223 ms).
-//! - Keyframes: `monitors * 0.3 / (intervalMs / 1000)` = 0.15 per second (`Recommender`), so about
-//!   0.08 TFLOPS sustained.
-//! - Whisper large-v3-turbo on continuous speech: about 2.3 TFLOP per 30 s window, 0.077 TFLOPS.
-//!
-//! That is about 0.16 TFLOPS of real work. ML runtimes (DirectML, OpenVINO) reach about
-//! [`RUNTIME_EFFICIENCY`] of a GPU's FP32 peak on these transformer graphs, and the AI should use no
-//! more than [`GPU_SHARE`] of the GPU so the PC stays responsive: `0.16 / (0.25 * 0.2)` = 3.2 TFLOPS.
+//! against the limits below.
 
 mod gpu_table;
 mod npu;
@@ -40,25 +17,17 @@ use windows::Win32::System::SystemInformation::{
 pub use gpu_table::{theoretical_tflops, theoretical_tflops_with_vram};
 pub use speed::SpeedCheck;
 
-/// Fewest physical CPU cores that count as enough.
 pub const MIN_CORES: u32 = 6;
-/// Least installed RAM that counts as enough (12 GB).
 pub const MIN_RAM_MB: u64 = 12 * 1024;
-/// Sustained work of the default Full workload, in effective TFLOPS (see the module docs).
 pub const WORKLOAD_TFLOPS: f64 = 0.16;
-/// Share of a GPU's FP32 peak that ML runtimes reach on the app's models.
 pub const RUNTIME_EFFICIENCY: f64 = 0.25;
-/// Most of the GPU the AI may use.
 pub const GPU_SHARE: f64 = 0.2;
-/// Theoretical FP32 TFLOPS below which a discrete GPU is weak: `WORKLOAD / (EFFICIENCY * SHARE)`.
 pub const WEAK_GPU_TFLOPS: f64 = WORKLOAD_TFLOPS / (RUNTIME_EFFICIENCY * GPU_SHARE);
 
 const VENDOR_MICROSOFT: u32 = 0x1414;
 const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2;
-/// Integrated GPUs report a small carve-out as dedicated memory; discrete cards have GBs.
 const INTEGRATED_MAX_VRAM: u64 = 1024 * 1024 * 1024;
 
-/// One hardware GPU (software and Basic Render adapters are left out).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GpuInfo {
     pub name: String,
@@ -67,30 +36,22 @@ pub struct GpuInfo {
 }
 
 impl GpuInfo {
-    /// Integrated: a known iGPU name, or under 1 GB of dedicated memory.
     pub fn is_integrated(&self) -> bool {
         self.dedicated_vram < INTEGRATED_MAX_VRAM || gpu_table::is_integrated_name(&self.name)
     }
 }
 
-/// What stage 1 reads from the PC.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HwInfo {
-    /// Physical cores (0 when unknown).
     pub cores: u32,
-    /// Installed RAM in MB (0 when unknown).
     pub ram_mb: u64,
     pub gpus: Vec<GpuInfo>,
-    /// Name of an NPU the worker uses (Intel AI Boost), when present.
     pub npu: Option<String>,
 }
 
-/// One reason the PC is below the limits.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HwIssue {
-    /// No Intel NPU, and only integrated or no hardware GPUs.
     NoAccelerator,
-    /// Best discrete GPU is known and below [`WEAK_GPU_TFLOPS`].
     WeakGpu {
         name: String,
         tflops: f64,
@@ -99,11 +60,9 @@ pub enum HwIssue {
     LowRam(u64),
 }
 
-/// Stage 1 result.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HwVerdict {
     pub issues: Vec<HwIssue>,
-    /// Best discrete GPU and its theoretical TFLOPS (`None` when not in the table: stage 2 decides).
     pub best_gpu: Option<(String, Option<f64>)>,
 }
 
@@ -112,7 +71,6 @@ impl HwVerdict {
         !self.issues.is_empty()
     }
 
-    /// One line for `setup.log`.
     pub fn log_line(&self, hw: &HwInfo) -> String {
         let gpu = match &self.best_gpu {
             Some((n, Some(t))) => format!("{n} ({t:.1} TFLOPS)"),
@@ -130,7 +88,6 @@ impl HwVerdict {
     }
 }
 
-/// Applies the limits. Pure, so tests feed it any [`HwInfo`].
 pub fn evaluate(hw: &HwInfo) -> HwVerdict {
     let mut issues = Vec::new();
     let discrete: Vec<(&GpuInfo, Option<f64>)> = hw
@@ -139,13 +96,11 @@ pub fn evaluate(hw: &HwInfo) -> HwVerdict {
         .filter(|g| !g.is_integrated())
         .map(|g| (g, theoretical_tflops_with_vram(&g.name, g.dedicated_vram)))
         .collect();
-    // Best: highest known TFLOPS; an unknown discrete GPU beats every known weak one (stage 2 decides).
     let best = discrete.iter().max_by(|a, b| {
         let ka = a.1.unwrap_or(f64::INFINITY);
         let kb = b.1.unwrap_or(f64::INFINITY);
         ka.total_cmp(&kb)
     });
-    // An Intel NPU carries the AI work, so the GPU does not matter then.
     if hw.npu.is_none() {
         match best {
             None => issues.push(HwIssue::NoAccelerator),
@@ -168,12 +123,10 @@ pub fn evaluate(hw: &HwInfo) -> HwVerdict {
     }
 }
 
-/// True when the CPU is an Intel one (CPUID vendor): OpenVINO is then the worker's main backend.
 #[allow(unused_unsafe)]
 pub fn intel_cpu() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        // SAFETY: CPUID leaf 0 exists on every x86-64 CPU.
         let r = unsafe { std::arch::x86_64::__cpuid(0) };
         let mut v = [0u8; 12];
         v[0..4].copy_from_slice(&r.ebx.to_le_bytes());
@@ -187,10 +140,8 @@ pub fn intel_cpu() -> bool {
     }
 }
 
-/// Intel's PCI vendor id.
 pub const INTEL_VENDOR_ID: u32 = 0x8086;
 
-/// The probe reduced to what decides which model files Setup downloads (0.4.3).
 pub fn hardware_profile(hw: &HwInfo, intel_cpu: bool) -> br_fetch::HardwareProfile {
     br_fetch::HardwareProfile {
         intel_cpu,
@@ -200,7 +151,6 @@ pub fn hardware_profile(hw: &HwInfo, intel_cpu: bool) -> br_fetch::HardwareProfi
     }
 }
 
-/// Reads cores, RAM and GPUs from this PC.
 pub fn probe() -> HwInfo {
     HwInfo {
         cores: probe_cores(),
@@ -246,7 +196,6 @@ fn probe_cores() -> u32 {
     cores
 }
 
-/// Installed RAM (what the user bought, not what Windows can use); falls back to total physical.
 fn probe_ram_mb() -> u64 {
     let mut kb = 0u64;
     if unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) }.is_ok() && kb > 0 {
@@ -338,7 +287,6 @@ mod tests {
 
     #[test]
     fn test_matrix_low_end_pc_is_weak_on_every_count() {
-        // i5-7500, iGPU only, 8 GB.
         let mut igpu = gpu("Intel(R) HD Graphics 630", 0);
         igpu.dedicated_vram = 128 * 1024 * 1024;
         let v = evaluate(&hw(4, 8, vec![igpu]));
@@ -355,15 +303,12 @@ mod tests {
 
     #[test]
     fn intel_npu_counts_as_the_accelerator() {
-        // Core Ultra laptop: integrated graphics only, the NPU runs the models.
         let mut h = hw(16, 32, vec![gpu("Intel(R) Arc(TM) Graphics", 0)]);
         h.npu = Some("Intel(R) AI Boost".into());
         let v = evaluate(&h);
         assert!(!v.is_weak(), "{:?}", v.issues);
-        // A weak discrete GPU next to the NPU does not matter either.
         h.gpus.push(gpu("NVIDIA GeForce GTX 1650", 4));
         assert!(!evaluate(&h).is_weak());
-        // Cores and RAM still count.
         h.ram_mb = 8 * 1024;
         assert_eq!(evaluate(&h).issues, vec![HwIssue::LowRam(8 * 1024)]);
     }
@@ -417,7 +362,6 @@ mod tests {
         assert!(!v.is_weak(), "{:?}", v.issues);
     }
 
-    /// `cargo test -p br-installer probe_this_pc -- --ignored --nocapture` prints this PC's verdict.
     #[test]
     #[ignore]
     fn probe_this_pc() {
@@ -432,7 +376,6 @@ mod tests {
         assert!(!v.is_weak());
     }
 
-    // 0.4.3: what decides the backends Setup downloads graphs for.
     #[test]
     fn hardware_profile_reads_vendors_and_the_npu() {
         let mut intel_igpu = gpu("Intel(R) Arc(TM) Graphics", 0);

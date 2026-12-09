@@ -136,8 +136,6 @@ impl GuardrailPolicy {
         "thorium.exe",
     ];
 
-    /// Host shown in a browser address bar (`"github.com/x"`, `"https://www.example.org/a?b"`),
-    /// lower case, without `"www."`. Empty for search text, `chrome://`, files, or non-http(s).
     pub fn site_from_address(text: Option<&str>) -> String {
         let Some(raw) = text else {
             return String::new();
@@ -146,8 +144,6 @@ impl GuardrailPolicy {
         if t.is_empty() || t.len() > 2048 || t.chars().any(char::is_whitespace) {
             return String::new();
         }
-        // S2-5: only look for a scheme or host:port before the path, query or fragment. Chrome
-        // and Edge drop `https://`, and paths like `?q=is:open` or `?continue=https://` hold colons.
         let path_at = t.find(['/', '?', '#']);
         let scheme_at = t.find("://").filter(|&i| path_at.is_none_or(|p| i < p));
         let rest = if let Some(idx) = scheme_at {
@@ -157,7 +153,6 @@ impl GuardrailPolicy {
             }
             &t[idx + 3..]
         } else {
-            // Reject schemes like about:blank, mailto:x unless it's host:port(/|$)
             let head = &t[..path_at.unwrap_or(t.len())];
             if head.contains(':') && !is_host_port(head) {
                 return String::new();
@@ -165,19 +160,16 @@ impl GuardrailPolicy {
             t
         };
 
-        // Authority is up to '/', '?', '#'
         let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let authority = &rest[..auth_end];
         if authority.is_empty() {
             return String::new();
         }
-        // Strip optional userinfo@
         let hostport = match authority.rfind('@') {
             Some(at) => &authority[at + 1..],
             None => authority,
         };
         let host_raw = if hostport.starts_with('[') {
-            // IPv6 literal
             let Some(end) = hostport.find(']') else {
                 return String::new();
             };
@@ -198,7 +190,6 @@ impl GuardrailPolicy {
         if host_raw.is_empty() {
             return String::new();
         }
-        // Validate host characters (basic RFC 3986 / IDN host sanity)
         if host_raw.starts_with('.') || host_raw.ends_with('.') || host_raw.contains("..") {
             return String::new();
         }
@@ -336,7 +327,6 @@ impl GuardrailPolicy {
         false
     }
 
-    /// Case-insensitive substring match; `*` matches any run of characters.
     pub fn title_matches(title: &str, patterns: &[String]) -> bool {
         if title.is_empty() {
             return false;
@@ -416,7 +406,6 @@ fn normalize_path(path: &str) -> String {
         .unwrap_or_else(|_| replaced.trim_end_matches('\\').to_string())
 }
 
-/// Expands Windows `%VAR%` environment variables (matching `Environment.ExpandEnvironmentVariables`).
 fn expand_env_vars(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();

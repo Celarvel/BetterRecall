@@ -4,7 +4,6 @@
 //! WinUI 3 `DetailPane` port (`src/BetterRecall.UI/Views/DetailPane.xaml(.cs)`):
 //! Full keyframe preview (or audio icon), OCR text lines / title, app · site metadata,
 //! timestamp, error bar, Replay & Cloud Describe action buttons, Describe result bar,
-//! and audio transcript scroll viewer.
 
 use std::rc::Rc;
 
@@ -85,8 +84,6 @@ pub struct DetailCallbacks {
     pub on_close_describe: CloseDescribeFn,
 }
 
-/// Render `DetailPane` (`DetailPane.xaml`).
-/// `pane_width` is the outer width of the detail column (`380px` wide or `280px` narrow).
 pub fn render_detail_pane(
     state: &DetailState,
     image: Option<CaptureImageSource>,
@@ -111,9 +108,7 @@ pub fn render_detail_pane(
             .into_any_element();
     };
 
-    // Content width = pane_width - 1px left border - 32px horizontal padding (347px at 380px pane).
     let inner_w = (pane_width - 33.0).max(120.0);
-    // 16:9 keyframe height matches UIA (347 × 195 at 380px pane), capped at MaxHeight="420".
     let image_h = (inner_w * 9.0 / 16.0).clamp(120.0, 420.0);
 
     let mut image_host = div()
@@ -154,8 +149,6 @@ pub fn render_detail_pane(
         );
     }
 
-    // S8-4: Title row always shows the capture title (max 2 lines, clipped cleanly) so long
-    // on-screen OCR text never pushes the Replay / Describe buttons out of the pane.
     let title_block = div()
         .w_full()
         .max_h(px(38.0))
@@ -323,21 +316,16 @@ pub fn render_detail_pane(
         .into_any_element()
 }
 
-/// A character OCR read from an icon or a missing glyph rather than from text: controls,
-/// private-use icon fonts, the replacement character, box drawing and geometric shapes (tofu).
 fn is_junk_char(c: char) -> bool {
     c.is_control()
         || matches!(c as u32,
-            0xE000..=0xF8FF        // private use (icon fonts)
-            | 0xFFFD | 0xFFFC      // replacement / object
-            | 0x2500..=0x25FF      // box drawing, block elements, geometric shapes
-            | 0x200B..=0x200F      // zero-width and direction marks
-            | 0xFE00..=0xFE0F) // variation selectors
+            0xE000..=0xF8FF
+            | 0xFFFD | 0xFFFC
+            | 0x2500..=0x25FF
+            | 0x200B..=0x200F
+            | 0xFE00..=0xFE0F)
 }
 
-/// OCR boxes (one per line from the agent) as readable paragraphs (sweep 12 V22, sweep 11 U25):
-/// junk glyphs are dropped, boxes with fewer than two letters or digits (icons read as "X",
-/// "<", "1") are skipped, and the rest flow together; a paragraph ends after a sentence.
 pub fn ocr_paragraphs(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();

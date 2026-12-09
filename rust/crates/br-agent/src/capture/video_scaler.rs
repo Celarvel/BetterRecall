@@ -40,7 +40,6 @@ impl std::fmt::Display for VideoScalerError {
     }
 }
 
-/// GPU scale, colour conversion, and rotation via D3D11 `ID3D11VideoProcessor`.
 pub struct VideoScaler {
     dev: Arc<GpuDevice>,
     enumerator: ID3D11VideoProcessorEnumerator,
@@ -57,7 +56,6 @@ pub struct VideoScaler {
 
 unsafe impl Send for VideoScaler {}
 
-/// Parameters for [`VideoScaler::new`].
 #[derive(Debug, Clone, Copy)]
 pub struct VideoScalerParams {
     pub src_w: i32,
@@ -167,8 +165,6 @@ impl VideoScaler {
             out_view.ok_or_else(|| VideoScalerError::Failed("out_view null".to_string()))?;
 
         let vc = &dev.video_context;
-        // D3D11_VIDEO_PROCESSOR_COLOR_SPACE bitfield:
-        // bit 0 Usage, bit 1 RGB_Range, bit 2 YCbCr_Matrix (1 = BT.709), bit 3 xvYCC, bits 4..5 Nominal_Range (1 = 16_235).
         let in_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
         let out_cs = if dst_format == DXGI_FORMAT_NV12 {
             D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
@@ -222,8 +218,6 @@ impl VideoScaler {
         })
     }
 
-    /// Scales `source` into `self.output`, then optionally copies `self.output` to `self.staging`.
-    /// Caller must hold `dev.gate`.
     pub fn run(&mut self, source: &ID3D11Texture2D, copy_to_staging: bool) -> Result<(), String> {
         let src_ptr = source.as_raw() as usize;
         if self.in_view_source_ptr != src_ptr || self.in_view.is_none() {
@@ -264,7 +258,6 @@ impl VideoScaler {
                 .video_context
                 .VideoProcessorBlt(&self.vp, &self.out_view, 0, &streams)
         };
-        // Drop the cloned COM pointer inside ManuallyDrop after Blt completes.
         unsafe {
             std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
         }

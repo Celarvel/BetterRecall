@@ -142,7 +142,6 @@ fn set_keep_key(tbl: &mut Table, key: &str, item: Item) {
 }
 
 fn update_entry_table(tbl: &mut Table, relay_str: &str, server_env: Option<(&str, &str)>) {
-    // Replace the item, not the key: `Table::insert` makes a new key and drops comments above it.
     if tbl.get("command").and_then(Item::as_str) != Some(relay_str) {
         set_keep_key(tbl, "command", toml_edit::value(relay_str));
     }
@@ -240,7 +239,6 @@ fn update_entry_inline_table(
     }
 }
 
-/// Inspects an existing TOML document for `[mcp_servers.betterrecall]`.
 pub(crate) fn inspect_toml(
     text: &str,
     relay_str: &str,
@@ -274,7 +272,6 @@ pub(crate) fn inspect_toml(
     }
 }
 
-/// Adds or updates `[mcp_servers.betterrecall]` in a TOML document.
 pub(crate) fn add_toml(
     existing: Option<&str>,
     relay_str: &str,
@@ -351,8 +348,6 @@ pub(crate) fn add_toml(
     Ok((change, Some(doc.to_string())))
 }
 
-/// Removes `[mcp_servers.betterrecall]` from a TOML document, leaving an empty `[mcp_servers]`
-/// table if it was the last entry.
 pub(crate) fn remove_toml(text: &str) -> Result<(ChangeKind, Option<String>), String> {
     let mut doc = text.parse::<DocumentMut>().map_err(|e| e.to_string())?;
     let Some(servers_item) = doc.get_mut(SERVERS_KEY) else {
@@ -377,7 +372,6 @@ pub(crate) fn remove_toml(text: &str) -> Result<(ChangeKind, Option<String>), St
     }
 }
 
-/// Renders a brand-new TOML snippet / config with `[mcp_servers.betterrecall]`.
 pub(crate) fn render_new_toml(relay_str: &str, server_env: Option<(&str, &str)>) -> String {
     let mut doc = DocumentMut::new();
     let mut servers = Table::new();

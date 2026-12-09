@@ -1,6 +1,4 @@
-#![allow(clippy::too_many_arguments, clippy::identity_op, clippy::cloned_ref_to_slice_refs)] // test helpers and readable index math
-// SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+#![allow(clippy::too_many_arguments, clippy::identity_op, clippy::cloned_ref_to_slice_refs)]
 
 mod common;
 
@@ -16,8 +14,6 @@ use br_worker::protocol::WorkerError;
 use common::data_path;
 use image::{ImageFormat, Rgb, RgbImage as ImgRgb};
 use serde::Deserialize;
-
-// ---- UnitTests: SmallPartsTests (W2 parts) ----
 
 #[test]
 fn tokenizer_matches_python_sentencepiece() {
@@ -204,8 +200,6 @@ fn crop_copies_rectangle() {
     );
     assert!(ImagePipeline::crop(&img, 3, 0, 2, 1).is_err());
 }
-
-// ---- UnitTests: PatchFormTests ----
 
 #[test]
 fn aspect_size_matches_transformers() {

@@ -15,10 +15,6 @@ use crate::engine::{
 use crate::protocol::WorkerError;
 use crate::vectors::VectorMath;
 
-/// `inference.fake`: no model files, deterministic output.
-/// Text: bag of hashed lower-case words plus a small kind-specific offset.
-/// Images: hash of the pixels' bytes and shape.
-/// Transcribe: echo of size and source, `speech` when RMS > 1e-3.
 pub struct FakeEngine;
 
 impl FakeEngine {
@@ -27,7 +23,6 @@ impl FakeEngine {
     pub const REVISION: &'static str = "fake-1";
     const KIND_WEIGHT: f32 = 0.12;
 
-    /// Splits NFKC-normalized text into lower-cased alphanumeric word runs.
     pub fn words(text: &str) -> Vec<String> {
         let mut out = Vec::new();
         let mut cur = String::new();
@@ -46,7 +41,6 @@ impl FakeEngine {
         out
     }
 
-    /// 768 floats in `[-1, 1)` from a seed, via SHA-256 in counter mode.
     pub fn hash_vector(seed: &[u8]) -> Vec<f32> {
         let mut v = vec![0.0f32; Self::NATIVE_DIM];
         let mut block = Vec::with_capacity(seed.len() + 4);
@@ -235,7 +229,6 @@ impl IWorkerEngine for FakeEngine {
         })
     }
 
-    /// One line `"fake ocr WxH"` at the top left, 10 px per character; entities: none.
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
         let text = format!("fake ocr {}x{}", image.width, image.height);
         let len = text.chars().count() as i32;

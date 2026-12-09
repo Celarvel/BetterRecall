@@ -48,7 +48,6 @@ fn main() {
     }
 
     if args.first().is_some_and(|a| a.eq_ignore_ascii_case("os-check")) {
-        // OS Integrity (0.4.2 item 1): read-only, local, no agent or admin rights needed.
         let json = args.len() == 2 && args[1] == "--json";
         if args.len() > 2 || (args.len() == 2 && !json) {
             let _ = writeln!(io::stderr(), "{}", br_cli::USAGE);
@@ -78,7 +77,6 @@ fn main() {
             let _ = writeln!(stderr, "could not determine USERPROFILE or APPDATA");
             std::process::exit(1);
         };
-        // Same relay and BETTERRECALL_HOME rule as the UI's MCP page (sweep 9 D1).
         let target = McpTarget::for_home(&home);
         let code = run_mcp_cli(&args[1..], &client_env, &target, &mut stdout, &mut stderr);
         std::process::exit(code);

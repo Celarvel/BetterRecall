@@ -52,7 +52,6 @@ pub struct PlayerSnapshot {
     pub has_audio: bool,
     pub notice: Option<String>,
     pub error: Option<String>,
-    /// N4: reader, decoder, audio client and queued frames are freed; `Play`/`Seek` reopen the file.
     pub released: bool,
 }
 
@@ -61,13 +60,10 @@ enum DecodeCmd {
     Play,
     Pause,
     Seek(i64),
-    /// N4: free decode resources, keep the position.
     Release,
     Stop,
 }
 
-/// N4: decode thread playback state. `Released { eof }` holds no reader; `eof` says the release came from end of
-/// stream (so `Play` starts over at 0) rather than from a page leave or window hide (resume at the kept position).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlayState {
     Playing,
@@ -81,11 +77,9 @@ enum PlayAction {
     None,
     Resume,
     Pause,
-    /// Seek the open reader to 0 and resume (play after end of stream).
     Restart,
     SeekTo(i64),
     Release,
-    /// Recreate the reader, seek to `at_ms`, resume when `play`. `KEPT_POSITION` means the position kept at release.
     Reopen { at_ms: i64, play: bool },
 }
 
@@ -116,8 +110,6 @@ fn on_cmd(state: PlayState, cmd: DecodeCmd) -> (PlayState, PlayAction) {
     }
 }
 
-/// N4: after end of stream, release once the UI took the queued frames (the last one stays on screen), or after 1 s
-/// when the UI is not polling.
 fn eof_release_due(queue_len: usize, since_eof: Duration) -> bool {
     queue_len == 0 || since_eof >= Duration::from_secs(1)
 }
@@ -130,7 +122,6 @@ struct SharedState {
     stop: AtomicBool,
 }
 
-/// Media Foundation + WASAPI replay player running decode on a dedicated thread.
 pub struct MediaPlayer {
     shared: Arc<SharedState>,
     cmd_tx: mpsc::Sender<DecodeCmd>,
@@ -184,8 +175,6 @@ impl MediaPlayer {
         let _ = self.cmd_tx.send(DecodeCmd::Seek(ms.max(0)));
     }
 
-    /// N4: free the reader, decoder, audio client and queued frames; the position is kept and `play`/`seek_ms`
-    /// reopen the file.
     pub fn release(&self) {
         let _ = self.cmd_tx.send(DecodeCmd::Release);
     }
@@ -212,7 +201,6 @@ impl MediaPlayer {
             .unwrap_or_default()
     }
 
-    /// Pop the next frame due at or before the current master clock, dropping late frames.
     pub fn take_due_frame(&self) -> Option<DecodedFrame> {
         let (clock_ms, is_eof) = self
             .shared
@@ -297,8 +285,6 @@ fn run_decode_thread(
     }
 }
 
-/// `video_processing`: let Media Foundation convert to RGB32 (its video processor keeps a pool of full-size 32-bit
-/// frames, 15-33 MB each at replay resolutions). Off for the NV12 path, which takes the decoder's own output.
 fn create_source_reader(path: &Path, video_processing: bool) -> Result<IMFSourceReader, String> {
     let mut attrs = None;
     unsafe { MFCreateAttributes(&mut attrs, 2) }
@@ -330,7 +316,6 @@ struct VideoFormat {
     width: u32,
     height: u32,
     stride: i32,
-    /// NV12 (decoder output: Y plane then interleaved UV at half resolution) or RGB32 (video processor output).
     nv12: bool,
     crop_x: u32,
     crop_y: u32,
@@ -423,8 +408,6 @@ fn configure_video_stream(reader: &IMFSourceReader, nv12: bool) -> Result<VideoF
     read_video_format(reader, nv12)
 }
 
-/// Opens the file for NV12 output straight from the decoder; when the decoder cannot give NV12, reopens it with the
-/// video processor for RGB32 (the previous path).
 fn open_video(path: &Path) -> Result<(IMFSourceReader, VideoFormat), String> {
     let reader = create_source_reader(path, false)?;
     match configure_video_stream(&reader, true) {
@@ -440,8 +423,6 @@ fn open_video(path: &Path) -> Result<(IMFSourceReader, VideoFormat), String> {
 
 type OpenedReader = (IMFSourceReader, VideoFormat, Option<WasapiPlayer>, i64);
 
-/// Opens the reader with video and audio output types and reads the duration. `nv12`: the format found at the first
-/// open (None on the first open: try NV12, fall back to RGB32).
 fn open_reader(path: &Path, nv12: Option<bool>) -> Result<OpenedReader, String> {
     let (reader, fmt) = match nv12 {
         Some(false) => {
@@ -567,7 +548,6 @@ fn seek_reader(reader: &IMFSourceReader, target_ms: i64) -> Result<(), String> {
         .map_err(|e| format!("SetCurrentPosition({target_ms}ms): {e}"))
 }
 
-/// NV12 to BGRA for the shown crop, BT.709 limited range (what the agent's H.264/HEVC/AV1 replays use).
 fn nv12_to_render_image(src: &[u8], fmt: VideoFormat) -> Option<Arc<RenderImage>> {
     let dst = nv12_to_bgra(src, fmt)?;
     let img_buf: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_raw(fmt.crop_w, fmt.crop_h, dst)?;
@@ -595,7 +575,6 @@ fn nv12_to_bgra(src: &[u8], fmt: VideoFormat) -> Option<Vec<u8>> {
         let out = &mut dst[row * cw * 4..(row + 1) * cw * 4];
         for col in 0..cw {
             let fx = cx + col;
-            // BT.709 limited range, 8-bit fixed point (x256).
             let c = i32::from(yrow[fx]) - 16;
             let d = i32::from(uvrow[fx & !1]) - 128;
             let e = i32::from(uvrow[(fx & !1) + 1]) - 128;
@@ -640,7 +619,6 @@ fn rgb32_to_render_image(src: &[u8], fmt: VideoFormat) -> Option<Arc<RenderImage
         let srow = &src[src_offset..src_offset + out_row_bytes];
         let drow = &mut dst[y * out_row_bytes..(y + 1) * out_row_bytes];
         drow.copy_from_slice(srow);
-        // MFVideoFormat_RGB32 leaves the 4th byte as 0 (XRGB); force alpha = 0xFF for GPUI BGRA.
         for px in drow.as_chunks_mut::<4>().0 {
             px[3] = 0xFF;
         }
@@ -695,7 +673,6 @@ fn decode_loop(
     while !shared.stop.load(Ordering::Relaxed) {
         let mut cmds: Vec<DecodeCmd> = Vec::new();
         if released.is_some() {
-            // Parked: nothing to decode, wait for a command.
             match cmd_rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(cmd) => cmds.push(cmd),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -875,9 +852,6 @@ fn decode_loop(
             continue;
         };
 
-        // Read each stream on its own: audio while its buffer is below ~250 ms, video only while the
-        // 3-frame queue has room. Reading MF_SOURCE_READER_ANY_STREAM let audio demand push video far
-        // ahead of the clock, so queued frames were evicted before they were ever due.
         let vq_len = shared.frames.lock().map(|q| q.len()).unwrap_or(0);
         let audio_low = !audio_eof
             && audio.as_ref().is_some_and(|a| {
@@ -980,7 +954,6 @@ fn decode_loop(
                 fps_window_start = Instant::now();
             }
 
-            // Drop late frames before converting/allocating when far behind master clock.
             let now_ms = current_clock_ms(audio.as_ref(), mono_base_ms, mono_start, playing);
             if pts_ms + 50 < now_ms {
                 unsafe {
@@ -1095,7 +1068,6 @@ mod release_tests {
             on_cmd(PlayState::Released { eof: true }, DecodeCmd::Play),
             (PlayState::Playing, PlayAction::Reopen { at_ms: 0, play: true })
         );
-        // Before the release lands, play after end of stream restarts the open reader.
         assert_eq!(on_cmd(PlayState::Eof, DecodeCmd::Play), (PlayState::Playing, PlayAction::Restart));
     }
 
@@ -1121,7 +1093,6 @@ mod release_tests {
             on_cmd(PlayState::Released { eof: false }, DecodeCmd::Play),
             (PlayState::Playing, PlayAction::Reopen { at_ms: KEPT_POSITION, play: true })
         );
-        // Pause and a second release while released change nothing.
         let r = PlayState::Released { eof: false };
         assert_eq!(on_cmd(r, DecodeCmd::Pause), (r, PlayAction::None));
         assert_eq!(on_cmd(r, DecodeCmd::Release), (r, PlayAction::None));
@@ -1152,7 +1123,6 @@ mod nv12_tests {
 
     #[test]
     fn nv12_converts_black_white_and_grey_with_bt709_limited_range() {
-        // 4x2 frame, stride 4: Y = 16 (black), 235 (white), 126 (mid grey); neutral chroma.
         let mut src = vec![16u8, 235, 126, 126, 16, 235, 126, 126];
         src.extend_from_slice(&[128, 128, 128, 128]);
         let out = nv12_to_bgra(&src, fmt(4, 2, 4)).unwrap();
@@ -1166,7 +1136,6 @@ mod nv12_tests {
 
     #[test]
     fn nv12_red_has_red_dominant() {
-        // BT.709 limited red: Y 63, Cb 102, Cr 240.
         let src = vec![63u8, 63, 63, 63, 102, 240];
         let out = nv12_to_bgra(&src, fmt(2, 2, 2)).unwrap();
         assert!(out[2] > 240 && out[1] < 20 && out[0] < 20, "{:?}", &out[0..4]);

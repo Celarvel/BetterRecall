@@ -129,10 +129,6 @@ fn take_does_not_hand_out_the_same_job_twice() {
     }
 }
 
-// ---- 0.4.6 P0: pending captures first in the embedding job order ----
-
-/// Adds `n` screens one second apart from `t0`, embeds them in `vec_info()` space, then moves to
-/// another revision and queues them again as stale jobs (state 1). Returns their ids, oldest first.
 fn stale_screens(t: &TempStore, t0: chrono::DateTime<Utc>, n: usize) -> Vec<String> {
     t.store().ensure_embedding_space(&vec_info()).expect("space a");
     let mut ids = Vec::with_capacity(n);
@@ -173,7 +169,6 @@ fn pending_capture_is_taken_before_1000_stale_jobs() {
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(3);
     stale_screens(&t, t0, 1000);
-    // Older than every stale row, so only the state decides.
     let new_id = add_pending(&t, t0 - ChronoDuration::minutes(1), "new capture");
     assert_eq!(t.store().stats().expect("stats").pending_new, 1);
     assert_eq!(t.store().pending_new_count().expect("count"), 1);
@@ -303,7 +298,6 @@ fn nsfw_drop_leaves_no_trace() {
     assert_eq!(st.pending_embeddings, 0);
     assert_eq!(st.vectors, 0);
 
-    // A late SetEmbedding for the dropped id must not resurrect it.
     t.store()
         .set_embedding(&id, &vec_seeded(1), &vec_info())
         .expect("late embed");
@@ -641,7 +635,6 @@ fn offset_paging_applies_byte_budget_per_page_and_respects_max_results() {
     assert!(!baseline.has_more);
     let expected_ids: Vec<String> = baseline.results.iter().map(|h| h.id.clone()).collect();
 
-    // Page through with a tight 4096-byte budget per page; every hit up to max_results is reachable.
     let mut collected: Vec<String> = Vec::new();
     let mut offset = 0i32;
     let mut pages = 0usize;
@@ -679,7 +672,6 @@ fn offset_paging_applies_byte_budget_per_page_and_respects_max_results() {
     assert!(pages >= 3, "expected multiple pages under 4096-byte budget");
     assert_eq!(collected, expected_ids);
 
-    // Offset past max_results returns empty with has_more == false.
     let past = t
         .store()
         .search(
@@ -703,7 +695,6 @@ fn offset_paging_applies_byte_budget_per_page_and_respects_max_results() {
     assert!(past.results.is_empty());
     assert!(!past.has_more);
 
-    // parse_search offset validation.
     let ok0 = br_core::CommandProcessor::parse_search(r#"{"q":"paged","offset":0}"#, 20, 50)
         .expect("offset 0");
     assert_eq!(ok0.offset, Some(0));
@@ -735,7 +726,6 @@ fn purge_scopes_and_wal_truncate() {
     let s2 = add_site(t.store(), now - ChronoDuration::minutes(59), "site two", &vec_seeded(5), "github.com");
     let s3 = add_site(t.store(), now - ChronoDuration::minutes(58), "site three", &vec_seeded(6), "gitlab.com");
 
-    // last + WAL truncate
     assert_eq!(t.store().count_purge(&PurgeScope::last(ChronoDuration::minutes(10))).expect("c"), 1);
     assert_eq!(t.store().purge(&PurgeScope::last(ChronoDuration::minutes(10))).expect("p"), 1);
     assert!(t.store().get(&recent).expect("g").is_none());
@@ -743,7 +733,6 @@ fn purge_scopes_and_wal_truncate() {
     wal.push("-wal");
     assert_eq!(fs::metadata(&wal).map(|m| m.len()).unwrap_or(0), 0);
 
-    // id + site + no-match
     assert_eq!(t.store().count_purge(&PurgeScope::for_id(&s1)).expect("c"), 1);
     assert_eq!(t.store().purge(&PurgeScope::for_id(&s1)).expect("p"), 1);
     assert!(t.store().get(&s1).expect("g").is_none());
@@ -753,7 +742,6 @@ fn purge_scopes_and_wal_truncate() {
     assert_eq!(t.store().purge(&PurgeScope::for_id("s_nope")).expect("p"), 0);
     assert_eq!(t.store().purge(&PurgeScope::for_id(&s3)).expect("p"), 1);
 
-    // app + range
     assert_eq!(t.store().purge(&PurgeScope::for_app("B.EXE")).expect("p"), 1);
     assert!(t.store().get(&mid).expect("g").is_none());
     assert_eq!(
@@ -837,7 +825,6 @@ fn embedding_space_dim_truncation_and_model_change() {
             text_only: false,
         })
         .expect("new model");
-    // 0.4.5: old-space rows are not auto-queued on space change; they wait for user reindex.
     assert_eq!(t.store().stats().expect("s").pending_embeddings, 0);
     assert_eq!(t.store().count_stale_vectors().expect("stale"), 1);
     assert_eq!(t.store().queue_stale_vectors().expect("queue"), 1);
@@ -1173,8 +1160,6 @@ fn native_callback_warm_up_runs_without_a_store() {
     EncryptedStore::warm_native_callbacks().expect("warm 2");
 }
 
-// ---- Batch4Tests.ReplayFrameStoreTests ----
-
 fn replay_frame(t0: chrono::DateTime<Utc>, replay: &str, offset_ms: i32, title: &str) -> NewReplayFrame {
     NewReplayFrame {
         ts: t0 + ChronoDuration::milliseconds(i64::from(offset_ms)),
@@ -1329,8 +1314,6 @@ fn migration_is_idempotent_and_keeps_frames() {
     assert_eq!(t.store().get(&f).expect("g").expect("s").replay_offset_ms, Some(2500));
 }
 
-// ---- Sweep4WCoreTests ----
-
 #[test]
 fn embedding_leases_hold_jobs_back_until_they_expire() {
     let t = TempStore::new();
@@ -1399,8 +1382,6 @@ fn going_back_up_in_dim_queues_the_truncated_rows() {
     assert_eq!(t.store().stats().expect("s").pending_embeddings, 0);
 }
 
-// ---- Sweep2Tests.KeyStateTests.Wrong_key_for_the_store_is_reported_as_lost ----
-
 #[test]
 fn wrong_key_for_the_store_is_reported_as_lost() {
     let other = TempHome::new(Some("dpapi"));
@@ -1413,7 +1394,6 @@ fn wrong_key_for_the_store_is_reported_as_lost() {
         let _store = EncryptedStore::open_with_vault(home.path(), vault, None).expect("open");
     }
 
-    // Another folder's valid DPAPI key file swapped in: try_load_silent succeeds, open_with_vault reports KeyLost.
     {
         let st = SettingsStore::load(other.path());
         let v = KeyVault::new(other.path(), move || st.current(), None, false);
@@ -1441,7 +1421,6 @@ fn wrong_key_for_the_store_is_reported_as_lost() {
     }
 }
 
-/// Regression C7.
 #[test]
 fn purge_last_deletes_rows_stamped_in_the_future() {
     let t = TempStore::new();
@@ -1467,7 +1446,6 @@ fn purge_last_deletes_rows_stamped_in_the_future() {
     );
 }
 
-/// Regression C7.
 #[test]
 fn panic_with_zero_minutes_still_deletes_nothing() {
     let t = TempStore::new();
@@ -1480,7 +1458,6 @@ fn panic_with_zero_minutes_still_deletes_nothing() {
     assert!(t.store().get(&future).expect("g").is_some());
 }
 
-/// Regression B20.
 #[test]
 fn history_needles() {
     assert_eq!(
@@ -1495,7 +1472,6 @@ fn history_needles() {
         EncryptedStore::history_needles(&PurgeScope::for_app("chrome.exe")),
         vec!["chrome.exe", "chrome"]
     );
-    // N1: multi-byte app names must not panic (the `.exe` check cut inside a character).
     assert!(EncryptedStore::history_needles(&PurgeScope::for_app("日日")).is_empty());
     assert_eq!(
         EncryptedStore::history_needles(&PurgeScope::for_app("日本語.exe")),
@@ -1503,7 +1479,6 @@ fn history_needles() {
     );
 }
 
-/// Regression B20.
 #[test]
 fn app_and_site_purges_forget_matching_saved_searches() {
     let t = TempStore::new();
@@ -1588,13 +1563,11 @@ fn hybrid_search_without_text_hits_reports_the_cosine() {
 
 #[test]
 fn snippet_does_not_panic_on_turkish_i_length_growth_a2() {
-    // 150 x "İ " + "zebrafinch": lowercasing 'İ' expands length by 150 chars.
     let text = "İ ".repeat(150) + "zebrafinch";
     let snip = EncryptedStore::snippet(&text, &["zebrafinch".to_string()]);
     assert!(snip.contains("zebrafinch"));
     assert!(snip.chars().count() <= 300);
 
-    // Sweeper's arithmetic case: len 310, p 300, lowercase match index 450, start 350 > 310
     let snip_arith = EncryptedStore::snippet(&("İ ".repeat(150) + "zebrafinch"), &["zebrafinch".into()]);
     assert!(snip_arith.contains("zebrafinch"));
 }
@@ -1603,14 +1576,12 @@ fn snippet_does_not_panic_on_turkish_i_length_growth_a2() {
 fn snippet_centres_on_greek_final_sigma_e4() {
     let text = format!("{} ΟΔΟΣ {}", "x".repeat(400), "y".repeat(400));
 
-    // Uppercase query ΟΔΟΣ -> both sides fold final Σ to σ.
     let snip_upper = EncryptedStore::snippet(&text, &["ΟΔΟΣ".to_string()]);
     assert!(
         snip_upper.starts_with('…') && snip_upper.contains("ΟΔΟΣ"),
         "expected snippet centred on ΟΔΟΣ, got: {snip_upper}"
     );
 
-    // Lowercase query with final sigma οδος also centres on ΟΔΟΣ.
     let snip_lower = EncryptedStore::snippet(&text, &["οδος".to_string()]);
     assert!(
         snip_lower.starts_with('…') && snip_lower.contains("ΟΔΟΣ"),
@@ -1670,12 +1641,10 @@ fn purge_clears_vector_index_and_raises_notice_on_keyframe_db_failure_s3_6() {
     let kf_path = DataPaths::keyframes_dir(t.home.path()).join(format!("{month}.db"));
     assert!(kf_path.exists());
 
-    // Close and corrupt the month keyframe DB so kf_conn fails when purge tries to open it.
     t.close();
     fs::write(&kf_path, b"not a sqlite database").expect("corrupt month db");
     t.reopen();
 
-    // Vector is loaded in RAM before purge.
     assert_eq!(
         1,
         find(t.store(), "", &v, SearchMode::Vector, 10, 0)
@@ -1690,7 +1659,6 @@ fn purge_clears_vector_index_and_raises_notice_on_keyframe_db_failure_s3_6() {
     let res = t.store().purge(&PurgeScope::for_app("chrome.exe"));
     assert!(res.is_err(), "corrupt month DB must cause purge to return Err");
 
-    // Store row and RAM BinaryVectorIndex entry must both be gone despite the month DB error.
     assert!(t.store().get(&id).expect("get").is_none());
     assert!(
         find(t.store(), "", &v, SearchMode::Vector, 10, 0)
@@ -1699,12 +1667,10 @@ fn purge_clears_vector_index_and_raises_notice_on_keyframe_db_failure_s3_6() {
         "deleted row must be removed from BinaryVectorIndex even if keyframe DB delete fails"
     );
 
-    // Purged notice must still have been raised and st.deleted drained.
     let got = notices.lock().unwrap().clone();
     assert_eq!(1, got.len());
     assert_eq!(vec![id.clone()], got[0].ids);
 
-    // A later unrelated drop must not carry stale IDs from the earlier failed purge.
     let audio_id = t
         .store()
         .add_audio_capture(&audio(Utc::now() - ChronoDuration::minutes(5), "hello", ""))
@@ -1733,7 +1699,6 @@ fn ensure_embedding_space_is_atomic_with_job_requeue_s3_7() {
     t.store().settle_without_vector(&id).expect("settle");
     assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
 
-    // Inject a failure during INSERT INTO jobs via a trigger on a separate connection.
     let aux = Connection::open(&DataPaths::store_db(t.home.path())).expect("open aux");
     aux.exec_batch("PRAGMA cipher='sqlcipher'").unwrap();
     aux.exec_batch("PRAGMA legacy=4").unwrap();
@@ -1806,8 +1771,6 @@ fn screen_snippet_folds_greek_final_sigma_s3_17() {
     assert_eq!("Ελληνικός λόγος", snip_title);
 }
 
-/// Sweep 10 M2: a Lite screen with no OCR text is kept with no vector (timeline shows it) and is
-/// re-queued when the embedding space changes (Lite -> Full).
 #[test]
 fn settle_without_vector_keeps_the_row_and_requeues_on_space_change() {
     let t = TempStore::new();
@@ -1815,7 +1778,6 @@ fn settle_without_vector_keeps_the_row_and_requeues_on_space_change() {
     let ts = Utc::now() - ChronoDuration::minutes(5);
     let id = t
         .store()
-        // Sweep 10 N2: a keyframe that would not be kept stays, so Full can embed it later.
         .add_screen_capture(&screen(ts, "photos.exe", "holiday", false))
         .expect("add");
     let _ = t.store().take_pending_embeddings(10).expect("take");
@@ -1839,8 +1801,6 @@ fn settle_without_vector_keeps_the_row_and_requeues_on_space_change() {
     assert!(jobs.iter().any(|j| j.id == id), "re-queued for the image model");
 }
 
-/// Sweep 10 R1: back in Full with the same embedder (an offline Lite switch kept it), screens Lite
-/// stored without a vector are queued again; rows with a vector are not.
 #[test]
 fn vectorless_screens_are_queued_without_a_space_change() {
     let t = TempStore::new();
@@ -1898,7 +1858,6 @@ fn replace_capture_text_updates_text_fts_and_optional_requeue() {
     assert_eq!(1, batch.len());
     assert_eq!(id, batch[0].id);
 
-    // Replace text without requeuing embedding.
     t.store()
         .replace_capture_text(
             batch[0].rid,
@@ -1933,7 +1892,6 @@ fn replace_capture_text_updates_text_fts_and_optional_requeue() {
         t.store().get(&id).expect("get").expect("row").text
     );
 
-    // Replace again with requeue_embedding = true.
     t.store()
         .replace_capture_text(
             batch[0].rid,
@@ -1957,22 +1915,18 @@ fn stale_ocr_count_batch_and_mark_ocr_rev() {
     t.store().ensure_embedding_space(&vec_info()).expect("space");
     let t0 = Utc::now() - ChronoDuration::minutes(30);
 
-    // 1. NULL ocr_rev, keep_keyframe = true -> stale.
     let mut c1 = screen(t0, "app1.exe", "Title 1", true);
     c1.ocr_rev = None;
     let id1 = t.store().add_screen_capture(&c1).expect("c1");
 
-    // 2. Old ocr_rev, keep_keyframe = true -> stale.
     let mut c2 = screen(t0 + ChronoDuration::seconds(10), "app2.exe", "Title 2", true);
     c2.ocr_rev = Some("old@aaaaaaaaaaaa".to_string());
     let id2 = t.store().add_screen_capture(&c2).expect("c2");
 
-    // 3. Current ocr_rev -> NOT stale.
     let mut c3 = screen(t0 + ChronoDuration::seconds(20), "app3.exe", "Title 3", true);
     c3.ocr_rev = Some("cur@bbbbbbbbbbbb".to_string());
     let id3 = t.store().add_screen_capture(&c3).expect("c3");
 
-    // 4. keep_keyframe = false (has_keyframe becomes 0 on set_embedding) -> NOT stale.
     let c4 = screen(t0 + ChronoDuration::seconds(30), "app4.exe", "Title 4", false);
     let id4 = t.store().add_screen_capture(&c4).expect("c4");
 
@@ -2007,7 +1961,6 @@ fn stale_ocr_count_batch_and_mark_ocr_rev() {
 #[test]
 fn ensure_embedding_space_new_revision_defers_old_space_but_queues_vectorless() {
     let t = TempStore::new();
-    // Fresh store first space behaves as before.
     t.store().ensure_embedding_space(&vec_info()).expect("first space");
     assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
     assert_eq!(0, t.store().count_stale_vectors().expect("stale"));
@@ -2038,12 +1991,10 @@ fn ensure_embedding_space_new_revision_defers_old_space_but_queues_vectorless() 
         .ensure_embedding_space(&next_rev)
         .expect("new revision");
 
-    // Only the vectorless row is queued automatically; the old-space row waits for reindex.
     let jobs = t.store().take_pending_embeddings(10).expect("take");
     assert_eq!(vec![bare], jobs.iter().map(|j| j.id.clone()).collect::<Vec<_>>());
     assert_eq!(1, t.store().count_stale_vectors().expect("stale count"));
 
-    // Explicit queue_stale_vectors queues the old-space row.
     let queued = t.store().queue_stale_vectors().expect("queue stale");
     assert!(queued >= 1);
     let jobs2 = t.store().take_pending_embeddings(10).expect("take2");
@@ -2085,7 +2036,6 @@ fn reembed_text_revision_equal_requeues_only_image_rows_and_keeps_them_searchabl
         .set_embedding(&audio_id, &txt_vec, &old_space)
         .expect("set audio");
 
-    // Upgrade to BetterRecall Embedding 1.0 whose textRevision matches the old revision.
     let new_space = EmbeddingInfo {
         model_id: "Celarvel/BetterRecall-Embedding-1.0".to_string(),
         revision: "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3".to_string(),
@@ -2097,17 +2047,14 @@ fn reembed_text_revision_equal_requeues_only_image_rows_and_keeps_them_searchabl
         .ensure_embedding_space(&new_space)
         .expect("new space");
 
-    // Only the image row is stale; the text (audio) row was promoted.
     assert_eq!(1, t.store().count_stale_vectors().expect("stale"));
 
-    // Old image vector stays searchable during re-embed before replacement!
     let hits = find(t.store(), "unrelated", &img_vec, SearchMode::Vector, 50, 1 << 20);
     assert!(
         hits.results.iter().any(|h| h.id == img_id),
         "old image vector must stay searchable until replaced"
     );
 
-    // Queueing stale vectors queues ONLY the image row, not the audio (text) row.
     let queued = t.store().queue_stale_vectors().expect("queue stale");
     assert_eq!(1, queued);
     let jobs = t.store().take_pending_embeddings(10).expect("take");
@@ -2216,7 +2163,6 @@ fn get_info_returns_stored_fields_and_hides_pending_rows() {
 
 #[test]
 fn take_pending_new_only_skips_captures_with_vectors() {
-    // 0.4.6 S2: while fake inference is on, only new captures (state 0) are handed out.
     let t = TempStore::new();
     let now = Utc::now();
     let old = t
@@ -2224,7 +2170,6 @@ fn take_pending_new_only_skips_captures_with_vectors() {
         .add_screen_capture(&screen(now - ChronoDuration::minutes(5), "notepad.exe", "old", true))
         .expect("add old");
     t.store().set_embedding(&old, &vec_seeded(1), &vec_info()).expect("embed old");
-    // Re-embed backlog: the space changes, the old row's vector is now stale.
     let mut other = vec_info();
     other.model_id = "other/model".to_string();
     t.store().ensure_embedding_space(&other).expect("space");
@@ -2259,7 +2204,6 @@ fn same_id_revision_with_head_keeps_vectors() {
         .set_embedding(&id, &vec_seeded(1), &v10)
         .expect("set");
 
-    // 1.1 rollout keeps the same (id, revision, text_revision) space key.
     let v11 = EmbeddingInfo {
         model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
         revision: "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3".to_string(),

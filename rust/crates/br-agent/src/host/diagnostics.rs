@@ -21,7 +21,6 @@ static MARK: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
 pub struct Diagnostics;
 
 impl Diagnostics {
-    /// Starts a CPU measurement window (called after warm-up).
     pub fn mark() {
         let cpu = process_cpu_100ns();
         *MARK.lock().unwrap_or_else(|e| e.into_inner()) = Some((cpu, Instant::now()));
@@ -43,7 +42,6 @@ impl Diagnostics {
         }
         let (ws_mb, priv_mb) = process_memory_mb();
         let _ = writeln!(sb, "working set {ws_mb} MB, private {priv_mb} MB");
-        // 0.4.6 N1/N2: worker and UI from the same sampler, with GPU/NPU memory.
         let mem = crate::host::diag_log::memory_report(
             host.memory_report_worker_pid(),
             &host.memory_report_ui_pids(),

@@ -12,12 +12,10 @@ use serde_json::{Map, Value};
 
 use crate::mock::types as ui;
 
-/// Formats `dt` as UTC `yyyy-MM-ddTHH:mm:ssZ` matching `AgentApi.Iso`.
 pub fn iso_utc(dt: DateTime<Utc>) -> String {
     dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-/// Collapses line breaks to spaces and trims, matching `AgentApi.OneLine`.
 pub fn one_line(s: &str) -> String {
     s.split(['\r', '\n'])
         .filter(|part| !part.is_empty())
@@ -47,7 +45,6 @@ struct WireSearchReq<'a> {
     mode: Option<&'static str>,
 }
 
-/// Builds the `search {...}` line matching `AgentApi.BuildSearchLine`.
 pub fn build_search_line(q: &ui::SearchQuery) -> String {
     let app = q.app.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let site = q.site.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -150,13 +147,11 @@ pub fn passphrase_verify_line(passphrase: &str) -> String {
     )
 }
 
-/// Builds a partial nested JSON object for a single dotted setting key (`capture.enabled` -> `{"capture":{"enabled":true}}`).
 pub fn single_setting_json(dotted_key: &str, val: Value) -> Option<Value> {
     let parts: Vec<&str> = dotted_key.split('.').collect();
     if parts.len() < 2 || parts.iter().any(|p| p.is_empty()) {
         return None;
     }
-    // `mcp.tools.get_images` nests one level deeper than `section.field`.
     let mut v = val;
     for p in parts.iter().rev() {
         let mut m = Map::new();
@@ -166,7 +161,6 @@ pub fn single_setting_json(dotted_key: &str, val: Value) -> Option<Value> {
     Some(v)
 }
 
-/// Computes the partial JSON diff from `original` to `edited` matching `SettingsDiff.Diff`.
 pub fn settings_diff_value(original: &Value, edited: &Value) -> Value {
     match (original, edited) {
         (Value::Object(orig), Value::Object(edit)) => {
@@ -191,7 +185,6 @@ pub fn settings_diff_value(original: &Value, edited: &Value) -> Value {
     }
 }
 
-/// Builds `"settings set {...}"` from a diff `Value`, returning `None` if empty or `Err` if too large.
 pub fn settings_diff_request_line(diff: &Value) -> Result<Option<String>, &'static str> {
     let Some(obj) = diff.as_object() else {
         return Ok(None);
@@ -207,7 +200,6 @@ pub fn settings_diff_request_line(diff: &Value) -> Result<Option<String>, &'stat
     }
 }
 
-/// Parses `ThumbData` accepting both `"base64"` (Contracts) and `"bytes"` (research 7.6), matching `Responses.Thumb`.
 pub fn parse_thumb_data(d: &Value) -> Result<c::ThumbData, ()> {
     let obj = d.as_object().ok_or(())?;
     let id = obj

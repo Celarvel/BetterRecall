@@ -23,7 +23,6 @@ fn tool_switches_default_from_the_catalog() {
     m.tools.insert("lock".into(), false);
     assert!(m.tool_on("get_images") && !m.tool_on("lock"));
 
-    // Only plain approval may be bypassed; images, pause and settings always ask.
     for d in MCP_TOOLS {
         let always_asks =
             d.group == "images" || d.name == "pause_capture" || d.name == "change_settings";
@@ -93,7 +92,6 @@ fn bypass_on_needs_a_fresh_unlock_and_off_needs_nothing() {
     assert!(ok, "{err:?}");
     assert!(f.current_settings().mcp.bypass_permissions);
 
-    // Already on: setting it again or turning it off is not gated.
     let (ok, _, _) = f.call(
         &mut ui,
         r#"settings set {"mcp":{"bypassPermissions":false}}"#,

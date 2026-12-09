@@ -44,11 +44,7 @@ use crate::protocol::{WorkerError, WorkerErrors};
 use crate::vectors::VectorMath;
 
 pub const RUN_FAILURES_BEFORE_REPLAN: usize = 2;
-/// An OCR request waits this long for a PaddleOCR load hello started when Windows OCR cannot
-/// stand in, then answers `Model loading: ocr.` (below the agent's 30 s OCR timeout, so the agent
-/// sees why).
 pub const OCR_LOAD_WAIT: Duration = Duration::from_secs(20);
-/// After a failed background Whisper load, how long requests get its error before another try.
 const WHISPER_RETRY_AFTER: Duration = Duration::from_secs(60);
 const EMBEDDER_LOADING: &str = "embedder";
 const NSFW_LOADING: &str = "nsfw gate";
@@ -72,14 +68,11 @@ struct TokenRow {
     row: TokenBench,
 }
 
-/// Models hello leaves loading after it answers (0.4.4), in this order: PaddleOCR, the embedder,
-/// the NSFW gate. A flag stays set until its load finished or failed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Preload {
     pub ocr: bool,
     pub embedder: bool,
     pub nsfw: bool,
-    /// 0.4.4-beta.hotfix1: Whisper loads on its own thread once speech arrives.
     pub whisper: bool,
 }
 
@@ -117,19 +110,12 @@ impl PreloadStep {
     }
 }
 
-/// Which engine reads an OCR request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OcrRoute {
-    /// `ocr.engine` is `windows`.
     Windows,
-    /// 0.4.4: a power-limited laptop on battery (or `npuElseWindowsOcr` without an NPU): Windows
-    /// OCR reads instead of PaddleOCR.
     WindowsForPower,
-    /// PaddleOCR is still loading after hello: Windows OCR reads meanwhile.
     WindowsStandIn,
-    /// PaddleOCR: loaded, or loaded now on this request (as before 0.4.4).
     Paddle,
-    /// PaddleOCR is still loading and Windows OCR has no language pack here: wait for it.
     WaitForPaddle,
 }
 
@@ -148,46 +134,32 @@ struct RealState {
     nsfw_head: Option<NsfwHead>,
     vad: Option<SileroVad>,
     whisper: Option<WhisperGenAi>,
-    /// Device the loaded Whisper runs on, for run-failure failover (S5-4).
     whisper_device: Option<DeviceInfo>,
-    /// 0.4.6 M3: loaded Whisper variant (`large-v3-turbo`, `small`, `base`).
     whisper_model: Option<WhisperModel>,
-    /// When a background Whisper load last failed and why: requests in the next minute get that
-    /// error instead of starting another load.
     whisper_failed: Option<(Instant, String)>,
     ocr: Option<PaddleOcr>,
     win_ocr: Option<WindowsOcr>,
     ner: Option<PiiNer>,
-    /// False in the test seam: NSFW/OCR/NER candidates see only injected backends (no DirectML adapter).
     probe_dml: bool,
     failed_devices: HashSet<String>,
     run_failures: HashMap<String, usize>,
-    /// Model unloaded by a run-time failure (sweep 4 A-M3).
     replan_model: Option<String>,
-    /// Loads hello started and that have not finished yet.
     preload: Preload,
     preload_started: bool,
     preload_trimmed: bool,
-    /// Windows OCR has no language pack for the OCR languages: it cannot stand in for PaddleOCR.
     win_ocr_missing: bool,
-    /// 0.4.5: an OCR language Windows OCR cannot read but PaddleOCR can (Vietnamese): the
-    /// laptop mode then keeps PaddleOCR. `None` until first asked.
     win_ocr_lacks: Option<bool>,
     stand_in_logged: bool,
-    /// `inference.laptopMode` and the power state (0.4.4).
     power: Arc<PowerWatch>,
     paddle_deferred: bool,
     paddle_npu_failed: bool,
     failed_replaces_main: HashSet<(String, String)>,
-    /// 0.4.6 M6: LRU model budget and idle-unload tracker (`inference.residencyEnabled`).
     residency: Residency,
     ocr_loaded_model: Option<OcrModel>,
     ocr_fallback_logged: Option<(OcrModel, OcrModel)>,
     last_ocr_err: Option<String>,
 }
 
-/// Picks OCR recognisers in reading order; when `allow_replaces_main` is false, `replacesMain`
-/// entries are excluded so `main` (`rec[0]`) is selected as fallback.
 fn pick_ocr_recs(
     spec: &OcrSpec,
     present: &[OcrRecSpec],
@@ -206,8 +178,6 @@ fn pick_ocr_recs(
     if !main_present && !all.iter().any(|r| r.replaces_main) {
         return Vec::new();
     }
-    // Keep main first so pick_recognisers drops it (not a script) for `replacesMain`;
-    // with main's files absent its entry still stands there to be dropped.
     if let Some(main) = spec.rec.first() {
         match all.iter().position(|r| r.name == main.name) {
             Some(i) => {
@@ -220,8 +190,6 @@ fn pick_ocr_recs(
     OcrMath::pick_recognisers(&all, codes)
 }
 
-/// 0.4.5-beta.part2: the OCR precision class of a device (the CPU, OpenVINO's NPU or iGPU, or a
-/// graphics card through DirectML).
 fn ocr_device_class(d: &DeviceInfo) -> OcrDeviceClass {
     match d.kind {
         DeviceKind::Cpu => OcrDeviceClass::Cpu,
@@ -230,11 +198,6 @@ fn ocr_device_class(d: &DeviceInfo) -> OcrDeviceClass {
     }
 }
 
-/// Real models. Hello answers at once and leaves PaddleOCR, then the embedder, then the NSFW gate
-/// loading on a background thread (0.4.4: a real user's iGPU compiles took longer than the
-/// agent's 10-minute hello timeout, so OCR never came up). Each load runs on a scratch copy of
-/// the state, off the engine lock, and is installed when done, so requests are never blocked
-/// behind it. Anything not preloaded loads lazily on first use.
 struct IdleTracker {
     started: Instant,
     last_activity_ms: AtomicU64,
@@ -287,12 +250,9 @@ impl Drop for RequestGuard<'_> {
 
 pub struct RealEngine {
     state: Arc<Mutex<RealState>>,
-    /// Signalled whenever a preload step finishes.
     loaded: Arc<Condvar>,
     ner_gate: Mutex<NerGate>,
-    /// Tracks active requests and last activity for idle working-set trim.
     idle: Arc<IdleTracker>,
-    /// Preload on a background thread (the worker); off, hello loads before it answers (tests).
     background: bool,
 }
 
@@ -313,8 +273,6 @@ impl RealEngine {
         engine
     }
 
-    /// Test seam: inject backends (`main` and `cpu`), disabling live DXGI/DirectML probing. Hello
-    /// loads before it answers unless [`Self::with_background_preload`] is called.
     pub fn with_backends(
         settings: WorkerSettings,
         home: PathBuf,
@@ -328,14 +286,11 @@ impl RealEngine {
         )
     }
 
-    /// Test seam: hello leaves the models loading on a background thread, as in the worker.
     pub fn with_background_preload(mut self) -> Self {
         self.background = true;
         self
     }
 
-    /// Test seam: a fixed power state for `inference.laptopMode` (default: not a power-limited
-    /// laptop).
     pub fn with_power(self, state: PowerState) -> Self {
         {
             let mut st = self.state.lock().expect("real engine lock");
@@ -345,7 +300,6 @@ impl RealEngine {
         self
     }
 
-    /// Test seam: the power state from a custom source (re-read on every use).
     pub fn with_power_watch(self, watch: PowerWatch) -> Self {
         self.state.lock().expect("real engine lock").power = Arc::new(watch);
         self
@@ -443,12 +397,10 @@ impl RealEngine {
         e.session_keys().iter().any(|k| k.contains("vision"))
     }
 
-    /// Loads hello started that are still running (for tests).
     pub fn preload(&self) -> Preload {
         self.state.lock().expect("real engine lock").preload
     }
 
-    /// Waits up to `timeout` for the loads hello started; true when none is left (for tests).
     pub fn wait_preloaded(&self, timeout: Duration) -> bool {
         let st = self.state.lock().expect("real engine lock");
         let (st, _) = self
@@ -458,9 +410,6 @@ impl RealEngine {
         !st.preload.pending()
     }
 
-    /// Which engine reads an OCR request: `engine_setting` is `ocr.engine`, `windows_ocr` is
-    /// `Some(true)` when Windows OCR is loaded, `Some(false)` when it has no language pack here,
-    /// `None` when not tried yet. Pure.
     pub fn ocr_route(
         engine_setting: &str,
         paddle_ready: bool,
@@ -470,9 +419,6 @@ impl RealEngine {
         Self::ocr_route_for_power(engine_setting, false, paddle_ready, paddle_loading, windows_ocr)
     }
 
-    /// [`Self::ocr_route`] with `prefer_windows`: the laptop mode wants Windows OCR now. Windows
-    /// OCR without a language pack here (`windows_ocr` `Some(false)`) leaves PaddleOCR reading.
-    /// Pure.
     pub fn ocr_route_for_power(
         engine_setting: &str,
         prefer_windows: bool,
@@ -493,8 +439,6 @@ impl RealEngine {
         }
     }
 
-    /// 0.4.5: the first of `codes` Windows OCR cannot read (`supports`) whose base language a
-    /// PaddleOCR recogniser lists in `paddle`. Pure apart from `supports`.
     pub fn windows_lacks_language(
         codes: &[String],
         paddle: &[String],
@@ -509,14 +453,10 @@ impl RealEngine {
             .cloned()
     }
 
-    /// Device setting for `PiiNer`: CPU by default (runs on every OCR frame when any redaction
-    /// category is on, and must stay off the Intel iGPU during GPU yield), or an explicit
-    /// `igpu`/`gpu` choice on `ocr.device` when `inference.device` is not pinning models off GPU.
     pub fn ner_device_setting(ocr_device: &str, inference_device: &str) -> &'static str {
         br_contracts::ner_models::device_setting(ocr_device, inference_device)
     }
 
-    /// Snapshot of accelerators marked failed in this process (for tests).
     pub fn failed_devices(&self) -> Vec<String> {
         self.state
             .lock()
@@ -527,7 +467,6 @@ impl RealEngine {
             .collect()
     }
 
-    /// Snapshot of compiled embedder session keys (for C13 budget drop test).
     pub fn embedder_session_keys(&self) -> Vec<String> {
         self.state
             .lock()
@@ -538,7 +477,6 @@ impl RealEngine {
             .unwrap_or_default()
     }
 
-    /// Deterministic 1280x720 test frame: gradients, a grid and blocks, like a busy desktop.
     pub fn bench_image() -> RgbImage {
         const W: i32 = 1280;
         const H: i32 = 720;
@@ -769,10 +707,6 @@ impl RealState {
             .extend(o.failed_replaces_main.drain());
     }
 
-    /// What hello leaves loading, in order: PaddleOCR (what keyframes wait for), the embedder,
-    /// the NSFW gate.
-    /// `windows_reads`: Windows OCR reads for power now, so PaddleOCR is not loaded yet;
-    /// `image_models_off`: the laptop mode keeps the NSFW gate off this PC (no NPU).
     fn preload_plan(
         &mut self,
         missing: &[String],
@@ -788,7 +722,6 @@ impl RealState {
         {
             steps.push(PreloadStep::Ocr);
         }
-        // No embedder installed: requests answer "Model not installed" at once, as before.
         if self.embedder.is_none()
             && (ModelCatalog::load_embedder_for(&self.s.model_dir, self.s.lite_edition).is_some()
                 || ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP).is_some())
@@ -807,9 +740,6 @@ impl RealState {
         steps
     }
 
-    /// Model id, revision, optional textRevision and execution provider the embedder will have,
-    /// while it still loads: the cached device choice, else the only installed embedder. `None`
-    /// when that is not known (no device cache and both embedders installed, or none).
     fn effective_text_only(&mut self) -> bool {
         self.s.lite_edition
             || self.image_models_off()
@@ -817,11 +747,9 @@ impl RealState {
                 && ModelCatalog::load_embedder_for(&self.s.model_dir, true).is_some())
     }
 
-    /// 0.4.6 X3a: resolves `(primary, fallback, fell_back_to_auto)` from `inference.embeddingModel`.
     fn resolve_models(&self) -> (Option<ModelManifest>, Option<ModelManifest>, bool) {
         let auto_pair = |dir: &Path, lite: bool| {
             let primary = ModelCatalog::load_embedder_for(dir, lite);
-            // A text-only primary (Lite) never falls back to SigLIP 2: that would be another space.
             let fallback = if primary.as_ref().is_some_and(ModelManifest::is_text_only) {
                 None
             } else {
@@ -914,14 +842,12 @@ impl RealState {
         }
     }
 
-    /// The main backend has an NPU.
     fn has_npu(&mut self) -> bool {
         self.main_backend()
             .map(|b| b.devices().iter().any(|d| d.kind == DeviceKind::Npu))
             .unwrap_or(false)
     }
 
-    /// `inference.device` after the laptop mode (an explicit device or runtime wins).
     fn embedder_setting(&mut self) -> String {
         if self.s.runtime != "auto" {
             return self.s.device.clone();
@@ -931,8 +857,6 @@ impl RealState {
         plan.embedder_device(&self.s.device, npu).to_string()
     }
 
-    /// The laptop mode keeps image embedding and the NSFW gate off this PC (`npuElseWindowsOcr`
-    /// without an NPU): screens are embedded by their text.
     fn image_models_off(&mut self) -> bool {
         self.power.plan().image_models_npu_only && !self.has_npu()
     }
@@ -946,8 +870,6 @@ impl RealState {
         wants && !self.windows_ocr_lacks_language()
     }
 
-    /// 0.4.5: true when an OCR language has no Windows OCR pack here but a PaddleOCR
-    /// recogniser reads it; asked once per settings.
     fn windows_ocr_lacks_language(&mut self) -> bool {
         if let Some(v) = self.win_ocr_lacks {
             return v;
@@ -1015,34 +937,24 @@ impl RealState {
         Ok(main)
     }
 
-    /// Backend an embedder runs on. The text-only (Lite) graph is int8 ONNX: on the CPU it always runs on
-    /// ONNX Runtime, even where OpenVINO is the main backend.
     fn embedder_backend(
         &mut self,
         d: &DeviceInfo,
         text_only: bool,
         precision: Option<&str>,
     ) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
-        // The int8 embedding graphs use ONNX Runtime's dynamic quantization (MatMulInteger):
-        // OpenVINO runs them with wrong results (text cosine 0.83 on CPU, about 0 on the NPU vs
-        // ONNX Runtime), so on the CPU they always go through ONNX Runtime.
         if (text_only || precision == Some("int8")) && d.kind == DeviceKind::Cpu {
             return self.cpu_ort_backend();
         }
         self.backend_for(d)
     }
 
-    /// int8 embedding graphs run on the CPU (ONNX Runtime) and on ONNX Runtime devices only,
-    /// never through OpenVINO on a GPU or NPU (see `embedder_backend`).
     fn precision_allowed_on(&mut self, d: &DeviceInfo, precision: &str) -> bool {
         precision != "int8"
             || d.kind == DeviceKind::Cpu
             || self.backend_for(d).is_ok_and(|b| b.is_onnx_backend())
     }
 
-    /// Devices for the text-only (Lite) embedder, in benchmark order: a DirectML card when
-    /// `inference.device` is `gpu` and one resolves, then the ONNX Runtime CPU. `auto` and `npu` use the
-    /// CPU: the int8 graph has dynamic shapes and no OpenVINO IR, and Lite PCs are expected to lack an NPU.
     fn text_only_devices(
         &mut self,
         gpu: Option<&DeviceInfo>,
@@ -1152,7 +1064,6 @@ impl RealState {
 
     fn missing(&self) -> Vec<String> {
         let mut m = Vec::new();
-        // Lite: text embedder + OCR + nsfw-filter (when enabled); image/audio/NER models stay excluded.
         if ModelCatalog::text_only_for(&self.s.model_dir, self.s.lite_edition) {
             if ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR).is_none() {
                 m.push(ModelCatalog::OCR.to_string());
@@ -1185,8 +1096,6 @@ impl RealState {
         if ModelCatalog::load(&self.s.model_dir, ModelCatalog::NER).is_none() {
             m.push(ModelCatalog::NER.to_string());
         }
-        // 0.4.6 X3a: an explicit embedding family not installed still allows fallback, and is
-        // surfaced in `hello.missing`.
         let req_missing = match self.s.embedding_model.as_str() {
             "betterrecall"
                 if ModelCatalog::load(&self.s.model_dir, ModelCatalog::EMBEDDING_GEMMA).is_none() =>
@@ -1259,8 +1168,6 @@ impl RealState {
         Ok((primary, fallback, key))
     }
 
-    /// hf2: builds and loads the bench winner once, after the choice (the bench keeps no
-    /// compiled candidate). The compile cache the bench filled makes this a cache hit.
     fn load_chosen_embedder(
         &mut self,
         c: &BenchOutcome,
@@ -1493,10 +1400,6 @@ impl RealState {
             .collect()
     }
 
-    /// 0.4.5 `benchThreads`: on a CPU without efficiency cores, times CPU embedding (image, or
-    /// text for a text-only model) with the embedder in use at each
-    /// [`CpuThreadsBench::candidates`] count, stores [`CpuThreadsBench::recommend`]'s pick for the
-    /// next worker start and, under Auto, uses it for sessions created from now on.
     fn bench_threads(&mut self) -> Result<Option<CpuThreadsBench>, WorkerError> {
         let cpu = *CpuTopology::current();
         if cpu.hybrid() {
@@ -1525,8 +1428,6 @@ impl RealState {
             .as_ref()
             .and_then(|c| c.precision.clone())
             .or_else(|| m.available_precisions().into_iter().next());
-        // As `embedder_backend` picks for the CPU: ONNX Runtime for a text-only or int8 graph,
-        // else main.
         let backend = if text_only || precision.as_deref() == Some("int8") {
             self.cpu_ort_backend()?
         } else {
@@ -1545,7 +1446,6 @@ impl RealState {
         let mut runs: Vec<(usize, f64)> = Vec::new();
         for n in counts {
             CpuTopology::set_session_threads(n);
-            // No compile cache: a cached CPU blob may keep the thread count it was compiled with.
             let timed = (|| -> Result<f64, WorkerError> {
                 let mut e = Embedder::with_precision(
                     Arc::clone(&backend),
@@ -1625,7 +1525,6 @@ impl RealState {
                 m.name.clone()
             });
         let cache_path = DataPaths::device_cache(&self.home);
-        // inference.gpuAdapter is resolved against today's adapters (a DXGI index can move when cards change).
         let gpu = if self.s.device == "gpu" {
             self.resolve_gpu()
         } else {
@@ -1739,8 +1638,6 @@ impl RealState {
         let base_allowed = if text_only {
             self.text_only_devices(gpu.as_ref())?
         } else {
-            // 0.4.6 X3b: explicit runtime narrows the device pool before DevicePolicy runs;
-            // unavailable pair logs a warning and falls back to Auto.
             let mut pool = main_devices.clone();
             if matches!(self.s.runtime.as_str(), "directml" | "ort") {
                 for g in &all_gpus {
@@ -1791,15 +1688,12 @@ impl RealState {
         }
         let allowed_keys: HashSet<(String, String)> =
             allowed.iter().map(|d| (d.id.clone(), d.ep.clone())).collect();
-        // hf2: keep no compiled candidate during the bench (one device x precision at a time);
-        // the winner is loaded once after the choice. Keeping all of them peaked at 6.8 GB.
         let keep_none: HashSet<String> = HashSet::new();
         let mut measured = if force && !text_only && !setup {
             DevicePolicy::bench_devices(&allowed, &all_gpus)
         } else {
             allowed.clone()
         };
-        // 0.4.6 X3b: on OpenVINO PCs, bench includes an ONNX Runtime CPU row for the picker.
         if force
             && !text_only
             && main_is_ov
@@ -1845,7 +1739,6 @@ impl RealState {
                     && o.ok
                     && allowed_keys.contains(&(o.device.id.clone(), o.device.ep.clone()))
             });
-        // 0.4.3: SigLIP 2 is only downloaded where EmbeddingGemma 2 fails on an Intel NPU (auto family).
         if fallback.is_none()
             && self.s.embedding_model == "auto"
             && npu_primary_failed
@@ -1912,7 +1805,6 @@ impl RealState {
         {
             chosen_embedder = self.load_chosen_embedder(c, primary.as_ref(), fallback.as_ref(), &key);
         }
-        // Dispose non-chosen compiled embedders before optional budget sweep so NPU memory stays free.
         drop(keep);
         crate::memory::log_step("drop_bench_embedders");
 
@@ -1936,9 +1828,6 @@ impl RealState {
                 .iter()
                 .find_map(|o| o.error.clone())
                 .unwrap_or_else(|| "no device passed".to_string());
-            // Sweep 13 N5: every device failed only because this PC left the graphs out: the model
-            // is not installed here (the agent waits and the banner offers the download), not a
-            // device failure (the agent would fail the capture after five tries).
             if !outcomes.is_empty()
                 && outcomes.iter().all(|o| {
                     o.error
@@ -1979,7 +1868,6 @@ impl RealState {
                 self.failed_devices.remove(tid);
             }
         }
-        // SF6: persist when forced, no failed devices remain, or the replan switched embedding model.
         let model_switched = !force
             && self
                 .replan_model
@@ -2041,7 +1929,6 @@ impl RealState {
             .filter(|o| allowed_keys.contains(&(o.device.id.clone(), o.device.ep.clone())))
             .cloned()
             .collect();
-        // A replan after a run-time failure keeps the model it unloaded when that model passes somewhere (A-M3).
         if let Some(km) = replan_keep
             && candidates.iter().any(|o| o.ok && o.model == km)
         {
@@ -2113,7 +2000,6 @@ impl RealState {
         let cpu = devices.iter().find(|d| d.kind == DeviceKind::Cpu).cloned();
 
         if m.has_precisions() {
-            // Compute the fp16 CPU reference once per manifest hash (or reuse the cached one).
             if fp16_cpu_ref
                 .as_ref()
                 .is_none_or(|r| r.model_hash != m.hash)
@@ -2155,13 +2041,11 @@ impl RealState {
 
             let pref = self.s.embedding_precision.clone();
             let forced = matches!(pref.as_str(), "fp16" | "int8");
-            // Precisions to measure in order: forced first (then fallback), or all available for auto.
             let mut try_precisions: Vec<String> = if forced {
                 let mut v = Vec::new();
                 if m.precision_present(&pref) {
                     v.push(pref.clone());
                 } else {
-                    // Report missing forced precision files so the agent can offer/fetch them.
                     let missing_files: Vec<String> = m
                         .text
                         .iter()
@@ -2213,7 +2097,6 @@ impl RealState {
                     );
                     let passed = o.ok;
                     dev_outcomes.push(o);
-                    // When forced precision passes on this device, no need to measure the fallback.
                     if forced && prec == &pref && passed {
                         break;
                     }
@@ -2389,11 +2272,9 @@ impl RealState {
             } else {
                 3
             };
-            // Text-only (Lite): the device is picked on text embedding alone.
             let (img, img_ms) = if text_only {
                 (Vec::new(), 0.0)
             } else if is_multi_prec && target_tokens != 140 {
-                // Self-test at fixed 140 tokens, latency at configured budget.
                 let (_, ms) = time_fn(|| e.embed_image(image, None), runs)?;
                 let self_img = e.embed_image(image, Some(140))?;
                 (self_img, ms)
@@ -2415,8 +2296,6 @@ impl RealState {
                 *ref_txt = Some(txt);
                 1.0
             } else if is_multi_prec {
-                // Compare against the cached/computed fp16 CPU reference when present; if fp16 was
-                // pruned on this PC and no ref is cached, finiteness alone gates acceptance.
                 match (ref_img.as_deref(), ref_txt.as_deref()) {
                     (ri, Some(rt)) => {
                         let c1 = if text_only {
@@ -2667,16 +2546,10 @@ impl RealState {
         }
 
         let mut order = self.without_failed(&NsfwDevicePlan::order(setting, &available));
-        // 0.4.4 laptop mode, for `auto` only (an explicit device wins): no GPU when the plan rules
-        // it out (on these laptops every GPU is integrated), and the NSFW gate or PaddleOCR only
-        // on the NPU when the mode asks for that.
         if setting == "auto" {
             let plan = self.power.plan();
             let npu_only = match tag {
-                // 0.4.6 X-Q6: the CNN falls back to CPU int8 on laptop mode without an NPU.
                 "nsfw" => false,
-                // 0.4.5 sweep: Paddle reads for a language Windows OCR lacks, so it may not be
-                // held to an NPU this PC may not have.
                 "ocr" => plan.paddle_npu_only && !self.windows_ocr_lacks_language(),
                 _ => false,
             };
@@ -3109,7 +2982,6 @@ impl RealState {
                     last = Some(msg);
                 }
                 Err(e) => {
-                    // C14: non-device/config failures abort immediately so hello stays isolated.
                     return Err((e, npu_failed));
                 }
             }
@@ -3176,8 +3048,6 @@ impl RealState {
             crate::models::needs::need(&m, &[spec.tokenizer.as_str()]);
             return Err(WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()));
         }
-        // 0.4.5-beta.part3.hf1: `inference.nerPrecision` int8 runs on the CPU; full never
-        // uses the CPU INT8 file.
         let setting = br_contracts::ner_models::device_setting_for(
             &self.s.ocr_device,
             &self.s.device,
@@ -3277,8 +3147,6 @@ impl RealState {
                     self.run_failures.remove("ner");
                     return Ok(ents);
                 }
-                // S5-2: NerGate backs off for minutes on every error, so a device failure on an
-                // accelerator replans at once and retries on the next device (CPU last) in this call.
                 Err(e @ WorkerError::DeviceFailed(_)) if attempt == 0 && dev.kind != DeviceKind::Cpu => {
                     self.run_failures.insert("ner".to_string(), RUN_FAILURES_BEFORE_REPLAN - 1);
                     let _ = self.record_failure("ner", e, &[dev]);
@@ -3329,8 +3197,6 @@ impl RealState {
         };
         let devices = self.without_failed(&DevicePolicy::whisper_allowed(&self.s.device, &ov_devs));
         let cache_root = DataPaths::compiled_cache(&self.home);
-        // 0.4.4-beta.hotfix1: a real user's first Whisper compile on the NPU ran over 26 minutes
-        // under EcoQoS and background priority; compiles run at full speed like the others.
         let _fast = FullSpeed::begin("whisper load");
         let mut last: Option<WorkerError> = None;
         for dev in devices {
@@ -3423,8 +3289,6 @@ impl RealState {
 }
 
 impl RealEngine {
-    /// Runs `steps` on a background preload thread (their flags are already set); loads them here
-    /// when no thread can be started.
     fn spawn_preload(&self, steps: Vec<PreloadStep>) {
         let state = Arc::clone(&self.state);
         let loaded = Arc::clone(&self.loaded);
@@ -3457,8 +3321,6 @@ impl IWorkerEngine for RealEngine {
             Vec::new()
         } else {
             st.preload_started = true;
-            // 0.4.4 laptop mode: Windows OCR reads for power when it has a language pack here;
-            // PaddleOCR then waits until it is wanted again.
             let windows_reads = st.ocr_prefers_windows() && {
                 match st.ensure_windows_ocr() {
                     Ok(()) => true,
@@ -3479,7 +3341,6 @@ impl IWorkerEngine for RealEngine {
         for &step in &steps {
             st.preload.set(step, true);
         }
-        // Windows OCR loads in well under a second: before the answer, as before.
         if st.s.ocr_enabled
             && st.s.ocr_engine == "windows"
             && let Err(e) = st.ensure_windows_ocr()
@@ -3517,9 +3378,6 @@ impl IWorkerEngine for RealEngine {
                     .map(str::to_string)
             };
         } else if st.preload.embedder {
-            // Still loading: no device is claimed ("none" shows as "Not loaded"); the first reply
-            // after the load names it. Model and revision are said when they are already certain,
-            // so the agent can accept the embedding space.
             device = "none".to_string();
             if let Some((m, r, tr, e)) = st.expected_embedder() {
                 model = m;
@@ -3551,13 +3409,9 @@ impl IWorkerEngine for RealEngine {
                 .as_ref()
                 .map(|o| format!("onnx {}", NsfwDevicePlan::label(&o.device)))
         };
-        // 0.4.4: `npuElseWindowsOcr` without an NPU: the agent embeds screens by their text.
-        // 0.4.6 S8 / X3a: Lite or `embeddingModel: "text"` runs no image model.
         let image_embedding = (st.effective_text_only()
             || st.embedder.as_ref().is_some_and(|e| !e.has_vision()))
         .then_some(false);
-        // 0.4.5: primary ONNX OCR recogniser identity; absent when OCR is off, Windows OCR is
-        // active, or OCR models are missing.
         let ocr_model = if !st.s.ocr_enabled
             || st.s.ocr_engine == "windows"
             || (st.ocr.is_none() && st.paddle_deferred)
@@ -3613,7 +3467,6 @@ impl IWorkerEngine for RealEngine {
     ) -> Result<ImageEmbedding, WorkerError> {
         let _req = self.idle.begin_request();
         let mut st = self.state.lock().expect("real engine lock");
-        // Lite or `embeddingModel: "text"` has no image model: refuse before the NSFW gate loads.
         let text_only = match st.embedder.as_ref() {
             Some(e) => !e.has_vision(),
             None => st.effective_text_only(),
@@ -3621,14 +3474,11 @@ impl IWorkerEngine for RealEngine {
         if text_only {
             return Err(Embedder::no_image_model());
         }
-        // 0.4.4 `npuElseWindowsOcr` without an NPU: no image model runs here. Hello told the agent
-        // (`imageEmbedding` false); "Model not installed" makes a stray request wait, not fail.
         if st.image_models_off() {
             return Err(WorkerError::ModelNotInstalled(
                 "image embedder (laptop mode: NPU only)".to_string(),
             ));
         }
-        // 0.4.4: the agent retries a model still loading after hello without counting a failure.
         if st.preload.embedder {
             return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
         }
@@ -3880,7 +3730,6 @@ impl IWorkerEngine for RealEngine {
         let segs = run_usage("vad", ModelCatalog::VAD, "CPU", || {
             st.vad.as_ref().expect("vad").segments(pcm_16k_mono)
         })?;
-        // 0.4.6 A2: under a second of VAD speech is not worth a Whisper run.
         let speech_ms = SileroVad::speech_ms(&segs);
         if !SileroVad::whisper_needed(speech_ms) {
             return Ok(TranscribeResult {
@@ -3897,8 +3746,6 @@ impl IWorkerEngine for RealEngine {
             });
         }
         if st.whisper.is_none() && self.background {
-            // 0.4.4-beta.hotfix1: the load runs off the request line. Loaded here, it held every
-            // OCR read behind it until the agent gave up on them (real user, 0.4.4-beta).
             if !ModelCatalog::whisper_present(&st.s.model_dir) {
                 return Err(WorkerError::ModelNotInstalled(
                     ModelCatalog::WHISPER.to_string(),
@@ -3932,8 +3779,6 @@ impl IWorkerEngine for RealEngine {
                 .expect("whisper")
                 .transcribe(pcm_16k_mono, language, started)
         });
-        // S5-4: count runtime device failures like the other components, so a failing NPU/GPU
-        // Whisper is unloaded and the next request picks another device.
         match res {
             Ok(mut r) => {
                 st.run_failures.remove("whisper");
@@ -3957,7 +3802,6 @@ impl IWorkerEngine for RealEngine {
         mut on_partial: Option<&mut dyn FnMut(&BenchResult)>,
     ) -> Result<BenchResult, WorkerError> {
         let st = self.state.lock().expect("real engine lock");
-        // The user's bench replaces the embedder: let the one hello started finish first.
         let mut st = self
             .loaded
             .wait_while(st, |st| st.preload.embedder)
@@ -3965,7 +3809,6 @@ impl IWorkerEngine for RealEngine {
         st.embedder = None;
         st.choice = None;
         crate::memory::log_step("drop_embedder_for_bench");
-        // User's bench chooses afresh; its reply tells the agent the model it chose.
         st.replan_model = None;
         let mut res = st.select_device_with_options(true, setup, &mut |r| {
             if let Some(cb) = on_partial.as_deref_mut() {
@@ -3980,8 +3823,6 @@ impl IWorkerEngine for RealEngine {
 
     fn bench_threads(&self) -> Result<Option<CpuThreadsBench>, WorkerError> {
         let st = self.state.lock().expect("real engine lock");
-        // 0.4.5 sweep: every preload builds sessions with the process thread count the bench
-        // changes; wait for all of them (at most a few minutes), else skip the bench.
         let (mut st, waited) = self
             .loaded
             .wait_timeout_while(st, Duration::from_secs(300), |st| st.preload.pending())
@@ -4009,7 +3850,6 @@ impl IWorkerEngine for RealEngine {
         let started = Instant::now();
         let (lines, engine) = {
             let mut st = self.state.lock().expect("real engine lock");
-            // E5/E2: the decoded pixels are zeroized on every path, early `?` returns included.
             let guard = crate::ZeroOnDrop::new(ImagePipeline::decode(image)?);
             let rgb = &*guard;
             let wait_until = Instant::now() + OCR_LOAD_WAIT;
@@ -4036,8 +3876,6 @@ impl IWorkerEngine for RealEngine {
                             continue;
                         }
                     }
-                    // Back on AC after hello deferred PaddleOCR: load it in the background and
-                    // let Windows OCR stand in meanwhile.
                     OcrRoute::Paddle
                         if st.paddle_deferred
                             && st.ocr.is_none()
@@ -4132,8 +3970,6 @@ impl IWorkerEngine for RealEngine {
     }
 }
 
-/// Runs the preload steps in order. Every step's flag is cleared at the end, even after a panic,
-/// so no request waits for a load that will never finish.
 fn preload_run(
     state: &Mutex<RealState>,
     loaded: &Condvar,
@@ -4148,7 +3984,6 @@ fn preload_run(
     if res.is_err() {
         Log::error("preload thread panicked");
     }
-    // Only this run's flags: another run (PaddleOCR wanted again on AC) may still be loading.
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     for &step in steps {
         st.preload.set(step, false);
@@ -4164,7 +3999,6 @@ fn preload_run(
     }
 }
 
-/// One load on a scratch copy of the state, off the engine lock, then installed.
 fn preload_step(state: &Mutex<RealState>, loaded: &Condvar, step: PreloadStep) {
     let started = Instant::now();
     let mut scratch = state.lock().expect("real engine lock").scratch();

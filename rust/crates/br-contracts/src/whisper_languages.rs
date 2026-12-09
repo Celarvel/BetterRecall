@@ -4,8 +4,6 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-/// `audio.language` values Whisper has a language token for (`<|xx|>`, the `lang_to_id` table of
-/// the multilingual models, large-v3 included).
 pub struct WhisperLanguages;
 
 impl WhisperLanguages {
@@ -19,7 +17,6 @@ impl WhisperLanguages {
         "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su", "yue",
     ];
 
-    /// `"auto"` or a code in `ALL_CODES` (lower case, as stored).
     pub fn is_valid(value: &str) -> bool {
         static SET: LazyLock<HashSet<&'static str>> =
             LazyLock::new(|| WhisperLanguages::ALL_CODES.into_iter().collect());

@@ -130,13 +130,10 @@ impl Governance {
         }
     }
 
-    /// 0.4.4 laptop mode: with `defer_images` (on battery) image embedding waits until the user
-    /// has been idle for [`Self::IDLE_DRAIN_MS`]. Pure.
     pub fn defer_image_embedding(defer_images: bool, user_idle_ms: i64) -> bool {
         defer_images && user_idle_ms < Self::IDLE_DRAIN_MS
     }
 
-    /// Keyframes pause in fullscreen D3D and presentation mode when `capture.pauseOnFullscreen`.
     pub fn pause_keyframes(n: UserNotificationState, c: &CaptureSettings) -> bool {
         c.pause_on_fullscreen
             && matches!(
@@ -202,7 +199,6 @@ impl Governance {
     }
 }
 
-/// Samples system load for governance. Not thread-safe; one owner (or wrap in `Mutex`).
 pub struct SystemProbe {
     last_idle: u64,
     last_total: u64,
@@ -262,7 +258,6 @@ impl SystemProbe {
         }
     }
 
-    /// Highest 3D/compute engine utilisation on the iGPU from PDH GPU Engine counters.
     pub fn igpu_percent(&mut self) -> Option<f64> {
         let luid = self.igpu_luid.as_deref()?;
         if self.pdh_failed {
@@ -288,7 +283,7 @@ impl SystemProbe {
             unsafe {
                 let _ = PdhCollectQueryData(q);
             }
-            return None; // rate counter needs two samples
+            return None;
         }
         if unsafe { PdhCollectQueryData(self.pdh_query) } != 0 {
             return None;
@@ -307,7 +302,6 @@ impl SystemProbe {
         if rc != PDH_MORE_DATA || size == 0 {
             return None;
         }
-        // Sweep 8 S2-13 (recheck): u64 storage keeps the item array (pointers) aligned.
         let mut buf = vec![0u64; (size as usize).div_ceil(8)];
         let rc = unsafe {
             PdhGetFormattedCounterArrayW(
@@ -353,8 +347,6 @@ impl SystemProbe {
                 Some(e) => name[e..].to_string(),
                 None => name,
             };
-            // Sweep 8 S2-13 (recheck): only valid or new data (PDH_CSTATUS_VALID_DATA = 0,
-            // PDH_CSTATUS_NEW_DATA = 1); other items carry no usable value.
             if item.FmtValue.CStatus > 1 {
                 continue;
             }

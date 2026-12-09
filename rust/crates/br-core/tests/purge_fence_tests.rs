@@ -16,7 +16,6 @@ use common::{FAKE_WEBP, TempStore, audio, screen, vec_info, vec_seeded};
 
 const IMAGE: &[u8] = b"RIFF\x00\x00\x00\x00WEBPVP8 sweep4-image-bytes";
 
-/// Covers range purges ending now, ending in the future, and ending in the past (no fence).
 #[test]
 fn range_purge_ending_now_fences_its_window_only() {
     enum RangeCase {
@@ -119,7 +118,6 @@ fn range_purge_ending_now_fences_its_window_only() {
     }
 }
 
-/// Time fences and app fences (A-M2) refuse before monotonic expiry and admit once `FENCE_LIFETIME_MS` elapses.
 #[test]
 fn fence_expires_by_the_monotonic_clock_after_a_wall_clock_step_back() {
     for is_app in [false, true] {
@@ -185,7 +183,6 @@ fn replay_carry_in_sample_restamped_after_the_fence_is_refused_by_its_grab_time(
     assert!(t.store().add_replay_frame(&frame).is_ok());
 }
 
-/// Regression A-H1.
 #[test]
 fn store_after_purge_all_refuses_captures_stamped_before_it() {
     let mut t = TempStore::new();
@@ -240,7 +237,6 @@ fn store_after_purge_all_refuses_captures_stamped_before_it() {
     );
 }
 
-/// Regression A-M2.
 #[test]
 fn app_purge_refuses_frames_of_that_app_grabbed_before_it() {
     let t = TempStore::new();
@@ -289,7 +285,6 @@ fn app_purge_refuses_frames_of_that_app_grabbed_before_it() {
     );
 }
 
-/// Regression A-M2.
 #[test]
 fn site_purge_refuses_frames_of_that_site_grabbed_before_it() {
     let t = TempStore::new();
@@ -327,7 +322,6 @@ fn site_purge_refuses_frames_of_that_site_grabbed_before_it() {
     assert!(t.store().add_screen_capture(&c3).is_ok());
 }
 
-/// Regression A-L6.
 #[test]
 fn audio_row_overlapping_a_purged_range_is_refused() {
     let t = TempStore::new();
@@ -355,8 +349,6 @@ fn audio_row_overlapping_a_purged_range_is_refused() {
     );
 }
 
-// 0.4.6 A7: audio rows keep the app in front (fg_app) next to the sound source (app).
-
 fn heard(ts: chrono::DateTime<Utc>, source_app: &str, fg_app: &str) -> br_contracts::NewAudioCapture {
     br_contracts::NewAudioCapture {
         fg_app: fg_app.to_string(),
@@ -372,7 +364,6 @@ fn audio_capture_stores_fg_app() {
     let d = t.store().get(&id).expect("get").expect("row");
     assert_eq!("teams", d.app);
     assert_eq!("brave", d.fg_app);
-    // Same app in front as the sound source: not repeated.
     let id = t.store().add_audio_capture(&heard(ts, "teams", "Teams")).expect("add");
     assert_eq!("", t.store().get(&id).expect("get").expect("row").fg_app);
 }

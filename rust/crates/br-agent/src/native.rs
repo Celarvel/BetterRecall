@@ -30,7 +30,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PWSTR;
 
-/// Desktop rectangle in pixels (`Win32.RECT`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rect {
     pub left: i32,
@@ -67,7 +66,6 @@ impl Rect {
     }
 }
 
-/// Sentinel mask rectangle covering the whole canvas (`CaptureService.MaskEverything`).
 pub const MASK_EVERYTHING: Rect = Rect::new(i32::MIN / 4, i32::MIN / 4, i32::MAX / 4, i32::MAX / 4);
 
 pub const WTS_ACTIVE: i32 = 0;
@@ -83,12 +81,10 @@ pub const WTS_SESSION_LOGOFF: i32 = 6;
 pub const WTS_SESSION_LOCK: i32 = 7;
 pub const WTS_SESSION_UNLOCK: i32 = 8;
 
-/// Monotonic milliseconds since boot (`GetTickCount64`, counts sleep).
 pub fn tick_count64() -> i64 {
     unsafe { GetTickCount64() as i64 }
 }
 
-/// Milliseconds of `QueryUnbiasedInterruptTime`: skips sleep/hibernation (`LivenessClock.NowMs`).
 pub fn liveness_now_ms() -> i64 {
     let mut t = 0u64;
     unsafe {
@@ -121,7 +117,6 @@ pub fn filetime_to_u64(ft: FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
 }
 
-/// CPU time (kernel + user) of the current process in milliseconds.
 pub fn process_cpu_ms() -> f64 {
     let mut creation = FILETIME::default();
     let mut exit = FILETIME::default();
@@ -143,7 +138,6 @@ pub fn process_cpu_ms() -> f64 {
     }
 }
 
-/// CPU time (kernel + user) of another process by PID in milliseconds, or `None` if inaccessible.
 pub fn process_cpu_ms_by_pid(pid: u32) -> Option<f64> {
     if pid == 0 {
         return None;
@@ -164,7 +158,6 @@ pub fn process_cpu_ms_by_pid(pid: u32) -> Option<f64> {
     }
 }
 
-/// Working set and private memory of the current process in MiB.
 pub fn process_memory_mb() -> (i64, i64) {
     let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
         cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
@@ -187,33 +180,28 @@ pub fn process_memory_mb() -> (i64, i64) {
     }
 }
 
-/// Current foreground window handle (`GetForegroundWindow`).
 pub fn foreground_window() -> isize {
     unsafe { GetForegroundWindow().0 as isize }
 }
 
-/// Logical processor count (at least 1).
 pub fn logical_processor_count() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
 }
 
-/// Sets the calling thread priority to below-normal (`THREAD_PRIORITY_BELOW_NORMAL`).
 pub fn set_current_thread_below_normal() {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }
 
-/// Sets the calling thread priority to lowest (`THREAD_PRIORITY_LOWEST`).
 pub fn set_current_thread_lowest() {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
     }
 }
 
-/// CPU time (kernel + user) of the calling thread in milliseconds.
 pub fn current_thread_cpu_ms() -> f64 {
     let mut creation = FILETIME::default();
     let mut exit = FILETIME::default();
@@ -235,8 +223,6 @@ pub fn current_thread_cpu_ms() -> f64 {
     }
 }
 
-/// Last user input tick (`LASTINPUTINFO.dwTime`) and milliseconds idle since it, computed from a
-/// single `GetLastInputInfo` + `GetTickCount` read.
 pub fn last_input_and_idle_ms() -> Option<(u32, u32)> {
     let mut info = LASTINPUTINFO {
         cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
@@ -250,12 +236,10 @@ pub fn last_input_and_idle_ms() -> Option<(u32, u32)> {
     }
 }
 
-/// Milliseconds since last user input (`GetLastInputInfo`).
 pub fn idle_milliseconds() -> i64 {
     last_input_and_idle_ms().map_or(0, |(_, idle)| idle as i64)
 }
 
-/// The current session is locked or disconnected right now (`WTSSessionInfoEx`); `None` when unknown.
 pub fn session_locked_now() -> Option<bool> {
     let mut buf = PWSTR::null();
     let mut bytes = 0u32;
@@ -272,8 +256,6 @@ pub fn session_locked_now() -> Option<bool> {
         return None;
     }
     let result = unsafe {
-        // WTSINFOEXW: DWORD Level at 0, then WTSINFOEX_LEVEL1_W union (8-aligned):
-        // SessionId at 8, SessionState at 12, SessionFlags at 16.
         let ptr = buf.0.cast::<u8>();
         if (bytes as usize) < 20 || *(ptr.cast::<i32>()) != 1 {
             None
@@ -289,7 +271,6 @@ pub fn session_locked_now() -> Option<bool> {
     result
 }
 
-/// Pure decision for `session_locked_now`: locked when session flags say lock, or session is not active.
 pub fn session_locked(state: i32, flags: i32) -> Option<bool> {
     if state != WTS_ACTIVE {
         return Some(true);
@@ -370,7 +351,6 @@ pub fn get_process_image_path_and_creation(pid: u32) -> Option<(String, Option<u
     }
 }
 
-/// D1: the process creation time (FILETIME ticks), used with the PID as the path cache key.
 pub fn get_process_creation_time(pid: u32) -> Option<u64> {
     if pid == 0 {
         return None;
@@ -405,7 +385,6 @@ pub fn is_cloaked(hwnd: isize) -> bool {
     hr.is_ok() && cloaked != 0
 }
 
-/// Lists `(pid, exe_file_name)` for all running processes via `CreateToolhelp32Snapshot`.
 pub fn list_processes() -> Vec<(u32, String)> {
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return Vec::new();
@@ -437,7 +416,6 @@ pub fn list_processes() -> Vec<(u32, String)> {
     out
 }
 
-/// Encodes a Rust string as a null-terminated UTF-16 `Vec<u16>`.
 pub fn to_wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }

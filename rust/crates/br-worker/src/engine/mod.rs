@@ -23,7 +23,6 @@ pub enum TextKind {
     Document,
 }
 
-/// Decoded request image before preprocessing. Bytes are the request payload.
 #[derive(Debug, Clone, Copy)]
 pub struct ImageInput<'a> {
     pub format: &'a str,
@@ -33,23 +32,19 @@ pub struct ImageInput<'a> {
     pub bytes: &'a [u8],
 }
 
-/// Vector at the model's native dimension (768). `None` when the NSFW gate dropped the image.
 #[derive(Debug, Clone)]
 pub struct ImageEmbedding {
     pub vector: Option<Vec<f32>>,
     pub dropped: Option<String>,
-    /// 0.4.6 X1e: scores when the NSFW gate ran; `None` otherwise.
     pub nsfw_scores: Option<NsfwScores>,
 }
 
-/// Result of `nsfw_check` (never carries an embedding vector).
 #[derive(Debug, Clone, Copy)]
 pub struct NsfwVerdict {
     pub dropped: bool,
     pub scores: Option<NsfwScores>,
 }
 
-/// Identity of the embedder that served a request (sweep 4 A-M3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmbedderIdentity {
     pub model: String,
@@ -57,7 +52,6 @@ pub struct EmbedderIdentity {
     pub device: String,
 }
 
-/// Inference interface used by `RequestHandler`. Calls are serialized by `WorkerLoop`.
 pub trait IWorkerEngine: Sync {
     fn hello(&self, dim: i32) -> Result<WorkerHello, WorkerError>;
 
@@ -84,8 +78,6 @@ pub trait IWorkerEngine: Sync {
 
     fn bench(&self) -> Result<BenchResult, WorkerError>;
 
-    /// 0.4.6 C7b: Setup benchmark mode — when `setup` is true, measures only the allowed
-    /// devices (skips report-only devices), and invokes `on_partial` after each device outcome.
     fn bench_with_options(
         &self,
         setup: bool,
@@ -99,9 +91,6 @@ pub trait IWorkerEngine: Sync {
         Ok(res)
     }
 
-    /// 0.4.5 `benchThreads`: times CPU embedding at a few thread counts on a CPU without
-    /// efficiency cores and stores Auto's pick. `None` where it does not apply (hybrid CPU, fake
-    /// engine, nothing timed).
     fn bench_threads(&self) -> Result<Option<CpuThreadsBench>, WorkerError> {
         Ok(None)
     }
@@ -123,13 +112,11 @@ pub trait IWorkerEngine: Sync {
         None
     }
 
-    /// True while models hello started are still loading in the background (0.4.4).
     fn loading(&self) -> bool {
         false
     }
 }
 
-/// Factory returning `FakeEngine` when `settings.fake` is true, else `RealEngine`.
 pub struct EngineFactory;
 
 impl EngineFactory {

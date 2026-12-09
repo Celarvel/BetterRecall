@@ -93,7 +93,6 @@ impl McpProcessClient {
         self.write(&msg);
     }
 
-    /// Sends a request without waiting for its reply (see [`Self::recv_reply`]).
     pub fn send_request(&mut self, method: &str, params: Option<Value>) -> i64 {
         self.next_id += 1;
         let id = self.next_id;
@@ -105,9 +104,6 @@ impl McpProcessClient {
         id
     }
 
-    /// Next reply line, or `None` when none came within `timeout`. Panics when the server exited.
-    /// Next reply (a message with an `id`); notifications such as `tools/list_changed`, which the
-    /// relay sends after a server restart (sweep 12 Fc4), are skipped.
     pub fn recv_reply(&mut self, timeout: Duration) -> Option<Value> {
         let deadline = std::time::Instant::now() + timeout;
         loop {
@@ -152,7 +148,6 @@ impl McpProcessClient {
 
 impl Drop for McpProcessClient {
     fn drop(&mut self) {
-        // A relay runs the server as its child: make sure neither outlives the test.
         let children = super::process::descendant_pids(self.child.id());
         if matches!(self.child.try_wait(), Ok(None)) {
             drop(self.stdin.take());

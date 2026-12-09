@@ -22,13 +22,11 @@ fn ocr_verb_grammar_reply_and_pipe_gate() {
         assert_eq!(CommandProcessor::USAGE_OCR, err.unwrap(), "{bad}");
     }
 
-    // An agent without text recognition says so; warnings are not refreshed.
     let (ok, _, err) = f.call(&mut ui, "ocr retry");
     assert!(!ok);
     assert_eq!("Not supported.", err.unwrap());
     assert_eq!(0, f.agent.warnings_changed_calls.load(Ordering::Acquire));
 
-    // Works while locked: the retry reads no data.
     f.agent.unlocked.store(false, Ordering::Release);
     *f.agent.ocr_retry_reply.lock().unwrap() = Some(OcrRetry {
         retried: false,
@@ -50,14 +48,12 @@ fn ocr_verb_grammar_reply_and_pipe_gate() {
     let data = data.unwrap();
     assert_eq!(serde_json::json!({ "retried": true, "modelsMissing": [] }), data);
 
-    // UI pipe only.
     for mut other in [PortFixture::mcp(), PortFixture::pub_sess()] {
         let (ok, _, err) = f.call(&mut other, "ocr retry");
         assert!(!ok);
         assert_eq!("Unknown command 'ocr'.", err.unwrap());
     }
 
-    // Listed in the UI pipe's help.
     assert!(f.p.help_verbs(br_core::PipeKind::Ui).iter().any(|v| v == "ocr"));
     assert!(!f.p.help_verbs(br_core::PipeKind::Public).iter().any(|v| v == "ocr"));
 }

@@ -106,7 +106,6 @@ fn update_unknown_subverb_and_cancel_behaviour() {
 
     let mut ui_s = VerbFixture::ui();
 
-    // Missing or unknown sub-verb gives usage.
     for cmd in ["update", "update bogus", "update status extra"] {
         let r = f.p.handle(&mut ui_s, cmd, &CancelToken::none());
         assert!(r.stream.is_none());
@@ -115,7 +114,6 @@ fn update_unknown_subverb_and_cancel_behaviour() {
         assert_eq!(err.as_deref(), Some(CommandProcessor::USAGE_UPDATE));
     }
 
-    // AgentError::Cancelled is mapped by CommandProcessor to a `cancelled` progress line.
     let cts = CancelSource::new();
     cts.cancel();
     let r = f.p.handle(&mut ui_s, "update download", &cts.token());

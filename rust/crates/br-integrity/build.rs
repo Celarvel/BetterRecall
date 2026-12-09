@@ -18,8 +18,6 @@ fn main() {
     }
 
     let dir = PathBuf::from(trimmed);
-    // 0.4.5: a hybrid root (`trust-pq-1`) wins over the classical one; the classical chain is
-    // still published for 0.4.4 and older, but a build embeds only one root.
     let pq = dir.join("trust-pq-1.json");
     println!("cargo:rerun-if-changed={}", pq.display());
     let stem = if pq.is_file() { "trust-pq-1" } else { "trust-1" };

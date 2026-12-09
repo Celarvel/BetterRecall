@@ -50,7 +50,6 @@ impl std::fmt::Display for PipeKind {
     }
 }
 
-/// A connected, trust-checked client.
 pub struct PipeConnection {
     pub kind: PipeKind,
     pub peer: PeerInfo,
@@ -82,9 +81,6 @@ struct ServerInner {
     connected: AtomicI32,
 }
 
-/// Named-pipe server per research 7.3/7.4: SDDL with the user SID (deny NETWORK, medium mandatory
-/// label), `PIPE_REJECT_REMOTE_CLIENTS`, `FILE_FLAG_FIRST_PIPE_INSTANCE` on the first instance,
-/// 4 instances (8 for UI), byte mode, overlapped.
 pub struct PipeServer {
     inner: Arc<ServerInner>,
 }
@@ -107,7 +103,6 @@ impl PipeServer {
                 image_allowed: Arc::new(image_allowed),
                 handler: Arc::new(handler),
                 on_reject,
-                // B4: monotonic clock so backward wall-clock steps do not suppress reject audits.
                 rejects: AuditThrottle::new(Duration::from_secs(60), 10, 512),
                 monotonic_now: Mutex::new(Arc::new(Instant::now)),
                 cts: CancelSource::new(),
@@ -126,7 +121,6 @@ impl PipeServer {
         &self.inner.name
     }
 
-    /// B4: Injectable monotonic clock seam for reject-throttle tests.
     #[doc(hidden)]
     pub fn set_monotonic_now_for_test(&self, now: impl Fn() -> Instant + Send + Sync + 'static) {
         *self
@@ -161,26 +155,18 @@ impl PipeServer {
             .push(Arc::new(cb));
     }
 
-    /// SDDL from research 7.3.
     pub fn sddl(sid: &str) -> String {
         format!("O:{sid}D:P(D;;GA;;;NU)(A;;GRGW;;;{sid})S:(ML;;NWNR;;;ME)")
     }
 
-    /// Reads back the security descriptor of a pipe handle as SDDL (owner, DACL, label).
-    ///
-    /// # Safety
-    /// `handle` must be a valid Win32 pipe handle.
     pub unsafe fn read_sddl(handle: HANDLE) -> Option<String> {
         unsafe { win32::read_kernel_sddl(handle) }
     }
 
-    /// Creates a single overlapped named-pipe instance with the SDDL security descriptor.
     pub fn create_instance(&self, first: bool) -> io::Result<PipeStream> {
         create_pipe_instance(&self.inner.name, self.max_instances() as u32, first)
     }
 
-    /// Creates the first instance (`FILE_FLAG_FIRST_PIPE_INSTANCE`) and starts the accept threads.
-    /// Fails when the name is already taken.
     pub fn start(&self) -> io::Result<()> {
         let first = self.create_instance(true)?;
         let count = self.max_instances();
@@ -197,12 +183,10 @@ impl PipeServer {
         Ok(())
     }
 
-    /// Returns `None` when the peer passes research 7.4 server checks, else a short reason.
     pub fn check(&self, p: &PeerInfo, connected_utc: Option<DateTime<Utc>>) -> Option<&'static str> {
         check_peer(&self.inner.image_allowed, p, connected_utc)
     }
 
-    /// Closes every served connection whose peer matches `drop`. Synchronous.
     pub fn drop_where(&self, drop_pred: impl Fn(&PeerInfo) -> bool) -> usize {
         let victims: Vec<PipeStream> = {
             let st = self.inner.gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -218,7 +202,6 @@ impl PipeServer {
         victims.len()
     }
 
-    /// Stops accepting and closes all live connections, waiting up to 5 s for accept threads.
     pub fn stop(&self) {
         self.inner.cts.cancel();
         let live: Vec<PipeStream> = {
@@ -366,7 +349,6 @@ fn accept_loop(inner: Arc<ServerInner>, mut next: Option<PipeStream>) {
             let mut st = inner.gate.lock().unwrap_or_else(|e| e.into_inner());
             st.live.remove(&sid);
         }
-        // Drop stream -> CloseHandle without DisconnectNamedPipe.
         drop(stream);
     }
 }

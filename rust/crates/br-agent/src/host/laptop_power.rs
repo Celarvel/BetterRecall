@@ -3,8 +3,7 @@
 
 //! 0.4.4 `inference.laptopMode` in the agent: on a laptop with a battery and no graphics card,
 //! battery and AC changes defer image embedding, double the keyframe interval and, in
-//! `igpuOnAcOnly`, restart the worker so its models move on or off the integrated GPU. The
-//! worker reads the power state itself for everything else (Windows OCR on battery).
+//! `igpuOnAcOnly`, restart the worker so its models move on or off the integrated GPU.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -14,12 +13,9 @@ use crate::host::hardware_probe::HardwareProbe;
 use crate::scheduling::SystemProbe;
 use crate::util::AgentLog;
 
-/// What one status tick does about the power state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PowerTick {
-    /// Log the plan (first tick, and every change of mode or AC/battery).
     pub log: bool,
-    /// Restart the worker so its models are placed again.
     pub restart_worker: bool,
 }
 
@@ -34,7 +30,6 @@ impl LaptopPower {
         Self::default()
     }
 
-    /// A battery and no graphics card; probed once.
     pub fn power_limited(&self) -> bool {
         *self.limited.get_or_init(|| {
             let battery = HardwareProbe::probe_battery();
@@ -61,7 +56,6 @@ impl LaptopPower {
         }
     }
 
-    /// Records the state of this tick and says what to do.
     pub fn update(&self, mode: LaptopMode, state: PowerState, s: &Settings) -> PowerTick {
         let prev = self
             .last
@@ -71,9 +65,6 @@ impl LaptopPower {
         Self::transition(prev, (mode, state), Self::any_auto_device(s))
     }
 
-    /// Pure. A mode change restarts the worker through the settings diff, so only an AC/battery
-    /// change in `igpuOnAcOnly` restarts it here, and only when a model may move (some device
-    /// setting is `auto`; an explicit choice wins).
     pub fn transition(
         prev: Option<(LaptopMode, PowerState)>,
         now: (LaptopMode, PowerState),
@@ -96,15 +87,12 @@ impl LaptopPower {
         }
     }
 
-    /// `inference.device` (with `inference.runtime` auto), `privacy.nsfwDevice` or `ocr.device`
-    /// is `auto`.
     pub fn any_auto_device(s: &Settings) -> bool {
         (s.inference.device == "auto" && s.inference.runtime == "auto")
             || s.privacy.nsfw_device == "auto"
             || s.ocr.device == "auto"
     }
 
-    /// The plan for `s` now, with what this tick has to do.
     pub fn tick(&self, s: &Settings) -> (PowerPlan, PowerTick) {
         let mode = LaptopMode::parse(&s.inference.laptop_mode);
         let state = self.state_now();
@@ -152,12 +140,9 @@ mod tests {
         let m = LaptopMode::IgpuOnAcOnly;
         assert!(LaptopPower::transition(Some((m, AC)), (m, BATTERY), true).restart_worker);
         assert!(LaptopPower::transition(Some((m, BATTERY)), (m, AC), true).restart_worker);
-        // Explicit devices everywhere: nothing moves.
         assert!(!LaptopPower::transition(Some((m, AC)), (m, BATTERY), false).restart_worker);
-        // A mode change restarts through the settings diff, not here.
         let from = LaptopMode::NpuElseCpu;
         assert!(!LaptopPower::transition(Some((from, AC)), (m, BATTERY), true).restart_worker);
-        // Not a power-limited laptop.
         let desk = PowerState::default();
         assert!(!LaptopPower::transition(Some((m, desk)), (m, desk), true).restart_worker);
     }

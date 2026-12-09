@@ -128,7 +128,6 @@ fn public_pipe_require_unlocked_refuses_while_locked_and_allows_when_disabled() 
     assert!(r.ok, "{:?}", r.error);
     assert_eq!(r.data_as::<SearchResponse>().count, 0);
 
-    // Sweep 12 Fc1: requireUnlocked off skips the pipe unlock timeout, not an explicit Lock.
     assert!(ui.request("ui", "lock").ok);
     assert_eq!(
         ui.request("ui", r#"search {"q":"acme","mode":"text"}"#).error.as_deref(),
@@ -183,13 +182,11 @@ fn public_pipe_resume_clears_only_ipc_pause() {
 
     let mut pipe = h.wait_for_public_connect(PUB_WAIT);
 
-    // Pure IPC pause is cleared by IPC resume.
     assert!(pub_req(&mut pipe, "pause").ok);
     assert!(ui_status(&h).user_paused);
     assert!(pub_req(&mut pipe, "resume").ok);
     assert!(!ui_status(&h).user_paused);
 
-    // User pause + IPC pause: IPC resume clears only the IPC pause, preserving the user pause.
     assert!(h.ui().request("ui", "pause").ok);
     assert!(pub_req(&mut pipe, "pause").ok);
     assert!(ui_status(&h).user_paused);

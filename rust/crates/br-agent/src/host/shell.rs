@@ -31,17 +31,14 @@ impl StartupRegistration {
     const APP_KEY: &'static str = r"Software\BetterRecall";
     const VALUE_NAME: &'static str = "BetterRecall";
 
-    /// True when `install_dir` holds the installer's `.install` marker and `home` is the default data folder.
     pub fn is_installed(install_dir: &Path, home: &Path) -> bool {
         Self::is_installed_with_default_check(install_dir, DataPaths::is_default_home(home))
     }
 
-    /// Testable seam for [`Self::is_installed`] with an injected default-home flag.
     pub fn is_installed_with_default_check(install_dir: &Path, is_default_home: bool) -> bool {
         is_default_home && install_dir.join(InstallLayout::INSTALL_MARKER).is_file()
     }
 
-    /// What autostart runs: `<install>\BetterRecall.Agent.exe`.
     pub fn autostart_exe(install_dir: &Path) -> PathBuf {
         InstallLayout::full(install_dir, InstallLayout::AGENT_EXE)
     }
@@ -88,16 +85,12 @@ impl StartupRegistration {
         reg_get_string(HKEY_CURRENT_USER, Self::RUN_KEY, Self::VALUE_NAME).is_some()
     }
 
-    /// The edition Setup chose (plan 0.4.2 item 9). `None` when Setup left none. Sweep 10 L
-    /// (A8): read and clear are separate, so the value is deleted only once it was applied.
     pub fn read_setup_edition() -> Option<String> {
         let name = br_contracts::edition::SETUP_EDITION_VALUE;
         let value = reg_get_string(HKEY_CURRENT_USER, Self::APP_KEY, name)?;
         Some(value.trim().to_ascii_lowercase())
     }
 
-    /// Deletes Setup's edition choice once applied, so a later Settings change is not undone at
-    /// the next start.
     pub fn clear_setup_edition() {
         let name = br_contracts::edition::SETUP_EDITION_VALUE;
         let key_w = to_wide_z(Self::APP_KEY);
@@ -146,8 +139,6 @@ impl UiLauncher {
             AgentLog::warn("UI exe not found");
             return false;
         }
-        // Sweep 9 F1: the agent checked the folder once at its own start; the UI exe can change
-        // later. A release build starts it only while it still matches the signed manifest.
         if !br_core::install_integrity::verify_install_file(install_dir, InstallLayout::UI_EXE) {
             br_core::install_integrity::show_failure_dialog_async(
                 br_core::install_integrity::failure_message_for(InstallLayout::UI_EXE),

@@ -2,7 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! OS Integrity runs in the agent (0.4.2 item 1): at start, once a day, on demand.
-//! Detection only: nothing here changes Windows; findings only warn (never lock or pause). Ignores live in `<data>\os-integrity\ignored.json`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,10 +29,7 @@ pub struct OsIntegrityService {
 }
 
 impl OsIntegrityService {
-    /// Budget for the automatic runs (start, daily); checks left over show "not checked".
-    /// All 22 checks took 1.6 s on a fast PC (2026-11-30); the low-end test PC gets headroom.
     pub const AUTO_BUDGET: Duration = Duration::from_secs(10);
-    /// Budget for a run the user asked for (Settings button).
     pub const MANUAL_BUDGET: Duration = Duration::from_secs(30);
     pub const DAILY: Duration = Duration::from_secs(24 * 3600);
 
@@ -55,7 +51,6 @@ impl OsIntegrityService {
         Self::new(home, Arc::new(|| Box::new(WindowsProvider)))
     }
 
-    /// `<data>\os-integrity`.
     pub fn dir_for(home: &Path) -> PathBuf {
         home.join("os-integrity")
     }
@@ -68,7 +63,6 @@ impl OsIntegrityService {
         self.running.load(Ordering::Acquire)
     }
 
-    /// True when the automatic run is due (never ran, or 24 h since the last automatic run).
     pub fn auto_due(&self) -> bool {
         self.last_auto
             .lock()
@@ -76,7 +70,6 @@ impl OsIntegrityService {
             .is_none_or(|t| t.elapsed() >= Self::DAILY)
     }
 
-    /// Automatic run when due; returns whether the open critical set changed.
     pub fn run_if_due(&self) -> bool {
         if !self.auto_due() {
             return false;
@@ -85,8 +78,6 @@ impl OsIntegrityService {
         self.run(Self::AUTO_BUDGET)
     }
 
-    /// Runs every check (one run at a time; a second caller waits for the first).
-    /// Returns whether "has an open critical finding" changed.
     pub fn run(&self, budget: Duration) -> bool {
         let _one = self.run_lock.lock().unwrap_or_else(|e| e.into_inner());
         let before = self.critical_open();
@@ -109,7 +100,6 @@ impl OsIntegrityService {
         before != self.critical_open()
     }
 
-    /// Logs check ids and results only (never values or file contents).
     fn log_report(report: &Report) {
         let mut parts = Vec::new();
         for r in &report.results {
@@ -128,7 +118,6 @@ impl OsIntegrityService {
         ));
     }
 
-    /// Open (not ignored) critical finding: drives the `os-integrity` status warning.
     pub fn critical_open(&self) -> bool {
         let rep = self.report.lock().unwrap_or_else(|e| e.into_inner());
         let ig = self.ignore.lock().unwrap_or_else(|e| e.into_inner());
@@ -200,7 +189,6 @@ impl OsIntegrityService {
         st
     }
 
-    /// Ignore or stop ignoring one finding value; `Err` with user text on bad input.
     pub fn set_ignored(
         &self,
         check: &str,
@@ -234,7 +222,6 @@ impl OsIntegrityService {
         Ok(true)
     }
 
-    /// Ignore every finding of the last report ("Ignore all").
     pub fn ignore_all(&self) -> Result<usize, String> {
         let rep = self
             .report

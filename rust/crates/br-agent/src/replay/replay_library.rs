@@ -20,7 +20,6 @@ use crate::util::AgentLog;
 type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
 type BoolProvider = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// Writable encrypted blob stream (`BlobWriter` or test fake).
 pub trait ReplayBlobWriter: Write + Send {
     fn finish_blob(self: Box<Self>) -> io::Result<()>;
 }
@@ -31,7 +30,6 @@ impl ReplayBlobWriter for BlobWriter {
     }
 }
 
-/// Cipher abstraction for [`ReplayLibrary`] (implemented for [`BlobCipher`] and test fakes).
 pub trait ReplayBlobCipher: Send + Sync {
     fn open_write(&self, path: &Path) -> Result<Box<dyn ReplayBlobWriter>, String>;
     fn open_read(&self, path: &Path) -> Result<Box<dyn Read + Send>, String>;
@@ -51,7 +49,6 @@ impl ReplayBlobCipher for BlobCipher {
     }
 }
 
-/// Saved replay clips: `replays\<ts>.mp4.enc` (AES-256-GCM via [`BlobCipher`]) or plain `<ts>.mp4`.
 pub struct ReplayLibrary {
     home: PathBuf,
     settings: SettingsProvider,
@@ -66,9 +63,7 @@ pub struct ReplayLibrary {
 }
 
 impl ReplayLibrary {
-    /// Millisecond-resolution clip id format (`yyyyMMdd'T'HHmmssfff'Z'`).
     pub const TIME_FORMAT: &'static str = "%Y%m%dT%H%M%S%3fZ";
-    /// Legacy one-second resolution clip id format (`yyyyMMdd'T'HHmmss'Z'`).
     pub const LEGACY_TIME_FORMAT: &'static str = "%Y%m%dT%H%M%SZ";
 
     pub fn new(
@@ -118,7 +113,6 @@ impl ReplayLibrary {
             .is_some_and(|f| f())
     }
 
-    /// Purge all: running decrypted exports stop and delete their output; saves in flight see a new epoch.
     pub fn on_purge_all(&self) {
         let _g = self.purge_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.purge_epoch.fetch_add(1, Ordering::AcqRel);
@@ -129,7 +123,6 @@ impl ReplayLibrary {
         old.cancel();
     }
 
-    /// A user purge reached the replay ring: saves in flight discard their clip.
     pub fn discard_saves_in_flight(&self) {
         let _g = self.purge_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.purge_epoch.fetch_add(1, Ordering::AcqRel);
@@ -168,7 +161,6 @@ impl ReplayLibrary {
         None
     }
 
-    /// Returns an id for a clip saved at `ts` that no clip, partial file, or in-progress save uses.
     pub fn unique_id(&self, ts: DateTime<Utc>) -> String {
         let mut res = self.reserved.lock().unwrap_or_else(|e| e.into_inner());
         let mut i = 0i64;
@@ -195,7 +187,6 @@ impl ReplayLibrary {
         false
     }
 
-    /// Deletes `*.partial` files left by a failed or interrupted save (start only).
     pub fn delete_partials(&self) -> usize {
         let mut n = 0usize;
         let targets = [
@@ -233,8 +224,6 @@ impl ReplayLibrary {
         n
     }
 
-    /// Writes a clip through `save` into `path + ".partial"` (encrypted or plain), then renames
-    /// it to `path`. A failed save or concurrent purge deletes the partial instead of renaming.
     pub fn write_clip(
         &self,
         path: &Path,
@@ -393,7 +382,6 @@ impl ReplayLibrary {
         }
     }
 
-    /// Walks top-level boxes to `moov`/`mvhd`. Reads at most the first 64 KiB.
     pub fn read_mvhd_duration_ms<R: Read + ?Sized>(s: &mut R) -> i32 {
         let mut buf = vec![0u8; 65536];
         let mut n = 0usize;

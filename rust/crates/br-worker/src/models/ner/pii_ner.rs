@@ -11,7 +11,6 @@ use crate::models::ner::bpe_tokenizer::{BpeToken, BpeTokenizer};
 use crate::models::ocr::PaddleOcr;
 use crate::protocol::WorkerError;
 
-/// Per label index: mapped entity (`person` | `address`), base label, and whether it begins a span (`B-` / `S-`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagEntry {
     pub entity: String,
@@ -19,8 +18,6 @@ pub struct TagEntry {
     pub begin: bool,
 }
 
-/// Person names and postal addresses in OCR lines: token classification over joined lines,
-/// cut into windows at line ends when possible. Recall first (`MinTagProbability = 0.3`).
 pub struct PiiNer {
     spec: NerSpec,
     session: Box<dyn IInferenceSession>,
@@ -90,7 +87,6 @@ impl PiiNer {
             .collect()
     }
 
-    /// Entities per line (`None` for lines without entities).
     pub fn find(&self, lines: &[String]) -> Result<Vec<Option<Vec<OcrEntity>>>, WorkerError> {
         let mut result: Vec<Option<Vec<OcrEntity>>> = vec![None; lines.len()];
         if lines.is_empty() {
@@ -217,8 +213,6 @@ impl PiiNer {
         Ok(Self::spans(tokens, from, &tags, &self.tags))
     }
 
-    /// Softmax over one token's logits; the most likely mapped tag when its probability reaches
-    /// `MIN_TAG_PROBABILITY`, else `(-1, 0.0)`.
     pub fn pick(logits: &[f32], map: &[Option<TagEntry>]) -> Result<(i32, f32), WorkerError> {
         let mut mx = f32::NEG_INFINITY;
         for &v in logits {
@@ -252,7 +246,6 @@ impl PiiNer {
         }
     }
 
-    /// Consecutive tagged tokens of the same base label form one span (a `B-`/`S-` tag starts a new one).
     pub fn spans(
         tokens: &[BpeToken],
         from: usize,

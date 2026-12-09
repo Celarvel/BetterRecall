@@ -10,8 +10,6 @@ use crate::crypto::CryptoError;
 use crate::log::Log;
 use crate::win32;
 
-/// 32-byte key in native page-aligned memory: `VirtualLock`'ed, and `CryptProtectMemory`-wrapped
-/// while idle when memory isolation is enabled.
 pub struct SecureKey {
     gate: Mutex<Inner>,
     isolate: bool,
@@ -22,7 +20,6 @@ struct Inner {
     protected: bool,
 }
 
-// SAFETY: `Inner::ptr` points to a private page-aligned allocation only accessed under `gate`.
 unsafe impl Send for Inner {}
 
 impl SecureKey {
@@ -61,7 +58,6 @@ impl SecureKey {
         Self::new(&*k, memory_isolation)
     }
 
-    /// Runs `f` with the plaintext 32-byte key, then re-wraps the key with `CryptProtectMemory`.
     pub fn use_key<T>(&self, f: impl FnOnce(&[u8]) -> T) -> Result<T, CryptoError> {
         let mut inner = self.gate.lock().expect("secure key gate");
         if inner.ptr.is_null() {
@@ -87,7 +83,6 @@ impl SecureKey {
         Ok(f(slice))
     }
 
-    /// HKDF-SHA256 subkey for `label` (empty salt, matching .NET `HKDF.DeriveKey(SHA256, k, out, [], info)`).
     pub fn derive(&self, label: &str, length: usize) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
         self.use_key(|k| Zeroizing::new(hkdf_sha256(k, &[], label.as_bytes(), length)))
     }
@@ -129,7 +124,6 @@ fn unprotect_inner(inner: &mut Inner) -> Result<(), CryptoError> {
     Ok(())
 }
 
-/// RFC 5869 HKDF-SHA256.
 pub(crate) fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], length: usize) -> Vec<u8> {
     let salt_bytes = if salt.is_empty() {
         &[0u8; 32][..]

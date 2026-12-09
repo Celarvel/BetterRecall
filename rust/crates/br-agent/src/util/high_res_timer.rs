@@ -14,7 +14,6 @@ use windows::Win32::System::Threading::{
 
 const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
 
-/// Sub-millisecond waitable timer backed by `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`.
 pub struct HighResTimer {
     handle: HANDLE,
 }
@@ -42,7 +41,6 @@ impl HighResTimer {
         Self { handle: h }
     }
 
-    /// Sleeps for the given number of 100 ns units.
     pub fn sleep(&self, hundred_ns: i64) {
         if hundred_ns <= 0 {
             return;

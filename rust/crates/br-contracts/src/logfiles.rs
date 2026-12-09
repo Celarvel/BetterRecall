@@ -9,15 +9,12 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, FixedOffset};
 
-/// True when `path` is a file over the limit: `len >= max_bytes` when `inclusive`, else `len > max_bytes`.
 pub fn is_over_limit(path: &Path, max_bytes: u64, inclusive: bool) -> bool {
     fs::metadata(path)
         .map(|m| m.is_file() && if inclusive { m.len() >= max_bytes } else { m.len() > max_bytes })
         .unwrap_or(false)
 }
 
-/// First of `<prefix>-<day>.log`, `<prefix>-<day>-<HHMMSS>.log`, `<prefix>-<day>-<HHMMSS>-<n>.log`
-/// that `over` does not report as full.
 pub fn pick_log_path(
     dir: &Path,
     prefix: &str,
@@ -43,8 +40,6 @@ pub fn pick_log_path(
     unreachable!()
 }
 
-/// Keeps the `keep` newest `<prefix>-*.log` files in `dir` (case-insensitive) and deletes the rest.
-/// Order: the `current` file first, then newest modification time, then name, descending.
 pub fn prune_logs(dir: &Path, prefix: &str, current: Option<&Path>, keep: usize) {
     let current_name = current
         .and_then(|p| p.file_name())
@@ -94,14 +89,9 @@ pub fn prune_logs(dir: &Path, prefix: &str, current: Option<&Path>, keep: usize)
     }
 }
 
-/// 0.4.4: logs are kept for 3 days.
 pub const MAX_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
-/// 0.4.4: all logs together stay under 50 MiB.
 pub const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
 
-/// 0.4.4: prunes every `*.log` in `dir` (agent, worker, setup, ...): files last written more than
-/// `max_age` before `now` go, then the oldest until the rest fit in `max_total` bytes. `current`
-/// (the file the caller writes) is never removed. Returns the number of files removed.
 pub fn prune_log_dir(
     dir: &Path,
     current: Option<&Path>,
@@ -131,12 +121,10 @@ pub fn prune_log_dir(
             Some((e.path(), modified, meta.len(), is_current))
         })
         .collect();
-    // Current first, then newest first.
     files.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| b.1.cmp(&a.1)));
     let cutoff = now.checked_sub(max_age).unwrap_or(SystemTime::UNIX_EPOCH);
     let mut total = 0u64;
     let mut removed = 0usize;
-    // Once a file does not fit, every older one goes too (the newest logs are kept whole).
     let mut full = false;
     for (path, modified, len, is_current) in files {
         let too_old = modified < cutoff;

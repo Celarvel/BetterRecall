@@ -13,27 +13,23 @@ use crate::ClientError;
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Preserved file-level formatting attributes (BOM and line endings).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct FileStyle {
     pub has_bom: bool,
     pub crlf: bool,
 }
 
-/// Decoded contents of an existing text file alongside its original style.
 pub(crate) struct TextFile {
     pub body: String,
     pub style: FileStyle,
 }
 
-/// Returns `<path>.bak-betterrecall`.
 pub(crate) fn backup_path(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".bak-betterrecall");
     PathBuf::from(os)
 }
 
-/// Reads an existing UTF-8 file, returning `Ok(None)` if it does not exist.
 pub(crate) fn read_text_file(path: &Path) -> Result<Option<TextFile>, ClientError> {
     let raw = match fs::read(path) {
         Ok(b) => b,
@@ -64,7 +60,6 @@ pub(crate) fn read_text_file(path: &Path) -> Result<Option<TextFile>, ClientErro
     }))
 }
 
-/// Strips the Windows verbatim prefix (`\\?\` or `\\?\UNC\`) for human-readable paths.
 fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     let s = path.to_string_lossy();
     if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
@@ -76,18 +71,12 @@ fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     }
 }
 
-/// Backup outcome of one [`write_text_file`] call (D5).
 #[derive(Debug, Default)]
 pub(crate) struct BackupNote {
-    /// Backup copied from the file just before this write.
     pub written: Option<PathBuf>,
-    /// Older backup (from the first edit) left as it was; it does not hold the file's latest state.
     pub kept: Option<PathBuf>,
 }
 
-/// Normalizes line endings in `body` to match `style`, re-attaches BOM if needed, creates a backup
-/// if `existed` is true and no `.bak-betterrecall` exists yet, and atomically replaces the resolved
-/// target of `path` (writing through symlinks) via a temp file in the target's directory.
 pub(crate) fn write_text_file(
     path: &Path,
     body: &str,
@@ -145,8 +134,6 @@ pub(crate) fn write_text_file(
         });
     }
 
-    // On Windows, `std::fs::rename` replaces an existing destination file atomically on the same
-    // volume (via SetFileInformationByHandle / MoveFileExW with REPLACE_EXISTING).
     if let Err(source) = fs::rename(&tmp_path, &target) {
         let _ = fs::remove_file(&tmp_path);
         return Err(ClientError::Io {

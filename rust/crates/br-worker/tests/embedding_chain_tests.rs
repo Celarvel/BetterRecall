@@ -2,12 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! End-to-end real-model tests for BetterRecall Embedding 1.0 (ignored by default).
-//!
-//! Run with `BR_EMB_CHAIN` pointing at a directory containing:
-//! - `both/embeddinggemma-2`
-//! - `int8only/embeddinggemma-2`
-//! - `fp16only/embeddinggemma-2`
-//! - `lite/embeddinggemma-2-lite`
 
 mod common;
 
@@ -156,7 +150,6 @@ fn print_table_row(
     );
 }
 
-/// Renders a synthetic multi-line screenshot into a top-down BGRA buffer using Win32 GDI.
 fn render_screen(
     width: i32,
     height: i32,
@@ -694,7 +687,6 @@ fn lite_embedder_text_only_and_parity_with_full() {
         }
     }
 
-    // Lite text vectors must match Full text vectors at the same precision on CPU (cos >= 0.999).
     for precision in ["fp16", "int8"] {
         let (home_lite, eng_lite) =
             new_engine(&format!("emb-parity-lite-{precision}"), &lite_dir, "cpu", precision);

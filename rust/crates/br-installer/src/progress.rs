@@ -3,7 +3,6 @@
 
 //! Progress reporting and cooperative cancellation for install, modify, and uninstall.
 
-/// Coarse installation/modify/uninstall phase reported to [`Progress::step`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Step {
@@ -19,12 +18,10 @@ pub enum Step {
     Done = 10,
     DownloadingModels = 11,
     RemovingModels = 12,
-    /// Hardware check stage 2: the worker benchmarks the freshly downloaded models.
     CheckingSpeed = 13,
 }
 
 impl Step {
-    /// Converts a raw `u32` (from a Win32 `WM_APP` message) back to a [`Step`].
     pub fn from_u32(v: u32) -> Option<Self> {
         match v {
             1 => Some(Self::Verifying),
@@ -45,44 +42,26 @@ impl Step {
     }
 }
 
-/// Callback sink for progress updates and cooperative cancellation.
 pub trait Progress {
-    /// Called when the operation enters a new [`Step`].
     fn step(&self, step: Step);
-    /// Called during byte-counted phases (such as payload extraction).
     fn bytes(&self, done: u64, total: u64);
-    /// Returns `true` when the caller has requested cancellation.
     fn cancelled(&self) -> bool;
-    /// Point of no return. Returns `false` when a cancel arrived first (the run must abort);
-    /// once it returned `true`, later Cancel presses are ignored and [`Progress::cancelled`]
-    /// stays `false`.
     fn commit(&self) -> bool {
         !self.cancelled()
     }
-    /// Hardware check stage 2 finished with a verdict.
     fn speed_checked(&self, _check: &crate::hwcheck::SpeedCheck) {}
-    /// Returns `true` when the user asked to stop only the model download ("Stop download").
     fn stop_models_requested(&self) -> bool {
         self.cancelled()
     }
 }
 
-/// What a Cancel press on the Progress page did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
-    /// The run will abort at its next check (before the point of no return).
     Cancel,
-    /// Only the model download stops; the install itself completes.
     StopDownload,
-    /// Past the point of no return and not downloading: nothing to stop.
     Ignored,
 }
 
-/// Cancel state shared by the wizard UI thread and the install worker.
-///
-/// The worker owns the point of no return through [`CancelGate::commit`], so a Cancel pressed
-/// while the worker is between its last check and the swap can no longer be lost (checkpoint 5
-/// C1/X2). "Stop download" sets a separate flag that only the model download reads.
 #[derive(Debug, Default)]
 pub struct CancelGate {
     phase: std::sync::atomic::AtomicU8,
@@ -99,7 +78,6 @@ impl CancelGate {
         Self::default()
     }
 
-    /// UI side: the user pressed Cancel (or "Stop download").
     pub fn press(&self) -> Press {
         use std::sync::atomic::Ordering::SeqCst;
         if self.downloading.load(SeqCst) {
@@ -115,7 +93,6 @@ impl CancelGate {
         }
     }
 
-    /// Worker side: see [`Progress::commit`].
     pub fn commit(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         matches!(
@@ -133,11 +110,7 @@ impl CancelGate {
         self.stop_models.load(std::sync::atomic::Ordering::SeqCst) || self.cancelled()
     }
 
-    /// Worker side: called synchronously on every step, so a press is routed by the step the
-    /// worker is really in, not by the step the UI has seen (posted messages lag).
     pub fn on_step(&self, step: Step) {
-        // Sweep 9 C2: the stage 2 speed check can be skipped the same way ("Skip check"); it
-        // reads the same stop flag and only ends the measurement, never the install.
         self.downloading.store(
             matches!(step, Step::DownloadingModels | Step::CheckingSpeed),
             std::sync::atomic::Ordering::SeqCst,
@@ -145,7 +118,6 @@ impl CancelGate {
     }
 }
 
-/// No-op [`Progress`] implementation for silent runs and tests that do not observe progress.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoProgress;
 

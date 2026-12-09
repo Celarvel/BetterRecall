@@ -6,21 +6,14 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Abstraction over the machine-level Developer Mode registry flag so tests and mock UI never
-/// touch `HKLM` and never start PowerShell.
 pub trait DevModeMachineFlag: Send + Sync {
-    /// True when the machine flag exists and is enabled.
     fn is_present(&self) -> bool;
 
-    /// Runs elevated (UAC) creation of the machine flag.
     fn create_elevated(&self) -> Result<(), String>;
 
-    /// Deletes the machine flag without elevation (allowed by the user's Delete ACL right).
     fn delete(&self) -> Result<(), String>;
 }
 
-/// Real Windows implementation backed by `HKLM\SOFTWARE\Celarvel\BetterRecall\DeveloperMode`
-/// and `ShellExecuteExW("runas", powershell.exe, ...)`.
 pub struct WindowsDevModeMachineFlag;
 
 impl DevModeMachineFlag for WindowsDevModeMachineFlag {
@@ -37,8 +30,6 @@ impl DevModeMachineFlag for WindowsDevModeMachineFlag {
     }
 }
 
-/// In-memory implementation for `--mock-no-shell` and unit tests (never touches `HKLM` or
-/// launches PowerShell).
 pub struct MemoryDevModeMachineFlag {
     present: AtomicBool,
     fail_uac: AtomicBool,
@@ -116,8 +107,6 @@ fn create_flag_elevated_windows() -> Result<(), String> {
         .map_err(|e| format!("could not build elevation script: {e}"))?;
     let encoded = br_contracts::developer::encode_powershell_command(&script);
 
-    // Resolve %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe from GetSystemDirectoryW
-    // (absolute path, never a PATH lookup and never one of our own executables).
     let mut sys_buf = [0u16; 260];
     let sys_len = unsafe { GetSystemDirectoryW(Some(&mut sys_buf)) } as usize;
     if sys_len == 0 || sys_len >= sys_buf.len() {

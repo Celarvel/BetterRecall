@@ -22,18 +22,15 @@ use crate::seams::{ImageDecoder, UnavailableImageDecoder, commonly_decodable};
 use crate::util::AgentLog;
 use crate::worker::{WorkerClient, WorkerError, WorkerLane};
 
-/// Minimal store surface used by [`EmbeddingScheduler`] (implemented for `EncryptedStore` and test fakes).
 pub trait EmbeddingStore: Send + Sync {
     fn store_identity(&self) -> usize;
     fn ensure_embedding_space(&self, info: &EmbeddingInfo) -> Result<(), String>;
     fn take_pending_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String>;
-    /// 0.4.6 S2: only captures without a vector yet (fake inference on).
     fn take_new_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String> {
         self.take_pending_embeddings(max)
     }
     fn set_embedding(&self, id: &str, vector: &[f32], space: &EmbeddingInfo) -> Result<(), String>;
     fn fail_embedding(&self, id: &str, reason: &str) -> Result<(), String>;
-    /// Keeps a screen with nothing to embed, with no vector (sweep 10 M2).
     fn settle_without_vector(&self, id: &str) -> Result<(), String>;
     fn drop_capture(&self, id: &str, reason: &str) -> Result<(), String>;
 }
@@ -81,7 +78,6 @@ struct QueueState {
 
 struct WakeState {
     signaled: bool,
-    /// 0.4.6 P0: a new capture was stored since the last step (`signal_fresh`).
     fresh: bool,
     hello_seq: i64,
     step_hello_seq: i64,
@@ -119,11 +115,8 @@ struct SchedulerInner {
     dropped: AtomicUsize,
     cts: CancelSource,
     hello_listener_id: AtomicI64,
-    /// 0.4.4: the worker embeds images (hello `imageEmbedding` is not `false`).
     image_embedding: AtomicBool,
-    /// 0.4.4 laptop mode on battery: image embedding waits for AC or an idle user.
     defer_images: AtomicBool,
-    /// 0.4.5: notified after `ensure_embedding_space` succeeds for a store.
     on_space_ensured: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     rate: Mutex<RateTracker>,
 }
@@ -136,14 +129,9 @@ pub struct EmbeddingScheduler {
 impl EmbeddingScheduler {
     pub const MAX_TRANSIENT_ATTEMPTS: i32 = 5;
     pub const MAX_CRASH_ATTEMPTS: i32 = 3;
-    /// Next try after the worker answered that the embedder is still loading.
     pub const MODEL_LOADING_RETRY: Duration = Duration::from_secs(15);
-    /// 0.4.6 P0: jobs taken from the store per call. Small, so a new capture does not wait
-    /// behind a long in-memory batch of backlog jobs.
     pub const TAKE_BATCH: usize = 8;
-    /// 0.4.6 N5: explicit upper bound on pending jobs held in RAM by the scheduler queue.
     pub const MAX_QUEUED: usize = 32;
-    /// 0.4.6 P2: wait before the next step while a keyframe waits for the worker.
     pub const KEYFRAME_FIRST_RETRY: Duration = Duration::from_millis(300);
 
     pub fn new(
@@ -274,7 +262,6 @@ impl EmbeddingScheduler {
             .len()
     }
 
-    /// 0.4.6 N5: bytes held by queued jobs (decoded/compressed keyframe images + text).
     pub fn queued_bytes(&self) -> usize {
         self.inner
             .qstate
@@ -326,8 +313,6 @@ impl EmbeddingScheduler {
         }
     }
 
-    /// 0.4.6 P0: a new capture was stored. Like [`Self::signal`], and the next step also pulls
-    /// new captures from the store ahead of the backlog jobs already queued.
     pub fn signal_fresh(&self) {
         let mut w = self.inner.wake.lock().unwrap_or_else(|e| e.into_inner());
         w.fresh = true;
@@ -361,14 +346,12 @@ impl EmbeddingScheduler {
         self.remove_inner(ids, None)
     }
 
-    /// Removes `ids` and returns `(removed_count, removed_jobs_after_zeroize)` for tests.
     pub fn remove_for_test(&self, ids: &HashSet<String>) -> (usize, Vec<PendingJob>) {
         let mut removed = Vec::new();
         let count = self.remove_inner(ids, Some(&mut removed));
         (count, removed)
     }
 
-    /// Snapshots queued jobs for tests.
     pub fn queued_jobs_for_test(&self) -> Vec<PendingJob> {
         let q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
         q.queue.iter().cloned().collect()
@@ -411,8 +394,6 @@ impl EmbeddingScheduler {
         q.queue.extend(jobs);
     }
 
-    /// 0.4.4 laptop mode: image embedding waits for AC or an idle user while `on`. Turning it off
-    /// wakes the loop.
     pub fn set_defer_images(&self, on: bool) {
         let was = self.inner.defer_images.swap(on, Ordering::AcqRel);
         if was && !on {
@@ -428,12 +409,7 @@ impl EmbeddingScheduler {
             .unwrap_or_else(|e| e.into_inner()) = Some(cb);
     }
 
-    /// A screen job goes to the image model (not by its OCR text): Full edition, and the worker
-    /// embeds images.
     fn embeds_image(&self, job: &PendingJob, s: &Settings) -> bool {
-        // Plan 0.4.2 item 9: without image search (Lite) a screen gets a vector of its OCR text,
-        // in the same embedding space as Full's image vectors. 0.4.4: so does a screen on a
-        // laptop whose mode keeps image models off it (hello `imageEmbedding` false).
         job.kind != CaptureKind::Audio
             && br_contracts::edition::is_on(
                 br_contracts::Feature::ImageSearch,
@@ -623,7 +599,6 @@ impl EmbeddingScheduler {
         }
     }
 
-    /// Runs one scheduler step (public for unit tests matching `StepAsync`).
     pub fn step(&self, ct: &CancelToken) -> Duration {
         let store = (self.inner.store)();
         let Some(store) = store else {
@@ -651,8 +626,6 @@ impl EmbeddingScheduler {
                 .unwrap_or_else(|e| e.into_inner())
                 .fresh,
         );
-        // 0.4.6 S2: while fake inference is on, embed only new captures; a re-embed backlog
-        // waits, so real vectors are never replaced by fake ones.
         let fake = br_contracts::developer::effective_fake_inference(
             &s,
             br_integrity::is_release_build(),
@@ -679,8 +652,6 @@ impl EmbeddingScheduler {
             let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
             q.queue.extend(jobs);
         } else if fresh_signal && !self.queue_has_fresh() {
-            // A new capture arrived while backlog jobs are queued: take it now and put it in
-            // front. The store skips leased rows, so nothing queued is handed out twice.
             let room = Self::MAX_QUEUED.saturating_sub(self.queued());
             let n = Self::TAKE_BATCH.min(room);
             if n > 0 {
@@ -697,8 +668,6 @@ impl EmbeddingScheduler {
         if !decision.run {
             return decision.next_check;
         }
-        // 0.4.4 laptop mode on battery: image jobs wait for AC or an idle user; text jobs in the
-        // queue still run.
         let hold_images = Governance::defer_image_embedding(
             self.inner.defer_images.load(Ordering::Acquire),
             inputs.user_idle_ms,
@@ -745,7 +714,6 @@ impl EmbeddingScheduler {
                 } else {
                     Some(0)
                 };
-                // 0.4.6 P2: stale jobs hold off while a keyframe waits for the worker.
                 if let Some(i) = next
                     && !q.queue[i].fresh && self.inner.worker.keyframe_waiting() {
                         drop(q);
@@ -796,8 +764,6 @@ impl EmbeddingScheduler {
                     self.set_decision("model-missing");
                     return Duration::from_secs(600);
                 }
-                // 0.4.4: hello answers before the embedder has loaded; the job waits for it
-                // without counting an attempt.
                 Err(JobErr::Worker(ref e)) if e.model_loading() => {
                     let msg = e.message().to_string();
                     let _ = self.requeue(job);
@@ -887,8 +853,6 @@ impl EmbeddingScheduler {
             .any(|j| j.fresh)
     }
 
-    /// Fresh jobs go to the queue front (store order kept), the rest to the back: they are
-    /// leased, so dropping them would hold them until the lease runs out.
     fn enqueue_fresh_first(&self, jobs: Vec<PendingJob>) {
         let (fresh, rest): (Vec<PendingJob>, Vec<PendingJob>) =
             jobs.into_iter().partition(|j| j.fresh);
@@ -937,7 +901,6 @@ impl EmbeddingScheduler {
         true
     }
 
-    /// 0.4.6 P2: fresh (pending) captures go in the Keyframe lane, stale jobs in Backlog.
     pub fn lane_for(job: &PendingJob) -> WorkerLane {
         if job.fresh {
             WorkerLane::Keyframe
@@ -1033,7 +996,6 @@ impl EmbeddingScheduler {
             }
             let text = job.text.as_deref().unwrap_or("");
             if text.is_empty() {
-                // Sweep 10 M2: keep the screen (timeline, app and title search) with no vector.
                 let _ = store.settle_without_vector(&job.id);
                 return Ok(());
             }
@@ -1118,9 +1080,6 @@ impl Drop for EmbeddingScheduler {
     }
 }
 
-/// 0.4.6 P5 / X1f: log line for a capture the NSFW filter dropped. Numbers only: no app,
-/// title, id or text. A score the worker did not send (an older worker, or a stage that did not
-/// run) reads "not run".
 pub fn index_queue_status(
     pending_embeddings: i64,
     waiting_new: i64,

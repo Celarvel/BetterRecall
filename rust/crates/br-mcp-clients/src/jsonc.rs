@@ -26,8 +26,6 @@ fn parse_options(format: ConfigFormat) -> ParseOptions {
     opts
 }
 
-/// String value for `jsonc-parser`: its CST writer (0.26) escapes only `"`, so every other JSON escape
-/// (backslashes in Windows paths, control characters) is applied here and the quote is left to it.
 fn cst_string(s: &str) -> CstInputValue {
     let lit = json_string_literal(s);
     let body = &lit[1..lit.len() - 1];
@@ -179,7 +177,6 @@ fn entry_matches(
     true
 }
 
-/// Inspects an existing JSON/JSONC document for the `betterrecall` entry.
 pub(crate) fn inspect_json(
     text: &str,
     format: ConfigFormat,
@@ -206,9 +203,6 @@ pub(crate) fn inspect_json(
     Ok(EntryState::Present { command, matches })
 }
 
-/// Adds or updates the `betterrecall` entry in a JSON/JSONC document.
-/// Returns `(ChangeKind, Some(updated_text))` when a write is required, or
-/// `(ChangeKind::Unchanged, None)` when an identical entry is already present.
 pub(crate) fn add_json(
     existing: Option<&str>,
     format: ConfigFormat,
@@ -273,8 +267,6 @@ pub(crate) fn add_json(
     Ok((change, Some(root.to_string())))
 }
 
-/// Removes the `betterrecall` entry from an existing JSON/JSONC document.
-/// Leaves an empty servers object if `betterrecall` was the last entry.
 pub(crate) fn remove_json(
     text: &str,
     format: ConfigFormat,
@@ -297,7 +289,6 @@ pub(crate) fn remove_json(
     Ok((ChangeKind::Removed, Some(root.to_string())))
 }
 
-/// Escapes `s` as an RFC 8259 JSON string literal (including surrounding quotes).
 pub(crate) fn json_string_literal(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -321,8 +312,6 @@ pub(crate) fn json_string_literal(s: &str) -> String {
     out
 }
 
-/// Renders a brand-new pretty-printed JSON config file with just the `betterrecall` entry
-/// (and `"schema_version": 1` when required by the client).
 pub(crate) fn render_new_json(
     servers_key: &str,
     extra_kv: Option<(&str, &str)>,

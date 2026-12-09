@@ -17,8 +17,6 @@ use windows::core::PCWSTR;
 
 use crate::models::manifest::EmbeddingTableSpec;
 
-/// Token embedding table read through a memory map: only the rows a request touches become resident.
-/// bf16 rows are widened exactly to float32, then multiplied by `Scale`.
 pub struct EmbeddingTable {
     file: HANDLE,
     mapping: HANDLE,
@@ -30,7 +28,6 @@ pub struct EmbeddingTable {
     pub scale: f32,
 }
 
-// Read-only memory mapping never mutates; sharing across threads under `IWorkerEngine: Sync` is sound.
 unsafe impl Send for EmbeddingTable {}
 unsafe impl Sync for EmbeddingTable {}
 
@@ -82,8 +79,6 @@ impl EmbeddingTable {
             )
         }
         .map_err(|e| format!("open embedding table: {e}"))?;
-        // Sweep 8 S5-11 (recheck): the size is checked again on the opened handle (it is shared
-        // for reading only, so it cannot change now); the path check above can be raced.
         let mut opened_len = 0i64;
         if unsafe { GetFileSizeEx(file, &mut opened_len) }.is_err() || opened_len != expect {
             unsafe {
@@ -126,7 +121,6 @@ impl EmbeddingTable {
         })
     }
 
-    /// Writes the rows of `ids` into `dst` (`ids.len() * self.dim` floats).
     pub fn gather(&self, ids: &[i64], dst: &mut [f32]) -> Result<(), String> {
         let dim = self.dim as usize;
         if dst.len() < ids.len() * dim {
@@ -135,7 +129,6 @@ impl EmbeddingTable {
         if self.len == 0 {
             return Err("token id outside the embedding table".to_string());
         }
-        // SAFETY: `self.view.Value` is a valid read-only mapping of `self.len` bytes alive for `&self`.
         let bytes = unsafe { std::slice::from_raw_parts(self.view.Value as *const u8, self.len) };
         let scale = self.scale;
         let elem = if self.bf16 { 2 } else { 4 };

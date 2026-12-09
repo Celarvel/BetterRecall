@@ -12,7 +12,7 @@ const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 pub struct Ids;
 
 impl Ids {
-    #[allow(clippy::new_ret_no_self)] // mirrors C# Ids.New, which returns the id string
+    #[allow(clippy::new_ret_no_self)]
     pub fn new(prefix: char, ts: DateTime<Utc>) -> String {
         let mut b = [0u8; 16];
         let mut ms = ts.timestamp_millis().max(0) as u64;
@@ -31,7 +31,6 @@ impl Ids {
         let mut out = String::with_capacity(28);
         out.push(prefix);
         out.push('_');
-        // SAFETY: ALPHABET contains only ASCII bytes.
         out.push_str(std::str::from_utf8(&c).expect("ASCII alphabet"));
         out
     }

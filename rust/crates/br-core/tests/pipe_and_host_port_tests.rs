@@ -51,7 +51,6 @@ fn read_event_until(
     None
 }
 
-/// Reads raw lines until `pred` matches one; returns whether it matched and every line read.
 fn read_lines_until(
     client: &mut PipeClient,
     timeout: Duration,
@@ -140,7 +139,6 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
 
     let self_exe = ProcessInfo::current_image().unwrap();
 
-    // 1) Sweep 4U B7: locked public heartbeat hides store.rows (4242) and queue.pending (5).
     {
         let mut st = agent.status.lock().unwrap();
         st.store.rows = 4242;
@@ -174,7 +172,6 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
         assert_eq!(0, data["queue"]["pending"], "heartbeat {i}: {data}");
     }
 
-    // Store purges reach the processor the way CoreHost wires them.
     let p_weak = Arc::downgrade(&proc);
     store.on_purged(move |n| {
         if let Some(p) = p_weak.upgrade() {
@@ -193,8 +190,6 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
     let hidden = add(3, "bank.exe", "x");
     let id2 = add(2, "bank.exe", "y");
 
-    // 2) Sweep 4U B10 (review S2): unlocked, a public captures stream hears an NSFW drop while a
-    // plain public status stream stays status lines only (no `event`, no id).
     agent.unlocked.store(true, Ordering::Release);
     agent.status.lock().unwrap().locked = false;
     let (r, c_pub_cap) = PipeClient::connect(&pub_pipe, &self_exe, 2000, &CancelToken::none());
@@ -221,8 +216,6 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
     }
     agent.status.lock().unwrap().paused = false;
 
-    // 3) Sweep 4U B10: UI captures and UI status streams both hear a purge and an NSFW drop;
-    // the kept capture never appears on either.
     let ui_sub = |verb: &str| {
         let (r, c) = PipeClient::connect(&ui_pipe, &self_exe, 2000, &CancelToken::none());
         assert_eq!(PipeConnectResult::Ok, r);
@@ -289,7 +282,6 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
         replay_offset_ms: None,
     };
 
-    // 4) Sweep 4U B10: a locked public captures stream hears no drop (marker afterwards).
     agent.unlocked.store(false, Ordering::Release);
     store.drop_capture(&hidden, "nsfw").unwrap();
     agent.unlocked.store(true, Ordering::Release);
@@ -303,8 +295,6 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
     );
     c_pub_cap.close();
 
-    // 5) Sweep 3J B18: UI captures subscribe stays quiet while UI gate is closed EVEN WHEN
-    // `ipc.requireUnlocked = false`! Uses marker capture s_MARKER (no fixed delays).
     assert!(
         settings
             .try_update(&json!({"ipc": {"requireUnlocked": false}}))
@@ -319,14 +309,12 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
         .unwrap();
     assert!(Envelope::parse(&sub_ack).unwrap().0);
 
-    // Unlocked capture delivered.
     agent.raise_capture(&mk_meta("s_OPEN"));
     let got_open = read_event_until(&mut c_ui, Duration::from_secs(3), |v| {
         v.get("id").and_then(Value::as_str) == Some("s_OPEN")
     });
     assert!(got_open.is_some(), "expected s_OPEN capture event");
 
-    // Lock -> emit s_SECRET (must NOT be sent even with ipc.requireUnlocked=false) -> unlock -> emit s_MARKER.
     agent.unlocked.store(false, Ordering::Release);
     assert!(proc.is_locked(PipeKind::Ui), "UI gate must be closed");
     assert!(
@@ -351,7 +339,6 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
         "locked capture leaked under ipc.requireUnlocked=false: {seen_ids:?}"
     );
 
-    // Purge notice delivers a `removed` event to subscribed UI stream.
     proc.on_store_purged(&PurgeNotice {
         reason: "purge".to_string(),
         ids: vec!["s_OPEN".to_string()],
@@ -366,7 +353,6 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
     });
     assert!(got_removed.is_some(), "expected removed event on UI stream");
 
-    // `removed_event_for` caps IDs at MAX_REMOVED_IDS and sets truncated=true.
     let big_ids: Vec<String> = (0..=CommandProcessor::MAX_REMOVED_IDS)
         .map(|i| format!("s_{i}"))
         .collect();
@@ -386,9 +372,6 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
     srv_pub.stop();
     srv_ui.stop();
 
-    // 6) Sweep 4U S1: processor with store == None: unlocked UI status stream gets exactly ONE
-    // `removed` event with `reason:"all"`; once locked, subsequent `retention` and `all` notices
-    // produce NO removed event.
     let agent_s1 = Arc::new(FakeAgent::new());
     let proc_s1 = Arc::new(CommandProcessor::new(CommandDeps {
         settings: settings.clone(),
@@ -428,7 +411,6 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
         .unwrap();
     assert!(Envelope::parse(&ack_s1).unwrap().0);
 
-    // C# sends the purge-all window MinValue..now; an "all" notice always carries it.
     proc_s1.on_store_purged(&PurgeNotice {
         reason: "all".to_string(),
         ids: Vec::new(),
@@ -443,7 +425,6 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
     });
     assert!(got_all.is_some(), "S1: unlocked UI status stream must receive reason='all' even with store=None");
 
-    // Now lock UI: neither `retention` nor a second `all` may reach the UI status stream.
     agent_s1.unlocked.store(false, Ordering::Release);
     proc_s1.on_store_purged(&PurgeNotice {
         reason: "retention".to_string(),
@@ -513,8 +494,6 @@ fn stale_settings_snapshot_does_not_reopen_the_public_pipe() {
         chat_providers: None,
     }));
 
-    // Register a listener BEFORE PipeManager that blocks the FIRST settings-changed callback
-    // (turning ipc.enabled=true) until a SECOND update (turning ipc.enabled=false) has finished.
     let hold_entered = Arc::new((Mutex::new(false), Condvar::new()));
     let release_first = Arc::new((Mutex::new(false), Condvar::new()));
     let first_call = Arc::new(AtomicBool::new(false));
@@ -564,7 +543,6 @@ fn stale_settings_snapshot_does_not_reopen_the_public_pipe() {
             .unwrap();
         assert!(*g, "first listener never entered");
     }
-    // Second update disables public pipe while first update's notification is still suspended.
     assert!(settings.try_update(&json!({"ipc": {"enabled": false}})).is_none());
     {
         let (m, cv) = &*release_first;
@@ -573,7 +551,6 @@ fn stale_settings_snapshot_does_not_reopen_the_public_pipe() {
     }
     t1.join().unwrap();
 
-    // PipeManager must reflect the LATEST settings (`ipc.enabled == false`), not the stale `true`.
     assert!(
         pm.public().is_none(),
         "stale settings snapshot must not reopen the public pipe"
@@ -619,7 +596,6 @@ fn ui_pipe_instance_cap_serves_eight_concurrent_clients() {
         clients.push(c);
     }
 
-    // 9th concurrent client cannot connect while all 8 instances are busy.
     let (r9, c9) = PipeClient::connect(&name, &self_exe, 150, &CancelToken::none());
     assert_eq!(PipeConnectResult::NotRunning, r9);
     assert!(c9.is_none());
@@ -641,13 +617,11 @@ fn step_clock_multi_step_sub_tolerance_forward_back_and_start_bound_edges() {
         .unwrap()
         .with_timezone(&Utc);
 
-    // Sub-tolerance backward step (<= 10 s) does not trip or log.
     let up = 3600 * 1000;
     let b_sub = clock.bound(boot + ChronoDuration::seconds(3595), up, Some(boot));
     assert_eq!(boot + ChronoDuration::seconds(3595), b_sub);
     assert_eq!(0, logs.load(Ordering::Acquire));
 
-    // Forward jump followed by backward step back to real time trips once.
     let up2 = up + 60_000;
     let b_fwd = clock.bound(boot + ChronoDuration::hours(3), up2, Some(boot));
     assert_eq!(boot + ChronoDuration::hours(3), b_fwd);
@@ -663,15 +637,11 @@ fn step_clock_multi_step_sub_tolerance_forward_back_and_start_bound_edges() {
     );
     assert_eq!(1, logs.load(Ordering::Acquire));
 
-    // Missing boot anchor returns wall time unchanged.
     assert_eq!(wall_back, clock.bound(wall_back, up3, None));
 
-    // Fresh helper matches StepClock::new(None).
     let fresh = ProcessInfo::start_bound_fresh(wall_back, up3, None);
     assert_eq!(wall_back, fresh);
 
-    // Sweep 5L C3: cumulative sub-tolerance steps (-6 s x 3): 0 logs at -6 s, 1 log at -12 s
-    // holding the bound, still holding at -18 s.
     let sub_logs = Arc::new(AtomicI32::new(0));
     let sub_logs_cb = sub_logs.clone();
     let sub_clock = StepClock::new(Some(Box::new(move |_| {
@@ -681,20 +651,16 @@ fn step_clock_multi_step_sub_tolerance_forward_back_and_start_bound_edges() {
     let t0 = boot + ChronoDuration::seconds(3600);
     assert_eq!(t0, sub_clock.bound(t0, base_up, Some(boot)));
     assert_eq!(0, sub_logs.load(Ordering::Acquire));
-    // Step 1: -6 s (within 10 s tolerance) -> 0 logs.
     let b1 = sub_clock.bound(t0 - ChronoDuration::seconds(6), base_up, Some(boot));
     assert_eq!(t0 - ChronoDuration::seconds(6), b1);
     assert_eq!(0, sub_logs.load(Ordering::Acquire));
-    // Step 2: -12 s cumulative (> 10 s tolerance) -> trips once and holds bound at t0.
     let b2 = sub_clock.bound(t0 - ChronoDuration::seconds(12), base_up, Some(boot));
     assert_eq!(t0, b2);
     assert_eq!(1, sub_logs.load(Ordering::Acquire));
-    // Step 3: -18 s cumulative (only 6 s past gap=12 s) -> holds bound at t0, still 1 log.
     let b3 = sub_clock.bound(t0 - ChronoDuration::seconds(18), base_up, Some(boot));
     assert_eq!(t0, b3);
     assert_eq!(1, sub_logs.load(Ordering::Acquire));
 
-    // Sweep 5L C3: two distinct big backward steps log twice (step count == 2).
     let two_logs = Arc::new(AtomicI32::new(0));
     let two_logs_cb = two_logs.clone();
     let two_clock = StepClock::new(Some(Box::new(move |_| {
@@ -726,7 +692,6 @@ fn pipe_client_and_server_stay_trusted_across_clock_steps_and_reject_null_create
     srv.start().unwrap();
     let self_exe = ProcessInfo::current_image().unwrap();
 
-    // Server-side `check()` rejects null created_utc (PID reuse check cannot be skipped).
     let null_created = PeerInfo {
         pid: ProcessInfo::current_pid(),
         session: ProcessInfo::current_session(),
@@ -742,8 +707,6 @@ fn pipe_client_and_server_stay_trusted_across_clock_steps_and_reject_null_create
         "null created_utc must be rejected"
     );
 
-    // Sweep 4L T2: server `check()` admits a client started before a 2 h backward clock step when
-    // given `start_bound_fresh`, and still refuses it as PID reuse when given the unstepped wall time.
     let now_ref = Utc::now();
     let stepped_wall_srv = now_ref - ChronoDuration::hours(2);
     let boot_ref = now_ref - ChronoDuration::hours(5);
@@ -770,10 +733,6 @@ fn pipe_client_and_server_stay_trusted_across_clock_steps_and_reject_null_create
         "server check must still refuse created_utc > unstepped bound as PID reuse"
     );
 
-    // Sweep 5L C3: establish normal-clock baseline first, then step wall clock backward twice
-    // (-60 min and -62 min): PipeClient::connect_with_clock stays trusted across both steps.
-    // Note (I4): connect_with_clock widens process-wide ProcessInfo::global_step_clock().
-    // Because it only widens a bound, it is safe with parallel tests running in this process.
     let (r0, c0) = PipeClient::connect(&name, &self_exe, 2000, &CancelToken::none());
     assert_eq!(PipeConnectResult::Ok, r0);
     c0.unwrap().close();
@@ -800,7 +759,6 @@ fn pipe_client_and_server_stay_trusted_across_clock_steps_and_reject_null_create
         client.close();
     }
 
-    // Wrong expected image is still rejected as NotTrusted even across a clock step.
     let stepped_wall2 = Utc::now() - ChronoDuration::hours(2) - ChronoDuration::minutes(2);
     let (res_bad, client_bad) = PipeClient::connect_with_clock(
         &name,
@@ -856,8 +814,6 @@ fn pipe_trust_resolves_junctions_for_client_and_allow_clients() {
         ProcessInfo::normalize(&via_junction.to_string_lossy()),
     );
 
-    // Sweep 5L B8: real PipeClient::connect with expected image through a junction AND
-    // PipeManager `allowClients` entry through a junction both admit the real process.
     let self_exe = ProcessInfo::current_image().unwrap();
     let self_path = Path::new(&self_exe);
     let self_parent = self_path.parent().expect("exe parent");
@@ -1014,7 +970,6 @@ fn reconnect_and_reject_loops_write_one_audit_row_each() {
     let pub_name = format!("{tag}.{}", settings.current().ipc.pipe_name);
     let self_exe = ProcessInfo::current_image().unwrap();
 
-    // Repeated rejected connects should be throttled to ONE reject audit row within the window.
     for _ in 0..5 {
         if let (PipeConnectResult::Ok, Some(mut c)) =
             PipeClient::connect(&pub_name, &self_exe, 500, &CancelToken::none())
@@ -1039,7 +994,6 @@ fn reconnect_and_reject_loops_write_one_audit_row_each() {
     }
     assert_eq!(1, rejects, "expected exactly 1 throttled reject audit row");
 
-    // Allow current exe and connect+ping repeatedly -> ONE connect audit row within the window.
     assert!(
         settings
             .try_update(&json!({"ipc": {"allowClients": [self_exe.clone()]}}))
@@ -1107,7 +1061,6 @@ fn core_host_purge_all_listener_by_user_to_and_reopened_store_and_old_db_exists(
     assert!(all_notice.by_user());
     assert!(all_notice.to.is_some_and(|t| t >= before));
 
-    // Reopened store still forwards subsequent purges to the same CoreHost listener!
     let id2 = host
         .store()
         .unwrap()
@@ -1123,8 +1076,6 @@ fn core_host_purge_all_listener_by_user_to_and_reopened_store_and_old_db_exists(
     host.shutdown();
 }
 
-// Sweep 13 N17: when br-ui's last status stream closes (quit, crash, kill), the agent hears
-// `background`; while another br-ui stream stays open it hears nothing.
 #[test]
 fn last_ui_status_stream_closing_reports_background_n17() {
     let mut store_tmp = TempStore::new();
@@ -1203,7 +1154,6 @@ fn last_ui_status_stream_closing_reports_background_n17() {
     drop(second);
     assert_eq!(1, wait_for(1), "the last stream closing reports background");
 
-    // A plain request connection (no stream) never reports background.
     let (r, c) = PipeClient::connect(&ui_pipe, &self_exe, 2000, &CancelToken::none());
     assert_eq!(PipeConnectResult::Ok, r);
     drop(c);

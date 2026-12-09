@@ -14,7 +14,6 @@ struct MasksState {
     all: Vec<Rect>,
 }
 
-/// Redaction boxes of the newest kept keyframe of each monitor, in desktop pixels. Thread-safe.
 pub struct RedactionMasks {
     state: Mutex<MasksState>,
 }
@@ -45,7 +44,6 @@ impl RedactionMasks {
         st.all = st.by_monitor.values().flatten().copied().collect();
     }
 
-    /// 0.4.6 P3: current desktop masks of `monitor` (empty when it has none).
     pub fn get(&self, monitor: i32) -> Vec<Rect> {
         self.state
             .lock()
@@ -70,8 +68,6 @@ impl RedactionMasks {
             .clone()
     }
 
-    /// Keyframe boxes (`kf_w x kf_h` image of `monitor`) to desktop rectangles, rounded outwards
-    /// and clipped to `monitor`.
     pub fn to_desktop(boxes: &[PixelBox], kf_w: i32, kf_h: i32, monitor: Rect) -> Vec<Rect> {
         if kf_w <= 0 || kf_h <= 0 {
             return Vec::new();
@@ -91,8 +87,6 @@ impl RedactionMasks {
         out
     }
 
-    /// Desktop rectangles to keyframe boxes of `monitor` (`kf_w x kf_h`), clipped; off-monitor
-    /// rectangles are dropped.
     pub fn to_keyframe(desktop: &[Rect], monitor: Rect, kf_w: i32, kf_h: i32) -> Vec<PixelBox> {
         if monitor.width() <= 0 || monitor.height() <= 0 {
             return Vec::new();
@@ -117,10 +111,6 @@ impl RedactionMasks {
         out
     }
 
-    /// Fills `boxes` opaque black (`0xFF000000`) in a BGRA buffer, clipped to `width x height`.
-    ///
-    /// # Safety
-    /// `bgra` must point to at least `height * stride` writable bytes with `width * 4 <= stride`.
     pub unsafe fn fill(bgra: *mut u8, width: i32, height: i32, stride: i32, boxes: &[PixelBox]) {
         if bgra.is_null() || width <= 0 || height <= 0 || stride < width * 4 {
             return;

@@ -79,7 +79,6 @@ impl ReplayRate {
     }
 }
 
-/// Monitor placement in desktop pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonitorPlacement {
     pub index: i32,
@@ -89,14 +88,12 @@ pub struct MonitorPlacement {
     pub height: i32,
 }
 
-/// Destination rectangle for one monitor in canvas pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonitorDest {
     pub index: i32,
     pub rect: Rect,
 }
 
-/// Composited canvas layout for one or more monitors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanvasLayout {
     pub width: i32,
@@ -179,7 +176,6 @@ impl CanvasLayout {
     }
 }
 
-/// Maps a source-local dirty rect to even-aligned destination pixels (`DirtyMapper.ToDest`).
 pub fn dirty_to_dest(
     dirty: Rect,
     src_w: i32,

@@ -38,10 +38,6 @@ fn packet(len: usize, fill: u8) -> Vec<u8> {
     vec![fill; len]
 }
 
-// =========================================================================
-// PacketRingTests
-// =========================================================================
-
 #[test]
 fn cut_starts_at_last_keyframe_at_or_before_request() {
     let ring = PacketRing::new(1 << 20, Duration::from_secs(60), false).unwrap();
@@ -134,10 +130,6 @@ fn rejects_oversized_packet() {
     let ring = PacketRing::new(1 << 20, Duration::from_secs(10), false).unwrap();
     assert!(!ring.write(&vec![0u8; (1 << 20) + 1], 0, true, 0));
 }
-
-// =========================================================================
-// Minimal ISO BMFF box parser + Fmp4WriterTests
-// =========================================================================
 
 struct Mp4Box {
     ty: String,
@@ -401,7 +393,7 @@ fn annex_b_to_length_prefixed_and_avcc() {
     let sps: &[u8] = &[0x67, 0x64, 0x00, 0x28, 0xAC, 0xD9];
     let pps: &[u8] = &[0x68, 0xEB, 0xE3];
     let idr: &[u8] = &[0x65, 0x88, 0x84, 0x00];
-    let mut au = vec![0, 0, 0, 1, 0x09, 0xF0]; // AUD, dropped
+    let mut au = vec![0, 0, 0, 1, 0x09, 0xF0];
     au.extend_from_slice(&[0, 0, 0, 1]);
     au.extend_from_slice(sps);
     au.extend_from_slice(&[0, 0, 1]);
@@ -422,10 +414,6 @@ fn annex_b_to_length_prefixed_and_avcc() {
     assert_eq!(0xFF, avcc[4]);
     assert_eq!(0xE1, avcc[5]);
 }
-
-// =========================================================================
-// ReplayLayoutTests
-// =========================================================================
 
 #[test]
 fn replay_scaling_fit_options() {
@@ -509,7 +497,6 @@ fn canvas_layout_computations() {
     assert_eq!(720, layout_e.height);
     assert_eq!(Rect::new(0, 0, 1280, 720), layout_e.for_monitor(0).unwrap().rect);
 
-    // Merged from bench_tests::canvas_layout_per_monitor_scaling:
     let layout_scale =
         CanvasLayout::compute(&[m(0, 0, 0, 2560, 1440)], Some("scale"), 75, 7680, 4320).unwrap();
     assert_eq!(1920, layout_scale.width);
@@ -730,10 +717,6 @@ fn packet_ring_preserves_format_and_reports_in_use() {
     assert!(ring.formats_in_use().contains(&7));
 }
 
-// =========================================================================
-// ReplaySamplerTests + Sweep2F carry-in test
-// =========================================================================
-
 fn t0() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 11, 12, 10, 0, 0).unwrap()
 }
@@ -801,7 +784,6 @@ fn index_replay_frames_skips_samples_with_stale_masks() {
         kept.iter().map(|x| x.monitor).collect::<Vec<_>>()
     );
 
-    // No text redaction: nothing to keep fresh, every sample is indexed.
     s.privacy.redact_passwords = false;
     s.privacy.redact_cards = false;
     s.privacy.redact_ids = false;
@@ -953,10 +935,6 @@ fn carry_in_sample_keeps_its_grab_time_for_the_fence() {
     );
     assert!(sampler.take(start, now, 5).iter().all(|s| s.grabbed.is_none()));
 }
-
-// =========================================================================
-// CanvasBlitTests & CursorPainterTests
-// =========================================================================
 
 #[test]
 fn dirty_region_update() {
@@ -1188,10 +1166,6 @@ fn draw_is_clipped_to_the_monitor() {
     assert_eq!(before, c);
 }
 
-// =========================================================================
-// Sweep3J: A10, A11
-// =========================================================================
-
 #[test]
 fn a10_late_packet_of_the_old_session_is_dropped_after_clear() {
     let seq = av1_seq_header_obu();
@@ -1211,7 +1185,6 @@ fn a10_late_packet_of_the_old_session_is_dropped_after_clear() {
 
 #[test]
 fn a11_locked_bytes_cover_rings_and_snapshot() {
-    // 0.4.6 N3: each ring once, plus the export scratch and the audio ring.
     let ring = ReplayEngine::ring_capacity(8000, 120);
     assert_eq!(
         ring * 4 + (16 << 20) + (8 << 20),
@@ -1275,17 +1248,13 @@ fn working_set_floor_follows_locked_bytes_down() {
 fn ring_budget_clamps_bitrate() {
     let budget = ReplayEngine::ring_budget_bytes(false);
     assert!(budget.is_some());
-    // Defaults (6000 kbps, 120 s, one stream) fit unchanged.
     assert_eq!(6000, ReplayEngine::budget_kbps(6000, 120, 1, budget));
-    // Full Steam Ahead on 3 monitors: clamped so all rings fit the budget.
     let k = ReplayEngine::budget_kbps(35_000, 120, 3, budget);
     assert!((500..35_000).contains(&k));
     assert!(ReplayEngine::ring_capacity(k, 120) * 3 <= budget.unwrap());
     assert!(ReplayEngine::ring_capacity(k + 10, 120) * 3 > budget.unwrap());
-    // Modes above Normal: no cap.
     assert_eq!(None, ReplayEngine::ring_budget_bytes(true));
     assert_eq!(35_000, ReplayEngine::budget_kbps(35_000, 120, 3, None));
-    // Never below the settings minimum.
     assert_eq!(500, ReplayEngine::budget_kbps(50_000, 3600, 8, budget));
 }
 
@@ -1299,8 +1268,6 @@ fn reserve_bytes_follow_the_ring_budget() {
     let k = ReplayEngine::budget_kbps(35_000, 120, 3, ReplayEngine::ring_budget_bytes(false));
     assert_eq!(ReplayEngine::locked_bytes(k, 120, 3), ReplayEngine::reserve_bytes(&s, 3));
 }
-
-// 0.4.6 N3: export reads the live ring one fragment at a time.
 
 fn n3_video_ring(window: Duration, capacity: usize, seconds: i64) -> PacketRing {
     let seq = av1_seq_header_obu();
@@ -1327,7 +1294,6 @@ fn pinned_packets_survive_time_eviction() {
     assert!(ring.read_into(&index[..10], &mut out).is_ok());
     assert_eq!(index[..10].iter().map(|p| p.length).sum::<usize>(), out.bytes().len());
     drop(view);
-    // Unpinned: the next write evicts by time again.
     ring.write(&make_av1_frame(&seq, true, 1), 1000 * SEC + 150 * SEC / 10, true, 0);
     assert!(ring.read_into(&index[..10], &mut out).is_err());
 }
@@ -1406,10 +1372,6 @@ fn scratch_is_zeroed_on_wipe() {
     assert!(out.bytes().is_empty());
 }
 
-// =========================================================================
-// ReliabilitySweep2: Watchdog, ReplayLibrary ids & partials
-// =========================================================================
-
 #[test]
 fn watchdog_reports_an_encoder_error_at_once() {
     let mut w = EncoderWatchdog::new(0, EncoderWatchdog::DEFAULT_STALL_MS);
@@ -1451,7 +1413,6 @@ fn watchdog_ignores_a_pause_without_attempts() {
     w.attempt(61_000);
     assert!(w.check(61_000, 2, None).is_none());
 
-    // Sweep 8 S1-17: the check right after a pause runs before that tick's attempt.
     let mut w = EncoderWatchdog::new(0, 3000);
     for t in (0..1000).step_by(100) {
         w.attempt(t);
@@ -1516,10 +1477,6 @@ fn partial_replay_files_are_deleted_on_start_and_clips_kept() {
     assert_eq!(vec!["20261115T102032Z.mp4".to_string()], remaining);
     assert_eq!(1, lib.list().len());
 }
-
-// =========================================================================
-// Sweep4P, Sweep4U, Sweep5U: ReplayLibrary purge/cancel/lock fences
-// =========================================================================
 
 struct PlainWriter(File);
 impl Write for PlainWriter {
@@ -1600,7 +1557,6 @@ impl ReplayBlobCipher for SlowCipher {
         Err("unsupported".to_string())
     }
     fn open_read(&self, path: &Path) -> Result<Box<dyn Read + Send>, String> {
-        // First open is duration probe in `list()`; return empty immediately.
         if self.open_calls.fetch_add(1, Ordering::AcqRel) == 0 {
             return Ok(Box::new(Cursor::new(Vec::<u8>::new())));
         }
@@ -2014,10 +1970,6 @@ fn b1_replay_library_aborts_and_deletes_partial_when_gate_locks_mid_export() {
     assert!(!dir.path().join("out").join("locked.mp4.partial").exists());
 }
 
-// =========================================================================
-// EncoderPlan unit tests
-// =========================================================================
-
 #[test]
 fn encoder_plan_orders_codecs_apis_and_adapters() {
     assert_eq!(
@@ -2076,7 +2028,6 @@ fn encoder_plan_orders_codecs_apis_and_adapters() {
         std::slice::from_ref(&out),
         Some("auto"),
     );
-    // 0.4.5: the GPU driving the captured monitor encodes.
     assert_eq!(vec![nvidia.clone(), intel.clone()], auto);
 
     let named = EncoderPlan::adapter_order(
@@ -2087,8 +2038,6 @@ fn encoder_plan_orders_codecs_apis_and_adapters() {
     assert_eq!(vec![nvidia, intel], named);
 }
 
-// 0.4.6 C2 (H1): `build_pipelines` passes each output's `effective_adapter_luid()` so
-// `EncoderPlan::adapter_order` picks the working adapter's encoder (e.g. Quick Sync).
 #[test]
 fn adapter_order_uses_effective_adapter_of_output() {
     let intel = AdapterInfo {
@@ -2112,7 +2061,7 @@ fn adapter_order_uses_effective_adapter_of_output() {
     let out = OutputInfo {
         index: 0,
         device_name: "D0".to_string(),
-        adapter_luid: 1, // effective_adapter_luid() replaced the listed 2 with working 1
+        adapter_luid: 1,
         vendor_id: GpuDevices::VENDOR_NVIDIA,
         adapter_name: nvidia.name.clone(),
         left: 0,
@@ -2198,7 +2147,6 @@ fn encoder_plan_candidates_selection_order() {
 
     let candidates_a =
         EncoderPlan::candidates(&adapters, &outputs, Some("auto"), Some("auto"), available_a);
-    // 0.4.5: NVIDIA drives two monitors, AMD one, Intel none.
     let expected_a = [
         (2i64, VideoCodec::Hevc, "mf"),
         (2, VideoCodec::H264, "mf"),
@@ -2347,8 +2295,6 @@ fn replay_disable_clears_streams_and_refuses_save() {
     assert_eq!(eng.ring_bytes(), 0);
 }
 
-// A1: paused replay holding packets and samples from 10 min ago + range purge of that time
-// clears both ring and samples so replay save writes nothing from the purged range.
 #[test]
 fn a1_paused_replay_range_purge_clears_ring_and_samples() {
     use br_agent::capture::{CaptureService, GpuDeviceCache, OutputCapture};
@@ -2433,7 +2379,6 @@ fn a1_paused_replay_range_purge_clears_ring_and_samples() {
     });
     assert_eq!(1, agent.sampler_for_test().count());
 
-    // Range purge covering 10 minutes ago while replay is paused.
     agent.on_purged(&PurgeNotice {
         reason: "purge".to_string(),
         ids: Vec::new(),
@@ -2458,7 +2403,6 @@ fn a1_paused_replay_range_purge_clears_ring_and_samples() {
         "replay save after purge must write nothing from the purged range"
     );
 
-    // Non-overlapping purge still drops stale replay samples older than the ring window while paused.
     agent.sampler_for_test().push_for_test(Sample {
         ts: ten_min_ago,
         monitor: 0,
@@ -2491,7 +2435,6 @@ fn a1_paused_replay_range_purge_clears_ring_and_samples() {
     core.shutdown();
 }
 
-/// Sweep 8 S1-7: the default replay ring is reused across a rebuild (capacity is rounded to 1 MiB).
 #[test]
 fn rebuilt_ring_with_same_settings_keeps_its_shape_s1_7() {
     let want = br_agent::replay::ReplayEngine::ring_capacity(8000, 120) as usize;
@@ -2503,8 +2446,6 @@ fn rebuilt_ring_with_same_settings_keeps_its_shape_s1_7() {
     assert!(!ring.same_shape(want * 2, Duration::from_secs(120), false));
 }
 
-/// Sweep 8 S1-2: after a pause longer than the window, the pre-pause GOP is evicted and a saved
-/// clip starts at the first keyframe after the pause.
 #[test]
 fn pre_pause_gop_is_not_kept_after_a_long_pause_s1_2() {
     let ring = PacketRing::new(1 << 20, Duration::from_secs(10), false).unwrap();
@@ -2520,8 +2461,6 @@ fn pre_pause_gop_is_not_kept_after_a_long_pause_s1_2() {
     assert_eq!(resume, snap.packets()[0].pts);
 }
 
-/// Sweep 8 S1-12: `ReplayLibrary::export` started during `purge all` returns a purge refusal
-/// matching `CommandProcessor::REPLAY_PURGE_REFUSALS` instead of `AgentError::NotFound`.
 #[test]
 fn export_during_purge_all_returns_purge_refusal_s1_12() {
     let dir = TempDir::new("s1_12");
@@ -2546,7 +2485,6 @@ fn export_during_purge_all_returns_purge_refusal_s1_12() {
     assert!(!target.exists());
 }
 
-/// Sweep 8 S1-16: transient open failure in `ReplayLibrary::duration` must not permanently cache 0 ms.
 #[test]
 fn duration_not_cached_on_transient_open_failure_s1_16() {
     struct FlakyCipher {
@@ -2566,7 +2504,6 @@ fn duration_not_cached_on_transient_open_failure_s1_16() {
         }
     }
 
-    // Minimal `moov` containing a version-0 `mvhd` with timescale=1000, duration=5000 (5000 ms).
     let mut mvhd = vec![0u8; 32];
     mvhd[0..4].copy_from_slice(&(32u32).to_be_bytes());
     mvhd[4..8].copy_from_slice(b"mvhd");
@@ -2589,17 +2526,14 @@ fn duration_not_cached_on_transient_open_failure_s1_16() {
         Some(cipher.clone()),
     );
 
-    // First read fails transiently -> returns 0, does not cache.
     let first = lib.find(&id).expect("clip listed");
     assert_eq!(0, first.duration_ms);
     assert_eq!(1, cipher.calls.load(Ordering::Acquire));
 
-    // Second read succeeds -> returns 5000 ms and caches it.
     let second = lib.find(&id).expect("clip listed");
     assert_eq!(5000, second.duration_ms);
     assert_eq!(2, cipher.calls.load(Ordering::Acquire));
 
-    // Third read hits the cache -> no extra open_read call.
     let third = lib.find(&id).expect("clip listed");
     assert_eq!(5000, third.duration_ms);
     assert_eq!(2, cipher.calls.load(Ordering::Acquire));

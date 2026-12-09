@@ -3,7 +3,6 @@
 
 use crate::inference::{DeviceInfo, DeviceKind};
 
-/// Device order of the NSFW gate (classifier and detector), setting `privacy.nsfwDevice`.
 pub struct NsfwDevicePlan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,7 +16,6 @@ pub enum NsfwSlot {
 impl NsfwDevicePlan {
     pub const VALUES: [&'static str; 5] = ["auto", "npu", "igpu", "gpu", "cpu"];
 
-    /// Slot of a device, or `None` when the gate never uses it.
     pub fn slot_of(d: &DeviceInfo) -> Option<NsfwSlot> {
         match d.kind {
             DeviceKind::Npu if d.ep == "OpenVINO" => Some(NsfwSlot::Npu),
@@ -45,7 +43,6 @@ impl NsfwDevicePlan {
         }
     }
 
-    /// Candidates in try order: for each slot of the setting, the first available device in that slot.
     pub fn order(setting: &str, available: &[DeviceInfo]) -> Vec<DeviceInfo> {
         let mut list = Vec::new();
         for &slot in Self::slots(setting) {
@@ -56,7 +53,6 @@ impl NsfwDevicePlan {
         list
     }
 
-    /// Name shown in `hello.nsfwDevice` and logs: `NPU`, `iGPU`, `GPU (adapter name)` or `CPU`.
     pub fn label(d: &DeviceInfo) -> String {
         match Self::slot_of(d) {
             Some(NsfwSlot::Npu) => "NPU".to_string(),

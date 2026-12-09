@@ -3,8 +3,6 @@
 
 //! Pre-grab change gate of one output (`Capture\ChangeGate.cs`).
 
-/// Tracks whether any frame arrived and how much of the screen got dirty since the last grab
-/// of this kind (keyframes and replay samples keep one each, A8).
 #[derive(Debug, Clone)]
 pub struct ChangeGate {
     frames: bool,
@@ -25,13 +23,11 @@ impl ChangeGate {
         }
     }
 
-    /// A new frame came in with this share of the screen dirty (100 when unknown).
     pub fn frame(&mut self, dirty_pct: f64) {
         self.frames = true;
         self.dirty_pct = (self.dirty_pct + dirty_pct).min(100.0);
     }
 
-    /// Duplication restarted: everything counts as changed.
     pub fn invalidate(&mut self) {
         self.frames = true;
         self.dirty_pct = 100.0;

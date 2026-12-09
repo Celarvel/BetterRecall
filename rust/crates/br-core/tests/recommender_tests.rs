@@ -540,8 +540,6 @@ fn cost_estimate_scales_by_pixels_and_failed_rows_fail() {
     assert!(Recommender::cost(&rows, "A", "hevc", "composited", 3840, 2160, 30).expect("ex").measured);
 }
 
-/// Sweep 8 S4-11 / N-1: on a 144 Hz monitor the failed max-Hz row at native height must not block
-/// the 30 and 15 fps estimates there; a failed row still blocks its own and higher fps.
 #[test]
 fn failed_max_hz_row_blocks_only_its_fps_and_above_s4_11() {
     let rows = vec![
@@ -565,17 +563,15 @@ fn this_pc_profile() {
     assert_eq!(r["inference.imageTokens"].reason, Recommender::R_TOKENS);
     assert_eq!(r["inference.imageTokens"].args, vec!["280", "650", "0.45", "29.3"]);
     assert!(!r.contains_key("capture.intervalMs"));
-    // 0.4.5: the GPU driving the most monitors (the RX 6600) encodes; it has no AV1.
     assert_eq!(r["replay.encoder"].value, "\"hevc\"");
     assert_eq!(r["replay.encoder"].current, "\"auto\"");
     assert_eq!(r["replay.encoder"].reason, Recommender::R_ENCODER);
     assert_eq!(r["replay.encoderAdapter"].value, "\"AMD Radeon RX 6600\"");
     assert!(!r.contains_key("replay.layout"));
     assert!(!r.contains_key("replay.resolution"));
-    // The RX 6600 encodes the 6400x1440 frame in 4 ms p95, inside half of a 60 fps period.
     assert_eq!(r["replay.fps"].value, "60");
     assert_eq!(r["replay.fps"].current, "30");
-    assert_eq!(r["replay.bitrateKbps"].value, "27500"); // HEVC 0.05 bpp at 6400x1440, 60 fps
+    assert_eq!(r["replay.bitrateKbps"].value, "27500");
     assert_eq!(r["replay.bitrateKbps"].reason, Recommender::R_BITRATE);
     assert!(!r.contains_key("replay.seconds"));
     assert!(!r.contains_key("index.dim"));
@@ -728,10 +724,8 @@ fn old_intel_without_av1() {
     assert_eq!(r["replay.encoder"].value, "\"hevc\"");
     assert_eq!(r["replay.layout"].value, "\"perMonitor\"");
     assert_eq!(r["replay.layout"].reason, Recommender::R_LAYOUT);
-    // 0.4.4-beta.hotfix1: 1.4% of one core on 12 threads is 0.12% of the processor.
     assert_eq!(r["replay.fps"].value, "60");
     assert_eq!(r["replay.fps"].reason, Recommender::R_FPS);
-    // The bitrate follows 60 fps; no row when it equals the current setting.
     let kbps = Recommender::bitrate_kbps(1920, 1080, 60, "hevc");
     if kbps == Settings::default().replay.bitrate_kbps {
         assert!(!r.contains_key("replay.bitrateKbps"));
@@ -893,13 +887,11 @@ fn per_monitor_downscales_to_720p_when_composited_fails_s4_12() {
     assert!(!r.contains_key("replay.enabled"));
     assert_eq!(r["replay.layout"].value, "\"perMonitor\"");
     assert_eq!(r["replay.resolution"].value, "\"720p\"");
-    // emit_replay picks the highest frame rate that still fits at 720p, as for composited.
     assert_eq!(r["replay.fps"].value, "24");
 }
 
 #[test]
 fn more_conservative_user_settings_are_not_worsened_s4_14() {
-    // Low RAM + already lower replay.seconds (30) and index.dim (256) must not be raised.
     let mut s = Settings::default();
     s.retention.days = 90;
     s.replay.seconds = 30;
@@ -908,14 +900,12 @@ fn more_conservative_user_settings_are_not_worsened_s4_14() {
     assert!(!r.contains_key("replay.seconds"));
     assert!(!r.contains_key("index.dim"));
 
-    // Low RAM + replay unsupported must not recommend replay.seconds.
     let mut no_enc = no_encoder();
     no_enc.hardware.ram_mb = 4096;
     let r_no_enc = run(&no_enc, None);
     assert_eq!(r_no_enc["replay.enabled"].value, "false");
     assert!(!r_no_enc.contains_key("replay.seconds"));
 
-    // Slow inference + already slower capture.intervalMs (15000) must not shorten to 10000.
     let mut slow_s = Settings::default();
     slow_s.capture.interval_ms = 15000;
     let mut slow_rep = old_intel();
@@ -935,13 +925,10 @@ fn resolve_image_tokens_handles_auto_bench_devices_and_explicit_budgets() {
     let auto = Settings::default();
     assert_eq!(auto.inference.image_tokens, 0);
 
-    // No benchmark -> 140 fallback.
     assert_eq!(Recommender::resolve_image_tokens(&auto, None), 140);
 
-    // Bench rows within duty limit at 280 -> 280.
     assert_eq!(Recommender::resolve_image_tokens(&auto, Some(&this_pc())), 280);
 
-    // Only 70 fast enough (or even 70 too slow) -> 70.
     assert_eq!(Recommender::resolve_image_tokens(&auto, Some(&old_intel())), 70);
     let mut only70 = this_pc();
     if let Some(ref mut inf) = only70.inference {
@@ -953,12 +940,10 @@ fn resolve_image_tokens_handles_auto_bench_devices_and_explicit_budgets() {
     }
     assert_eq!(Recommender::resolve_image_tokens(&auto, Some(&only70)), 70);
 
-    // Rows for another device are ignored -> 140 fallback.
     let mut gpu_setting = auto.clone();
     gpu_setting.inference.device = "gpu".to_string();
     assert_eq!(Recommender::resolve_image_tokens(&gpu_setting, Some(&only70)), 140);
 
-    // Explicit budgets stay unchanged regardless of benchmark.
     let mut fixed = auto.clone();
     fixed.inference.image_tokens = 140;
     assert_eq!(Recommender::resolve_image_tokens(&fixed, Some(&this_pc())), 140);

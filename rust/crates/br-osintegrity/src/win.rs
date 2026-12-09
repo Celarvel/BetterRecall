@@ -90,24 +90,19 @@ use crate::provider::{
     ScheduledTaskEntry, ServiceEntry, SigState, SystemProvider, WmiConsumer,
 };
 
-/// Real Windows provider using Win32 and COM APIs without elevation.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WindowsProvider;
 
 impl WindowsProvider {
-    /// Creates a new real Windows provider.
     pub const fn new() -> Self {
         Self
     }
 }
 
-/// Days between OLE Automation DATE epoch (`1899-12-30`) and Unix epoch (`1970-01-01`).
 const OLE_TO_UNIX_DAYS: i64 = 25_569;
 
-/// Maximum folder recursion depth when walking Task Scheduler folders.
 const MAX_TASK_FOLDER_DEPTH: usize = 32;
 
-/// Maximum WUA history entries inspected to find the latest successful install.
 const MAX_WUA_HISTORY_SCAN: i32 = 50;
 
 struct ComGuard {
@@ -122,7 +117,6 @@ impl ComGuard {
                 should_uninit: true,
             })
         } else if hr == RPC_E_CHANGED_MODE {
-            // Calling thread already initialized COM in STA; do not uninitialize it.
             Ok(Self {
                 should_uninit: false,
             })
@@ -394,8 +388,6 @@ fn classify_verified_signer(state_data: HANDLE) -> SigState {
     } else {
         String::new()
     };
-    // Sweep 12 Ec4: the root must be one of Microsoft's product roots (checked by Windows'
-    // MICROSOFT_ROOT chain policy), not any trusted root with "Microsoft" in its name.
     let chain = unsafe { (*signer).pChainContext };
     let root_is_ms = !chain.is_null() && {
         let para = CERT_CHAIN_POLICY_PARA {
@@ -419,8 +411,6 @@ fn classify_verified_signer(state_data: HANDLE) -> SigState {
     signer_state(leaf_name, root_is_ms)
 }
 
-/// Microsoft-signed only when the leaf names Microsoft and the chain ends in a Microsoft product
-/// root (`root_is_ms_product`).
 fn signer_state(leaf_name: String, root_is_ms_product: bool) -> SigState {
     let leaf_lower = leaf_name.to_ascii_lowercase();
     let leaf_is_ms =
@@ -870,8 +860,6 @@ fn wmi_get_u32(obj: &IWbemClassObject, name: PCWSTR) -> Option<u32> {
         .or_else(|| i32::try_from(&val).ok().map(|v| v as u32))
 }
 
-/// Returns `Some(true)` if Defender is active AV, `Some(false)` if a third-party AV is active instead,
-/// or `None` when `root\SecurityCenter2` is not available (e.g. Windows Server).
 fn security_center_defender_is_active() -> Option<bool> {
     let services = connect_wmi(r"ROOT\SecurityCenter2").ok()?;
     let enumerator = unsafe {
@@ -896,7 +884,6 @@ fn security_center_defender_is_active() -> Option<bool> {
         if let Some(obj) = objs[0].take() {
             let name = wmi_get_string(&obj, w!("displayName")).to_ascii_lowercase();
             let state = wmi_get_u32(&obj, w!("productState")).unwrap_or(0);
-            // Bits 12..16 hold the scanner state; 0x1 indicates real-time protection enabled.
             let enabled = ((state >> 12) & 0xF) == 0x1;
             let is_defender =
                 name.contains("windows defender") || name.contains("microsoft defender");
@@ -1136,7 +1123,6 @@ impl SystemProvider for WindowsProvider {
                 candidates.push((pair[0], pair[1]));
             }
         }
-        // Standard English Unicode / Windows-1252 / neutral fallbacks.
         candidates.push((0x0409, 0x04B0));
         candidates.push((0x0409, 0x04E4));
         candidates.push((0x0409, 0x0000));
@@ -1537,7 +1523,6 @@ impl SystemProvider for WindowsProvider {
     }
 
     fn is_user_writable_dir(&self, path: &Path) -> Result<bool, ProviderError> {
-        // Walk up to the nearest existing directory so non-existent leaf directories still get checked.
         let mut target = path;
         while !target.exists() {
             match target.parent() {
@@ -1578,8 +1563,6 @@ impl SystemProvider for WindowsProvider {
         .map_err(|e| ProviderError::Unavailable(format!("OpenProcessToken: {e}")))?;
         let _raw_guard = OwnedHandle(raw_tok);
 
-        // "User-writable" means writable by a standard user: with UAC off (or an elevated caller)
-        // the token holds Administrators, which can write System32. Make Administrators deny-only.
         let mut admin_sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
         let mut admin_len = SECURITY_MAX_SID_SIZE;
         unsafe {

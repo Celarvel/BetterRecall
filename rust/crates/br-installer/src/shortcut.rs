@@ -21,16 +21,12 @@ use windows::core::{Interface, PCWSTR};
 use crate::InstallError;
 use crate::ctx::Ctx;
 
-/// File name of the Start menu shortcut.
 pub const SHORTCUT_NAME: &str = "BetterRecall.lnk";
 
-/// Path of the Start menu shortcut for `ctx`.
 pub fn shortcut_path(ctx: &Ctx) -> PathBuf {
     ctx.start_menu_dir.join(SHORTCUT_NAME)
 }
 
-/// Creates `<start_menu_dir>\BetterRecall.lnk` pointing at `<install_dir>\BetterRecall.Agent.exe`
-/// with a per-user working directory outside `<install_dir>`.
 pub fn create_shortcut(ctx: &Ctx) -> Result<PathBuf, InstallError> {
     fs::create_dir_all(&ctx.start_menu_dir).map_err(|e| {
         InstallError::io(
@@ -77,7 +73,6 @@ pub fn create_shortcut(ctx: &Ctx) -> Result<PathBuf, InstallError> {
     Ok(lnk_path)
 }
 
-/// Removes `<start_menu_dir>\BetterRecall.lnk` if present.
 pub fn remove_shortcut(ctx: &Ctx) -> Result<(), InstallError> {
     let path = shortcut_path(ctx);
     match fs::remove_file(&path) {
@@ -90,7 +85,6 @@ pub fn remove_shortcut(ctx: &Ctx) -> Result<(), InstallError> {
     }
 }
 
-/// Reads the target path stored inside an existing `.lnk` file.
 pub fn read_shortcut_target(lnk_path: &Path) -> Result<PathBuf, InstallError> {
     let lnk_w = to_wide_nul(lnk_path);
     let _com = ComGuard::init()?;

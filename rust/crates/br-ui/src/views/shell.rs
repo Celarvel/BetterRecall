@@ -4,7 +4,6 @@
 //! WinUI 3 `MainWindow` shell port (`src/BetterRecall.UI/Views/MainWindow.xaml(.cs)`):
 //! 48px Fluent TitleBar, `NavigationView` (Expanded/Compact/Minimal, Settings footer),
 //! top InfoBar banners (`StorageBar`, `ActionBar`), page content host + `UnlockPanel` overlay,
-//! and bottom `StatusBar`.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -59,8 +58,6 @@ use crate::views::update_page::SettingsChangedCallback;
 
 pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// U27: the banner stack under the page takes at most this share of the content height.
-/// Recheck W8: a third still hid much of Home at 740 px; a quarter holds one banner and scrolls.
 const BANNER_STACK_MAX_FRACTION: f32 = 0.25;
 
 const NAV_MENU: [(Page, &str, &str, &str); 6] = [
@@ -69,12 +66,9 @@ const NAV_MENU: [(Page, &str, &str, &str); 6] = [
     (Page::Chat, "chat", "Ask", CHAT),
     (Page::Replays, "replays", "Replays", VIDEO),
     (Page::Danger, "danger", "Danger zone", WARNING),
-    // U2: MCP was reachable only through `--page`. Benchmark, Help and About are Settings
-    // groups since 0.4.3, and Shortcuts and Audit log since 0.4.5 (`settings_schema::PAGE_GROUPS`).
     (Page::Mcp, "mcp", "MCP", ROBOT),
 ];
 
-/// Pages shown inside the Settings frame (main pane folded to icons).
 fn in_settings(page: Page) -> bool {
     page == Page::Settings || crate::views::settings_schema::group_of_page(page).is_some()
 }
@@ -86,13 +80,11 @@ fn is_data_page(page: Page) -> bool {
     )
 }
 
-/// `App.HideMain` (see main.rs).
 pub type HideMainFn = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type HideMainHook = Rc<std::cell::RefCell<Option<HideMainFn>>>;
 
 pub struct MainShell {
     agent: Arc<dyn AgentApi>,
-    /// `App.HideMain`: set by main.rs; hides the window, runs `on_hidden` and the exit-if-agent-dead check.
     pub hide_main_hook: HideMainHook,
     active_page: Page,
     danger_wipe_mode: bool,
@@ -101,42 +93,27 @@ pub struct MainShell {
     pane_open: bool,
     last_display_mode: Option<NavDisplayMode>,
     storage_bar_closed: bool,
-    /// "BetterRecall is not running" closed for this outage; shows again after the next one.
     offline_bar_closed: bool,
-    /// Store-error bar closed (not the lost-key bar); shows again when the reason comes back.
     store_bar_closed: bool,
-    /// Warning codes whose banner the user closed this session, with when the agent last reported
-    /// them. A code leaves the list once the agent has not reported it for `CLOSED_WARNING_GRACE`,
-    /// so a warning that really goes away and comes back shows again (U11: a status without the
-    /// code, as around a page change, no longer brings a closed banner back).
     closed_warnings: Vec<(String, std::time::Instant)>,
-    /// 0.4.5: "Later" clicked on the "Newer models are installed" bar (in-memory for this session).
     reindex_dismissed: bool,
-    /// Retry on a text recognition banner is running (0.4.3).
     ocr_retry_busy: bool,
-    /// The last Retry found the OCR or NER model missing: the banners offer Settings > Inference & Performance > Models.
     ocr_models_missing: bool,
     last_warning_codes: Vec<String>,
     action_bar: Option<(InfoBarSeverity, String)>,
     home_error: Option<String>,
     start_busy: bool,
     reset_confirm_open: bool,
-    /// U33: whether the last frame had a page dialog, and when the last one closed (its smoke
-    /// fades out over the window instead of vanishing).
     modal_exit: Rc<std::cell::Cell<(bool, Option<std::time::Instant>)>>,
-    /// Hello fix 3: "Use a recovery code" dialog on the keylost bar.
     recovery_open: bool,
     recovery_input: Entity<InputState>,
     recovery_error: Option<String>,
-    /// Whether a recovery code exists, asked once each time the keylost bar appears.
     recovery_set: Option<bool>,
     player_full_window: bool,
     timeline_full_window: bool,
-    /// B5: a Pause/Resume/Lock/feature call is running off the GPUI thread; its buttons stay disabled.
     agent_call_busy: bool,
     on_show_launcher: ShowLauncherCallback,
     on_settings_changed: SettingsChangedCallback,
-    // Ported WinUI pages
     timeline_view: Entity<TimelineView>,
     chat_view: Entity<ChatPageView>,
     replays_view: Entity<ReplaysView>,
@@ -147,28 +124,20 @@ pub struct MainShell {
     shortcuts_view: Entity<ShortcutsView>,
     consent_view: Entity<ConsentView>,
     unlock_view: Entity<UnlockPanelView>,
-    // Extra views reachable via --page player|mcp (About and Help live in `settings_view`)
     about_view: Entity<AboutView>,
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
     onboarding_view: Entity<OnboardingView>,
-    /// "What's new" was checked once this session (plan 0.4.2 item 4).
     whats_new_checked: bool,
-    /// 0.4.4: the donation prompt is open, and its "Don't show this again" box.
     donate_open: bool,
     dev_machine_flag: Arc<dyn crate::platform::dev_mode::DevModeMachineFlag>,
     donate_hide: bool,
     donate_focus: DonateFocus,
-    /// The prompt was checked once this session (it opens by itself at most once).
     donate_checked: bool,
-    /// A1: auto-prompt waited for Unlock / Recovery / Reset to finish.
     donate_deferred: bool,
     donate_after_onboarding: bool,
-    /// `--mock-no-shell`: links are logged, not opened.
     no_shell: bool,
-    /// Keeps the window's focus path inside Root, so Tab / Shift+Tab reach the first tab stop.
     focus_handle: FocusHandle,
-    /// Focus handle for the NavigationView hamburger toggle button (initial keyboard focus on launch).
     nav_toggle_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -191,8 +160,6 @@ impl MainShell {
             let weak = cx.entity().downgrade();
             Rc::new(move |window, cx| {
                 ext(window, cx);
-                // N2: children call this from inside a MainShell update too; a direct
-                // `weak.update` there is a double lease (abort). Defer the repaint.
                 let weak = weak.clone();
                 cx.defer(move |cx| {
                     let _ = weak.update(cx, |_, cx| cx.notify());
@@ -220,8 +187,6 @@ impl MainShell {
                 cx,
             );
             p.set_on_full_window(Rc::new(move |full, _window, cx| {
-                // N2: `exit_full_window` runs from MainShell's own navigate / on_hidden / lock
-                // handlers, so a direct update here would lease MainShell twice. Defer it.
                 let weak = weak_for_player.clone();
                 cx.defer(move |cx| {
                     let _ = weak.update(cx, |this, cx| {
@@ -297,7 +262,6 @@ impl MainShell {
             )
         });
 
-        // V13: the settings save bar's Unlock opens the unlock screen.
         let weak_settings_unlock = cx.entity().downgrade();
         settings_view.update(cx, |v, _| {
             v.set_on_unlock(Rc::new(move |window, cx| {
@@ -316,7 +280,6 @@ impl MainShell {
             ConsentView::new(
                 agent.clone(),
                 nav_consent,
-                // S8-14: "Not now" hides the main window the way closing it does.
                 Rc::new(move |window, cx| {
                     let hook = hook_consent.borrow().clone();
                     match hook {
@@ -400,7 +363,6 @@ impl MainShell {
                 this.show_intro_wizard = false;
                 this.navigate(*page, param.clone(), window, cx);
                 window.focus(&this.focus_handle, cx);
-                // 0.4.4: the donation prompt follows onboarding and "What's new".
                 this.maybe_show_donate(true, window, cx);
                 cx.notify();
             },
@@ -435,8 +397,6 @@ impl MainShell {
             cx.notify();
         }));
 
-        // WinUI parity: `--mock-firstrun` (unconsented start without explicit `--page`) opens
-        // ConsentPage (`Before BetterRecall starts`), matching `firstrun.png` and `consent.png`.
         let initial_page = if args.mock_firstrun && !args.page_explicit {
             Page::Consent
         } else {
@@ -451,9 +411,6 @@ impl MainShell {
 
         let focus_handle = cx.focus_handle();
         let nav_toggle_focus = cx.focus_handle().tab_stop(true);
-        // WinUI MainWindow initial keyboard focus:
-        // - Consent / --mock-firstrun: "I agree, start capturing" button
-        // - Every other page: NavigationView TogglePaneButton (hamburger)
         let initial_focus = if initial_page == Page::Consent {
             consent_view.read(cx).agree_focus_handle()
         } else {
@@ -510,7 +467,6 @@ impl MainShell {
             timeline_full_window: false,
             agent_call_busy: false,
             on_show_launcher,
-            // N2: the shell's own handlers run inside its update; keep the external hook here.
             on_settings_changed,
             timeline_view,
             chat_view,
@@ -561,7 +517,6 @@ impl MainShell {
                 .danger_view
                 .update(cx, |v, cx| v.reload(self.danger_wipe_mode, window, cx)),
             Page::Audit => self.audit_view.update(cx, |v, cx| v.reload(cx)),
-            // U5: the approvals list loads on unlock and reconnect too, not only on navigation.
             Page::Mcp => self.mcp_view.update(cx, |v, cx| v.refresh(cx)),
             _ => {}
         }
@@ -655,10 +610,6 @@ impl MainShell {
         cx.notify();
     }
 
-    /// B3/A3 (WinUI `UpdateLock`: data pages dropped, `s.Thumbs.Clear()`, sensitive dialogs closed):
-    /// on Lock or Panic the in-app replay player and the Player page stop, Timeline / Ask / Replays
-    /// drop their decrypted items, details, thumbnails and dialogs (a Describe dialog's agent
-    /// session included), whichever page is shown. The unlock reloads the page shown.
     fn drop_data_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_page == Page::Player {
             self.player_view.update(cx, |p, cx| {
@@ -677,8 +628,6 @@ impl MainShell {
         flush_retired_images_later(cx);
     }
 
-    /// B5: run a blocking agent call on a background thread, then `done` on the GPUI thread in a
-    /// fresh update (no lease held, so `done` may update MainShell and its children).
     fn run_agent_call(
         &mut self,
         call: impl FnOnce(&dyn AgentApi) -> Result<(), AgentError> + Send + 'static,
@@ -704,8 +653,6 @@ impl MainShell {
         .detach();
     }
 
-    /// Retry on the text recognition banners (0.4.3): the agent clears the OCR failure state and
-    /// restarts its worker; the banner comes back if the next keyframe still fails.
     fn retry_text_recognition(&mut self, cx: &mut Context<Self>) {
         if self.ocr_retry_busy {
             return;
@@ -775,7 +722,6 @@ impl MainShell {
         );
     }
 
-    /// Home card buttons and feature switches (B5: off the GPUI thread, like the status bar).
     fn run_home_call(&mut self, call: HomeAgentCall, window: &mut Window, cx: &mut Context<Self>) {
         self.run_agent_call(
             move |agent| match call {
@@ -794,7 +740,6 @@ impl MainShell {
         );
     }
 
-    /// Shows onboarding (or "What's new") over the shell.
     pub fn start_onboarding(
         &mut self,
         mode: OnboardingMode,
@@ -809,8 +754,6 @@ impl MainShell {
         cx.notify();
     }
 
-    /// Once per session, after settings load: an upgraded install shows the options added since
-    /// the version it last onboarded with.
     pub fn maybe_show_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.whats_new_checked || self.show_intro_wizard {
             return;
@@ -836,9 +779,6 @@ impl MainShell {
                 || (is_data_page(self.active_page) && !self.danger_wipe_mode))
     }
 
-    /// 0.4.4: opens the donation prompt by itself once after onboarding and once after each
-    /// update, unless "Don't show this again" is ticked. `after_onboarding`: onboarding (or
-    /// "What's new") just ended, so its marker may not be in the settings yet.
     fn maybe_show_donate(&mut self, after_onboarding: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.donate_checked || self.donate_open {
             return;
@@ -879,7 +819,6 @@ impl MainShell {
         }
     }
 
-    /// Opens the donation prompt with focus on Close. `auto`: it opened by itself.
     pub fn open_donate(&mut self, auto: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.show_intro_wizard || self.recovery_open || self.reset_confirm_open {
             return;
@@ -894,8 +833,6 @@ impl MainShell {
         cx.notify();
     }
 
-    /// Closes the prompt, saving "Don't show this again" when it changed; `donate` opens the
-    /// donations page first.
     fn close_donate(&mut self, donate: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.donate_open {
             return;
@@ -966,10 +903,8 @@ impl MainShell {
         } else if self.active_page == Page::Shortcuts {
             self.shortcuts_view.update(cx, |v, cx| v.on_settings_loaded(cx));
         } else if self.active_page == Page::Mcp {
-            // U5: MCP as the start page never ran `navigate`, so its approvals were never read.
             self.mcp_view.update(cx, |v, cx| v.refresh(cx));
         }
-        // Sweep 10 M11: Chat and MCP read Bypass from the cache at render; repaint them.
         self.chat_view.update(cx, |_, cx| cx.notify());
         self.mcp_view.update(cx, |_, cx| cx.notify());
         cx.notify();
@@ -991,7 +926,6 @@ impl MainShell {
         if self.show_intro_wizard {
             return;
         }
-        // A replay link or hotkey in BetterRecall Lite lands on Home (no Replays page).
         let page = if page == Page::Replays
             && !crate::views::edition::is_on(
                 br_contracts::Feature::InstantReplay,
@@ -1001,9 +935,6 @@ impl MainShell {
         } else {
             page
         };
-        // 0.4.6 Y1.2: a Settings param is a category, a sub-category (old ids too) or a setting
-        // key; none reopens the last route of this session. A route shown by a shell page
-        // (Benchmark, Shortcuts, ...) opens that page; MCP tools opens the MCP page.
         let settings_route = (page == Page::Settings).then(|| match param.as_deref() {
             Some(p) => crate::views::settings_schema::resolve_route(Some(p)),
             None => self.settings_view.read(cx).route(),
@@ -1021,7 +952,6 @@ impl MainShell {
             });
             self.player_full_window = false;
         } else if prev == Page::Timeline && page != Page::Timeline {
-            // WinUI TimelinePage.Unloaded: the day's items and the detail leave memory.
             self.timeline_view.update(cx, |v, cx| {
                 v.close_viewer(window, cx);
                 v.on_leave(cx);
@@ -1045,7 +975,6 @@ impl MainShell {
             page == Page::Danger && param.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("wipe"));
 
         if in_settings(page) {
-            // MainWindow.xaml.cs: fold the main pane to compact icons when entering Settings.
             self.pane_open = false;
         } else {
             let mode = NavDisplayMode::from_width(f32::from(window.viewport_size().width));
@@ -1212,7 +1141,6 @@ impl MainShell {
                     .items_center()
                     .child(
                         FluentButton::new("status-pause-btn")
-                            // Sweep 12 Dc7: like Home, Resume is greyed during the panic pause (unlock resumes).
                             .disabled(
                                 is_offline
                                     || is_connecting
@@ -1248,11 +1176,6 @@ impl MainShell {
 }
 
 impl MainShell {
-    /// U33: WinUI ContentDialog fades out when it closes. A dialog closed by its buttons fades out
-    /// itself (`render_content_dialog`); one closed any other way (Escape, a lock) is simply not
-    /// rendered any more, so the shell notes the frame it disappears in and paints the dialog
-    /// smoke over the window, fading out over `motion::FAST`. Reduced motion skips it. It never
-    /// takes the mouse.
     fn modal_exit_layer(&self, t: &FluentTheme, reduced: bool) -> impl IntoElement {
         let state = self.modal_exit.clone();
         let smoke = t.smoke_fill_default;
@@ -1260,7 +1183,6 @@ impl MainShell {
             move |_, _, _| {
                 let now_modal = crate::fluent::controls::modal_shown();
                 let (was_modal, start) = state.get();
-                // U33: a dialog closed by its buttons faded out itself (smoke included).
                 let faded = !now_modal && was_modal && crate::fluent::controls::take_faded_out();
                 let start = if now_modal {
                     None
@@ -1289,10 +1211,8 @@ impl MainShell {
 
 impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A1: free atlas tiles of images nothing holds any more (before this frame paints).
         flush_retired_images(Some(window), cx);
         crate::fluent::controls::begin_modal_frame();
-        // U21/U12: drop hover colours the pointer left behind when it left or the window hid.
         if !window.is_window_hovered() {
             crate::platform::schedule_hover_check(window, cx);
         }
@@ -1334,7 +1254,6 @@ impl Render for MainShell {
         };
         let content_width = (viewport_w - inline_pane_w - 1.0).max(0.0);
 
-        // BetterRecall Lite has no Instant replay, so no Replays page (plan 0.4.2 item 9).
         let replays_on = crate::views::edition::is_on(
             br_contracts::Feature::InstantReplay,
             &self.agent.settings(),
@@ -1349,9 +1268,6 @@ impl Render for MainShell {
                 selected: !self.show_intro_wizard && self.active_page == *page,
             })
             .collect();
-        // V36: the rail shows where you are: the Settings footer item is selected while any
-        // Settings page is open (groups, Models, Update, Benchmark, Help, About). WinUI's
-        // MainWindow left it plain, but then no rail item was selected on those pages.
         let footer_item = Some(NavItemSpec {
             id: "settings",
             label: tr("Settings"),
@@ -1368,7 +1284,6 @@ impl Render for MainShell {
         }
         let show_banners = !self.show_intro_wizard && self.active_page != Page::Consent;
         let show_storage_bar = storage_paused && !self.storage_bar_closed && show_banners;
-        // Offline: the last status is stale, so its banners go until the agent is back (D10).
         let store_reason = st
             .pause_reason
             .as_deref()
@@ -1419,8 +1334,6 @@ impl Render for MainShell {
         let ocr_models_missing = self.ocr_models_missing;
         let dim_data_page = is_offline && is_data_page(self.active_page);
 
-        // MainWindow.xaml.cs UpdateLock: show UnlockPanel over data pages while locked
-        // (except danger:wipe), or whenever Unlock was explicitly clicked from Home/StatusBar.
         let show_unlock = self.is_show_unlock(st.locked);
 
         let page_body: gpui::AnyElement = if self.show_intro_wizard {
@@ -1485,12 +1398,6 @@ impl Render for MainShell {
         };
 
         let bar_avail_w = (content_width - 48.0).max(240.0);
-        // V6: app-wide banners sit in a stack under the page, not above it. A banner that shows up
-        // mid-interaction then only shortens the page from below; the page title, sub-nav and the
-        // control under the pointer stay where they are (above, it pushed everything down 129-148
-        // px and a dropdown pick missed). Same rule on every page.
-        // U27: however many there are, the stack takes at most a third of the content height
-        // and scrolls inside it, so stacked banners never squeeze the page away.
         let banner_stack = v_flex()
             .id("content-banners")
             .relative()
@@ -1557,8 +1464,6 @@ impl Render for MainShell {
                     title,
                     message,
                 )
-                // The lost-key bar stays: it is the way to the recovery code, without which the
-                // history cannot be opened again. A store error can be closed for this session.
                 .closable(!lost)
                 .available_width(bar_avail_w)
                 .on_close(cx.listener(|this, _, _window, cx| {
@@ -1577,7 +1482,6 @@ impl Render for MainShell {
                         }),
                     );
                 } else if lost && !wrong_account {
-                    // Hello fix 7: data of another Windows account gets no wipe action here.
                     bar = bar.action(
                         tr("Open Danger zone"),
                         cx.listener(|this, _, window, cx| {
@@ -1600,7 +1504,6 @@ impl Render for MainShell {
                     .available_width(bar_avail_w)
                     .on_close(cx.listener(move |this, _, _window, cx| {
                         if code == "key-protection-dpapi" {
-                            // One-time notice: tell the agent so it stays gone after a restart.
                             let agent = this.agent.clone();
                             cx.background_spawn(async move { agent.notice_dismiss("key-protection-dpapi") })
                                 .detach();
@@ -1688,7 +1591,6 @@ impl Render for MainShell {
                     div().pb(px(9.0)).px(px(24.0)).child(bar)
                 }))
             })
-            // 0.4.5: "Update older captures" offer bar (session-dismissable via "Later").
             .when(
                 show_banners
                     && !show_unlock
@@ -1738,7 +1640,6 @@ impl Render for MainShell {
                     d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
                 },
             )
-            // V6 / V39: Home's own bars go in the same stack.
             .when(
                 self.active_page == Page::Home && show_banners && !show_unlock,
                 |d| {
@@ -1883,10 +1784,6 @@ impl Render for MainShell {
                             .when(dim_data_page, |d| d.opacity(0.5))
                             .child(page_body),
                     )
-                    // 0.4.4: the donation prompt sits over the page like a page's own dialog; the
-                    // nav pane, status bar and banners get their smoke from `modal_smoke_layer`
-                    // (a window-wide smoke dimmed them twice). Focus outside the prompt goes back
-                    // to Close, so Escape and Tab stay with it (Part G2).
                     .when(donate, |d| {
                         if !self.donate_focus.contains(window) {
                             window.focus(&self.donate_focus.buttons.1, cx);
@@ -1895,9 +1792,6 @@ impl Render for MainShell {
                     }),
             )
             .child(banner_stack.child(crate::fluent::controls::modal_smoke_layer(&t)))
-            // V9: the status bar belongs to the content area, not the window: the nav pane keeps
-            // its full height on every page, so its footer item no longer moves 41 px between
-            // Home (no status bar) and the other pages.
             .when(show_status_bar, |d| {
                 d.child(
                     div()
@@ -1905,7 +1799,6 @@ impl Render for MainShell {
                         .w_full()
                         .flex_shrink_0()
                         .child(self.render_status_bar(content_width, &t, cx))
-                        // U6: a page's modal dialog greys out and blocks the status bar too.
                         .child(crate::fluent::controls::modal_smoke_layer(&t)),
                 )
             });
@@ -2031,7 +1924,6 @@ impl Render for MainShell {
 }
 
 impl MainShell {
-    /// Hello fix 3: unlock with the recovery code from the keylost bar.
     fn render_recovery_dialog(
         &self,
         t: &FluentTheme,
@@ -2135,7 +2027,6 @@ impl MainShell {
     }
 }
 
-/// Title and text of the keylost / storage bar (Hello fix 7: the agent's reason, another account).
 fn key_lost_texts(
     lost: bool,
     wrong_account: bool,
@@ -2169,7 +2060,6 @@ fn key_lost_texts(
     )
 }
 
-/// Warning codes whose banner offers Retry: text recognition is not working (0.4.3).
 pub fn is_text_recognition_warning(code: &str) -> bool {
     matches!(
         code,
@@ -2181,7 +2071,6 @@ pub fn is_informational_warning(code: &str) -> bool {
     matches!(code, "replay-text-behind" | "replay-text-starting")
 }
 
-/// Result line after Retry on a text recognition banner.
 pub fn ocr_retry_message(r: &br_contracts::OcrRetry) -> (InfoBarSeverity, String) {
     let missing = |id: &str| r.models_missing.iter().any(|m| m == id);
     if !r.retried || missing("ocr") {
@@ -2202,9 +2091,6 @@ pub fn ocr_retry_message(r: &br_contracts::OcrRetry) -> (InfoBarSeverity, String
     )
 }
 
-/// One banner per status warning code (WinUI `WarningBanners.For`): settings.json unreadable (with Reset),
-/// names and addresses not redacted, OCR failing, VC++ runtime missing, replay text unchecked. Unknown codes get a
-/// generic banner that names the code, so a warning added later is never silent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WarningBanner {
     pub code: String,
@@ -2215,10 +2101,8 @@ pub struct WarningBanner {
     pub closable: bool,
 }
 
-/// How long a closed warning stays closed after the agent stopped reporting it.
 const CLOSED_WARNING_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Refresh when each closed warning was last reported and forget the ones gone for the grace time.
 fn update_closed_warnings(
     closed: &mut Vec<(String, std::time::Instant)>,
     reported: &[String],
@@ -2232,7 +2116,6 @@ fn update_closed_warnings(
     closed.retain(|(_, seen)| now.saturating_duration_since(*seen) < CLOSED_WARNING_GRACE);
 }
 
-/// Top InfoBar state for Developer Mode (red while on, yellow once used until all data is deleted).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DevModeBanner {
     None,
@@ -2240,7 +2123,6 @@ pub enum DevModeBanner {
     Tainted,
 }
 
-/// Pure state derivation for the Developer Mode top InfoBar.
 pub fn dev_mode_banner_state(dev_mode_on: bool, developer_mode_used: bool) -> DevModeBanner {
     if dev_mode_on {
         DevModeBanner::Active
@@ -2251,8 +2133,6 @@ pub fn dev_mode_banner_state(dev_mode_on: bool, developer_mode_used: bool) -> De
     }
 }
 
-/// Pure state derivation for the Fake Inference top InfoBar. `dev_mode_active` is
-/// `developer.mode` AND the HKLM machine flag.
 pub fn fake_inference_banner_visible(
     dev_mode_active: bool,
     inference_fake: bool,
@@ -2342,7 +2222,6 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 false,
                 false,
             ),
-            // 0.4.6 A3 (decision A-Q4): the only audio warning with a top banner.
             "audio-dropping" => (
                 tr("Most of your audio is being dropped").to_string(),
                 tr("This PC transcribes too slowly, so most speech gets no transcript. Use the smaller speech model, or turn audio transcription off.").to_string(),
@@ -2441,7 +2320,6 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
     out
 }
 
-/// A1: whether the automatic donation prompt may open now without covering Unlock or shell dialogs.
 fn donate_prompt_allowed(
     show_intro_wizard: bool,
     locked: bool,
@@ -2476,15 +2354,12 @@ mod warning_banner_tests {
     fn closed_warning_survives_a_status_without_it_and_expires_after_grace() {
         let t0 = std::time::Instant::now();
         let mut closed = vec![("ocr-failing".to_string(), t0)];
-        // U11: a status that briefly lacks the code (page change) keeps the banner closed.
         update_closed_warnings(&mut closed, &[], t0 + std::time::Duration::from_secs(2));
         assert_eq!(closed.len(), 1);
-        // Reported again: the clock restarts.
         let t1 = t0 + std::time::Duration::from_secs(50);
         update_closed_warnings(&mut closed, &["ocr-failing".to_string()], t1);
         update_closed_warnings(&mut closed, &[], t1 + std::time::Duration::from_secs(30));
         assert_eq!(closed.len(), 1);
-        // Gone for the whole grace time: it may show again when it comes back.
         update_closed_warnings(&mut closed, &[], t1 + CLOSED_WARNING_GRACE);
         assert!(closed.is_empty());
     }
@@ -2516,7 +2391,6 @@ mod warning_banner_tests {
                 "{id} in the Settings group list"
             );
             assert!(in_settings(page));
-            // `--page bench|help|about` deep links keep working.
             assert_eq!(Page::from_nav_id(id), Some(page));
         }
     }
@@ -2665,13 +2539,11 @@ mod warning_banner_tests {
             DevModeBanner::None
         );
 
-        // Turning developer.mode on requires fresh presence.
         assert!(agent.set_bool_setting("developer.mode", true).is_err());
         agent.confirm_presence(None).unwrap();
         agent.set_bool_setting("developer.mode", true).unwrap();
         assert!(agent.settings().developer.mode);
         assert!(agent.status().developer_mode_used);
-        // Without the machine flag, Developer Mode is not active (red banner not shown).
         assert_eq!(
             dev_mode_banner_state(
                 br_contracts::developer::active_with(agent.settings().developer.mode, false),
@@ -2679,7 +2551,6 @@ mod warning_banner_tests {
             ),
             DevModeBanner::Tainted
         );
-        // With both setting and machine flag, red banner is shown.
         assert_eq!(
             dev_mode_banner_state(
                 br_contracts::developer::active_with(agent.settings().developer.mode, true),
@@ -2729,7 +2600,6 @@ mod warning_banner_tests {
         assert!(!fake_inference_banner_visible(true, false, true));
         assert!(fake_inference_banner_visible(true, true, false));
         assert!(fake_inference_banner_visible(true, true, true));
-        // Mode on but machine flag off = not active: hidden in release builds.
         let active = br_contracts::developer::active_with(true, false);
         assert!(!fake_inference_banner_visible(active, true, true));
     }

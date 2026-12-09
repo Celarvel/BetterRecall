@@ -3,9 +3,7 @@
 
 //! NPU detection for stage 1: a present device in the Compute Accelerator setup class
 //! (`{F01A9D53-3FF6-48D2-9F97-C8A7004BE10C}`, where NPU drivers install) whose hardware ID is
-//! Intel's (`VEN_8086`). The class is only set once the vendor driver is installed, which the
-//! worker's OpenVINO NPU plugin needs anyway. AMD and Qualcomm NPUs are not used by the worker
-//! yet, so they are not reported.
+//! Intel's (`VEN_8086`).
 
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_PRESENT, SETUP_DI_REGISTRY_PROPERTY, SP_DEVINFO_DATA, SPDRP_DEVICEDESC,
@@ -17,12 +15,10 @@ use windows::core::{GUID, PCWSTR};
 
 const COMPUTE_ACCELERATOR_CLASS: GUID = GUID::from_u128(0xf01a9d53_3ff6_48d2_9f97_c8a7004be10c);
 
-/// Whether a device's hardware IDs (a `REG_MULTI_SZ`, joined) name an NPU the worker uses.
 pub fn is_used_npu(hardware_ids: &str) -> bool {
     hardware_ids.to_ascii_uppercase().contains("VEN_8086")
 }
 
-/// Name of the first Intel NPU present, or `None`.
 pub fn probe_npu() -> Option<String> {
     let set = unsafe {
         SetupDiGetClassDevsW(
@@ -56,7 +52,6 @@ pub fn probe_npu() -> Option<String> {
     found
 }
 
-/// A string or multi-string device property, with its NULs turned into spaces.
 fn property(
     set: windows::Win32::Devices::DeviceAndDriverInstallation::HDEVINFO,
     data: &SP_DEVINFO_DATA,
@@ -93,8 +88,8 @@ mod tests {
             r"PCI\VEN_8086&DEV_7D1D&SUBSYS_00000000&REV_04 PCI\VEN_8086&DEV_7D1D"
         ));
         assert!(is_used_npu(r"pci\ven_8086&dev_643e"));
-        assert!(!is_used_npu(r"PCI\VEN_1022&DEV_1502")); // AMD XDNA
-        assert!(!is_used_npu(r"ACPI\VEN_QCOM&DEV_0D0A")); // Qualcomm Hexagon
+        assert!(!is_used_npu(r"PCI\VEN_1022&DEV_1502"));
+        assert!(!is_used_npu(r"ACPI\VEN_QCOM&DEV_0D0A"));
         assert!(!is_used_npu(""));
     }
 }

@@ -30,7 +30,6 @@ use windows::Win32::System::Memory::{
 use windows::core::{PCWSTR, w};
 use zeroize::Zeroize;
 
-/// Renames `source` over `target` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`.
 pub fn move_durable(source: &Path, target: &Path) -> io::Result<()> {
     let src_w: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
     let dst_w: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -50,7 +49,6 @@ pub fn move_durable(source: &Path, target: &Path) -> io::Result<()> {
     })
 }
 
-/// Atomically replaces existing `target` with `source` via `ReplaceFileW` (allows concurrent readers sharing DELETE).
 pub fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
     let src_w: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
     let dst_w: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -67,7 +65,6 @@ pub fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
     .map_err(win32_to_io)
 }
 
-/// Moves `source` over `target` (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`).
 pub fn move_replace(source: &Path, target: &Path) -> io::Result<()> {
     let src_w: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
     let dst_w: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -81,7 +78,6 @@ pub fn move_replace(source: &Path, target: &Path) -> io::Result<()> {
     .map_err(win32_to_io)
 }
 
-/// Fills `buf` with cryptographically strong random bytes via `BCryptGenRandom`.
 pub fn fill_random(buf: &mut [u8]) {
     if buf.is_empty() {
         return;
@@ -90,7 +86,6 @@ pub fn fill_random(buf: &mut [u8]) {
     assert!(status.is_ok(), "BCryptGenRandom failed");
 }
 
-/// Computes SHA-1 (RFC 3174) over `data`, used for WinRT parameterized IIDs.
 pub fn sha1(data: &[u8]) -> [u8; 20] {
     let mut out = [0u8; 20];
     sha1_rfc3174(data, &mut out);
@@ -154,63 +149,35 @@ fn sha1_rfc3174(data: &[u8], out: &mut [u8; 20]) {
     out[16..20].copy_from_slice(&h4.to_be_bytes());
 }
 
-// ---- Page-aligned locked memory & CryptProtectMemory ----
-
-/// Commits fresh read-write pages.
-///
-/// # Safety
-/// The caller owns the returned pages and must release them with `free_page`.
 pub unsafe fn alloc_page(size: usize) -> *mut u8 {
     let ptr = unsafe { VirtualAlloc(None, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
     assert!(!ptr.is_null(), "VirtualAlloc failed");
     ptr.cast::<u8>()
 }
 
-/// Releases pages from `alloc_page`.
-///
-/// # Safety
-/// `ptr` must come from `alloc_page`, be released once, and not be used afterwards.
 pub unsafe fn free_page(ptr: *mut u8) {
     if !ptr.is_null() {
         let _ = unsafe { VirtualFree(ptr.cast::<c_void>(), 0, MEM_RELEASE) };
     }
 }
 
-/// Locks pages in RAM so they are not paged out.
-///
-/// # Safety
-/// `ptr` and `size` must describe live pages from `alloc_page`.
 pub unsafe fn virtual_lock(ptr: *const u8, size: usize) -> Result<(), u32> {
     unsafe { VirtualLock(ptr.cast::<c_void>(), size) }.map_err(|_| unsafe { GetLastError().0 })
 }
 
-/// Unlocks pages locked with `virtual_lock`.
-///
-/// # Safety
-/// `ptr` and `size` must describe live pages from `alloc_page`.
 pub unsafe fn virtual_unlock(ptr: *const u8, size: usize) {
     let _ = unsafe { VirtualUnlock(ptr.cast::<c_void>(), size) };
 }
 
-/// Encrypts memory in place for this process only.
-///
-/// # Safety
-/// `ptr` must point to `size` writable bytes; `size` must be a multiple of 16.
 pub unsafe fn crypt_protect_memory(ptr: *mut u8, size: u32) -> Result<(), u32> {
     unsafe { CryptProtectMemory(ptr.cast::<c_void>(), size, CRYPTPROTECTMEMORY_SAME_PROCESS) }
         .map_err(|_| unsafe { GetLastError().0 })
 }
 
-/// Decrypts memory encrypted with `crypt_protect_memory`.
-///
-/// # Safety
-/// `ptr` must point to `size` writable bytes; `size` must be a multiple of 16.
 pub unsafe fn crypt_unprotect_memory(ptr: *mut u8, size: u32) -> Result<(), u32> {
     unsafe { CryptUnprotectMemory(ptr.cast::<c_void>(), size, CRYPTPROTECTMEMORY_SAME_PROCESS) }
         .map_err(|_| unsafe { GetLastError().0 })
 }
-
-// ---- DPAPI ----
 
 pub fn dpapi_protect(data: &[u8], description: &str) -> Result<Vec<u8>, u32> {
     let desc_w: Vec<u16> = description.encode_utf16().chain(Some(0)).collect();
@@ -268,12 +235,9 @@ pub fn dpapi_unprotect(blob: &[u8]) -> Result<Vec<u8>, u32> {
     Ok(bytes)
 }
 
-// ---- NCrypt TPM (Microsoft Platform Crypto Provider) ----
-
 pub const NTE_BAD_KEYSET: i32 = 0x8009_0016_u32 as i32;
 pub const NTE_DEVICE_NOT_READY: i32 = 0x8009_0030_u32 as i32;
 
-// Transient TBS / TPM / PCP codes (Windows SDK winerror.h)
 pub const TPM_20_E_INITIALIZE: i32 = 0x8028_0100_u32 as i32;
 pub const TPM_E_RETRY: i32 = 0x8028_0800_u32 as i32;
 pub const TPM_E_DOING_SELFTEST: i32 = 0x8028_0802_u32 as i32;
@@ -300,7 +264,6 @@ pub const TBSIMP_E_TOO_MANY_RESOURCES: i32 = 0x8029_0218_u32 as i32;
 pub const TPM_E_PCP_DEVICE_NOT_READY: i32 = 0x8029_0401_u32 as i32;
 pub const TPM_E_LOCKED_OUT: i32 = 0x8029_041B_u32 as i32;
 
-// Notable permanent TPM/PCP/TBS error codes (not transient; e.g. cleared TPM or wrong parent)
 pub const TPM_20_E_INTEGRITY: i32 = 0x8028_009F_u32 as i32;
 pub const TPM_E_COMMAND_BLOCKED: i32 = 0x8028_0400_u32 as i32;
 pub const TBS_E_TPM_NOT_FOUND: i32 = 0x8028_400F_u32 as i32;
@@ -309,37 +272,6 @@ pub const TPM_E_PCP_AUTHENTICATION_FAILED: i32 = 0x8029_0408_u32 as i32;
 pub const TPM_E_PCP_VALIDATION_FAILED: i32 = 0x8029_040C_u32 as i32;
 pub const TPM_E_PCP_WRONG_PARENT: i32 = 0x8029_040E_u32 as i32;
 
-/// Returns `true` only for genuinely transient busy / not-ready / retry / service-starting
-/// TPM, TBS, and PCP HRESULT codes. Permanent errors (such as a cleared TPM, wrong parent,
-/// integrity failure, or disabled/missing TPM) return `false` so they are reported as `keylost`.
-///
-/// Transient codes treated as retryable:
-/// - `NTE_DEVICE_NOT_READY` (`0x80090030`)
-/// - `TPM_20_E_INITIALIZE` (`0x80280100`)
-/// - `TPM_E_RETRY` (`0x80280800`)
-/// - `TPM_E_DOING_SELFTEST` (`0x80280802`)
-/// - `TPM_E_DEFEND_LOCK_RUNNING` (`0x80280803`)
-/// - `TPM_20_E_CONTEXT_GAP` (`0x80280901`)
-/// - `TPM_20_E_OBJECT_MEMORY` (`0x80280902`)
-/// - `TPM_20_E_SESSION_MEMORY` (`0x80280903`)
-/// - `TPM_20_E_MEMORY` (`0x80280904`)
-/// - `TPM_20_E_YIELDED` (`0x80280908`)
-/// - `TPM_20_E_TESTING` (`0x8028090A`)
-/// - `TPM_20_E_NV_RATE` (`0x80280920`)
-/// - `TPM_20_E_LOCKOUT` (`0x80280921`)
-/// - `TPM_20_E_RETRY` (`0x80280922`)
-/// - `TBS_E_SERVICE_NOT_RUNNING` (`0x80284008`)
-/// - `TBS_E_TOO_MANY_TBS_CONTEXTS` (`0x80284009`)
-/// - `TBS_E_TOO_MANY_RESOURCES` (`0x8028400A`)
-/// - `TBS_E_SERVICE_START_PENDING` (`0x8028400B`)
-/// - `TBS_E_COMMAND_CANCELED` (`0x8028400D`)
-/// - `TBSIMP_E_SCHEDULER_NOT_RUNNING` (`0x8029020A`)
-/// - `TBSIMP_E_COMMAND_CANCELED` (`0x8029020B`)
-/// - `TBSIMP_E_NOT_ENOUGH_TPM_CONTEXTS` (`0x80290210`)
-/// - `TBSIMP_E_TOO_MANY_TBS_CONTEXTS` (`0x80290217`)
-/// - `TBSIMP_E_TOO_MANY_RESOURCES` (`0x80290218`)
-/// - `TPM_E_PCP_DEVICE_NOT_READY` (`0x80290401`)
-/// - `TPM_E_LOCKED_OUT` (`0x8029041B`)
 pub fn tpm_transient(hr: i32) -> bool {
     matches!(
         hr,
@@ -479,12 +411,10 @@ fn create_tpm_rsa2048_key(prov: NCRYPT_PROV_HANDLE, name: &str) -> Result<OwnedK
     Ok(owned)
 }
 
-/// Checks if the Microsoft Platform Crypto Provider can be opened (matches `TpmLikelyAvailable`).
 pub fn tpm_provider_available() -> bool {
     open_tpm_provider().is_ok()
 }
 
-/// Checks whether a persisted TPM key with `name` exists.
 pub fn tpm_key_exists(name: &str) -> Result<bool, i32> {
     let prov = open_tpm_provider()?;
     match open_tpm_key(prov.0, name) {
@@ -494,7 +424,6 @@ pub fn tpm_key_exists(name: &str) -> Result<bool, i32> {
     }
 }
 
-/// Creates a persisted RSA-2048 TPM key if it does not already exist (for tests and probing).
 pub fn tpm_ensure_key(name: &str) -> Result<(), i32> {
     let prov = open_tpm_provider()?;
     if open_tpm_key(prov.0, name).is_ok() {
@@ -504,7 +433,6 @@ pub fn tpm_ensure_key(name: &str) -> Result<(), i32> {
     Ok(())
 }
 
-/// NCrypt size-then-fill pattern; maps errors to HRESULT `i32` like the callers did.
 fn ncrypt_two_call(
     mut call: impl FnMut(Option<&mut [u8]>, &mut u32) -> windows::core::Result<()>,
 ) -> Result<Vec<u8>, i32> {
@@ -516,7 +444,6 @@ fn ncrypt_two_call(
     Ok(out)
 }
 
-/// Encrypts `plain` using RSA-2048 OAEP-SHA1 under the persisted TPM key `name` (creating it if absent).
 pub fn tpm_encrypt_oaep_sha1(name: &str, plain: &[u8]) -> Result<Vec<u8>, i32> {
     let prov = open_tpm_provider()?;
     let key = match open_tpm_key(prov.0, name) {
@@ -540,7 +467,6 @@ pub fn tpm_encrypt_oaep_sha1(name: &str, plain: &[u8]) -> Result<Vec<u8>, i32> {
     })
 }
 
-/// Decrypts `wrapped` using RSA-2048 OAEP-SHA1 under the persisted TPM key `name`.
 pub fn tpm_decrypt_oaep_sha1(name: &str, wrapped: &[u8]) -> Result<Vec<u8>, i32> {
     let prov = open_tpm_provider()?;
     let key = open_tpm_key(prov.0, name)?;
@@ -561,7 +487,6 @@ pub fn tpm_decrypt_oaep_sha1(name: &str, wrapped: &[u8]) -> Result<Vec<u8>, i32>
     })
 }
 
-/// Deletes the persisted TPM key `name` if it exists.
 pub fn tpm_delete_key(name: &str) -> Result<(), i32> {
     let prov = open_tpm_provider()?;
     let mut key = match open_tpm_key(prov.0, name) {
@@ -574,9 +499,6 @@ pub fn tpm_delete_key(name: &str) -> Result<(), i32> {
     Ok(())
 }
 
-// ---- HMAC-SHA256 (pure Rust over sha2::Sha256, RFC 2104) ----
-
-/// Computes HMAC-SHA256(key, data).
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
 
@@ -615,21 +537,16 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     res
 }
 
-// ---- Pipes, Security Descriptors, Process & Token Inspection, Mutex, TickCount64 ----
-
 pub const SECURITY_MANDATORY_MEDIUM_RID: i32 = 0x2000;
 
-/// Returns milliseconds elapsed since system boot (`GetTickCount64`).
 pub fn tick_count64() -> i64 {
     unsafe { windows::Win32::System::SystemInformation::GetTickCount64() as i64 }
 }
 
-/// Returns current process ID (`GetCurrentProcessId`).
 pub fn current_process_id() -> u32 {
     unsafe { windows::Win32::System::Threading::GetCurrentProcessId() }
 }
 
-/// Returns the Terminal Services session ID for `pid`, or `None` on failure.
 pub fn process_id_to_session_id(pid: u32) -> Option<u32> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -640,7 +557,6 @@ pub fn process_id_to_session_id(pid: u32) -> Option<u32> {
     if ok != 0 { Some(session) } else { None }
 }
 
-/// Checks if a named Win32 mutex currently exists (returns `true` even on `ERROR_ACCESS_DENIED`).
 pub fn mutex_exists(name: &str) -> bool {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
     use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS};
@@ -659,7 +575,6 @@ pub fn mutex_exists(name: &str) -> bool {
     }
 }
 
-/// Converts a `windows::core::Error` into `std::io::Error`, preserving Win32 OS error codes.
 pub fn win32_to_io(e: windows::core::Error) -> io::Error {
     let raw = e.code().0 as u32;
     if (raw & 0xFFFF_0000) == 0x8007_0000 {
@@ -669,10 +584,6 @@ pub fn win32_to_io(e: windows::core::Error) -> io::Error {
     }
 }
 
-/// Reads the owner, DACL, and mandatory label of a kernel object handle as SDDL.
-///
-/// # Safety
-/// `handle` must be a valid kernel object handle (such as a named pipe handle).
 pub unsafe fn read_kernel_sddl(handle: windows::Win32::Foundation::HANDLE) -> Option<String> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
@@ -739,8 +650,6 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-/// Windows build number (RtlGetVersion, which no compatibility shim lowers); 0 when unknown.
-/// Read once per process.
 pub fn windows_build() -> u32 {
     static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *BUILD.get_or_init(|| {

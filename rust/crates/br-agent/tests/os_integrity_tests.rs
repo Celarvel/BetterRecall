@@ -16,7 +16,6 @@ use common::TempDir;
 
 const WINLOGON: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
 
-/// Factory whose system can be swapped between runs.
 fn switchable(start: FakeProvider) -> (ProviderFactory, Arc<Mutex<FakeProvider>>) {
     let cur = Arc::new(Mutex::new(start));
     let c = cur.clone();
@@ -68,17 +67,14 @@ fn critical_finding_ignore_per_value_and_restart() {
     assert!(st2.rows.iter().find(|r| r.check == "winlogon").unwrap().findings[0].ignored);
     assert!(svc.set_ignored("bogus", &fnd.fingerprint, true).is_err());
 
-    // Restart: the ignore is kept.
     let svc2 = OsIntegrityService::new(home.path(), f.clone());
     svc2.run(OsIntegrityService::MANUAL_BUDGET);
     assert!(!svc2.critical_open());
 
-    // The value changes: the finding is back on its own.
     *cur.lock().unwrap() = bad_shell(r"explorer.exe, C:\Temp\two.exe");
     assert!(svc2.run(OsIntegrityService::MANUAL_BUDGET));
     assert!(svc2.critical_open());
 
-    // Stop ignoring the old value; it no longer matters (pruned once the value is gone).
     let ig = fs::read_to_string(home.path().join("os-integrity").join("ignored.json")).unwrap();
     assert!(!ig.contains(&fnd.fingerprint), "stale ignore pruned: {ig}");
 }

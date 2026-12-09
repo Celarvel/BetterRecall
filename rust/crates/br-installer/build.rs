@@ -1,9 +1,6 @@
 //! Embeds the installer's Win32 resources into the exe: the application icon
 //! (`assets\icons\app.ico`), version information, and `app.manifest` (with `asInvoker` so Windows'
 //! installer detection does not elevate `BetterRecall-Setup.exe`).
-//!
-//! Compiled with the Windows SDK's `rc.exe` (from `RC` or the newest `Windows Kits\10\bin\<version>\x64\rc.exe`)
-//! and linked with `/MANIFEST:NO`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,10 +33,7 @@ fn main() {
         .unwrap_or_else(|e| panic!("running {}: {e}", rc.display()));
     assert!(status.success(), "rc.exe failed on {}", rc_path.display());
 
-    // The manifest comes from the .res; no linker-generated one beside it.
     println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
-    // Sweep 9 F3 (recheck): Setup runs from Downloads; DLLs its imports pull in load from
-    // System32 only (LOAD_LIBRARY_SEARCH_SYSTEM32), never from the folder beside it.
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOAD:0x800");
     println!("cargo:rustc-link-arg-bins={}", res_path.display());
 }

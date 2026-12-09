@@ -27,8 +27,6 @@ pub(crate) struct WritableSpec {
     pub needs_schema_version: bool,
     pub path_fn: fn(&ClientEnv) -> PathBuf,
     pub detect_dirs_fn: fn(&ClientEnv) -> Vec<PathBuf>,
-    /// Other config files the client may read besides `path_fn` (Claude Desktop: the classic
-    /// and the Store copy). Remove and uninstall clean these too (sweep 9 review 7).
     pub alt_files_fn: fn(&ClientEnv) -> Vec<PathBuf>,
 }
 
@@ -52,7 +50,6 @@ pub(crate) struct ClientSpec {
     pub mode: ClientMode,
 }
 
-/// `%LOCALAPPDATA%\Packages\Claude_*` of a Microsoft Store (MSIX) Claude Desktop, first by name.
 fn claude_msix_package(env: &ClientEnv) -> Option<PathBuf> {
     let packages = env.local_appdata.as_ref()?.join("Packages");
     let mut found: Vec<PathBuf> = std::fs::read_dir(&packages)
@@ -72,8 +69,6 @@ fn claude_msix_package(env: &ClientEnv) -> Option<PathBuf> {
 
 const CLAUDE_DESKTOP_CONFIG: &str = "claude_desktop_config.json";
 
-/// Classic `%APPDATA%\Claude` and, with a Store package, its private
-/// `<package>\LocalCache\Roaming\Claude`.
 fn claude_desktop_dirs(env: &ClientEnv) -> (PathBuf, Option<PathBuf>) {
     let classic = env.appdata.join("Claude");
     let private =
@@ -85,13 +80,6 @@ fn modified(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// Claude Desktop's config folder (D6). An MSIX build reads its private copy under
-/// `<package>\LocalCache\Roaming\Claude` first and falls back to the real `%APPDATA%\Claude`;
-/// a classic build reads only the latter. Sweep 9 review 7: when config files exist, the one in
-/// use wins: both present, the one modified last; one present, that one (an MSIX build without a
-/// private file reads the classic one). With no config file: the private folder when it exists,
-/// or when the package is installed and the classic folder does not exist (the app creates its
-/// folder there on first start). Otherwise the classic `%APPDATA%\Claude`.
 fn claude_desktop_dir(env: &ClientEnv) -> PathBuf {
     let (classic, private) = claude_desktop_dirs(env);
     let Some(private) = private else {
@@ -121,7 +109,6 @@ fn claude_desktop_dir(env: &ClientEnv) -> PathBuf {
 fn claude_desktop_file(env: &ClientEnv) -> PathBuf {
     claude_desktop_dir(env).join(CLAUDE_DESKTOP_CONFIG)
 }
-/// The Claude Desktop config file `claude_desktop_file` did not pick (only with a Store package).
 fn claude_desktop_alt_files(env: &ClientEnv) -> Vec<PathBuf> {
     let (classic, private) = claude_desktop_dirs(env);
     let Some(private) = private else {
@@ -368,7 +355,6 @@ fn is_snippet_detected(kind: SnippetKind, env: &ClientEnv) -> bool {
     }
 }
 
-/// Entry state of the `betterrecall` entry in one config file of a writable client.
 fn inspect_file(
     w: &WritableSpec,
     path: &Path,
@@ -400,8 +386,6 @@ fn inspect_file(
     }
 }
 
-/// Every config file of a writable client with the command of its `betterrecall` entry, when
-/// that file has one: the main file first, then the alternates (sweep 9 review 7).
 pub(crate) fn entry_commands(spec: &ClientSpec, env: &ClientEnv) -> Vec<(PathBuf, String)> {
     let ClientMode::Writable(w) = spec.mode else {
         return Vec::new();
@@ -507,9 +491,6 @@ pub(crate) fn add_client(
     })
 }
 
-/// Removes the entry from the main config file and from every alternate file that has one
-/// (sweep 9 review 7: Claude Desktop's classic and Store copies). Reports the main file's change,
-/// or an alternate's removal when the main file had no entry.
 pub(crate) fn remove_client(spec: &ClientSpec, env: &ClientEnv) -> Result<Change, ClientError> {
     let ClientMode::Writable(w) = spec.mode else {
         return Err(ClientError::SnippetOnly(spec.id.to_string()));
@@ -531,7 +512,6 @@ pub(crate) fn remove_client(spec: &ClientSpec, env: &ClientEnv) -> Result<Change
     result
 }
 
-/// Removes the entry from one config file of a writable client.
 pub(crate) fn remove_client_file(w: &WritableSpec, path: &Path) -> Result<Change, ClientError> {
     let path = path.to_path_buf();
     let Some(existing) = read_text_file(&path)? else {
@@ -614,7 +594,6 @@ pub(crate) fn build_snippet(
         }
         ClientMode::Snippet(SnippetKind::ClaudeCode) => {
             let cmd = match server_env {
-                // Sweep 8 S6-8 (recheck): a trailing backslash would escape the closing quote.
                 Some((ek, ev)) => format!(
                     "claude mcp add --scope user -e {ek}=\"{}\" {SERVER_NAME} -- \"{relay_str}\"",
                     ev.trim_end_matches('\\')

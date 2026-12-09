@@ -298,7 +298,6 @@ fn read_gate_closes_data_verbs_and_ipc_require_unlocked_false_opens_ipc_only() {
     assert!(f.call(&mut pub_s, "search hello").0);
     assert_eq!(Some(CommandProcessor::ERR_LOCKED.to_string()), f.err(&mut ui_s, "search hello"));
 
-    // Sweep 12 Fc1: Lock or Panic still locks the pipes when requireUnlocked is off.
     f.agent.user_locked.store(true, Ordering::Release);
     assert_eq!(Some(CommandProcessor::ERR_LOCKED.to_string()), f.err(&mut pub_s, "search hello"));
     let mut mcp_s = CmdFixture::mcp_sess();
@@ -391,7 +390,6 @@ fn thumb_needs_allow_thumbnails_on_public_and_validates_width() {
         f.err(&mut ui_s, "thumb missing")
     );
 
-    // Sweep3L: UI thumbs are not audited, public thumbs are.
     let before = f.store.read_audit(50).unwrap().len();
     assert!(f.call(&mut ui_s, "thumb s_1 320").0);
     assert_eq!(before, f.store.read_audit(50).unwrap().len());
@@ -418,7 +416,6 @@ fn pause_resume_need_allow_control_and_s10_public_resume_is_ipc() {
 fn addon_verbs_045_gpu_lock_replay_pauses_on_public_pipe() {
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
-    // gpu status needs no switch; asking for the GPU needs ipc.allowControl.
     let (ok, d, _) = f.call(&mut pub_s, "gpu");
     assert!(ok);
     let d = d.unwrap();
@@ -441,7 +438,6 @@ fn addon_verbs_045_gpu_lock_replay_pauses_on_public_pipe() {
         assert!(!f.call(&mut pub_s, bad).0, "{bad}");
     }
 
-    // lock is open to add-ons; replay export/delete stay with the app.
     assert!(f.call(&mut pub_s, "lock").0);
     assert_eq!(
         Some(CommandProcessor::USAGE_REPLAY_PUBLIC.to_string()),
@@ -451,7 +447,6 @@ fn addon_verbs_045_gpu_lock_replay_pauses_on_public_pipe() {
         Some(CommandProcessor::USAGE_REPLAY_PUBLIC.to_string()),
         f.err(&mut pub_s, "replay export r_1 C:/x.mp4")
     );
-    // pauses answers on the public pipe (usage, not "Unknown command").
     assert_eq!(Some("Usage: pauses <from> <to>".to_string()), f.err(&mut pub_s, "pauses"));
 
     let verbs: Vec<String> = f.call(&mut pub_s, "help").1.unwrap()["verbs"]
@@ -480,7 +475,6 @@ fn purge_two_step_tokens_and_purge_all_recent_unlock() {
     assert!(ok);
     let tok = d.unwrap()["confirm"].as_str().unwrap().to_string();
 
-    // Token belongs to pub_s, not ui_s.
     assert_eq!(
         Some(CommandProcessor::ERR_TOKEN.to_string()),
         f.err(&mut ui_s, &format!("purge confirm {tok}"))
@@ -489,7 +483,6 @@ fn purge_two_step_tokens_and_purge_all_recent_unlock() {
     assert!(ok2);
     assert_eq!(1, d2.unwrap()["purged"].as_i64().unwrap());
 
-    // purge all needs recent unlock.
     assert_eq!(
         Some(CommandProcessor::ERR_UNLOCK_REQUIRED.to_string()),
         f.err(&mut ui_s, "purge all")
@@ -641,26 +634,21 @@ fn history_and_facets_and_export_verbs() {
 fn password_method_and_unlock_flow() {
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
-    // Cannot switch to password unlockMethod without a password set.
     assert_eq!(
         Some(CommandProcessor::ERR_NO_PASSWORD.to_string()),
         f.err(&mut ui_s, "settings set {\"security\":{\"unlockMethod\":\"password\"}}")
     );
-    // Set password while unlocked.
     assert!(f.call(&mut ui_s, "password set {\"new\":\"secret123\"}").0);
     assert!(f.call(&mut ui_s, "settings set {\"security\":{\"unlockMethod\":\"password\"}}").0);
     assert!(f.call(&mut ui_s, "lock").0);
 
-    // Wrong password rejected.
     assert_eq!(
         Some(CommandProcessor::ERR_WRONG_PASSWORD.to_string()),
         f.err(&mut ui_s, "unlock wrongpass")
     );
-    // Correct password opens gate without Hello.
     assert!(f.call(&mut ui_s, "unlock secret123").0);
     assert!(f.agent.unlocked.load(Ordering::Acquire));
 
-    // Cannot clear password while unlockMethod is password.
     assert_eq!(
         Some(CommandProcessor::ERR_PASSWORD_IN_USE.to_string()),
         f.err(&mut ui_s, "password clear {\"current\":\"secret123\"}")
@@ -697,7 +685,6 @@ fn describe_preview_send_redactor_and_fake_http_server() {
         .unwrap();
     f.store.set_embedding(&id, &vec_seeded(4), &vec_info()).unwrap();
 
-    // Off by default.
     assert_eq!(
         Some(CommandProcessor::ERR_AI_OFF.to_string()),
         f.err(&mut ui_s, &format!("describe preview {id}"))
@@ -730,7 +717,6 @@ fn describe_preview_send_redactor_and_fake_http_server() {
     );
 }
 
-/// Sweep 9 A4: Lock drops a cancelled preview's ticket at once (the UI keeps its connection).
 #[test]
 fn describe_ticket_dropped_on_lock() {
     let srv = FakeHttpServer::start();
@@ -759,10 +745,8 @@ fn describe_ticket_dropped_on_lock() {
     assert!(srv.requests().is_empty());
 }
 
-/// Hook a [`HookRedactor`] runs mid-preview.
 type PreviewHook = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 
-/// Redactor that runs a hook (a Lock or Panic) while the preview is being built.
 struct HookRedactor(PreviewHook);
 impl DescribeRedactor for HookRedactor {
     fn redact(
@@ -797,8 +781,6 @@ fn describe_fixture_with_hook() -> (CmdFixture, PreviewHook, String) {
     (f, hook, id)
 }
 
-/// Sweep 9 review 2: a Lock that lands while the preview is redacted (after the first lock
-/// check) leaves no ticket behind and the preview is refused.
 #[test]
 fn describe_preview_refused_when_locked_during_redaction() {
     let (f, hook, id) = describe_fixture_with_hook();
@@ -815,8 +797,6 @@ fn describe_preview_refused_when_locked_during_redaction() {
     assert_eq!(0, f.p.describe_ticket_count(), "no ticket may survive the Lock");
 }
 
-/// Sweep 9 review 2: a Panic clear during the preview (lock check still passing) is caught by
-/// the clear epoch under the tickets mutex.
 #[test]
 fn describe_preview_refused_when_panic_clears_during_redaction() {
     let (f, hook, id) = describe_fixture_with_hook();
@@ -827,19 +807,16 @@ fn describe_preview_refused_when_panic_clears_during_redaction() {
     assert!(!ok, "preview must be refused after a Panic clear during redaction");
     assert_eq!(0, f.p.describe_ticket_count());
 
-    // Without a lock or clear the same preview succeeds.
     *hook.lock().unwrap() = None;
     let (ok, _, err) = f.call(&mut ui_s, &format!("describe preview {id}"));
     assert!(ok, "preview failed: {err:?}");
     assert_eq!(1, f.p.describe_ticket_count());
 }
 
-/// Regression D13.
 #[test]
 fn purge_app_name_and_site_host() {
     assert_eq!("claude", CommandProcessor::purge_app_name(r"C:\Apps\claude.exe"));
     assert_eq!("CHROME", CommandProcessor::purge_app_name("CHROME.EXE"));
-    // X1: multi-byte names must not panic on the ".exe" check.
     assert_eq!("日日", CommandProcessor::purge_app_name("日日"));
     assert_eq!("日本語", CommandProcessor::purge_app_name(r"D:\日本語.exe"));
     assert_eq!("é", CommandProcessor::purge_app_name("é"));
@@ -867,7 +844,6 @@ fn guarded_settings_refused_while_locked() {
     );
 }
 
-/// Regression D12.
 #[test]
 fn public_status_hides_store_stats_while_locked() {
     let f = CmdFixture::new();
@@ -882,7 +858,6 @@ fn public_status_hides_store_stats_while_locked() {
     assert_eq!(0, data["queue"]["pending"].as_i64().unwrap());
 }
 
-/// Regression S5.
 #[test]
 fn replay_purge_refusal_becomes_err_purged_during() {
     let f = CmdFixture::new();
@@ -898,7 +873,6 @@ fn replay_purge_refusal_becomes_err_purged_during() {
     );
 }
 
-/// Regression B10.
 #[test]
 fn removed_event_caps_ids_at_max_removed_ids() {
     let notice = PurgeNotice {
@@ -914,7 +888,6 @@ fn removed_event_caps_ids_at_max_removed_ids() {
     assert!(ev.ids.is_empty());
 }
 
-/// Regression Sweep3K: cold worker falls back to text results within `COLD_EMBED_WAIT` and flags `degraded: "vector"`.
 #[test]
 fn cold_worker_gives_text_results_quickly_and_flags_them() {
     let f = CmdFixture::new();
@@ -943,8 +916,6 @@ fn cold_worker_gives_text_results_quickly_and_flags_them() {
     );
 }
 
-/// Regressions B3 and B4 (sweep 5u): missing Hello refuses passphrase protection; inline `passphrase verify`
-/// is a no-op on DPAPI and validates the passphrase on a passphrase-wrapped key.
 #[test]
 fn hello_missing_refuses_passphrase_protection_and_inline_verify() {
     let f = CmdFixture::with_options("dpapi", false, None);
@@ -954,10 +925,8 @@ fn hello_missing_refuses_passphrase_protection_and_inline_verify() {
         f.err(&mut ui_s, "settings set {\"security\":{\"keyProtection\":\"passphrase\"}}")
     );
 
-    // B4: passphrase verify succeeds on dpapi (no-op).
     assert!(f.call(&mut ui_s, "passphrase verify {\"passphrase\":\"anything\"}").0);
 
-    // B4: passphrase verify validates against a real passphrase-wrapped key.
     let fp = CmdFixture::with_options("passphrase", true, None);
     assert!(fp.vault.unlock_with_passphrase("correct-passphrase-123"));
     let mut ui_p = CmdFixture::ui_sess();
@@ -979,11 +948,9 @@ fn password_set_and_clear_report_error_when_io_fails_e2() {
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
 
-    // Set an initial password
     assert!(f.call(&mut ui_s, "password set {\"current\":\"\",\"new\":\"oldpass1\"}").0);
     assert_eq!(PasswordCheck::Ok, f.password.verify(Some("oldpass1")));
 
-    // Hold unlock.bin.tmp with share_mode 0 so write fails
     let tmp_path = f.home.path().join("keys").join("unlock.bin.tmp");
     if let Some(parent) = tmp_path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -998,24 +965,20 @@ fn password_set_and_clear_report_error_when_io_fails_e2() {
         .open(&tmp_path)
         .expect("open locked tmp");
 
-    // Attempt to set a new password while tmp is held
     let (ok, _, err) = f.call(&mut ui_s, "password set {\"current\":\"oldpass1\",\"new\":\"newpass22\"}");
     assert!(!ok);
     assert_eq!(Some(CommandProcessor::ERR_PASSWORD_SAVE.to_string()), err);
 
-    // Old password must still work, new password must NOT work
     assert_eq!(PasswordCheck::Ok, f.password.verify(Some("oldpass1")));
     assert_eq!(PasswordCheck::Wrong, f.password.verify(Some("newpass22")));
 
-    // Release tmp
     drop(locked_tmp);
     let _ = fs::remove_file(&tmp_path);
 
-    // Clear variant: hold unlock.bin with FILE_SHARE_READ so delete fails while reading works
     let bin_path = f.home.path().join("keys").join("unlock.bin");
     let locked_bin = OpenOptions::new()
         .read(true)
-        .share_mode(1) // FILE_SHARE_READ
+        .share_mode(1)
         .open(&bin_path)
         .expect("open locked bin");
 
@@ -1024,7 +987,6 @@ fn password_set_and_clear_report_error_when_io_fails_e2() {
     assert_eq!(Some(CommandProcessor::ERR_PASSWORD_REMOVE.to_string()), err_clear);
 
     drop(locked_bin);
-    // Old password still works because clear failed
     assert_eq!(PasswordCheck::Ok, f.password.verify(Some("oldpass1")));
 }
 
@@ -1043,29 +1005,23 @@ fn backward_clock_step_does_not_pin_search_rate_limit_b3() {
     let now_instant_clone = now_instant.clone();
     f.p.set_monotonic_now_for_test(move || *now_instant_clone.lock().unwrap());
 
-    // Run 5 searches -> allowed
     for _ in 0..5 {
         assert!(f.call(&mut pub_s, "search test").0);
     }
-    // 6th search -> rate limited
     let (ok, _, err) = f.call(&mut pub_s, "search test");
     assert!(!ok);
     assert_eq!(Some("Rate limit exceeded.".to_string()), err);
 
-    // Backward wall clock step by 30 minutes!
     let wall_now = Arc::new(Mutex::new(Utc::now() - ChronoDuration::minutes(30)));
     let wall_clone = wall_now.clone();
     f.p.set_now_for_test(move || *wall_clone.lock().unwrap());
 
-    // Still rate limited before 60s of monotonic time
     let (ok2, _, err2) = f.call(&mut pub_s, "search test");
     assert!(!ok2);
     assert_eq!(Some("Rate limit exceeded.".to_string()), err2);
 
-    // Advance monotonic clock by 61 seconds
     *now_instant.lock().unwrap() = base_instant + Duration::from_secs(61);
 
-    // Search is now allowed again despite wall clock being 30 minutes in the past
     let (ok3, _, _) = f.call(&mut pub_s, "search test");
     assert!(ok3);
 }
@@ -1111,7 +1067,6 @@ fn replay_export_marks_export_running_for_auto_update_s3_10() {
     );
 }
 
-/// Sweep 10 L3: a patch that turns both Bypass switches on writes both audit lines.
 #[test]
 fn bypass_patch_for_both_audits_both() {
     let f = CmdFixture::new();
@@ -1127,8 +1082,6 @@ fn bypass_patch_for_both_audits_both() {
     assert!(verbs.iter().any(|v| v == "mcp bypassPermissions on"), "{verbs:?}");
 }
 
-// No Windows Hello and no unlock password: `password setup` sets the first password, makes it
-// the unlock method and unlocks in one step; refused once a password exists or while Hello works.
 #[test]
 fn password_setup_unlocks_a_pc_with_no_hello_and_no_password() {
     use br_core::AgentControl;
@@ -1166,8 +1119,6 @@ fn password_setup_is_refused_while_hello_works() {
     assert!(!f.password.is_set());
 }
 
-// Forgotten unlock password: the recovery code (or Windows Hello) confirms the user, then the
-// new password is set and the store unlocks. A wrong code changes nothing.
 #[test]
 fn password_reset_with_recovery_code_or_hello() {
     use br_core::AgentControl;
@@ -1200,7 +1151,6 @@ fn password_reset_with_recovery_code_or_hello() {
     assert_eq!(PasswordCheck::Ok, f.password.verify(Some("newpass22")));
     assert!(f.agent.is_unlocked());
 
-    // Without a code the reset needs Windows Hello; there is none here.
     assert_eq!(
         Some(CommandProcessor::ERR_HELLO_NOT_CONFIGURED.to_string()),
         f.err(&mut ui_s, "password reset {\"new\":\"third333\"}")
@@ -1208,9 +1158,6 @@ fn password_reset_with_recovery_code_or_hello() {
     assert_eq!(PasswordCheck::Ok, f.password.verify(Some("newpass22")));
 }
 
-// Sweep 12 V2: no Windows Hello, so the password is the only unlock method. Removing it needs the
-// current password and sends the method back to Hello; the lock screen then offers first-password
-// setup (`password setup`).
 #[test]
 fn password_clear_without_hello_resets_method_to_hello() {
     use br_core::AgentControl;
@@ -1231,7 +1178,6 @@ fn password_clear_without_hello_resets_method_to_hello() {
     assert!(!f.password.is_set());
     assert_eq!("hello", f.settings.current().security.unlock_method);
 
-    // Locked again: nothing can unlock, so first-password setup is offered and works.
     f.agent.lock();
     let (ok, status, _) = f.call(&mut ui_s, "status");
     assert!(ok);
@@ -1261,10 +1207,6 @@ fn password_clear_with_hello_still_needs_method_switch() {
     assert_eq!("password", f.settings.current().security.unlock_method);
 }
 
-// Sweep 12 V30: a hand-edited `keyProtection: passphrase` over a DPAPI key on a PC without Hello.
-// The key file decides: the lock page asks to choose a passphrase (`newpassphrase`), not for one
-// that never existed, and it can still wipe with the typed DELETE (no unlock needed, no wipe
-// without it).
 fn no_hello_passphrase_setting_fixture() -> CmdFixture {
     use br_core::AgentControl;
     let f = CmdFixture::with_options("dpapi", false, None);
@@ -1306,7 +1248,6 @@ fn passphrase_setting_without_passphrase_key_and_no_hello() {
     assert_eq!(1, f.purge_all_calls.load(Ordering::Acquire));
 }
 
-// Choosing the passphrase on that lock page wraps the key with it and unlocks.
 #[test]
 fn new_passphrase_without_hello_wraps_the_key_and_unlocks() {
     use br_core::AgentControl;
@@ -1322,7 +1263,6 @@ fn new_passphrase_without_hello_wraps_the_key_and_unlocks() {
     assert!(f.agent.is_unlocked());
     assert_eq!(KeyVault::MODE_PASSPHRASE, f.vault.protection());
 
-    // With an unlock password set, the password unlocks; no passphrase is chosen on the side.
     let f = no_hello_passphrase_setting_fixture();
     assert!(f.call(&mut ui_s, "password setup {\"new\":\"firstpw1\"}").0);
     f.agent.lock();

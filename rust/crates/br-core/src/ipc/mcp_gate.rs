@@ -13,33 +13,21 @@ use std::time::{Duration, Instant};
 use br_contracts::mcp_tools::{McpApproval, McpToolDef};
 use serde::{Deserialize, Serialize};
 
-/// The verified program behind one MCP connection (agent walks server -> relay -> client).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct McpClientInfo {
-    /// Stable identity: `signer:<subject>|<image>` or `sha256:<hex>|<image>`; `None` when the chain
-    /// could not be verified (then every call asks and "Always" is not offered).
     pub key: Option<String>,
-    /// What the prompt shows first, e.g. `Claude (C:\...\Claude.exe, signed by Anthropic, PBC)`.
     pub display: String,
-    /// The name the client gave in its handshake: only a claim.
     pub claim: Option<String>,
-    /// What the agent could check about the program; the prompt text follows it (sweep 12 V3).
     pub check: McpClientCheck,
 }
 
-/// The result of the agent's check of an MCP client program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum McpClientCheck {
-    /// The process chain or the signature could not be checked.
     #[default]
     Unknown,
-    /// A valid signature; `display` names the signer.
     Signed,
-    /// No signature; identified by its file hash only (`key` is `None` when it was too big to hash).
     Unsigned,
-    /// A shell or script host: every script it runs shares its identity.
     ScriptHost,
-    /// A copy of the BetterRecall MCP relay outside the install folder: any program can start it.
     RelayCopy,
 }
 
@@ -53,26 +41,22 @@ impl McpClientInfo {
         }
     }
 
-    /// Short name for audit lines and "Paused by <client>".
     pub fn label(&self) -> String {
         let base = self.display.split(" (").next().unwrap_or(&self.display);
         base.chars().filter(|c| !c.is_control()).take(60).collect()
     }
 }
 
-/// One prompt the agent shows: "<client> wants to <action>".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpApprovalRequest {
     pub tool: &'static str,
     pub action: &'static str,
     pub approval: McpApproval,
     pub client: McpClientInfo,
-    /// What exactly the call does, shown in the prompt (`change_settings`: each key, old -> new).
     pub detail: Option<String>,
 }
 
 impl McpApprovalRequest {
-    /// Answers the prompt may offer, in button order.
     pub fn answers(&self) -> Vec<McpApprovalAnswer> {
         match self.approval {
             McpApproval::None => vec![McpApprovalAnswer::Once],
@@ -81,7 +65,6 @@ impl McpApprovalRequest {
                 McpApprovalAnswer::Always,
                 McpApprovalAnswer::Deny,
             ],
-            // Sweep 10 L2: a 15-minute grant needs an identity to bind to.
             McpApproval::AskImages if self.client.key.is_some() => vec![
                 McpApprovalAnswer::Once,
                 McpApprovalAnswer::For15Minutes,
@@ -116,7 +99,6 @@ struct StoredApprovals {
     clients: BTreeMap<String, StoredClient>,
 }
 
-/// A stored "Always for this client" approval, for the MCP page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpStandingApproval {
@@ -128,7 +110,6 @@ pub struct McpStandingApproval {
 const IMAGE_GRANT: Duration = Duration::from_secs(15 * 60);
 const IMAGES_PER_MINUTE: usize = 60;
 
-/// Standing approvals and the image rate limit. "Always" grants live in `<data>\mcp-approvals.json`.
 pub struct McpGate {
     path: Option<PathBuf>,
     stored: Mutex<StoredApprovals>,
@@ -167,7 +148,6 @@ impl McpGate {
         }
     }
 
-    /// A standing approval covers this call (never for `AskEveryCall`).
     pub fn granted(&self, client: &McpClientInfo, tool: &McpToolDef) -> bool {
         let Some(key) = &client.key else {
             return false;
@@ -191,7 +171,6 @@ impl McpGate {
         }
     }
 
-    /// Records the answer's standing part. Returns whether the call may run.
     pub fn record(
         &self,
         client: &McpClientInfo,
@@ -240,7 +219,6 @@ impl McpGate {
             .collect()
     }
 
-    /// Removes one client's stored approvals; `true` when there were any.
     pub fn remove(&self, client: &str) -> bool {
         let mut st = self.stored.lock().unwrap_or_else(|e| e.into_inner());
         let removed = st.clients.remove(client).is_some();
@@ -254,7 +232,6 @@ impl McpGate {
         removed
     }
 
-    /// Drops the in-memory 15-minute image grants (lock, panic).
     pub fn clear_temporary(&self) {
         self.image_grants
             .lock()
@@ -262,7 +239,6 @@ impl McpGate {
             .clear();
     }
 
-    /// Takes `n` images from the client's 60-per-minute budget; `false` (nothing taken) when over.
     pub fn take_images(&self, client: &McpClientInfo, n: usize) -> bool {
         let key = client.key.clone().unwrap_or_else(|| client.display.clone());
         let now = Instant::now();

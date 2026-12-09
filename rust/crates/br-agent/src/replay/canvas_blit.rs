@@ -6,30 +6,21 @@
 use crate::capture::output_capture::DirtyMapper;
 use crate::native::Rect;
 
-/// Mutable NV12 surface view (Y plane, then interleaved UV plane at `pitch * plane_height`).
 pub struct Nv12Mut {
     pub ptr: *mut u8,
     pub pitch: usize,
     pub plane_height: usize,
 }
 
-/// Read-only NV12 surface view.
 pub struct Nv12Ref {
     pub ptr: *const u8,
     pub pitch: usize,
     pub plane_height: usize,
 }
 
-/// Pure CPU helpers on NV12 (Y plane, then interleaved UV plane at `pitch * plane_height`).
 pub struct CanvasBlit;
 
 impl CanvasBlit {
-    /// Copies rect `r` (source-local, even-aligned) of an NV12 image into an NV12 canvas at
-    /// offset `(dx, dy)` (even): Y rows `r.top..r.bottom`, UV rows `r.top/2..r.bottom/2`,
-    /// bytes `r.left..r.right` in both planes.
-    ///
-    /// # Safety
-    /// `src` and `dst` must point to valid NV12 buffers covering `r` and `(dx, dy) + r`.
     pub unsafe fn copy_rect(src: Nv12Ref, dst: Nv12Mut, r: Rect, dx: i32, dy: i32) {
         if DirtyMapper::is_empty(r) {
             return;
@@ -66,10 +57,6 @@ impl CanvasBlit {
         }
     }
 
-    /// Paints rect `r` (canvas coordinates, even-aligned) black: Y = 16, UV = 128.
-    ///
-    /// # Safety
-    /// `nv12` must point to a valid NV12 buffer covering `r`.
     pub unsafe fn fill_black(nv12: Nv12Mut, r: Rect) {
         if DirtyMapper::is_empty(r) {
             return;
@@ -101,10 +88,6 @@ impl CanvasBlit {
         }
     }
 
-    /// Whole canvas black: all Y = 16, all UV = 128.
-    ///
-    /// # Safety
-    /// `nv12` must point to a valid NV12 buffer of at least `width` by `plane_height`.
     pub unsafe fn clear(nv12: Nv12Mut, width: usize) {
         if width == 0 || nv12.plane_height == 0 {
             return;
@@ -125,11 +108,6 @@ impl CanvasBlit {
         }
     }
 
-    /// Benchmark content: 16x16 tiles covering the top-left quarter of the canvas that scroll
-    /// one tile per frame so encoders see steady motion.
-    ///
-    /// # Safety
-    /// `nv12` must point to a valid NV12 buffer of at least `width` by `height`.
     pub unsafe fn paint_motion(nv12: Nv12Mut, width: usize, height: usize, frame: i64) {
         let w = (width / 2) & !15;
         let h = (height / 2) & !15;

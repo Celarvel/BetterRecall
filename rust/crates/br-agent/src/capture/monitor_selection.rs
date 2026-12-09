@@ -18,20 +18,17 @@ use crate::capture::gpu_devices::OutputInfo;
 use crate::native::to_wide_z;
 use crate::util::AgentLog;
 
-/// Settings index list and the stable monitor IDs it resolved to at that time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorPin {
     pub indices: Vec<i32>,
     pub ids: Vec<String>,
 }
 
-/// Pins `capture.monitors` indices to stable monitor device interface paths (A12).
 pub struct MonitorSelection;
 
 impl MonitorSelection {
     pub const FILE_NAME: &'static str = "capture-monitors.txt";
 
-    /// Resolves which outputs to capture and whether a new pin must be saved. Pure.
     pub fn resolve<F>(
         setting: &[i32],
         outputs: &[OutputInfo],
@@ -123,8 +120,6 @@ impl MonitorSelection {
         }
     }
 
-    /// Stable ID of the monitor on a DXGI output (`\\.\DISPLAYn`): its device interface path,
-    /// falling back to the GDI device name.
     pub fn stable_id(o: &OutputInfo) -> String {
         device_interface_path(&o.device_name).unwrap_or_else(|| o.device_name.clone())
     }

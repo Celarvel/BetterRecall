@@ -11,15 +11,12 @@ use windows::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
 };
 
-/// Debug-only NuGet cache fallback: `%USERPROFILE%\.nuget\packages\<package>\<pinned>\runtimes\win-x64\native\`.
 #[derive(Debug, Clone, Copy)]
 pub struct NugetNative {
     pub package: &'static str,
     pub pinned: &'static str,
 }
 
-/// Release: `<exe dir>\<file_name>` only. Debug (unless the exe is staged as `BetterRecall.Agent.exe`):
-/// then `BR_NATIVE_DIR`, then `nuget` (pinned, then newest version), then `repo_native_dir`.
 #[cfg_attr(not(debug_assertions), allow(unused_variables))]
 pub fn find_native_dll(
     file_name: &str,
@@ -95,7 +92,6 @@ pub fn find_native_dll(
 
 pub fn load_native_library(path: &Path) -> Result<Library, libloading::Error> {
     let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR.0 | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS.0;
-    // SAFETY: Loading a native DLL with explicit search flags (DLL load dir + default dirs).
     let win_lib = unsafe { WinLibrary::load_with_flags(path, flags) }?;
     Ok(win_lib.into())
 }

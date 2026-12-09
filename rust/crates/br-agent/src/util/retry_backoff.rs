@@ -10,9 +10,6 @@ struct State {
     next_at: i64,
 }
 
-/// Exponential retry delay for a resource that failed (encoder, audio device):
-/// first retry after `initial_ms`, doubling per failure in a row up to `max_ms`;
-/// a success resets it. Times are milliseconds on any monotonic clock. Thread-safe.
 pub struct RetryBackoff {
     initial_ms: i64,
     max_ms: i64,
@@ -46,7 +43,6 @@ impl RetryBackoff {
         now_ms >= self.state.lock().unwrap_or_else(|e| e.into_inner()).next_at
     }
 
-    /// Records a failure at `now_ms` and returns the delay before the next attempt.
     pub fn failed(&self, now_ms: i64) -> i64 {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.failures += 1;

@@ -34,18 +34,12 @@ use crate::views::presence::{
 };
 use crate::views::protections::{ProtectionContext, protection_lines};
 
-/// What a card's control does.
 #[derive(Clone, Copy)]
 pub enum Ctl {
-    /// A switch for a bool key.
     Toggle(&'static str),
-    /// One of a few string values.
     Chips(&'static str, &'static [(&'static str, &'static str)]),
-    /// One of a few numbers.
     IntChips(&'static str, &'static [(i64, &'static str)]),
-    /// Several bool keys, one check box each.
     Checks(&'static [(&'static str, &'static str)]),
-    /// Shows the current value; changed in Settings.
     Info(fn(&Settings) -> String),
     SettingsLink(&'static str, &'static str),
 }
@@ -53,18 +47,13 @@ pub enum Ctl {
 #[derive(Clone, Copy)]
 pub struct Card {
     pub title: &'static str,
-    /// One line on what it does.
     pub what: &'static str,
-    /// One line on what it means for privacy or battery.
     pub note: &'static str,
     pub ctl: Ctl,
-    /// `(model id, name)` the option needs; without it the card offers Download instead.
     pub needs_model: Option<(&'static str, &'static str)>,
     pub recommended: bool,
 }
 
-/// Recheck W3, W4: card lines that name a feature this PC lacks get the variant that fits it
-/// (Lite searches text only; without Hello the password is the only way back in).
 fn adapted_text(text: &'static str, lite: bool, hello_available: bool) -> &'static str {
     match text {
         "Finds captures by their text and by what they look like." if lite => {
@@ -267,7 +256,6 @@ pub const PAGES: &[OnboardingPage] = &[
     },
 ];
 
-/// Left and right padding of the scrolling card column and of the button row, so cards and
 pub const PAGE_PAD_X: f32 = 24.0;
 
 pub const TWO_PANE_MIN_W: f32 = 760.0;
@@ -291,7 +279,6 @@ pub fn art_layout(w: f32, h: f32) -> ArtLayout {
     }
 }
 
-/// One option added in a version, for "What's new" after an upgrade.
 pub struct WhatsNew {
     pub since: (u32, u32, u32),
     pub card: Card,
@@ -338,15 +325,12 @@ pub const WHATS_NEW: &[WhatsNew] = &[
 
 pub const PROTECTIONS_SINCE: (u32, u32, u32) = (0, 4, 6);
 
-/// `0.4.2-dev` -> `(0, 4, 2)`; `None` for an empty or unreadable version.
 pub fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
     let core = v.trim().split(['-', '+']).next()?;
     let mut it = core.split('.').map(|p| p.parse::<u32>().ok());
     Some((it.next()??, it.next()??, it.next().flatten().unwrap_or(0)))
 }
 
-/// What to show at start: full onboarding (never onboarded and consent was just given), the
-/// options added since `onboarded`, or nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnboardingMode {
     Full,
@@ -366,8 +350,6 @@ fn protections_new_since(onboarded: &str) -> bool {
     parse_version(onboarded).unwrap_or((0, 0, 0)) < PROTECTIONS_SINCE
 }
 
-/// At start of a consented install: "What's new" when the marker is older than this build and
-/// something was added since; nothing otherwise. A fresh install gets `Full` from the consent page.
 pub fn start_mode(onboarded: &str, current: &str) -> Option<OnboardingMode> {
     let cur = parse_version(current)?;
     match parse_version(onboarded) {
@@ -416,7 +398,6 @@ pub fn steps(mode: OnboardingMode, onboarded: &str, audio_ready: bool) -> Vec<St
     }
 }
 
-/// Every setting key a card writes.
 pub fn written_keys(c: &Card) -> Vec<&'static str> {
     match c.ctl {
         Ctl::Toggle(k) | Ctl::Chips(k, _) | Ctl::IntChips(k, _) => vec![k],
@@ -474,7 +455,6 @@ pub fn needs_presence(current: &Settings, next: &Settings) -> bool {
 }
 
 pub enum OnboardingEvent {
-    /// Finished or skipped; go to `Page` (Home, or Bench when the benchmark was chosen).
     Done(Page, Option<String>),
 }
 
@@ -486,16 +466,11 @@ pub struct OnboardingView {
     touched: Vec<Write>,
     error: Option<String>,
     focus_handle: FocusHandle,
-    /// New unlock password and confirmation, made on first render (a PC with no Windows Hello
     pw_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
-    /// Language the password placeholders were set in; they are set again when it changes.
     pw_lang: &'static str,
     pw_busy: bool,
-    /// `(ok, text)` after Set password.
     pw_msg: Option<(bool, String)>,
-    /// 0.4.5: the Language box on the first page is open.
     lang_open: bool,
-    /// Where the Language box was painted, so its list opens under it.
     lang_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     finish_busy: bool,
     finish_to: (Page, Option<String>),
@@ -533,8 +508,6 @@ impl OnboardingView {
         }
     }
 
-    /// No Windows Hello and no unlock password: without one the history cannot be opened after
-    /// a lock, so the unlock card asks for it here (agent `password setup`).
     fn render_password_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = FluentTheme::of(cx);
         let lang = crate::i18n::current();
@@ -701,7 +674,6 @@ impl OnboardingView {
         self.show_all_pages = on;
     }
 
-    /// The agent is not running or settings.json could not be read: only Skip is offered.
     fn blocked(&self) -> Option<String> {
         if matches!(
             self.agent.connection_state(),
@@ -927,7 +899,6 @@ impl OnboardingView {
         let hello_missing =
             matches!(c.ctl, Ctl::Chips("security.unlockMethod", _)) && !hello_available;
 
-        // BetterRecall Lite (or an old Windows): the option is shown, with why it is off.
         let gated = written_keys(c)
             .first()
             .and_then(|k| crate::views::edition::key_reason(k, s));
@@ -966,7 +937,6 @@ impl OnboardingView {
                         })
                         .into_any_element()
                 }
-                // One of a few values: radio buttons, so the page keeps one accent button (Next).
                 Ctl::Chips(key, options) => {
                     let cur = crate::views::settings_schema::get_string(s, key);
                     value_box()
@@ -1002,7 +972,6 @@ impl OnboardingView {
                     .children(list.iter().enumerate().map(|(i, (key, label))| {
                         let weak = weak.clone();
                         let key = *key;
-                        // Sweep 12 Dc15: each box is gated on its own key (Lite: Names, Addresses).
                         let key_gated = crate::views::edition::key_reason(key, s).is_some();
                         FluentCheckBox::new(
                             ("onb-check", idx * 16 + i),
@@ -1161,7 +1130,6 @@ impl OnboardingView {
             .into_any_element()
     }
 
-    /// 0.4.5: "Language" and its box, beside the first page's title. A pick applies at once
     fn render_language_row(&self, disabled: bool, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let cur = self.settings.ui.language.as_str();
         let choices = language_choices();
@@ -1199,7 +1167,6 @@ impl OnboardingView {
             .into_any_element()
     }
 
-    /// The open Language list, under its box; a click outside closes it.
     fn render_language_popup(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.lang_open {
             return None;
@@ -1264,7 +1231,6 @@ impl OnboardingView {
     }
 }
 
-/// `ui.language` choices: "Same as Windows", then each language in its own name (never translated).
 fn language_choices() -> Vec<(&'static str, SharedString)> {
     std::iter::once(("auto", SharedString::new_static(tr("Same as Windows"))))
         .chain(
@@ -1275,10 +1241,8 @@ fn language_choices() -> Vec<(&'static str, SharedString)> {
         .collect()
 }
 
-/// Widest a card's value column gets; a longer value or radio row wraps inside it.
 pub const VALUE_MAX_W: f32 = 360.0;
 
-/// Right column of a card: every value, switch and radio row sits here, right-aligned.
 fn value_box() -> gpui::Div {
     h_flex()
         .flex_wrap()
@@ -1291,8 +1255,6 @@ fn value_box() -> gpui::Div {
 
 type SelectHandler = std::rc::Rc<dyn Fn(&mut Window, &mut gpui::App)>;
 
-/// WinUI 3 `RadioButton`: 20 px circle (`ControlStrongStroke` ring at rest; `AccentFill` with a
-/// 12 px `TextOnAccent` dot when checked), 8 px to the label, 32 px row.
 #[derive(IntoElement)]
 struct Radio {
     id: gpui::ElementId,
@@ -1437,7 +1399,6 @@ impl Render for OnboardingView {
                 (tr(p.title).to_string(), tr(p.intro).to_string(), p.cards.to_vec(), p.art)
             }
         };
-        // No Windows Hello and no password: the unlock card carries the set-password form.
         let pw_status = self.agent.password_status();
         let has_unlock_card = cards
             .iter()
@@ -1498,7 +1459,6 @@ impl Render for OnboardingView {
         });
 
         let next_label = if last { tr("Finish") } else { tr("Next") };
-        // 0.4.5: the language picker sits beside the first page's title (no extra height).
         let show_lang = !whats_new && matches!(step, Step::Page(i) if PAGES[i].id == "look");
         let lang_row = show_lang.then(|| self.render_language_row(blocked.is_some(), &t, cx));
         let lang_popup = if show_lang {
@@ -1643,7 +1603,6 @@ impl Render for OnboardingView {
                     .child(content),
             )
             .child(
-                // Skip at the bottom-left edge, Back and Next/Finish at the bottom-right edge.
                 h_flex()
                     .w_full()
                     .flex_none()

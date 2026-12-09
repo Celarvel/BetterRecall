@@ -2,12 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! 0.4.6 A7: which app made the sound.
-//!
-//! System audio is labelled by the app whose audio session was loudest while it played, not
-//! by the window in front. A thread ("BetterRecall.AudioSessions", COM MTA) reads the peak
-//! meter of every active render session ten times a second and notes the loudest app at
-//! each change; only labels and times are kept (no audio), for 10 minutes, in RAM. When the
-//! session API is not available the label falls back to the foreground app.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,16 +29,13 @@ use crate::guardrails::WindowInspector;
 use crate::native::qpc;
 use crate::util::AgentLog;
 
-/// Peak at or above this counts as sound (about -54 dBFS, the near-silence floor).
 pub const PEAK_FLOOR: f32 = 0.002;
 const METER_EVERY: Duration = Duration::from_millis(100);
 const SESSIONS_EVERY: Duration = Duration::from_secs(2);
 const DEVICES_EVERY: Duration = Duration::from_secs(5);
 
-/// Which PIDs belong to BetterRecall (never a sound source label).
 pub type OwnPids = Arc<dyn Fn(u32) -> bool + Send + Sync>;
 
-/// Change points of "loudest app", like `AudioGuardTimeline`: 10 minutes, 4096 entries.
 #[derive(Debug, Default)]
 pub struct SoundTimeline {
     entries: VecDeque<(i64, Option<Arc<str>>)>,
@@ -79,7 +70,6 @@ impl SoundTimeline {
         }
     }
 
-    /// The app that was loudest for most of `[start, end]`; time with no sound is ignored.
     pub fn loudest(&self, start: i64, end: i64) -> Option<String> {
         if end <= start {
             return None;
@@ -105,7 +95,6 @@ impl SoundTimeline {
     }
 }
 
-/// File stem of an image name or path (`C:\x\Teams.exe` -> `Teams`).
 pub fn stem(exe: &str) -> String {
     let name = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
     name.strip_suffix(".exe")
@@ -114,8 +103,6 @@ pub fn stem(exe: &str) -> String {
         .to_string()
 }
 
-/// A7: WebView2 plays sound from `msedgewebview2.exe`; label it by the first ancestor that is
-/// not WebView2 (new Teams, other WebView2 apps). `procs`: pid -> (parent pid, image name).
 pub fn host_label(pid: u32, own_stem: &str, procs: &HashMap<u32, (u32, String)>) -> String {
     if !own_stem.eq_ignore_ascii_case("msedgewebview2") {
         return own_stem.to_string();
@@ -169,11 +156,9 @@ fn process_snapshot() -> HashMap<u32, (u32, String)> {
     map
 }
 
-/// Labels system audio by the loudest audio session.
 pub struct SessionMeter {
     timeline: Mutex<SoundTimeline>,
     stop: AtomicBool,
-    /// False when the session API could not be used on this PC (label falls back).
     working: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -198,7 +183,6 @@ impl SessionMeter {
         me
     }
 
-    /// A meter that never reads sessions (tests): only what `note` puts in.
     pub fn for_test() -> Arc<Self> {
         Arc::new(Self {
             timeline: Mutex::new(SoundTimeline::new()),
@@ -225,7 +209,6 @@ impl SessionMeter {
             .loudest(start_qpc, end_qpc)
     }
 
-    /// Panic, purge or pause: forget every label.
     pub fn clear(&self) {
         self.timeline
             .lock()
@@ -382,7 +365,6 @@ fn active_sessions(
             out.push(Session { meter, label });
         }
     }
-    // Forget labels of processes that no longer play (a reused pid gets a fresh label).
     labels.retain(|pid, _| seen.contains(pid));
     out
 }
@@ -432,7 +414,6 @@ mod tests {
         procs.insert(4, (0, "explorer.exe".to_string()));
         assert_eq!("ms-teams", host_label(30, "msedgewebview2", &procs));
         assert_eq!("chrome", host_label(30, "chrome", &procs));
-        // No non-WebView2 ancestor: keep the session's own name.
         let mut lone = HashMap::new();
         lone.insert(5, (0, "msedgewebview2.exe".to_string()));
         assert_eq!("msedgewebview2", host_label(5, "msedgewebview2", &lone));

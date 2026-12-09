@@ -31,9 +31,6 @@ pub enum PipeConnectResult {
     NotTrusted,
 }
 
-/// Client side of the line protocol with research 7.4 client checks:
-/// anonymous impersonation level, 1 s default connect timeout, server image path must equal the
-/// expected agent path, same session, and PID-reuse check.
 pub struct PipeClient {
     stream: PipeStream,
     reader: PipeLineReader,
@@ -47,7 +44,6 @@ impl PipeClient {
         self.server_pid
     }
 
-    /// Connects and runs the trust check. Client is `None` unless the result is `Ok`.
     pub fn connect(
         pipe_name: &str,
         expected_server_image: &str,
@@ -57,7 +53,6 @@ impl PipeClient {
         Self::connect_with_clock(pipe_name, expected_server_image, timeout_ms, Utc::now, ct)
     }
 
-    /// `wall_clock`: tests step the clock without touching the PC's.
     pub fn connect_with_clock(
         pipe_name: &str,
         expected_server_image: &str,
@@ -148,7 +143,6 @@ impl PipeClient {
         )
     }
 
-    /// Connects without server image trust checks (test helper for raw pipe/wire tests).
     pub fn connect_raw(pipe_name: &str, timeout_ms: u32) -> io::Result<PipeStream> {
         let base = PipeNames::base(pipe_name);
         let path = format!(r"\\.\pipe\{base}");
@@ -190,23 +184,19 @@ impl PipeClient {
         }
     }
 
-    /// Writes one request line without reading a reply. Used to keep write vs read failures distinct for retry rules.
     pub fn write_line(&mut self, line: &str, ct: &CancelToken) -> Result<(), LineError> {
         use zeroize::Zeroize;
         let mut clean = line.replace(['\r', '\n'], " ");
         let res = self.stream.write_line(&clean, None, ct);
-        // Request lines can carry a passphrase: do not leave the copy around.
         clean.zeroize();
         res.map_err(LineError::Io)
     }
 
-    /// Sends one request line and reads one response line. `Ok(None)` when the server closed the pipe.
     pub fn request(&mut self, line: &str, ct: &CancelToken) -> Result<Option<String>, LineError> {
         self.write_line(line, ct)?;
         self.read_line(ct)
     }
 
-    /// Sends one request line with a read/write timeout.
     pub fn request_timeout(
         &mut self,
         line: &str,
@@ -218,12 +208,10 @@ impl PipeClient {
         self.reader.read_line(Self::MAX_RESPONSE_BYTES, Some(timeout), ct)
     }
 
-    /// Buffered line read, up to 16 MiB. `Ok(None)` at end of stream.
     pub fn read_line(&mut self, ct: &CancelToken) -> Result<Option<String>, LineError> {
         self.reader.read_line(Self::MAX_RESPONSE_BYTES, None, ct)
     }
 
-    /// Buffered line read with timeout.
     pub fn read_line_timeout(
         &mut self,
         timeout: Duration,

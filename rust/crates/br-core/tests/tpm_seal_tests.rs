@@ -16,8 +16,6 @@ use br_contracts::Settings;
 use br_core::crypto::{CryptoError, DpapiProvider, KeyVault, TpmProvider};
 use common::TempHome;
 
-/// RSA part: XOR "wrap" like the other vault tests. Seal part: blob = marker + XOR data, unless
-/// sealing is switched off; `corrupt_unseal` makes unseal return a different key.
 #[derive(Default)]
 struct FakeTpm {
     keys: Mutex<HashSet<String>>,
@@ -72,8 +70,6 @@ impl TpmProvider for FakeTpm {
     }
 }
 
-/// A blob with the shape `tpm_seal::blob_valid` accepts: TPM2B_PRIVATE (marker + data) then a
-/// TPM2B_PUBLIC of a sealed data object. The fake reads the key from the last 32 bytes.
 fn sealed_blob(plain: &[u8]) -> Vec<u8> {
     let mut private = MARK.to_vec();
     private.extend_from_slice(&[0u8; 8]);
@@ -171,7 +167,6 @@ fn seal_that_does_not_read_back_keeps_the_rsa_wrap() {
     assert_eq!(1, key_file(&home)[4], "verify failed: RSA wrap written instead");
     let tag = v.derive("t").unwrap();
 
-    // An RSA file is not replaced while the TPM keeps giving a different key back.
     let v2 = vault(&home, &tpm);
     assert!(v2.try_load_silent().unwrap());
     assert_eq!(1, key_file(&home)[4]);
@@ -186,7 +181,6 @@ fn unseal_errors_are_transient_or_key_lost() {
     tpm.can_seal.store(true, Ordering::SeqCst);
     assert!(vault(&home, &tpm).try_load_silent().unwrap());
 
-    // TPM_RC_RETRY: transient, not key lost.
     *tpm.unseal_fail.lock().unwrap() = Some(0x8028_0922_u32 as i32);
     let v = vault(&home, &tpm);
     match v.try_load_silent() {
@@ -194,7 +188,6 @@ fn unseal_errors_are_transient_or_key_lost() {
         other => panic!("expected transient error, got {other:?}"),
     }
 
-    // TPM_RC_INTEGRITY (blob from another TPM or a cleared TPM): key lost.
     *tpm.unseal_fail.lock().unwrap() = Some(0x8028_009F_u32 as i32);
     let v = vault(&home, &tpm);
     assert!(matches!(v.try_load_silent(), Err(CryptoError::KeyLost(_))));
@@ -208,14 +201,12 @@ fn damaged_sealed_file_is_key_lost() {
     assert!(vault(&home, &tpm).try_load_silent().unwrap());
     let path = home.path().join("keys").join("datakey.bin");
     let mut file = fs::read(&path).unwrap();
-    file.push(0); // trailing byte after TPM2B_PUBLIC
+    file.push(0);
     fs::write(&path, &file).unwrap();
     let v = vault(&home, &tpm);
     assert!(matches!(v.try_load_silent(), Err(CryptoError::KeyLost(_))));
 }
 
-/// Real TPM through TBS, transient objects only (nothing persists). Run by hand on a PC with a
-/// TPM: `cargo test -p br-core --test tpm_seal_tests -- --ignored`.
 #[test]
 #[ignore]
 fn real_tpm_seal_round_trip() {
@@ -227,6 +218,6 @@ fn real_tpm_seal_round_trip() {
     assert_eq!(secret, tbs::unseal(&blob).expect("unseal"));
     let mut bad = blob.clone();
     let n = bad.len();
-    bad[n / 3] ^= 0xFF; // inside TPM2B_PRIVATE: the TPM's integrity check must refuse it
+    bad[n / 3] ^= 0xFF;
     assert!(tbs::unseal(&bad).is_err());
 }

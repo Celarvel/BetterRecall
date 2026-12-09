@@ -25,7 +25,6 @@ use crate::win32;
 type ChangedHandler = Arc<dyn Fn(&Settings) + Send + Sync>;
 static NEXT_LISTENER_ID: AtomicU64 = AtomicU64::new(1);
 
-/// `settings.json` with validation, lenient load, unreadable-file guard (D3/D4/D5), and atomic save. Thread-safe.
 pub struct SettingsStore {
     path: PathBuf,
     gate: Mutex<State>,
@@ -50,11 +49,9 @@ struct State {
 }
 
 impl SettingsStore {
-    /// `try_update` answer while `load_error` is set (sweep 4 B3, D4).
     pub const ERR_UNREADABLE: &'static str =
         "settings.json could not be read. Reset the settings or fix the file first.";
 
-    /// `try_update` answer when the file could not be replaced.
     pub const ERR_WRITE: &'static str = "settings.json could not be written.";
 
     pub const READ_RETRIES: usize = 3;
@@ -62,9 +59,6 @@ impl SettingsStore {
     pub const MOVE_RETRIES: usize = 8;
     pub const MOVE_RETRY_DELAY_MS: u64 = 25;
 
-    /// Loads `settings.json` from `home`. Missing file: defaults, written out. Bad keys are reset
-    /// to defaults and logged. An unparsable file is kept untouched (copy saved as `settings.json.bad`)
-    /// and sets `load_error` until `reset_unreadable()` or a full `save()`/`replace()`.
     pub fn load(home: &Path) -> Self {
         let path = DataPaths::settings_file(home);
         let mut settings = Settings::default();
@@ -129,7 +123,6 @@ impl SettingsStore {
         store
     }
 
-    /// Reads `settings.json` without creating or fixing it (CLI, MCP). Retries briefly across concurrent saves.
     pub fn read_only(home: &Path) -> Settings {
         let path = DataPaths::settings_file(home);
         for attempt in 0..=Self::READ_RETRIES {
@@ -149,7 +142,6 @@ impl SettingsStore {
         Settings::default()
     }
 
-    /// Current settings snapshot, as stored (what the Settings page shows and edits).
     pub fn current(&self) -> Settings {
         self.gate.lock().expect("settings gate").current.clone()
     }
@@ -182,13 +174,10 @@ impl SettingsStore {
         &self.path
     }
 
-    /// Non-`None` when `settings.json` could not be read/parsed at load (status warning `settings-unreadable`,
-    /// refuses partial saves, skips retention/thinning).
     pub fn load_error(&self) -> Option<String> {
         self.gate.lock().expect("settings gate").load_error.clone()
     }
 
-    /// Registers a listener invoked whenever settings are updated, replaced, or reset.
     pub fn on_changed(&self, handler: impl Fn(&Settings) + Send + Sync + 'static) {
         let id = NEXT_LISTENER_ID.fetch_add(1, Ordering::Relaxed);
         self.changed
@@ -197,7 +186,6 @@ impl SettingsStore {
             .push((id, Arc::new(handler)));
     }
 
-    /// Registers a listener that unsubscribes automatically when the returned [`ListenerGuard`] drops.
     pub fn on_changed_guarded(
         &self,
         handler: impl Fn(&Settings) + Send + Sync + 'static,
@@ -215,8 +203,6 @@ impl SettingsStore {
         })
     }
 
-    /// Merges and validates `partial` against the current settings without writing to disk.
-    /// Returns `Ok((current, merged))` or `Err(error_message)` matching [`Self::try_update`].
     pub fn preview_update(&self, partial: &Value) -> Result<(Settings, Settings), String> {
         let current = {
             let st = self.gate.lock().expect("settings gate");
@@ -229,7 +215,6 @@ impl SettingsStore {
         Ok((current, merged))
     }
 
-    /// Merges a partial settings JSON value. Returns `None` on success, else `"Invalid section.key."` / error message.
     pub fn try_update(&self, partial: &Value) -> Option<String> {
         if !partial.is_object() {
             return Some("Invalid JSON.".to_string());
@@ -264,9 +249,6 @@ impl SettingsStore {
         None
     }
 
-    /// `"settings reset"` while `settings.json` is unreadable: copies the file as it is now to
-    /// `settings.json.bad`, writes the defaults in use, clears `load_error`, and allows saves again.
-    /// Returns `Ok(false)` when the file had loaded cleanly.
     pub fn reset_unreadable(&self) -> io::Result<bool> {
         let (snapshot, seq) = {
             let _write_guard = self.write_gate.lock().expect("settings write gate");
@@ -312,7 +294,6 @@ impl SettingsStore {
         Ok(())
     }
 
-    /// Replaces the settings in code (agent use, e.g. `capture.consented`). Validates first.
     pub fn replace(&self, next: Settings) -> Result<Option<String>, io::Error> {
         if let Some(bad) = Self::validate(&next) {
             return Ok(Some(format!("Invalid {bad}.")));
@@ -393,7 +374,6 @@ impl SettingsStore {
         migrated
     }
 
-    /// Removes retired 0.4.5 NSFW grid and detector keys while preserving `nsfwThreshold`.
     pub fn migrate_nsfw_046(obj: &mut Map<String, Value>) -> bool {
         let Some(Value::Object(p)) = obj.get_mut("privacy") else {
             return false;
@@ -407,8 +387,6 @@ impl SettingsStore {
         had
     }
 
-    // E4 / S3-4: Deliver notifications strictly in commit order, dropping stale snapshots, without
-    // holding a lock across listeners and without deadlocking if a listener calls try_update.
     fn raise_changed(&self, seq: u64, s: &Settings) {
         let me = thread::current().id();
         let mut to_deliver = {
@@ -584,8 +562,6 @@ fn merge_and_validate(current: &Settings, partial: &Value) -> Result<Settings, S
             }
             let mut candidate = merged.clone();
             if let Some(Value::Object(cand_sec)) = candidate.get_mut(sec_name) {
-                // Map-valued keys (`mcp.tools`) merge entry by entry: a patch that names
-                // one tool must not reset every other tool switch.
                 match (cand_sec.get_mut(key_name), key_val) {
                     (Some(Value::Object(cur)), Value::Object(inc)) => {
                         for (k, v) in inc {
@@ -633,7 +609,6 @@ fn merge_and_validate(current: &Settings, partial: &Value) -> Result<Settings, S
     Ok(parsed)
 }
 
-/// Applies each known key of `obj` over the defaults, skipping keys that do not parse or validate.
 fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
     let mut changed = SettingsStore::migrate_legacy(obj);
     changed |= SettingsStore::migrate_nsfw_046(obj);
@@ -642,8 +617,6 @@ fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
     else {
         return (Settings::default(), true);
     };
-    // S3-2: keys that depend on each other (hotkey swaps, ipc.defaultResults vs maxResults)
-    // only validate together, so try the whole file first and fall back per key only when it fails.
     let mut whole = schema.clone();
     let mut whole_changed = false;
     for (section, section_val) in obj.iter() {
@@ -718,8 +691,6 @@ fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
             && let Some(Value::Object(merged_sec)) = merged.get_mut(sec)
         {
             if merged_sec.get(key) == Some(default_val) {
-                // S3-2: the blamed key is already default, so a peer conflicts with it; reset the
-                // whole section rather than looping on a no-op.
                 if let Some(schema_sec) = schema.get(sec) {
                     merged.insert(sec.to_string(), schema_sec.clone());
                 }

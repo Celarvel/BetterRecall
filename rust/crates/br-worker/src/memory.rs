@@ -14,7 +14,6 @@ use windows::Win32::System::Threading::{
 
 use crate::hosting::Log;
 
-/// True unless `BR_MEM_NO_LEAN=1` is set (measurement A/B switch for lean ORT/OpenVINO settings).
 pub fn lean_memory() -> bool {
     static LEAN: OnceLock<bool> = OnceLock::new();
     *LEAN.get_or_init(|| {
@@ -24,8 +23,6 @@ pub fn lean_memory() -> bool {
     })
 }
 
-/// 0.4.6 M7: sets this process's Windows memory priority (`MEMORY_PRIORITY_LOW` when `low` is
-/// true, `MEMORY_PRIORITY_NORMAL` otherwise). Best effort: logs a warning on failure.
 pub fn set_memory_priority(low: bool) {
     let prio = if low {
         MEMORY_PRIORITY_LOW
@@ -50,13 +47,10 @@ pub fn set_memory_priority(low: bool) {
     }
 }
 
-/// Lowers this process's memory priority so Windows trims the worker's pages before user apps.
 pub fn set_low_memory_priority() {
     set_memory_priority(true);
 }
 
-/// Empties the worker's working set (`K32EmptyWorkingSet`) so untouched mapped weight pages
-/// return to standby, and logs the before/after working set and private memory.
 pub fn trim_working_set(reason: &str) {
     let (before_ws, _) = process_memory_mb();
     let ok = unsafe { K32EmptyWorkingSet(GetCurrentProcess()) }.as_bool();
@@ -73,20 +67,16 @@ pub fn trim_working_set(reason: &str) {
     }
 }
 
-/// Working set and private memory of the current process in MiB.
 pub fn process_memory_mb() -> (i64, i64) {
     br_contracts::usage::sample_memory(std::process::id())
 }
 
-/// Logs one info line with current process private and working-set memory after `step`.
 pub fn log_step(step: &str) {
     let (w, p) = process_memory_mb();
     let dev = device_memory_tail();
     Log::info(&format!("mem after {step}: private={p} MB ws={w} MB {dev}"));
 }
 
-/// `gpu=<dedicated>/<shared> MB npu=<n> MB` for this process (0.4.6 N2: NPU and GPU memory sit
-/// outside the private and working-set numbers).
 fn device_memory_tail() -> String {
     br_contracts::usage::sample_gpu_memory(std::process::id()).log_tail()
 }

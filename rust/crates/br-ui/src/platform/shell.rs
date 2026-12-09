@@ -15,7 +15,6 @@ unsafe extern "system" {
     fn RtlGetVersion(lp_version_information: *mut OSVERSIONINFOW) -> i32;
 }
 
-/// Open `url` in the user's default browser via `ShellExecuteW(open)`.
 pub fn open_url(url: &str) -> Result<(), String> {
     let wide: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
     let h = unsafe {
@@ -36,7 +35,6 @@ pub fn open_url(url: &str) -> Result<(), String> {
     }
 }
 
-/// Return the Windows version string as `major.minor.build.UBR` (or `major.minor.build` if UBR is unavailable).
 pub fn windows_build_string() -> String {
     let mut info = OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,

@@ -2,8 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! 0.4.6 Y1.3: the Windows 11 Settings breadcrumb header ("Privacy & Security > Redaction").
-//! The last item is the page name (a level-1 heading, not clickable); earlier items are links.
-//! On a narrow page the earlier items ellipsize first.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,19 +21,13 @@ use crate::motion;
 
 pub type CrumbHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Header row height (TitleTextBlock line height).
 pub const BREADCRUMB_H: f32 = 38.0;
-/// Space under the header row.
 pub const BREADCRUMB_MB: f32 = 12.0;
 
-/// What one breadcrumb item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrumbKind {
-    /// An earlier item with a target: text_secondary, clickable, `Role::Link`.
     Link,
-    /// An earlier item without a target.
     Text,
-    /// The current page: text_primary, `Role::Heading` level 1, never clickable.
     Heading,
 }
 
@@ -72,8 +64,6 @@ impl FluentBreadcrumb {
         self
     }
 
-    /// Focus target of the heading, so the page can move focus there after a route change
-    /// (a screen reader then reads the new page name).
     pub fn heading_focus(mut self, handle: FocusHandle) -> Self {
         self.heading_focus = Some(handle);
         self

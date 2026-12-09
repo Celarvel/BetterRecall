@@ -11,7 +11,6 @@ use crate::agent::convert::{to_ui_ai_usage, to_ui_chat_source};
 use crate::i18n::{tr, trf};
 use crate::mock::{AiUsage, ChatDetail, ChatMessage, format_short_time};
 
-/// One capture on the approval card; `include` is its check box.
 #[derive(Clone)]
 pub struct ApprovalRow {
     pub item: ChatApprovalItem,
@@ -24,7 +23,6 @@ pub struct ChatModel {
     pub chat_id: Option<String>,
     pub title: String,
     pub messages: Vec<ChatMessage>,
-    /// Status line under the last answer while the agent searches (`ChatBubble.Status`).
     pub status: String,
     pub busy: bool,
     pub approval: Vec<ApprovalRow>,
@@ -37,7 +35,6 @@ pub struct ChatModel {
     pub retry_at: Option<DateTime<Utc>>,
     pub usage: Option<AiUsage>,
     pub last_question: Option<String>,
-    /// Bumped by reset and load: events of a stream started before belong to a chat no longer shown.
     pub generation: u64,
     open_ticket: u64,
     turn_open: bool,
@@ -80,8 +77,6 @@ impl ChatModel {
         self.messages.iter_mut().rev().find(|m| m.role == "assistant")
     }
 
-    /// Handles an event of the stream started at `generation`; false (ignored) when the chat was reset or replaced
-    /// since, so a late event cannot bring dropped messages back.
     pub fn handle_at(&mut self, generation: u64, e: &ChatEvent) -> bool {
         if generation != self.generation {
             return false;
@@ -144,7 +139,6 @@ impl ChatModel {
                 self.error_text = e.text.clone();
                 self.error_code = e.code.clone();
                 self.retry_at = e.retry_at;
-                // A failed question leaves the saved chat as it was, so its bubbles go too; last_question keeps it.
                 self.drop_open_turn();
                 self.turn_open = false;
             }
@@ -163,7 +157,6 @@ impl ChatModel {
         }
     }
 
-    /// The user pressed Stop: nothing more is shown for this question.
     pub fn stopped(&mut self) {
         self.busy = false;
         self.turn_open = false;
@@ -200,8 +193,6 @@ impl ChatModel {
         self.turn_open = false;
     }
 
-    /// Starts opening a saved chat. A later `begin_open` or a `reset` makes the ticket stale, so a fetch that returns
-    /// late cannot replace what the user opened since (sweep 3 C7).
     pub fn begin_open(&mut self) -> u64 {
         self.open_ticket += 1;
         self.open_ticket
@@ -230,8 +221,6 @@ impl ChatModel {
         self.last_question = None;
     }
 
-    /// Applies a `removed` stream event (B6): resets the chat when a cited capture or the whole store was deleted, or
-    /// clears an invalidated pending approval card so no stale capture or dead token stays on screen.
     pub fn apply_removed(&mut self, e: &RemovedEvent) -> bool {
         if e.truncated || e.reason == "all" {
             let had = !self.messages.is_empty()
@@ -256,8 +245,6 @@ impl ChatModel {
         true
     }
 
-    /// Error bar title and message (`ChatView.UpdateBindings`): lock and stop events carry fixed English text from
-    /// the agent, so those show the UI's own message.
     pub fn error_display(&self) -> Option<(String, String)> {
         let text = self.error_text.as_deref().filter(|t| !t.is_empty())?;
         let code = self.error_code.as_deref().unwrap_or("").to_ascii_lowercase();
@@ -288,7 +275,6 @@ impl ChatModel {
     }
 }
 
-/// Status line under an answer while the agent searches.
 pub fn status_text(query: &str) -> String {
     if query.is_empty() { String::new() } else { trf("Searching your history for \"{0}\"", &[&query]) }
 }

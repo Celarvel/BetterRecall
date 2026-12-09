@@ -62,8 +62,6 @@ fn run_server(exe_dir: &Path) -> i32 {
 
 fn run_relay_role(exe_dir: &Path) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // D3: the install record next to this relay copy names the installation placed for its data
-    // folder; the registry only names the production one.
     let (install_dir, forward_args) = match resolve_install_dir(
         &args,
         || read_install_record(exe_dir).or_else(read_registry_install_path),
@@ -76,10 +74,6 @@ fn run_relay_role(exe_dir: &Path) -> i32 {
         }
     };
 
-    // F4: a keyed relay copy must match the install's signed `betterrecall-mcp.exe`. Sweep 9
-    // review 5: checked inside the server start, which `run_relay` calls only after its Setup
-    // mutex wait, so a relay started mid-upgrade (new manifest, relay copy not yet replaced) is
-    // not refused; `run_relay` reports a failure as an integrity error (exit 86).
     let trust_root = embedded_trust_root();
     let own = std::env::current_exe().unwrap_or_else(|_| exe_dir.join(InstallLayout::MCP_EXE));
     let home = DataPaths::home();

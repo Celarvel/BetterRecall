@@ -34,10 +34,6 @@ use chrono::{Duration as ChronoDuration, Utc};
 
 use common::{FakeStore, TempDir, until};
 
-// =========================================================================
-// AudioTimelineTests
-// =========================================================================
-
 const RATE: i32 = 48_000;
 const PACKET: i32 = 480;
 const PACKET_TIME: i64 = 100_000;
@@ -129,10 +125,6 @@ fn leading_silence_is_not_encoded() {
     assert!(!tl.in_run());
     assert_eq!(0, s.feed_frames);
 }
-
-// =========================================================================
-// Helpers for fake loopback, speaker, and fake transcriber backend
-// =========================================================================
 
 struct FakeStream {
     ended: AtomicBool,
@@ -259,10 +251,6 @@ fn sine(n: usize) -> Vec<f32> {
         .collect()
 }
 
-// =========================================================================
-// Sweep3J: A16, CA-S2
-// =========================================================================
-
 #[test]
 fn a16_segments_evicted_by_drop_oldest_are_zeroed() {
     let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
@@ -275,7 +263,6 @@ fn a16_segments_evicted_by_drop_oldest_are_zeroed() {
     )
     .unwrap();
     let mut evicted = None;
-    // 0.4.6 A1: the queue is bounded by 120 s of audio; 8 x 15 s fit, the 9th evicts.
     for i in 0..9i64 {
         let ev = src.enqueue_segment_for_test(SpeechSegment {
             samples: vec![0.25f32; 240_000],
@@ -331,11 +318,9 @@ fn ca_s2_emitted_and_cleared_segments_leave_no_pcm() {
     let mut out = Vec::new();
     seg.push(&sine(16000), 0, &mut out);
     assert!(seg.active());
-    // 0.4.6 A1: a segment ends after 2 s of silence, so feed 2.5 s.
     seg.push(&vec![0.0f32; 40000], 10_000_000, &mut out);
     assert_eq!(1, out.len());
     assert!(!seg.active());
-    // Trailing frames stay as pre-roll while idle (by design); only clear() must wipe them.
 
     seg.push(&sine(16000), 35_000_000, &mut out);
     assert!(seg.active());
@@ -343,10 +328,6 @@ fn ca_s2_emitted_and_cleared_segments_leave_no_pcm() {
     assert!(!seg.active());
     assert!(seg.buffered_pcm_zeroed_for_test());
 }
-
-// =========================================================================
-// Sweep4P: A_H1 (audio)
-// =========================================================================
 
 #[test]
 fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
@@ -370,8 +351,6 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
     let e_cb = entered.clone();
     let r_cb = release.clone();
     let backend = FakeBackend::new(move |pcm, _, _, _| {
-        // 0.4.6 A1: clips under 1.5 s are not sent, so the pre-purge clip is 2 s (32000
-        // samples) and the post-purge one 3 s.
         let pre = pcm.len() == 32000;
         if pre {
             *e_cb.0.lock().unwrap() = true;
@@ -489,10 +468,6 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
     handle.join().unwrap();
     host.shutdown();
 }
-
-// =========================================================================
-// Sweep4R: AH2, AM5, AM7, M3, S4
-// =========================================================================
 
 #[test]
 fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
@@ -723,7 +698,6 @@ fn ah2_s8_replay_audio_mute_follows_the_guard() {
     assert!(cs.replay_audio_muted());
     set_snap(GuardDecision::ALLOWED);
     assert!(!cs.replay_audio_muted());
-    // 0.4.6 A6: a foreground switch is judged at the event, before the scan.
     let keepass = WindowInfo {
         hwnd: 43,
         exe_path: r"C:\Apps\KeePass.exe".to_string(),
@@ -740,7 +714,6 @@ fn ah2_s8_replay_audio_mute_follows_the_guard() {
     };
     guard.on_foreground_event_with(Some(notepad));
     assert!(!cs.replay_audio_muted());
-    // Only the scan can tell for a Chromium browser with badge detection on.
     let chrome = WindowInfo {
         hwnd: 45,
         exe_path: r"C:\Apps\chrome.exe".to_string(),
@@ -1049,7 +1022,6 @@ fn am7_split_card_number_is_stored_redacted() {
 
     spk.play(true, 1500);
     spk.play(false, 2200);
-    // 0.4.6 A1: let the first piece reach the worker so the second is not joined to it.
     assert!(until(|| n.load(Ordering::Acquire) >= 1, Duration::from_secs(5)));
     spk.play(true, 1500);
     spk.play(false, 2200);
@@ -1210,10 +1182,6 @@ fn s4_panic_ends_a_retry_wait_at_once() {
     assert!(store.inner.lock().unwrap().audio.is_empty());
 }
 
-// =========================================================================
-// Sweep5P: A4, C7
-// =========================================================================
-
 #[test]
 fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resume() {
     let store = FakeStore::new();
@@ -1270,7 +1238,6 @@ fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resu
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
     spk.play(true, 800);
-    // 0.4.6 A6: pieces are labelled per span, so keep one app to send one 1.6 s clip.
     *verdict.lock().unwrap() = AudioVerdict {
         gate: AudioGate::Allowed,
         app: "notepad".to_string(),
@@ -1509,13 +1476,9 @@ fn c7_wasapi_start_error_and_normal_dispose_clean_up() {
     )
     .unwrap();
     c.stop();
-    c.stop(); // idempotent
+    c.stop();
     assert!(c.ended());
 }
-
-// =========================================================================
-// ReliabilitySweep2: LoopbackHub recovery + AudioNeedsSync
-// =========================================================================
 
 #[test]
 fn loopback_restarts_after_its_thread_ends_and_keeps_subscribers() {
@@ -1571,10 +1534,6 @@ fn loopback_without_subscribers_is_not_restarted() {
     assert_eq!(0, opens.load(Ordering::Acquire));
 }
 
-// =========================================================================
-// ServiceTests: AudioLogicTests
-// =========================================================================
-
 fn tone_16k(samples: usize, amp: f32) -> Vec<f32> {
     (0..samples)
         .map(|i| amp * (i as f32 * 2.0 * std::f32::consts::PI * 440.0 / 16_000.0).sin())
@@ -1590,12 +1549,11 @@ fn segmenter_emits_speech_and_ignores_silence() {
         seg.push(s, *t, outp);
         *t += (s.len() as i64) * 10_000_000 / 16_000;
     };
-    feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 2]); // 2 s silence
-    feed(&mut seg, &mut t, &mut outp, &tone_16k(16_000 * 2, 0.3)); // 2 s "speech"
-    // 0.4.6 A1: 1 s of silence no longer ends a segment; 2 s does.
+    feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 2]);
+    feed(&mut seg, &mut t, &mut outp, &tone_16k(16_000 * 2, 0.3));
     feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000]);
     assert_eq!(0, outp.len());
-    feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 3 / 2]); // 2.5 s silence ends it
+    feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 3 / 2]);
     assert_eq!(1, outp.len());
     let s0 = &outp[0];
     assert!(
@@ -1641,7 +1599,7 @@ fn resampler_48k_stereo_int16_to_16k_mono() {
         pcm[i * 4 + 2..i * 4 + 4].copy_from_slice(&bytes);
     }
     let mut output: Vec<f32> = Vec::new();
-    r.process(&pcm[..2401 * 4], 2401, false, &mut output); // odd split exercises carry-over
+    r.process(&pcm[..2401 * 4], 2401, false, &mut output);
     r.process(&pcm[2401 * 4..], 4800 - 2401, false, &mut output);
     assert_eq!(1600, output.len());
     let max = output.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -1662,7 +1620,6 @@ fn replay_audio_gate_skips_only_near_silence() {
     assert!(AudioReplayEncoder::is_near_silent_16(&[]));
 }
 
-// 0.4.6 A5 (F8): "not found" from GetDefaultAudioEndpoint is the fixed no-device text.
 #[test]
 fn not_found_maps_to_no_audio_device() {
     use br_agent::audio::{NO_AUDIO_DEVICE, map_endpoint_error};
@@ -1673,7 +1630,6 @@ fn not_found_maps_to_no_audio_device() {
     assert!(other.starts_with("GetDefaultAudioEndpoint: "), "{other}");
 }
 
-// 0.4.6 A5 (F8): one line when the flag turns on, one when it clears, none while it stays.
 #[test]
 fn mic_no_device_error_is_logged_once() {
     use br_agent::audio::audio_devices::{DeviceSource, device_log_due};
@@ -1700,7 +1656,6 @@ fn mic_no_device_error_is_logged_once() {
     assert_eq!(None, device_log_due(DeviceSource::System, true, true));
 }
 
-// 0.4.6 A5 (F8): raw poll value to state; unavailable is never read as "no device".
 #[test]
 fn render_device_count_decoding() {
     use br_agent::audio::audio_devices::{NOT_POLLED, RenderDevices, UNAVAILABLE};
@@ -1712,7 +1667,6 @@ fn render_device_count_decoding() {
     assert_eq!(None, RenderDevices::from_raw(NOT_POLLED).count());
 }
 
-// 0.4.6 A2: filler detection is pure and normalises case and punctuation.
 #[test]
 fn is_filler_normalises_punctuation_and_case() {
     assert_eq!("thank you", Transcriber::normalize_transcript("  Thank   you. "));
@@ -1729,17 +1683,13 @@ fn is_filler_normalises_punctuation_and_case() {
     assert!(!Transcriber::is_filler("hello", 1_800, 1_800));
 }
 
-// 0.4.6 A2: "Thank you." in 12 s of speech is real speech and is kept.
 #[test]
 fn filler_words_inside_long_speech_are_kept() {
     assert!(!Transcriber::is_filler("Thank you.", 12_000, 9_000));
-    // Long clip but little VAD speech still counts as short.
     assert!(Transcriber::is_filler("Thank you.", 12_000, 1_500));
-    // Short clip with plenty of speech still counts as short.
     assert!(Transcriber::is_filler("Thank you.", 4_000, 9_000));
 }
 
-// 0.4.6 A2: the duration rule (wired with the A1 batch flow).
 #[test]
 fn segment_under_1_5_s_is_too_short_to_send() {
     assert!(Transcriber::too_short_to_send(0));
@@ -1748,7 +1698,6 @@ fn segment_under_1_5_s_is_too_short_to_send() {
     assert!(!Transcriber::too_short_to_send(30_000));
 }
 
-// 0.4.6 A2: a filler transcript on a short clip is neither held nor stored.
 #[test]
 fn filler_on_short_clip_is_dropped() {
     let store = FakeStore::new();
@@ -1818,10 +1767,6 @@ fn filler_on_short_clip_is_dropped() {
     assert_eq!(2, transcribes.load(Ordering::Acquire));
 }
 
-// =========================================================================
-// 0.4.6 A1: longer segments, queue bound by audio time, joining when behind
-// =========================================================================
-
 fn feed_16k(seg: &mut SpeechSegmenter, t: &mut i64, outp: &mut Vec<SpeechSegment>, s: &[f32]) {
     seg.push(s, *t, outp);
     *t += (s.len() as i64) * 10_000_000 / 16_000;
@@ -1856,7 +1801,6 @@ fn segmenter_ends_after_2_s_of_silence() {
     assert_eq!(0, outp.len(), "1.9 s of silence must not end the segment");
     feed_16k(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 / 5]);
     assert_eq!(1, outp.len());
-    // 200 ms pre-roll + 2 s tone + at most 220 ms of tail.
     let tail = outp[0].duration_ms - 2_200;
     assert!((0..=220).contains(&tail), "duration_ms={}", outp[0].duration_ms);
 }
@@ -1888,7 +1832,6 @@ fn queue_is_bounded_by_120_s_of_audio() {
     assert_eq!(160, len);
     assert!(old.samples.is_empty());
     assert_eq!(1, src.evicted());
-    // 90 s + 10 s queued; a 30 s segment evicts one more 30 s segment.
     assert!(src.enqueue_segment_for_test(seg(5, 30_000)).is_some());
     assert_eq!(2, src.evicted());
     assert_eq!(Some((2, 30_000)), src.peek_front_meta());
@@ -1924,8 +1867,6 @@ fn join_pieces_has_exact_capacity_and_300_ms_gaps() {
     }
 }
 
-/// Runs a transcriber whose first call blocks until the rest of `segs` are queued, then
-/// returns the input length of every call and the stored rows.
 fn run_join_case(segs: Vec<SpeechSegment>, rows: usize) -> (Vec<usize>, Vec<br_contracts::NewAudioCapture>) {
     let store = FakeStore::new();
     let lens = Arc::new(Mutex::new(Vec::<usize>::new()));
@@ -2015,10 +1956,8 @@ fn five_s_segment(start: i64) -> SpeechSegment {
 
 #[test]
 fn transcriber_joins_queued_segments_up_to_max_segment() {
-    // 8 x 5 s segments, 2.5 s apart. The first call blocks; the next 6 (30 s) are joined
-    // into one call, the last goes alone.
     let base = OutputCapture::qpc_100ns(qpc()) - 900_000_000;
-    let step = 75_000_000; // 5 s + 2.5 s
+    let step = 75_000_000;
     let segs: Vec<SpeechSegment> = (0..8).map(|i| five_s_segment(base + i * step)).collect();
     let (lens, rows) = run_join_case(segs, 3);
     let joined = 6 * 80_000 + 5 * Transcriber::COALESCE_SILENCE_SAMPLES;
@@ -2034,7 +1973,7 @@ fn transcriber_joins_queued_segments_up_to_max_segment() {
 #[test]
 fn transcriber_does_not_join_across_a_10_s_gap() {
     let base = OutputCapture::qpc_100ns(qpc()) - 900_000_000;
-    let step = 50_000_000 + 110_000_000; // 5 s + 11 s gap
+    let step = 50_000_000 + 110_000_000;
     let segs: Vec<SpeechSegment> = (0..3).map(|i| five_s_segment(base + i * step)).collect();
     let (lens, rows) = run_join_case(segs, 3);
     assert_eq!(vec![80_000, 80_000, 80_000], lens);
@@ -2068,10 +2007,6 @@ fn joined_buffer_is_exact_size_and_wiped() {
     assert!(raw.iter().all(|&x| x == 0.0), "joined PCM was not wiped");
 }
 
-// =========================================================================
-// 0.4.6 A3: audio loss window and drop warning
-// =========================================================================
-
 #[test]
 fn loss_window_needs_a_minute_of_speech() {
     let mut w = AudioLossWindow::new();
@@ -2091,17 +2026,14 @@ fn loss_window_forgets_after_10_minutes() {
     w.note_produced(5 * 60_000, 120_000);
     let p = w.share(5 * 60_000).unwrap();
     assert!((p - 0.25).abs() < 1e-9);
-    // Minute 0 leaves the window at minute 10; minute 5 stays.
     let p = w.share(10 * 60_000).unwrap();
     assert_eq!(0.0, p);
-    // A gap longer than the window clears everything.
     assert_eq!(None, w.share(30 * 60_000));
 }
 
 #[test]
 fn loss_share_counts_queue_drops_not_guard_blocks() {
     let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
-    // Only queue eviction and gave-up count; the guard path never calls `note_dropped_at`.
     let src = TranscriptSource::new(
         "system",
         Some(hub),
@@ -2124,7 +2056,6 @@ fn loss_share_counts_queue_drops_not_guard_blocks() {
     }
     assert_eq!(0, src.dropped_ms());
     assert_eq!(Some(0.0), src.loss_share_at(now));
-    // 120 s queue bound: 5 more x 15 s evict one 15 s segment.
     for i in 4..9i64 {
         let _ = src.enqueue_segment_at(
             SpeechSegment {
@@ -2168,10 +2099,6 @@ fn model_missing_is_logged_once_per_source() {
     assert!(!src.note_model_missing());
 }
 
-// =========================================================================
-// 0.4.6 A6: audio guard per span
-// =========================================================================
-
 fn verdict(gate: AudioGate, app: &str, epoch: i64, hwnd: isize) -> AudioVerdict {
     AudioVerdict {
         gate,
@@ -2188,14 +2115,12 @@ fn unknown_is_resolved_by_a_later_scan_of_the_same_window() {
     let mut t = AudioGuardTimeline::new();
     t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
     t.note(SEC, verdict(AudioGate::Unknown, "chrome", 2, 20));
-    // Another foreground event happened (epoch 3), but the scan saw the same window.
     t.note(2 * SEC, verdict(AudioGate::Allowed, "chrome", 3, 20));
     let spans = t.spans(SEC, 2 * SEC);
     assert_eq!(1, spans.len());
     assert_eq!(AudioGate::Allowed, spans[0].gate);
     assert_eq!("chrome", spans[0].app);
 
-    // A different window under the later epoch does not vouch for it.
     let mut t = AudioGuardTimeline::new();
     t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
     t.note(SEC, verdict(AudioGate::Unknown, "chrome", 2, 20));
@@ -2239,18 +2164,16 @@ fn blocked_part_is_zeroed_and_only_allowed_parts_reach_the_worker() {
     t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
     t.note(4 * SEC, verdict(AudioGate::Blocked, "KeePass", 2, 30));
     t.note(6 * SEC, verdict(AudioGate::Allowed, "notepad", 3, 10));
-    let mut seg = tone_segment(SEC, 9); // 1 s .. 10 s
+    let mut seg = tone_segment(SEC, 9);
     let spans = t.spans(SEC, 10 * SEC);
     let split = Transcriber::split_by_guard(&mut seg, &spans);
     assert!(split.whole.is_none());
     assert_eq!(1, split.blocked_spans);
-    // Blocked 4-6 s, padded 0.25 s each side: 2.5 s cut.
     assert_eq!(2_500, split.blocked_ms);
     let lens: Vec<usize> = split.pieces.iter().map(|p| p.samples.len()).collect();
-    assert_eq!(vec![44_000, 60_000], lens); // 1-3.75 s and 6.25-10 s
+    assert_eq!(vec![44_000, 60_000], lens);
     assert!(split.pieces.iter().all(|p| p.app == "notepad"));
     assert_eq!(SEC + (6 * SEC + SEC / 4 - SEC), split.pieces[1].start_qpc_100ns);
-    // The cut stretch is zero in the segment buffer; pieces hold no zero from it.
     let cut = &seg.samples[(3 * 16_000 - 4_000)..(5 * 16_000 + 4_000)];
     assert!(cut.iter().all(|&x| x == 0.0));
     assert!(split.pieces.iter().all(|p| p.samples.iter().all(|&x| x != 0.0)));
@@ -2261,7 +2184,7 @@ fn short_allowed_piece_next_to_a_block_is_dropped() {
     let mut t = AudioGuardTimeline::new();
     t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
     t.note(2 * SEC, verdict(AudioGate::Blocked, "KeePass", 2, 30));
-    let mut seg = tone_segment(SEC, 5); // 1 s .. 6 s; allowed only 1-1.75 s after padding
+    let mut seg = tone_segment(SEC, 5);
     let spans = t.spans(SEC, 6 * SEC);
     let split = Transcriber::split_by_guard(&mut seg, &spans);
     assert_eq!(1, split.pieces.len());
@@ -2280,10 +2203,6 @@ fn whole_allowed_segment_is_not_copied() {
     assert!(split.pieces.is_empty());
     assert!(seg.samples.iter().all(|&x| x != 0.0));
 }
-
-// =========================================================================
-// 0.4.6 A7: label system audio by the app that made the sound
-// =========================================================================
 
 fn run_label_case(meter: Option<Arc<br_agent::audio::SessionMeter>>) -> br_contracts::NewAudioCapture {
     let store = FakeStore::new();
@@ -2365,7 +2284,6 @@ fn label_falls_back_to_foreground_without_meter() {
 
 #[test]
 fn fake_transcript_is_not_stored() {
-    // 0.4.6 S2: with fake inference on, transcripts never reach the store.
     let store = FakeStore::new();
     let calls = Arc::new(AtomicI32::new(0));
     let c_cb = calls.clone();

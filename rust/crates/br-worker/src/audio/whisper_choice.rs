@@ -43,9 +43,6 @@ impl WhisperModel {
         out
     }
 
-    /// Model for a device: `setting` `"auto" | "large-v3-turbo" | "small" | "base"`.
-    /// `auto`: NPU or GPU -> `LargeV3Turbo`, CPU -> `Small`. Falls back to the nearest installed
-    /// model (`LargeV3Turbo -> Small -> Base` on accelerators, smaller first on CPU).
     pub fn pick(setting: &str, device: DeviceKind, installed: &[Self]) -> Option<Self> {
         if installed.is_empty() {
             return None;

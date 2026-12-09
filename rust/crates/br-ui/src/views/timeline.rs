@@ -4,8 +4,6 @@
 //! WinUI 3 `TimelinePage` port (`src/BetterRecall.UI/Views/TimelinePage.xaml(.cs)`):
 //! Day picker toolbar, 24-hour activity histogram + slider + "Whole day" toggle,
 //! CaptureTileTemplate grid, right-hand `DetailPane` with responsive breakpoints
-//! (380px wide, 280px medium, overlay with close button below 720px), keyboard navigation,
-//! context menu, Describe & Delete dialogs, and locked state.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -57,18 +55,12 @@ use crate::views::viewer::{
 pub type TimelineNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
 pub type FullWindowCb = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-/// Captures fetched per request (the agent's cap).
 const PAGE_ITEMS: usize = 5000;
-/// 0.4.5 part 2: a day loads page after page, newest first, up to this many captures (it was
-/// one page: on a busy day the morning was missing from the grid and the hour bars).
 const MAX_DAY_ITEMS: usize = 50_000;
-/// Thumbnail fetches in flight at once; the tiles nearest the viewport go first.
 const MAX_THUMB_FETCHES: usize = 12;
-/// `CaptureTileTemplate` height.
 const TILE_H: f32 = 180.0;
 const DETAIL_WIDE_BREAKPOINT: f32 = 900.0;
 const DETAIL_OVERLAY_BREAKPOINT: f32 = 720.0;
-/// `CaptureTileTemplate` height (180) plus the grid gap (4).
 const TILE_ROW_H: f32 = 184.0;
 
 #[derive(Debug, Clone)]
@@ -86,18 +78,15 @@ enum TimelineDialog {
         body: String,
         scope: PurgeScope,
         label: String,
-        /// Rows the dialog shows; Delete purges with a fresh token only if no more match now.
         rows: usize,
         round: u8,
     },
     DescribeConfirm {
         preview: DescribePreview,
-        /// A1: decoded once when the dialog opens; dropping the dialog frees its atlas tiles.
         image: Option<SharedImage>,
     },
 }
 
-/// Pure hour-histogram and filtering helper (matches `TimelineViewModel` in `ViewModels.cs`).
 pub(crate) fn compute_hour_counts(items: &[CaptureItem]) -> [usize; 24] {
     let mut counts = [0usize; 24];
     for item in items {
@@ -109,7 +98,6 @@ pub(crate) fn compute_hour_counts(items: &[CaptureItem]) -> [usize; 24] {
     counts
 }
 
-/// Pure: how many of `items` fall in `selected_hour` (local), or all of them.
 pub(crate) fn count_items_in_hour(items: &[CaptureItem], selected_hour: Option<u32>) -> usize {
     match selected_hour {
         None => items.len(),
@@ -120,8 +108,6 @@ pub(crate) fn count_items_in_hour(items: &[CaptureItem], selected_hour: Option<u
     }
 }
 
-/// Pure: appends a page of `incoming` (newest first, older than everything in `items` except
-/// captures at `items`' oldest time, which a page boundary can return again) to `items`.
 pub(crate) fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureItem>) {
     let Some(oldest) = items.last().map(|i| i.ts) else {
         items.extend(incoming);
@@ -197,55 +183,34 @@ pub struct TimelineView {
     truncated: bool,
     card_menu: Option<CardMenuState>,
     dialog: Option<TimelineDialog>,
-    /// Bumped when the page's data is dropped (leave, Lock): a Describe preview that finishes
-    /// after it is discarded, not shown (sweep 9 review 2).
     describe_seq: u64,
     last_grid_cols: usize,
     day_seq: u64,
     detail_seq: u64,
     grid_scroll: gpui::ScrollHandle,
-    /// A5: save dialog open (a second Ctrl+S waits for it).
     save_picker_open: bool,
-    /// A5: result of the last Save as, shown in an InfoBar above the grid.
     save_result: Option<(InfoBarSeverity, String)>,
-    /// 0.4.2 item 7.4: MCP capture pauses of the day, marked above the grid.
     pauses: Vec<br_contracts::PauseSpan>,
     focus_handle: FocusHandle,
-    /// 0.4.4 item 6: type, app, website and text filters (kept when the day changes).
     filter: TimelineFilter,
-    /// The filter ComboBox whose list is open.
     filter_open: Option<FilterBox>,
-    /// Window bounds of the filter ComboBoxes (recorded at prepaint) to anchor their lists.
     filter_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<FilterBox, gpui::Bounds<gpui::Pixels>>>>,
-    /// The text filter box, made on the first render (it needs the window).
     filter_input: Option<(gpui::Entity<InputState>, gpui::Subscription)>,
-    /// Language the filter placeholder was set in; it is set again when it changes.
     last_lang: &'static str,
-    /// 0.4.5 part 2: scroll speed for the thumbnail look-ahead.
     scroll_velocity: ScrollVelocity,
-    /// Grid columns in the last frame (windowing and arrow keys).
     grid_cols: usize,
-    /// Bumped whenever `all_items` changes; keys `facet_cache`.
     items_rev: u64,
-    /// Older pages of the day are still loading.
     loading_more: bool,
-    /// A7: a page 2+ load failed; keep what arrived and show an error instead of the 50,000 cap.
     load_more_failed: bool,
-    /// Captures of the period (hour or day) before the filters, for "x of y".
     period_total: usize,
-    /// App and website ComboBox choices: counting every capture each frame made scrolling a
-    /// big day stutter.
     facet_cache: std::cell::RefCell<std::collections::HashMap<FilterBox, FacetEntry>>,
     viewer: Option<ViewerState>,
     on_full_window: Option<FullWindowCb>,
 }
 
-/// What the cached filter choices were built from.
 type FacetKey = (u64, String, String, &'static str);
-/// Cached (label, value) choices of one filter ComboBox.
 type FacetEntry = (FacetKey, Vec<(String, String)>);
 
-/// 0.4.4 item 6: the Timeline's filter ComboBoxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum FilterBox {
     Type,
@@ -660,16 +625,12 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// Close any dialog; a Describe dialog closed without Send ends its agent session (A4).
     fn close_dialog(&mut self) {
         if let Some(TimelineDialog::DescribeConfirm { preview, .. }) = self.dialog.take() {
             self.agent.describe_cancel(&preview.token);
         }
     }
 
-    /// WinUI `TimelinePage.Unloaded` (`_vm.Clear(); _detail.Clear()`) and `UpdateLock` dropping the
-    /// page: the day's items, the detail, decoded thumbnails/keyframes and any open dialog leave
-    /// memory, and loads still in flight are discarded. The day picked stays.
     pub fn drop_data(&mut self, cx: &mut Context<Self>) {
         self.close_dialog();
         self.describe_seq = self.describe_seq.wrapping_add(1);
@@ -695,19 +656,16 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// Page left (navigation or window hidden).
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
         self.drop_data(cx);
     }
 
-    /// B3/A3: BetterRecall locked (Lock, Panic, session lock): drop everything decrypted.
     pub fn on_lock(&mut self, cx: &mut Context<Self>) {
         self.drop_data(cx);
         self.locked = true;
     }
 
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
-        // WinUI TimelinePage.OnRemoved: too many to list reloads the day.
         if ev.truncated {
             if let Some(v) = self.viewer.as_mut() {
                 v.close_requested = true;
@@ -802,8 +760,6 @@ impl TimelineView {
         self.load_more_failed = false;
         self.truncated = false;
 
-        // 0.4.5 part 2: page after page, newest first, until the day is complete (or
-        // MAX_DAY_ITEMS); each page shows as it arrives.
         let (from, to) = local_day_utc_bounds(self.day);
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
@@ -846,7 +802,6 @@ impl TimelineView {
         .detach();
     }
 
-    /// One page of the day arrived; returns where the next page ends, if one is due.
     fn take_page(
         &mut self,
         res: Result<Vec<crate::mock::CaptureMeta>, crate::mock::AgentError>,
@@ -871,9 +826,6 @@ impl TimelineView {
                     append_page(&mut self.all_items, page);
                 }
                 self.items_rev = self.items_rev.wrapping_add(1);
-                // The next page ends just after the oldest capture so far (`to` is exclusive),
-                // so captures sharing that millisecond are not skipped; `append_page` drops the
-                // ones already shown.
                 let next_to = self
                     .all_items
                     .last()
@@ -895,7 +847,6 @@ impl TimelineView {
             Err(err) => {
                 self.loading_more = false;
                 if !first {
-                    // A7: keep what arrived, but report the load failure rather than the 50,000 cap.
                     self.load_more_failed = true;
                     return None;
                 }
@@ -916,7 +867,6 @@ impl TimelineView {
         }
     }
 
-    /// `visible` again after more of the day arrived; the open detail stays as it is.
     fn refresh_visible(&mut self) {
         self.visible = filter_items_by_hour(&self.filter.apply(&self.all_items), self.selected_hour);
         self.period_total = count_items_in_hour(&self.all_items, self.selected_hour);
@@ -1086,9 +1036,6 @@ impl TimelineView {
         .detach();
     }
 
-    /// A5: "Save as..." / Ctrl+S opens the save dialog (suggested name, the shell's Pictures
-    /// folder; the dialog asks before replacing a file). Cancel writes nothing. The result shows
-    /// in an InfoBar, with the launcher's "not encrypted" notice on success.
     fn save_item_copy(&mut self, item: &CaptureItem, cx: &mut Context<Self>) {
         if self.save_picker_open {
             return;
@@ -1100,8 +1047,6 @@ impl TimelineView {
         let assets_dir = self.assets_dir.clone();
         let agent = self.agent.clone();
         let filename = format!("betterrecall-{id}.png");
-        // No Pictures folder: Downloads, then the profile folder (sweep 9 review 8: never an
-        // empty folder; never a silent %TEMP% write).
         let dir = crate::platform::save_dialog_dir();
         let picked = cx.prompt_for_new_path(&dir, Some(&filename));
         self.save_picker_open = true;
@@ -1119,10 +1064,8 @@ impl TimelineView {
                     });
                     return;
                 }
-                // Cancelled: nothing is written.
                 _ => return,
             };
-            // The dialog's overwrite prompt saw the name typed; an added extension is checked here.
             if path.extension().is_none() {
                 path.set_extension("png");
                 if path.exists() {
@@ -1185,7 +1128,6 @@ impl TimelineView {
                     Ok((scope, preview)) => {
                         let count = preview.rows.unwrap_or(1);
                         let (title_s, body_s) = delete_texts(&scope, &label, count);
-                        // Sweep 12 Dc11: the 30 s preview token is not kept; Delete asks a fresh one.
                         this.dialog = Some(TimelineDialog::DeleteConfirm {
                             title: title_s,
                             body: body_s,
@@ -1224,7 +1166,6 @@ impl TimelineView {
                 let res = match fresh {
                     FreshPurge::Done(r) => r,
                     FreshPurge::More(more) => {
-                        // More captures match now: confirm that count before anything is deleted.
                         if round < PURGE_CONFIRM_ROUNDS {
                             let (title, body) = delete_texts(&scope, &label, more);
                             this.dialog = Some(TimelineDialog::DeleteConfirm {
@@ -1274,13 +1215,10 @@ impl TimelineView {
             let _ = weak.update(cx, |this, cx| {
                 match res {
                     Ok((preview, image)) => {
-                        // Sweep 9 review 2: page dropped or locked while the preview ran: drop
-                        // the screenshot and end the agent session instead of showing it.
                         if seq != this.describe_seq || this.locked || this.agent.status().locked {
                             this.agent.describe_cancel(&preview.token);
                             return;
                         }
-                        // A newer preview already replaced the old agent session; nothing to cancel.
                         this.dialog = Some(TimelineDialog::DescribeConfirm { preview, image });
                     }
                     Err((err, id)) => {
@@ -1299,7 +1237,6 @@ impl TimelineView {
     }
 
     fn confirm_describe(&mut self, preview: &DescribePreview, cx: &mut Context<Self>) {
-        // Send uses the session (closed after the reply), so this is not a cancel.
         self.dialog = None;
         flush_retired_images_later(cx);
         self.detail.describe_busy = true;
@@ -1363,16 +1300,16 @@ impl TimelineView {
         let Some(item) = self.visible.get(idx) else {
             return 0;
         };
-        let mut n = 1; // Copy
+        let mut n = 1;
         if item.has_image() {
-            n += 1; // Save as
+            n += 1;
         }
-        n += 1; // Delete
+        n += 1;
         if !item.app.is_empty() {
-            n += 1; // Delete all from app
+            n += 1;
         }
         if item.has_site() {
-            n += 1; // Delete all from site
+            n += 1;
         }
         n
     }
@@ -1418,9 +1355,6 @@ impl TimelineView {
         }
     }
 
-    // ---------------- 0.4.4 item 6: filters ----------------
-
-    /// Filters changed: recount the hours and refill the grid.
     fn refilter(&mut self, cx: &mut Context<Self>) {
         self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
         self.apply_hour_filter(cx);
@@ -1654,7 +1588,6 @@ impl TimelineView {
         if let Some(ref err) = self.error_message {
             return err.clone();
         }
-        // 0.4.4 item 6: with filters on, how many of the period's captures they keep.
         if self.filter.is_active() && !self.all_items.is_empty() {
             let text = filtered_count_text(self.visible.len(), self.period_total);
             return match self.selected_hour {
@@ -1883,10 +1816,8 @@ impl TimelineView {
         }
     }
 
-    /// Grid columns from the last layout (before the first one, the estimate from the window).
     fn measured_grid_cols(&self) -> usize {
         let width = f32::from(self.grid_scroll.bounds().size.width);
-        // Tiles are 232 wide with a 4 px gap inside 8 px right padding.
         if width > 0.0 {
             (((width - 8.0 + 4.0) / 236.0).floor() as usize).max(1)
         } else {
@@ -1894,7 +1825,6 @@ impl TimelineView {
         }
     }
 
-    /// Scrolls the grid so tile `idx` is fully shown (arrow keys, Home, End).
     fn scroll_index_into_view(&mut self, idx: usize) {
         let cols = self.grid_cols.max(1);
         let y = -f32::from(self.grid_scroll.offset().y);
@@ -1904,9 +1834,6 @@ impl TimelineView {
         }
     }
 
-    /// A2 / 0.4.5 part 2: thumbnails for the fetch window are pinned and fetched, nearest the
-    /// viewport first, at most MAX_THUMB_FETCHES at once; decoded ones outside the keep window
-    /// are dropped (scrolled far away) and fetched again when they come back.
     fn update_thumb_windows(&mut self, win: &TileWindows, cols: usize, cx: &mut Context<Self>) {
         let len = self.visible.len();
         let fetch = row_items(&win.fetch, cols, len);
@@ -2125,7 +2052,6 @@ impl Render for TimelineView {
                 .then(|| crate::mock::types::index_queue_banner_text(&st))
         };
 
-        // Estimate available page content width (from viewport minus expanded/compact nav pane).
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let content_w = if viewport_w >= 1008.0 {
             (viewport_w - 261.0).max(320.0)
@@ -2147,7 +2073,6 @@ impl Render for TimelineView {
         let left_w = (content_w - side_detail_w - 32.0).max(232.0);
         self.last_grid_cols = ((left_w + 4.0) / 236.0).floor().max(1.0) as usize;
 
-        // Locked view
         if self.locked {
             return v_flex()
                 .id("timeline-locked")
@@ -2200,7 +2125,6 @@ impl Render for TimelineView {
                 .into_any_element();
         }
 
-        // Row 1: Day toolbar (PrevDay, DayPicker, NextDay, Today, Busy, MessageText)
         let prev_day = self.day - chrono::Duration::days(1);
         let next_day = self.day + chrono::Duration::days(1);
         let toolbar = h_flex()
@@ -2234,7 +2158,6 @@ impl Render for TimelineView {
                 })),
             )
             .child(
-                // Match WinUI TimelinePage: NextDay stays enabled on today (clicking is a safe no-op).
                 FluentButton::new("timeline-next-day")
                     .accessible_name(tr("Next day"))
                     .size(px(38.0), px(27.0))
@@ -2252,7 +2175,6 @@ impl Render for TimelineView {
                     })),
             )
             .child(
-                // WinUI Grid.Column="4" reserves 20x20 for ProgressRing even while inactive.
                 div()
                     .w(px(20.0))
                     .h(px(20.0))
@@ -2265,9 +2187,6 @@ impl Render for TimelineView {
                     }),
             )
             .child(
-                // Sweep 13 Part D: one line cut "Nothing indexed in this period yet. 1 capt..."
-                // short next to the date controls. Three lines fit every message down to a
-                // 1000 px window (Part E: two lines still cut off there).
                 body(self.message_text())
                     .text_color(t.text_secondary)
                     .flex_1()
@@ -2277,7 +2196,6 @@ impl Render for TimelineView {
                     .text_ellipsis(),
             );
 
-        // Row 2: 24-hour histogram + Whole day toggle + 24-step slider with bottom ticks
         let max_count = self.hour_counts.iter().copied().max().unwrap_or(1).max(1);
         let selected_hour = self.selected_hour;
         let hour_bars = h_flex()
@@ -2366,9 +2284,6 @@ impl Render for TimelineView {
                     })),
             );
 
-        // Row 3: the CaptureTileTemplate grid. 0.4.5 part 2: only the rows near the viewport
-        // are built (more ahead the faster it scrolls); the rest of the grid is two spacers,
-        // so a day of 50,000 captures lays out like one screen.
         let is_live = self.agent.is_live();
         let cols = self.measured_grid_cols();
         self.grid_cols = cols;
@@ -2542,7 +2457,6 @@ impl Render for TimelineView {
             })
             .child(grid_scroll);
 
-        // Right-hand DetailPane
         let detail_img = self
             .detail
             .item
@@ -2601,7 +2515,6 @@ impl Render for TimelineView {
 
         let show_overlay_detail = is_overlay_detail && self.selected_id.is_some();
 
-        // Calendar popup overlay
         let cal_overlay = self.cal_open.then(|| {
             let cy = self.cal_year;
             let cm = self.cal_month;
@@ -2683,7 +2596,6 @@ impl Render for TimelineView {
                     }),
             )
             .when(show_overlay_detail, |d| {
-                // Re-render detail inside narrow overlay with top-right CloseDetail button.
                 let overlay_img = self
                     .detail
                     .item
@@ -2779,8 +2691,6 @@ impl Render for TimelineView {
     }
 }
 
-/// Header count for a whole day. The status bar counts every capture kept, so this one says it
-/// counts one day (sweep 12 V23: "113 captures" here beside "115 captures" there).
 fn day_count_text(count: usize, is_today: bool) -> String {
     let n = count as i64;
     if is_today {
@@ -2790,7 +2700,6 @@ fn day_count_text(count: usize, is_today: bool) -> String {
     }
 }
 
-/// A4: close calendar, filter dropdown and card menu together on day change, leave or lock.
 fn clear_timeline_popups(
     cal_open: &mut bool,
     filter_open: &mut Option<FilterBox>,
@@ -2801,7 +2710,6 @@ fn clear_timeline_popups(
     *card_menu = None;
 }
 
-/// A7: toolbar count text distinguishing a failed page 2+ load from the 50,000 cap and in-progress paging.
 fn day_summary_text(
     count: usize,
     is_today: bool,
@@ -2843,7 +2751,6 @@ fn day_summary_text(
     }
 }
 
-/// Title and text of the Delete dialog for `count` captures of `scope`.
 fn delete_texts(scope: &PurgeScope, label: &str, count: usize) -> (String, String) {
     match scope {
         PurgeScope::Id(_) => (
@@ -2872,7 +2779,6 @@ mod tests {
     #[test]
     fn append_page_drops_captures_repeated_at_the_page_boundary() {
         let agent = MockAgent::new(MockOptions::default());
-        // Any mock capture serves as a template; early in the local day "today" may have none yet.
         let today = agent.now().with_timezone(&Local).date_naive();
         let (_, to) = local_day_utc_bounds(today);
         let from = to - chrono::Duration::days(7);
@@ -2884,7 +2790,6 @@ mod tests {
             it.ts = now - chrono::Duration::seconds(secs);
             it
         };
-        // Page 1 ends with two captures at the same time; page 2 repeats one of them.
         let mut items = vec![mk("a", 1), mk("b", 5), mk("c", 5)];
         append_page(&mut items, vec![mk("c", 5), mk("d", 5), mk("e", 9)]);
         let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
@@ -2952,8 +2857,6 @@ mod tests {
     }
 }
 
-/// "by Claude Desktop, 14:05 to 14:35; by Cursor, 16:00 to 16:10" for the spans that overlap the
-/// shown day (and hour, when one is picked); `None` when none do.
 pub(crate) fn pause_marker_text(
     spans: &[br_contracts::PauseSpan],
     day: NaiveDate,

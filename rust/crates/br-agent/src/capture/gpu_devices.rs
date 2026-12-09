@@ -60,7 +60,6 @@ pub struct AdapterInfo {
     pub device_id: u32,
 }
 
-/// 0.4.6 C2 (H1): candidate adapter metadata for Desktop Duplication fallback.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdapterCandidate {
     pub luid: i64,
@@ -72,9 +71,6 @@ pub struct AdapterCandidate {
     pub drives_output: bool,
 }
 
-/// 0.4.6 C2 (H1): adapters to try for `output`, best first: the adapter that drives the monitor,
-/// then adapters that list the output (same DeviceName or HMONITOR), in the given (low-power-first)
-/// order. Excludes software adapters and every LUID in `tried`. Pure.
 pub fn candidate_adapters(
     _output: &OutputInfo,
     adapters: &[AdapterCandidate],
@@ -94,7 +90,6 @@ pub fn candidate_adapters(
     out
 }
 
-/// 0.4.6 C2 (H1): drops later entries with the same `device_name`, keeping earlier indices intact. Pure.
 pub fn dedupe_outputs(outputs: Vec<OutputInfo>) -> Vec<OutputInfo> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(outputs.len());
@@ -107,12 +102,10 @@ pub fn dedupe_outputs(outputs: Vec<OutputInfo>) -> Vec<OutputInfo> {
     out
 }
 
-/// 0.4.6 C2 (H1): matches an `IDXGIOutput` descriptor against `output` by `device_name` or HMONITOR. Pure.
 pub fn output_matches_dxgi(output: &OutputInfo, device_name: &str, hmonitor: isize) -> bool {
     output.device_name == device_name || (output.monitor != 0 && hmonitor == output.monitor)
 }
 
-/// One D3D11 device per adapter, shared by every output on it (multithread protected).
 pub struct GpuDevice {
     pub luid: i64,
     pub vendor_id: u32,
@@ -121,12 +114,10 @@ pub struct GpuDevice {
     pub multithread: ID3D11Multithread,
     pub video_device: ID3D11VideoDevice,
     pub video_context: ID3D11VideoContext,
-    /// Serialises immediate-context use across threads that share this device.
     pub gate: Mutex<()>,
     disposed: AtomicBool,
 }
 
-// SAFETY: D3D11 device has `SetMultithreadProtected(true)` and immediate-context calls are gated by `gate`.
 unsafe impl Send for GpuDevice {}
 unsafe impl Sync for GpuDevice {}
 
@@ -135,17 +126,13 @@ impl GpuDevice {
         self.disposed.load(Ordering::Acquire)
     }
 
-    /// Marks the device disposed (idempotent). COM objects release when the last `Arc` drops.
     pub fn mark_disposed(&self) {
         self.disposed.store(true, Ordering::Release);
     }
 }
 
-/// DXGI enumeration and D3D11 device creation (`GpuDevices`).
 pub struct GpuDevices;
 
-/// Sweep 12 Bc4: one rule for "integrated GPU", shared by the live encoder order and the
-/// bench hardware report. APUs report their UMA carve-out (often 512 MB) as dedicated memory.
 pub fn is_integrated_adapter(dedicated_vram_bytes: u64, software: bool) -> bool {
     !software && dedicated_vram_bytes / 1_048_576 <= 1024
 }
@@ -159,7 +146,6 @@ impl GpuDevices {
         ((luid.HighPart as i64) << 32) | (luid.LowPart as i64)
     }
 
-    /// PDH instance token for an adapter LUID, e.g. `luid_0x00000000_0x0000D1A3`.
     pub fn pdh_luid_token(luid: i64) -> String {
         let hi = (luid >> 32) as u32;
         let lo = luid as u32;
@@ -191,7 +177,6 @@ impl GpuDevices {
         list
     }
 
-    /// Outputs attached to the desktop, in adapter then output order (`capture.monitors` index).
     pub fn outputs() -> Vec<OutputInfo> {
         let mut list = Vec::new();
         let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
@@ -240,8 +225,6 @@ impl GpuDevices {
         dedupe_outputs(list)
     }
 
-    /// 0.4.6 C2 (H1): enumerates adapters in low-power-first order (`IDXGIFactory6`) with fallback
-    /// to `EnumAdapters1`, marking which adapter drives `output` and which ones list it.
     pub fn adapter_candidates(
         output: &OutputInfo,
     ) -> Vec<(AdapterCandidate, Option<IDXGIOutput>)> {
@@ -305,9 +288,6 @@ impl GpuDevices {
         out
     }
 
-    /// 0.4.6 C1: LUID of the adapter that really drives the monitor named `device_name`
-    /// (`\\.\DISPLAYn`), from the display configuration. On hybrid laptops DXGI may list the
-    /// output under another adapter. `None` when not found or the query fails.
     pub fn display_adapter_luid(device_name: &str) -> Option<i64> {
         let mut n_paths = 0u32;
         let mut n_modes = 0u32;
@@ -418,7 +398,6 @@ impl GpuDevices {
     }
 }
 
-/// Shares [`GpuDevice`] instances per adapter LUID (`GpuDeviceCache`).
 #[derive(Default)]
 pub struct GpuDeviceCache {
     devices: Mutex<HashMap<i64, Arc<GpuDevice>>>,
@@ -450,7 +429,6 @@ impl GpuDeviceCache {
         }
     }
 
-    /// True while `dev` is the live device for its adapter (not disposed, not replaced).
     pub fn is_current(&self, dev: &Arc<GpuDevice>) -> bool {
         if dev.is_disposed() {
             return false;
@@ -459,8 +437,6 @@ impl GpuDeviceCache {
         map.get(&dev.luid).is_some_and(|d| Arc::ptr_eq(d, dev))
     }
 
-    /// Drops `dev` when the driver removed or reset it (TDR, driver update).
-    /// Returns `true` when the caller must stop using `dev`. Never panics.
     pub fn invalidate_if_removed(&self, dev: &Arc<GpuDevice>) -> bool {
         if !self.is_current(dev) {
             return true;
@@ -508,7 +484,6 @@ impl Drop for GpuDeviceCache {
 }
 
 fn dispose_shared(d: &GpuDevice) {
-    // 0.4.6 C5: never block shutdown forever if a capture or replay thread is stuck holding `gate`.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
         if let Ok(_g) = d.gate.try_lock() {
@@ -568,7 +543,6 @@ mod tests {
         assert!(!is_integrated_adapter(0, true));
     }
 
-    // 0.4.6 C5: `GpuDeviceCache::clear` bounds waiting on a held `dev.gate`.
     #[test]
     fn clear_does_not_wait_forever_on_a_held_gate() {
         use super::{GpuDeviceCache, GpuDevices};

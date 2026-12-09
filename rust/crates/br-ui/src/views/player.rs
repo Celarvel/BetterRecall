@@ -2,9 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! WinUI 3 `MediaPlayerElement` / `MediaTransportControls` replay player view.
-//! Preserves the existing GPUI Media Foundation + WASAPI player engine (`platform::video`),
-//! audio clock seek generations, `request_animation_frame()` vsync pull, `on_enter`/`on_leave`,
-//! and F2/`--stats` instrumentation while matching WinUI's Fluent transport bar layout.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -44,7 +41,6 @@ struct MockPlayback {
     preview: Option<CaptureImageSource>,
 }
 
-/// Frame poll period while no clip is loaded (Dc17).
 const PLAYER_IDLE_TICK: Duration = Duration::from_millis(200);
 
 pub struct PlayerView {
@@ -71,7 +67,6 @@ pub struct PlayerView {
     on_full_window: Option<FullWindowCallback>,
     on_close_request: Option<PlayerCloseCallback>,
     focus_handle: FocusHandle,
-    /// N4: released on page leave or window hide; frames still queued before the release lands are not shown.
     parked: bool,
 }
 
@@ -86,15 +81,12 @@ impl PlayerView {
     ) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
 
-        // Poll decoded frames at ~60Hz on the UI thread, dropping old RenderImages from GPU memory.
-        // Sweep 12 Dc17: with nothing loaded the loop idles at 5 Hz instead of 60 Hz.
         cx.spawn_in(window, async move |weak, cx| {
             let mut wait = PLAYER_IDLE_TICK;
             loop {
                 cx.background_executor().timer(wait).await;
                 let Ok(loaded) = weak.update_in(cx, |this, window, cx| {
                     this.tick(window, cx);
-                    // N4: a released player has nothing to show until Play/seek; poll at the idle rate.
                     this.player.as_ref().is_some_and(|p| !p.is_released()) || this.mock_play.is_some()
                 }) else {
                     break;
@@ -158,8 +150,6 @@ impl PlayerView {
         }
     }
 
-    /// Open a replay clip (real MP4 on disk via MF+WASAPI, or mock replay playback when the
-    /// mock path does not exist on disk).
     pub fn open_replay(
         &mut self,
         path: Option<PathBuf>,
@@ -172,7 +162,6 @@ impl PlayerView {
         self.player = None;
         self.mock_play = None;
         self.parked = false;
-        // A1: the last frame of the previous clip leaves the GPU atlas too.
         if let Some(old) = self.current_frame.take() {
             crate::views::templates::retire_render_image(old);
             crate::views::templates::flush_retired_images_later(cx);
@@ -233,8 +222,6 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// Start playback lazily the first time the Player page is shown.
-    /// Does not auto-resume if the player was previously paused on page leave.
     pub fn on_enter(&mut self, cx: &mut Context<Self>) {
         self.parked = false;
         if self.player.is_none()
@@ -250,8 +237,6 @@ impl PlayerView {
         }
     }
 
-    /// Pause playback when leaving the Player page (resuming is an explicit user action).
-    /// N4: also release the decoder, queued frames and the shown frame; the position is kept and Play reopens there.
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
         if let Some(ref player) = self.player {
             player.pause();
@@ -361,7 +346,6 @@ impl PlayerView {
             || snap.error != self.snapshot.error;
         self.snapshot = snap;
 
-        // N4: at end of stream the decode side releases and the last shown frame stays on screen.
         if !self.parked
             && let Some(frame) = player.take_due_frame()
         {
@@ -423,8 +407,6 @@ impl PlayerView {
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // While playing, pull frames on every vsync: the 16 ms timer alone rounds up to the
-        // 15.6 ms system tick (about 32 Hz), which halved 60 fps clips.
         if self.snapshot.playing {
             self.tick(window, cx);
             window.request_animation_frame();
@@ -523,9 +505,6 @@ impl Render for PlayerView {
                 .into_any_element()
         };
 
-        // WinUI 3 MediaTransportControls bottom bar (generic.xaml):
-        // Row 1: elapsed time + FluentSlider seek bar + duration time
-        // Row 2: SkipBack (-10s), Play/Pause, SkipForward (+30s) | Volume/Mute + slider + FullWindow
         let effective_vol = if self.muted { 0.0 } else { self.volume };
         let vol_glyph = if self.muted || self.volume <= 0.001 {
             MUTE

@@ -67,8 +67,6 @@ fn check_table_has_22_unique_ids_matching_wire_names() {
     assert_eq!(actual, expected);
 }
 
-// ---- Critical backdoor checks ----
-
 #[test]
 fn accessibility_binary_catches_cmd_copied_over_sethc() {
     let provider = FakeProvider::clean().with_file(
@@ -241,7 +239,7 @@ fn system_shell_service_catches_powershell_enc_from_user_writable_folder() {
             name: "DisabledEvilSvc".to_string(),
             image_path: r"C:\Users\Public\powershell.exe -enc SQBFAFgA".to_string(),
             account: "LocalSystem".to_string(),
-            start_type: Some(4), // SERVICE_DISABLED
+            start_type: Some(4),
             service_type: Some(0x10),
         },
     ]));
@@ -273,8 +271,6 @@ fn wmi_persistence_fires_on_consumer_and_skips_on_access_denied() {
         Outcome::NotChecked(_)
     ));
 }
-
-// ---- Warning and Info checks (weak vs good value) ----
 
 #[test]
 fn system_shell_task_fires_on_encoded_or_writable_and_clean_on_good() {
@@ -430,7 +426,6 @@ fn uac_wdigest_lsa_protection_checks() {
     assert_eq!(f_ppl[0].severity, Severity::Info);
     assert!(f_ppl[0].manual_steps.is_some());
 
-    // RunAsPPL = 2 (Windows 11 UEFI-unlocked PPL) is also clean.
     let ppl2 = FakeProvider::clean().with_reg_dword(
         r"SYSTEM\CurrentControlSet\Control\Lsa",
         "RunAsPPL",
@@ -454,7 +449,6 @@ fn defender_and_firewall_checks() {
     assert!(f_def.iter().all(|f| f.severity == Severity::Warning));
     assert!(f_def.iter().all(|f| f.manual_steps.is_some()));
 
-    // When third-party AV is active, Defender off is not a finding.
     let third_party = FakeProvider::clean().with_defender(Ok(Some(DefenderStatus {
         is_active_av: false,
         real_time_protection_enabled: Some(false),
@@ -481,7 +475,6 @@ fn defender_and_firewall_checks() {
 
 #[test]
 fn rdp_smb1_and_secure_boot_checks() {
-    // RDP enabled without NLA -> Warning.
     let rdp_weak = FakeProvider::clean()
         .with_reg_dword(
             r"SYSTEM\CurrentControlSet\Control\Terminal Server",
@@ -498,7 +491,6 @@ fn rdp_smb1_and_secure_boot_checks() {
     assert_eq!(f_rdp[0].severity, Severity::Warning);
     assert!(f_rdp[0].manual_steps.is_some());
 
-    // RDP enabled WITH NLA -> Clean.
     let rdp_good = rdp_weak.with_reg_dword(
         r"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp",
         "UserAuthentication",
@@ -506,7 +498,6 @@ fn rdp_smb1_and_secure_boot_checks() {
     );
     assert_eq!(run_check(CheckId::RdpNoNla, &rdp_good).outcome, Outcome::Clean);
 
-    // SMB1 enabled -> Warning.
     let smb_weak = FakeProvider::clean().with_reg_dword(
         r"SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters",
         "SMB1",
@@ -517,7 +508,6 @@ fn rdp_smb1_and_secure_boot_checks() {
     assert_eq!(f_smb[0].severity, Severity::Warning);
     assert!(f_smb[0].manual_steps.is_some());
 
-    // Secure Boot off on UEFI -> Info.
     let sb_off = FakeProvider::clean()
         .with_firmware(Ok(FirmwareKind::Uefi))
         .with_reg_dword(
@@ -530,7 +520,6 @@ fn rdp_smb1_and_secure_boot_checks() {
     assert_eq!(f_sb[0].severity, Severity::Info);
     assert!(f_sb[0].manual_steps.is_some());
 
-    // Secure Boot off on BIOS -> NotPresent (only UEFI PCs).
     let sb_bios = sb_off.with_firmware(Ok(FirmwareKind::Bios));
     assert_eq!(
         run_check(CheckId::SecureBootOff, &sb_bios).outcome,
@@ -540,7 +529,6 @@ fn rdp_smb1_and_secure_boot_checks() {
 
 #[test]
 fn os_out_of_support_and_60_day_update_rule() {
-    // Win10 22H2 (19045) consumer is past 2025-10-14 EOS on 2026-06-15.
     let eos = FakeProvider::clean()
         .with_today(DateYmd::new(2026, 6, 15))
         .with_os_version(Ok(OsVersionInfo {
@@ -556,7 +544,6 @@ fn os_out_of_support_and_60_day_update_rule() {
     assert_eq!(f_eos[0].severity, Severity::Warning);
     assert!(f_eos[0].detail.contains("19045"));
 
-    // Win10 LTSC 2021 (19044 EnterpriseS) is supported until 2027-01-12.
     let ltsc = FakeProvider::clean()
         .with_today(DateYmd::new(2026, 6, 15))
         .with_os_version(Ok(OsVersionInfo {
@@ -572,7 +559,6 @@ fn os_out_of_support_and_60_day_update_rule() {
         Outcome::Clean
     );
 
-    // Supported build, but last update > 60 days ago -> Warning.
     let stale = FakeProvider::clean()
         .with_today(DateYmd::new(2026, 6, 15))
         .with_last_update(Ok(Some(DateYmd::new(2026, 4, 1))));
@@ -606,8 +592,6 @@ fn hosts_redirect_matches_only_watched_domains() {
     );
 }
 
-// ---- Error handling, budget, fingerprints, serialization ----
-
 #[test]
 fn read_error_gives_not_checked() {
     let reg_err = FakeProvider::clean().with_reg_error(
@@ -630,7 +614,6 @@ fn read_error_gives_not_checked() {
 
 #[test]
 fn budget_exhaustion_marks_remaining_not_checked() {
-    // Zero budget immediately marks every check NotChecked("time budget").
     let provider = FakeProvider::clean();
     let zero_report = run_all(&provider, Duration::ZERO);
     assert_eq!(zero_report.results.len(), CHECKS.len());
@@ -639,7 +622,6 @@ fn budget_exhaustion_marks_remaining_not_checked() {
         .iter()
         .all(|r| r.outcome == Outcome::NotChecked("time budget".to_string())));
 
-    // Small budget with per-read delay runs at least one check and exhausts before the end.
     let slow = FakeProvider::clean().with_per_read_delay(Duration::from_millis(5));
     let partial = run_all(&slow, Duration::from_millis(30));
     assert_eq!(partial.results.len(), CHECKS.len());
@@ -723,7 +705,6 @@ fn real_machine_read_only_smoke() {
 #[test]
 fn accessibility_names_from_real_windows_pass_and_copied_programs_do_not() {
     use br_osintegrity::checks::accessibility_name_ok;
-    // Seen on Windows 11 (version resource comes from the .mui file).
     for (exe, orig) in [
         ("sethc.exe", "sethc.exe.mui"),
         ("utilman.exe", "utilman2.exe.mui"),
@@ -746,8 +727,6 @@ fn accessibility_names_from_real_windows_pass_and_copied_programs_do_not() {
     }
 }
 
-// Sweep 10 L19 (recheck): a read error next to a Critical finding is shown as an Info finding,
-// and the check's ignore entries are not pruned for it.
 #[test]
 fn read_error_next_to_a_critical_finding_is_shown_and_keeps_ignores() {
     let provider = FakeProvider::clean()

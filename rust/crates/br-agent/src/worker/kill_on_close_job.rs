@@ -13,8 +13,6 @@ use windows::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 
-/// Every process assigned to this job (and its children) is killed when the handle closes,
-/// which the OS also does when the agent exits or crashes.
 pub struct KillOnCloseJob {
     handle: AtomicIsize,
 }
@@ -48,10 +46,6 @@ impl KillOnCloseJob {
         })
     }
 
-    /// Assigns a running process handle to the job.
-    ///
-    /// # Safety
-    /// `process_handle` must be a valid Win32 process handle.
     pub unsafe fn assign(&self, process_handle: HANDLE) -> bool {
         let h = self.handle.load(Ordering::Acquire);
         if h == 0 {
@@ -60,7 +54,6 @@ impl KillOnCloseJob {
         unsafe { AssignProcessToJobObject(HANDLE(h as *mut c_void), process_handle) }.is_ok()
     }
 
-    /// Closes the job handle immediately, killing every process in it.
     pub fn close(&self) {
         let h = self.handle.swap(0, Ordering::AcqRel);
         if h != 0 {
@@ -70,7 +63,6 @@ impl KillOnCloseJob {
         }
     }
 
-    /// Native size of `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` (144 bytes on x64).
     pub const fn extended_limit_info_size() -> usize {
         std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()
     }

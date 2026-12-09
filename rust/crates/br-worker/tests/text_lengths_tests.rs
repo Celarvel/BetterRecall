@@ -2,8 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 //! 0.4.6 M1: OpenVINO keeps only the chosen text lengths (one compiled copy per length); ONNX Runtime
-//! keeps them all in one dynamic session. Mock backends, synthetic table-layout model, no real weights.
-//! No test here calls `set_text_lengths_for_test`, so every embedder sees the default layout.
+//! keeps them all in one dynamic session.
 
 mod common;
 
@@ -34,7 +33,6 @@ fn text_graph(seq: i32) -> TextGraph {
     }
 }
 
-/// The synthetic table-layout manifest with the four EmbeddingGemma 2 text lengths (unsorted).
 fn four_length_manifest(dir: &ScopedDir) -> ModelManifest {
     let models = dir.path().join("models");
     install_embedding_gemma_table_layout(&models);
@@ -53,7 +51,6 @@ fn ok_session(device: &DeviceInfo) -> Box<dyn IInferenceSession> {
     })
 }
 
-/// Mock backend recording every load; `fail_seq` makes the text graph at that length fail to compile.
 fn recording_backend(is_ov: bool, fail_seq: Option<i64>) -> (Arc<dyn IInferenceBackend>, Loads) {
     let loads: Loads = Arc::new(Mutex::new(Vec::new()));
     let rec = Arc::clone(&loads);
@@ -201,7 +198,6 @@ fn fusion_seq_lands_on_kept_length() {
         (TextLayout::B, [512, 512, 512]),
         (TextLayout::C, [512, 512, 512]),
         (TextLayout::D, [320, 320, 320]),
-        // Layout A (before 0.4.6): fusion lengths 74 and 144 land on 256, 284 on 320.
         (TextLayout::A, [256, 256, 320]),
     ];
     for (layout, want) in cases {
@@ -222,8 +218,6 @@ fn openvino_fusion_uses_the_kept_512_length() {
     let dir = ScopedDir::new("m1-ov-fusion");
     let m = four_length_manifest(&dir);
     let (ov, _loads) = recording_backend(true, None);
-    // The synthetic fused vision graph (28 soft tokens, fusion length 32) lands on the kept 512,
-    // so the fusion pass and the text pass share one compiled session.
     let e = Embedder::new(Arc::clone(&ov), dev_igpu(), m, 28, None, None).expect("embedder");
     assert_eq!(Some(512), e.fusion_text_seq());
 }

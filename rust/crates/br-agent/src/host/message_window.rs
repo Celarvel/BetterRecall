@@ -175,7 +175,6 @@ fn taskbar_created_msg() -> u32 {
     })
 }
 
-/// Hidden top-level Win32 message window. Must be created and pumped on one thread.
 pub struct MessageWindow {
     inner: Arc<WindowInner>,
 }
@@ -228,7 +227,6 @@ impl MessageWindow {
             }
         }
 
-        // Top-level hidden window (not HWND_MESSAGE) so it receives TaskbarCreated & WM_DISPLAYCHANGE.
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -344,7 +342,6 @@ impl MessageWindow {
             .menu_state = Some(cb);
     }
 
-    /// Runs the Win32 message loop until `quit()`.
     pub fn run(&self) {
         let mut msg = MSG::default();
         loop {
@@ -366,7 +363,6 @@ impl MessageWindow {
         });
     }
 
-    /// Posts an action to run on the message-window thread.
     pub fn invoke(&self, f: impl FnOnce() + Send + 'static) {
         let hwnd = self.inner.hwnd.load(Ordering::Acquire);
         if hwnd == 0 {

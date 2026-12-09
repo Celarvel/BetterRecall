@@ -8,8 +8,6 @@ use br_contracts::{OcrEntity, OcrLine};
 use crate::hosting::Log;
 use crate::protocol::WorkerError;
 
-/// Runs name and address detection on OCR lines without ever losing lines on NER failure (C9).
-/// Missing models are rechecked on the next frame; other failures back off for 10 minutes.
 pub struct NerGate {
     now: Box<dyn FnMut() -> i64 + Send>,
     retry_at: i64,
@@ -98,7 +96,6 @@ impl NerGate {
         if self.last_log == i64::MIN || now.saturating_sub(self.last_log) >= Self::BACKOFF_MS {
             self.last_log = now;
             let mins = Self::BACKOFF_MS / 60_000;
-            // Type only: a message could quote line text.
             Log::warn(&format!(
                 "ner failed ({kind}): model redaction off, pattern redaction still runs; retry in {mins} min"
             ));

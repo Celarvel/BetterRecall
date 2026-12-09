@@ -23,13 +23,11 @@ fn rate_tracker_requires_30s_window_and_computes_ewma_eta() {
     let mut rt = RateTracker::default();
     assert_eq!(None, rt.eta_secs(100, true));
 
-    // Start window at t=0, 10 items over 20s (<30s) -> still no rate.
     rt.on_running_tick(0, 0);
     rt.on_running_tick(20_000, 10);
     assert_eq!(None, rt.rate());
     assert_eq!(None, rt.eta_secs(100, true));
 
-    // At t=30s with 30 items total -> rate = 1.0 items/s -> eta(100) = 100s.
     rt.on_running_tick(30_000, 20);
     let r1 = rt.rate().expect("rate after 30s");
     assert!((r1 - 1.0).abs() < 1e-6);
@@ -37,13 +35,11 @@ fn rate_tracker_requires_30s_window_and_computes_ewma_eta() {
     assert_eq!(None, rt.eta_secs(100, false));
     assert_eq!(None, rt.eta_secs(0, true));
 
-    // Next 30s window at t=60s with 60 items (2.0 items/s) -> EWMA = 0.3*2.0 + 0.7*1.0 = 1.3.
     rt.on_running_tick(60_000, 60);
     let r2 = rt.rate().expect("ewma rate");
     assert!((r2 - 1.3).abs() < 1e-6);
     assert_eq!(Some(77), rt.eta_secs(100, true));
 
-    // Pause discards open window without wiping learned rate.
     rt.on_running_tick(70_000, 5);
     rt.pause();
     assert!((rt.rate().unwrap() - 1.3).abs() < 1e-6);
@@ -76,7 +72,6 @@ fn map_gate_state_maps_paused_governance_and_laptop_deferral() {
     assert_eq!(Some("busy"), map_gate_state(false, &cpu, false, 0, false));
     assert_eq!(Some("busy"), map_gate_state(false, &gpu, false, 0, false));
 
-    // Laptop-mode image deferral only gates embed-image phase when user is not idle.
     assert_eq!(Some("battery"), map_gate_state(false, &ok, true, 1_000, true));
     assert_eq!(None, map_gate_state(false, &ok, true, 1_000, false));
     assert_eq!(
@@ -88,7 +83,7 @@ fn map_gate_state_maps_paused_governance_and_laptop_deferral() {
 
 #[derive(Default)]
 struct FakeStoreState {
-    ocr_rows: Vec<(StaleOcrRow, Option<String>)>, // (row, ocr_rev)
+    ocr_rows: Vec<(StaleOcrRow, Option<String>)>,
     keyframes: HashMap<String, ThumbData>,
     replaced: Vec<(i64, String, String, bool)>,
     marked: Vec<(i64, String)>,
@@ -334,14 +329,12 @@ fn runner_runs_ocr_then_embed_phase_and_clears_meta_on_finish() {
     runner.on_hello(&sample_hello(Some("rec_v2.onnx@1234567890ab"), Some(false)));
     let ct = CancelToken::none();
 
-    // First idle step refreshes offer counts.
     let _ = runner.step(&ct);
     let offer = runner.status().expect("offer status");
     assert!(!offer.active);
     assert_eq!(2, offer.offer_ocr);
     assert_eq!(2, offer.offer_embed);
 
-    // User accepts -> meta persisted.
     let started = runner.start_reindex().expect("start");
     assert!(started.active);
     assert_eq!(
@@ -349,8 +342,6 @@ fn runner_runs_ocr_then_embed_phase_and_clears_meta_on_finish() {
         store.get_meta(META_REINDEX_ACTIVE).unwrap()
     );
 
-    // Step 1: OCR batch processes rid 1 (replaces text with requeue=true since image_embedding=false)
-    // and marks rid 2 (missing keyframe).
     let _ = runner.step(&ct);
     {
         let st = store.st.lock().unwrap();
@@ -359,16 +350,13 @@ fn runner_runs_ocr_then_embed_phase_and_clears_meta_on_finish() {
         assert_eq!(vec![(2, "rec_v2.onnx@1234567890ab".into())], st.marked);
     }
 
-    // Step 2: OCR batch empty -> transitions to embed phase.
     let _ = runner.step(&ct);
     assert_eq!(Some("embed".to_string()), runner.status().unwrap().phase);
 
-    // Step 3: Embed phase calls queue_stale_vectors once and signals scheduler.
     let _ = runner.step(&ct);
     assert_eq!(1, store.st.lock().unwrap().queued_calls);
     assert!(queue_signals.load(Ordering::Acquire) >= 1);
 
-    // Drain simulated embeddings to 0 -> runner finishes and clears meta.
     {
         let mut st = store.st.lock().unwrap();
         st.pending_jobs = 0;
@@ -439,7 +427,6 @@ fn persisted_reindex_waits_for_hello_before_deciding_ocr_phase() {
     );
     let ct = CancelToken::none();
 
-    // Before worker hello arrives, step() must NOT clear META_REINDEX_ACTIVE or finish.
     let wait = runner.step(&ct);
     assert_eq!(Duration::from_secs(5), wait);
     assert_eq!(
@@ -448,7 +435,6 @@ fn persisted_reindex_waits_for_hello_before_deciding_ocr_phase() {
     );
     assert_eq!(None, runner.status());
 
-    // Once hello arrives with ocrModel, the next step resumes the OCR phase.
     runner.on_hello(&sample_hello(Some("rec_v2.onnx@1234567890ab"), None));
     let _ = runner.step(&ct);
     let st = runner.status().expect("resumed status");
@@ -573,7 +559,6 @@ fn reindex_ocr_on_lite_requeues_embeddings() {
         }),
         Arc::new(|| {}),
     );
-    // Worker hello on Lite sends image_embedding: None (which becomes st.image_embedding = true).
     runner.on_hello(&sample_hello(Some("rec_v2.onnx@1234567890ab"), None));
     let _ = runner.start_reindex().expect("start");
     let _ = runner.step(&CancelToken::none());
@@ -599,7 +584,6 @@ fn reindex_allowed_truth_table() {
         assert!(!reindex_allowed(&s, false));
         assert!(!reindex_allowed(&s, true));
     });
-    // developer.mode without the machine flag is not active: release builds keep reindexing.
     br_contracts::developer::with_machine_flag_override(false, || {
         assert!(!reindex_allowed(&s, false));
         assert!(reindex_allowed(&s, true));
@@ -652,17 +636,14 @@ fn reindex_blocked_and_pauses_while_fake_inference_is_active() {
     );
     runner.on_hello(&sample_hello(Some("rec_v2.onnx@1234567890ab"), Some(true)));
 
-    // Starting while fake inference is on is rejected.
     settings.lock().unwrap().inference.fake = true;
     assert!(runner.start_reindex().is_err());
     assert!(runner.status().is_none());
 
-    // Turn fake inference off: starting succeeds.
     settings.lock().unwrap().inference.fake = false;
     let started = runner.start_reindex().expect("start when fake is off");
     assert!(started.active);
 
-    // Turning fake inference on while active pauses the runner without touching the store.
     settings.lock().unwrap().inference.fake = true;
     let wait = runner.step(&CancelToken::none());
     assert_eq!(Duration::from_secs(5), wait);
@@ -673,14 +654,11 @@ fn reindex_blocked_and_pauses_while_fake_inference_is_active() {
     assert!(store.st.lock().unwrap().replaced.is_empty());
     assert_eq!(0, store.st.lock().unwrap().queued_calls);
 
-    // Turning fake inference back off allows the paused runner to proceed.
     settings.lock().unwrap().inference.fake = false;
     let _ = runner.step(&CancelToken::none());
     assert_eq!(1, store.st.lock().unwrap().replaced.len());
 }
 
-// 0.4.6 P2: reindex OCR is backlog work: it waits while a keyframe waits for the worker and
-// reads in the Backlog lane.
 #[test]
 fn reindex_ocr_pauses_while_keyframe_waits() {
     use br_agent::worker::WorkerLane;

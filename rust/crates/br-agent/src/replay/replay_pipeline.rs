@@ -70,8 +70,6 @@ pub struct ReplayPipeline {
     enc_dev: Arc<GpuDevice>,
     mirror: ID3D11Texture2D,
     pool: Option<[ID3D11Texture2D; 4]>,
-    /// 0.4.5: set when every monitor and the encoder share one device; compositing then stays on
-    /// the GPU (no per-frame readback).
     gpu: Option<GpuComposite>,
     slots: Vec<Slot>,
     pool_index: isize,
@@ -397,13 +395,10 @@ impl ReplayPipeline {
         &self.enc_dev
     }
 
-    /// Whether compositing runs on the GPU (diagnostics).
     pub fn gpu_compositing(&self) -> bool {
         self.gpu.is_some()
     }
 
-    /// 0.4.5: the GPU path needs an encoder that takes a GPU texture (not one that copies its
-    /// input through system memory) and every captured monitor on the encoder's own device.
     pub fn gpu_path_possible(
         encoder_takes_texture: bool,
         enc_dev: &Arc<GpuDevice>,
@@ -412,7 +407,6 @@ impl ReplayPipeline {
         encoder_takes_texture && source_devices.all(|d| Arc::ptr_eq(&d, enc_dev))
     }
 
-    /// Privacy masks of `slot` in canvas coordinates.
     fn slot_masks(slot: &Slot, desktop_masks: &[Rect]) -> Vec<Rect> {
         let src_left = slot.source.info().left;
         let src_top = slot.source.info().top;
@@ -440,8 +434,6 @@ impl ReplayPipeline {
         out
     }
 
-    /// 0.4.5 GPU path of [`Self::tick`]: scaled monitor regions and masks are copied into the
-    /// canvas on the GPU; the frame handed to the encoder is a copy of the canvas plus pointer.
     fn tick_gpu(&mut self, pts_100ns: i64, desktop_masks: &[Rect], force_all: bool) {
         let t0 = qpc();
         let cursor = CursorProbe::current();
@@ -485,7 +477,6 @@ impl ReplayPipeline {
                         canvas_changed = true;
                     }
                 }
-                // Masks go on after the content they cover, in the same tick.
                 if (wrote || mask_changed) && !slot.masks.is_empty() {
                     for &m in &slot.masks {
                         gpu.fill_black(m);
@@ -561,7 +552,6 @@ impl ReplayPipeline {
             return;
         }
 
-        // The bench's synthetic motion paints on the CPU canvas.
         if self.gpu.is_some() && !self.synthetic_motion.load(Ordering::Acquire) {
             self.tick_gpu(pts_100ns, desktop_masks, force_all);
             return;
@@ -625,16 +615,11 @@ impl ReplayPipeline {
                 && let Some(src_dev) = slot.source.device()
             {
                 let dest_h = slot.dest.height() as usize;
-                // Map the encoder mirror before taking the source gate: on a
-                // single-GPU PC src_dev and enc_dev are the same Arc and the
-                // gate is not re-entrant (sweep 8 S1-1).
                 ensure_mirror_mapped(&mut mirror_mapped, &mut mirror_ptr, &mut mirror_pitch);
                 let _g = src_dev.gate.lock().unwrap_or_else(|e| e.into_inner());
                 let staging = &slot.stagings[slot.pending as usize];
                 if let Ok(st_res) = staging.cast::<ID3D11Resource>() {
                     let mut sm = D3D11_MAPPED_SUBRESOURCE::default();
-                    // 0.4.5: do not wait for the source GPU (it may be busy with a game); a copy
-                    // still in flight is taken on the next tick.
                     let map = unsafe {
                         src_dev.context.Map(
                             &st_res,
@@ -803,8 +788,6 @@ impl ReplayPipeline {
                         unsafe {
                             src_dev.context.CopyResource(&st_res, &out_res);
                         }
-                        // A copy not yet read back is replaced by this newer full copy; keep
-                        // its area too.
                         slot.pending_rect = if slot.pending >= 0 {
                             Rect::new(
                                 slot.pending_rect.left.min(rect.left),

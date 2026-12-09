@@ -7,7 +7,6 @@ use std::ops::{Deref, DerefMut};
 
 use zeroize::Zeroize;
 
-/// Zeroizes its inner value on drop, including on early `?` returns and error paths.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ZeroOnDrop<T: Zeroize>(pub T);
 
@@ -64,7 +63,6 @@ mod tests {
 
     #[test]
     fn frame_read_payload_is_zero_on_drop_e2() {
-        // Compile-time check that FrameRead::Frame carries ZeroOnDrop<Vec<u8>> for header & payload.
         let ctor: fn(ZeroOnDrop<Vec<u8>>, ZeroOnDrop<Vec<u8>>) -> FrameRead = FrameRead::Frame;
         let frame = ctor(
             ZeroOnDrop::new(b"{}".to_vec()),

@@ -2,10 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! Install-folder integrity checking and update manifest signing/verification (R8/R9/R10, stages I7/K2).
-//!
-//! When built with `BR_TRUST_ROOT` pointing at a folder containing `trust-1.json` and
-//! `trust-1.sig.json`, both files are embedded at compile time and `cfg(br_release)` is set.
-//! Without it (dev and test builds), [`check_install`] returns [`CheckOutcome::Skipped`].
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -30,31 +26,16 @@ use windows::Win32::System::SystemInformation::GetSystemTime;
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::PCWSTR;
 
-/// Signed manifest filename at the install root.
 pub const INTEGRITY_JSON: &str = "integrity.json";
-/// JSON signature envelope (`SigFile`) over `integrity.json`.
 pub const INTEGRITY_SIG_JSON: &str = "integrity.sig.json";
-/// Installer marker file allowed at the install root without being listed.
 pub const INSTALL_MARKER: &str = ".install";
-/// Signed update manifest filename (R8).
 pub const UPDATE_JSON: &str = "update.json";
-/// JSON signature envelope (`SigFile`) over `update.json`.
 pub const UPDATE_SIG_JSON: &str = "update.sig.json";
-/// 0.4.5: hybrid (P-256 + ML-DSA-65) signature over `update.json`, a separate release asset
-/// because 0.4.4 and older reject unknown fields in `update.sig.json`.
 pub const UPDATE_PQ_SIG_JSON: &str = "update.pq.sig.json";
-/// Current manifest format version.
 pub const MANIFEST_FORMAT: u32 = 1;
-/// Process exit code used by [`enforce_or_exit`] when an integrity check fails.
 pub const INTEGRITY_EXIT_CODE: i32 = 86;
-/// Process exit code used by [`enforce_or_exit`] when the check could not read a file (sharing
-/// violation while an antivirus scans it, a read failing mid-update): not proof of damage, so a
-/// supervisor retries instead of latching (sweep 9 review 1).
 pub const INTEGRITY_IO_EXIT_CODE: i32 = 87;
 
-/// Exit code [`enforce_or_exit`] uses for `err`: [`INTEGRITY_IO_EXIT_CODE`] for an I/O error,
-/// [`INTEGRITY_EXIT_CODE`] for a real mismatch (missing, changed, unlisted, bad signature or
-/// manifest).
 pub fn exit_code_for(err: &IntegrityError) -> i32 {
     match err {
         IntegrityError::Io { .. } => INTEGRITY_IO_EXIT_CODE,
@@ -78,7 +59,6 @@ static STARTUP_REVOKED_KEY: AtomicBool = AtomicBool::new(false);
 static STARTUP_DEV_MODE_BYPASSED: AtomicBool = AtomicBool::new(false);
 static STARTUP_SIGNED_BY: Mutex<Option<String>> = Mutex::new(None);
 
-/// Embedded version-1 trust root bytes (`trust-1.json` and `trust-1.sig.json`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustRoot {
     pub trust_bytes: Vec<u8>,
@@ -86,7 +66,6 @@ pub struct TrustRoot {
 }
 
 impl TrustRoot {
-    /// Creates a [`TrustRoot`] from raw `trust-1.json` and `trust-1.sig.json` bytes.
     pub fn new(trust_bytes: Vec<u8>, sig_bytes: Vec<u8>) -> Self {
         Self {
             trust_bytes,
@@ -94,7 +73,6 @@ impl TrustRoot {
         }
     }
 
-    /// Reads `trust-1.json` and `trust-1.sig.json` from `dir`.
     pub fn from_dir(dir: &Path) -> Result<Self, IntegrityError> {
         let trust_bytes = read_required_file(&dir.join("trust-1.json"), "trust-1.json")?;
         let sig_bytes = read_required_file(&dir.join("trust-1.sig.json"), "trust-1.sig.json")?;
@@ -104,15 +82,12 @@ impl TrustRoot {
         })
     }
 
-    /// 0.4.5: true when this root is a hybrid (format 2) trust file: the build then follows the
-    /// `trust-pq-N` chain and reads `update.pq.sig.json`.
     pub fn is_pq(&self) -> bool {
         TrustFile::from_bytes(&self.trust_bytes)
             .map(|t| t.format == br_trust::TRUST_FORMAT_PQ)
             .unwrap_or(false)
     }
 
-    /// Folder of the stored trust chain that belongs to this root.
     pub fn local_trust_dir(&self, home: &Path) -> PathBuf {
         if self.is_pq() {
             DataPaths::trust_pq_dir(home)
@@ -121,17 +96,14 @@ impl TrustRoot {
         }
     }
 
-    /// File name stem of this root's chain among the `trust` release assets.
     pub fn remote_trust_stem(&self) -> &'static str {
         if self.is_pq() { "trust-pq" } else { "trust" }
     }
 
-    /// Release asset holding the `update.json` signature this root checks.
     pub fn update_sig_asset(&self) -> &'static str {
         if self.is_pq() { UPDATE_PQ_SIG_JSON } else { UPDATE_SIG_JSON }
     }
 
-    /// Verifies the embedded version-1 trust document alone at `now`.
     pub fn verify_v1(&self, now: SystemTime) -> Result<VerifiedTrust, IntegrityError> {
         let v1_sig = SigFile::from_bytes(&self.sig_bytes).map_err(|e| {
             IntegrityError::BadSignature(format!("trust-1.sig.json invalid: {e}"))
@@ -141,35 +113,26 @@ impl TrustRoot {
     }
 }
 
-/// Returns the compile-time embedded `(trust-1.json, trust-1.sig.json)` bytes, or `None` in
-/// dev/test builds.
 pub fn embedded_trust_root_bytes() -> Option<(&'static [u8], &'static [u8])> {
     EMBEDDED_TRUST_ROOT
 }
 
-/// Returns the compile-time embedded version-1 [`TrustRoot`], or `None` in dev/test builds.
 pub fn embedded_trust_root() -> Option<TrustRoot> {
     EMBEDDED_TRUST_ROOT.map(|(t, s)| TrustRoot::new(t.to_vec(), s.to_vec()))
 }
 
-/// True in release builds (compiled with `BR_TRUST_ROOT` embedded).
 pub fn is_release_build() -> bool {
     EMBEDDED_TRUST_ROOT.is_some()
 }
 
-/// True when [`enforce_or_exit`] verified the install with a release key that has been revoked.
 pub fn startup_key_revoked() -> bool {
     STARTUP_REVOKED_KEY.load(AtomicOrdering::Acquire)
 }
 
-/// True when [`enforce_or_exit`] saw an integrity failure that was not enforced because Developer
-/// Mode was on.
 pub fn startup_dev_mode_bypassed() -> bool {
     STARTUP_DEV_MODE_BYPASSED.load(AtomicOrdering::Acquire)
 }
 
-/// Owner of the release key that signed the installed `integrity.sig.json`, set by
-/// [`enforce_or_exit`].
 pub fn startup_signed_by() -> Option<String> {
     STARTUP_SIGNED_BY
         .lock()
@@ -177,7 +140,6 @@ pub fn startup_signed_by() -> Option<String> {
         .clone()
 }
 
-/// Parses a trust document filename (`trust-<N>.json`, `N >= 1`, canonical decimal).
 pub fn parse_trust_filename(name: &str) -> Option<u64> {
     let lower = name.to_ascii_lowercase();
     let rest = lower.strip_prefix("trust-")?.strip_suffix(".json")?;
@@ -192,7 +154,6 @@ pub fn parse_trust_filename(name: &str) -> Option<u64> {
     }
 }
 
-/// Parses a trust signature filename (`trust-<N>.sig.json`, `N >= 1`, canonical decimal).
 pub fn parse_trust_sig_filename(name: &str) -> Option<u64> {
     let lower = name.to_ascii_lowercase();
     let rest = lower.strip_prefix("trust-")?.strip_suffix(".sig.json")?;
@@ -207,12 +168,10 @@ pub fn parse_trust_sig_filename(name: &str) -> Option<u64> {
     }
 }
 
-/// True when `name` is a root-level trust chain file (`trust-N.json` or `trust-N.sig.json`).
 pub fn is_trust_file_name(name: &str) -> bool {
     parse_trust_filename(name).is_some() || parse_trust_sig_filename(name).is_some()
 }
 
-/// One file entry inside [`IntegrityManifest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManifestFile {
@@ -221,7 +180,6 @@ pub struct ManifestFile {
     pub sha256: String,
 }
 
-/// Install-root integrity manifest (`integrity.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntegrityManifest {
@@ -230,7 +188,6 @@ pub struct IntegrityManifest {
     pub files: Vec<ManifestFile>,
 }
 
-/// Signed release update manifest (`update.json`, R8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateManifest {
@@ -241,7 +198,6 @@ pub struct UpdateManifest {
     pub sha256: String,
 }
 
-/// Error returned by manifest parsing, signature verification, or directory checks.
 #[derive(Debug, thiserror::Error)]
 pub enum IntegrityError {
     #[error("missing file: {0}")]
@@ -268,7 +224,6 @@ pub enum IntegrityError {
 }
 
 impl IntegrityError {
-    /// Returns the relative path or artifact name to report in user-facing messages.
     pub fn offending_path(&self) -> &str {
         match self {
             Self::Missing(p) | Self::Changed(p) | Self::Unlisted(p) => p,
@@ -278,26 +233,18 @@ impl IntegrityError {
         }
     }
 
-    /// True when the failure is a revoked signing key; Developer Mode never relaxes revocation.
     pub fn is_revoked_key(&self) -> bool {
         matches!(self, Self::BadSignature(msg) if msg.contains(&TrustError::RevokedKey.to_string()))
     }
 }
 
-/// Decision returned by [`enforce_decision`] for an integrity check outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnforceAction {
-    /// Check passed or skipped; continue normally.
     Allow,
-    /// Check failed, but Developer Mode is on and the error is not a revoked signing key:
-    /// log with `"dev mode: not enforced"` and continue.
     AllowDevModeNotEnforced,
-    /// Check failed and must stop the process with the given exit code.
     Exit(i32),
 }
 
-/// Pure decision function for [`enforce_or_exit`]: Developer Mode relaxes file/manifest failures
-/// (returning [`EnforceAction::AllowDevModeNotEnforced`]), but never relaxes a revoked signing key.
 pub fn enforce_decision(outcome: &CheckOutcome, dev_mode: bool) -> EnforceAction {
     match outcome {
         CheckOutcome::Skipped | CheckOutcome::Ok(_) => EnforceAction::Allow,
@@ -311,18 +258,13 @@ pub fn enforce_decision(outcome: &CheckOutcome, dev_mode: bool) -> EnforceAction
     }
 }
 
-/// Outcome of [`check_install`] / [`check_install_in`].
 #[derive(Debug)]
 pub enum CheckOutcome {
-    /// Compiled without `BR_TRUST_ROOT` (dev and test builds).
     Skipped,
-    /// Release check passed; `signed_by.revoked_warning` is true when signed by a revoked key.
     Ok(SignedBy),
-    /// Release check failed.
     Failed(IntegrityError),
 }
 
-/// How [`enforce_or_exit`] notifies the user before exiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramKind {
     Gui,
@@ -330,14 +272,12 @@ pub enum ProgramKind {
 }
 
 impl IntegrityManifest {
-    /// Parses and strictly validates `integrity.json` bytes (UTF-8, no BOM).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, IntegrityError> {
         let manifest: Self = parse_manifest_json(bytes, "manifest must not have a UTF-8 BOM")?;
         manifest.validate()?;
         Ok(manifest)
     }
 
-    /// Validates all invariants on the manifest.
     pub fn validate(&self) -> Result<(), IntegrityError> {
         validate_header(self.format, &self.version)?;
         let mut prev_path: Option<&str> = None;
@@ -377,7 +317,6 @@ impl IntegrityManifest {
         Ok(())
     }
 
-    /// Serializes the manifest deterministically as compact UTF-8 JSON (no BOM, trailing LF).
     pub fn to_bytes(&self) -> Result<Vec<u8>, IntegrityError> {
         self.validate()?;
         manifest_json_bytes(self)
@@ -385,7 +324,6 @@ impl IntegrityManifest {
 }
 
 impl UpdateManifest {
-    /// Parses and strictly validates `update.json` bytes (UTF-8, no BOM).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, IntegrityError> {
         let manifest: Self =
             parse_manifest_json(bytes, "update manifest must not have a UTF-8 BOM")?;
@@ -393,7 +331,6 @@ impl UpdateManifest {
         Ok(manifest)
     }
 
-    /// Validates all invariants on the update manifest.
     pub fn validate(&self) -> Result<(), IntegrityError> {
         validate_header(self.format, &self.version)?;
         validate_single_filename(&self.installer)?;
@@ -410,13 +347,11 @@ impl UpdateManifest {
         Ok(())
     }
 
-    /// Serializes the update manifest deterministically as compact UTF-8 JSON (no BOM, trailing LF).
     pub fn to_bytes(&self) -> Result<Vec<u8>, IntegrityError> {
         self.validate()?;
         manifest_json_bytes(self)
     }
 
-    /// Builds an [`UpdateManifest`] by hashing `installer_path` on disk.
     pub fn from_installer(installer_path: &Path, version: &str) -> Result<Self, IntegrityError> {
         let name = installer_path
             .file_name()
@@ -446,12 +381,6 @@ impl UpdateManifest {
     }
 }
 
-/// Loads and verifies the trust chain anchored at `v1` plus any stored `trust-2..N.json` and
-/// `.sig.json` files in `extra_dir`.
-///
-/// If the stored chain in `extra_dir` fails verification (missing signature, tampered file, bad
-/// signature, or version gap), `on_stored_error` is called with the failing version and reason
-/// (never key bytes), the stored chain is ignored, and the verified `v1` trust is returned.
 pub fn load_trust_from_dir(
     v1: &TrustRoot,
     extra_dir: Option<&Path>,
@@ -474,8 +403,6 @@ pub fn load_trust_from_dir(
     Ok(br_trust::newer_of(stored, embedded))
 }
 
-/// Strictly loads and verifies all `trust-1..N.json` + `.sig.json` files in `dir`.
-/// Any missing file, invalid signature, or version gap returns an error.
 pub fn load_trust_dir(dir: &Path, now: SystemTime) -> Result<VerifiedTrust, IntegrityError> {
     let v1 = TrustRoot::from_dir(dir)?;
     let v1_sig = SigFile::from_bytes(&v1.sig_bytes)
@@ -501,8 +428,6 @@ pub fn load_trust_dir(dir: &Path, now: SystemTime) -> Result<VerifiedTrust, Inte
         .map_err(|e| IntegrityError::BadSignature(format!("trust chain invalid: {e}")))
 }
 
-/// Loads the effective startup trust from `v1` and `<home>\cache\updates\trust\`, logging any
-/// ignored stored trust error to `<home>\logs\integrity.log`.
 pub fn load_startup_trust(
     v1: &TrustRoot,
     home: &Path,
@@ -514,8 +439,6 @@ pub fn load_startup_trust(
     })
 }
 
-/// Loads the effective startup trust from `v1`, `<home>\cache\updates\trust\`, and any trust
-/// chain shipped in `install_dir`, choosing the newest verified version.
 pub fn load_startup_trust_with_root(
     v1: &TrustRoot,
     home: &Path,
@@ -529,7 +452,6 @@ pub fn load_startup_trust_with_root(
     Ok(br_trust::newer_of(Some(from_home), from_install))
 }
 
-/// Loads startup trust using the compile-time embedded v1 root, returning `Ok(None)` in dev builds.
 pub fn load_embedded_startup_trust(home: &Path) -> Result<Option<VerifiedTrust>, IntegrityError> {
     let Some(v1) = embedded_trust_root() else {
         return Ok(None);
@@ -557,8 +479,6 @@ fn load_extra_chain(
     }
     versions.sort_by_key(|(v, _)| *v);
 
-    // Sweep 10 M18: keep the longest verified prefix. One junk, unreadable or out-of-sequence
-    // file stops the walk there; the versions that verified before it are still used.
     let mut loaded: Vec<(u64, Vec<u8>, SigFile)> = Vec::with_capacity(versions.len());
     let mut prev = v1_trust.clone();
     for (ver, path) in &versions {
@@ -631,8 +551,6 @@ fn collect_trust_versions(dir: &Path, min_ver: u64) -> Result<Vec<(u64, PathBuf)
     Ok(out)
 }
 
-/// Signs `manifest_bytes` with a PKCS#8 P-256 private key PEM, returning canonical `SigFile` JSON
-/// bytes (`integrity.sig.json` / `update.sig.json`).
 pub fn sign_manifest(
     manifest_bytes: &[u8],
     private_key_pem: &str,
@@ -645,7 +563,6 @@ pub fn sign_manifest(
         .map_err(|e| IntegrityError::BadSignature(e.to_string()))
 }
 
-/// Verifies a JSON [`SigFile`] over `manifest_bytes` against `trust` for `purpose`.
 pub fn verify_manifest_signature(
     manifest_bytes: &[u8],
     sig_bytes: &[u8],
@@ -659,7 +576,6 @@ pub fn verify_manifest_signature(
         .map_err(|e| IntegrityError::BadSignature(e.to_string()))
 }
 
-/// Signs an [`UpdateManifest`], returning `(update.json bytes, update.sig.json bytes)`.
 pub fn sign_update_manifest(
     manifest: &UpdateManifest,
     private_key_pem: &str,
@@ -669,8 +585,6 @@ pub fn sign_update_manifest(
     Ok((bytes, sig))
 }
 
-/// Verifies `update.sig.json` over `update.json` for `channel` (`"dev"` or `"stable"`) under
-/// `trust`, then parses and validates the [`UpdateManifest`].
 pub fn verify_update_manifest(
     manifest_bytes: &[u8],
     sig_bytes: &[u8],
@@ -689,8 +603,6 @@ pub fn verify_update_manifest(
     Ok((manifest, signed_by))
 }
 
-/// Walks `root`, hashing every file except `integrity.json`, `integrity.sig.json`, `.install`,
-/// and root-level `trust-N.json` / `trust-N.sig.json`.
 pub fn build_manifest(root: &Path, version: &str) -> Result<IntegrityManifest, IntegrityError> {
     let mut rel_paths = Vec::new();
     collect_files(root, "", &mut rel_paths)?;
@@ -721,8 +633,6 @@ pub fn build_manifest(root: &Path, version: &str) -> Result<IntegrityManifest, I
     Ok(manifest)
 }
 
-/// Verifies `integrity.sig.json`, `integrity.json`, every listed file's size and SHA-256, and
-/// that no unlisted files exist.
 pub fn check_dir(
     root: &Path,
     trust: &VerifiedTrust,
@@ -731,8 +641,6 @@ pub fn check_dir(
     check_dir_with_exempt(root, trust, purpose, &[])
 }
 
-/// Same as [`check_dir`], except relative paths in `allow_missing` are permitted to be absent.
-/// If an exempt path is present on disk, its size and SHA-256 are still verified.
 pub fn check_dir_with_exempt(
     root: &Path,
     trust: &VerifiedTrust,
@@ -747,7 +655,6 @@ pub fn check_dir_with_exempt(
             .any(|ex| ex.eq_ignore_ascii_case(path))
     };
 
-    // Pass 1: check existence and size of every listed file first so missing/resized files fail fast.
     let mut present_indices = Vec::with_capacity(manifest.files.len());
     for (idx, entry) in manifest.files.iter().enumerate() {
         let full = root.join(&entry.path);
@@ -772,7 +679,6 @@ pub fn check_dir_with_exempt(
         }
     }
 
-    // Pass 2: streamed SHA-256 check (1 MiB buffer) of every present listed file.
     let mut buf = vec![0u8; HASH_BUF_LEN];
     for idx in present_indices {
         let entry = &manifest.files[idx];
@@ -783,7 +689,6 @@ pub fn check_dir_with_exempt(
         }
     }
 
-    // Pass 3: walk the install root and reject any unlisted file.
     let listed: HashSet<String> = manifest
         .files
         .iter()
@@ -794,8 +699,6 @@ pub fn check_dir_with_exempt(
     Ok(signed_by)
 }
 
-/// Verifies `integrity.sig.json` / `integrity.json` in `root` and checks the size and SHA-256 of
-/// one listed file.
 pub fn check_single_file(
     root: &Path,
     trust: &VerifiedTrust,
@@ -808,9 +711,6 @@ pub fn check_single_file(
     Ok(signed_by)
 }
 
-/// Sweep 9 F4: verifies the signed manifest in `root` and that `copy` (a file outside `root`,
-/// such as the MCP relay `<home>\app\bin\betterrecall-mcp.exe`) has the size and SHA-256 that
-/// the manifest lists for `rel_path`.
 pub fn check_copy_of(
     root: &Path,
     trust: &VerifiedTrust,
@@ -824,8 +724,6 @@ pub fn check_copy_of(
     Ok(signed_by)
 }
 
-/// Verifies `integrity.sig.json` over `integrity.json` in `root` for [`Purpose::Startup`]
-/// without re-hashing the directory, returning signer metadata (owner and revoked flag).
 pub fn read_install_signer(
     root: &Path,
     trust: &VerifiedTrust,
@@ -834,9 +732,6 @@ pub fn read_install_signer(
     Ok(signed_by)
 }
 
-/// Testable core of [`check_install`]: checks `root` using `v1` merged with stored trust under
-/// `home\cache\updates\trust` (and any trust chain in `root`), or returns [`CheckOutcome::Skipped`]
-/// when `v1` is `None`.
 pub fn check_install_in(
     root: &Path,
     home: &Path,
@@ -856,46 +751,33 @@ pub fn check_install_in(
     }
 }
 
-/// Checks `root` using the compile-time embedded trust root + stored trust, or returns
-/// [`CheckOutcome::Skipped`] in dev/test builds.
 pub fn check_install(root: &Path) -> CheckOutcome {
     let v1 = embedded_trust_root();
     check_install_in(root, &DataPaths::home(), v1.as_ref(), SystemTime::now())
 }
 
-/// Appends one failure line to `<home>\logs\integrity.log` (ignoring log I/O errors).
 pub fn log_failure(root: &Path, kind: ProgramKind, err: &IntegrityError) {
     let home = DataPaths::home();
     log_failure_in(&home, root, kind, err);
 }
 
-/// Appends one failure line to `home\logs\integrity.log` (ignoring log I/O errors).
 pub fn log_failure_in(home: &Path, root: &Path, kind: ProgramKind, err: &IntegrityError) {
     append_integrity_log(home, root, kind, err, false);
 }
 
-/// Appends one failure line to `<home>\logs\integrity.log` with the `"dev mode: not enforced"`
-/// marker (ignoring log I/O errors).
 pub fn log_failure_dev_mode(root: &Path, kind: ProgramKind, err: &IntegrityError) {
     let home = DataPaths::home();
     log_failure_dev_mode_in(&home, root, kind, err);
 }
 
-/// Appends one failure line to `home\logs\integrity.log` with the `"dev mode: not enforced"`
-/// marker (ignoring log I/O errors).
 pub fn log_failure_dev_mode_in(home: &Path, root: &Path, kind: ProgramKind, err: &IntegrityError) {
     append_integrity_log(home, root, kind, err, true);
 }
 
-/// Appends one line to `home\logs\integrity.log` when a known driver dump is removed (ignoring
-/// log I/O errors).
 pub fn log_driver_dump_removed_in(home: &Path, root: &Path, path: &Path) {
     append_driver_dump_removed_log(home, root, path);
 }
 
-/// Removes known GPU driver dump files (`kernel.errors.txt`, case-insensitive) anywhere under
-/// `root`, returning the removed file paths. Never touches any other unlisted file or follows
-/// symlinks.
 pub fn remove_known_driver_dumps(root: &Path) -> Vec<PathBuf> {
     let mut removed = Vec::new();
     remove_known_driver_dumps_in(root, &mut removed);
@@ -932,9 +814,6 @@ fn is_known_driver_dump(name: &str) -> bool {
     name.eq_ignore_ascii_case("kernel.errors.txt")
 }
 
-/// Testable core of [`enforce_or_exit`] without process exit or UI dialog: reads `developer.mode`
-/// leniently from `home\settings.json`, logs failures to `home\logs\integrity.log`, and returns the
-/// [`EnforceAction`].
 pub fn enforce_outcome_in(
     home: &Path,
     root: &Path,
@@ -973,15 +852,6 @@ pub fn enforce_outcome_in(
     }
 }
 
-/// Enforces install integrity at program start.
-///
-/// In dev/test builds (no `BR_TRUST_ROOT`), returns immediately. If signed by a revoked release
-/// key, records [`startup_key_revoked`] = true, logs a warning, and allows startup. When Developer
-/// Mode is on in `<home>\settings.json`, a non-revocation failure logs with `"dev mode: not
-/// enforced"`, records [`startup_dev_mode_bypassed`] = true, and returns instead of exiting.
-/// On any other failure in a release build: appends one line to `<home>\logs\integrity.log`
-/// (ignoring log errors), shows one `MessageBoxW` for [`ProgramKind::Gui`] or writes to stderr
-/// for [`ProgramKind::Headless`], and exits with code 86 (or 87 on I/O error).
 pub fn enforce_or_exit(root: &Path, kind: ProgramKind) {
     let home = DataPaths::home();
     let removed = remove_known_driver_dumps(root);
@@ -1002,7 +872,6 @@ pub fn enforce_or_exit(root: &Path, kind: ProgramKind) {
     }
 }
 
-/// The user-facing text every program shows when the install check fails.
 pub fn failure_message(err: &IntegrityError) -> String {
     format!(
         "BetterRecall's files were changed or are damaged ({}). Reinstall BetterRecall.",
@@ -1010,18 +879,14 @@ pub fn failure_message(err: &IntegrityError) -> String {
     )
 }
 
-/// Same text as [`failure_message`] when only the program that refused is known (sweep 9 F2:
-/// the agent learns from the worker's exit code 86, not from the error itself).
 pub fn failure_message_for(rel_path: &str) -> String {
     format!("BetterRecall's files were changed or are damaged ({rel_path}). Reinstall BetterRecall.")
 }
 
-/// Shows the integrity error box (`MB_OK | MB_ICONERROR`, title "BetterRecall"); blocks until closed.
 pub fn show_failure_dialog(msg: &str) {
     show_error_dialog(msg);
 }
 
-/// Parses manifest JSON: no UTF-8 BOM (`bom_msg` names which manifest), valid UTF-8, valid JSON.
 fn parse_manifest_json<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
     bom_msg: &str,
@@ -1035,7 +900,6 @@ fn parse_manifest_json<T: serde::de::DeserializeOwned>(
         .map_err(|e| IntegrityError::BadManifest(format!("invalid JSON: {e}")))
 }
 
-/// Compact UTF-8 JSON with a trailing LF.
 fn manifest_json_bytes<T: serde::Serialize>(manifest: &T) -> Result<Vec<u8>, IntegrityError> {
     let mut bytes = serde_json::to_vec(manifest)
         .map_err(|e| IntegrityError::BadManifest(format!("serialize failed: {e}")))?;
@@ -1043,7 +907,6 @@ fn manifest_json_bytes<T: serde::Serialize>(manifest: &T) -> Result<Vec<u8>, Int
     Ok(bytes)
 }
 
-/// Format and version checks shared by both manifests.
 fn validate_header(format: u32, version: &str) -> Result<(), IntegrityError> {
     if format != MANIFEST_FORMAT {
         return Err(IntegrityError::BadManifest(format!(
@@ -1058,7 +921,6 @@ fn validate_header(format: u32, version: &str) -> Result<(), IntegrityError> {
     Ok(())
 }
 
-/// The manifest entry for `rel_path` (case-insensitive), or `Unlisted`.
 fn find_entry<'a>(
     manifest: &'a IntegrityManifest,
     rel_path: &str,
@@ -1070,7 +932,6 @@ fn find_entry<'a>(
         .ok_or_else(|| IntegrityError::Unlisted(rel_path.to_string()))
 }
 
-/// Size and SHA-256 check of `path` against `entry`; every error names `label`.
 fn check_file_matches(path: &Path, label: &str, entry: &ManifestFile) -> Result<(), IntegrityError> {
     let meta = match fs::metadata(path) {
         Ok(m) => m,
@@ -1478,7 +1339,6 @@ mod dev_mode_tests {
         let root = home.join("install");
         fs::create_dir_all(&root).unwrap();
 
-        // Without developer.mode: exits (regardless of machine flag).
         fs::write(DataPaths::settings_file(&home), r#"{"developer":{"mode":false}}"#).unwrap();
         let (action_off, _) = br_contracts::developer::with_machine_flag_override(false, || {
             enforce_outcome_in(
@@ -1500,7 +1360,6 @@ mod dev_mode_tests {
         });
         assert_eq!(action_flag_only, EnforceAction::Exit(INTEGRITY_EXIT_CODE));
 
-        // With developer.mode = true but machine flag absent: still exits (normal enforcement).
         fs::write(DataPaths::settings_file(&home), r#"{"developer":{"mode":true}}"#).unwrap();
         let (action_mode_only, _) =
             br_contracts::developer::with_machine_flag_override(false, || {
@@ -1513,7 +1372,6 @@ mod dev_mode_tests {
             });
         assert_eq!(action_mode_only, EnforceAction::Exit(INTEGRITY_EXIT_CODE));
 
-        // With developer.mode = true AND machine flag present: returns AllowDevModeNotEnforced and logs marker.
         let (action_on, _) = br_contracts::developer::with_machine_flag_override(true, || {
             enforce_outcome_in(
                 &home,
@@ -1529,7 +1387,6 @@ mod dev_mode_tests {
             "expected dev mode marker in integrity.log, got: {log}"
         );
 
-        // Revoked key still exits even when Developer Mode is active.
         let (action_revoked, _) = br_contracts::developer::with_machine_flag_override(true, || {
             enforce_outcome_in(
                 &home,

@@ -11,7 +11,6 @@ use crate::models::image_pipeline::{ImagePipeline, RgbImage};
 use crate::models::manifest::{FilterThresholds, ModelManifest, NsfwFilterSpec};
 use crate::protocol::WorkerError;
 
-/// Result of scoring one frame with [`NsfwFilter`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FilterScore {
     pub nsfw: f64,
@@ -19,9 +18,6 @@ pub struct FilterScore {
     pub blocked: bool,
 }
 
-/// Celarvel NSFW Filter 1.0 (MobileNetV4 cell CNN): fits inside 1280x720 / 720x1280 without
-/// upscaling, pads bottom/right with zeros to 1280x736 / 736x1280, and checks the `frame` `[1,2]`
-/// output against precision-specific thresholds.
 pub struct NsfwFilter {
     sessions: HashMap<(i32, i32), Box<dyn IInferenceSession>>,
     backend: Arc<dyn IInferenceBackend>,
@@ -35,8 +31,6 @@ pub struct NsfwFilter {
 }
 
 impl NsfwFilter {
-    /// Loads the landscape shape of `precision` on `device`. Portrait shape compiles lazily on first
-    /// portrait image.
     pub fn new(
         backend: Arc<dyn IInferenceBackend>,
         device: DeviceInfo,
@@ -103,8 +97,6 @@ impl NsfwFilter {
         Ok(self.sessions.get(&(pad_w, pad_h)).expect("session inserted").as_ref())
     }
 
-    /// Fits `img` inside `(1280,720)` landscape or `(720,1280)` portrait without upscaling,
-    /// rescales to `[0, 1]`, and zero-pads bottom/right to `(1280,736)` / `(736,1280)`.
     pub fn input(img: &RgbImage, spec: &NsfwFilterSpec) -> (Vec<f32>, i32, i32) {
         let portrait = img.height > img.width;
         let (fw, fh) = if portrait {
@@ -155,7 +147,6 @@ impl NsfwFilter {
         (buf, pw, ph)
     }
 
-    /// Runs one zero landscape frame to verify finite outputs.
     pub fn warm_up(&mut self) -> Result<(), WorkerError> {
         let (pw, ph) = (self.spec.pad[0], self.spec.pad[1]);
         let zeros = vec![0.0f32; 3 * (pw as usize) * (ph as usize)];
@@ -169,7 +160,6 @@ impl NsfwFilter {
         Ok(())
     }
 
-    /// Scores `img` and applies `OR` blocking (`nsfw >= th.nsfw || (block_borderline && border >= th.border)`).
     pub fn score(&mut self, img: &RgbImage) -> Result<FilterScore, WorkerError> {
         let (buf, pw, ph) = Self::input(img, &self.spec);
         let (nsfw, border) = self.run_raw(buf, pw, ph)?;
@@ -255,10 +245,8 @@ mod tests {
         let (buf, pw, ph) = NsfwFilter::input(&img, &spec);
         assert_eq!((1280, 736), (pw, ph));
         assert_eq!(3 * 736 * 1280, buf.len());
-        // Rows 720..736 must be zero padded.
         let plane = 1280 * 736;
         assert!(buf[720 * 1280..plane].iter().all(|&v| v == 0.0));
-        // Top-left content is non-zero (~1.0).
         assert!((buf[0] - 1.0).abs() < 1e-3);
     }
 
@@ -273,7 +261,6 @@ mod tests {
         let (buf, pw, ph) = NsfwFilter::input(&img, &spec);
         assert_eq!((736, 1280), (pw, ph));
         assert_eq!(3 * 736 * 1280, buf.len());
-        // Columns 720..736 must be zero padded on every row.
         for y in 0..1280 {
             let row = y * 736;
             assert!(buf[row + 720..row + 736].iter().all(|&v| v == 0.0));
@@ -307,7 +294,6 @@ mod tests {
         };
         let (buf, pw, ph) = NsfwFilter::input(&img, &spec);
         assert_eq!((1280, 736), (pw, ph));
-        // Scale 720/800 = 0.9 -> 1152 x 720 inside 1280 x 736.
         assert!((buf[1151] - 1.0).abs() < 1e-3);
         assert_eq!(0.0, buf[1152]);
         assert!((buf[719 * 1280] - 1.0).abs() < 1e-3);

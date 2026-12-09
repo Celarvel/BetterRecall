@@ -2,28 +2,22 @@
 // Copyright (c) BetterRecall contributors
 
 //! MCP tool catalog (plan 0.4.2 item 7.3): every tool with its group, default switch and approval
-//! rule. Shared by the agent (gate), the MCP server (`tools/list`) and the UI (Tools expander).
+//! rule.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::json::utc_timestamp;
 
-/// When a tool call needs the user's approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpApproval {
-    /// Runs without a prompt.
     None,
-    /// Read and action tools: Allow once, Always for this client, Deny. Bypass Permissions skips it.
     Ask,
-    /// Image tools: Allow once, Allow for 15 minutes, Deny. Always asks, even with Bypass on.
     AskImages,
-    /// `pause_capture`, `change_settings`: Allow once, Deny, every call, even with Bypass on.
     AskEveryCall,
 }
 
 impl McpApproval {
-    /// Bypass Permissions may skip this prompt.
     pub const fn bypassable(self) -> bool {
         matches!(self, Self::Ask)
     }
@@ -32,13 +26,10 @@ impl McpApproval {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct McpToolDef {
     pub name: &'static str,
-    /// `read` | `images` | `actions` | `settings`.
     pub group: &'static str,
-    /// Short label for the Tools expander.
     pub title: &'static str,
     pub default_on: bool,
     pub approval: McpApproval,
-    /// What the prompt says the client wants to do ("<client> wants to <action>").
     pub action: &'static str,
 }
 
@@ -85,9 +76,6 @@ pub fn mcp_tool(name: &str) -> Option<&'static McpToolDef> {
     MCP_TOOLS.iter().find(|d| d.name == name)
 }
 
-// ---- Tool results (agent `tool` verb, MCP server, in-app chat tools) ----
-
-/// `tools` verb: which tools the MCP server lists, and the two MCP switches.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct McpToolsState {
@@ -96,7 +84,6 @@ pub struct McpToolsState {
     pub bypass_permissions: bool,
 }
 
-/// One stretch of time with the same app and window in front (`app_timeline`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSpan {
@@ -108,12 +95,10 @@ pub struct AppSpan {
     pub from: DateTime<Utc>,
     #[serde(with = "utc_timestamp")]
     pub to: DateTime<Utc>,
-    /// Captures merged into this span; the first one's id can be passed to `get_capture`.
     pub captures: u32,
     pub first_id: String,
 }
 
-/// One app's time in front over a period (`list_apps`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUse {
@@ -125,7 +110,6 @@ pub struct AppUse {
     pub last: DateTime<Utc>,
 }
 
-/// One audio transcript line (`get_transcript`); `source` is `mic` or `system` (PC sound).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptLine {
@@ -139,7 +123,6 @@ pub struct TranscriptLine {
     pub language: String,
 }
 
-/// One saved replay without its file path (`list_replays`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpReplay {
@@ -147,7 +130,6 @@ pub struct McpReplay {
     #[serde(with = "utc_timestamp")]
     pub ts: DateTime<Utc>,
     pub duration_ms: i32,
-    /// The app in front for most of the clip, when known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub app: String,
 }

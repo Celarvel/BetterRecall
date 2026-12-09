@@ -46,15 +46,12 @@ pub struct ChatView {
     on_open_settings: ChatOpenSettingsCb,
     on_source: Option<ChatSourceCb>,
     on_turn_done: Option<ChatTurnDoneCb>,
-    /// Cancels the running stream (Stop, launcher hidden, page left).
     stream_cancel: Option<CancelSource>,
     focus_handle: FocusHandle,
-    /// Language the input placeholder was set in; it is set again when it changes.
     last_lang: &'static str,
     _subscriptions: Vec<Subscription>,
 }
 
-/// Which chat request a stream runs (`ChatView.RunAsync` lines).
 enum StreamRequest {
     Send { chat_id: Option<String>, text: String },
     Approve { token: String, remove: Vec<String> },
@@ -107,8 +104,6 @@ impl ChatView {
         self.input.update(cx, |inp, cx| inp.focus(window, cx));
     }
 
-    /// Puts `text` in the Ask box (sweep 11 U26: the search query moves here instead of
-    /// staying in the search box above).
     pub fn prefill_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_string();
         self.input
@@ -135,7 +130,6 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Ticket for opening a saved chat; see `ChatModel::begin_open`.
     pub fn begin_open(&mut self) -> u64 {
         self.m.begin_open()
     }
@@ -161,14 +155,12 @@ impl ChatView {
         self.refresh_ai_status(cx);
     }
 
-    /// Stops showing the running answer (Stop button, launcher hidden, Ask turned off).
     pub fn stop(&mut self) {
         if let Some(c) = self.stream_cancel.take() {
             c.cancel();
         }
     }
 
-    /// A `removed` stream event; true when the shown chat changed (WinUI `ChatViewModel.ApplyRemoved`).
     pub fn apply_removed(&mut self, e: &br_contracts::RemovedEvent, cx: &mut Context<Self>) -> bool {
         let changed = self.m.apply_removed(e);
         if changed {
@@ -191,7 +183,6 @@ impl ChatView {
             .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
 
         if !self.agent.is_live() {
-            // Mock: one synchronous reply, so screenshots stay deterministic.
             self.m.last_question = Some(trimmed.clone());
             self.m.clear_error();
             match self.agent.chat_send(self.m.chat_id.as_deref(), &trimmed) {
@@ -240,8 +231,6 @@ impl ChatView {
         self.run_stream(StreamRequest::Deny { token }, window, cx);
     }
 
-    /// Streams one chat request on its own connection (`ChatView.RunAsync`). Stop cancels it; the agent then
-    /// finishes or drops the turn on its side.
     fn run_stream(&mut self, req: StreamRequest, window: &mut Window, cx: &mut Context<Self>) {
         self.stop();
         let source = CancelSource::new();
@@ -286,7 +275,6 @@ impl ChatView {
                 if ct.is_cancelled() {
                     this.m.stopped();
                 } else if let Err(err) = res {
-                    // The stream's own error event already explains a failed turn.
                     if !saw_error {
                         let code = match err.kind {
                             AgentErrorKind::Locked => "locked",
@@ -333,9 +321,6 @@ impl ChatView {
         }
     }
 
-    /// Runs `on_turn_done` once this view's update has ended: the Ask page's callback reads this
-    /// view (`chat_id`), which panics while it is still being updated (sweep 13 GIF run: Ask
-    /// aborted on send).
     fn turn_done(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(cb) = self.on_turn_done.clone() {
             window.defer(cx, move |window, cx| cb(window, cx));
@@ -405,7 +390,6 @@ impl Render for ChatView {
             });
         }
         let t = FluentTheme::of(cx);
-        // Live check so toggling ai.enabled anywhere updates ChatView immediately (S8-5).
         let ai_status = self.agent.ai_status();
         let ai_on = ai_status.enabled;
         self.ai_enabled = ai_on;
@@ -652,7 +636,6 @@ impl Render for ChatView {
                 .into_any_element()
         };
 
-        // Bottom input row: TextBox + Send button (36px tall) + Usage caption
         let input_row = h_flex()
             .w_full()
             .gap(px(8.0))
@@ -740,7 +723,6 @@ impl Render for ChatView {
 }
 
 impl ChatView {
-    /// Approval card (`ChatView.xaml` ApprovalPanel): the captures the agent wants to send, each with a check box.
     fn render_approval(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.m.has_approval() {
             return None;

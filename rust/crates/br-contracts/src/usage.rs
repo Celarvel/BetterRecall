@@ -30,7 +30,6 @@ use windows::core::{GUID, PCWSTR};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// `DXCORE_ADAPTER_ATTRIBUTE_D3D12_GENERIC_ML` (`{b71b0d41-1088-422f-a27c-0250b7d3a988}`).
 const DXCORE_ADAPTER_ATTRIBUTE_D3D12_GENERIC_ML: GUID =
     GUID::from_u128(0xb71b0d41_1088_422f_a27c_0250b7d3a988);
 
@@ -48,11 +47,9 @@ pub struct UsageSample {
     pub cpu_ms: f64,
     pub gpu_ms: f64,
     pub npu_ms: f64,
-    /// GPU and NPU memory of the process (0.4.6 N2).
     pub mem: GpuMem,
 }
 
-/// Per-process device memory from PDH `GPU Process Memory`, MiB, split by adapter kind.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct GpuMem {
     pub gpu_dedicated_mb: i64,
@@ -66,7 +63,6 @@ impl GpuMem {
         self.npu_dedicated_mb + self.npu_shared_mb
     }
 
-    /// `gpu=<dedicated>/<shared> MB npu=<dedicated+shared> MB`, the tail of memory log lines.
     pub fn log_tail(&self) -> String {
         format!(
             "gpu={}/{} MB npu={} MB",
@@ -77,7 +73,6 @@ impl GpuMem {
     }
 }
 
-/// Memory of one process (or the sum of several, for the UI) for diagnostics and status.
 #[derive(Serialize, Deserialize, Clone, Copy, Default, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcMem {
@@ -89,12 +84,10 @@ pub struct ProcMem {
 }
 
 impl ProcMem {
-    /// Samples `pid` (memory and device memory; engine time is read too and ignored).
     pub fn sample(pid: u32) -> Self {
         Self::from(&sample_process(pid))
     }
 
-    /// Field-wise sum, used to add up several UI processes.
     #[allow(clippy::should_implement_trait)]
     pub fn add(self, o: ProcMem) -> Self {
         Self {
@@ -106,7 +99,6 @@ impl ProcMem {
         }
     }
 
-    /// `ws=.. private=.. gpu=../.. npu=..` (MiB).
     pub fn short(&self) -> String {
         format!(
             "ws={} private={} gpu={}/{} npu={}",
@@ -127,7 +119,6 @@ impl From<&UsageSample> for ProcMem {
     }
 }
 
-/// Agent, worker and UI memory, sampled by the agent every 60 s (0.4.6 N1).
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryReport {
@@ -138,7 +129,6 @@ pub struct MemoryReport {
     pub sampled_utc: Option<DateTime<Utc>>,
 }
 
-/// Formats a periodic per-process usage line, computing deltas against `prev`.
 pub fn format_process_usage(
     process: &str,
     cur: &UsageSample,
@@ -160,8 +150,6 @@ pub fn format_process_usage(
     )
 }
 
-/// Samples working set, private memory, cumulative CPU time, and cumulative GPU/NPU engine time
-/// for `pid`. Any Win32/PDH/DXGI/DXCore failure yields `0` / `0.0` for that field and never panics.
 pub fn sample_process(pid: u32) -> UsageSample {
     let (ws_mb, private_mb, cpu_ms) = sample_mem_and_cpu(pid);
     let (gpu_ms, npu_ms) = sample_gpu_npu_ms(pid);
@@ -181,15 +169,11 @@ pub fn sample_process(pid: u32) -> UsageSample {
     }
 }
 
-/// Working set and private bytes of `pid` in MiB, without the PDH engine and device-memory
-/// queries (cheap; the single memory reader for agent, worker and diagnostics). 0 on failure.
 pub fn sample_memory(pid: u32) -> (i64, i64) {
     let (ws_mb, private_mb, _) = sample_mem_and_cpu(pid);
     (ws_mb, private_mb)
 }
 
-/// Dedicated and shared GPU/NPU memory of `pid` from PDH `GPU Process Memory` (no process
-/// handle needed). Instances are split by adapter LUID into GPU and NPU. Failure gives zeros.
 pub fn sample_gpu_memory(pid: u32) -> GpuMem {
     let mut out = GpuMem::default();
     let pattern = format!("pid_{pid}_*");
@@ -219,8 +203,6 @@ pub fn sample_gpu_memory(pid: u32) -> GpuMem {
     out
 }
 
-/// Per-adapter totals from PDH `GPU Adapter Memory`: `(luid, kind, dedicated MiB, shared MiB)`.
-/// Failure gives an empty list.
 pub fn sample_adapter_memory() -> Vec<(u64, AdapterKind, i64, i64)> {
     let Some([dedicated, shared]) = pdh_read_two("GPU Adapter Memory", "*") else {
         return Vec::new();
@@ -245,8 +227,6 @@ pub fn sample_adapter_memory() -> Vec<(u64, AdapterKind, i64, i64)> {
         .collect()
 }
 
-/// Reads `\<object>(<instance>)\Dedicated Usage` and `\...\Shared Usage` in one PDH query.
-/// Returns `(instance name, bytes)` per counter; `None` when the query cannot be built or read.
 fn pdh_read_two(object: &str, instance: &str) -> Option<[Vec<(String, i64)>; 2]> {
     let mut query = PDH_HQUERY::default();
     if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
@@ -267,7 +247,6 @@ fn pdh_read_two(object: &str, instance: &str) -> Option<[Vec<(String, i64)>; 2]>
     Some([pdh_items(counters[0]), pdh_items(counters[1])])
 }
 
-/// All instances of a wildcard counter as `(instance name, value)`; empty on any failure.
 fn pdh_items(counter: PDH_HCOUNTER) -> Vec<(String, i64)> {
     let mut size = 0u32;
     let mut count = 0u32;
@@ -319,8 +298,6 @@ fn pdh_items(counter: PDH_HCOUNTER) -> Vec<(String, i64)> {
     out
 }
 
-/// Parses an adapter LUID (`((hi as u64) << 32) | (lo as u64)`) from a PDH GPU Engine instance
-/// name such as `pid_1234_luid_0x00000000_0x0000D1E2_phys_0_eng_3_engtype_Compute`.
 pub fn parse_luid(instance: &str) -> Option<u64> {
     let lower = instance.to_ascii_lowercase();
     let idx = lower.find("luid_")?;
@@ -339,7 +316,6 @@ pub fn parse_luid(instance: &str) -> Option<u64> {
     Some((u64::from(hi) << 32) | u64::from(lo))
 }
 
-/// Classifies an adapter description string as NPU or GPU.
 pub fn classify_description(desc: &str) -> AdapterKind {
     let lower = desc.to_ascii_lowercase();
     if lower.contains("npu") || lower.contains("ai boost") {

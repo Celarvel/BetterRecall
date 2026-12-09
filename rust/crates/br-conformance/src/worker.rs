@@ -4,7 +4,6 @@
 //! Worker harness (port of tests/BetterRecall.Worker.Tests/TestEnv.cs and the layout fixture in
 //! EndToEndTests.cs): scratch folders under `BR_TEST_TMP`, synthetic model installs, staging the
 //! built worker next to a stand-in `BetterRecall.Agent.exe`, and the agent end of the worker pipe
-//! (used by `br-fake-agent` and `br-retrieval-harness`).
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -29,10 +28,8 @@ use windows::Win32::System::Pipes::{
 };
 use windows::core::PCWSTR;
 
-/// Env var naming the built install layout (BetterRecall.Agent.exe, worker\, ui\ ...).
 pub const LAYOUT_ENV: &str = "BR_LAYOUT_DIR";
 
-/// Repo checkout root (`rust\crates\br-conformance\..\..\..`).
 pub fn repo_root() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -41,8 +38,6 @@ pub fn repo_root() -> PathBuf {
     br_contracts::full_path(&p).unwrap_or(p)
 }
 
-/// The built layout to test against: `BR_LAYOUT_DIR`, else `<repo>\artifacts\dev` when it holds a
-/// worker. `Err` carries the reason to print when a test skips.
 pub fn layout_dir() -> Result<PathBuf, String> {
     let (dir, from) = match std::env::var_os(LAYOUT_ENV).filter(|v| !v.is_empty()) {
         Some(v) => (PathBuf::from(v), LAYOUT_ENV.to_string()),
@@ -62,7 +57,6 @@ pub fn layout_dir() -> Result<PathBuf, String> {
     }
 }
 
-/// Returns the layout dir, or prints why and returns from the calling test.
 #[macro_export]
 macro_rules! require_layout {
     () => {
@@ -76,7 +70,6 @@ macro_rules! require_layout {
     };
 }
 
-/// `BR_TEST_TMP` (else the temp dir) plus `betterrecall-worker`.
 pub fn test_root() -> PathBuf {
     let base = std::env::var_os("BR_TEST_TMP")
         .filter(|v| !v.to_string_lossy().trim().is_empty())
@@ -85,8 +78,6 @@ pub fn test_root() -> PathBuf {
     base.join("betterrecall-worker")
 }
 
-/// A fresh folder `<tag>-<12 hex>` under [`test_root`]. The first call of a run sweeps folders
-/// earlier runs left behind once they are 30 minutes old.
 pub fn new_dir(tag: &str) -> PathBuf {
     static SWEEP: Once = Once::new();
     SWEEP.call_once(|| sweep_stale(Duration::from_secs(30 * 60)));
@@ -97,8 +88,6 @@ pub fn new_dir(tag: &str) -> PathBuf {
     d
 }
 
-/// [`new_dir`] that is deleted on drop (best effort: a child still holding a file leaves it to
-/// the stale sweep).
 pub fn scoped(tag: &str) -> ScopedDir {
     ScopedDir { path: new_dir(tag) }
 }
@@ -119,7 +108,6 @@ impl Drop for ScopedDir {
     }
 }
 
-/// True for a folder name [`new_dir`] makes: `<tag>-` plus 12 lowercase hex digits.
 pub fn is_test_dir_name(name: &str) -> bool {
     match name.rfind('-') {
         Some(dash) if dash > 0 => {
@@ -153,7 +141,6 @@ fn sweep_stale(age: Duration) {
     }
 }
 
-/// Synthetic model files and other worker test data (shared with br-worker's tests).
 pub fn test_data_dir() -> PathBuf {
     repo_root()
         .join("tests")
@@ -165,7 +152,6 @@ pub fn data(file: &str) -> PathBuf {
     test_data_dir().join(file)
 }
 
-/// Writes `<home>\settings.json`: defaults with `inference.modelDir = <home>\models`, then `edit`.
 pub fn write_settings(home: &Path, edit: impl FnOnce(&mut Settings)) {
     let mut s = Settings::default();
     s.inference.model_dir = home.join("models").to_string_lossy().into_owned();
@@ -191,7 +177,6 @@ fn write_manifest(dir: &Path, manifest: &Value) {
     .expect("write manifest.json");
 }
 
-/// Synthetic EmbeddingGemma-2-shaped model set: two text buckets, a vision tower and a fusion graph.
 pub fn install_embedding_gemma(model_dir: &Path) {
     let name = "embeddinggemma-2";
     let dir = model_dir.join(name);
@@ -269,7 +254,6 @@ pub fn install_vad(model_dir: &Path) {
     );
 }
 
-/// Copies every file under `from` into `to`, keeping relative paths.
 pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
     for e in fs::read_dir(from)? {
@@ -284,20 +268,12 @@ pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Which worker files [`StagedInstall::stage`] copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerFiles {
-    /// The exe and the VC++ runtime DLLs: enough for fake mode (the exe imports only system DLLs
-    /// and VCRUNTIME140; ONNX Runtime and OpenVINO load on demand in real mode). Keeps the copy
-    /// small on the scratch drive.
     FakeOnly,
-    /// The whole worker folder (real mode: ONNX Runtime, OpenVINO, DirectML).
     All,
 }
 
-/// A scratch install: `<scratch>\install\BetterRecall.Agent.exe` (a stand-in agent) and
-/// `<scratch>\install\worker\` (a copy of the built worker), so the worker's server-image check
-/// passes for the right reason. Deleted on drop.
 pub struct StagedInstall {
     scratch: ScopedDir,
     install: PathBuf,
@@ -353,7 +329,6 @@ impl StagedInstall {
     }
 }
 
-/// A started child that is killed on drop unless it already exited.
 pub struct ChildGuard {
     child: Child,
 }
@@ -371,7 +346,6 @@ impl ChildGuard {
         self.child.id()
     }
 
-    /// Waits up to `timeout`; `None` when the child is still running.
     pub fn wait_timeout(&mut self, timeout: Duration) -> Option<ExitStatus> {
         wait_timeout(&mut self.child, timeout)
     }
@@ -386,7 +360,6 @@ impl Drop for ChildGuard {
     }
 }
 
-/// Polls `child` until it exits or `timeout` elapses.
 pub fn wait_timeout(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -399,9 +372,6 @@ pub fn wait_timeout(child: &mut Child, timeout: Duration) -> Option<ExitStatus> 
     }
 }
 
-/// The agent end of a private worker pipe: single instance, overlapped, byte mode, remote
-/// clients rejected, default DACL (like the C# `NamedPipeServerStream` the tests used). Every
-/// operation shares one deadline.
 pub struct WorkerServer {
     stream: PipeStream,
     _deadline: CancelSource,
@@ -409,7 +379,6 @@ pub struct WorkerServer {
 }
 
 impl WorkerServer {
-    /// Creates `\\.\pipe\<name>`; all I/O fails once `timeout` has passed since creation.
     pub fn create(name: &str, timeout: Duration) -> io::Result<Self> {
         let full: Vec<u16> = format!(r"\\.\pipe\{}", PipeNames::base(name))
             .encode_utf16()
@@ -430,7 +399,6 @@ impl WorkerServer {
         if handle == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: a fresh overlapped pipe handle owned only by this stream.
         let stream = unsafe { PipeStream::from_raw_handle(handle) }?;
         let deadline = CancelSource::with_timeout(&CancelToken::none(), timeout);
         let ct = deadline.token();
@@ -441,12 +409,10 @@ impl WorkerServer {
         })
     }
 
-    /// Waits for the worker to connect.
     pub fn accept(&self) -> io::Result<()> {
         self.stream.wait_for_connection(&self.ct)
     }
 
-    /// Sends one request frame and reads the reply frame.
     pub fn send(
         &self,
         req: &WorkerRequest,
@@ -465,8 +431,6 @@ impl WorkerServer {
                     io::Error::new(io::ErrorKind::UnexpectedEof, "worker closed the pipe")
                 })?;
             let resp: WorkerResponse = serde_json::from_slice(&h).map_err(io::Error::other)?;
-            // The worker sends id-0 keepalives every 20 s while a request runs (worker_loop.rs);
-            // the agent matches replies by id, so skip them here as well.
             if resp.id == 0 && req.id != 0 {
                 continue;
             }

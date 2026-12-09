@@ -39,7 +39,6 @@ fn purge_all_on_empty_store_requires_recent_unlock_and_clears_key() {
     assert_eq!(st.unlock_needs.as_deref(), Some("passphrase"));
     assert_eq!(st.store.rows, 0);
 
-    // A fresh passphrase re-initializes the key and reopens the empty store.
     h.setup_passphrase_and_wait_store("ui", Some(&format!("{}-new", h.passphrase)));
 }
 
@@ -50,7 +49,6 @@ fn purge_scoped_on_empty_store_enforces_token_rules_and_argument_errors() {
     h.setup_passphrase_and_wait_store("ui1", None);
     let ui = h.ui();
 
-    // was: Purge_scoped_on_empty_store_returns_zero_and_enforces_token_rules
     let (conn2_ok, _, _) = ui.connect("ui2", &h.home, 1000);
     assert!(conn2_ok);
 
@@ -58,7 +56,6 @@ fn purge_scoped_on_empty_store_enforces_token_rules_and_argument_errors() {
     assert_eq!(confirm.rows, Some(0));
     assert!(!confirm.confirm.trim().is_empty());
 
-    // Token is bound to the connection that created it.
     let other = ui.request("ui2", &format!("purge confirm {}", confirm.confirm));
     assert!(!other.ok);
     assert_eq!(other.error.as_deref(), Some("Invalid or expired token."));
@@ -69,12 +66,10 @@ fn purge_scoped_on_empty_store_enforces_token_rules_and_argument_errors() {
     assert_eq!(result.purged, 0);
     assert_eq!(result.undeleted, None);
 
-    // Token is single-use.
     let reuse = ui.request("ui1", &format!("purge confirm {}", confirm.confirm));
     assert!(!reuse.ok);
     assert_eq!(reuse.error.as_deref(), Some("Invalid or expired token."));
 
-    // was: Purge_usage_and_argument_errors_match_documented_strings
     let usage = "Usage: purge last <seconds> | purge range <from> <to> | purge app <name> | purge site <host> | purge id <id> | purge all | purge confirm <token>";
     let err = |line: &str| ui.request("ui1", line).error;
     assert_eq!(err("purge").as_deref(), Some(usage));

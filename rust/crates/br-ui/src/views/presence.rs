@@ -19,20 +19,15 @@ use crate::mock::{
 };
 use crate::views::bypass::error_is_one_of;
 
-/// Status bar / banner message shown when the user cancels a presence confirmation prompt.
 pub const PRESENCE_CANCEL_TEXT: &str =
     "Not saved: lowering privacy protection needs you to confirm it is you.";
 
-/// First step after a settings save returns `ERR_PRESENCE_REQUIRED`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresenceStart {
-    /// Unlock password is the active mode: prompt for the unlock password directly.
     NeedsPassword,
-    /// Try Windows Hello (`confirm_presence(None)`).
     RunHello,
 }
 
-/// Decides whether to prompt for the unlock password or invoke Windows Hello first.
 pub fn decide_presence_start(agent: &dyn AgentApi) -> PresenceStart {
     if effective_unlock_mode(agent) == EffectiveUnlockMode::Password {
         PresenceStart::NeedsPassword
@@ -41,14 +36,12 @@ pub fn decide_presence_start(agent: &dyn AgentApi) -> PresenceStart {
     }
 }
 
-/// Classification of the `confirm_presence(None)` (Windows Hello) result.
 pub enum HelloPresenceOutcome {
     Confirmed,
     FallbackToPassword,
     Cancelled,
 }
 
-/// Classifies the result of `agent.confirm_presence(None)`.
 pub fn classify_hello_presence(
     res: Result<(), AgentError>,
     password_set: bool,
@@ -62,7 +55,6 @@ pub fn classify_hello_presence(
     }
 }
 
-/// Renders the shared "Confirm it is you" unlock-password modal dialog.
 #[allow(clippy::too_many_arguments)]
 pub fn render_presence_password_dialog<V: 'static>(
     id: &'static str,
@@ -110,9 +102,6 @@ pub fn render_presence_password_dialog<V: 'static>(
     )
 }
 
-/// Pure retry-after-presence helper: runs `save()`; if it fails with `ERR_PRESENCE_REQUIRED`,
-/// calls `confirm()`, and on `Ok(())` retries `save()` once. Returns `Err((err, true))` when
-/// `confirm()` itself failed/was cancelled.
 #[cfg(test)]
 pub fn run_with_presence_retry<T>(
     mut save: impl FnMut() -> Result<T, AgentError>,

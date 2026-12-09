@@ -2,7 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 //! Release integrity checks shared by the agent's pipe trust and the GPUI UI start check
-//! (R9/R10, `docs\rust-port.md`). Re-exports `br-integrity` so `br-ui` needs no extra dependency.
+//! (R9/R10, `docs\rust-port.md`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,31 +20,17 @@ pub use br_integrity::{
 
 use crate::log::Log;
 
-/// Last failure logged by [`verify_install_file`], so a client that keeps reconnecting writes
-/// one `integrity.log` line per distinct problem, not one per attempt.
 static LAST_LOGGED: Mutex<Option<String>> = Mutex::new(None);
 static DEV_MODE_BYPASSED: AtomicBool = AtomicBool::new(false);
 
-/// True when an install integrity failure (at startup or on a UI/MCP pipe connection) was logged
-/// but not enforced because Developer Mode was on.
 pub fn dev_mode_bypassed() -> bool {
     DEV_MODE_BYPASSED.load(Ordering::Acquire) || br_integrity::startup_dev_mode_bypassed()
 }
 
-/// Pure decision helper for [`verify_install_file`]: when Developer Mode is on and the error is
-/// not a revoked signing key, the failure is not enforced.
 pub fn allow_on_failure_in_dev_mode(err: &IntegrityError, dev_mode: bool) -> bool {
     dev_mode && !err.is_revoked_key()
 }
 
-/// Sweep 9 F1/O2: true when `rel` (for example `ui\BetterRecall.UI.exe`) inside `install_dir`
-/// still has the size and SHA-256 the signed `integrity.json` lists. Always true in a dev or test
-/// build (no embedded trust root). A failure goes to the agent log and `integrity.log` once.
-///
-/// Sweep 9 review 4: a pass is cached per file identity of the file and of `integrity.json` /
-/// `integrity.sig.json` (volume serial, file index, size, last write and change time), so a client
-/// that connects per call (MCP host) does not re-hash a tens-of-MB exe each time. Any change to
-/// one of the three files re-runs the full check.
 pub fn verify_install_file(install_dir: &Path, rel: &str) -> bool {
     let v1 = embedded_trust_root();
     let res = match v1 {
@@ -90,15 +76,12 @@ pub fn verify_install_file(install_dir: &Path, rel: &str) -> bool {
     }
 }
 
-/// Identity of the three files a passed check depended on (`rel`, `integrity.json`, `.sig.json`).
 type Stamps = [FileStamp; 3];
 type VerifiedCache = Mutex<HashMap<(PathBuf, String), Stamps>>;
 
 static VERIFIED: std::sync::LazyLock<VerifiedCache> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// What identifies one version of a file without reading it: replacing it (new file index),
-/// rewriting it (write/change time) or resizing it changes the stamp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {
     volume: u32,
@@ -106,12 +89,9 @@ pub struct FileStamp {
     size: u64,
     write_time: u64,
     change_time: i64,
-    /// Sweep 9 F1r2 (recheck): the change journal's USN of the file. Every data write moves it
-    /// and user mode cannot set it, unlike the times; 0 where the volume keeps no journal.
     usn: i64,
 }
 
-/// USN of the file behind `h` (`FSCTL_READ_FILE_USN_DATA`), or 0 when there is no journal.
 fn file_usn(h: windows::Win32::Foundation::HANDLE) -> i64 {
     use windows::Win32::System::IO::DeviceIoControl;
     const FSCTL_READ_FILE_USN_DATA: u32 = 0x0009_00EB;
@@ -134,7 +114,6 @@ fn file_usn(h: windows::Win32::Foundation::HANDLE) -> i64 {
     }
     let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), got as usize) };
     let at = |o: usize| i64::from_le_bytes(bytes[o..o + 8].try_into().unwrap_or([0; 8]));
-    // USN_RECORD_V2: Usn at 24 (64-bit file ids); V3: at 40 (128-bit ids).
     match u16::from_le_bytes([bytes[4], bytes[5]]) {
         2 => at(24),
         3 | 4 => at(40),
@@ -142,7 +121,6 @@ fn file_usn(h: windows::Win32::Foundation::HANDLE) -> i64 {
     }
 }
 
-/// Stamp of the file at `path`, or `None` when it cannot be opened or queried.
 pub fn file_stamp(path: &Path) -> Option<FileStamp> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
@@ -183,9 +161,6 @@ fn stamps_of(install_dir: &Path, rel: &str) -> Option<Stamps> {
     ])
 }
 
-/// Runs `check` unless a pass for the same file identities is cached. A pass is cached only when
-/// the stamps taken before and after the check are equal (no change while hashing); a failure
-/// drops any cached pass.
 pub fn check_install_file_cached(
     install_dir: &Path,
     rel: &str,
@@ -214,8 +189,6 @@ pub fn check_install_file_cached(
 
 static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
 
-/// Shows the integrity error box on its own thread, at most one at a time (a hotkey pressed
-/// again while it is open does not stack boxes). For long-running programs (the agent).
 pub fn show_failure_dialog_async(msg: String) {
     if DIALOG_OPEN.swap(true, Ordering::AcqRel) {
         return;
@@ -231,8 +204,6 @@ pub fn show_failure_dialog_async(msg: String) {
     }
 }
 
-/// Pure part of [`verify_install_file`]: `Ok` without a trust chain (dev build), else the signed
-/// manifest check of that one file under [`Purpose::Startup`].
 pub fn check_install_file(
     install_dir: &Path,
     rel: &str,
@@ -351,7 +322,6 @@ mod tests {
             "dev build trusts by path"
         );
 
-        // O2: another program dropped at the UI path after the agent started.
         fs::write(dir.join(rel), b"powershell copy").unwrap();
         assert!(matches!(
             check_install_file(&dir, rel, Some(&trust)),
@@ -360,8 +330,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Review 4: a passed check is reused while the files are unchanged; replacing the exe (same
-    /// size) or rewriting the manifest re-runs it.
     #[test]
     fn verified_pass_cached_until_a_file_changes() {
         let base = std::env::var_os("BR_TEST_TMP")
@@ -392,7 +360,6 @@ mod tests {
         assert!(run().is_ok());
         assert_eq!(1, runs.get(), "second connection must use the cached pass");
 
-        // Same-size replacement through a new file (new file index): checked again, refused.
         let tick = || std::thread::sleep(std::time::Duration::from_millis(60));
         tick();
         let tmp = dir.join("ui").join("swap.tmp");
@@ -404,12 +371,10 @@ mod tests {
         assert!(run().is_err(), "a failure is never cached as a pass");
         assert_eq!(3, runs.get());
 
-        // Original bytes back in place (rewritten): checked again, passes, then cached.
         tick();
         fs::write(dir.join(rel), b"real ui").unwrap();
         assert!(run().is_ok());
         assert_eq!(4, runs.get());
-        // Manifest rewritten: checked again.
         tick();
         fs::write(dir.join(br_integrity::INTEGRITY_SIG_JSON), &sig).unwrap();
         assert!(run().is_ok());

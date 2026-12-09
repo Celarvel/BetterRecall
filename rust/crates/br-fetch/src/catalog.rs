@@ -10,23 +10,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::FetchError;
 
-// TODO(user): rerun `python Scripts/models/model_catalog.py <revision>` once `nsfw-filter`,
-// `whisper-small`, `whisper-base`, and the Embedding 1.1 `nsfw_head.*.onnx` / `manifest.json`
-// files are uploaded to `Celarvel/BetterRecall-models` to replace the placeholder hashes,
-// sizes, and catalog revision.
 const EMBEDDED_CATALOG_JSON: &str = include_str!("../models-catalog.json");
 
-/// Which predefined set of models to install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelSet {
     Full,
     Minimal,
-    /// BetterRecall Lite (plan 0.4.2 item 9): OCR and the int8 text tower of the embedder.
     Lite,
 }
 
 impl ModelSet {
-    /// Canonical lowercase set name matching `models-catalog.json`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Full => "full",
@@ -36,10 +29,8 @@ impl ModelSet {
     }
 }
 
-/// Folder of the Lite embedder (same embedding space as `embeddinggemma-2`).
 pub const LITE_EMBEDDER: &str = "embeddinggemma-2-lite";
 
-/// Pinned catalog of all converted BetterRecall models at a single Hugging Face commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Catalog {
     pub repo: String,
@@ -49,7 +40,6 @@ pub struct Catalog {
     pub components: Vec<Component>,
 }
 
-/// One model component folder (e.g. `embeddinggemma-2`, `ocr`, `silero-vad`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Component {
     pub id: String,
@@ -58,24 +48,20 @@ pub struct Component {
     pub files: Vec<CatalogFile>,
 }
 
-/// One file inside a component folder with its expected size and SHA-256 digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogFile {
     pub path: String,
     pub size: u64,
     pub sha256: String,
-    /// Backend the graph is built for (0.4.3); untagged files are used by every backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<crate::selection::Backend>,
 }
 
 impl Catalog {
-    /// Parses and validates the embedded `models-catalog.json`.
     pub fn embedded() -> Result<Self, FetchError> {
         Self::from_json(EMBEDDED_CATALOG_JSON)
     }
 
-    /// Parses and validates a catalog from JSON text.
     pub fn from_json(raw: &str) -> Result<Self, FetchError> {
         let catalog: Self = serde_json::from_str(raw)
             .map_err(|e| FetchError::Catalog(format!("failed to parse catalog JSON: {e}")))?;
@@ -83,8 +69,6 @@ impl Catalog {
         Ok(catalog)
     }
 
-    /// Validates all catalog invariants: pinned revision, Hugging Face HTTPS base URL,
-    /// safe relative paths, 64-char lowercase SHA-256 hashes, and `manifest.json` per component.
     pub fn validate(&self) -> Result<(), FetchError> {
         if self.repo.is_empty()
             || self.repo.contains("..")
@@ -157,7 +141,6 @@ impl Catalog {
         Ok(())
     }
 
-    /// Returns all components that belong to `mode`.
     pub fn components_for(&self, mode: ModelSet) -> Vec<&Component> {
         let target = mode.as_str();
         self.components
@@ -166,19 +149,16 @@ impl Catalog {
             .collect()
     }
 
-    /// Returns the total byte size of all components in `mode`.
     pub fn bytes_for(&self, mode: ModelSet) -> u64 {
         self.components_for(mode)
             .into_iter()
             .fold(0u64, |acc, c| acc.saturating_add(c.bytes))
     }
 
-    /// Looks up a component by ID.
     pub fn component(&self, id: &str) -> Option<&Component> {
         self.components.iter().find(|c| c.id == id)
     }
 
-    /// Replaces `base_url` so tests can point downloads at a local HTTP server.
     pub fn with_base_url_for_test(mut self, url: impl Into<String>) -> Self {
         let mut s = url.into();
         if !s.ends_with('/') {
@@ -188,7 +168,6 @@ impl Catalog {
         self
     }
 
-    /// Builds the download URL for a file inside a component.
     pub fn file_url(&self, component_id: &str, file_path: &str) -> String {
         join_base_url(&self.base_url, component_id, file_path)
     }

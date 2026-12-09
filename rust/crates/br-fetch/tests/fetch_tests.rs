@@ -2,7 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! Integration tests for `br-fetch` (stage I3) against a local loopback HTTP server.
-//! No test ever contacts the internet.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -77,9 +76,7 @@ struct ServerConfig {
     cut_after: Option<usize>,
     fail_500_remaining: usize,
     fail_503_remaining: usize,
-    /// Ranged requests answered with a 206 for the wrong range (sweep 10 L12).
     bad_range_remaining: usize,
-    /// Cuts the next good response after this many bytes, once.
     cut_next: Option<usize>,
     requests: Vec<RecordedRequest>,
 }
@@ -357,13 +354,11 @@ fn catalog_file(path: &str, data: &[u8]) -> CatalogFile {
     }
 }
 
-// 1. Embedded catalog parses and validates; minimal=4, full=7; bad catalogs rejected.
 #[test]
 fn catalog_embedded_validates_and_bad_catalogs_rejected() {
     let cat = Catalog::embedded().expect("embedded catalog must parse");
     assert_eq!(cat.components_for(ModelSet::Minimal).len(), 4);
     assert_eq!(cat.components_for(ModelSet::Full).len(), 7);
-    // Lite: OCR and nsfw-filter; the int8 embedder joins once it is on Hugging Face. Never a Full-only model.
     let lite: Vec<&str> = cat
         .components_for(ModelSet::Lite)
         .iter()
@@ -402,7 +397,6 @@ fn catalog_embedded_validates_and_bad_catalogs_rejected() {
     let rev = "893eb2c63a11443e9f5061745c69ecbd5e1bd16a";
     let good_hash = sha256_hex(b"{}");
 
-    // Bad: relative `..` path.
     let bad_path = format!(
         r#"{{"repo":"a/b","revision":"{rev}","baseUrl":"https://huggingface.co/a/b/resolve/{rev}/","components":[{{"id":"c","sets":["full"],"bytes":2,"files":[{{"path":"../evil","size":2,"sha256":"{good_hash}"}},{{"path":"manifest.json","size":2,"sha256":"{good_hash}"}}]}}]}}"#
     );
@@ -411,7 +405,6 @@ fn catalog_embedded_validates_and_bad_catalogs_rejected() {
         FetchError::Catalog(_)
     ));
 
-    // Bad: http baseUrl.
     let bad_base = format!(
         r#"{{"repo":"a/b","revision":"{rev}","baseUrl":"http://huggingface.co/a/b/resolve/{rev}/","components":[{{"id":"c","sets":["full"],"bytes":2,"files":[{{"path":"manifest.json","size":2,"sha256":"{good_hash}"}}]}}]}}"#
     );
@@ -420,7 +413,6 @@ fn catalog_embedded_validates_and_bad_catalogs_rejected() {
         FetchError::Catalog(_)
     ));
 
-    // Bad: short hash.
     let bad_hash = format!(
         r#"{{"repo":"a/b","revision":"{rev}","baseUrl":"https://huggingface.co/a/b/resolve/{rev}/","components":[{{"id":"c","sets":["full"],"bytes":2,"files":[{{"path":"manifest.json","size":2,"sha256":"deadbeef"}}]}}]}}"#
     );
@@ -429,7 +421,6 @@ fn catalog_embedded_validates_and_bad_catalogs_rejected() {
         FetchError::Catalog(_)
     ));
 
-    // Bad: missing manifest.json.
     let no_manifest = format!(
         r#"{{"repo":"a/b","revision":"{rev}","baseUrl":"https://huggingface.co/a/b/resolve/{rev}/","components":[{{"id":"c","sets":["full"],"bytes":2,"files":[{{"path":"model.onnx","size":2,"sha256":"{good_hash}"}}]}}]}}"#
     );
@@ -439,7 +430,6 @@ fn catalog_embedded_validates_and_bad_catalogs_rejected() {
     ));
 }
 
-// 2. Download verifies and renames; wrong bytes give Verify and no file; wrong size the same.
 #[test]
 fn download_verifies_renames_and_rejects_bad_bytes_or_size() {
     let dir = TestDir::new("verify");
@@ -455,7 +445,6 @@ fn download_verifies_renames_and_rejects_bad_bytes_or_size() {
     let server = LocalHttpServer::start(files);
     let dl = Downloader::new().with_retry_delays(vec![Duration::from_millis(10)]);
 
-    // Good file verifies and renames, leaving no .part.
     let dest = dir.path().join("good.bin");
     dl.download_file(
         &server.url("/good.bin"),
@@ -469,14 +458,12 @@ fn download_verifies_renames_and_rejects_bad_bytes_or_size() {
     assert_eq!(fs::read(&dest).unwrap(), good_bytes);
     assert!(!dir.path().join("good.bin.part").exists());
 
-    // User-Agent is BetterRecall/<version>.
     let reqs = server.requests();
     assert_eq!(
         reqs[0].user_agent.as_deref(),
         Some(format!("BetterRecall/{}", env!("CARGO_PKG_VERSION")).as_str())
     );
 
-    // Wrong bytes -> Verify, neither dest nor .part remains.
     let wrong_dest = dir.path().join("wrong.bin");
     let err = dl
         .download_file(
@@ -492,7 +479,6 @@ fn download_verifies_renames_and_rejects_bad_bytes_or_size() {
     assert!(!wrong_dest.exists());
     assert!(!dir.path().join("wrong.bin.part").exists());
 
-    // Wrong size -> Verify, neither dest nor .part remains.
     let short_dest = dir.path().join("short.bin");
     let err = dl
         .download_file(
@@ -509,8 +495,6 @@ fn download_verifies_renames_and_rejects_bad_bytes_or_size() {
     assert!(!dir.path().join("short.bin.part").exists());
 }
 
-// 3. Resume: cut after N bytes, second call sends Range and completes;
-//    server that ignores Range restarts from zero and still verifies.
 #[test]
 fn resume_with_range_and_fallback_when_range_ignored() {
     let dir = TestDir::new("resume");
@@ -522,7 +506,6 @@ fn resume_with_range_and_fallback_when_range_ignored() {
     let server = LocalHttpServer::start(files);
     server.config.lock().unwrap().cut_after = Some(5_000);
 
-    // First call with 0 retries cuts after 5000 bytes and leaves .part.
     let no_retry = Downloader::new().with_retry_delays(vec![]);
     let dest = dir.path().join("model.bin");
     let err = no_retry
@@ -542,7 +525,6 @@ fn resume_with_range_and_fallback_when_range_ignored() {
         5_000
     );
 
-    // Remove cut; second call resumes with Range: bytes=5000- and completes.
     server.config.lock().unwrap().cut_after = None;
     no_retry
         .download_file(
@@ -559,7 +541,6 @@ fn resume_with_range_and_fallback_when_range_ignored() {
     assert_eq!(reqs.len(), 2);
     assert_eq!(reqs[1].range.as_deref(), Some("bytes=5000-"));
 
-    // Server ignores Range (answers 200) -> restarts from zero and still verifies.
     let dest2 = dir.path().join("model2.bin");
     fs::write(dir.path().join("model2.bin.part"), &payload[..4_000]).unwrap();
     server.config.lock().unwrap().ignore_range = true;
@@ -577,7 +558,6 @@ fn resume_with_range_and_fallback_when_range_ignored() {
     assert!(!dir.path().join("model2.bin.part").exists());
 }
 
-// 4. 500 once then success (retry); 404 fails at once.
 #[test]
 fn retry_on_500_and_fail_immediately_on_404() {
     let dir = TestDir::new("retry");
@@ -608,7 +588,6 @@ fn retry_on_500_and_fail_immediately_on_404() {
     assert_eq!(fs::read(&dest).unwrap(), payload);
     assert_eq!(server.requests().len(), 2);
 
-    // 404 fails at once (1 request, no retries).
     let missing_dest = dir.path().join("missing.bin");
     let err = dl
         .download_file(
@@ -624,7 +603,6 @@ fn retry_on_500_and_fail_immediately_on_404() {
     assert_eq!(server.requests().len(), 3);
 }
 
-// 5. Redirect to another path followed; redirect to non-loopback http:// refused.
 #[test]
 fn redirect_followed_and_non_loopback_http_redirect_refused() {
     let dir = TestDir::new("redirect");
@@ -672,7 +650,6 @@ fn redirect_followed_and_non_loopback_http_redirect_refused() {
     assert!(!bad_dest.exists());
 }
 
-// 6. Cancel mid-file leaves .part and returns Cancelled; next call resumes.
 #[test]
 fn cancel_mid_file_leaves_part_and_next_call_resumes() {
     struct CancelAfterFirstChunk {
@@ -688,7 +665,6 @@ fn cancel_mid_file_leaves_part_and_next_call_resumes() {
     }
 
     let dir = TestDir::new("cancel");
-    // 2.5 MiB so reading with a 1 MiB buffer takes multiple iterations.
     let payload: Vec<u8> = (0..2_500_000).map(|i| (i % 251) as u8).collect();
     let hash = sha256_hex(&payload);
 
@@ -717,7 +693,6 @@ fn cancel_mid_file_leaves_part_and_next_call_resumes() {
     let part_len = fs::metadata(dir.path().join("big.bin.part")).unwrap().len();
     assert!(part_len > 0 && part_len < payload.len() as u64);
 
-    // Next call resumes from .part and completes.
     dl.download_file(
         &server.url("/big.bin"),
         &dest,
@@ -737,7 +712,6 @@ fn cancel_mid_file_leaves_part_and_next_call_resumes() {
     );
 }
 
-// 7. Connection refused (closed port) gives Offline.
 #[test]
 fn connection_refused_gives_offline() {
     let dir = TestDir::new("offline");
@@ -759,8 +733,6 @@ fn connection_refused_gives_offline() {
     assert!(matches!(err, FetchError::Offline));
 }
 
-// 8. install_components: existing good files skipped, manifest.json written last,
-//    not enough space rejected, progress total equals bytes actually fetched.
 #[test]
 fn install_components_skips_good_writes_manifest_last_checks_space_and_progress() {
     let dir = TestDir::new("install-components");
@@ -770,7 +742,6 @@ fn install_components_skips_good_writes_manifest_last_checks_space_and_progress(
     let new_bytes = b"fresh-weights-to-fetch-1234567890".to_vec();
     let manifest_bytes = br#"{"id":"comp-a","version":1}"#.to_vec();
 
-    // Put manifest.json FIRST in catalog to prove install_components still fetches it LAST.
     let comp = Component {
         id: "comp-a".to_string(),
         sets: vec!["full".to_string(), "minimal".to_string()],
@@ -789,11 +760,9 @@ fn install_components_skips_good_writes_manifest_last_checks_space_and_progress(
     let server = LocalHttpServer::start(files);
     let catalog = make_test_catalog(&server.base_url(), vec![comp]);
 
-    // Pre-populate existing.bin with valid bytes.
     fs::create_dir_all(models_dir.join("comp-a")).unwrap();
     fs::write(models_dir.join("comp-a").join("existing.bin"), &existing_bytes).unwrap();
 
-    // Not enough space with injected value -> rejected before any HTTP request.
     let comps = catalog.components_for(ModelSet::Minimal);
     let low_space_opts = InstallOptions::for_catalog(&catalog)
         .with_downloader(Downloader::new().with_retry_delays(vec![]))
@@ -803,7 +772,6 @@ fn install_components_skips_good_writes_manifest_last_checks_space_and_progress(
     assert!(matches!(err, FetchError::NotEnoughSpace { .. }));
     assert!(server.requests().is_empty());
 
-    // Sufficient space -> skips existing.bin, fetches new.bin then manifest.json last.
     let progress = RecordingProgress::new();
     let ok_opts = InstallOptions::for_catalog(&catalog)
         .with_downloader(Downloader::new().with_retry_delays(vec![]))
@@ -829,7 +797,6 @@ fn install_components_skips_good_writes_manifest_last_checks_space_and_progress(
     );
 }
 
-// 9. remove_components refuses an id outside the catalog and only deletes catalog folders.
 #[test]
 fn remove_components_refuses_unknown_id_and_deletes_only_catalog_folders() {
     let dir = TestDir::new("remove");
@@ -839,24 +806,20 @@ fn remove_components_refuses_unknown_id_and_deletes_only_catalog_folders() {
     fs::create_dir_all(models_dir.join("user-custom")).unwrap();
     fs::write(models_dir.join("user-custom").join("keep.txt"), b"keep").unwrap();
 
-    // Unknown id refused; nothing deleted.
     let err = remove_components(&models_dir, &["silero-vad", "user-custom"])
         .expect_err("unknown id must be refused");
     assert!(matches!(err, FetchError::Catalog(_)));
     assert!(models_dir.join("silero-vad").exists());
     assert!(models_dir.join("user-custom").exists());
 
-    // Traversal id refused.
     let err = remove_components(&models_dir, &["../models"])
         .expect_err("traversal id must be refused");
     assert!(matches!(err, FetchError::Catalog(_)));
 
-    // Valid catalog id removed; user-custom untouched.
     remove_components(&models_dir, &["silero-vad"]).expect("remove silero-vad");
     assert!(!models_dir.join("silero-vad").exists());
     assert!(models_dir.join("user-custom").join("keep.txt").exists());
 
-    // Custom catalog variant also enforces catalog membership.
     let m = br#"{"ok":true}"#.to_vec();
     let custom_cat = make_test_catalog(
         "http://127.0.0.1:1/",
@@ -872,7 +835,6 @@ fn remove_components_refuses_unknown_id_and_deletes_only_catalog_folders() {
     assert!(matches!(err, FetchError::Catalog(_)));
 }
 
-// 10. installed_state: Missing, Partial (files without manifest), Complete.
 #[test]
 fn installed_state_reports_missing_partial_and_complete() {
     let dir = TestDir::new("state");
@@ -910,11 +872,9 @@ fn installed_state_reports_missing_partial_and_complete() {
         ],
     );
 
-    // Partial: has weights.bin (or .part) but no manifest.json.
     fs::create_dir_all(models_dir.join("comp-partial")).unwrap();
     fs::write(models_dir.join("comp-partial").join("weights.bin"), &w_a).unwrap();
 
-    // Complete: has verified manifest.json.
     fs::create_dir_all(models_dir.join("comp-complete")).unwrap();
     fs::write(models_dir.join("comp-complete").join("manifest.json"), &m_c).unwrap();
 
@@ -929,7 +889,6 @@ fn installed_state_reports_missing_partial_and_complete() {
     );
 }
 
-// 11. get_bytes: bounded size cap enforced, redirect followed, custom headers sent, non-allowed URL refused.
 #[test]
 fn get_bytes_enforces_cap_follows_redirect_and_refuses_disallowed_urls() {
     let mut files = HashMap::new();
@@ -952,7 +911,6 @@ fn get_bytes_enforces_cap_follows_redirect_and_refuses_disallowed_urls() {
 
     let dl = Downloader::new().with_retry_delays(vec![]);
 
-    // Exact cap passes and custom User-Agent is forwarded.
     let exact = dl
         .get_bytes(
             &server.url("/exact.bin"),
@@ -966,36 +924,30 @@ fn get_bytes_enforces_cap_follows_redirect_and_refuses_disallowed_urls() {
         Some("BetterRecall-Updater/0.3.0-dev")
     );
 
-    // Over cap fails with Io error.
     let err = dl
         .get_bytes(&server.url("/too-big.bin"), 16, &[])
         .expect_err("over cap must fail");
     assert!(matches!(err, FetchError::Io { .. }), "got {err:?}");
 
-    // Redirect to allowed loopback URL is followed.
     let redir = dl
         .get_bytes(&server.url("/redir"), 1024, &[])
         .expect("allowed redirect succeeds");
     assert_eq!(redir, b"{\"ok\":true}");
 
-    // Redirect to disallowed plain-HTTP non-loopback host is refused.
     let err = dl
         .get_bytes(&server.url("/bad-redir"), 1024, &[])
         .expect_err("disallowed redirect refused");
-    // Same as `download_file`: the refused hop reports the redirect status and its target.
     assert!(
         matches!(&err, FetchError::Http { status: 302, url } if url == "http://example.com/evil"),
         "got {err:?}"
     );
 
-    // Disallowed initial URL is refused without network.
     let err = dl
         .get_bytes("http://example.com/releases", 1024, &[])
         .expect_err("disallowed initial url refused");
     assert!(matches!(err, FetchError::Http { status: 0, .. }), "got {err:?}");
 }
 
-// 12. C2: Holding .part open for writing causes another download to fail with InUse, leaving .part untouched.
 #[test]
 fn hold_part_open_for_writing_returns_in_use_and_preserves_part() {
     let payload = vec![0xABu8; 1024];
@@ -1009,11 +961,9 @@ fn hold_part_open_for_writing_returns_in_use_and_preserves_part() {
     let dest = dir.path().join("model.bin");
     let part = dir.path().join("model.bin.part");
 
-    // Pre-create .part with initial contents
     let initial_part_data = b"untouched part bytes";
     fs::write(&part, initial_part_data).expect("write initial part");
 
-    // Hold .part open for writing
     let _holder = std::fs::OpenOptions::new()
         .write(true)
         .open(&part)
@@ -1034,13 +984,11 @@ fn hold_part_open_for_writing_returns_in_use_and_preserves_part() {
         other => panic!("expected FetchError::InUse, got {other:?}"),
     }
 
-    // Assert .part is untouched
     let part_data = fs::read(&part).expect("read part");
     assert_eq!(part_data, initial_part_data);
     assert!(!dest.exists());
 }
 
-// 13. C4: Cancel during retry sleep aborts immediately without waiting for the retry delay.
 #[test]
 fn get_bytes_cancellable_aborts_on_cancel_during_retry_sleep() {
     let mut files = HashMap::new();
@@ -1048,13 +996,11 @@ fn get_bytes_cancellable_aborts_on_cancel_during_retry_sleep() {
     let server = LocalHttpServer::start(files);
     server.config.lock().unwrap().fail_503_remaining = 5;
 
-    // Set a 10-second retry delay so a non-cancellable sleep would block for 10 s
     let dl = Downloader::new().with_retry_delays(vec![Duration::from_secs(10)]);
 
     let cancelled = Arc::new(AtomicBool::new(false));
     let cancelled_c = Arc::clone(&cancelled);
 
-    // Cancel after 200 ms
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(200));
         cancelled_c.store(true, Ordering::SeqCst);
@@ -1067,7 +1013,6 @@ fn get_bytes_cancellable_aborts_on_cancel_during_retry_sleep() {
     let elapsed = start.elapsed();
 
     assert!(matches!(res, Err(FetchError::Cancelled)), "got {res:?}");
-    // Must return well under the 10 s retry delay / 60 s timeout
     assert!(
         elapsed < Duration::from_secs(3),
         "cancellation took too long: {elapsed:?}"
@@ -1079,7 +1024,6 @@ fn download_aborts_immediately_on_oversized_stream_s7_5() {
     let dir = TestDir::new("oversize");
     let expected = b"small-expected-payload".to_vec();
     let expected_hash = sha256_hex(&expected);
-    // Larger than IO_BUF_LEN (1 MiB) so multiple chunks would follow if streaming continued.
     let huge = vec![0x55u8; 2_500_000];
 
     let mut files = HashMap::new();
@@ -1139,8 +1083,6 @@ fn redirect_with_query_resolves_against_path_not_query_slash_s7_7() {
     assert_eq!(fs::read(&dest).unwrap(), payload);
 }
 
-// Sweep 9 E1: one writer per models folder across processes; a second run fails fast with InUse
-// (agent) or waits until the first ends (Setup, `waiting_for_other_download`).
 #[test]
 fn models_dir_lock_blocks_second_writer_e1() {
     let dir = TestDir::new("e1-lock");
@@ -1172,8 +1114,6 @@ fn models_dir_lock_blocks_second_writer_e1() {
     let res = install_components(dir.path(), &[&comp], &opts, &NoFetchProgress, &|| false);
     assert!(matches!(res, Err(FetchError::InUse)), "{res:?}");
 
-    // The waiting variant blocks until the holder lets go, then proceeds (the file is already
-    // there, so it only verifies it).
     fs::create_dir_all(dir.path().join("comp")).unwrap();
     fs::write(dir.path().join("comp").join("manifest.json"), b"x").unwrap();
     let release = thread::spawn(move || {
@@ -1190,7 +1130,6 @@ fn models_dir_lock_blocks_second_writer_e1() {
     assert!(!br_fetch::models_download_running(dir.path()));
 }
 
-// Sweep 9 E3: remaining bytes count `.part` progress and finished files.
 #[test]
 fn remaining_bytes_counts_part_files_e3() {
     let dir = TestDir::new("e3-remaining");
@@ -1220,15 +1159,12 @@ fn remaining_bytes_counts_part_files_e3() {
     fs::write(cdir.join("w.bin.part"), &big[..900]).unwrap();
     assert_eq!(br_fetch::remaining_bytes(dir.path(), &comp, false), 110);
     fs::rename(cdir.join("w.bin.part"), cdir.join("w.bin")).unwrap();
-    // 900 bytes under the final name: wrong size counts in full.
     assert_eq!(br_fetch::remaining_bytes(dir.path(), &comp, true), 1010);
     fs::write(cdir.join("w.bin"), &big).unwrap();
     assert_eq!(br_fetch::remaining_bytes(dir.path(), &comp, true), 10);
     assert_eq!(br_fetch::remaining_bytes(dir.path(), &comp, false), 10);
 }
 
-/// Sweep 10 L12: one 206 for the wrong range restarts the file but keeps resume on, so a later
-/// cut resumes with Range instead of starting over again.
 #[test]
 fn one_bad_content_range_keeps_resume_on() {
     let dir = TestDir::new("bad-range");
@@ -1265,8 +1201,6 @@ fn one_bad_content_range_keeps_resume_on() {
     assert_eq!(Some("bytes=5000-"), ranges[2].as_deref(), "resume kept on: {ranges:?}");
 }
 
-/// Sweep 10 L11: releasing the models-folder lock keeps the lock file, so a waiter and a newcomer
-/// always lock the same file.
 #[test]
 fn models_dir_lock_file_stays_after_release_l11() {
     let dir = TestDir::new("l11-lock");
@@ -1289,7 +1223,6 @@ fn tagged(path: &str, data: &[u8], backend: Backend) -> CatalogFile {
     }
 }
 
-// 0.4.3: OpenVINO wherever an Intel device is seen; ONNX without one, or for a DirectML card next to it.
 #[test]
 fn hardware_profile_picks_backends() {
     let set = |hw: HardwareProfile| hw.backends().into_iter().collect::<Vec<_>>();
@@ -1315,7 +1248,6 @@ fn hardware_profile_picks_backends() {
     );
 }
 
-// 0.4.3: downloads skip graphs of other backends, excluded files and components; manifest always comes.
 #[test]
 fn install_components_follows_the_selection() {
     let dir = TestDir::new("install-selection");
@@ -1385,7 +1317,6 @@ fn install_components_follows_the_selection() {
     );
     assert!(!models_dir.join("skipme").exists());
 
-    // After a failover the user downloads the ONNX graph and the pruned file: both come, only they.
     sel.include(
         &catalog,
         "emb",
@@ -1398,7 +1329,6 @@ fn install_components_follows_the_selection() {
     assert_eq!(Selection::load(&models_dir), sel);
 }
 
-// 0.4.3: pruning deletes only what the selection leaves out, including its `.part`.
 #[test]
 fn prune_unwanted_removes_left_out_files_and_components() {
     let dir = TestDir::new("prune-unwanted");
@@ -1450,7 +1380,6 @@ fn prune_unwanted_removes_left_out_files_and_components() {
     assert!(!models.join("siglip2-base").exists());
 }
 
-// 0.4.3: models of earlier versions go; listed files, `.part` of listed files and top-level files stay.
 #[test]
 fn remove_old_models_keeps_only_what_the_catalog_names() {
     let dir = TestDir::new("old-models");
@@ -1487,7 +1416,6 @@ fn remove_old_models_keeps_only_what_the_catalog_names() {
     ] {
         w(p);
     }
-    // The installed manifest is the catalog's (an earlier model still in use is the next test).
     fs::write(models.join("ocr").join("manifest.json"), b"m").unwrap();
     assert_eq!(remove_old_models(&models, &catalog, true).unwrap().len(), 5);
     assert!(models.join("clip-vit").exists(), "dry run deletes nothing");
@@ -1521,8 +1449,6 @@ fn remove_old_models_keeps_only_what_the_catalog_names() {
     );
 }
 
-// 0.4.5 part3: a component whose model is being replaced (its manifest.json is not the catalog's
-// yet) keeps every file, so the worker still loads the old model until the new one is complete.
 #[test]
 fn remove_old_models_keeps_an_old_model_until_its_new_manifest_is_in() {
     let dir = TestDir::new("old-model-in-use");
@@ -1545,7 +1471,6 @@ fn remove_old_models_keeps_an_old_model_until_its_new_manifest_is_in() {
     assert!(remove_old_models(&models, &catalog, false).unwrap().is_empty());
     assert!(d.join("text.xml").is_file() && d.join("text.bin").is_file());
 
-    // Once the new manifest is in, the old graphs go.
     fs::write(d.join("manifest.json"), b"new manifest").unwrap();
     let mut removed = remove_old_models(&models, &catalog, false).unwrap();
     removed.sort();
@@ -1575,9 +1500,6 @@ fn remove_old_models_deletes_retired_nsfw_folders() {
     assert!(models.join("nsfw-filter").is_dir());
 }
 
-// 0.4.3: every graph of the two-backend models carries its backend; other models are untagged.
-// 0.4.5 part3: BetterRecall Embedding 1.0 is ONNX only and read by both backends, so its graphs are
-// untagged (tagged "onnx", an Intel PC would never download them).
 #[test]
 fn embedded_catalog_tags_both_backends_of_twin_models() {
     let cat = Catalog::embedded().unwrap();
@@ -1617,9 +1539,6 @@ fn embedded_catalog_tags_both_backends_of_twin_models() {
     }
 }
 
-/// Sweep 13 N12: Setup and the agent change `selection.json` at the same moment; every change
-/// must survive (before, the later save of an older copy dropped the other writer's change, and
-/// both used one temporary file name).
 #[test]
 fn concurrent_selection_updates_keep_every_change() {
     let dir = TestDir::new("selection-race");
@@ -1646,9 +1565,6 @@ fn concurrent_selection_updates_keep_every_change() {
     }
 }
 
-/// Sweep 13 N3: taking a whole component back in (SigLIP 2 after an NPU failure, a model the
-/// user downloads) brings only the graphs of this PC's backends; only named files (a failover
-/// to the other backend) bring graphs of another backend.
 #[test]
 fn whole_component_include_keeps_the_backend_filter() {
     let comp = Component {

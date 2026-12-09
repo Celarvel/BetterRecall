@@ -73,7 +73,6 @@ fn trust_cli_end_to_end_init_next_sign_verify() {
     let trust_dir = tmp.path.join("trust");
     fs::create_dir_all(&keys_dir).unwrap();
 
-    // Generate 4 root keys and 3 release keys (also test keygen without --role).
     let (r1_priv, r1_pub, _r1_id) = keygen(&keys_dir, "r1", Some("root"));
     let (r2_priv, r2_pub, _r2_id) = keygen(&keys_dir, "r2", Some("root"));
     let (_r3_priv, r3_pub, r3_id) = keygen(&keys_dir, "r3", Some("root"));
@@ -82,7 +81,6 @@ fn trust_cli_end_to_end_init_next_sign_verify() {
     let (_b_priv, b_pub, b_id) = keygen(&keys_dir, "rel-b", Some("release"));
     let (_c_priv, c_pub, c_id) = keygen(&keys_dir, "rel-c", Some("release"));
 
-    // Invalid --role rejected.
     let bad_role = run_br_sign(&[
         "keygen",
         "--role",
@@ -94,7 +92,6 @@ fn trust_cli_end_to_end_init_next_sign_verify() {
     ]);
     assert!(!bad_role.status.success());
 
-    // trust init -> trust-1.json + empty trust-1.sig.json.
     let out = run_br_sign(&[
         "trust",
         "init",
@@ -128,7 +125,6 @@ fn trust_cli_end_to_end_init_next_sign_verify() {
     let empty_sig = SigFile::from_bytes(&fs::read(&t1_sig_path).unwrap()).unwrap();
     assert!(empty_sig.signatures.is_empty());
 
-    // Running trust init again refuses to overwrite trust-1.json.
     let dup_init = run_br_sign(&[
         "trust",
         "init",
@@ -147,11 +143,9 @@ fn trust_cli_end_to_end_init_next_sign_verify() {
     ]);
     assert!(!dup_init.status.success());
 
-    // Verify before signing -> fails (exit 1).
     let unverified = run_br_sign(&["trust", "verify", trust_dir.to_str().unwrap()]);
     assert!(!unverified.status.success());
 
-    // Sign trust-1 with r1 (re-sign with r1 to check replace), then r2.
     for key in [&r1_priv, &r1_priv, &r2_priv] {
         let s = run_br_sign(&[
             "trust",
@@ -169,7 +163,6 @@ fn trust_cli_end_to_end_init_next_sign_verify() {
     let sig1 = SigFile::from_bytes(&fs::read(&t1_sig_path).unwrap()).unwrap();
     assert_eq!(sig1.signatures.len(), 2);
 
-    // trust next -> trust-2.json: add dev-only B, add C, replace root r3 with r4.
     let out = run_br_sign(&[
         "trust",
         "next",
@@ -203,7 +196,6 @@ fn trust_cli_end_to_end_init_next_sign_verify() {
     let t2_path = trust_dir.join("trust-2.json");
     assert!(t2_path.is_file());
 
-    // Sign trust-2 with r1, r2, r4 (satisfies both old and new root sets).
     for key in [&r1_priv, &r2_priv, &r4_priv] {
         let s = run_br_sign(&[
             "trust",
@@ -219,7 +211,6 @@ fn trust_cli_end_to_end_init_next_sign_verify() {
         );
     }
 
-    // trust next -> trust-3.json: retire A, revoke C.
     let out = run_br_sign(&[
         "trust",
         "next",
@@ -247,7 +238,6 @@ fn trust_cli_end_to_end_init_next_sign_verify() {
     assert_eq!(t3.keys[&c_id].reason, Some(RevokeReason::Compromised));
     assert!(t3.root.keys.contains(&r4_id));
 
-    // Sign trust-3 with r1 and r4.
     for key in [&r1_priv, &r4_priv] {
         let s = run_br_sign(&[
             "trust",
@@ -263,7 +253,6 @@ fn trust_cli_end_to_end_init_next_sign_verify() {
         );
     }
 
-    // trust verify succeeds and prints versions, roles, statuses, owners, channels.
     let verify_out = run_br_sign(&["trust", "verify", trust_dir.to_str().unwrap()]);
     assert!(
         verify_out.status.success(),
@@ -317,7 +306,6 @@ fn encrypted_keys_need_their_passphrase_to_sign() {
     let d = &tmp.path;
     let p = |n: &str| d.join(n).to_str().unwrap().to_string();
     let pass = "correct horse battery";
-    // Too short a passphrase is refused before any file is written.
     let short = run_with_pass(
         &["keygen", "--role", "root", "--encrypt", "--private", &p("s.pem"), "--public", &p("s.pub")],
         Some("short"),
@@ -362,7 +350,6 @@ fn encrypted_keys_need_their_passphrase_to_sign() {
     assert!(verify.status.success(), "{}", String::from_utf8_lossy(&verify.stderr));
 }
 
-/// Sweep 10 M16: a dev-only key is refused for a stable version before anything is signed.
 #[test]
 fn key_check_refuses_a_key_not_allowed_on_the_version_channel() {
     let tmp = TempDir::new("keychan");

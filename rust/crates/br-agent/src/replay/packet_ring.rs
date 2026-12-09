@@ -18,7 +18,6 @@ use zeroize::Zeroize;
 
 use crate::util::AgentLog;
 
-/// Packet descriptor. `pts` is in 100 ns units (QPC-derived). Holds no content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RingPacket {
     pub offset: usize,
@@ -26,7 +25,6 @@ pub struct RingPacket {
     pub pts: i64,
     pub key: bool,
     pub format: i32,
-    /// 0.4.6 N3: write order in the ring (never reused, also not after `clear`).
     pub seq: u64,
 }
 
@@ -36,15 +34,12 @@ struct RingInner {
     head: usize,
     packets: VecDeque<RingPacket>,
     next_seq: u64,
-    /// 0.4.6 N3: time eviction keeps packets with `seq >= pin_seq` while an export reads them.
     pin_seq: Option<u64>,
 }
 
-/// 0.4.6 N3: the ring dropped packets an export still needed (capacity eviction or panic).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RingMoved;
 
-/// Clears the ring's export pin on drop.
 pub struct RingPin<'a> {
     ring: &'a PacketRing,
 }
@@ -59,12 +54,8 @@ impl Drop for RingPin<'_> {
     }
 }
 
-// SAFETY: `base` points to VirtualAlloc'd memory owned exclusively by `RingInner` under `Mutex`.
 unsafe impl Send for RingInner {}
 
-/// Encoded packets of one track in reserved VirtualAlloc memory committed on demand.
-/// With `lock_memory`, each committed chunk is `VirtualLock`'d.
-/// Eviction keeps whole GOPs: the oldest kept packet is the last keyframe at or before `newest - window`.
 pub struct PacketRing {
     capacity: usize,
     window_ticks: i64,
@@ -76,7 +67,6 @@ pub struct PacketRing {
 impl PacketRing {
     const COMMIT_CHUNK: usize = 1 << 20;
 
-    /// The reserved size `new` uses for a requested capacity (whole 1 MiB commit chunks).
     pub fn rounded_capacity(capacity_bytes: usize) -> usize {
         capacity_bytes
             .max(Self::COMMIT_CHUNK)
@@ -88,7 +78,6 @@ impl PacketRing {
         (window.as_nanos() / 100) as i64
     }
 
-    /// True when a ring built with these arguments would equal this one, so it can be kept (S1-7).
     pub fn same_shape(&self, capacity_bytes: usize, window: Duration, lock_memory: bool) -> bool {
         self.capacity == Self::rounded_capacity(capacity_bytes)
             && self.window_ticks == Self::ticks(window)
@@ -134,7 +123,6 @@ impl PacketRing {
         self.lock_failed.load(Ordering::Acquire)
     }
 
-    /// True when committed chunks are `VirtualLock`ed.
     pub fn lock_memory(&self) -> bool {
         self.lock_memory
     }
@@ -175,7 +163,6 @@ impl PacketRing {
             .map(|p| p.pts)
     }
 
-    /// Appends one packet. Returns `false` when the packet is empty or larger than the ring.
     pub fn write(&self, data: &[u8], pts: i64, key: bool, format: i32) -> bool {
         if data.is_empty() || data.len() > self.capacity {
             return false;
@@ -247,7 +234,6 @@ impl PacketRing {
         }
         let cutoff = newest_pts.saturating_sub(self.window_ticks);
         if let Some(mut idx) = window_start(&g.packets, cutoff) {
-            // 0.4.6 N3: never drop packets an export has pinned.
             if let (Some(pin), Some(front)) = (g.pin_seq, g.packets.front()) {
                 idx = idx.min(pin.saturating_sub(front.seq) as usize);
             }
@@ -288,8 +274,6 @@ impl PacketRing {
         true
     }
 
-    /// Copies packets from the last keyframe at or before `from_pts` (or the first keyframe after)
-    /// to the newest packet into an owned [`RingSnapshot`].
     pub fn snapshot(&self, from_pts: i64) -> RingSnapshot {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.base.is_null() {
@@ -323,8 +307,6 @@ impl PacketRing {
         snap
     }
 
-    /// 0.4.6 N3: descriptors (no bytes) of the packets [`Self::snapshot`] would copy, and a pin
-    /// that keeps them from time eviction until it drops or [`Self::advance_pin`] moves it.
     pub fn index(&self, from_pts: i64) -> (Vec<RingPacket>, RingPin<'_>) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let list: Vec<RingPacket> = if g.base.is_null() {
@@ -339,8 +321,6 @@ impl PacketRing {
         (list, RingPin { ring: self })
     }
 
-    /// 0.4.6 N3: copies the bytes of `pk` (packets from [`Self::index`], in order) into `out`
-    /// under the ring lock. Fails when the ring no longer holds `pk[0]`.
     pub fn read_into(&self, pk: &[RingPacket], out: &mut LockedScratch) -> Result<(), RingMoved> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let total: usize = pk.iter().map(|p| p.length).sum();
@@ -372,7 +352,6 @@ impl PacketRing {
         Ok(())
     }
 
-    /// 0.4.6 N3: the export is done with packets before `seq`; time eviction may drop them.
     pub fn advance_pin(&self, seq: u64) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pin) = g.pin_seq
@@ -382,13 +361,11 @@ impl PacketRing {
         }
     }
 
-    /// Returns the format ID of every live packet in the ring.
     pub fn formats_in_use(&self) -> HashSet<i32> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.packets.iter().map(|p| p.format).collect()
     }
 
-    /// Panic: zero every committed byte and forget all packets.
     pub fn clear(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if !g.base.is_null() && g.committed > 0 {
@@ -400,7 +377,6 @@ impl PacketRing {
         g.head = 0;
     }
 
-    /// Returns true if all committed bytes in the ring are zero (for tests).
     pub fn committed_bytes_all_zero_for_test(&self) -> bool {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.base.is_null() || g.committed == 0 {
@@ -434,7 +410,6 @@ impl Drop for PacketRing {
     }
 }
 
-/// Packets copied out of a ring for muxing. Zeroed and unlocked on drop.
 pub struct RingSnapshot {
     packets: Vec<RingPacket>,
     buf: Vec<u8>,
@@ -475,7 +450,6 @@ impl RingSnapshot {
         }
     }
 
-    /// Constructs a snapshot directly from raw packet payloads (useful for tests).
     pub fn from_packets(items: &[(&[u8], i64, bool, i32)]) -> Self {
         let total: usize = items.iter().map(|(d, _, _, _)| d.len()).sum();
         let mut snap = Self::new(total, items.len(), false);
@@ -515,7 +489,6 @@ impl RingSnapshot {
 impl Drop for RingSnapshot {
     fn drop(&mut self) {
         if !self.buf.is_empty() {
-            // D3: save len and ptr before zeroize() empties self.buf
             let len = self.buf.len();
             let ptr = self.buf.as_ptr();
             self.buf.zeroize();
@@ -528,8 +501,6 @@ impl Drop for RingSnapshot {
     }
 }
 
-/// 0.4.6 N3: reusable export buffer for one fragment. `VirtualLock`ed with `lock_memory`;
-/// zeroed (and unlocked) before it grows and on drop.
 pub struct LockedScratch {
     buf: Vec<u8>,
     len: usize,
@@ -547,7 +518,6 @@ impl LockedScratch {
         }
     }
 
-    /// Makes room for `size` bytes; the content is undefined until written.
     pub fn prepare(&mut self, size: usize) {
         if size > self.buf.len() {
             self.release();
@@ -567,23 +537,19 @@ impl LockedScratch {
         self.len = size;
     }
 
-    /// The bytes of the last fragment read.
     pub fn bytes(&self) -> &[u8] {
         &self.buf[..self.len]
     }
 
-    /// Writable bytes of the current fragment (after [`Self::prepare`]).
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         &mut self.buf[..self.len]
     }
 
-    /// Zeroes the buffer in place (keeps it allocated and locked).
     pub fn wipe(&mut self) {
         self.buf.iter_mut().for_each(|b| *b = 0);
         self.len = 0;
     }
 
-    /// True when every byte is zero (for tests).
     pub fn all_zero_for_test(&self) -> bool {
         self.buf.iter().all(|&b| b == 0)
     }
@@ -611,11 +577,6 @@ impl Drop for LockedScratch {
     }
 }
 
-/// First packet to keep for a window starting at `cutoff`: the last keyframe at or before it (its
-/// GOP is still on screen at `cutoff`), else the first keyframe after it. S1-2: when recording
-/// stopped (pause, sleep, fullscreen) the gap before the next packet is longer than
-/// [`PAUSE_GAP_TICKS`]; that old GOP is not on screen at `cutoff`, so it is dropped and a clip no
-/// longer opens with an hours-old frozen frame.
 fn window_start(packets: &VecDeque<RingPacket>, cutoff: i64) -> Option<usize> {
     let mut last_key: Option<usize> = None;
     for (i, p) in packets.iter().enumerate() {
@@ -635,11 +596,9 @@ fn window_start(packets: &VecDeque<RingPacket>, cutoff: i64) -> Option<usize> {
         if gap <= PAUSE_GAP_TICKS {
             return Some(k);
         }
-        // Recording stopped inside the window: start at the first keyframe after the gap.
         return packets.iter().skip(i).position(|x| x.key).map(|n| i + n);
     }
     last_key
 }
 
-/// The encoder submits at least once a second while recording, so a longer gap is a pause.
 const PAUSE_GAP_TICKS: i64 = 20_000_000;

@@ -74,7 +74,6 @@ impl ShortcutsView {
         self.focus_handle.clone()
     }
 
-    /// B1: cache-only refresh for `SettingsLoaded` (a fetch here would loop).
     pub fn on_settings_loaded(&mut self, cx: &mut Context<Self>) {
         self.settings = self.agent.settings();
         self.hotkeys_failed = self.agent.status().hotkeys_failed;
@@ -146,8 +145,6 @@ impl ShortcutsView {
         cx.notify();
     }
 
-    /// `ShortcutsPage.SaveAsync` (live): save the one key off the UI thread; the agent re-registers on its own
-    /// thread, so the status (`hotkeysFailed`) is read 300 ms later.
     fn save_shortcut_live(
         &mut self,
         spec: ShortcutSpec,
@@ -249,7 +246,6 @@ impl ShortcutsView {
             rec.message = trf("Already used by {0}. Remove it there first.", &[&tr(other.label)]);
             rec.can_save = false;
         } else if self.agent.is_live() && !hotkey_probe::hotkey_free(&combo) {
-            // ShortcutsPage.Check: a RegisterHotKey probe; another app or Windows holds this combination.
             rec.message = tr("Windows or another app already uses this combination.").to_string();
             rec.can_save = false;
         } else {
@@ -324,7 +320,6 @@ impl Render for ShortcutsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
 
-        // V25: BetterRecall Lite has no Instant replay, so no "Save instant replay" shortcut.
         let replays_on =
             crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &self.settings);
         let rows: Vec<AnyElement> = SHORTCUT_SPECS
@@ -457,7 +452,6 @@ impl Render for ShortcutsView {
     }
 }
 
-/// V25: whether the Shortcuts page lists `action` (no replay shortcut without Instant replay).
 fn shortcut_shown(action: &str, replays_on: bool) -> bool {
     action != "replay" || replays_on
 }

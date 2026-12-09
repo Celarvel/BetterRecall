@@ -12,7 +12,6 @@ use crate::codecs::avif::AvifEncodeParams;
 use crate::codecs::{Avif, Skia};
 use crate::util::AgentLog;
 
-/// Keyframe encoder using single-threaded libaom for AVIF so CPU usage is measured on the calling thread.
 pub struct KeyframeEncoder;
 
 impl KeyframeEncoder {
@@ -23,7 +22,6 @@ impl KeyframeEncoder {
     pub const REDUCED_QUALITY_DROP: i32 = 10;
     pub const TUNE_CONTENT: Option<&'static str> = None;
 
-    /// Expected CPU ms per level for a 1280 px frame before real encodes are measured.
     pub const INITIAL_ESTIMATE_MS: [f64; 4] = [130.0, 65.0, 15.0, 35.0];
 
     pub fn describe(format: &str, level: EncodeLevel) -> String {
@@ -47,10 +45,6 @@ impl KeyframeEncoder {
         }
     }
 
-    /// Encodes BGRA pixels at `level`, returning `(bytes, format, width, height)`.
-    ///
-    /// # Safety
-    /// `bgra` must point to at least `height * stride` readable bytes with `width * 4 <= stride`.
     pub unsafe fn encode(
         bgra: *const u8,
         width: i32,

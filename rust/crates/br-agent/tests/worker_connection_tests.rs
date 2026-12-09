@@ -103,7 +103,6 @@ fn query_embed_is_written_before_waiting_background_requests() {
     sup.dispose();
 }
 
-// sweep 5W A3
 #[test]
 fn same_tick_urgent_preemption_blames_first_on_wire_in_worker_connection() {
     let stream = GatedDuplexStream::new();
@@ -191,7 +190,6 @@ fn same_tick_urgent_preemption_blames_first_on_wire_in_worker_connection() {
     conn.dispose();
 }
 
-// A3: queued WriteJob must complete with an error on dispose instead of hanging forever.
 #[test]
 fn a3_dispose_completes_queued_write_job_with_error() {
     let stream = GatedDuplexStream::new();

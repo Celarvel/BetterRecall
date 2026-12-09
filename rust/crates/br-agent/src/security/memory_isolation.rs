@@ -2,12 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! Process hardening (`security.memoryIsolation`, `MemoryIsolation.cs`).
-//!
-//! Applied in two stages:
-//! - Early (before devices and encoders load): process DACL, WER exclusion, strict handle checks, image load policy.
-//! - Late (after capture/audio/UIA initialise): dynamic code prohibited (ACG).
-//!
-//! Each step logs its result; failures never stop the agent.
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -70,7 +64,7 @@ impl MemoryIsolation {
             true
         });
         step("strict-handles", || {
-            let flags: u32 = 0x1 | 0x2; // RaiseExceptionOnInvalidHandleReference | HandleExceptionsPermanentlyEnabled
+            let flags: u32 = 0x1 | 0x2;
             unsafe {
                 SetProcessMitigationPolicy(
                     ProcessStrictHandleCheckPolicy,
@@ -81,7 +75,6 @@ impl MemoryIsolation {
             .is_ok()
         });
         step("image-load", || {
-            // NoRemoteImages | NoLowMandatoryLabelImages | PreferSystem32Images
             let flags: u32 = 0x1 | 0x2 | 0x4;
             unsafe {
                 SetProcessMitigationPolicy(
@@ -94,7 +87,6 @@ impl MemoryIsolation {
         });
     }
 
-    /// Arbitrary Code Guard: no new executable memory.
     pub fn apply_late(dynamic_code: bool) {
         if !dynamic_code {
             SKIPPED
@@ -104,7 +96,7 @@ impl MemoryIsolation {
             return;
         }
         step("dynamic-code", || {
-            let flags: u32 = 0x1; // ProhibitDynamicCode
+            let flags: u32 = 0x1;
             unsafe {
                 SetProcessMitigationPolicy(
                     ProcessDynamicCodePolicy,
@@ -116,7 +108,6 @@ impl MemoryIsolation {
         });
     }
 
-    /// Raises the working-set minimum so `VirtualLock` can pin replay rings (soft limits).
     pub fn reserve_working_set(locked_bytes: i64) -> bool {
         let self_proc = unsafe { GetCurrentProcess() };
         let mut min: usize = 0;
@@ -148,9 +139,6 @@ impl MemoryIsolation {
         }
     }
 
-    /// 0.4.6 N3: sets the working-set minimum to `locked_bytes + 96 MiB` even when that is lower
-    /// than the current minimum, so turning replay off or lowering the bitrate lowers the floor.
-    /// `locked_bytes <= 0` returns the minimum to a small floor (96 MiB). Soft limits.
     pub fn set_working_set_floor(locked_bytes: i64) -> bool {
         let self_proc = unsafe { GetCurrentProcess() };
         let mut min: usize = 0;
@@ -181,7 +169,6 @@ impl MemoryIsolation {
         }
     }
 
-    /// (minimum, maximum) working set for [`Self::set_working_set_floor`]. Pure.
     pub const fn floor_sizes(locked_bytes: i64) -> (usize, usize) {
         let locked = if locked_bytes > 0 { locked_bytes } else { 0 };
         let min = locked + 96 * 1024 * 1024;
@@ -193,7 +180,6 @@ fn set_process_dacl() -> bool {
     let Ok(sid) = PipeNames::user_sid() else {
         return false;
     };
-    // 0x121401 = TERMINATE | QUERY_INFORMATION | QUERY_LIMITED_INFORMATION | READ_CONTROL | SYNCHRONIZE
     let sddl = format!("D:P(A;;GA;;;SY)(A;;0x121401;;;{sid})(A;;RC;;;OW)");
     let sddl_w = to_wide_z(&sddl);
     let mut sd = PSECURITY_DESCRIPTOR::default();

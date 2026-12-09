@@ -34,7 +34,6 @@ use crate::security::MemoryIsolation;
 use crate::util::AgentLog;
 use crate::worker::{WorkerClient, WorkerError, WorkerLane};
 
-/// Reads text of a BGRA keyframe (worker's `ocr` op). Abstracted for tests (`IKeyframeReader`).
 pub trait KeyframeReader: Send + Sync {
     fn read(
         &self,
@@ -77,43 +76,33 @@ pub trait KeyframeReader: Send + Sync {
         self.read_in(bgra, width, height, stride, entities, lane, ct)
     }
 
-    /// 0.4.6 P2: a keyframe request is waiting for the worker; backlog work holds off.
     fn keyframe_waiting(&self) -> bool {
         false
     }
 
-    /// True when the reader is already warm and `ready()` will return without blocking.
     fn is_ready(&self) -> bool {
         true
     }
 
-    /// Starts the reader if not running and returns how many requests are queued ahead of it.
     fn ready(&self, _ct: &CancelToken) -> Result<i32, WorkerError> {
         Ok(0)
     }
 
-    /// 0.4.5: stable id of the primary OCR text recogniser reported in `WorkerHello.ocr_model`.
     fn ocr_model(&self) -> Option<String> {
         None
     }
 
-    /// 0.4.6 P1: true when the worker is up with no queued, in-flight, or abandoned op.
     fn worker_free(&self) -> bool {
         true
     }
 
-    /// 0.4.6 P9: summary of worker write-gate / call lanes waiting, for log lines.
     fn waiting_lanes_summary(&self) -> Option<String> {
         None
     }
 }
 
-/// 0.4.6 P2 (V-Q12): a sample or mask read of a screen unchecked this long goes in the
-/// Keyframe lane.
 pub const UNCHECKED_PROMOTE_MS: i64 = 30_000;
 
-/// 0.4.6 P2: lane of a sample / mask-only read whose screen became unchecked at `unchecked_since`
-/// (tick ms, `None` when checked).
 pub fn sample_lane(unchecked_since: Option<i64>, now: i64) -> WorkerLane {
     match unchecked_since {
         Some(t) if now.saturating_sub(t) > UNCHECKED_PROMOTE_MS => WorkerLane::Keyframe,
@@ -121,7 +110,6 @@ pub fn sample_lane(unchecked_since: Option<i64>, now: i64) -> WorkerLane {
     }
 }
 
-/// Real [`KeyframeReader`] backed by [`WorkerClient`].
 pub struct WorkerKeyframeReader {
     worker: Arc<WorkerClient>,
 }
@@ -229,7 +217,6 @@ impl KeyframeReader for WorkerKeyframeReader {
     }
 }
 
-/// Minimal store surface for [`KeyframePipeline`] (implemented for [`EncryptedStore`] and fakes).
 pub trait KeyframeStore: Send + Sync {
     fn add_screen_capture(&self, cap: &NewScreenCapture) -> Result<String, KeyframeStoreError>;
 }
@@ -258,7 +245,6 @@ impl KeyframeStore for EncryptedStore {
     }
 }
 
-/// Redacted replay sample handed from [`KeyframePipeline`] to A6's `ReplaySampler` seam.
 #[derive(Debug, Clone)]
 pub struct ReplaySample {
     pub ts: DateTime<Utc>,
@@ -270,22 +256,18 @@ pub struct ReplaySample {
     pub height: i32,
     pub bytes: Vec<u8>,
     pub mime: String,
-    /// 0.4.6 P3: age of the text masks applied at grab time (ms): 0 when this sample was read,
-    /// `None` when no text redaction was needed.
     pub masks_age_ms: Option<i64>,
 }
 
-/// Sink for redacted replay samples (real implementation lands in stage A6).
 pub trait ReplaySampleSink: Send + Sync {
     fn add(&self, sample: ReplaySample, keep_seconds: i32);
 }
 
-/// Health of keyframe OCR (A21, C9): consecutive passing failures and NER availability.
 pub struct OcrHealth {
     now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
     streak: AtomicI64,
     entities_missing: AtomicBool,
-    log_gate: Mutex<(i64, i64)>, // (last_fail_log, last_ner_log)
+    log_gate: Mutex<(i64, i64)>,
 }
 
 impl Default for OcrHealth {
@@ -315,7 +297,6 @@ impl OcrHealth {
         self.entities_missing.load(Ordering::Acquire)
     }
 
-    /// Records a successful read. Returns `true` when the NER-unavailable warning is due.
     pub fn read(&self, entities_asked: bool, entities_missing: bool) -> bool {
         self.streak.store(0, Ordering::Release);
         let missing = entities_asked && entities_missing;
@@ -323,7 +304,6 @@ impl OcrHealth {
         missing && self.due_ner()
     }
 
-    /// Records a transient failure. Returns `true` when the failing warning is due.
     pub fn failed(&self) -> bool {
         let s = self.streak.fetch_add(1, Ordering::AcqRel) + 1;
         s >= Self::FAILING_AFTER && self.due_fail()
@@ -362,20 +342,11 @@ struct MaskState {
     by_monitor: HashMap<i32, i64>,
     queued: HashMap<i32, (usize, i64)>,
     worker_starting: bool,
-    /// 0.4.4: the worker is up but answered that its OCR model is still loading (no Windows OCR
-    /// to stand in). Counts as starting for the replay-text warning.
     ocr_loading: bool,
     all_unchecked_since: i64,
     no_text_masks: bool,
-    /// Sweep 13 N20: `track_monitors` ran, so `by_monitor` holds exactly the live monitors and a
-    /// grab of any other index is left over from before a display change.
     tracked: bool,
-    /// 0.4.4 hotfix2: when each unchecked monitor became unchecked (tick ms). The replay-text
-    /// warning times the longest one, not "some monitor unchecked": with three screens read in
-    /// turn one of them was nearly always waiting, so the warning came on while every screen was
-    /// read every few seconds. Key [`Self::UNTRACKED_KEY`]: no monitor tracked yet.
     unchecked_at: HashMap<i32, i64>,
-    /// 0.4.6 P3: tick ms of the last successful text read per monitor (set in `mark_checked`).
     read_ok_at: HashMap<i32, i64>,
 }
 
@@ -386,8 +357,6 @@ impl MaskState {
         self.tracked && !self.by_monitor.contains_key(&monitor)
     }
 
-    /// Brings `unchecked_at` in line with `by_monitor`: new unchecked monitors start their clock
-    /// at `now`, checked or removed ones drop out. Returns the earliest start, if any.
     fn sync_unchecked_at(&mut self, now: i64) -> Option<i64> {
         if self.no_text_masks {
             self.unchecked_at.clear();
@@ -411,9 +380,6 @@ impl MaskState {
 }
 
 struct ChannelState {
-    /// 0.4.6 P4: at most one waiting grab per monitor (latest wins), taken in
-    /// [`KeyframePipeline::pick_next`] order. More than `CHANNEL_CAPACITY` monitors evict the
-    /// oldest posted grab.
     slots: Vec<KeyframeGrab>,
     closed: bool,
 }
@@ -428,7 +394,6 @@ struct PendingEncode {
     ocr_rev: Option<String>,
 }
 
-/// 0.4.6 P1: grab after dedup/mask_only preparation, before OCR + redaction + encode.
 struct Prepared {
     grab: KeyframeGrab,
     map: Option<ChangeMap>,
@@ -440,7 +405,6 @@ struct Prepared {
     flush_gen: u64,
 }
 
-/// 0.4.6 P1: keyframe whose OCR timed out, kept in RAM until a retry read succeeds or expires.
 struct HeldFrame {
     p: Prepared,
     held_at_ms: i64,
@@ -462,7 +426,6 @@ struct PipelineInner {
     masks: Option<Arc<RedactionMasks>>,
     sampler: Mutex<Option<Arc<dyn ReplaySampleSink>>>,
     ocr_dropped: Mutex<Option<OcrDroppedCallback>>,
-    /// 0.4.6 P3: wall time of each OCR attempt (ms, incl. the gate wait) for sample pacing.
     ocr_time: Mutex<Option<OcrTimeCallback>>,
     channel: Mutex<ChannelState>,
     channel_cv: Condvar,
@@ -470,34 +433,27 @@ struct PipelineInner {
     mask_state: Mutex<MaskState>,
     any_unchecked: AtomicBool,
     any_unchecked_at_ms: AtomicI64,
-    /// 0.4.4 hotfix2: tick ms of the last successful text read (-1: none yet).
     last_read_ok_ms: AtomicI64,
     ocr_health: Arc<OcrHealth>,
     ocr_timeout: Duration,
     ocr_wait_ms: AtomicU64,
     encoder_name: Mutex<String>,
     flush_flag: AtomicBool,
-    /// S1-3: bumped by `flush` under the channel lock; a grab started before a flush is dropped.
     flush_gen: AtomicU64,
     cts: CancelSource,
-    // Counters
     kept: AtomicI64,
     skipped_similar: AtomicI64,
     dropped: AtomicI64,
-    /// 0.4.6 P4: waiting grabs replaced by a newer grab of the same monitor.
     superseded: AtomicI64,
     failed: AtomicI64,
     ocr_read: AtomicI64,
     ocr_failed: AtomicI64,
     ocr_unavailable: AtomicI64,
-    /// 0.4.6 P6: every timed-out OCR read (keyframe, sample, or retry).
     ocr_timeouts: AtomicI64,
     redact_dropped: AtomicI64,
     redacted_spans: AtomicI64,
     sample_ocr_reads: AtomicI64,
-    /// 0.4.6 P3: sample-only grabs stored without their own text read.
     sample_ocr_skipped: AtomicI64,
-    /// 0.4.6 P1: keyframes held in RAM per monitor after an OCR timeout.
     hold: Mutex<HashMap<i32, VecDeque<HeldFrame>>>,
     hold_gen: AtomicU64,
     hold_retry_after_ms: AtomicI64,
@@ -704,7 +660,6 @@ impl PipelineInner {
         }
     }
 
-    /// True when `flush` ran after the grab with this generation was taken off the queue (S1-3).
     fn flushed_since(&self, flush_gen: u64) -> bool {
         self.flush_gen.load(Ordering::Acquire) != flush_gen
     }
@@ -718,7 +673,6 @@ impl PipelineInner {
         self.any_unchecked.store(any, Ordering::Release);
     }
 
-    /// Starts the replay-text warning's delay again for every unchecked monitor.
     fn restart_unchecked_clock_locked(&self, ms: &mut MaskState) {
         let now = tick_count64();
         for v in ms.unchecked_at.values_mut() {
@@ -782,9 +736,6 @@ impl PipelineInner {
             .untracked(monitor)
     }
 
-    /// 0.4.6 P2: worker lane of a pipeline OCR. Keyframes use the Keyframe lane, samples and
-    /// mask-only reads the Sample lane, except the read of a screen unchecked for longer than
-    /// [`UNCHECKED_PROMOTE_MS`] (V-Q12), so replay masks cannot lag without bound.
     fn ocr_lane(&self, keyframe: bool, monitor: i32) -> WorkerLane {
         if keyframe {
             return WorkerLane::Keyframe;
@@ -805,8 +756,6 @@ impl PipelineInner {
             .is_none_or(|&v| v != MASK_CHECKED)
     }
 
-    /// 0.4.6 P3: age (ms) of `monitor`'s masks when it is checked and was read successfully
-    /// less than `max_age_ms` ago; `None` otherwise (the sample needs its own read).
     fn fresh_masks_age(&self, monitor: i32, max_age_ms: i64) -> Option<i64> {
         let ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
         if ms.no_text_masks
@@ -893,7 +842,6 @@ impl PipelineInner {
     }
 }
 
-/// Keyframe processing pipeline (`KeyframePipeline.cs`).
 pub struct KeyframePipeline {
     inner: Arc<PipelineInner>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -901,24 +849,17 @@ pub struct KeyframePipeline {
 
 impl KeyframePipeline {
     pub const OCR_TIMEOUT: Duration = Duration::from_secs(30);
-    /// 0.4.4 hotfix2: how recent a successful text read must be for reads to count as working.
     pub const READS_WORKING_MS: i64 = 60_000;
     pub const MAX_OCR_TIMEOUT_FACTOR: u32 = 4;
     pub const CHANNEL_CAPACITY: usize = 6;
-    /// 0.4.6 P1 (P-Q1): max held keyframes per monitor while OCR times out.
     pub const HOLD_PER_MONITOR: usize = 3;
-    /// 0.4.6 P1: max time a timed-out keyframe stays held in RAM before fail-closed drop.
     pub const HOLD_MAX_AGE_MS: i64 = 180_000;
-    /// 0.4.6 P1: backoff before retrying a held frame after a failed retry read.
     pub const HOLD_RETRY_WAIT_MS: i64 = 5_000;
 
     pub fn next_stamp() -> i64 {
         STAMP_SEQ.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    /// 0.4.6 P4: index of the waiting grab to read next. Order: keyframes of the monitor with the
-    /// foreground window, other keyframes, then sample-only and mask-only grabs; ties go to the
-    /// oldest `grab_ticks`, then the earliest posted. Pure.
     pub fn pick_next(slots: &[KeyframeGrab]) -> Option<usize> {
         let rank = |g: &KeyframeGrab| -> u8 {
             let r = &g.request;
@@ -935,8 +876,6 @@ impl KeyframePipeline {
             .map(|(i, _)| i)
     }
 
-    /// 0.4.6 P4: merges the request flags of a waiting grab into the newer grab of the same
-    /// monitor that replaces it. The newer grab keeps its own `foreground`.
     fn merge_superseded(next: &mut KeyframeGrab, old: &KeyframeGrab) {
         let (n, o) = (&mut next.request, &old.request);
         n.keyframe |= o.keyframe;
@@ -946,7 +885,6 @@ impl KeyframePipeline {
         n.mask_only &= o.mask_only;
     }
 
-    /// Adaptive OCR timeout rule. Pure.
     pub fn next_ocr_wait(
         baseline: Duration,
         current: Duration,
@@ -1118,7 +1056,6 @@ impl KeyframePipeline {
     }
 
     pub fn post(&self, mut grab: KeyframeGrab) {
-        // D4: bench requests skip guardrails and password masks; refuse them at the pipeline entry.
         if grab.request.bench {
             AgentLog::warn("keyframe pipeline: refused bench keyframe grab");
             return;
@@ -1139,16 +1076,11 @@ impl KeyframePipeline {
             } else {
                 let mut lost = None;
                 if let Some(pos) = ch.slots.iter().position(|g| g.monitor == monitor) {
-                    // 0.4.6 P4: latest wins. The newer grab of the same monitor reads it, so the
-                    // replaced one is neither a loss nor a reason to mark the monitor unchecked.
                     let old = ch.slots.remove(pos);
                     Self::merge_superseded(&mut grab, &old);
                     self.inner.superseded.fetch_add(1, Ordering::AcqRel);
                     drop(old);
                 } else if ch.slots.len() >= Self::CHANNEL_CAPACITY {
-                    // More monitors than slots: drop the oldest posted grab, not the new one
-                    // (0.4.4 hotfix2: refusing the newest kept only old grabs while each refusal
-                    // raised the monitor's "unchecked since" stamp past them).
                     let old = ch.slots.remove(0);
                     ms.queued.remove(&old.monitor);
                     self.inner
@@ -1213,14 +1145,11 @@ impl KeyframePipeline {
         self.inner.any_unchecked.load(Ordering::Acquire)
     }
 
-    /// 0.4.4 hotfix2: a text read succeeded within [`Self::READS_WORKING_MS`].
     pub fn reads_working(&self) -> bool {
         let at = self.inner.last_read_ok_ms.load(Ordering::Acquire);
         at >= 0 && tick_count64() - at < Self::READS_WORKING_MS
     }
 
-    /// The OCR worker is starting (after its idle stop, or at first use) or, once up, still
-    /// loading its OCR model.
     pub fn worker_starting(&self) -> bool {
         let ms = self
             .inner
@@ -1238,8 +1167,6 @@ impl KeyframePipeline {
         }
     }
 
-    /// 0.4.4 hotfix3: [`Self::unchecked_for_ms`] without the monitors in `held` (screens the
-    /// guardrails keep out of capture, which get no text read until they are let back in).
     pub fn unchecked_for_ms_except(&self, held: &[i32]) -> i64 {
         if held.is_empty() {
             return self.unchecked_for_ms();
@@ -1260,8 +1187,6 @@ impl KeyframePipeline {
             .map_or(0, |at| tick_count64() - at)
     }
 
-    /// 0.4.4 hotfix3: starts the replay-text warning's delay again for `monitor`, when the
-    /// guardrails let it back into capture: its first text read is still to come.
     pub fn restart_unchecked_clock_for(&self, monitor: i32) {
         let mut ms = self
             .inner
@@ -1275,7 +1200,6 @@ impl KeyframePipeline {
         self.inner.recompute_masks_locked(&mut ms);
     }
 
-    /// Test helper: backdate the unchecked start timestamp to verify `WarnAfterMs`.
     pub fn set_any_unchecked_at_ms_for_test(&self, ms: i64) {
         let mut st = self
             .inner
@@ -1293,7 +1217,6 @@ impl KeyframePipeline {
         self.inner.monitor_unchecked(monitor)
     }
 
-    /// Sweep 13 N10: tracked monitors whose text masks are unchecked (empty with no text masks).
     pub fn unchecked_monitors(&self) -> Vec<i32> {
         let ms = self
             .inner
@@ -1313,8 +1236,6 @@ impl KeyframePipeline {
         ids
     }
 
-    /// 0.4.4 diagnostics: the text-mask state of each tracked monitor, for the log line written
-    /// when the replay-text warning turns on.
     pub fn mask_state_text(&self) -> String {
         let ms = self
             .inner
@@ -1344,9 +1265,6 @@ impl KeyframePipeline {
         )
     }
 
-    /// The user asked to try text recognition again (0.4.3 OCR Retry): forget the failure streak,
-    /// the missing-NER flag and the grown OCR timeout so the next keyframe tests OCR afresh, and
-    /// restart the replay warning's delay. Masks stay unchecked until a read really succeeds.
     pub fn retry_ocr(&self) {
         self.inner.ocr_health.reset();
         self.inner
@@ -1365,8 +1283,6 @@ impl KeyframePipeline {
     }
 
     pub fn flush(&self) {
-        // S1-3: clear the queue here, under the channel lock, so grabs posted after the flush
-        // survive; the pipeline thread clears the encode governor when it sees the flag.
         let n = {
             let mut ch = self.inner.channel.lock().unwrap_or_else(|e| e.into_inner());
             let mut ms = self.inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1411,7 +1327,6 @@ impl KeyframePipeline {
         self.inner.dropped.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 P4: waiting grabs replaced by a newer grab of the same monitor (not a loss).
     pub fn superseded(&self) -> i64 {
         self.inner.superseded.load(Ordering::Acquire)
     }
@@ -1432,7 +1347,6 @@ impl KeyframePipeline {
         self.inner.ocr_unavailable.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 P6: every timed-out OCR read (keyframe, sample, or retry).
     pub fn ocr_timeouts(&self) -> i64 {
         self.inner.ocr_timeouts.load(Ordering::Acquire)
     }
@@ -1460,7 +1374,6 @@ impl KeyframePipeline {
         self.inner.sample_ocr_reads.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 P3: sample-only grabs stored without their own text read.
     pub fn sample_ocr_skipped(&self) -> i64 {
         self.inner.sample_ocr_skipped.load(Ordering::Acquire)
     }
@@ -1495,12 +1408,10 @@ impl KeyframePipeline {
             .sum()
     }
 
-    /// 0.4.6 P1: drops any held timed-out keyframes (pause, lock, store closed, stop).
     pub fn clear_hold(&self, why: &str) {
         self.inner.clear_hold_inner(why);
     }
 
-    /// 0.4.6 P1: true while the worker reported OCR is not installed (`no_text_masks`).
     pub fn ocr_not_installed(&self) -> bool {
         self.inner
             .mask_state
@@ -1509,7 +1420,6 @@ impl KeyframePipeline {
             .no_text_masks
     }
 
-    /// 0.4.6 P9: summary of worker lanes currently waiting, for `replay text behind` logs.
     pub fn waiting_lanes_summary(&self) -> String {
         self.inner
             .reader
@@ -1518,7 +1428,6 @@ impl KeyframePipeline {
             .unwrap_or_else(|| "none".to_string())
     }
 
-    /// Test helper (0.4.6 P1): overrides hold limits for bounded/expiry tests.
     pub fn set_hold_limits_for_test(&self, per_monitor: usize, max_age_ms: i64) {
         self.inner
             .hold_per_monitor
@@ -1528,12 +1437,10 @@ impl KeyframePipeline {
             .store(max_age_ms.max(1), Ordering::Release);
     }
 
-    /// Test helper (0.4.6 P1): injects a monotonic ms clock for hold expiry tests.
     pub fn set_clock_for_test(&self, now_ms: Arc<dyn Fn() -> i64 + Send + Sync>) {
         *self.inner.now_ms.lock().unwrap_or_else(|e| e.into_inner()) = now_ms;
     }
 
-    /// Test helper (0.4.6 P3): backdate `monitor`'s last successful text read to tick `ms`.
     pub fn set_read_ok_at_for_test(&self, monitor: i32, ms: i64) {
         self.inner
             .mask_state
@@ -1722,7 +1629,6 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
             let gen_now = inner.flush_gen.load(Ordering::Acquire);
             if inner.flush_flag.load(Ordering::Acquire) {
-                // A flush is pending: clear the governor at the top of the loop first.
                 None
             } else if let Some(i) = KeyframePipeline::pick_next(&ch.slots) {
                 let g = ch.slots.remove(i);
@@ -1796,7 +1702,6 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
     }
 }
 
-/// The queue was already cleared by `flush`; drop deferred encodes from before it.
 fn flush_queued(inner: &PipelineInner) {
     if let Some(ref mut gov) = *inner.governor.lock().unwrap_or_else(|e| e.into_inner()) {
         gov.clear();
@@ -1918,8 +1823,6 @@ fn log_ocr_unavailable(last_missing_log: &mut i64, now: i64, why: &str) {
 }
 
 fn log_ocr_failing_if_due(inner: &PipelineInner, why: &str, any_text: bool) {
-    // Sweep 11 U10: the worker held for a model prune is not text recognition failing.
-    // 0.4.4: nor is an OCR model the worker still loads after hello.
     let held = why.contains(crate::worker::worker_supervisor::MODELS_REMOVED_PAUSE)
         || why.starts_with(crate::worker::worker_connection::MODEL_LOADING);
     if !held && inner.ocr_health.failed() {
@@ -1948,7 +1851,6 @@ fn run_ocr_for_grab(
     let outcome = read_ocr(inner, reader, g, ner_wanted, ct);
     let ocr_ms = ocr_sw.elapsed().as_secs_f64() * 1000.0;
     inner.last_ocr_ms.store(ocr_ms.to_bits(), Ordering::Relaxed);
-    // 0.4.6 P3: a worker start or a missing OCR model is not the read speed.
     if warm && !outcome.permanent && !ct.is_cancelled() {
         inner.note_ocr_time(ocr_ms);
     }
@@ -1967,14 +1869,11 @@ fn process_grab(
     ct: &CancelToken,
     last_missing_log: &mut i64,
 ) {
-    // D4: defense in depth — never store a bench request.
     if g.request.bench {
         return;
     }
     let s = (inner.settings)();
     let Some(store) = (inner.store)() else {
-        // Sweep 13 N21: the store is closed (purge all, key change). A still screen sends no
-        // other grab, so its text read is asked for again with the next request.
         inner.clear_hold_inner("store closed");
         inner.mark_unchecked(g.monitor, g.grab_ticks);
         inner.notify_ocr_dropped(g.monitor);
@@ -1993,9 +1892,6 @@ fn process_grab(
     let has_bounds = p.grab.request.bounds.width() > 0 && p.grab.request.bounds.height() > 0;
     let secrets = secret_boxes(&p.grab.request, &p.grab, red);
 
-    // 0.4.6 P3: a sample-only grab skips its own text read when no text redaction is on (the
-    // sample keeps no text), or when the monitor was read less than `sampleSeconds` ago: then
-    // the monitor's current masks are applied instead.
     let text_masks = s.ocr.enabled && inner.reader.is_some() && red.any_text();
     let mut reused_masks: Option<(Vec<PixelBox>, i64)> = None;
     let mut skip_ocr = false;
@@ -2276,8 +2172,6 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
             RedactionMasks::fill(grab.pixels_mut().as_mut_ptr(), w, h, st, boxes);
         }
     }
-    // Sweep 13 N20: boxes of a monitor removed since the grab would land on another one.
-    // 0.4.6 P3: a sample built from reused masks leaves the monitor's masks as they are.
     if has_bounds && mask_fresh && reused_masks.is_none() && inner.monitor_tracked(grab.monitor) && let Some(ref masks) = inner.masks {
         masks.set(
             grab.monitor,
@@ -2294,7 +2188,6 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         .as_ref()
         .is_some_and(|o| o.engine == br_contracts::ocr_models::FAKE_OCR_ENGINE)
     {
-        // 0.4.6 S2: fake OCR text is tagged, so a re-OCR with a real model redoes it.
         Some(br_contracts::ocr_models::FAKE_OCR_REV.to_string())
     } else {
         None
@@ -2331,7 +2224,6 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
             )
         } {
             Ok(mut bytes) if inner.flushed_since(flush_gen) => {
-                // S1-3: Panic or purge ran while OCR read this grab: keep nothing from it.
                 bytes.zeroize();
                 return;
             }
@@ -2474,8 +2366,6 @@ fn read_ocr(
         if needs_start {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
             ms.worker_starting = false;
-            // Real user report (one screen, 0.4.3-beta): the start itself must not count toward
-            // the replay-text warning, so its clock starts again once the worker is ready.
             inner.restart_unchecked_clock_locked(&mut ms);
         }
         if let Err(e) = ready_res {

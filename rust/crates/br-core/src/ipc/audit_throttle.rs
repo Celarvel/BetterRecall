@@ -18,8 +18,6 @@ struct State {
     rows: i32,
 }
 
-/// At most one row per key and window, and at most `max_per_window` rows per window in total.
-/// Repeats are merged into the key's next row.
 pub struct AuditThrottle {
     window: Duration,
     max_per_window: i32,
@@ -41,9 +39,6 @@ impl AuditThrottle {
         }
     }
 
-    /// `0`: skip this event. Otherwise write one row standing for that many events (this one plus
-    /// repeats merged since the key's last row).
-    /// B4: uses monotonic `Instant` so backward wall-clock steps never pin the window.
     pub fn admit(&self, key: &str, now: Instant) -> i32 {
         let lower = key.to_ascii_lowercase();
         let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -63,8 +58,6 @@ impl AuditThrottle {
         }
         let merged = st.keys.get(&lower).map_or(0, |e| e.merged);
         if st.rows >= self.max_per_window {
-            // Over the total budget: remember the event for this key's next row without starting
-            // a per-key cooldown since no row was emitted.
             if let Some(e) = st.keys.get_mut(&lower) {
                 e.merged += 1;
             } else if st.keys.len() < self.max_keys {

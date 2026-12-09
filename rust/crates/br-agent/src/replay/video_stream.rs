@@ -24,7 +24,6 @@ struct StreamState {
     session_height: i32,
 }
 
-/// One encoded video of the replay: a [`PacketRing`] plus the formats its GOPs use.
 pub struct VideoStream {
     key: String,
     ring: PacketRing,
@@ -170,7 +169,6 @@ impl VideoStream {
         })
     }
 
-    /// Panic or purge: zero the ring and end the current session (A10).
     pub fn clear(&self) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         self.ring.clear();

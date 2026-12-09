@@ -3,7 +3,6 @@
 
 use thiserror::Error;
 
-/// Error strings of `docs/v1-design.md` section 4. Sent verbatim in `WorkerResponse.error`.
 pub struct WorkerErrors;
 
 impl WorkerErrors {
@@ -14,8 +13,6 @@ impl WorkerErrors {
         format!("Model not installed: {name}.")
     }
 
-    /// The model is still loading after hello (0.4.4); the agent retries later without counting it
-    /// as a failure.
     pub fn model_loading(name: &str) -> String {
         format!("Model loading: {name}.")
     }
@@ -24,7 +21,6 @@ impl WorkerErrors {
         format!("Device failed: {}.", Self::clean(detail))
     }
 
-    /// One line, no trailing period, bounded length, so the wire string keeps the `Device failed: x.` shape.
     pub fn clean(detail: &str) -> String {
         let single_line = detail.replace(['\r', '\n'], " ");
         let mut trimmed = single_line.trim();
@@ -40,7 +36,6 @@ impl WorkerErrors {
     }
 }
 
-/// Errors whose wire message goes back to the agent.
 #[derive(Debug, Error)]
 pub enum WorkerError {
     #[error("{}", WorkerErrors::BAD_REQUEST)]
@@ -55,7 +50,6 @@ pub enum WorkerError {
     #[error("{}", WorkerErrors::model_loading(.0))]
     Loading(String),
 
-    /// Input, not the device, exceeded the cap (OCR box cap): `Device failed: ...` on the wire.
     #[error("{}", WorkerErrors::device_failed(.0))]
     OcrOverflow(String),
 

@@ -20,8 +20,6 @@ use crate::views::engine_choice;
 
 use crate::mock::{GpuInfo, ModelsList, Settings};
 
-/// Navigation entry in `SettingsShellPage`: a schema group, `osIntegrity` or `models`,
-/// or a page owned by the main shell (`PAGE_GROUPS`).
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsNavGroup {
     pub id: &'static str,
@@ -29,13 +27,9 @@ pub struct SettingsNavGroup {
     pub glyph: &'static str,
 }
 
-/// 0.4.6 Y1: every sub-category (a schema group, a view or a page), in category order. Group ids
-/// are the sub-category ids, so every `settings:<group>` link keeps working.
 pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
-    // Appearance & Behavior
     SettingsNavGroup { id: "appearance", label: "Appearance", glyph: COLOR_PALETTE },
     SettingsNavGroup { id: "shortcuts", label: "Keyboard shortcuts", glyph: KEYBOARD },
-    // Privacy & Security
     SettingsNavGroup { id: "privacy", label: "Privacy", glyph: SHIELD },
     SettingsNavGroup { id: "redaction", label: "Redaction", glyph: HIDE },
     SettingsNavGroup { id: "nsfw", label: "Explicit images", glyph: FILTER },
@@ -44,7 +38,6 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "ipc", label: "IPC and MCP", glyph: LINK },
     SettingsNavGroup { id: "mcpTools", label: "MCP tools and approvals", glyph: ROBOT },
     SettingsNavGroup { id: "audit", label: "Audit log", glyph: DIAGNOSTIC },
-    // Capture & Search
     SettingsNavGroup { id: "capture", label: "Screen capture", glyph: MONITOR },
     SettingsNavGroup { id: "keyframes", label: "Keyframes", glyph: PHOTO },
     SettingsNavGroup { id: "replay", label: "Instant replay", glyph: VIDEO },
@@ -52,20 +45,17 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "storage", label: "Storage and retention", glyph: STORAGE },
     SettingsNavGroup { id: "ocr", label: "Text recognition", glyph: FONT_SIZE },
     SettingsNavGroup { id: "index", label: "Search and index", glyph: SEARCH },
-    // Inference & Performance
     SettingsNavGroup { id: "performance", label: "Performance mode", glyph: SPEED_HIGH },
     SettingsNavGroup { id: "inference", label: "Processor and graphics", glyph: LIGHTNING },
     SettingsNavGroup { id: "governance", label: "Power and load", glyph: STOPWATCH },
     SettingsNavGroup { id: "models", label: "Models", glyph: DOWNLOAD },
     SettingsNavGroup { id: "ai", label: "Cloud describe", glyph: CLOUD },
-    // Diagnostic & Feedback
     SettingsNavGroup { id: "bench", label: "Benchmark", glyph: SPEED_HIGH },
     SettingsNavGroup { id: "log", label: "Logs and diagnostics", glyph: DOCUMENT },
     SettingsNavGroup { id: "help", label: "Help", glyph: HELP },
     SettingsNavGroup { id: "about", label: "About", glyph: INFO },
 ];
 
-/// 0.4.6 Y1.1: a main category of the Settings left nav (Windows 11 Settings style).
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsCategory {
     pub id: &'static str,
@@ -74,8 +64,6 @@ pub struct SettingsCategory {
     pub subs: &'static [&'static str],
 }
 
-/// Y-Q1 (user decision 2026-12-08): five categories, in this order. Category ids differ from every
-/// group id and setting key (a test checks), so `settings:capture` still means Screen capture.
 pub const SETTINGS_CATEGORIES: &[SettingsCategory] = &[
     SettingsCategory {
         id: "appearanceBehavior",
@@ -109,26 +97,19 @@ pub const SETTINGS_CATEGORIES: &[SettingsCategory] = &[
     },
 ];
 
-/// Where a sub-category's content comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubTarget {
-    /// Rows from `ALL_SETTINGS` (plus the group's extra cards).
     Schema,
-    /// A view owned by `SettingsShellView` (Models, OS Integrity).
     View,
-    /// A page owned by the main shell, shown inside the Settings frame (`PAGE_GROUPS`).
     ShellPage(crate::args::Page),
-    /// A main-nav page: opening it leaves Settings.
     MainPage(crate::args::Page),
 }
 
-/// 0.4.6 Y1.1: a sub-category card on a category page.
 #[derive(Debug, Clone, Copy)]
 pub struct SubCategory {
     pub id: &'static str,
     pub description: &'static str,
     pub target: SubTarget,
-    /// "Related settings" links under the rows: `(route param, label)`.
     pub related: &'static [(&'static str, &'static str)],
 }
 
@@ -136,7 +117,6 @@ const fn sub(id: &'static str, description: &'static str, target: SubTarget) -> 
     SubCategory { id, description, target, related: &[] }
 }
 
-/// One row per `SETTINGS_NAV_GROUPS` entry (a test checks), with its card line and target.
 pub const SUB_CATEGORIES: &[SubCategory] = &[
     sub("appearance", "Language, theme, accent color, startup", SubTarget::Schema),
     sub(
@@ -215,19 +195,16 @@ pub fn category(id: &str) -> Option<&'static SettingsCategory> {
     SETTINGS_CATEGORIES.iter().find(|c| c.id == id)
 }
 
-/// The category that lists sub-category `sub`.
 pub fn category_of_sub(sub: &str) -> Option<&'static SettingsCategory> {
     SETTINGS_CATEGORIES.iter().find(|c| c.subs.contains(&sub))
 }
 
-/// The sub-categories of category `cat`, in card order.
 pub fn subs_for(cat: &str) -> Vec<&'static SubCategory> {
     category(cat)
         .map(|c| c.subs.iter().filter_map(|s| sub_category(s)).collect())
         .unwrap_or_default()
 }
 
-/// The category's label in the UI language.
 pub fn category_label(id: &str) -> &'static str {
     tr(category(id).map(|c| c.label).unwrap_or("Settings"))
 }
@@ -244,7 +221,6 @@ pub fn perf_mode_label(mode: br_contracts::performance::PerfMode) -> &'static st
     }
 }
 
-/// Keys shown by a view or page, not by descriptor rows. Prefix entries end in '.'.
 pub const PAGE_KEYS: &[(&str, &str)] = &[
     ("performance.", "performance"),
     ("hotkeys.", "shortcuts"),
@@ -262,8 +238,6 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
     ("mcp.bypassPermissions", "mcpTools"),
 ];
 
-/// Stored keys that no page shows. `ui.settingsCollapsed` is retired in 0.4.6 (kept in the
-/// contract for one release so old settings.json files load).
 #[cfg(test)]
 pub const HIDDEN_KEYS: &[&str] = &[
     "ui.onboarded",
@@ -274,7 +248,6 @@ pub const HIDDEN_KEYS: &[&str] = &[
     "inference.residencyEnabled",
 ];
 
-/// The sub-category that shows setting `key` (any case): its descriptor's group, or `PAGE_KEYS`.
 pub fn sub_of_key(key: &str) -> Option<&'static str> {
     if let Some(d) = ALL_SETTINGS.iter().find(|d| d.key.eq_ignore_ascii_case(key)) {
         return Some(d.group);
@@ -291,7 +264,6 @@ pub fn sub_of_key(key: &str) -> Option<&'static str> {
     })
 }
 
-/// The canonical spelling of setting `key` (any case), when Settings knows it.
 fn canonical_key(key: &str) -> Option<&'static str> {
     if let Some(d) = ALL_SETTINGS.iter().find(|d| d.key.eq_ignore_ascii_case(key)) {
         return Some(d.key);
@@ -308,8 +280,6 @@ fn canonical_key(key: &str) -> Option<&'static str> {
     None
 }
 
-/// 0.4.6 Y1.2: where Settings is: a category page, a sub-category page, or a sub-category page
-/// scrolled to one setting (search result, deep link with a key).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsRoute {
     Category(&'static str),
@@ -333,7 +303,6 @@ impl SettingsRoute {
         found.unwrap_or(&SETTINGS_CATEGORIES[0])
     }
 
-    /// The sub-category route of a `Setting` route; other routes unchanged.
     pub fn page(&self) -> Self {
         match *self {
             Self::Setting { sub, .. } => Self::Sub(sub),
@@ -341,7 +310,6 @@ impl SettingsRoute {
         }
     }
 
-    /// Breadcrumb items, root first: `[category]` or `[category, sub]`.
     pub fn crumbs(&self) -> Vec<(SettingsRoute, &'static str)> {
         let cat = self.category();
         let mut out = vec![(Self::Category(cat.id), tr(cat.label))];
@@ -352,9 +320,6 @@ impl SettingsRoute {
     }
 }
 
-/// `param` of `Page::Settings` / `--page settings:<param>`, any case: a category id, a
-/// sub-category id (or a `renamed_group` alias), or a setting key (contains '.'). None or
-/// unknown -> the first category.
 pub fn resolve_route(param: Option<&str>) -> SettingsRoute {
     let first = SettingsRoute::Category(SETTINGS_CATEGORIES[0].id);
     let Some(p) = param.map(str::trim).filter(|p| !p.is_empty()) else {
@@ -377,8 +342,6 @@ pub fn resolve_route(param: Option<&str>) -> SettingsRoute {
     }
 }
 
-/// The shell page a route opens instead of the Settings frame: a `PAGE_GROUPS` page (shown
-/// inside the frame) or a main-nav page (MCP tools, leaves Settings).
 pub fn page_of_route(route: SettingsRoute) -> Option<crate::args::Page> {
     match route.sub().and_then(sub_category)?.target {
         SubTarget::ShellPage(p) | SubTarget::MainPage(p) => Some(p),
@@ -431,7 +394,6 @@ pub fn parse_page_route(route: &str) -> Option<(crate::args::Page, Option<String
     Some((Page::Settings, Some(param.to_string())))
 }
 
-/// "Settings > Category > Sub" in the UI language, for strings built at run time.
 pub fn keys_to_sync(
     all: &[&'static str],
     pending: &[&'static str],
@@ -451,17 +413,14 @@ pub fn settings_path(route: SettingsRoute) -> String {
         .join(" > ")
 }
 
-/// 0.4.6 Y1.6: one "Find a setting" result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
     pub route: SettingsRoute,
     pub label: String,
-    /// "Category > Sub" (or just the category for a category hit).
     pub path: String,
     pub score: u8,
 }
 
-/// Search words for views and pages that have no descriptor rows.
 pub const PAGE_SEARCH: &[(&str, &str)] = &[
     ("models", "OCR model, search model, speech model, Whisper, precision, Lite, Full, download"),
     ("about", "update, version, changelog, Developer Mode"),
@@ -472,11 +431,8 @@ pub const PAGE_SEARCH: &[(&str, &str)] = &[
     ("mcpTools", "MCP tools, approvals, full images, bypass permissions"),
 ];
 
-/// Most results "Find a setting" lists.
 pub const SEARCH_MAX: usize = 8;
 
-/// Score of `query` (lower-case, trimmed) against a label and extra text, 0 = no match:
-/// 3 = the label starts with it, 2 = a word of the label starts with it, 1 = it is in the extra text.
 fn search_score(query: &str, labels: &[&str], extra: &[&str]) -> u8 {
     let mut best = 0;
     for l in labels {
@@ -497,13 +453,10 @@ fn search_score(query: &str, labels: &[&str], extra: &[&str]) -> u8 {
     best
 }
 
-/// Finds settings, sub-categories, categories and page keywords whose label (in the UI language
-/// or English) or description matches `query`. Best first; ties keep table order; at most `max`.
 pub fn search_settings(query: &str, max: usize) -> Vec<SearchHit> {
     search_settings_in(query, max, &|en| tr(en))
 }
 
-/// `search_settings` with the translation passed in (tests use a fixed catalog).
 fn search_settings_in(
     query: &str,
     max: usize,
@@ -575,13 +528,11 @@ fn search_settings_in(
             });
         }
     }
-    // Stable: ties keep table order.
     hits.sort_by_key(|h| std::cmp::Reverse(h.score));
     hits.truncate(max);
     hits
 }
 
-/// Group ids from before 0.4.5 (deep links, `--page settings:<id>`) and where they went.
 pub fn renamed_group(id: &str) -> Option<&'static str> {
     if id.eq_ignore_ascii_case("retention") {
         Some("storage")
@@ -592,8 +543,6 @@ pub fn renamed_group(id: &str) -> Option<&'static str> {
     }
 }
 
-/// Settings groups that show a whole page owned by the main shell (its own lifecycle: Benchmark
-/// stops its run on leave, and so on). Picking one navigates to that page.
 pub const PAGE_GROUPS: [(&str, crate::args::Page); 5] = [
     ("shortcuts", crate::args::Page::Shortcuts),
     ("bench", crate::args::Page::Bench),
@@ -613,7 +562,6 @@ pub fn group_of_page(page: crate::args::Page) -> Option<&'static str> {
         .map(|(g, _)| *g)
 }
 
-/// The group's label in the UI language (for display only; ids are what code compares).
 pub fn group_label(id: &str) -> &'static str {
     tr(SETTINGS_NAV_GROUPS
         .iter()
@@ -663,7 +611,6 @@ impl SettingDescriptor {
     }
 
     pub fn is_enabled(&self, s: &Settings) -> bool {
-        // BetterRecall Lite and Windows build floors grey a setting first (plan 0.4.2 item 9).
         if crate::views::edition::key_reason(self.key, s).is_some() {
             return false;
         }
@@ -671,8 +618,6 @@ impl SettingDescriptor {
             return true;
         };
         let cur = get_setting_gate_value(s, gate_key);
-        // A trailing `*` gates on a prefix ("catppuccin-*" matches every Catppuccin flavor);
-        // 0.4.6 Y1.8: a leading `!` means "not equal" ("!fast").
         let open = match (gate_val.strip_prefix('!'), gate_val.strip_suffix('*')) {
             (Some(not), _) => cur != not,
             (None, Some(prefix)) => cur.starts_with(prefix),
@@ -743,7 +688,6 @@ const CHOICES_THEME: &[SettingChoice] = &[
     SettingChoice { value: "catppuccin-macchiato", label: "Catppuccin Macchiato" },
     SettingChoice { value: "catppuccin-mocha", label: "Catppuccin Mocha" },
 ];
-/// Language names stay in their own language in every UI language; only "Auto" is translated.
 const CHOICES_LANGUAGE: &[SettingChoice] = &[
     SettingChoice { value: "auto", label: "Same as Windows" },
     SettingChoice { value: "en", label: "English" },
@@ -853,13 +797,11 @@ const CHOICES_INF_DEV: &[SettingChoice] = &[
     SettingChoice { value: "gpu", label: "GPU" },
     SettingChoice { value: "cpu", label: "CPU" },
 ];
-/// 0.4.5 `governance.gpuYield` (`br_contracts::GPU_YIELD_MODES`).
 const CHOICES_GPU_YIELD: &[SettingChoice] = &[
     SettingChoice { value: "cpu", label: "Move to NPU or CPU" },
     SettingChoice { value: "pause", label: "Move to NPU or CPU, pause indexing" },
     SettingChoice { value: "off", label: "Keep using the GPU" },
 ];
-/// 0.4.4 `inference.laptopMode` (`br_contracts::LAPTOP_MODES`).
 const CHOICES_LAPTOP_MODE: &[SettingChoice] = &[
     SettingChoice { value: "npuElseCpu", label: "NPU, else CPU" },
     SettingChoice { value: "igpuOnAcOnly", label: "iGPU on AC only" },
@@ -884,8 +826,6 @@ const CHOICES_INF_TOKENS: &[SettingChoice] = &[
     SettingChoice { value: "140", label: "140" },
     SettingChoice { value: "280", label: "280 (most detail)" },
 ];
-/// 0.4.5 `inference.cpuThreads`: Auto, then 1 to `br_contracts::CPU_THREADS_MAX`; the page offers
-/// counts up to this PC's logical processors.
 pub(crate) const CHOICES_CPU_THREADS: &[SettingChoice] = &[
     SettingChoice { value: "0", label: "Auto (recommended)" },
     SettingChoice { value: "1", label: "1" },
@@ -981,7 +921,6 @@ const CHOICES_AI_SHARE: &[SettingChoice] = &[
 ];
 
 pub const ALL_SETTINGS: &[SettingDescriptor] = &[
-    // ---- appearance ----
     SettingDescriptor {
         key: "ui.language", group: "appearance", kind: SettingKind::Choice,
         label: "Language",
@@ -1014,7 +953,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
 
-    // ---- capture ----
     SettingDescriptor {
         key: "capture.consented", group: "capture", kind: SettingKind::ReadOnlyBool,
         label: "Consent given",
@@ -1070,7 +1008,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
 
-    // ---- keyframes ----
     SettingDescriptor {
         key: "keyframes.enabled", group: "keyframes", kind: SettingKind::Bool,
         label: "Keep keyframe images",
@@ -1096,7 +1033,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: Some(8.0), max: Some(1024.0), choices: &[], warning: None, enabled_when: None,
     },
 
-    // ---- replay ----
     SettingDescriptor {
         key: "replay.enabled", group: "replay", kind: SettingKind::Bool,
         label: "Instant replay",
@@ -1198,7 +1134,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: Some(("replay.searchable", "true")),
     },
 
-    // ---- audio ----
     SettingDescriptor {
         key: "audio.system", group: "audio", kind: SettingKind::Bool,
         label: "Transcribe system audio",
@@ -1230,7 +1165,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: CHOICES_WHISPER, warning: None, enabled_when: None,
     },
 
-    // ---- privacy ----
     SettingDescriptor {
         key: "privacy.denyProcesses", group: "privacy", kind: SettingKind::StringList,
         label: "Never capture these apps",
@@ -1383,7 +1317,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: Some(("ocr.enabled", "true")),
     },
 
-    // ---- ocr ----
     SettingDescriptor {
         key: "ocr.enabled", group: "ocr", kind: SettingKind::Bool,
         label: "Read text in screenshots",
@@ -1412,7 +1345,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: Some(("ocr.engine", "onnx")),
     },
 
-    // ---- index ----
     SettingDescriptor {
         key: "inference.embeddingModel", group: "index", kind: SettingKind::Choice,
         label: "Search model",
@@ -1442,7 +1374,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: Some(0.0), max: Some(1.0), choices: &[], warning: None, enabled_when: None,
     },
 
-    // ---- inference ----
     SettingDescriptor {
         key: "inference.device", group: "inference", kind: SettingKind::Choice,
         label: "Device",
@@ -1487,7 +1418,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: Some(10.0), max: Some(3600.0), choices: &[], warning: None, enabled_when: None,
     },
 
-    // ---- governance ----
     SettingDescriptor {
         key: "governance.ecoQos", group: "governance", kind: SettingKind::Bool,
         label: "Efficiency mode",
@@ -1519,7 +1449,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
 
-    // ---- security ----
     SettingDescriptor {
         key: "security.excludeOwnWindows", group: "security", kind: SettingKind::Bool,
         label: "Hide BetterRecall windows from capture",
@@ -1579,7 +1508,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: None,
     },
 
-    // ---- ipc ----
     SettingDescriptor {
         key: "ipc.enabled", group: "ipc", kind: SettingKind::Bool,
         label: "Allow scripts (IPC)",
@@ -1674,7 +1602,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: Some(10.0), max: Some(3600.0), choices: &[], warning: None, enabled_when: None,
     },
 
-    // ---- storage ----
     SettingDescriptor {
         key: "storage.minFreeGb", group: "storage", kind: SettingKind::Int,
         label: "Keep free on the data drive (GB)",
@@ -1696,7 +1623,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: None,
     },
 
-    // ---- retention ----
     SettingDescriptor {
         key: "retention.days", group: "storage", kind: SettingKind::Int,
         label: "Keep captures for (days)",
@@ -1716,7 +1642,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: Some(1.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
     },
 
-    // ---- log ----
     SettingDescriptor {
         key: "log.level", group: "log", kind: SettingKind::Choice,
         label: "Log level",
@@ -1724,7 +1649,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: CHOICES_LOG_LEVEL, warning: None, enabled_when: None,
     },
 
-    // ---- ai ----
     SettingDescriptor {
         key: "ai.enabled", group: "ai", kind: SettingKind::Bool,
         label: "Cloud describe",
@@ -1839,8 +1763,6 @@ pub fn adapter_choices(gpus: &[GpuInfo]) -> Vec<String> {
     }
     out
 }
-
-// ---------------- Accessors on Settings ----------------
 
 fn get_setting_gate_value(s: &Settings, key: &str) -> String {
     if let Some(b) = s.get_bool(key) {
@@ -2161,8 +2083,6 @@ pub fn format_setting_for_input(s: &Settings, d: &SettingDescriptor) -> String {
     }
 }
 
-// ---------------- Validation (mirrors SettingsSchema.cs) ----------------
-
 pub fn is_absolute_windows_path(p: &str) -> bool {
     let trimmed = p.trim();
     if trimmed.is_empty() {
@@ -2378,9 +2298,6 @@ pub fn validate_descriptor(
     if ok { None } else { Some(d.inline_error()) }
 }
 
-// ---------------- SettingsEditor ----------------
-
-/// Copies one setting's value from `from` into `to` (`SettingsSchema.Set(Working, k, Get(pending, k))`).
 pub fn copy_setting(from: &Settings, to: &mut Settings, d: &SettingDescriptor) {
     match d.kind {
         SettingKind::ReadOnlyBool => {}
@@ -2395,8 +2312,6 @@ pub fn copy_setting(from: &Settings, to: &mut Settings, d: &SettingDescriptor) {
     }
 }
 
-/// `AgentErrors.InvalidKey` on an agent error message. A live error carries the friendly text
-/// ("Invalid value for capture.intervalMs."), a mock one the wire text ("Invalid capture.intervalMs."); both name the key.
 pub fn agent_invalid_key(message: &str) -> Option<&str> {
     if let Some(rest) = message.strip_prefix("Invalid value for ")
         && let Some(key) = rest.strip_suffix('.')
@@ -2412,7 +2327,6 @@ pub fn agent_invalid_key(message: &str) -> Option<&str> {
 pub struct SettingsEditor {
     pub original: Settings,
     pub working: Settings,
-    /// Raw text values for currently edited numeric/int-list fields that might not yet parse cleanly.
     pub raw_inputs: HashMap<&'static str, String>,
     pub errors: HashMap<&'static str, String>,
 }
@@ -2440,9 +2354,6 @@ impl SettingsEditor {
         self.errors.clear();
     }
 
-    /// `SettingsEditor.Refresh`: fresh settings from the agent (Bench apply, Home switches, CLI, reconnect). Original
-    /// follows them and the working copy is rebuilt from them plus the user's pending edits, so a later save sends only
-    /// those edits and never reverts outside changes. Returns the pending keys that were kept.
     pub fn refresh(&mut self, fresh: Settings) -> Vec<&'static str> {
         let pending = self.changed_keys();
         let ocr_model_pending = self.original.ocr.model != self.working.ocr.model;
@@ -2456,13 +2367,10 @@ impl SettingsEditor {
         if ocr_model_pending {
             self.working.ocr.model = old_working.ocr.model;
         }
-        // an error for a key that is no longer pending came from the old values
         self.errors.retain(|k, _| pending.contains(k));
         pending
     }
 
-    /// `SaveAsync` / `SaveKeyAsync` on failure: an agent "Invalid key." error is kept as that key's inline error.
-    /// Returns the key when the error named one this editor knows.
     pub fn note_agent_error(&mut self, message: &str) -> Option<&'static str> {
         let key = agent_invalid_key(message)?;
         let d = find_descriptor(key)?;
@@ -2616,7 +2524,6 @@ impl SettingsEditor {
         for key in self.changed_keys() {
             self.revalidate_key(key);
         }
-        // Also catch cross-key invalidations (e.g. ipc.maxResults lowered below ipc.defaultResults)
         for d in ALL_SETTINGS {
             let before_err = validate_descriptor(d, &self.original, None);
             let raw = self.raw_inputs.get(d.key).map(String::as_str);
@@ -2629,8 +2536,6 @@ impl SettingsEditor {
         self.errors.is_empty()
     }
 }
-
-// ---------------- Shortcuts & HotkeyFormat ----------------
 
 #[derive(Debug, Clone, Copy)]
 pub struct ShortcutSpec {
@@ -2761,14 +2666,11 @@ pub fn shortcut_used_by(s: &Settings, action: &str, combo: &str) -> Option<&'sta
     })
 }
 
-// ---------------- ModelsFormat (matches ModelsLogic.cs) ----------------
-
 pub fn format_decimal_size(bytes: i64) -> String {
     let clamped = bytes.max(0) as f64;
     if clamped >= 1_000_000_000.0 {
         trf("{0} GB", &[&format!("{:.1}", clamped / 1_000_000_000.0)])
     } else if bytes > 0 && clamped < 100_000.0 {
-        // 0.4.4: a few files left (a component's manifest.json) read "0.0 MB"; show KB.
         trf("{0} KB", &[&((bytes + 999) / 1000)])
     } else {
         trf("{0} MB", &[&format!("{:.1}", clamped / 1_000_000.0)])
@@ -2878,7 +2780,6 @@ mod tests {
     fn every_sub_category_in_exactly_one_category() {
         let flat: Vec<&str> = SETTINGS_CATEGORIES.iter().flat_map(|c| c.subs.iter().copied()).collect();
         let groups: Vec<&str> = SETTINGS_NAV_GROUPS.iter().map(|g| g.id).collect();
-        // Same ids, in the same order: the nav group list follows the category order.
         assert_eq!(groups, flat);
         let subs: Vec<&str> = SUB_CATEGORIES.iter().map(|s| s.id).collect();
         assert_eq!(groups, subs);
@@ -2903,7 +2804,6 @@ mod tests {
         }
     }
 
-    /// Dotted lowerCamel keys of `settings.json`, as the agent stores them.
     fn flat_keys(v: &serde_json::Value, prefix: &str, out: &mut Vec<String>) {
         match v {
             serde_json::Value::Object(map) if !map.is_empty() && prefix != "mcp.tools" => {
@@ -3129,7 +3029,6 @@ mod tests {
         assert!(hits.windows(2).all(|w| w[0].score >= w[1].score));
         let top = &hits[0];
         assert_eq!(3, top.score, "{top:?}");
-        // "monitor" is a word in a label ("Monitors") and in descriptions; labels come first.
         let hits = search_settings("Monitors", SEARCH_MAX);
         assert_eq!(
             SettingsRoute::Setting { sub: "capture", key: "capture.monitors" },
@@ -3139,7 +3038,6 @@ mod tests {
 
     #[test]
     fn search_finds_the_translated_label() {
-        // The German catalog, read here so the test does not switch the global UI language.
         let de = crate::i18n::parse_catalog(include_str!("../../locales/de.json")).unwrap();
         let de_tr = |en: &'static str| -> &'static str { de.get(en).copied().unwrap_or(en) };
         let de_label = de_tr("Instant replay");
@@ -3174,8 +3072,6 @@ mod tests {
         assert!(search_settings("zzzzqqq", SEARCH_MAX).is_empty());
     }
 
-    /// Y1.10: every category and sub-category label has a translation, unless the word is the
-    /// same in that language.
     #[test]
     fn every_category_and_sub_label_translated() {
         let same_word = ["Audio", "Benchmark", "Keyframes"];
@@ -3205,8 +3101,6 @@ mod tests {
         }
     }
 
-    /// Y1.9: every "Settings > A > B" in the UI text names a real category and one of its pages
-    /// (Windows' own Settings paths are allowed).
     #[test]
     fn ui_strings_name_real_settings_paths() {
         let keys: Vec<String> = serde_json::from_str(include_str!("../../locales/keys.json")).unwrap();
@@ -3267,7 +3161,6 @@ mod tests {
         assert!(ed.validate_all_changed());
         assert_eq!(ed.changed_keys(), vec!["capture.intervalMs"]);
 
-        // Cross-key validation: defaultResults > maxResults
         ed.set_raw_text("ipc.maxResults", "5".to_string());
         assert!(!ed.validate_all_changed());
         assert!(ed.errors.contains_key("ipc.defaultResults"));
@@ -3283,7 +3176,7 @@ mod tests {
         let allow_purge = find_descriptor("ipc.allowPurge").unwrap();
         assert!(!allow_purge.is_enabled(&s));
         s.ipc.allow_control = true;
-        assert!(!allow_purge.is_enabled(&s)); // still gated by ipc.enabled!
+        assert!(!allow_purge.is_enabled(&s));
         s.ipc.enabled = true;
         assert!(allow_purge.is_enabled(&s));
     }
@@ -3292,7 +3185,6 @@ mod tests {
     fn models_decimal_size_and_headroom_match_winui() {
         assert_eq!(format_decimal_size(515_000_000), "515.0 MB");
         assert_eq!(format_decimal_size(1_500_000_000), "1.5 GB");
-        // 0.4.4: only a manifest.json left is a few KB, never "0.0 MB".
         assert_eq!(format_decimal_size(2_345), "3 KB");
         assert_eq!(format_decimal_size(1), "1 KB");
         assert_eq!(format_decimal_size(99_999), "100 KB");

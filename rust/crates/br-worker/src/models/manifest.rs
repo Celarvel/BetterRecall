@@ -11,27 +11,18 @@ use sha2::{Digest, Sha256};
 
 use crate::hosting::settings::strip_jsonc;
 
-/// `models\<name>\manifest.json`, written by `Scripts\models\*.py` next to the exported graphs.
-/// Its SHA-256 is the "model hash" in the device and compiled-model cache keys.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelManifest {
     pub name: String,
     pub id: String,
     pub revision: String,
-    /// Optional identity of the text tower when only the vision tower changed (e.g. stock
-    /// EmbeddingGemma 2 revision for BetterRecall Embedding 1.0). When it equals the store's
-    /// previous text identity, existing text vectors stay valid and only image vectors re-embed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_revision: Option<String>,
-    /// Precisions shipped for logical ONNX graphs (`["fp16", "int8"]`): `<stem>.<p>.onnx`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub precisions: Vec<String>,
-    /// Build of the same checkpoint, e.g. `text-int8-mixed` for the Lite text tower. Not part of the embedding
-    /// space key: that stays (`id`, `revision`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
-    /// Release tag of the same embedding space, e.g. `"1.1"`. Not part of the embedding space key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<String>,
     pub licence: String,
@@ -39,7 +30,6 @@ pub struct ModelManifest {
     pub dim: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokenizer: Option<TokenizerSpec>,
-    /// Token embedding table kept outside the graphs (EmbeddingGemma 2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub embeddings: Option<EmbeddingTableSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -55,28 +45,21 @@ pub struct ModelManifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ner: Option<NerSpec>,
     pub files: Vec<ManifestFile>,
-    /// OpenVINO IR file -> ONNX graph of the same model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub onnx: Option<HashMap<String, String>>,
-    /// Set by the loader: SHA-256 of `manifest.json` bytes, lower-case hex.
     #[serde(skip)]
     pub hash: String,
     #[serde(skip)]
     pub dir: PathBuf,
-    /// Set by the loader (0.4.3): listed files the models folder leaves out on this PC
-    /// (`selection.json`: another backend's graphs, a pruned precision or OCR script).
     #[serde(skip)]
     pub absent: Vec<String>,
 }
 
 impl ModelManifest {
-    /// Text tower only (BetterRecall Lite): no vision graphs, so no image embeddings.
     pub fn is_text_only(&self) -> bool {
         self.vision.is_empty()
     }
 
-    /// 0.4.6 S8: this manifest with its vision graphs dropped (the full embedder in Lite). The
-    /// text tower and its revision stay, so the embedding space is the text space.
     pub fn text_only(mut self) -> Self {
         self.vision.clear();
         self
@@ -86,7 +69,6 @@ impl ModelManifest {
         self.dir.join(file)
     }
 
-    /// The file a backend loads for a graph: its ONNX twin on ONNX Runtime when the manifest has one.
     pub fn file_for<'a>(&'a self, file: &'a str, onnx_runtime: bool) -> &'a str {
         if onnx_runtime
             && let Some(ref map) = self.onnx
@@ -97,8 +79,6 @@ impl ModelManifest {
         file
     }
 
-    /// Precisions listed in the manifest (`["fp16", "int8"]` for multi-precision ONNX manifests;
-    /// empty for older single-precision / OpenVINO IR manifests).
     pub fn precisions(&self) -> &[String] {
         &self.precisions
     }
@@ -107,7 +87,6 @@ impl ModelManifest {
         !self.precisions.is_empty()
     }
 
-    /// Identity of the text tower: `text_revision` when set and non-empty, else `revision`.
     pub fn text_identity(&self) -> &str {
         self.text_revision
             .as_deref()
@@ -115,9 +94,6 @@ impl ModelManifest {
             .unwrap_or(&self.revision)
     }
 
-    /// Resolves a logical graph `file` (e.g. `"text.onnx"`) for `precision` (e.g. `"fp16"` ->
-    /// `"text.fp16.onnx"`) when this manifest ships precisions; otherwise falls back to
-    /// [`Self::file_for`].
     pub fn file_for_precision(
         &self,
         file: &str,
@@ -125,8 +101,6 @@ impl ModelManifest {
         onnx_runtime: bool,
     ) -> String {
         if self.has_precisions() {
-            // No precision given (a caller outside the bench, an old device cache): use the first
-            // build on disk, so a precision manifest never resolves to a logical name that has no file.
             let p = match precision.filter(|p| !p.is_empty()) {
                 Some(p) => p.to_string(),
                 None => self
@@ -142,8 +116,6 @@ impl ModelManifest {
         self.file_for(file, onnx_runtime).to_string()
     }
 
-    /// True when every graph file this manifest needs for `precision` is listed and present on
-    /// disk (not pruned by `selection.json`).
     pub fn precision_present(&self, precision: &str) -> bool {
         if !self.precisions.iter().any(|p| p == precision) {
             return false;
@@ -172,7 +144,6 @@ impl ModelManifest {
             })
     }
 
-    /// Precisions listed in the manifest whose graph files are present on disk.
     pub fn available_precisions(&self) -> Vec<String> {
         self.precisions
             .iter()
@@ -198,7 +169,6 @@ impl ModelManifest {
         Ok(Some(m))
     }
 
-    /// Every file the manifest lists exists with the listed size.
     pub fn files_present(&self) -> Result<(), String> {
         match self.absent_files()? {
             v if v.is_empty() => Ok(()),
@@ -206,8 +176,6 @@ impl ModelManifest {
         }
     }
 
-    /// Listed files that are not on disk (0.4.3: left out by `selection.json`). A file present
-    /// with the wrong size is still an error: a broken download, not a choice.
     pub fn absent_files(&self) -> Result<Vec<String>, String> {
         let mut absent = Vec::new();
         for f in &self.files {
@@ -225,17 +193,14 @@ impl ModelManifest {
         Ok(absent)
     }
 
-    /// True when `file` is listed but not on disk.
     pub fn is_absent(&self, file: &str) -> bool {
         self.absent.iter().any(|f| f == file)
     }
 
-    /// True when `file` is listed and on disk.
     pub fn has_file(&self, file: &str) -> bool {
         self.files.iter().any(|f| f.file == file) && !self.is_absent(file)
     }
 
-    /// 0.4.5-beta.part2: a BetterRecall recogniser entry has some precision of its graph on disk.
     pub fn rec_variant_present(&self, r: &OcrRecSpec) -> bool {
         match br_contracts::ocr_models::OcrModel::from_manifest(&r.model) {
             Some(m) => {
@@ -247,18 +212,10 @@ impl ModelManifest {
         }
     }
 
-    /// 0.4.5: stable identity of the primary OCR recogniser (`"<rec file>@<first 12 hex sha256>"`).
-    /// Uses a present `replaces_main` recogniser when one is active, else `main` (`rec[0]`).
-    /// 0.4.5-beta.part2: only the BetterRecall recogniser `model` (`ocr.model` resolved; empty for
-    /// the original) counts, by its fp32 file whatever precision loads, so a precision change does
-    /// not offer to read older captures again but a model change does.
-    /// Returns `None` when the detector or primary recogniser files are missing.
     pub fn ocr_model_id(&self, model: &str) -> Option<String> {
         self.ocr_model_id_with(model, true)
     }
 
-    /// [`Self::ocr_model_id`], skipping `replaces_main` entries when `allow_replaces_main` is
-    /// false (after a `replaces_main` recogniser failed to load and the worker fell back to `main`).
     pub fn ocr_model_id_with(&self, model: &str, allow_replaces_main: bool) -> Option<String> {
         let spec = self.ocr.as_ref()?;
         if spec.det.file.is_empty() || self.is_absent(&spec.det.file) {
@@ -314,7 +271,6 @@ pub struct TokenizerSpec {
     pub eos_id: i64,
     pub pad_id: i64,
     pub lowercase: bool,
-    /// SigLIP-style: always pad to the graph length (attention mask absent).
     pub pad_to_max: bool,
 }
 
@@ -349,7 +305,6 @@ impl Default for PromptSpec {
     }
 }
 
-/// Text graph with one static sequence length.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TextGraph {
@@ -389,7 +344,6 @@ pub struct EmbeddingTableSpec {
     pub file: String,
     pub rows: i32,
     pub dim: i32,
-    // C# `DType` serializes under CamelCase as "dType".
     #[serde(rename = "dType", default = "default_bf16")]
     pub dtype: String,
     pub scale: f32,
@@ -411,7 +365,6 @@ fn default_bf16() -> String {
     "bf16".to_string()
 }
 
-/// Vision graph for one token budget.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct VisionGraph {
@@ -465,7 +418,6 @@ impl VisionGraph {
     }
 }
 
-/// Second pass of an image: the text transformer over the image soft tokens.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FusionGraph {
@@ -675,12 +627,7 @@ pub struct OcrRecSpec {
     pub height: i32,
     pub languages: Vec<String>,
     pub classes: i32,
-    /// 0.4.5: this recogniser's dictionary holds every character of `main` and more (the
-    /// Vietnamese one), so when its files are present it reads first and `main` is not loaded.
     pub replaces_main: bool,
-    /// 0.4.5-beta.part2: the BetterRecall recogniser this entry is (`medium`, `lite`; empty for
-    /// `main` and the script recognisers). `file` is its fp32 graph; the other precisions are
-    /// named by `br_contracts::ocr_models::OcrModel::file`. Only the one `ocr.model` picks reads.
     pub model: String,
 }
 
@@ -765,7 +712,6 @@ mod tests {
         }"#;
         let dir = temp_dir("new-onnx");
         fs::write(dir.join("manifest.json"), json).unwrap();
-        // Pruned precision: only int8 files on disk, fp16 files absent.
         fs::write(dir.join("text.int8.onnx"), b"1234").unwrap();
         fs::write(dir.join("vision.int8.onnx"), b"1234").unwrap();
 

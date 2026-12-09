@@ -3,8 +3,6 @@
 
 //! WinUI 3 `DangerZonePage.xaml(.cs)` port + sweep finding S8-6:
 //! - Panic flush, Export captures, Delete a time range, Delete one app, Delete everything.
-//! - S8-6: Purge All asks for the unlock password whenever Hello is unavailable and a password
-//!   is set (never falling back to a Hello prompt that cannot succeed).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -59,26 +57,18 @@ enum DangerDialog {
     },
 }
 
-/// Button on the result bar (WinUI `ResultBar.ActionButton`), shown only while the bar still
-/// carries the message it was made for.
 #[derive(Debug, Clone)]
 enum DangerResultAction {
-    /// "Cancel" while a live export runs.
     CancelExport,
-    /// "Show in folder" after a live export.
     ShowInFolder(PathBuf),
 }
 
-/// S8-6: did Hello fail in a way the unlock password can fix? `PipeAgent` errors carry the
-/// friendly text, so both the wire string and its `friendly_server_error` text match.
 fn hello_could_not_unlock(e: &AgentError) -> bool {
     [AgentErrors::UNLOCK_REQUIRED, AgentErrors::HELLO_MISSING]
         .iter()
         .any(|raw| e.message == *raw || e.message == friendly_server_error(Some(raw)))
 }
 
-/// The agent answered a wipe-without-unlocking with "unlock first": the key is not locked by a
-/// passphrase (V30, hand-edited `keyProtection`).
 fn wipe_needs_unlock(e: &AgentError) -> bool {
     e.message == AgentErrors::UNLOCK_REQUIRED
         || e.message == friendly_server_error(Some(AgentErrors::UNLOCK_REQUIRED))
@@ -127,7 +117,6 @@ enum PickerKind {
     Time,
 }
 
-/// Window bounds of each picker trigger at the last paint (its flyout opens under it).
 type PickerBounds = Rc<RefCell<HashMap<(PickerSlot, PickerKind), Bounds<Pixels>>>>;
 
 pub struct DangerZoneView {
@@ -135,19 +124,12 @@ pub struct DangerZoneView {
     on_status_changed: DangerStatusCb,
     on_wipe_cancelled: Option<DangerStatusCb>,
     wipe_only: bool,
-    /// B5: "Panic flush now" is running off the GPUI thread (the button stays disabled).
     panic_busy: bool,
     result_bar: Option<(InfoBarSeverity, String)>,
-    /// (message it belongs to, action): dropped as soon as `result_bar` shows anything else.
     result_action: Option<(String, DangerResultAction)>,
-    /// Live export in flight: sequence number and Cancel source (WinUI `_exportCts`).
     export_cancel: Option<(u64, br_core::CancelSource)>,
     export_seq: u64,
-    /// S8-6 `ShowPass()`: Hello could not unlock, so the password box is shown.
     force_pass: bool,
-    /// Sweep 12 V30: the agent refused "wipe without unlocking" (the key is not locked by a
-    /// passphrase). The confirmation then asks for the unlock password when one is set, or uses
-    /// Windows Hello; never for a passphrase that does not exist.
     wipe_refused: bool,
 
     export_from: DateTimeSelection,
@@ -159,7 +141,6 @@ pub struct DangerZoneView {
     range_to: DateTimeSelection,
     purge_app_input: Entity<InputState>,
 
-    /// Currently open date/time flyout (at most one across the page).
     open_picker: Option<(PickerSlot, PickerKind)>,
     cal_year: i32,
     cal_month: u32,
@@ -171,16 +152,12 @@ pub struct DangerZoneView {
     all_confirm_open: bool,
     all_phrase_input: Entity<InputState>,
     all_pass_input: Entity<InputState>,
-    /// English text of `all_pass_input`'s placeholder ("Passphrase" or "Unlock password").
     all_pass_hint: &'static str,
-    /// Language the placeholder was set in; it is set again when it changes.
     last_lang: &'static str,
 
     dialog: Option<DangerDialog>,
     focus_handle: FocusHandle,
-    /// The open dialog's container: Tab stays inside it (sweep 13 Part E).
     dialog_focus: FocusHandle,
-    /// The open dialog's primary and close buttons (Tab cycles between them).
     dialog_buttons: (FocusHandle, FocusHandle),
     _subscriptions: Vec<Subscription>,
 }
@@ -432,7 +409,6 @@ impl DangerZoneView {
         self.open_picker = None;
         self.all_confirm_open = true;
         let mode = effective_unlock_mode(self.agent.as_ref());
-        // S8-6 `ShowPassWithoutHelloAsync`: no Windows Hello on this PC, ask for the password.
         self.force_pass = self.agent.is_live()
             && mode == EffectiveUnlockMode::Hello
             && !self.agent.password_status().hello_available;
@@ -482,7 +458,6 @@ impl DangerZoneView {
         let needs_secret = !self.wipe_only && pass_shown;
         let pass = if needs_secret {
             let v = self.all_pass_input.read(cx).value().to_string();
-            // WinUI sends no secret for an empty box (Hello path).
             (!v.is_empty() || !self.force_pass).then_some(v)
         } else {
             None
@@ -525,8 +500,6 @@ impl DangerZoneView {
                         (this.on_status_changed)(window, cx);
                     }
                     Err(e) if wipe_only && wipe_needs_unlock(&e) => {
-                        // V30: no passphrase-locked key to wipe without unlocking. Confirm the
-                        // normal way instead: unlock password when set, Windows Hello otherwise.
                         this.wipe_only = false;
                         this.wipe_refused = true;
                         let pw_set = this.agent.password_status().set;
@@ -547,8 +520,6 @@ impl DangerZoneView {
                         let fallback = !wipe_only && !pass_shown && hello_could_not_unlock(&e);
                         this.result_bar = Some((InfoBarSeverity::Error, e.message));
                         if fallback {
-                            // S8-6: Hello could not unlock; keep the confirmation open and ask for
-                            // the password (WinUI `ShowPass()`).
                             this.force_pass = true;
                             this.all_pass_hint = "Unlock password";
                             this.all_pass_input.update(cx, |i, cx| {
@@ -564,7 +535,6 @@ impl DangerZoneView {
         .detach();
     }
 
-    /// WinUI `Export_Click` after the warning: save picker (.zip, Documents); cancel = nothing.
     fn start_live_export(
         &mut self,
         from: DateTime<Utc>,
@@ -589,10 +559,8 @@ impl DangerZoneView {
         cx.spawn(async move |weak, cx| {
             let mut path = match picked.await {
                 Ok(Ok(Some(p))) => p,
-                // Cancelled, or the dialog failed: nothing is written (WinUI `picked is null`).
                 _ => return,
             };
-            // FileSavePicker's single ".zip" choice always adds the extension.
             if path.extension().is_none() {
                 path.set_extension("zip");
             }
@@ -603,7 +571,6 @@ impl DangerZoneView {
         .detach();
     }
 
-    /// Export on its own connection with Cancel in the result bar (`Danger_Exporting`).
     fn run_live_export(
         &mut self,
         from: DateTime<Utc>,
@@ -675,7 +642,6 @@ impl DangerZoneView {
             }
         };
         if self.agent.status().locked {
-            // Locked meanwhile: the "Exporting" bar is stale and nothing is offered.
             self.result_bar = None;
             cx.notify();
             return;
@@ -691,14 +657,12 @@ impl DangerZoneView {
         cx.notify();
     }
 
-    /// Page left or window hidden: a running export stops (WinUI Unloaded cancels it).
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
         self.open_picker = None;
         self.cancel_export();
         cx.notify();
     }
 
-    /// B5: the agent purges the last N minutes before it answers, so the call runs off the GPUI thread.
     fn run_panic_flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panic_busy {
             return;
@@ -1034,7 +998,6 @@ impl Render for DangerZoneView {
                 .update(cx, |i, cx| i.set_placeholder(hint, window, cx));
         }
         let t = FluentTheme::of(cx);
-        // WinUI `OnLockedChanged`: locking stops a running export.
         if self.export_cancel.is_some() && self.agent.status().locked {
             self.cancel_export();
         }
@@ -1042,8 +1005,6 @@ impl Render for DangerZoneView {
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let stack_pickers = viewport_w < 880.0;
 
-        // S8-6: Resolve effective unlock mode — if Hello is unavailable and a password is set,
-        // Password mode is active so Purge All prompts for the password instead of broken Hello.
         let unlock_mode = effective_unlock_mode(self.agent.as_ref());
         let show_pass_field = !wipe
             && if self.wipe_refused {
@@ -1159,7 +1120,6 @@ impl Render for DangerZoneView {
                             this.after_fresh_purge(res, what, scope, round, window, cx);
                             return;
                         }
-                        // A fresh preview, then the purge, which can take a while on a large store: off the UI thread.
                         let agent = this.agent.clone();
                         cx.spawn_in(window, async move |weak, cx| {
                             let s = scope.clone();
@@ -1191,15 +1151,9 @@ impl Render for DangerZoneView {
         };
         let col_w = (viewport_w - nav_w).clamp(320.0, 997.0);
 
-        // Sweep 13 Part D: Escape did not close these dialogs (it did on Replays). With a dialog
-        // open, focus moves into it so Escape reaches the page; it starts on Cancel, so Enter
-        // right after opening never deletes (Part F: the first Tab landed on Delete).
         if self.dialog.is_some() && !self.dialog_focus.contains_focused(window, cx) {
             window.focus(&self.dialog_buttons.1, cx);
         }
-        // Sweep 13 Part E/F/G2: Tab walked the page behind the dialog. Tab arrives as Root's action
-        // (before any key handler), so `trap_tab` catches it: with a dialog open, Tab and
-        // Shift+Tab switch between its two buttons; otherwise Root moves focus as usual.
         let tab = cx.entity().downgrade();
         let picker_overlay = self.render_picker_overlay(&t, window, cx);
 
@@ -1296,7 +1250,6 @@ impl Render for DangerZoneView {
                                 }
                                 col.child(bar)
                             })
-                            // 1. Panic flush
                             .when(!wipe, |col| {
                                 col.child(
                                     fluent_card(&t)
@@ -1334,7 +1287,6 @@ impl Render for DangerZoneView {
                                     ),
                                 )
                             })
-                            // 2. Export captures
                             .when(!wipe, |col| {
                                 let exp_from = picker_row(
                                     self.render_date_field(
@@ -1440,7 +1392,6 @@ impl Render for DangerZoneView {
                                     ),
                                 )
                             })
-                            // 3. Delete a time range
                             .when(!wipe, |col| {
                                 let rng_from = picker_row(
                                     self.render_date_field(
@@ -1502,7 +1453,6 @@ impl Render for DangerZoneView {
                                     ),
                                 )
                             })
-                            // 4. Delete one app
                             .when(!wipe, |col| {
                                 col.child(
                                     fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
@@ -1554,7 +1504,6 @@ impl Render for DangerZoneView {
                                     ),
                                 )
                             })
-                            // 5. Delete everything (critical border + S8-6 password fallback)
                             .child(
                                 fluent_card(&t)
                                     .px(px(16.0))

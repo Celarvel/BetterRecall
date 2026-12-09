@@ -19,8 +19,6 @@ use br_worker::vectors::VectorMath;
 use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, Utc};
 use common::{ScopedDir, test_settings};
 
-// ---- UnitTests (W1 subset) ----
-
 #[test]
 fn matryoshka_truncates_and_renormalises() {
     let mut full: Vec<f32> = (1..=768).map(|i| (i as f64).sin() as f32).collect();
@@ -49,7 +47,6 @@ fn cosine_and_nan() {
 fn worker_settings_fall_back_on_bad_and_out_of_range_values() {
     let home = Path::new(r"Z:\no-such-dir");
 
-    // Defaults
     let w = WorkerSettings::from(&Settings::default(), home);
     assert_eq!("auto", w.nsfw_device);
     assert_eq!("auto", w.nsfw_gpu_adapter);
@@ -58,7 +55,6 @@ fn worker_settings_fall_back_on_bad_and_out_of_range_values() {
     assert_eq!("auto", w.nsfw_precision);
     assert_eq!("auto", w.gpu_adapter);
 
-    // Valid overrides (trimmed / lowercased)
     let mut s = Settings::default();
     s.privacy.nsfw_device = " IGPU ".into();
     s.privacy.nsfw_gpu_adapter = " RTX 3050 ".into();
@@ -74,7 +70,6 @@ fn worker_settings_fall_back_on_bad_and_out_of_range_values() {
     assert_eq!("RTX 3050", w.gpu_adapter);
     assert_eq!("de", w.audio_language);
 
-    // Bad / out-of-range values fall back to defaults.
     let mut s = Settings::default();
     s.privacy.nsfw_device = "tpu".into();
     s.privacy.nsfw_gpu_adapter = "   ".into();
@@ -93,7 +88,6 @@ fn worker_settings_fall_back_on_bad_and_out_of_range_values() {
     assert_eq!(PathBuf::from(r"C:\home\models"), w.model_dir);
     assert_eq!("auto", w.audio_language);
 
-    // Overlong gpu_adapter falls back to auto.
     let mut s = Settings::default();
     s.inference.gpu_adapter = "a".repeat(129);
     assert_eq!("auto", WorkerSettings::from(&s, home).gpu_adapter);
@@ -232,7 +226,6 @@ fn agent_settings_input_wins_over_settings_json_and_fails_closed() {
     assert_eq!("auto", s.device);
     assert_eq!(140, s.image_tokens);
     assert!(WorkerSettings::try_from_json("not json", dir.path()).is_err());
-    // 0.4.5 `inference.cpuThreads`: 0 (Auto) by default; out of range is Auto.
     assert_eq!(0, s.cpu_threads);
     let t = |v: &str| {
         WorkerSettings::try_from_json(&format!(r#"{{"inference":{{"cpuThreads":{v}}}}}"#), dir.path())
@@ -272,8 +265,6 @@ fn agent_settings_input_wins_over_settings_json_and_fails_closed() {
         .is_none());
     assert!(WorkerArgs::parse(&["--pipe", &name, "--home"]).is_none());
 }
-
-// ---- Sweep5WWorkerTests (W1 log rotation/retention) ----
 
 fn to_system_time(dt: DateTime<FixedOffset>) -> SystemTime {
     let secs = dt.timestamp().max(0) as u64;
@@ -398,7 +389,6 @@ fn c8_static_log_facade_writes_and_prunes_beyond_14_files() {
     assert!(wrote_probe, "today's worker-*.log must contain 'static-probe'");
 }
 
-// 0.4.5: the CPU thread benchmark is kept in `cache\cpu-threads.json` for the next worker start.
 #[test]
 fn cpu_threads_bench_round_trips_through_the_cache() {
     use br_worker::hosting::cpu_topology::{read_bench, write_bench};

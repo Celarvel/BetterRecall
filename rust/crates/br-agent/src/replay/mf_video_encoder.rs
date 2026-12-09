@@ -42,7 +42,6 @@ use crate::replay::video_encoders::{
 };
 use crate::util::AgentLog;
 
-/// Media Foundation startup, once per process (`MediaFoundationRuntime`).
 pub struct MediaFoundationRuntime;
 
 impl MediaFoundationRuntime {
@@ -89,10 +88,6 @@ mod codec_api {
     pub const QUALITY_VS_SPEED: GUID = GUID::from_u128(0x98332df8_03cd_476b_89fa_3f9e442dec9f);
     pub const RATE_PEAK_VBR: u32 = 1;
 
-    /// Calls `ICodecAPI::SetValue` (vtable slot 9) on a raw COM interface pointer.
-    ///
-    /// # Safety
-    /// `codec_api` must be a valid non-null `ICodecAPI` COM pointer.
     pub(super) unsafe fn set_value(codec_api: *mut c_void, key: &GUID, value: &VARIANT) -> HRESULT {
         unsafe {
             let vtbl = *(codec_api as *const *const *const c_void);
@@ -102,10 +97,6 @@ mod codec_api {
         }
     }
 
-    /// Queries `ICodecAPI` from an `IUnknown` raw pointer.
-    ///
-    /// # Safety
-    /// `unk` must be a valid non-null `IUnknown` COM pointer.
     pub(super) unsafe fn query(unk: *mut c_void) -> *mut c_void {
         unsafe {
             let vtbl = *(unk as *const *const *const c_void);
@@ -117,10 +108,6 @@ mod codec_api {
         }
     }
 
-    /// Calls `IUnknown::Release` on a raw COM pointer.
-    ///
-    /// # Safety
-    /// `ptr` must be null or a valid `IUnknown` COM pointer with an owned reference count.
     pub(super) unsafe fn release(ptr: *mut c_void) {
         if ptr.is_null() {
             return;
@@ -139,7 +126,7 @@ struct MfShared {
     mft: IMFTransform,
     events: IMFMediaEventGenerator,
     _dev_manager: IMFDXGIDeviceManager,
-    codec_api: usize, // *mut c_void
+    codec_api: usize,
     codec: VideoCodec,
     name: String,
     width: i32,
@@ -157,11 +144,9 @@ struct MfShared {
     latency: LatencyStats,
 }
 
-// SAFETY: MF async MFT and event generator are thread-safe COM objects; `codec_api` is released on dispose.
 unsafe impl Send for MfShared {}
 unsafe impl Sync for MfShared {}
 
-/// Hardware video encoder MFT on one adapter (matched by `MFT_ENUM_ADAPTER_LUID`, else by vendor id).
 pub struct MfVideoEncoder {
     shared: Arc<MfShared>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -177,7 +162,6 @@ impl MfVideoEncoder {
         }
     }
 
-    /// Friendly name of the hardware encoder MFT for this adapter and codec, or `None`.
     pub fn find(luid: i64, vendor_id: u32, codec: VideoCodec) -> Option<String> {
         let (act, name) = find_activate(luid, vendor_id, codec)?;
         let res = unsafe { act.ActivateObject::<IMFTransform>() };
@@ -283,8 +267,6 @@ impl MfVideoEncoder {
                 .spawn(move || event_loop(bg))
                 .map_err(|e| format!("{codec} mf init (start, '{name}'): {e}"))?;
 
-            // Sweep 8 S1-9 (recheck): owned from here on, so a failed start below is disposed
-            // (event thread stopped and joined, ICodecAPI released) instead of leaked.
             let enc = Self {
                 shared,
                 thread: Mutex::new(Some(handle)),
@@ -430,7 +412,6 @@ impl VideoEncoder for MfVideoEncoder {
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
             let _ = self.shared.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
         }
-        // Let the drain finish briefly before forcing shutdown.
         thread::sleep(std::time::Duration::from_millis(50));
         self.shared.stopping.store(true, Ordering::Release);
         if let Ok(unk) = self.shared.mft.cast::<IUnknown>() {
@@ -681,8 +662,6 @@ fn event_loop(shared: Arc<MfShared>) {
 }
 
 fn drain_output(shared: &MfShared) {
-    // Sweep 8 S1-10 (recheck): a stream change is renegotiated a few times at most; an MFT that
-    // keeps reporting it no longer spins a core forever (and blocks dispose).
     let mut stream_changes = 0u32;
     loop {
         let mut odb = [MFT_OUTPUT_DATA_BUFFER {

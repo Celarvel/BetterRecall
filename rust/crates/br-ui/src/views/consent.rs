@@ -31,7 +31,6 @@ use crate::views::settings::SettingsNavigateCb;
 
 pub type ConsentHideCb = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Consent was given on this page: the shell starts onboarding (plan 0.4.2 item 4).
 pub enum ConsentEvent {
     Agreed,
 }
@@ -43,7 +42,6 @@ pub struct ConsentView {
     on_navigate: SettingsNavigateCb,
     on_not_now: ConsentHideCb,
     consented_here: bool,
-    /// B5: the consent call is running off the GPUI thread.
     agree_busy: bool,
     error: Option<String>,
     pw_dialog: Option<Option<String>>,
@@ -147,8 +145,6 @@ impl ConsentView {
     }
 }
 
-/// "The limit" names the unlock method this PC actually uses (sweep 12 V31, U17 family): no
-/// Windows Hello talk on a PC without Hello.
 fn limit_text(hello_available: bool, unlock_method: &str) -> &'static str {
     if hello_available && unlock_method != "password" {
         "Windows Hello unlock protects your history from disk theft and from other accounts. It cannot protect it from malware running as you while you are signed in."
@@ -181,7 +177,6 @@ impl Render for ConsentView {
             .min_w_0()
             .min_h_0()
             .child(
-                // The text scrolls; the consent buttons stay at the window's bottom edge.
                 v_flex()
                     .id("consent-scroll")
                     .flex_1()
@@ -311,7 +306,6 @@ impl Render for ConsentView {
                     ),
             )
             .when(!self.consented_here, |root| {
-                // "Not now" at the bottom-left edge, "I agree" at the bottom-right edge.
                 root.child(
                             h_flex()
                                 .w_full()

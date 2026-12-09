@@ -4,7 +4,6 @@
 //! 0.4.3 relock trade-off: tells the agent whether a BetterRecall window (main or search) is in
 //! front, and that the user is working in it, so the history relocks after
 //! `security.foregroundRelockMin` idle minutes in front or `security.backgroundRelockMin` minutes
-//! after leaving (`presence` verb). The agent keeps the deadlines; this only reports.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,31 +12,18 @@ use gpui::{App, Global, Window};
 
 use crate::mock::AgentApi;
 
-/// Input is reported at most this often while a window stays in front.
 const ACTIVITY_EVERY: Duration = Duration::from_secs(30);
-/// Moving between the main and the search window deactivates one before the other activates;
-/// "background" waits this long so that hop is not reported.
 const BACKGROUND_DELAY: Duration = Duration::from_millis(400);
 
-/// While a BetterRecall window is still on screen (or one of its own dialogs holds the front),
-/// "background" is checked again this often, so closing it to the tray or minimizing it later is
-/// still reported.
 const STILL_SHOWN_RECHECK: Duration = Duration::from_secs(1);
 
-/// What the delayed "background" check does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BackgroundStep {
-    /// A newer activation change or an active window: nothing to report.
     Stop,
-    /// Dc2: the front window is BetterRecall's own (a file dialog), or 0.4.4: a BetterRecall
-    /// window is still on screen behind another program; look again later.
     Wait,
     Report,
 }
 
-/// 0.4.4 (user): leaving BetterRecall means closing it to the tray or minimizing it. Switching to
-/// another program while a BetterRecall window stays on screen is not leaving; the foreground
-/// idle relock (`security.foregroundRelockMin`) covers that time.
 fn background_step(
     current: bool,
     any_active: bool,
@@ -53,7 +39,6 @@ fn background_step(
     }
 }
 
-/// Which BetterRecall window an activation change is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
     Main = 0,
@@ -62,11 +47,8 @@ pub enum Slot {
 
 struct Presence {
     agent: Arc<dyn AgentApi>,
-    /// Sweep 13 N18: reports go out one at a time, in order, so a `background` queued before a
-    /// newer `foreground` cannot reach the agent after it.
     queue: async_channel::Sender<&'static str>,
     active: [bool; 2],
-    /// What the agent was last told: Some(true) foreground, Some(false) background.
     reported_front: Option<bool>,
     last_activity: Option<Instant>,
     generation: u64,
@@ -102,9 +84,6 @@ fn send(cx: &mut App, what: &'static str) {
     let _ = p.queue.try_send(what);
 }
 
-/// Sweep 12 Dc8: the status push carries no settings, so a change made through MCP or the CLI
-/// while BetterRecall was in the background is fetched when the user comes back to it (the
-/// `SettingsLoaded` event then refreshes the theme, Home, MCP and Chat; Settings keeps edits).
 fn refresh_settings(cx: &mut App) {
     let Some(p) = cx.try_global::<Presence>() else {
         return;
@@ -120,7 +99,6 @@ fn refresh_settings(cx: &mut App) {
         .detach();
 }
 
-/// Watches `window`'s activation for `slot` (call once per window, from its root view).
 pub fn watch<V: 'static>(slot: Slot, window: &mut Window, cx: &mut gpui::Context<V>) {
     cx.observe_window_activation(window, move |_, window, cx| {
         window_active(slot, window.is_window_active(), cx);
@@ -128,7 +106,6 @@ pub fn watch<V: 'static>(slot: Slot, window: &mut Window, cx: &mut gpui::Context
     .detach();
 }
 
-/// A window became active or inactive.
 pub fn window_active(slot: Slot, active: bool, cx: &mut App) {
     let Some(p) = cx.try_global::<Presence>() else {
         return;
@@ -188,14 +165,12 @@ pub fn window_active(slot: Slot, active: bool, cx: &mut App) {
     .detach();
 }
 
-/// Mouse or key input in a BetterRecall window.
 pub fn input(cx: &mut App) {
     let Some(p) = cx.try_global::<Presence>() else {
         return;
     };
     let now = Instant::now();
     if p.reported_front != Some(true) {
-        // Input means a window is in front even if its activation was missed.
         if p.active.iter().any(|a| *a) {
             cx.global_mut::<Presence>().reported_front = Some(true);
             cx.global_mut::<Presence>().last_activity = Some(now);
@@ -216,12 +191,10 @@ mod tests {
 
     #[test]
     fn own_dialog_in_front_is_not_leaving_betterrecall() {
-        // Dc2: a save picker of BetterRecall in front: wait, do not report.
         assert_eq!(
             background_step(true, false, true, false),
             BackgroundStep::Wait
         );
-        // A BetterRecall window active again, or a newer change: stop.
         assert_eq!(
             background_step(true, true, true, true),
             BackgroundStep::Stop
@@ -234,12 +207,10 @@ mod tests {
 
     #[test]
     fn only_tray_or_minimize_is_leaving_betterrecall() {
-        // 0.4.4: another program in front while BetterRecall stays on screen: wait, not leave.
         assert_eq!(
             background_step(true, false, false, true),
             BackgroundStep::Wait
         );
-        // Closed to the tray or minimized (no BetterRecall window on screen): report.
         assert_eq!(
             background_step(true, false, false, false),
             BackgroundStep::Report

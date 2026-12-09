@@ -49,8 +49,6 @@ impl TempHome {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let root = test_tmp_root().join("br-core-store");
         fs::create_dir_all(&root).expect("create temp root");
-        // A dir left by an earlier run with the same pid may hold a store.db under another key;
-        // `create_dir` fails on an existing path, so every home starts empty.
         let path = loop {
             let id = SEQ.fetch_add(1, Ordering::Relaxed);
             let p = root.join(format!("h-{}-{id}", std::process::id()));

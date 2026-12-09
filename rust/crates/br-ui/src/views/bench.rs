@@ -49,14 +49,10 @@ pub struct BenchView {
     recs: Vec<RecRow>,
     raw_expanded: bool,
     result_bar: Option<(InfoBarSeverity, String)>,
-    /// `BenchViewModel.IsRunning` (live runs only): Run disabled, Cancel shown, elapsed timer ticking.
     running: bool,
     run_cancel: Option<br_core::CancelSource>,
     run_started: Option<Instant>,
-    /// Bumped per run so an old elapsed ticker stops when a new run starts.
     run_gen: u64,
-    /// 0.4.5-beta.part3.hf1: the last report is older than [`RECS_MAX_AGE`], so its
-    /// recommendations are dropped (the PC or the settings may have changed since).
     recs_stale: bool,
     active_mode: String,
     custom_keys: Vec<String>,
@@ -71,10 +67,8 @@ pub(crate) fn rec_locked_by_mode(key: &str, active_mode: &str, custom: &[String]
         && !custom.iter().any(|c| c == key)
 }
 
-/// 0.4.5-beta.part3.hf1: recommendations of a benchmark older than this are not offered.
 pub(crate) const RECS_MAX_AGE: chrono::Duration = chrono::Duration::hours(1);
 
-/// True when a benchmark measured at `ts` is too old for its recommendations to be offered at `now`.
 pub(crate) fn recs_too_old(ts: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> bool {
     now - ts > RECS_MAX_AGE
 }
@@ -113,7 +107,6 @@ impl BenchView {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        // BenchPage.Reload: a running benchmark owns the page until it ends.
         if self.running {
             return;
         }
@@ -154,8 +147,6 @@ impl BenchView {
         .detach();
     }
 
-    /// Hiding the window cancels a running benchmark (the agent stops when the run connection closes).
-    /// 0.4.5-beta.part3.hf1: switching to another page no longer does; Cancel sits beside Run.
     #[allow(dead_code)]
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
         self.cancel_run(cx);
@@ -198,7 +189,6 @@ impl BenchView {
         .detach();
     }
 
-    /// `BenchPage.StartRun` + `BenchViewModel.RunAsync`: one run at a time, on its own connection, stopped by Cancel.
     fn start_live_run(&mut self, cx: &mut Context<Self>) {
         if self.running {
             return;
@@ -212,7 +202,6 @@ impl BenchView {
         self.result_bar = None;
         cx.notify();
 
-        // DispatcherQueueTimer, 1 s: redraw the "Running... m:ss elapsed" line.
         let gen_id = self.run_gen;
         cx.spawn(async move |weak, cx| {
             loop {
@@ -295,9 +284,6 @@ impl BenchView {
         }
     }
 
-    /// `BenchViewModel.ApplyAsync` (live): one settings update with the selected keys at their proposed values. On
-    /// success the applied rows go and the agent's settings are the new state; on "Invalid key." the error goes on
-    /// that row and nothing is saved. No benchmark runs again.
     fn apply_selected_live(&mut self, start_reindex: bool, window: &mut Window, cx: &mut Context<Self>) {
         for row in &mut self.recs {
             row.error = None;
@@ -318,7 +304,6 @@ impl BenchView {
             cx.notify();
             return;
         }
-        // A key this UI cannot carry would be refused by the agent as "Invalid key."; report it the same way.
         let mut probe = self.agent.settings();
         if let Some((bad, _)) = patch.iter().find(|(k, v)| !patch_setting(&mut probe, k, v)) {
             let wire = format!("Invalid {bad}.");
@@ -335,7 +320,6 @@ impl BenchView {
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
-                    // fresh cache right before the send, so the diff holds only the selected keys
                     let mut next = agent.settings();
                     for (k, v) in &patch {
                         patch_setting(&mut next, k, v);
@@ -499,8 +483,6 @@ impl BenchView {
     }
 }
 
-/// `SettingsSchema.Set(patch, key, ParseLiteral(value))` on the typed settings: the recommendation value is a JSON
-/// literal (a bare string is tolerated). False when the key is unknown here or the value does not fit its type.
 fn patch_setting(s: &mut Settings, key: &str, literal: &str) -> bool {
     let Some(d) = find_descriptor(key) else {
         return false;
@@ -898,7 +880,6 @@ impl Render for BenchView {
                 .into_any_element()
         });
 
-        // A device the bench measured at one budget only shows that time under the set budget.
         let cur_settings = self.agent.settings();
         let raw_tokens = cur_settings.inference.image_tokens;
         let raw_expander = self.report.as_ref().map(|rep| {
@@ -931,7 +912,6 @@ impl Render for BenchView {
                                 .map(|ms| trf("{0} ms", &[&format_one_dec(ms)]))
                                 .unwrap_or_else(|| "—".to_string())
                         };
-                        // Two GPUs both read "GPU (DirectML)": name the adapter.
                         let label = match &dev.adapter {
                             Some(a) if !a.is_empty() => format!("{a} ({})", dev.ep),
                             _ => format!("{} ({})", dev.device, dev.ep),
@@ -1271,8 +1251,6 @@ impl Render for BenchView {
                                         this.run_benchmark(cx);
                                     })),
                             )
-                            // 0.4.5-beta.part3.hf1: always beside Run, so a run left going while
-                            // you were on another page can be stopped.
                             .child(
                                 FluentButton::new("bench-cancel-btn")
                                     .label(tr("Cancel benchmark"))

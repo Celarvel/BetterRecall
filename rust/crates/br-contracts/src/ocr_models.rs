@@ -2,40 +2,23 @@
 // Copyright (c) BetterRecall contributors
 
 //! 0.4.5-beta.part2: which OCR recogniser reads, and in which precision (`ocr.model`,
-//! `ocr.precision`). The choices trade accuracy for speed: BetterRecall OCR (Medium) reads best
-//! and costs 2-3x the time per line, BetterRecall OCR Lite reads at the original model's speed,
-//! fp16 halves the file and is faster on a graphics card, int8 is the fastest on the CPU and
-//! reads a little worse. The original PP-OCRv6 small recogniser stays available (better on photos
-//! of Chinese and Japanese text). Only the recogniser changes; the detector and the script
-//! recognisers are shared. Pure rules: Setup and the agent use them to decide which file to
-//! download, the worker to decide which file to load on the device it runs on.
+//! `ocr.precision`).
 
-/// 0.4.6 S2: engine name the fake worker reports for OCR.
 pub const FAKE_OCR_ENGINE: &str = "fake";
-/// 0.4.6 S2: `ocr_rev` stored for text read by the fake engine; never a real model's
-/// revision, so every re-OCR with a real model picks these rows up.
 pub const FAKE_OCR_REV: &str = "fake";
 
-/// `ocr.model` values, in Settings order.
 pub const OCR_MODELS: [&str; 4] = ["auto", "medium", "lite", "original"];
-/// `ocr.precision` values, in Settings order.
 pub const OCR_PRECISIONS: [&str; 4] = ["auto", "fp32", "fp16", "int8"];
 
-/// Dictionary of the BetterRecall recognisers (the original's characters plus Vietnamese).
 pub const DICT_VI: &str = "dict-vi.txt";
 
-/// A recogniser the user can pick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OcrModel {
-    /// BetterRecall OCR (PP-OCRv6 medium, fine-tuned).
     Medium,
-    /// BetterRecall OCR Lite (PP-OCRv6 small, fine-tuned).
     Lite,
-    /// PP-OCRv6 small as published (`rec-main.onnx`).
     Original,
 }
 
-/// File precision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OcrPrecision {
     Fp32,
@@ -43,18 +26,14 @@ pub enum OcrPrecision {
     Int8,
 }
 
-/// Where the recogniser runs, as far as the precision is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OcrDeviceClass {
     Cpu,
-    /// OpenVINO NPU or integrated GPU: computes in fp32 whatever the file.
     OpenVino,
-    /// A graphics card through DirectML: fp16 runs faster there.
     DirectMl,
 }
 
 impl OcrModel {
-    /// `ocr.model` with `auto` resolved: Medium on the full edition, Lite on BetterRecall Lite.
     pub fn resolve(setting: &str, lite_edition: bool) -> Self {
         match setting.trim() {
             "medium" => Self::Medium,
@@ -73,7 +52,6 @@ impl OcrModel {
         }
     }
 
-    /// The model of a manifest `model` field (`None` for the original and script recognisers).
     pub fn from_manifest(field: &str) -> Option<Self> {
         match field {
             "medium" => Some(Self::Medium),
@@ -82,7 +60,6 @@ impl OcrModel {
         }
     }
 
-    /// The manifest's `model` field of this recogniser (empty for the original `main`).
     pub const fn manifest_model(self) -> &'static str {
         match self {
             Self::Original => "",
@@ -90,7 +67,6 @@ impl OcrModel {
         }
     }
 
-    /// The recogniser file of `p`; the original exists in fp32 only.
     pub const fn file(self, p: OcrPrecision) -> &'static str {
         match (self, p) {
             (Self::Medium, OcrPrecision::Fp32) => "rec-br.onnx",
@@ -110,8 +86,6 @@ impl OcrModel {
         }
     }
 
-    /// The other BetterRecall recogniser to read with while this one is not on disk yet (an
-    /// edition switch keeps the old one until the new one lands).
     pub const fn fallback_order(self) -> &'static [Self] {
         match self {
             Self::Medium => &[Self::Lite],
@@ -120,7 +94,6 @@ impl OcrModel {
         }
     }
 
-    /// Precisions this model ships in.
     pub fn precisions(self) -> &'static [OcrPrecision] {
         match self {
             Self::Original => &[OcrPrecision::Fp32],
@@ -138,10 +111,6 @@ impl OcrPrecision {
         }
     }
 
-    /// `ocr.precision` for a device: `auto` is int8 on the CPU, fp32 on OpenVINO (which computes
-    /// in fp32 anyway) and fp16 on a graphics card; on BetterRecall Lite it is int8. fp16 on the
-    /// CPU reads the fp32 file (ONNX Runtime's CPU kernels are fp32). int8 on an accelerator is
-    /// [`Self::cpu_only`]: the caller keeps it to the CPU.
     pub fn resolve(setting: &str, device: OcrDeviceClass, lite_edition: bool) -> Self {
         let p = match setting.trim() {
             "fp32" => Self::Fp32,
@@ -161,12 +130,10 @@ impl OcrPrecision {
         }
     }
 
-    /// int8 graphs run on the CPU only (QDQ graphs are not compiled for the NPU or GPUs).
     pub const fn cpu_only(self) -> bool {
         matches!(self, Self::Int8)
     }
 
-    /// Files to fall back to, in order, when this precision's file is not on disk.
     pub const fn fallbacks(self) -> [Self; 2] {
         match self {
             Self::Fp32 => [Self::Fp16, Self::Int8],
@@ -176,7 +143,6 @@ impl OcrPrecision {
     }
 }
 
-/// Every BetterRecall recogniser file (all models and precisions).
 pub fn variant_files() -> Vec<&'static str> {
     let mut v = Vec::new();
     for m in [OcrModel::Medium, OcrModel::Lite] {
@@ -187,9 +153,6 @@ pub fn variant_files() -> Vec<&'static str> {
     v
 }
 
-/// The device `ocr.device` most likely gives the recogniser on a PC with this hardware (the
-/// worker prefers an Intel NPU, then an Intel GPU, then the CPU; a graphics card only when
-/// `ocr.device` is `gpu`).
 pub fn predicted_device(ocr_device: &str, intel_npu: bool, intel_gpu: bool) -> OcrDeviceClass {
     match ocr_device.trim() {
         "cpu" => OcrDeviceClass::Cpu,
@@ -202,9 +165,6 @@ pub fn predicted_device(ocr_device: &str, intel_npu: bool, intel_gpu: bool) -> O
     }
 }
 
-/// The recogniser and dictionary files the choice needs on a PC with this hardware: what Setup
-/// downloads and what the agent keeps. The worker asks for another precision through
-/// `models-needed.json` when it lands on another device.
 pub fn wanted_files(
     model_setting: &str,
     precision_setting: &str,
@@ -222,8 +182,6 @@ pub fn wanted_files(
     vec![model.file(p), model.dict()]
 }
 
-/// Every file `ocr.model` and `ocr.precision` choose between in the `ocr` component: the
-/// BetterRecall variants, their dictionary and the original recogniser with its dictionary.
 pub fn choice_files() -> Vec<&'static str> {
     let mut v = variant_files();
     v.push(DICT_VI);
@@ -232,9 +190,6 @@ pub fn choice_files() -> Vec<&'static str> {
     v
 }
 
-/// Which of [`choice_files`] a PC keeps (and downloads): `wanted` ([`wanted_files`]), the
-/// chosen model's other precisions already on disk (the worker may have asked for one), and the
-/// original while the wanted recogniser is not on disk yet (it reads meanwhile).
 pub fn keep_files(
     model_setting: &str,
     lite_edition: bool,
@@ -258,8 +213,6 @@ pub fn keep_files(
                     keep.push(f);
                 }
             }
-            // The previous BetterRecall recogniser (an edition switch) reads until the new one
-            // is on disk: never delete it first.
             for m in [OcrModel::Medium, OcrModel::Lite] {
                 let files = m.precisions().iter().map(|&p| m.file(p)).chain([m.dict()]);
                 for f in files {
@@ -280,19 +233,15 @@ mod tests {
     #[test]
     fn kept_files_hold_the_original_until_the_choice_is_on_disk() {
         let wanted = wanted_files("auto", "auto", "auto", false, false, false);
-        // Nothing of Medium yet: the original stays to read meanwhile.
         let keep = keep_files("auto", false, &wanted, |f| f.starts_with("rec-main") || f == "dict-main.txt");
         assert!(keep.contains(&"rec-br.int8.onnx"));
         assert!(keep.contains(&"rec-main.onnx") && keep.contains(&"dict-main.txt"));
-        // Medium int8 and the dictionary on disk, plus fp32 the worker fetched: the original goes.
         let keep = keep_files("auto", false, &wanted, |f| {
             ["rec-br.int8.onnx", "rec-br.onnx", DICT_VI].contains(&f)
         });
         assert_eq!(vec!["rec-br.int8.onnx", DICT_VI, "rec-br.onnx"], keep);
-        // Fresh install (nothing on disk): do not add the original recogniser to the download set.
         let keep = keep_files("auto", false, &wanted, |_| false);
         assert_eq!(vec!["rec-br.int8.onnx", DICT_VI], keep);
-        // The original by choice keeps only its own files.
         let w = wanted_files("original", "auto", "auto", false, false, false);
         assert_eq!(w, keep_files("original", false, &w, |_| true));
         assert_eq!(9, choice_files().len());
@@ -305,7 +254,6 @@ mod tests {
         let keep = keep_files("auto", true, &wanted, |f| f == "rec-br.onnx" || f == DICT_VI);
         assert!(keep.contains(&"rec-br.onnx"));
         assert!(keep.contains(&"rec-br-lite.int8.onnx") && keep.contains(&DICT_VI));
-        // Back to Full: the Lite recogniser stays until Medium lands.
         let wanted = wanted_files("auto", "auto", "auto", false, false, false);
         let keep = keep_files("auto", false, &wanted, |f| f == "rec-br-lite.int8.onnx" || f == DICT_VI);
         assert!(keep.contains(&"rec-br-lite.int8.onnx"));
@@ -338,7 +286,6 @@ mod tests {
         assert_eq!(OcrPrecision::Fp32, OcrPrecision::resolve("auto", OpenVino, false));
         assert_eq!(OcrPrecision::Fp16, OcrPrecision::resolve("auto", DirectMl, false));
         assert_eq!(OcrPrecision::Int8, OcrPrecision::resolve("auto", OpenVino, true));
-        // fp16 on the CPU reads the fp32 file; explicit choices stand otherwise.
         assert_eq!(OcrPrecision::Fp32, OcrPrecision::resolve("fp16", Cpu, false));
         assert_eq!(OcrPrecision::Fp16, OcrPrecision::resolve("fp16", OpenVino, false));
         assert_eq!(OcrPrecision::Int8, OcrPrecision::resolve("int8", DirectMl, false));
@@ -350,22 +297,18 @@ mod tests {
     fn files_and_wanted_sets() {
         assert_eq!(6, variant_files().len());
         assert_eq!("rec-main.onnx", OcrModel::Original.file(OcrPrecision::Int8));
-        // Full edition, Intel NPU: Medium fp32.
         assert_eq!(
             vec!["rec-br.onnx", DICT_VI],
             wanted_files("auto", "auto", "auto", false, true, false)
         );
-        // Full edition, no Intel GPU or NPU: Medium int8 on the CPU.
         assert_eq!(
             vec!["rec-br.int8.onnx", DICT_VI],
             wanted_files("auto", "auto", "auto", false, false, false)
         );
-        // BetterRecall Lite: Lite int8.
         assert_eq!(
             vec!["rec-br-lite.int8.onnx", DICT_VI],
             wanted_files("auto", "auto", "auto", true, true, true)
         );
-        // A graphics card by choice: fp16.
         assert_eq!(
             vec!["rec-br-lite.fp16.onnx", DICT_VI],
             wanted_files("lite", "auto", "gpu", false, false, false)

@@ -26,7 +26,6 @@ pub const SYSCHECK_HEADER: &str = "System Check";
 pub const SYSCHECK_INTRO: &str = "This PC is below what BetterRecall is built for:";
 pub const SYSCHECK_NOTE: &str = "You can still install BetterRecall, but the experience is not guaranteed. Expect a performance impact while it records and searches.";
 
-// Edition choice on the System check page (plan 0.4.2 item 9).
 pub const SYSCHECK_EDITION_FULL: &str = "BetterRecall (full)";
 pub const SYSCHECK_EDITION_FULL_DESC: &str =
     "Everything, including instant replay, sound and search by picture.";
@@ -36,7 +35,6 @@ pub const SYSCHECK_FULL_NEEDS_WIN11: &str = "The full edition needs Windows 11 o
 pub const SYSCHECK_EDITION_KEPT: &str =
     "An upgrade keeps the installed edition. Change it in BetterRecall under Settings > Models.";
 
-/// One bullet line of the System check page.
 pub fn hw_issue_line(issue: &HwIssue) -> String {
     match issue {
         HwIssue::NoAccelerator => {
@@ -59,7 +57,6 @@ pub fn hw_issue_line(issue: &HwIssue) -> String {
     }
 }
 
-/// Finish page note when stage 2 found the PC too slow for the default settings.
 pub fn speed_weak_note(check: &crate::hwcheck::SpeedCheck) -> String {
     format!(
         "Measured on this PC: the AI would keep the {} about {:.0} % busy with the default settings \
@@ -70,7 +67,6 @@ pub fn speed_weak_note(check: &crate::hwcheck::SpeedCheck) -> String {
     )
 }
 
-/// All bullet lines, one per issue.
 pub fn hw_issue_lines(issues: &[HwIssue]) -> String {
     issues.iter().map(hw_issue_line).collect::<Vec<_>>().join("\r\n")
 }
@@ -108,11 +104,8 @@ pub const BTN_UNINSTALL: &str = "Uninstall";
 pub const BTN_NEXT: &str = "Next";
 pub const BTN_FINISH: &str = "Finish";
 pub const BTN_CANCEL: &str = "Cancel";
-/// Cancel button label while models download: it stops only the download.
 pub const BTN_STOP_DOWNLOAD: &str = "Stop download";
-/// Cancel button label during the stage 2 speed check: it skips only the measurement.
 pub const BTN_SKIP_CHECK: &str = "Skip check";
-/// Progress status after "Skip check".
 pub const PROGRESS_SKIPPING_CHECK: &str = "Skipping the speed check...";
 
 pub const FINISH_MODIFIED: &str = "Model selection has been saved.";
@@ -134,12 +127,10 @@ pub const HINT_MODELS: &str = "Run Setup again (Apps > Installed apps > Modify) 
 pub const HINT_INTEGRITY: &str =
     "BetterRecall's files were changed or are damaged. Download BetterRecall Setup again and reinstall.";
 
-/// Formats a byte count in decimal GB (e.g. `about 6.6 GB`, `about 3.5 GB`).
 pub fn format_approx_gb(bytes: u64) -> String {
     format!("about {:.1} GB", bytes as f64 / 1_000_000_000.0)
 }
 
-/// Formats a byte count as an approximate human-readable size (GB for >= 100 MB, else MB).
 pub fn format_approx_size(bytes: u64) -> String {
     if bytes >= 100_000_000 {
         format_approx_gb(bytes)
@@ -150,8 +141,6 @@ pub fn format_approx_size(bytes: u64) -> String {
     }
 }
 
-/// C2: Notice shown on the Models page during Modify when Minimal is selected while
-/// Full-only components are installed on disk.
 pub fn modify_removal_notice(component_ids: &[&str], total_bytes: u64) -> String {
     format!(
         "Next will remove: {} ({}).",
@@ -160,14 +149,10 @@ pub fn modify_removal_notice(component_ids: &[&str], total_bytes: u64) -> String
     )
 }
 
-/// N2: Detail line shown on the Finish page when delete-data uninstall left the data folder
-/// in place because unknown files remained inside it.
 pub fn finish_uninstalled_models_kept(dir: &Path) -> String {
     format!("The downloaded models were kept in {}.", dir.display())
 }
 
-/// Finish detail after "Keep my data and models" (sweep 12 V38); `models` is a custom models
-/// folder outside `home`.
 pub fn finish_uninstalled_kept_all(home: &Path, models: Option<&Path>) -> String {
     match models {
         Some(m) => format!(
@@ -186,9 +171,6 @@ pub fn finish_uninstalled_data_kept(home: &Path) -> String {
     )
 }
 
-/// Radio button label for `mode` on the Models wizard page, using sizes from `catalog`.
-/// Sweep 13 N11: `planned` is the selection Setup will write; sizes count only what this PC
-/// downloads (catalog totals without it).
 pub fn model_mode_radio_label(
     mode: ModelMode,
     catalog: Option<&Catalog>,
@@ -211,8 +193,6 @@ pub fn model_mode_radio_label(
     }
 }
 
-/// Download radio label on the Models page when the edition is Lite (the Lite set replaces
-/// Full and Minimal).
 pub fn lite_models_radio_label(
     catalog: Option<&Catalog>,
     planned: Option<&br_fetch::Selection>,
@@ -226,11 +206,8 @@ pub fn lite_models_radio_label(
     }
 }
 
-/// Description under the Lite download radio.
 pub const LITE_MODELS_DESC: &str = "Text recognition (OCR) and text search: everything BetterRecall Lite needs.";
 
-/// Ready page summary when the edition is Lite. 0.4.6 S6: sized through `planned`, like
-/// [`lite_models_radio_label`], so both pages show the same size.
 pub fn ready_lite_models_summary(
     mode: ModelMode,
     catalog: Option<&Catalog>,
@@ -246,7 +223,6 @@ pub fn ready_lite_models_summary(
     }
 }
 
-/// Description text shown beneath each radio button on the Models wizard page.
 pub fn model_mode_description(mode: ModelMode) -> &'static str {
     match mode {
         ModelMode::Full => {
@@ -261,8 +237,6 @@ pub fn model_mode_description(mode: ModelMode) -> &'static str {
     }
 }
 
-/// Summary line on the Ready page showing the selected model set and approximate download size.
-/// 0.4.6 S6: sized through `planned`, like [`model_mode_radio_label`] on the Models page.
 pub fn ready_models_summary(
     mode: ModelMode,
     catalog: Option<&Catalog>,
@@ -288,7 +262,6 @@ pub fn ready_models_summary(
     }
 }
 
-/// Formats live model download progress with transferred bytes and transfer rate in MB/s.
 pub fn format_download_progress(done: u64, total: u64, elapsed: Duration) -> String {
     let base = format!("{} / {}", format_size(done), format_size(total));
     let secs = elapsed.as_secs_f64();
@@ -319,14 +292,10 @@ pub fn finish_installed(version: &str) -> String {
     format!("BetterRecall {version} is installed.")
 }
 
-/// Finish page summary naming the edition ("BetterRecall Lite 0.4.2 is installed.").
 pub fn finish_installed_as(product_name: &str, version: &str) -> String {
     format!("{product_name} {version} is installed.")
 }
 
-/// N10 (sweep 6 retest): the download error names the full model URL (too long to wrap on the
-/// Finish page) and repeats its cause through the error chain. Show the URL's host only and
-/// each part of the chain once.
 pub fn short_failure_reason(reason: &str) -> String {
     let words: Vec<String> = reason
         .split(' ')

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-//! Integration tests for `br-mcp-clients`. All tests run in isolated temp directories under
-//! `BR_TEST_TMP` and never touch the real user profile.
+//! Integration tests for `br-mcp-clients`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -108,30 +107,25 @@ fn all_writable_clients_missing_file_lifecycle() {
         let tmp = new_test_dir("br-mcp-life-");
         let env = env_in(tmp.path());
 
-        // Undetected: add fails with NotDetected and creates nothing.
         let err = add(&env, id, &relay, None).unwrap_err();
         assert!(
             matches!(err, ClientError::NotDetected(_)),
             "{id}: expected NotDetected, got {err:?}"
         );
 
-        // Remove on missing file -> NotPresent, no write.
         let rem = remove(&env, id).expect("remove on missing file");
         assert_eq!(rem.kind, ChangeKind::NotPresent, "{id}");
         assert!(rem.backup.is_none(), "{id}");
         assert!(!rem.path.exists(), "{id}");
 
-        // Create detection folder (for antigravity, parent `.gemini\config` still doesn't exist!).
         fs::create_dir_all(detect_dir_for(&env, id)).expect("create detect dir");
 
-        // Add into missing file -> Added, no backup.
         let added = add(&env, id, &relay, None).expect("add into missing file");
         assert_eq!(added.kind, ChangeKind::Added, "{id}");
         assert!(added.backup.is_none(), "{id}");
         assert!(added.path.is_file(), "{id}");
         assert_no_temp_files(added.path.parent().expect("parent"));
 
-        // list reports detected + Present + matches: true.
         let statuses = list(&env, &relay, None);
         let st = statuses.iter().find(|s| s.id == id).expect("client in list");
         assert!(st.detected, "{id}");
@@ -144,18 +138,15 @@ fn all_writable_clients_missing_file_lifecycle() {
             "{id}"
         );
 
-        // Add twice -> Unchanged, no backup.
         let again = add(&env, id, &relay, None).expect("second add");
         assert_eq!(again.kind, ChangeKind::Unchanged, "{id}");
         assert!(again.backup.is_none(), "{id}");
 
-        // Remove -> Removed, backup created, file still exists with empty servers container.
         let removed = remove(&env, id).expect("remove");
         assert_eq!(removed.kind, ChangeKind::Removed, "{id}");
         assert!(removed.backup.as_ref().is_some_and(|b| b.is_file()), "{id}");
         assert!(removed.path.is_file(), "{id}");
 
-        // list now reports Absent.
         let statuses_after = list(&env, &relay, None);
         let st_after = statuses_after
             .iter()
@@ -163,7 +154,6 @@ fn all_writable_clients_missing_file_lifecycle() {
             .expect("client in list");
         assert_eq!(st_after.state, EntryState::Absent, "{id}");
 
-        // Verify the servers key/table itself was NOT deleted.
         let content_after = fs::read_to_string(&removed.path).expect("read after remove");
         let expected_key = match id {
             "vscode" => "\"servers\"",
@@ -176,7 +166,6 @@ fn all_writable_clients_missing_file_lifecycle() {
             "{id}: expected empty servers key {expected_key} to remain in:\n{content_after}"
         );
 
-        // Second remove -> NotPresent, no new write.
         let rem2 = remove(&env, id).expect("second remove");
         assert_eq!(rem2.kind, ChangeKind::NotPresent, "{id}");
         assert!(rem2.backup.is_none(), "{id}");
@@ -223,13 +212,11 @@ fn json_preserves_other_servers_unknown_keys_and_order() {
     );
     assert_eq!(parsed["mcpServers"]["betterrecall"]["args"], serde_json::json!([]));
 
-    // Key order preserved: theme before mcpServers before trailingKey.
     let i_theme = updated.find("\"theme\"").unwrap();
     let i_servers = updated.find("\"mcpServers\"").unwrap();
     let i_trailing = updated.find("\"trailingKey\"").unwrap();
     assert!(i_theme < i_servers && i_servers < i_trailing);
 
-    // Remove leaves alpha and unknown keys intact.
     let rem = remove(&env, "cursor").expect("remove cursor");
     assert_eq!(rem.kind, ChangeKind::Removed);
     let after_rem = fs::read_to_string(&cfg).unwrap();
@@ -275,7 +262,6 @@ fn vscode_jsonc_preserves_comments_and_other_servers() {
     assert!(text.contains("\"type\": \"stdio\""));
     assert!(text.contains("\"inputs\": []"));
 
-    // Verify list sees it as Present + matches.
     let st = list(&env, &relay, None)
         .into_iter()
         .find(|s| s.id == "vscode")
@@ -288,7 +274,6 @@ fn vscode_jsonc_preserves_comments_and_other_servers() {
         }
     );
 
-    // Remove keeps comments and other server.
     let rem = remove(&env, "vscode").expect("remove vscode");
     assert_eq!(rem.kind, ChangeKind::Removed);
     let after = fs::read_to_string(&cfg).unwrap();
@@ -332,7 +317,6 @@ fn codex_toml_preserves_comments_unknown_keys_and_codex_home() {
     assert!(text.contains("[mcp_servers.existing]"));
     assert!(text.contains("[mcp_servers.betterrecall]"));
 
-    // Verify round-trip of relay path with spaces and backslashes.
     let st = list(&env, &relay, None)
         .into_iter()
         .find(|s| s.id == "codex")
@@ -345,13 +329,11 @@ fn codex_toml_preserves_comments_unknown_keys_and_codex_home() {
         }
     );
 
-    // Second add is Unchanged.
     assert_eq!(
         add(&env, "codex", &relay, None).unwrap().kind,
         ChangeKind::Unchanged
     );
 
-    // Remove leaves existing server and comments untouched.
     let rem = remove(&env, "codex").expect("remove codex");
     assert_eq!(rem.kind, ChangeKind::Removed);
     let after = fs::read_to_string(&cfg).unwrap();
@@ -373,7 +355,6 @@ fn muse_code_schema_version_and_xdg_config_home() {
 
     let relay = sample_relay();
 
-    // New file gets schema_version: 1.
     let res = add(&env, "muse-code", &relay, None).expect("add muse-code");
     assert_eq!(res.kind, ChangeKind::Added);
     let created: serde_json::Value =
@@ -389,7 +370,6 @@ fn muse_code_schema_version_and_xdg_config_home() {
         serde_json::json!([])
     );
 
-    // Existing file with custom schema_version: 2 must never be changed.
     let existing = "{\n  \"schema_version\": 2,\n  \"other\": true\n}\n";
     fs::write(&res.path, existing).unwrap();
     let res2 = add(&env, "muse-code", &relay, None).expect("add into existing muse-code");
@@ -407,7 +387,6 @@ fn bom_and_crlf_preserved_json_and_toml() {
     let env = env_in(tmp.path());
     let relay = sample_relay();
 
-    // JSON with UTF-8 BOM + CRLF.
     let cursor_dir = env.home.join(".cursor");
     fs::create_dir_all(&cursor_dir).unwrap();
     let cursor_cfg = cursor_dir.join("mcp.json");
@@ -425,7 +404,6 @@ fn bom_and_crlf_preserved_json_and_toml() {
         "JSON introduced bare LF"
     );
 
-    // TOML with UTF-8 BOM + CRLF.
     let codex_dir = env.home.join(".codex");
     fs::create_dir_all(&codex_dir).unwrap();
     let codex_cfg = codex_dir.join("config.toml");
@@ -450,7 +428,6 @@ fn malformed_files_return_malformed_untouched_no_backup_no_temp() {
     let env = env_in(tmp.path());
     let relay = sample_relay();
 
-    // 1. Broken JSON syntax
     let cursor_dir = env.home.join(".cursor");
     fs::create_dir_all(&cursor_dir).unwrap();
     let cursor_cfg = cursor_dir.join("mcp.json");
@@ -469,7 +446,6 @@ fn malformed_files_return_malformed_untouched_no_backup_no_temp() {
         .unwrap();
     assert!(matches!(st.state, EntryState::Unreadable(_)));
 
-    // 2. Servers key is not an object
     let bad_servers = r#"{"mcpServers": ["not", "an", "object"]}"#;
     fs::write(&cursor_cfg, bad_servers).unwrap();
     assert!(matches!(
@@ -484,7 +460,6 @@ fn malformed_files_return_malformed_untouched_no_backup_no_temp() {
     assert!(!cursor_dir.join("mcp.json.bak-betterrecall").exists());
     assert_no_temp_files(&cursor_dir);
 
-    // 3. TOML servers key is not a table
     let codex_dir = env.home.join(".codex");
     fs::create_dir_all(&codex_dir).unwrap();
     let codex_cfg = codex_dir.join("config.toml");
@@ -550,7 +525,6 @@ fn snippet_clients_detection_errors_and_content() {
     let relay = sample_relay();
     let relay_str = relay.to_string_lossy().into_owned();
 
-    // Initially none detected.
     for st in list(&env, &relay, None) {
         assert!(!st.detected, "{} should not be detected", st.id);
         if matches!(st.kind, ClientKind::Snippet) {
@@ -558,7 +532,6 @@ fn snippet_clients_detection_errors_and_content() {
         }
     }
 
-    // Create detection markers for claude-code and deepseek-harness.
     fs::create_dir_all(&env.home).unwrap();
     fs::write(env.home.join(".claude.json"), "{}").unwrap();
     fs::create_dir_all(env.home.join(".dsh")).unwrap();
@@ -570,7 +543,6 @@ fn snippet_clients_detection_errors_and_content() {
     assert!(!statuses.iter().find(|s| s.id == "cline").unwrap().detected);
     assert!(!statuses.iter().find(|s| s.id == "other").unwrap().detected);
 
-    // add/remove on snippet clients return SnippetOnly.
     for id in ["claude-code", "deepseek-harness", "zed", "cline", "other"] {
         assert!(matches!(
             add(&env, id, &relay, None),
@@ -579,7 +551,6 @@ fn snippet_clients_detection_errors_and_content() {
         assert!(matches!(remove(&env, id), Err(ClientError::SnippetOnly(_))));
     }
 
-    // Unknown id returns UnknownClient.
     assert!(matches!(
         add(&env, "nonexistent", &relay, None),
         Err(ClientError::UnknownClient(_))
@@ -593,7 +564,6 @@ fn snippet_clients_detection_errors_and_content() {
         Err(ClientError::UnknownClient(_))
     ));
 
-    // Verify snippet contents.
     let cc = snippet(&env, "claude-code", &relay, None).unwrap();
     let cmd = cc.command.expect("claude-code has command");
     assert_eq!(
@@ -635,7 +605,6 @@ fn add_preserves_user_keys_in_json_jsonc_and_toml() {
     let old_esc = old_relay.to_string_lossy().replace('\\', "\\\\");
     let new_str = new_relay.to_string_lossy().into_owned();
 
-    // 1. JSON (Cursor): env + disabled survive both Unchanged and Updated.
     let cursor_dir = env.home.join(".cursor");
     fs::create_dir_all(&cursor_dir).unwrap();
     let cursor_cfg = cursor_dir.join("mcp.json");
@@ -644,12 +613,10 @@ fn add_preserves_user_keys_in_json_jsonc_and_toml() {
     );
     fs::write(&cursor_cfg, &json_init).unwrap();
 
-    // Matching old_relay -> Unchanged despite extra keys.
     assert_eq!(
         add(&env, "cursor", &old_relay, None).unwrap().kind,
         ChangeKind::Unchanged
     );
-    // Updating to new_relay -> Updated, user keys survive.
     assert_eq!(
         add(&env, "cursor", &new_relay, None).unwrap().kind,
         ChangeKind::Updated
@@ -661,7 +628,6 @@ fn add_preserves_user_keys_in_json_jsonc_and_toml() {
     assert_eq!(parsed["mcpServers"]["betterrecall"]["disabled"], true);
     assert_eq!(parsed["mcpServers"]["betterrecall"]["env"]["CUSTOM"], "keep");
 
-    // 2. JSONC (VS Code): comments + env + disabled survive.
     let vscode_dir = env.appdata.join("Code").join("User");
     fs::create_dir_all(&vscode_dir).unwrap();
     let vscode_cfg = vscode_dir.join("mcp.json");
@@ -688,7 +654,6 @@ fn add_preserves_user_keys_in_json_jsonc_and_toml() {
         ChangeKind::Unchanged
     );
 
-    // 3. TOML (Codex): enabled = false + env + comments survive.
     let codex_dir = env.home.join(".codex");
     fs::create_dir_all(&codex_dir).unwrap();
     let codex_cfg = codex_dir.join("config.toml");
@@ -731,7 +696,6 @@ fn backup_keeps_original_content_and_ignores_readonly_existing_backup() {
     let bak = added.backup.expect("backup created");
     assert_eq!(fs::read_to_string(&bak).unwrap(), original);
 
-    // Mark the backup read-only to verify subsequent writes leave it untouched without error.
     let mut perms = fs::metadata(&bak).unwrap().permissions();
     perms.set_readonly(true);
     fs::set_permissions(&bak, perms).unwrap();
@@ -743,9 +707,8 @@ fn backup_keeps_original_content_and_ignores_readonly_existing_backup() {
     assert_eq!(readded.kind, ChangeKind::Added);
     assert_eq!(fs::read_to_string(&bak).unwrap(), original);
 
-    // Clear read-only before TempDir drop.
     let mut perms = fs::metadata(&bak).unwrap().permissions();
-    #[allow(clippy::permissions_set_readonly_false)] // Windows only: clears FILE_ATTRIBUTE_READONLY
+    #[allow(clippy::permissions_set_readonly_false)]
     perms.set_readonly(false);
     fs::set_permissions(&bak, perms).unwrap();
 }
@@ -807,7 +770,6 @@ fn non_default_home_env_in_json_toml_and_snippets() {
     let custom_home = r"K:\Custom Home\BetterRecall";
     let server_env = Some(("BETTERRECALL_HOME", custom_home));
 
-    // 1. JSON (Cursor): new entry + preserving existing env keys on update.
     let cursor_dir = env.home.join(".cursor");
     fs::create_dir_all(&cursor_dir).unwrap();
     let cursor_cfg = cursor_dir.join("mcp.json");
@@ -817,7 +779,6 @@ fn non_default_home_env_in_json_toml_and_snippets() {
     );
     fs::write(&cursor_cfg, &initial).unwrap();
 
-    // Missing BETTERRECALL_HOME -> matches is false, add updates in place keeping KEEP_ME.
     let st = list(&env, &relay, server_env)
         .into_iter()
         .find(|s| s.id == "cursor")
@@ -845,7 +806,6 @@ fn non_default_home_env_in_json_toml_and_snippets() {
         ChangeKind::Unchanged
     );
 
-    // 2. TOML (Codex): writes env = { BETTERRECALL_HOME = "..." } and preserves other env keys.
     let codex_dir = env.home.join(".codex");
     fs::create_dir_all(&codex_dir).unwrap();
     let codex_cfg = codex_dir.join("config.toml");
@@ -866,7 +826,6 @@ fn non_default_home_env_in_json_toml_and_snippets() {
         ChangeKind::Unchanged
     );
 
-    // 3. Snippets carry BETTERRECALL_HOME.
     let cc = snippet(&env, "claude-code", &relay, server_env).unwrap();
     let cmd = cc.command.expect("claude-code command");
     assert!(cmd.contains(&format!("-e BETTERRECALL_HOME=\"{custom_home}\"")));
@@ -923,7 +882,6 @@ fn switching_back_to_default_home_clears_stale_home_env_s6_6() {
     let default_relay = sample_relay();
     let custom_env = Some(("BETTERRECALL_HOME", r"K:\Custom Home\BetterRecall"));
 
-    // 1. JSON (Cursor): set custom home + preserve user key, then switch back to default home.
     let cursor_dir = env.home.join(".cursor");
     fs::create_dir_all(&cursor_dir).unwrap();
     let cursor_cfg = cursor_dir.join("mcp.json");
@@ -931,13 +889,11 @@ fn switching_back_to_default_home_clears_stale_home_env_s6_6() {
         add(&env, "cursor", &custom_relay, custom_env).unwrap().kind,
         ChangeKind::Added
     );
-    // Inject an unrelated env key to make sure it is preserved when BETTERRECALL_HOME is removed.
     let mut parsed: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&cursor_cfg).unwrap()).unwrap();
     parsed["mcpServers"]["betterrecall"]["env"]["KEEP"] = serde_json::json!("yes");
     fs::write(&cursor_cfg, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
 
-    // Even if command were already default_relay, stale BETTERRECALL_HOME must report matches=false.
     assert_eq!(
         add(&env, "cursor", &default_relay, custom_env).unwrap().kind,
         ChangeKind::Updated
@@ -971,7 +927,6 @@ fn switching_back_to_default_home_clears_stale_home_env_s6_6() {
         ChangeKind::Unchanged
     );
 
-    // 2. JSON without extra env keys removes empty env object cleanly.
     let claude_dir = env.appdata.join("Claude");
     fs::create_dir_all(&claude_dir).unwrap();
     let claude_cfg = claude_dir.join("claude_desktop_config.json");
@@ -991,8 +946,6 @@ fn switching_back_to_default_home_clears_stale_home_env_s6_6() {
         serde_json::from_str(&fs::read_to_string(&claude_cfg).unwrap()).unwrap();
     assert!(claude_after["mcpServers"]["betterrecall"].get("env").is_none());
 
-    // 3. TOML (Codex): reports matches=false when BETTERRECALL_HOME is present, removes it on add,
-    //    and preserves other env keys.
     let codex_dir = env.home.join(".codex");
     fs::create_dir_all(&codex_dir).unwrap();
     let codex_cfg = codex_dir.join("config.toml");
@@ -1025,7 +978,6 @@ fn switching_back_to_default_home_clears_stale_home_env_s6_6() {
         ChangeKind::Unchanged
     );
 
-    // 4. TOML with ONLY BETTERRECALL_HOME removes the empty env table as well.
     fs::write(
         &codex_cfg,
         format!(
@@ -1042,7 +994,6 @@ fn switching_back_to_default_home_clears_stale_home_env_s6_6() {
     assert!(!toml_clean.contains("env"));
 }
 
-// --- Sweep 9 D5: the backup note names only a backup written by this change. ---
 #[test]
 fn d5_backup_reported_only_when_written_this_time() {
     let tmp = new_test_dir("br-mcp-d5-");
@@ -1062,7 +1013,6 @@ fn d5_backup_reported_only_when_written_this_time() {
         format!(" (backup: {})", bak.display())
     );
 
-    // Hand-added server `b`, then remove: the old backup is reused and said to be the first one.
     let mut text = fs::read_to_string(&cfg).unwrap();
     text.push_str("\n[mcp_servers.b]\ncommand = \"b.exe\"\n");
     fs::write(&cfg, &text).unwrap();
@@ -1074,13 +1024,11 @@ fn d5_backup_reported_only_when_written_this_time() {
     assert!(note.contains("first edit kept"), "{note}");
     assert!(!fs::read_to_string(&bak).unwrap().contains("mcp_servers.b"));
 
-    // Nothing written -> no note at all.
     let again = remove(&env, "codex").expect("remove again");
     assert_eq!(again.kind, ChangeKind::NotPresent);
     assert_eq!(again.backup_note(), None);
 }
 
-// --- Sweep 9 D6: Microsoft Store (MSIX) Claude Desktop config path selection. ---
 fn claude_path(env: &ClientEnv) -> PathBuf {
     let st = list(env, &sample_relay(), None)
         .into_iter()
@@ -1102,13 +1050,11 @@ fn d6_claude_desktop_msix_path_selection() {
     let pkg = local.join("Packages").join("Claude_pzs8sxrjxfjjc");
     let private_dir = pkg.join("LocalCache").join("Roaming").join("Claude");
 
-    // No package: classic path, not detected without the folder.
     assert_eq!(
         claude_path(&env),
         classic_dir.join("claude_desktop_config.json")
     );
 
-    // Package installed, no classic folder: the private folder, detected, and add writes there.
     fs::create_dir_all(&pkg).unwrap();
     fs::create_dir_all(local.join("Packages").join("Other.App_123")).unwrap();
     assert_eq!(
@@ -1121,21 +1067,18 @@ fn d6_claude_desktop_msix_path_selection() {
     assert!(!classic_dir.exists());
     fs::remove_dir_all(&private_dir).unwrap();
 
-    // Package and classic folder, no private copy yet: the app still reads the classic file.
     fs::create_dir_all(&classic_dir).unwrap();
     assert_eq!(
         claude_path(&env),
         classic_dir.join("claude_desktop_config.json")
     );
 
-    // Private copy exists: it wins over the classic folder.
     fs::create_dir_all(&private_dir).unwrap();
     assert_eq!(
         claude_path(&env),
         private_dir.join("claude_desktop_config.json")
     );
 
-    // Without LOCALAPPDATA the classic path is used.
     env.local_appdata = None;
     assert_eq!(
         claude_path(&env),
@@ -1143,7 +1086,6 @@ fn d6_claude_desktop_msix_path_selection() {
     );
 }
 
-// --- Sweep 9 D3: `add_for` refuses a relay that cannot serve the data folder. ---
 fn fake_install(root: &Path, home: &Path, record: bool) -> PathBuf {
     let install = root.join("install");
     fs::create_dir_all(&install).unwrap();
@@ -1171,31 +1113,25 @@ fn d3_add_for_checks_relay_and_install_record() {
     let relay = home.join("app").join("bin").join("betterrecall-mcp.exe");
     let cfg = env.home.join(".cursor").join("mcp.json");
 
-    // Relay missing (dev build, moved home): refused, nothing written.
     let target = McpTarget::new(&home, relay.clone(), false);
     let err = add_for(&env, "cursor", &target).unwrap_err();
     assert!(matches!(err, ClientError::RelayUnusable(_)), "{err}");
     assert!(err.to_string().contains("not at"), "{err}");
     assert!(!cfg.exists());
 
-    // Unknown id is reported before the relay check.
     assert!(matches!(
         add_for(&env, "nope", &target).unwrap_err(),
         ClientError::UnknownClient(_)
     ));
 
-    // Relay present but no install record, non-default home: refused (would pair with the
-    // registry's installation).
     fake_install(tmp.path(), &home, false);
     let err = add_for(&env, "cursor", &target).unwrap_err();
     assert!(err.to_string().contains("no install record"), "{err}");
     assert!(!cfg.exists());
 
-    // Same relay for the default home: accepted (the registry install serves it).
     let default_target = McpTarget::new(&home, relay.clone(), true);
     assert!(default_target.check_relay().is_ok());
 
-    // Install record pointing at a folder without BetterRecall: refused.
     fs::write(
         br_mcp_clients::relay_install_file(&relay),
         tmp.path().join("gone").to_string_lossy().as_bytes(),
@@ -1208,7 +1144,6 @@ fn d3_add_for_checks_relay_and_install_record() {
         "{err}"
     );
 
-    // Valid record: added with the relay and env.BETTERRECALL_HOME of this home.
     fake_install(tmp.path(), &home, true);
     let ch = add_for(&env, "cursor", &target).expect("add_for");
     assert_eq!(ch.kind, ChangeKind::Added);
@@ -1222,7 +1157,6 @@ fn d3_add_for_checks_relay_and_install_record() {
     );
 }
 
-// --- Sweep 9 C4: uninstall removes only entries pointing into the removed home. ---
 #[test]
 fn c4_remove_entries_into_home_only() {
     let tmp = new_test_dir("br-mcp-c4-");
@@ -1270,18 +1204,15 @@ fn c4_remove_entries_into_home_only() {
             .unwrap()
             .contains("betterrecall")
     );
-    // Entry for another home stays.
     assert!(
         fs::read_to_string(env.home.join(".cursor").join("mcp.json"))
             .unwrap()
             .contains("betterrecall")
     );
 
-    // Second run finds nothing.
     assert!(br_mcp_clients::remove_entries_into(&env, &home).is_empty());
 }
 
-// --- Sweep 9 review 7: classic and Store Claude Desktop configs are both covered. ---
 #[test]
 fn d6_claude_desktop_both_configs_removed_and_newest_used() {
     let tmp = new_test_dir("br-mcp-d6b-");
@@ -1302,7 +1233,6 @@ fn d6_claude_desktop_both_configs_removed_and_newest_used() {
     fs::create_dir_all(&classic_dir).unwrap();
     fs::create_dir_all(&private_dir).unwrap();
 
-    // Store copy written first, classic in use (modified last): the classic file is picked.
     fs::write(&private_cfg, "{\n  \"mcpServers\": {}\n}\n").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(60));
     fs::write(&classic_cfg, "{\n  \"mcpServers\": {}\n}\n").unwrap();
@@ -1310,7 +1240,6 @@ fn d6_claude_desktop_both_configs_removed_and_newest_used() {
     let added = add(&env, "claude-desktop", &our_relay, None).unwrap();
     assert_eq!(added.path, classic_cfg);
 
-    // An older version's entry in the Store copy too (written last, so it is now the main file).
     std::thread::sleep(std::time::Duration::from_millis(60));
     fs::write(
         &private_cfg,
@@ -1322,7 +1251,6 @@ fn d6_claude_desktop_both_configs_removed_and_newest_used() {
     .unwrap();
     assert_eq!(claude_path(&env), private_cfg);
 
-    // Uninstall cleans both files.
     let results = br_mcp_clients::remove_entries_into(&env, &home);
     let mut paths: Vec<_> = results
         .iter()
@@ -1341,7 +1269,6 @@ fn d6_claude_desktop_both_configs_removed_and_newest_used() {
     assert!(!fs::read_to_string(&private_cfg).unwrap().contains("betterrecall"));
     assert!(br_mcp_clients::remove_entries_into(&env, &home).is_empty());
 
-    // `remove` also cleans the file that is not the main one.
     add(&env, "claude-desktop", &our_relay, None).unwrap();
     let main = claude_path(&env);
     let other = if main == classic_cfg { &private_cfg } else { &classic_cfg };
@@ -1356,7 +1283,6 @@ fn d6_claude_desktop_both_configs_removed_and_newest_used() {
         ),
     )
     .unwrap();
-    // `other` was written last, so it is the main file now; write `main` again to flip it back.
     std::thread::sleep(std::time::Duration::from_millis(60));
     fs::write(&main, "{\n  \"mcpServers\": {}\n}\n").unwrap();
     assert_eq!(claude_path(&env), main);

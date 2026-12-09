@@ -109,8 +109,6 @@ impl Drop for OwnedLocalAcl {
     }
 }
 
-/// Build a `SECURITY_ATTRIBUTES` whose DACL grants `access_mask` exclusively to the
-/// current process's user SID, then invoke `f` while the descriptor and ACL remain alive.
 fn with_user_only_sa<T>(
     access_mask: u32,
     f: impl FnOnce(&SECURITY_ATTRIBUTES) -> Result<T, String>,
@@ -122,7 +120,6 @@ fn with_user_only_sa<T>(
 
     let mut needed = 0u32;
     let _ = unsafe { GetTokenInformation(token.raw(), TokenUser, None, 0, &mut needed) };
-    // Use a `u64`-backed buffer so casting to `TOKEN_USER` meets pointer/struct alignment.
     let word_count = (needed as usize).div_ceil(size_of::<u64>()).max(8);
     let mut buf = vec![0u64; word_count];
     let buf_bytes = (buf.len() * size_of::<u64>()) as u32;
@@ -177,14 +174,10 @@ fn with_user_only_sa<T>(
     f(&sa)
 }
 
-/// Holds the process-wide single-instance mutex until dropped.
 pub struct SingleInstanceGuard {
     _handle: OwnedHandle,
 }
 
-/// Acquire the per-home single-instance mutex with a current-user-only DACL.
-/// If another instance already holds it, forward `forward_args` (or signal `ShowLauncher`
-/// on fallback / empty args) and return `None`.
 pub fn acquire_single_instance(names: &EventNames, forward_args: &[String]) -> Option<SingleInstanceGuard> {
     let wide = to_wide(&names.mutex_name);
     let created = with_user_only_sa(MUTEX_ALL_ACCESS.0, |sa| {
@@ -238,8 +231,6 @@ fn signal_existing_launcher(event_name: &str) {
     }
 }
 
-/// Create a named event whose DACL grants `SYNCHRONIZE | EVENT_MODIFY_STATE` to the
-/// current user SID only, matching `LauncherSignal.cs`. Returns `(handle, already_exists)`.
 fn create_user_only_event(name: &str, manual_reset: bool) -> Result<(OwnedHandle, bool), String> {
     let wide_name = to_wide(name);
     with_user_only_sa(SYNCHRONIZE.0 | EVENT_MODIFY_STATE.0, |sa| {
@@ -262,7 +253,6 @@ impl SendHandle {
     }
 }
 
-/// Background thread listening on `ShowLauncher`, `Quit`, and the activation-forwarding pipe.
 pub struct EventListener {
     stop_event: SendHandle,
     thread: Option<JoinHandle<()>>,
@@ -272,8 +262,6 @@ pub struct EventListener {
 impl EventListener {
     pub fn start(names: &EventNames, tx: async_channel::Sender<AppSignal>) -> Result<Self, String> {
         let (show_evt, _) = create_user_only_event(&names.show_launcher_event, false)?;
-        // Auto-reset so a signaled Quit event is consumed once; also clear any stale signal
-        // if an existing kernel object was opened while this instance owns the mutex.
         let (quit_evt, quit_already_exists) = create_user_only_event(&names.quit_event, false)?;
         if quit_already_exists {
             unsafe {
@@ -314,7 +302,6 @@ impl EventListener {
 
         let activation_server = start_activation_pipe(&names.activation_pipe, tx);
 
-        // Ownership transferred to the background thread (`show_evt`, `quit_evt`) and `Self` (`stop_evt`).
         let _ = show_evt.into_raw();
         let _ = quit_evt.into_raw();
         let _ = stop_evt.into_raw();
@@ -332,7 +319,6 @@ fn start_activation_pipe(
     tx: async_channel::Sender<AppSignal>,
 ) -> Option<PipeServer> {
     let self_exe = std::env::current_exe().ok()?.to_string_lossy().into_owned();
-    // Only another copy of this same exe may forward its arguments here.
     let server = PipeServer::new(
         pipe_name,
         PipeKind::Ui,

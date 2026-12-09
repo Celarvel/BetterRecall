@@ -8,7 +8,6 @@ use br_contracts::{AgentStatus, DataPaths, PasswordStatus, UnlockReply};
 use serde_json::json;
 
 fn is_throttled(err: Option<&str>) -> bool {
-    // ^Too many attempts\. Try again in \d+ s\.$
     err.and_then(|e| e.strip_prefix("Too many attempts. Try again in "))
         .and_then(|rest| rest.strip_suffix(" s."))
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -20,7 +19,6 @@ fn first_run_status_and_passphrase_setup_validate_and_unlock_store() {
     h.start_and_connect_ui("ui", None);
     let ui = h.ui();
 
-    // was: First_run_status_reports_locked_waiting_for_passphrase_and_no_password
     let st: AgentStatus = ui.request("ui", "status").expect_ok("status");
     assert!(!st.capturing);
     assert!(st.paused);
@@ -39,7 +37,6 @@ fn first_run_status_and_passphrase_setup_validate_and_unlock_store() {
     assert!(!s.ok);
     assert_eq!(s.error.as_deref(), Some("Store is locked."));
 
-    // was: Setup_passphrase_rejects_short_value_and_accepts_valid_passphrase
     let bad = ui.request("ui", "unlock short");
     assert!(!bad.ok);
     assert_eq!(bad.error.as_deref(), Some("A new passphrase must be 8 to 1024 characters."));
@@ -60,7 +57,6 @@ fn unlock_password_setup_lock_gate_and_password_unlock() {
     h.setup_passphrase_and_wait_store("ui", None);
     let ui = h.ui();
 
-    // was: Set_unlock_password_validates_length_and_updates_password_status
     let short = ui.request("ui", &format!("password set {}", json!({"new": "12345"})));
     assert!(!short.ok);
     assert_eq!(short.error.as_deref(), Some("Password must be 6 to 256 characters."));
@@ -72,7 +68,6 @@ fn unlock_password_setup_lock_gate_and_password_unlock() {
     assert_eq!(pw.retry_after_s, 0);
     assert!(DataPaths::unlock_password_file(&h.home).is_file());
 
-    // was: Lock_closes_read_gate_and_requires_password_to_unlock
     let lock = ui.request("ui", "lock");
     assert!(lock.ok, "{:?}", lock.error);
 

@@ -29,7 +29,6 @@ use crate::replay::{
 };
 use crate::util::{AgentLog, HighResTimer};
 
-/// One encoder benchmark configuration (`EncoderBenchSpec`).
 #[derive(Debug, Clone)]
 pub struct EncoderBenchSpec {
     pub adapter: AdapterInfo,
@@ -40,10 +39,8 @@ pub struct EncoderBenchSpec {
     pub fps: i32,
 }
 
-/// One usable `(adapter, codec, api)` option returned by [`BenchTarget::encoder_options`].
 pub type EncoderOption = (AdapterInfo, VideoCodec, String);
 
-/// Error returned by [`BenchTarget`] methods and [`BenchRunner::run`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BenchError {
     #[error("Operation cancelled.")]
@@ -52,26 +49,20 @@ pub enum BenchError {
     Failed(String),
 }
 
-/// Everything the benchmark touches, so the orchestration can be tested with fakes (`IBenchTarget`).
 pub trait BenchTarget {
     fn hardware(&self) -> HardwareInfo;
     fn worker_bench(&self, ct: &CancelToken) -> Result<Option<BenchResult>, BenchError>;
-    /// 0.4.5: CPU thread counts timed by the worker on a CPU without efficiency cores; `None`
-    /// where it does not apply.
     fn cpu_threads_bench(
         &self,
         _ct: &CancelToken,
     ) -> Result<Option<CpuThreadsBench>, BenchError> {
         Ok(None)
     }
-    /// Usable adapter x codec pairs with the API to use (first available of `EncoderPlan::apis`).
     fn encoder_options(&self) -> Vec<EncoderOption>;
     fn max_refresh_hz(&self) -> i32;
     fn monitor_count(&self) -> i32;
     fn pause_replay(&self);
     fn resume_replay(&self);
-    /// Holds keyframe capture during the encoder runs: the CPU reading is the whole agent
-    /// process, so keyframe encodes landed in whichever run they overlapped.
     fn hold_capture(&self, _on: bool) {}
     fn run_encoder(
         &self,
@@ -98,22 +89,13 @@ impl Drop for ResumeGuard<'_> {
     }
 }
 
-/// Adaptive benchmark orchestrator (`BenchRunner`).
 pub struct BenchRunner;
 
 impl BenchRunner {
     pub const PROBE_FPS: i32 = 60;
     pub const FALLBACK_FPS: i32 = 30;
-    /// Error prefix of a run whose encoder did not keep up with the requested frame rate.
     pub const SLOW_PREFIX: &'static str = "keeps up at ";
 
-    /// Adaptive encoder plan, a handful of runs instead of a full grid (the recommender scales
-    /// from the nearest row):
-    /// 1. every adapter x codec option: composited, native size, 60 fps; 30 fps when 60 does not keep up;
-    /// 2. per adapter, its first passing option per monitor (only with more than one monitor);
-    /// 3. the first option that held 60 fps at the highest refresh rate, when that is above 60.
-    ///
-    /// Every run feeds moving synthetic content, so a static desktop does not make encoders look free.
     pub fn run(
         target: &dyn BenchTarget,
         per_run: Duration,
@@ -125,7 +107,6 @@ impl BenchRunner {
 
         let hardware = target.hardware();
 
-        // 0.4.5: before the device bench, so the embedder it keeps uses Auto's new thread count.
         let cpu_threads = match target.cpu_threads_bench(ct) {
             Ok(res) => res,
             Err(BenchError::Cancelled) => return Err(BenchError::Cancelled),
@@ -314,24 +295,20 @@ struct GrabOverrideGuard<'a>(&'a [Arc<OutputCapture>]);
 impl Drop for GrabOverrideGuard<'_> {
     fn drop(&mut self) {
         for o in self.0 {
-            // D4: drop any unconsumed bench request before removing the override.
             o.clear_pending_bench_keyframe();
             o.set_grab_override(None);
         }
     }
 }
 
-/// Live [`BenchTarget`] backed by [`OutputCapture`]s, [`ReplayEngine`], and worker client (`AgentBenchTarget`).
 pub struct AgentBenchTarget {
     outputs: OutputsFn,
     engine: Arc<ReplayEngine>,
     worker_bench: WorkerBenchFn,
-    /// 0.4.5 worker `benchThreads` (none in the dev self-test).
     cpu_threads_bench: Option<CpuThreadsBenchFn>,
     settings: SettingsFn,
     devices: Arc<GpuDeviceCache>,
     encoder_cache: Mutex<HashMap<EncoderCacheKey, EncoderBench>>,
-    /// The capture service's keyframe hold (none in the dev self-test).
     hold: Option<Arc<dyn Fn(bool) + Send + Sync>>,
 }
 
@@ -357,13 +334,11 @@ impl AgentBenchTarget {
         Ok(target)
     }
 
-    /// Adds the worker's CPU thread benchmark step (0.4.5).
     pub fn with_cpu_threads_bench(mut self, f: CpuThreadsBenchFn) -> Self {
         self.cpu_threads_bench = Some(f);
         self
     }
 
-    /// Without a `CaptureService`: the dev self-test drives its own captures and replay engine.
     pub fn new(
         outputs: OutputsFn,
         engine: Arc<ReplayEngine>,

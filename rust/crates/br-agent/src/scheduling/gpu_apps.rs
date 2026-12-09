@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-//! 0.4.5 GPU yield probe: which other programs run AI work on a graphics card now. PDH's
-//! per-process `GPU Process Memory` and `GPU Engine` counters say who holds video memory and
-//! who keeps a compute engine busy; a program counts when it also loaded an AI runtime (CUDA,
-//! DirectML, OpenVINO, ...: `br_contracts::gpu_yield::AI_RUNTIME_MODULES`). BetterRecall's own
-//! processes (anything under the install folder) never count. The rules are in
-//! `br_contracts::gpu_yield`.
+//! 0.4.5 GPU yield probe: which other programs run AI work on a graphics card now.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -31,13 +26,9 @@ use windows::core::PCWSTR;
 
 use crate::native::{get_process_image_path_and_creation, tick_count64, to_wide_z};
 
-/// What one process looked like the last time its modules were read.
 struct Known {
-    /// Executable file name.
     name: String,
-    /// Its AI runtime, `None` when it has none (or its modules could not be read).
     runtime: Option<&'static str>,
-    /// Under BetterRecall's install folder.
     own: bool,
     checked_ms: i64,
 }
@@ -47,7 +38,6 @@ pub struct GpuApps {
     engines: PDH_HCOUNTER,
     memory: PDH_HCOUNTER,
     failed: bool,
-    /// Lower-case install folder with a trailing `\`.
     own_dir: String,
     known: HashMap<(u32, u64), Known>,
 }
@@ -55,7 +45,6 @@ pub struct GpuApps {
 unsafe impl Send for GpuApps {}
 
 impl GpuApps {
-    /// A process without an AI runtime is read again after this long (it may load one later).
     const RECHECK_MS: i64 = 60_000;
 
     pub fn new(install_dir: &Path) -> Self {
@@ -73,8 +62,6 @@ impl GpuApps {
         }
     }
 
-    /// Programs other than BetterRecall that run AI work on a GPU now. Empty on the first call
-    /// (the engine counter is a rate and needs two samples) and when PDH is unavailable.
     pub fn scan(&mut self) -> Vec<GpuProgram> {
         if self.failed {
             return Vec::new();
@@ -94,7 +81,6 @@ impl GpuApps {
                 *vram.entry(pid).or_insert(0) += (bytes.max(0.0) as u64) / 1_048_576;
             }
         }
-        // Busiest compute engine per process.
         let mut compute: HashMap<u32, f64> = HashMap::new();
         for (name, pct) in read_array(self.engines) {
             if !pdh_instance_engtype(&name).is_some_and(is_compute_engine) {
@@ -154,8 +140,6 @@ impl GpuApps {
                             );
                         }
                         Err(()) => {
-                            // Do not cache a failed module snapshot for RECHECK_MS (60 s):
-                            // drop any stale entry so the next scan retries.
                             self.known.remove(&key);
                         }
                     }
@@ -216,7 +200,6 @@ impl Drop for GpuApps {
     }
 }
 
-/// `(instance name, value)` of every valid item of a wildcard counter.
 fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     let mut size = 0u32;
     let mut count = 0u32;
@@ -226,7 +209,6 @@ fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     if rc != PDH_MORE_DATA || size == 0 {
         return Vec::new();
     }
-    // u64 storage keeps the item array (pointers) aligned.
     let mut buf = vec![0u64; (size as usize).div_ceil(8)];
     let rc = unsafe {
         PdhGetFormattedCounterArrayW(
@@ -248,7 +230,6 @@ fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     };
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        // Only valid or new data (PDH_CSTATUS_VALID_DATA = 0, PDH_CSTATUS_NEW_DATA = 1).
         if item.szName.is_null() || item.FmtValue.CStatus > 1 {
             continue;
         }
@@ -270,8 +251,6 @@ fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     out
 }
 
-/// Retries a Toolhelp snapshot call on `ERROR_BAD_LENGTH` (Win32 returns it transiently while
-/// the target process is loading DLLs).
 pub fn retry_on_bad_length<T, E>(
     max_attempts: usize,
     is_bad_length: impl Fn(&E) -> bool,
@@ -291,8 +270,6 @@ pub fn retry_on_bad_length<T, E>(
 
 const TOOLHELP_BAD_LENGTH_TRIES: usize = 5;
 
-/// The AI runtime a process loaded, from its module list (`Ok(None)` when it has none; `Err(())`
-/// when its modules could not be read, e.g. elevated process or persistent `ERROR_BAD_LENGTH`).
 fn ai_runtime_of_process(pid: u32) -> Result<Option<&'static str>, ()> {
     let bad_len = windows::core::HRESULT::from_win32(ERROR_BAD_LENGTH.0);
     let snap = retry_on_bad_length(
@@ -347,7 +324,6 @@ mod tests {
         assert_eq!(Ok("ok"), ok);
         assert_eq!(3, calls);
 
-        // Non-BAD_LENGTH error stops immediately without retrying.
         let mut calls = 0usize;
         let denied: Result<(), u32> =
             retry_on_bad_length(5, |&e: &u32| e == ERROR_BAD_LENGTH.0, || {
@@ -357,7 +333,6 @@ mod tests {
         assert_eq!(Err(5), denied);
         assert_eq!(1, calls);
 
-        // Exhausting all attempts returns the last ERROR_BAD_LENGTH.
         let mut calls = 0usize;
         let exhausted: Result<(), u32> =
             retry_on_bad_length(4, |&e: &u32| e == ERROR_BAD_LENGTH.0, || {

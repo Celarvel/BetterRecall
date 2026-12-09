@@ -5,8 +5,6 @@
     clippy::identity_op,
     clippy::cloned_ref_to_slice_refs
 )]
-// SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -680,7 +678,6 @@ pub fn persistent_npu_cache_dir(label: &str) -> PathBuf {
         .filter(|v| !v.to_string_lossy().trim().is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    // One cache per checkout: runs from different worktrees must not share (and race on) it.
     let checkout = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();

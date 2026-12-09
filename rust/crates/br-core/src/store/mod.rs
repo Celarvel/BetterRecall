@@ -29,7 +29,6 @@ pub use export_journal::ExportJournal;
 pub use ids::Ids;
 pub use vector_index::{BinaryVectorIndex, VectorCandidate, VectorFilter, VectorIndex};
 
-/// Unified error type for store, SQLite3MC, and export operations.
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error(transparent)]
@@ -68,14 +67,12 @@ impl StoreError {
     }
 }
 
-/// A mutual-exclusion lock that also supports bounded `try_lock_for(Duration)`.
 pub(crate) struct TimedMutex<T> {
     locked: Mutex<bool>,
     cv: Condvar,
     data: UnsafeCell<T>,
 }
 
-// SAFETY: Access to `data` is serialized by `locked`.
 unsafe impl<T: Send> Send for TimedMutex<T> {}
 unsafe impl<T: Send> Sync for TimedMutex<T> {}
 
@@ -126,14 +123,12 @@ impl<T> TimedMutex<T> {
 impl<T> Deref for TimedMutexGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
-        // SAFETY: Guard holds exclusive ownership of the lock.
         unsafe { &*self.mutex.data.get() }
     }
 }
 
 impl<T> DerefMut for TimedMutexGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        // SAFETY: Guard holds exclusive ownership of the lock.
         unsafe { &mut *self.mutex.data.get() }
     }
 }

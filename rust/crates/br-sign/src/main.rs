@@ -2,17 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! Offline release signing tool (`br-sign`, not shipped).
-//!
-//! Subcommands:
-//! - `br-sign keygen [--role root|release] --private <path> --public <path>`
-//! - `br-sign manifest <layout dir> --key <private.pem> --trust <trust dir> --version <v>`
-//! - `br-sign verify <layout dir> --trust <trust dir>`
-//! - `br-sign pack --stub <br-installer.exe> --layout <dir> [--trust <trust dir>] --version <v> --out <file>`
-//! - `br-sign update --installer <path> --version <v> --key <private.pem> --trust <trust dir> --out <dir>`
-//! - `br-sign trust init --root <pub.pem>... --threshold <n> --release <pub.pem> --owner "<name>" [--channels dev|dev,stable] --expires <RFC3339> --out <dir>`
-//! - `br-sign trust next --prev <trust-N.json> [--add-release <pub.pem> --owner "..." [--channels ...]] [--retire <keyid>] [--revoke <keyid> --reason compromised|lost-possibly-stolen] [--replace-root <old> <new pub.pem>] [--expires <RFC3339>] --out <dir>`
-//! - `br-sign trust sign --key <priv.pem> <trust-N.json>`
-//! - `br-sign trust verify <dir>`
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -82,8 +71,6 @@ fn usage() -> &'static str {
        br-sign key-check --key <private.pem> [--trust <trust dir> [--version <v>]]"
 }
 
-/// Environment variable holding the passphrase of encrypted private keys. A wrapper script
-/// asks for it once and passes it down; it is never a command-line argument (process lists).
 const PASSPHRASE_ENV: &str = "BR_SIGN_PASSPHRASE";
 const MIN_PASSPHRASE: usize = 12;
 
@@ -96,8 +83,6 @@ fn passphrase_from_env(new_key: bool) -> Result<p256::elliptic_curve::zeroize::Z
     Ok(p256::elliptic_curve::zeroize::Zeroizing::new(pw))
 }
 
-/// A private key PEM as plain PKCS#8, decrypting an `ENCRYPTED PRIVATE KEY` with the passphrase
-/// from `BR_SIGN_PASSPHRASE`.
 fn read_private_pem(path: &Path) -> Result<p256::elliptic_curve::zeroize::Zeroizing<String>, String> {
     let raw = p256::elliptic_curve::zeroize::Zeroizing::new(
         fs::read_to_string(path)
@@ -167,7 +152,6 @@ fn cmd_keygen(args: &[String]) -> Result<(), String> {
         ));
     }
 
-    // Checked before the key exists, so a bad passphrase never leaves a plain key behind.
     let passphrase = if encrypt {
         Some(passphrase_from_env(true)?)
     } else {
@@ -204,8 +188,6 @@ fn cmd_keygen(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// 0.4.5: adds an ML-DSA-65 half to an existing P-256 key pair (`<path>.mldsa65` next to both
-/// files). The P-256 key must exist, so a half always has the key it pairs with.
 fn cmd_pq_keygen(args: &[String]) -> Result<(), String> {
     let mut private_path: Option<PathBuf> = None;
     let mut public_path: Option<PathBuf> = None;
@@ -228,7 +210,6 @@ fn cmd_pq_keygen(args: &[String]) -> Result<(), String> {
     }
     let priv_p = private_path.ok_or("pq-keygen requires --private <path>")?;
     let pub_p = public_path.ok_or("pq-keygen requires --public <path>")?;
-    // The P-256 private key must open with the passphrase the half will use.
     let pem = read_private_pem(&priv_p)?;
     let sk = SigningKey::from_pkcs8_pem(pem.trim())
         .map_err(|e| format!("invalid private key PEM: {e}"))?;
@@ -250,13 +231,11 @@ fn cmd_pq_keygen(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// ML-DSA seed of `key_path`'s half, opened with the passphrase from the environment.
 fn pq_seed(key_path: &Path) -> Result<Option<p256::elliptic_curve::zeroize::Zeroizing<[u8; 32]>>, String> {
     let pw = std::env::var(PASSPHRASE_ENV).ok().map(p256::elliptic_curve::zeroize::Zeroizing::new);
     pq_keys::read_seed(key_path, pw.as_ref().map(|p| p.as_str()))
 }
 
-/// Signature entry over `bytes`: hybrid when `pq` (the key's ML-DSA half must exist), else P-256.
 fn sign_entry(bytes: &[u8], priv_pem: &str, key_path: &Path, pq: bool) -> Result<br_trust::SigEntry, String> {
     if !pq {
         return sign_bytes(bytes, priv_pem).map_err(|e| format!("signing: {e}"));
@@ -271,21 +250,18 @@ fn sign_entry(bytes: &[u8], priv_pem: &str, key_path: &Path, pq: bool) -> Result
     sign_bytes_hybrid(bytes, priv_pem, &seed).map_err(|e| format!("signing: {e}"))
 }
 
-/// Canonical one-entry `SigFile` bytes for a release file (`integrity.json`, `update.json`).
 fn release_sig_bytes(bytes: &[u8], priv_pem: &str, key_path: &Path, pq: bool) -> Result<Vec<u8>, String> {
     let mut sig = SigFile::default();
     add_signature(&mut sig, sign_entry(bytes, priv_pem, key_path, pq)?);
     sig.to_canonical_bytes().map_err(|e| format!("serializing signature: {e}"))
 }
 
-/// True when the newest trust file in `dir` is a hybrid (format 2) one.
 fn trust_dir_is_pq(dir: &Path) -> Result<bool, String> {
     load_trust_dir(dir, SystemTime::now())
         .map(|t| t.trust.format == TRUST_FORMAT_PQ)
         .map_err(|e| format!("verifying trust dir '{}': {e}", dir.display()))
 }
 
-/// ML-DSA-65 public half of public key file `p`; required when `pq`.
 fn pq_public_for(p: &Path, pq: bool) -> Result<Option<String>, String> {
     if !pq {
         return Ok(None);
@@ -913,9 +889,6 @@ fn parse_trust_filename(name: &str) -> Option<u64> {
     }
 }
 
-/// `key-check`: decrypts a private key (passphrase from `BR_SIGN_PASSPHRASE`) and prints its keyid,
-/// with `--trust` also that it is an active release key. Signs nothing; `release_keys.py sign` runs it
-/// before the build so a mistyped passphrase fails in seconds, not after the whole build.
 fn cmd_key_check(args: &[String]) -> Result<(), String> {
     let mut key: Option<PathBuf> = None;
     let mut trust: Option<PathBuf> = None;
@@ -945,7 +918,6 @@ fn cmd_key_check(args: &[String]) -> Result<(), String> {
         Some(dir) => {
             let (id, owner) = require_active_release_key(&pem, &dir, version.as_deref())?;
             if trust_dir_is_pq(&dir)? {
-                // A hybrid chain also needs the key's ML-DSA half, and it must be the one listed.
                 let seed = pq_seed(&key)?.ok_or_else(|| {
                     format!(
                         "'{}' has no ML-DSA-65 half ({}); run br-sign pq-keygen first",
@@ -978,13 +950,10 @@ fn cmd_key_check(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The release channel a client derives from a version: `dev` with a prerelease part, else `stable`.
 fn channel_of(version: &str) -> &'static str {
     if version.contains('-') { "dev" } else { "stable" }
 }
 
-/// Sweep 10 M16: refuse what every client would reject: an expired newest trust file, or a key
-/// whose channels exclude this version's channel (`version` = `None` for `key-check`).
 fn require_active_release_key(
     priv_pem: &str,
     trust_dir: &Path,
@@ -1031,7 +1000,6 @@ fn copy_trust_files_into_layout(trust_dir: &Path, layout: &Path) -> Result<u64, 
         .map_err(|e| format!("verifying trust dir '{}': {e}", trust_dir.display()))?;
     let max_ver = verified.trust.version;
 
-    // Remove any stale trust-*.json / trust-*.sig.json from layout before copying.
     let entries = fs::read_dir(layout)
         .map_err(|e| format!("reading layout directory '{}': {e}", layout.display()))?;
     for entry in entries {
@@ -1309,7 +1277,6 @@ fn collect_layout_files(
         if meta.is_dir() {
             collect_layout_files(root, &rel, out)?;
         } else if meta.is_file() {
-            // BetterRecall-Setup.exe is written from the stub bytes after swap; setup.json is generated.
             if rel.eq_ignore_ascii_case(SETUP_EXE) || rel.eq_ignore_ascii_case(SETUP_JSON) {
                 continue;
             }
@@ -1372,8 +1339,6 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("building update manifest: {e}"))?;
     let bytes = manifest.to_bytes().map_err(|e| format!("serializing update manifest: {e}"))?;
     let pq = trust_dir_is_pq(&trust_p)?;
-    // 0.4.5: a hybrid --trust writes update.pq.sig.json; update.sig.json (P-256 only) is what
-    // 0.4.4 and older read, so it comes from --classic-trust when the main trust is hybrid.
     let mut sigs: Vec<(&str, Vec<u8>)> = Vec::new();
     if pq {
         sigs.push((UPDATE_PQ_SIG_JSON, release_sig_bytes(&bytes, &priv_pem, &key_p, true)?));

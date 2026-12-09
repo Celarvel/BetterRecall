@@ -20,7 +20,6 @@ use br_fetch::{
 
 use crate::util::AgentLog;
 
-/// Display titles and one-line descriptions for every model component in the pinned catalog.
 const COMPONENT_META: [(&str, &str, &str); 10] = [
     ("embeddinggemma-2", "BetterRecall Embedding 1.0", "Search"),
     (
@@ -40,14 +39,10 @@ const COMPONENT_META: [(&str, &str, &str); 10] = [
 
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
 
-/// 0.4.6 A4 (F7): the components audio transcription needs on this PC (speech detector and
-/// Whisper). Fix 2 (smaller Whisper on weak PCs) changes only this helper.
 pub fn audio_components(_settings: &br_contracts::Settings) -> Vec<&'static str> {
     vec!["silero-vad", "whisper-large-v3-turbo"]
 }
 
-/// 0.4.6 A4: true when every component in `needed` is `Complete` in `states`. A component the
-/// catalog does not list counts as missing.
 pub fn audio_models_ready_in(states: &[(String, ComponentState)], needed: &[&str]) -> bool {
     needed.iter().all(|id| {
         states
@@ -56,7 +51,6 @@ pub fn audio_models_ready_in(states: &[(String, ComponentState)], needed: &[&str
     })
 }
 
-/// Returns `(title, description)` for a catalog component id.
 pub fn component_meta(id: &str) -> (&str, &str) {
     for &(cid, title, desc) in &COMPONENT_META {
         if cid == id {
@@ -66,9 +60,6 @@ pub fn component_meta(id: &str) -> (&str, &str) {
     (id, "")
 }
 
-/// Returns `(title, description)` for `id`, keeping `"EmbeddingGemma 2"` / `"EmbeddingGemma 2 Lite"`
-/// when an older install's `manifest.json` on disk has id `"google/embeddinggemma-2"` and reading
-/// `release` (e.g. `"1.1"`).
 pub fn component_meta_in<'a>(models_dir: &Path, id: &'a str) -> (&'a str, &'a str) {
     let (title, desc) = component_meta(id);
     if id == br_contracts::embedding_models::COMPONENT_FULL
@@ -110,14 +101,8 @@ fn state_str(state: ComponentState) -> &'static str {
     }
 }
 
-/// `ModelComponent.state` of a missing model that `selection.json` leaves out on this PC.
 pub const NOT_NEEDED: &str = "not-needed";
 
-/// Builds the `ModelsList` snapshot for `models_dir` against `catalog`.
-///
-/// Sweep 9 E3: `bytes` of a partly downloaded component and the set totals count only what is
-/// left to download (finished files and `.part` bytes excluded), as Setup and `br-fetch` do, so
-/// the free-space check after Setup's "Stop download" does not ask for the whole size again.
 pub fn list_models(
     models_dir: &Path,
     catalog: &Catalog,
@@ -127,7 +112,6 @@ pub fn list_models(
     let states: HashMap<String, ComponentState> = installed_state(models_dir, catalog)
         .into_iter()
         .collect();
-    // 0.4.3: what `selection.json` leaves out on this PC is not counted.
     let selection = br_fetch::Selection::load(models_dir);
     let selective = selection != br_fetch::Selection::default();
     let left = |c: &Component| -> u64 {
@@ -157,8 +141,6 @@ pub fn list_models(
                 } else {
                     c.bytes
                 },
-                // 0.4.4: a model this PC leaves out (SigLIP 2 without an NPU failure) is "not
-                // needed", not "not installed"; Download still fetches it on request.
                 state: if state == ComponentState::Missing && !selection.wants_component(&c.id) {
                     NOT_NEEDED.to_string()
                 } else {
@@ -169,7 +151,6 @@ pub fn list_models(
         })
         .collect();
 
-    // F2: count only components not already installed and complete
     let needed_bytes = |mode: ModelSet| -> u64 {
         catalog
             .components_for(mode)
@@ -191,8 +172,6 @@ pub fn list_models(
     }
 }
 
-/// Sweep 13 N4: the worker's wish list without the models outside BetterRecall Lite when Lite
-/// runs (asked for before a switch to Lite; the next start would delete them again).
 pub fn needed_for_edition(mut list: ModelFileList, catalog: &Catalog, lite: bool) -> ModelFileList {
     if lite {
         list.components.retain(|id, _| {
@@ -204,11 +183,6 @@ pub fn needed_for_edition(mut list: ModelFileList, catalog: &Catalog, lite: bool
     list
 }
 
-/// Decides whether the agent should automatically download missing `ocr` files reported in
-/// `models-needed.json`. Returns the sorted list of missing `ocr` files when allowed, or
-/// `None` for non-`ocr` components, while a download is running, while an update applies,
-/// on Lite-excluded entries, when no specific files are named, or on a second try for the
-/// same missing set.
 pub fn auto_fetch_ocr(
     needed: &ModelFileList,
     catalog: &Catalog,
@@ -232,7 +206,6 @@ pub fn auto_fetch_ocr(
     Some(list)
 }
 
-/// 0.4.3: the entries of `cache\models-needed.json` still missing on disk, with their size.
 pub fn needed_models(
     models_dir: &Path,
     catalog: &Catalog,
@@ -278,15 +251,12 @@ pub fn needed_models(
         .collect()
 }
 
-/// Resolves `"full"`, `"minimal"`, `"lite"`, or a single component id against `catalog`.
-/// `"needed"` (0.4.3) is resolved by the caller into [`DownloadContext::needed`].
 fn resolve_target<'a>(catalog: &'a Catalog, target: &str) -> Option<Vec<&'a Component>> {
     for set in [ModelSet::Full, ModelSet::Minimal, ModelSet::Lite] {
         if target.eq_ignore_ascii_case(set.as_str()) {
             return Some(catalog.components_for(set));
         }
     }
-    // 0.4.6 A4: `audio` = the speech detector and this PC's Whisper (Settings > Audio download).
     if target.eq_ignore_ascii_case("audio") {
         let comps: Vec<&Component> = audio_components(&br_contracts::Settings::default())
             .into_iter()
@@ -297,7 +267,6 @@ fn resolve_target<'a>(catalog: &'a Catalog, target: &str) -> Option<Vec<&'a Comp
     catalog.component(target).map(|c| vec![c])
 }
 
-/// Removes `dir` and its subfolders when none of them holds a file; returns true if removed.
 pub fn remove_empty_dir_tree(dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
@@ -313,11 +282,6 @@ pub fn remove_empty_dir_tree(dir: &Path) -> bool {
     empty && std::fs::remove_dir(dir).is_ok()
 }
 
-/// Installed components the edition no longer uses (plan 0.4.2 item 9).
-///
-/// Lite: every component outside the Lite set, except that the Full embedder stays until the
-/// Lite one is complete (search keeps working in between). Full: the Lite embedder, once the
-/// Full one is complete.
 pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) -> Vec<String> {
     let state: HashMap<String, ComponentState> =
         installed_state(models_dir, catalog).into_iter().collect();
@@ -327,8 +291,6 @@ pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) 
     match edition {
         Edition::Lite => {
             let in_lite = |c: &&br_fetch::Component| c.sets.iter().any(|s| s == ModelSet::Lite.as_str());
-            // Sweep 10 N1: nothing goes until the whole Lite set is in (an offline switch keeps
-            // the Full models, as the confirm dialog promises).
             if !catalog.components.iter().filter(in_lite).all(|c| complete(&c.id)) {
                 return Vec::new();
             }
@@ -351,11 +313,6 @@ pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) 
     }
 }
 
-/// 0.4.6 S8: true when the PC holds the other edition's models but not the whole set of
-/// `edition` (a switch made outside the app: settings.json, or Setup with models skipped), so
-/// [`stale_components`] waits and nothing would ever be pruned. The agent then downloads the
-/// edition's set in the background. A PC that never had the other edition's models (a fresh
-/// install with models skipped) is left alone.
 pub fn edition_set_pending(models_dir: &Path, catalog: &Catalog, edition: Edition) -> bool {
     let state: HashMap<String, ComponentState> =
         installed_state(models_dir, catalog).into_iter().collect();
@@ -393,7 +350,6 @@ struct ThrottledSink<'a> {
     done: RefCell<u64>,
     total: RefCell<u64>,
     file: RefCell<Option<String>>,
-    /// Bytes done when the current file started (sweep 10 L12: `position` restarts count from it).
     file_base: RefCell<u64>,
     last_emit: RefCell<Option<Instant>>,
 }
@@ -443,8 +399,6 @@ impl FetchProgress for ThrottledSink<'_> {
         *self.file_base.borrow_mut() = *self.done.borrow();
     }
 
-    /// A connection restarts the current file at `offset` (0 after a bad resume): bytes counted
-    /// past it would be counted twice, so the total never overshoots.
     fn position(&self, offset: u64) {
         let base = *self.file_base.borrow();
         *self.done.borrow_mut() = base.saturating_add(offset);
@@ -499,22 +453,16 @@ fn sanitize_error(err: &FetchError) -> String {
     }
 }
 
-/// Inputs for [`download_models`].
 pub struct DownloadContext<'a> {
     pub models_dir: &'a Path,
     pub catalog: &'a Catalog,
     pub fast_retries: bool,
     pub downloading_flag: &'a AtomicBool,
     pub update_downloading_flag: Option<&'a AtomicBool>,
-    /// Sweep 8 S2-9 part 3: true while an update is being applied (Setup about to close the agent).
     pub update_applying: Option<&'a dyn Fn() -> bool>,
-    /// 0.4.3: components of `models download needed`.
     pub needed: Option<&'a [String]>,
 }
 
-/// Runs a single model download against `ctx.catalog` into `ctx.models_dir`, streaming throttled
-/// [`ModelsProgress`] updates. Calls `on_fetched` when the download finishes and at least one
-/// file was fetched.
 pub fn download_models(
     ctx: &DownloadContext<'_>,
     target: &str,
@@ -549,7 +497,6 @@ pub fn download_models(
         flag: ctx.downloading_flag,
     };
 
-    // C7: re-check update_downloading; if set, clear models_downloading and refuse
     if let Some(update_flag) = ctx.update_downloading_flag
         && update_flag.load(Ordering::Acquire)
     {
@@ -557,8 +504,6 @@ pub fn download_models(
             CommandProcessor::ERR_UPDATE_RUNNING_FOR_MODELS.to_string(),
         ));
     }
-    // Checked after the flag is set; `UpdateManager::apply` sets `applying` first and then
-    // checks this flag, so one of the two always sees the other.
     if ctx.update_applying.is_some_and(|f| f()) {
         return Err(AgentError::InvalidOperation(
             CommandProcessor::ERR_UPDATE_APPLYING_FOR_MODELS.to_string(),
@@ -597,8 +542,6 @@ pub fn download_models(
 
     let cancel = || ct.is_cancelled();
     let result = install_components(ctx.models_dir, &components, &opts, &sink, &cancel);
-    // Sweep 11: a download that stopped before a component's first byte (offline, cancelled)
-    // leaves no empty folder behind; a folder with a partial file stays for resume.
     for c in components.iter() {
         if before.get(&c.id).copied() != Some(ComponentState::Complete) {
             remove_empty_dir_tree(&ctx.models_dir.join(&c.id));
@@ -820,7 +763,6 @@ mod tests {
         let cat = test_catalog(true);
         let mut tried: HashSet<Vec<String>> = HashSet::new();
 
-        // Allowed: returns sorted ocr files.
         let mut ocr_needed = ModelFileList::default();
         ocr_needed.add("ocr", &["rec-main.onnx", "dict-main.txt"]);
         let want = vec!["dict-main.txt".to_string(), "rec-main.onnx".to_string()];
@@ -829,7 +771,6 @@ mod tests {
             auto_fetch_ocr(&ocr_needed, &cat, false, false, false, &tried)
         );
 
-        // Mixed ocr + non-ocr: returns only ocr files.
         let mut mixed = ocr_needed.clone();
         mixed.add("siglip2-base", &[]);
         assert_eq!(
@@ -837,7 +778,6 @@ mod tests {
             auto_fetch_ocr(&mixed, &cat, false, false, false, &tried)
         );
 
-        // Non-ocr components only: None.
         let mut other_only = ModelFileList::default();
         other_only.add("siglip2-base", &[]);
         assert_eq!(
@@ -845,7 +785,6 @@ mod tests {
             auto_fetch_ocr(&other_only, &cat, false, false, false, &tried)
         );
 
-        // Whole-component empty ocr set: None.
         let mut whole_ocr = ModelFileList::default();
         whole_ocr.add("ocr", &[]);
         assert_eq!(
@@ -853,38 +792,32 @@ mod tests {
             auto_fetch_ocr(&whole_ocr, &cat, false, false, false, &tried)
         );
 
-        // While downloading: None.
         assert_eq!(
             None,
             auto_fetch_ocr(&ocr_needed, &cat, false, true, false, &tried)
         );
 
-        // While an update applies: None.
         assert_eq!(
             None,
             auto_fetch_ocr(&ocr_needed, &cat, false, false, true, &tried)
         );
 
-        // Lite-excluded entry: None when ocr is not in the Lite set.
         let cat_no_lite_ocr = test_catalog(false);
         assert_eq!(
             None,
             auto_fetch_ocr(&ocr_needed, &cat_no_lite_ocr, true, false, false, &tried)
         );
-        // Lite-included ocr with Lite-excluded siglip2-base: returns only ocr files.
         assert_eq!(
             Some(want.clone()),
             auto_fetch_ocr(&mixed, &cat, true, false, false, &tried)
         );
 
-        // Second try for the same missing set: None.
         tried.insert(want);
         assert_eq!(
             None,
             auto_fetch_ocr(&ocr_needed, &cat, false, false, false, &tried)
         );
 
-        // A different missing set is still allowed once.
         let mut other_ocr = ModelFileList::default();
         other_ocr.add("ocr", &["rec-th.onnx", "dict-th.txt"]);
         assert_eq!(

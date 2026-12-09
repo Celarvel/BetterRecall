@@ -6,7 +6,6 @@
 use std::io;
 use std::path::PathBuf;
 
-/// Errors returned by catalog loading, downloads, verification, and disk-space checks.
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
     #[error("no internet connection")]
@@ -24,12 +23,9 @@ pub enum FetchError {
     #[error("download cancelled")]
     Cancelled,
 
-    // C2: Another process holds the .part file
     #[error("Another download is writing this file.")]
     InUse,
 
-    /// Sweep 9 E5: the file a download replaces is open (a running worker maps its model). The
-    /// verified `.part` stays, so the same download finishes once the file is closed.
     #[error("{} is open in another program", path.display())]
     FileOpen { path: PathBuf },
 

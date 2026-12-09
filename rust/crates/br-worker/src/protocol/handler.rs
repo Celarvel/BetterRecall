@@ -12,7 +12,6 @@ use crate::hosting::{Log, WorkerSettings};
 use crate::protocol::errors::{WorkerError, WorkerErrors};
 use crate::vectors::VectorMath;
 
-/// One decoded response: header plus optional payload.
 #[derive(Debug, Clone)]
 pub struct WorkerReply {
     pub header: WorkerResponse,
@@ -20,7 +19,6 @@ pub struct WorkerReply {
     pub shutdown: bool,
 }
 
-/// Validates one request, calls the engine, and maps errors to the section 4 error strings.
 pub struct RequestHandler<'a> {
     engine: &'a dyn IWorkerEngine,
     settings: Box<dyn Fn() -> WorkerSettings + Send + Sync + 'a>,
@@ -42,7 +40,6 @@ impl<'a> RequestHandler<'a> {
         }
     }
 
-    /// True while the engine still loads models in the background after hello.
     pub fn engine_loading(&self) -> bool {
         self.engine.loading()
     }
@@ -108,8 +105,6 @@ impl<'a> RequestHandler<'a> {
         }
     }
 
-    /// A missing model fails every request of its op (one per keyframe for ocr): logged once per op and model
-    /// per worker start, not once per request (sweep 3 D19). Other failures are always logged.
     pub fn should_log_failure(&self, op: &str, message: &str) -> bool {
         if !message.starts_with("Model not installed") {
             return true;
@@ -229,7 +224,6 @@ impl<'a> RequestHandler<'a> {
                 if !Self::is_language(&lang) {
                     return Err(WorkerError::bad_request("language"));
                 }
-                // E2: zeroize decoded PCM buffer on drop (including early error returns).
                 let mut pcm = crate::ZeroOnDrop::new(Vec::with_capacity(payload.len() / 4));
                 for chunk in payload.as_chunks::<4>().0 {
                     let x = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
@@ -298,8 +292,6 @@ impl<'a> RequestHandler<'a> {
         }
     }
 
-    /// Stamps the embedder that served the request (A-M3): the agent files the vector under it
-    /// and follows a model or device switch that came without a new hello.
     fn served(&self, mut r: WorkerResponse) -> WorkerResponse {
         if let Some(e) = self.engine.embedder() {
             r.model = Some(e.model);
@@ -358,13 +350,10 @@ impl<'a> RequestHandler<'a> {
         })
     }
 
-    /// `"auto"`, or a code Whisper has a language token for (`WhisperLanguages`):
-    /// an unknown code is a bad request, not a `"Device failed"` from the Whisper runtime.
     pub fn is_language(lang: &str) -> bool {
         WhisperLanguages::is_valid(lang)
     }
 
-    /// Best-effort `id` from a JSON header that failed to deserialize as a whole.
     pub fn try_read_id(header: &[u8]) -> i64 {
         let mut p = 0usize;
         skip_ws(header, &mut p);

@@ -17,7 +17,6 @@ use windows::Win32::UI::Accessibility::{
 use crate::native::{Rect, tick_count64};
 use crate::util::AgentLog;
 
-/// Must be created and used on a COM-initialised (MTA) thread.
 pub struct PasswordFieldProbe {
     uia: IUIAutomation,
     cond: IUIAutomationCondition,
@@ -25,7 +24,6 @@ pub struct PasswordFieldProbe {
     last_at: i64,
     last: Option<Vec<Rect>>,
     last_ms: f64,
-    /// 0.4.5: title hash at the last search, and a changed title with when it was first seen.
     last_title: u64,
     pending_title: Option<(u64, i64)>,
 }
@@ -33,14 +31,9 @@ pub struct PasswordFieldProbe {
 impl PasswordFieldProbe {
     pub const MAX_FIELDS: i32 = 32;
     pub const MIN_INTERVAL_MS: i64 = 1000;
-    /// 0.4.5: the same window with the same title is searched again after this long. The
-    /// search walks the whole window (web page included in a browser) on the app's UI thread.
     pub const REPROBE_MS: i64 = 5_000;
-    /// 0.4.5: a changed title (new page or tab) is searched once it has stayed this long.
     pub const TITLE_SETTLE_MS: i64 = 1_000;
 
-    /// 0.4.5: whether to search again. A new window is searched at once; a changed title once
-    /// it settles; otherwise every [`Self::REPROBE_MS`].
     pub fn due(
         same_hwnd: bool,
         same_title: bool,
@@ -81,8 +74,6 @@ impl PasswordFieldProbe {
         self.last_ms
     }
 
-    /// Password field rectangles (desktop pixels, non-empty) of `hwnd`.
-    /// Returns `None` when the search failed (fields unknown), `Some(vec![])` when none found.
     pub fn find(&mut self, hwnd: isize) -> Option<Vec<Rect>> {
         let now = tick_count64();
         if hwnd == self.last_hwnd
@@ -100,7 +91,6 @@ impl PasswordFieldProbe {
         r
     }
 
-    /// 0.4.5: like [`Self::find`], but searches only when [`Self::due`] says so for `title`.
     pub fn find_for(&mut self, hwnd: isize, title: &str) -> Option<Vec<Rect>> {
         let now = tick_count64();
         let th = title_hash(title);

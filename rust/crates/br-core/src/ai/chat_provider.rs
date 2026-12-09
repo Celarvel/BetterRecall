@@ -12,7 +12,6 @@ use crate::ai::provider_http::HttpRequest;
 use crate::ai::providers::sse_reader::SseReadError;
 use crate::cancel::CancelToken;
 
-/// The one tool a chat model gets: search the user's history.
 #[derive(Debug, Clone)]
 pub struct ToolSpec {
     pub name: String,
@@ -20,7 +19,6 @@ pub struct ToolSpec {
     pub parameters: Map<String, Value>,
 }
 
-/// One provider request. `transcript` is the provider-native message list (append-only).
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
     pub endpoint: String,
@@ -29,13 +27,11 @@ pub struct ChatRequest {
     pub system: String,
     pub transcript: Vec<Value>,
     pub tool: ToolSpec,
-    /// More local tools after `tool` (0.4.2 item 7.3: app_timeline, get_transcript, get_images).
     pub extra_tools: Vec<ToolSpec>,
     pub max_tokens: i32,
 }
 
 impl ChatRequest {
-    /// `tool` followed by `extra_tools`.
     pub fn all_tools(&self) -> impl Iterator<Item = &ToolSpec> {
         std::iter::once(&self.tool).chain(self.extra_tools.iter())
     }
@@ -48,7 +44,6 @@ pub struct ToolCall {
     pub args: Map<String, Value>,
 }
 
-/// What one tool call returns to the model. Images are already redacted (`ChatShareGate`).
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
     pub call_id: String,
@@ -57,8 +52,6 @@ pub struct ToolOutput {
     pub images: Vec<OutgoingImage>,
 }
 
-/// One assistant turn read from a stream.
-/// `stop_reason`: `end` | `tool` | `max_tokens` | `refusal` | `context` | `other`.
 #[derive(Debug, Clone)]
 pub struct ProviderTurn {
     pub assistant: Value,
@@ -69,14 +62,11 @@ pub struct ProviderTurn {
     pub stop_reason: String,
 }
 
-/// Wire format of one provider: request building, SSE parsing, transcript appends.
 pub trait ChatProvider: Send + Sync {
     fn name(&self) -> &'static str;
 
-    /// A streaming POST with the key in the provider's header (none when `api_key` is None/empty).
     fn build_request(&self, request: &ChatRequest) -> HttpRequest;
 
-    /// Reads the SSE body to the end; `on_text` gets each visible text delta.
     fn read_stream(
         &self,
         body: &mut dyn Read,

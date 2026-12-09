@@ -15,7 +15,6 @@ use crate::supported_builds::{
     MAX_DAYS_WITHOUT_UPDATE, SupportStatus, check_build_support, overdue_update_days,
 };
 
-/// Metadata and runner function for one OS Integrity check.
 pub struct CheckSpec {
     pub id: CheckId,
     pub severity: Severity,
@@ -25,7 +24,6 @@ pub struct CheckSpec {
     pub run: fn(&dyn SystemProvider) -> Outcome,
 }
 
-/// Ordered table of all OS Integrity checks (matches `docs/v0.4.2-plan.md` section 1).
 pub const CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: CheckId::AccessibilityBinary,
@@ -205,7 +203,6 @@ pub const CHECKS: &[CheckSpec] = &[
     },
 ];
 
-/// Accessibility executables checked for replacement or IFEO hijacking.
 const ACCESSIBILITY_EXES: &[&str] = &[
     "sethc.exe",
     "utilman.exe",
@@ -216,12 +213,10 @@ const ACCESSIBILITY_EXES: &[&str] = &[
     "atbroker.exe",
 ];
 
-/// Additional executables monitored under IFEO / SilentProcessExit.
 const EXTRA_IFEO_EXES: &[&str] = &[
     "taskmgr.exe",
     "explorer.exe",
     "msmpeng.exe",
-    // BetterRecall's own executables (InstallLayout + Setup).
     "BetterRecall.Agent.exe",
     "betterrecall.exe",
     "betterrecall-mcp.exe",
@@ -230,7 +225,6 @@ const EXTRA_IFEO_EXES: &[&str] = &[
     "BetterRecall-Setup.exe",
 ];
 
-/// Domains watched by `hosts-redirect` (exact match or subdomain).
 const WATCHED_HOST_DOMAINS: &[&str] = &[
     "update.microsoft.com",
     "windowsupdate.com",
@@ -246,7 +240,6 @@ const WATCHED_HOST_DOMAINS: &[&str] = &[
     "githubassets.com",
 ];
 
-/// Runs a single check by identifier.
 pub fn run_check(id: CheckId, provider: &dyn SystemProvider) -> CheckResult {
     let outcome = CHECKS
         .iter()
@@ -256,9 +249,6 @@ pub fn run_check(id: CheckId, provider: &dyn SystemProvider) -> CheckResult {
     CheckResult { check: id, outcome }
 }
 
-/// Runs all checks in table order, stopping before starting new checks once `budget` is exhausted.
-///
-/// Any check not started due to budget exhaustion is recorded as `Outcome::NotChecked("time budget")`.
 pub fn run_all(provider: &dyn SystemProvider, budget: Duration) -> Report {
     let started = format_utc_timestamp(SystemTime::now());
     let start = Instant::now();
@@ -283,9 +273,6 @@ pub fn run_all(provider: &dyn SystemProvider, budget: Duration) -> Report {
     }
 }
 
-// ---- Individual checks ----
-
-/// Checks the seven Windows accessibility binaries for non-Microsoft signatures or binary swaps.
 pub fn check_accessibility_binary(provider: &dyn SystemProvider) -> Outcome {
     let sys32 = match provider.system32_dir() {
         Ok(p) => p,
@@ -377,9 +364,6 @@ pub fn check_accessibility_binary(provider: &dyn SystemProvider) -> Outcome {
     finish(findings, read_error)
 }
 
-/// `OriginalFilename` of a genuine accessibility tool. Windows reports it from the `.mui` resource
-/// (`sethc.exe.mui`) and some tools keep an internal name (`utilman2.exe`, `ScreenMagnifier.exe`,
-/// `SR.exe`). A copied program (`Cmd.Exe.MUI` over `sethc.exe`) matches none of these.
 pub fn accessibility_name_ok(exe: &str, original: &str) -> bool {
     let o = original.trim().to_ascii_lowercase();
     let o = o.strip_suffix(".mui").unwrap_or(&o);
@@ -396,7 +380,6 @@ pub fn accessibility_name_ok(exe: &str, original: &str) -> bool {
     aliases.contains(&o)
 }
 
-/// Checks IFEO `Debugger` and `SilentProcessExit\MonitorProcess` on watched executables.
 pub fn check_ifeo_debugger(provider: &dyn SystemProvider) -> Outcome {
     const IFEO_BASE: &str =
         r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
@@ -448,7 +431,6 @@ pub fn check_ifeo_debugger(provider: &dyn SystemProvider) -> Outcome {
     finish(findings, read_error)
 }
 
-/// Checks Winlogon `Shell`, `Userinit`, `TaskMan`, and `Winlogon\Notify`.
 pub fn check_winlogon(provider: &dyn SystemProvider) -> Outcome {
     const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
     const NOTIFY_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Notify";
@@ -600,7 +582,6 @@ pub fn check_winlogon(provider: &dyn SystemProvider) -> Outcome {
     finish(findings, read_error)
 }
 
-/// Checks `AppInit_DLLs` (+ `LoadAppInit_DLLs`) and `Session Manager\AppCertDlls`.
 pub fn check_appinit_dlls(provider: &dyn SystemProvider) -> Outcome {
     const WINDOWS_KEYS: &[&str] = &[
         r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows",
@@ -679,7 +660,6 @@ pub fn check_appinit_dlls(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks `Control\Lsa` Security, Authentication, and Notification packages for non-Microsoft DLLs.
 pub fn check_lsa_packages(provider: &dyn SystemProvider) -> Outcome {
     const KEY: &str = r"SYSTEM\CurrentControlSet\Control\Lsa";
     const VALUES: &[&str] = &[
@@ -773,7 +753,6 @@ pub fn check_lsa_packages(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks LocalSystem services running `cmd.exe`, `powershell -enc`, or `rundll32`/binaries from user-writable folders.
 pub fn check_system_shell_service(provider: &dyn SystemProvider) -> Outcome {
     let sys32 = match provider.system32_dir() {
         Ok(p) => p,
@@ -789,7 +768,6 @@ pub fn check_system_shell_service(provider: &dyn SystemProvider) -> Outcome {
     let mut findings = Vec::new();
 
     for svc in services {
-        // Skip disabled services (SERVICE_DISABLED = 4) and kernel/filesystem drivers (Type 1 or 2).
         if svc.start_type == Some(4) {
             continue;
         }
@@ -853,7 +831,6 @@ pub fn check_system_shell_service(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks readable SYSTEM scheduled tasks whose Exec action runs cmd/powershell with encoded commands or user-writable paths.
 pub fn check_system_shell_task(provider: &dyn SystemProvider) -> Outcome {
     let sys32 = match provider.system32_dir() {
         Ok(p) => p,
@@ -924,7 +901,6 @@ pub fn check_system_shell_task(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks WMI `root\subscription` for `CommandLineEventConsumer` entries.
 pub fn check_wmi_persistence(provider: &dyn SystemProvider) -> Outcome {
     let consumers = match provider.wmi_command_line_consumers() {
         Ok(c) => c,
@@ -962,7 +938,6 @@ pub fn check_wmi_persistence(provider: &dyn SystemProvider) -> Outcome {
     Outcome::Findings(findings)
 }
 
-/// Checks `HKLM\SOFTWARE\Microsoft\NetSh` helper DLL signatures.
 pub fn check_netsh_helper(provider: &dyn SystemProvider) -> Outcome {
     const KEY: &str = r"SOFTWARE\Microsoft\NetSh";
 
@@ -1021,7 +996,6 @@ pub fn check_netsh_helper(provider: &dyn SystemProvider) -> Outcome {
     finish(findings, read_error)
 }
 
-/// Checks `HKLM\SYSTEM\CurrentControlSet\Control\Print\Monitors\*\Driver` DLL signatures.
 pub fn check_port_monitor(provider: &dyn SystemProvider) -> Outcome {
     const ROOT: &str = r"SYSTEM\CurrentControlSet\Control\Print\Monitors";
 
@@ -1099,7 +1073,6 @@ pub fn check_port_monitor(provider: &dyn SystemProvider) -> Outcome {
     finish(findings, read_error)
 }
 
-/// Checks whether built-in Administrator (RID 500) or Guest (RID 501) is enabled.
 pub fn check_builtin_admin(provider: &dyn SystemProvider) -> Outcome {
     let accounts = match provider.local_accounts() {
         Ok(a) => a,
@@ -1137,7 +1110,6 @@ pub fn check_builtin_admin(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks enabled local administrator accounts for `UF_PASSWD_NOTREQD`.
 pub fn check_admin_no_password(provider: &dyn SystemProvider) -> Outcome {
     let accounts = match provider.local_accounts() {
         Ok(a) => a,
@@ -1172,7 +1144,6 @@ pub fn check_admin_no_password(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks `Policies\System` `EnableLUA` and `ConsentPromptBehaviorAdmin`.
 pub fn check_uac_off(provider: &dyn SystemProvider) -> Outcome {
     const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
 
@@ -1218,7 +1189,6 @@ pub fn check_uac_off(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks `SecurityProviders\WDigest\UseLogonCredential`.
 pub fn check_wdigest(provider: &dyn SystemProvider) -> Outcome {
     const KEY: &str = r"SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest";
 
@@ -1237,7 +1207,6 @@ pub fn check_wdigest(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks `Control\Lsa\RunAsPPL` (LSA Protection).
 pub fn check_lsa_protection(provider: &dyn SystemProvider) -> Outcome {
     const KEY: &str = r"SYSTEM\CurrentControlSet\Control\Lsa";
 
@@ -1258,7 +1227,6 @@ pub fn check_lsa_protection(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks Microsoft Defender real-time and tamper protection when Defender is the active AV.
 pub fn check_defender_off(provider: &dyn SystemProvider) -> Outcome {
     let status = match provider.defender_status() {
         Ok(Some(s)) => s,
@@ -1299,7 +1267,6 @@ pub fn check_defender_off(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks that Domain, Private, and Public Windows Firewall profiles are enabled.
 pub fn check_firewall_off(provider: &dyn SystemProvider) -> Outcome {
     let profiles = match provider.firewall_profiles() {
         Ok(p) => p,
@@ -1331,7 +1298,6 @@ pub fn check_firewall_off(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks whether Remote Desktop is enabled without Network Level Authentication.
 pub fn check_rdp_no_nla(provider: &dyn SystemProvider) -> Outcome {
     const TS_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Terminal Server";
     const RDP_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp";
@@ -1366,7 +1332,6 @@ pub fn check_rdp_no_nla(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks whether SMBv1 server or client is enabled.
 pub fn check_smb1(provider: &dyn SystemProvider) -> Outcome {
     const SERVER_KEY: &str = r"SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters";
     const CLIENT_KEY: &str = r"SYSTEM\CurrentControlSet\Services\mrxsmb10";
@@ -1416,7 +1381,6 @@ pub fn check_smb1(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks UEFI Secure Boot state (UEFI PCs only).
 pub fn check_secure_boot_off(provider: &dyn SystemProvider) -> Outcome {
     const KEY: &str = r"SYSTEM\CurrentControlSet\Control\SecureBoot\State";
 
@@ -1445,7 +1409,6 @@ pub fn check_secure_boot_off(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks whether the Windows build is past end-of-support or has had no update in 60 days.
 pub fn check_os_out_of_support(provider: &dyn SystemProvider) -> Outcome {
     let os = match provider.os_version() {
         Ok(v) => v,
@@ -1517,7 +1480,6 @@ pub fn check_os_out_of_support(provider: &dyn SystemProvider) -> Outcome {
     }
 }
 
-/// Checks `%SystemRoot%\System32\drivers\etc\hosts` for entries redirecting watched domains.
 pub fn check_hosts_redirect(provider: &dyn SystemProvider) -> Outcome {
     let text = match provider.read_hosts_file() {
         Ok(Some(t)) => t,
@@ -1556,8 +1518,6 @@ pub fn check_hosts_redirect(provider: &dyn SystemProvider) -> Outcome {
         Outcome::Findings(findings)
     }
 }
-
-// ---- Parsing and path helpers ----
 
 fn is_watched_host(host_lower: &str) -> bool {
     WATCHED_HOST_DOMAINS.iter().any(|&domain| {
@@ -1632,7 +1592,6 @@ fn split_command_line(cmdline: &str) -> (String, String) {
         }
         return (after_quote.to_string(), String::new());
     }
-    // Unquoted path: handle common ".exe " split when spaces appear in path.
     let lower = s.to_ascii_lowercase();
     if let Some(idx) = lower.find(".exe") {
         let end = idx + 4;
@@ -1711,7 +1670,6 @@ fn path_parent_is_user_writable(provider: &dyn SystemProvider, path_str: &str) -
 
 fn command_args_have_user_writable_path(provider: &dyn SystemProvider, args: &str) -> bool {
     for tok in split_shell_tokens(args) {
-        // Handle rundll32 `C:\Users\Public\evil.dll,EntryPoint` and key=value `file=C:\Temp\a.ps1`.
         let candidate = tok.split(',').next().unwrap_or(&tok);
         let candidate = candidate
             .split_once('=')
@@ -1724,17 +1682,8 @@ fn command_args_have_user_writable_path(provider: &dyn SystemProvider, args: &st
     false
 }
 
-/// Fingerprint of the Info finding that stands for a read error next to other findings.
 pub const READ_ERROR_FINGERPRINT: &str = "read-error";
 
-/// Sweep 10 L19: a read error is not hidden behind Info findings. Warning or Critical findings
-/// still show (the user can act on them); Info only (for example a tool missing on a debloated
-/// Windows) with a read error elsewhere is "not checked", so it is not taken for a pass and the
-/// ignore list is not pruned for it.
-///
-/// Sweep 10 L19 (recheck): with Warning or Critical findings the read error is not hidden
-/// either: it is added as an Info finding ([`READ_ERROR_FINGERPRINT`]), which also keeps the
-/// ignore list from being pruned for that check.
 fn finish(mut findings: Vec<Finding>, read_error: Option<String>) -> Outcome {
     match read_error {
         Some(err) if findings.iter().all(|f| f.severity == Severity::Info) => {

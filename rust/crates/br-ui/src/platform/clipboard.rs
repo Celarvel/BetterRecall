@@ -38,8 +38,6 @@ fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens the clipboard (5 tries, 20 ms apart), empties it, sets the three exclusion formats to 0,
-/// runs `put`, empties again on error, always closes.
 fn with_excluded_clipboard(put: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let mut last_err = None;
     let mut opened = false;
@@ -110,8 +108,6 @@ fn with_excluded_clipboard(put: impl FnOnce() -> Result<(), String>) -> Result<(
     res
 }
 
-/// Copy `text` to the Windows clipboard and mark it excluded from clipboard history,
-/// cloud sync, and monitor processing.
 pub fn copy_text_excluded(text: &str) -> Result<(), String> {
     with_excluded_clipboard(|| {
         let utf16: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
@@ -121,8 +117,6 @@ pub fn copy_text_excluded(text: &str) -> Result<(), String> {
     })
 }
 
-/// Copy PNG bytes to the Windows clipboard (`"PNG"` format) and mark them excluded from
-/// clipboard history, cloud sync, and monitor processing.
 pub fn copy_png_excluded(png_bytes: &[u8]) -> Result<(), String> {
     with_excluded_clipboard(|| {
         let fmt_png = unsafe { RegisterClipboardFormatW(w!("PNG")) };

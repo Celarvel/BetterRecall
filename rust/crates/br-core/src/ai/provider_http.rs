@@ -17,10 +17,8 @@ use crate::cancel::CancelToken;
 use crate::log::Log;
 use crate::store::EncryptedStore;
 
-/// Called before each retry with the failure and the wait.
 pub type RetryHook<'a> = dyn FnMut(&ChatFailure, Duration) + 'a;
 
-/// A failed cloud request as the user sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatFailure {
     pub code: String,
@@ -46,7 +44,6 @@ impl ChatFailure {
 #[error("{}", .0.message)]
 pub struct ChatFailureError(pub ChatFailure);
 
-/// An error event inside a 200 streaming response (Claude `event: error`, Gemini/OpenAI error chunk).
 #[derive(Debug, Clone, Error)]
 #[error("{message}")]
 pub struct ProviderStreamError {
@@ -63,7 +60,6 @@ impl ProviderStreamError {
     }
 }
 
-/// Outgoing HTTP request built by a provider or `CloudDescriber`.
 #[derive(Debug, Clone)]
 pub struct HttpRequest {
     pub method: String,
@@ -92,7 +88,6 @@ impl HttpRequest {
     }
 }
 
-/// Streaming HTTP response returned after headers are received.
 pub struct HttpResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
@@ -121,7 +116,6 @@ impl HttpResponse {
     }
 }
 
-/// Low-level transport failure before a complete HTTP status/header block is received.
 #[derive(Debug, Error)]
 pub enum TransportError {
     #[error("offline: {0}")]
@@ -132,7 +126,6 @@ pub enum TransportError {
     Cancelled,
 }
 
-/// Abstract blocking HTTP transport so tests can inject fakes or point at a local server.
 pub trait HttpTransport: Send + Sync {
     fn send(
         &self,
@@ -142,14 +135,10 @@ pub trait HttpTransport: Send + Sync {
     ) -> Result<HttpResponse, TransportError>;
 }
 
-/// Real blocking HTTP transport backed by `ureq` 3 + `native-tls` (Windows SChannel).
-/// No redirects are followed, and non-2xx responses are returned as `Ok(HttpResponse)`.
 pub struct UreqTransport;
 
 impl UreqTransport {
     fn build_agent(header_timeout: Duration, url: &str) -> ureq::Agent {
-        // Sweep 12 Ac4: a local endpoint is plain http on this PC; never hand it to a proxy
-        // from HTTP_PROXY/ALL_PROXY (the UI promises the data stays on this PC).
         let proxy = if ProviderHttp::is_loopback(url) {
             None
         } else {
@@ -162,7 +151,7 @@ impl UreqTransport {
             .timeout_connect(Some(header_timeout))
             .timeout_send_request(Some(header_timeout))
             .timeout_recv_response(Some(header_timeout))
-            .timeout_recv_body(Some(Duration::from_secs(360))) // E1: socket timeout for body reads so orphan reader threads end
+            .timeout_recv_body(Some(Duration::from_secs(360)))
             .tls_config(
                 ureq::tls::TlsConfig::builder()
                     .provider(ureq::tls::TlsProvider::NativeTls)
@@ -260,7 +249,6 @@ impl HttpTransport for UreqTransport {
     }
 }
 
-/// Error mapping and retry policy for every cloud request (`ProviderErrors`).
 pub struct ProviderErrors;
 
 impl ProviderErrors {
@@ -456,7 +444,6 @@ impl ProviderErrors {
         matches!(f.code.as_str(), "rate" | "overloaded" | "server")
     }
 
-    /// How long to wait before retry `attempt` (0-based), or `None` when not retryable or too long.
     pub fn retry_delay(f: &ChatFailure, attempt: i32, now: DateTime<Utc>) -> Option<Duration> {
         if !Self::retryable(f) || attempt >= Self::MAX_RETRIES {
             return None;
@@ -479,7 +466,6 @@ impl ProviderErrors {
         }
     }
 
-    /// Warning text when a rate-limit header shows <10% of requests or tokens left.
     pub fn low_quota_warning(headers: &[(String, String)]) -> Option<String> {
         const PAIRS: [(&str, &str, &str); 6] = [
             (
@@ -650,7 +636,6 @@ pub struct ParsedErrorBody {
 type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 type DelayFn = Arc<dyn Fn(Duration, &CancelToken) -> bool + Send + Sync>;
 
-/// Sends one cloud request with retry policy, 90 s header timeout, and no redirects.
 pub struct ProviderHttp {
     transport: Arc<dyn HttpTransport>,
     now: ClockFn,
@@ -688,7 +673,6 @@ impl ProviderHttp {
         (self.now)()
     }
 
-    /// Returns a successful streaming response. Fails with [`ChatFailureError`] on any failure.
     pub fn send(
         &self,
         make: impl Fn() -> HttpRequest,
@@ -762,7 +746,6 @@ impl ProviderHttp {
         }
     }
 
-    /// UTF-8 text of at most `max_bytes` from the start of `reader`; the rest is not read.
     pub fn read_capped<R: Read + ?Sized>(reader: &mut R, max_bytes: usize) -> io::Result<String> {
         let mut buf = vec![0u8; max_bytes];
         let mut n = 0usize;
@@ -777,8 +760,6 @@ impl ProviderHttp {
         Ok(String::from_utf8_lossy(&buf[..n]).into_owned())
     }
 
-    /// Like [`Self::read_capped`], but runs on a helper thread so `ct` and `timeout` are honoured
-    /// even when the underlying stream blocks.
     pub fn read_capped_cancelable(
         mut body: Box<dyn Read + Send>,
         max_bytes: usize,
@@ -838,7 +819,6 @@ impl ProviderHttp {
     }
 }
 
-/// Local daily budget (`ai.dailyRequests`, `ai.dailyTokens`; `0` = no limit), counted per local day.
 pub struct AiBudget;
 
 impl AiBudget {
@@ -858,7 +838,6 @@ impl AiBudget {
         }
     }
 
-    /// `None` when one more request is allowed, else the stop message.
     pub fn check(u: &AiUsage) -> Option<ChatFailure> {
         if u.request_limit > 0 && u.requests >= u.request_limit {
             return Some(ChatFailure::new(
@@ -885,7 +864,6 @@ impl AiBudget {
         None
     }
 
-    /// Warning once usage reaches 80% of either limit; `None` below.
     pub fn warning(u: &AiUsage) -> Option<String> {
         if u.request_limit > 0 && (u.requests as f64) >= (u.request_limit as f64) * 0.8 {
             return Some(format!(

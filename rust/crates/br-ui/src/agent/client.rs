@@ -36,19 +36,14 @@ const READ_ONLY_LINES: &[&str] = &[
 
 pub type ClassifiedCallback = Arc<dyn Fn(AgentErrorKind) + Send + Sync>;
 
-/// Server identity check run right after connecting (`ServerTrust.cs`).
 #[derive(Debug, Clone)]
 pub enum PipeTrust {
-    /// Production check: verifies server image path equals installed `BetterRecall.Agent.exe`,
-    /// same Windows session, and PID-reuse start-time bound via `br_core::PipeClient::connect`.
     InstalledAgent(PathBuf),
-    /// Test-only check matching `MockHarness.OwnProcessTrust()`: expects `current_exe()`.
     #[cfg(test)]
     OwnProcess,
 }
 
 impl PipeTrust {
-    /// Expected agent exe path in the installed layout: parent of the UI exe folder + `BetterRecall.Agent.exe`.
     pub fn installed_agent_path(ui_base_dir: &Path) -> PathBuf {
         let trimmed = ui_base_dir
             .to_string_lossy()
@@ -71,9 +66,6 @@ impl PipeTrust {
             Self::OwnProcess => std::env::current_exe().unwrap_or_default(),
         };
         let expected_str = expected.to_string_lossy();
-        // Sweep 10 L6: once a full wait found no agent, later connects in the next few seconds
-        // try once instead of waiting again, so startup calls queued behind each other do not
-        // add up to seconds before the first window.
         let timeout_ms = if agent_recently_absent() { 0 } else { timeout_ms };
         let (res, client) = PipeClient::connect(pipe_name, &expected_str, timeout_ms, ct);
         match (res, client) {
@@ -92,7 +84,6 @@ impl PipeTrust {
     }
 }
 
-/// Process-relative ms of the last full connect wait that found no agent (0: none).
 static LAST_ABSENT_MS: AtomicU64 = AtomicU64::new(0);
 const ABSENT_FAST_FAIL_MS: u64 = 3000;
 
@@ -106,7 +97,6 @@ fn agent_recently_absent() -> bool {
     t != 0 && process_ms().saturating_sub(t) < ABSENT_FAST_FAIL_MS
 }
 
-/// Raw parsed envelope response matching `BetterRecall.UI.Logic.AgentResult`.
 #[derive(Debug, Clone)]
 pub struct RawAgentResult {
     pub ok: bool,
@@ -138,7 +128,6 @@ impl RawAgentResult {
         self.kind == AgentErrorKind::Locked
     }
 
-    /// Maps a parsed envelope to `RawAgentResult`, classifying known error strings.
     pub fn from_envelope(ok: bool, data: Option<Value>, error: Option<String>) -> Self {
         if ok {
             return Self::success(data.unwrap_or(Value::Null));
@@ -177,7 +166,6 @@ impl RawAgentResult {
     }
 }
 
-/// Request/response client over a reusable trusted `PipeClient` (`AgentClient.cs`).
 pub struct AgentClient {
     pipe_name: String,
     trust: PipeTrust,
@@ -220,7 +208,6 @@ impl AgentClient {
         self.server_pid.load(Ordering::Acquire)
     }
 
-    /// Verbs that change nothing on the agent, so sending them twice is harmless.
     pub fn is_read_only(line: &str) -> bool {
         let verb = line.split(' ').next().unwrap_or(line);
         if READ_ONLY_VERBS.contains(&verb) {
@@ -240,8 +227,6 @@ impl AgentClient {
         result
     }
 
-    /// Sends without firing `on_classified` (used internally by `OneShotClient` so a busy pipe
-    /// does not surface as "agent not running").
     pub(crate) fn send_unclassified(&self, line: &str, ct: &CancelToken) -> RawAgentResult {
         if line.len() > LineProtocol::MAX_UI_REQUEST_BYTES {
             return RawAgentResult::fail(
@@ -303,7 +288,7 @@ impl AgentClient {
                 ),
                 LineError::Io(_) => (
                     RawAgentResult::fail(AgentErrorKind::NotRunning, None),
-                    true, // never reached the agent
+                    true,
                 ),
             };
         }
@@ -318,7 +303,6 @@ impl AgentClient {
                 )
             }
             Err(_) => {
-                // On cancellation or I/O failure, drop the connection so a late reply cannot desync it.
                 Self::drop_conn(guard);
                 if ct.is_cancelled() {
                     return (
@@ -334,8 +318,6 @@ impl AgentClient {
         }
     }
 
-    /// Sends one streaming request (`chat send/approve/deny`, `models download`, `update download`).
-    /// `on_line` returns `true` for the line that ends the stream.
     pub fn stream(
         &self,
         line: &str,
@@ -453,8 +435,6 @@ impl AgentClient {
     }
 }
 
-/// Runs each request on a fresh connection, falling back to `fallback` ONLY for read-only requests
-/// when the one-shot pipe cannot connect (`NotRunning`). Matches `OneShotClient` in `AgentClient.cs`.
 pub struct OneShotClient {
     create: Box<dyn Fn() -> AgentClient + Send + Sync>,
     fallback: Option<Arc<AgentClient>>,
@@ -509,7 +489,6 @@ impl OneShotClient {
     }
 }
 
-/// Trait unifying `AgentClient` and `OneShotClient` for typed verb calls.
 pub trait LineSender: Send + Sync {
     fn send(&self, line: &str, ct: &CancelToken) -> RawAgentResult;
 }
@@ -526,7 +505,6 @@ impl LineSender for OneShotClient {
     }
 }
 
-/// Typed verbs on top of a `LineSender` matching `AgentApi.cs`.
 pub struct WireAgentApi<'a, S: LineSender + ?Sized> {
     client: &'a S,
 }
@@ -817,8 +795,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         self.purge_all_line("purge all", ct)
     }
 
-    /// No Windows Hello and no unlock password: the typed confirmation (the Danger page's
-    /// "delete everything" box) is sent as `DELETE` (Hello fix 8).
     pub fn purge_all_typed(&self, ct: &CancelToken) -> Result<ui::PurgeConfirmReply, AgentError> {
         self.purge_all_line("purge all DELETE", ct)
     }
@@ -960,7 +936,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         self.client.send(&line, ct).into_unit()
     }
 
-    /// `password setup`: first password on a PC with no Windows Hello; unlocks.
     pub fn password_setup(
         &self,
         next: &str,
@@ -972,8 +947,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
-    /// `password reset`: forgotten password, confirmed by Windows Hello (`code` None) or the
-    /// recovery code; unlocks.
     pub fn password_reset(
         &self,
         code: Option<&str>,
@@ -1036,7 +1009,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         self.client.send(&line, ct).into_unit()
     }
 
-    /// `os-integrity [run | ignore <c> <fp> | unignore <c> <fp> | ignore-all]`.
     pub fn os_integrity(
         &self,
         line: &str,
@@ -1047,7 +1019,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
-    /// `mcp-approvals [remove <client>]`.
     pub fn mcp_approvals(
         &self,
         line: &str,
@@ -1058,7 +1029,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         })
     }
 
-    /// `pauses <from> <to>`: MCP capture pauses for the timeline gap marker.
     pub fn pauses(
         &self,
         from: DateTime<Utc>,
@@ -1077,14 +1047,12 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_unit()
     }
 
-    /// `ocr retry` (0.4.3).
     pub fn ocr_retry(&self, ct: &CancelToken) -> Result<c::OcrRetry, AgentError> {
         self.client
             .send("ocr retry", ct)
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
-    /// `reindex start` (0.4.5).
     pub fn reindex_start(&self, ct: &CancelToken) -> Result<c::ReindexStatus, AgentError> {
         self.client
             .send("reindex start", ct)
@@ -1101,7 +1069,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
-    /// `reindex stop` (0.4.5).
     pub fn reindex_stop(&self, ct: &CancelToken) -> Result<c::ReindexStatus, AgentError> {
         self.client
             .send("reindex stop", ct)
@@ -1219,7 +1186,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
     }
 }
 
-/// Streaming verb runners on a dedicated `AgentClient` matching `AgentApi.cs`.
 pub fn chat_stream(
     run: &AgentClient,
     line: &str,

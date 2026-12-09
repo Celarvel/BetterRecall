@@ -124,8 +124,8 @@ mod tests {
     fn rejects_malformed_inputs() {
         assert!(decode("abc").is_err());
         assert!(decode("Zg=a").is_err());
-        assert!(decode("Zh==").is_err()); // non-zero trailing bits
-        assert!(decode("Zm9=").is_err()); // non-zero trailing bits
+        assert!(decode("Zh==").is_err());
+        assert!(decode("Zm9=").is_err());
         assert!(decode("Zm9v\n").is_err());
         assert!(decode("====").is_err());
         assert!(decode("Zg==Zg==").is_err());

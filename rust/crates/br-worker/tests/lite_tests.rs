@@ -2,7 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 //! BetterRecall Lite (plan 0.4.2 item 9): a text-only embedder folder `embeddinggemma-2-lite` with the same model id
-//! and revision as the full EmbeddingGemma 2. Synthetic graphs from the test data, no real weights.
+//! and revision as the full EmbeddingGemma 2.
 
 mod common;
 
@@ -28,8 +28,6 @@ use common::{
 const LITE_ID: &str = "synthetic/embeddinggemma-2";
 const LITE_REV: &str = "syn1";
 
-/// Lite folder in the shape `Scripts\models\export_lite.py` writes: text entries keep the IR name and the
-/// `onnx` map points them at the int8 `text.onnx`; no vision graphs, no IR files.
 fn install_lite(model_dir: &Path) {
     let dir = ModelCatalog::dir(model_dir, ModelCatalog::EMBEDDING_GEMMA_LITE);
     let files = vec![
@@ -81,8 +79,6 @@ fn install_lite(model_dir: &Path) {
     write_manifest(&dir, &m);
 }
 
-/// Main backend like OpenVINO on an Intel PC: it lists an NPU and a CPU but must never be asked to load the
-/// Lite graph (int8 ONNX runs on ONNX Runtime).
 struct RefusingMainBackend {
     devices: Vec<DeviceInfo>,
 }
@@ -157,7 +153,6 @@ fn text_only_manifest_loads_into_embedder() {
     assert_eq!(0, e.image_tokens());
     assert!(e.budgets().is_empty());
     e.load_all(true, true).expect("load text only");
-    // ONNX Runtime ignores static shapes: both text lengths share one session.
     assert_eq!(1, e.session_keys().len());
 
     let short = e.embed_text("quarterly sales", TextKind::Query).unwrap();
@@ -174,7 +169,6 @@ fn text_only_manifest_loads_into_embedder() {
         rgb: vec![128; 4 * 4 * 3],
     };
     let err = e.embed_image(&img, None).unwrap_err();
-    // Sweep 10 M1: "model not installed", so the agent waits instead of failing the screen.
     assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
     assert_eq!("Model not installed: image embedder.", err.wire_message());
     assert!(e.embed_image(&img, Some(70)).is_err());
@@ -243,7 +237,6 @@ fn lite_embed_image_is_model_not_installed_and_keeps_the_embedder() {
         stride: 32,
         bytes: &px,
     };
-    // Before the embedder is loaded: refused ahead of the NSFW gate.
     let err = engine.embed_image(&img, Some(0.8)).unwrap_err();
     assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
     assert!(engine.embedder().is_none());
@@ -287,7 +280,6 @@ fn lite_bench_measures_text_on_the_cpu_and_the_cache_is_reused() {
         );
         assert!(res.tokens.is_none());
 
-        // A new worker with the same settings loads the cached choice.
         let again = lite_engine(&dir, device);
         assert_eq!("CPU", again.hello(768).unwrap().device);
         assert!(
@@ -341,7 +333,6 @@ fn lite_loads_lite_embedder_even_with_full_installed() {
     let picked = ModelCatalog::load_embedder_for(&models, true).expect("lite picked");
     assert_eq!(ModelCatalog::EMBEDDING_GEMMA_LITE, picked.name);
     assert!(picked.is_text_only());
-    // Full keeps the full embedder.
     let picked = ModelCatalog::load_embedder_for(&models, false).expect("full picked");
     assert_eq!(ModelCatalog::EMBEDDING_GEMMA, picked.name);
     assert!(!picked.is_text_only());

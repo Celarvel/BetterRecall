@@ -25,8 +25,6 @@ const SETTING_EFFORT: c_int = 0;
 const BASIC_INFO_SIZE: usize = 512;
 const COLOR_ENCODING_SIZE: usize = 512;
 
-// JxlBasicInfo offsets (x64): xsize 4, ysize 8, bits_per_sample 12,
-// uses_original_profile 36, num_color_channels 52, alpha_bits 60.
 const BI_XSIZE: usize = 4;
 const BI_YSIZE: usize = 8;
 const BI_BITS: usize = 12;
@@ -198,7 +196,6 @@ fn check(status: c_int, what: &str) -> Result<(), String> {
     }
 }
 
-/// Dynamic binding to `jxl.dll` + `jxl_threads.dll`.
 pub struct Jxl;
 
 impl Jxl {
@@ -210,12 +207,6 @@ impl Jxl {
         API.get().and_then(|r| r.as_ref().err().cloned())
     }
 
-    /// Lossy JPEG XL from BGRA (alpha dropped). `quality` 30..95 maps through
-    /// `JxlEncoderDistanceFromQuality`. Runs on the calling thread (no parallel runner) so the
-    /// keyframe CPU budget measures all of its work (A6).
-    ///
-    /// # Safety
-    /// `bgra` must point to at least `height * stride` readable bytes with `width * 4 <= stride`.
     pub unsafe fn encode(
         bgra: *const u8,
         width: i32,
@@ -327,7 +318,6 @@ impl Jxl {
         res
     }
 
-    /// Decodes JPEG XL to BGRA (stride `width * 4`). Caller should zeroize pixels after use.
     pub fn decode(data: &[u8]) -> Result<(Vec<u8>, i32, i32), String> {
         let a = api().map_err(|_| "JPEG XL codec unavailable.".to_string())?;
         let threads = (std::thread::available_parallelism()
@@ -335,7 +325,6 @@ impl Jxl {
             .unwrap_or(2)
             / 2)
             .clamp(1, 4);
-        // S1-6: locals drop in reverse order, so the runner is made first and outlives the decoder.
         let runner = RunnerGuard(a, unsafe { (a.runner_create)(std::ptr::null(), threads) });
         let dec = DecGuard(a, unsafe { (a.decoder_create)(std::ptr::null()) });
         if dec.1.is_null() {

@@ -30,7 +30,6 @@ pub const VENDOR_AMD: u32 = 0x1002;
 pub const VENDOR_NVIDIA: u32 = 0x10DE;
 const VENDOR_MICROSOFT: u32 = 0x1414;
 
-/// Output description passed into [`HardwareProbe::collect`].
 #[derive(Debug, Clone)]
 pub struct OutputDesc {
     pub index: i32,
@@ -78,7 +77,6 @@ impl HardwareProbe {
         }
     }
 
-    /// Returns the PDH LUID token (`luid_0xHIGH_0xLOW`) of the first Intel DXGI adapter, if any.
     pub fn intel_igpu_pdh_token() -> Option<String> {
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
         let mut idx = 0u32;
@@ -99,8 +97,6 @@ impl HardwareProbe {
         None
     }
 
-    /// 0.4.4 laptop mode: a DXGI adapter that is not integrated, software or Basic Render (more
-    /// than 1 GB dedicated memory, `br_contracts::is_discrete_adapter`).
     pub fn discrete_gpu_present() -> bool {
         let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
             return false;
@@ -221,8 +217,6 @@ impl HardwareProbe {
                 v => format!("0x{v:X}"),
             };
             let vram_mb = (desc.DedicatedVideoMemory / (1024 * 1024)) as i64;
-            // Sweep 12 Bc4: same rule as the live encoder order (software adapters were skipped
-            // above).
             let integrated =
                 crate::capture::gpu_devices::is_integrated_adapter(desc.DedicatedVideoMemory as u64, false);
             let luid = ((desc.AdapterLuid.HighPart as i64) << 32)
@@ -263,7 +257,6 @@ impl HardwareProbe {
     }
 
     pub fn probe_npu() -> Option<NpuInfo> {
-        // Compute Accelerator device class GUID: {f01a9d53-3ff6-48d2-9f97-c8a7004be10c}
         let guid = GUID::from_u128(0xf01a9d53_3ff6_48d2_9f97_c8a7004be10c);
         let set = unsafe { SetupDiGetClassDevsW(Some(&guid), None, None, DIGCF_PRESENT) }.ok()?;
         let mut data = SP_DEVINFO_DATA {
@@ -333,8 +326,6 @@ fn get_dev_prop(
     )
 }
 
-/// `ProductName` still says "Windows 10" on Windows 11 (sweep 13 Part D: `diag system` read
-/// "Windows 10" on a Windows 11 build). Build 22000 and later is Windows 11. Pure.
 pub fn windows_name(product: &str, build: u32) -> String {
     match product.strip_prefix("Windows 10") {
         Some(rest) if build >= 22000 => format!("Windows 11{rest}"),

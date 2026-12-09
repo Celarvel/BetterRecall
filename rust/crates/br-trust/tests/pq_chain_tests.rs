@@ -39,14 +39,12 @@ fn hybrid_chain_verifies_and_needs_both_halves_for_releases() {
     v.check_release_signature(data, &hybrid, Purpose::Update { channel: "dev".into() })
         .unwrap();
 
-    // P-256 alone is not enough under a hybrid trust file.
     let classical = sign_with(data, &[&rel]);
     assert_eq!(
         Err(TrustError::BadSignature),
         v.check_release_signature(data, &classical, Purpose::Startup)
     );
 
-    // A broken ML-DSA half fails even with a good P-256 half.
     let mut broken = hybrid.clone();
     let other = sign_with_pq(b"other bytes", &[&rel]);
     broken.signatures[0].mldsa65 = other.signatures[0].mldsa65.clone();
@@ -120,7 +118,6 @@ fn classical_signature_files_keep_their_old_shape() {
     assert!(!String::from_utf8_lossy(t1).contains("mldsa65"));
     assert!(!String::from_utf8_lossy(s1).contains("mldsa65"));
 
-    // Classical trust still accepts a hybrid entry's P-256 half (extra half ignored).
     let v = verify_chain(t1, &sig(s1), &[], now()).unwrap();
     let hybrid = sign_with_pq(b"x", &[&rel]);
     v.check_release_signature(b"x", &hybrid, Purpose::Startup).unwrap();

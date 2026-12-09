@@ -5,7 +5,6 @@
 
 use std::collections::VecDeque;
 
-/// Keyframe encode levels, cheapest last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(usize)]
 pub enum EncodeLevel {
@@ -27,8 +26,6 @@ type ClockFn = Box<dyn FnMut() -> i64 + Send>;
 type EncodeFn<T> = Box<dyn FnMut(&mut T, EncodeLevel) -> f64 + Send>;
 type DropFn<T> = Box<dyn FnMut(&mut T, &str) + Send>;
 
-/// CPU budget for keyframe encoding: under 1% average over 60 s and at most 1.5% peak over 10 s
-/// of total logical-processor time. Pure logic; clock and callbacks are injected.
 pub struct EncodeGovernor<T> {
     clock_ms: ClockFn,
     encode: EncodeFn<T>,
@@ -127,14 +124,12 @@ impl<T> EncodeGovernor<T> {
         self.estimate[level.index()]
     }
 
-    /// CPU ms of encoding in the last 10 s and 60 s.
     pub fn used(&mut self) -> (f64, f64) {
         let now = (self.clock_ms)();
         self.prune(now);
         (self.used10, self.used60)
     }
 
-    /// Fuller of the two windows as a share of its target (0 idle, 1 at target).
     pub fn load(&mut self) -> f64 {
         let now = (self.clock_ms)();
         self.prune(now);
@@ -218,7 +213,6 @@ impl<T> EncodeGovernor<T> {
             && self.used60 + est <= Self::WINDOW60_TARGET * self.limit60_ms
     }
 
-    /// True if a replay sample encode fits both windows and no keyframe is waiting (A19).
     pub fn try_admit_sample(&mut self) -> bool {
         let now = (self.clock_ms)();
         self.prune(now);

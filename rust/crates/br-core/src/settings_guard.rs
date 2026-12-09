@@ -3,12 +3,6 @@
 
 //! Tamper-evident privacy settings guard (`keys\settings-guard.json` mirrored in
 //! `EncryptedStore` `meta.settings_guard`).
-//!
-//! Stores every key [`br_contracts::weakened_keys`] can report together with a monotonic `seq`
-//! and an HMAC-SHA256 authenticated by `KeyVault::derive("betterrecall-settings-guard")`.
-//! When the data key becomes available, `check_and_reconcile` picks the highest-`seq` valid
-//! copy (file or encrypted store meta), detects deletion/corruption of the guard, and reverts
-//! out-of-app edits that lower privacy while keeping changes toward more privacy.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -27,10 +21,8 @@ use crate::settings_store::SettingsStore;
 use crate::store::EncryptedStore;
 use crate::win32;
 
-/// HKDF label for the settings-guard MAC subkey.
 pub const GUARD_KEY_LABEL: &str = "betterrecall-settings-guard";
 
-/// `EncryptedStore` `meta` table key holding the authenticated mirror of `settings-guard.json`.
 pub const GUARD_META_KEY: &str = "settings_guard";
 
 const GUARD_VERSION: u32 = 1;
@@ -49,38 +41,24 @@ enum Candidate {
     Valid(GuardFile, String),
 }
 
-/// Outcome of reconciling `settings.json` against `keys\settings-guard.json` and
-/// `EncryptedStore` `meta.settings_guard`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GuardCheckOutcome {
-    /// Neither guard file nor store meta existed; wrote initial guard (trust on first use).
     FirstUseWritten,
-    /// Guard file/meta had a bad MAC or was corrupted and no valid copy existed to restore from.
-    /// Will be rebuilt after the next presence-confirmed save.
     BadMac,
-    /// Guard matched `settings.json` and no tampering was detected.
     Unchanged,
-    /// `settings.json` only had changes toward more privacy; kept them and updated the guard.
     UpdatedStronger,
-    /// Guard file or meta was deleted/corrupted, repaired from the valid copy, with no weakened
-    /// settings in `settings.json`.
     GuardTampered,
-    /// Out-of-app edits weakened one or more guarded keys; they were restored and saved.
-    /// `guard_tampered` is true if the guard file or meta was also missing or had a bad MAC.
     Restored {
         keys: Vec<&'static str>,
         updated: Box<Settings>,
         guard_tampered: bool,
     },
-    /// Guard check could not run (e.g. data key not loaded, `settings.json` unreadable, or I/O error).
     Skipped(String),
 }
 
 pub struct SettingsGuard;
 
 impl SettingsGuard {
-    /// Writes `keys\settings-guard.json` (and `meta.settings_guard` when `db` is `Some`),
-    /// incrementing `seq` above any existing valid copy.
     pub fn write(
         home: &Path,
         keys: &KeyVault,
@@ -94,9 +72,6 @@ impl SettingsGuard {
         write_with_seq(home, &subkey, db, next_seq, settings)
     }
 
-    /// Updates the guard if a valid copy already exists (file or store meta). Used after
-    /// strengthening saves so the guard tracks stronger values without overwriting a
-    /// tampered/bad-MAC state before a presence-confirmed save.
     pub fn update_if_valid(
         home: &Path,
         keys: &KeyVault,
@@ -115,9 +90,6 @@ impl SettingsGuard {
         }
     }
 
-    /// Compares `settings_store.current()` against the highest-`seq` valid guard copy across
-    /// `keys\settings-guard.json` and `db` (`meta.settings_guard`). Never blocks start and never
-    /// deletes `settings.json`.
     pub fn check_and_reconcile(
         home: &Path,
         keys: &KeyVault,
@@ -178,7 +150,6 @@ impl SettingsGuard {
 
         let current = settings_store.current();
 
-        // Pick authority: highest seq among valid candidates.
         let (auth, rewrite_file, promote_meta): (GuardFile, Option<String>, Option<String>) =
             match (file_cand, meta_cand) {
                 (Candidate::Valid(f, f_raw), Candidate::Valid(m, m_raw)) => {
@@ -336,7 +307,6 @@ fn verify_guard_json(raw: &str, subkey: &[u8]) -> Result<GuardFile, &'static str
     Ok(gf)
 }
 
-/// Canonical MAC input binding `seq` and sorted `values`.
 fn canonical_mac_payload(
     seq: u64,
     values: &BTreeMap<String, Value>,
@@ -345,7 +315,6 @@ fn canonical_mac_payload(
     Ok(format!("{seq}:{json}"))
 }
 
-/// RFC 2104 HMAC-SHA256 using `sha2::Sha256` (no extra dependencies).
 pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     const BLOCK: usize = 64;
     let mut k_block = [0u8; BLOCK];
@@ -485,7 +454,6 @@ mod tests {
         let db = open_store(&home, &kv);
         let store = SettingsStore::load(&home);
 
-        // Both missing -> first use writes file and store meta.
         assert_eq!(
             SettingsGuard::check_and_reconcile(&home, &kv, &store, Some(&db)),
             GuardCheckOutcome::FirstUseWritten
@@ -493,7 +461,6 @@ mod tests {
         assert!(DataPaths::settings_guard_file(&home).exists());
         assert!(db.get_meta(GUARD_META_KEY).unwrap().is_some());
 
-        // Second check sees unchanged.
         assert_eq!(
             SettingsGuard::check_and_reconcile(&home, &kv, &store, Some(&db)),
             GuardCheckOutcome::Unchanged
@@ -573,7 +540,6 @@ mod tests {
             GuardCheckOutcome::FirstUseWritten
         );
 
-        // Attacker deletes settings-guard.json AND edits settings.json.
         fs::remove_file(DataPaths::settings_guard_file(&home)).unwrap();
         let mut tampered = store.current();
         tampered.security.exclude_own_windows = false;
@@ -596,7 +562,6 @@ mod tests {
             }
             other => panic!("expected Restored with guard_tampered, got {other:?}"),
         }
-        // Guard file was rewritten from meta.
         assert!(DataPaths::settings_guard_file(&home).exists());
         drop(db);
         let _ = fs::remove_dir_all(&home);
@@ -613,7 +578,6 @@ mod tests {
             GuardCheckOutcome::FirstUseWritten
         );
 
-        // Attacker overwrites settings-guard.json with garbage AND edits settings.json.
         fs::write(DataPaths::settings_guard_file(&home), "not-json-{{{").unwrap();
         let mut tampered = store.current();
         tampered.log.level = "debug".to_string();
@@ -636,7 +600,6 @@ mod tests {
             }
             other => panic!("expected Restored with guard_tampered, got {other:?}"),
         }
-        // Guard file was rewritten cleanly.
         let subkey = kv.derive(GUARD_KEY_LABEL).unwrap();
         let raw = fs::read_to_string(DataPaths::settings_guard_file(&home)).unwrap();
         assert!(verify_guard_json(&raw, &subkey).is_ok());
@@ -651,17 +614,14 @@ mod tests {
         let db = open_store(&home, &kv);
         let store = SettingsStore::load(&home);
 
-        // seq=1: redact_emails is false (default).
         SettingsGuard::write(&home, &kv, Some(&db), &store.current()).unwrap();
         let old_guard_raw = fs::read_to_string(DataPaths::settings_guard_file(&home)).unwrap();
 
-        // seq=2: user strengthens privacy (redact_emails = true).
         let mut stronger = store.current();
         stronger.privacy.redact_emails = true;
         store.replace(stronger.clone()).unwrap();
         SettingsGuard::write(&home, &kv, Some(&db), &stronger).unwrap();
 
-        // Attacker replays old valid seq=1 file AND reverts settings.json to redact_emails=false.
         fs::write(DataPaths::settings_guard_file(&home), &old_guard_raw).unwrap();
         let mut weak = stronger.clone();
         weak.privacy.redact_emails = false;
@@ -690,13 +650,11 @@ mod tests {
         let db = open_store(&home, &kv);
         let store = SettingsStore::load(&home);
 
-        // Initial guard written to both file and meta (seq=1).
         assert_eq!(
             SettingsGuard::check_and_reconcile(&home, &kv, &store, Some(&db)),
             GuardCheckOutcome::FirstUseWritten
         );
 
-        // User makes a change while store is closed (db = None): file gets seq=2, meta stays seq=1.
         let mut next = store.current();
         next.privacy.redact_emails = true;
         store.replace(next.clone()).unwrap();
@@ -706,7 +664,6 @@ mod tests {
         let meta_before = verify_guard_json(&db.get_meta(GUARD_META_KEY).unwrap().unwrap(), &subkey).unwrap();
         assert_eq!(meta_before.seq, 1);
 
-        // Next reconcile with store open promotes file (seq=2) into meta.
         assert_eq!(
             SettingsGuard::check_and_reconcile(&home, &kv, &store, Some(&db)),
             GuardCheckOutcome::Unchanged
@@ -743,7 +700,6 @@ mod tests {
         assert!(reloaded.current().privacy.redact_emails);
         assert_eq!(reloaded.current().security.unlock_timeout_min, 5);
 
-        // Reverting redactEmails back to false out-of-app IS caught because the guard updated.
         let mut reverted = reloaded.current();
         reverted.privacy.redact_emails = false;
         fs::write(
@@ -771,7 +727,6 @@ mod tests {
         let store = SettingsStore::load(&home);
         SettingsGuard::write(&home, &kv, Some(&db), &store.current()).unwrap();
 
-        // Out-of-app edit turns on developer.mode and weakens excludeOwnWindows.
         let mut tampered = store.current();
         tampered.developer.mode = true;
         tampered.security.exclude_own_windows = false;
@@ -781,7 +736,6 @@ mod tests {
         )
         .unwrap();
 
-        // With machine flag PRESENT (ACTIVE): guard is not enforced and does not restore.
         let reloaded_active = SettingsStore::load(&home);
         br_contracts::developer::with_machine_flag_override(true, || {
             assert_eq!(
@@ -792,7 +746,6 @@ mod tests {
         assert!(reloaded_active.current().developer.mode);
         assert!(!reloaded_active.current().security.exclude_own_windows);
 
-        // With machine flag ABSENT (NOT active): guard enforces normally and restores both keys!
         let reloaded_inactive = SettingsStore::load(&home);
         br_contracts::developer::with_machine_flag_override(false, || {
             match SettingsGuard::check_and_reconcile(&home, &kv, &reloaded_inactive, Some(&db)) {

@@ -17,14 +17,11 @@ use crate::ctx::Ctx;
 use crate::extract::Staged;
 use crate::log::log_line;
 
-/// Prefix for renamed-aside old install folders.
 pub const OLD_PREFIX: &str = ".BetterRecall.old-";
 
 const RENAME_RETRIES: usize = 10;
 const RENAME_DELAY: Duration = Duration::from_millis(250);
 
-/// Moves any existing install aside, renames `staged.dir` into `ctx.install_dir`,
-/// and rolls back on failure.
 pub fn swap_into_place(ctx: &Ctx, staged: Staged) -> Result<(), InstallError> {
     let parent = ctx
         .install_dir
@@ -87,7 +84,6 @@ pub fn swap_into_place(ctx: &Ctx, staged: Staged) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Renames `from` to `to`, retrying 10 times with 250 ms between attempts (~2.25 s total).
 pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
     for attempt in 0..RENAME_RETRIES {
         match fs::rename(from, to) {
@@ -99,12 +95,10 @@ pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
     unreachable!("RENAME_RETRIES > 0")
 }
 
-/// Generates a unique `.BetterRecall.old-<16 hex>` sibling path under `parent`.
 pub(crate) fn old_folder_path(parent: &Path) -> PathBuf {
     parent.join(format!("{OLD_PREFIX}{}", random_hex_16()))
 }
 
-/// Best-effort sweep of leftover `.BetterRecall.old-*` folders beside `install_dir`.
 pub(crate) fn sweep_old_folders(parent: &Path, home: &Path) {
     let Ok(entries) = fs::read_dir(parent) else {
         return;

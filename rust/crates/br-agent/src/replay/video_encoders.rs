@@ -15,13 +15,10 @@ use crate::replay::mf_video_encoder::MfVideoEncoder;
 use crate::replay::vpl_av1_encoder::VplAv1Encoder;
 use crate::util::AgentLog;
 
-/// Hardware encoder probe results keyed by (adapter LUID, codec, encoder API).
 type ProbeCache = HashMap<(i64, VideoCodec, String), bool>;
 
-/// Receives encoded packets in output order. `pts` is in 100 ns units.
 pub type PacketSink = Arc<dyn Fn(&[u8], i64, bool) + Send + Sync>;
 
-/// Parameters for creating a hardware [`VideoEncoder`].
 #[derive(Debug, Clone, Copy)]
 pub struct EncoderCreateParams {
     pub width: i32,
@@ -30,18 +27,14 @@ pub struct EncoderCreateParams {
     pub kbps: i32,
 }
 
-/// A hardware video encoder fed with NV12 D3D11 textures on its own adapter.
 pub trait VideoEncoder: Send + Sync {
     fn codec(&self) -> VideoCodec;
-    /// `"vpl"` (oneVPL) or `"mf"` (Media Foundation hardware MFT).
     fn api(&self) -> &str;
     fn name(&self) -> &str;
     fn width(&self) -> i32;
     fn height(&self) -> i32;
-    /// Size of the NV12 texture `try_submit` expects (picture is top-left `width x height`).
     fn surface_width(&self) -> i32;
     fn surface_height(&self) -> i32;
-    /// True: `try_submit` copies the texture before returning, so the caller may reuse it at once.
     fn copies_input(&self) -> bool;
     fn ready_for_input(&self) -> bool;
     fn try_submit(&self, nv12: &ID3D11Texture2D, pts_100ns: i64, force_key: bool) -> bool;
@@ -54,9 +47,6 @@ pub trait VideoEncoder: Send + Sync {
     fn dispose(&self);
 }
 
-/// Implements the counter/error/latency getters of [`VideoEncoder`] for a type whose `shared`
-/// field has `frames_in`, `packets_out`, `frames_dropped`, `forced_keyframes` (`AtomicI64`),
-/// `error: Mutex<Option<String>>`, and `latency: LatencyStats`.
 macro_rules! encoder_stat_getters {
     () => {
         fn frames_in(&self) -> i64 {
@@ -98,7 +88,6 @@ macro_rules! encoder_stat_getters {
 }
 pub(crate) use encoder_stat_getters;
 
-/// Submit-to-packet times in ms (bounded sample buffer).
 #[derive(Default)]
 pub struct LatencyStats {
     ms: Mutex<Vec<f64>>,
@@ -138,7 +127,6 @@ impl LatencyStats {
     }
 }
 
-/// One encoder attempt: adapter, codec, and API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncoderCandidate {
     pub adapter: AdapterInfo,
@@ -146,11 +134,9 @@ pub struct EncoderCandidate {
     pub api: String,
 }
 
-/// Pure encoder selection: codec order, adapter order, candidate list (`Replay.EncoderPlan`).
 pub struct EncoderPlan;
 
 impl EncoderPlan {
-    /// `replay.encoder`: `auto` (av1, hevc, h264) | `av1` | `hevc` | `h264`.
     pub fn codecs(preference: Option<&str>) -> Vec<VideoCodec> {
         match preference.unwrap_or("auto").to_ascii_lowercase().as_str() {
             "av1" | "av1_qsv" => vec![VideoCodec::Av1],
@@ -160,7 +146,6 @@ impl EncoderPlan {
         }
     }
 
-    /// APIs to try for a codec on an adapter: AV1 on Intel goes through oneVPL first.
     pub fn apis(a: &AdapterInfo, c: VideoCodec) -> Vec<&'static str> {
         if c == VideoCodec::Av1 && a.vendor_id == GpuDevices::VENDOR_INTEL {
             vec!["vpl", "mf"]
@@ -169,11 +154,6 @@ impl EncoderPlan {
         }
     }
 
-    /// `replay.encoderAdapter`: `auto` = the GPU driving the most captured monitors first (0.4.5;
-    /// was the integrated GPU first), integrated before dedicated on a tie, then the rest; any
-    /// other value is a case-insensitive substring of adapter name. Encoding where the monitor
-    /// is drawn keeps frames on that GPU: an iGPU encoder for a monitor on a dedicated GPU made
-    /// every frame cross to system memory and back, which stuttered games on that GPU.
     pub fn adapter_order(
         adapters: &[AdapterInfo],
         captured: &[OutputInfo],
@@ -211,7 +191,6 @@ impl EncoderPlan {
         named
     }
 
-    /// Candidates in try order: adapter-major, codec order, API order.
     pub fn candidates(
         adapters: &[AdapterInfo],
         captured: &[OutputInfo],
@@ -237,11 +216,9 @@ impl EncoderPlan {
     }
 }
 
-/// Creates encoders and probes which codecs each adapter exposes (cached per adapter LUID).
 pub struct EncoderFactory;
 
 impl EncoderFactory {
-    /// Largest picture each attempt allows: native first (capped at 16384), then 8K, then 4K.
     pub const SIZE_LIMITS: &'static [(i32, i32)] =
         &[(16384, 16384), (7680, 4320), (4096, 2160)];
 
@@ -265,7 +242,6 @@ impl EncoderFactory {
         ok
     }
 
-    /// `"av1:vpl"`, `"hevc:mf"`, ... for `HardwareInfo`.
     pub fn codecs(a: &AdapterInfo) -> Vec<String> {
         let mut list = Vec::new();
         for c in [VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264] {
@@ -301,7 +277,6 @@ impl EncoderFactory {
     }
 }
 
-/// Bitstream helpers shared by every encoder and the muxer (`Replay.CodecBits`).
 pub struct CodecBits;
 
 impl CodecBits {
@@ -323,7 +298,6 @@ impl CodecBits {
         }
     }
 
-    /// `av1C` / `hvcC` / `avcC` payload from a keyframe, or `None` when it carries no parameter sets.
     pub fn build_config(codec: VideoCodec, keyframe: &[u8]) -> Option<Vec<u8>> {
         match codec {
             VideoCodec::Av1 => match Av1::find_sequence_header(keyframe) {

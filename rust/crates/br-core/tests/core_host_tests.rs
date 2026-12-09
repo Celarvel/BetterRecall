@@ -47,7 +47,6 @@ fn open_store_then_purge_all_starts_empty_with_a_new_key() {
         .expect("add audio");
     let key_before = fs::read(DataPaths::key_file(h.path())).expect("read key");
 
-    // Blob cipher works with the vault key.
     let replays = DataPaths::replays_dir(h.path());
     fs::create_dir_all(&replays).expect("replays dir");
     let blob = replays.join("clip.mp4.enc");
@@ -72,7 +71,6 @@ fn open_store_then_purge_all_starts_empty_with_a_new_key() {
     host.shutdown();
     drop(host);
 
-    // Reopen with the new key.
     let host2 = CoreHost::create_with_hello_probe(
         CoreHostOptions {
             home: h.path().to_path_buf(),
@@ -146,11 +144,9 @@ fn store_purges_and_purge_all_reach_core_host_listeners() {
     host.shutdown();
 }
 
-/// Regression B1: purge-all runs without deadlocking while `open_store` waits on a forgotten passphrase.
 #[test]
 fn purge_all_runs_while_the_store_waits_for_a_forgotten_passphrase() {
     let h = TempHome::new(Some("passphrase"));
-    // Seed a real passphrase-protected key and one capture row so a passphrase is genuinely forgotten.
     {
         let seed_host = CoreHost::create_with_hello_probe(
             CoreHostOptions {
@@ -169,7 +165,6 @@ fn purge_all_runs_while_the_store_waits_for_a_forgotten_passphrase() {
         seed_host.shutdown();
     }
 
-    // The log is process-wide; point it at this test's folder to see the wait line.
     let logs = h.path().join("probe-logs");
     Log::init(&logs, "core");
     let host = CoreHost::create_with_hello_probe(
@@ -179,7 +174,6 @@ fn purge_all_runs_while_the_store_waits_for_a_forgotten_passphrase() {
         },
         false,
     );
-    // 0.4.5: the default log level is Error; the wait line below is an Info line.
     Log::set_level(br_core::LogLevel::Info);
     let open_cancel = CancelSource::new();
     let open_ct = open_cancel.token();
@@ -196,8 +190,6 @@ fn purge_all_runs_while_the_store_waits_for_a_forgotten_passphrase() {
         }
     });
 
-    // Wait until open_store is really inside its passphrase wait: it logs this line right before
-    // the wait loop (needs_passphrase() alone is true before open_store even starts).
     let wait_deadline = Instant::now() + Duration::from_secs(10);
     let waiting_logged = || {
         fs::read_dir(&logs)
@@ -215,12 +207,10 @@ fn purge_all_runs_while_the_store_waits_for_a_forgotten_passphrase() {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(host.store().is_none());
-    // Purge all must not deadlock while open_store waits on the forgotten passphrase.
     assert_eq!(0, host.purge_all(&CancelToken::none()));
     assert!(!done.load(Ordering::Acquire));
     assert!(host.store().is_none());
 
-    // Unlock with a new passphrase so open_store finishes and opens an empty store.
     assert!(host.keys().unlock_with_passphrase("fresh-passphrase-123"));
     let finish_deadline = Instant::now() + Duration::from_secs(5);
     while !done.load(Ordering::Acquire) {
@@ -237,7 +227,6 @@ fn purge_all_runs_while_the_store_waits_for_a_forgotten_passphrase() {
     host.shutdown();
 }
 
-/// Regression A-H1: purge-all closes the old store and notifies listeners before opening the new store.
 #[test]
 fn purge_all_notice_comes_before_the_new_store_opens() {
     let h = TempHome::new(Some("dpapi"));
@@ -293,10 +282,9 @@ fn purge_all_reports_a_replay_file_it_could_not_delete_and_the_next_start_delete
     let locked_clip = replays.join("held.mp4.enc");
     fs::write(&locked_clip, b"clip-data").unwrap();
 
-    // Hold the file open without FILE_SHARE_DELETE so Windows refuses delete.
     let held = OpenOptions::new()
         .read(true)
-        .share_mode(1) // FILE_SHARE_READ only
+        .share_mode(1)
         .open(&locked_clip)
         .expect("hold clip");
 
@@ -307,7 +295,6 @@ fn purge_all_reports_a_replay_file_it_could_not_delete_and_the_next_start_delete
     host.shutdown();
     drop(host);
 
-    // Next CoreHost start sweeps exports.pending and deletes the clip.
     let host2 = CoreHost::create_with_hello_probe(
         CoreHostOptions {
             home: h.path().to_path_buf(),
@@ -319,7 +306,6 @@ fn purge_all_reports_a_replay_file_it_could_not_delete_and_the_next_start_delete
     host2.shutdown();
 }
 
-/// Regression C4.
 #[test]
 fn pipe_manager_stops_all_three_pipes_and_core_host_dedupes_in_flight_stop() {
     let h = TempHome::new(Some("dpapi"));
@@ -352,7 +338,6 @@ fn pipe_manager_stops_all_three_pipes_and_core_host_dedupes_in_flight_stop() {
     let mcp_name = pm.mcp().expect("mcp pipe").name().to_string();
     drop(pm);
 
-    // Two concurrent stop_pipes calls deduplicate cleanly.
     let h1 = host.clone();
     let h2 = host.clone();
     let t1 = thread::spawn(move || h1.stop_pipes());

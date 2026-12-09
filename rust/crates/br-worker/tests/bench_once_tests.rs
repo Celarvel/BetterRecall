@@ -22,8 +22,6 @@ fn bench_once_rejects_anything_else() {
     assert!(parse_bench_once(&["o.json", "--home", r"C:\h", "--extra"]).is_none());
 }
 
-// ---------------- 0.4.6 C7b: partial benchmark written after each device ----------------
-
 #[test]
 fn bench_once_writes_partial_after_each_device() {
     use br_contracts::{BenchDevice, BenchResult, OcrResult, TranscribeResult, WorkerHello};

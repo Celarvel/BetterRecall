@@ -2,12 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! Model files the worker reports to the agent through `cache\` (0.4.3).
-//!
-//! - `models-needed.json`: files the worker wanted but the models folder leaves out (a backend
-//!   the hardware probe did not expect, a pruned precision, an OCR script, SigLIP 2 after an NPU
-//!   failure). The agent shows a banner; the files come only when the user clicks Download.
-//! - `models-used.json`: files the worker loaded per component. After a benchmark the agent prunes
-//!   the NSFW precision and the OCR scripts nobody loaded.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -16,7 +10,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-/// Per component, the files concerned. An empty set means the whole component.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelFileList {
@@ -24,7 +17,6 @@ pub struct ModelFileList {
 }
 
 impl ModelFileList {
-    /// The list at `path`; empty when there is none or it cannot be read.
     pub fn load(path: &Path) -> Self {
         fs::read_to_string(path)
             .ok()
@@ -36,7 +28,6 @@ impl ModelFileList {
         self.components.is_empty()
     }
 
-    /// Writes through a temporary file so the other process never reads half of it.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
@@ -48,7 +39,6 @@ impl ModelFileList {
         fs::rename(&tmp, path)
     }
 
-    /// Adds `files` of `component` (none: the whole component). True when the list changed.
     pub fn add(&mut self, component: &str, files: &[&str]) -> bool {
         let is_new = !self.components.contains_key(component);
         let set = self.components.entry(component.to_string()).or_default();
@@ -58,7 +48,6 @@ impl ModelFileList {
             return changed;
         }
         if !is_new && set.is_empty() {
-            // Already the whole component.
             return false;
         }
         let mut changed = is_new;
@@ -68,13 +57,11 @@ impl ModelFileList {
         changed
     }
 
-    /// Replaces the files of `component` with `files`. True when the list changed.
     pub fn set(&mut self, component: &str, files: &[&str]) -> bool {
         let new: BTreeSet<String> = files.iter().map(|f| (*f).to_string()).collect();
         self.components.insert(component.to_string(), new.clone()) != Some(new)
     }
 
-    /// Reads `path`, adds `files` of `component` and writes it back when that changed it.
     pub fn record(path: &Path, component: &str, files: &[&str]) -> io::Result<()> {
         let mut list = Self::load(path);
         if list.add(component, files) {
@@ -83,7 +70,6 @@ impl ModelFileList {
         Ok(())
     }
 
-    /// Reads `path`, replaces the files of `component` and writes it back when that changed it.
     pub fn record_set(path: &Path, component: &str, files: &[&str]) -> io::Result<()> {
         let mut list = Self::load(path);
         if list.set(component, files) {

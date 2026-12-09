@@ -3,8 +3,6 @@
 
 //! Encrypted store: `store.db` plus `keyframes\YYYY-MM.db`, SQLite3MultipleCiphers with the
 //! SQLCipher scheme (`legacy=4`) and a raw 256-bit key, WAL, `secure_delete=ON`.
-//! Rows stay invisible to Search, Get, Timeline and GetKeyframe until `state = ready`.
-//! All public methods are thread-safe.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -37,16 +35,12 @@ use crate::store::{StoreError, TimedMutex, TimedMutexGuard};
 pub(crate) const STATE_PENDING: i32 = 0;
 pub(crate) const STATE_FAILED: i32 = 2;
 
-/// `take_pending_embeddings` row: rid, id, kind, text, kf_month, has_keyframe, fresh (state 0).
 type JobRow = (i64, String, i32, Option<String>, Option<String>, bool, bool);
 
-/// 0.4.6 P0: pending captures, newest first. `CROSS JOIN` keeps `captures` outer, so SQLite walks
-/// `ix_captures_state_ts` backwards for state 0 and probes `jobs` by its primary key (no sort).
 const TAKE_PENDING_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 1
      FROM captures c CROSS JOIN jobs j ON j.rid = c.rid
      WHERE c.state = 0 ORDER BY c.ts DESC LIMIT $n";
 
-/// 0.4.6 P0: the backlog (jobs for visible rows: stale vectors, audio, re-OCR), newest first.
 const TAKE_BACKLOG_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 0
      FROM jobs j JOIN captures c ON c.rid = j.rid
      WHERE c.state <> 0 ORDER BY c.ts DESC LIMIT $n";
@@ -58,7 +52,6 @@ pub(crate) const KIND_SCREEN: i32 = 0;
 pub(crate) const KIND_AUDIO: i32 = 1;
 pub(crate) const KIND_REPLAY: i32 = 2;
 
-/// Every kind bit (`VectorFilter.kind_mask`, FTS filter): screen 1, audio 2, replay 4.
 pub(crate) const ALL_KINDS: i32 = 7;
 
 const RRF_K: usize = 60;
@@ -121,7 +114,6 @@ impl WriteState {
     }
 }
 
-/// Encrypted SQLite3MC store with monthly keyframe DBs and an in-RAM binary vector index.
 pub struct EncryptedStore {
     pub(crate) home: PathBuf,
     pub(crate) kf_dir: PathBuf,
@@ -143,7 +135,6 @@ pub struct EncryptedStore {
     boot_instant: Instant,
 }
 
-/// 0.4.5: capture row queued for background re-OCR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaleOcrRow {
     pub rid: i64,
@@ -153,12 +144,9 @@ pub struct StaleOcrRow {
 }
 
 impl EncryptedStore {
-    /// A range purge ending this close to now (or later) fences its window like "purge last N".
     pub const FENCE_SLACK_MS: i64 = 5 * 60 * 1000;
-    /// How long a fence refuses in-flight items: longer than OCR, encode and transcription can hold one.
     pub const FENCE_LIFETIME_MS: i64 = 15 * 60 * 1000;
 
-    /// Opens (or creates) the store using a raw 32-byte key callback.
     pub fn open(
         home: &Path,
         key: impl Fn() -> Vec<u8> + Send + Sync + 'static,
@@ -168,8 +156,6 @@ impl EncryptedStore {
         Self::open_inner(home, key_fn, index)
     }
 
-    /// Opens (or creates) the store using a `KeyVault` (`betterrecall-sqlite` HKDF subkey).
-    /// Maps `SQLITE_NOTADB` (26) to `StoreError::KeyLost` so callers can distinguish a swapped/wrong key.
     pub fn open_with_vault(
         home: &Path,
         vault: Arc<KeyVault>,
@@ -308,7 +294,6 @@ impl EncryptedStore {
             .clone()
     }
 
-    /// Registers a purge listener (called outside the store lock). Returns a subscription id.
     pub fn on_purged(&self, listener: impl Fn(&PurgeNotice) + Send + Sync + 'static) -> u64 {
         let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
         self.listeners
@@ -324,8 +309,6 @@ impl EncryptedStore {
             .expect("listeners")
             .retain(|(lid, _)| *lid != id);
     }
-
-    // ---------------------------------------------------------------- connections
 
     pub(crate) fn open_encrypted(
         &self,
@@ -442,7 +425,6 @@ impl EncryptedStore {
         if !cols.contains("ocr_rev") {
             w.exec_batch("ALTER TABLE captures ADD COLUMN ocr_rev TEXT")?;
         }
-        // 0.4.6 A7: audio rows keep the app that was in front while the sound was heard.
         if !cols.contains("fg_app") {
             w.exec_batch("ALTER TABLE captures ADD COLUMN fg_app TEXT NOT NULL DEFAULT ''")?;
         }
@@ -519,7 +501,6 @@ impl EncryptedStore {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            // Match `????-??.db`
             if name.len() == 10
                 && name.as_bytes()[4] == b'-'
                 && let Some(month) = br_contracts::strip_suffix_ci(name, ".db")
@@ -558,7 +539,6 @@ impl EncryptedStore {
         }
     }
 
-    /// Warms SQLite3MC loading and transaction paths on a throwaway in-memory database.
     pub fn warm_native_callbacks() -> Result<(), StoreError> {
         let c = Connection::open_in_memory()?;
         {
@@ -572,14 +552,11 @@ impl EncryptedStore {
         Ok(())
     }
 
-    /// Test helper: leaves an uncommitted `BEGIN` on `_w` to verify `begin_write` recovers cleanly.
     pub fn begin_raw_for_test(&self) -> Result<(), StoreError> {
         let st = self.wl.lock();
         st.w()?.exec_batch("BEGIN")?;
         Ok(())
     }
-
-    // ---------------------------------------------------------------- embedding space & index
 
     fn load_index_locked(&self, st: &WriteState) -> Result<(), StoreError> {
         self.index.clear();
@@ -710,8 +687,6 @@ impl EncryptedStore {
             {
                 let tr = info.text_revision.as_deref().unwrap_or("");
                 if info.text_only {
-                    // Text-only embedder (Lite) with unchanged text tower: every stored vector is
-                    // already in the same text space, so promote all rows and requeue nothing.
                     w.execute(
                         "UPDATE vectors SET model_id=$m, revision=$r
                          WHERE (model_id=$om AND revision=$or) OR revision=$tr",
@@ -724,9 +699,6 @@ impl EncryptedStore {
                         ],
                     )?;
                 } else {
-                    // Unchanged text tower: keep TEXT vectors (audio captures and captures without
-                    // a keyframe); leave IMAGE vectors at their old revision so only image rows
-                    // are counted as stale and offered for re-embedding.
                     w.execute(
                         "UPDATE vectors SET model_id=$m, revision=$r
                          WHERE ((model_id=$om AND revision=$or) OR revision=$tr)
@@ -766,7 +738,6 @@ impl EncryptedStore {
         Ok(())
     }
 
-    /// 0.4.5: eligible captures whose stored vector belongs to a different embedding space.
     pub fn count_stale_vectors(&self) -> Result<i64, StoreError> {
         let space = {
             let st = self.wl.lock();
@@ -791,8 +762,6 @@ impl EncryptedStore {
         .unwrap_or(0))
     }
 
-    /// 0.4.6 X3a: counts eligible `(image, text)` captures that would need re-embedding when
-    /// switching to `to_siglip` (SigLIP 2) vs BetterRecall / Text.
     pub fn count_switch_captures(&self, to_siglip: bool) -> Result<(i64, i64), StoreError> {
         {
             let st = self.wl.lock();
@@ -818,7 +787,6 @@ impl EncryptedStore {
         Ok((images, text))
     }
 
-    /// 0.4.5: queues eligible captures whose vector is missing or from a different embedding space.
     pub fn queue_stale_vectors(&self) -> Result<usize, StoreError> {
         let st = self.wl.lock();
         st.check_open()?;
@@ -844,7 +812,6 @@ impl EncryptedStore {
         Ok(n)
     }
 
-    /// 0.4.5: settled screen/replay captures with a keyframe whose OCR predates `cur`.
     pub fn count_stale_ocr(&self, cur: &str) -> Result<i64, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
@@ -857,7 +824,6 @@ impl EncryptedStore {
         .unwrap_or(0))
     }
 
-    /// 0.4.5: next batch of screen/replay captures needing re-OCR, in stable `rid` order.
     pub fn stale_ocr_batch(&self, cur: &str, limit: usize) -> Result<Vec<StaleOcrRow>, StoreError> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -886,8 +852,6 @@ impl EncryptedStore {
         Ok(out)
     }
 
-    /// 0.4.5: replaces a capture's OCR text and `ocr_rev`, updates FTS (secure-delete enabled),
-    /// and optionally queues the capture for text re-embedding.
     pub fn replace_capture_text(
         &self,
         rid: i64,
@@ -945,8 +909,6 @@ impl EncryptedStore {
         Ok(())
     }
 
-    /// 0.4.5: stamps `ocr_rev` on a capture that cannot be re-read (keyframe gone or corrupt) so
-    /// re-OCR does not retry it forever.
     pub fn mark_ocr_rev(&self, rid: i64, ocr_rev: &str) -> Result<(), StoreError> {
         let st = self.wl.lock();
         st.check_open()?;
@@ -960,7 +922,6 @@ impl EncryptedStore {
         Ok(())
     }
 
-    /// Reads a key from the `meta` table.
     pub fn get_meta(&self, key: &str) -> Result<Option<String>, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
@@ -970,7 +931,6 @@ impl EncryptedStore {
         )?)
     }
 
-    /// Writes or removes a key in the `meta` table.
     pub fn set_meta(&self, key: &str, val: Option<&str>) -> Result<(), StoreError> {
         let st = self.wl.lock();
         st.check_open()?;
@@ -991,7 +951,6 @@ impl EncryptedStore {
         Ok(())
     }
 
-    /// Current number of rows waiting in the `jobs` embedding queue.
     pub fn pending_embedding_count(&self) -> Result<i64, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
@@ -999,9 +958,6 @@ impl EncryptedStore {
             .unwrap_or(0))
     }
 
-    /// Sweep 10 R1: queues finished screens that kept a keyframe but have no vector (stored in
-    /// Lite with no text). The agent calls it in Full, where the image model can embed them; the
-    /// embedding space may not have changed (an offline Lite switch keeps the Full embedder).
     pub fn queue_vectorless_screens(&self) -> Result<usize, StoreError> {
         let st = self.wl.lock();
         st.check_open()?;
@@ -1070,8 +1026,6 @@ impl EncryptedStore {
         Log::info(&format!("truncated {} vectors to {dim}-d", rows.len()));
         Ok(())
     }
-
-    // ---------------------------------------------------------------- ingest
 
     pub fn add_screen_capture(&self, c: &NewScreenCapture) -> Result<String, StoreError> {
         let mut st = self.wl.lock();
@@ -1323,8 +1277,6 @@ impl EncryptedStore {
         Ok(id)
     }
 
-    // ---------------------------------------------------------------- embedding jobs
-
     fn is_leased(&self, st: &WriteState, rid: i64, now: i64) -> bool {
         let timeout = self.embedding_lease_timeout_ms.load(Ordering::Relaxed);
         st.inflight.get(&rid).is_some_and(|&at| now - at < timeout)
@@ -1334,8 +1286,6 @@ impl EncryptedStore {
         self.take_embeddings(max, false)
     }
 
-    /// 0.4.6 S2: only new captures (state 0); no re-embed of captures that already have a
-    /// vector. Used while fake inference is on, so real vectors are never replaced by fakes.
     pub fn take_new_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, StoreError> {
         self.take_embeddings(max, true)
     }
@@ -1350,9 +1300,6 @@ impl EncryptedStore {
         let timeout = self.embedding_lease_timeout_ms.load(Ordering::Relaxed);
         st.inflight.retain(|_, &mut at| lease_now - at < timeout);
 
-        // 0.4.6 P0: pending captures (state 0, not yet visible) first, newest first; the backlog
-        // (stale vectors, audio, re-OCR) after them, newest first, only when pending ones do not
-        // fill the batch.
         let limit = (max + st.inflight.len()) as i64;
         let mut rows: Vec<JobRow> = Vec::new();
         Self::read_job_rows(st.w()?, TAKE_PENDING_SQL, limit, &mut rows)?;
@@ -1404,7 +1351,6 @@ impl EncryptedStore {
                 kind: kind_of(kind),
                 image: Some(data),
                 image_mime: Some(mime),
-                // BetterRecall Lite embeds a screen by its OCR text (no image model).
                 text,
                 fresh,
             });
@@ -1413,7 +1359,6 @@ impl EncryptedStore {
         Ok(jobs)
     }
 
-    /// Runs one of the `take_pending_embeddings` statements and appends its rows.
     fn read_job_rows(
         w: &Connection,
         sql: &str,
@@ -1436,16 +1381,12 @@ impl EncryptedStore {
         Ok(())
     }
 
-    /// Captures saved but not indexed yet (state 0 with a job): new screens and replay frames.
-    /// The index-queue banner (0.4.6 P7) counts these; `pending_embeddings` counts all jobs.
     pub fn pending_new_count(&self) -> Result<i64, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         Ok(r.query_scalar_i64(PENDING_NEW_COUNT_SQL, &[])?.unwrap_or(0))
     }
 
-    /// 0.4.6 P8: seeds `count` settled (state=1) screen captures with a small keyframe and job row
-    /// for `--selftest-capture-load`. Refuses unless `expected_home` matches this store's folder.
     #[doc(hidden)]
     pub fn seed_backlog_for_selftest(
         &self,
@@ -1529,7 +1470,6 @@ impl EncryptedStore {
         Ok(count)
     }
 
-    /// 0.4.6 P8: counts settled screen captures stored at or after `since` with `text IS NULL`.
     #[doc(hidden)]
     pub fn count_screens_without_text_since_for_selftest(
         &self,
@@ -1657,9 +1597,6 @@ impl EncryptedStore {
         Ok(())
     }
 
-    /// Sweep 10 M2: a screen with nothing to embed (Lite, no OCR text) is kept and shown with no
-    /// vector, instead of failed. Its keyframe is kept (sweep 10 N2), so back in Full it is
-    /// re-queued: by an embedding space change, or by [`Self::queue_vectorless_screens`].
     pub fn settle_without_vector(&self, id: &str) -> Result<(), StoreError> {
         let mut st = self.wl.lock();
         st.check_open()?;
@@ -1783,8 +1720,6 @@ impl EncryptedStore {
         res
     }
 
-    // ---------------------------------------------------------------- deletes & purge
-
     pub(crate) fn delete_rows_locked(
         &self,
         st: &mut WriteState,
@@ -1824,8 +1759,6 @@ impl EncryptedStore {
                 total += w.execute(&format!("DELETE FROM captures WHERE rid IN ({list})"), &[])?;
                 tx.commit()?;
             }
-            // S3-6: record deleted rows and drop RAM index entries immediately after store.db
-            // commits, before touching month keyframe files that may fail to open/delete.
             st.deleted.extend(chunk_deleted);
             for &rid in chunk {
                 self.index.remove(rid);
@@ -1874,7 +1807,6 @@ impl EncryptedStore {
                 } else {
                     format!("{app_lc}.exe")
                 };
-                // 0.4.6 A7: purging an app also removes audio heard while it was in front.
                 let mut stmt = w.prepare(
                     "SELECT rid FROM captures WHERE (app_lc = $app OR app_lc = $app2)
                      OR (kind = 1 AND lower(fg_app) IN ($app, $app2))",
@@ -1936,7 +1868,6 @@ impl EncryptedStore {
         Ok(Self::select_scope(st.w()?, scope)?.len())
     }
 
-    /// Deletes the scope, then `wal_checkpoint(TRUNCATE)` on every open file.
     pub fn purge(&self, scope: &PurgeScope) -> Result<usize, StoreError> {
         let (res, notice) = {
             let mut st = self.enter_write_priority();
@@ -2014,7 +1945,6 @@ impl EncryptedStore {
         Ok(n)
     }
 
-    /// Purge all (A-H1): the store opened after it refuses anything stamped up to `instant`.
     pub fn fence_up_to(&self, instant: DateTime<Utc>) -> Result<(), StoreError> {
         let mut st = self.wl.lock();
         st.check_open()?;
@@ -2041,7 +1971,6 @@ impl EncryptedStore {
         }
     }
 
-    /// `wal_checkpoint(TRUNCATE)` on `store.db` and every open keyframe file.
     pub fn checkpoint(&self) -> Result<(), StoreError> {
         let st = self.enter_write_priority();
         st.check_open()?;
@@ -2049,8 +1978,6 @@ impl EncryptedStore {
         Ok(())
     }
 
-    /// Priority `wal_checkpoint(TRUNCATE)` with a lock-acquisition timeout (`WM_ENDSESSION`, C4).
-    /// Returns `Ok(false)` if the write lock was still held when `timeout` expired.
     pub fn checkpoint_timeout(&self, timeout: Duration) -> Result<bool, StoreError> {
         self.priority_waiters.fetch_add(1, Ordering::AcqRel);
         let guard = self.wl.try_lock_for(timeout);
@@ -2062,8 +1989,6 @@ impl EncryptedStore {
         checkpoint_locked(&st);
         Ok(true)
     }
-
-    // ---------------------------------------------------------------- reads
 
     pub fn timeline(
         &self,
@@ -2091,7 +2016,6 @@ impl EncryptedStore {
         Ok(list)
     }
 
-    /// Audio transcript lines in `[from, to)`, oldest first (0.4.2 MCP `get_transcript`).
     pub fn transcript(
         &self,
         from: DateTime<Utc>,
@@ -2125,8 +2049,6 @@ impl EncryptedStore {
         Ok(list)
     }
 
-    /// Up to `n` captures just before and just after capture `id` (replay frames excluded);
-    /// `None` when `id` is unknown. Before is newest first, after is oldest first.
     #[allow(clippy::type_complexity)]
     pub fn neighbors(
         &self,
@@ -2169,7 +2091,6 @@ impl EncryptedStore {
         Ok(Some((before, after)))
     }
 
-    /// `(capture id, offset ms)` of a saved replay's sampled frames that still have a keyframe.
     pub fn replay_frame_ids(&self, replay_id: &str) -> Result<Vec<(String, i32)>, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
@@ -2293,8 +2214,6 @@ impl EncryptedStore {
             bytes: stmt.get_blob(3)?,
         }))
     }
-
-    // ---------------------------------------------------------------- search
 
     pub fn tokens(q: &str) -> Vec<String> {
         let mut out = Vec::new();
@@ -2704,7 +2623,6 @@ impl EncryptedStore {
         Ok(scored)
     }
 
-    /// Lower-case host without `"www."`, at most 253 characters; anything else becomes empty.
     pub fn normalize_site(site: Option<&str>) -> String {
         let Some(site) = site else {
             return String::new();
@@ -2727,8 +2645,6 @@ impl EncryptedStore {
             String::new()
         }
     }
-
-    // ---------------------------------------------------------------- facets & search history
 
     pub fn facets(
         &self,
@@ -2899,16 +2815,12 @@ impl EncryptedStore {
         }
     }
 
-    // A2: case-folding length changes (e.g. Turkish İ) must map back to original char indices without panic
     pub fn snippet(text: &str, tokens: &[String]) -> String {
         let chars: Vec<char> = text.chars().collect();
         if chars.len() <= SNIPPET_MAX {
             return text.to_string();
         }
 
-        // Build lowercase char string and map each lowercase char index back to original char index.
-        // E4: fold per char (mapping Greek final ς -> σ too) on both text and query tokens so
-        // word-final Σ matches regardless of casing.
         let mut lc_chars = Vec::new();
         let mut lc_to_orig = Vec::new();
         for (orig_idx, &c) in chars.iter().enumerate() {
@@ -2932,7 +2844,6 @@ impl EncryptedStore {
             return Self::cut(text, SNIPPET_MAX);
         };
 
-        // Clamp all slice bounds so it can never underflow or panic
         let at = at.min(chars.len());
         let start = at.saturating_sub(100).min(chars.len());
         let available = chars.len().saturating_sub(start);
@@ -2956,8 +2867,6 @@ impl EncryptedStore {
             s_chars[..SNIPPET_MAX.min(s_chars.len())].iter().collect()
         }
     }
-
-    // ---------------------------------------------------------------- audit & stats
 
     pub fn append_audit(&self, e: &AuditEntry) -> Result<(), StoreError> {
         let st = self.wl.lock();
@@ -3043,9 +2952,6 @@ impl EncryptedStore {
         })
     }
 
-    // ---------------------------------------------------------------- maintenance
-
-    /// Aborts running maintenance between slices so `WM_ENDSESSION` `Checkpoint` does not wait behind it (C4).
     pub fn cancel_maintenance(&self) {
         self.maintenance_cancelled.store(true, Ordering::Release);
     }
@@ -3093,7 +2999,6 @@ impl EncryptedStore {
             (now - ChronoDuration::days(i64::from(settings.retention.days))).timestamp_millis();
         let cutoff_month = Self::month_str(cutoff);
 
-        // 1. Retention: rows older than retention.days, 5000 per slice.
         let mut expired = 0usize;
         while retention
             && self.maintenance_slice(cancel, |st| {
@@ -3133,7 +3038,6 @@ impl EncryptedStore {
             })?;
         }
 
-        // 2. Whole keyframe files from months before the cutoff month are empty now: delete the files.
         let months = self.maintenance_slice(cancel, |_| Ok(self.kf_months()))?;
         for m in months.into_iter().filter(|m| m < &cutoff_month) {
             self.maintenance_slice(cancel, |st| {
@@ -3151,7 +3055,6 @@ impl EncryptedStore {
             })?;
         }
 
-        // 2b. Once per open: keyframe images whose row is gone.
         let need_orphans = self.maintenance_slice(cancel, |st| Ok(!st.orphans_swept))?;
         if need_orphans {
             let mut orphans = 0usize;
@@ -3171,7 +3074,6 @@ impl EncryptedStore {
             }
         }
 
-        // 3. Progressive thinning, one day per slice.
         let mut thinned = 0usize;
         if retention
             && let Some((first_day, last_day)) = self.maintenance_slice(cancel, |st| {
@@ -3297,10 +3199,6 @@ impl EncryptedStore {
         Ok(orphans.len())
     }
 
-    // ---------------------------------------------------------------- test hooks
-
-    /// `EXPLAIN QUERY PLAN` of the pending-captures statement of `take_pending_embeddings`, one
-    /// detail line per plan row.
     pub fn take_pending_query_plan_for_test(&self) -> Result<String, StoreError> {
         let st = self.wl.lock();
         let mut stmt = st
@@ -3449,9 +3347,6 @@ impl EncryptedStore {
         Ok(())
     }
 
-    // ---------------------------------------------------------------- lifecycle
-
-    /// Closes every connection and deletes `store.db` and all keyframe files (purge all).
     pub fn delete_all_files(&self) {
         self.close_for_purge_all();
         let _wl = self.wl.lock();
@@ -3459,7 +3354,6 @@ impl EncryptedStore {
         Self::delete_files(&self.home);
     }
 
-    /// Purge all, first half: notifies listeners `"all"` before closing every connection.
     pub fn close_for_purge_all(&self) {
         self.raise(Some(PurgeNotice {
             reason: "all".to_string(),
@@ -3474,7 +3368,6 @@ impl EncryptedStore {
         self.close_locked(&mut st, &mut rl);
     }
 
-    /// Deletes `store.db` (+ `-wal`, `-shm`) and every keyframe file of a data folder without opening them.
     pub fn delete_files(home: &Path) {
         let db = DataPaths::store_db(home);
         for p in db_trio(&db) {
@@ -3529,8 +3422,6 @@ impl Drop for EncryptedStore {
         self.close();
     }
 }
-
-// ---------------------------------------------------------------- module helpers
 
 pub(crate) fn ms_to_utc(ms: i64) -> DateTime<Utc> {
     Utc.timestamp_millis_opt(ms)
@@ -3860,7 +3751,6 @@ fn is_unicode_mark(c: char) -> bool {
     )
 }
 
-/// Zeroizes a byte slice (used by callers scrubbing plaintext keyframe buffers).
 #[allow(dead_code)]
 pub(crate) fn zeroize_bytes(bytes: &mut [u8]) {
     bytes.zeroize();

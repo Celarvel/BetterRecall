@@ -26,14 +26,11 @@ use br_agent::util::{AgentLog, RetryBackoff};
 use common::{FakeStore, RealStore, TempDir, new_screen_capture};
 
 fn real_home() -> PathBuf {
-    // Derive the default home without touching or opening anything under it.
     let local = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Users\Default\AppData\Local"));
     local.join("BetterRecall")
 }
-
-// ---------------- IsolationTests ----------------
 
 #[test]
 fn installed_folder_keeps_the_plain_names_others_get_their_own() {
@@ -107,8 +104,6 @@ fn autostart_exe_always_returns_agent_exe() {
     );
 }
 
-// ---------------- HotkeyParserTests ----------------
-
 #[test]
 fn parses() {
     let cases = [
@@ -180,9 +175,6 @@ fn round_trips_format() {
     }
 }
 
-// ---------------- PauseController, ReadGate, RetryBackoff ----------------
-
-/// The 0.4.3 defaults: 30 idle minutes in front, relock at once in the background.
 const RELOCK: UiRelock = UiRelock {
     foreground_min: 30,
     background_min: 0,
@@ -202,25 +194,21 @@ fn advance_min(mono: &AtomicI64, min: i64) {
     mono.fetch_add(min * 60_000, Ordering::AcqRel);
 }
 
-// 0.4.3 relock trade-off: the UI stays open while used in front; pipes keep their own window.
 #[test]
 fn ui_gate_follows_idle_time_in_front_and_pipes_keep_their_window() {
     let (gate, mono) = mono_gate();
     gate.open(15, RELOCK);
     assert!(gate.is_ui_open(true) && gate.is_open(true));
-    // Input every 20 minutes keeps the UI open past the 15-minute pipe window.
     for _ in 0..3 {
         advance_min(&mono, 20);
         gate.presence(UiPresence::Activity, RELOCK);
     }
     assert!(gate.is_ui_open(true));
     assert!(!gate.is_open(true), "MCP/CLI window is 15 minutes");
-    // 30 idle minutes in front relock the UI.
     advance_min(&mono, 29);
     assert!(gate.is_ui_open(true));
     advance_min(&mono, 1);
     assert!(!gate.is_ui_open(true));
-    // Input after the relock does not reopen it.
     gate.presence(UiPresence::Activity, RELOCK);
     assert!(!gate.is_ui_open(true));
 }
@@ -239,8 +227,6 @@ fn ui_gate_relocks_at_once_in_the_background_but_pipes_stay_open() {
     assert!(!gate.is_open(true));
 }
 
-// Sweep 12 (C1/D1): Windows Hello takes the front during the unlock, so br-ui reports
-// "background" right after it; focus coming back must not find the UI relocked.
 #[test]
 fn ui_gate_instant_background_waits_out_the_unlock_prompt() {
     let (gate, mono) = mono_gate();
@@ -251,17 +237,14 @@ fn ui_gate_instant_background_waits_out_the_unlock_prompt() {
     gate.presence(UiPresence::Foreground, RELOCK);
     advance_min(&mono, 1);
     assert!(gate.is_ui_open(true), "back in front keeps the UI open");
-    // Leaving for real after the grace relocks at once.
     gate.presence(UiPresence::Background, RELOCK);
     assert!(!gate.is_ui_open(true));
-    // Leaving during the grace and not coming back relocks when it ends.
     gate.open(15, RELOCK);
     gate.presence(UiPresence::Background, RELOCK);
     mono.fetch_add(UNLOCK_GRACE_MS, Ordering::AcqRel);
     assert!(!gate.is_ui_open(true));
 }
 
-// Sweep 12 Ac1: an export or chat answer the user started finishes before the relock.
 #[test]
 fn ui_gate_background_waits_for_running_ui_work() {
     let (gate, mono) = mono_gate();
@@ -272,7 +255,6 @@ fn ui_gate_background_waits_for_running_ui_work() {
     assert!(gate.is_ui_open(true), "export keeps running in the background");
     assert!(gate.release_ui(RELOCK), "the relock applies once it ends");
     assert!(!gate.is_ui_open(true));
-    // Back in front before the work ended: no relock.
     gate.open(15, RELOCK);
     mono.fetch_add(UNLOCK_GRACE_MS, Ordering::AcqRel);
     gate.hold_ui();
@@ -282,8 +264,6 @@ fn ui_gate_background_waits_for_running_ui_work() {
     assert!(gate.is_ui_open(true));
 }
 
-// Sweep 13 N7 (B2): a long export the user started is not aborted by the idle timer while it
-// runs; the idle time starts again when it ends.
 #[test]
 fn ui_gate_idle_timer_waits_for_running_ui_work() {
     let (gate, mono) = mono_gate();
@@ -309,7 +289,6 @@ fn ui_gate_background_timer_and_coming_back_in_time() {
     gate.presence(UiPresence::Background, relock);
     advance_min(&mono, 4);
     assert!(gate.is_ui_open(true));
-    // Back in front within 5 minutes: the idle timer starts again.
     gate.presence(UiPresence::Foreground, relock);
     advance_min(&mono, 14);
     assert!(gate.is_ui_open(true));
@@ -430,7 +409,6 @@ fn store_error_retry_never_leaves_a_moment_without_a_pause_reason() {
     assert_eq!(2, list.len());
 }
 
-// sweep 3J A17
 #[test]
 fn pause_survives_a_wall_clock_step() {
     let wall = Arc::new(Mutex::new(Utc::now()));
@@ -454,7 +432,6 @@ fn pause_survives_a_wall_clock_step() {
     assert_eq!(Some("user".to_string()), *expired.lock().unwrap());
 }
 
-// sweep 3J A17
 #[test]
 fn read_gate_timeout_ignores_a_backwards_step() {
     let wall = Arc::new(Mutex::new(Utc::now()));
@@ -471,7 +448,6 @@ fn read_gate_timeout_ignores_a_backwards_step() {
     assert!(!gate.is_open(true));
 }
 
-// sweep 3J D4
 #[test]
 fn user_lock_closes_the_gate_without_require_unlock() {
     let gate = ReadGate::new();
@@ -529,7 +505,6 @@ fn manual_clear_is_not_an_expiry() {
     assert!(expired.lock().unwrap().is_empty());
 }
 
-// sweep 4U B11: merges ipc-resume and user-resume clear_for_resume tests.
 #[test]
 fn resume_clears_ipc_and_optionally_user_pause() {
     let cases: &[(&str, bool, Option<&str>)] = &[
@@ -551,8 +526,6 @@ fn resume_clears_ipc_and_optionally_user_pause() {
     }
 }
 
-// ---------------- AgentHost & EndSession ----------------
-
 #[test]
 fn agent_log_stamps_local_time_with_offset() {
     let offset = FixedOffset::east_opt(7 * 3600).unwrap();
@@ -563,7 +536,6 @@ fn agent_log_stamps_local_time_with_offset() {
     assert_eq!("2026-11-16T04:05:06.789+07:00", AgentLog::stamp(dt));
 }
 
-// Merges guardrails_and_host_tests + audio_tests audio_needs_sync tables.
 #[test]
 fn audio_sources_are_retried_while_wanted_and_missing() {
     let cases = [
@@ -583,7 +555,6 @@ fn audio_sources_are_retried_while_wanted_and_missing() {
     }
 }
 
-// sweep 3J A13
 #[test]
 fn audio_status_follows_loopback_and_mic_loss() {
     let on = |sys: bool, mic: bool| (sys, mic);
@@ -606,14 +577,12 @@ fn audio_status_follows_loopback_and_mic_loss() {
     );
 }
 
-// Merges guardrails a_m2 + replay user_purge_reaching + replay old_purges_and_non_user_deletes.
 #[test]
 fn reaches_ring_table() {
     let now = Utc.with_ymd_and_hms(2026, 11, 12, 10, 0, 0).unwrap();
     let old = now - ChronoDuration::days(10);
 
     let cases: &[(&str, PurgeNotice, i32, bool)] = &[
-        // App and site purges reach the ring however old their rows (sweep 4P A-M2).
         (
             "app-old",
             PurgeNotice {
@@ -653,7 +622,6 @@ fn reaches_ring_table() {
             60,
             false,
         ),
-        // Recent user purges reach the ring.
         (
             "last-15m",
             PurgeNotice {
@@ -693,7 +661,6 @@ fn reaches_ring_table() {
             120,
             true,
         ),
-        // Old purges and non-user deletes leave the rings.
         (
             "old-range-1d",
             PurgeNotice {
@@ -769,7 +736,6 @@ fn reaches_ring_table() {
         );
     }
 
-    // A1: paused replay holding packets or samples from 10 min ago.
     let ten_min_ago = now - ChronoDuration::minutes(10);
     let paused_overlap = PurgeNotice {
         reason: "purge".to_string(),
@@ -807,7 +773,6 @@ fn reaches_ring_table() {
     );
 }
 
-// sweep 4R S3
 #[test]
 fn turning_text_detection_on_is_noticed() {
     let mut old = Settings::default();
@@ -821,7 +786,6 @@ fn turning_text_detection_on_is_noticed() {
     assert!(AgentHost::text_detection_turned_on(&s, &s2));
 }
 
-// sweep 4U S11
 #[test]
 fn retention_waits_for_a_readable_settings_file_and_runs_after_reset() {
     let rs = RealStore::new("s11");
@@ -874,7 +838,6 @@ fn retention_waits_for_a_readable_settings_file_and_runs_after_reset() {
     assert_eq!(0, rs.store.stats().unwrap().rows);
 }
 
-// sweep 4U B5
 #[test]
 fn sync_key_lock_pause_and_replay_pause_cover_passphrase_purge_all_window() {
     let pause = PauseController::new();
@@ -890,7 +853,6 @@ fn sync_key_lock_pause_and_replay_pause_cover_passphrase_purge_all_window() {
     assert!(AgentHost::should_pause_replay(&pause, false, true, true));
 }
 
-// sweep 4U B5
 #[test]
 fn on_purged_all_in_passphrase_mode_sets_keylocked_pause_and_clears_capturing() {
     let dir = TempDir::new("b5");
@@ -933,7 +895,6 @@ fn on_purged_all_in_passphrase_mode_sets_keylocked_pause_and_clears_capturing() 
     core.shutdown();
 }
 
-// sweep 5U C4 (CC P9): verifies end_session_shutdown itself checkpoints the WAL and cancels maintenance.
 #[test]
 fn end_session_cancels_maintenance_and_checkpoints_real_store() {
     let dir = TempDir::new("c4");
@@ -952,7 +913,6 @@ fn end_session_cancels_maintenance_and_checkpoints_real_store() {
     core.open_store(&CancelToken::none()).unwrap();
     let store = core.store().unwrap();
 
-    // Insert an old expired row so WAL has uncheckpointed frames and maintenance has real work to do.
     let mut old = new_screen_capture(vec![1, 2, 3]);
     old.ts = Utc::now() - ChronoDuration::days(400);
     old.title = "expired".to_string();
@@ -988,12 +948,9 @@ fn end_session_cancels_maintenance_and_checkpoints_real_store() {
     );
     agent.end_session_shutdown();
 
-    // WAL must have been checkpointed by end_session_shutdown itself (without calling checkpoint here).
     let wal_after = fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
     assert_eq!(0, wal_after, "end_session_shutdown did not checkpoint WAL");
 
-    // Because end_session_shutdown called cancel_maintenance(), running maintenance now must abort
-    // immediately without deleting the expired row.
     store.run_maintenance(&Settings::default(), true).unwrap();
     assert_eq!(
         1,
@@ -1005,7 +962,6 @@ fn end_session_cancels_maintenance_and_checkpoints_real_store() {
     core.shutdown();
 }
 
-// Rust-side regression: end_session_shutdown bounds writer stop to the configured budget (CC P8).
 #[test]
 fn end_session_shutdown_does_not_wait_past_the_writer_budget() {
     let dir = TempDir::new("end_session_budget");
@@ -1046,7 +1002,6 @@ fn end_session_shutdown_does_not_wait_past_the_writer_budget() {
     core.shutdown();
 }
 
-// sweep 4P C3 + sweep 5U C4: end-session stops pipes and dedupes with shutdown/dispose.
 #[test]
 fn end_session_stops_pipes_once_and_dedupes_with_shutdown() {
     let dir = TempDir::new("c3_c4_end_session");
@@ -1076,8 +1031,6 @@ fn end_session_stops_pipes_once_and_dedupes_with_shutdown() {
     assert_eq!(1, pipe_stops.load(Ordering::Acquire));
     core.shutdown();
 }
-
-// ---------------- StorageGuardTests (using common::FakeStore) ----------------
 
 fn make_storage_guard(
     disk_free: i64,
@@ -1155,8 +1108,6 @@ fn overwrite_deletes_until_margin_instead_of_pausing() {
     );
 }
 
-/// Sweep 8 S2-8: paused for size with overwrite on and the store inside the resume margin band,
-/// the guard deletes down past the margin and resumes instead of staying paused forever.
 #[test]
 fn overwrite_inside_the_resume_band_deletes_and_resumes_s2_8() {
     let gb = StorageGuard::GB;
@@ -1342,7 +1293,6 @@ fn d1_try_lock_recover_handles_poison_and_preserves_would_block() {
 
     let m = Arc::new(Mutex::new(41i32));
 
-    // WouldBlock stays None while another thread holds the lock.
     let entered = Arc::new(Barrier::new(2));
     let release = Arc::new(Barrier::new(2));
     let m1 = m.clone();
@@ -1358,7 +1308,6 @@ fn d1_try_lock_recover_handles_poison_and_preserves_would_block() {
     release.wait();
     holder.join().unwrap();
 
-    // Panic while holding poisons the lock; try_lock_recover acquires, clears poison, and carries on.
     let m2 = m.clone();
     let _ = std::thread::spawn(move || {
         let mut g = m2.lock().unwrap();
@@ -1385,7 +1334,6 @@ fn session_lock_clears_thumbnail_cache_when_lock_on_session_lock_enabled_s2_11()
 
     const WTS_SESSION_LOCK: i32 = 7;
 
-    // Default settings have security.lock_on_session_lock = true.
     let dir = TempDir::new("s2-11-on");
     let core = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -1423,7 +1371,6 @@ fn session_lock_clears_thumbnail_cache_when_lock_on_session_lock_enabled_s2_11()
     agent.shutdown();
     core.shutdown();
 
-    // When lock_on_session_lock is false, session lock does not close the gate or wipe thumbnails.
     let dir2 = TempDir::new("s2-11-off");
     fs::write(
         DataPaths::settings_file(dir2.path()),
@@ -1513,8 +1460,6 @@ fn message_window_disposes_on_creator_thread_when_run_exits_s2_15() {
     );
 }
 
-/// Sweep 9 review 3: while Setup runs only its own start (`--from-setup`) waits; any other start
-/// exits at once.
 #[test]
 fn setup_gate_only_setup_start_waits() {
     use br_agent::{SetupGate, setup_gate};
@@ -1528,7 +1473,6 @@ fn setup_gate_only_setup_start_waits() {
     );
 }
 
-/// 0.4.2 item 7.3: an MCP client's resume lifts only its own pause, never the user's.
 #[test]
 fn mcp_resume_clears_only_the_mcp_pause() {
     let p = PauseController::new();
@@ -1541,8 +1485,6 @@ fn mcp_resume_clears_only_the_mcp_pause() {
     assert!(!p.has("user") && !p.has("mcp"));
 }
 
-// Sweep 12 V14: running capture whose outputs deliver no frames is not "Capturing"; it raises
-// the capture-stalled warning instead. Paused or off capture raises nothing.
 #[test]
 fn stalled_capture_is_not_reported_as_capturing() {
     assert_eq!(
@@ -1567,7 +1509,6 @@ fn stalled_capture_is_not_reported_as_capturing() {
     );
 }
 
-// 0.4.6 A5 (F8): a source with no device reports off and carries its flag.
 #[test]
 fn no_output_device_reports_system_audio_off() {
     let a = AgentHost::audio_state_with_devices(true, true, true, false, true, false);
@@ -1582,7 +1523,6 @@ fn no_output_device_reports_system_audio_off() {
     assert_eq!(c, AgentHost::audio_state_of(true, true, true, false));
 }
 
-// 0.4.6 P6: `capture_drops_of` omits zero counts and `capture_drops_log_line` logs only deltas.
 #[test]
 fn capture_drops_of_none_when_all_zero() {
     use br_agent::host::agent_host::{DropLogSnapshot, capture_drops_log_line, capture_drops_of};
@@ -1644,7 +1584,6 @@ fn capture_drops_of_none_when_all_zero() {
     assert!(line.contains("replay_text_behind 15 s"), "{line}");
 }
 
-// 0.4.6 P9: AgentHost status carries `replay_text` and maps each reason to its warning code.
 #[test]
 fn status_carries_replay_text_and_warnings_map_reasons() {
     use br_agent::capture::CaptureService;
@@ -1722,8 +1661,6 @@ fn status_carries_replay_text_and_warnings_map_reasons() {
     core.shutdown();
 }
 
-// ---------------- 0.4.6 C5: quit watchdog and non-blocking display change ----------------
-
 #[test]
 fn quit_watchdog_due_only_after_limit_without_loop_end() {
     use br_agent::host::agent_host::{QUIT_LOOP_LIMIT_MS, quit_watchdog_due};
@@ -1792,8 +1729,6 @@ fn display_change_does_not_block_message_thread() {
     core.shutdown();
 }
 
-// ---------------- 0.4.6 C4: session connect rebuild and stall tray balloon ----------------
-
 #[test]
 fn session_connect_requests_capture_rebuild() {
     use br_agent::capture::CaptureService;
@@ -1849,7 +1784,6 @@ fn capture_stall_balloon_once_per_episode() {
     use br_agent::host::agent_host::capture_stall_balloon_step;
 
     let t0 = Instant::now();
-    // Rising stall records start, no balloon before 60 s.
     let s1 = capture_stall_balloon_step(t0, None, false, true, false);
     assert!(!s1.show);
     assert_eq!(Some(t0), s1.next_stalled_since);
@@ -1857,16 +1791,13 @@ fn capture_stall_balloon_once_per_episode() {
     let s2 = capture_stall_balloon_step(t0 + Duration::from_secs(59), s1.next_stalled_since, s1.next_was_shown, true, false);
     assert!(!s2.show);
 
-    // At 60 s: shows once.
     let s3 = capture_stall_balloon_step(t0 + Duration::from_secs(60), s2.next_stalled_since, s2.next_was_shown, true, false);
     assert!(s3.show);
     assert!(s3.next_was_shown);
 
-    // Still stalled: does not repeat in the same episode.
     let s4 = capture_stall_balloon_step(t0 + Duration::from_secs(120), s3.next_stalled_since, s3.next_was_shown, true, false);
     assert!(!s4.show);
 
-    // Recovery resets the episode; a new stall can show again after 60 s.
     let s5 = capture_stall_balloon_step(t0 + Duration::from_secs(130), s4.next_stalled_since, s4.next_was_shown, false, false);
     assert!(!s5.show);
     assert!(!s5.next_was_shown);
@@ -1926,13 +1857,11 @@ fn wgc_border_warnings_and_status_fields() {
     agent.set_capture_for_test(cs.clone());
     agent.set_capture_started_for_test(true);
 
-    // Normal Duplication: wgc_border is None and no borderless tag in diagnostics.
     out.set_wgc_state_for_test(false, None);
     let st_ok = agent.get_status();
     assert_eq!(None, st_ok.wgc_border);
     assert!(!cs.diagnostics().unwrap().contains("borderless"));
 
-    // Blocked by user setting while stalled: capture-border-off:apps replaces capture-stalled.
     out.set_down_for_test(DownReason::Unsupported, 0x887A_0004_u32 as i32, 0x22);
     out.set_wgc_state_for_test(false, Some(Borderless::OffUser));
     let st_off = agent.get_status();
@@ -1943,7 +1872,6 @@ fn wgc_border_warnings_and_status_fields() {
     assert!(!warns.contains(&"capture-stalled-hybrid".to_string()), "{warns:?}");
     assert!(cs.diagnostics().unwrap().contains("borderless off-user"));
 
-    // Blocked by policy.
     out.set_wgc_state_for_test(false, Some(Borderless::OffPolicy));
     let st_pol = agent.get_status();
     assert_eq!(Some("off-policy"), st_pol.wgc_border.as_deref());
@@ -1954,7 +1882,6 @@ fn wgc_border_warnings_and_status_fields() {
             .contains(&"capture-border-policy".to_string())
     );
 
-    // WGC active without border.
     out.set_down_for_test(DownReason::None, 0, 0);
     out.set_wgc_state_for_test(true, None);
     let st_wgc = agent.get_status();

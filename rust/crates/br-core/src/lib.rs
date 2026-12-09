@@ -4,6 +4,7 @@
 //! BetterRecall Core library (stages A1 + A2 + A3: settings, logging, CoreJson, crypto,
 //! hand-written SQLite3MC binding, encrypted store, vector index, export journal/exporter,
 //! recommender, overlapped Win32 named pipes, command processor, CoreHost, and cloud AI).
+#![allow(clippy::missing_safety_doc)]
 
 pub mod ai;
 pub mod cancel;

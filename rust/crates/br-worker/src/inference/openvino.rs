@@ -31,7 +31,6 @@ use crate::protocol::WorkerError;
 
 const OV_OK: c_int = 0;
 
-// ov_element_type_e (ov_common.h, 2026.4): DYNAMIC=0, BOOLEAN, BF16, F16, F32, F64, I4, I8, I16, I32, I64
 const ET_BF16: c_int = 2;
 const ET_F16: c_int = 3;
 const ET_F32: c_int = 4;
@@ -77,7 +76,6 @@ struct OvPartialShape {
     dims: *mut OvDimension,
 }
 
-/// Hand-written dynamic FFI to OpenVINO 2026.4 C API (`openvino_c.dll`), mirroring `OvNative.cs`.
 struct OvApi {
     ov_get_openvino_version: unsafe extern "C" fn(*mut OvVersion) -> c_int,
     ov_version_free: unsafe extern "C" fn(*mut OvVersion),
@@ -292,7 +290,6 @@ impl Drop for OvCore {
     }
 }
 
-/// OpenVINO through its C API. NPU, Intel GPU (only devices whose name contains `Intel`), CPU.
 pub struct OpenVinoBackend {
     core: Arc<OvCore>,
     version: String,
@@ -303,7 +300,6 @@ pub struct OpenVinoBackend {
 }
 
 impl OpenVinoBackend {
-    /// Returns `None` when `openvino_c.dll` cannot be loaded or initialized.
     pub fn try_create() -> Option<Self> {
         let dll = find_native_dll("openvino_c.dll")?;
         let api = match OvApi::load(&dll) {
@@ -341,7 +337,6 @@ impl OpenVinoBackend {
             api: api.clone(),
         });
 
-        // 0.4.6 M4-D: ensure OpenVINO IR weights mmap is explicitly enabled on core.
         if let Some(set_prop) = api.ov_core_set_property
             && let (Ok(k), Ok(v)) = (CString::new("ENABLE_MMAP"), CString::new("YES"))
         {
@@ -449,9 +444,6 @@ impl OpenVinoBackend {
         set
     }
 
-    /// Sidecar `.bin` weights path for an OpenVINO IR `.xml` graph when present; `None` for
-    /// `.onnx` graphs (which OpenVINO reads directly through `ov_core_read_model_unicode` with a
-    /// null weights pointer). Pure apart from checking whether the `.bin` exists.
     pub fn weights_path_for(model_path: &Path) -> Option<std::path::PathBuf> {
         if model_path
             .extension()
@@ -465,14 +457,10 @@ impl OpenVinoBackend {
         }
     }
 
-    /// Background-friendly compile properties per device (research.md 2.3), for this PC's CPU.
     pub fn properties_for(kind: DeviceKind, cache_dir: Option<&Path>) -> Vec<(&'static str, String)> {
         Self::properties_for_cpu(kind, cache_dir, CpuTopology::current())
     }
 
-    /// [`Self::properties_for`] for a given CPU topology. The CPU device gets
-    /// [`CpuTopology::session_threads`] threads; `SCHEDULING_CORE_TYPE` `ECORE_ONLY` only on a
-    /// hybrid CPU (AMD and older Intel CPUs have no efficiency cores); never pinned. Pure.
     pub fn properties_for_cpu(
         kind: DeviceKind,
         cache_dir: Option<&Path>,
@@ -492,7 +480,6 @@ impl OpenVinoBackend {
                 p.push(("GPU_QUEUE_THROTTLE", "LOW".to_string()));
                 p.push(("GPU_QUEUE_PRIORITY", "LOW".to_string()));
                 p.push(("MODEL_PRIORITY", "LOW".to_string()));
-                // EmbeddingGemma 2: float16 gives NaN (model card).
                 p.push(("INFERENCE_PRECISION_HINT", "f32".to_string()));
             }
             DeviceKind::Cpu => {
@@ -586,8 +573,6 @@ impl IInferenceBackend for OpenVinoBackend {
         )
         .map_err(|e| WorkerError::DeviceFailed(format!("{} {e}", device.label())))?;
 
-        // `_model_guard` frees `ov_model` (`ov_model_free`) on scope exit right after compile
-        // (and on any early error return), so the uncompiled IR does not stay resident.
         let _model_guard = ModelGuard {
             ptr: model_ptr,
             api: api.clone(),
@@ -626,7 +611,6 @@ impl IInferenceBackend for OpenVinoBackend {
         let outputs = model_ports(api, model_ptr, false)
             .map_err(|e| WorkerError::DeviceFailed(format!("{} {e}", device.label())))?;
 
-        // NPU needs static inputs and outputs; inner nodes may still look dynamic after reshape.
         if device.kind == DeviceKind::Npu
             && inputs
                 .iter()
@@ -643,13 +627,10 @@ impl IInferenceBackend for OpenVinoBackend {
             let _ = fs::create_dir_all(cd);
         }
 
-        // Drop `CACHE_DIR` when exporting our own blob so compiled blobs are not stored twice.
         let props_cache = if use_own_blob { None } else { cache_dir };
         let supported = self.supported_props(&device.id);
         let props: Vec<(CString, CString)> = Self::properties_for(device.kind, props_cache)
             .into_iter()
-            // CACHE_DIR is a core property: the CPU plugin does not list it but the core still
-            // caches with it (checked with OpenVINO 2026.4: CPU compile 222 ms -> 69 ms).
             .filter(|(k, _)| supported.is_empty() || *k == "CACHE_DIR" || supported.contains(*k))
             .filter_map(|(k, v)| Some((CString::new(k).ok()?, CString::new(v).ok()?)))
             .collect();
@@ -1295,11 +1276,6 @@ fn wide_null(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
-/// Sweep 8 S5-8 (recheck): `from_raw_parts` with a null pointer is undefined behaviour even for
-/// length 0, and OpenVINO hands back null dims for rank 0 (and may for empty data).
-///
-/// # Safety
-/// When `p` is non-null it must point to `n` readable `T`s that outlive the slice.
 unsafe fn ov_slice<'a, T>(p: *const T, n: usize) -> &'a [T] {
     if p.is_null() || n == 0 {
         &[]
@@ -1308,10 +1284,6 @@ unsafe fn ov_slice<'a, T>(p: *const T, n: usize) -> &'a [T] {
     }
 }
 
-/// Mutable form of [`ov_slice`]: an empty slice for a null pointer or length 0.
-///
-/// # Safety
-/// When `p` is non-null it must point to `n` writable `T`s, unaliased for the slice's life.
 unsafe fn ov_slice_mut<'a, T>(p: *mut T, n: usize) -> &'a mut [T] {
     if p.is_null() || n == 0 {
         &mut []

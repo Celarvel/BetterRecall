@@ -7,19 +7,13 @@ use zeroize::Zeroize;
 
 use crate::capture::av1::Av1;
 
-/// Minimal AVIF container writer wrapping an encoded AV1 temporal unit.
 pub struct AvifWriter;
 
 impl AvifWriter {
-    /// Colour signalling of the YUV the encoder received: BT.709 primaries and matrix,
-    /// sRGB transfer, limited range.
     pub const PRIMARIES_709: u16 = 1;
     pub const TRANSFER_SRGB: u16 = 13;
     pub const MATRIX_709: u16 = 1;
 
-    /// Wraps an encoded AV1 temporal unit (Section 5 OBUs with size fields).
-    /// Returns `None` when the unit has no sequence header or no frame, or `width`/`height`
-    /// exceed the coded size.
     pub fn write(temporal_unit: &[u8], width: i32, height: i32) -> Option<Vec<u8>> {
         let obus = Av1::split(temporal_unit).ok()?;
         let mut seq: Option<&[u8]> = None;
@@ -34,7 +28,7 @@ impl AvifWriter {
                 seq = Some(bytes);
             }
             if matches!(o.obu_type, 3 | 4 | 6) {
-                frame = true; // frame header, tile group, frame
+                frame = true;
             }
             item.extend_from_slice(bytes);
         }
@@ -67,7 +61,7 @@ impl AvifWriter {
                     &u16_be(Self::PRIMARIES_709),
                     &u16_be(Self::TRANSFER_SRGB),
                     &u16_be(Self::MATRIX_709),
-                    &[0x00], // full_range 0
+                    &[0x00],
                 ],
             ),
         ];
@@ -93,10 +87,10 @@ impl AvifWriter {
         assoc.push(1);
         assoc.push(props.len() as u8);
         for i in 1..=props.len() {
-            assoc.push(if i == 2 { 0x80 | (i as u8) } else { i as u8 }); // av1C essential
+            assoc.push(if i == 2 { 0x80 | (i as u8) } else { i as u8 });
         }
         if crop && let Some(last) = assoc.last_mut() {
-            *last |= 0x80; // clap essential (transformative)
+            *last |= 0x80;
         }
         let ipma = full_box(b"ipma", 0, 0, &[&u32_be(1), &assoc]);
         let ipco_body: Vec<u8> = props.into_iter().flatten().collect();

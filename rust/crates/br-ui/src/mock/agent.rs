@@ -23,17 +23,11 @@ pub struct MockOptions {
     pub seed: i32,
     pub password_unlock: bool,
     pub storage_paused: bool,
-    /// `--mock-key-state`: at-risk | dpapi | keylost | wrong-account | recovery-set.
     pub key_state: Option<String>,
-    /// `--mock-os-integrity`: on (switch on, sample findings) | clean (switch on, nothing found).
     pub os_integrity: Option<String>,
-    /// `ui.onboarded` override (`--mock-onboarding new` -> an older version, so "What's new" shows).
     pub onboarded: Option<String>,
-    /// `--mock-edition lite|full` (plan 0.4.2 item 9 screenshots).
     pub edition: Option<String>,
-    /// `--mock-ocr failing|no-models|ner` (0.4.3 Retry on the text recognition banners).
     pub ocr: Option<String>,
-    /// `--mock-reindex`: starts with an "Update older captures" offer (0.4.5).
     pub reindex: bool,
     pub index_queue: bool,
 }
@@ -59,13 +53,9 @@ impl Default for MockOptions {
     }
 }
 
-/// Sample recovery code the mock shows once (`--mock-key-state`).
 pub const MOCK_RECOVERY_CODE: &str = "K7QX2-MZ4PA-9TRWE-HB3NC-YD6FV-LS8GJ";
 const MOCK_WRONG_ACCOUNT: &str = "This BetterRecall data belongs to another Windows account.";
 
-/// Exact port of .NET `System.Random(int seed)` (`Net5CompatSeedImpl`, Knuth subtractive
-/// generator) so `MockAgent::with_now` generates the exact same capture stream, replay sizes,
-/// and audit entries as `src/BetterRecall.UI/Logic/Mock/MockAgent.cs`.
 struct DotNetRandom {
     inext: usize,
     inextp: usize,
@@ -145,7 +135,6 @@ impl DotNetRandom {
     }
 
     fn next_range(&mut self, max_exclusive: usize) -> usize {
-        // Always consume one sample (matching .NET `Random.Next(1)` which still advances state).
         (self.sample() * max_exclusive as f64) as usize
     }
 
@@ -199,10 +188,7 @@ struct MockState {
     osi_clean: bool,
     osi_ran: bool,
     osi_ignored: HashSet<(String, String)>,
-    /// `--mock-ocr`: failing (cleared by Retry) | no-models (OCR model missing, Retry cannot
-    /// help until it is downloaded) | ner (name detector missing).
     ocr_state: Option<String>,
-    /// 0.4.5: mock reindex offer/progress state.
     reindex: Option<ReindexStatus>,
     reindex_ocr_target: i64,
     reindex_started_at: Option<Instant>,
@@ -317,7 +303,6 @@ fn stable_hash(s: &str) -> u32 {
     h & 0x7FFF_FFFF
 }
 
-/// Standard FIPS 180-4 SHA-256 returning lowercase hex (matches .NET `SHA256.HashData`).
 fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -441,9 +426,6 @@ impl MockAgent {
         (st.presence_calls, st.apply_calls)
     }
 
-    /// Creates a `MockAgent` using real system time (`Utc::now()`), matching WinUI's
-    /// `MockAgent(TimeProvider.System)`. Use [`MockAgent::with_now`] (or `--mock-now <ISO 8601>`)
-    /// to pin the clock in tests.
     pub fn new(options: MockOptions) -> Self {
         Self::with_now(options, Utc::now())
     }
@@ -464,7 +446,6 @@ impl MockAgent {
         if let Some(ref e) = options.edition {
             settings.inference.edition = e.clone();
         }
-        // A consented mock install has finished onboarding for this build (no "What's new").
         settings.ui.onboarded = options.onboarded.clone().unwrap_or_else(|| {
             if options.first_run {
                 String::new()
@@ -472,9 +453,7 @@ impl MockAgent {
                 env!("CARGO_PKG_VERSION").to_string()
             }
         });
-        // The donation prompt showed with the last onboarding (so a mock start shows none).
         settings.ui.donate_shown = settings.ui.onboarded.clone();
-        // Matches MockAgent.cs line 83: demo shows cloud describe on
         settings.ai.enabled = !settings.ui.onboarded.is_empty();
 
         let locked = options.start_locked;
@@ -667,7 +646,6 @@ impl MockAgent {
             });
         }
 
-        // Seed sample chat ("mc_sample_tokyo")
         let sample_id = "mc_sample_tokyo".to_string();
         let sample_sources: Vec<ChatSource> = rows
             .iter()
@@ -731,8 +709,6 @@ impl MockAgent {
                 pause_reason,
                 paused_until: None,
                 pending: 3,
-                // `--mock-password` reproduces a PC where Windows Hello is unavailable and an
-                // unlock password is set (sweep finding S8-6).
                 hello_available: !options.password_unlock,
                 password_set: true,
                 password_failures: 0,
@@ -785,7 +761,6 @@ impl MockAgent {
             }),
         }
     }
-    /// Effective concrete image token budget (`70`/`140`/`280`), resolving `0` (Automatic) against the mock bench.
     #[allow(dead_code)]
     pub fn resolved_image_tokens(&self) -> i32 {
         let st = self.state.lock().unwrap();
@@ -939,8 +914,6 @@ fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
     ((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
 
-/// Generate the exact fallback window thumbnail from `MockAgent.cs: RenderFallback`
-/// as BGRA8 pixels (`width * height * 4`) suitable for `gpui::RenderImage`.
 pub fn render_fallback_bgra(id: &str, app: &str, w: u32, h: u32) -> Vec<u8> {
     let hash = stable_hash(app);
     let hue = f64::from(hash & 0xFFFF) / 65535.0;
@@ -963,7 +936,6 @@ pub fn render_fallback_bgra(id: &str, app: &str, w: u32, h: u32) -> Vec<u8> {
             } else {
                 let rel_y = y - bar - margin;
                 let stride = line_h * 2;
-                // Match C# truncating `/` and `%` in MockAgent.cs: RenderFallback lines 889-891.
                 let row = rel_y / stride;
                 if row < 0 || (rel_y % stride) >= line_h {
                     (250, 250, 250)
@@ -979,7 +951,6 @@ pub fn render_fallback_bgra(id: &str, app: &str, w: u32, h: u32) -> Vec<u8> {
                 }
             };
             let idx = ((y as u32 * w + x as u32) * 4) as usize;
-            // GPUI RenderImage expects BGRA8 on Windows
             out[idx] = b;
             out[idx + 1] = g;
             out[idx + 2] = r;
@@ -1155,7 +1126,6 @@ impl AgentApi for MockAgent {
         {
             st.apply_calls += 1;
         }
-        // Server-side validation matching MockAgent.cs / Core:
         if next.security.unlock_method == "password" && !st.password_set {
             return Err(AgentError::server(
                 "No unlock password is set. Set one in Settings > Security first.",
@@ -1451,7 +1421,6 @@ impl AgentApi for MockAgent {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<Vec<br_contracts::PauseSpan>, AgentError> {
-        // Demo: an MCP client paused capture for 30 minutes at 14:05 today.
         let st = self.state.lock().unwrap();
         let day = st.now().with_timezone(&Local).date_naive();
         let start = Local
@@ -2202,7 +2171,6 @@ impl AgentApi for MockAgent {
         if q.is_empty() {
             return Err(AgentError::server("Question is empty."));
         }
-        // Pick up to 2 matching screen captures as sources.
         let q_lower = q.to_lowercase();
         let tokens: Vec<&str> = q_lower.split_whitespace().collect();
         let mut matched: Vec<ChatSource> = st
@@ -2627,7 +2595,6 @@ impl AgentApi for MockAgent {
                 st.models_downloaded.insert("ocr".to_string());
                 st.models_downloaded.insert("whisper".to_string());
             }
-            // Lite: OCR only in the mock list; the Full models go (plan 0.4.2 item 9).
             "lite" => {
                 st.models_downloaded.insert("ocr".to_string());
                 st.models_downloaded.remove("whisper");
@@ -2778,8 +2745,6 @@ fn build_update_status(st: &MockState) -> UpdateStatus {
         latest_signed_by: Some("Jane Doe (@jdoe)".to_string()),
     }
 }
-
-// ---------------- MockBench (ported from MockBench.cs) ----------------
 
 const ARC: &str = "Intel(R) Arc(TM) Graphics";
 const RX: &str = "AMD Radeon RX 6600";
@@ -3040,7 +3005,6 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
         .find(|e| e.adapter == ARC && e.codec == "av1" && e.layout == "composited" && e.width == 6400 && e.fps == 60)
         .unwrap();
 
-    // Matches MockBench.cs Build(): omit inference.imageTokens when Automatic (0)
     let interval = f64::from(settings.capture.interval_ms.max(200));
     let kps = 3.0 * 0.3 / (interval / 1000.0);
     if settings.inference.image_tokens != 0 {
@@ -3157,11 +3121,6 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
     }
 }
 
-/// Resolve the active unlock mode (`UnlockPanel` and `DangerZone` Purge All, including sweep S8-6):
-/// - `Passphrase` when `security.keyProtection == "passphrase"` or `status.unlock_needs == "passphrase"`.
-/// - `Password` when `security.unlockMethod == "password"`, `status.unlock_needs == "password"`,
-///   OR Windows Hello is unavailable while an unlock password is set (S8-6).
-/// - `Hello` otherwise.
 pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
     if agent.password_fallback() {
         return EffectiveUnlockMode::Password;
@@ -3208,7 +3167,6 @@ pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
     EffectiveUnlockMode::Hello
 }
 
-/// The 22 OS Integrity checks (id, title, severity) for the mock report.
 const MOCK_OSI_CHECKS: [(&str, &str, &str); 22] = [
     ("accessibility-binary", "Accessibility binary integrity", "critical"),
     ("ifeo-debugger", "Image File Execution Options debugger", "critical"),
@@ -3234,7 +3192,6 @@ const MOCK_OSI_CHECKS: [(&str, &str, &str); 22] = [
     ("hosts-redirect", "Hosts file redirects", "warning"),
 ];
 
-/// (check, severity, title, detail, manual steps).
 type MockOsiSample = (
     &'static str,
     &'static str,
@@ -3243,8 +3200,6 @@ type MockOsiSample = (
     &'static str,
 );
 
-/// Warning codes of `--mock-ocr`, as the agent reports them. A missing OCR model only keeps
-/// the replay warning while the model is still missing (a download clears it, as in the agent).
 fn mock_ocr_warnings(st: &MockState) -> Vec<String> {
     let codes: &[&str] = match st.ocr_state.as_deref() {
         Some("failing") => &["ocr-failing-dropping", "replay-text-unchecked"],
@@ -3383,7 +3338,6 @@ mod tests {
         );
         agent.unlock(None).unwrap();
         assert!(agent.set_bool_setting("mcp.bypassPermissions", true).unwrap().mcp.bypass_permissions);
-        // Turning it off needs nothing.
         assert!(!agent.set_bool_setting("ai.bypassPermissions", false).unwrap().ai.bypass_permissions);
 
         let s = agent.set_bool_setting("mcp.tools.get_images", true).unwrap();
@@ -3429,13 +3383,11 @@ mod tests {
         let scope = PurgeScope::App(app);
         let n = agent.purge_preview(scope.clone()).unwrap().rows.unwrap();
         assert!(n > 1);
-        // Confirmed fewer rows than match now: nothing is deleted, the new count comes back.
         match purge_confirm_fresh(&agent, scope.clone(), n - 1) {
             FreshPurge::More(rows) => assert_eq!(rows, n),
             other => panic!("expected More, got {other:?}"),
         }
         assert_eq!(agent.purge_preview(scope.clone()).unwrap().rows, Some(n));
-        // Confirmed the full count: purged with the token of the fresh preview.
         match purge_confirm_fresh(&agent, scope.clone(), n) {
             FreshPurge::Done(Ok(purged)) => assert_eq!(purged, n),
             other => panic!("expected Done(Ok), got {other:?}"),
@@ -3590,7 +3542,6 @@ mod tests {
         assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Text));
         assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Visual));
         assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Audio));
-        // Preview shows at most 3 items per section before Show all
         for g in &groups {
             assert!(g.visible().len() <= ResultGroup::PREVIEW);
         }
@@ -3599,7 +3550,6 @@ mod tests {
         assert_eq!(groups[0].visible().len(), first_total);
         assert!(!groups[0].has_more());
 
-        // History add / delete / clear
         assert_eq!(agent.history().unwrap().len(), 4);
         agent.history_add("invoice").unwrap();
         assert_eq!(agent.history().unwrap()[0].q, "invoice");
@@ -3608,7 +3558,6 @@ mod tests {
         agent.history_clear().unwrap();
         assert!(agent.history().unwrap().is_empty());
 
-        // Describe preview + send (one-shot token)
         let first_screen = resp
             .results
             .iter()
@@ -3620,12 +3569,10 @@ mod tests {
         assert!(desc.text.contains("(Mock description)"));
         assert!(agent.describe_send(&prev.token).is_err());
 
-        // A4: a cancelled preview drops its ticket; Send with it fails afterwards.
         let cancelled = agent.describe_preview(&first_screen.id).unwrap();
         agent.describe_cancel(&cancelled.token);
         assert!(agent.describe_send(&cancelled.token).is_err());
 
-        // Purge preview + confirm single item
         let purge = agent
             .purge_preview(PurgeScope::Id(first_screen.id.clone()))
             .unwrap();
@@ -3645,8 +3592,6 @@ mod tests {
         assert!(pw.set);
         assert_eq!(effective_unlock_mode(&agent), EffectiveUnlockMode::Password);
 
-        // Even if unlock_method is flipped back to "hello", Hello is unavailable while a password
-        // is set, so S8-6 still resolves Password mode and never falls back to a broken Hello flow.
         agent
             .set_string_setting("security.unlockMethod", "hello".to_string())
             .unwrap();
@@ -3662,11 +3607,9 @@ mod tests {
     fn dotnet_random_sha256_and_reference_data_match_winui() {
         use chrono::{NaiveDate, TimeZone as _};
 
-        // Matches MockAgent.cs SHA256.HashData(BitConverter.GetBytes(i))
         assert!(sha256_hex(&4i32.to_le_bytes()).starts_with("fb5e512425fc9449"));
         assert!(sha256_hex(&12i32.to_le_bytes()).starts_with("42f4aeb81c1ef81f"));
 
-        // With an explicit `--mock-now` clock (2026-11-28 20:20:25 local), matches WinUI ref data.
         let ref_naive = NaiveDate::from_ymd_opt(2026, 11, 28)
             .unwrap()
             .and_hms_opt(20, 20, 25)
@@ -3709,13 +3652,10 @@ mod tests {
     fn mock_accepts_automatic_image_tokens_and_resolves_from_bench() {
         let agent = MockAgent::new(MockOptions::default());
         assert_eq!(agent.settings().inference.image_tokens, 0);
-        // Default mock bench has NPU 280 tokens at 771.9 ms -> duty 34.7% <= 50% -> 280.
         assert_eq!(agent.resolved_image_tokens(), 280);
-        // Automatic emits no inference.imageTokens recommendation.
         let bench = agent.bench_last().unwrap().unwrap();
         assert!(!bench.recommendations.iter().any(|r| r.key == "inference.imageTokens"));
 
-        // Switching device to CPU resolves Automatic against CPU rows (only 70 fits under 50%).
         let mut s = agent.settings();
         s.inference.device = "cpu".to_string();
         s.inference.image_tokens = 0;
@@ -3723,7 +3663,6 @@ mod tests {
         assert_eq!(saved.inference.image_tokens, 0);
         assert_eq!(agent.resolved_image_tokens(), 70);
 
-        // Invalid token budget is rejected.
         let mut bad = agent.settings();
         bad.inference.image_tokens = 35;
         assert!(agent.apply_settings(bad).is_err());

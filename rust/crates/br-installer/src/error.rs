@@ -4,7 +4,6 @@
 use std::io;
 use std::path::PathBuf;
 
-/// Exit codes returned by `BetterRecall-Setup.exe`.
 pub mod exit_code {
     pub const OK: i32 = 0;
     pub const OTHER: i32 = 1;
@@ -17,11 +16,9 @@ pub mod exit_code {
     pub const CANCELLED: i32 = 8;
     pub const MODELS: i32 = 9;
     pub const INTEGRITY: i32 = 10;
-    /// Windows build too old for any edition, or `/edition=full` on a Lite-only build.
     pub const UNSUPPORTED_WINDOWS: i32 = 11;
 }
 
-/// Installer error with one variant per CLI exit code plus `Io`.
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
     #[error("{0}")]

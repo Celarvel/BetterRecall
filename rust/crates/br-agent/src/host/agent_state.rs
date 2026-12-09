@@ -17,40 +17,26 @@ struct GateState {
     until: Option<DateTime<Utc>>,
     until_mono: i64,
     user_locked: bool,
-    /// 0.4.3: the UI side of the gate (see [`ReadGate::presence`]).
     ui_open: bool,
     ui_until_mono: i64,
     ui_in_front: bool,
-    /// When the UI side last opened (monotonic ms), for [`UNLOCK_GRACE_MS`].
     ui_opened_mono: i64,
-    /// Long UI requests running (sweep 12 Ac1); a background report waits for them.
     ui_holds: u32,
     ui_background_pending: bool,
 }
 
-/// Sweep 12: the unlock prompt (Windows Hello) takes the front, so br-ui reports "background"
-/// during it and focus comes back only after the prompt closes. An instant background relock
-/// waits this long after an unlock; coming back in front within it keeps the UI open.
 pub const UNLOCK_GRACE_MS: i64 = 10_000;
 
-/// How long the UI stays unlocked (0.4.3, `security.foregroundRelockMin` /
-/// `security.backgroundRelockMin`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiRelock {
-    /// Idle minutes while a BetterRecall window is in front.
     pub foreground_min: i32,
-    /// Minutes after no BetterRecall window is in front; 0 relocks at once.
     pub background_min: i32,
 }
 
-/// What br-ui reports about its windows (`presence` verb, 0.4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiPresence {
-    /// A BetterRecall window came to the front.
     Foreground,
-    /// No BetterRecall window is in front any more.
     Background,
-    /// Mouse or key input in a BetterRecall window (sent at most every 30 s).
     Activity,
 }
 
@@ -65,10 +51,6 @@ impl UiPresence {
     }
 }
 
-/// Windows Hello / password read gate, closed on lock or session lock. Two windows open at an
-/// unlock (0.4.3): pipes (MCP, CLI) read for `security.unlockTimeoutMin`; the UI stays open while
-/// it is in use in front (idle timer) and for a short time in the background, as br-ui reports.
-/// Timeouts run on a monotonic clock (counts sleep, ignores wall-clock steps).
 pub struct ReadGate {
     now: WallClock,
     mono_ms: MonoClock,
@@ -111,12 +93,9 @@ impl ReadGate {
     }
 
     fn ui_live(&self, st: &GateState) -> bool {
-        // Sweep 13 N7: work the user started (an export, a chat answer) keeps the UI open past
-        // the idle deadline while it runs; `release_ui` starts the idle time again.
         st.ui_open && !st.user_locked && (st.ui_holds > 0 || (self.mono_ms)() < st.ui_until_mono)
     }
 
-    /// The UI side of the gate (Ui pipe, status `locked`).
     pub fn is_ui_open(&self, require_unlock: bool) -> bool {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.user_locked {
@@ -125,8 +104,6 @@ impl ReadGate {
         !require_unlock || self.ui_live(&st)
     }
 
-    /// br-ui's windows came to the front, left it, or saw input. Moves only the UI deadline and
-    /// never reopens a closed gate. Background with `background_min` 0 closes the UI side at once.
     pub fn presence(&self, p: UiPresence, relock: UiRelock) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let live = self.ui_live(&st);
@@ -142,7 +119,6 @@ impl ReadGate {
             UiPresence::Background => {
                 st.ui_in_front = false;
                 if live && st.ui_holds > 0 {
-                    // An export or chat answer the user started is still running.
                     st.ui_background_pending = true;
                 } else if live {
                     st.ui_until_mono = now + minutes_ms(relock.background_min.max(0));
@@ -159,19 +135,15 @@ impl ReadGate {
         }
     }
 
-    /// Lock, Panic or session lock and no unlock since.
     pub fn is_user_locked(&self) -> bool {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).user_locked
     }
 
-    /// A long UI request started (sweep 12 Ac1).
     pub fn hold_ui(&self) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.ui_holds += 1;
     }
 
-    /// A long UI request ended. When it was the last one and the UI went to the background
-    /// meanwhile, the background rule applies now. Returns true when the UI side closed.
     pub fn release_ui(&self, relock: UiRelock) -> bool {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.ui_holds = st.ui_holds.saturating_sub(1);
@@ -181,7 +153,6 @@ impl ReadGate {
         let now = (self.mono_ms)();
         let background = std::mem::take(&mut st.ui_background_pending) && !st.ui_in_front;
         if !background {
-            // Sweep 13 N7: the idle deadline passed while the work ran; the idle time starts now.
             if st.ui_open && !st.user_locked && now >= st.ui_until_mono {
                 st.ui_until_mono = now + minutes_ms(relock.foreground_min.max(1));
             }
@@ -198,7 +169,6 @@ impl ReadGate {
         false
     }
 
-    /// Pipes (MCP, CLI): open for `security.unlockTimeoutMin` after an unlock.
     pub fn is_open(&self, require_unlock: bool) -> bool {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.user_locked {
@@ -222,8 +192,6 @@ impl ReadGate {
         }
     }
 
-    /// User pressed Lock (button, hotkey, tray, lock verb): closed until the next unlock,
-    /// whatever `security.requireUnlock` says (D4).
     pub fn lock_by_user(&self) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.until = None;
@@ -231,15 +199,11 @@ impl ReadGate {
         st.user_locked = true;
     }
 
-    /// Unlock with `security.requireUnlock` off: lift the user lock.
     pub fn release_user_lock(&self) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.user_locked = false;
     }
 
-    /// Unlock: opens the pipe window for `timeout_min` and the UI side on its foreground idle
-    /// timer (an unlock is done in front; the Hello prompt may hold the front meanwhile, and br-ui
-    /// reports where it really is right after).
     pub fn open(&self, timeout_min: i32, relock: UiRelock) -> DateTime<Utc> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let span = Duration::minutes(timeout_min.max(1) as i64);
@@ -275,7 +239,6 @@ struct PauseState {
     expired: Vec<String>,
 }
 
-/// Capture pause reasons with priority ordering and monotonic deadlines (`PauseController`).
 pub struct PauseController {
     now: WallClock,
     mono_ms: MonoClock,

@@ -28,8 +28,6 @@ use common::{
 };
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
-// ---- ProtocolTests ----
-
 #[test]
 fn server_pid_is_this_process() {
     let name = PipeNames::new_worker();
@@ -327,7 +325,6 @@ fn nsfw_check_op_and_legacy_fields() {
     assert!(ok.ok, "{:?}", ok.error);
     assert!(payload.is_empty());
 
-    // Old agent sending nsfwGrid/nsfwDetector still deserializes cleanly.
     let legacy: WorkerRequest = serde_json::from_str(
         r#"{"id":5,"op":"embed_image","format":"png","nsfw":0.8,"nsfwGrid":2,"nsfwDetector":0.4}"#,
     )
@@ -335,7 +332,6 @@ fn nsfw_check_op_and_legacy_fields() {
     assert_eq!(5, legacy.id);
     assert_eq!(Some(0.8), legacy.nsfw);
 
-    // Missing image payload fails as bad request.
     assert_bad(
         &mut h,
         WorkerRequest {
@@ -434,7 +430,6 @@ fn transcribe_speech_silence_and_errors() {
     bad.language = Some("english".into());
     assert_bad(&mut h, bad, &pcm);
 
-    // Unknown 2-letter code is a bad_request, not a device failure (Sweep2G).
     let mut bad = speech.clone();
     bad.source = Some("mic".into());
     bad.language = Some("xx".into());
@@ -458,7 +453,6 @@ fn bench_and_shutdown() {
     );
     assert!(b.ok);
     assert_eq!("CPU", b.bench.expect("bench").chosen);
-    // 0.4.5: the fake engine has no CPU thread benchmark; the op still answers.
     let (t, _) = h.call(
         WorkerRequest {
             op: "benchThreads".into(),
@@ -702,8 +696,6 @@ fn engine_exceptions_map_to_wire_errors() {
 }
 
 
-// ---- Sweep2GTests (W1 subset) ----
-
 #[test]
 fn idle_timer_firing_mid_frame_finishes_the_frame() {
     use br_worker::protocol::worker_loop::{FrameRead, PipeIo};
@@ -715,7 +707,7 @@ fn idle_timer_firing_mid_frame_finishes_the_frame() {
         Duration::from_millis(200),
         WorkerLoop::KEEPALIVE_EVERY,
         WorkerLoop::KEEPALIVE_MAX,
-        true, // 0-byte buffer like the agent's pipe
+        true,
     );
     let header = serde_json::to_vec(&WorkerRequest {
         id: 5,
@@ -741,8 +733,6 @@ fn idle_timer_firing_mid_frame_finishes_the_frame() {
     assert_eq!(LoopExit::Idle, h.join_loop());
 }
 
-
-// ---- Sweep3ITests (W1 subset) ----
 
 struct OcrStubEngine {
     lines: Mutex<Box<dyn Fn() -> Vec<OcrLine> + Send + Sync>>,
@@ -914,8 +904,6 @@ fn c17_overflow_reaches_the_agent_as_device_failed() {
     assert!(!h.loop_thread.as_ref().unwrap().is_finished());
 }
 
-// ---- Sweep3KKeepaliveTests ----
-
 struct SlowEngine {
     delay_ms: u64,
 }
@@ -1040,8 +1028,6 @@ fn keepalives_stop_after_their_cap() {
     }
 }
 
-// ---- Sweep3LWorkerTests ----
-
 #[test]
 fn missing_model_failure_is_logged_once_per_op_and_model() {
     let dir = ScopedDir::new("s3l");
@@ -1060,8 +1046,6 @@ fn missing_model_failure_is_logged_once_per_op_and_model() {
         RequestHandler::new(&FakeEngine, move || s2.clone()).should_log_failure("ocr", &missing)
     );
 }
-
-// ---- Sweep4WWorkerTests (W1 subset) ----
 
 #[test]
 fn embed_and_bench_replies_name_the_embedder() {
@@ -1162,8 +1146,6 @@ fn hello_without_an_embedder_has_an_empty_revision_and_names_nothing() {
 }
 
 
-// ---- Worker process exit-code tests (Proposal 9: CARGO_BIN_EXE_br-worker) ----
-
 fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> std::process::ExitStatus {
     let deadline = Instant::now() + timeout;
     loop {
@@ -1246,7 +1228,6 @@ fn worker_exe_rejects_non_agent_pipe_server_and_bad_pipe_name() {
     let home = dir.path().join("home");
     let _ = test_settings(&home, |x| x.inference.fake = true);
 
-    // 1. A pipe server that is not BetterRecall.Agent.exe -> exit 4.
     let pipe = PipeNames::new_worker();
     let (server_raw, ev) = create_overlapped_pipe_server(&pipe, 65_536, 65_536);
     let mut child = Command::new(exe)
@@ -1263,7 +1244,6 @@ fn worker_exe_rejects_non_agent_pipe_server_and_bad_pipe_name() {
     }
     assert_eq!(Some(4), status.code(), "non-agent pipe server must exit 4");
 
-    // 2. A pipe name outside the BetterRecall worker prefix -> exit 2.
     let mut bad = Command::new(exe)
         .args([
             "--pipe",
@@ -1280,8 +1260,6 @@ fn worker_exe_rejects_non_agent_pipe_server_and_bad_pipe_name() {
     assert_eq!(Some(2), bad_status.code(), "bad pipe name must exit 2");
 }
 
-/// Waits for the worker to connect to `server`, failing (and killing the worker) if it exits
-/// first or does not connect within `limit`, instead of blocking forever.
 fn connect_or_fail(server: HANDLE, ev: HANDLE, child: &mut std::process::Child, limit: Duration) {
     use windows::Win32::Foundation::WAIT_OBJECT_0;
     use windows::Win32::System::Threading::WaitForSingleObject;
@@ -1300,8 +1278,6 @@ fn connect_or_fail(server: HANDLE, ev: HANDLE, child: &mut std::process::Child, 
         }
     }
 }
-
-// ---- 0.4.6 P5: the scores behind an NSFW drop go back to the agent ----
 
 struct NsfwDropEngine;
 
@@ -1401,8 +1377,6 @@ fn nsfw_drop_reply_carries_the_filter_scores() {
     assert_eq!(None, ok.nsfw_scores);
 }
 
-// ---- 0.4.4: a worker still loading models after hello stays up ----
-
 struct LoadingEngine {
     loading: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -1454,7 +1428,6 @@ fn loading_worker_sends_keepalives_instead_of_exiting_idle() {
         WorkerLoop::KEEPALIVE_MAX,
         false,
     );
-    // No request at all: while the engine loads, idle periods send keepalives and the loop stays.
     for _ in 0..3 {
         let FrameRead::Frame(hdr, payload) = h
             .server()
@@ -1469,7 +1442,6 @@ fn loading_worker_sends_keepalives_instead_of_exiting_idle() {
         assert!(payload.is_empty());
     }
     loading.store(false, std::sync::atomic::Ordering::Release);
-    // Loaded: the next idle period ends the loop as before.
     let started = Instant::now();
     loop {
         assert!(started.elapsed() < Duration::from_secs(10), "no idle exit");

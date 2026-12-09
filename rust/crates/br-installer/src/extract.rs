@@ -27,13 +27,10 @@ use crate::payload::{
 };
 use crate::progress::{NoProgress, Progress, Step};
 
-/// Prefix for staging folders created beside `install_dir`.
 pub const STAGING_PREFIX: &str = ".BetterRecall.staging-";
 
-/// Marker file written inside an extracted install folder.
 pub const INSTALL_MARKER: &str = br_contracts::InstallLayout::INSTALL_MARKER;
 
-/// Result of a verified extraction into a staging folder.
 #[derive(Debug, Clone)]
 pub struct Staged {
     pub dir: PathBuf,
@@ -42,7 +39,6 @@ pub struct Staged {
     pub file_count: u64,
 }
 
-/// Parsed contents of `<install_dir>\.install`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallMarker {
     pub version: String,
@@ -50,7 +46,6 @@ pub struct InstallMarker {
     pub file_count: u64,
 }
 
-/// Reads `<install_dir>\.install` if present and well-formed.
 pub fn read_install_marker(install_dir: &Path) -> Option<InstallMarker> {
     let text = fs::read_to_string(install_dir.join(INSTALL_MARKER)).ok()?;
     let mut lines = text.lines();
@@ -114,7 +109,6 @@ pub(crate) fn check_free_space(
     available: u64,
 ) -> Result<(), InstallError> {
     if available < needed {
-        // N3: setup.log line with needed and available bytes and the drive.
         let drive = target_dir
             .components()
             .next()
@@ -131,8 +125,6 @@ pub(crate) fn check_free_space(
     Ok(())
 }
 
-/// Queries available free bytes for the caller on the drive containing `path`
-/// (walking up to the nearest existing ancestor).
 pub fn available_disk_space(path: &Path) -> Result<u64, InstallError> {
     let existing = nearest_existing(path);
     let wide: Vec<u16> = existing.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -154,7 +146,6 @@ pub fn available_disk_space(path: &Path) -> Result<u64, InstallError> {
     Ok(free_available)
 }
 
-/// Verifies the payload, checks free space (with 10% margin), and extracts to a staging folder.
 pub fn extract_to_staging(
     ctx: &Ctx,
     exe: &Path,
@@ -163,7 +154,6 @@ pub fn extract_to_staging(
     extract_to_staging_with_progress(ctx, exe, trailer, available_disk_space, &NoProgress)
 }
 
-/// Same as [`extract_to_staging`], with an injectable free-space source for tests.
 pub fn extract_to_staging_with_space<F>(
     ctx: &Ctx,
     exe: &Path,
@@ -176,7 +166,6 @@ where
     extract_to_staging_with_progress(ctx, exe, trailer, free_space, &NoProgress)
 }
 
-/// Same as [`extract_to_staging_with_space`], with progress reporting and cooperative cancellation.
 pub fn extract_to_staging_with_progress<F>(
     ctx: &Ctx,
     exe: &Path,

@@ -2,11 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! 0.4.4 item 7: "Export logs" bundle.
-//!
-//! A `.tar.gz` with one Markdown file per component: `README.md`, `system.md` (the agent's system,
-//! configuration and capture diagnostics), `ui.md` (the UI's own diagnostics), and `agent.md`,
-//! `worker.md`, `setup.md`, `other.md` holding the log files of the logs folder in fenced blocks.
-//! The logs folder is pruned to 3 days and 50 MiB, so the bundle stays under that too.
 
 use std::fs;
 use std::io::{self, Write};
@@ -15,10 +10,8 @@ use std::path::Path;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 
-/// Most log text taken into one bundle.
 pub const MAX_LOG_BYTES: u64 = 50 * 1024 * 1024;
 
-/// Component a log file belongs to, by name. Pure.
 pub fn component_of(file_name: &str) -> &'static str {
     let n = file_name.to_ascii_lowercase();
     if n.starts_with("agent-") || n.starts_with("core-") {
@@ -39,7 +32,6 @@ const COMPONENTS: [(&str, &str); 4] = [
     ("other", "Other logs"),
 ];
 
-/// A fence longer than any backtick run in `text`, so log lines cannot end the block. Pure.
 fn fence_for(text: &str) -> String {
     let mut longest = 0usize;
     let mut run = 0usize;
@@ -54,7 +46,6 @@ fn fence_for(text: &str) -> String {
     "`".repeat((longest + 1).max(3))
 }
 
-/// One component's Markdown: a title, the file list, then each file in a fenced block. Pure.
 pub fn component_markdown(title: &str, files: &[(String, String)]) -> String {
     let mut md = format!("# {title}\n\n");
     if files.is_empty() {
@@ -77,7 +68,6 @@ pub fn component_markdown(title: &str, files: &[(String, String)]) -> String {
     md
 }
 
-/// A ustar header for a regular file. Pure.
 pub fn tar_header(name: &str, size: u64, mtime: u64) -> [u8; 512] {
     let mut h = [0u8; 512];
     let put = |h: &mut [u8; 512], at: usize, len: usize, s: &[u8]| {
@@ -102,7 +92,6 @@ pub fn tar_header(name: &str, size: u64, mtime: u64) -> [u8; 512] {
     h
 }
 
-/// Writes `entries` as a gzip-compressed tar. Pure apart from `out`.
 pub fn write_tar_gz(entries: &[(String, Vec<u8>)], mtime: u64, out: impl Write) -> io::Result<()> {
     let mut gz = GzEncoder::new(out, Compression::default());
     for (name, data) in entries {
@@ -115,7 +104,6 @@ pub fn write_tar_gz(entries: &[(String, Vec<u8>)], mtime: u64, out: impl Write) 
     gz.finish()?.flush()
 }
 
-/// Log files of `logs_dir`, oldest first, grouped by component, up to [`MAX_LOG_BYTES`].
 pub fn read_logs(logs_dir: &Path) -> Vec<(&'static str, String, String)> {
     let Ok(rd) = fs::read_dir(logs_dir) else {
         return Vec::new();
@@ -137,7 +125,6 @@ pub fn read_logs(logs_dir: &Path) -> Vec<(&'static str, String, String)> {
     files.sort();
     let mut total = 0u64;
     let mut out = Vec::new();
-    // Newest are kept when the cap is reached: walk newest first, then restore the order.
     for (_, name, path) in files.into_iter().rev() {
         let Ok(bytes) = fs::read(&path) else { continue };
         if total + bytes.len() as u64 > MAX_LOG_BYTES {
@@ -150,7 +137,6 @@ pub fn read_logs(logs_dir: &Path) -> Vec<(&'static str, String, String)> {
     out
 }
 
-/// What was written.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogsExportResult {
@@ -158,7 +144,6 @@ pub struct LogsExportResult {
     pub log_files: usize,
 }
 
-/// The bundle's entries (file name, Markdown bytes).
 pub fn bundle_entries(
     logs: &[(&'static str, String, String)],
     system_text: &str,
@@ -199,7 +184,6 @@ pub fn bundle_entries(
     entries
 }
 
-/// Writes the bundle to `dest` (through a `.part` file renamed at the end).
 pub fn write_bundle(
     logs_dir: &Path,
     dest: &Path,
@@ -235,7 +219,6 @@ pub fn write_bundle(
     })
 }
 
-/// A destination the agent writes: absolute, `.tar.gz`, no wildcard or quote characters. Pure.
 pub fn valid_dest(path: &str) -> bool {
     let p = path.trim();
     let lower = p.to_ascii_lowercase();

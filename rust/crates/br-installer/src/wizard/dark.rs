@@ -2,13 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 //! Dark Setup (plan 0.4.4 item 5): when Windows apps use dark mode (Settings > Personalization >
-//! Colors), the wizard is dark too. It follows the system when Setup starts; there is no switch.
-//! High contrast keeps the system colours.
-//!
-//! Pages answer `WM_CTLCOLOR*` with the dark brush, push buttons and scroll bars take the
-//! system's `DarkMode_Explorer` theme, and check boxes and radio buttons are drawn here (their
-//! themed text stays black otherwise). The Aero Wizard frame paints its header and button bar
-//! itself; [`frame_proc`] darkens what it painted.
+//! Colors), the wizard is dark too.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -44,28 +38,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCSTR, PCWSTR, w};
 
-/// Window background (WinUI dark `SolidBackgroundFillColorBase`).
 pub const BG: COLORREF = rgb(0x20, 0x20, 0x20);
-/// Main text.
 pub const TEXT: COLORREF = rgb(0xff, 0xff, 0xff);
-/// Disabled text.
 pub const TEXT_DISABLED: COLORREF = rgb(0x78, 0x78, 0x78);
-/// Progress bar fill.
 const ACCENT: COLORREF = rgb(0x4c, 0xc2, 0xff);
-/// Progress bar track (sweep 13 Part C: the bar had no visible track on [`BG`]).
 const TRACK: COLORREF = rgb(0x45, 0x45, 0x45);
-/// Frame push button face, its pressed/hot face and border (WinUI dark `ControlFillColorDefault`
-/// over the button bar, roughly).
 const BUTTON: COLORREF = rgb(0x37, 0x37, 0x37);
 const BUTTON_HOT: COLORREF = rgb(0x4a, 0x4a, 0x4a);
 const BUTTON_BORDER: COLORREF = rgb(0x55, 0x55, 0x55);
 
-/// `BM_GETSTATE` bits.
 const BST_PUSHED: u32 = 0x4;
 const BST_FOCUS: u32 = 0x8;
 const BST_HOT: u32 = 0x200;
 
-/// First Windows build with the dark app mode this module relies on (1903).
 const MIN_BUILD: u32 = 18362;
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -75,30 +60,21 @@ const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 static DARK: OnceLock<bool> = OnceLock::new();
 static BRUSH: OnceLock<isize> = OnceLock::new();
 static SHEET_DONE: AtomicBool = AtomicBool::new(false);
-/// Rows at the top of the frame that are DWM glass (the header band with the caption and back
-/// arrow); -1 until a paint from the top has measured them.
 static GLASS_ROWS: AtomicI32 = AtomicI32::new(-1);
-/// First row of the header row (icon, caption, back arrow) inside the glass band; measured with
-/// [`GLASS_ROWS`].
 static HEADER_TOP: AtomicI32 = AtomicI32::new(-1);
 
-/// Whether Setup is dark. Decided once, by [`init`].
 pub fn is_dark() -> bool {
     DARK.get().copied().unwrap_or(false)
 }
 
-/// Pure choice: dark when apps use dark mode, high contrast is off and Windows is new enough.
 pub fn wants_dark(apps_use_light: Option<u32>, high_contrast: bool, build: u32) -> bool {
     apps_use_light == Some(0) && !high_contrast && build >= MIN_BUILD
 }
 
-/// Reads the system setting and, when dark, asks Windows for dark common controls. Call before
-/// the wizard is created.
 pub fn init(build: u32) {
     let dark = wants_dark(apps_use_light_theme(), high_contrast_on(), build);
     let _ = DARK.set(dark);
     if dark {
-        // uxtheme ordinal 135 `SetPreferredAppMode(AllowDark)`, then 136 `FlushMenuThemes`.
         if let Some(f) = uxtheme_ordinal(135) {
             let set: unsafe extern "system" fn(i32) -> i32 = unsafe { std::mem::transmute(f) };
             unsafe { set(1) };
@@ -149,14 +125,12 @@ fn uxtheme_ordinal(n: u16) -> Option<unsafe extern "system" fn() -> isize> {
 }
 
 fn allow_dark_for(hwnd: HWND) {
-    // uxtheme ordinal 133 `AllowDarkModeForWindow`.
     if let Some(f) = uxtheme_ordinal(133) {
         let allow: unsafe extern "system" fn(HWND, BOOL) -> BOOL = unsafe { std::mem::transmute(f) };
         let _ = unsafe { allow(hwnd, BOOL(1)) };
     }
 }
 
-/// The page and picture background brush (the dark one when dark).
 pub fn background_brush() -> Option<HBRUSH> {
     if !is_dark() {
         return None;
@@ -175,8 +149,6 @@ fn button_kind(hwnd: HWND) -> u32 {
     (unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32) & 0x0F
 }
 
-/// Check box or radio button styles (BS_CHECKBOX, AUTOCHECKBOX, RADIOBUTTON, 3STATE,
-/// AUTO3STATE, AUTORADIOBUTTON).
 fn is_check_or_radio(kind: u32) -> bool {
     matches!(kind, 2 | 3 | 4 | 5 | 6 | 9)
 }
@@ -190,12 +162,10 @@ unsafe extern "system" fn theme_child(child: HWND, _: LPARAM) -> BOOL {
     allow_dark_for(child);
     unsafe {
         if class.eq_ignore_ascii_case("Button") && is_back_button(child) {
-            // Re-subclassing with the same proc and id only updates its data: safe per page.
             let _ = SetWindowSubclass(child, Some(back_proc), 3, 0);
         } else if class.eq_ignore_ascii_case("Button") || class.eq_ignore_ascii_case("Edit") {
             let _ = SetWindowTheme(child, w!("DarkMode_Explorer"), PCWSTR::null());
         } else if class.eq_ignore_ascii_case("msctls_progress32") {
-            // The themed bar has no dark look: a flat bar in the accent colour.
             let _ = SetWindowTheme(child, w!(""), w!(""));
             SendMessageW(child, PBM_SETBKCOLOR, None, Some(LPARAM(TRACK.0 as isize)));
             SendMessageW(child, PBM_SETBARCOLOR, None, Some(LPARAM(ACCENT.0 as isize)));
@@ -204,7 +174,6 @@ unsafe extern "system" fn theme_child(child: HWND, _: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-/// Shared handling for every page's dialog procedure; `Some` is the procedure's return value.
 pub fn page_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
     if !is_dark() {
         return None;
@@ -222,13 +191,6 @@ pub fn page_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Opt
     }
 }
 
-/// Call from each page's `WM_INITDIALOG`: themes its controls and, once, the wizard frame.
-///
-/// With `PSH_AEROWIZARD` a page's parent is only a `CtrlNotifySink` host. The frame is the root
-/// window (`NativeHWNDHost`): it gets the dark title bar, and its `DirectUIHWND` child, which
-/// draws the header, the margins and the button bar, is darkened after each paint
-/// ([`frame_proc`]). Next/Back/Cancel sit in their own `CtrlNotifySink` hosts under it, so the
-/// whole tree is themed (sweep 13 GIF run: only the page rectangle was dark).
 pub fn page_init(page: HWND) {
     if !is_dark() {
         return;
@@ -241,7 +203,6 @@ pub fn page_init(page: HWND) {
     if root.is_invalid() || root == page {
         return;
     }
-    // The buttons may be created after the first page, so the frame tree is themed every time.
     unsafe {
         let _ = EnumChildWindows(Some(root), Some(theme_child), LPARAM(0));
     }
@@ -264,19 +225,12 @@ pub fn page_init(page: HWND) {
             LPARAM(std::ptr::from_mut(&mut found) as isize),
         );
         if found == 0 {
-            // Not an Aero wizard tree: the root paints the frame itself.
             let _ = SetWindowSubclass(root, Some(frame_proc), 1, 0);
         }
         let _ = RedrawWindow(Some(root), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
     }
 }
 
-/// 0.4.6 S5: the header could stay white (about 200 x 45 around the Back arrow and title) after
-/// a header title change or a button change, which the frame redraws partly or outside
-/// `WM_PAINT`. Invalidates the whole wizard so [`frame_proc`] darkens a full repaint. No
-/// `RDW_UPDATENOW`: `apply_buttons` posts `PSM_SETWIZBUTTONS`/`PSM_SHOWWIZBUTTONS`, and the
-/// queued `WM_PAINT` only comes once those posted messages have run, so the dark pass sees the
-/// final buttons and header. Light theme: does nothing.
 pub fn repaint_frame(any_child: HWND) {
     if !is_dark() {
         return;
@@ -303,7 +257,6 @@ unsafe extern "system" fn subclass_frame_child(child: HWND, lparam: LPARAM) -> B
     BOOL(1)
 }
 
-/// The `CtrlNotifySink` hosts of the frame's buttons: dark brush for what the buttons leave.
 unsafe extern "system" fn host_proc(
     hwnd: HWND,
     msg: u32,
@@ -358,15 +311,9 @@ unsafe extern "system" fn host_proc(
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
-/// The Aero wizard's Back control id (`IDC_BACK`).
 const ID_BACK: i32 = 0x3023;
-/// Back button pressed face.
 const BACK_PRESSED: COLORREF = rgb(0x3a, 0x3a, 0x3a);
 
-/// The header's Back arrow: a frame `Button` (not on a page) with the Back id, or, failing that,
-/// one about as tall as wide (Next and Cancel are wide). It is its own child window, so the
-/// frame darkening (children clipped) never reached it and it kept the light theme: a dark arrow
-/// on the dark header and a light hover square (sweep 13 Parts E and F).
 fn is_back_button(hwnd: HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetDlgCtrlID, GetParent};
     if !class_name(hwnd).eq_ignore_ascii_case("Button") {
@@ -387,7 +334,6 @@ fn is_back_button(hwnd: HWND) -> bool {
     w > 0 && h > 0 && w * 2 <= h * 3
 }
 
-/// Face behind the Back arrow: none at rest, lighter on hover, darker pressed. Pure.
 pub fn back_face(enabled: bool, hot: bool, pressed: bool) -> Option<COLORREF> {
     if !enabled {
         None
@@ -400,7 +346,6 @@ pub fn back_face(enabled: bool, hot: bool, pressed: bool) -> Option<COLORREF> {
     }
 }
 
-/// Back button hovered by the mouse (one Back button per wizard).
 static BACK_HOT: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn back_proc(
@@ -459,7 +404,6 @@ unsafe extern "system" fn back_proc(
         _ => {}
     }
     let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
-    // The button repaints itself on these without going through WM_PAINT reliably.
     if matches!(
         msg,
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE | BM_SETSTATE
@@ -471,8 +415,6 @@ unsafe extern "system" fn back_proc(
     r
 }
 
-/// The Back button in the dark look: header background, a rounded face on hover or press, and a
-/// light left arrow (Segoe MDL2 Assets `E72B`, present on Windows 10 and 11).
 fn paint_back(hwnd: HWND, hdc: HDC, rc: RECT) {
     use windows::Win32::Graphics::Gdi::{
         CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, FW_NORMAL,
@@ -542,14 +484,10 @@ fn paint_back(hwnd: HWND, hdc: HDC, rc: RECT) {
     }
 }
 
-/// A frame push button (Next, Back, Install, Cancel, ...) in the dark look: a filled rounded
-/// rectangle with a border and centred text (sweep 13 Part C: the frame drew them light).
 fn draw_push_button(hwnd: HWND, cd: &NMCUSTOMDRAW) {
     let hdc = cd.hdc;
     let rc = cd.rc;
     let enabled = unsafe { IsWindowEnabled(hwnd) }.as_bool();
-    // Part D: the hot and focus flags of the custom-draw notification stayed clear for these
-    // buttons, so hover and Tab focus showed nothing; the button's own state has them.
     let state = unsafe { SendMessageW(hwnd, BM_GETSTATE, None, None) }.0 as u32;
     let hot = cd.uItemState.contains(CDIS_HOT)
         || cd.uItemState.contains(CDIS_SELECTED)
@@ -613,7 +551,6 @@ fn color_dc(hdc: HDC) -> isize {
     background_brush().map(|b| b.0 as isize).unwrap_or(0)
 }
 
-/// `NM_CUSTOMDRAW` from a check box or radio button: glyph from the theme, text in [`TEXT`].
 fn custom_draw(lparam: LPARAM) -> Option<isize> {
     let hdr = unsafe { &*(lparam.0 as *const NMHDR) };
     if hdr.code != NM_CUSTOMDRAW || class_name(hdr.hwndFrom) != "Button" {
@@ -631,8 +568,6 @@ fn custom_draw(lparam: LPARAM) -> Option<isize> {
     Some(CDRF_SKIPDEFAULT as isize)
 }
 
-/// Theme state of a check box or radio glyph (`CBS_*`/`RBS_*` share the numbering;
-/// mixed check boxes add 9..12).
 pub fn glyph_state(check: usize, enabled: bool, pressed: bool, hot: bool) -> i32 {
     let base = match check {
         1 => 5,
@@ -698,7 +633,6 @@ fn draw_check(hwnd: HWND, cd: &NMCUSTOMDRAW, kind: u32) {
         if hide_accel {
             flags |= DT_HIDEPREFIX;
         }
-        // Multi-line labels wrap and are centred as a block, like the default drawing.
         let mut measure = text_rc;
         let text_h = if multiline {
             DrawTextW(hdc, &mut text[..n], &mut measure, flags | DT_WORDBREAK | DT_CALCRECT)
@@ -738,9 +672,6 @@ fn draw_check(hwnd: HWND, cd: &NMCUSTOMDRAW, kind: u32) {
     }
 }
 
-/// Inverts a pixel's lightness and keeps its hue and saturation: white becomes [`BG`], black
-/// becomes white, the wizard's dark blue title turns light blue, and anti-aliased edges between
-/// them stay smooth. Pure.
 pub fn darken_pixel(b: u8, g: u8, r: u8) -> (u8, u8, u8) {
     let (bf, gf, rf) = (f32::from(b), f32::from(g), f32::from(r));
     let max = bf.max(gf).max(rf);
@@ -749,15 +680,11 @@ pub fn darken_pixel(b: u8, g: u8, r: u8) -> (u8, u8, u8) {
     let lo = f32::from(0x20u8);
     let l2 = lo + (255.0 - l) * (255.0 - lo) / 255.0;
     let c = max - min;
-    // Low-chroma pixels are greys; ClearType fringes of the blue title are red, teal or green.
-    // Only blue-dominant pixels (the title and its anti-aliasing) keep their hue; everything
-    // else turns grey, so the inverted text has no coloured edges (sweep 13 Parts C and D).
     let blue = bf > rf + 30.0 && bf > gf + 12.0;
     if c < 48.0 || !blue {
         let v = l2.round() as u8;
         return (v, v, v);
     }
-    // HSL: chroma = S * (255 - |2L - 255|); the hue fixes each channel's share of the chroma.
     let span = 255.0 - (2.0 * l - 255.0).abs();
     let sat = if span > 0.0 { (c / span).min(1.0) } else { 0.0 };
     let c2 = sat * (255.0 - (2.0 * l2 - 255.0).abs());
@@ -766,25 +693,12 @@ pub fn darken_pixel(b: u8, g: u8, r: u8) -> (u8, u8, u8) {
     (ch(bf), ch(gf), ch(rf))
 }
 
-/// Darkens a top-down BGRA bitmap of `w` pixels per row whose first `glass` rows are DWM glass.
-///
-/// - Rows above `header_top` (the title-bar strip with the caption buttons): blank glass
-///   (black, alpha 0) stays, so the dark frame shows; drawn pixels flip, premultiplied.
-/// - Rows from `header_top` to `glass` (the header row with icon, caption and back arrow) become
-///   opaque [`BG`] with the drawn pixels flipped and blended over it. The caption then sits
-///   centred in its own row under a black title strip instead of low in one tall black band, and
-///   its edges blend smoothly (user, sweep 13 Part D).
-/// - Rows below `glass`: every pixel flips. Pure.
 pub fn darken_bitmap(px: &mut [u8], w: usize, glass: usize, header_top: usize) {
     for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let y = i / w.max(1);
         if y < glass {
-            // Glass pixels are premultiplied: un-premultiply, flip, then premultiply again or
-            // blend over the header colour.
             let a = u32::from(p[3]);
             let header = y >= header_top;
-            // GDI draws with alpha 0: the back arrow and its hover square have colour but no
-            // alpha. Only black with alpha 0 is blank glass (sweep 13 Part E: the arrow vanished).
             if a == 0 && (p[0] != 0 || p[1] != 0 || p[2] != 0) {
                 let (b, g, r) = darken_pixel(p[0], p[1], p[2]);
                 *p = [b, g, r, if header { 0xff } else { 0 }];
@@ -831,21 +745,15 @@ const fn rgb_b(c: COLORREF) -> u8 {
     ((c.0 >> 16) & 0xff) as u8
 }
 
-/// First row of the header row inside the `glass` band: the drawn content (alpha above 0 in the
-/// left three quarters, where the icon, caption and back arrow are) is centred in
-/// `top..glass`. `glass` when nothing is drawn. Pure.
 pub fn header_row_top(px: &[u8], w: usize, glass: usize) -> usize {
     let drawn = |y: usize| (0..w * 3 / 4).any(|x| px[(y * w + x) * 4 + 3] != 0);
     let rows: Vec<usize> = (0..glass).filter(|&y| drawn(y)).collect();
     let (Some(&first), Some(&last)) = (rows.first(), rows.last()) else {
         return glass;
     };
-    // centre = (first + last + 1) / 2, and the row is centre - (glass - centre) .. glass.
     (first + last + 1).saturating_sub(glass).min(first)
 }
 
-/// Number of glass rows at the top of a top-down BGRA bitmap: rows whose outermost pixels
-/// (2 px in from each side) are black with alpha 0. Pure.
 pub fn glass_rows(px: &[u8], w: usize, h: usize) -> usize {
     if w < 6 {
         return 0;
@@ -857,9 +765,6 @@ pub fn glass_rows(px: &[u8], w: usize, h: usize) -> usize {
     (0..h).take_while(|&y| blank(y, 2) && blank(y, w - 3)).count()
 }
 
-/// The frame window (`DirectUIHWND`): paints as usual, then the freshly painted region is read
-/// back, darkened and put back. Only the update region is touched, so nothing is darkened twice,
-/// and child windows (pages, buttons) are clipped out.
 unsafe extern "system" fn frame_proc(
     hwnd: HWND,
     msg: u32,
@@ -965,7 +870,6 @@ mod tests {
         assert_eq!((0xff, 0xff, 0xff), darken_pixel(0, 0, 0));
         let (v, _, _) = darken_pixel(0xf0, 0xf0, 0xf0);
         assert!((0x2a..=0x30).contains(&v), "command bar grey {v:#x}");
-        // Dark blue title (BGR 0x99,0x33,0x00) turns a light blue: blue still the largest channel.
         let (b, g, r) = darken_pixel(0x99, 0x33, 0x00);
         assert!(b > g && g > r, "hue kept: {b:#x} {g:#x} {r:#x}");
         assert!(u32::from(b) + u32::from(g) + u32::from(r) > 3 * 0x90, "light enough: {b:#x} {g:#x} {r:#x}");
@@ -983,7 +887,6 @@ mod tests {
 
     #[test]
     fn glass_rows_keep_blank_pixels_and_flip_drawn_ones() {
-        // 8 x 3: rows 0-1 glass (blank, one drawn text pixel), row 2 white content.
         let (w, h) = (8, 3);
         let mut px = vec![0u8; w * h * 4];
         px[(w + 4) * 4..(w + 4) * 4 + 4].copy_from_slice(&[0, 0, 0, 0xff]);
@@ -999,8 +902,6 @@ mod tests {
 
     #[test]
     fn glass_edges_stay_premultiplied() {
-        // A half-transparent black caption edge (premultiplied) turns half-transparent white,
-        // not opaque-looking white.
         let mut px = vec![0u8, 0, 0, 128];
         darken_bitmap(&mut px, 1, 1, 1);
         assert_eq!(&px[..], &[128, 128, 128, 128]);
@@ -1009,7 +910,6 @@ mod tests {
 
     #[test]
     fn header_row_is_opaque_page_colour_with_the_caption_blended() {
-        // Same half-transparent edge in the header row: blended over BG, opaque.
         let mut px = vec![0u8, 0, 0, 128, 0, 0, 0, 0];
         darken_bitmap(&mut px, 2, 1, 0);
         assert_eq!(px[3], 0xff);
@@ -1020,8 +920,6 @@ mod tests {
 
     #[test]
     fn gdi_pixels_on_glass_flip_instead_of_vanishing() {
-        // The back arrow (GDI, alpha 0, dark grey) becomes light; its hover square (light grey)
-        // becomes dark; blank glass in the header row is BG.
         let mut px = vec![0x40u8, 0x40, 0x40, 0, 0xe0, 0xe0, 0xe0, 0, 0, 0, 0, 0];
         darken_bitmap(&mut px, 3, 1, 0);
         assert!(px[0] > 0xc0 && px[3] == 0xff, "arrow light: {:?}", &px[..4]);
@@ -1031,7 +929,6 @@ mod tests {
 
     #[test]
     fn header_row_centres_the_caption() {
-        // 10 px wide, 64 glass rows, caption drawn in rows 36..=52 (centre 44.5): row 25..64.
         let (w, glass) = (10, 64);
         let mut px = vec![0u8; w * glass * 4];
         for y in 36..=52 {
@@ -1047,7 +944,6 @@ mod tests {
     fn cleartype_fringes_turn_grey() {
         let (b, g, r) = darken_pixel(0xe0, 0xd0, 0xf0);
         assert!(b == g && g == r, "fringe {b:#x} {g:#x} {r:#x}");
-        // Red and teal ClearType fringes (Part D) turn grey too.
         let (b, g, r) = darken_pixel(0x60, 0x60, 0xd0);
         assert!(b == g && g == r, "red fringe {b:#x} {g:#x} {r:#x}");
         let (b, g, r) = darken_pixel(0xd0, 0xd0, 0x50);

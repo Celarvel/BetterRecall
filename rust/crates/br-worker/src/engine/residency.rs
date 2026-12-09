@@ -48,7 +48,6 @@ pub struct Residency {
 }
 
 impl Residency {
-    /// Static initial private-memory guess (MiB) before a slot's first real load delta is measured.
     pub const fn estimate_mb(slot: Slot) -> u32 {
         match slot {
             Slot::TextTower => 450,
@@ -61,7 +60,6 @@ impl Residency {
         }
     }
 
-    /// Edition budgets and default idle windows from the M6 specification.
     pub fn for_edition(lite: bool) -> Self {
         let mut idle_after = HashMap::new();
         idle_after.insert(Slot::Whisper, Duration::from_secs(5 * 60));
@@ -121,9 +119,6 @@ impl Residency {
         self.entries.iter().map(|e| e.cost_mb).sum()
     }
 
-    /// Slots to unload (LRU first, never pinned, never `in_use`) so `need_mb` fits `budget_mb`.
-    /// When an evicted slot belongs to a `group`, all unpinned same-group members not equal to
-    /// `in_use` are also included.
     pub fn make_room(&self, need_mb: u32, in_use: Slot) -> Vec<Slot> {
         let mut evict = Vec::new();
         let mut remaining: Vec<&Entry> = self.entries.iter().collect();
@@ -168,7 +163,6 @@ impl Residency {
         evict
     }
 
-    /// Slots idle at least their configured `idle_after` duration at `now`.
     pub fn idle(&self, now: Instant) -> Vec<Slot> {
         self.entries
             .iter()

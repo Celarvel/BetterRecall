@@ -2,7 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 //! Test helpers (feature `testkit`, dev-dependencies only): in-memory P-256 keys and signed trust
-//! chains. Keys come from `OsRng` and live only in memory.
+//! chains.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -19,12 +19,10 @@ use crate::{
 };
 use rand_core::RngCore;
 
-/// One generated P-256 key pair with its trust keyid.
 pub struct KeyPair {
     pub id: String,
     pub priv_pem: String,
     pub pub_pem: String,
-    /// 0.4.5: ML-DSA-65 seed of this key's post-quantum half.
     pub mldsa_seed: [u8; 32],
 }
 
@@ -82,29 +80,24 @@ impl KeyPair {
         }
     }
 
-    /// Canonical `SigFile` JSON over `bytes` signed by this key alone.
     pub fn sign_json(&self, bytes: &[u8]) -> Vec<u8> {
         sign_with(bytes, &[self]).to_canonical_bytes().expect("sig bytes")
     }
 
-    /// Canonical hybrid `SigFile` JSON (P-256 + ML-DSA-65) over `bytes` by this key alone.
     pub fn sign_json_pq(&self, bytes: &[u8]) -> Vec<u8> {
         sign_with_pq(bytes, &[self]).to_canonical_bytes().expect("sig bytes")
     }
 
-    /// Base64 ML-DSA-65 public key of this key's post-quantum half.
     pub fn mldsa_public(&self) -> String {
         pq::public_from_seed(&self.mldsa_seed)
     }
 
-    /// `entry` with this key's ML-DSA-65 public key added (format 2).
     pub fn with_pq(&self, mut entry: KeyEntry) -> KeyEntry {
         entry.mldsa65 = Some(self.mldsa_public());
         entry
     }
 }
 
-/// Hybrid `SigFile` over `bytes` signed by every key in `signers`.
 pub fn sign_with_pq(bytes: &[u8], signers: &[&KeyPair]) -> SigFile {
     let mut sig = SigFile::default();
     for kp in signers {
@@ -116,7 +109,6 @@ pub fn sign_with_pq(bytes: &[u8], signers: &[&KeyPair]) -> SigFile {
     sig
 }
 
-/// `SigFile` over `bytes` signed by every key in `signers`.
 pub fn sign_with(bytes: &[u8], signers: &[&KeyPair]) -> SigFile {
     let mut sig = SigFile::default();
     for kp in signers {
@@ -125,7 +117,6 @@ pub fn sign_with(bytes: &[u8], signers: &[&KeyPair]) -> SigFile {
     sig
 }
 
-/// Sets a release key's status in `t` as of `t.version` (retired/revoked version and reason).
 pub fn set_status(t: &mut TrustFile, keyid: &str, status: KeyStatus) {
     let ver = t.version;
     let e = t.keys.get_mut(keyid).expect("release key in trust file");
@@ -140,23 +131,18 @@ pub fn set_status(t: &mut TrustFile, keyid: &str, status: KeyStatus) {
     }
 }
 
-/// A signed chain v1..vN: three root keys (threshold 2), each version signed by two roots.
 pub struct TestChain {
     pub roots: [KeyPair; 3],
-    /// `(trust-N.json, trust-N.sig.json)` bytes, index 0 = version 1.
     pub versions: Vec<(Vec<u8>, Vec<u8>)>,
     pub current: TrustFile,
-    /// 0.4.5: hybrid chain (`trust-pq-N`, format 2, every signature P-256 + ML-DSA-65).
     pub pq: bool,
 }
 
 impl TestChain {
-    /// Version 1 with `release` keys active (`(key, owner)`), expiring at `expires` (RFC 3339 UTC).
     pub fn new(release: &[(&KeyPair, &str)], expires: &str) -> Self {
         Self::build(release, expires, false)
     }
 
-    /// 0.4.5: hybrid chain, format 2, every key with an ML-DSA-65 half.
     pub fn new_pq(release: &[(&KeyPair, &str)], expires: &str) -> Self {
         Self::build(release, expires, true)
     }
@@ -195,7 +181,6 @@ impl TestChain {
         chain
     }
 
-    /// Appends version N+1: copies the current file, sets `expires`, applies `edit`, signs it.
     pub fn next(&mut self, expires: &str, edit: impl FnOnce(&mut TrustFile)) -> u64 {
         self.current.version += 1;
         self.current.expires = expires.to_string();
@@ -214,13 +199,11 @@ impl TestChain {
         self.versions.push((bytes, sig));
     }
 
-    /// `(trust-N.json, trust-N.sig.json)` bytes of version `ver`.
     pub fn files(&self, ver: u64) -> (&[u8], &[u8]) {
         let (t, s) = &self.versions[(ver - 1) as usize];
         (t, s)
     }
 
-    /// Writes `trust-N.json` + `trust-N.sig.json` for every version in `from..=to` into `dir`.
     pub fn write(&self, dir: &Path, from: u64, to: u64) {
         fs::create_dir_all(dir).expect("create trust dir");
         for v in from..=to {

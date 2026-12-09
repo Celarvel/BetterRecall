@@ -18,11 +18,9 @@ static JXL_EFFORT: AtomicI32 = AtomicI32::new(3);
 static WARNED_AVIF: AtomicBool = AtomicBool::new(false);
 static WARNED_JXL: AtomicBool = AtomicBool::new(false);
 
-/// Keyframe image codecs and format resolution (`ImageCodec.cs`).
 pub struct ImageCodec;
 
 impl ImageCodec {
-    /// `keyframes.quality` is tuned for WebP; AVIF reaches the same look 25 points lower.
     pub const AVIF_QUALITY_OFFSET: i32 = 25;
 
     pub fn avif_speed() -> i32 {
@@ -59,12 +57,10 @@ impl ImageCodec {
         }
     }
 
-    /// Mime types the UI and worker decode directly.
     pub fn commonly_decodable(mime: &str) -> bool {
         matches!(mime, "image/webp" | "image/jpeg" | "image/png")
     }
 
-    /// Loads `avif.dll`, `jxl.dll` + `jxl_threads.dll`, and `libSkiaSharp.dll` before ACG is applied.
     pub fn preload() {
         if !Avif::try_load() {
             AgentLog::warn(&format!(
@@ -86,7 +82,6 @@ impl ImageCodec {
         }
     }
 
-    /// Resolves `keyframes.format` to the format actually written (`avif`/`jxl` fall back to `webp`).
     pub fn resolve(format: &str) -> &'static str {
         match format {
             "jpeg" => "jpeg",
@@ -120,10 +115,6 @@ impl ImageCodec {
         }
     }
 
-    /// Encodes BGRA8888 pixels to the requested format (`"avif"`, `"jxl"`, `"jpeg"`, or `"webp"`).
-    ///
-    /// # Safety
-    /// `bgra` must point to at least `height * stride` readable bytes with `width * 4 <= stride`.
     pub unsafe fn encode_bgra(
         bgra: *const u8,
         width: i32,
@@ -155,7 +146,6 @@ impl ImageCodec {
         }
     }
 
-    /// Decodes any stored keyframe to tightly packed BGRA (`stride = width * 4`).
     pub fn decode_bgra(encoded: &[u8], mime: &str) -> Result<(Vec<u8>, i32, i32), String> {
         match mime {
             "image/avif" => Avif::decode(encoded),
@@ -164,7 +154,6 @@ impl ImageCodec {
         }
     }
 
-    /// Decodes, scales to `width` (never up), and encodes lossy WebP.
     pub fn resize_to_webp(
         encoded: &[u8],
         mime: &str,
@@ -193,7 +182,6 @@ impl ImageCodec {
         }
     }
 
-    /// Re-encodes a keyframe as `"webp"` or `"jpeg"` at its original size.
     pub fn transcode(
         encoded: &[u8],
         mime: &str,
@@ -207,7 +195,6 @@ impl ImageCodec {
     }
 }
 
-/// Real [`ImageDecoder`] backed by [`ImageCodec::decode_bgra`], wired into `EmbeddingScheduler`.
 pub struct ImageCodecDecoder;
 
 impl ImageDecoder for ImageCodecDecoder {

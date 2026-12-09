@@ -26,7 +26,6 @@ use serde_json::{Map, Value, json};
 use super::a3::{FakeAgent, FakeEmbedder, FakeThumbs};
 use super::{TempHome, TempStore};
 
-/// Builder options for [`PortFixture`].
 pub struct PortFixtureOpts {
     pub key_protection: &'static str,
     pub hello_available: bool,
@@ -63,8 +62,6 @@ impl Default for PortFixtureOpts {
     }
 }
 
-/// Comprehensive fixture wiring `CommandProcessor` with injectable wall clock, fast Argon2
-/// `UnlockPassword`, `KeyVault`, `SettingsStore`, `EncryptedStore`, `ApiKeyStore`, and fakes.
 pub struct PortFixture {
     _t: TempStore,
     pub store: Arc<EncryptedStore>,
@@ -175,7 +172,6 @@ impl PortFixture {
         }));
         let now_for_proc = now.clone();
         p.set_now_for_test(move || *now_for_proc.lock().unwrap());
-        // B3: the rate limiter uses a monotonic clock; drive it from the same fake time.
         let now_for_mono = now.clone();
         let wall0 = *now.lock().unwrap();
         let mono0 = std::time::Instant::now();
@@ -263,7 +259,6 @@ impl PortFixture {
     }
 }
 
-/// Fixed image redactor returning deterministic bytes and `redacted = self.0`.
 pub struct FixedRedactor {
     pub redacted: bool,
     pub bytes: Vec<u8>,
@@ -304,7 +299,6 @@ impl DescribeRedactor for FixedRedactor {
     }
 }
 
-/// Recorded outgoing HTTP request on [`RecordingTransport`].
 #[derive(Debug, Clone)]
 pub struct RecordedHttp {
     pub url: String,
@@ -324,7 +318,6 @@ impl RecordedHttp {
 type ScriptedResponse =
     Box<dyn FnOnce(&HttpRequest, &CancelToken) -> Result<HttpResponse, TransportError> + Send>;
 
-/// Queue-backed [`HttpTransport`] matching C#'s `ScriptHttp` for `ChatService` and `ProviderHttp` tests.
 pub struct RecordingTransport {
     pub requests: Mutex<Vec<RecordedHttp>>,
     queue: Mutex<VecDeque<ScriptedResponse>>,
@@ -427,7 +420,6 @@ impl HttpTransport for RecordingTransport {
     }
 }
 
-/// Scriptable [`ChatProvider`] matching C#'s `ScriptProvider` in `ChatTests.cs`.
 pub struct ScriptProvider {
     turns: Mutex<VecDeque<Result<ProviderTurn, SseReadError>>>,
     pub tool_outputs: Mutex<Vec<ToolOutput>>,

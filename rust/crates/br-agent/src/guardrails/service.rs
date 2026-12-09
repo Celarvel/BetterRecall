@@ -33,7 +33,6 @@ pub struct AudioVerdict {
     pub gate: AudioGate,
     pub app: String,
     pub epoch: i64,
-    /// 0.4.6 A6: the foreground (root) window the verdict is about; 0 when unknown.
     pub hwnd: isize,
 }
 
@@ -43,8 +42,6 @@ impl AudioVerdict {
     }
 }
 
-/// 0.4.6 A6: the window that came to the front at a foreground event, with the verdict that
-/// can be given without the UI Automation scan (`Unknown` when only the scan can tell).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FgEvent {
     pub epoch: i64,
@@ -53,7 +50,6 @@ pub struct FgEvent {
     pub gate: AudioGate,
 }
 
-/// Foreground events kept for `audio_now` (only the newest matters; a few for races).
 const FG_EVENTS_KEEP: usize = 64;
 
 pub type ForegroundCallback = Arc<dyn Fn(Option<&WindowInfo>) + Send + Sync>;
@@ -76,14 +72,11 @@ struct GuardInner {
     password_probe_failures: AtomicI64,
     password_warn_at: AtomicI64,
     fg_listeners: Mutex<Vec<ForegroundCallback>>,
-    /// 0.4.5: true while nothing is recorded (screens and replay paused); the UI Automation
-    /// checks of browsers and password fields are skipped then.
     probes_paused: Mutex<Option<ProbesPaused>>,
 }
 
 type ProbesPaused = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// Re-evaluates guardrails on every foreground change and twice a second, on its own MTA thread.
 pub struct GuardrailService {
     inner: Arc<GuardInner>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -126,9 +119,6 @@ impl GuardrailService {
         })
     }
 
-    /// 0.4.5: tells the service when nothing is being recorded, so it can skip the UI
-    /// Automation checks (they run on the checked app's UI thread). While skipped, a browser in
-    /// front counts as not checked, which hides it.
     pub fn set_probes_paused(&self, paused: impl Fn() -> bool + Send + Sync + 'static) {
         *self
             .inner
@@ -248,10 +238,6 @@ impl GuardrailService {
         Self::audio_now_with_event(s, fg_epoch_now, None)
     }
 
-    /// 0.4.6 A6: when the last scan is older than the newest foreground event, the event's
-    /// own verdict (deny lists, title patterns, lock) and label are used; `Unknown` (wait for
-    /// the scan) only when the event could not decide, e.g. a Chromium browser with private
-    /// badge detection on.
     pub fn audio_now_with_event(
         s: &GuardSnapshot,
         fg_epoch_now: i64,
@@ -303,9 +289,6 @@ impl GuardrailService {
         }
     }
 
-    /// 0.4.6 A6: the audio verdict for `fg` without the UI Automation scan: the policy with
-    /// "not a browser" for the badge, `Unknown` for a Chromium browser while private badge
-    /// detection is on (only the scan can tell).
     pub fn static_audio_gate(
         fg: Option<&WindowInfo>,
         privacy: &br_contracts::PrivacySettings,
@@ -362,11 +345,8 @@ impl GuardrailService {
         self.on_foreground_event_with(WindowInspector::foreground());
     }
 
-    /// [`Self::on_foreground_event`] with the window that came to the front given (tests).
     pub fn on_foreground_event_with(&self, fg: Option<WindowInfo>) {
         let epoch = self.inner.fg_epoch.fetch_add(1, Ordering::AcqRel) + 1;
-        // 0.4.6 A6: note which window came to the front and what can be said about it now,
-        // so audio is labelled and gated by it before the scan runs.
         let settings = (self.inner.settings)();
         let any_affinity = self
             .inner
@@ -414,7 +394,6 @@ impl GuardrailService {
         self.inner.wake_cv.notify_one();
     }
 
-    /// First warning, then one per 10 minutes. `i64::MIN` (never warned) is always due.
     pub fn warn_due(last_warn_at: i64, now: i64) -> bool {
         last_warn_at == i64::MIN || now.saturating_sub(last_warn_at) >= 600_000
     }
@@ -435,9 +414,6 @@ impl GuardrailService {
             .take()
             && h.thread().id() != thread::current().id()
         {
-            // N5: a UI Automation call into a hung window (e.g. a suspended UI) can block for a long
-            // time; quit must not wait on it. Wait up to STOP_WAIT, then leave the thread to finish
-            // on its own (it sees `stop` and exits once the call returns).
             let deadline = std::time::Instant::now() + Self::STOP_WAIT;
             while !h.is_finished() && std::time::Instant::now() < deadline {
                 thread::sleep(std::time::Duration::from_millis(10));
@@ -453,7 +429,6 @@ impl GuardrailService {
         }
     }
 
-    /// Longest `stop` waits for the guard thread.
     pub const STOP_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 }
 
@@ -511,10 +486,6 @@ fn run_guardrails(inner: Arc<GuardInner>) {
                 }),
             )
         } else if s.privacy.browser_badge_detection {
-            // 0.4.5 part 2: while the checks are paused no browser window is checked, so every
-            // one counts as not checked and is masked. Part 1 masked none here, and a grab right
-            // after a pause or a restart could use this snapshot (up to 2 s old) and record a
-            // private window that was not in front.
             WindowInspector::scan(
                 &s.privacy,
                 &inner.install_dir,

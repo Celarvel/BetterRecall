@@ -35,7 +35,7 @@ struct VplSlot {
     bs: Box<[u8]>,
     ctrl: Box<[u8]>,
     data: Box<[u8]>,
-    sync: usize, // *mut c_void
+    sync: usize,
 }
 
 struct SyncQueue {
@@ -47,8 +47,8 @@ struct VplShared {
     api: &'static VplApi,
     dev: Arc<GpuDevice>,
     sink: PacketSink,
-    loader: Mutex<usize>,  // *mut c_void
-    session: Mutex<usize>, // *mut c_void
+    loader: Mutex<usize>,
+    session: Mutex<usize>,
     video_memory: bool,
     name: String,
     width: i32,
@@ -73,7 +73,6 @@ struct VplShared {
 unsafe impl Send for VplShared {}
 unsafe impl Sync for VplShared {}
 
-/// AV1 hardware encoder on Intel through oneVPL (`VplAv1Encoder`).
 pub struct VplAv1Encoder {
     shared: Arc<VplShared>,
     sync_thread: Mutex<Option<JoinHandle<()>>>,
@@ -83,7 +82,6 @@ pub struct VplAv1Encoder {
 impl VplAv1Encoder {
     const DEPTH: usize = 3;
 
-    /// True when `libvpl.dll` loads and a hardware implementation with an AV1 encoder exists on `luid`.
     pub fn probe(luid: i64) -> bool {
         let Ok(api) = Vpl::api() else {
             return false;
@@ -545,7 +543,6 @@ fn try_create(
         Vpl::w16(p, Vpl::P_IDR_INTERVAL, 0);
         Vpl::w16(p, Vpl::P_RATE_CONTROL, 2);
         let k = kbps.clamp(100, 65535) as u16;
-        // Sweep 12 Bc3: compute in u32; k * 3 overflows u16 above 21,845 kbps.
         Vpl::w16(p, Vpl::P_TARGET_KBPS, (u32::from(k) * 3 / 4) as u16);
         Vpl::w16(p, Vpl::P_MAX_KBPS, k);
         Vpl::w16(p, Vpl::P_NUM_REF_FRAME, 1);

@@ -1,6 +1,4 @@
 //! The agent exe must embed its Win32 resources (`build.rs`): `app.manifest`, the icon and version information.
-//! Without the manifest's Windows 10 `supportedOS` entry and PerMonitorV2 DPI awareness, DXGI Desktop Duplication
-//! fails and every output stays unavailable (found in the A7 measurements).
 
 fn exe_text() -> String {
     let bytes = std::fs::read(env!("CARGO_BIN_EXE_br-agent")).expect("agent exe");
@@ -47,7 +45,6 @@ fn agent_exe_embeds_the_app_icon_and_version_info() {
         contains(&exe, &utf16(env!("CARGO_PKG_VERSION"))),
         "ProductVersion missing"
     );
-    // The first image of app.ico (ICONDIRENTRY: size at +8, offset at +12) is stored as an RT_ICON resource.
     let ico = include_bytes!("../../../../assets/icons/app.ico");
     let size = u32::from_le_bytes(ico[14..18].try_into().unwrap()) as usize;
     let offset = u32::from_le_bytes(ico[18..22].try_into().unwrap()) as usize;

@@ -147,8 +147,6 @@ fn outgoing_white(w: i32, h: i32) -> OutgoingImage {
     }
 }
 
-// ---------------- RedactionTests: RedactorTests ----------------
-
 #[test]
 fn defaults_are_the_sensitive_detectors_only() {
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
@@ -170,8 +168,6 @@ fn default_detectors() {
             "IBAN BIC COBADEFFXXX",
         ),
         ("GB82 WEST 1234 5698 7654 32", ""),
-        // Bad IBAN checksum: not an IBAN. Since sweep 8 S2-6 the card rule sees the whole run, and
-        // "3704 0044 0532 0130 01" is a Luhn-valid 18-digit number, so it is masked as a card.
         ("Ref DE89 3704 0044 0532 0130 01", "Ref DE89"),
         ("Ref DE89 3704 0044 0532 0130 02", "Ref DE89 3704 0044 0532 0130 02"),
         ("SSN 078-05-1120 on file", "SSN on file"),
@@ -308,9 +304,6 @@ fn a1_ner_utf16_offsets_with_astral_characters() {
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
     let mut names = d;
     names.names = true;
-    // Line: "😀😀 John Smith"
-    // "😀" is 2 UTF-16 code units. Two emojis = 4 code units, followed by a space = 5 code units.
-    // Entity "John Smith" starts at UTF-16 offset 5 with length 10.
     let mut line = ocr_line("😀😀 John Smith", 0, 0, 20, None);
     line.entities = Some(vec![OcrEntity {
         start: 5,
@@ -320,7 +313,6 @@ fn a1_ner_utf16_offsets_with_astral_characters() {
     }]);
 
     let res = Redactor::apply(std::slice::from_ref(&line), &[], names, "");
-    // The name is removed and the emoji kept (trailing space trimmed).
     assert_eq!("😀😀", res.text);
 }
 
@@ -419,7 +411,6 @@ fn entity_labels_follow_their_own_switch_only() {
 
 #[test]
 fn entity_deterministic_gates() {
-    // card: model span "Card 4111 1111 1111 1111" keeps only Luhn digits; "Order 1234 5678" keeps nothing
     let mut cards = RedactionOptions::NONE;
     cards.cards = true;
     let card_line = ocr_line(
@@ -453,7 +444,6 @@ fn entity_deterministic_gates() {
         Redactor::apply(&[bad_card], &[], cards, "").text
     );
 
-    // iban: valid IBAN kept, invalid mod-97 dropped
     let mut ids = RedactionOptions::NONE;
     ids.ids = true;
     let valid_iban = ocr_line(
@@ -487,7 +477,6 @@ fn entity_deterministic_gates() {
         Redactor::apply(&[invalid_iban], &[], ids, "").text
     );
 
-    // id: "AB12" (2 digits) dropped, "AB123456" kept
     let short_id = ocr_line(
         "Ref AB12",
         0,
@@ -516,7 +505,6 @@ fn entity_deterministic_gates() {
     );
     assert_eq!("Ref", Redactor::apply(&[good_id], &[], ids, "").text);
 
-    // birthDate: only the date part of "born 12/03/1990 in Hanoi" is kept
     let mut bday = RedactionOptions::NONE;
     bday.birth_dates = true;
     let bday_line = ocr_line(
@@ -553,7 +541,6 @@ fn entity_deterministic_gates() {
         Redactor::apply(&[bday_unlabeled], &[], bday, "").text
     );
 
-    // email: without '@' dropped, with '@' or '＠' kept
     let mut emails = RedactionOptions::NONE;
     emails.emails = true;
     let bad_email = ocr_line(
@@ -590,7 +577,6 @@ fn entity_deterministic_gates() {
         Redactor::apply(&[fullwidth_email], &[], emails, "").text
     );
 
-    // phone: "0912 345 678" kept; order number "#1234567890" dropped; 7 digits dropped
     let mut phones = RedactionOptions::NONE;
     phones.phones = true;
     let good_phone = ocr_line(
@@ -647,13 +633,11 @@ fn entity_and_regex_spans_union_and_merge() {
     let mut cards = RedactionOptions::NONE;
     cards.cards = true;
 
-    // Without model spans, regex still redacts the card number.
     let regex_only = ocr_line("Card 4111 1111 1111 1111", 0, 0, 20, None);
     let r1 = Redactor::apply(&[regex_only], &[], cards, "");
     assert_eq!("Card", r1.text);
     assert_eq!(1, r1.spans);
 
-    // Overlapping model span merges with the regex span into a single span/box.
     let mut both = RedactionOptions::NONE;
     both.cards = true;
     both.passwords = true;
@@ -679,8 +663,6 @@ fn entity_and_regex_spans_union_and_merge() {
 fn entity_utf16_after_emoji_maps_to_right_chars() {
     let mut emails = RedactionOptions::NONE;
     emails.emails = true;
-    // "🔑 " is 2 UTF-16 code units + 1 space = 3 UTF-16 units.
-    // "user@local" is 10 UTF-16 units.
     let line = ocr_line(
         "🔑 user@local ok",
         0,
@@ -746,8 +728,6 @@ fn checksums() {
     assert_eq!(Some((0, 19)), Redactor::card_span("4111 1111 1111 1111 2"));
 }
 
-// ---------------- RedactionMasksTests ----------------
-
 #[test]
 fn keyframe_boxes_map_to_desktop_and_back() {
     let mon = Rect::new(1920, 0, 1920 + 2560, 1440);
@@ -797,8 +777,6 @@ fn fill_blacks_out_clipped_boxes() {
     assert_eq!(255, px[(2 * 8 + 5) * 4]);
     assert_eq!(255, px[(8 + 6) * 4]);
 }
-
-// ---------------- KeyframeRedactionTests ----------------
 
 fn run_pipe_once(
     mut s: Settings,
@@ -1029,8 +1007,6 @@ fn ocr_off_skips_the_worker_and_entities_follow_the_name_setting() {
     pipe2.stop();
 }
 
-// ---------------- DescribeRedactorTests ----------------
-
 #[test]
 fn card_number_is_blacked_out_and_marked_redacted() {
     let reader = SwitchReader::with_answer(|| Ok(card_ocr_result(10, 10, false)));
@@ -1132,8 +1108,6 @@ fn no_text_detector_on_needs_no_ocr() {
     assert_eq!(0, reader.calls.load(Ordering::Acquire));
 }
 
-// ---------------- Sweep2FTests (thumbs, sample pause, ocr health, ner missing) ----------------
-
 #[test]
 fn purged_capture_is_not_served_from_the_thumbnail_cache() {
     let store = FakeStore::new();
@@ -1227,7 +1201,6 @@ fn sample_interval_stretches_with_ocr_time() {
     assert_eq!(15_000, CaptureService::sample_interval_ms(5, 4_000.0, 3));
     assert_eq!(5_000, CaptureService::sample_interval_ms(5, 500.0, 3));
     assert_eq!(60_000, CaptureService::sample_interval_ms(5, 40_000.0, 3));
-    // No reads yet, no outputs, bad numbers: the setting (clamped 2..60 s) stands.
     assert_eq!(5_000, CaptureService::sample_interval_ms(5, 0.0, 0));
     assert_eq!(2_000, CaptureService::sample_interval_ms(1, f64::NAN, 2));
     assert_eq!(60_000, CaptureService::sample_interval_ms(90, 0.0, 1));
@@ -1290,7 +1263,6 @@ fn p3_sample_grab(monitor: i32) -> KeyframeGrab {
     g
 }
 
-/// Keyframe read on monitor 0 (card box at the top left), returns once its masks are set.
 fn p3_read_keyframe(pipe: &KeyframePipeline, reader: &SwitchReader, masks: &RedactionMasks) {
     pipe.post(white_grab(0, 400, 200, None, 0, None));
     assert!(until(
@@ -1330,7 +1302,6 @@ fn sample_skips_ocr_when_monitor_read_recently() {
     let sample = &sink.snapshot()[0];
     let age = sample.masks_age_ms.expect("text redaction is on");
     assert!((0..5_000).contains(&age));
-    // The old card box is blacked out in the sample; the rest stays white.
     assert!(decode_pixel_r(&sample.bytes, 100, 20) < 40);
     assert!(decode_pixel_r(&sample.bytes, 380, 150) > 200);
 }
@@ -1550,8 +1521,6 @@ fn names_on_with_the_detector_missing_or_present() {
     }
 }
 
-// ---------------- Sweep3IAgentTests (A3) ----------------
-
 #[test]
 fn a3_card_followed_or_preceded_by_digits_is_redacted() {
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
@@ -1585,7 +1554,6 @@ fn a3_window_is_the_card_groups_only() {
     assert_eq!(None, Redactor::card_span("4111 1111 1111 1112 12"));
 }
 
-/// Sweep 8 S2-6: a card after a 4+ digit order number, and two cards in one run, are all found.
 #[test]
 fn card_after_order_number_and_two_cards_are_redacted_s2_6() {
     assert_eq!(vec![(5, 19)], Redactor::card_spans("1234 4111 1111 1111 1111"));
@@ -1603,8 +1571,6 @@ fn card_after_order_number_and_two_cards_are_redacted_s2_6() {
         assert!(!r.boxes.is_empty(), "line: {line}");
     }
 }
-
-// ---------------- Sweep3JAgentTests (A1, A7, A9) ----------------
 
 fn make_guard() -> Arc<GuardrailService> {
     GuardrailService::new(
@@ -1716,7 +1682,6 @@ fn a1_replay_masks_are_not_empty_while_keyframes_refuse_the_snapshot() {
     if WindowInspector::foreground_root() != 0 {
         assert!(!masks.is_empty());
     }
-    // Always verify with an injected foreground handle/bounds so headless runs check the invariant too.
     let injected = GuardrailService::unscanned_foreground_pure(
         &snap,
         snap.fg_epoch + 1,
@@ -1869,8 +1834,6 @@ fn a9_panic_keeps_replay_redaction_masks() {
     kp.stop();
 }
 
-// ---------------- Sweep3LeakTests ----------------
-
 struct BlockedReader {
     calls: AtomicUsize,
     gate: Mutex<bool>,
@@ -1942,14 +1905,12 @@ fn grabs_the_full_queue_refuses_are_freed_at_once() {
         || reader.calls.load(Ordering::Acquire) == 1,
         Duration::from_secs(5)
     ));
-    // 0.4.6 P4: one waiting grab per monitor; each newer grab replaces the waiting one at once.
     for i in 1..=20u64 {
         pipe.post(white_grab(0, 64, 32, None, i, None).with_live_counter(live.clone()));
     }
     assert_eq!(0, pipe.dropped());
     assert_eq!(19, pipe.superseded());
     assert_eq!(2, live.load(Ordering::Acquire));
-    // More monitors than slots: the oldest posted grabs are refused and freed at once.
     for m in 1..=7i32 {
         pipe.post(white_grab(m, 64, 32, None, 100 + m as u64, None).with_live_counter(live.clone()));
     }
@@ -1960,7 +1921,6 @@ fn grabs_the_full_queue_refuses_are_freed_at_once() {
     assert_eq!(0, live.load(Ordering::Acquire));
 }
 
-/// Sweep 8 S1-3: a grab inside OCR when Panic/purge flushes the pipeline is not kept afterwards.
 #[test]
 fn grab_in_ocr_during_flush_is_dropped_s1_3() {
     let reader = BlockedReader::new();
@@ -2043,8 +2003,6 @@ fn ocr_wait_follows_the_read_time() {
         );
     }
 }
-
-// ---------------- Sweep4PAgentTests (A-H1) ----------------
 
 #[test]
 fn a_h1_keyframe_in_ocr_during_purge_all_is_not_stored_in_the_new_store() {
@@ -2142,15 +2100,12 @@ fn a_h1_keyframe_in_ocr_during_purge_all_is_not_stored_in_the_new_store() {
         site: None,
         id: None,
     };
-    // every row, embedded or not
     assert_eq!(1, core.store().unwrap().count_purge(&all).unwrap());
     let ms = metas.lock().unwrap();
     assert_eq!(1, ms.len());
     assert_eq!(1, ms[0].monitor);
     core.shutdown();
 }
-
-// ---------------- Sweep4RAgentTests (C2, TH1, TH2, AM6, CA-S1, M2, S1, S2, S9, S12) ----------------
 
 #[test]
 fn c2_th1_masks_are_unchecked_until_ocr_reads_and_again_while_it_fails() {
@@ -2327,7 +2282,6 @@ fn c2_replay_masks_the_foreground_while_text_masks_are_unchecked_and_warns() {
     pipe.post(non_forced_grab(0, 64, 32, 0, true, false, None));
     assert!(until(|| pipe.masks_unchecked(), Duration::from_secs(5)));
     assert!(cs.replay_text_state().is_none());
-    // 0.4.6 P9: a read succeeded a moment ago, so 5 s / 30 s are not enough; 60 s raises Behind.
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
     assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_BEHIND_MS);
@@ -2478,8 +2432,6 @@ fn am6_describe_waits_as_long_as_keyframe_ocr_and_not_for_the_worker_start() {
     assert_eq!(AgentDescribeRedactor::BUSY, err2.to_string());
 }
 
-// Merges cas1_downscaled_image_is_checked_against_the_full_size_keyframe and
-// s12_avif_keyframe_is_decoded_for_the_check.
 #[test]
 fn cas1_downscaled_image_is_checked_against_the_full_size_keyframe() {
     let mut formats: Vec<(&str, &str, Vec<u8>)> = vec![(
@@ -2639,7 +2591,6 @@ fn m2_worker_start_and_queue_drops_mark_masks_unchecked_until_a_newer_grab_reads
         pipe.post(non_forced_grab(0, 64, 32, 20 + i, true, false, None));
     }
     pipe.post(non_forced_grab(0, 64, 32, 90, true, false, None));
-    // 0.4.6 P4: each newer grab of the monitor replaces the waiting one; none is lost.
     assert_eq!(6, pipe.superseded());
     assert!(dropped.lock().unwrap().is_empty(), "a replaced grab is not a drop");
     reader.set_is_ready(true);
@@ -2647,7 +2598,6 @@ fn m2_worker_start_and_queue_drops_mark_masks_unchecked_until_a_newer_grab_reads
         || reader.calls.load(Ordering::Acquire) >= reads + 2,
         Duration::from_secs(5)
     ));
-    // The newest grab is read, so the screen counts as checked.
     assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
 
     pipe.post(non_forced_grab(0, 64, 32, 120, true, false, None));
@@ -2787,8 +2737,6 @@ fn s9_describe_does_not_hang_behind_a_worker_start() {
     assert_eq!(AgentDescribeRedactor::STARTING, err.to_string());
 }
 
-// ---------------- Sweep5PAgentTests (A1, A2) ----------------
-
 #[test]
 fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds() {
     let mut s = Settings::default();
@@ -2858,7 +2806,6 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
         }
     }
     assert!(until(|| pipe.masks_unchecked(), Duration::from_secs(5)));
-    // 0.4.4: while the worker starts, 5 s is not enough for the warning (real user report).
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
     assert!(pipe.worker_starting());
     assert!(cs.replay_text_state().is_none());
@@ -2879,7 +2826,6 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
     assert!(cs.replay_text_state_at(ok_now).is_some());
     assert!(cs.replay_text_state_at(ok_now + CaptureService::CLEAR_AFTER_OK_MS).is_none());
 
-    // Restarted worker after idle exit.
     *entered.0.lock().unwrap() = false;
     *gate.0.lock().unwrap() = false;
     pipe.post(non_forced_grab(
@@ -2900,7 +2846,6 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
         }
     }
     assert!(until(|| pipe.masks_unchecked(), Duration::from_secs(5)));
-    // 0.4.4: while the worker starts, 5 s is not enough for the warning (real user report).
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
     assert!(pipe.worker_starting());
     assert!(cs.replay_text_state().is_none());
@@ -3272,8 +3217,6 @@ fn a2_seam_unrelated_purge_through_agent_keeps_describe_redactor_bytes_intact() 
     core.shutdown();
 }
 
-// D4: bench keyframe requests must never reach the real keyframe store path and pending bench
-// requests must be cleared when the benchmark ends.
 #[test]
 fn d4_bench_keyframe_request_is_refused_by_pipeline_and_cleared_on_output() {
     use br_agent::capture::{GpuDeviceCache, OutputCapture, OutputInfo};
@@ -3292,7 +3235,6 @@ fn d4_bench_keyframe_request_is_refused_by_pipeline_and_cleared_on_output() {
     let mut grab = white_grab(0, 64, 64, None, 1, None);
     grab.request.bench = true;
     pipe.post(grab);
-    // Post a normal grab to ensure the pipeline thread has cycled past any earlier work.
     pipe.post(white_grab(0, 64, 64, None, 2, None));
     assert!(
         until(
@@ -3304,7 +3246,6 @@ fn d4_bench_keyframe_request_is_refused_by_pipeline_and_cleared_on_output() {
     assert_eq!(1, store.inner.lock().unwrap().screens.len());
     pipe.stop();
 
-    // OutputCapture::clear_pending_bench_keyframe clears bench requests but keeps normal ones.
     let out = OutputCapture::new(
         OutputInfo {
             index: 0,
@@ -3357,11 +3298,9 @@ fn track_monitors_rejects_pre_rebuild_grab_for_mask_check_s1_11() {
         None,
     );
 
-    // Grab taken before rebuild / track_monitors (earlier stamp), with a secret box.
     let mut stale = non_forced_grab(0, 64, 32, 200, true, false, None);
     stale.request.secrets = Some(vec![Rect::new(0, 0, 32, 16)]);
 
-    // Simulate rebuild: track_monitors seeds from next_stamp(), and redactions are cleared.
     pipe.track_monitors(&[0]);
     masks.clear();
     assert!(pipe.monitor_unchecked(0));
@@ -3382,7 +3321,6 @@ fn track_monitors_rejects_pre_rebuild_grab_for_mask_check_s1_11() {
         "pre-rebuild grab must not write old boxes onto the rebuilt monitor"
     );
 
-    // A post-rebuild grab clears the unchecked state.
     pipe.post(non_forced_grab(0, 64, 32, 120, true, false, None));
     assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
     assert!(!pipe.monitor_unchecked(0));
@@ -3393,15 +3331,11 @@ fn track_monitors_rejects_pre_rebuild_grab_for_mask_check_s1_11() {
 fn input_burst_does_not_retrigger_while_idle_s1_14() {
     let mut last_tick = 0u32;
     let mut burst = false;
-    // Real user input at dw_time = 10_000.
     assert!(!CaptureService::advance_input_burst(&mut last_tick, &mut burst, 10_000, 0));
     assert!(burst);
-    // Still within 700 ms quiet period.
     assert!(!CaptureService::advance_input_burst(&mut last_tick, &mut burst, 10_000, 500));
-    // Reaches 700 ms quiet threshold -> triggers once.
     assert!(CaptureService::advance_input_burst(&mut last_tick, &mut burst, 10_000, 750));
     assert!(!burst);
-    // Subsequent idle ticks with unchanged dw_time must never re-arm or trigger.
     for idle in [1000u32, 1250, 1516, 5000, 60_000] {
         assert!(!CaptureService::advance_input_burst(&mut last_tick, &mut burst, 10_000, idle));
         assert!(!burst);
@@ -3430,7 +3364,6 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
         Arc::new(|_| {}),
     );
 
-    // Sample + force request followed by normal keyframe trigger merges all flags.
     let mut first = white_grab(0, 64, 64, None, 1, None).request.clone();
     first.force = true;
     first.keyframe = false;
@@ -3456,7 +3389,6 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
     assert!(!merged.mask_only);
     assert_eq!("editor", merged.app);
 
-    // Mask-only refresh arriving behind a full request preserves non-mask-only metadata.
     let mut mask_req = white_grab(0, 64, 64, None, 3, None).request.clone();
     mask_req.app = String::new();
     mask_req.force = false;
@@ -3472,7 +3404,6 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
     assert!(kept.force);
     assert_eq!("editor", kept.app);
 
-    // Sweep 13 N9: a bench request does not replace a pending real one.
     let mut bench_req = white_grab(0, 64, 64, None, 4, None).request.clone();
     bench_req.bench = true;
     bench_req.force = false;
@@ -3482,7 +3413,6 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
     assert!(!still_real.bench);
     assert_eq!("editor", still_real.app);
 
-    // On an empty slot the bench request stays separate and does not inherit normal flags.
     out.set_pending_keyframe(None);
     out.set_pending_keyframe(Some(bench_req));
     let pending_bench = out.pending_keyframe().expect("bench pending");
@@ -3491,7 +3421,6 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
     assert!(!pending_bench.replay_sample);
 }
 
-// Sweep 12 Bc2: a panic drops the keyframe request each output still holds.
 #[test]
 fn bc2_panic_drops_pending_keyframe_requests() {
     let guard = make_guard();
@@ -3546,12 +3475,9 @@ fn bc2_panic_drops_pending_keyframe_requests() {
     assert!(out.pending_keyframe().is_none());
 }
 
-// Sweep 8 S2-3 / S5-1 (recheck): cuts per UTF-16 unit (an emoji before the span) map to the
-// right characters, and right-to-left (falling) cuts still give a box of the span's width.
 #[test]
 fn span_box_maps_utf16_cuts_and_falling_cuts() {
     let text = "\u{1F600} ab";
-    // UTF-16: emoji = 2 units, space, a, b -> 5 units, 6 cuts, 10 px each.
     let cuts: Vec<i32> = (0..=5).map(|i| i * 10).collect();
     let line = OcrLine {
         text: text.to_string(),
@@ -3563,7 +3489,6 @@ fn span_box_maps_utf16_cuts_and_falling_cuts() {
         cuts,
         entities: None,
     };
-    // Characters: emoji(0) space(1) a(2) b(3): "ab" = [2, 4) -> units [3, 5) -> x 30..50.
     let b = Redactor::span_box(&line, 2, 4);
     let want = Redactor::span_box(
         &OcrLine {
@@ -3605,7 +3530,6 @@ fn n20_pipe(reader: Arc<SwitchReader>, masks: Arc<RedactionMasks>) -> Arc<Keyfra
     )
 }
 
-// Sweep 13 N20: a failed read of a monitor removed since its grab leaves no unchecked index.
 #[test]
 fn failed_read_of_a_removed_monitor_does_not_keep_masks_unchecked_n20() {
     let reader = SwitchReader::with_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
@@ -3632,7 +3556,6 @@ fn failed_read_of_a_removed_monitor_does_not_keep_masks_unchecked_n20() {
     pipe.stop();
 }
 
-// Sweep 13 N20: a good read of a removed monitor writes no boxes into the replay masks.
 #[test]
 fn read_of_a_removed_monitor_writes_no_replay_masks_n20() {
     let masks = Arc::new(RedactionMasks::new());
@@ -3647,7 +3570,6 @@ fn read_of_a_removed_monitor_writes_no_replay_masks_n20() {
     pipe.stop();
 }
 
-// Sweep 13 N21: a grab dropped while the store is closed asks for that screen again.
 #[test]
 fn grab_dropped_while_the_store_is_closed_asks_for_a_new_one_n21() {
     let s = Settings::default();
@@ -3668,8 +3590,6 @@ fn grab_dropped_while_the_store_is_closed_asks_for_a_new_one_n21() {
     assert!(pipe.monitor_unchecked(0));
     pipe.stop();
 }
-
-// ---- 0.4.4: the worker answers hello before its OCR model has loaded ----
 
 #[test]
 fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
@@ -3711,7 +3631,6 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
     ));
     assert!(until(|| pipe.worker_starting(), Duration::from_secs(5)));
     assert!(pipe.masks_unchecked());
-    // Loading is not failing: no read counted, and the 5 s warning delay does not apply.
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
     assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(
@@ -3722,7 +3641,6 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
         cs.replay_text_state().map(|s| s.reason)
     );
 
-    // Loaded (or Windows OCR stands in): the next read checks the masks.
     reader.set_answer(|| Ok(card_ocr_result(10, 10, false)));
     pipe.post(non_forced_grab(
         0,
@@ -3742,10 +3660,6 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
     pipe.stop();
 }
 
-/// 0.4.4 hotfix2: a full queue drops its oldest grab. Refusing the newest kept six old grabs while
-/// every refusal raised the monitor's "unchecked since" stamp past them, so their reads never
-/// counted and the screen stayed unchecked (main PC, reads slowed down behind Whisper).
-/// 0.4.6 P4: the newest grab of the monitor replaces the waiting one, so nothing is dropped.
 #[test]
 fn full_queue_keeps_the_newest_grab_so_the_screen_gets_checked() {
     let reader = BlockedReader::new();
@@ -3792,7 +3706,6 @@ fn blocked_pipeline(reader: &Arc<BlockedReader>) -> Arc<KeyframePipeline> {
     )
 }
 
-/// 0.4.6 P4: a grab with explicit priority inputs for `KeyframePipeline::pick_next`.
 fn slot_grab(monitor: i32, keyframe: bool, sample: bool, foreground: bool, ticks: i64) -> KeyframeGrab {
     let mut g = non_forced_grab(monitor, 8, 4, 0, keyframe, sample, None);
     g.request.foreground = foreground;
@@ -3800,8 +3713,6 @@ fn slot_grab(monitor: i32, keyframe: bool, sample: bool, foreground: bool, ticks
     g
 }
 
-/// 0.4.6 P4: while the reader is busy, a newer grab of the same monitor replaces the waiting one;
-/// the old pixels are freed at once and only the newer grab is read.
 #[test]
 fn newer_grab_of_same_monitor_replaces_waiting_one() {
     let reader = BlockedReader::new();
@@ -3826,8 +3737,6 @@ fn newer_grab_of_same_monitor_replaces_waiting_one() {
     assert_eq!(0, new_live.load(Ordering::Acquire));
 }
 
-/// 0.4.6 P4: a sample-only grab that replaces a waiting keyframe grab keeps the keyframe flag, so
-/// the keyframe is still stored.
 #[test]
 fn replaced_sample_keeps_keyframe_flag() {
     let reader = BlockedReader::new();
@@ -3848,8 +3757,6 @@ fn replaced_sample_keeps_keyframe_flag() {
     pipe.stop();
 }
 
-/// 0.4.6 P4: the keyframe of the monitor with the foreground window is read first, even when a
-/// background keyframe or a sample waited longer.
 #[test]
 fn foreground_keyframe_is_taken_first() {
     let slots = vec![
@@ -3862,7 +3769,6 @@ fn foreground_keyframe_is_taken_first() {
     assert_eq!(None, KeyframePipeline::pick_next(&[]));
 }
 
-/// 0.4.6 P4: keyframes go before sample-only grabs; among equals the oldest grab goes first.
 #[test]
 fn keyframe_is_taken_before_sample() {
     let slots = vec![
@@ -3878,8 +3784,6 @@ fn keyframe_is_taken_before_sample() {
     assert_eq!(Some(0), KeyframePipeline::pick_next(&slots), "mask-only ranks with samples");
 }
 
-/// 0.4.4 hotfix2: the replay-text warning times the longest-unchecked screen. Before, it timed
-/// "some screen unchecked", which never ended while three screens were read in turn.
 #[test]
 fn warning_clock_follows_each_screen_not_any_screen() {
     let fail = Arc::new(AtomicBool::new(false));
@@ -3932,8 +3836,6 @@ fn warning_clock_follows_each_screen_not_any_screen() {
     pipe.stop();
 }
 
-/// 0.4.4 hotfix3 (main PC): a screen the guardrails hold (Windows Hello prompt on it) is left out
-/// of the warning's clock, and its clock starts again when it is let back in.
 #[test]
 fn held_screen_is_left_out_of_the_warning_clock() {
     let fail = Arc::new(AtomicBool::new(true));
@@ -3968,7 +3870,6 @@ fn held_screen_is_left_out_of_the_warning_clock() {
     pipe.post(white_grab(0, 64, 32, None, 3, None));
     assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
 
-    // Screen 0 goes unchecked and is then held (no grab reaches it) for a minute.
     fail.store(true, Ordering::Release);
     pipe.post(white_grab(0, 64, 32, None, 4, None));
     assert!(until(|| pipe.monitor_unchecked(0), Duration::from_secs(5)));
@@ -3977,7 +3878,6 @@ fn held_screen_is_left_out_of_the_warning_clock() {
     assert_eq!(0, pipe.unchecked_for_ms_except(&[0]), "only the held screen waits");
     assert!(pipe.unchecked_for_ms_except(&[1]) >= 60_000, "a held other screen changes nothing");
 
-    // Let back in: its delay starts again, so no warning before its first read.
     pipe.restart_unchecked_clock_for(0);
     assert!(
         pipe.unchecked_for_ms() < CaptureService::WARN_AFTER_MS,
@@ -3990,7 +3890,6 @@ fn held_screen_is_left_out_of_the_warning_clock() {
     pipe.stop();
 }
 
-/// 0.4.4 hotfix2 (user rule: screen reads first, then Whisper).
 #[test]
 fn transcription_waits_for_screen_reads() {
     use br_agent::worker::ScreenReadsFirst;
@@ -4023,8 +3922,6 @@ fn transcription_waits_for_screen_reads() {
     assert!(!gate.wait_for_reads(Duration::from_secs(10), &cs.token()), "cancelled");
 }
 
-// 0.4.6 P2 (V-Q12): a sample or mask read of a screen unchecked for over 30 s goes in the
-// Keyframe lane; otherwise samples use the Sample lane.
 #[test]
 fn sample_lane_promotes_screen_unchecked_over_30_s() {
     use br_agent::capture::keyframe_pipeline::{UNCHECKED_PROMOTE_MS, sample_lane};
@@ -4041,8 +3938,6 @@ fn sample_lane_promotes_screen_unchecked_over_30_s() {
         sample_lane(Some(now - UNCHECKED_PROMOTE_MS - 1), now)
     );
 }
-
-// ---------------- 0.4.6 P1: RAM hold for timed-out keyframes ----------------
 
 #[test]
 fn timed_out_keyframe_is_held_and_stored_after_a_later_read() {
@@ -4345,8 +4240,6 @@ fn permanent_missing_ocr_sets_ocr_not_installed() {
     assert!(!pipe.ocr_not_installed());
     pipe.stop();
 }
-
-// ---------------- 0.4.6 P6: per-reason pipeline drop counters ----------------
 
 #[test]
 fn forced_timeout_increments_ocr_timeouts() {

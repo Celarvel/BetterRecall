@@ -18,11 +18,6 @@ use crate::win32;
 
 type KeyProvider = Arc<dyn Fn() -> Result<Zeroizing<Vec<u8>>, CryptoError> + Send + Sync>;
 
-/// AES-256-GCM file encryption in 64 KiB chunks. Key = HKDF(data key, `"betterrecall-blob"`).
-///
-/// File format: header `"BRB1"` | version `1` | 3 reserved zero bytes | 12-byte random file nonce,
-/// then chunks of ciphertext + 16-byte tag. Chunk nonce = file nonce XOR big-endian chunk index in
-/// the last 8 bytes. AAD = header | final flag (`0` or `1`).
 #[derive(Clone)]
 pub struct BlobCipher {
     key_provider: KeyProvider,
@@ -149,7 +144,6 @@ impl BlobWriter {
         Ok(())
     }
 
-    /// Emits the final authenticated chunk and flushes to disk.
     pub fn finish(mut self) -> io::Result<()> {
         if !self.done {
             self.done = true;

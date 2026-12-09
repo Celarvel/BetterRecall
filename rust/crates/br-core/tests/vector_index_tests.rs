@@ -13,7 +13,6 @@ use chrono::{Duration as ChronoDuration, Utc};
 
 use common::{TempHome, screen, vec_info, vec_seeded};
 
-/// Regression B19.
 #[test]
 fn purged_rows_leave_no_bits_or_names_in_the_ram_index() {
     let index = Arc::new(BinaryVectorIndex::new());
@@ -56,7 +55,6 @@ fn purged_rows_leave_no_bits_or_names_in_the_ram_index() {
     assert!(!index.has_stale_bits(vec_seeded(42).len()));
 }
 
-/// Regression B19.
 #[test]
 fn compaction_clears_the_tail() {
     let index = BinaryVectorIndex::new();

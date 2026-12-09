@@ -2,11 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! Windows Graphics Capture screenshot-border consent gate and registry watcher (0.4.6 C3.B1-B2).
-//!
-//! Windows shows a yellow capture border around the screen unless the desktop app holds
-//! borderless capture consent. BetterRecall never captures with a yellow border: this module
-//! reads Windows consent keys (read-only), evaluates `GraphicsCaptureAccess::RequestAccessAsync`,
-//! watches for live consent changes, and wakes or stops capture outputs accordingly.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -38,7 +33,6 @@ const CONSENT_NONPACKAGED_SUBKEY: &str =
 const POLICY_SUBKEY: &str = r"Software\Policies\Microsoft\Windows\AppPrivacy";
 const POLICY_VALUE: &str = "LetAppsAccessGraphicsCaptureWithoutBorder";
 
-/// Result of evaluating Windows screenshot-border consent for WGC.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Borderless {
     Allowed,
@@ -87,7 +81,6 @@ impl Borderless {
         }
     }
 
-    /// 0 when not blocking WGC (`Allowed` or `NoApi`); nonzero when a Windows setting/policy blocks it.
     pub const fn as_blocked_u8(self) -> u8 {
         match self {
             Self::Allowed | Self::NoApi => 0,
@@ -110,7 +103,6 @@ impl Borderless {
         }
     }
 
-    /// UI warning code when screenshot border consent blocks WGC (C3.B5).
     pub const fn warning_code(self) -> Option<&'static str> {
         match self {
             Self::OffDevice => Some("capture-border-off:device"),
@@ -123,8 +115,6 @@ impl Borderless {
     }
 }
 
-/// Snapshot of Windows borderless capture consent registry values (read-only).
-/// `Some(true)` = `"Allow"`, `Some(false)` = `"Deny"`, `None` = value missing.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct ConsentRegs {
     pub device: Option<bool>,
@@ -133,7 +123,6 @@ pub struct ConsentRegs {
     pub policy: Option<u32>,
 }
 
-/// Pure: returns the first switch that blocks borderless capture, in Windows' precedence order.
 pub const fn regs_block(r: &ConsentRegs) -> Option<Borderless> {
     if matches!(r.policy, Some(2)) {
         return Some(Borderless::OffPolicy);
@@ -153,8 +142,6 @@ pub const fn regs_block(r: &ConsentRegs) -> Option<Borderless> {
     None
 }
 
-/// Pure: combines API presence, registry consent switches, and `RequestAccessAsync(Borderless)`.
-/// `request` is `AppCapabilityAccessStatus` as `i32` (`4` = `Allowed`), or `None` when skipped/errored.
 pub const fn decide(api: bool, r: &ConsentRegs, request: Option<i32>) -> Borderless {
     if !api {
         return Borderless::NoApi;
@@ -168,12 +155,10 @@ pub const fn decide(api: bool, r: &ConsentRegs, request: Option<i32>) -> Borderl
     }
 }
 
-/// Read-only state seam for `WgcCapture::start` (C3.B3).
 pub trait BorderlessState: Send + Sync {
     fn state(&self) -> Borderless;
 }
 
-/// Gate operations seam used by `OutputCapture` (C3.B4).
 pub trait BorderlessGateOps: BorderlessState {
     fn as_state(&self) -> &dyn BorderlessState;
     fn evaluate(&self) -> Borderless;
@@ -200,7 +185,6 @@ impl Drop for RoMtaGuard {
     }
 }
 
-/// Cached check for `GraphicsCaptureSession.IsBorderRequired` and `GraphicsCaptureAccess`.
 pub fn api_present() -> bool {
     static PRESENT: OnceLock<bool> = OnceLock::new();
     *PRESENT.get_or_init(|| {
@@ -268,7 +252,6 @@ fn read_reg_dword(root: HKEY, subkey: &str, name: &str) -> Option<u32> {
     }
 }
 
-/// Reads Windows' `graphicsCaptureWithoutBorder` consent store and AppPrivacy policy (read-only).
 pub fn read_consent_regs() -> ConsentRegs {
     let hklm_np = read_reg_allow(HKEY_LOCAL_MACHINE, CONSENT_NONPACKAGED_SUBKEY);
     let mut device = read_reg_allow(HKEY_LOCAL_MACHINE, CONSENT_SUBKEY);
@@ -370,7 +353,6 @@ impl Drop for WatcherExitGuard {
     }
 }
 
-/// Process-wide WGC borderless consent gate and registry change watcher (C3.B1-B2).
 pub struct BorderlessGate {
     state: AtomicU8,
     regs: Mutex<ConsentRegs>,
@@ -410,8 +392,6 @@ impl BorderlessGate {
         *self.regs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Reads the registry consent store, queries `RequestAccessAsync(Borderless)` when nothing in
-    /// the registry blocks, updates the cached state, and wakes outputs when becoming `Allowed`.
     pub fn evaluate(&self) -> Borderless {
         let api = api_present();
         let regs = read_consent_regs();
@@ -470,7 +450,6 @@ impl BorderlessGate {
         )
     }
 
-    /// Starts the registry watcher thread the first time an output needs WGC.
     pub fn ensure_watching(&self) {
         if self.stop_flag.load(Ordering::Acquire) {
             return;
@@ -497,7 +476,6 @@ impl BorderlessGate {
             .ok();
     }
 
-    /// Test helper: sets `stop` and returns after joining cleanly up to `limit`.
     pub fn stop_within(&self, limit: Duration) -> bool {
         self.stop_flag.store(true, Ordering::Release);
         if let Some(ref ev) = self.stop_event {
@@ -541,7 +519,6 @@ impl BorderlessGate {
         let _ = self.stop_within(Duration::from_secs(1));
     }
 
-    /// Test helper: avoids arming HKLM/HKCU registry watches during shutdown tests.
     pub fn set_skip_reg_watch_for_test(&self, skip: bool) {
         self.test_skip_reg_watch.store(skip, Ordering::Release);
     }
@@ -642,7 +619,6 @@ fn run_watcher(
             gate.evaluate();
             continue;
         }
-        // Any unexpected wait failure: back off briefly unless stopped.
         if gate.stop_flag.load(Ordering::Acquire) {
             break;
         }

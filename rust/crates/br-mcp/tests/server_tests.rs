@@ -135,7 +135,6 @@ fn tools_list_is_one_line_with_the_default_tools() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    // The fake agent does not answer `tools`: the catalog defaults are listed.
     assert_eq!(
         names,
         vec![
@@ -186,7 +185,6 @@ fn tools_list_follows_agent_switches_and_announces_changes() {
         .collect();
     assert_eq!(names, vec!["search_history", "save_replay"]);
 
-    // New tools travel as an envelope with the handshake name; results carry the untrusted note.
     let r = parse(s.handle(
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"save_replay","arguments":{}}}"#,
     ));
@@ -206,7 +204,6 @@ fn tools_list_follows_agent_switches_and_announces_changes() {
         Some(betterrecall_mcp_untrusted_note())
     );
 
-    // Unchanged switches: no notification; a change is announced once.
     assert!(s.poll().is_none(), "polled too soon");
     *enabled.borrow_mut() = r#"["search_history"]"#.to_string();
     std::thread::sleep(br_mcp::server::LIST_POLL);
@@ -256,14 +253,12 @@ fn tool_calls_map_to_pipe_verbs() {
     );
     assert_eq!(sent.borrow().last().map(String::as_str), Some("status"));
 
-    // An id with a space could smuggle a second verb argument: refused before the pipe.
     let bad = parse(s.handle(
         r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_capture","arguments":{"id":"a b"}}}"#,
     ));
     assert_eq!(bad["result"]["isError"].as_bool(), Some(true));
     assert_eq!(sent.borrow().len(), 3);
 
-    // Missing q
     let missing_q = parse(s.handle(
         r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"search_history","arguments":{}}}"#,
     ));
@@ -273,7 +268,6 @@ fn tool_calls_map_to_pipe_verbs() {
         Some("Missing q.")
     );
 
-    // Unknown tool
     let unknown = parse(
         s.handle(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"purge"}}"#),
     );
@@ -489,7 +483,6 @@ fn stale_server_relayed_exits_75_while_idle() {
             thread::sleep(Duration::from_millis(10));
         }
         flag_bg.store(true, Ordering::Release);
-        // Keep stdin open until the test finishes (10 s watchdog prevents hang on failure).
         let _ = done_rx.recv_timeout(Duration::from_secs(10));
         drop(tx);
     });
@@ -517,7 +510,6 @@ fn stale_server_relayed_exits_75_while_idle() {
 
 #[test]
 fn is_server_role_detects_agent_exe() {
-    // Same fallback order as br-core's test_tmp_root; never the system temp folder.
     let base = std::env::var("BR_TEST_TMP")
         .ok()
         .filter(|v| !v.is_empty())
@@ -567,17 +559,14 @@ fn invalid_utf8_line_does_not_end_mcp_session_f3() {
 
     let mut server = McpServer::new(|_| PipeAnswer::ok(r#"{"items":[]}"#));
     let mut raw_input = Vec::new();
-    // Raw 0xE9 byte inside a JSON-RPC request line (Latin-1 'é', invalid UTF-8).
     raw_input.extend_from_slice(
         br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_history","arguments":{"q":"caf"#,
     );
     raw_input.push(0xE9);
     raw_input.extend_from_slice(b"\"}}}\n");
-    // Malformed JSON line with raw 0xE9 byte -> should get parse error (-32700), not close session.
     raw_input.extend_from_slice(b"{not-json-");
     raw_input.push(0xE9);
     raw_input.extend_from_slice(b"\n");
-    // Valid ping after the invalid UTF-8 lines must still be answered.
     raw_input.extend_from_slice(br#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#);
     raw_input.push(b'\n');
 
@@ -650,7 +639,6 @@ fn make_search_pipe_server(
 
 #[test]
 fn tools_list_output_schema_depends_on_protocol_version() {
-    // 2025-06-18 and 2025-11-25 include outputSchema for all three tools.
     for ver in ["2025-06-18", "2025-11-25"] {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let mut s = make_server(true, "{}", sent);
@@ -670,7 +658,6 @@ fn tools_list_output_schema_depends_on_protocol_version() {
         }
     }
 
-    // Modern (2026-07-28) includes outputSchema for all three tools.
     {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let mut s = make_server(true, "{}", sent);
@@ -684,7 +671,6 @@ fn tools_list_output_schema_depends_on_protocol_version() {
         }
     }
 
-    // 2024-11-05 and 2025-03-26 omit outputSchema.
     for ver in ["2024-11-05", "2025-03-26"] {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let mut s = make_server(true, "{}", sent);
@@ -709,7 +695,6 @@ fn search_history_paging_and_structured_content() {
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_search_pipe_server(5, Rc::clone(&sent));
 
-    // Page 1: limit 2 -> forwards limit 2 (no offset), returns [s_000, s_001] + nextCursor.
     let p1 = parse(s.handle(
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_history","arguments":{"q":"invoice","limit":2}}}"#,
     ));
@@ -731,7 +716,6 @@ fn search_history_paging_and_structured_content() {
         .expect("nextCursor on page 1")
         .to_string();
 
-    // Pipe request never contains cursor, forwards client limit 2, and sets anchor `to`.
     let req1_json: Value =
         serde_json::from_str(sent.borrow()[0].strip_prefix("search ").unwrap()).unwrap();
     assert!(req1_json.get("cursor").is_none());
@@ -743,7 +727,6 @@ fn search_history_paging_and_structured_content() {
         .to_string();
     assert!(anchor_to.ends_with('Z'));
 
-    // Page 2: follow cursor -> forwards offset 2, limit 2, and same anchor `to`.
     let p2 = parse(s.handle(&format!(
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"search_history","arguments":{{"q":"invoice","limit":2,"cursor":"{c1}"}}}}}}"#
     )));
@@ -771,7 +754,6 @@ fn search_history_paging_and_structured_content() {
     assert_eq!(req2_json["limit"].as_u64(), Some(2));
     assert_eq!(req2_json["to"].as_str(), Some(anchor_to.as_str()));
 
-    // Page 3 (last page): follow cursor -> forwards offset 4, limit 2, returns [s_004], no nextCursor.
     let p3 = parse(s.handle(&format!(
         r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"search_history","arguments":{{"q":"invoice","limit":2,"cursor":"{c2}"}}}}}}"#
     )));
@@ -802,7 +784,6 @@ fn search_history_omits_limit_by_default_and_reuses_anchor_to() {
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_search_pipe_server(25, Rc::clone(&sent));
 
-    // No limit supplied -> pipe request must omit `limit` so agent's ipc.defaultResults applies.
     let p1 = parse(s.handle(
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_history","arguments":{"q":"invoice"}}}"#,
     ));
@@ -898,7 +879,6 @@ fn invalid_and_mismatched_cursors_return_tool_error() {
         .expect("nextCursor")
         .to_string();
 
-    // Reusing cursor with a different query q -> Invalid cursor.
     let changed_q = parse(s.handle(&format!(
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"search_history","arguments":{{"q":"other","limit":2,"cursor":"{cursor}"}}}}}}"#
     )));
@@ -909,7 +889,6 @@ fn invalid_and_mismatched_cursors_return_tool_error() {
     );
     assert!(changed_q["result"].get("structuredContent").is_none());
 
-    // Garbage cursor -> Invalid cursor.
     let garbage = parse(s.handle(
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_history","arguments":{"q":"invoice","cursor":"not-a-valid-cursor!"}}}"#,
     ));
@@ -920,7 +899,6 @@ fn invalid_and_mismatched_cursors_return_tool_error() {
     );
     assert!(garbage["result"].get("structuredContent").is_none());
 
-    // Only the first valid call hit the pipe.
     assert_eq!(sent.borrow().len(), 1);
 }
 

@@ -8,10 +8,8 @@ use crate::models::catalog::ModelCatalog;
 use crate::models::manifest::{HeadCalibration, ModelManifest, Platt};
 use crate::protocol::WorkerError;
 
-/// `ln(4)`: calibrates `sigmoid(a * (score - t) + LOGIT_08)` so `score == t` maps to `p = 0.8`.
 pub const LOGIT_08: f64 = 1.386_294_361_119_890_6;
 
-/// Result of scoring one 768-d image vector with [`NsfwHead`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeadScore {
     pub p_yes: f64,
@@ -19,7 +17,6 @@ pub struct HeadScore {
     pub blocked: bool,
 }
 
-/// Embedding 1.1 MLP head on the full 768-d image vector (`scores` output `[1,2]`).
 pub struct NsfwHead {
     session: Box<dyn IInferenceSession>,
     input: String,
@@ -32,8 +29,6 @@ pub struct NsfwHead {
 }
 
 impl NsfwHead {
-    /// Loads the head matching `precision` (or the first build in `nsfwHead.builds` when `None`)
-    /// on the CPU ONNX Runtime backend. Returns `Ok(None)` when `m.nsfw_head` is absent.
     pub fn load(
         cpu: &dyn IInferenceBackend,
         m: &ModelManifest,
@@ -85,8 +80,6 @@ impl NsfwHead {
         }
     }
 
-    /// Scores `v768` at `tokens` (70/140/280) and compares calibrated probabilities against
-    /// `threshold.clamp(0.5, 0.95)`.
     pub fn score(
         &self,
         v768: &[f32],
@@ -289,9 +282,6 @@ mod tests {
 
     #[test]
     fn threshold_clamped() {
-        // At score = t + (logit(0.95) - ln(4)) / a, p = 0.95.
-        // With a=2.0, t=0.0, logit(0.95)=ln(19), score=(ln(19)-ln(4))/2 ≈ 0.77907 -> p=0.95.
-        // Slightly above 0.95 (~0.96) must still block even if threshold=0.99 is passed (clamped to 0.95).
         let b = ArcHeadBackend {
             dev: DeviceInfo::new(DeviceKind::Cpu, "CPU", "CPU", "CPU", None),
             scores: (0.9, -5.0),

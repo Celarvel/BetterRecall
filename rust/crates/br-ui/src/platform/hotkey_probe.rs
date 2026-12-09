@@ -3,13 +3,11 @@
 
 //! `ShortcutRules.TryParse` + `Win32.HotkeyFree` port: whether another process already holds a global hotkey.
 
-/// `RegisterHotKey` modifier bits.
 const MOD_ALT: u32 = 0x1;
 const MOD_CONTROL: u32 = 0x2;
 const MOD_SHIFT: u32 = 0x4;
 const MOD_WIN: u32 = 0x8;
 
-/// `HotkeyFormat.VirtualKey` named keys (canonical names `hotkey_from_keystroke` writes).
 const NAMED: &[(u32, &str)] = &[
     (0x20, "Space"),
     (0x21, "PageUp"),
@@ -37,7 +35,6 @@ const NAMED: &[(u32, &str)] = &[
     (0xDE, "'"),
 ];
 
-/// `HotkeyFormat.VirtualKey`: virtual-key code of a canonical key name.
 fn virtual_key(key: &str) -> Option<u32> {
     let b = key.as_bytes();
     if b.len() == 1 && b[0].is_ascii_alphanumeric() {
@@ -58,11 +55,9 @@ fn virtual_key(key: &str) -> Option<u32> {
     NAMED.iter().find(|(_, name)| *name == key).map(|(vk, _)| *vk)
 }
 
-/// `ShortcutRules.TryParse`: a stored combo ("Ctrl+Alt+K") as `RegisterHotKey` modifiers and virtual key.
 pub fn parse(combo: &str) -> Option<(u32, u32)> {
     let combo = combo.trim();
     let (mods_part, key) = match combo.rfind('+') {
-        // "Ctrl+=" etc.: the key is everything after the last separator; a trailing '+' has no key
         Some(i) if i + 1 < combo.len() => (&combo[..i], &combo[i + 1..]),
         _ => return None,
     };
@@ -94,8 +89,6 @@ unsafe extern "system" {
     fn UnregisterHotKey(hwnd: *mut core::ffi::c_void, id: i32) -> i32;
 }
 
-/// `Win32.HotkeyFree`: true when no process holds this global hotkey; registers it on the calling thread and frees it
-/// at once. A combo that does not parse is not checked here (true), as in `ShortcutsPage.Check`.
 pub fn hotkey_free(combo: &str) -> bool {
     let Some((mods, vk)) = parse(combo) else {
         return true;
@@ -107,7 +100,6 @@ pub fn hotkey_free(combo: &str) -> bool {
 fn probe(mods: u32, vk: u32) -> bool {
     const PROBE_ID: i32 = 0xBF00;
     const MOD_NOREPEAT: u32 = 0x4000;
-    // SAFETY: a null HWND ties the hotkey to this thread; it is freed again before returning.
     unsafe {
         if RegisterHotKey(core::ptr::null_mut(), PROBE_ID, mods | MOD_NOREPEAT, vk) == 0 {
             return false;

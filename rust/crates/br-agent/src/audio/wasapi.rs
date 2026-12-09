@@ -61,7 +61,6 @@ pub fn wave_format_float32(rate: u32, channels: u16) -> WAVEFORMATEX {
     }
 }
 
-/// Sample format of a capture stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PcmFormat {
     pub sample_rate: i32,
@@ -76,12 +75,9 @@ impl PcmFormat {
     }
 }
 
-/// Callback: interleaved PCM, frame count, QPC time of the first frame in 100 ns, silent flag.
 pub type PcmHandler = Arc<dyn Fn(&[u8], usize, i64, bool) + Send + Sync>;
 
-/// A running capture stream (WASAPI, or a fake in tests) (`ICaptureStream`).
 pub trait CaptureStream: Send + Sync {
-    /// The capture loop has exited: no more packets will come.
     fn ended(&self) -> bool;
     fn stop(&self);
 }
@@ -105,7 +101,6 @@ struct WasapiShared {
     ready_cv: Condvar,
 }
 
-/// WASAPI shared-mode capture on a dedicated MTA thread (`WasapiCapture`).
 pub struct WasapiCapture {
     shared: Arc<WasapiShared>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -122,7 +117,6 @@ impl std::fmt::Debug for WasapiCapture {
 }
 
 impl WasapiCapture {
-    /// Starts capture. Returns `Err` when the stream cannot be opened.
     pub fn start(
         source: &str,
         requested: WAVEFORMATEX,
@@ -131,7 +125,6 @@ impl WasapiCapture {
         Self::start_core(source, requested, handler, None, Duration::from_secs(5))
     }
 
-    /// Test helper: runs `startup` on the capture thread without opening a real audio device (A_H1).
     pub fn start_for_test(
         source: &str,
         handler: PcmHandler,
@@ -235,7 +228,6 @@ impl CaptureStream for WasapiCapture {
             return;
         }
         self.shared.stop.store(true, Ordering::Release);
-        // Do not block forever on a wedged startup thread (A_H1): detach if it doesn't finish quickly.
         if let Some(h) = self
             .thread
             .lock()
@@ -347,7 +339,7 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
     let block = pcm_fmt.block_align();
     let timer = HighResTimer::new();
     while !shared.stop.load(Ordering::Acquire) {
-        timer.sleep(400_000); // 40 ms
+        timer.sleep(400_000);
         while !shared.stop.load(Ordering::Acquire) {
             let pending = match unsafe { capture.GetNextPacketSize() } {
                 Ok(n) => n,
@@ -418,14 +410,10 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
     }
 }
 
-/// 0.4.6 A5 (F8): fixed error text when Windows has no recording device. `sync_audio_sources`
-/// compares against it to log once and report `AudioState.no_mic_device`.
 pub const NO_AUDIO_DEVICE: &str = "No audio device.";
 
-/// `HRESULT_FROM_WIN32(ERROR_NOT_FOUND)`: `GetDefaultAudioEndpoint` when no endpoint exists.
 const E_NOTFOUND_HR: HRESULT = HRESULT(0x8007_0490_u32 as i32);
 
-/// A5: message for a failed `GetDefaultAudioEndpoint`; "not found" maps to [`NO_AUDIO_DEVICE`].
 pub fn map_endpoint_error(hr: HRESULT) -> String {
     if hr == E_NOTFOUND_HR {
         NO_AUDIO_DEVICE.to_string()
@@ -457,10 +445,7 @@ fn activate_process_loopback() -> Result<IAudioClient, String> {
             },
         },
     };
-    // S2-2: never dropped. PROPVARIANT's Drop calls PropVariantClear, which would CoTaskMemFree
-    // the stack-owned blob below on any early return.
     let mut pv = std::mem::ManuallyDrop::new(PROPVARIANT::default());
-    // Populate VT_BLOB directly (same layout as C# VARIANT VT_BLOB: vt at 0, cbSize at 8, pBlobData at 16).
     unsafe {
         let raw = (&raw mut *pv).cast::<u8>();
         std::ptr::write_unaligned(raw.cast::<u16>(), VT_BLOB.0);

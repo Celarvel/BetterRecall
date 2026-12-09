@@ -34,15 +34,12 @@ use windows::core::{BOOL, PCWSTR, PWSTR};
 
 use crate::hosting::Log;
 
-/// Result of applying best-effort process hardening policies.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HardeningReport {
     pub applied: Vec<String>,
     pub failed: Vec<String>,
 }
 
-/// `security.memoryIsolation` and `governance.ecoQos` for the worker process.
-/// Every step is best effort: a failure is logged and reported, never fatal.
 pub struct ProcessHardening;
 
 impl ProcessHardening {
@@ -158,12 +155,6 @@ pub const fn priority_class_for(priority: WorkerPriority) -> PROCESS_CREATION_FL
     }
 }
 
-/// While alive, the worker runs at full speed: EcoQoS (`ControlMask` EXECUTION_SPEED with
-/// `StateMask` 0) and below-normal priority (0.4.5; was background mode) are lifted. Held around a
-/// first OpenVINO compile: the GPU and NPU compilers run on the CPU, and a real user's first
-/// iGPU compile took over five minutes while throttled. Reference counted, so overlapping
-/// compiles (OCR on the request thread, the embedder in the background) lift once and restore
-/// once. Each setting is touched only when the hardening applied it.
 pub struct FullSpeed {
     _private: (),
 }
@@ -178,13 +169,10 @@ impl FullSpeed {
         Self { _private: () }
     }
 
-    /// Guards alive now (for tests).
     pub fn depth() -> usize {
         *FULL_SPEED_DEPTH.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// What one guard entering (`enter`) or leaving at `depth` live guards does: `Some(false)`
-    /// lifts the throttling (first guard in), `Some(true)` restores it (last guard out). Pure.
     pub const fn transition(depth: usize, enter: bool) -> Option<bool> {
         match (depth, enter) {
             (0, true) => Some(false),
@@ -293,7 +281,6 @@ fn current_user_sid() -> Result<String, u32> {
         if needed == 0 {
             return Err(GetLastError().0);
         }
-        // Sweep 8 S5-9 (recheck): u64 storage, so the TOKEN_USER read below is aligned.
         let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
         GetTokenInformation(
             token,
@@ -317,11 +304,8 @@ fn current_user_sid() -> Result<String, u32> {
     }
 }
 
-/// Process DACL: SYSTEM full; the user (and OWNER RIGHTS, so the owner gets no implicit WRITE_DAC)
-/// only query, synchronize, terminate. Denies VM read/write, create thread, dup handle to non-SYSTEM.
 fn apply_process_dacl() -> Result<(), u32> {
     let sid = current_user_sid()?;
-    // 0x00121401 = SYNCHRONIZE | READ_CONTROL | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_QUERY_INFORMATION | PROCESS_TERMINATE
     let sddl = format!("D:P(A;;GA;;;SY)(A;;0x00121401;;;{sid})(A;;0x00121401;;;OW)");
     let sddl_w: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
     unsafe {

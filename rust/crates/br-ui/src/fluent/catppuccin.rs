@@ -2,8 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! Catppuccin themes (Latte, Frappé, Macchiato, Mocha) mapped onto the Fluent token set.
-//! Palette values from catppuccin/palette v1. Flat colors: the windows paint `mantle` instead of
-//! letting Mica show through, the content layer is `base`, cards and controls sit on `surface*`.
 
 use gpui::Hsla;
 
@@ -18,7 +16,6 @@ pub enum Flavor {
 }
 
 impl Flavor {
-    /// `ui.theme` value (`catppuccin-mocha`) to a flavor; anything else is not a Catppuccin theme.
     pub fn from_setting(theme: &str) -> Option<Self> {
         match theme {
             "catppuccin-latte" => Some(Self::Latte),
@@ -52,35 +49,32 @@ impl Flavor {
     }
 }
 
-/// Accent names in palette order; index into `ACCENTS`.
 pub const ACCENT_NAMES: [&str; 14] = [
     "rosewater", "flamingo", "pink", "mauve", "red", "maroon", "peach", "yellow", "green", "teal", "sky",
     "sapphire", "blue", "lavender",
 ];
 
-/// Accent colors, `[latte, frappe, macchiato, mocha]` per accent, same order as `ACCENT_NAMES`.
 const ACCENTS: [[u32; 4]; 14] = [
-    [0xdc8a78, 0xf2d5cf, 0xf4dbd6, 0xf5e0dc], // rosewater
-    [0xdd7878, 0xeebebe, 0xf0c6c6, 0xf2cdcd], // flamingo
-    [0xea76cb, 0xf4b8e4, 0xf5bde6, 0xf5c2e7], // pink
-    [0x8839ef, 0xca9ee6, 0xc6a0f6, 0xcba6f7], // mauve
-    [0xd20f39, 0xe78284, 0xed8796, 0xf38ba8], // red
-    [0xe64553, 0xea999c, 0xee99a0, 0xeba0ac], // maroon
-    [0xfe640b, 0xef9f76, 0xf5a97f, 0xfab387], // peach
-    [0xdf8e1d, 0xe5c890, 0xeed49f, 0xf9e2af], // yellow
-    [0x40a02b, 0xa6d189, 0xa6da95, 0xa6e3a1], // green
-    [0x179299, 0x81c8be, 0x8bd5ca, 0x94e2d5], // teal
-    [0x04a5e5, 0x99d1db, 0x91d7e3, 0x89dceb], // sky
-    [0x209fb5, 0x85c1dc, 0x7dc4e4, 0x74c7ec], // sapphire
-    [0x1e66f5, 0x8caaee, 0x8aadf4, 0x89b4fa], // blue
-    [0x7287fd, 0xbabbf1, 0xb7bdf8, 0xb4befe], // lavender
+    [0xdc8a78, 0xf2d5cf, 0xf4dbd6, 0xf5e0dc],
+    [0xdd7878, 0xeebebe, 0xf0c6c6, 0xf2cdcd],
+    [0xea76cb, 0xf4b8e4, 0xf5bde6, 0xf5c2e7],
+    [0x8839ef, 0xca9ee6, 0xc6a0f6, 0xcba6f7],
+    [0xd20f39, 0xe78284, 0xed8796, 0xf38ba8],
+    [0xe64553, 0xea999c, 0xee99a0, 0xeba0ac],
+    [0xfe640b, 0xef9f76, 0xf5a97f, 0xfab387],
+    [0xdf8e1d, 0xe5c890, 0xeed49f, 0xf9e2af],
+    [0x40a02b, 0xa6d189, 0xa6da95, 0xa6e3a1],
+    [0x179299, 0x81c8be, 0x8bd5ca, 0x94e2d5],
+    [0x04a5e5, 0x99d1db, 0x91d7e3, 0x89dceb],
+    [0x209fb5, 0x85c1dc, 0x7dc4e4, 0x74c7ec],
+    [0x1e66f5, 0x8caaee, 0x8aadf4, 0x89b4fa],
+    [0x7287fd, 0xbabbf1, 0xb7bdf8, 0xb4befe],
 ];
 
 const RED: usize = 4;
 const YELLOW: usize = 7;
 const GREEN: usize = 8;
 
-/// Neutral colors, `[latte, frappe, macchiato, mocha]`.
 struct Neutrals {
     text: [u32; 4],
     subtext1: [u32; 4],
@@ -115,20 +109,15 @@ fn opaque(rgb: u32) -> Hsla {
     hex_argb(0xFF00_0000 | rgb)
 }
 
-/// Accent name to its palette index; unknown names fall back to mauve (the default).
 pub fn accent_index(name: &str) -> usize {
     ACCENT_NAMES.iter().position(|n| *n == name).unwrap_or(3)
 }
 
-/// The accent color of `name` in `flavor`, opaque.
 pub fn accent_color(flavor: Flavor, name: &str) -> Hsla {
     opaque(ACCENTS[accent_index(name)][flavor.column()])
 }
 
 impl FluentTheme {
-    /// Catppuccin `flavor` with the user's `accent` (one of `ACCENT_NAMES`), on the Fluent token set.
-    /// Starts from the WinUI Light (Latte) or Dark (others) palette for the derived alpha tokens, then sets
-    /// every color a Catppuccin port is expected to own.
     pub fn catppuccin(flavor: Flavor, accent: &str) -> Self {
         let col = flavor.column();
         let n = |c: [u32; 4]| opaque(c[col]);
@@ -150,8 +139,6 @@ impl FluentTheme {
         let yellow = opaque(ACCENTS[YELLOW][col]);
         let green = opaque(ACCENTS[GREEN][col]);
 
-        // Every step of the accent ramp is the Catppuccin accent itself: WinUI picks a lighter step in dark mode
-        // and a darker one in light mode, Catppuccin already tunes each flavor's accent for its background.
         let palette = AccentPalette {
             light3: acc,
             light2: acc,
@@ -165,11 +152,7 @@ impl FluentTheme {
         let mut t = if light { Self::light(palette) } else { Self::dark(palette) };
         t.flat = true;
 
-        // Text on an accent or a status color: Catppuccin uses the background color (crust on pastel accents,
-        // base on Latte's saturated ones).
         let on_accent = if light { base } else { crust };
-        // Raised surfaces: lighter than base in the dark flavors, but Latte has nothing lighter than base,
-        // so its cards and flyouts stay base and are told apart by their strokes.
         let raised = if light { base } else { surface0 };
 
         t.text_primary = text;
@@ -240,8 +223,6 @@ impl FluentTheme {
         t.system_caution_bg = with_opacity(yellow, tint);
         t.system_critical_bg = with_opacity(red, tint);
         t.system_attention_bg = with_opacity(surface0, 0.5);
-        // Destructive button: the flavor's red with the label color that reads on it (black on the
-        // pastel reds, white on Latte's), same rule as the Windows themes.
         (t.danger_fill, t.danger_fill_hover, t.danger_fill_pressed, t.text_on_danger) = danger_states(red);
 
         t.nav_content_bg = base;

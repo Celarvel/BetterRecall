@@ -24,8 +24,6 @@ use crate::util::AgentLog;
 pub struct DevSelfTest;
 
 impl DevSelfTest {
-    /// `"--selftest-codec"`: encodes a synthetic 1280x720 frame in every `keyframes.format`,
-    /// decodes it back, transcodes it for the UI and prints size and timings.
     pub fn codec(_args: &[String]) -> i32 {
         AgentLog::set_also_console(true);
         const W: i32 = 1280;
@@ -64,8 +62,6 @@ impl DevSelfTest {
         rc
     }
 
-    /// `"--selftest-bench [seconds-per-run]"`: the encoder and capture benchmark on this PC,
-    /// no worker, no Core.
     pub fn bench(args: &[String]) -> i32 {
         AgentLog::set_also_console(true);
         let _ = MediaFoundationRuntime::ensure_started();
@@ -153,8 +149,6 @@ impl DevSelfTest {
         0
     }
 
-    /// `"--selftest-replay seconds out.mp4 [fps] [kbps] [encoder]"`: records every output into
-    /// the replay rings, writes a plain MP4 and prints timings.
     pub fn replay(args: &[String]) -> i32 {
         AgentLog::set_also_console(true);
         AgentLog::set_level("debug");
@@ -254,7 +248,7 @@ impl DevSelfTest {
         }
         engine.start();
 
-        thread::sleep(Duration::from_millis(5000)); // warm-up excluded from the CPU figure
+        thread::sleep(Duration::from_millis(5000));
         let cpu0 = process_cpu_ms();
         let sw = Instant::now();
         thread::sleep(Duration::from_millis((seconds.max(0) as u64) * 1000));
@@ -369,7 +363,6 @@ impl DevSelfTest {
         rc
     }
 
-    /// `"--selftest-keyframe [maxWidth] [format] [quality] [outDir]"`.
     pub fn keyframe(args: &[String]) -> i32 {
         AgentLog::set_also_console(true);
         let max_width = args

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-//! CPU topology for thread counts (0.4.4). Intel hybrid CPUs have efficiency cores; AMD and older
-//! Intel CPUs do not, so nothing in the worker may assume them.
+//! CPU topology for thread counts (0.4.4).
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -13,19 +12,13 @@ use windows::Win32::System::SystemInformation::{
     GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION,
 };
 
-/// Threads chosen at worker start ([`CpuTopology::set_session_threads`]); 0 until then.
 static SESSION_THREADS: AtomicUsize = AtomicUsize::new(0);
 
-/// Why a thread count was chosen (the `cpu threads:` log line).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadSource {
-    /// `inference.cpuThreads` set by the user.
     Setting,
-    /// Auto on a hybrid CPU: the efficiency cores.
     AutoHybrid,
-    /// Auto on a uniform CPU with a benchmark result.
     AutoBench,
-    /// Auto on a uniform CPU before a benchmark: a quarter of the logical processors.
     AutoDefault,
 }
 
@@ -40,21 +33,14 @@ impl ThreadSource {
     }
 }
 
-/// Logical processors and their efficiency classes, from `GetSystemCpuSetInformation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CpuTopology {
-    /// Logical processors.
     pub logical: usize,
-    /// Logical processors in the lowest efficiency class (the efficiency cores) on a hybrid CPU;
-    /// 0 on a uniform one.
     pub efficiency: usize,
-    /// Distinct efficiency classes: more than one means a hybrid CPU.
     pub classes: usize,
 }
 
 impl CpuTopology {
-    /// From the `EfficiencyClass` of each logical processor. An empty list (probe failed) gives a
-    /// uniform CPU with `fallback_logical` processors. Pure.
     pub fn from_classes(classes: &[u8], fallback_logical: usize) -> Self {
         if classes.is_empty() {
             return Self {
@@ -82,12 +68,6 @@ impl CpuTopology {
         self.classes > 1
     }
 
-    /// Threads for one background inference session (OpenVINO CPU `INFERENCE_NUM_THREADS`, ONNX
-    /// Runtime intra-op threads). Hybrid: every efficiency core when there are at least two
-    /// (0.4.4-beta.hotfix1 user rule; 0.4.4-beta used at most 4), else a quarter of the logical
-    /// processors, 2 to 4 (OpenVINO keeps the work on the efficiency cores by core type, never by
-    /// affinity). Uniform: a quarter of the logical processors, at least 2; EcoQoS keeps it in the
-    /// background. Pure.
     pub fn background_threads(&self) -> usize {
         let logical = self.logical.max(1);
         let quarter = logical / 4;
@@ -102,10 +82,6 @@ impl CpuTopology {
         }
     }
 
-    /// Threads for `inference.cpuThreads` (0.4.5). A user value (1 or more) wins on any CPU,
-    /// capped at the logical processors. Auto: [`Self::background_threads`] on a hybrid CPU; on a
-    /// uniform one the benchmark's pick when there is one (1..=logical), else
-    /// [`Self::background_threads`]. Pure.
     pub fn resolve_threads(&self, setting: i32, bench: Option<usize>) -> (usize, ThreadSource) {
         let logical = self.logical.max(1);
         if setting > 0 {
@@ -120,8 +96,6 @@ impl CpuTopology {
         }
     }
 
-    /// Threads background sessions get now: the count set at worker start
-    /// ([`Self::set_session_threads`]), else [`Self::background_threads`].
     pub fn session_threads(&self) -> usize {
         match SESSION_THREADS.load(Ordering::Relaxed) {
             0 => self.background_threads(),
@@ -129,23 +103,18 @@ impl CpuTopology {
         }
     }
 
-    /// OpenVINO `SCHEDULING_CORE_TYPE` `ECORE_ONLY`: on a hybrid CPU, unless the user's
-    /// `inference.cpuThreads` asks for more threads than there are efficiency cores (0.4.5).
     pub fn ecore_only(&self) -> bool {
         self.ecore_only_with(self.session_threads())
     }
 
-    /// [`Self::ecore_only`] for a given thread count. Pure.
     pub fn ecore_only_with(&self, threads: usize) -> bool {
         self.hybrid() && (threads <= self.efficiency || threads == self.background_threads())
     }
 
-    /// Sets the thread count for sessions created from now on (0 goes back to the topology rule).
     pub fn set_session_threads(n: usize) {
         SESSION_THREADS.store(n, Ordering::Relaxed);
     }
 
-    /// The thread line: `cpu threads: N (setting|auto-hybrid|auto-bench|auto-default)`.
     pub fn threads_log_line(threads: usize, source: ThreadSource) -> String {
         format!("cpu threads: {threads} ({})", source.as_str())
     }
@@ -176,7 +145,6 @@ impl CpuTopology {
         (n, source)
     }
 
-    /// The start line: `cpu: hybrid|uniform, N logical, M efficiency`.
     pub fn log_line(&self) -> String {
         format!(
             "cpu: {}, {} logical, {} efficiency",
@@ -186,13 +154,11 @@ impl CpuTopology {
         )
     }
 
-    /// Probes this PC once per process.
     pub fn current() -> &'static Self {
         static TOPOLOGY: OnceLock<CpuTopology> = OnceLock::new();
         TOPOLOGY.get_or_init(Self::probe)
     }
 
-    /// `GetSystemCpuSetInformation`; falls back to a uniform CPU of `available_parallelism`.
     pub fn probe() -> Self {
         let fallback = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -201,13 +167,11 @@ impl CpuTopology {
     }
 }
 
-/// The stored CPU thread benchmark (`cache\cpu-threads.json`), or `None` when missing or unreadable.
 pub fn read_bench(home: &Path) -> Option<CpuThreadsBench> {
     let text = std::fs::read_to_string(DataPaths::cpu_threads_cache(home)).ok()?;
     serde_json::from_str(&text).ok()
 }
 
-/// Stores the CPU thread benchmark for the next worker start (temp file, then replace).
 pub fn write_bench(home: &Path, bench: &CpuThreadsBench) -> std::io::Result<()> {
     let path = DataPaths::cpu_threads_cache(home);
     if let Some(dir) = path.parent() {
@@ -219,15 +183,12 @@ pub fn write_bench(home: &Path, bench: &CpuThreadsBench) -> std::io::Result<()> 
     std::fs::rename(&tmp, &path)
 }
 
-/// `EfficiencyClass` of every CPU set (one per logical processor), or empty when the call fails.
 fn efficiency_classes() -> Vec<u8> {
     let mut len = 0u32;
-    // First call sizes the buffer (fails with ERROR_INSUFFICIENT_BUFFER).
     let _ = unsafe { GetSystemCpuSetInformation(None, 0, &mut len, None, None) };
     if len == 0 {
         return Vec::new();
     }
-    // u64 storage keeps the records (which hold a u64) aligned.
     let mut buf = vec![0u64; (len as usize).div_ceil(8)];
     let ok = unsafe {
         GetSystemCpuSetInformation(
@@ -245,7 +206,6 @@ fn efficiency_classes() -> Vec<u8> {
     let base = buf.as_ptr().cast::<u8>();
     let mut out = Vec::new();
     let mut offset = 0usize;
-    // Records are variable sized; each starts with its Size and Type (0 = CpuSetInformation).
     while offset + 8 <= bytes {
         let size = unsafe { base.add(offset).cast::<u32>().read_unaligned() } as usize;
         let kind = unsafe { base.add(offset + 4).cast::<u32>().read_unaligned() };

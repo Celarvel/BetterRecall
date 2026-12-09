@@ -67,8 +67,6 @@ fn own_windows_by_file_name_not_folder() {
     );
 }
 
-// Sweep 12 Fc6: with the explicit-image filter on, a fresh capture leaves only after the NSFW
-// check passes it; a failed check refuses (fail closed). With the filter off nothing is checked.
 #[test]
 fn capture_now_goes_through_the_nsfw_gate() {
     assert_eq!(Ok(()), nsfw_gate(true, || Ok(false)));

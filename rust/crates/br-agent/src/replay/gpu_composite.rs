@@ -2,11 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 //! 0.4.5: replay compositing that stays on the GPU when every captured monitor and the encoder
-//! share one D3D11 device. The CPU path reads each changed frame back to system memory and
-//! uploads it again (about 11 MB a frame at 1440p); on a PC whose game runs on the same GPU that
-//! readback made the game stutter on large screen changes. Here the scaled monitor image is
-//! copied region by region into a canvas texture, privacy masks are copied in from a black
-//! texture, and only the pointer goes through a small CPU patch.
+//! share one D3D11 device.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,9 +21,7 @@ use crate::native::Rect;
 use crate::replay::canvas_blit::Nv12Mut;
 use crate::replay::cursor_overlay::{CursorDrawParams, CursorPainter, CursorShape};
 
-/// Largest pointer patch drawn per frame (scaled pointer size, even).
 pub const CURSOR_PATCH: i32 = 256;
-/// Longest wait for the pointer patch readback before the frame goes out without a pointer.
 const CURSOR_WAIT: Duration = Duration::from_millis(20);
 
 pub struct GpuComposite {
@@ -40,10 +34,8 @@ pub struct GpuComposite {
     painter: CursorPainter,
 }
 
-// SAFETY: D3D11 objects are used only under `GpuDevice::gate` (device is multithread-protected).
 unsafe impl Send for GpuComposite {}
 
-/// Grows `r` to even coordinates and clips it to `w` x `h` (NV12 copies need even boxes).
 pub fn even_box(r: Rect, w: i32, h: i32) -> Option<Rect> {
     let l = (r.left.max(0)) & !1;
     let t = (r.top.max(0)) & !1;
@@ -52,8 +44,6 @@ pub fn even_box(r: Rect, w: i32, h: i32) -> Option<Rect> {
     (rr > l && b > t).then(|| Rect::new(l, t, rr, b))
 }
 
-/// Canvas rectangle the pointer covers for `params` (even, clipped to `clip`, at most
-/// [`CURSOR_PATCH`] square). Pure; mirrors the bounds `CursorPainter::draw` computes.
 pub fn cursor_box(shape_w: i32, shape_h: i32, hot_x: i32, hot_y: i32, p: &CursorDrawParams) -> Option<Rect> {
     let dw = ((shape_w as f64 * p.sx).round() as i32).max(1);
     let dh = ((shape_h as f64 * p.sy).round() as i32).max(1);
@@ -108,7 +98,6 @@ fn region(r: Rect) -> D3D11_BOX {
 }
 
 impl GpuComposite {
-    /// Creates the canvas (black) on `dev`. Call with `dev.gate` held.
     pub fn new(dev: Arc<GpuDevice>, width: i32, height: i32) -> Result<Self, String> {
         let (w, h) = (width & !1, height & !1);
         let mut black_px = vec![16u8; (w * h) as usize];
@@ -146,8 +135,6 @@ impl GpuComposite {
         self.height
     }
 
-    /// Copies `src_rect` of `src` (same device) to the canvas at `(dst_x, dst_y)`. Call with the
-    /// gate held. Returns false when nothing was copied.
     pub fn copy_in(&self, src: &ID3D11Texture2D, src_rect: Rect, dst_x: i32, dst_y: i32) -> bool {
         let dst = Rect::new(
             dst_x,
@@ -158,7 +145,6 @@ impl GpuComposite {
         let Some(d) = even_box(dst, self.width, self.height) else {
             return false;
         };
-        // Keep the source box the same size as the clipped, even destination.
         let sx = src_rect.left + (d.left - dst_x);
         let sy = src_rect.top + (d.top - dst_y);
         let s = Rect::new(sx, sy, sx + d.width(), sy + d.height());
@@ -183,7 +169,6 @@ impl GpuComposite {
         true
     }
 
-    /// Paints `mask` (canvas coordinates) black. Call with the gate held.
     pub fn fill_black(&self, mask: Rect) {
         let Some(m) = even_box(mask, self.width, self.height) else {
             return;
@@ -205,7 +190,6 @@ impl GpuComposite {
         }
     }
 
-    /// Copies the canvas into `frame` (same size, same device). Call with the gate held.
     pub fn copy_out(&self, frame: &ID3D11Texture2D) {
         if let (Ok(dr), Ok(sr)) = (frame.cast::<ID3D11Resource>(), self.canvas.cast::<ID3D11Resource>()) {
             unsafe {
@@ -223,9 +207,6 @@ impl GpuComposite {
         }
     }
 
-    /// Draws the pointer into `frame` (already holding the canvas). Takes the gate itself and
-    /// lets go of it while the small readback is in flight, so capture is not held up. Returns
-    /// false when the pointer was skipped for this frame.
     pub fn draw_cursor(&mut self, frame: &ID3D11Texture2D, shape: &CursorShape, params: CursorDrawParams) -> bool {
         let Some(b) = cursor_box(shape.width, shape.height, shape.hot_x, shape.hot_y, &params) else {
             return false;

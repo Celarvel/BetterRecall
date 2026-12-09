@@ -25,13 +25,11 @@ fn os_integrity_verb_grammar_and_lock_gate() {
         assert_eq!(CommandProcessor::USAGE_OS_INTEGRITY, err.unwrap(), "{bad}");
     }
 
-    // The fake agent has no OS Integrity service: reads reach it and say so.
     f.agent.unlocked.store(false, Ordering::Release);
     let (ok, _, err) = f.call(&mut ui, "os-integrity");
     assert!(!ok);
     assert_eq!("Not supported.", err.unwrap());
 
-    // Locked UI: changing the ignore list is refused before the agent is asked.
     let fp = "a".repeat(64);
     for line in [
         format!("os-integrity ignore winlogon {fp}"),
@@ -47,7 +45,6 @@ fn os_integrity_verb_grammar_and_lock_gate() {
     assert!(!ok);
     assert_eq!("Not supported.", err.unwrap());
 
-    // Detection only: there is no plan/fix/undo sub-verb.
     for gone in [
         format!("os-integrity plan winlogon:{fp}"),
         format!("os-integrity fix winlogon:{fp}"),
@@ -58,7 +55,6 @@ fn os_integrity_verb_grammar_and_lock_gate() {
         assert_eq!(CommandProcessor::USAGE_OS_INTEGRITY, err.unwrap(), "{gone}");
     }
 
-    // Not on the MCP pipe.
     let mut mcp = PortFixture::mcp();
     let (ok, _, _) = f.call(&mut mcp, "os-integrity");
     assert!(!ok);

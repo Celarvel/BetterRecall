@@ -9,15 +9,11 @@ use std::time::{Duration, Instant};
 use crate::cancel::CancelToken;
 use crate::ai::provider_http::ProviderStreamError;
 
-/// Bounded SSE reader: CR, LF, and CRLF end a line; caps line, event, and whole-stream size.
 pub struct SseReader;
 
 impl SseReader {
-    /// Longest line accepted (UTF-16 / char count).
     pub const MAX_LINE_CHARS: usize = 1 << 20;
-    /// Longest event (data lines joined).
     pub const MAX_EVENT_CHARS: usize = 8 << 20;
-    /// Whole stream cap.
     pub const MAX_STREAM_CHARS: usize = 16 << 20;
     pub const TOO_LARGE_MESSAGE: &'static str = "The provider's response is too large.";
 
@@ -25,9 +21,6 @@ impl SseReader {
         ProviderStreamError::new("invalid_request_error", Self::TOO_LARGE_MESSAGE)
     }
 
-    /// E1: Spawns a dedicated reader thread and returns a channel-based reader.
-    /// The SSE loop polls with <= 250 ms timeout, checking the cancel token each wake,
-    /// and terminates on idle timeout.
     pub fn channel_reader(
         body: Box<dyn Read + Send>,
         ct: CancelToken,
@@ -36,8 +29,6 @@ impl SseReader {
         ChannelReader::new(body, ct, idle_timeout)
     }
 
-    /// Streams SSE events `(event_name, data)` from `body`, calling `on_event` for each event.
-    /// Stops early if `on_event` returns `Ok(false)` (e.g., OpenAI `[DONE]`).
     pub fn read<R: Read, F>(
         body: &mut R,
         ct: &CancelToken,
@@ -95,7 +86,6 @@ impl SseReader {
     }
 }
 
-/// Errors produced while reading or parsing an SSE stream.
 #[derive(Debug, thiserror::Error)]
 pub enum SseReadError {
     #[error(transparent)]
@@ -199,15 +189,12 @@ enum Chunk {
     Error(std::io::Error),
 }
 
-/// A reader that consumes chunks from a dedicated background thread over a channel.
-/// Checks cancellation token and idle timeout every wake (<= 250 ms).
 pub struct ChannelReader {
     rx: std::sync::mpsc::Receiver<Chunk>,
     buffer: Vec<u8>,
     pos: usize,
     ct: CancelToken,
     idle_timeout: Duration,
-    /// E3: None until the first body byte arrives; idle timeout starts only after that.
     last_activity: Option<Instant>,
 }
 
@@ -279,8 +266,6 @@ impl Read for ChannelReader {
                     "cancelled",
                 ));
             }
-            // E3: apply idle timeout only after the first body byte has arrived; before it,
-            // only the outer stream timeout (300 s) and Stop cancel token apply.
             let wait_dur = if let Some(last) = self.last_activity {
                 if last.elapsed() >= self.idle_timeout {
                     return Err(std::io::Error::new(

@@ -43,8 +43,6 @@ fn gov_in(
     }
 }
 
-// ---------------- GovernanceTests ----------------
-
 #[test]
 fn defers_on_battery_fullscreen_and_load() {
     let g = GovernanceSettings::default();
@@ -197,8 +195,6 @@ fn keyframes_pause_in_fullscreen_only_when_enabled() {
     ));
 }
 
-// ---------------- SchedulerTests ----------------
-
 #[test]
 fn embeds_drops_nsfw_and_text_under_governance() {
     let store = FakeStore::new();
@@ -280,12 +276,10 @@ fn lite_embeds_a_screen_by_its_ocr_text_without_the_image_model() {
     );
     sched.step(&CancelToken::none());
     let g = store.inner.lock().unwrap();
-    // Clean image passes `nsfw_check`; Lite embeds its OCR text without `embed_image`.
     assert!(g.dropped.is_empty());
     assert_eq!(0, launcher.seen_count("embed_image", None));
     assert_eq!(10.0, g.vectors[&with_text][0], "text vector (the fake encodes its length)");
     assert!(!g.vectors.contains_key(&blank), "no OCR text, no vector");
-    // Sweep 10 M2: kept (shown in the timeline), not failed.
     assert!(!g.failed.contains_key(&blank));
     assert_eq!(vec![blank.clone()], g.settled_no_vector);
     drop(g);
@@ -532,7 +526,6 @@ fn hello_from_1_1_manifest_keeps_same_space() {
     };
     store.ensure_embedding_space(&info_10).unwrap();
 
-    // 1.1 manifest preserves (id, revision, textRevision); WorkerHello sends those same fields.
     let hello = br_contracts::WorkerHello {
         protocol: 1,
         device: "NPU".to_string(),
@@ -722,7 +715,6 @@ fn purged_ids_leave_the_embedding_queue_with_their_images_zeroed() {
     assert_eq!(1, removed_count);
     assert_eq!(1, sched.queued());
     assert_eq!(1, removed.len());
-    // C# checks the shared array reads 0,0,0; Rust owns the buffer and `zeroize` wipes it, then truncates it.
     assert_eq!(Some(Vec::<u8>::new()), removed[0].image);
     let remaining = sched.queued_jobs_for_test();
     assert_eq!(1, remaining.len());
@@ -785,7 +777,6 @@ fn hello_without_an_embedder_does_not_requeue_the_history() {
     sup.dispose();
 }
 
-// Absorbs sweep 5W A6: step with refused/null space returns 60s wait and never calls worker embed ops.
 #[test]
 fn hello_with_another_dim_is_refused() {
     let store = FakeStore::new();
@@ -893,7 +884,6 @@ fn embed_reply_naming_a_new_model_moves_the_space_and_the_device() {
     rs.add(2);
     let before = sched.processed();
     sched.step(&CancelToken::none());
-    // 0.4.5: a new model no longer re-queues old rows by itself; the user's re-index does.
     assert_eq!(1, sched.processed() - before);
     assert_eq!(0, rs.pending());
     assert_eq!(2, rs.store.count_stale_vectors().unwrap());
@@ -1168,7 +1158,6 @@ fn three_cancelled_benches_do_not_set_the_queued_job_aside() {
     sup.dispose();
 }
 
-// sweep 5W C5: merges model-missing backoff and governance defer signal-burst tests.
 #[test]
 fn signal_burst_does_not_bypass_model_missing_or_governance_defer() {
     for (model_missing, expected_decision) in [(true, "model-missing"), (false, "cpu")] {
@@ -1231,7 +1220,6 @@ fn signal_burst_does_not_bypass_model_missing_or_governance_defer() {
     }
 }
 
-// sweep 5W C5/A6
 #[test]
 fn signal_burst_does_not_bypass_space_refused_and_accepted_hello_wakes_it() {
     let store = FakeStore::new();
@@ -1296,7 +1284,6 @@ fn signal_burst_does_not_bypass_space_refused_and_accepted_hello_wakes_it() {
     sup.dispose();
 }
 
-// sweep 5W C5
 #[test]
 fn signal_still_wakes_empty_scheduler_once() {
     let store = FakeStore::new();
@@ -1327,7 +1314,6 @@ fn signal_still_wakes_empty_scheduler_once() {
     sup.dispose();
 }
 
-// sweep 5W A3
 #[test]
 fn embedding_scheduler_behind_urgent_query_does_not_take_crash_strike() {
     let store = FakeStore::new();
@@ -1482,8 +1468,6 @@ fn model_loading_is_its_own_kind_of_worker_error() {
     assert!(!WorkerError::Transport("Model loading".to_string()).model_loading());
 }
 
-// ---------------- 0.4.4 laptop mode ----------------
-
 #[test]
 fn image_embedding_waits_on_battery_until_the_user_is_idle() {
     assert!(Governance::defer_image_embedding(true, 0));
@@ -1492,7 +1476,6 @@ fn image_embedding_waits_on_battery_until_the_user_is_idle() {
     assert!(!Governance::defer_image_embedding(false, 0));
 
     let store = FakeStore::new();
-    // pauseOnBattery off, so only the laptop mode holds images back.
     let mut s = Settings::default();
     s.governance.pause_on_battery = false;
     let screen = store.add_screen(new_screen_capture(vec![1, 2, 3]));
@@ -1524,7 +1507,6 @@ fn image_embedding_waits_on_battery_until_the_user_is_idle() {
     assert_eq!("battery-image", sched.last_decision());
     assert_eq!(1, sched.queued());
 
-    // An idle user lets it through.
     *idle.lock().unwrap() = Governance::IDLE_DRAIN_MS;
     sched.step(&CancelToken::none());
     assert!(store.inner.lock().unwrap().vectors.contains_key(&screen));
@@ -1596,7 +1578,6 @@ fn nsfw_drop_logs_scores_without_content() {
     let old_worker = nsfw_drop_line(None, &s);
     assert!(old_worker.contains("head yes not run"), "{old_worker}");
     assert!(old_worker.contains("filter nsfw not run"), "{old_worker}");
-    // Numbers only: nothing from the capture can reach the line.
     for line in [&by_head, &by_filter, &old_worker] {
         assert!(!line.contains("s1") && !line.contains("app") && !line.contains("title"));
     }
@@ -1623,12 +1604,10 @@ fn fresh_signal_pulls_new_capture_ahead_of_queued_backlog() {
         None,
     );
 
-    // Busy: the step takes one batch of backlog jobs and runs none of them.
     sched.step(&CancelToken::none());
     assert_eq!(EmbeddingScheduler::TAKE_BATCH, sched.queued());
     assert!(sched.queued_jobs_for_test().iter().all(|j| !j.fresh));
 
-    // A plain signal does not pull more while backlog jobs are queued.
     sched.signal();
     sched.step(&CancelToken::none());
     assert_eq!(EmbeddingScheduler::TAKE_BATCH, sched.queued());
@@ -1639,7 +1618,6 @@ fn fresh_signal_pulls_new_capture_ahead_of_queued_backlog() {
     let queued = sched.queued_jobs_for_test();
     assert_eq!(fresh, queued[0].id, "the new capture is next");
     assert!(queued[0].fresh);
-    // The 4 backlog jobs of that take are kept (they are leased), behind the earlier ones.
     assert_eq!(EmbeddingScheduler::TAKE_BATCH + 5, queued.len());
     assert_eq!(
         queued.len(),
@@ -1647,7 +1625,6 @@ fn fresh_signal_pulls_new_capture_ahead_of_queued_backlog() {
         "no job queued twice"
     );
 
-    // Idle: the fresh one is embedded first.
     *load.lock().unwrap() = idle_inputs();
     sched.step(&CancelToken::none());
     assert!(store.inner.lock().unwrap().vectors.contains_key(&fresh));
@@ -1694,7 +1671,6 @@ fn screens_are_embedded_by_their_text_when_the_worker_has_no_image_models() {
     sup.dispose();
 }
 
-// 0.4.6 P2
 #[test]
 fn fresh_job_uses_keyframe_lane_and_stale_uses_backlog() {
     let mut job = br_contracts::PendingJob {
@@ -1710,7 +1686,6 @@ fn fresh_job_uses_keyframe_lane_and_stale_uses_backlog() {
     assert_eq!(WorkerLane::Backlog, EmbeddingScheduler::lane_for(&job));
 }
 
-// 0.4.6 P2
 #[test]
 fn scheduler_holds_stale_jobs_while_keyframe_waits() {
     let store = FakeStore::new();

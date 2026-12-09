@@ -2,7 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 //! MCP capture pauses (plan 0.4.2 item 7.4): kept so the timeline can mark the gap
-//! ("Capture paused by <client>"). Purged with the captures of the same window and by retention.
+//! ("Capture paused by <client>").
 
 use br_contracts::PauseSpan;
 use chrono::{DateTime, Utc};
@@ -20,7 +20,6 @@ impl EncryptedStore {
         Ok(())
     }
 
-    /// Records a pause from `from` to its planned end; an open span ends where this one starts.
     pub fn add_pause_span(
         &self,
         from: DateTime<Utc>,
@@ -41,7 +40,6 @@ impl EncryptedStore {
         Ok(())
     }
 
-    /// Ends every span still running at `now` (capture resumed early).
     pub fn end_pause_spans(&self, now: DateTime<Utc>) -> Result<usize, StoreError> {
         let st = self.wl.lock();
         let ms = now.timestamp_millis();
@@ -51,7 +49,6 @@ impl EncryptedStore {
         )?)
     }
 
-    /// Spans that overlap `[from, to]`, oldest first.
     pub fn pause_spans(
         &self,
         from: DateTime<Utc>,

@@ -95,7 +95,6 @@ fn extra_tools_follow_the_share_level() {
     };
     assert_eq!(vec!["app_timeline"], names(AiShare::METADATA));
     assert_eq!(vec!["app_timeline", "get_transcript"], names(AiShare::TEXT));
-    // A redactor that does not check images: no image tool.
     assert_eq!(
         vec!["app_timeline", "get_transcript"],
         names(AiShare::TEXT_IMAGES)
@@ -202,8 +201,6 @@ fn period_over_24_hours_is_refused_to_the_model() {
     assert!(evs.iter().any(|e| e.event_type == "done"), "{evs:?}");
 }
 
-/// Sweep 10 L5: Lite has no audio, so chat offers no transcript tool, and a forced call returns
-/// no lines.
 #[test]
 fn lite_chat_has_no_transcript_tool() {
     let (_t, store, from) = transcript_store();
@@ -226,7 +223,6 @@ fn lite_chat_has_no_transcript_tool() {
     let mut evs = Vec::new();
     svc.send(None, "what did they say?", &mut |e| evs.push(e), &CancelToken::none(), None);
     assert!(evs.iter().any(|e| e.event_type == "done"), "{evs:?}");
-    // With a Full store the same call sends one line ("chat bypass 1"); Lite sends none.
     assert!(
         !audit.lock().unwrap().iter().any(|a| a == "chat bypass 1"),
         "{audit:?}"

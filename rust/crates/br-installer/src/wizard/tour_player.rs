@@ -2,9 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 //! Draws the feature tour on the Progress page: the slide's title and text, its GIF (decoded
-//! with WIC, scaled to the picture box) and a counter. Slides move on by themselves.
-//!
-//! GIFs must be recorded as full frames (no partial-rectangle optimisation), 10 fps.
+//! with WIC, scaled to the picture box) and a counter.
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -33,7 +31,6 @@ use windows::core::BOOL;
 use crate::wizard::ids::{IDC_TOUR_COUNTER, IDC_TOUR_IMAGE, IDC_TOUR_TEXT, IDC_TOUR_TITLE};
 use crate::wizard::tour::{TOUR_DIR, TOUR_JSON, TourDeck, TourState, parse_tour};
 
-/// Most frames kept per slide (12 s at 10 fps).
 const MAX_FRAMES: u32 = 120;
 const CONTROLS: [u16; 4] = [IDC_TOUR_IMAGE, IDC_TOUR_TITLE, IDC_TOUR_TEXT, IDC_TOUR_COUNTER];
 
@@ -45,7 +42,6 @@ pub struct TourPlayer {
     frame_size: (i32, i32),
 }
 
-/// Windows "Animation effects" off counts as Limited Motion: slides show their first frame.
 fn animations_off() -> bool {
     let mut on = BOOL(1);
     let ok = unsafe {
@@ -60,10 +56,8 @@ fn animations_off() -> bool {
 }
 
 impl TourPlayer {
-    /// The deck from the payload, or `None` when it is missing or invalid (no tour then).
     pub fn load(exe: &Path) -> Option<Self> {
         let json = crate::payload::read_payload_entry(exe, TOUR_JSON).ok()??;
-        // A deck that fails its checks is simply not shown.
         let deck = parse_tour(&String::from_utf8(json).ok()?).ok()?;
         let state = TourState::new(deck.slides.len(), deck.slide_ms, animations_off());
         Some(Self {
@@ -88,7 +82,6 @@ impl TourPlayer {
         }
     }
 
-    /// Called every `FRAME_MS` by the page timer.
     pub fn on_timer(&mut self, page: HWND) {
         let t = self.state.tick(crate::wizard::tour::FRAME_MS);
         if t.slide {
@@ -103,13 +96,11 @@ impl TourPlayer {
         set_text(page, IDC_TOUR_TITLE, &slide.title);
         set_text(page, IDC_TOUR_TEXT, &slide.text);
         set_text(page, IDC_TOUR_COUNTER, &self.state.counter());
-        // The picture's window text is its screen-reader name.
         set_text(page, IDC_TOUR_IMAGE, &slide.alt);
         self.free_frames();
         let (w, h) = control_size(page, IDC_TOUR_IMAGE);
         let name = format!("{TOUR_DIR}/{}", slide.image);
         let max = if self.state.still { 1 } else { MAX_FRAMES };
-        // A missing or unreadable GIF leaves a text-only slide.
         if let Ok(Some(bytes)) = crate::payload::read_payload_entry(&self.exe, &name)
             && let Ok((frames, size)) = decode_gif(&bytes, w, h, max)
         {
@@ -126,7 +117,6 @@ impl TourPlayer {
         }
     }
 
-    /// `WM_DRAWITEM` for the picture box: the current frame, centred on the window colour.
     pub fn draw(&self, dis: &DRAWITEMSTRUCT) {
         let rc = dis.rcItem;
         unsafe {
@@ -191,7 +181,6 @@ fn control_size(page: HWND, id: u16) -> (u32, u32) {
     )
 }
 
-/// The size that fits `src` into `box_` keeping its aspect.
 pub fn fit(src: (u32, u32), box_: (u32, u32)) -> (u32, u32) {
     let (sw, sh) = (src.0.max(1) as u64, src.1.max(1) as u64);
     let (bw, bh) = (box_.0.max(1) as u64, box_.1.max(1) as u64);
@@ -202,7 +191,6 @@ pub fn fit(src: (u32, u32), box_: (u32, u32)) -> (u32, u32) {
     }
 }
 
-/// Decodes up to `max` frames of a GIF, each scaled to fit `w` x `h`, into 32-bit DIBs.
 fn decode_gif(
     bytes: &[u8],
     w: u32,
@@ -210,7 +198,6 @@ fn decode_gif(
     max: u32,
 ) -> windows::core::Result<(Vec<HBITMAP>, (i32, i32))> {
     unsafe {
-        // The wizard thread may already be in an apartment; either way WIC works.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;

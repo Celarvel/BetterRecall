@@ -17,7 +17,6 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::PCWSTR;
 
-/// One entry of a process snapshot.
 #[derive(Debug, Clone)]
 pub struct ProcEntry {
     pub pid: u32,
@@ -76,7 +75,6 @@ pub fn descendant_pids(root_pid: u32) -> Vec<u32> {
     result
 }
 
-/// True when the process exited within `timeout_ms` (or no longer exists).
 pub fn wait_for_exit_by_pid(pid: u32, timeout_ms: u32) -> bool {
     let Ok(h) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
         return true;
@@ -105,7 +103,6 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-/// Sets the agent's scoped quit event for `home`; false when no agent created it.
 pub fn signal_quit_event(home: &Path) -> bool {
     let name = wide(&PipeNames::agent_quit_event_for(home));
     let Ok(h) = (unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) }) else {
@@ -118,7 +115,6 @@ pub fn signal_quit_event(home: &Path) -> bool {
     ok
 }
 
-/// A named mutex held open (not owned) until dropped: its existence is the signal.
 pub struct NamedMutex {
     handle: HANDLE,
     pub created_new: bool,

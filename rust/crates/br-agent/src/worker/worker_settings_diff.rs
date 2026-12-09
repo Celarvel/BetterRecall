@@ -10,7 +10,6 @@ use serde_json::{Map, Value};
 pub struct WorkerSettingsDiff;
 
 impl WorkerSettingsDiff {
-    /// Pinned list of keys handed to the worker over `--settings-stdin` and watched for restarts.
     pub const KEY_NAMES: &'static [&'static str] = &[
         "inference.device",
         "inference.runtime",
@@ -39,7 +38,6 @@ impl WorkerSettingsDiff {
         "ocr.device",
         "ocr.model",
         "ocr.precision",
-        // 0.4.5-beta.part2: `ocr.model` `auto` follows the edition.
         "inference.edition",
         "inference.embeddingPrecision",
         "inference.embeddingModel",
@@ -61,12 +59,10 @@ impl WorkerSettingsDiff {
         out
     }
 
-    /// The first worker-side key that differs, or `None` when the running worker is still current.
     pub fn changed(a: &Settings, b: &Settings) -> Option<&'static str> {
         Self::changed_with_bench(a, b, None)
     }
 
-    /// Like [`Self::changed`], resolving Automatic (`0`) `inference.imageTokens` against `bench`.
     pub fn changed_with_bench(
         a: &Settings,
         b: &Settings,
@@ -81,12 +77,10 @@ impl WorkerSettingsDiff {
             .map(|v| v as _)
     }
 
-    /// The worker keys of `s` as a partial `settings.json` object for `--settings-stdin`.
     pub fn json(s: &Settings) -> String {
         Self::json_with_bench(s, None)
     }
 
-    /// Like [`Self::json`], resolving Automatic (`0`) `inference.imageTokens` against `bench`.
     pub fn json_with_bench(s: &Settings, bench: Option<&BenchReport>) -> String {
         let resolved = Self::resolved(s, bench);
         let full = serde_json::to_value(&resolved).unwrap_or(Value::Object(Map::new()));

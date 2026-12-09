@@ -37,13 +37,11 @@ struct PipesState {
     stop_cv: Arc<Condvar>,
 }
 
-/// Entry point the agent uses to get every Core service (`CoreHostImpl`).
 pub struct CoreHost {
     options: CoreHostOptions,
     settings: Arc<SettingsStore>,
     vault: Arc<KeyVault>,
     blobs: Arc<BlobCipher>,
-    /// Serializes `open_loaded` and `purge_all`. Never held across passphrase waits (B1).
     store_gate: Mutex<()>,
     store_slot: Mutex<StoreSlot>,
     purging_all: AtomicBool,
@@ -56,19 +54,15 @@ pub struct CoreHost {
     clients_changed: Mutex<Vec<ClientsChangedHandler>>,
     purged_listeners: Arc<Mutex<Vec<(u64, PurgedHandler)>>>,
     next_purged_id: std::sync::atomic::AtomicU64,
-    /// Sweep 8 S3-8 (recheck): cancelled by `shutdown`, so a wait for a new passphrase after
-    /// purge all does not outlive the host.
     shutdown_cts: crate::cancel::CancelSource,
     _settings_guard: ListenerGuard,
 }
 
 impl CoreHost {
-    /// Creates a new CoreHost (probes Windows Hello asynchronously unless `probe_hello` is false).
     pub fn create(options: CoreHostOptions) -> Arc<Self> {
         Self::create_with_hello_probe(options, true)
     }
 
-    /// Creates a CoreHost with explicit control over background Windows Hello probing (tests).
     pub fn create_with_hello_probe(options: CoreHostOptions, probe_hello: bool) -> Arc<Self> {
         let home = full_path(&options.home).unwrap_or_else(|_| options.home.clone());
         let install_dir =
@@ -150,7 +144,6 @@ impl CoreHost {
         &self.blobs
     }
 
-    /// Reads the last saved encrypted benchmark report (`cache\bench.json`) when the key is loaded.
     pub fn load_bench_report(&self) -> Option<BenchReport> {
         if !self.vault.key_loaded() {
             return None;
@@ -188,7 +181,6 @@ impl CoreHost {
             .unwrap_or_else(|e| e.into_inner()) = redactor;
     }
 
-    /// Overrides pipe naming for tests (e.g. scoping pipes explicitly to a test home).
     pub fn set_pipe_name_override(&self, name_for: Option<PipeNameFn>) {
         *self
             .pipe_name_override
@@ -278,7 +270,6 @@ impl CoreHost {
         (store, lid)
     }
 
-    /// Unwraps the data key (waiting for `unlock <passphrase>` in passphrase mode), then opens `store.db`.
     pub fn open_store(self: &Arc<Self>, ct: &CancelToken) -> Result<(), StoreError> {
         loop {
             if self.store().is_some() {
@@ -287,7 +278,6 @@ impl CoreHost {
             if ct.is_cancelled() {
                 return Err(StoreError::Cancelled);
             }
-            // B1: passphrase wait holds no gate, so purge all can run meanwhile.
             let loaded_silent = match self.vault.try_load_silent() {
                 Ok(b) => b,
                 Err(crate::crypto::CryptoError::KeyLost(msg)) => {
@@ -304,8 +294,6 @@ impl CoreHost {
                     if self.vault.wait_loaded(Duration::from_millis(100)) {
                         break;
                     }
-                    // DestroyKey wakes wait_loaded without loading a key: re-loop to try_load_silent
-                    // in case key mode changed or a fresh key can now be created.
                     if self.vault.key_loaded() || !self.vault.needs_passphrase() {
                         break;
                     }
@@ -317,7 +305,6 @@ impl CoreHost {
         }
     }
 
-    /// Opens `store.db` when the data key is already loaded in RAM (e.g. after recovery code unlock).
     pub fn open_store_if_loaded(self: &Arc<Self>, ct: &CancelToken) -> Result<bool, StoreError> {
         self.open_loaded(ct)
     }
@@ -435,7 +422,6 @@ impl CoreHost {
         st.pipes = Some(pipes);
     }
 
-    /// Stops all pipes, deduplicating concurrent in-flight stop calls (C4).
     pub fn stop_pipes(&self) {
         let to_stop = {
             let mut st = self.pipes_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -461,12 +447,8 @@ impl CoreHost {
         st.stop_cv.notify_all();
     }
 
-    /// `purge all`: destroys the data key and deletes every store, keyframe and replay file,
-    /// then opens a fresh empty store (or waits for a new passphrase).
     pub fn purge_all(self: &Arc<Self>, _ct: &CancelToken) -> i32 {
         let _gate = self.store_gate.lock().unwrap_or_else(|e| e.into_inner());
-        // Sweep 8 S3-8 (recheck): set before the store is taken, and cleared on every way out
-        // (a panic in the purge left it set for good).
         self.purging_all.store(true, Ordering::Release);
         struct PurgingAll<'a>(&'a AtomicBool);
         impl Drop for PurgingAll<'_> {
@@ -512,16 +494,12 @@ impl CoreHost {
         self.on_store_purged(&notice);
 
         EncryptedStore::delete_files(&self.options.home);
-        // Developer Mode taint marker is cleared only on full data deletion (Danger zone delete-all
-        // or uninstall with data removal).
         let taint = DataPaths::developer_mode_used_file(&self.options.home);
         if taint.exists()
             && let Err(e) = fs::remove_file(&taint)
         {
             Log::error_err("developer-mode-used delete failed", &e.to_string());
         }
-        // S4-3: destroy_key always drops the key from RAM and the TPM; a file it could not
-        // shred is logged there and refused on every later load until it is gone.
         let _ = self.vault.destroy_key();
 
         let replays = DataPaths::replays_dir(&self.options.home);

@@ -17,22 +17,13 @@ use crate::models::tokenizer::GemmaTokenizer;
 use crate::protocol::WorkerError;
 use crate::vectors::VectorMath;
 
-/// 0.4.3: the end of a `DeviceFailed` text for a graph this PC left out (`selection.json`).
-/// Sweep 13 N5: when every device fails only for this reason, the model is "not installed" here,
-/// not broken, and the worker says so (the agent then waits instead of failing captures).
 pub const ABSENT_GRAPH: &str = "is not installed on this PC";
 
-/// 0.4.6 M1: text-length layouts for the OpenVINO text tower. OpenVINO compiles one copy of the
-/// text weights per static length; ONNX Runtime shares one dynamic session, so it keeps them all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextLayout {
-    /// Every manifest length (64/256/320/512): the pre-0.4.6 behaviour, reference for the cosine gate.
     A,
-    /// 512 only.
     B,
-    /// 512 + 64.
     C,
-    /// 512 + 320.
     D,
 }
 
@@ -47,16 +38,11 @@ impl TextLayout {
     }
 }
 
-/// Layout used on every OpenVINO text device (CPU included, M-Q1). Switch to `C` or `D` if the
-/// Optiplex latency run (`text_length_latency`) says so. A code constant, not a setting.
 pub const OPENVINO_TEXT_LAYOUT: TextLayout = TextLayout::B;
-/// Text lengths kept on OpenVINO: [`OPENVINO_TEXT_LAYOUT`]'s lengths.
 pub const OPENVINO_TEXT_LENGTHS: &[i32] = OPENVINO_TEXT_LAYOUT.lengths();
 
 static TEXT_LENGTHS_FOR_TEST: Mutex<Option<Vec<i32>>> = Mutex::new(None);
 
-/// Test seam: overrides the kept OpenVINO text lengths for embedders built after this call
-/// (`None` restores [`OPENVINO_TEXT_LENGTHS`]). Works in release builds too.
 #[doc(hidden)]
 pub fn set_text_lengths_for_test(lengths: Option<Vec<i32>>) {
     *TEXT_LENGTHS_FOR_TEST
@@ -64,8 +50,6 @@ pub fn set_text_lengths_for_test(lengths: Option<Vec<i32>>) {
         .unwrap_or_else(|e| e.into_inner()) = lengths;
 }
 
-/// Parses a comma list of text lengths (`"512,64"`); `None` when empty or any item is not a
-/// positive number.
 pub fn parse_text_lengths(s: &str) -> Option<Vec<i32>> {
     let mut out = Vec::new();
     for part in s.split(',') {
@@ -81,8 +65,6 @@ pub fn parse_text_lengths(s: &str) -> Option<Vec<i32>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// Override of the kept OpenVINO text lengths: the test seam first, then `BR_TEXT_LENGTHS`, which
-/// only debug builds read (release builds ignore the variable).
 fn text_lengths_override() -> Option<Vec<i32>> {
     if let Some(v) = TEXT_LENGTHS_FOR_TEST
         .lock()
@@ -99,8 +81,6 @@ fn text_lengths_override() -> Option<Vec<i32>> {
     None
 }
 
-/// Text lengths kept for compile on this backend. ORT: all (one dynamic session).
-/// OpenVINO: `keep` filtered to lengths the manifest has; never empty (falls back to the longest).
 pub fn kept_lengths(manifest_seqs: &[i32], openvino: bool, keep: &[i32]) -> Vec<i32> {
     if !openvino {
         return manifest_seqs.to_vec();
@@ -116,8 +96,6 @@ pub fn kept_lengths(manifest_seqs: &[i32], openvino: bool, keep: &[i32]) -> Vec<
     manifest_seqs.iter().copied().max().into_iter().collect()
 }
 
-/// Shortest text length in `text` that can carry the fusion pass for `n` soft tokens: same file,
-/// `inputs_embeds`, `seq >= prefix + n + suffix`. Falls back to that exact length.
 #[doc(hidden)]
 pub fn fusion_seq_in(text: &[TextGraph], f: &FusionGraph, n: i32) -> i32 {
     let len = f.prefix_ids.len() as i32 + n + f.suffix_ids.len() as i32;
@@ -130,9 +108,6 @@ pub fn fusion_seq_in(text: &[TextGraph], f: &FusionGraph, n: i32) -> i32 {
         .unwrap_or(len)
 }
 
-/// Manifest-driven image/text embedder. Vision graphs run on `device`; text graphs (and the image's second pass)
-/// on `text_device`, which equals `device` unless the benchmark chose a split (vision on NPU, text on CPU).
-/// A manifest without vision graphs (BetterRecall Lite) gives a text-only embedder: `embed_image` refuses.
 pub struct Embedder {
     backend: Arc<dyn IInferenceBackend>,
     cache_dir: Option<PathBuf>,
@@ -144,10 +119,7 @@ pub struct Embedder {
     pub manifest: ModelManifest,
     pub device: DeviceInfo,
     pub text_device: DeviceInfo,
-    /// Precision build loaded for multi-precision ONNX manifests (`"fp16"` | `"int8"`), or `None`
-    /// for single-precision / OpenVINO IR manifests.
     pub precision: Option<String>,
-    /// Text lengths dropped because `text_device` failed to compile them (NPU compiler limits).
     pub dropped_lengths: Vec<i32>,
 }
 
@@ -197,8 +169,6 @@ impl Embedder {
             .map_err(WorkerError::Internal)?;
         let mut text = manifest.text.clone();
         text.sort_by_key(|t| t.seq);
-        // 0.4.6 M1: on OpenVINO (any device, CPU included) keep only the chosen lengths of the
-        // `inputs_embeds` text graphs; graphs fed by token ids (SigLIP 2 `text.xml`) stay as they are.
         if !backend.is_onnx_backend() {
             let seqs: Vec<i32> = text
                 .iter()
@@ -247,17 +217,14 @@ impl Embedder {
         })
     }
 
-    /// Configured image token budget; 0 for a text-only embedder.
     pub fn image_tokens(&self) -> i32 {
         self.vision.as_ref().map_or(0, |v| v.tokens)
     }
 
-    /// Text lengths this embedder uses, ascending (after the OpenVINO filter and any dropped length).
     pub fn text_lengths(&self) -> Vec<i32> {
         self.text.iter().map(|t| t.seq).collect()
     }
 
-    /// Text length the fusion pass of the configured budget runs at; `None` without a fused vision graph.
     pub fn fusion_text_seq(&self) -> Option<i32> {
         let v = self.vision.as_ref()?;
         let f = v.fusion.as_ref()?;
@@ -265,12 +232,10 @@ impl Embedder {
         Some(self.fusion_seq(f, Self::max_soft_tokens(v)))
     }
 
-    /// False for a text-only (Lite) embedder.
     pub fn has_vision(&self) -> bool {
         self.vision.is_some()
     }
 
-    /// Token budgets this model offers (vision graphs), ascending; empty for a text-only embedder.
     pub fn budgets(&self) -> Vec<i32> {
         let mut b: Vec<i32> = self
             .manifest
@@ -296,18 +261,14 @@ impl Embedder {
             })
     }
 
-    /// Keys of the sessions compiled so far.
     pub fn session_keys(&self) -> HashSet<String> {
         self.sessions.keys().cloned().collect()
     }
 
-    /// Disposes every session not in `keep`: what a budget sweep compiled beyond the configured graphs (C13).
     pub fn drop_sessions_except(&mut self, keep: &HashSet<String>) {
         self.sessions.retain(|k, _| keep.contains(k));
     }
 
-    /// 0.4.6 M6: unloads only compiled vision graph sessions, leaving text and fusion sessions
-    /// loaded. `embed_image` recompiles cleanly on next use.
     pub fn drop_vision(&mut self) {
         let Some(ref v) = self.vision else {
             return;
@@ -337,8 +298,6 @@ impl Embedder {
             self.backend.is_onnx_backend(),
         );
         let mut raw_key = format!("{}|{}", device.id, file);
-        // ONNX Runtime ignores static shapes (dynamic graphs), so one session serves every text length
-        // instead of one copy of the weights per length.
         let shapes_in_key = !self.backend.is_onnx_backend();
         if shapes_in_key && let Some(sh) = shapes {
             raw_key.push('|');
@@ -358,8 +317,6 @@ impl Embedder {
         }
         let key = raw_key.to_ascii_lowercase();
         if !self.sessions.contains_key(&key) && self.manifest.is_absent(&file) {
-            // 0.4.3: this backend's graphs were left out on this PC; the device fails over and the
-            // agent offers the download.
             crate::models::needs::need(&self.manifest, &[&file]);
             return Err(WorkerError::DeviceFailed(format!(
                 "{} graph {file} {ABSENT_GRAPH}",
@@ -400,9 +357,6 @@ impl Embedder {
         Self::embed_shapes(g.inputs_embeds.as_deref(), g.attention_mask.as_deref(), g.seq, dim)
     }
 
-    /// Static input shapes for a single dynamic `vision.onnx` reshaped to `v`'s `maxPatches`
-    /// budget (used on OpenVINO devices such as NPU/iGPU so each budget compiles and caches
-    /// separately). Returns `None` for legacy static IR `.xml` vision graphs or non-patch models.
     pub fn vision_shapes(v: &VisionGraph) -> Option<BTreeMap<String, Vec<i64>>> {
         let pos_name = v.positions_input.as_deref()?;
         if !v.file.to_ascii_lowercase().ends_with(".onnx") {
@@ -442,8 +396,6 @@ impl Embedder {
         fusion_seq_in(&self.text, f, n)
     }
 
-    /// Compiles every graph this embedder will use. On an accelerator, a text length that fails to
-    /// compile is dropped as long as one length stays.
     pub fn load_all(&mut self, text: bool, vision: bool) -> Result<(), WorkerError> {
         let dev = self.device.clone();
         let text_dev = self.text_device.clone();
@@ -564,8 +516,6 @@ impl Embedder {
         self.take(&outs, &graph.output)
     }
 
-    /// Embeds an image at the configured token budget, or at `tokens` (bench) when given.
-    /// A text-only embedder answers `Bad request.`: the agent sets that capture aside and goes on.
     pub fn embed_image(
         &mut self,
         image: &RgbImage,
@@ -662,7 +612,6 @@ impl Embedder {
                     .gather(&ids[len..], &mut emb[len * dim..])
                     .map_err(WorkerError::Internal)?;
             }
-            // Keep `ids` mute warning away (`ids` acts as constant pad-id slice when sequ > len).
             let _ = ids.len();
             let mut mask = vec![0i64; sequ];
             mask[..len].fill(1);
@@ -713,9 +662,6 @@ impl Embedder {
         }
     }
 
-    /// Error of `embed_image` on a text-only embedder. Sweep 10 M1: "model not installed", so
-    /// the agent keeps the screen queued until the Full embedder is in (a Lite -> Full switch
-    /// saves the edition before its download finishes) instead of failing it for good.
     pub fn no_image_model() -> WorkerError {
         WorkerError::ModelNotInstalled("image embedder".to_string())
     }

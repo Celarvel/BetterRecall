@@ -2,16 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! 0.4.4 item 7: diagnostic lines in the agent log.
-//!
-//! - At start: the system (Windows, CPU, RAM, GPUs, NPU, free space) and the whole configuration,
-//!   one line per settings section, so every feature's on/off state is in the log.
-//! - On every settings change: one line per changed key.
-//! - Every minute: the agent's memory and CPU, the system's memory load and the free space of the
-//!   data drive; a value over its limit is logged when it goes over, every 15 minutes while it
-//!   stays over, and when it is back under.
-//!
-//! Like every log line, nothing here carries captured content. Lists (excluded apps, paths,
-//! allowed clients) are logged as a count; paths, endpoints and pipe names only as set or empty.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -22,7 +12,6 @@ use br_contracts::Settings;
 use br_contracts::usage::{MemoryReport, ProcMem};
 use serde_json::Value;
 
-/// Keys whose value is logged only as "set" / "empty" (strings) or a count (lists).
 const HIDDEN_KEYS: [&str; 10] = [
     "endpoint",
     "exportDir",
@@ -62,7 +51,6 @@ fn render(key: &str, v: &Value) -> String {
     }
 }
 
-/// `section.key` -> logged value, for every setting. Pure.
 pub fn flatten(s: &Settings) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let Ok(Value::Object(top)) = serde_json::to_value(s) else {
@@ -111,12 +99,6 @@ pub fn config_lines(s: &Settings) -> Vec<String> {
     )
 }
 
-/// Pure form of [`config_lines`] with an explicit `release_build` flag and Developer Mode active
-/// state (`developer.mode` AND the machine flag).
-///
-/// Logs `inference.fake` using its effective value plus Developer Mode state
-/// (e.g. `fake=true (developer mode on)`), and marks a stored `security.requireUnlock=true` that
-/// Developer Mode turns off (`requireUnlock=true (off: Developer Mode)`).
 pub fn config_lines_with(s: &Settings, release_build: bool, dev_active: bool) -> Vec<String> {
     let eff_fake = if release_build {
         dev_active && s.inference.fake
@@ -150,7 +132,6 @@ pub fn config_lines_with(s: &Settings, release_build: bool, dev_active: bool) ->
         .collect()
 }
 
-/// `diag config changed: section.key old -> new`, one per changed key. Pure.
 pub fn config_changes(old: &Settings, new: &Settings) -> Vec<String> {
     let a = flatten(old);
     let b = flatten(new);
@@ -170,42 +151,31 @@ pub fn config_changes(old: &Settings, new: &Settings) -> Vec<String> {
     out
 }
 
-/// One resource reading.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ResourceSample {
     pub agent_private_mb: u64,
-    /// Agent CPU over the last interval, percent of one core.
     pub agent_cpu_pct: f64,
-    /// Whole-system memory load, percent.
     pub memory_load_pct: u32,
-    /// Free space of the drive holding the data folder, GB (`None` when unknown).
     pub data_free_gb: Option<f64>,
-    /// 0.4.6 N1: worker working set and private bytes, MB (`None` when the worker is not running).
     pub worker_ws_mb: Option<u64>,
     pub worker_private_mb: Option<u64>,
-    /// Worker GPU shared + NPU memory, MB (N2; system RAM outside the worker's own counters).
     pub worker_device_mb: Option<u64>,
-    /// UI private bytes, MB (`None` when no UI is known).
     pub ui_private_mb: Option<u64>,
 }
 
 impl ResourceSample {
-    /// Worker memory gated against the edition target (decision N-Q1): working set plus device
-    /// shared memory. `None` when the worker is not running.
     pub fn worker_gate_mb(&self) -> Option<u64> {
         self.worker_ws_mb
             .map(|ws| ws + self.worker_device_mb.unwrap_or(0))
     }
 }
 
-/// Limits a reading is checked against.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResourceLimits {
     pub agent_private_mb: u64,
     pub agent_cpu_pct: f64,
     pub memory_load_pct: u32,
     pub data_free_gb: f64,
-    /// 0.4.6 N1: worker working set + device shared memory, MB (Lite 1024, Full 3072).
     pub worker_mb: u64,
 }
 
@@ -220,7 +190,6 @@ impl ResourceLimits {
         }
     }
 
-    /// Worker memory target by edition: 1 GB on Lite, 3 GB on Full.
     pub fn worker_mb_for(edition: &str) -> u64 {
         if edition.eq_ignore_ascii_case("lite") {
             1024
@@ -230,20 +199,16 @@ impl ResourceLimits {
     }
 }
 
-/// Over-limit state per value, so each crossing is logged once (and repeated every 15 minutes).
 #[derive(Default)]
 pub struct ResourceMonitor {
     over: BTreeMap<&'static str, Instant>,
-    /// When the last `diag memory` line was logged.
     last_memory_line: Option<Instant>,
 }
 
 impl ResourceMonitor {
     pub const REPEAT: Duration = Duration::from_secs(15 * 60);
-    /// 0.4.6 N1: interval of the Info `diag memory` line.
     pub const MEMORY_LINE_EVERY: Duration = Duration::from_secs(10 * 60);
 
-    /// `diag memory: ...` on the first call and then every 10 minutes; `None` in between.
     pub fn memory_line(&mut self, m: &MemoryReport, now: Instant) -> Option<String> {
         if self
             .last_memory_line
@@ -255,7 +220,6 @@ impl ResourceMonitor {
         Some(memory_line(m))
     }
 
-    /// Lines to log for this reading. Pure apart from `now`.
     pub fn check(&mut self, r: ResourceSample, l: ResourceLimits, now: Instant) -> Vec<String> {
         let worker = r.worker_gate_mb();
         let checks: [(&'static str, bool, String); 5] = [
@@ -318,8 +282,6 @@ impl ResourceMonitor {
     }
 }
 
-/// 0.4.6 N1: agent, worker and UI memory (with GPU/NPU memory, N2). `worker_pid` only when the
-/// worker runs; `ui_pids` are summed. Costs one PDH query per process (tens of ms).
 pub fn memory_report(worker_pid: Option<u32>, ui_pids: &[u32]) -> MemoryReport {
     let ui = ui_pids
         .iter()
@@ -334,7 +296,6 @@ pub fn memory_report(worker_pid: Option<u32>, ui_pids: &[u32]) -> MemoryReport {
     }
 }
 
-/// `diag memory: agent ws=.. private=..; worker ws=.. private=.. gpu=../.. npu=..; ui ...` (MB).
 pub fn memory_line(m: &MemoryReport) -> String {
     let opt = |p: &Option<ProcMem>| p.as_ref().map_or_else(|| "not running".to_string(), ProcMem::short);
     format!(
@@ -345,8 +306,6 @@ pub fn memory_line(m: &MemoryReport) -> String {
     )
 }
 
-/// Live reading of the agent process and the system. `last_cpu` carries the previous CPU time;
-/// worker and UI memory come from `mem` (see [`memory_report`]).
 pub fn sample(
     home: &Path,
     last_cpu: &mut Option<(u64, Instant)>,
@@ -388,7 +347,6 @@ pub fn sample(
     }
 }
 
-/// `diag system: ...`: app version, Windows, CPU, RAM, GPUs, NPU, battery, data drive.
 pub fn system_line(home: &Path, version: &str) -> String {
     let hw = crate::host::hardware_probe::HardwareProbe::collect(&[]);
     let gpus: Vec<String> = hw
@@ -435,7 +393,6 @@ mod tests {
         assert!(all.contains("exportDir=set"), "{all}");
         assert!(!all.contains("secret-app"));
         assert!(!all.contains("someone"));
-        // Every section of the JSON form has its own line.
         let sections = serde_json::to_value(&s).unwrap().as_object().unwrap().len();
         assert_eq!(sections, lines.len());
     }
@@ -443,7 +400,6 @@ mod tests {
     #[test]
     fn config_lines_log_effective_fake_inference_and_developer_mode() {
         let mut s = Settings::default();
-        // Developer Mode active = developer.mode plus the machine flag (taken as present here).
         let inf_line = |s: &Settings, release: bool| {
             config_lines_with(s, release, s.developer.mode)
                 .into_iter()
@@ -454,17 +410,14 @@ mod tests {
         assert!(inf_line(&s, true).contains("fake=false (developer mode off)"));
         assert!(inf_line(&s, false).contains("fake=false (developer mode off)"));
 
-        // Stored inference.fake=true with Developer Mode off: false in release, true in dev.
         s.inference.fake = true;
         assert!(inf_line(&s, true).contains("fake=false (developer mode off)"));
         assert!(inf_line(&s, false).contains("fake=true (developer mode off)"));
 
-        // Both on: true in both builds.
         s.developer.mode = true;
         assert!(inf_line(&s, true).contains("fake=true (developer mode on)"));
         assert!(inf_line(&s, false).contains("fake=true (developer mode on)"));
 
-        // developer.mode + inference.fake but no machine flag: not active, release logs false.
         let no_flag = |s: &Settings, release: bool| {
             config_lines_with(s, release, false)
                 .into_iter()
@@ -474,7 +427,6 @@ mod tests {
         assert!(no_flag(&s, true).contains("fake=false (developer mode off)"));
         assert!(no_flag(&s, false).contains("fake=true (developer mode off)"));
 
-        // Developer Mode on alone: fake stays false.
         s.inference.fake = false;
         assert!(inf_line(&s, true).contains("fake=false (developer mode on)"));
         assert!(inf_line(&s, false).contains("fake=false (developer mode on)"));
@@ -549,7 +501,6 @@ mod tests {
         let back = m.check(ok, l, t0 + Duration::from_secs(2000));
         assert_eq!(2, back.len());
         assert!(back.iter().all(|b| b.starts_with("diag back under limit: ")));
-        // Unknown free space is not "over".
         let unknown = ResourceSample { data_free_gb: None, ..ok };
         assert!(m.check(unknown, l, t0 + Duration::from_secs(3000)).is_empty());
     }
@@ -581,7 +532,6 @@ mod tests {
         let mut m = ResourceMonitor::default();
         let t0 = Instant::now();
         assert!(m.check(ok, l, t0).is_empty());
-        // Device shared memory counts toward the gate (N-Q1): 600 + 500 > 1024.
         let hot = ResourceSample {
             worker_device_mb: Some(500),
             ..ok
@@ -600,7 +550,6 @@ mod tests {
         let back = m.check(ok, l, t0 + Duration::from_secs(2000));
         assert_eq!(1, back.len());
         assert!(back[0].starts_with("diag back under limit: worker memory"));
-        // A stopped worker is not "over".
         let stopped = ResourceSample {
             worker_ws_mb: None,
             worker_private_mb: None,

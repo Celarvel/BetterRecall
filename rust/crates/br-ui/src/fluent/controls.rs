@@ -36,7 +36,6 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type SliderValueHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 
-/// Tab-stop focus handle kept in element state under `NamedChild(id, suffix)`.
 fn keyed_focus_handle(
     window: &mut Window,
     cx: &mut App,
@@ -53,7 +52,6 @@ fn keyed_focus_handle(
         .clone()
 }
 
-/// WinUI 3 two-ring keyboard focus visual (`FocusVisualPrimaryThickness=2`, `SecondaryThickness=1`).
 pub fn focus_visual_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
     vec![
         BoxShadow {
@@ -73,12 +71,8 @@ pub fn focus_visual_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
     ]
 }
 
-/// V18 / U32: space between a toggle switch row's edge and its track / On-Off text, so the 3 px
-/// inset focus ring has 3 px of clearance and never touches or cuts them.
 pub const TOGGLE_FOCUS_PAD: f32 = 6.0;
 
-/// Sweep 11: the same two rings drawn inside the element, for controls whose outer ring would
-/// cover a neighbouring label (toggle switch rows).
 pub fn focus_visual_shadows_inset(t: &FluentTheme) -> Vec<BoxShadow> {
     vec![
         BoxShadow {
@@ -98,10 +92,6 @@ pub fn focus_visual_shadows_inset(t: &FluentTheme) -> Vec<BoxShadow> {
     ]
 }
 
-// ---------------- Card ----------------
-
-/// WinUI 3 `CardStyle` surface (`CardBackgroundFillColorDefault`, `1px` `CardStrokeColorDefault`,
-/// `OverlayCornerRadius = 8px`, default padding `16px`).
 pub fn fluent_card(t: &FluentTheme) -> Div {
     div()
         .w_full()
@@ -113,11 +103,6 @@ pub fn fluent_card(t: &FluentTheme) -> Div {
         .p(px(16.0))
 }
 
-// ---------------- SettingsCard ----------------
-
-/// 0.4.6 Y1.4: Windows Community Toolkit `SettingsCard`, clickable variant, as Windows 11
-/// Settings shows a sub-category: icon, header, description (or a note when the feature is
-/// off on this PC), and a chevron at the right. The whole card is one tab stop.
 #[derive(IntoElement)]
 pub struct FluentSettingsCard {
     id: ElementId,
@@ -147,14 +132,11 @@ impl FluentSettingsCard {
         self
     }
 
-    /// The glyph at the right edge (`CHEVRON_RIGHT` by default; `OPEN_IN_NEW` for a page
-    /// outside Settings).
     pub fn action_glyph(mut self, glyph: &'static str) -> Self {
         self.action_glyph = Some(glyph);
         self
     }
 
-    /// Shown instead of the description, like Windows' "Off" or "Unavailable" line.
     pub fn disabled_note(mut self, note: Option<SharedString>) -> Self {
         self.disabled_note = note;
         self
@@ -166,7 +148,6 @@ impl FluentSettingsCard {
     }
 }
 
-/// `SettingsCard` metrics (Toolkit defaults).
 pub const SETTINGS_CARD_MIN_H: f32 = 68.0;
 
 impl RenderOnce for FluentSettingsCard {
@@ -238,11 +219,6 @@ impl RenderOnce for FluentSettingsCard {
     }
 }
 
-// ---------------- Keycap ----------------
-
-/// WinUI 3 `KeyChipStyle` from `App.xaml`:
-/// `ControlFillColorDefault`, `ControlStrokeColorDefault`, `BorderThickness="1,1,1,2"`,
-/// `CornerRadius="4"`, `Padding="8,2,8,3"`, `CaptionTextBlockStyle` (12/16).
 pub fn fluent_keycap(label: impl Into<SharedString>, t: &FluentTheme) -> Div {
     div()
         .bg(t.control_fill_default)
@@ -261,8 +237,6 @@ pub fn fluent_keycap(label: impl Into<SharedString>, t: &FluentTheme) -> Div {
         .justify_center()
         .child(caption(label).text_color(t.text_primary))
 }
-
-// ---------------- Button ----------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FluentButtonKind {
@@ -283,10 +257,9 @@ pub struct FluentButton {
     min_height: Option<Pixels>,
     width: Option<Pixels>,
     height: Option<Pixels>,
-    padding: Option<(Pixels, Pixels, Pixels, Pixels)>, // top, right, bottom, left
+    padding: Option<(Pixels, Pixels, Pixels, Pixels)>,
     focus_handle: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
-    /// Screen-reader name when the button shows only an icon (WinUI AutomationProperties.Name).
     accessible_name: Option<SharedString>,
 }
 
@@ -309,7 +282,6 @@ impl FluentButton {
         }
     }
 
-    /// Screen-reader name for an icon-only button (WinUI `AutomationProperties.Name`).
     pub fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
         self.accessible_name = Some(name.into());
         self
@@ -457,7 +429,6 @@ impl RenderOnce for FluentButton {
                 ),
             };
 
-        // WinUI ButtonPadding = 11,5,11,6
         let (pt, pr, pb, pl) = self
             .padding
             .unwrap_or((px(5.0), px(11.0), px(6.0), px(11.0)));
@@ -524,15 +495,12 @@ impl RenderOnce for FluentButton {
         if let Some(child) = self.child {
             base.child(child)
         } else if let Some(label) = self.label {
-            // 0.4.5: translated labels ellipsize instead of growing the button past its row.
             base.child(div().min_w_0().truncate().child(label))
         } else {
             base
         }
     }
 }
-
-// ---------------- HyperlinkButton ----------------
 
 #[derive(IntoElement)]
 pub struct FluentHyperlinkButton {
@@ -549,7 +517,6 @@ impl FluentHyperlinkButton {
             id: id.into(),
             label: label.into(),
             disabled: false,
-            // WinUI DefaultHyperlinkButtonStyle Padding = 12,6,12,7
             padding: (px(6.0), px(12.0), px(7.0), px(12.0)),
             on_click: None,
         }
@@ -633,29 +600,19 @@ impl RenderOnce for FluentHyperlinkButton {
     }
 }
 
-// ---------------- ToggleSwitch ----------------
-
 struct ToggleAnimState {
     last_checked: bool,
-    /// Sweep 12 Dc16: the state the running knob animation started from (kept for every frame
-    /// of that animation, not only the first).
     from_checked: bool,
     generation: u64,
     hovered: bool,
 }
 
-/// WinUI 3 `ToggleSwitch`:
-/// - `40x20` pill track (`CornerRadius = 10`)
-/// - `12x12` knob at rest (`14x14` on hover)
-/// - Animated knob transition (150ms cubic-out), instant when Limited Motion is enabled
-/// - Optional header and on/off content text
 #[derive(IntoElement)]
 pub struct FluentToggleSwitch {
     id: ElementId,
     checked: bool,
     disabled: bool,
     header: Option<SharedString>,
-    /// Screen-reader name when there is no header (WinUI `AutomationProperties.Name`).
     accessible_name: Option<SharedString>,
     on_content: Option<SharedString>,
     off_content: Option<SharedString>,
@@ -793,7 +750,7 @@ impl RenderOnce for FluentToggleSwitch {
             };
 
         let knob_size = if hovered && !disabled { 14.0 } else { 12.0 };
-        let knob_top = (18.0 - knob_size) / 2.0; // inside 20px track with 1px border (18px inner)
+        let knob_top = (18.0 - knob_size) / 2.0;
         let off_x = if hovered && !disabled { 2.0 } else { 3.0 };
         let on_x = 38.0 - knob_size - off_x;
         let start_x = if prev_checked { on_x } else { off_x };
@@ -848,11 +805,6 @@ impl RenderOnce for FluentToggleSwitch {
         let shadows = focus_visual_shadows_inset(&t);
         let anim_state_hover = anim_state.clone();
 
-        // WinUI ToggleSwitch hit container: 40px tall; 52px min width when no on/off text
-        // (HomePage UIA 52x40), 72px min width with "On"/"Off" text (Settings UIA 72x40).
-        // V18 / U32: the inset focus ring needs room of its own: TOGGLE_FOCUS_PAD inside the row
-        // keeps the 3 px ring clear of the track and the On/Off text, and the same negative
-        // margin keeps the switch where it was in its column.
         let switch_row = h_flex()
             .id(self.id)
             .role(Role::Switch)
@@ -917,8 +869,6 @@ impl RenderOnce for FluentToggleSwitch {
     }
 }
 
-// ---------------- InfoBar ----------------
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InfoBarSeverity {
     Informational,
@@ -927,9 +877,6 @@ pub enum InfoBarSeverity {
     Error,
 }
 
-/// WinUI 3 `InfoBar`:
-/// `MinHeight=48`, `BorderThickness=1`, `CornerRadius=4`, severity fill & 16x16 circular badge,
-/// Title (`BodyStrong`) + Message (`Body`) + optional action button + optional close button.
 #[derive(IntoElement)]
 pub struct FluentInfoBar {
     id: ElementId,
@@ -969,9 +916,6 @@ impl FluentInfoBar {
         }
     }
 
-    /// One 32 px row (the height of a standard button row) for a status line beside buttons, e.g.
-    /// Settings' "Settings saved.": 5 px vertical padding, a 28 px Close button, text centred.
-    /// A message too long for the row wraps inside it instead of stacking like a full InfoBar.
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
@@ -997,7 +941,6 @@ impl FluentInfoBar {
         self
     }
 
-    /// Second button after the action (WinUI InfoBar custom content), e.g. "Ignore all".
     pub fn secondary_action(
         mut self,
         label: impl Into<SharedString>,
@@ -1049,7 +992,6 @@ impl RenderOnce for FluentInfoBar {
             InfoBarSeverity::Error => (t.system_critical_bg, t.system_critical, STATUS_CIRCLE_ERROR_X),
         };
 
-        // Two stacked 16 px glyphs, as WinUI draws it; a small glyph inside a drawn circle sits off-centre.
         let badge = div()
             .relative()
             .w(px(16.0))
@@ -1062,8 +1004,6 @@ impl RenderOnce for FluentInfoBar {
         let has_msg = !self.message.is_empty();
         let has_action = self.action_label.is_some() || self.action2_label.is_some();
 
-        // Measure actual shaped widths (DirectWrite) and compare against available InfoBar width,
-        // matching WinUI InfoBar's single-row vs stacked transition rule.
         let title_w = measure_text_px(&self.title, FontWeight::SEMIBOLD, window);
         let msg_w = measure_text_px(&self.message, FontWeight::NORMAL, window);
         let action_w = [self.action_label.as_ref(), self.action2_label.as_ref()]
@@ -1077,10 +1017,10 @@ impl RenderOnce for FluentInfoBar {
                 0.0
             };
 
-        let chrome_w = 2.0 // 1px left + 1px right border
-            + 16.0 // left padding
-            + 16.0 // severity badge
-            + 14.0 // icon-to-content gap
+        let chrome_w = 2.0
+            + 16.0
+            + 16.0
+            + 14.0
             + if self.closable { 14.0 + 38.0 + 5.0 } else { 16.0 };
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let has_explicit_w = self.available_width_px.is_some();
@@ -1279,15 +1219,10 @@ impl RenderOnce for FluentInfoBar {
                         .child(close_btn),
                 )
             });
-        // 0.4.3: banners fade in and slide down from above when they appear.
         motion::enter(bar, enter_id, -8.0, motion::FAST).into_any_element()
     }
 }
 
-// ---------------- ProgressRing ----------------
-
-/// WinUI 3 indeterminate `ProgressRing` (`32x32` default, `3px` stroke in `AccentFillColorDefault`).
-/// Honors `motion::is_reduced(cx)` by rendering a static partial ring when Limited Motion is active.
 #[derive(IntoElement)]
 pub struct FluentProgressRing {
     id: ElementId,
@@ -1369,8 +1304,6 @@ impl RenderOnce for FluentProgressRing {
     }
 }
 
-// ---------------- Flyout Shadow Helper ----------------
-
 pub fn flyout_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
     let color = match t.variant {
         ThemeVariant::Dark => hex_argb(0x42000000),
@@ -1386,10 +1319,6 @@ pub fn flyout_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
     }]
 }
 
-// ---------------- ToggleButton ----------------
-
-/// WinUI 3 `ToggleButton` (`AskToggle` in LauncherWindow, `Whole day` in TimelinePage):
-/// Unchecked uses Standard button tokens; checked uses Accent button tokens.
 #[derive(IntoElement)]
 pub struct FluentToggleButton {
     id: ElementId,
@@ -1473,28 +1402,20 @@ impl RenderOnce for FluentToggleButton {
     }
 }
 
-// ---------------- FluentDropdown (WinUI 3 ComboBox) ----------------
-
-/// WinUI 3 `ComboBox` trigger button: `32px` height, `CornerRadius=4`,
-/// `Padding=12,5,10,6`, `Segoe UI Variable Text 14/20`, right chevron `\u{E70D}`.
 #[derive(IntoElement)]
 pub struct FluentDropdownButton {
     id: ElementId,
     label: SharedString,
     min_width: Option<Pixels>,
     max_width: Option<Pixels>,
-    /// V17: every choice the box can show; its width is fixed to fit the widest one.
     choices: Option<Vec<SharedString>>,
     disabled: bool,
     open: bool,
     on_click: Option<ClickHandler>,
 }
 
-/// ComboBox chrome around the label: 12 + 10 padding, 16 gap, 10 chevron, 2 border.
 const COMBO_CHROME_W: f32 = 50.0;
 
-/// V17: fixed ComboBox width for a set of choice widths: the widest label plus the chrome, at
-/// least `min_w`, so the box (and the text beside it) does not move when the value changes.
 pub fn combo_width_for(label_widths: impl IntoIterator<Item = f32>, min_w: f32) -> f32 {
     let widest = label_widths.into_iter().fold(0.0f32, f32::max);
     (widest + COMBO_CHROME_W).ceil().max(min_w)
@@ -1514,7 +1435,6 @@ impl FluentDropdownButton {
         }
     }
 
-    /// V17: fix the width to the widest of `choices` (at least `min_w`, at most `max_w`).
     pub fn fit_choices(mut self, choices: Vec<SharedString>) -> Self {
         self.choices = Some(choices);
         self
@@ -1600,7 +1520,6 @@ impl RenderOnce for FluentDropdownButton {
             .when_some(fixed_w, |d, w| d.w(w).flex_shrink_0())
             .when_some(self.min_width, |d, w| d.min_w(w))
             .when_some(self.max_width, |d, w| d.max_w(w))
-            // U29: never wider than its row on a narrow window.
             .when(self.max_width.is_none(), |d| d.max_w_full())
             .pl(px(12.0))
             .pr(px(10.0))
@@ -1652,8 +1571,6 @@ impl RenderOnce for FluentDropdownButton {
     }
 }
 
-/// WinUI 3 `ComboBox` popup list (`SolidBackgroundFillColorTertiary`, `CornerRadius=8`,
-/// `SurfaceStrokeColorFlyout` border, 3×16 accent indicator pill on selected item).
 pub fn render_dropdown_popup(
     id: &'static str,
     items: &[SharedString],
@@ -1664,7 +1581,6 @@ pub fn render_dropdown_popup(
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let popup = dropdown_popup_div(id, items, selected_idx, highlighted_idx, min_w_px, t, on_select);
-    // 0.4.3: flyouts fade in and slide down 6 px (WinUI popup open).
     motion::enter(popup, (id, usize::MAX), -6.0, motion::FAST).into_any_element()
 }
 
@@ -1746,11 +1662,8 @@ fn dropdown_popup_div(
         )
 }
 
-// ---------------- FluentMenuFlyout (WinUI 3 MenuFlyout) ----------------
-
 pub type MenuActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Menu item handler that runs `f` on the view behind `cx` (no-op once the view is gone).
 pub fn menu_action<V: 'static>(
     cx: &Context<V>,
     f: impl Fn(&mut V, &mut Context<V>) + 'static,
@@ -1769,8 +1682,6 @@ pub enum MenuFlyoutEntry {
         accelerator: Option<&'static str>,
         on_click: MenuActionHandler,
     },
-    /// A destructive item (Delete): label and glyph in `SystemFillColorCritical`. Put a
-    /// `Separator` before it, away from the harmless items (sweep 12 V10).
     DangerItem {
         id: &'static str,
         label: SharedString,
@@ -1781,11 +1692,6 @@ pub enum MenuFlyoutEntry {
     Separator,
 }
 
-/// WinUI 3 `MenuFlyoutPresenter` matching `launcher_menu.png` / `launcher_menu.json`:
-/// `302px` width including border, `CornerRadius=8`, `SolidBackgroundFillColorQuarternary` (dark)
-/// / `SolidBackgroundFillColorTertiary` (light), `SurfaceStrokeColorFlyout` border, `p=4`,
-/// `32px` row height (`2px` keyboard focus rectangle with transparent fill — no grey fill),
-/// `16px` icon, `12px` icon-to-text gap, full-width `1px` separator, right-aligned `Caption` accelerator.
 pub fn render_menu_flyout(
     entries: Vec<MenuFlyoutEntry>,
     highlighted_item_idx: Option<usize>,
@@ -1826,8 +1732,6 @@ fn menu_flyout_div(
     let (pt_menu, pb_menu, px_menu, row_h, list_gap, sep_mt, sep_mb) = if compact {
         (2.0, 2.0, 2.0, 32.0, 1.0, 0.0, 0.0)
     } else {
-        // Mouse mode: top edge at y=158, 3px top + 1px border -> Item 0 top 162, 41px pitch,
-        // separator centered between Save as and Delete (y=243), bottom edge at y=369 (h=212).
         (3.0, 4.0, 2.0, 37.0, 4.0, -1.0, -2.0)
     };
 
@@ -1875,9 +1779,6 @@ fn menu_flyout_div(
                     let is_hi = highlighted_item_idx == Some(my_idx);
                     let is_focused = is_hi && show_focus_ring;
 
-                    // Use border_2() instead of BoxShadow so focused item has a crisp 2px rounded
-                    // outline with transparent interior (no grey shadow fill). Unfocused items reserve
-                    // the same 2px transparent border so icon/text columns align identically.
                     h_flex()
                         .id(id)
                         .bg(motion::clear_of(hover_bg))
@@ -1924,41 +1825,28 @@ fn menu_flyout_div(
         }))
 }
 
-// ---------------- FluentContentDialog (WinUI 3 ContentDialog) ----------------
-
 type ClosingDialogs = std::collections::HashMap<&'static str, std::time::Instant>;
 type DialogHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 thread_local! {
     static MODAL_SHOWN: Cell<bool> = const { Cell::new(false) };
-    /// U33: dialogs fading out after a button press, by id prefix, with the time it was pressed.
     static CLOSING: std::cell::RefCell<ClosingDialogs> = std::cell::RefCell::new(ClosingDialogs::new());
-    /// U33: opacity of the closing dialog in this frame (1.0 when none is closing); the smoke over
-    /// the nav pane and status bar follows it.
     static MODAL_OPACITY: Cell<f32> = const { Cell::new(1.0) };
-    /// U33: a dialog has just faded out itself, so the shell's smoke exit fade is not run again.
     static FADED_OUT: Cell<bool> = const { Cell::new(false) };
 }
 
-/// U33: the closing dialog already faded out; the shell skips its own smoke fade once.
 pub fn take_faded_out() -> bool {
     FADED_OUT.with(|f| f.replace(false))
 }
 
-/// U33: forget a stale "faded out" mark while a dialog is still shown.
 pub fn clear_faded_out() {
     FADED_OUT.with(|f| f.set(false));
 }
 
-/// Opacity of the window smoke this frame (U33 exit fade).
 pub fn modal_opacity() -> f32 {
     MODAL_OPACITY.with(Cell::get)
 }
 
-/// U33: WinUI's ContentDialog fades out before its result is acted on. A button press starts the
-/// dialog's fade (`motion::FAST`) and runs the handler when it ends; the page then closes the
-/// dialog. A handler that keeps the dialog open (an error to show) gets it back at full opacity.
-/// Reduced motion runs the handler at once.
 fn fade_then(
     id_prefix: &'static str,
     handler: DialogHandler,
@@ -1989,35 +1877,24 @@ fn fade_then(
     }
 }
 
-/// Exit opacity of the dialog `id_prefix` (`None` when it is not closing).
 fn closing_opacity(id_prefix: &'static str) -> Option<f32> {
     let start = CLOSING.with(|c| c.borrow().get(id_prefix).copied())?;
-    // Past the fade the handler is about to run: keep it invisible until then.
     Some(motion::exit_fade(start.elapsed(), false).unwrap_or(0.0))
 }
 
-/// U6: start of a main-window frame; modal dialogs rendered after this mark the frame modal.
 pub fn begin_modal_frame() {
     MODAL_SHOWN.with(|m| m.set(false));
     MODAL_OPACITY.with(|m| m.set(1.0));
 }
 
-/// A modal dialog (smoke backdrop) is part of the frame being drawn.
 pub fn note_modal() {
     MODAL_SHOWN.with(|m| m.set(true));
 }
 
-/// Whether a modal dialog was rendered since `begin_modal_frame` (read at prepaint, after every
-/// view of the frame has rendered).
 pub fn modal_shown() -> bool {
     MODAL_SHOWN.with(|m| m.get())
 }
 
-/// U6 / V5: smoke for window parts outside the page (nav pane, status bar). A page's modal dialog
-/// covers only its page; WinUI's ContentDialog smoke covers the whole window, so these parts get
-/// an absolute layer that, when a modal is in the frame, paints the same smoke and blocks the mouse.
-/// Pages render before any prepaint, so the decision is made there. Put it last in a `relative()`
-/// parent.
 pub fn modal_smoke_layer(t: &FluentTheme) -> impl IntoElement {
     let smoke = t.smoke_fill_default;
     gpui::canvas(
@@ -2036,8 +1913,6 @@ pub fn modal_smoke_layer(t: &FluentTheme) -> impl IntoElement {
     .inset_0()
 }
 
-/// WinUI 3 `ContentDialog` modal overlay (`SmokeFillColorDefaultBrush` backdrop,
-/// `CornerRadius=8`, `24px` content padding, split footer bar with Primary + Close buttons).
 #[allow(clippy::too_many_arguments)]
 pub fn render_content_dialog(
     id_prefix: &'static str,
@@ -2067,9 +1942,6 @@ pub fn render_content_dialog(
     )
 }
 
-/// [`render_content_dialog`] with the caller's focus handles for the primary and close buttons,
-/// so a page can keep Tab inside the dialog and start focus on Close (sweep 13 Part F: Danger
-/// zone dialogs opened with Delete first in the Tab order).
 #[allow(clippy::too_many_arguments)]
 pub fn render_content_dialog_focused(
     id_prefix: &'static str,
@@ -2100,8 +1972,6 @@ pub fn render_content_dialog_focused(
     )
 }
 
-/// [`render_content_dialog`] for a dialog whose primary button may keep it open (an agent call
-/// that can fail and show its error in the dialog): the primary acts at once, Close still fades.
 #[allow(clippy::too_many_arguments)]
 pub fn render_content_dialog_async(
     id_prefix: &'static str,
@@ -2131,10 +2001,6 @@ pub fn render_content_dialog_async(
     )
 }
 
-/// Keeps Tab inside a dialog. Tab and Shift+Tab reach a page as gpui-component Root's
-/// `root::Tab` / `root::TabPrev` actions, and a keybinding runs before any key-down listener, so a
-/// dialog's own `"tab"` key handler never sees them (sweep 13 Part G2: Tab walked the page behind
-/// the donation prompt). `el` handles both actions with `on_tab(back)` and stops them there.
 pub fn trap_tab<E: gpui::InteractiveElement>(
     el: E,
     cx: &App,
@@ -2212,11 +2078,9 @@ fn render_content_dialog_with(
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        // Part G2: the wheel over a dialog scrolled the page behind it.
         .on_scroll_wheel(|_, _, cx| {
             cx.stop_propagation();
         })
-        // B1: the 16 px rise is visible: the fade ends after 83 ms, the rise runs the full 250 ms.
         .child(motion::rise_in(
             v_flex()
                 .min_w(px(340.0))
@@ -2251,7 +2115,6 @@ fn render_content_dialog_with(
             motion::NORMAL,
             0.0,
         ));
-    // U33: closing, the whole dialog (smoke and box) fades out; a canvas keeps frames coming.
     if let Some(f) = exit {
         return backdrop
             .opacity(f)
@@ -2262,25 +2125,17 @@ fn render_content_dialog_with(
             )
             .into_any_element();
     }
-    // 0.4.3: the smoke fades in while the dialog rises into place.
     motion::fade_in(backdrop, (id_prefix, 9usize), motion::FAST).into_any_element()
 }
-
-// ---------------- FluentSlider (WinUI 3 Slider) ----------------
 
 struct SliderInteractionState {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     dragging: bool,
     hovered: bool,
     last_value: f32,
-    /// 0.4.3: inner thumb size eases between 12 / 14 / 10 px (WinUI 83 ms).
     thumb: motion::Tween,
 }
 
-/// WinUI 3 horizontal `Slider` (`generic.xaml` Slider metrics):
-/// `4px` rounded track, accent active fill, `20px` circular outer thumb with `12px` inner accent
-/// dot (`14px` on hover, `10px` while pressed/dragging), optional bottom ticks (`TickPlacement=BottomRight`),
-/// mouse click/drag + keyboard Left/Right/Home/End support.
 #[derive(IntoElement)]
 pub struct FluentSlider {
     id: ElementId,
@@ -2461,7 +2316,6 @@ impl RenderOnce for FluentSlider {
                         .corner_radii(radius)
                 };
 
-                // Full inactive track (4px tall, 2px radius)
                 window.paint_quad(fill_rect(
                     Bounds::new(
                         point(px(left_x - 2.0), px(track_cy - 2.0)),
@@ -2471,7 +2325,6 @@ impl RenderOnce for FluentSlider {
                     track_inactive,
                 ));
 
-                // Active filled track from left edge to thumb center
                 let active_w = (thumb_cx - (left_x - 2.0)).max(0.0);
                 if active_w > 0.5 {
                     window.paint_quad(fill_rect(
@@ -2484,7 +2337,6 @@ impl RenderOnce for FluentSlider {
                     ));
                 }
 
-                // Bottom ticks (WinUI TickPlacement=BottomRight, 1x4px ticks)
                 if tick_count >= 2 {
                     let tick_y = f32::from(bounds.origin.y) + h - 4.0;
                     for i in 0..tick_count {
@@ -2498,7 +2350,6 @@ impl RenderOnce for FluentSlider {
                     }
                 }
 
-                // Outer thumb ring (20x20 circle with 1px stroke)
                 let outer_bounds = Bounds::new(
                     point(px(thumb_cx - thumb_r), px(track_cy - thumb_r)),
                     gpui::size(px(thumb_r * 2.0), px(thumb_r * 2.0)),
@@ -2511,7 +2362,6 @@ impl RenderOnce for FluentSlider {
                         .border_color(thumb_outer_border),
                 );
 
-                // Inner accent circle (12px rest / 14px hover / 10px pressed)
                 let inner_r = inner_diameter * 0.5;
                 window.paint_quad(fill_rect(
                     Bounds::new(
@@ -2661,10 +2511,6 @@ impl RenderOnce for FluentSlider {
     }
 }
 
-// ---------------- FluentCalendarDatePicker (WinUI 3 CalendarDatePicker) ----------------
-
-/// WinUI 3 `CalendarDatePicker` trigger button (`111×32` default):
-/// date text on left, `\u{E787}` calendar glyph on right, `ControlFillColorDefault`, `CornerRadius=4`.
 #[derive(IntoElement)]
 pub struct FluentCalendarDatePicker {
     id: ElementId,
@@ -2777,7 +2623,6 @@ impl RenderOnce for FluentCalendarDatePicker {
     }
 }
 
-/// WinUI 3 `CalendarView` flyout for `CalendarDatePicker`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_calendar_popup(
     id: &'static str,
@@ -2941,10 +2786,6 @@ fn calendar_popup_div(
         .child(v_flex().gap(px(2.0)).children(rows))
 }
 
-// ---------------- FluentTimePicker (WinUI 3 TimePicker) ----------------
-
-/// Hour label and optional AM/PM suffix for a 24-hour value `hour` (0..=23).
-/// 24-hour: `"00"`..`"23"` with `None`; 12-hour: `"12"` AM for 0, `"1"` PM for 13, etc.
 pub(crate) fn format_time_picker_hour(hour: u32, use_12h: bool) -> (String, Option<&'static str>) {
     let h = hour % 24;
     if use_12h {
@@ -2959,7 +2800,6 @@ pub(crate) fn format_time_picker_hour(hour: u32, use_12h: bool) -> (String, Opti
     }
 }
 
-/// 0-based row index of `hour` (0..=23) in the TimePicker hour column (`0..24` or `1..=12`).
 pub(crate) fn time_picker_hour_index(hour: u32, use_12h: bool) -> usize {
     let h = hour % 24;
     if use_12h {
@@ -2980,9 +2820,6 @@ fn hour_12_to_24(h12: u32, is_pm: bool) -> u32 {
     }
 }
 
-/// WinUI 3 `TimePicker` trigger button (`242×32`):
-/// two equal columns (hour | minute) in 24-hour Regional Format, or three (hour | minute | AM/PM)
-/// in 12-hour Regional Format, separated by 1 px dividers.
 #[derive(IntoElement)]
 pub struct FluentTimePicker {
     id: ElementId,
@@ -3113,8 +2950,6 @@ impl RenderOnce for FluentTimePicker {
     }
 }
 
-/// WinUI 3 `TimePickerFlyout`: scrollable hour / minute (and AM/PM in 12-hour format) columns
-/// above Accept / Dismiss footer buttons.
 #[allow(clippy::too_many_arguments)]
 pub fn render_time_picker_popup(
     id: &'static str,
@@ -3300,10 +3135,6 @@ pub fn render_time_picker_popup(
     motion::enter(popup, (id, usize::MAX), -6.0, motion::FAST).into_any_element()
 }
 
-// ---------------- FluentProgressBar (WinUI 3 ProgressBar) ----------------
-
-/// WinUI 3 horizontal `ProgressBar`: `3px` tall rounded track with accent fill (`0.0..=1.0`),
-/// or indeterminate sliding bar when `indeterminate == true` (static partial bar in Limited Motion).
 #[derive(IntoElement)]
 pub struct FluentProgressBar {
     id: ElementId,
@@ -3344,7 +3175,6 @@ impl RenderOnce for FluentProgressBar {
                         return;
                     }
                     let cy = f32::from(bounds.origin.y) + h * 0.5;
-                    // Track (1px thin line as in WinUI 3)
                     window.paint_quad(
                         gpui::PaintQuad::new(Bounds::new(
                             point(bounds.origin.x, px(cy - 0.5)),
@@ -3409,11 +3239,6 @@ impl RenderOnce for FluentProgressBar {
     }
 }
 
-// ---------------- FluentInputBox & FluentNumberBox ----------------
-
-/// Styled single-line WinUI 3 `TextBox` (`32px` height, `ControlFillColorDefault`,
-/// focused `ControlFillColorInputActive` + 2px accent bottom line, `Segoe UI Variable Text 14/20`
-/// so ascenders, descenders, and stacked Vietnamese diacritics never clip).
 pub fn render_fluent_text_box(
     id: impl Into<ElementId>,
     state: &Entity<InputState>,
@@ -3491,8 +3316,6 @@ pub fn render_fluent_text_box(
         )
 }
 
-/// WinUI 3 `NumberBox` (`SpinButtonPlacementMode=Compact`, `MinWidth=160`, `Height=32`):
-/// single-line input on the left + compact up/down spin chevron column on the right.
 #[allow(clippy::too_many_arguments)]
 pub fn render_fluent_number_box(
     id_prefix: &'static str,
@@ -3529,8 +3352,6 @@ pub fn render_fluent_number_box(
         t.text_secondary
     };
 
-    // WinUI NumberBox SpinButtonPlacementMode=Compact: single centered combined up/down glyph
-    // (`&#xEC8F;`, 12px, Margin="0,0,8,0") with upper/lower interactive hit halves.
     let spin_col = div()
         .relative()
         .w(px(28.0))
@@ -3625,10 +3446,6 @@ pub fn render_fluent_number_box(
         )
 }
 
-// ---------------- CheckBox ----------------
-
-/// WinUI 3 `CheckBox` (`20×20` rounded `4px` box, accent fill + checkmark when checked,
-/// optional `Body` label on the right).
 #[derive(IntoElement)]
 pub struct FluentCheckBox {
     id: ElementId,
@@ -3661,7 +3478,6 @@ impl FluentCheckBox {
         self
     }
 
-    /// The caller's focus handle (a dialog that keeps Tab inside it).
     pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
         self.focus_handle = Some(handle);
         self
@@ -3765,7 +3581,6 @@ mod tests {
 
     #[test]
     fn combo_width_follows_the_widest_choice_not_the_value_v17() {
-        // "Use Windows setting" vs "Dark": one width whichever is shown.
         assert_eq!(combo_width_for([130.4, 30.0, 32.0], 160.0), 181.0);
         assert_eq!(combo_width_for([30.0, 32.0], 160.0), 160.0);
         assert_eq!(combo_width_for([], 160.0), 160.0);

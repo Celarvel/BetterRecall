@@ -20,8 +20,6 @@ fn tool_names(tools_resp: &Value) -> Vec<String> {
         .collect()
 }
 
-/// 0.4.2 grew the MCP catalog (`br_contracts::mcp_tools::MCP_TOOLS`): `tools/list` names every
-/// tool that is on, by default the `default_on` ones; the C# suite's three tools still lead the list.
 fn assert_default_tools(names: &[String]) {
     let mut got: Vec<&str> = names.iter().map(String::as_str).collect();
     assert_eq!(got[..3.min(got.len())], ["search_history", "get_capture", "recall_status"], "{names:?}");
@@ -72,7 +70,6 @@ fn mcp_answers_status_and_search_and_respects_locked_gate() {
     let mut mcp = h.start_mcp();
     mcp.initialize("2025-11-25");
 
-    // was: Mcp_answers_recall_status_and_search_on_empty_store
     let status = call_tool(&mut mcp, "recall_status", json!({}));
     let result = &status["result"];
     assert_eq!(result["isError"].as_bool(), Some(false), "{status}");
@@ -88,7 +85,6 @@ fn mcp_answers_status_and_search_and_respects_locked_gate() {
     assert!(!resp.truncated);
     assert!(resp.results.is_empty());
 
-    // was: Mcp_search_respects_locked_gate
     h.set_unlock_password("ui", None);
     assert!(h.ui().request("ui", "lock").ok);
 
@@ -108,7 +104,6 @@ fn mcp_relay_restarts_server_after_setup_mutex_and_answers_pending_request() {
     let relay_exe = relay_dir.0.join(InstallLayout::MCP_EXE);
     std::fs::copy(h.install().mcp_exe(), &relay_exe).expect("copy relay exe");
     let install_dir = h.install().install_dir.to_string_lossy().into_owned();
-    // The relay client drops (and exits) before its folder.
     {
         let mut mcp = McpProcessClient::start(&relay_exe, &h.home, &["--install", &install_dir]);
         let init = mcp.initialize("2025-11-25");
@@ -122,11 +117,9 @@ fn mcp_relay_restarts_server_after_setup_mutex_and_answers_pending_request() {
 
         let setup_mutex_name = PipeNames::scoped(PipeNames::SETUP_MUTEX, &h.home);
         {
-            // Existence is the signal (an install runs).
             let setup_mutex = NamedMutex::create(&setup_mutex_name);
             assert!(setup_mutex.created_new);
             mcp.send_request("tools/call", Some(json!({"name": "recall_status", "arguments": {}})));
-            // Server exits with 75 when it observes the setup mutex; relay holds the request until the mutex closes.
             let early = mcp.recv_reply(Duration::from_millis(800));
             assert!(
                 early.is_none(),

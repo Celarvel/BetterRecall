@@ -16,7 +16,6 @@ use crate::mock::AgentErrorKind;
 
 type Answer = dyn Fn(&str) -> Option<String> + Send + Sync;
 
-/// Answers each request line with `answer(line)`; `None` closes the connection without a reply.
 struct FakeLineServer {
     name: String,
     server: PipeServer,
@@ -62,10 +61,8 @@ impl FakeLineServer {
         Self { name, server, connections, received }
     }
 
-    /// Closes every live connection, simulating an agent restart.
     fn restart(&self) {
         self.server.drop_where(|_| true);
-        // Let the handler threads see the close before the next request.
         std::thread::sleep(Duration::from_millis(50));
     }
 
@@ -152,7 +149,6 @@ fn error_envelopes_map_to_winui_kinds() {
     assert_eq!(c.send("c", &none()).kind, AgentErrorKind::Protocol);
 }
 
-/// C20/D30: first request after an agent restart is resent on a fresh connection.
 #[test]
 fn first_request_after_an_agent_restart_is_sent_again_on_a_fresh_connection() {
     let server = FakeLineServer::new(|line| ok(&format!("\"{}\"", line.split(' ').next().unwrap())));
@@ -164,7 +160,6 @@ fn first_request_after_an_agent_restart_is_sent_again_on_a_fresh_connection() {
     assert_eq!(server.connections(), 2);
 }
 
-/// A change the agent read but did not answer is never sent twice.
 #[test]
 fn a_change_the_agent_read_is_not_resent() {
     let server = FakeLineServer::new(|line| if line == "pause" { None } else { ok("{}") });
@@ -175,7 +170,6 @@ fn a_change_the_agent_read_is_not_resent() {
     assert_eq!(server.received().iter().filter(|l| *l == "pause").count(), 1);
 }
 
-/// S8-13: `update status` is read-only, so a dropped reply on a reused connection is retried.
 #[test]
 fn update_status_is_read_only_and_retries_after_agent_restart_s8_13() {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -198,7 +192,6 @@ fn update_status_is_read_only_and_retries_after_agent_restart_s8_13() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
-/// M1: read-only one-shot falls back to the main connection when the pipe is busy; writes never resend.
 #[test]
 fn one_shot_falls_back_to_the_main_connection_when_the_pipe_is_busy() {
     let server = FakeLineServer::new(|_| ok(r#"{"count":0,"truncated":false,"tookMs":1,"results":[]}"#));
@@ -222,7 +215,6 @@ fn one_shot_falls_back_to_the_main_connection_when_the_pipe_is_busy() {
     assert!(!server.received().iter().any(|l| l == "pause"));
 }
 
-/// Status replies parse through the same contract types the agent serializes.
 #[test]
 fn status_reply_parses_into_the_ui_status() {
     let status: br_contracts::AgentStatus = serde_json::from_value(serde_json::json!({
@@ -299,7 +291,6 @@ fn single_setting_json_nests_tool_switches() {
 #[test]
 fn every_no_unlock_method_answer_opens_the_delete_everything_fallback() {
     use crate::mock::AgentErrors;
-    // Sweep 12 Dc3: the agent answers `unlock` with any of these when there is no Hello and no password.
     for e in [
         "No unlock password is set.",
         "Windows Hello is not set up.",

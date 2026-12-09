@@ -11,7 +11,6 @@ use crate::hosting::Log;
 use crate::inference::gpu_selection::GpuSelection;
 use crate::inference::{DeviceInfo, DeviceKind};
 
-/// Cache key of `cache\device.json` and `cache\compiled\`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceCacheKey {
@@ -26,7 +25,6 @@ pub struct DeviceCacheKey {
 }
 
 impl DeviceCacheKey {
-    /// 0.4.6 C7a: bumped when device policy semantics change (so stale cached choices re-bench).
     pub const POLICY_VERSION: u32 = 2;
 
     pub fn id(&self) -> String {
@@ -42,7 +40,6 @@ impl DeviceCacheKey {
         ))
     }
 
-    /// Compiled blobs depend on runtime, driver, and model only (not on the setting).
     pub fn compiled_id(&self) -> String {
         sha256_hex_16(&format!(
             "{}|{}|{}|{}",
@@ -50,7 +47,6 @@ impl DeviceCacheKey {
         ))
     }
 
-    /// Setting part of the key: `inference.device`, plus `|{gpuAdapter}` when non-auto.
     pub fn setting_of(device: &str, gpu_adapter: &str) -> String {
         if GpuSelection::is_auto(Some(gpu_adapter)) {
             device.to_string()
@@ -59,7 +55,6 @@ impl DeviceCacheKey {
         }
     }
 
-    /// Setting part of the key including `inference.embeddingPrecision` when non-auto.
     pub fn setting_of_with_precision(
         device: &str,
         gpu_adapter: &str,
@@ -68,8 +63,6 @@ impl DeviceCacheKey {
         Self::setting_of_with_precision_and_model(device, gpu_adapter, embedding_precision, "auto")
     }
 
-    /// 0.4.6 X3a: setting part of the key including `inference.embeddingPrecision` and
-    /// `inference.embeddingModel` when non-auto.
     pub fn setting_of_with_precision_and_model(
         device: &str,
         gpu_adapter: &str,
@@ -79,7 +72,6 @@ impl DeviceCacheKey {
         Self::setting_of_full(device, gpu_adapter, embedding_precision, embedding_model, "auto")
     }
 
-    /// 0.4.6 X3b: setting part of the key including non-auto precision, family and runtime.
     pub fn setting_of_full(
         device: &str,
         gpu_adapter: &str,
@@ -114,7 +106,6 @@ fn sha256_hex_16(s: &str) -> String {
     out
 }
 
-/// `text_device_id` is set for a split choice (vision tower on `device_id`, text transformer on `text_device_id`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceChoice {
@@ -124,13 +115,10 @@ pub struct DeviceChoice {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_device_id: Option<String>,
-    /// Chosen precision (`"fp16"` | `"int8"`) for multi-precision ONNX manifests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precision: Option<String>,
 }
 
-/// Cached fp16 CPU reference vectors for a manifest hash, used by the embedding precision
-/// self-test (cosine >= 0.95 against fp16 CPU at 140 tokens + `BENCH_TEXT`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrecisionRef {
@@ -158,7 +146,6 @@ pub struct DeviceCacheFile {
 pub struct DeviceCache;
 
 impl DeviceCache {
-    /// Returns the cached file when it exists, parses, and its key matches `key`.
     pub fn read(path: &Path, key: &DeviceCacheKey) -> Option<DeviceCacheFile> {
         let bytes = std::fs::read(path).ok()?;
         let f: DeviceCacheFile = serde_json::from_slice(&bytes).ok()?;
@@ -167,8 +154,6 @@ impl DeviceCache {
         if f_key == key { Some(f) } else { None }
     }
 
-    /// Reads the cached fp16 CPU reference vectors for `model_hash` even when the device or
-    /// precision setting changed since the cache was written.
     pub fn read_fp16_ref(path: &Path, model_hash: &str) -> Option<PrecisionRef> {
         let bytes = std::fs::read(path).ok()?;
         let f: DeviceCacheFile = serde_json::from_slice(&bytes).ok()?;
@@ -191,7 +176,6 @@ impl DeviceCache {
         Ok(())
     }
 
-    /// `cache\compiled\<model>-<id>`. Deletes sibling directories for the same model with another id.
     pub fn compiled_dir(compiled_root: &Path, model_name: &str, id: &str) -> PathBuf {
         let dir = compiled_root.join(format!("{model_name}-{id}"));
         let dir_name = dir
@@ -225,10 +209,6 @@ impl DeviceCache {
         dir
     }
 
-    /// True for `<model_name>-<16 hex>` other than `keep`: a compiled cache of the same model under
-    /// another id. A plain prefix match would also take other models whose name starts with
-    /// `<model_name>-` (tag `nsfw` against `nsfw-detector-<id>`, `embeddinggemma-2` against
-    /// `embeddinggemma-2-lite-<id>`). Pure.
     pub fn is_stale_sibling(name: &str, model_name: &str, keep: &str) -> bool {
         if name.eq_ignore_ascii_case(keep) || name.len() != model_name.len() + 17 {
             return false;
@@ -243,7 +223,6 @@ impl DeviceCache {
     }
 }
 
-/// One device run in the benchmark.
 #[derive(Debug, Clone)]
 pub struct BenchOutcome {
     pub device: DeviceInfo,
@@ -259,7 +238,6 @@ pub struct BenchOutcome {
     pub precision: Option<String>,
 }
 
-/// Measured precision candidate on one device for [`DevicePolicy::choose_precision`].
 #[derive(Debug, Clone)]
 pub struct PrecisionCandidate {
     pub precision: String,
@@ -277,18 +255,12 @@ impl BenchOutcome {
     }
 }
 
-/// Device policy of `docs/v1-design.md` section 4.
 pub struct DevicePolicy;
 
 impl DevicePolicy {
     pub const MIN_COSINE: f64 = 0.999;
-    /// Minimum cosine to the fp16 CPU reference for an embedding precision build (`fp16` / `int8`).
     pub const PRECISION_MIN_COSINE: f64 = 0.95;
 
-    /// Devices to try, CPU always last.
-    ///
-    /// 0.4.6 C7a: on `auto`, includes NPU (if any) followed by every GPU in `gpus` (or the
-    /// main backend's first GPU if `gpus` is empty), then CPU.
     pub fn allowed(
         setting: &str,
         available: &[DeviceInfo],
@@ -302,8 +274,6 @@ impl DevicePolicy {
         {
             gpu = Some(choice.clone());
         }
-        // Sweep 8 S5-12 (recheck): OpenVINO without its CPU plugin lists no CPU; the list is
-        // then what it has (possibly empty, which the caller reports) instead of a panic.
         let cpu = available
             .iter()
             .find(|d| d.kind == DeviceKind::Cpu)
@@ -342,8 +312,6 @@ impl DevicePolicy {
         list
     }
 
-    /// 0.4.6 X3b: [`Self::allowed`] filtered by `inference.runtime` (`auto`, `openvino`, `ort`,
-    /// `directml`).
     pub fn allowed_for_runtime(
         runtime: &str,
         setting: &str,
@@ -398,7 +366,6 @@ impl DevicePolicy {
         Self::allowed(effective, available, None, &[])
     }
 
-    /// Devices the bench op measures: allowed ones plus every other GPU when there is more than one GPU.
     pub fn bench_devices(allowed: &[DeviceInfo], gpus: &[DeviceInfo]) -> Vec<DeviceInfo> {
         if gpus.len() <= 1 {
             return allowed.to_vec();
@@ -420,10 +387,6 @@ impl DevicePolicy {
         !output_has_nan && !cosine.is_nan() && cosine >= Self::PRECISION_MIN_COSINE
     }
 
-    /// Resolves the embedding precision on a device given measured candidates and
-    /// `inference.embeddingPrecision` (`"auto"` | `"fp16"` | `"int8"`).
-    /// Returns `(chosen, fell_back)` where `fell_back` is true when a forced precision failed and
-    /// another passing precision was picked instead. Pure.
     pub fn choose_precision<'a>(
         setting: &str,
         candidates: &'a [PrecisionCandidate],
@@ -446,7 +409,6 @@ impl DevicePolicy {
         Some((best, false))
     }
 
-    /// Picks the best passing device outcome across primary and fallback models.
     pub fn choose<'a>(
         outcomes: &'a [BenchOutcome],
         primary: &str,

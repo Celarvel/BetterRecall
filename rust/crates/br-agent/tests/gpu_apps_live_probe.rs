@@ -2,7 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! Live check of the 0.4.5 GPU yield probe on this PC (ignored: needs real GPU counters).
-//! `cargo test -p br-agent --test gpu_apps_live_probe -- --ignored --nocapture`
 
 use std::path::Path;
 

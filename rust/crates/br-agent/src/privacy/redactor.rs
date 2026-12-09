@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 use br_contracts::{OcrLine, PrivacySettings};
 use fancy_regex::Regex;
 
-/// Rectangle in keyframe pixels (`Privacy.Box`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PixelBox {
     pub x: i32,
@@ -48,7 +47,6 @@ impl PixelBox {
     }
 }
 
-/// Which detectors run (`privacy.redact*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RedactionOptions {
     pub passwords: bool,
@@ -108,19 +106,15 @@ impl RedactionOptions {
             || self.addresses
     }
 
-    /// True when the NER model is required (names or addresses redaction is on).
     pub const fn entities(self) -> bool {
         self.names || self.addresses
     }
 
-    /// True when the worker should be asked for NER entities (any text category is on).
     pub const fn ner_wanted(self) -> bool {
         self.any_text()
     }
 }
 
-/// Boxes to black out (keyframe pixels), stored text (reading order, redacted chars left out),
-/// redacted title, and count of redacted spans.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedactionResult {
     pub boxes: Vec<PixelBox>,
@@ -129,10 +123,8 @@ pub struct RedactionResult {
     pub spans: usize,
 }
 
-/// Pure sensitive-text redactor over OCR lines (`Redactor.cs`).
 pub struct Redactor;
 
-// A1: convert UTF-16 code unit offset to char index in a character slice
 fn utf16_offset_to_char_index(chars: &[char], utf16_offset: usize) -> usize {
     let mut current_u16 = 0usize;
     for (char_idx, &c) in chars.iter().enumerate() {
@@ -230,13 +222,11 @@ impl Redactor {
                 }
             }
 
-            // Model entity spans are a union with the regex detectors above (merged below).
             if o.ner_wanted()
                 && let Some(ref ents) = l.entities
             {
                 let chars: Vec<char> = t.chars().collect();
                 for e in ents {
-                    // A1: worker sends start/length in UTF-16 units; convert to char indices
                     let u16_start = e.start.max(0) as usize;
                     let u16_end = (e.start.saturating_add(e.length)).max(0) as usize;
                     let s_char = utf16_offset_to_char_index(&chars, u16_start).min(char_len);
@@ -303,7 +293,6 @@ impl Redactor {
         }
     }
 
-    /// Spans (char indices) found from the string alone: cards, IBAN, SSN, secret tokens, emails, phones.
     pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
         if t.is_empty() {
             return Vec::new();
@@ -315,7 +304,6 @@ impl Redactor {
 
         if o.cards {
             for m in pat.card_candidate.find_iter(t).flatten() {
-                // S2-6: a run can hold a card after an order number, or several cards.
                 let base = byte_to_char(&c2b, m.start());
                 for (off, len) in Self::card_spans(m.as_str()) {
                     let sp = (base + off, base + off + len);
@@ -379,7 +367,6 @@ impl Redactor {
         out
     }
 
-    /// Spans (char indices) to leave out of an audio transcript, merged (A-M7).
     pub fn transcript_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
         let mut spans = Self::string_spans(t, o);
         if t.is_empty() {
@@ -420,7 +407,6 @@ impl Redactor {
         Self::merge(&spans, char_len)
     }
 
-    /// Lines sorted into rows (vertical centres within half a line height) top to bottom, each row left to right.
     pub fn reading_order(lines: &[OcrLine]) -> Vec<OcrLine> {
         let mut by_y: Vec<OcrLine> = lines.to_vec();
         by_y.sort_by(|a, b| {
@@ -453,7 +439,6 @@ impl Redactor {
         out
     }
 
-    /// The field that follows a label line (to its right on the same row, else below it).
     pub fn following(lines: &[OcrLine], i: usize) -> Option<usize> {
         let a = &lines[i];
         let mut best: Option<usize> = None;
@@ -496,7 +481,6 @@ impl Redactor {
         best
     }
 
-    /// Box over characters `[s, e)` of a line, padded; the whole line when cuts are unusable.
     pub fn span_box(l: &OcrLine, s: usize, e: usize) -> PixelBox {
         let mut x0 = l.x;
         let mut x1 = l.x + l.w;
@@ -505,7 +489,6 @@ impl Redactor {
             && e > s
             && e <= char_len
         {
-            // Sweep 8 S5-1 (recheck): right-to-left text can give falling cuts.
             x0 = cuts[s].min(cuts[e]);
             x1 = cuts[s].max(cuts[e]);
         }
@@ -537,7 +520,6 @@ impl Redactor {
         out
     }
 
-    /// Text with char-index spans left out; runs of spaces collapse to one, ends trimmed.
     pub fn remove(text: &str, spans: &[(usize, usize)]) -> String {
         if spans.is_empty() {
             return text.trim().to_string();
@@ -558,8 +540,6 @@ impl Redactor {
             .to_string()
     }
 
-    /// Start and length (char offsets) of a valid card number (13-19 digits, starting with 2-6, Luhn)
-    /// in a candidate, else `None`.
     pub fn card_span(candidate: &str) -> Option<(usize, usize)> {
         if is_card(candidate) {
             return Some((0, candidate.chars().count()));
@@ -601,8 +581,6 @@ impl Redactor {
         best
     }
 
-    /// Every non-overlapping valid card (whole digit groups, left to right, longest first) in a
-    /// separator-grouped digit run of any length (S2-6).
     pub fn card_spans(candidate: &str) -> Vec<(usize, usize)> {
         let chars: Vec<char> = candidate.chars().collect();
         if chars.first().is_some_and(char::is_ascii_digit)
@@ -668,8 +646,6 @@ impl Redactor {
         sum % 10 == 0
     }
 
-    /// Length (in chars) of the longest prefix of an IBAN candidate that ends at the end or before
-    /// a space, has a known IBAN country code, 15..=34 chars, and passes mod 97.
     pub fn iban_span(candidate: &str) -> Option<usize> {
         let bytes = candidate.as_bytes();
         if bytes.len() < 2 {
@@ -697,7 +673,6 @@ impl Redactor {
         None
     }
 
-    /// Date spans (char indices) starting at or after `from_char`.
     pub fn dates(t: &str, from_char: usize) -> Vec<(usize, usize)> {
         let pat = patterns();
         let c2b = char_byte_map(t);
@@ -835,10 +810,6 @@ fn char_box(l: &OcrLine, c: usize, char_len: usize) -> Option<PixelBox> {
     Some(PixelBox::new(a, l.y, (b - a).max(1), l.h))
 }
 
-/// The line's cuts indexed by character. Sweep 8 S2-3 (recheck): the worker sends one cut per
-/// UTF-16 code unit (as the UI and contracts count), so a line with a character outside the
-/// BMP (an emoji) had more cuts than characters and its secrets went unmasked. `None` when the
-/// cuts fit neither count.
 fn cuts_by_char(l: &OcrLine) -> Option<std::borrow::Cow<'_, [i32]>> {
     let char_len = l.text.chars().count();
     if l.cuts.len() == char_len + 1 {

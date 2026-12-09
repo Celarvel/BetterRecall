@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use crate::mcp_tools::{MCP_TOOLS, mcp_tool};
 use crate::settings::{AiShare, Settings};
 
-/// Every `section.key` that [`weakened_keys`] can report.
 pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "security.excludeOwnWindows",
     "security.requireUnlock",
@@ -101,12 +100,9 @@ fn mcp_tools_weakened(old: &Settings, new: &Settings) -> bool {
     false
 }
 
-/// Returns every setting key whose change from `old` to `new` lowers privacy protection.
-/// Changes toward more privacy, or unchanged values, are never listed.
 pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     let mut out = Vec::new();
 
-    // security
     if old.security.exclude_own_windows && !new.security.exclude_own_windows {
         out.push("security.excludeOwnWindows");
     }
@@ -126,7 +122,6 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("security.foregroundRelockMin");
     }
 
-    // privacy
     if any_removed(&old.privacy.deny_processes, &new.privacy.deny_processes) {
         out.push("privacy.denyProcesses");
     }
@@ -190,7 +185,6 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("privacy.searchHistory");
     }
 
-    // audio
     if !old.audio.system && new.audio.system {
         out.push("audio.system");
     }
@@ -198,12 +192,10 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("audio.mic");
     }
 
-    // replay
     if old.replay.encrypt_exports && !new.replay.encrypt_exports {
         out.push("replay.encryptExports");
     }
 
-    // ai
     if !old.ai.enabled && new.ai.enabled {
         out.push("ai.enabled");
     }
@@ -217,7 +209,6 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("ai.bypassPermissions");
     }
 
-    // ipc
     if !old.ipc.enabled && new.ipc.enabled {
         out.push("ipc.enabled");
     }
@@ -237,7 +228,6 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("ipc.allowClients");
     }
 
-    // mcp
     if !old.mcp.enabled && new.mcp.enabled {
         out.push("mcp.enabled");
     }
@@ -251,12 +241,10 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("mcp.tools");
     }
 
-    // log
     if log_level_rank(&new.log.level) > log_level_rank(&old.log.level) {
         out.push("log.level");
     }
 
-    // developer
     if !old.developer.mode && new.developer.mode {
         out.push("developer.mode");
     }
@@ -264,8 +252,6 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     out
 }
 
-/// Extracts every key [`weakened_keys`] can report from `s` into a sorted map suitable for
-/// canonical JSON serialization in `keys\settings-guard.json`.
 pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     let mut map = BTreeMap::new();
     map.insert("security.excludeOwnWindows".to_string(), json!(s.security.exclude_own_windows));
@@ -343,8 +329,6 @@ fn parse_tools_map(v: &Value) -> Option<BTreeMap<String, bool>> {
     Some(out)
 }
 
-/// Applies a single guarded key/value from `settings-guard.json` onto `target`.
-/// Returns `true` if the key was recognized and its value had the expected JSON type.
 pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> bool {
     match key {
         "security.excludeOwnWindows" => {
@@ -536,8 +520,6 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
     true
 }
 
-/// Compares `file` against `guard_values`. Every key where `file` is less private than the guard
-/// is restored to the guard's value; changes toward more privacy are kept. Returns the restored keys.
 pub fn restore_weakened_keys(
     guard_values: &BTreeMap<String, Value>,
     file: &mut Settings,
@@ -667,14 +649,12 @@ mod tests {
         a.privacy.deny_path_prefixes = vec![r"C:\secret".into(), r"D:\vault".into()];
         a.privacy.deny_title_patterns = vec!["InPrivate".into(), "Incognito".into()];
 
-        // Reorder + add is NOT weakening.
         let mut reordered = a.clone();
         reordered.privacy.deny_processes = vec!["b.exe".into(), "a.exe".into(), "c.exe".into()];
         reordered.privacy.deny_path_prefixes = vec![r"D:\vault".into(), r"C:\secret".into(), r"E:\priv".into()];
         reordered.privacy.deny_title_patterns = vec!["Incognito".into(), "InPrivate".into(), "Private".into()];
         assert!(weakened_keys(&a, &reordered).is_empty());
 
-        // Removing any entry IS weakening.
         let mut b = a.clone();
         b.privacy.deny_processes = vec!["a.exe".into()];
         assert_eq!(weakened_keys(&a, &b), vec!["privacy.denyProcesses"]);
@@ -746,15 +726,12 @@ mod tests {
             assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
         }
 
-        // ipc.allowClients: empty -> non-empty is strengthening.
         let mut empty = base.clone();
         empty.ipc.allow_clients = vec![];
         let mut one = base.clone();
         one.ipc.allow_clients = vec![r"C:\app\a.exe".into()];
         assert!(weakened_keys(&empty, &one).is_empty());
-        // non-empty -> empty is weakening.
         assert_eq!(weakened_keys(&one, &empty), vec!["ipc.allowClients"]);
-        // gaining an entry is weakening; shrinking or reordering is not.
         let mut two = base.clone();
         two.ipc.allow_clients = vec![r"C:\app\a.exe".into(), r"C:\app\b.exe".into()];
         assert_eq!(weakened_keys(&one, &two), vec!["ipc.allowClients"]);
@@ -781,14 +758,12 @@ mod tests {
             assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
         }
 
-        // Turning a default-off tool on weakens; turning it off strengthens.
         let a = base.clone();
         let mut b = base.clone();
         b.mcp.tools.insert("get_images".into(), true);
         assert_eq!(weakened_keys(&a, &b), vec!["mcp.tools"]);
         assert!(weakened_keys(&b, &a).is_empty());
 
-        // Turning a default-on tool off strengthens; turning it back on weakens.
         let mut off = base.clone();
         off.mcp.tools.insert("search_history".into(), false);
         assert!(weakened_keys(&a, &off).is_empty());

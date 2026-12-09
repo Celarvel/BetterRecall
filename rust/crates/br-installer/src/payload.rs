@@ -14,16 +14,12 @@ use zip::ZipArchive;
 
 use crate::InstallError;
 
-/// 8-byte trailer magic at the start of the 64-byte trailer.
 pub const TRAILER_MAGIC: &[u8; 8] = b"BRSETUP1";
 
-/// Fixed size of the trailer at the end of a self-extracting installer exe.
 pub const TRAILER_LEN: u64 = 64;
 
-/// Root metadata entry inside the payload zip.
 pub const SETUP_JSON: &str = "setup.json";
 
-/// Root licence entry inside the payload zip.
 pub const LICENSE_ENTRY: &str = "LICENSE";
 
 const HASH_BUF_LEN: usize = 1024 * 1024;
@@ -35,22 +31,13 @@ const PE_CHECKSUM_OFFSET: u64 = 64;
 const PE_SECURITY_DIR_INDEX: u32 = 4;
 const MAX_CERT_ALIGN_PAD: u64 = 7;
 
-/// File offsets of the PE header fields modified by Authenticode signing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StubHeaderFixups {
-    /// File offset of the 4-byte optional header `CheckSum` field.
     pub checksum_offset: u64,
-    /// File offset of the 8-byte `IMAGE_DIRECTORY_ENTRY_SECURITY` data directory entry.
     pub security_dir_offset: u64,
-    /// `(file_offset, size)` stored in `IMAGE_DIRECTORY_ENTRY_SECURITY`.
     pub security_dir: (u64, u64),
 }
 
-/// Parses a PE32/PE32+ file to locate the Authenticode security directory
-/// (`IMAGE_DIRECTORY_ENTRY_SECURITY`, index 4) and the optional header `CheckSum` field.
-///
-/// Returns `Ok(None)` if the file is not a valid PE32/PE32+ image or has no non-zero
-/// security directory.
 pub fn unsigned_stub_header_fixups(file: &mut File) -> Result<Option<StubHeaderFixups>, InstallError> {
     let file_len = file
         .metadata()
@@ -144,13 +131,10 @@ pub fn unsigned_stub_header_fixups(file: &mut File) -> Result<Option<StubHeaderF
     }))
 }
 
-/// Returns `Some((offset, size))` from `IMAGE_DIRECTORY_ENTRY_SECURITY` (data directory 4)
-/// when `file` is a PE32/PE32+ image with a non-zero security directory, or `None` otherwise.
 pub fn pe_security_dir(file: &mut File) -> Result<Option<(u64, u64)>, InstallError> {
     Ok(unsigned_stub_header_fixups(file)?.map(|f| f.security_dir))
 }
 
-/// Parsed 64-byte trailer located at the end of the installer executable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trailer {
     pub offset: u64,
@@ -159,13 +143,11 @@ pub struct Trailer {
 }
 
 impl Trailer {
-    /// Returns the payload SHA-256 digest as 64 lowercase hex characters.
     pub fn sha256_hex(&self) -> String {
         hex_lower(&self.sha256)
     }
 }
 
-/// Metadata stored in `setup.json` at the root of the payload zip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupManifest {
     pub version: String,
@@ -173,13 +155,10 @@ pub struct SetupManifest {
     pub bytes: u64,
 }
 
-/// Returns the byte length of the PE stub preceding the appended payload.
 pub fn stub_len(trailer: &Trailer) -> u64 {
     trailer.offset
 }
 
-/// Reads and validates the 64-byte trailer at the end of `path` (or immediately before
-/// the trailing Authenticode certificate table, allowing 0..=7 zero alignment bytes).
 pub fn read_trailer(path: &Path) -> Result<Trailer, InstallError> {
     let mut file = File::open(path)
         .map_err(|e| InstallError::io(format!("opening {}", path.display()), e))?;
@@ -279,7 +258,6 @@ pub fn read_trailer(path: &Path) -> Result<Trailer, InstallError> {
     })
 }
 
-/// Streams the payload slice through SHA-256 (1 MiB buffer) and compares in constant time.
 pub fn verify(path: &Path, trailer: &Trailer) -> Result<(), InstallError> {
     let mut file = File::open(path)
         .map_err(|e| InstallError::io(format!("opening {}", path.display()), e))?;
@@ -356,7 +334,6 @@ pub fn verify(path: &Path, trailer: &Trailer) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Writes `stub_exe` + `zip` + 64-byte trailer to `out`.
 pub fn append_payload(stub_exe: &Path, zip: &Path, out: &Path) -> Result<Trailer, InstallError> {
     let mut stub_file = File::open(stub_exe)
         .map_err(|e| InstallError::io(format!("opening stub {}", stub_exe.display()), e))?;
@@ -395,7 +372,6 @@ pub fn append_payload(stub_exe: &Path, zip: &Path, out: &Path) -> Result<Trailer
     trailer_bytes[8..16].copy_from_slice(&offset.to_le_bytes());
     trailer_bytes[16..24].copy_from_slice(&length.to_le_bytes());
     trailer_bytes[24..56].copy_from_slice(&sha256);
-    // Bytes 56..64 remain zero.
 
     out_file
         .write_all(&trailer_bytes)
@@ -411,7 +387,6 @@ pub fn append_payload(stub_exe: &Path, zip: &Path, out: &Path) -> Result<Trailer
     })
 }
 
-/// Reads and parses `setup.json` from the payload zip without extracting other files.
 pub fn read_setup_manifest(path: &Path, trailer: &Trailer) -> Result<SetupManifest, InstallError> {
     let reader = open_payload_reader(path, trailer)?;
     let mut archive = ZipArchive::new(reader)
@@ -427,8 +402,6 @@ pub fn read_setup_manifest(path: &Path, trailer: &Trailer) -> Result<SetupManife
         .map_err(|e| InstallError::Payload(format!("invalid {SETUP_JSON}: {e}")))
 }
 
-/// Reads the root `LICENSE` entry from the appended payload zip, normalizing line endings to CRLF
-/// for Win32 multi-line edit controls. Returns `Ok(None)` if the entry is missing.
 pub fn read_license_text(path: &Path) -> Result<Option<String>, InstallError> {
     let trailer = read_trailer(path)?;
     let reader = open_payload_reader(path, &trailer)?;
@@ -450,7 +423,6 @@ pub fn read_license_text(path: &Path) -> Result<Option<String>, InstallError> {
     Ok(Some(normalize_crlf(&text)))
 }
 
-/// One entry of the appended payload zip (tour slides); `Ok(None)` when it is not there.
 pub fn read_payload_entry(path: &Path, name: &str) -> Result<Option<Vec<u8>>, InstallError> {
     let trailer = read_trailer(path)?;
     let reader = open_payload_reader(path, &trailer)?;
@@ -461,7 +433,6 @@ pub fn read_payload_entry(path: &Path, name: &str) -> Result<Option<Vec<u8>>, In
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(e) => return Err(InstallError::Payload(format!("reading {name}: {e}"))),
     };
-    // Tour assets are small; refuse anything that is not.
     if entry.size() > 8 * 1024 * 1024 {
         return Err(InstallError::Payload(format!("{name} is too large")));
     }
@@ -490,7 +461,6 @@ fn normalize_crlf(text: &str) -> String {
     out
 }
 
-/// Opens a bounded `SliceReader` covering only `[trailer.offset .. trailer.offset + trailer.length]`.
 pub fn open_payload_reader(path: &Path, trailer: &Trailer) -> Result<SliceReader, InstallError> {
     let file = File::open(path)
         .map_err(|e| InstallError::io(format!("opening {}", path.display()), e))?;
@@ -498,8 +468,6 @@ pub fn open_payload_reader(path: &Path, trailer: &Trailer) -> Result<SliceReader
         .map_err(|e| InstallError::io("positioning payload reader", e))
 }
 
-/// Bounded `Read + Seek` view over a byte slice of a single `File`, so the zip reader
-/// never observes the preceding PE image or the trailing 64-byte trailer.
 pub struct SliceReader {
     file: File,
     start: u64,

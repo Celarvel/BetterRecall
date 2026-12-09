@@ -11,7 +11,6 @@ pub const ISSUES_NEW: &str = "https://github.com/Celarvel/BetterRecall/issues/ne
 pub const USER_GUIDE: &str = "https://github.com/Celarvel/BetterRecall/blob/main/docs/user-guide.md";
 pub const DONATE: &str = "https://celarvel.com/BetterRecall/donations";
 
-/// Percent-encode a query parameter value per RFC 3986 unreserved characters.
 pub fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
@@ -27,7 +26,6 @@ pub fn percent_encode(input: &str) -> String {
     out
 }
 
-/// Build the pre-filled GitHub bug report URL containing only version and Windows build.
 pub fn build_bug_report_url(version: &str, windows_build: &str) -> String {
     format!(
         "{ISSUES_NEW}?template=bug_report.yml&version={}&windows={}",
@@ -36,7 +34,6 @@ pub fn build_bug_report_url(version: &str, windows_build: &str) -> String {
     )
 }
 
-/// Open a URL via the OS shell, or log it to stderr when `no_shell` (`--mock-no-shell`) is active.
 pub fn open_url(url: &str, no_shell: bool) -> Result<(), String> {
     if no_shell {
         eprintln!("open-url {url}");
@@ -52,21 +49,16 @@ pub fn open_url(url: &str, no_shell: bool) -> Result<(), String> {
     }
 }
 
-/// What the diagnostics block reports about the running agent (sweep 12 Dc10: the real state,
-/// not mock text). States and warning codes only: no paths, titles or secrets.
 #[derive(Debug, Clone, Default)]
 pub struct DiagnosticsState {
-    /// False while BetterRecall's agent is not connected.
     pub connected: bool,
     pub device: String,
-    /// Capture and lock state, as the status bar says it.
     pub capture: String,
     pub instant_replay: bool,
     pub warnings: Vec<String>,
     pub replay_text: Option<br_contracts::ReplayTextStatus>,
 }
 
-/// Format a short, safe diagnostics block with no secrets, no paths, and no window titles.
 pub fn format_diagnostics(
     version: &str,
     windows_build: &str,
@@ -151,7 +143,6 @@ mod tests {
         assert!(!text.contains("c:"), "diagnostics must not contain c:");
         assert!(text.contains("0.4.0-dev"));
         assert!(text.contains("10.0.26100.2314"));
-        // Dc10: the real state, no mock text.
         assert!(!text.contains("mock") && !text.contains("[WARN]"), "{text}");
         assert!(text.contains("Worker device: CPU"));
         assert!(text.contains("Capture: Paused: by you"));

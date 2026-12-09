@@ -4,6 +4,7 @@
 //! BetterRecall Agent host (stage A4: CLI args, single-instance mutex, message window, tray,
 //! hotkeys, hardware probe, governance, memory isolation, worker supervision, embedding scheduler,
 //! guardrails, and seams for A5/A6).
+#![allow(clippy::missing_safety_doc)]
 
 pub mod audio;
 pub mod capture;
@@ -44,14 +45,12 @@ use crate::host::{
 use crate::native::to_wide_z;
 use crate::util::AgentLog;
 
-/// B1: action taken when a second agent instance sees the single-instance mutex already held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecondInstanceAction {
     ShowLauncher,
     ExitSilent,
 }
 
-/// B1: only a bare launch (Start menu shortcut, no CLI arguments) opens the search launcher.
 pub fn second_instance_action(args: &[String]) -> SecondInstanceAction {
     if args.is_empty() {
         SecondInstanceAction::ShowLauncher
@@ -64,15 +63,11 @@ struct OwnedMutex(HANDLE);
 
 struct MtaCookie(#[allow(dead_code)] CO_MTA_USAGE_COOKIE);
 
-// SAFETY: CO_MTA_USAGE_COOKIE is an opaque process-wide handle never dereferenced or decremented.
 unsafe impl Send for MtaCookie {}
 unsafe impl Sync for MtaCookie {}
 
 static AGENT_MTA_COOKIE: OnceLock<Option<MtaCookie>> = OnceLock::new();
 
-/// Keeps the process-wide COM/WinRT MTA alive for the agent's lifetime so WinRT activation
-/// factories (such as Windows Hello `UserConsentVerifier` invoked on short-lived threads in
-/// `br-core`) are not invalidated when a worker thread exits.
 pub fn keep_process_mta_alive() -> bool {
     AGENT_MTA_COOKIE
         .get_or_init(|| match unsafe { CoIncrementMTAUsage() } {
@@ -98,11 +93,8 @@ impl Drop for OwnedMutex {
     }
 }
 
-/// Process entry point for `BetterRecall.Agent.exe` (`Program.cs`).
-/// Longest an agent start waits for Setup: the stage 2 bench (5 min) plus closing and swapping.
 pub const SETUP_WAIT_MAX: Duration = Duration::from_secs(7 * 60);
 
-/// True while an installer holds `SETUP_MUTEX` for `home`.
 pub fn setup_running(home: &Path) -> bool {
     let name = to_wide_z(&PipeNames::setup_mutex_for(home));
     match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) } {
@@ -116,16 +108,10 @@ pub fn setup_running(home: &Path) -> bool {
     }
 }
 
-/// What an agent start does about a running Setup (sweep 9 review 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupGate {
-    /// No Setup running: start normally.
     Start,
-    /// Started by Setup (`--from-setup`) while it still holds its mutex: wait for the release.
     WaitThenStart,
-    /// Any other start while Setup runs: exit at once. A hidden agent waiting minutes would keep
-    /// the old install's exe mapped (outside the process tree Setup closes) and could block the
-    /// folder swap; Setup starts the agent itself when it finishes.
     Exit,
 }
 
@@ -137,7 +123,6 @@ pub fn setup_gate(from_setup: bool, setup_running: bool) -> SetupGate {
     }
 }
 
-/// Polls [`setup_running`] until it is false or `max` passed; returns whether it waited.
 pub fn wait_for_setup(home: &Path, max: Duration) -> bool {
     if !setup_running(home) {
         return false;
@@ -244,14 +229,8 @@ pub fn run_with_args(args: &[String]) -> i32 {
         return 3;
     }
 
-    // Move out of the install folder early (Start menu / legacy launchers may start us there)
-    // so GPU or child-process work cannot drop driver files into the signed install tree.
     let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
 
-    // Sweep 9 C2: while Setup holds its mutex for this data folder (closing the app, swapping
-    // files, measuring the models with the worker), no agent runs beside it. Review 3: only
-    // Setup's own start (`--from-setup`, right before it releases) waits; any other start (UI, MCP
-    // host, Start menu, Run key) exits at once instead of sitting hidden on the old exe.
     match setup_gate(from_setup, setup_running(&home)) {
         SetupGate::Start => {}
         SetupGate::WaitThenStart => {
@@ -278,11 +257,10 @@ pub fn run_with_args(args: &[String]) -> i32 {
         unsafe {
             let _ = CloseHandle(handle);
         }
-        // B1: a bare second launch (e.g. Start menu shortcut) shows the launcher instead of exiting silently.
         if second_instance_action(args) == SecondInstanceAction::ShowLauncher {
             let _ = UiLauncher::show_launcher(&install_dir, &home);
         }
-        return 0; // single instance per data folder
+        return 0;
     }
     let _mutex_guard = OwnedMutex(handle);
 
@@ -400,7 +378,6 @@ pub fn run_with_args(args: &[String]) -> i32 {
         let _ = h.join();
     }
 
-    // Bounded like the C# agent (10 s each), so a stuck stop cannot keep the process alive after quit.
     let sw = Instant::now();
     let host_bg = host.clone();
     crate::host::agent_host::run_bounded("shutdown", Duration::from_secs(10), move || host_bg.shutdown());
@@ -413,7 +390,6 @@ pub fn run_with_args(args: &[String]) -> i32 {
     0
 }
 
-/// Dev run: save a replay through the real path (`BlobCipher`), then export it decrypted for checking.
 fn dev_save_replay(host: &AgentHost, export_path: Option<&str>) {
     match host.save_replay(&CancelToken::none()) {
         Ok(clip) => {

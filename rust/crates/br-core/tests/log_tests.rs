@@ -44,8 +44,6 @@ fn to_system_time(dt: DateTime<FixedOffset>) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
 }
 
-// ---- Sweep3LCoreTests.cs ----
-
 #[test]
 fn core_log_stamps_local_time_with_offset() {
     let offset = FixedOffset::east_opt(7 * 3600).unwrap();
@@ -57,7 +55,6 @@ fn core_log_stamps_local_time_with_offset() {
     assert_eq!("2026-11-16T04:05:06.789+07:00", Log::stamp(t));
 }
 
-// 0.4.4: logs older than 3 days go, the current one stays even when old.
 #[test]
 fn log_dir_prunes_after_three_days_and_beyond_50_mib() {
     use br_contracts::logfiles::{MAX_AGE, MAX_TOTAL_BYTES, prune_log_dir};
@@ -88,7 +85,6 @@ fn log_dir_prunes_after_three_days_and_beyond_50_mib() {
         left
     );
 
-    // Size: newest first until 50 MiB; the current file always stays.
     let dir = ScopedDir::new("size");
     let mib = 1024 * 1024;
     let cur = mk_in(dir.path(), "agent-a.log", now - Duration::from_secs(10), 30 * mib);

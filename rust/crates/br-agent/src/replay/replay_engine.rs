@@ -41,7 +41,6 @@ pub struct ReplayEngineConfig {
     pub lock_memory: bool,
 }
 
-/// Point-in-time snapshot of a live replay pipeline's counters for diagnostics / `--selftest-replay`.
 #[derive(Debug, Clone)]
 pub struct PipelineDiagStats {
     pub key: String,
@@ -105,24 +104,16 @@ struct EngineShared {
     panic_requested: AtomicBool,
     pipelines_count: AtomicI32,
     encoder_failures: AtomicI32,
-    /// Set by [`ReplayEngine::pipeline_stats`]; the engine thread fills the snapshot on its next tick and clears it.
     stats_requested: AtomicBool,
     state: Mutex<EngineState>,
 }
 
-/// 0.4.6 N3: locked export scratch for one fragment (one GOP at the highest bitrate).
 pub const EXPORT_SCRATCH: i64 = 16 << 20;
-/// Locked audio ring of the replay.
 pub const AUDIO_RING_BYTES: i64 = 8 << 20;
-/// 0.4.6 N7 (decision N-Q4): video ring budget in modes up to Normal, inside the 400 MB Full
-/// agent budget.
 pub const RING_BUDGET_NORMAL: i64 = 256 << 20;
-/// Lowest `replay.bitrateKbps` the settings accept.
 const MIN_REPLAY_KBPS: i32 = 500;
-/// Last bitrate the N7 budget clamp logged, so it logs once per value.
 static LAST_BUDGET_LOG: AtomicI32 = AtomicI32::new(0);
 
-/// Manages hardware replay pipelines and [`VideoStream`] packet rings on its own thread.
 pub struct ReplayEngine {
     shared: Arc<EngineShared>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -218,8 +209,6 @@ impl ReplayEngine {
         self.shared.pipelines_count.load(Ordering::Acquire)
     }
 
-    /// Snapshot of the live pipelines for `--selftest-replay`. Asks the engine thread for it and waits up to 1 s,
-    /// so the agent pays nothing for these counters unless a self test reads them.
     pub fn pipeline_stats(&self) -> Vec<PipelineDiagStats> {
         self.shared.stats_requested.store(true, Ordering::Release);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -269,7 +258,6 @@ impl ReplayEngine {
             let enabled = st.current_config.as_ref().is_some_and(|c| c.enabled);
             (st.streams.values().cloned().collect::<Vec<_>>(), enabled)
         };
-        // D2: refuse when replay is disabled
         if !enabled {
             return Err("Instant replay is off.".to_string());
         }
@@ -286,22 +274,15 @@ impl ReplayEngine {
             .is_some_and(|c| c.enabled)
     }
 
-    /// Bytes of one video ring for this bitrate and window.
     pub const fn ring_capacity(kbps: i32, seconds: i32) -> i64 {
         (kbps as i64) * 1000 / 8 * (seconds as i64 + 2) * 21 / 20
     }
 
-    /// Locked memory of the replay: every video ring once, the export scratch and the audio ring
-    /// (A11, 0.4.6 N3). Pure.
     pub const fn locked_bytes(kbps: i32, seconds: i32, streams: i32) -> i64 {
         let s = if streams > 1 { streams as i64 } else { 1 };
         Self::ring_capacity(kbps, seconds) * s + EXPORT_SCRATCH + AUDIO_RING_BYTES
     }
 
-    /// 0.4.6 N7: total bytes all video rings may use, or `None` for no cap. Rings are capped in
-    /// modes up to Normal; modes above Normal (High and up, section 9) run uncapped with their
-    /// memory notice. Hook: pass `true` once the performance-mode layer exists and the mode is
-    /// above Normal. Today's settings are the Normal case.
     pub const fn ring_budget_bytes(mode_above_normal: bool) -> Option<i64> {
         if mode_above_normal {
             None
@@ -310,8 +291,6 @@ impl ReplayEngine {
         }
     }
 
-    /// 0.4.6 N7: bitrate lowered so `ring_capacity * streams <= budget`; unchanged when it fits or
-    /// there is no budget. Never below the settings minimum (500 kbps). Pure.
     pub const fn budget_kbps(kbps: i32, seconds: i32, streams: i32, budget: Option<i64>) -> i32 {
         let Some(budget) = budget else {
             return kbps;
@@ -321,15 +300,11 @@ impl ReplayEngine {
             return kbps;
         }
         let secs = if seconds > 0 { seconds as i64 } else { 0 };
-        // Inverse of ring_capacity: kbps * 1000 / 8 * (secs + 2) * 21 / 20 <= budget / s.
         let fit = budget / s * 20 / 21 / (secs + 2) * 8 / 1000;
         let fit = if fit < MIN_REPLAY_KBPS as i64 { MIN_REPLAY_KBPS as i64 } else { fit };
         if fit < kbps as i64 { fit as i32 } else { kbps }
     }
 
-    /// Working-set floor `AgentHost::start_capture` sets (0.4.6 N3): the replay's locked bytes when
-    /// replay is on (one stream per output with `perMonitor`, else one; bitrate after the N7
-    /// budget); only the audio ring when replay is off and audio is on; else nothing. Pure.
     pub fn reserve_bytes(s: &br_contracts::Settings, outputs: i32) -> i64 {
         if s.replay.enabled {
             let streams = if s.replay.layout.eq_ignore_ascii_case("perMonitor") {
@@ -352,7 +327,6 @@ impl ReplayEngine {
         }
     }
 
-    /// Zeroes every ring now; the engine thread then rebuilds (fresh encoders, black canvas).
     pub fn panic(&self) {
         {
             let st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -375,7 +349,6 @@ impl ReplayEngine {
             .sum()
     }
 
-    /// A1: oldest packet timestamp (100 ns QPC units) across all live video rings, if any.
     pub fn oldest_packet_pts(&self) -> Option<i64> {
         self.shared
             .state
@@ -387,7 +360,6 @@ impl ReplayEngine {
             .min()
     }
 
-    /// Test seam (A1): attaches a pre-populated stream and sets `current_config.enabled`.
     #[doc(hidden)]
     pub fn insert_stream_for_test(&self, stream: Arc<VideoStream>, enabled: bool) {
         let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -561,7 +533,6 @@ fn apply_pending_config(
         let is_disabled = !cfg.enabled;
         {
             let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            // D2: when the applied config has enabled=false, clear streams the same way stop does
             if is_disabled {
                 st.streams.clear();
             }
@@ -673,8 +644,6 @@ fn check_rebuild(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>, fre
     build_pipelines(shared, pipelines);
 }
 
-/// S1-8: a failed build (GPU reset, NVENC session limit) is retried on the encoder backoff
-/// instead of leaving replay off for the rest of the session.
 fn build_failed(shared: &EngineShared, err: String) {
     let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
     let delay = st.encoder_backoff.failed(tick_count64());
@@ -771,7 +740,6 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
         groups.push(("canvas".to_string(), outputs, fps));
     }
 
-    // 0.4.6 N7: keep all rings inside the memory budget (modes up to Normal).
     let streams = groups.len() as i32;
     let kbps = ReplayEngine::budget_kbps(
         cfg.kbps,
@@ -808,7 +776,6 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
                 .streams
                 .get(key)
                 .is_none_or(|s| {
-                    // S1-7: compare what the ring would really be, so a rebuild keeps the buffer.
                     !s.ring().same_shape(
                         capacity,
                         Duration::from_secs(cfg.seconds as u64),

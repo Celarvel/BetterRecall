@@ -91,8 +91,6 @@ fn query_available_providers() -> ort::Result<Vec<String>> {
     Ok(out)
 }
 
-/// ONNX Runtime: CPU always, QNN (NPU) when the QNN provider is present, DirectML (GPU) otherwise.
-/// Used for the embedder on non-Intel machines, for Silero VAD, and for the NSFW gate on the CPU or a DirectML GPU.
 pub struct OnnxBackend {
     env: Arc<Environment>,
     version: String,
@@ -100,7 +98,6 @@ pub struct OnnxBackend {
 }
 
 impl OnnxBackend {
-    /// `cpu_only`: VAD and the CPU slot of the NSFW gate never touch a GPU or NPU.
     pub fn new(cpu_only: bool) -> Result<Self, WorkerError> {
         let rt = global_ort().map_err(WorkerError::DeviceFailed)?;
         let mut devices = Vec::new();
@@ -142,7 +139,6 @@ impl OnnxBackend {
         }
     }
 
-    /// `"DML:<n>"` -> `n` (the DXGI `EnumAdapters1` index DirectML takes as `device_id`); `0` for anything else.
     pub fn dml_device_id(id: &str) -> i32 {
         let Some(rest) = id.strip_prefix("DML:") else {
             return 0;
@@ -197,8 +193,6 @@ impl IInferenceBackend for OnnxBackend {
             )));
         }
 
-        // Thread count from `inference.cpuThreads` and the CPU topology; never pinned (no intra-op affinities), EcoQoS
-        // keeps the session in the background on hybrid and uniform CPUs alike.
         let threads = CpuTopology::current().session_threads();
 
         let opt_level = opt_level_from_env();

@@ -6,8 +6,6 @@ use std::path::Path;
 use crate::inference::{DeviceKind, HostTensor, IInferenceBackend, IInferenceSession, TensorSpec};
 use crate::protocol::WorkerError;
 
-/// Silero VAD v5/v6 ONNX on the CPU (16 kHz): 512-sample windows with the previous 64 samples
-/// prepended, recurrent state `[2,1,128]`. Segment rules follow silero-vad's `get_speech_timestamps`.
 pub struct SileroVad {
     session: Box<dyn IInferenceSession>,
     in_name: String,
@@ -59,7 +57,6 @@ impl SileroVad {
         })
     }
 
-    /// Speech probability per 512-sample window (32 ms).
     pub fn probabilities(&self, pcm: &[f32]) -> Result<Vec<f32>, WorkerError> {
         let windows = pcm.len().div_ceil(Self::WINDOW);
         let mut probs = vec![0.0f32; windows];
@@ -72,7 +69,6 @@ impl SileroVad {
             buf[Self::CONTEXT..].fill(0.0);
             buf[Self::CONTEXT..Self::CONTEXT + n].copy_from_slice(&pcm[start..start + n]);
 
-            // `sr` is a 0-D INT64 scalar tensor (`shape = []`), matching `SileroVad.cs` and `vad.onnxt`.
             let outp = self.session.run(&[
                 HostTensor::f(
                     self.in_name.clone(),
@@ -98,10 +94,8 @@ impl SileroVad {
         Ok(probs)
     }
 
-    /// 0.4.6 A2: below this much VAD speech the clip is not sent to Whisper.
     pub const WHISPER_MIN_SPEECH_MS: i64 = 1_000;
 
-    /// 0.4.6 A2: total speech in ms of `segments` (16 kHz sample ranges).
     pub fn speech_ms(segs: &[(i32, i32)]) -> i64 {
         segs.iter()
             .map(|&(s, e)| (e as i64 - s as i64).max(0))
@@ -110,7 +104,6 @@ impl SileroVad {
             / 16_000
     }
 
-    /// 0.4.6 A2: whether a clip with `speech_ms` of VAD speech goes to Whisper.
     pub fn whisper_needed(speech_ms: i64) -> bool {
         speech_ms >= Self::WHISPER_MIN_SPEECH_MS
     }
@@ -120,8 +113,6 @@ impl SileroVad {
         Ok(self.segment(&probs, pcm.len()))
     }
 
-    /// `get_speech_timestamps`: enter at `threshold`, leave below `threshold - 0.15` after
-    /// `min_silence_ms`, drop segments shorter than `min_speech_ms`, pad by `speech_pad_ms`.
     pub fn segment(&self, probs: &[f32], total_samples: usize) -> Vec<(i32, i32)> {
         Self::segment_probs(
             probs,

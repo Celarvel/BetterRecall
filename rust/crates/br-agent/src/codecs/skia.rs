@@ -192,7 +192,6 @@ impl Drop for CodecGuard<'_> {
     }
 }
 
-/// Dynamic binding to `libSkiaSharp.dll`.
 pub struct Skia;
 
 impl Skia {
@@ -204,10 +203,6 @@ impl Skia {
         API.get().and_then(|r| r.as_ref().err().cloned())
     }
 
-    /// Lossy WebP from opaque BGRA8888.
-    ///
-    /// # Safety
-    /// `bgra` must point to at least `height * stride` readable bytes with `width * 4 <= stride`.
     pub unsafe fn encode_webp(
         bgra: *const u8,
         width: i32,
@@ -235,10 +230,6 @@ impl Skia {
         }
     }
 
-    /// JPEG (4:2:0, alpha ignored) from opaque BGRA8888.
-    ///
-    /// # Safety
-    /// `bgra` must point to at least `height * stride` readable bytes with `width * 4 <= stride`.
     pub unsafe fn encode_jpeg(
         bgra: *const u8,
         width: i32,
@@ -268,7 +259,6 @@ impl Skia {
         }
     }
 
-    /// Decodes WebP / JPEG / PNG (any format Skia supports) to tightly packed BGRA8888 (`stride = w * 4`).
     pub fn decode_bgra(encoded: &[u8]) -> Result<(Vec<u8>, i32, i32), String> {
         let a = api()?;
         if encoded.is_empty() {
@@ -332,10 +322,6 @@ impl Skia {
         Ok((pixels, w, h))
     }
 
-    /// Scales opaque BGRA8888 pixels with Skia's linear filter (and optional linear mipmaps).
-    ///
-    /// # Safety
-    /// `src` must point to at least `src_h * src_stride` readable bytes with `src_w * 4 <= src_stride`.
     pub unsafe fn scale_bgra(
         src: *const u8,
         src_w: i32,
@@ -393,8 +379,6 @@ impl Skia {
     }
 }
 
-/// # Safety
-/// Same contract as [`Skia::encode_webp`].
 unsafe fn encode_bgra_with(
     bgra: *const u8,
     width: i32,

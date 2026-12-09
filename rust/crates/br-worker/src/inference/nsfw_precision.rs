@@ -10,13 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::inference::DeviceKind;
 
-/// Target median latency per frame for `auto` precision selection (gate G4, finetune 18.8).
 pub const NSFW_BUDGET_MS: f64 = 60.0;
 
-/// Cap per timed run during the NSFW precision probe; slower runs count as failed.
 pub const NSFW_MAX_RUN_MS: f64 = 5000.0;
 
-/// Precision try order for `privacy.nsfwPrecision` on `kind`.
 pub fn order(setting: &str, kind: DeviceKind) -> Vec<&'static str> {
     match setting.trim().to_ascii_lowercase().as_str() {
         "fp32" => vec!["fp32", "fp16", "int8"],
@@ -29,7 +26,6 @@ pub fn order(setting: &str, kind: DeviceKind) -> Vec<&'static str> {
     }
 }
 
-/// Allowed frame-score drift against the fp32 CPU reference (`|dnsfw|, |dborder|`).
 pub fn tolerance(precision: &str) -> Option<f64> {
     match precision {
         "fp16" => Some(0.01),
@@ -38,7 +34,6 @@ pub fn tolerance(precision: &str) -> Option<f64> {
     }
 }
 
-/// Checks `score` against `fp32_ref` when present. Returns `(accepted, max_diff)`.
 pub fn within_tolerance(
     precision: &str,
     score: (f64, f64),
@@ -54,7 +49,6 @@ pub fn within_tolerance(
     }
 }
 
-/// Evaluation outcome of one precision build on one device.
 #[derive(Debug, Clone)]
 pub struct PrecisionEval {
     pub precision: String,
@@ -82,9 +76,6 @@ fn device_tie_rank(precision: &str, kind: DeviceKind) -> u8 {
     }
 }
 
-/// Automatic CNN precision rule (X-Q4):
-/// Most accurate passing build with `ms <= NSFW_BUDGET_MS` (fp16 before fp32 on accelerators
-/// for memory; fp32 before fp16 on CPU); otherwise the fastest passing build.
 pub fn pick_auto(candidates: &[PrecisionEval], kind: DeviceKind) -> Option<&PrecisionEval> {
     let passing: Vec<&PrecisionEval> = candidates
         .iter()
@@ -114,7 +105,6 @@ pub fn pick_auto(candidates: &[PrecisionEval], kind: DeviceKind) -> Option<&Prec
     })
 }
 
-/// Cache key of `cache\nsfw.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NsfwCacheKey {

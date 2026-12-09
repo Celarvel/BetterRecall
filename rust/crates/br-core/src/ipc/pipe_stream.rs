@@ -64,8 +64,6 @@ unsafe impl Sync for PipeInner {}
 impl Drop for PipeInner {
     fn drop(&mut self) {
         if !self.handle.is_invalid() {
-            // No DisconnectNamedPipe: it discards unread data, so a client would lose the last line
-            // ("Client not allowed.", "Line exceeds 4096 bytes."). Closing the handle keeps it readable.
             unsafe {
                 let _ = CloseHandle(self.handle);
             }
@@ -73,21 +71,12 @@ impl Drop for PipeInner {
     }
 }
 
-/// Shareable overlapped Win32 named-pipe handle.
-///
-/// Cloning returns a handle to the same underlying pipe so another thread can call [`Self::close`]
-/// (e.g. `PipeServer::drop_where` or `PipeServer::stop`) or read concurrently with writes.
 #[derive(Clone)]
 pub struct PipeStream {
     inner: Arc<PipeInner>,
 }
 
 impl PipeStream {
-    /// Wraps an already-opened overlapped Win32 pipe handle.
-    ///
-    /// # Safety
-    /// `handle` must be a valid Win32 pipe handle opened with `FILE_FLAG_OVERLAPPED`, owned
-    /// exclusively by the caller (it will be closed when the last `PipeStream` clone is dropped).
     pub unsafe fn from_raw_handle(handle: HANDLE) -> io::Result<Self> {
         Ok(Self {
             inner: Arc::new(PipeInner {
@@ -110,14 +99,11 @@ impl PipeStream {
         self.inner.closed.load(Ordering::Acquire)
     }
 
-    /// True once the client end has gone away (closed or its process died), checked without
-    /// reading: `PeekNamedPipe` fails with a broken-pipe error then. Unread data does not count.
     pub fn peer_gone(&self) -> bool {
         if self.is_closed() {
             return true;
         }
         let mut avail = 0u32;
-        // SAFETY: valid pipe handle owned by `inner`; no buffer, only the byte count is asked for.
         let res = unsafe { PeekNamedPipe(self.inner.handle, None, 0, None, Some(&mut avail), None) };
         match res {
             Ok(()) => false,
@@ -127,7 +113,6 @@ impl PipeStream {
         }
     }
 
-    /// Aborts all in-flight overlapped I/O on this pipe and marks it closed.
     pub fn close(&self) {
         if !self.inner.closed.swap(true, Ordering::AcqRel) {
             self.inner.close_event.signal();
@@ -137,7 +122,6 @@ impl PipeStream {
         }
     }
 
-    /// Waits for a client to connect (`ConnectNamedPipe` overlapped).
     pub fn wait_for_connection(&self, ct: &CancelToken) -> io::Result<()> {
         if self.is_closed() || ct.is_cancelled() {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
@@ -159,8 +143,6 @@ impl PipeStream {
         }
     }
 
-    /// Reads up to `buf.len()` bytes with optional timeout and cancellation.
-    /// Returns `Ok(0)` on clean EOF / broken pipe.
     pub fn read(&self, buf: &mut [u8], timeout: Option<Duration>, ct: &CancelToken) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -195,7 +177,6 @@ impl PipeStream {
         }
     }
 
-    /// Writes all bytes in `buf` with optional timeout and cancellation.
     pub fn write_all(&self, mut buf: &[u8], timeout: Option<Duration>, ct: &CancelToken) -> io::Result<()> {
         while !buf.is_empty() {
             if self.is_closed() || ct.is_cancelled() {
@@ -227,7 +208,6 @@ impl PipeStream {
         Ok(())
     }
 
-    /// Writes one UTF-8 line terminated with `\n`.
     pub fn write_line(&self, line: &str, timeout: Option<Duration>, ct: &CancelToken) -> io::Result<()> {
         let mut bytes = Vec::with_capacity(line.len() + 1);
         bytes.extend_from_slice(line.as_bytes());
@@ -277,7 +257,6 @@ impl PipeStream {
     }
 }
 
-/// Buffered line reader over [`PipeStream`] supporting timeouts, cancellation, BOM and `\r` stripping.
 pub struct PipeLineReader {
     stream: PipeStream,
     buf: Vec<u8>,
@@ -299,8 +278,6 @@ impl PipeLineReader {
         &self.stream
     }
 
-    /// Reads one line of at most `max_bytes`. Strips `\r` and a leading UTF-8 BOM.
-    /// Returns `Ok(None)` at clean EOF.
     pub fn read_line(
         &mut self,
         max_bytes: usize,
@@ -356,6 +333,6 @@ fn is_eof_win32(e: &windows::core::Error) -> bool {
 fn is_eof_io(e: &io::Error) -> bool {
     matches!(
         e.raw_os_error(),
-        Some(109) | Some(233) | Some(38) // ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED | ERROR_HANDLE_EOF
+        Some(109) | Some(233) | Some(38)
     )
 }

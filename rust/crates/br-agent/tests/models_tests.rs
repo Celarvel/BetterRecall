@@ -2,7 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 //! Integration tests for `AgentHost` `models_list` and `models_download` (stage I4)
-//! against a local loopback HTTP server. No test ever contacts the internet.
+//! against a local loopback HTTP server.
 
 mod common;
 
@@ -82,10 +82,8 @@ fn models_list_reports_missing_partial_and_complete_on_test_home() {
     host.set_catalog_for_test(Some(catalog));
 
     let models_dir = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
-    // Partial: weights without manifest.json.
     fs::create_dir_all(models_dir.join("ner")).unwrap();
     fs::write(models_dir.join("ner").join("weights.bin"), &w_b).unwrap();
-    // Complete: valid manifest.json.
     fs::create_dir_all(models_dir.join("silero-vad")).unwrap();
     fs::write(models_dir.join("silero-vad").join("manifest.json"), &m_c).unwrap();
 
@@ -145,7 +143,6 @@ fn models_download_writes_manifest_last_and_restarts_worker_only_when_fetched() 
         restarts_cb.fetch_add(1, Ordering::AcqRel);
     })));
 
-    // First download: fetches both files, manifest.json last, restarts worker once.
     let mut events: Vec<ModelsProgress> = Vec::new();
     host.models_download("silero-vad", &mut |p| events.push(p), &CancelToken::none())
         .expect("first download ok");
@@ -173,14 +170,12 @@ fn models_download_writes_manifest_last_and_restarts_worker_only_when_fetched() 
         manifest
     );
 
-    // Second download: everything already verified on disk -> 0 files fetched -> NO worker restart.
     let mut events2: Vec<ModelsProgress> = Vec::new();
     host.models_download("silero-vad", &mut |p| events2.push(p), &CancelToken::none())
         .expect("second download ok");
     assert_eq!(events2.last().map(|e| e.phase.as_str()), Some("done"));
     assert_eq!(restarts.load(Ordering::Acquire), 1);
 
-    // Unknown target returns usage error.
     let err = host
         .models_download("nonexistent", &mut |_| {}, &CancelToken::none())
         .unwrap_err();
@@ -189,7 +184,6 @@ fn models_download_writes_manifest_last_and_restarts_worker_only_when_fetched() 
         other => panic!("expected InvalidOperation usage error, got {other:?}"),
     }
 
-    // Pre-cancelled token emits cancelled phase and does not restart worker.
     let cts = CancelSource::new();
     cts.cancel();
     let mut events3: Vec<ModelsProgress> = Vec::new();
@@ -201,7 +195,6 @@ fn models_download_writes_manifest_last_and_restarts_worker_only_when_fetched() 
     host.shutdown();
 }
 
-// F2: single-download guard in src\host\models.rs (~line 234) and mid-download cancel.
 #[test]
 fn models_download_rejects_concurrent_download_with_busy_error() {
     let dir = TempDir::new("models-busy");
@@ -250,7 +243,6 @@ fn models_download_rejects_concurrent_download_with_busy_error() {
     );
     assert!(host.is_busy_for_auto_update());
 
-    // Second concurrent download must be refused with ERR_MODELS_BUSY.
     let err = host
         .models_download("silero-vad", &mut |_| {}, &CancelToken::none())
         .expect_err("concurrent models_download must fail");
@@ -268,7 +260,6 @@ fn models_download_rejects_concurrent_download_with_busy_error() {
     host.shutdown();
 }
 
-// F2: models_download refuses while an update download is running (src\host\agent_host.rs ~line 2473).
 #[test]
 fn models_download_refuses_while_update_download_is_running() {
     let dir = TempDir::new("models-vs-upd");
@@ -322,7 +313,6 @@ fn models_download_refuses_while_update_download_is_running() {
         launcher: None,
         now_override: None,
     }));
-    // If the guard broke, the download must hit this local server, never the built-in catalog.
     host.set_catalog_for_test(Some(make_test_catalog(
         &server.base_url(),
         vec![Component {
@@ -396,21 +386,16 @@ fn f2_ui_bytes_count_only_incomplete_components() {
     host.set_catalog_for_test(Some(catalog));
 
     let models_dir = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
-    // Mark "ocr" as complete (both minimal and full).
     fs::create_dir_all(models_dir.join("ocr")).unwrap();
     fs::write(models_dir.join("ocr").join("manifest.json"), &m_a).unwrap();
 
     let list = host.models_list().expect("models_list ok");
-    // "ocr" (100) is complete, so minimal_bytes should be 200 (ner only), and full_bytes should be 200 + 400 = 600.
     assert_eq!(list.minimal_bytes, 200);
     assert_eq!(list.full_bytes, 600);
 
     host.shutdown();
 }
 
-/// 0.4.4: with every kept model installed and SigLIP 2 left out by `selection.json`, the set
-/// totals are 0 (the UI shows "Full installed", not "Download Full (0.0 MB)") and the left-out
-/// model is "not-needed" with its full catalog size, not "missing" at 0 bytes.
 #[test]
 fn left_out_model_is_not_needed_and_installed_sets_have_nothing_left() {
     let dir = TempDir::new("not-needed");
@@ -503,14 +488,12 @@ fn c7_models_download_rechecks_update_downloading_and_clears_flag() {
         }
         other => panic!("expected InvalidOperation ERR_UPDATE_RUNNING_FOR_MODELS, got {other:?}"),
     }
-    // Flag must be cleared (not left set to true)
     assert!(
         !downloading_flag.load(Ordering::Acquire),
         "models_downloading must be cleared when refused due to update download"
     );
 }
 
-// Sweep 8 S2-9 part 3: `models download` is refused while an update is being applied.
 #[test]
 fn models_download_refused_while_update_applies_s2_9p3() {
     let dir = TempDir::new("s2-9p3-models");
@@ -560,7 +543,6 @@ fn models_download_restarts_worker_after_partial_failure_s2_10() {
     let ocr_weights = vec![0x22u8; 512];
     let ocr_manifest = br#"{"id":"ocr","version":1}"#.to_vec();
 
-    // Serve only the first component; the second 404s so install_components returns Err.
     let mut files = HashMap::new();
     files.insert("/silero-vad/silero_vad.onnx".to_string(), vad_weights.clone());
     files.insert("/silero-vad/manifest.json".to_string(), vad_manifest.clone());
@@ -641,7 +623,6 @@ fn edition_switch_keeps_one_embedder_until_the_other_is_complete() {
     install("embeddinggemma-2");
     install("ocr");
     install("whisper-large-v3-turbo");
-    // Full -> Lite before the Lite set is in (offline switch, sweep 10 N1): nothing goes.
     assert!(stale_components(&models, &catalog, Edition::Lite).is_empty());
     assert!(stale_components(&models, &catalog, Edition::Full).is_empty());
     install("embeddinggemma-2-lite");
@@ -649,7 +630,6 @@ fn edition_switch_keeps_one_embedder_until_the_other_is_complete() {
         vec!["embeddinggemma-2".to_string(), "whisper-large-v3-turbo".to_string()],
         stale_components(&models, &catalog, Edition::Lite)
     );
-    // Lite -> Full with both embedders: the Lite one goes.
     assert_eq!(
         vec!["embeddinggemma-2-lite".to_string()],
         stale_components(&models, &catalog, Edition::Full)
@@ -684,22 +664,18 @@ fn edition_switch_in_settings_file_queues_lite_download() {
         fs::create_dir_all(models.join(id)).unwrap();
         fs::write(models.join(id).join("manifest.json"), m(id)).unwrap();
     };
-    // A fresh install with models skipped: nothing of either edition, nothing fetched.
     assert!(!edition_set_pending(&models, &catalog, Edition::Lite));
     install("embeddinggemma-2");
     install("ocr");
     install("siglip2-base");
-    // settings.json says Lite, the Full set is on disk: the Lite set is fetched.
     assert!(edition_set_pending(&models, &catalog, Edition::Lite));
     assert!(!edition_set_pending(&models, &catalog, Edition::Full));
-    // Once the Lite set is complete, the Full-only components are pruned.
     install("embeddinggemma-2-lite");
     assert!(!edition_set_pending(&models, &catalog, Edition::Lite));
     assert_eq!(
         vec!["embeddinggemma-2".to_string(), "siglip2-base".to_string()],
         stale_components(&models, &catalog, Edition::Lite)
     );
-    // Back to Full with only the Lite embedder: the Full embedder is fetched.
     fs::remove_dir_all(models.join("embeddinggemma-2")).unwrap();
     assert!(edition_set_pending(&models, &catalog, Edition::Full));
 }
@@ -739,13 +715,11 @@ fn ocr_retry_keeps_the_warning_without_the_ocr_model_and_restarts_the_worker_wit
         restarts_cb.lock().unwrap().push(why.to_string());
     })));
 
-    // OCR model missing ("download later"): nothing to retry, the warning stays.
     let r = host.ocr_retry().expect("ocr retry");
     assert!(!r.retried);
     assert_eq!(vec!["ocr".to_string()], r.models_missing);
     assert!(restarts.lock().unwrap().is_empty());
 
-    // Model in place: failure state cleared, worker restarted once idle.
     let models_dir = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
     fs::create_dir_all(models_dir.join("ocr")).unwrap();
     fs::write(models_dir.join("ocr").join("manifest.json"), &m_ocr).unwrap();
@@ -757,8 +731,6 @@ fn ocr_retry_keeps_the_warning_without_the_ocr_model_and_restarts_the_worker_wit
     host.shutdown();
 }
 
-/// 0.4.3 Uninstall: an installed or partly downloaded component is deleted; an unknown or
-/// missing one is refused.
 #[test]
 fn models_remove_deletes_one_component() {
     let dir = TempDir::new("models-remove");
@@ -821,8 +793,6 @@ fn empty_component_folders_are_removed_but_partial_files_stay() {
     assert!(partial.join("det").join("model.onnx.part").exists());
 }
 
-// 0.4.3: after a benchmark the agent keeps only what this PC uses (SigLIP 2 only when chosen, the
-// NSFW precision and OCR scripts the worker loaded) and removes models of earlier versions.
 #[test]
 fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     let dir = TempDir::new("post-bench-prune");
@@ -888,7 +858,6 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     assert!(!models.join("siglip2-base").exists());
     assert!(!models.join("clip-vit").exists());
     assert!(!models.join("ocr").join("rec-v3.onnx").exists());
-    // 0.4.5 (D1): OCR scripts nobody loaded yet stay installed.
     assert!(models.join("ocr").join("rec-th.onnx").is_file());
     assert!(models.join("ocr").join("dict-th.txt").is_file());
     assert!(
@@ -908,8 +877,6 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     }
     let sel = br_fetch::Selection::load(&models);
     assert!(!sel.wants_component("siglip2-base"));
-    // 0.4.5-beta.part2: only OCR recognisers the settings do not choose are left out; the
-    // original stays while the chosen BetterRecall recogniser is not on disk.
     let choices = br_contracts::ocr_models::choice_files();
     let ocr_out = sel.exclude_files.get("ocr").cloned().unwrap_or_default();
     assert!(ocr_out.iter().all(|f| choices.contains(&f.as_str())), "{ocr_out:?}");
@@ -918,9 +885,6 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     host.shutdown();
 }
 
-/// Sweep 13 N1: Setup's stage 2 benchmark wrote `device.json` before SigLIP 2 was downloaded
-/// (it could not choose it); the agent must not read that as "SigLIP 2 not chosen" and delete
-/// the model Setup just fetched. A benchmark newer than the SigLIP 2 install still prunes it.
 #[test]
 fn siglip_installed_after_the_benchmark_is_kept() {
     let dir = TempDir::new("siglip-after-bench");
@@ -966,7 +930,6 @@ fn siglip_installed_after_the_benchmark_is_kept() {
     );
     assert!(br_fetch::Selection::load(&models).wants_component("siglip2-base"));
 
-    // A newer benchmark that again chose EmbeddingGemma 2 does prune it.
     fs::write(
         &device,
         r#"{"chosen":{"device":"CPU","deviceId":"CPU","ep":"CPU","model":"embeddinggemma-2"}}"#,
@@ -983,9 +946,6 @@ fn siglip_installed_after_the_benchmark_is_kept() {
     host.shutdown();
 }
 
-/// Sweep 13 N4: in Lite, a model outside the Lite set that the worker asked for before a switch
-/// is neither offered as "needed" nor downloaded by `models download needed` (the next start
-/// would delete it again).
 #[test]
 fn lite_does_not_offer_or_download_full_only_needed_models() {
     let dir = TempDir::new("needed-lite");
@@ -1021,8 +981,6 @@ fn lite_does_not_offer_or_download_full_only_needed_models() {
     host.shutdown();
 }
 
-// 0.4.3: what the worker wanted but this PC left out is listed with its size and comes only with
-// `models download needed`, which takes it back into the selection.
 #[test]
 fn needed_files_are_listed_and_downloaded_on_request() {
     let dir = TempDir::new("needed-download");
@@ -1075,14 +1033,12 @@ fn needed_files_are_listed_and_downloaded_on_request() {
         &["rec-th.onnx", "dict-th.txt"],
     )
     .unwrap();
-    // The worker loaded only the main OCR files before (what the startup prune goes by).
     br_contracts::ModelFileList::record_set(
         &DataPaths::models_used(&home),
         "ocr",
         &["rec-main.onnx"],
     )
     .unwrap();
-    // Offline: the download ends without the files and the list stays.
     host.set_catalog_for_test(Some(make_test_catalog("http://127.0.0.1:1/", catalog.components.clone())));
     let _ = host.models_download("needed", &mut |_| {}, &CancelToken::none());
     assert!(DataPaths::models_needed(&home).exists());
@@ -1102,15 +1058,12 @@ fn needed_files_are_listed_and_downloaded_on_request() {
     assert!(!DataPaths::models_needed(&home).exists());
     assert!(host.models_list().unwrap().needed.is_empty());
     assert!(br_fetch::Selection::load(&models).exclude_files.is_empty());
-    // Sweep 13 N16: the old "used" record is gone, so a restart before the worker loads the new
-    // files does not prune them again.
     assert!(
         !br_contracts::ModelFileList::load(&DataPaths::models_used(&home))
             .components
             .contains_key("ocr")
     );
 
-    // Sweep 13 N19: nothing left to fetch still ends the stream with "done".
     let mut phases = Vec::new();
     host.models_download("needed", &mut |p| phases.push(p.phase), &CancelToken::none())
         .expect("nothing needed");
@@ -1176,14 +1129,12 @@ fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
     );
     host.set_catalog_for_test(Some(catalog));
 
-    // Seed Medium int8 on disk (no rec-main.onnx / dict-main.txt).
     fs::create_dir_all(models.join("ocr")).unwrap();
     fs::write(models.join("ocr").join("manifest.json"), &manifest).unwrap();
     fs::write(models.join("ocr").join("det.onnx"), &det).unwrap();
     fs::write(models.join("ocr").join("dict-vi.txt"), &dict_vi).unwrap();
     fs::write(models.join("ocr").join("rec-br.int8.onnx"), &rec_med).unwrap();
 
-    // Switch to Lite int8 and race apply_ocr_choice against models_download("ocr").
     assert!(
         core.settings()
             .try_update(&serde_json::json!({
@@ -1207,14 +1158,11 @@ fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
     choice_thread.join().unwrap();
 
     assert!(models.join("ocr").join("rec-br-lite.int8.onnx").is_file());
-    // 0.4.6 S7 (F10): the previous recogniser stays until the worker has loaded the new one
-    // (`models-used.json` lists it); no worker runs here, so it is still on disk.
     assert!(
         models.join("ocr").join("rec-br.int8.onnx").exists(),
         "previous recogniser must stay until the new one is loaded"
     );
     let _ = done_saw_pruned;
-    // B4: original recogniser must not be downloaded when not already on disk.
     assert!(!models.join("ocr").join("rec-main.onnx").exists());
     assert!(!models.join("ocr").join("dict-main.txt").exists());
     host.shutdown();
@@ -1269,8 +1217,6 @@ fn ner_choice_downloads_only_active_variant_and_prunes_old_on_switch() {
     );
     host.set_catalog_for_test(Some(catalog));
 
-    // Seed an old-size stock model.onnx (different byte length from catalog's model.onnx):
-    // on CPU this must NOT cause model.onnx to be kept or re-downloaded.
     fs::create_dir_all(models.join("ner")).unwrap();
     fs::write(models.join("ner").join("model.onnx"), b"old-stock-model-different-size").unwrap();
     host.apply_ocr_choice();
@@ -1279,13 +1225,11 @@ fn ner_choice_downloads_only_active_variant_and_prunes_old_on_switch() {
     assert!(ner_ex.contains("model.onnx"), "old-size model.onnx must not be kept: {ner_ex:?}");
     assert!(!ner_ex.contains("model.int8.onnx"));
 
-    // Default settings -> CPU -> download fetches only model.int8.onnx (not model.onnx).
     host.models_download("ner", &mut |_| {}, &CancelToken::none())
         .expect("fresh ner download");
     assert!(models.join("ner").join("model.int8.onnx").is_file());
     assert!(!models.join("ner").join("model.onnx").exists());
 
-    // Switch to iGPU -> apply_ocr_choice keeps model.int8.onnx until model.onnx is downloaded.
     assert!(
         core.settings()
             .try_update(&serde_json::json!({ "ocr": { "device": "igpu" } }))
@@ -1294,7 +1238,6 @@ fn ner_choice_downloads_only_active_variant_and_prunes_old_on_switch() {
     host.apply_ocr_choice();
     assert!(models.join("ner").join("model.int8.onnx").is_file());
 
-    // Download ner -> fetches model.onnx and prunes model.int8.onnx before "done".
     let mut done_saw_pruned = false;
     host.models_download(
         "ner",
@@ -1370,7 +1313,6 @@ fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
     sel.exclude("siglip2-base", None);
     sel.save(&models).unwrap();
 
-    // Worker reports missing fallback ocr files AND siglip2-base.
     br_contracts::ModelFileList::record(
         &DataPaths::models_needed(&home),
         "ocr",
@@ -1392,7 +1334,6 @@ fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
         restarts_cb.lock().unwrap().push(why.to_string());
     })));
 
-    // First, offline: fails, keeps models-needed.json offer, and does not retry a second time.
     host.set_catalog_for_test(Some(make_test_catalog(
         "http://127.0.0.1:1/",
         catalog.components.clone(),
@@ -1409,8 +1350,6 @@ fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
         "same missing set must not be retried a second time in the same run"
     );
 
-    // Fresh host with reachable server: downloads only ocr files, updates selection.json,
-    // clears models-used.json for ocr, restarts worker, and leaves siglip2-base untouched.
     host.shutdown();
     let host2 = make_test_host(&dir);
     host2.set_catalog_for_test(Some(catalog));
@@ -1444,8 +1383,6 @@ fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
     host2.shutdown();
 }
 
-// 0.4.5-beta.part3.hf1: an upgrade from part2 had no NER choice in selection.json, so the
-// Models page counted both NER variants. ensure_ner_choice writes it once and then leaves it alone.
 #[test]
 fn ensure_ner_choice_writes_the_cpu_variant_once_and_keeps_other_choices() {
     let dir = TempDir::new("ner-choice-start");
@@ -1487,7 +1424,6 @@ fn ensure_ner_choice_writes_the_cpu_variant_once_and_keeps_other_choices() {
     );
     host.set_catalog_for_test(Some(catalog));
 
-    // An OCR choice made earlier must survive.
     fs::create_dir_all(&models).unwrap();
     br_fetch::Selection::update(&models, |sel| {
         sel.keep_only_in("ocr", &["a.onnx", "b.onnx"], &["a.onnx"]);
@@ -1501,7 +1437,6 @@ fn ensure_ner_choice_writes_the_cpu_variant_once_and_keeps_other_choices() {
     assert!(!ner_ex.contains("model.int8.onnx"));
     assert!(sel.exclude_files.get("ocr").is_some_and(|s| s.contains("b.onnx")));
 
-    // A choice already there (another device) is not overwritten.
     br_fetch::Selection::update(&models, |sel| {
         sel.keep_only_in("ner", &["model.onnx", "model.int8.onnx"], &["model.onnx"]);
     })
@@ -1547,7 +1482,6 @@ fn fetch_nsfw_models_when_missing() {
     );
     host.set_catalog_for_test(Some(catalog));
 
-    // Filter off (make_test_host sets nsfw_filter = false): nothing fetched.
     assert!(
         core.settings()
             .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": false } }))
@@ -1557,7 +1491,6 @@ fn fetch_nsfw_models_when_missing() {
     let models = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
     assert!(!models.join("nsfw-filter").join("manifest.json").exists());
 
-    // Filter on: fetches nsfw-filter.
     assert!(
         core.settings()
             .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } }))
@@ -1598,7 +1531,6 @@ fn prune_after_bench_keeps_used_nsfw_precision() {
     fs::create_dir_all(home.join("cache")).unwrap();
     used.save(&DataPaths::models_used(&home)).unwrap();
 
-    // Pending precision whose file is absent skips pruning.
     assert!(
         core.settings()
             .try_update(&serde_json::json!({ "privacy": { "nsfwPrecision": "fp16" } }))
@@ -1607,7 +1539,6 @@ fn prune_after_bench_keeps_used_nsfw_precision() {
     host.prune_stale_models();
     assert!(models.join("nsfw-filter").join("model.fp32.onnx").is_file());
 
-    // Auto (no missing pinned precision) prunes the unused precision.
     assert!(
         core.settings()
             .try_update(&serde_json::json!({ "privacy": { "nsfwPrecision": "auto" } }))

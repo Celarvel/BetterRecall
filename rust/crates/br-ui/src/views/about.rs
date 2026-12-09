@@ -29,14 +29,11 @@ use crate::views::presence::{
 };
 use crate::views::update_page::{SettingsChangedCallback, UpdateView};
 
-/// Countdown duration before "Turn on" is enabled in the Developer Mode confirmation dialog.
 pub const DEV_MODE_COUNTDOWN_SECS: u64 = 10;
 
-/// Error message shown when UAC is declined, fails, or leaves the machine flag absent.
 pub const UAC_DECLINED_TEXT: &str =
     "Developer Mode was not turned on: administrator approval was not given.";
 
-/// Outcome of the Developer Mode enable/disable flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DevModeFlowOutcome {
     Enabled,
@@ -47,9 +44,6 @@ pub enum DevModeFlowOutcome {
     Error(String),
 }
 
-/// Runs the UAC step after `developer.mode=true` has been saved. If UAC is declined, fails, or
-/// the machine flag is still absent afterwards, rolls back `developer.mode=false` (no presence
-/// needed) and returns [`DevModeFlowOutcome::UacDeclined`].
 pub fn finish_enable_developer_mode_uac(
     agent: &dyn AgentApi,
     flag: &dyn DevModeMachineFlag,
@@ -59,13 +53,10 @@ pub fn finish_enable_developer_mode_uac(
         let _ = agent.set_bool_setting("developer.mode", false);
         return DevModeFlowOutcome::UacDeclined(tr(UAC_DECLINED_TEXT).to_string());
     }
-    // Refresh agent status so it observes ACTIVE turning on (taint marker, audit, privacy.log, toast).
     let _ = agent.status();
     DevModeFlowOutcome::Enabled
 }
 
-/// Pure About-page enable flow: presence -> save `developer.mode=true` -> UAC -> confirm flag
-/// (or rollback to `false` with [`UAC_DECLINED_TEXT`]).
 #[cfg(test)]
 pub fn run_enable_developer_mode(
     agent: &dyn AgentApi,
@@ -82,8 +73,6 @@ pub fn run_enable_developer_mode(
     }
 }
 
-/// Pure About-page disable flow: delete machine flag (logging and ignoring failure), turn off
-/// `inference.fake`, then save `developer.mode=false`.
 pub fn run_disable_developer_mode(
     agent: &dyn AgentApi,
     flag: &dyn DevModeMachineFlag,
@@ -100,12 +89,10 @@ pub fn run_disable_developer_mode(
     }
 }
 
-/// Pure visibility rule for the "Fake inference" switch inside the Developer Mode card.
 pub fn fake_switch_visible(dev_mode_active: bool) -> bool {
     dev_mode_active
 }
 
-/// Pure state machine for the "Turn on Developer Mode?" 10-second countdown button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DevModeCountdown {
     total_secs: u64,
@@ -124,17 +111,14 @@ impl DevModeCountdown {
         }
     }
 
-    /// Whole seconds remaining (10 down to 0) after `elapsed`.
     pub fn remaining_secs(&self, elapsed: Duration) -> u64 {
         self.total_secs.saturating_sub(elapsed.as_secs())
     }
 
-    /// True while the "Turn on" button must remain disabled.
     pub fn is_disabled(&self, elapsed: Duration) -> bool {
         self.remaining_secs(elapsed) > 0
     }
 
-    /// Label for the "Turn on" button: `"Turn on (10)"` ... `"Turn on (1)"`, then `"Turn on"`.
     pub fn button_label(&self, elapsed: Duration) -> String {
         let rem = self.remaining_secs(elapsed);
         if rem > 0 {
@@ -145,15 +129,12 @@ impl DevModeCountdown {
     }
 }
 
-/// Pure key handling decision for the Developer Mode confirmation dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DevModeDialogKeyAction {
     Cancel,
     Ignore,
 }
 
-/// Escape always cancels; Enter cancels when Cancel is focused (the default) or while Turn on is
-/// still disabled by the countdown.
 pub fn dev_mode_dialog_key_action(
     key: &str,
     cancel_focused: bool,
@@ -166,7 +147,6 @@ pub fn dev_mode_dialog_key_action(
     }
 }
 
-/// About asks the shell to open the donation prompt.
 pub enum AboutEvent {
     ShowDonate,
 }
@@ -610,7 +590,6 @@ impl Render for AboutView {
                                         v_flex()
                                             .gap(px(4.0))
                                             .child(
-                                                // Plan 0.4.2 item 9: the edition next to the version.
                                                 body_strong(trf(
                                                     "Version {0} \u{b7} {1}",
                                                     &[
@@ -681,7 +660,6 @@ impl Render for AboutView {
                             bug_report_url,
                             cx,
                         ))
-                        // 0.4.4: the Donate button opens the donation prompt.
                         .child(
                             fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                                 h_flex()
@@ -714,7 +692,6 @@ impl Render for AboutView {
                                     ),
                             ),
                         )
-                        // Developer Mode card
                         .child(
                             fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                                 v_flex()
@@ -961,7 +938,6 @@ mod tests {
 
     #[test]
     fn dialog_escape_and_enter_cancel() {
-        // Escape always cancels.
         assert_eq!(
             dev_mode_dialog_key_action("escape", true, true),
             DevModeDialogKeyAction::Cancel
@@ -970,7 +946,6 @@ mod tests {
             dev_mode_dialog_key_action("escape", false, false),
             DevModeDialogKeyAction::Cancel
         );
-        // Enter cancels when Cancel is focused (default) or while Turn on is disabled.
         assert_eq!(
             dev_mode_dialog_key_action("enter", true, true),
             DevModeDialogKeyAction::Cancel
@@ -983,7 +958,6 @@ mod tests {
             dev_mode_dialog_key_action("enter", false, true),
             DevModeDialogKeyAction::Cancel
         );
-        // When Turn on is enabled and focused (Cancel not focused), Enter does not cancel.
         assert_eq!(
             dev_mode_dialog_key_action("enter", false, false),
             DevModeDialogKeyAction::Ignore
@@ -1011,7 +985,6 @@ mod tests {
         use crate::mock::{MockAgent, MockOptions};
         use crate::platform::dev_mode::MemoryDevModeMachineFlag;
 
-        // Case 1: UAC declined -> saves false (no presence needed) + UAC_DECLINED_TEXT.
         let agent = MockAgent::new(MockOptions::default());
         let flag = MemoryDevModeMachineFlag::new(false);
         flag.set_fail_uac(true);
@@ -1024,7 +997,6 @@ mod tests {
         assert!(!agent.settings().developer.mode);
         assert!(!flag.is_present());
 
-        // Case 2: UAC exits ok but flag is still absent -> rolls back to false + message.
         let agent2 = MockAgent::new(MockOptions::default());
         let flag2 = MemoryDevModeMachineFlag::new(false);
         flag2.set_leave_absent_after_uac(true);
@@ -1051,7 +1023,6 @@ mod tests {
         assert!(agent.settings().developer.mode);
         assert!(flag.is_present());
 
-        // Turn off: deletes key and saves developer.mode=false and inference.fake=false (no presence needed).
         agent.set_bool_setting("inference.fake", true).unwrap();
         assert!(agent.settings().inference.fake);
         let off = run_disable_developer_mode(&agent, &flag);
@@ -1060,7 +1031,6 @@ mod tests {
         assert!(!agent.settings().developer.mode);
         assert!(!agent.settings().inference.fake);
 
-        // Even if key delete fails, setting is still saved false so ACTIVE becomes false.
         let out2 = run_enable_developer_mode(&agent, &flag, || agent.confirm_presence(None));
         assert_eq!(out2, DevModeFlowOutcome::Enabled);
         agent.set_bool_setting("inference.fake", true).unwrap();

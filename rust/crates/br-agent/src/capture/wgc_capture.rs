@@ -30,7 +30,6 @@ use crate::capture::output_capture::{CaptureFailure, DownReason};
 use crate::capture::wgc_borderless::{Borderless, BorderlessState};
 use crate::native::Rect;
 
-/// One acquired frame from [`WgcCapture::next_frame`].
 pub struct WgcFrame {
     pub tex: ID3D11Texture2D,
     pub content: (i32, i32),
@@ -38,7 +37,6 @@ pub struct WgcFrame {
     _frame: Direct3D11CaptureFrame,
 }
 
-/// Active Windows.Graphics.Capture session and free-threaded frame pool for one monitor.
 pub struct WgcCapture {
     item: GraphicsCaptureItem,
     pool: Direct3D11CaptureFramePool,
@@ -51,20 +49,16 @@ pub struct WgcCapture {
 }
 
 impl WgcCapture {
-    /// Any dimension differs and `content` is strictly positive. Pure.
     pub const fn pool_needs_recreate(pool: (i32, i32), content: (i32, i32)) -> bool {
         content.0 > 0 && content.1 > 0 && (pool.0 != content.0 || pool.1 != content.1)
     }
 
-    /// Copy extent clamped to both content and texture sizes (odd sizes permitted). Pure.
     pub fn copy_extent(content: (i32, i32), tex: (u32, u32)) -> (u32, u32) {
         let cw = u32::try_from(content.0.max(0)).unwrap_or(0);
         let ch = u32::try_from(content.1.max(0)).unwrap_or(0);
         (cw.min(tex.0), ch.min(tex.1))
     }
 
-    /// Unions dirty rectangles (clamped to `w x h`) and computes changed-area percentage. Pure.
-    /// Empty slice yields `(Rect::default(), 1.0)` matching Desktop Duplication metadata behavior.
     pub fn dirty_summary(rects: &[Rect], w: i32, h: i32) -> (Rect, f64) {
         if w <= 0 || h <= 0 {
             return (Rect::default(), 100.0);
@@ -88,7 +82,6 @@ impl WgcCapture {
         (union_rect, pct.min(100.0))
     }
 
-    /// Refuses WGC unless `gate` is [`Borderless::Allowed`] (0.4.6 C3.B3). Pure on the gate state.
     pub fn require_borderless(gate: &dyn BorderlessState) -> Result<(), CaptureFailure> {
         let st = gate.state();
         if st != Borderless::Allowed {
@@ -100,9 +93,6 @@ impl WgcCapture {
         Ok(())
     }
 
-    /// Starts borderless WGC capture on `hmon` using `dev`'s D3D11 device.
-    /// Refuses to start (and returns [`DownReason::BorderRequired`]) if borderless access is
-    /// not allowed or `SetIsBorderRequired(false)` does not stick before `StartCapture`.
     pub fn start(
         dev: &GpuDevice,
         hmon: HMONITOR,
@@ -224,7 +214,6 @@ impl WgcCapture {
         })
     }
 
-    /// Drains the frame pool and returns the newest arrived frame, closing superseded ones.
     pub fn next_frame(&mut self) -> Result<Option<WgcFrame>, CaptureFailure> {
         let mut last: Option<Direct3D11CaptureFrame> = None;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
@@ -334,7 +323,6 @@ mod tests {
         ];
         let (u, pct) = WgcCapture::dirty_summary(&rects, 200, 100);
         assert_eq!(Rect::new(0, 0, 200, 100), u);
-        // 100*50 + 100*50 = 10_000 / 20_000 = 50 %
         assert!((pct - 50.0).abs() < 1e-6, "pct={pct}");
     }
 

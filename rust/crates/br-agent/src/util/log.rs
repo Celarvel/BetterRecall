@@ -66,7 +66,6 @@ impl AgentLog {
     }
 
     pub fn flush() {
-        // br_core::Log flushes on every write.
     }
 
     fn echo(level: LogLevel, msg: &str, err: Option<&str>) {

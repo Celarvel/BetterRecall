@@ -4,12 +4,6 @@
 //! WinUI 3 `NavigationView` layout & behavior:
 //! - `PaneDisplayMode="Auto"` breakpoints: `< 641` Minimal, `641..1008` Compact, `>= 1008` Expanded
 //! - `OpenPaneLength = 260`, `CompactPaneLength = 48`
-//! - `TogglePaneButton`: `40x36` at `(4, 6)` inside NavigationView
-//! - `NavigationViewItem`: `h=36`, horizontal margin `4`, vertical spacing `4` (margin `2` top/bottom),
-//!   icon `16px` centered in `40px` left slot, `3x16` animated selection pill (`CornerRadius = 1.5`)
-//! - Footer `Settings` item pinned to bottom (`mb=6`)
-//! - Content grid: `LayerFillColorDefault`, `1px` top & left border (`CardStrokeColorDefault`),
-//!   `CornerRadius = 8,0,0,0` in Expanded/Compact (`0` and top border only in Minimal)
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -33,7 +27,6 @@ pub const COMPACT_MODE_THRESHOLD: f32 = 641.0;
 pub const EXPANDED_MODE_THRESHOLD: f32 = 1008.0;
 pub const OPEN_PANE_LENGTH: f32 = 260.0;
 pub const COMPACT_PANE_LENGTH: f32 = 48.0;
-/// `MainWindow.xaml.cs`: menu button width (40) + margin (4) - page padding (24) + gap (8) = 28.
 pub const MINIMAL_CONTENT_INDENT: f32 = 28.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +37,6 @@ pub enum NavDisplayMode {
 }
 
 impl NavDisplayMode {
-    /// WinUI 3 `NavigationView` `PaneDisplayMode="Auto"` thresholds (`641` / `1008` DIPs).
     pub fn from_width(width_px: f32) -> Self {
         if width_px >= EXPANDED_MODE_THRESHOLD {
             Self::Expanded
@@ -69,7 +61,6 @@ type TogglePaneCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 struct PillAnimState {
     last_index: Option<usize>,
-    /// Sweep 12 Dc16: where the running pill slide started and when, kept for all its frames.
     from_index: Option<usize>,
     started: Option<std::time::Instant>,
     generation: u64,
@@ -335,7 +326,6 @@ impl RenderOnce for FluentNavigationView {
         let pane_visible = self.pane_visible;
         let pane_open = self.pane_open;
 
-        // Track selected top-item index for smooth 3x16 pill slide animation.
         let selected_idx = self.items.iter().position(|it| it.selected);
         let pill_state = window.use_keyed_state("fluent-nav-pill-anim", cx, |_, _| PillAnimState {
             last_index: selected_idx,
@@ -406,7 +396,6 @@ impl RenderOnce for FluentNavigationView {
                     cx,
                 ))
                 .child(
-                    // 6 + 36 = 42, plus 4px gap -> menu items start at y = 46 inside Nav (y=94 client, exact match to home.json!)
                     div()
                         .id(("nav-items-scroll", if expanded { 1usize } else { 0usize }))
                         .relative()
@@ -446,7 +435,6 @@ impl RenderOnce for FluentNavigationView {
                 })
         };
 
-        // Determine inline pane width and whether an overlay pane is open.
         let inline_width: f32 = if !pane_visible {
             0.0
         } else {
@@ -486,17 +474,12 @@ impl RenderOnce for FluentNavigationView {
                         window,
                         cx,
                     ))
-                    // V5: a page's modal dialog dims and blocks the pane too (WinUI ContentDialog
-                    // smoke covers the whole window).
                     .child(modal_smoke_layer(&t)),
             )
         } else {
             None
         };
 
-        // Content container (NavigationViewContentGrid):
-        // Expanded/Compact: BorderThickness="1,1,0,0", CornerRadius="8,0,0,0"
-        // Minimal / pane hidden: BorderThickness="0,1,0,0", CornerRadius="0"
         let page_key = selected_idx.unwrap_or_else(|| {
             if self.footer_item.as_ref().is_some_and(|f| f.selected) {
                 usize::MAX - 1
@@ -522,8 +505,6 @@ impl RenderOnce for FluentNavigationView {
                     .size_full()
                     .when(is_minimal, |d| d.pl(px(MINIMAL_CONTENT_INDENT)))
                     .child(self.content),
-                // 0.4.3: a new page fades in and rises 28 px (WinUI entrance navigation). B1: the
-                // fade starts part-way, so the first frame shows the new page, not a blank area.
                 ("fluent-nav-page", page_key),
                 28.0,
                 motion::NORMAL,
@@ -564,8 +545,6 @@ impl RenderOnce for FluentNavigationView {
                                 window,
                                 cx,
                             )),
-                        // U30: the overlay pane slides in its full width from the left, no fade
-                        // (WinUI NavigationView overlay).
                         "fluent-nav-overlay-enter",
                         -OPEN_PANE_LENGTH,
                         motion::NORMAL,
@@ -584,7 +563,6 @@ impl RenderOnce for FluentNavigationView {
             None
         };
 
-        // Floating toggle button when in Minimal mode and pane is closed
         let minimal_toggle = if is_minimal && !pane_open {
             Some(
                 div()

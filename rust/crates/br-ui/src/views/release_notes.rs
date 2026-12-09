@@ -6,9 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Name of the bundled notes file in the install folder.
 pub const RELEASE_NOTES_FILE: &str = "RELEASE-NOTES.md";
-/// Larger files are cut at this size.
 pub const MAX_NOTES_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +17,6 @@ pub enum NotesLine {
     Blank,
 }
 
-/// Where the notes file can be: the install root (release layout) or next to the UI exe.
 fn candidates(ui_exe_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::with_capacity(2);
     if let Some(parent) = ui_exe_dir.parent() {
@@ -29,7 +26,6 @@ fn candidates(ui_exe_dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Reads the bundled notes (capped at [`MAX_NOTES_BYTES`]); `None` when the install has none.
 pub fn load_notes(ui_exe_dir: Option<&Path>) -> Option<String> {
     let dir = ui_exe_dir?;
     for path in candidates(dir) {
@@ -45,7 +41,6 @@ pub fn load_notes(ui_exe_dir: Option<&Path>) -> Option<String> {
     None
 }
 
-/// Lines to show: the bundled notes parsed, or one line saying the install has none.
 pub fn notes_lines(ui_exe_dir: Option<&Path>, not_included: &str) -> Vec<NotesLine> {
     match load_notes(ui_exe_dir) {
         Some(text) => markdown_lines(&text),
@@ -53,8 +48,6 @@ pub fn notes_lines(ui_exe_dir: Option<&Path>, not_included: &str) -> Vec<NotesLi
     }
 }
 
-/// Minimal Markdown to text: `#` headings, `-`/`*` bullets (indent = depth), `**x**` and
-/// backticks stripped, `[text](url)` shown as `text (url)`. Repeated blank lines collapse.
 pub fn markdown_lines(md: &str) -> Vec<NotesLine> {
     let mut out: Vec<NotesLine> = Vec::new();
     for raw in md.lines() {
@@ -83,7 +76,7 @@ pub fn markdown_lines(md: &str) -> Vec<NotesLine> {
             continue;
         }
         if trimmed.chars().all(|c| c == '-' || c == '*' || c == '_') {
-            continue; // horizontal rule
+            continue;
         }
         out.push(NotesLine::Text(inline_text(trimmed)));
     }
@@ -95,7 +88,6 @@ pub fn markdown_lines(md: &str) -> Vec<NotesLine> {
 
 fn inline_text(s: &str) -> String {
     let s = s.replace("**", "").replace("__", "").replace('`', "");
-    // [text](url) -> text (url)
     let mut out = String::with_capacity(s.len());
     let mut rest = s.as_str();
     while let Some(open) = rest.find('[') {

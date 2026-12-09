@@ -39,7 +39,6 @@ use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, re
 use crate::views::settings::SettingsNavigateCb;
 use crate::views::templates::ThumbnailCache;
 
-/// `Not found.` from `chat get`: raw (mock) or already mapped by `AgentError::from_wire` (live).
 fn is_not_found(err: &AgentError) -> bool {
     matches!(err.kind, AgentErrorKind::Server | AgentErrorKind::None)
         && (err.message == AgentErrors::NOT_FOUND
@@ -51,8 +50,6 @@ enum ChatDialog {
     Rename { id: String },
     DeleteOne { id: String },
     DeleteAll,
-    /// Preview (provider, model, the exact image) and an explicit Send; nothing leaves the PC before Send.
-    /// A1: `image` is decoded once when the dialog opens and freed with it.
     DescribeConfirm { preview: Box<DescribePreview>, image: Option<SharedImage> },
 }
 
@@ -75,12 +72,9 @@ pub struct ChatPageView {
     thumbs: ThumbnailCache,
     context_menu: Option<ChatContextMenu>,
     dialog: Option<ChatDialog>,
-    /// Bumped when the page is left or locked: a Describe preview that finishes after it is
-    /// discarded, not shown (sweep 9 review 2).
     describe_seq: u64,
     rename_input: Entity<InputState>,
     focus_handle: FocusHandle,
-    /// Sweep 8 S8-7: a chat delete or Delete all that the agent refused.
     delete_error: Option<String>,
 }
 
@@ -172,8 +166,6 @@ impl ChatPageView {
         flush_retired_images_later(cx);
     }
 
-    /// B3/A3: locked: the open chat, its citations and thumbnails, the saved-chat list and any
-    /// dialog leave memory (WinUI dropped the page); the unlock reloads the list.
     pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.on_leave(window, cx);
         self.saved = Vec::new();
@@ -182,15 +174,12 @@ impl ChatPageView {
         cx.notify();
     }
 
-    /// Close any dialog; a Describe dialog closed without Send ends its agent session (A4).
     fn close_dialog(&mut self) {
         if let Some(ChatDialog::DescribeConfirm { preview, .. }) = self.dialog.take() {
             self.agent.describe_cancel(&preview.token);
         }
     }
 
-    /// B5: run a chat delete / clear off the GPUI thread, then reload the saved list.
-    /// Runs a delete in the background, shows its error (sweep 8 S8-7), then reloads the list.
     fn run_then_reload_list(
         &mut self,
         work: impl FnOnce() -> Result<(), crate::mock::AgentError> + Send + 'static,
@@ -223,7 +212,6 @@ impl ChatPageView {
     }
 
     fn apply_list(&mut self, res: Result<Vec<ChatSummary>, crate::mock::AgentError>, cx: &mut Context<Self>) {
-        // WinUI `ReloadListAsync`: a failed load keeps the list already shown.
         let Ok(list) = res else {
             if !self.agent.is_live() {
                 self.saved.clear();
@@ -250,7 +238,6 @@ impl ChatPageView {
             }
             return;
         }
-        // A fetch that returns late must not replace a chat opened since (sweep 3 C7).
         let ticket = self.chat_view.update(cx, |v, _| v.begin_open());
         let agent = self.agent.clone();
         let id = id.to_string();
@@ -267,7 +254,6 @@ impl ChatPageView {
                             this.selected_id = Some(id);
                         }
                     }
-                    // Deleted elsewhere (WinUI `SelectionChanged` NotFound): drop it and reload the list.
                     Err(err) if is_not_found(&err) => {
                         if this.chat_view.read(cx).chat_id() == Some(id.as_str()) {
                             this.chat_view.update(cx, |v, cx| v.reset(window, cx));
@@ -285,7 +271,6 @@ impl ChatPageView {
         .detach();
     }
 
-    /// A `removed` stream event: the chat resets when a capture it cites goes, and the shown source detail closes.
     pub fn on_removed(&mut self, e: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
         let matches = crate::agent::removed_match(e);
         if self.detail.item.as_ref().is_some_and(|d| {
@@ -323,8 +308,6 @@ impl ChatPageView {
                 this.detail.describe_busy = false;
                 match res {
                     Ok((preview, image)) => {
-                        // Sweep 9 review 2: page left or locked while the preview ran: drop the
-                        // screenshot and end the agent session instead of showing it.
                         if seq != this.describe_seq || this.agent.status().locked {
                             this.agent.describe_cancel(&preview.token);
                             return;
@@ -350,7 +333,6 @@ impl ChatPageView {
     }
 
     fn confirm_describe(&mut self, preview: DescribePreview, cx: &mut Context<Self>) {
-        // Send uses the session (closed after the reply), so this is not a cancel.
         self.dialog = None;
         flush_retired_images_later(cx);
         self.detail.describe_busy = true;
@@ -361,7 +343,6 @@ impl ChatPageView {
             let res = cx.background_spawn(async move { agent.describe_send(&token) }).await;
             let _ = weak.update(cx, |this, cx| {
                 this.detail.describe_busy = false;
-                // Selection moved on: the answer belongs to another capture.
                 if this.detail.item.as_ref().map(|i| i.id.as_str()) != Some(preview.capture_id.as_str()) {
                     cx.notify();
                     return;
@@ -497,7 +478,6 @@ impl ChatPageView {
                         if next.is_empty() {
                             return;
                         }
-                        // B5: the rename round trip runs off the GPUI thread.
                         let agent = this.agent.clone();
                         let id = id.clone();
                         cx.spawn(async move |weak, cx| {
@@ -714,7 +694,6 @@ impl Render for ChatPageView {
             })
             .collect();
 
-        // Left sidebar (ChatPage.xaml: Width=260, Padding=12, RowSpacing=10)
         let sidebar = v_flex()
             .w(px(sidebar_w))
             .h_full()
@@ -778,7 +757,6 @@ impl Render for ChatPageView {
                     })),
             );
 
-        // Middle column: Ask title + ChatView
         let middle = v_flex()
             .flex_1()
             .min_w_0()
@@ -792,7 +770,6 @@ impl Render for ChatPageView {
             )
             .child(div().flex_1().min_w_0().min_h_0().child(self.chat_view.clone()));
 
-        // Optional right DetailPane (380px)
         let detail_pane = self.detail_open.then(|| {
             let detail_img = self.detail.item.as_ref().and_then(|item| {
                 (!item.is_audio()).then(|| {
@@ -912,7 +889,6 @@ impl Render for ChatPageView {
         });
 
         let dialog_overlay = self.render_dialog(&t, window, cx);
-        // 0.4.2 item 7.2: red border and banner while chat Bypass Permissions is on.
         let bypass_on = self.agent.settings().ai.bypass_permissions;
         let bypass_banner = bypass_on.then(|| {
             let weak = cx.entity().downgrade();

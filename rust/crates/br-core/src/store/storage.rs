@@ -30,7 +30,6 @@ struct ScoredRow {
     is_switch: bool,
 }
 
-/// A legacy month rebuild paused between batches for a priority caller (S3).
 pub(crate) struct MonthRebuild {
     pub(crate) month: String,
     pub(crate) tmp: PathBuf,
@@ -101,7 +100,6 @@ impl EncryptedStore {
         Ok(rows)
     }
 
-    /// How many non-switch rows of a day survive at fraction `p` of the thinning period (`0` = all, `1` = none).
     pub fn thin_target(total: i32, p: f64) -> i32 {
         if p <= 0.0 {
             return total;
@@ -273,7 +271,6 @@ impl EncryptedStore {
         Ok(())
     }
 
-    /// Compacts one month file. Returns `Ok(true)` when a legacy rebuild paused for a priority caller.
     pub(crate) fn release_free_pages_one_locked(
         &self,
         st: &mut WriteState,
@@ -505,9 +502,6 @@ impl EncryptedStore {
                 fs::remove_file(&x)?;
             }
         }
-        // Sweep 8 S3-9 (recheck): the old file's WAL and SHM are set aside, not deleted, until
-        // the rebuilt file is in place; a failed move puts them back (the old file keeps its
-        // recent rows) and removes the temporary file.
         let mut aside = Vec::new();
         for x in [wal_path(path), shm_path(path)] {
             if x.exists() {
@@ -608,7 +602,6 @@ impl EncryptedStore {
         })
     }
 
-    /// Tests: change score and switch flag as stored (`None` when unknown).
     pub fn stored_score(&self, id: &str) -> Result<(Option<f64>, Option<bool>), StoreError> {
         let st = self.wl.lock();
         let mut stmt = st
@@ -624,7 +617,6 @@ impl EncryptedStore {
         ))
     }
 
-    /// Tests: runs only the thinning step at a given clock.
     pub fn thin_for_test(
         &self,
         r: &RetentionSettings,

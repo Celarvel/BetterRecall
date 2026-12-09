@@ -17,8 +17,6 @@ const PIXEL_YUV420: c_int = 3;
 const RGB_FORMAT_BGRA: c_int = 4;
 const RGB_IMAGE_SIZE: usize = 64;
 
-// avifRGBImage offsets (libavif 1.4 x64): width 0, height 4, depth 8, format 12,
-// ignoreAlpha 28, maxThreads 40, pixels 48, rowBytes 56.
 const RGB_DEPTH: usize = 8;
 const RGB_FORMAT: usize = 12;
 const RGB_IGNORE_ALPHA: usize = 28;
@@ -26,12 +24,10 @@ const RGB_MAX_THREADS: usize = 40;
 const RGB_PIXELS: usize = 48;
 const RGB_ROW_BYTES: usize = 56;
 
-// avifEncoder offsets: codecChoice 0, maxThreads 4, speed 8, ..., quality 32.
 const ENC_MAX_THREADS: usize = 4;
 const ENC_SPEED: usize = 8;
 const ENC_QUALITY: usize = 32;
 
-// avifDecoder offsets: codecChoice 0, maxThreads 4.
 const DEC_MAX_THREADS: usize = 4;
 
 #[repr(C)]
@@ -153,7 +149,6 @@ impl Drop for RwDataGuard<'_> {
     }
 }
 
-/// Parameters for [`Avif::encode`].
 #[derive(Debug, Clone, Copy)]
 pub struct AvifEncodeParams<'a> {
     pub width: i32,
@@ -165,7 +160,6 @@ pub struct AvifEncodeParams<'a> {
     pub tune_content: Option<&'a str>,
 }
 
-/// Dynamic binding to `avif.dll`.
 pub struct Avif;
 
 impl Avif {
@@ -177,12 +171,6 @@ impl Avif {
         API.get().and_then(|r| r.as_ref().err().cloned())
     }
 
-    /// 8-bit 4:2:0 AVIF from BGRA (alpha ignored). `quality` is libavif's 0..100; `speed` 0..10.
-    /// `threads`: 0 = default (half logical CPUs, at most 4); 1 keeps work on calling thread.
-    /// `tune_content`: libaom `tune-content` (`None` leaves libaom's own screen-content detection).
-    ///
-    /// # Safety
-    /// `bgra` must point to at least `height * stride` readable bytes with `width * 4 <= stride`.
     pub unsafe fn encode(bgra: *const u8, params: AvifEncodeParams<'_>) -> Result<Vec<u8>, String> {
         let AvifEncodeParams {
             width,
@@ -247,7 +235,6 @@ impl Avif {
         Ok(slice.to_vec())
     }
 
-    /// Decodes AVIF to BGRA (stride `width * 4`). Caller should zeroize the returned buffer after use.
     pub fn decode(data: &[u8]) -> Result<(Vec<u8>, i32, i32), String> {
         let a = api().map_err(|_| "AVIF codec unavailable.".to_string())?;
         let dec = DecoderGuard(a, unsafe { (a.decoder_create)() });

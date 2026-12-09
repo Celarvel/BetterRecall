@@ -12,21 +12,17 @@ use serde_json::Value;
 
 use crate::hosting::Log;
 
-/// The worker's view of `settings.json` (sweep 4 C5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerSettings {
     pub fake: bool,
     pub device: String,
-    /// 0.4.6 X3b: `inference.runtime` (`auto` | `openvino` | `ort` | `directml`).
     pub runtime: String,
     pub model_dir: PathBuf,
     pub image_tokens: i32,
-    /// True when the input had `inference.imageTokens == 0` (Automatic) before fallback to 140.
     pub image_tokens_auto: bool,
     pub idle_exit_s: i32,
     pub dim: i32,
     pub audio_language: String,
-    /// 0.4.6 M3: `audio.whisperModel` (`auto` | `large-v3-turbo` | `small` | `base`).
     pub whisper_model: String,
     pub eco_qos: bool,
     pub memory_isolation: bool,
@@ -47,11 +43,8 @@ pub struct WorkerSettings {
     pub ocr_precision: String,
     pub lite_edition: bool,
     pub embedding_precision: String,
-    /// 0.4.6 X3a: `inference.embeddingModel` (`auto` | `betterrecall` | `siglip2` | `text`).
     pub embedding_model: String,
-    /// 0.4.5-beta.part3.hf1 `inference.nerPrecision` (`auto` | `full` | `int8`).
     pub ner_precision: String,
-    /// 0.4.6 M6: enable LRU / idle model unload in the worker.
     pub residency_enabled: bool,
     pub worker_eco_qos: bool,
     pub worker_priority: br_contracts::WorkerPriority,
@@ -67,10 +60,8 @@ impl WorkerSettings {
     pub const DEVICE_VALUES: [&'static str; 4] = ["auto", "npu", "gpu", "cpu"];
     pub const NSFW_DEVICE_VALUES: [&'static str; 5] = ["auto", "npu", "igpu", "gpu", "cpu"];
 
-    /// Cap on the agent's settings input (the agent has the same cap). Typical size is under 1 KB.
     pub const MAX_AGENT_INPUT_BYTES: usize = 64 * 1024;
 
-    /// Loads `settings.json` from `home`, falling back to defaults on missing/unreadable files.
     pub fn load(home: &Path) -> Self {
         let file = DataPaths::settings_file(home);
         let s = if file.exists() {
@@ -96,8 +87,6 @@ impl WorkerSettings {
         Self::from(&s, home)
     }
 
-    /// Reads the agent's settings from `input` to EOF: UTF-8 text, or `Err(reason)` when missing,
-    /// larger than `MAX_AGENT_INPUT_BYTES`, not valid UTF-8, or unreadable.
     pub fn read_agent_input<R: Read>(input: &mut R) -> Result<String, String> {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
@@ -144,8 +133,6 @@ impl WorkerSettings {
         Ok(out)
     }
 
-    /// Reads `settings.json` leniently: strips a UTF-8 BOM, `//` and `/* */` comments, and trailing commas;
-    /// keys of the wrong type keep only that key's default. Returns `Err` when the text is not a JSON object.
     pub fn parse(json: &str) -> Result<Settings, String> {
         let obj = parse_jsonc_object(json)?;
         if let Ok(whole) = serde_json::from_value::<Settings>(Value::Object(obj.clone())) {
@@ -178,7 +165,6 @@ impl WorkerSettings {
         Ok(out)
     }
 
-    /// Projects `Settings` into validated `WorkerSettings` with fallback defaults.
     pub fn from(s: &Settings, home: &Path) -> Self {
         let inf = &s.inference;
         let device_norm = inf.device.trim().to_ascii_lowercase();

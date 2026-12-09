@@ -55,7 +55,6 @@ impl SqliteError {
     }
 }
 
-/// Parameter value bound to a prepared statement.
 #[derive(Debug, Clone, Copy)]
 pub enum Value<'a> {
     Null,
@@ -114,23 +113,19 @@ where
     }
 }
 
-/// Owned SQLite3MC database connection.
 pub struct Connection {
     api: &'static SqliteApi,
     db: *mut Sqlite3,
 }
 
-// SAFETY: SQLite connections are opened with `SQLITE_OPEN_FULLMUTEX` and externally synchronized by the store.
 unsafe impl Send for Connection {}
 
 impl Connection {
-    /// Opens or creates a database file at `path` in read-write mode.
     pub fn open(path: &Path) -> Result<Self, SqliteError> {
         let s = path.to_string_lossy();
         Self::open_str(&s, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX)
     }
 
-    /// Opens a fresh throwaway in-memory database.
     pub fn open_in_memory() -> Result<Self, SqliteError> {
         Self::open_str(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX)
     }
@@ -159,14 +154,11 @@ impl Connection {
         Ok(Self { api, db })
     }
 
-    /// Executes one or more semicolon-separated SQL statements with no bound parameters.
     pub fn exec_batch(&self, sql: &str) -> Result<(), SqliteError> {
         let c_sql = CString::new(sql).map_err(|_| SqliteError::NulByte)?;
         self.exec_batch_cstr(c_sql.as_ptr())
     }
 
-    /// Like [`Self::exec_batch`], but zeroes the temporary NUL-terminated SQL buffer before
-    /// freeing it (e.g. for `PRAGMA key="x'...'"`).
     pub fn exec_batch_sensitive(&self, sql: &str) -> Result<(), SqliteError> {
         if sql.as_bytes().contains(&0) {
             return Err(SqliteError::NulByte);
@@ -201,7 +193,6 @@ impl Connection {
         Ok(())
     }
 
-    /// Prepares a single SQL statement.
     pub fn prepare(&self, sql: &str) -> Result<Statement<'_>, SqliteError> {
         let bytes = sql.as_bytes();
         let mut stmt: *mut Sqlite3Stmt = ptr::null_mut();
@@ -225,14 +216,12 @@ impl Connection {
         })
     }
 
-    /// Executes a parameterized SQL statement to completion and returns `sqlite3_changes`.
     pub fn execute(&self, sql: &str, params: &[(&str, Value<'_>)]) -> Result<usize, SqliteError> {
         let mut stmt = self.prepare(sql)?;
         stmt.bind_all(params)?;
         stmt.execute()
     }
 
-    /// Runs a query and returns column 0 of the first row as `Option<i64>` (`None` if no row or NULL).
     pub fn query_scalar_i64(
         &self,
         sql: &str,
@@ -249,7 +238,6 @@ impl Connection {
         Ok(Some(stmt.get_i64(0)?))
     }
 
-    /// Runs a query and returns column 0 of the first row as `Option<String>` (`None` if no row or NULL).
     pub fn query_scalar_string(
         &self,
         sql: &str,
@@ -279,12 +267,10 @@ impl Connection {
         Ok(())
     }
 
-    /// Returns `true` when the connection is in autocommit mode (i.e. not inside an open transaction).
     pub fn is_autocommit(&self) -> bool {
         unsafe { (self.api.get_autocommit)(self.db) != 0 }
     }
 
-    /// Begins a transaction that automatically rolls back on drop unless `commit` is called.
     pub fn begin_transaction(&self) -> Result<Transaction<'_>, SqliteError> {
         self.exec_batch("BEGIN")?;
         Ok(Transaction {
@@ -305,7 +291,6 @@ impl Drop for Connection {
     }
 }
 
-/// Scoped transaction on a `Connection`. Rolls back on drop if not committed.
 pub struct Transaction<'conn> {
     conn: &'conn Connection,
     committed: bool,
@@ -332,7 +317,6 @@ impl Drop for Transaction<'_> {
     }
 }
 
-/// Prepared SQLite statement bound to a `Connection`.
 pub struct Statement<'conn> {
     api: &'static SqliteApi,
     db: *mut Sqlite3,
@@ -409,7 +393,6 @@ impl Statement<'_> {
         Ok(())
     }
 
-    /// Steps the statement: `Ok(true)` on `SQLITE_ROW`, `Ok(false)` on `SQLITE_DONE`.
     pub fn step(&mut self) -> Result<bool, SqliteError> {
         let rc = unsafe { (self.api.step)(self.stmt) };
         match rc {
@@ -419,7 +402,6 @@ impl Statement<'_> {
         }
     }
 
-    /// Steps to completion (`SQLITE_DONE`) and returns `sqlite3_changes`.
     pub fn execute(&mut self) -> Result<usize, SqliteError> {
         while self.step()? {}
         Ok(unsafe { (self.api.changes)(self.db).max(0) as usize })
@@ -484,8 +466,6 @@ impl Statement<'_> {
         }
     }
 
-    /// Reads a BLOB column. Returns `TypeMismatch` if the stored SQLite value is not `SQLITE_BLOB`
-    /// (matches C# `(byte[])rd.GetValue(col)` throwing on non-blob values).
     pub fn get_blob(&self, col: i32) -> Result<Vec<u8>, SqliteError> {
         let ty = self.column_type(col);
         if ty != SQLITE_BLOB {

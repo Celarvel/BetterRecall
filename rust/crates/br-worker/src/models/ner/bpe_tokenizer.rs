@@ -10,8 +10,6 @@ use serde_json::Value;
 
 use crate::protocol::WorkerError;
 
-/// One token with its UTF-16 span `[start, end)` in the encoded text (empty for the virtual
-/// word-start marker and for bos/eos).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BpeToken {
     pub id: i32,
@@ -38,7 +36,6 @@ struct MergeCandidate {
 
 impl Ord for MergeCandidate {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Min-heap by (rank, left): reverse ordering on BinaryHeap (max-heap).
         other
             .rank
             .cmp(&self.rank)
@@ -52,12 +49,10 @@ impl PartialOrd for MergeCandidate {
     }
 }
 
-/// Byte-fallback BPE from a Hugging Face `tokenizer.json` of the Gemma family (as the NER model
-/// ships it). Matches C# `BpeTokenizer` and Python `tokenizers` on all worker tests.
 pub struct BpeTokenizer {
     vocab: HashMap<String, i32>,
     merges: HashMap<u64, (i32, i32)>,
-    added: Vec<(String, usize, i32)>, // (text, utf16_len, id), longest first
+    added: Vec<(String, usize, i32)>,
     byte_ids: [i32; 256],
     meta_id: i32,
     pub bos_id: i32,
@@ -175,7 +170,6 @@ impl BpeTokenizer {
         })
     }
 
-    /// Tokens of `text` without bos/eos.
     pub fn encode(&self, text: &str) -> Vec<BpeToken> {
         let mut tokens = Vec::new();
         let mut byte_pos = 0usize;
@@ -277,7 +271,6 @@ impl BpeTokenizer {
         }
     }
 
-    /// Priority-queue merge matching lowest rank first, leftmost on ties (C9).
     fn merge(&self, syms: &mut Vec<Sym>) {
         let n = syms.len();
         if n < 2 {

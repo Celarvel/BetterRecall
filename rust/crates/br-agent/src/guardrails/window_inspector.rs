@@ -42,8 +42,6 @@ pub struct GuardSnapshot {
     pub secrets: Option<Vec<Rect>>,
     pub fg_epoch: i64,
     pub is_closed_sentinel: bool,
-    /// 0.4.5: true when this snapshot was taken while UI Automation probes (browser badge and
-    /// password fields) were paused; capture must not use it after resume.
     pub probes_off: bool,
 }
 
@@ -83,7 +81,6 @@ pub struct ScanResult {
     pub per_monitor: HashMap<i32, MonitorTop>,
 }
 
-// D1: key by (pid, process creation time); value is (image path, cached-at tick).
 type PathCache = HashMap<(u32, u64), (String, i64)>;
 static PATH_CACHE: LazyLock<Mutex<PathCache>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -125,7 +122,6 @@ impl WindowInspector {
         Self::describe(hwnd.0 as isize)
     }
 
-    /// Top-level window that owns the foreground (`0` when none).
     pub fn foreground_root() -> isize {
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.0.is_null() {
@@ -147,9 +143,6 @@ impl WindowInspector {
         )
     }
 
-    /// D1: the cache key is (pid, process creation time), so a reused PID misses it. Only the
-    /// creation time is read on a hit; the image path is queried on a miss. A failed open or an
-    /// unreadable creation time is never cached.
     pub fn process_path_with<C, P>(pid: u32, creation_of: C, path_of: P) -> String
     where
         C: Fn(u32) -> Option<u64>,

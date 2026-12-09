@@ -19,20 +19,17 @@ use crate::models::manifest::ModelManifest;
 use crate::models::nsfw_filter::NsfwFilter;
 use crate::protocol::{WorkerError, WorkerErrors};
 
-/// One NSFW filter candidate: a device, its backend, and optional compiled-model cache dir (OpenVINO only).
 pub struct NsfwCandidate {
     pub device: DeviceInfo,
     pub backend: Arc<dyn IInferenceBackend>,
     pub cache_dir: Option<PathBuf>,
 }
 
-/// Outcome of loading [`NsfwGate`], including any fresh auto-precision probe rows for `cache\nsfw.json`.
 pub struct NsfwGateLoad {
     pub gate: NsfwGate,
     pub probed: Option<(NsfwChosen, Vec<NsfwBenchRow>)>,
 }
 
-/// The Celarvel NSFW Filter 1.0 CNN gate on a chosen device + precision.
 pub struct NsfwGate {
     pub device: DeviceInfo,
     pub device_label: String,
@@ -40,9 +37,6 @@ pub struct NsfwGate {
 }
 
 impl NsfwGate {
-    /// Tries `candidates` and precisions according to `precision_setting` (`"auto" | "fp32" | "fp16" | "int8"`).
-    /// Under `"auto"`, honours `cached` if valid, otherwise probes all available precisions on the first
-    /// device that loads and picks via [`nsfw_precision::pick_auto`].
     pub fn load(
         candidates: &[NsfwCandidate],
         manifest: &ModelManifest,
@@ -54,7 +48,6 @@ impl NsfwGate {
         let is_auto = precision_setting.trim().eq_ignore_ascii_case("auto");
         let mut last: Option<String> = None;
 
-        // 1. Try cached choice first when under `auto`.
         if is_auto && let Some(cc) = cached
             && let Some(c) = candidates.iter().find(|c| c.device.id == cc.device_id)
         {
@@ -87,7 +80,6 @@ impl NsfwGate {
             }
         }
 
-        // 2. Auto probe on the first device that loads any precision.
         if is_auto {
             for c in candidates {
                 let started = Instant::now();
@@ -154,7 +146,6 @@ impl NsfwGate {
             }));
         }
 
-        // 3. Explicit precision: try requested precision first, then accuracy fallback per candidate.
         for c in candidates {
             for &prec in &nsfw_precision::order(precision_setting, c.device.kind) {
                 let started = Instant::now();
@@ -194,7 +185,6 @@ impl NsfwGate {
         }))
     }
 
-    /// Computes the fp32 CPU reference frame score when `fp32` is present on `cpu`.
     pub fn fp32_cpu_reference(
         cpu: Option<&NsfwCandidate>,
         manifest: &ModelManifest,
@@ -209,7 +199,6 @@ impl NsfwGate {
         Some((s.nsfw, s.border))
     }
 
-    /// Benchmarks every candidate x precision present on disk (median of `runs` runs).
     pub fn bench_all(
         candidates: &[NsfwCandidate],
         manifest: &ModelManifest,
@@ -248,7 +237,6 @@ impl NsfwGate {
                     chosen: false,
                 });
                 if eval.ok && best.is_none() {
-                    // Pick per-device winner in candidate order, preferring pick_auto on the first passing device.
                     let chosen = NsfwChosen {
                         device_id: c.device.id.clone(),
                         ep: c.device.ep.clone(),
@@ -259,7 +247,6 @@ impl NsfwGate {
                     best_label = Some(label.clone());
                 }
             }
-            // Refine winner across precisions of the first passing device using pick_auto.
             if let Some((ref mut best_chosen, _, dev_kind)) = best
                 && best_chosen.device_id == c.device.id
             {

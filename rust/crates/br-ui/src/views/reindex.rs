@@ -19,8 +19,6 @@ use crate::mock::{ReindexStatus, format_int_commas};
 
 pub type ActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Prompt visibility rule: shown when an offer exists, no run is active, and the user has not
-/// clicked "Later" in this app session. Pure.
 pub fn reindex_prompt_visible(status: Option<&ReindexStatus>, dismissed: bool) -> bool {
     if dismissed {
         return false;
@@ -31,7 +29,6 @@ pub fn reindex_prompt_visible(status: Option<&ReindexStatus>, dismissed: bool) -
     !rx.active && (rx.offer_ocr + rx.offer_embed) > 0
 }
 
-/// Builds the InfoBar body from whichever offer counts are non-zero. Pure.
 pub fn reindex_prompt_message(rx: &ReindexStatus) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(3);
     if rx.offer_ocr > 0 {
@@ -50,7 +47,6 @@ pub fn reindex_prompt_message(rx: &ReindexStatus) -> String {
     parts.join(" ")
 }
 
-/// Human-readable remaining time for the reindex progress card. Pure.
 pub fn format_eta(secs: i64) -> String {
     if secs < 60 {
         return tr("under a minute").to_string();
@@ -69,7 +65,6 @@ pub fn format_eta(secs: i64) -> String {
     trn(secs / 86_400, "1 day", "{0} days")
 }
 
-/// Status line for an active reindex run. Pure.
 pub fn reindex_status_line(rx: &ReindexStatus) -> &'static str {
     match (rx.state.as_deref(), rx.phase.as_deref()) {
         (Some("running"), Some("ocr")) => tr("Reading text again"),
@@ -82,7 +77,6 @@ pub fn reindex_status_line(rx: &ReindexStatus) -> &'static str {
     }
 }
 
-/// Progress count line: "{done} of {total}", plus " · about {eta} left" when running with ETA. Pure.
 pub fn reindex_progress_line(rx: &ReindexStatus) -> String {
     let base = trf(
         "{0} of {1}",
@@ -98,7 +92,6 @@ pub fn reindex_progress_line(rx: &ReindexStatus) -> String {
     }
 }
 
-/// Shared card rendered on Home (when active) and in Settings > Capture & Search > Search and index (always).
 #[allow(clippy::too_many_arguments)]
 pub fn render_reindex_card(
     id_prefix: &'static str,
@@ -172,7 +165,6 @@ pub fn render_reindex_card(
             .into_any_element();
     }
 
-    // Settings inactive state.
     let offers = status.map(|r| r.offer_ocr + r.offer_embed).unwrap_or(0);
     let has_offers = offers > 0;
     let desc = if has_offers {

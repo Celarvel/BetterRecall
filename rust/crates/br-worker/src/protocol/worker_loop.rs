@@ -12,7 +12,6 @@ use crate::hosting::Log;
 use crate::protocol::errors::WorkerErrors;
 use crate::protocol::handler::{RequestHandler, WorkerReply};
 
-/// Reason `WorkerLoop::run` returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopExit {
     PipeClosed,
@@ -22,24 +21,17 @@ pub enum LoopExit {
     Cancelled,
 }
 
-/// Outcome of waiting for the next frame with an idle timeout.
-/// E2 / S5-5: header and payload are wrapped in `ZeroOnDrop` so queries, unredacted OCR/transcript
-/// text, raw screen frames, and PCM audio are zeroized on drop.
 pub enum FrameRead {
     Frame(ZeroOnDrop<Vec<u8>>, ZeroOnDrop<Vec<u8>>),
     TimedOut,
     Eof,
 }
 
-/// Transport abstraction for `WorkerLoop` (implemented by `AgentPipe` and test streams).
 pub trait PipeIo: Sync {
-    /// Waits up to `idle_exit` for the first byte of a frame, then reads the entire frame without idle timeout.
     fn read_frame_idle(&self, idle_exit: Duration) -> Result<FrameRead, FrameError>;
 
-    /// True if bytes are already buffered in the pipe when the idle timer fires.
     fn has_pending_input(&self) -> bool;
 
-    /// Writes a whole frame (header + optional payload).
     fn write_frame(&self, header: &[u8], payload: &[u8]) -> Result<(), FrameError>;
 }
 
@@ -77,16 +69,10 @@ impl Drop for StopAllGuard<'_> {
     }
 }
 
-/// Reads frames one at a time, answers in arrival order. Exits on end of stream, shutdown,
-/// framing errors, or after `idle_exit` with no request.
 pub struct WorkerLoop;
 
 impl WorkerLoop {
-    /// Keepalive (K review S1): while one request runs longer than this, an id-0 frame goes out at
-    /// this interval.
     pub const KEEPALIVE_EVERY: Duration = Duration::from_secs(20);
-    /// Keepalives stop after this long on one request, so a stuck handler still lets the agent
-    /// recycle the worker.
     pub const KEEPALIVE_MAX: Duration = Duration::from_secs(15 * 60);
 
     pub fn run(
@@ -129,13 +115,10 @@ impl WorkerLoop {
                     Ok(FrameRead::Frame(h, p)) => (h, p),
                     Ok(FrameRead::Eof) => return LoopExit::PipeClosed,
                     Ok(FrameRead::TimedOut) => {
-                        // No byte of a frame was consumed, so a request that arrived just now is still whole in the pipe.
                         if pipe.has_pending_input() {
                             Log::info("idle exit skipped: a request arrived");
                             continue;
                         }
-                        // 0.4.4: models hello left loading keep the worker: no idle exit, and a
-                        // keepalive so the agent's idle stop (idle exit + 15 s) does not end it.
                         if handler.engine_loading() {
                             let write_ok = {
                                 let _w = write_lock.lock().expect("write lock");
@@ -182,7 +165,6 @@ impl WorkerLoop {
                 if resp_header.len() > BinaryFrame::MAX_HEADER_BYTES
                     || resp_payload.len() > BinaryFrame::MAX_PAYLOAD_BYTES
                 {
-                    // C1: answer oversized replies with an error instead of dropping the frame, keeping the pipe in step.
                     Log::warn(&format!(
                         "reply too large for a frame (header {} B, payload {} B): internal error sent",
                         resp_header.len(),
@@ -265,7 +247,6 @@ fn keepalive_thread(
                     "request still running after {:.0} min: keepalive stopped",
                     max.as_secs_f64() / 60.0
                 ));
-                // Wait until this request completes or another request starts.
                 let mut st = ka_state.lock().expect("keepalive lock");
                 while st.active && !st.stop_all && st.req_gen == my_gen {
                     st = ka_cv.wait(st).expect("keepalive wait");
@@ -276,7 +257,6 @@ fn keepalive_thread(
                 break;
             }
 
-            // Lock ordering: always write_lock before ka_state so keepalive never writes after a reply.
             let write_ok = {
                 let _w = write_lock.lock().expect("write lock");
                 let still_active = {

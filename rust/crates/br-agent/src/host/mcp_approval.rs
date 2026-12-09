@@ -2,17 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! MCP client identity and approval prompts (plan 0.4.2 item 7.3).
-//!
-//! Identity: the agent walks MCP server -> relay (`<data>\app\bin\betterrecall-mcp.exe`) -> client
-//! itself, from the server PID the pipe reported, without trusting what the relay or server say.
-//! Each parent must have started before its child; otherwise the PID was reused and the client is
-//! unknown. A signed client is keyed by its signer and file name (so an update in a new folder keeps
-//! its approvals); an unsigned one by its file SHA-256.
-//!
-//! Prompt: one at a time, denied after 60 s without an answer. Sweep 12 V27: it is a Fluent window
-//! of the UI exe (`--approval-prompt`), started by the agent after checking the exe against the
-//! signed manifest, with the request on stdin and the answer on stdout; a topmost task dialog is
-//! the fallback when that process cannot start or gives no answer.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -47,13 +36,10 @@ use windows::core::{HRESULT, PCWSTR};
 use crate::native::get_process_image_path_and_creation;
 use crate::util::AgentLog;
 
-/// Seconds before an unanswered prompt counts as Deny.
 pub const PROMPT_TIMEOUT_MS: usize = 60_000;
 
-/// Largest unsigned client file hashed for its identity; bigger ones stay unknown.
 const MAX_HASH_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Each process in a ToolHelp snapshot: parent PID and image file name.
 fn snapshot() -> HashMap<u32, (u32, String)> {
     let mut map = HashMap::new();
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
@@ -83,22 +69,15 @@ fn snapshot() -> HashMap<u32, (u32, String)> {
     map
 }
 
-/// What the agent knows about one live process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcFact {
-    /// Parent PID from the snapshot (a claim until checked).
     pub parent: u32,
-    /// Image file name from the snapshot.
     pub exe: String,
-    /// Full image path from an opened process handle.
     pub image: String,
-    /// Creation time from the same handle (FILETIME ticks).
     pub created: u64,
 }
 
 impl ProcFact {
-    /// The snapshot entry and the opened handle describe the same program: a PID reused between
-    /// the snapshot and the open shows a different image.
     fn consistent(&self) -> bool {
         Path::new(&self.image)
             .file_name()
@@ -106,9 +85,6 @@ impl ProcFact {
     }
 }
 
-/// The verified parent of `child` (sweep 10 M10): the parent handle opens, its image matches the
-/// snapshot, and it started no later than the child (a later start means the PID was reused).
-/// `None` when any check fails: the client is then unknown (prompts every time, no "Always").
 pub fn verified_parent_of(
     child: u32,
     child_created: u64,
@@ -122,7 +98,6 @@ pub fn verified_parent_of(
     (f.consistent() && f.created <= child_created).then_some((ppid, f))
 }
 
-/// Walks server -> (relay ->) client with [`verified_parent_of`] at each link.
 pub fn walk_to_client(
     server_pid: u32,
     relay: &Path,
@@ -167,8 +142,6 @@ fn file_sha256(path: &Path) -> Option<String> {
     )
 }
 
-/// Sweep 13 N14: `path` is a copy of the installed relay under any name: same size and same
-/// SHA-256 as `relay` (the size check keeps the hash off most clients).
 pub fn is_relay_copy(path: &Path, relay: &Path) -> bool {
     let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
     match (size(path), size(relay)) {
@@ -179,7 +152,6 @@ pub fn is_relay_copy(path: &Path, relay: &Path) -> bool {
     }
 }
 
-/// Resolves and caches MCP client identities by `(client pid, creation time)`.
 pub struct McpIdentity {
     relay: PathBuf,
     cache: Mutex<HashMap<(u32, u64), McpClientInfo>>,
@@ -193,7 +165,6 @@ impl McpIdentity {
         }
     }
 
-    /// Walks server -> (relay ->) client. Unknown when any link fails the checks.
     pub fn resolve(&self, server_pid: i32) -> McpClientInfo {
         let Ok(server_pid) = u32::try_from(server_pid) else {
             return McpClientInfo::unknown();
@@ -222,8 +193,6 @@ impl McpIdentity {
             return hit.clone();
         }
         let mut info = describe(Path::new(&f.image), process_command_line(pid).as_deref());
-        // Sweep 13 N14: a renamed copy of our relay is still a relay copy (Fc2 looked at the
-        // file name only); it gets no standing grants.
         if info.check != McpClientCheck::RelayCopy && is_relay_copy(Path::new(&f.image), &self.relay)
         {
             info.key = None;
@@ -242,9 +211,6 @@ impl McpIdentity {
     }
 }
 
-/// Script hosts and shells: every program run through one of them would share the host's
-/// identity, so the key is per script (see [`script_of`]); a host whose script cannot be told
-/// gets no key and therefore no standing grants ("Always", 15 minutes). Sweep 10 M10.
 const SCRIPT_HOSTS: &[&str] = &[
     "node.exe", "bun.exe", "deno.exe", "python.exe", "pythonw.exe", "py.exe", "pyw.exe",
     "uv.exe", "uvx.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "wsl.exe", "bash.exe",
@@ -259,8 +225,6 @@ fn is_script_host(file: &str) -> bool {
         || (f.starts_with("node") && f.ends_with(".exe"))
 }
 
-/// Identity and display text for a client image; `command_line` names the script a script host
-/// runs.
 fn describe(path: &Path, command_line: Option<&str>) -> McpClientInfo {
     let mut info = describe_signed(path);
     let file = path
@@ -268,11 +232,9 @@ fn describe(path: &Path, command_line: Option<&str>) -> McpClientInfo {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     if is_script_host(&file) {
-        // Sweep 10 M10: one identity per script, not per interpreter.
         let script = command_line
             .map(split_command_line)
             .and_then(|args| script_of(&file, &args));
-        // Sweep 13 N13: only a script that names one program gets a key (standing grants).
         info.key = match (&info.key, &script) {
             (Some(_), Some(script)) if script_names_one_program(script) => {
                 Some(script_host_key(path, script))
@@ -285,8 +247,6 @@ fn describe(path: &Path, command_line: Option<&str>) -> McpClientInfo {
             None => format!("{} (a script host)", info.display),
         };
     } else if file.eq_ignore_ascii_case(InstallLayout::MCP_EXE) {
-        // Sweep 12 Fc2: a copy of our relay outside the install is a shared signed identity any
-        // program can start; it gets no standing grants.
         info.key = None;
         info.check = McpClientCheck::RelayCopy;
         info.display = format!("A copy of the BetterRecall MCP relay ({})", path.display());
@@ -294,11 +254,6 @@ fn describe(path: &Path, command_line: Option<&str>) -> McpClientInfo {
     info
 }
 
-/// Sweep 13 N13: whether a script host's script (as [`script_of`] gives it) names one program:
-/// inline code (keyed by its hash) or an absolute script path. A shell command that only starts
-/// our relay (`cmd /c "...betterrecall-mcp.exe"`, every shell-started client looks the same), a
-/// relative script (`node index.js` in any folder) or a `python -m` module (found through the
-/// working folder) could be any program, so it gets no standing grants.
 pub fn script_names_one_program(script: &str) -> bool {
     if script.starts_with("inline:") {
         return true;
@@ -315,8 +270,6 @@ pub fn script_names_one_program(script: &str) -> bool {
         || s.starts_with("\\\\")
 }
 
-/// Identity key of one script under one interpreter: the interpreter's full image path and the
-/// script, so two scripts under the same `node.exe` never share a grant (sweep 10 M10).
 pub fn script_host_key(host_image: &Path, script: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(host_image.to_string_lossy().to_lowercase().as_bytes());
@@ -339,7 +292,6 @@ fn shorten(s: &str, max: usize) -> String {
     }
 }
 
-/// Splits a Windows command line the way programs see their arguments.
 pub fn split_command_line(line: &str) -> Vec<String> {
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::UI::Shell::CommandLineToArgvW;
@@ -358,9 +310,6 @@ pub fn split_command_line(line: &str) -> Vec<String> {
     args
 }
 
-/// The script (or module, or inline code) a script host runs, from its arguments (`args[0]` is
-/// the host itself). Lowercased; `None` when it cannot be told, so the client stays without
-/// standing grants. Pure.
 pub fn script_of(host_file: &str, args: &[String]) -> Option<String> {
     let host = host_file.to_ascii_lowercase();
     let rest: &[String] = args.get(1..).unwrap_or(&[]);
@@ -372,8 +321,6 @@ pub fn script_of(host_file: &str, args: &[String]) -> Option<String> {
         format!("inline:{hex}")
     };
     let lower = |v: &str| v.trim().to_lowercase();
-    // First argument that is neither an option (nor an option's value) nor a subcommand word
-    // (`bun run x`, `deno run x`, `uv tool run x`).
     let first_positional = |args: &[String], with_value: &[&str], skip_words: &[&str]| {
         let mut i = 0;
         while i < args.len() {
@@ -483,7 +430,6 @@ pub fn script_of(host_file: &str, args: &[String]) -> Option<String> {
     found.map(|f| lower(&f)).filter(|f| !f.is_empty())
 }
 
-/// The command line of a live process (`ProcessCommandLineInformation`), or `None`.
 fn process_command_line(pid: u32) -> Option<String> {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -509,7 +455,6 @@ fn process_command_line(pid: u32) -> Option<String> {
         );
         let mut out = None;
         if len > 0 && len < 1 << 20 {
-            // u64 storage keeps the UNICODE_STRING's pointer aligned.
             let mut buf = vec![0u64; (len as usize).div_ceil(8) + 1];
             let status = query(
                 h,
@@ -611,8 +556,6 @@ unsafe extern "system" fn prompt_callback(
             let _ = SetForegroundWindow(hwnd);
         } else if msg == TDN_TIMER
             && (wparam.0 >= PROMPT_TIMEOUT_MS || {
-                // Sweep 11: `data` points at the caller's `abandoned` check (same thread, alive
-                // for the whole TaskDialogIndirect call). Checked on every ~200 ms timer tick.
                 let abandoned = data as *const &dyn Fn() -> bool;
                 !abandoned.is_null() && (*abandoned)()
             })
@@ -628,8 +571,6 @@ unsafe extern "system" fn prompt_callback(
     S_OK
 }
 
-/// What the check of the program showed, in the words of the prompt. Only a signature is called
-/// checked; nothing is called verified that was not (sweep 12 V3).
 fn check_note(client: &McpClientInfo) -> Option<&'static str> {
     match client.check {
         McpClientCheck::Signed if client.claim.is_some() => {
@@ -657,10 +598,8 @@ fn check_note(client: &McpClientInfo) -> Option<&'static str> {
     }
 }
 
-/// Footer of the prompt: what happens without an answer.
 pub const PROMPT_FOOTER: &str = "No answer in 60 seconds counts as Don't allow.";
 
-/// Button text for an answer, in the in-app dialogs' words ("Allow ...", "Don't ...").
 pub fn answer_label(answer: McpApprovalAnswer) -> &'static str {
     match answer {
         McpApprovalAnswer::Once => "Allow once",
@@ -670,7 +609,6 @@ pub fn answer_label(answer: McpApprovalAnswer) -> &'static str {
     }
 }
 
-/// V27: answer id on the Fluent prompt's stdin/stdout.
 pub fn answer_id(answer: McpApprovalAnswer) -> &'static str {
     match answer {
         McpApprovalAnswer::Once => "once",
@@ -680,13 +618,11 @@ pub fn answer_id(answer: McpApprovalAnswer) -> &'static str {
     }
 }
 
-/// V27: the answer the Fluent prompt printed, if it is one this request offered. Pure.
 pub fn answer_from_id(line: &str, offered: &[McpApprovalAnswer]) -> Option<McpApprovalAnswer> {
     let id = line.trim();
     offered.iter().copied().find(|a| answer_id(*a) == id)
 }
 
-/// V27: the request for `BetterRecall.UI.exe --approval-prompt` (one JSON object). Pure.
 pub fn fluent_request_json(req: &McpApprovalRequest, theme: &str, accent: &str) -> String {
     let (main, body) = prompt_text(req);
     let answers: Vec<serde_json::Value> = req
@@ -706,14 +642,12 @@ pub fn fluent_request_json(req: &McpApprovalRequest, theme: &str, accent: &str) 
     .to_string()
 }
 
-/// V27: where the Fluent prompt comes from and how it looks.
 pub struct FluentPromptUi<'a> {
     pub install_dir: &'a Path,
     pub theme: &'a str,
     pub accent: &'a str,
 }
 
-/// V27: the Fluent prompt answered (or was ended: deny), or could not be used (task dialog).
 enum FluentOutcome {
     Answered(McpApprovalAnswer),
     Unavailable,
@@ -728,8 +662,6 @@ fn ask_fluent(
     if !exe.is_file() {
         return FluentOutcome::Unavailable;
     }
-    // The prompt process decides what the user allows: start it only while it matches the
-    // signed manifest (as for the UI itself, sweep 9 F1).
     if !br_core::install_integrity::verify_install_file(ui.install_dir, InstallLayout::UI_EXE) {
         AgentLog::warn("MCP approval: the UI exe does not match the install manifest; using the task dialog");
         return FluentOutcome::Unavailable;
@@ -788,7 +720,6 @@ fn ask_fluent(
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(line) => {
                 let _ = child.wait();
-                // Anything but an offered answer counts as Don't allow.
                 return FluentOutcome::Answered(
                     answer_from_id(&line, &offered).unwrap_or(McpApprovalAnswer::Deny),
                 );
@@ -801,7 +732,6 @@ fn ask_fluent(
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                // Ended without an answer (bad request, no window): the task dialog asks instead.
                 let status = child.wait();
                 AgentLog::warn(&format!(
                     "MCP approval prompt ended without an answer ({status:?}); using the task dialog"
@@ -812,12 +742,10 @@ fn ask_fluent(
     }
 }
 
-/// The prompt's whole content: the request line, then the body.
 pub fn prompt_content(main: &str, body: &str) -> String {
     format!("{main}.\n\n{body}")
 }
 
-/// Main line and body of the prompt (also used by tests).
 pub fn prompt_text(req: &McpApprovalRequest) -> (String, String) {
     let main = format!("{} wants to {}", req.client.label(), req.action);
     let mut body = format!("Program: {}", req.client.display);
@@ -851,8 +779,6 @@ type TaskDialogIndirectFn = unsafe extern "system" fn(
     *mut windows::core::BOOL,
 ) -> HRESULT;
 
-/// `TaskDialogIndirect` exists only in Common Controls 6 (the agent's manifest asks for it); it is
-/// looked up at run time so a process without that manifest (tests) still loads.
 fn task_dialog_indirect() -> Option<TaskDialogIndirectFn> {
     unsafe {
         let module = LoadLibraryW(windows::core::w!("comctl32.dll")).ok()?;
@@ -864,7 +790,6 @@ fn task_dialog_indirect() -> Option<TaskDialogIndirectFn> {
     }
 }
 
-/// Shows one prompt at a time and waits for the answer (Deny after 60 s or on close).
 pub struct McpPrompter {
     one_at_a_time: Mutex<()>,
 }
@@ -878,8 +803,6 @@ impl Default for McpPrompter {
 }
 
 impl McpPrompter {
-    /// Asks the user. With `ui` the Fluent prompt of the UI exe is used (V27); the task dialog is
-    /// the fallback, and the only prompt without `ui`.
     pub fn ask(
         &self,
         req: &McpApprovalRequest,
@@ -887,7 +810,6 @@ impl McpPrompter {
         ui: Option<FluentPromptUi<'_>>,
     ) -> McpApprovalAnswer {
         let _one = self.one_at_a_time.lock().unwrap_or_else(|e| e.into_inner());
-        // Sweep 11: a call that waited behind another prompt and is already void shows nothing.
         if abandoned() {
             return McpApprovalAnswer::Deny;
         }
@@ -926,8 +848,6 @@ impl McpPrompter {
             })
             .collect();
         let title = wide("BetterRecall");
-        // Sweep 12 V27: no main instruction, so no blue heading beside the Fluent dialogs; the
-        // request line leads the content instead.
         let body_w = wide(&prompt_content(&main, &body));
         let footer = wide(PROMPT_FOOTER);
         let app_icon = unsafe {
@@ -954,8 +874,6 @@ impl McpPrompter {
             lpCallbackData: (&abandoned_ref as *const &dyn Fn() -> bool) as isize,
             ..Default::default()
         };
-        // The app icon (resource 1, as on the windows and the tray); the warning icon only when
-        // the exe has none.
         match app_icon {
             Some(icon) => cfg.Anonymous1.hMainIcon = icon,
             None => cfg.Anonymous1.pszMainIcon = TD_WARNING_ICON,
@@ -1002,7 +920,6 @@ mod script_host_tests {
 mod relay_copy_tests {
     use super::is_relay_copy;
 
-    /// Sweep 13 N14: a renamed copy of the relay is recognised by content, not by name.
     #[test]
     fn renamed_relay_copy_is_a_relay_copy() {
         let base = std::env::var_os("BR_TEST_TMP")
@@ -1027,7 +944,6 @@ mod relay_copy_tests {
 mod script_key_tests {
     use super::script_names_one_program;
 
-    /// Sweep 13 N13: shell-started relays, relative scripts and modules get no standing grants.
     #[test]
     fn only_specific_scripts_get_a_key() {
         assert!(script_names_one_program("c:\\tools\\client\\index.js"));

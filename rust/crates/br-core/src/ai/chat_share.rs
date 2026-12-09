@@ -15,13 +15,10 @@ use crate::ai::cloud_describer::{DescribeRedactor, OutgoingImage};
 use crate::cancel::CancelToken;
 use crate::log::Log;
 
-/// Scrubs text that may leave the PC in a chat (`ITextRedactor`).
 pub trait TextRedactor: Send + Sync {
     fn redact(&self, text: &str) -> String;
 }
 
-/// Conservative pattern scrubber: labelled secrets, e-mails, URL paths/queries, IBANs,
-/// runs of 8+ digits (except dates), and 24+ char mixed alphanumeric tokens.
 pub struct BasicTextRedactor;
 
 impl BasicTextRedactor {
@@ -42,7 +39,6 @@ impl TextRedactor for BasicTextRedactor {
             .url
             .replace_all(&t, |c: &Captures| {
                 let tail = c.get(2).map_or(0, |m| m.as_str().chars().count());
-                // S4-10: never send `user:password@` from a URL.
                 let head = match c[1].find("://") {
                     Some(at) if c[1][at + 3..].contains('@') => {
                         let host_at = c[1].rfind('@').unwrap_or(at + 3);
@@ -57,7 +53,6 @@ impl TextRedactor for BasicTextRedactor {
                 }
             })
             .into_owned();
-        // S4-10: after the URL rule, so `user:p@ss@host` is masked as credentials first.
         let t = p.email.replace_all(&t, Self::MASK).into_owned();
         let t = p.iban.replace_all(&t, Self::MASK).into_owned();
         let t = p
@@ -75,8 +70,6 @@ impl TextRedactor for BasicTextRedactor {
     }
 }
 
-/// The `BasicTextRedactor` patterns from `ChatShare.cs`, verbatim. As in .NET, `\d`, `\s` and `\b`
-/// are Unicode-aware, so non-ASCII digits are caught too.
 struct Patterns {
     labelled: Regex,
     email: Regex,
@@ -109,7 +102,6 @@ fn is_date(p: &Patterns, s: &str) -> bool {
     p.date_like.is_match(s.trim()).unwrap_or(false)
 }
 
-/// One capture prepared for a chat: the exact text and optional redacted image that may be sent.
 #[derive(Debug, Clone)]
 pub struct SharedHit {
     pub ref_id: String,
@@ -118,7 +110,6 @@ pub struct SharedHit {
     pub image: Option<OutgoingImage>,
 }
 
-/// What one search tool call would send.
 #[derive(Debug, Clone)]
 pub struct SharePlan {
     pub share: String,
@@ -126,7 +117,6 @@ pub struct SharePlan {
     pub images_unavailable: bool,
 }
 
-/// Arguments for [`ChatShareGate::build`].
 pub struct ShareGateInput<'a> {
     pub hits: &'a [SearchHit],
     pub share: &'a str,
@@ -139,7 +129,6 @@ pub struct ShareGateInput<'a> {
     pub ct: &'a CancelToken,
 }
 
-/// The only place that decides what a chat sends about captures (`ChatShareGate`).
 pub struct ChatShareGate;
 
 impl ChatShareGate {
@@ -162,7 +151,6 @@ impl ChatShareGate {
 
         let take = input.max_hits.clamp(1, 20) as usize;
         for h in input.hits.iter().take(take) {
-            // S4-2: stop thumbnail and OCR work as soon as the turn is stopped.
             if input.ct.is_cancelled() {
                 break;
             }

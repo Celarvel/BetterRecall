@@ -66,7 +66,6 @@ fn hung_worker_is_recycled_with_untimed_callers() {
 
     now.fetch_add(250, Ordering::AcqRel);
     sup.check_now();
-    // Failed by the recycle, not by the test's 30 s safety cancel.
     let e = job.join().unwrap().expect_err("hung request must fail");
     assert!(!matches!(e, WorkerError::Cancelled), "{}", e.message());
     assert_eq!(1, sup.recycled());
@@ -135,7 +134,6 @@ fn hung_worker_is_recycled_after_caller_timeouts() {
     sup.dispose();
 }
 
-// Real clock: the injected-clock rewrite changed what this checks (sweep 6 convergence).
 #[test]
 fn late_replies_keep_a_slow_worker_alive() {
     let launcher = FakeWorker::new();
@@ -170,8 +168,6 @@ fn late_replies_keep_a_slow_worker_alive() {
 
 #[test]
 fn keepalives_prevent_recycling_slow_transcribe_and_embed() {
-    // Merges slow_transcribe_with_requests_queued_behind_it_is_not_a_hang and
-    // long_embed_with_keepalives_is_not_recycled using the injected liveness clock.
     let now = Arc::new(AtomicI64::new(1_000));
     let n_cb = now.clone();
     let gate = Arc::new((Mutex::new(0usize), Condvar::new()));
@@ -205,7 +201,6 @@ fn keepalives_prevent_recycling_slow_transcribe_and_embed() {
     client.prewarm(&ct.token()).unwrap();
     let conn = sup.ensure(&ct.token()).unwrap();
 
-    // Case 1: slow transcribe with embed_text queued behind it.
     let c1 = client.clone();
     let tok1 = ct.token();
     let t = thread::spawn(move || c1.transcribe(&vec![0.0; 1600], "mic", "auto", &tok1));
@@ -236,7 +231,6 @@ fn keepalives_prevent_recycling_slow_transcribe_and_embed() {
     assert_eq!(3.0, e.join().unwrap().unwrap()[0]);
     assert_eq!(0, sup.recycled());
 
-    // Case 2: long embed_image kept alive by keepalives.
     let c3 = client.clone();
     let tok3 = ct.token();
     let img = thread::spawn(move || c3.embed_image(&[1, 2, 3], "image/webp", None, &tok3));
@@ -303,7 +297,6 @@ fn abandoned_request_is_recycled_once_keepalives_stop() {
     cs.cancel();
     let _ = call.join().unwrap();
 
-    // While keepalives arrive, the abandoned request does not trigger recycle.
     now.fetch_add(200, Ordering::AcqRel);
     sup.check_now();
     assert!(sup.is_running());
@@ -316,18 +309,15 @@ fn abandoned_request_is_recycled_once_keepalives_stop() {
     sup.check_now();
     assert!(sup.is_running());
 
-    // Once keepalives stop and silence exceeds unresponsive_after, recycle fires.
     now.fetch_add(350, Ordering::AcqRel);
     sup.check_now();
     assert!(until(|| sup.recycled() == 1, Duration::from_secs(5)));
 
-    // Release the handler thread cleanly.
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
     sup.dispose();
 }
 
-// Real clock: the injected-clock rewrite changed what this checks (sweep 6 convergence).
 #[test]
 fn request_cancelled_mid_write_stays_owed() {
     let launcher = FakeWorker::new();
@@ -400,7 +390,6 @@ fn liveness_runs_on_the_injected_clock_and_blames_only_the_served_request() {
         launcher.wait_seen("embed_text", Some("behind"), Duration::from_secs(5)),
         "behind request never reached worker"
     );
-    // Real time passing without advancing the injected clock must not recycle.
     thread::sleep(Duration::from_millis(350));
     sup.check_now();
     assert_eq!(0, sup.recycled());
@@ -464,8 +453,6 @@ fn liveness_gives_a_grace_after_the_agent_itself_was_frozen() {
         until(|| conn.pending() == 1, Duration::from_secs(5)),
         "frozen request never became pending"
     );
-    // pending() is set just before the send timestamp the grace rule uses; wait for the worker
-    // to have the request too.
     assert!(launcher.wait_seen("embed_text", Some("frozen"), Duration::from_secs(5)));
     sup.check_now();
     jump(120_000);
@@ -478,7 +465,6 @@ fn liveness_gives_a_grace_after_the_agent_itself_was_frozen() {
     assert_eq!(0, sup.recycled());
     jump(10_000);
     sup.check_now();
-    // Failed by the recycle, not by the test's 30 s safety cancel.
     let e = owed.join().unwrap().expect_err("hung request must fail");
     assert!(!matches!(e, WorkerError::Cancelled), "{}", e.message());
     assert_eq!(1, sup.recycled());
@@ -513,7 +499,6 @@ fn self_crash_blames_only_the_served_request() {
     sup.dispose();
 }
 
-/// A launcher whose worker exits at once with the given code (as on an integrity failure).
 struct ExitingLauncher {
     code: i32,
     starts: std::sync::atomic::AtomicUsize,
@@ -533,8 +518,6 @@ impl br_agent::worker::worker_supervisor::WorkerLauncher for ExitingLauncher {
     }
 }
 
-/// Sweep 9 F2: a worker that exits 86 (install integrity check failed) ends the start at once,
-/// is never retried, and is reported through `integrity_failed` (status warning `files-damaged`).
 #[test]
 fn worker_exit_86_stops_retries() {
     let launcher = Arc::new(ExitingLauncher {
@@ -566,7 +549,6 @@ fn worker_exit_86_stops_retries() {
     assert_eq!(launcher.starts.load(Ordering::Acquire), 1, "no retry after exit 86");
 }
 
-/// Sweep 9 F2: any other early exit also ends the wait at once but keeps the normal retry.
 #[test]
 fn worker_early_exit_other_code_retries() {
     let launcher = Arc::new(ExitingLauncher {
@@ -592,8 +574,6 @@ fn worker_early_exit_other_code_retries() {
     assert_eq!(launcher.starts.load(Ordering::Acquire), 2);
 }
 
-/// Sweep 9 review 1: exit 87 (the integrity check could not read a file, e.g. an antivirus
-/// holding a DLL) is retried with backoff and never latches `integrity_failed`.
 #[test]
 fn worker_exit_87_io_error_retries_without_latch() {
     let launcher = Arc::new(ExitingLauncher {
@@ -624,7 +604,6 @@ fn worker_exit_87_io_error_retries_without_latch() {
 #[test]
 fn keepalives_of_a_worker_loading_after_hello_hold_off_the_idle_stop() {
     let launcher = FakeWorker::new();
-    // Idle limit = (idle exit + 15) s: 1 s here.
     let sup = WorkerSupervisor::with_options(
         launcher.clone(),
         PathBuf::from("x"),
@@ -638,7 +617,6 @@ fn keepalives_of_a_worker_loading_after_hello_hold_off_the_idle_stop() {
     let ct = cancel_after(Duration::from_secs(30));
     client.prewarm(&ct.token()).unwrap();
 
-    // 0.4.4: with no request at all, a worker still loading models sends keepalives.
     for _ in 0..8 {
         assert!(launcher.send_keepalive());
         thread::sleep(Duration::from_millis(300));

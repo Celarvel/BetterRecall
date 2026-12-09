@@ -64,8 +64,6 @@ impl GenAiApi {
         let Some(dll) = find_native_dll("openvino_genai_c.dll") else {
             return Err(GenAiLoadError::NotFound);
         };
-        // In cargo test (debug_assertions), ensure core OpenVINO DLLs from NuGet/repo are mapped before
-        // openvino_genai_c.dll resolves its imports if OpenVinoBackend wasn't loaded first.
         #[cfg(debug_assertions)]
         let ov_preload = find_native_dll("openvino_c.dll")
             .and_then(|p| load_native_library(&p).ok());
@@ -144,7 +142,6 @@ impl Drop for ChunkGuard<'_> {
     }
 }
 
-/// Whisper through OpenVINO GenAI's `WhisperPipeline` C API (`openvino_genai_c.dll`).
 pub struct WhisperGenAi {
     api: &'static GenAiApi,
     pipe: *mut c_void,
@@ -159,9 +156,6 @@ impl WhisperGenAi {
         global_genai().is_ok()
     }
 
-    /// Pipeline properties (at most four): `CACHE_DIR`; on the NPU `NPU_TURBO` off; on the CPU
-    /// the background thread count of the CPU topology, `ECORE_ONLY` only on a hybrid CPU, and
-    /// no pinning (without them OpenVINO GenAI would take every core). Pure.
     pub fn properties(
         device_id: &str,
         cache_dir: Option<&Path>,
@@ -206,7 +200,6 @@ impl WhisperGenAi {
             (props[i].0.as_ptr(), props[i].1.as_ptr())
         };
         let (m, d) = (c_model.as_ptr(), c_dev.as_ptr());
-        // The C API takes the properties as variadic key/value pairs after their count.
         let st = unsafe {
             match props.len() {
                 0 => (api.create)(m, d, 0, &mut pipe),

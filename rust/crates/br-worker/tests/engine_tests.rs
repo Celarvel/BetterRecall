@@ -4,8 +4,8 @@
     clippy::identity_op,
     clippy::cloned_ref_to_slice_refs
 )]
-// SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+
+
 
 mod common;
 
@@ -45,7 +45,7 @@ use common::{
     install_vad, pcm_sine, persistent_npu_cache_dir, send_req, test_settings, write_manifest,
 };
 
-// ---- Mock backends used in GpuSelectionTests / Sweep2GTests / Sweep4W / Sweep5W ----
+
 
 struct TwoGpuBackend {
     cpu: OnnxBackend,
@@ -124,7 +124,7 @@ fn engine_bench_measures_each_gpu_and_picks_the_chosen_adapter() {
             .iter()
             .map(|d| d.adapter_auto)
             .collect();
-        // Alphabetically "Fake Arc dGPU" comes before "Fake iGPU".
+        
         assert_eq!(vec![false, true], autos);
         assert_eq!("GPU", r.chosen);
         assert_eq!(Some(expected_name), r.chosen_adapter.as_deref());
@@ -184,7 +184,7 @@ fn engine_bench_with_one_gpu_keeps_todays_rows() {
     assert_eq!("CPU", r.chosen);
 }
 
-// ---- SyntheticModelTests ----
+
 
 #[test]
 fn ort_and_openvino_cpu_agree_on_the_text_graph() {
@@ -397,8 +397,8 @@ fn real_engine_on_cpu_end_to_end_over_the_pipe() {
         },
         &pcm_sine(0.2, 16000),
     );
-    // 0.4.6 A2: Silero finds well under 1 s of speech in a sine tone, so Whisper is not
-    // needed (it used to fail here with "Model not installed").
+    
+    
     assert!(speech.ok, "{:?}", speech.error);
     let t = speech.transcript.unwrap();
     assert!(!t.speech);
@@ -755,8 +755,8 @@ fn table_layout_agrees_across_runtimes_and_npu() {
 #[test]
 fn openvino_auto_benchmark_uses_the_npu_when_present() {
     let ov = Arc::new(OpenVinoBackend::try_create().expect("OpenVINO available"));
-    // Persist the home under BR_TEST_TMP so compiled NPU blobs are reused across runs;
-    // delete only the device cache (device.json) so the benchmark itself still runs.
+    
+    
     let home = persistent_npu_cache_dir("ovnpu-home");
     let _ = fs::remove_file(DataPaths::device_cache(&home));
     let models = home.join("models");
@@ -800,7 +800,7 @@ fn openvino_auto_benchmark_uses_the_npu_when_present() {
     }
 }
 
-// ---- FlakyGpuBackend / EgBreakingBackend (Sweep2GTests, Sweep4WWorkerTests, Sweep5WWorkerTests) ----
+
 
 struct FlakyState {
     broken: AtomicBool,
@@ -947,7 +947,7 @@ impl IInferenceBackend for ModelFailBackend {
     }
 }
 
-// ---- Sweep2GTests (W2 replan tests) ----
+
 
 #[test]
 fn device_lost_after_load_is_planned_again_on_the_next_device() {
@@ -1004,7 +1004,7 @@ fn one_failed_run_does_not_move_the_device() {
     assert_eq!("GPU", engine.hello(768).unwrap().device);
 }
 
-// ---- Sweep4WWorkerTests (W2 replan tests) ----
+
 
 #[test]
 fn replan_after_a_device_loss_keeps_the_model() {
@@ -1165,7 +1165,7 @@ fn run_gpu_failure_replan_case(
 
 #[test]
 fn replan_switch_and_a5_bench_persist_device_cache() {
-    // Tail 1: replan that switches model is persisted.
+    
     let (dir, s) = run_gpu_failure_replan_case("s4w-switch", true, |_engine, h, _b| {
         let after = send_req(
             h,
@@ -1192,7 +1192,7 @@ fn replan_switch_and_a5_bench_persist_device_cache() {
     );
     assert_eq!("synthetic/siglip2-base", next.hello(768).unwrap().model);
 
-    // Tail 2 (Sweep5W A5): bench updates device cache when failed_devices is non-empty.
+    
     let (dir, s) = run_gpu_failure_replan_case("s5w-a5", false, |engine, h, b| {
         assert!(engine.failed_devices().contains(&"GPU.0".to_string()));
         b.set_eg_broken(true);
@@ -1225,7 +1225,7 @@ fn replan_switch_and_a5_bench_persist_device_cache() {
     assert_eq!("CPU", next_hello.device);
 }
 
-// ---- Sweep5WWorkerTests (A5_Bench_*) ----
+
 
 #[test]
 fn a5_bench_retests_failed_accelerator_and_updates_device_cache_on_recovery() {
@@ -1279,7 +1279,7 @@ fn a5_bench_retests_failed_accelerator_and_updates_device_cache_on_recovery() {
     assert_eq!("GPU.0", updated.chosen.unwrap().device_id);
 }
 
-// ---- Audio & budget tests (from w3) ----
+
 
 #[test]
 fn whisper_auto_skips_the_gpu() {
@@ -1394,11 +1394,11 @@ fn bench_drops_the_graphs_of_other_budgets() {
 }
 
 
-// ---- UnitTests: SmallPartsTests.Vad_segmenter_rules ----
+
 
 #[test]
 fn vad_segmenter_rules() {
-    // C# UnitTests.Vad_segmenter_rules on synthetic vad.onnxt: 1 s silence, 1 s tone, 1 s silence.
+    
     let ort = OnnxBackend::new(true).unwrap();
     let vad = SileroVad::new(&ort, &data_path("vad.onnxt")).unwrap();
     let mut pcm = vec![0.0f32; 48_000];
@@ -1412,12 +1412,12 @@ fn vad_segmenter_rules() {
 
     assert!(vad.segments(&[0.0f32; 16_000]).unwrap().is_empty());
 
-    // Too short to count (100 ms).
+    
     let mut blip = vec![0.0f32; 16_000];
     blip[8000..9600].fill(0.2);
     assert!(vad.segments(&blip).unwrap().is_empty());
 
-    // Pure segmenter edge rules: silence, short blip, hysteresis + pad (end = temp_end + pad = 640 + 30 = 670 ms), and multi-segment split.
+    
     assert!(SileroVad::segment_probs(&[0.0; 100], 100 * 512, 0.5, 250, 100, 30).is_empty());
 
     let mut short = vec![0.0f32; 40];
@@ -1426,7 +1426,7 @@ fn vad_segmenter_rules() {
 
     let mut one = vec![0.0f32; 50];
     one[10..20].fill(0.9);
-    one[15] = 0.4; // >= threshold - 0.15 (0.35): stays triggered
+    one[15] = 0.4; 
     let rule_segs = SileroVad::segment_probs(&one, 50 * 512, 0.5, 250, 100, 30);
     assert_eq!(vec![(290, 670)], rule_segs);
 
@@ -1440,18 +1440,18 @@ fn vad_segmenter_rules() {
 
 #[test]
 fn silero_vad_segment_probs_handles_long_audio_without_overflow_s5_7() {
-    // 5000 windows * 512 samples = 2,560,000 samples (160 s > 134.2 s i32 overflow boundary).
+    
     let windows = 5000usize;
     let total_samples = windows * SileroVad::WINDOW;
     let mut probs = vec![0.0f32; windows];
-    // Speech from window 4500 (144,000 ms) to window 4600 (147,200 ms).
+    
     probs[4500..4600].fill(0.9);
     let segs = SileroVad::segment_probs(&probs, total_samples, 0.5, 250, 100, 30);
     assert_eq!(vec![(143_970, 147_230)], segs);
 }
 
-// 0.4.3: a graph left out on this PC does not hide the model; the device fails over and the file
-// is reported in `cache\models-needed.json` for the Download banner.
+
+
 #[test]
 fn absent_graph_is_reported_and_the_model_still_loads() {
     let dir = ScopedDir::new("absent-graph");
@@ -1484,7 +1484,7 @@ fn absent_graph_is_reported_and_the_model_still_loads() {
         "{needed:?}"
     );
 
-    // A file present with the wrong size is still a broken install.
+    
     fs::write(
         models
             .join(ModelCatalog::EMBEDDING_GEMMA)
@@ -1495,9 +1495,9 @@ fn absent_graph_is_reported_and_the_model_still_loads() {
     assert!(ModelCatalog::load(&models, ModelCatalog::EMBEDDING_GEMMA).is_none());
 }
 
-/// Sweep 13 N5 (A4): when every device fails only because this PC left the graph out, the
-/// worker says "Model not installed" (the agent waits), not "Device failed" (the agent retries
-/// five times, then fails the capture and deletes its keyframe).
+
+
+
 #[test]
 fn only_absent_graphs_is_model_not_installed_not_device_failed() {
     let dir = ScopedDir::new("absent-only");
@@ -1521,7 +1521,7 @@ fn only_absent_graphs_is_model_not_installed_not_device_failed() {
     }
 }
 
-// ---- 0.4.4: power-limited laptop mode ----
+
 
 fn laptop(on_battery: bool) -> br_contracts::PowerState {
     br_contracts::PowerState {
@@ -1565,14 +1565,14 @@ fn laptop_mode_keeps_the_embedder_off_the_igpu() {
         );
         assert_eq!(want, engine.hello(768).unwrap().device, "{mode} battery={battery}");
     }
-    // Not a power-limited laptop: `auto` takes the iGPU when there is no NPU, as before.
+    
     let (_d1, desk) = laptop_engine(
         "laptop-desk",
         |x| x.privacy.nsfw_filter = false,
         br_contracts::PowerState::default(),
     );
     assert_eq!("GPU", desk.hello(768).unwrap().device);
-    // An explicit device wins on battery.
+    
     let (_d2, explicit) = laptop_engine(
         "laptop-explicit",
         |x| {
@@ -1593,7 +1593,6 @@ fn npu_else_windows_ocr_without_an_npu_embeds_text_only() {
     );
     let hello = engine.hello(768).unwrap();
     assert_eq!(Some(false), hello.image_embedding);
-    // 0.4.6 X-Q6: CNN still runs on CPU in laptop mode without an NPU.
     assert_eq!(Some("CPU"), hello.nsfw_device.as_deref());
     assert_eq!("CPU", hello.device);
     let bytes = bgra(64, 64, 10, 20, 30);
@@ -1615,7 +1614,7 @@ fn npu_else_windows_ocr_without_an_npu_embeds_text_only() {
     );
     assert!(!engine.embed_text("text search", TextKind::Query).unwrap().is_empty());
 
-    // Same mode on a PC that is not a power-limited laptop: nothing changes.
+    
     let (_d2, desk) = laptop_engine(
         "laptop-winocr-desk",
         |x| x.inference.laptop_mode = "npuElseWindowsOcr".into(),
@@ -1698,20 +1697,20 @@ fn manifest_ocr_model_id_prefers_replaces_main_and_handles_missing() {
         ..ModelManifest::default()
     };
 
-    // Both present -> replaces_main wins.
+    
     assert_eq!(
         Some("rec_vi.onnx@bbbbbbbbbbbb".to_string()),
         m.ocr_model_id("")
     );
 
-    // replaces_main absent -> falls back to main.
+    
     m.absent = vec!["rec_vi.onnx".into()];
     assert_eq!(
         Some("rec_main.onnx@aaaaaaaaaaaa".to_string()),
         m.ocr_model_id("")
     );
 
-    // det absent -> None.
+    
     m.absent = vec!["det.onnx".into()];
     assert_eq!(None, m.ocr_model_id(""));
 }
@@ -1767,15 +1766,13 @@ fn manifest_ocr_model_id_follows_the_chosen_betterrecall_model_045_part2() {
     assert_eq!(Some("rec-br.onnx@bbbbbbbbbbbb".to_string()), m.ocr_model_id("medium"));
     assert_eq!(Some("rec-br-lite.onnx@eeeeeeeeeeee".to_string()), m.ocr_model_id("lite"));
     assert_eq!(Some("rec-main.onnx@aaaaaaaaaaaa".to_string()), m.ocr_model_id(""));
-    // Only Medium's int8 on disk: still Medium's identity (the precision does not count).
+    
     m.absent = vec!["rec-br.onnx".into()];
     assert_eq!(Some("rec-br.onnx@bbbbbbbbbbbb".to_string()), m.ocr_model_id("medium"));
-    // No Medium file at all: the original reads.
+    
     m.absent = vec!["rec-br.onnx".into(), "rec-br.int8.onnx".into()];
     assert_eq!(Some("rec-main.onnx@aaaaaaaaaaaa".to_string()), m.ocr_model_id("medium"));
 }
-
-// ---- 0.4.6 X1d & X1e: NSFW filter + Embedding 1.1 head gate order tests ----
 
 struct NsfwTestBackend {
     dev: DeviceInfo,
@@ -1830,7 +1827,6 @@ impl IInferenceSession for NsfwTestSession {
     fn run(&self, inputs: &[HostTensor]) -> Result<HashMap<String, HostTensor>, WorkerError> {
         match self.kind {
             TestSessionKind::Filter => {
-                // Skip counting zero warm-up frames (all pixels zero).
                 let non_zero = inputs
                     .first()
                     .and_then(|t| t.floats.as_ref())
@@ -2302,7 +2298,6 @@ fn missing_family_falls_back_to_auto() {
     let dir = ScopedDir::new("x3a-missing-fam");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
-    // siglip2 asked, only embeddinggemma-2 installed.
     let s = test_settings(dir.path(), |x| {
         x.inference.device = "cpu".into();
         x.inference.embedding_model = "siglip2".into();

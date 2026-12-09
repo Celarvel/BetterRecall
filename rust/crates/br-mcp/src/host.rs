@@ -2,12 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! MCP pipe client (`McpPipe`) and stdio loop (`McpHost`).
-//!
-//! Under the fixed per-user install folder (R6), staleness is detected via the installer's scoped
-//! setup mutex (`PipeNames::setup_mutex_for(home)`): when it exists, an install, upgrade or
-//! uninstall is running. Under the relay (`BETTERRECALL_MCP_RELAY=1`), a stale server exits with
-//! `InstallLayout::MCP_RESTART_EXIT_CODE` (75) without answering (whether idle or when a request
-//! arrives) so the installer finds the install folder free.
 
 use std::io::{BufRead, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -23,14 +17,12 @@ use serde_json::Value;
 
 use crate::server::{McpServer, PipeAnswer};
 
-/// Staleness query interface used by [`McpHost::run`].
 pub trait StaleState {
     fn is_stale_now(&self) -> bool;
     fn marked_stale(&self) -> bool;
     fn relayed(&self) -> bool;
 }
 
-/// One tool call = one request on the agent's MCP pipe after the client trust check.
 pub struct McpPipe {
     pipe_name: String,
     agent_exe: String,
@@ -68,7 +60,6 @@ impl McpPipe {
         self
     }
 
-    /// True when the scoped setup mutex currently exists.
     pub fn is_stale(&self) -> bool {
         win32::mutex_exists(&self.setup_mutex)
     }
@@ -112,7 +103,6 @@ impl McpPipe {
             return PipeAnswer::err(Self::NO_RESPONSE);
         };
 
-        // Raw data text, as the C# server's `GetRawText()`: the agent's key order is kept.
         match Envelope::parse_raw(&response) {
             Ok((true, data, _)) => PipeAnswer::ok(data.unwrap_or_else(|| "null".to_string())),
             Ok((false, _, error)) => {
@@ -151,13 +141,9 @@ impl StaleState for McpPipe {
     }
 }
 
-/// Tuning options for [`McpHost::run`].
 #[derive(Debug, Clone, Copy)]
 pub struct HostOptions {
     pub poll_interval: Duration,
-    /// Sweep 11 C4: called when input ends while a request is still running and it is still
-    /// running `client_gone_grace` later (the real server exits, which closes its agent pipe and
-    /// so closes an approval prompt nobody can answer). `None` waits for the request as before.
     pub on_client_gone: Option<fn()>,
     pub client_gone_grace: Duration,
 }
@@ -172,11 +158,9 @@ impl Default for HostOptions {
     }
 }
 
-/// The stdio loop: one JSON-RPC message per line in, one reply line out (none for notifications).
 pub struct McpHost;
 
 impl McpHost {
-    /// Returns the process exit code: 0 at end of input, `MCP_RESTART_EXIT_CODE` (75) once stale.
     pub fn run<R, W, F>(
         mut input: R,
         output: &mut W,
@@ -196,8 +180,6 @@ impl McpHost {
             let mut buf = Vec::new();
             loop {
                 buf.clear();
-                // F3: read raw bytes and decode lossily so one invalid UTF-8 byte does not
-                // terminate the MCP session (matches the C# UTF8Encoding(false) reader).
                 match input.read_until(b'\n', &mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
@@ -209,8 +191,6 @@ impl McpHost {
                     }
                 }
             }
-            // MCP stdio: the client closing our input means shutdown; a request still running
-            // (an approval prompt can wait a minute) has nobody left to answer.
             if let Some(gone) = opts.on_client_gone
                 && busy_in.load(Ordering::Acquire)
             {
@@ -270,7 +250,6 @@ impl McpHost {
         }
     }
 
-    /// JSON-RPC `"Internal error"` for the request in `line` (string or number id), or `None`.
     pub fn internal_error(line: &str) -> Option<String> {
         let root: Value = serde_json::from_str(line).ok()?;
         let obj = root.as_object()?;

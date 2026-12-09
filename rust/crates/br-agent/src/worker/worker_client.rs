@@ -21,14 +21,12 @@ use crate::worker::worker_supervisor::WorkerSupervisor;
 pub struct ImageEmbedResult {
     pub vector: Option<Vec<f32>>,
     pub dropped_nsfw: bool,
-    /// 0.4.6 P5 / X1f: the scores behind an NSFW gate decision, when the worker sent them.
     pub nsfw_scores: Option<NsfwScores>,
     pub ms: f64,
     pub model: Option<String>,
     pub revision: Option<String>,
 }
 
-/// 0.4.6 X1f: reply from `nsfw_check` (explicit-image filter without image embedding).
 #[derive(Debug, Clone)]
 pub struct NsfwVerdict {
     pub dropped: bool,
@@ -72,10 +70,6 @@ fn image_embed_result(reply: WorkerReply) -> ImageEmbedResult {
     }
 }
 
-/// 0.4.4 hotfix2 (user rule: screen reads first, then Whisper): the worker answers one request
-/// at a time, so a transcription sent while a screen read waits runs first and the read (and the
-/// replay's text masks) wait behind it. Transcriptions wait here while a screen read is waiting
-/// or running, at most [`Self::MAX_WAIT`], so speech is still transcribed on a busy screen.
 pub struct ScreenReadsFirst {
     reads: Mutex<usize>,
     cv: Condvar,
@@ -98,7 +92,6 @@ impl ScreenReadsFirst {
         }
     }
 
-    /// Marks a screen read as waiting or running until the guard drops.
     pub fn read(&self) -> ScreenReadGuard<'_> {
         *self.reads.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         ScreenReadGuard { gate: self }
@@ -108,8 +101,6 @@ impl ScreenReadsFirst {
         *self.reads.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Waits until no screen read is waiting or running, `max_wait` passed, or `ct` fired.
-    /// Returns false only when `ct` fired.
     pub fn wait_for_reads(&self, max_wait: Duration, ct: &CancelToken) -> bool {
         let until = Instant::now() + max_wait;
         let mut n = self.reads.lock().unwrap_or_else(|e| e.into_inner());
@@ -143,7 +134,6 @@ impl Drop for ScreenReadGuard<'_> {
     }
 }
 
-/// 0.4.6 P2: counts one call waiting or running in its lane until dropped.
 struct LaneGuard<'a> {
     counter: &'a AtomicUsize,
 }
@@ -154,11 +144,9 @@ impl Drop for LaneGuard<'_> {
     }
 }
 
-/// Typed worker operations on top of [`WorkerSupervisor`]. Starts the worker on demand.
 pub struct WorkerClient {
     supervisor: Arc<WorkerSupervisor>,
     screen_reads: ScreenReadsFirst,
-    /// 0.4.6 P2: calls per [`WorkerLane`] between `call` start and reply.
     lanes_waiting: [AtomicUsize; WorkerLane::COUNT],
 }
 
@@ -171,13 +159,10 @@ impl WorkerClient {
         }
     }
 
-    /// 0.4.6 P2: calls currently waiting or running in `lane`.
     pub fn lane_waiting(&self, lane: WorkerLane) -> usize {
         self.lanes_waiting[lane.index()].load(Ordering::Acquire)
     }
 
-    /// 0.4.6 P2: a keyframe (or fresh capture) request is waiting or running. Backlog work
-    /// (stale embeds, reindex OCR) holds off while this is true.
     pub fn keyframe_waiting(&self) -> bool {
         self.lane_waiting(WorkerLane::Keyframe) > 0
     }
@@ -226,7 +211,6 @@ impl WorkerClient {
         self.embed_image_in(image, mime, nsfw_threshold, WorkerLane::Normal, ct)
     }
 
-    /// 0.4.6 P2: [`Self::embed_image`] in `lane`.
     pub fn embed_image_in(
         &self,
         image: &[u8],
@@ -257,7 +241,6 @@ impl WorkerClient {
         self.embed_bgra_in(bgra, dims, nsfw_threshold, WorkerLane::Normal, ct)
     }
 
-    /// 0.4.6 P2: [`Self::embed_bgra`] in `lane`.
     pub fn embed_bgra_in(
         &self,
         bgra: &[u8],
@@ -281,7 +264,6 @@ impl WorkerClient {
         Ok(image_embed_result(reply))
     }
 
-    /// 0.4.6 X1f: run the explicit-image filter on an encoded image without computing an embedding.
     pub fn nsfw_check(
         &self,
         image: &[u8],
@@ -292,7 +274,6 @@ impl WorkerClient {
         self.nsfw_check_in(image, mime, threshold, WorkerLane::Normal, ct)
     }
 
-    /// 0.4.6 X1f: [`Self::nsfw_check`] in `lane`.
     pub fn nsfw_check_in(
         &self,
         image: &[u8],
@@ -316,7 +297,6 @@ impl WorkerClient {
         })
     }
 
-    /// 0.4.6 X1f: [`Self::nsfw_check`] for decoded BGRA pixels in `lane`.
     pub fn nsfw_check_bgra_in(
         &self,
         bgra: &[u8],
@@ -366,8 +346,6 @@ impl WorkerClient {
         self.embed_text_in(text, kind, lane, ct)
     }
 
-    /// 0.4.6 P2: [`Self::embed_text_labelled`] in `lane` (the scheduler: fresh -> Keyframe,
-    /// stale -> Backlog).
     pub fn embed_text_in(
         &self,
         text: &str,
@@ -486,7 +464,6 @@ impl WorkerClient {
             .ok_or_else(|| WorkerError::Transport("Internal error.".to_string()))
     }
 
-    /// Cancelling a bench aborts the worker without backoff so it does not block subsequent embeds.
     pub fn bench(&self, ct: &CancelToken) -> Result<BenchResult, WorkerError> {
         let conn = self.supervisor.ensure(ct)?;
         let bench_req = WorkerRequest {
@@ -518,9 +495,6 @@ impl WorkerClient {
             .ok_or_else(|| WorkerError::Transport("Internal error.".to_string()))
     }
 
-    /// 0.4.5 `benchThreads`: the worker times CPU embedding at a few thread counts and keeps
-    /// Auto's pick. `None` on a hybrid CPU or when nothing was timed. Cancelling aborts the worker
-    /// as [`Self::bench`] does.
     pub fn bench_threads(&self, ct: &CancelToken) -> Result<Option<CpuThreadsBench>, WorkerError> {
         let conn = self.supervisor.ensure(ct)?;
         let req = WorkerRequest {
@@ -549,7 +523,6 @@ impl WorkerClient {
     }
 }
 
-/// Implements `br_core::QueryEmbedder` by calling `WorkerClient::embed_text(..., "query")`.
 pub struct QueryEmbedderImpl {
     worker: Arc<WorkerClient>,
 }

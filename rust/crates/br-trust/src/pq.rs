@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-//! 0.4.5: ML-DSA-65 (FIPS 204) half of hybrid release and root signatures. A key is kept as its
-//! 32-byte seed (FIPS 204 `KeyGen_internal` input); public keys and signatures travel as base64
-//! of their FIPS 204 encodings. Signing uses the deterministic variant with a fixed context
-//! string, so the same bytes always give the same signature.
+//! 0.4.5: ML-DSA-65 (FIPS 204) half of hybrid release and root signatures.
 
 use ml_dsa::{
     EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, MlDsa65, Signature, VerifyingKey,
@@ -12,25 +9,19 @@ use ml_dsa::{
 
 use crate::{TrustError, base64};
 
-/// FIPS 204 context string of every BetterRecall ML-DSA signature.
 pub const CONTEXT: &[u8] = b"BetterRecall release trust";
-/// Encoded ML-DSA-65 public key length.
 pub const PUBLIC_LEN: usize = 1952;
-/// Encoded ML-DSA-65 signature length.
 pub const SIGNATURE_LEN: usize = 3309;
-/// Seed length.
 pub const SEED_LEN: usize = 32;
 
 fn signing_key(seed: &[u8; SEED_LEN]) -> ExpandedSigningKey<MlDsa65> {
     ExpandedSigningKey::<MlDsa65>::from_seed(&(*seed).into())
 }
 
-/// Base64 ML-DSA-65 public key of `seed`.
 pub fn public_from_seed(seed: &[u8; SEED_LEN]) -> String {
     base64::encode(signing_key(seed).verifying_key().encode().as_slice())
 }
 
-/// Base64 ML-DSA-65 signature of `bytes` with the key of `seed`.
 pub fn sign(bytes: &[u8], seed: &[u8; SEED_LEN]) -> Result<String, TrustError> {
     let sig = signing_key(seed)
         .sign_deterministic(bytes, CONTEXT)
@@ -38,7 +29,6 @@ pub fn sign(bytes: &[u8], seed: &[u8; SEED_LEN]) -> Result<String, TrustError> {
     Ok(base64::encode(sig.encode().as_slice()))
 }
 
-/// Checks that `public_b64` is a well-formed ML-DSA-65 public key.
 pub fn check_public(public_b64: &str) -> Result<(), TrustError> {
     decode_public(public_b64).map(|_| ())
 }
@@ -55,7 +45,6 @@ fn decode_public(public_b64: &str) -> Result<VerifyingKey<MlDsa65>, TrustError> 
     Ok(VerifyingKey::<MlDsa65>::decode(&enc))
 }
 
-/// Verifies a base64 ML-DSA-65 signature over `bytes`.
 pub fn verify(bytes: &[u8], sig_b64: &str, public_b64: &str) -> Result<(), TrustError> {
     let vk = decode_public(public_b64).map_err(|_| TrustError::BadSignature)?;
     let raw = base64::decode(sig_b64).map_err(|_| TrustError::BadSignature)?;

@@ -2,13 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! 0.4.6 A5 (F8): is there an audio device to record from?
-//!
-//! Process loopback starts fine on a PC with every output device disabled and then delivers
-//! nothing, so the active render endpoint count is polled every 5 s with
-//! `IMMDeviceEnumerator::EnumAudioEndpoints` on its own COM MTA thread, never on the status
-//! thread. The thread starts on the first [`render_devices`] call and ends after 30 s without
-//! one. On images where `MMDeviceEnumerator` is not registered the answer is "unavailable",
-//! never a guess.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -26,27 +19,21 @@ use crate::native::tick_count64;
 
 const POLL_MS: u64 = 5_000;
 const IDLE_EXIT_MS: i64 = 30_000;
-/// Raw count value before the first poll.
 pub const NOT_POLLED: i64 = -2;
-/// Raw count value when the endpoint list cannot be read on this PC.
 pub const UNAVAILABLE: i64 = -1;
 
 static COUNT: AtomicI64 = AtomicI64::new(NOT_POLLED);
 static LAST_QUERY: AtomicI64 = AtomicI64::new(0);
 static RUNNING: Mutex<bool> = Mutex::new(false);
 
-/// What the poll thread knows about output devices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderDevices {
-    /// Not polled yet.
     Unknown,
-    /// Device list unavailable (enumerator missing or failing).
     Unavailable,
     Count(u32),
 }
 
 impl RenderDevices {
-    /// Pure: raw atomic value to state.
     pub fn from_raw(raw: i64) -> Self {
         match raw {
             UNAVAILABLE => Self::Unavailable,
@@ -55,7 +42,6 @@ impl RenderDevices {
         }
     }
 
-    /// Spec shape: `Some(n)` when counted, `None` when unknown or unavailable.
     pub fn count(self) -> Option<u32> {
         match self {
             Self::Count(n) => Some(n),
@@ -64,8 +50,6 @@ impl RenderDevices {
     }
 }
 
-/// Active output device count as last polled; starts or keeps alive the poll thread.
-/// Cheap: one atomic read, never enumerates on the caller's thread.
 pub fn render_devices() -> RenderDevices {
     LAST_QUERY.store(tick_count64(), Ordering::Relaxed);
     ensure_thread();
@@ -123,14 +107,12 @@ fn poll_once(enumerator: &mut Option<IMMDeviceEnumerator>) -> i64 {
     }
 }
 
-/// Which audio source a device message is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceSource {
     System,
     Mic,
 }
 
-/// Pure: the one log line due when a "no device" flag changes, `None` while it stays the same.
 pub fn device_log_due(source: DeviceSource, prev: bool, now: bool) -> Option<&'static str> {
     match (source, prev, now) {
         (DeviceSource::Mic, false, true) => {
@@ -145,5 +127,4 @@ pub fn device_log_due(source: DeviceSource, prev: bool, now: bool) -> Option<&'s
     }
 }
 
-/// Info line logged once when the device list cannot be read (no flag is set then).
 pub const DEVICE_LIST_UNAVAILABLE: &str = "system audio: device list unavailable on this PC";

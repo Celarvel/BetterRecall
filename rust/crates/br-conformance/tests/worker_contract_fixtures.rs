@@ -4,8 +4,8 @@
 //! Port of tests/BetterRecall.Worker.Tests/ContractFixtureTests.cs: builds each wire type from
 //! br_contracts with fixed values, serializes it the way the exes do (`to_json_string`) and
 //! compares byte for byte with `tests/fixtures/contracts/<Name>.json` at the repo root.
-//! The MCP tool list is compared as the br-mcp server sends it. `BR_UPDATE_FIXTURES=1` rewrites
-//! the fixtures instead.
+
+
 
 use std::fs;
 
@@ -30,8 +30,8 @@ fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32, ms: i64) -> DateTime<Ut
         + chrono::Duration::milliseconds(ms)
 }
 
-/// The MCP tool list is TOOLS_JSON in br-mcp's server.rs, sent by the server with the whitespace
-/// outside strings removed (`compact_tools_json`); the fixture wraps it as `{"tools":[...]}`.
+
+
 fn mcp_tool_list() -> String {
     let path = repo_root()
         .join("rust")
@@ -50,8 +50,8 @@ fn mcp_tool_list() -> String {
             .find("\"#;")
             .expect("TOOLS_JSON end marker not found in server.rs");
     let raw = &src[start..end];
-    // Since 0.4.3 (no C# server to match byte for byte) the fixture is the contract type's own
-    // form: TOOLS_JSON must parse as br-contracts McpToolList and serialize the way it does.
+    
+    
     let list: br_contracts::McpToolList = serde_json::from_str(&format!(r#"{{"tools":{raw}}}"#))
         .expect("TOOLS_JSON parses as McpToolList");
     br_contracts::to_json_string(&list).expect("serialize McpToolList")
@@ -79,8 +79,8 @@ fn compare(fixtures: &[(&str, String)]) {
     assert!(mismatched.is_empty(), "fixtures differ: {mismatched:?}");
 }
 
-/// Split out of the C# test (it checked this fixture in the same loop) so a stale tool list does
-/// not hide the wire-type checks.
+
+
 #[test]
 fn mcp_tool_list_fixture_matches_tools_json() {
     compare(&[("McpToolList", mcp_tool_list())]);

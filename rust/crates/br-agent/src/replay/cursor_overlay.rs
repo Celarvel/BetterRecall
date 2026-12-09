@@ -18,7 +18,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::native::Rect;
 use crate::replay::canvas_blit::Nv12Mut;
 
-/// Mouse pointer state in desktop (physical) pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CursorState {
     pub visible: bool,
@@ -36,7 +35,6 @@ impl CursorState {
     };
 }
 
-/// Cursor image pre-converted to BT.709 limited-range YUV with straight alpha; `invert` marks XOR pixels.
 #[derive(Debug, Clone)]
 pub struct CursorShape {
     pub width: i32,
@@ -51,7 +49,6 @@ pub struct CursorShape {
 }
 
 impl CursorShape {
-    /// Builds a shape from two BGRA renders of the cursor: over black and over white.
     pub fn from_renders(
         on_black: &[u8],
         on_white: &[u8],
@@ -112,7 +109,6 @@ impl CursorShape {
     }
 }
 
-/// Reads the system pointer through GDI and caches rendered shapes by cursor handle.
 pub struct CursorProbe;
 
 impl CursorProbe {
@@ -254,7 +250,6 @@ fn render_over(h_cursor: HICON, w: i32, h: i32, fill: u8) -> Option<Vec<u8>> {
     }
 }
 
-/// Parameters for [`CursorPainter::draw`].
 #[derive(Debug, Clone, Copy)]
 pub struct CursorDrawParams {
     pub cx: f64,
@@ -264,7 +259,6 @@ pub struct CursorDrawParams {
     pub clip: Rect,
 }
 
-/// Draws the pointer into an NV12 canvas and restores pixels underneath before the next update.
 #[derive(Default)]
 pub struct CursorPainter {
     patch: Rect,
@@ -281,10 +275,6 @@ impl CursorPainter {
         self.has_patch
     }
 
-    /// Restores the canvas under the last drawn pointer.
-    ///
-    /// # Safety
-    /// `nv12` must point to a valid NV12 buffer matching the previous `draw` call.
     pub unsafe fn restore(&mut self, nv12: Nv12Mut) {
         if !self.has_patch {
             return;
@@ -295,10 +285,6 @@ impl CursorPainter {
         self.has_patch = false;
     }
 
-    /// Draws `s` scaled by `(sx, sy)` with its hotspot at canvas point `(cx, cy)`, clipped to `clip`.
-    ///
-    /// # Safety
-    /// `nv12` must point to a valid NV12 buffer covering `params.clip`.
     pub unsafe fn draw(&mut self, nv12: Nv12Mut, s: &CursorShape, params: CursorDrawParams) {
         let CursorDrawParams {
             cx,

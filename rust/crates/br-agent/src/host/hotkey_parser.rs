@@ -3,7 +3,6 @@
 
 //! Hotkey parser and canonical formatter (`HotkeyParser.cs`).
 
-/// A parsed hotkey: `RegisterHotKey` modifiers (`MOD_*`) and a virtual-key code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hotkey {
     pub modifiers: u32,
@@ -20,13 +19,11 @@ impl Hotkey {
 pub struct HotkeyParser;
 
 impl HotkeyParser {
-    /// Returns `None` when empty, has no key, repeats a part, or names an unknown key.
     pub fn parse(text: Option<&str>) -> Option<Hotkey> {
         let raw = text?.trim();
         if raw.is_empty() {
             return None;
         }
-        // "Ctrl++" style: a trailing '+' after a separator is the Plus key.
         let mut parts: Vec<&str> = Vec::new();
         let bytes = raw.as_bytes();
         let mut start = 0usize;

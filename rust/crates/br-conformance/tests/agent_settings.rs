@@ -12,7 +12,6 @@ fn settings_get_locked_guards_and_reset_when_valid() {
     h.start_and_connect_ui("ui", None);
     let ui = h.ui();
 
-    // was: Settings_get_returns_full_configuration_shape
     let s: Settings = ui.request("ui", "settings get").expect_ok("settings get");
     assert!(!s.capture.enabled);
     assert!(!s.keyframes.enabled);
@@ -23,7 +22,6 @@ fn settings_get_locked_guards_and_reset_when_valid() {
     assert!(!s.ipc.enabled);
     assert!(!s.mcp.enabled);
 
-    // was: Settings_set_guards_protected_groups_while_locked
     let guarded = ui.request("ui", r#"settings set {"retention":{"days":45}}"#);
     assert!(!guarded.ok);
     assert_eq!(guarded.error.as_deref(), Some("Store is locked."));
@@ -33,7 +31,6 @@ fn settings_get_locked_guards_and_reset_when_valid() {
         .expect_ok("settings set ui.theme");
     assert_eq!(themed.ui.theme, "dark");
 
-    // was: Settings_reset_reports_nothing_to_reset_when_file_is_valid
     let locked = ui.request("ui", "settings reset");
     assert!(!locked.ok);
     assert_eq!(locked.error.as_deref(), Some("Store is locked."));
@@ -86,7 +83,6 @@ fn settings_set_rejects_out_of_range_unknown_keys_and_bad_json() {
         r.error
     };
 
-    // was: Settings_set_rejects_out_of_range_values
     assert_eq!(
         err(r#"settings set {"retention":{"days":0}}"#).as_deref(),
         Some("Invalid retention.days.")
@@ -105,7 +101,6 @@ fn settings_set_rejects_out_of_range_unknown_keys_and_bad_json() {
     assert_eq!(current.capture.interval_ms, 2000);
     assert_eq!(current.ipc.pipe_name, "BetterRecall");
 
-    // was: Settings_set_rejects_unknown_keys_sections_and_bad_json
     assert_eq!(
         err(r#"settings set {"retention":{"noSuchKey":1}}"#).as_deref(),
         Some("Invalid retention.noSuchKey.")

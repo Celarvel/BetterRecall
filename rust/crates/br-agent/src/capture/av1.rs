@@ -3,7 +3,6 @@
 
 //! AV1 OBU helpers and `av1C` builder (`Replay\Bitstream.cs`, AV1-ISOBMFF section 2.3).
 
-/// MSB-first bit reader for codec headers.
 pub struct BitReader<'a> {
     data: &'a [u8],
     bit: usize,
@@ -42,7 +41,6 @@ impl<'a> BitReader<'a> {
         Ok(())
     }
 
-    /// Exp-Golomb `ue(v)` (H.264/HEVC).
     pub fn ue(&mut self) -> Result<u32, String> {
         let mut zeros = 0usize;
         while self.read(1)? == 0 {
@@ -74,7 +72,6 @@ impl<'a> BitReader<'a> {
     }
 }
 
-/// One AV1 Open Bitstream Unit slice within a temporal unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Obu {
     pub obu_type: u8,
@@ -84,7 +81,6 @@ pub struct Obu {
     pub payload_length: usize,
 }
 
-/// Parsed AV1 sequence header fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeqInfo {
     pub profile: i32,
@@ -100,7 +96,6 @@ pub struct SeqInfo {
     pub max_height: i32,
 }
 
-/// AV1 OBU parser and `av1C` builder (`Replay.Av1`).
 pub struct Av1;
 
 impl Av1 {
@@ -156,7 +151,6 @@ impl Av1 {
         Ok(list)
     }
 
-    /// Copies the temporal unit without temporal delimiter and padding OBUs (MP4 sample format).
     pub fn strip_for_mp4(src: &[u8], dst: &mut [u8]) -> Result<usize, String> {
         let mut w = 0usize;
         for o in Self::split(src)? {
@@ -169,7 +163,6 @@ impl Av1 {
         Ok(w)
     }
 
-    /// Finds the sequence header OBU (with header bytes) in a temporal unit.
     pub fn find_sequence_header(tu: &[u8]) -> Result<Option<Vec<u8>>, String> {
         for o in Self::split(tu)? {
             if o.obu_type == Self::OBU_SEQUENCE_HEADER {
@@ -236,9 +229,9 @@ impl Av1 {
             r.read(4)?;
             r.read(3)?;
         }
-        r.read(3)?; // 128x128 sb, filter intra, intra edge
+        r.read(3)?;
         if !reduced {
-            r.read(4)?; // interintra, masked, warped, dual filter
+            r.read(4)?;
             let order_hint = r.flag()?;
             if order_hint {
                 r.read(2)?;
@@ -251,7 +244,7 @@ impl Av1 {
                 r.read(3)?;
             }
         }
-        r.read(3)?; // superres, cdef, restoration
+        r.read(3)?;
         let high = r.flag()?;
         let twelve = profile == 2 && high && r.flag()?;
         let mono = profile != 1 && r.flag()?;
@@ -268,7 +261,7 @@ impl Av1 {
             sx = 0;
             sy = 0;
         } else {
-            r.read(1)?; // color_range
+            r.read(1)?;
             if profile == 0 {
                 sx = 1;
                 sy = 1;
@@ -304,7 +297,7 @@ impl Av1 {
     pub fn build_av1c(seq_header_obu: &[u8]) -> Result<Vec<u8>, String> {
         let s = Self::parse_sequence_header(seq_header_obu)?;
         let mut c = Vec::with_capacity(4 + seq_header_obu.len());
-        c.push(0x81); // marker 1, version 1
+        c.push(0x81);
         c.push(((s.profile << 5) | (s.level & 0x1F)) as u8);
         c.push(
             ((s.tier << 7)
@@ -315,7 +308,7 @@ impl Av1 {
                 | (s.sub_y << 2)
                 | (s.chroma_sample_position & 3)) as u8,
         );
-        c.push(0); // no initial_presentation_delay
+        c.push(0);
         c.extend_from_slice(seq_header_obu);
         Ok(c)
     }

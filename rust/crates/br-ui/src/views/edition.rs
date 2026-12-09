@@ -11,14 +11,12 @@ use br_contracts::edition::{Availability, Edition, Feature, availability};
 use crate::i18n::{tr, trf};
 use crate::mock::Settings;
 
-/// `--mock-build <n>`: pretend to run on that Windows build (screenshots of the red banners).
 static BUILD_OVERRIDE: AtomicU32 = AtomicU32::new(0);
 
 pub fn set_build_override(build: u32) {
     BUILD_OVERRIDE.store(build, Ordering::Relaxed);
 }
 
-/// The Windows build the floors are checked against (0 = unknown, passes every floor).
 pub fn build() -> u32 {
     match BUILD_OVERRIDE.load(Ordering::Relaxed) {
         0 => br_core::win32::windows_build(),
@@ -38,7 +36,6 @@ pub fn is_on(f: Feature, s: &Settings) -> bool {
     feature(f, s).is_on()
 }
 
-/// The feature a setting belongs to, for settings the edition or OS can turn off.
 pub fn key_feature(key: &str) -> Option<Feature> {
     Some(match key {
         k if k.starts_with("replay.") => Feature::InstantReplay,
@@ -53,7 +50,6 @@ pub fn key_feature(key: &str) -> Option<Feature> {
     })
 }
 
-/// The feature a whole Settings group belongs to (banner at the top of the group).
 pub fn group_feature(group: &str) -> Option<Feature> {
     match group {
         "replay" => Some(Feature::InstantReplay),
@@ -64,20 +60,16 @@ pub fn group_feature(group: &str) -> Option<Feature> {
     }
 }
 
-/// Why a setting is greyed, or `None` when the edition and OS allow it.
 pub fn key_reason(key: &str, s: &Settings) -> Option<String> {
     key_feature(key).and_then(|f| reason_text(feature(f, s)))
 }
 
-/// 0.4.6 A4 (F7): greys an audio switch that is off while the speech models are missing. A switch
-/// that is on stays enabled so it can be turned off.
 pub fn audio_models_reason(key: &str, s: &Settings, models_missing: bool) -> Option<String> {
     let audio_key = key == "audio.system" || key == "audio.mic";
     (audio_key && models_missing && !s.get_bool(key).unwrap_or(false))
         .then(|| tr("Needs the speech models").to_string())
 }
 
-/// `Availability::reason` with the Lite text translated (the OS-floor text comes from br-contracts).
 fn reason_text(a: Availability) -> Option<String> {
     match a {
         Availability::NotInLite => Some(tr("Not in BetterRecall Lite").to_string()),
@@ -85,7 +77,6 @@ fn reason_text(a: Availability) -> Option<String> {
     }
 }
 
-/// Banner text for a group the edition or OS turns off: (red?, title, message).
 pub fn group_banner(group: &str, s: &Settings) -> Option<(bool, String, String)> {
     let f = group_feature(group)?;
     match feature(f, s) {

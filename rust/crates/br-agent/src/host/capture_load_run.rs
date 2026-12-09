@@ -78,7 +78,6 @@ pub struct LoadRunReport {
     pub screens_without_text: i64,
 }
 
-/// Parses `--selftest-capture-load [minutes] [flags]`. Pure.
 pub fn parse_load_run_args(args: &[String]) -> Result<LoadRunArgs, String> {
     let mut minutes = 30.0f64;
     let mut i = 1usize;
@@ -138,7 +137,6 @@ pub fn parse_load_run_args(args: &[String]) -> Result<LoadRunArgs, String> {
     Ok(out)
 }
 
-/// Evaluates the P8 pass criteria on `r`. Pure.
 pub fn load_run_verdict(r: &LoadRunReport) -> Result<(), String> {
     let mut errs = Vec::new();
     if r.unchecked != 0 {

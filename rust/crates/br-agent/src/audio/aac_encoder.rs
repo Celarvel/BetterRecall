@@ -38,8 +38,6 @@ struct AacInner {
 
 unsafe impl Send for AacInner {}
 
-/// AAC-LC encoder (Media Foundation software MFT, synchronous) from 48 kHz stereo 16-bit PCM
-/// into a [`PacketRing`].
 pub struct AacEncoder {
     inner: Mutex<AacInner>,
 }
@@ -49,7 +47,6 @@ impl AacEncoder {
     pub const CHANNELS: i32 = 2;
     const AAC_FRAME: i64 = 1024;
 
-    /// `AudioSpecificConfig` for AAC-LC 48 kHz stereo.
     pub const AUDIO_SPECIFIC_CONFIG: [u8; 2] = [0x11, 0x90];
 
     pub fn new(ring: Arc<PacketRing>) -> Result<Self, String> {
@@ -167,7 +164,6 @@ impl AacEncoder {
             .runs()
     }
 
-    /// Feeds interleaved 16-bit stereo PCM at 48 kHz with QPC timestamp in 100 ns units.
     pub fn push(&self, pcm: &[u8], qpc: i64, silent: bool) {
         if pcm.is_empty() {
             return;

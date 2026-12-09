@@ -2,16 +2,9 @@
 // Copyright (c) BetterRecall contributors
 
 //! Theoretical FP32 TFLOPS (shaders x 2 x boost clock, vendor reference specs) for discrete GPUs,
-//! matched on the DXGI adapter name. Laptop parts use their typical boost clock, which varies with
-//! the maker's power limit; stage 2's measured run corrects that. Names not listed return `None`.
-//!
-//! Matching: the name is lowercased, `(R)`/`(TM)` and punctuation are dropped, and the longest key
-//! whose words appear in a row wins, so `RTX 3050 Ti Laptop GPU` picks `rtx 3050 ti laptop` over
-//! `rtx 3050 ti` and `rtx 3050`.
+//! matched on the DXGI adapter name.
 
-/// `(key, TFLOPS)`. Keys are lowercase words separated by single spaces.
 const TABLE: &[(&str, f64)] = &[
-    // NVIDIA Maxwell
     ("gtx 750", 1.04),
     ("gtx 750 ti", 1.39),
     ("gtx 950", 1.83),
@@ -20,7 +13,6 @@ const TABLE: &[(&str, f64)] = &[
     ("gtx 980", 4.98),
     ("gtx 980 ti", 6.06),
     ("gtx titan x", 6.69),
-    // NVIDIA Pascal
     ("gt 1030", 1.13),
     ("gtx 1050", 1.86),
     ("gtx 1050 ti", 2.14),
@@ -34,7 +26,6 @@ const TABLE: &[(&str, f64)] = &[
     ("mx250", 1.21),
     ("mx330", 1.25),
     ("mx350", 1.25),
-    // NVIDIA Turing GTX 16
     ("gtx 1630", 1.81),
     ("gtx 1650", 2.98),
     ("gtx 1650 super", 4.42),
@@ -43,7 +34,6 @@ const TABLE: &[(&str, f64)] = &[
     ("gtx 1660 super", 5.03),
     ("gtx 1660 ti", 5.44),
     ("mx450", 1.69),
-    // NVIDIA Turing RTX 20
     ("rtx 2060", 6.45),
     ("rtx 2060 super", 7.18),
     ("rtx 2070", 7.46),
@@ -55,7 +45,6 @@ const TABLE: &[(&str, f64)] = &[
     ("rtx 2060 laptop", 4.61),
     ("rtx 2070 laptop", 6.64),
     ("rtx 2080 laptop", 9.0),
-    // NVIDIA Ampere
     ("mx550", 2.70),
     ("mx570", 3.10),
     ("rtx 2050", 5.0),
@@ -76,7 +65,6 @@ const TABLE: &[(&str, f64)] = &[
     ("rtx 3080 ti laptop", 23.6),
     ("rtx 3090", 35.58),
     ("rtx 3090 ti", 40.0),
-    // NVIDIA Ada
     ("rtx 4060", 15.11),
     ("rtx 4060 ti", 22.06),
     ("rtx 4070", 29.15),
@@ -91,7 +79,6 @@ const TABLE: &[(&str, f64)] = &[
     ("rtx 4070 laptop", 15.62),
     ("rtx 4080 laptop", 33.85),
     ("rtx 4090 laptop", 32.98),
-    // NVIDIA Blackwell
     ("rtx 5050", 13.2),
     ("rtx 5060", 19.18),
     ("rtx 5060 ti", 23.70),
@@ -105,7 +92,6 @@ const TABLE: &[(&str, f64)] = &[
     ("rtx 5070 ti laptop", 22.0),
     ("rtx 5080 laptop", 29.0),
     ("rtx 5090 laptop", 32.0),
-    // NVIDIA workstation
     ("t400", 1.09),
     ("t600", 1.71),
     ("t1000", 2.50),
@@ -114,7 +100,6 @@ const TABLE: &[(&str, f64)] = &[
     ("rtx a4000", 19.17),
     ("rtx a5000", 27.77),
     ("rtx a6000", 38.71),
-    // AMD Polaris / Vega
     ("rx 460", 2.15),
     ("rx 470", 4.94),
     ("rx 480", 5.83),
@@ -126,7 +111,6 @@ const TABLE: &[(&str, f64)] = &[
     ("rx vega 56", 10.54),
     ("rx vega 64", 12.66),
     ("radeon vii", 13.44),
-    // AMD RDNA 1
     ("rx 5300", 4.2),
     ("rx 5500 xt", 5.20),
     ("rx 5500m", 4.67),
@@ -135,7 +119,6 @@ const TABLE: &[(&str, f64)] = &[
     ("rx 5700", 7.95),
     ("rx 5700 xt", 9.75),
     ("rx 5700m", 7.90),
-    // AMD RDNA 2
     ("rx 6400", 3.57),
     ("rx 6500 xt", 5.77),
     ("rx 6500m", 4.84),
@@ -152,7 +135,6 @@ const TABLE: &[(&str, f64)] = &[
     ("rx 6800m", 11.84),
     ("rx 6900 xt", 23.04),
     ("rx 6950 xt", 23.65),
-    // AMD RDNA 3 (dual-issue counted, as AMD rates it)
     ("rx 7600", 21.75),
     ("rx 7600 xt", 22.57),
     ("rx 7600s", 17.9),
@@ -162,11 +144,9 @@ const TABLE: &[(&str, f64)] = &[
     ("rx 7900 gre", 45.98),
     ("rx 7900 xt", 51.48),
     ("rx 7900 xtx", 61.39),
-    // AMD RDNA 4
     ("rx 9060 xt", 25.6),
     ("rx 9070", 36.1),
     ("rx 9070 xt", 48.7),
-    // Intel Arc discrete
     ("arc a310", 3.07),
     ("arc a380", 4.20),
     ("arc a580", 12.29),
@@ -181,10 +161,8 @@ const TABLE: &[(&str, f64)] = &[
     ("arc b580", 13.67),
 ];
 
-/// Cards sold under one DXGI name with less memory and fewer shaders: `(key, most GB, TFLOPS)`.
 const VRAM_VARIANTS: &[(&str, u64, f64)] = &[("rtx 3050", 6, 6.77), ("gtx 1060", 3, 3.94)];
 
-/// [`theoretical_tflops`], with the smaller variant picked when the card has at most its memory.
 pub fn theoretical_tflops_with_vram(name: &str, dedicated_vram: u64) -> Option<f64> {
     let (key, t) = best_match(name)?;
     let gb = dedicated_vram as f64 / (1024.0 * 1024.0 * 1024.0);
@@ -196,7 +174,6 @@ pub fn theoretical_tflops_with_vram(name: &str, dedicated_vram: u64) -> Option<f
     )
 }
 
-/// Lowercase words of a DXGI name, without `(R)`/`(TM)`/punctuation.
 fn words(name: &str) -> Vec<String> {
     let lower = name
         .to_lowercase()
@@ -217,7 +194,6 @@ fn contains_run(hay: &[String], key: &[&str]) -> bool {
             .any(|w| w.iter().zip(key).all(|(a, b)| a == b))
 }
 
-/// Theoretical FP32 TFLOPS of the GPU named `name`, or `None` when it is not in the table.
 pub fn theoretical_tflops(name: &str) -> Option<f64> {
     best_match(name).map(|(_, t)| t)
 }
@@ -234,8 +210,6 @@ fn best_match(name: &str) -> Option<(&'static str, f64)> {
         .map(|(_, key, t)| (key, t))
 }
 
-/// Names of integrated GPUs: Intel UHD/HD/Iris and Arc iGPUs (`Arc Graphics`, `Arc 140V`), AMD
-/// `Radeon Graphics`, `Radeon Vega 8` and `Radeon 780M`-style APUs, Qualcomm Adreno.
 pub fn is_integrated_name(name: &str) -> bool {
     let w = words(name);
     let has = |s: &str| w.iter().any(|x| x == s);
@@ -248,7 +222,6 @@ pub fn is_integrated_name(name: &str) -> bool {
     }
     if has("arc") {
         let next = after("arc").map(String::as_str).unwrap_or("");
-        // Discrete Arc names start with a letter series (A770, B580); iGPUs are `Arc Graphics` or `Arc 140V`.
         return next == "graphics" || next.starts_with(|c: char| c.is_ascii_digit());
     }
     if has("radeon") && !has("rx") && !has("pro") && !has("vii") {
@@ -301,7 +274,6 @@ mod tests {
         assert_eq!(theoretical_tflops_with_vram(n, 6_293_553_152), Some(6.77));
         assert_eq!(theoretical_tflops_with_vram(n, 8 * GB), Some(9.10));
         assert_eq!(theoretical_tflops_with_vram(n, 0), Some(9.10));
-        // The laptop part is its own key, so memory does not change it.
         assert_eq!(
             theoretical_tflops_with_vram("NVIDIA GeForce RTX 3050 Laptop GPU", 4 * GB),
             Some(5.50)
@@ -320,7 +292,6 @@ mod tests {
     fn unknown_names_are_none() {
         assert_eq!(theoretical_tflops("Contoso Compute 9000"), None);
         assert_eq!(theoretical_tflops(""), None);
-        // A number alone must not match a longer model number.
         assert_eq!(theoretical_tflops("NVIDIA GeForce GTX 10500"), None);
     }
 

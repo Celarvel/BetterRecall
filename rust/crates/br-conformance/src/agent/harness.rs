@@ -19,7 +19,6 @@ use super::pipe::PipeClient;
 use super::process;
 use super::ui_driver::{CREATE_NO_WINDOW, UiDriverClient};
 
-/// A started agent. Clones share the process.
 #[derive(Clone)]
 pub struct Agent {
     pid: u32,
@@ -39,7 +38,6 @@ impl Agent {
         self.child.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Exit code once exited.
     pub fn exit_code(&self) -> Option<i32> {
         self.lock().try_wait().ok().flatten().map(|s| s.code().unwrap_or(-1))
     }
@@ -48,7 +46,6 @@ impl Agent {
         self.exit_code().is_some()
     }
 
-    /// Waits up to `timeout`; the exit code, or `None` when still running.
     pub fn wait_for_exit(&self, timeout: Duration) -> Option<i32> {
         let deadline = Instant::now() + timeout;
         loop {
@@ -69,8 +66,6 @@ impl Agent {
     }
 }
 
-/// Tests that start agents run one at a time per test binary (the C# suite ran them in one xunit
-/// collection): parallel agents with workers make the timeouts flaky.
 fn serial() -> MutexGuard<'static, ()> {
     static SERIAL: OnceLock<Mutex<()>> = OnceLock::new();
     SERIAL
@@ -111,7 +106,6 @@ impl AgentHarness {
         self.install
     }
 
-    /// A second data folder, deleted with the harness.
     pub fn new_extra_home(&self, configure: impl FnOnce(&mut Settings)) -> PathBuf {
         let extra = new_dir("home");
         self.extra_homes
@@ -122,8 +116,6 @@ impl AgentHarness {
         extra
     }
 
-    /// Quiet test settings: no capture, audio, OCR, hotkeys or AI; fake inference; passphrase key
-    /// protection with password unlock.
     pub fn write_settings(home: &Path, configure: impl FnOnce(&mut Settings)) {
         let mut s = Settings::default();
         s.capture.consented = false;
@@ -172,7 +164,6 @@ impl AgentHarness {
         home.unwrap_or(&self.home)
     }
 
-    /// Starts `BetterRecall.Agent.exe --no-autostart` on `home` (default: the harness home).
     pub fn start_agent(&self, home: Option<&Path>, extra_args: &[&str]) -> Agent {
         use std::os::windows::process::CommandExt;
         let home = self.home_or(home).to_path_buf();
@@ -198,7 +189,6 @@ impl AgentHarness {
         agent
     }
 
-    /// Starts an agent and connects the UI driver as `conn`; returns the agent and the pipe's server pid.
     pub fn start_and_connect_ui(&self, conn: &str, home: Option<&Path>) -> (Agent, i32) {
         let home = self.home_or(home).to_path_buf();
         let agent = self.start_agent(Some(&home), &[]);
@@ -294,7 +284,6 @@ impl AgentHarness {
         }
     }
 
-    /// Runs `betterrecall.exe` on the harness home: `(exit code, stdout, stderr)`.
     pub fn run_cli(&self, args: &[&str]) -> (i32, String, String) {
         use std::os::windows::process::CommandExt;
         let child = Command::new(self.install.cli_exe())
@@ -334,7 +323,6 @@ impl AgentHarness {
         process::signal_quit_event(self.home_or(home))
     }
 
-    /// Quit event, then kill after 10 s; children (worker) are waited for or killed too.
     pub fn quit_agent(&self, agent: &Agent, home: Option<&Path>) {
         let home = self.home_or(home);
         let children = process::descendant_pids(agent.id());
@@ -358,7 +346,6 @@ impl AgentHarness {
 
 impl Drop for AgentHarness {
     fn drop(&mut self) {
-        // Close the driver first so the agents see their UI clients go.
         drop(self.ui.take());
         let agents = std::mem::take(&mut *self.agents.lock().unwrap_or_else(|e| e.into_inner()));
         for (agent, home) in agents.into_iter().rev() {

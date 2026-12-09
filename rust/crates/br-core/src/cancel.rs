@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// A registration guard that removes its callback when dropped.
 pub struct CancelReg {
     inner: Option<Arc<CancelInner>>,
     id: u64,
@@ -22,7 +21,6 @@ impl Drop for CancelReg {
     }
 }
 
-/// Generic listener guard that unsubscribes on drop.
 pub struct ListenerGuard {
     on_drop: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -61,7 +59,6 @@ struct CancelInner {
 
 static NEXT_CB_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Producer side of a cooperative cancellation token.
 pub struct CancelSource {
     inner: Arc<CancelInner>,
     _links: Vec<CancelReg>,
@@ -96,7 +93,6 @@ impl Drop for ThreadCounterGuard {
 
 impl Drop for CancelSource {
     fn drop(&mut self) {
-        // E3: wake timer thread on drop so it does not outlive this source
         if let Some(wake) = self.timer_wake.take() {
             cancel_inner(&wake);
         }
@@ -124,14 +120,12 @@ impl CancelSource {
         }
     }
 
-    /// Creates a source that is already cancelled.
     pub fn cancelled() -> Self {
         let s = Self::new();
         s.cancel();
         s
     }
 
-    /// Creates a child source that cancels whenever `parent` cancels.
     pub fn linked(parent: &CancelToken) -> Self {
         let mut source = Self::new();
         let inner = source.inner.clone();
@@ -140,7 +134,6 @@ impl CancelSource {
         source
     }
 
-    /// Creates a child source that cancels whenever either `a` or `b` cancels.
     pub fn linked2(a: &CancelToken, b: &CancelToken) -> Self {
         let mut source = Self::new();
         let inner_a = source.inner.clone();
@@ -152,7 +145,6 @@ impl CancelSource {
         source
     }
 
-    /// Creates a child source that cancels when `parent` cancels or after `timeout` elapses.
     pub fn with_timeout(parent: &CancelToken, timeout: Duration) -> Self {
         let mut child = Self::linked(parent);
         let tok = child.token();
@@ -166,7 +158,6 @@ impl CancelSource {
         });
         child.timer_wake = Some(wake.clone());
         let wake_tok = CancelToken { inner: wake };
-        // Wake the timer thread if the child itself cancels before timeout
         let wake_reg = tok.on_cancel({
             let wake = child.timer_wake.clone().unwrap();
             move || cancel_inner(&wake)
@@ -214,7 +205,6 @@ fn cancel_inner(inner: &CancelInner) {
     }
 }
 
-/// Cloneable consumer handle for cooperative cancellation.
 #[derive(Clone)]
 pub struct CancelToken {
     inner: Arc<CancelInner>,
@@ -227,12 +217,10 @@ impl Default for CancelToken {
 }
 
 impl CancelToken {
-    /// A token that is never cancelled.
     pub fn none() -> Self {
         CancelSource::new().token()
     }
 
-    /// A token that is already cancelled.
     pub fn cancelled() -> Self {
         CancelSource::cancelled().token()
     }
@@ -241,8 +229,6 @@ impl CancelToken {
         self.inner.cancelled.load(Ordering::Acquire)
     }
 
-    /// Registers a callback invoked immediately if already cancelled, or upon cancellation.
-    /// Dropping the returned [`CancelReg`] unregisters the callback.
     pub fn on_cancel(&self, f: impl FnOnce() + Send + 'static) -> CancelReg {
         if self.is_cancelled() {
             f();
@@ -262,7 +248,6 @@ impl CancelToken {
         }
     }
 
-    /// Blocks until cancelled or `timeout` elapses. Returns `true` if cancelled.
     pub fn wait_timeout(&self, timeout: Duration) -> bool {
         if self.is_cancelled() {
             return true;

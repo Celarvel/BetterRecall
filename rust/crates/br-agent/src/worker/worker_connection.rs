@@ -16,9 +16,7 @@ use zeroize::Zeroize;
 
 use crate::native::{liveness_now_ms, tick_count64};
 
-/// The reader and writer threads of one connection.
 type ReaderWriterThreads = (Option<JoinHandle<()>>, Option<JoinHandle<()>>);
-/// One frame read off the pipe: JSON header bytes and binary body bytes.
 type HeaderAndBody = (Vec<u8>, Vec<u8>);
 
 pub const STOPPED_MESSAGE: &str = "Worker stopped by the agent.";
@@ -34,18 +32,14 @@ pub struct WorkerReply {
 
 #[derive(Debug, Error, Clone)]
 pub enum WorkerError {
-    /// The worker answered this request with an error (`WorkerReplyException`).
     #[error("{0}")]
     Reply(String),
-    /// Transport / lifecycle error (`WorkerException`).
     #[error("{0}")]
     Transport(String),
-    /// Caller's `CancelToken` fired.
     #[error("Operation cancelled.")]
     Cancelled,
 }
 
-/// Reply prefix of a request for a model the worker still loads after hello (0.4.4).
 pub const MODEL_LOADING: &str = "Model loading";
 
 impl WorkerError {
@@ -57,8 +51,6 @@ impl WorkerError {
         matches!(self, Self::Reply(msg) if msg.starts_with("Model not installed"))
     }
 
-    /// 0.4.4: the worker answered hello and still loads this model in the background. Not a
-    /// failure: ask again later.
     pub fn model_loading(&self) -> bool {
         matches!(self, Self::Reply(msg) if msg.starts_with(MODEL_LOADING))
     }
@@ -71,18 +63,12 @@ impl WorkerError {
     }
 }
 
-/// Duplex byte stream backing a [`WorkerConnection`]. Implemented by [`PipeWorkerStream`]
-/// and by in-memory test streams.
 pub trait WorkerStream: Send + Sync + 'static {
-    /// Reads up to `buf.len()` bytes. Returns `Ok(0)` on clean EOF.
     fn read(&self, buf: &mut [u8], ct: &CancelToken) -> io::Result<usize>;
-    /// Writes all bytes in `buf` (uninterruptible by caller cancellation once started).
     fn write_all(&self, buf: &[u8]) -> io::Result<()>;
-    /// Closes the stream and aborts any in-flight reads/writes.
     fn close(&self);
 }
 
-/// [`WorkerStream`] over `br_core::PipeStream` (overlapped Win32 named pipe).
 pub struct PipeWorkerStream {
     pipe: PipeStream,
 }
@@ -111,19 +97,12 @@ impl WorkerStream for PipeWorkerStream {
     }
 }
 
-/// 0.4.6 P2: priority lane of a worker request. The write gate grants waiters in this order
-/// (lower first), with fairness caps (see [`WriteGate`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WorkerLane {
-    /// Search query text embeds (the old `urgent`).
     Query = 0,
-    /// Keyframe OCR and embeds of fresh (pending) captures.
     Keyframe = 1,
-    /// Replay sample OCR and mask-only reads.
     Sample = 2,
-    /// Transcribe, bench, NSFW gate, describe redactor OCR.
     Normal = 3,
-    /// Embeds of stale jobs, reindex OCR. Runs only when nothing else waits.
     Backlog = 4,
 }
 
@@ -145,11 +124,8 @@ impl WorkerLane {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteGateState {
     pub held: bool,
-    /// Waiters in the Query lane.
     pub urgent: usize,
-    /// Waiters in every other lane.
     pub normal: usize,
-    /// 0.4.6 P2: waiters per lane, indexed by [`WorkerLane::index`].
     pub waiting: [usize; WorkerLane::COUNT],
 }
 
@@ -214,7 +190,6 @@ struct WriteJob {
     done: Arc<WriteDone>,
 }
 
-// A3: zeroize the payload Vec when the job is dropped (written, failed or disposed).
 impl Drop for WriteJob {
     fn drop(&mut self) {
         self.payload.zeroize();
@@ -259,10 +234,6 @@ impl WriteDone {
     }
 }
 
-/// Priority write lock (`WriteGate`, 0.4.6 P2): waiters leave in [`WorkerLane`] order. Fairness:
-/// at most [`Self::MAX_URGENT_RUN`] Query grants in a row while another lane waits, and at most
-/// [`Self::MAX_ABOVE_NORMAL_RUN`] Keyframe/Sample grants in a row while a Normal waiter exists.
-/// Backlog has no cap: it runs only when nothing else waits.
 struct WriteGate {
     state: Mutex<WriteGateInner>,
     next_waiter_id: AtomicUsize,
@@ -345,7 +316,6 @@ impl GateWaiter {
 
 impl WriteGate {
     pub const MAX_URGENT_RUN: usize = 8;
-    /// 0.4.6 P2: Keyframe/Sample grants in a row before a waiting Normal request gets a turn.
     pub const MAX_ABOVE_NORMAL_RUN: usize = 4;
 
     fn new() -> Self {
@@ -413,12 +383,10 @@ impl WriteGate {
                     q.remove(pos);
                     return Err(WorkerError::Cancelled);
                 }
-                // Already granted or failed concurrently; re-check outcome.
                 drop(s);
                 let mut g2 = waiter.outcome.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(res) = g2.take() {
                     if res.is_ok() {
-                        // Granted right as we cancelled: release gate and report cancelled.
                         drop(g2);
                         self.exit();
                         return Err(WorkerError::Cancelled);
@@ -432,10 +400,6 @@ impl WriteGate {
     }
 
     fn exit(&self) {
-        // S2-1: resolve the next waiter while still holding `state`. A waiter that cancels takes
-        // `state` before it reads its outcome, so it either finds itself still queued or sees the
-        // grant; resolving after the unlock let it miss both and leave `held` set forever.
-        // Lock order is state -> outcome; `enter` never holds outcome while locking state.
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let next = s.pick();
         if next.is_none() {
@@ -456,7 +420,6 @@ impl WriteGate {
         for q in s.lanes.iter_mut() {
             all.extend(q.drain(..));
         }
-        // S2-1: resolve under `state`, as in `exit`.
         for w in all {
             w.resolve(Err(WorkerError::Transport(NOT_SENT_MESSAGE.to_string())));
         }
@@ -538,8 +501,6 @@ impl ConnInner {
             p.drain().collect()
         };
         let pending_at_close = drained.len();
-        // The close callback records the failure and its restart backoff. Run it before any
-        // waiting caller wakes, so a caller that retries at once sees the backoff (sweep 6 F1).
         let cb = self
             .closed_cb
             .lock()
@@ -563,7 +524,6 @@ impl ConnInner {
         }
     }
 
-    /// A3: close the writer queue and fail every queued job so callers never hang in `done.wait`.
     fn drain_writer_queue(&self) {
         let by_agent = self.by_agent();
         let drained = {
@@ -623,7 +583,6 @@ impl ConnInner {
 
 pub type ClockFn = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-/// Client side of the worker binary frame protocol over any duplex [`WorkerStream`].
 pub struct WorkerConnection {
     inner: Arc<ConnInner>,
     threads: Mutex<ReaderWriterThreads>,
@@ -651,8 +610,6 @@ impl WorkerConnection {
         })
     }
 
-    /// Test seam (A3): builds a connection without spawning the writer thread so a queued
-    /// `WriteJob` stays in `writer_queue` until `dispose()`.
     #[doc(hidden)]
     pub fn new_without_writer_for_test(
         stream: Arc<dyn WorkerStream>,
@@ -743,8 +700,6 @@ impl WorkerConnection {
         self.inner.write_gate.state()
     }
 
-    /// The oldest request the worker owes a reply (waiting or abandoned) and how long
-    /// the worker has owed it: `min(now - ticks, no_reply_ms)`.
     pub fn oldest(&self) -> Option<(String, i64)> {
         let mut best: Option<StartedOp> = None;
         {
@@ -772,7 +727,6 @@ impl WorkerConnection {
         Some((o.op, since_start.min(self.no_reply_ms())))
     }
 
-    /// `urgent` maps to [`WorkerLane::Query`], else [`WorkerLane::Normal`]; see [`Self::send_in`].
     pub fn send(
         &self,
         request: WorkerRequest,
@@ -788,7 +742,6 @@ impl WorkerConnection {
         self.send_in(request, payload, ct, lane)
     }
 
-    /// 0.4.6 P2: sends `request` through the write gate in `lane`.
     pub fn send_in(
         &self,
         mut request: WorkerRequest,
@@ -858,7 +811,6 @@ impl WorkerConnection {
             return Err(e);
         }
 
-        // SF8: owed from here (after acquiring write gate).
         let seq = self.inner.write_seq.fetch_add(1, Ordering::AcqRel) + 1;
         let started = StartedOp {
             op: req.op.clone(),
@@ -902,11 +854,7 @@ impl WorkerConnection {
             }
         }
 
-        // A2: once started, the frame is written whole without ct; if ct fires here, abandon the reply.
         if let Err(e) = done.wait(ct) {
-            // Sweep 8 S2-7 (recheck): both maps under their locks (same order as below), and an
-            // id is abandoned only while it is still pending; a reply that already came in
-            // left an `abandoned` entry forever, which later read as a hung worker.
             let mut ab = self.inner.abandoned.lock().unwrap_or_else(|e| e.into_inner());
             let mut pend = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
             if pend.remove(&id).is_some() && matches!(e, WorkerError::Cancelled) {
@@ -928,14 +876,12 @@ impl WorkerConnection {
         Ok(reply)
     }
 
-    /// Idempotent shutdown of the connection and its reader/writer threads.
     pub fn dispose(&self) {
         if self.inner.disposed.swap(true, Ordering::AcqRel) {
             return;
         }
         self.inner.cts.cancel();
         self.inner.stream.close();
-        // A3: fail every queued WriteJob before joining so callers waiting in done.wait recover.
         self.inner.drain_writer_queue();
         let (r, w) = {
             let mut t = self.threads.lock().unwrap_or_else(|e| e.into_inner());
@@ -1133,8 +1079,6 @@ mod tests {
         }
     }
 
-    /// Holds the gate, queues one waiter per entry of `lanes` (in that order), releases the gate
-    /// and returns the order in which the waiters were granted.
     fn grant_order(lanes: &[WorkerLane]) -> Vec<WorkerLane> {
         let gate = Arc::new(WriteGate::new());
         gate.enter(WorkerLane::Normal, &CancelToken::none()).unwrap();

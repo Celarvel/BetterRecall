@@ -43,7 +43,6 @@ struct TickState {
     pause_sample_grabs: i64,
     pause_ocr_at_start: i64,
     pause_start_ms: i64,
-    /// 0.4.6 P3: last logged effective replay sample interval (ms), 0 before the first log.
     sample_interval_logged_ms: i64,
 }
 
@@ -69,7 +68,6 @@ pub struct ReplayTextLatch {
     pub ok_since_ms: Option<i64>,
 }
 
-/// Owns per-output DXGI capture threads, keyframe clock, event triggers, replay engine, and replay audio.
 pub struct CaptureService {
     settings: SettingsProvider,
     keyframes_paused: BoolProvider,
@@ -84,59 +82,39 @@ pub struct CaptureService {
     engine: Mutex<Option<Arc<ReplayEngine>>>,
     audio: Mutex<Option<Arc<AudioReplayEncoder>>>,
     audio_retry: Mutex<RetryBackoff>,
-    /// Serializes `sync_replay_audio` (sweep 12 Bc1).
     audio_sync: Mutex<()>,
-    /// Bc1 recheck: a sync was asked for while another ran; the running one repeats.
     audio_resync: AtomicBool,
     outputs: Mutex<OutputsState>,
     tick_state: Mutex<TickState>,
     pending_trigger_at: AtomicI64,
     replay_paused_cached: AtomicBool,
     skipped_by_guard: AtomicI64,
-    /// 0.4.6 C6: per-reason guard skip counters (`GuardReason`, missing per-monitor entry, denied visible).
     guard_skips: [AtomicU64; GuardReason::COUNT],
     skip_no_monitor_entry: AtomicU64,
     skip_denied_visible: AtomicU64,
     ticks_bench_held: AtomicU64,
-    /// 0.4.6 P3: measured OCR time per read (ms, f64 bits), EWMA; 0 until the first read.
     ocr_ms_estimate: AtomicU64,
-    /// 0.4.6 P9: replay-text banner latch + active `(reason, entered_at_ms)`.
     replay_text_latch: Mutex<(ReplayTextLatch, Option<(ReplayTextReason, i64)>)>,
-    /// 0.4.6 P9/P6: cumulative ms spent with `ReplayTextReason::Behind` active.
     replay_text_behind_ms: AtomicI64,
-    /// 0.4.4 hotfix3: monitors the guardrails keep out of capture (a denied window such as the
-    /// Windows Hello prompt on them, or all of them). They get no text read, so the replay-text
-    /// warning leaves them out.
     guard_held: Mutex<Vec<i32>>,
-    /// 0.4.4-beta: the benchmark's encoder runs hold keyframe capture, so its CPU reading is the
-    /// encoder's and not also the keyframe encodes'.
     bench_hold: AtomicBool,
     last_guard_reason: Mutex<GuardReason>,
     lock_memory: AtomicBool,
     timer_stop: Arc<(Mutex<bool>, Condvar)>,
     timer_thread: Mutex<Option<JoinHandle<()>>>,
-    // Unused in A5; kept for tick state parity.
     _last_input_tick_atomic: AtomicU32,
-    /// 0.4.6 C1: adapter list for diagnostics names and the hybrid check; refreshed on rebuild.
     adapters: Mutex<Vec<AdapterInfo>>,
-    /// 0.4.6 C5/C4: async capture rebuild queue (`BetterRecall.CaptureRebuild`).
     weak_self: Mutex<Weak<Self>>,
     rebuild_wake: Arc<RebuildWake>,
     rebuild_thread: Mutex<Option<JoinHandle<()>>>,
     rebuild_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// 0.4.6 C4: backoff for rescanning after repeated `OutputGone`/`AdapterGone` or 0 outputs.
     rescan_backoff: Mutex<RetryBackoff>,
-    /// 0.4.6 C4: set once `rebuild` or `set_outputs_for_test` has populated outputs at least once.
     started_outputs: AtomicBool,
-    /// 0.4.6 C4: tick ms when outputs became empty (0 while non-empty or not started).
     zero_outputs_since: AtomicI64,
-    /// 0.4.6 C2 (H1): session-wide working adapter LUID per monitor `stable_id`.
     adapter_memo: Arc<Mutex<HashMap<String, i64>>>,
-    /// 0.4.6 C3.B1-B4: shared screenshot-border consent gate and registry watcher.
     borderless: Arc<BorderlessGate>,
 }
 
-/// Optional configuration for [`CaptureService::with_options`].
 pub struct CaptureServiceOptions {
     pub lock_memory: bool,
     pub samples_paused: Option<BoolProvider>,
@@ -145,16 +123,10 @@ pub struct CaptureServiceOptions {
 }
 
 impl CaptureService {
-    /// Whole-canvas sentinel mask rectangle (`CaptureService.MaskEverything`).
     pub const MASK_EVERYTHING: Rect = MASK_EVERYTHING;
 
-    /// Status warning waits this long so the first read after start does not flash it (S11).
     pub const WARN_AFTER_MS: i64 = 5000;
-    /// While the OCR worker starts and loads its model (it stops after 120 s idle), the warning
-    /// waits this long instead: a cold PaddleOCR start on the NPU easily takes more than 5 s.
     pub const WARN_AFTER_STARTING_MS: i64 = 90_000;
-    /// 0.4.4 hotfix2: while text reads succeed (one within the last minute) a monitor whose read
-    /// waits behind other work is slow, not broken, so the warning waits this long for it.
     pub const WARN_AFTER_READING_MS: i64 = 30_000;
     pub const WARN_AFTER_BEHIND_MS: i64 = 60_000;
     pub const CLEAR_AFTER_OK_MS: i64 = 10_000;
@@ -372,18 +344,14 @@ impl CaptureService {
             .clone()
     }
 
-    /// Every output is stalled (no frames, see [`OutputCapture::stalled`]); `false` with no
-    /// outputs. Pure (sweep 12 V14).
     pub fn all_stalled(stalled: &[bool]) -> bool {
         !stalled.is_empty() && stalled.iter().all(|s| *s)
     }
 
-    /// Sweep 13 N10: some outputs deliver no frames while others do. Pure.
     pub fn some_stalled(stalled: &[bool]) -> bool {
         stalled.iter().any(|s| *s) && !Self::all_stalled(stalled)
     }
 
-    /// Indices of the outputs that deliver no frames.
     pub fn stalled_outputs(&self) -> Vec<i32> {
         self.outputs()
             .iter()
@@ -392,22 +360,15 @@ impl CaptureService {
             .collect()
     }
 
-    /// Sweep 13 N10: capture runs, but one or more (not all) outputs deliver no frames.
     pub fn some_outputs_stalled(&self) -> bool {
         let flags: Vec<bool> = self.outputs().iter().map(|o| o.stalled()).collect();
         Self::some_stalled(&flags)
     }
 
-    /// Sweep 13 N10: the replay-text warning is about text; a monitor that gets no images has
-    /// its own warning. On when an unchecked monitor is not a stalled output (or none is
-    /// tracked, which keeps the masks closed). Pure.
     pub fn text_warning_applies(unchecked: &[i32], stalled: &[i32]) -> bool {
         unchecked.is_empty() || unchecked.iter().any(|m| !stalled.contains(m))
     }
 
-    /// 0.4.4 hotfix3: monitors a guard decision keeps out of capture. A denial whose masks are
-    /// refreshed holds only the monitors a denied window is visible on (or that have no guard
-    /// entry); any other denial holds every monitor. Pure.
     pub fn guard_held_monitors(
         allow: bool,
         refreshes_masks: bool,
@@ -422,8 +383,6 @@ impl CaptureService {
             .collect()
     }
 
-    /// Stores the monitors the guardrails hold now; a monitor let back in starts its
-    /// replay-text warning delay again.
     fn set_guard_held(&self, held: Vec<i32>) {
         let mut cur = self.guard_held.lock().unwrap_or_else(|e| e.into_inner());
         if *cur == held {
@@ -437,7 +396,6 @@ impl CaptureService {
         *cur = held;
     }
 
-    /// Monitors the guardrails hold now; see [`Self::guard_held_monitors`].
     pub fn guard_held(&self) -> Vec<i32> {
         self.guard_held
             .lock()
@@ -464,18 +422,10 @@ impl CaptureService {
         ));
     }
 
-    /// 0.4.4 item 2: whether a request skips the "nothing changed" gate. A replay sample for a
-    /// screen whose text masks are unchecked is forced: a still second monitor delivers almost no
-    /// frames (79 an hour on the main PC), so without it the screen is never read again and the
-    /// "Replay cannot check screen text" warning stays on. Pure.
     pub const fn sample_forced(force: bool, sample: bool, unchecked: bool) -> bool {
         force || (sample && unchecked)
     }
 
-    /// Whether masks unchecked for `unchecked_ms` are old enough to warn about. A real user with
-    /// one screen saw "Replay cannot check screen text" with OCR working: every restart of the
-    /// idle-stopped OCR worker marked the screen unchecked, and loading the model took longer
-    /// than the 5 s warning delay. Pure.
     pub const fn text_warning_due(unchecked_ms: i64, worker_starting: bool, reads_working: bool) -> bool {
         unchecked_ms
             >= if worker_starting {
@@ -487,13 +437,8 @@ impl CaptureService {
             }
     }
 
-    /// 0.4.6 C3: Windows.Graphics.Capture backend is in this build.
     pub const WGC_BUILT: bool = true;
 
-    /// 0.4.6 C1: warning code for "all outputs stalled", from the stalled outputs' reasons.
-    /// `capture-stalled-hybrid`: duplication refused across adapters on a hybrid PC with no other
-    /// path; `capture-stalled-gone`: every output or adapter is gone (screen layout changed);
-    /// else `capture-stalled`. Pure.
     pub fn stall_code(reasons: &[DownReason], hybrid: bool, wgc_failed: bool) -> &'static str {
         if hybrid
             && (wgc_failed || !Self::WGC_BUILT)
@@ -514,14 +459,10 @@ impl CaptureService {
         }
     }
 
-    /// 0.4.6 C1: the PC counts as hybrid for the warning: the monitor is driven by another
-    /// adapter than the capture device's, or there is more than one hardware adapter. Pure.
     pub const fn hybrid(display_luid: i64, effective_luid: i64, hardware_adapters: usize) -> bool {
         (display_luid != 0 && display_luid != effective_luid) || hardware_adapters > 1
     }
 
-    /// 0.4.6 C1: [`Self::stall_code`] for the current outputs (meaningful while
-    /// [`Self::capture_stalled`]).
     pub fn current_stall_code(&self) -> &'static str {
         let outs = self.outputs();
         if outs.is_empty() {
@@ -543,21 +484,18 @@ impl CaptureService {
         Self::stall_code(&reasons, hybrid, wgc_failed)
     }
 
-    /// 0.4.6 C3: true while at least one output captures via Windows.Graphics.Capture.
     pub fn any_wgc_active(&self) -> bool {
         self.outputs()
             .iter()
             .any(|o| o.backend_kind() == BackendKind::Wgc)
     }
 
-    /// 0.4.6 C3.B5: warning code when any output wants WGC but screenshot border consent blocks it.
     pub fn wgc_blocked_warning(&self) -> Option<&'static str> {
         self.outputs()
             .into_iter()
             .find_map(|o| o.wgc_blocked().and_then(Borderless::warning_code))
     }
 
-    /// 0.4.6 C3.B5: `AgentStatus.wgc_border` value (`Some` only when any output wants or uses WGC).
     pub fn wgc_border_status(&self) -> Option<&'static str> {
         let outs = self.outputs();
         if outs.iter().any(|o| o.backend_kind() == BackendKind::Wgc) {
@@ -567,12 +505,10 @@ impl CaptureService {
             .find_map(|o| o.wgc_blocked().map(Borderless::as_str))
     }
 
-    /// 0.4.6 C3.B2: re-evaluates Windows screenshot border consent and returns its canonical label.
     pub fn recheck_borderless(&self) -> String {
         self.borderless.evaluate().as_str().to_string()
     }
 
-    /// 0.4.6 C4: capture runs with zero outputs for at least `DOWN_STALL_MS`. Pure.
     pub const fn nothing_to_capture(
         outputs: usize,
         started: bool,
@@ -585,7 +521,6 @@ impl CaptureService {
             && now - zero_since >= OutputCapture::DOWN_STALL_MS
     }
 
-    /// Capture runs but no output delivers frames, so nothing new is stored.
     pub fn capture_stalled(&self) -> bool {
         let outs = self.outputs();
         let flags: Vec<bool> = outs.iter().map(|o| o.stalled()).collect();
@@ -598,14 +533,12 @@ impl CaptureService {
             )
     }
 
-    /// After a session unlock: try new duplications now instead of waiting out the back-off.
     pub fn retry_duplication_now(&self) {
         for o in self.outputs() {
             o.retry_duplication_now();
         }
     }
 
-    /// Test helper: installs synthetic [`OutputCapture`]s and bumps layout generation.
     pub fn set_outputs_for_test(&self, list: Vec<Arc<OutputCapture>>, bump_gen: bool) {
         let empty = list.is_empty();
         let mut st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
@@ -639,27 +572,22 @@ impl CaptureService {
         self.skipped_by_guard.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C6: guard skips recorded for `reason`.
     pub fn guard_skip_count(&self, reason: GuardReason) -> u64 {
         self.guard_skips[reason.index()].load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C6: skips recorded when a monitor has no entry in `GuardSnapshot::per_monitor`.
     pub fn skip_no_monitor_entry(&self) -> u64 {
         self.skip_no_monitor_entry.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C6: skips recorded when a denied window is visible on the monitor.
     pub fn skip_denied_visible(&self) -> u64 {
         self.skip_denied_visible.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C6: capture timer ticks held while the encoder benchmark is active.
     pub fn ticks_bench_held(&self) -> u64 {
         self.ticks_bench_held.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C6: formats nonzero skip reason counts for `CaptureSubsystem::diagnostics`.
     fn format_guard_skip_reasons(
         by_reason: &[u64; GuardReason::COUNT],
         no_monitor_entry: u64,
@@ -705,7 +633,6 @@ impl CaptureService {
         }
     }
 
-    /// Test helper (0.4.6 C4/C5): intercepts [`Self::rebuild`] without enumerating DXGI.
     pub fn set_rebuild_hook_for_test(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
         *self
             .rebuild_hook
@@ -751,7 +678,6 @@ impl CaptureService {
             .ok();
     }
 
-    /// 0.4.6 C5/C4: coalescing async capture rebuild so message/tick threads never join capture.
     pub fn request_rebuild(&self, why: &'static str) {
         self.ensure_rebuild_thread();
         let (lock, cv) = &*self.rebuild_wake;
@@ -912,11 +838,6 @@ impl CaptureService {
         }
     }
 
-    /// Sweep 12 Bc1: opening or stopping the WASAPI device can take seconds. It runs outside the
-    /// `audio` lock so panic, lock and forget_recent never wait on it; `audio_sync` keeps two
-    /// syncs from racing. Recheck: a sync that finds another one running does not wait for it
-    /// (panic's settings apply on the message thread waited up to 7 s); it asks the running one
-    /// to sync again with the settings as they are then.
     fn sync_replay_audio(&self, s: &Settings, replay_paused: bool) {
         let _sync = match self.audio_sync.try_lock() {
             Ok(g) => g,
@@ -1004,15 +925,12 @@ impl CaptureService {
         }
     }
 
-    /// A-H2 (D1): replay audio is silence while a denied, private, or unscanned window is in front.
     pub fn replay_audio_muted(&self) -> bool {
         self.guard.audio_now().gate != AudioGate::Allowed
     }
 
-    /// Writes the last `replay.seconds` of every pipeline plus desktop audio as fragmented MP4.
     pub fn save_replay(&self, output: &mut dyn Write) -> Result<i32, String> {
         let s = (self.settings)();
-        // D2: refuse when replay is disabled
         if !s.replay.enabled {
             return Err("Instant replay is off.".to_string());
         }
@@ -1032,7 +950,6 @@ impl CaptureService {
         v + self.audio_ring_bytes()
     }
 
-    /// A1: oldest packet timestamp across all live video and audio replay rings, mapped to UTC.
     pub fn oldest_replay_time(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let mut oldest_pts: Option<i64> = None;
         if let Some(pts) = self.engine().and_then(|e| e.oldest_packet_pts()) {
@@ -1052,8 +969,6 @@ impl CaptureService {
         *self.engine.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine);
     }
 
-    /// Computes replay masks: denied windows, password fields, keyframe OCR boxes,
-    /// unscanned foreground window, and foreground window while text masks are unchecked (C2).
     pub fn masks(&self) -> Vec<Rect> {
         let snap = self.guard.current(2000);
         let s = (self.settings)();
@@ -1112,7 +1027,6 @@ impl CaptureService {
         s.ocr.enabled && RedactionOptions::from_privacy(&s.privacy).any_text()
     }
 
-    /// 0.4.6 P9: reasoned state for the replay-text banner at `now_ms`, advancing the latch.
     pub fn replay_text_state_at(&self, now_ms: i64) -> Option<ReplayTextStatus> {
         let s = (self.settings)();
         let enabled = s.replay.enabled
@@ -1248,12 +1162,10 @@ impl CaptureService {
         })
     }
 
-    /// 0.4.6 P9: reasoned state for the replay-text banner.
     pub fn replay_text_state(&self) -> Option<ReplayTextStatus> {
         self.replay_text_state_at(tick_count64())
     }
 
-    /// 0.4.6 P9/P6: total seconds spent in `ReplayTextReason::Behind` since agent start.
     pub fn replay_text_behind_secs(&self) -> i64 {
         let base = self.replay_text_behind_ms.load(Ordering::Acquire);
         let active = {
@@ -1271,21 +1183,17 @@ impl CaptureService {
         (base + active) / 1000
     }
 
-    /// C2 (D2): replay is recording while text masks are failing (`ReplayTextReason::Failing`).
     pub fn replay_text_unchecked(&self) -> bool {
         self.replay_text_state()
             .is_some_and(|s| s.reason == ReplayTextReason::Failing)
     }
 
-    /// 0.4.4: a sample for an output whose text masks are unchecked is forced, so "nothing
-    /// changed on that screen" cannot keep it unchecked (and the replay warning on) for good.
     fn force_for_unchecked(&self, index: i32) -> bool {
         self.pipeline
             .as_ref()
             .is_some_and(|p| p.monitor_unchecked(index))
     }
 
-    /// Pure mask merge (`CaptureService.MergeMasks`).
     pub fn merge_masks(
         snap: &GuardSnapshot,
         passwords: bool,
@@ -1322,18 +1230,14 @@ impl CaptureService {
             .store(tick_count64() + 600, Ordering::Release);
     }
 
-    /// Holds keyframe capture while the benchmark measures encoders (no captures are stored).
     pub fn set_bench_hold(&self, on: bool) {
         self.bench_hold.store(on, Ordering::Release);
     }
 
-    /// 0.4.6 C4: checks for outputs requesting a rescan (`OutputGone`/`AdapterGone`/geometry
-    /// drift) or zero outputs, gated by `rescan_backoff` (5 s to 60 s).
     pub fn tick_rescan(&self) {
         self.tick_rescan_at(tick_count64());
     }
 
-    /// Testable clock seam for [`Self::tick_rescan`].
     pub fn tick_rescan_at(&self, now: i64) {
         let outs = self.outputs();
         if outs.is_empty() {
@@ -1492,13 +1396,11 @@ impl CaptureService {
         self.request_keyframes(false, true, sample_due, trigger);
     }
 
-    /// Applies guardrails and posts a [`KeyframeRequest`] to each allowed output.
     pub fn request_keyframes(&self, force: bool, keyframe: bool, sample: bool, trigger: bool) {
         let snap = self.guard.current_for_keyframe(2000);
         self.request_keyframes_with_snap(snap, force, keyframe, sample, trigger);
     }
 
-    /// Test seam and shared path for [`Self::request_keyframes`] given a guardrail snapshot.
     pub fn request_keyframes_with_snap(
         &self,
         snap: GuardSnapshot,
@@ -1594,8 +1496,6 @@ impl CaptureService {
         }
     }
 
-    /// Pure input-burst state step for `eventTriggers`: tracks `LASTINPUTINFO.dwTime` directly
-    /// so `GetTickCount()` advancing while idle cannot fire a spurious burst.
     pub fn advance_input_burst(
         last_input_tick: &mut u32,
         input_burst: &mut bool,
@@ -1614,7 +1514,6 @@ impl CaptureService {
         }
     }
 
-    /// Denied/private foreground still refreshes replay text masks of other monitors (S2). Pure.
     pub const fn refresh_masks_while_denied(r: GuardReason) -> bool {
         matches!(
             r,
@@ -1694,8 +1593,6 @@ impl CaptureService {
         }
     }
 
-    /// Pure replay-sample schedule decision (`CaptureService.SampleDue`). `interval_ms` comes
-    /// from [`Self::sample_interval_ms`] (0.4.6 P3).
     pub fn sample_due(
         r: &ReplaySettings,
         replay_paused: bool,
@@ -1713,18 +1610,13 @@ impl CaptureService {
             && since_last_ms >= interval_ms
     }
 
-    /// 0.4.6 P3: replay samples follow worker speed. The interval is `sampleSeconds` (2..60 s),
-    /// stretched to the measured OCR time x monitors (+25 % headroom for keyframe reads on the
-    /// same worker), capped at 60 s. Pure.
     pub fn sample_interval_ms(sample_seconds: i32, ocr_ms: f64, monitors: usize) -> i64 {
         let base = i64::from(sample_seconds.clamp(2, 60)) * 1000;
         let ocr_ms = if ocr_ms.is_finite() { ocr_ms.max(0.0) } else { 0.0 };
-        // 25 % headroom for keyframe reads on the same worker.
         let need = (ocr_ms * monitors.max(1) as f64 * 1.25).ceil() as i64;
         base.max(need).min(60_000)
     }
 
-    /// 0.4.6 P3: EWMA step (alpha 0.3) for the measured OCR time; the first read seeds it. Pure.
     pub fn ocr_ewma_ms(prev_ms: f64, read_ms: f64) -> f64 {
         if !read_ms.is_finite() || read_ms < 0.0 {
             return prev_ms;
@@ -1736,20 +1628,16 @@ impl CaptureService {
         }
     }
 
-    /// 0.4.6 P3: records the wall time of one OCR attempt (including the wait in the worker
-    /// write gate; a timeout counts as the full wait). Feeds the replay sample pacing.
     pub fn note_ocr_ms(&self, read_ms: f64) {
         let prev = f64::from_bits(self.ocr_ms_estimate.load(Ordering::Acquire));
         let next = Self::ocr_ewma_ms(prev, read_ms);
         self.ocr_ms_estimate.store(next.to_bits(), Ordering::Release);
     }
 
-    /// 0.4.6 P3: measured OCR time per read (ms), 0 until the first read.
     pub fn ocr_ms_estimate(&self) -> f64 {
         f64::from_bits(self.ocr_ms_estimate.load(Ordering::Acquire))
     }
 
-    /// Effective sample interval for the outputs captured now; logs when it moves by > 1 s.
     fn effective_sample_interval_ms(&self, s: &Settings) -> i64 {
         let monitors = self
             .outputs
@@ -1794,13 +1682,10 @@ impl CaptureService {
         if let Some(ref p) = self.pipeline {
             p.flush();
         }
-        // Sweep 13 N21: the flushed grabs were the only ones a still screen would send; read
-        // every screen again.
         self.retry_all();
     }
 
     pub fn panic(&self) {
-        // Sweep 12 Bc2: a request queued (or a grab staged) before the press is not stored.
         for o in &self.outputs.lock().unwrap_or_else(|e| e.into_inner()).outputs {
             o.discard_pending_keyframe();
         }
@@ -1890,7 +1775,6 @@ impl CaptureService {
 
 impl CaptureSubsystem for CaptureService {
     fn start(&self) {
-        // Note: `AgentHost` calls `CaptureService::start(&Arc<Self>)` directly; trait method is no-op fallback.
     }
 
     fn apply_settings(&self) {

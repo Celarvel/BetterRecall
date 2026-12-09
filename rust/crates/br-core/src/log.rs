@@ -42,9 +42,6 @@ impl LogLevel {
     }
 }
 
-/// Rolling file log in `<home>\logs`. Callers must never pass captured content: no titles, queries,
-/// transcripts, paths of captured windows or key material. One file per day per prefix, 10 MiB cap, 14 files kept;
-/// 0.4.4: every log in the folder is pruned after 3 days and beyond 50 MiB in total.
 pub struct Log;
 
 static GLOBAL_LEVEL: AtomicU8 = AtomicU8::new(LogLevel::Info as u8);
@@ -76,14 +73,12 @@ impl Log {
             .unwrap_or(false)
     }
 
-    /// Starts file logging. Safe to call more than once; the last call wins.
     pub fn init(logs_dir: impl Into<PathBuf>, prefix: impl Into<String>) {
         if let Ok(mut s) = global_sink().lock() {
             s.init(Some(logs_dir.into()), prefix.into());
         }
     }
 
-    /// Stops file logging (primarily for tests).
     pub fn disable() {
         if let Ok(mut s) = global_sink().lock() {
             s.init(None, "core".to_string());
@@ -123,7 +118,6 @@ impl Log {
         Self::write(LogLevel::Error, msg, Some(err_kind));
     }
 
-    /// Local time with its UTC offset, matching Core, Agent, and Worker logs (`yyyy-MM-ddTHH:mm:ss.fffzzz`).
     pub fn stamp(t: DateTime<FixedOffset>) -> String {
         t.format("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string()
     }
@@ -278,7 +272,6 @@ fn system_time(t: DateTime<FixedOffset>) -> std::time::SystemTime {
 }
 
 fn current_thread_num() -> u64 {
-    // ThreadId Debug is "ThreadId(N)"; parse N for clean numeric thread id matching C# logs.
     let s = format!("{:?}", std::thread::current().id());
     s.strip_prefix("ThreadId(")
         .and_then(|r| r.strip_suffix(')'))

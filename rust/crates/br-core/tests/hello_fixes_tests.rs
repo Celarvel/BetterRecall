@@ -24,7 +24,6 @@ use common::ports::PortFixture;
 const SID_A: &str = "S-1-5-21-1000-1000-1000-1001";
 const SID_B: &str = "S-1-5-21-1000-1000-1000-1002";
 
-/// In-memory TPM: XOR "wrap", optional failures for the next N decrypts.
 #[derive(Default)]
 struct FakeTpm {
     keys: Mutex<HashSet<String>>,
@@ -75,7 +74,6 @@ impl TpmProvider for FakeTpm {
     }
 }
 
-/// In-memory DPAPI: XOR "protect".
 struct FakeDpapi;
 
 impl DpapiProvider for FakeDpapi {
@@ -95,7 +93,6 @@ fn settings_with(mode: &str) -> impl Fn() -> Settings + Send + Sync + 'static {
 
 type Clock = Arc<Mutex<DateTime<Utc>>>;
 
-/// Vault over `home` with fake TPM/DPAPI, fixed SID, fast Argon2 and no retry sleeps.
 fn vault(home: &TempHome, mode: &str, tpm: &Arc<FakeTpm>, sid: &'static str, clock: &Clock) -> KeyVault {
     let v = KeyVault::new(home.path(), settings_with(mode), None, false);
     v.set_tpm_provider_for_test(tpm.clone());
@@ -187,7 +184,6 @@ fn transient_tpm_errors_retry_until_cap_then_keylost() {
         other => panic!("expected keylost at the cap, got {other:?}"),
     }
 
-    // A transient error that clears before the cap loads the same key.
     let v3 = vault(&h, "tpm", &tpm, SID_A, &c);
     tpm.fail(win32::TBS_E_SERVICE_START_PENDING, 2);
     assert!(v3.try_load_silent().is_err());
@@ -205,7 +201,6 @@ fn permanent_tpm_error_is_retried_once_before_keylost() {
     assert!(v.try_load_silent().unwrap());
     let fp = fingerprint(&v);
 
-    // One permanent failure, then success: the retry loads the key.
     let v2 = vault(&h, "tpm", &tpm, SID_A, &c);
     tpm.decrypts.store(0, Ordering::SeqCst);
     tpm.fail(win32::NTE_BAD_KEYSET, 1);
@@ -213,7 +208,6 @@ fn permanent_tpm_error_is_retried_once_before_keylost() {
     assert_eq!(2, tpm.decrypts.load(Ordering::SeqCst));
     assert_eq!(fp, fingerprint(&v2));
 
-    // Two permanent failures: keylost with the code, after exactly two tries.
     let v3 = vault(&h, "tpm", &tpm, SID_A, &c);
     tpm.decrypts.store(0, Ordering::SeqCst);
     tpm.fail(win32::TPM_E_PCP_WRONG_PARENT, 2);
@@ -253,15 +247,12 @@ fn tpm_health_check_flags_risk_and_rescue_rewraps_to_passphrase() {
     let own = KeyVault::tpm_key_name_for(h.path());
     assert_eq!(vec![own], *tpm.deleted.lock().unwrap(), "the old TPM key is deleted");
 
-    // After a restart the passphrase opens the same key; the TPM is not needed.
-    // (`passphrase rescue` also sets keyProtection to passphrase, so no migration back to tpm.)
     let v2 = vault(&h, "passphrase", &tpm, SID_A, &c);
     assert!(v2.needs_passphrase());
     assert!(!v2.unlock_with_passphrase("wrong-passphrase-1"));
     assert!(v2.unlock_with_passphrase("rescue-passphrase-1"));
     assert_eq!(fp, fingerprint(&v2));
 
-    // A health check outside tpm mode never flags risk.
     assert!(v2.check_tpm_health());
     assert!(!v2.tpm_key_at_risk());
 }
@@ -316,11 +307,9 @@ fn recovery_code_create_use_replace_remove() {
     assert!(v.has_recovery_code());
     assert!(DataPaths::recovery_key_file(h.path()).exists());
 
-    // Replace: the old code stops working.
     let code2 = v.create_recovery_code().unwrap();
     assert_ne!(code1, code2);
 
-    // Lost primary wrap: the recovery code opens the history and writes a new primary wrap.
     fs::remove_file(DataPaths::key_file(h.path())).unwrap();
     let v2 = vault(&h, "dpapi", &tpm, SID_A, &c);
     assert!(!v2.unlock_with_recovery_code(&code1).unwrap());
@@ -333,7 +322,6 @@ fn recovery_code_create_use_replace_remove() {
     assert!(v3.try_load_silent().unwrap());
     assert_eq!(fp, fingerprint(&v3));
 
-    // Remove: no code, unlock with a code is a plain no.
     v3.remove_recovery_code().unwrap();
     assert!(!v3.has_recovery_code());
     assert!(!DataPaths::recovery_key_file(h.path()).exists());
@@ -359,7 +347,6 @@ fn recovery_code_wrong_tries_throttle_and_survive_restart() {
     assert!((1..=30).contains(&wait), "wait {wait}");
     assert!(!v2.unlock_with_recovery_code(&code).unwrap(), "locked even for the right code");
 
-    // The throttle lives in recovery.bin, so a restart keeps it.
     let v3 = vault(&h, "dpapi", &tpm, SID_A, &c);
     assert!(v3.recovery_retry_after_seconds() > 0);
     assert!(!v3.unlock_with_recovery_code(&code).unwrap());
@@ -419,7 +406,6 @@ fn owner_sid_mismatch_reports_wrong_account() {
     assert!(same.try_load_silent().unwrap());
     assert!(!same.wrong_account());
 
-    // Existing install without owner.sid: written at the next successful load.
     fs::remove_file(&owner).unwrap();
     let old = vault(&h, "dpapi", &tpm, SID_A, &c);
     assert!(old.try_load_silent().unwrap());
@@ -429,7 +415,6 @@ fn owner_sid_mismatch_reports_wrong_account() {
 #[test]
 fn auto_dpapi_fallback_notice_shows_once() {
     let c = clock();
-    // TPM works: no notice.
     let h1 = TempHome::new(None);
     let tpm_ok = Arc::new(FakeTpm::default());
     let v1 = vault(&h1, "auto", &tpm_ok, SID_A, &c);
@@ -437,7 +422,6 @@ fn auto_dpapi_fallback_notice_shows_once() {
     assert_eq!(KeyVault::MODE_TPM, v1.protection());
     assert!(!v1.dpapi_fallback_notice());
 
-    // TPM key cannot be created: dpapi plus the one-time notice.
     let h2 = TempHome::new(None);
     let tpm_bad = Arc::new(FakeTpm::default());
     *tpm_bad.ensure_fails.lock().unwrap() = Some(win32::TBS_E_TPM_NOT_FOUND);
@@ -448,12 +432,10 @@ fn auto_dpapi_fallback_notice_shows_once() {
     v2.dismiss_dpapi_fallback_notice();
     assert!(!v2.dpapi_fallback_notice());
 
-    // A restart loads the existing dpapi key and does not raise it again.
     let v3 = vault(&h2, "auto", &tpm_bad, SID_A, &c);
     assert!(v3.try_load_silent().unwrap());
     assert!(!v3.dpapi_fallback_notice());
 
-    // Explicit dpapi never raises it.
     let h4 = TempHome::new(None);
     let v4 = vault(&h4, "dpapi", &tpm_bad, SID_A, &c);
     assert!(v4.try_load_silent().unwrap());
@@ -515,9 +497,6 @@ fn logon_hello_probe_retries_once() {
     assert!(v.hello_available() && v.hello_checked());
 }
 
-/// Hello fix 8 with an unlock password: before any unlock attempt nothing opens the wipe; the
-/// password opens it, and so does the typed DELETE after an empty unlock (sweep 12 V30: a
-/// forgotten password must not block the wipe; the typed DELETE is the confirmation).
 #[test]
 fn no_hello_purge_window_password_or_typed_delete() {
     let f = PortFixture::with_opts(common::ports::PortFixtureOpts {
@@ -588,7 +567,6 @@ fn no_hello_purge_window_password_or_typed_delete() {
             "{line}"
         );
     }
-    // Empty unlock opens the typed-DELETE window even with a password set.
     let (ok, _, err) = call(&mut ui, "unlock");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_HELLO_MISSING, err.unwrap());
@@ -617,7 +595,6 @@ fn no_hello_purge_window_password_or_typed_delete() {
     assert_eq!(3, res.unwrap()["purged"]);
     assert_eq!(1, purged.load(Ordering::Acquire));
 
-    // The password window lasts 60 s.
     *now.lock().unwrap() += ChronoDuration::seconds(61);
     let (ok, _, err) = call(&mut ui, "purge all");
     assert!(!ok);

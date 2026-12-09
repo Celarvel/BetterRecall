@@ -27,7 +27,6 @@ pub enum AgentErrorKind {
     Protocol,
 }
 
-/// Known wire error strings from `src/BetterRecall.UI/Logic/AgentResult.cs`.
 #[allow(dead_code)]
 pub struct AgentErrors;
 
@@ -39,7 +38,6 @@ impl AgentErrors {
     pub const WRONG_PASSPHRASE: &'static str = "Wrong passphrase.";
     pub const UNLOCK_REQUIRED: &'static str = "Unlock required.";
     pub const PRESENCE_REQUIRED: &'static str = "Presence confirmation required.";
-    /// 0.4.6 A4: `settings set` turning audio on without the speech models.
     pub const AUDIO_MODELS: &'static str = "Audio models are not installed.";
     pub const NOT_FOUND: &'static str = "Not found.";
     pub const INVALID_TOKEN: &'static str = "Invalid or expired token.";
@@ -70,12 +68,10 @@ impl AgentErrors {
     pub const PROVIDER_UNREACHABLE: &'static str = "Provider unreachable.";
     pub const PROVIDER_TIMEOUT: &'static str = "Provider timed out.";
 
-    /// True when the agent refused an action because fresh user presence is required.
     pub fn is_presence_required(error: &str) -> bool {
         error.starts_with(Self::PRESENCE_REQUIRED)
     }
 
-    /// `"Invalid capture.intervalMs."` -> `Some("capture.intervalMs")`; anything else -> `None`.
     pub fn invalid_key(error: Option<&str>) -> Option<&str> {
         let e = error?;
         let key = e.strip_prefix("Invalid ")?.strip_suffix('.')?;
@@ -86,7 +82,6 @@ impl AgentErrors {
         }
     }
 
-    /// `"Too many attempts. Try again in 900 s."` -> `Some(900)`.
     pub fn retry_after(error: Option<&str>) -> Option<i32> {
         let e = error?;
         let rest = e.strip_prefix("Too many attempts. Try again in ")?;
@@ -95,7 +90,6 @@ impl AgentErrors {
     }
 }
 
-/// Maps `AgentErrorKind` + raw wire error string to the user-facing text from WinUI `Resources.resw`.
 pub fn friendly_error_text(kind: AgentErrorKind, error: Option<&str>) -> String {
     match kind {
         AgentErrorKind::NotRunning => "BetterRecall is not running".to_string(),
@@ -112,18 +106,12 @@ pub fn friendly_error_text(kind: AgentErrorKind, error: Option<&str>) -> String 
     }
 }
 
-/// Outcome of one `PurgeFlow.ConfirmFreshAsync` round after the user confirmed `shown` rows.
 #[derive(Debug)]
 pub enum FreshPurge {
-    /// Purged with a fresh token (or the fresh preview / purge failed).
     Done(Result<usize, AgentError>),
-    /// More rows match now than were confirmed: confirm this count first.
     More(usize),
 }
 
-/// `PurgeFlow.ConfirmFreshAsync`, one round: a purge token lives 30 s and the confirm dialog can stay open longer, so
-/// the token comes from a fresh preview asked after the user confirmed. More matching rows than shown are confirmed
-/// again before anything is deleted.
 pub fn purge_confirm_fresh(agent: &dyn AgentApi, scope: PurgeScope, shown: usize) -> FreshPurge {
     match agent.purge_preview(scope) {
         Err(e) => FreshPurge::Done(Err(e)),
@@ -139,8 +127,6 @@ pub fn purge_confirm_fresh(agent: &dyn AgentApi, scope: PurgeScope, shown: usize
 }
 
 impl AgentErrors {
-    /// Sweep 12 Dc3: the `unlock` answers that mean "no Hello and no password", after which the
-    /// agent accepts `purge all DELETE` (store closed, Delete everything escape hatch).
     pub fn is_no_unlock_method(error: Option<&str>) -> bool {
         matches!(
             error,
@@ -152,10 +138,8 @@ impl AgentErrors {
     }
 }
 
-/// Confirm rounds before giving up (`ConfirmFreshAsync` asks at most three times).
 pub const PURGE_CONFIRM_ROUNDS: u8 = 3;
 
-/// Maps known agent server errors to WinUI `Resources.resw` text; unknown messages pass through verbatim.
 pub fn friendly_server_error(error: Option<&str>) -> String {
     match error {
         Some(AgentErrors::NOT_FOUND) => "That item no longer exists.".to_string(),
@@ -303,7 +287,6 @@ impl std::fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
-/// Trait hiding the agent transport so `PipeAgent` and `MockAgent` share all views.
 #[allow(dead_code)]
 pub trait AgentApi: Send + Sync {
     fn is_live(&self) -> bool {
@@ -338,8 +321,6 @@ pub trait AgentApi: Send + Sync {
 
     fn refresh_status(&self) {}
 
-    /// 0.4.4 item 7: the agent writes the logs bundle (`.tar.gz`, one Markdown file per
-    /// component) to `path`, with `ui_text` as `ui.md`. Returns (bytes, log files). Blocking.
     fn export_logs(&self, _path: &str, _ui_text: &str) -> Result<(u64, usize), AgentError> {
         Err(AgentError::not_running())
     }
@@ -367,7 +348,6 @@ pub trait AgentApi: Send + Sync {
     fn refresh_password_status(&self) {}
     fn refresh_ai_status(&self) {}
     fn refresh_models_list(&self) {}
-    /// `refresh_models_list` that reports why the list could not be read (Models page load error).
     fn try_refresh_models_list(&self) -> Result<ModelsList, AgentError> {
         self.refresh_models_list();
         Ok(self.models_list())
@@ -378,11 +358,7 @@ pub trait AgentApi: Send + Sync {
     fn resume(&self) -> Result<(), AgentError>;
     fn lock(&self) -> Result<(), AgentError>;
     fn unlock(&self, secret: Option<&str>) -> Result<DateTime<Utc>, AgentError>;
-    /// Confirms user presence (Windows Hello when `secret` is `None`, or unlock password)
-    /// before lowering privacy protection or consenting.
     fn confirm_presence(&self, secret: Option<&str>) -> Result<(), AgentError>;
-    /// 0.4.3: `foreground`, `background` or `activity` for the UI relock timers (blocking; call
-    /// it off the UI thread).
     fn ui_presence(&self, _presence: &'static str) {}
     fn consent(&self) -> Result<(), AgentError>;
     fn panic_flush(&self) -> Result<(), AgentError>;
@@ -431,7 +407,6 @@ pub trait AgentApi: Send + Sync {
         jpeg: bool,
         dry_run: bool,
     ) -> Result<ExportResult, AgentError>;
-    /// Export to a path the user picked, on its own connection, stopped by `ct` (Danger zone Export with Cancel).
     fn export_captures_to(
         &self,
         from: DateTime<Utc>,
@@ -451,15 +426,12 @@ pub trait AgentApi: Send + Sync {
 
     fn describe_preview(&self, id: &str) -> Result<DescribePreview, AgentError>;
     fn describe_send(&self, token: &str) -> Result<DescribeResult, AgentError>;
-    /// A4: the Describe dialog for `token` closed without Send (Cancel, Escape, lock, page left).
-    /// The agent must drop the screenshot ticket; nothing is sent anywhere.
     fn describe_cancel(&self, _token: &str) {}
 
     fn replays(&self) -> Result<Vec<ReplayClip>, AgentError>;
     fn save_replay(&self) -> Result<ReplayClip, AgentError>;
     fn delete_replay(&self, id: &str) -> Result<(), AgentError>;
     fn replay_export(&self, id: &str, path: &str) -> Result<(), AgentError>;
-    /// `replay_export` that `ct` stops (Replays Export / Play with Cancel).
     fn replay_export_ct(&self, id: &str, path: &str, _ct: &CancelToken) -> Result<(), AgentError> {
         self.replay_export(id, path)
     }
@@ -467,7 +439,6 @@ pub trait AgentApi: Send + Sync {
     fn audit(&self, limit: usize) -> Result<Vec<AuditEntry>, AgentError>;
     fn bench_last(&self) -> Result<Option<BenchReport>, AgentError>;
     fn bench_run(&self) -> Result<BenchReport, AgentError>;
-    /// `bench_run` that `ct` stops (Bench page Cancel).
     fn bench_run_ct(&self, _ct: &CancelToken) -> Result<BenchReport, AgentError> {
         self.bench_run()
     }
@@ -523,59 +494,44 @@ pub trait AgentApi: Send + Sync {
     fn password_status(&self) -> PasswordStatus;
     fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError>;
     fn password_clear(&self, current: &str) -> Result<(), AgentError>;
-    /// No Windows Hello and no password: sets the first password, makes it the unlock method
-    /// and unlocks (lock screen, onboarding). `Ok(true)` when the store is now unlocked.
     fn password_setup(&self, _next: &str) -> Result<bool, AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    /// Forgotten password: a new one after Windows Hello (`code` None) or the recovery code.
-    /// `Ok(true)` when the store is now unlocked.
     fn password_reset(&self, _code: Option<&str>, _next: &str) -> Result<bool, AgentError> {
         Err(AgentError::server("Not supported."))
     }
     fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError>;
-    /// Recovery code state (Settings > Privacy & Security > Security, keylost screen).
     fn recovery_status(&self) -> RecoveryStatus {
         RecoveryStatus::default()
     }
-    /// Creates or replaces the recovery code; the code is returned once.
     fn recovery_create(&self) -> Result<String, AgentError> {
         Err(AgentError::server("Not supported."))
     }
     fn recovery_remove(&self) -> Result<(), AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    /// Unlocks the data key with the recovery code (keylost screen).
     fn recovery_unlock(&self, _code: &str) -> Result<(), AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    /// Re-wraps the in-RAM data key to a new passphrase (TPM key at risk).
     fn passphrase_rescue(&self, _pass: &str) -> Result<(), AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    /// Dismisses a one-time notice warning (`key-protection-dpapi`).
     fn notice_dismiss(&self, _code: &str) {}
-    /// Tries text recognition again now (Retry on the OCR warning banners, 0.4.3).
     fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    /// 0.4.5: starts background re-OCR and re-embedding of older captures.
     fn reindex_start(&self) -> Result<ReindexStatus, AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    /// 0.4.5: stops background re-OCR and re-embedding of older captures.
     fn reindex_stop(&self) -> Result<ReindexStatus, AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    /// Programs with stored MCP "Always" approvals.
     fn mcp_approvals(&self) -> Result<Vec<McpStandingApproval>, AgentError> {
         Ok(Vec::new())
     }
-    /// Removes every stored approval of one program; returns the rest.
     fn mcp_approval_remove(&self, _client: &str) -> Result<Vec<McpStandingApproval>, AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    /// MCP capture pauses overlapping `[from, to]` (timeline gap marker, 0.4.2 item 7.4).
     fn pauses(
         &self,
         _from: DateTime<Utc>,
@@ -583,11 +539,9 @@ pub trait AgentApi: Send + Sync {
     ) -> Result<Vec<br_contracts::PauseSpan>, AgentError> {
         Ok(Vec::new())
     }
-    /// OS Integrity (0.4.2 item 1): last report with ignore state.
     fn os_integrity_state(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    /// Runs every check now (can take seconds).
     fn os_integrity_run(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
         Err(AgentError::server("Not supported."))
     }
@@ -607,7 +561,6 @@ pub trait AgentApi: Send + Sync {
     fn ai_clear_key(&self) -> Result<AiStatus, AgentError>;
     fn models_list(&self) -> ModelsList;
     fn models_download(&self, target: &str) -> Result<ModelsList, AgentError>;
-    /// `models remove <id>` (0.4.3 Uninstall button).
     fn models_remove(&self, _id: &str) -> Result<ModelsList, AgentError> {
         Err(AgentError::server("Not supported."))
     }

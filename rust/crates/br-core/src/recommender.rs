@@ -2,7 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! Settings recommendations from a full benchmark (v1-design section 10).
-//! Pure: same report and settings, same output.
 
 use std::collections::HashSet;
 
@@ -56,8 +55,6 @@ impl Recommender {
     pub const DUTY_LIMIT: f64 = 0.5;
     pub const REALTIME_SHARE: f64 = 0.5;
     pub const HIGH_FPS_SHARE: f64 = 0.25;
-    /// Replay's CPU budget on a still screen: 1% of the whole processor (0.4.4-beta user
-    /// decision; it was 1% of one core, which no encoder meets, so every PC got the lowest fps).
     pub const CPU_LIMIT_PERCENT: f64 = 1.0;
     pub const LOW_RAM_MB: i64 = 8 * 1024;
 
@@ -124,10 +121,6 @@ impl Recommender {
         list
     }
 
-    /// Resolves `inference.imageTokens`: an explicit budget (`70`, `140`, `280`) stays as-is;
-    /// `0` (Automatic) picks the largest budget within [`Self::DUTY_LIMIT`] from `report`'s token
-    /// rows for the device image embedding runs on (else `70`), or `140` when there is no
-    /// benchmark or no usable rows for that device. Pure.
     pub fn resolve_image_tokens(settings: &Settings, report: Option<&BenchReport>) -> i32 {
         if matches!(settings.inference.image_tokens, 70 | 140 | 280) {
             return settings.inference.image_tokens;
@@ -165,8 +158,6 @@ impl Recommender {
         Self::pick_image_tokens(tok_rows, device, kps)
     }
 
-    /// Picks the largest budget (`280`, `140`, `70`) within [`Self::DUTY_LIMIT`] from `tok_rows`
-    /// for `device` (else `70`), or `140` when `tok_rows` has no usable rows for `device`. Pure.
     pub fn pick_image_tokens(tok_rows: &[TokenBench], device: &str, kps: f64) -> i32 {
         let rows: Vec<&TokenBench> = tok_rows
             .iter()
@@ -190,12 +181,10 @@ impl Recommender {
         70
     }
 
-    /// Keyframes per second the embedder must absorb: `monitors * 0.3 / (intervalMs / 1000.0)`.
     pub fn expected_keyframes_per_second(monitors: i32, interval_ms: i32) -> f64 {
         f64::from(monitors.max(1)) * 0.3 / (f64::from(interval_ms) / 1000.0)
     }
 
-    /// Embed duty cycle (`0..1`) for one image costing `image_ms` at the given keyframe rate.
     pub fn duty(image_ms: f64, keyframes_per_second: f64) -> f64 {
         image_ms / 1000.0 * keyframes_per_second
     }
@@ -218,17 +207,14 @@ impl Recommender {
         n.max(1)
     }
 
-    /// Frame period in ms.
     pub fn period_ms(fps: i32) -> f64 {
         1000.0 / f64::from(fps)
     }
 
-    /// Realtime rule: P95 encode time under `share * frame period`.
     pub fn realtime(p95_ms: f64, fps: i32, share: f64) -> bool {
         p95_ms > 0.0 && p95_ms < share * Self::period_ms(fps)
     }
 
-    /// `pixels * fps * bpp / 1000`, clamped to `500..=50000`, rounded to 500.
     pub fn bitrate_kbps(width: i32, height: i32, fps: i32, codec: &str) -> i32 {
         let bpp = match codec {
             "av1" => 0.035,
@@ -240,8 +226,6 @@ impl Recommender {
         rounded.clamp(500, 50_000)
     }
 
-    /// Encoder cost at a size and fps. Exact bench row when present (a failed row fails);
-    /// otherwise estimated from the nearest measured row of the same adapter, codec and layout.
     pub fn cost(
         rows: &[EncoderBench],
         adapter: &str,
@@ -277,8 +261,6 @@ impl Recommender {
         if ok.is_empty() {
             return None;
         }
-        // S4-11 / N-1: a failed row blocks only the same or a lower fps at that height. A failed
-        // max-Hz row (120/144 Hz monitors) says nothing about 60, 30 or 15 fps.
         if same.iter().any(|e| !e.ok && e.height == height && e.fps <= fps) {
             return None;
         }
@@ -309,9 +291,6 @@ impl Recommender {
             .map(|e| (e.width, e.height))
     }
 
-    /// Encoder adapters in preference order (0.4.5): the GPU driving the most monitors first, so
-    /// frames are encoded where they are drawn; integrated first on a tie. Was integrated first,
-    /// which sent every frame of a dedicated-GPU monitor through system memory.
     pub fn adapter_order(r: &BenchReport) -> Vec<String> {
         let mut names = Vec::new();
         for e in &r.encoders {
@@ -795,7 +774,6 @@ fn emit_replay(
             pick = Some((fps, p));
         }
     }
-    // Nothing within the budget: keep the user's fps when it keeps up, else the cheapest.
     let Some((best_fps, probe)) = pick.or(current).or(lowest) else {
         return;
     };
@@ -893,17 +871,14 @@ fn contains_ci(haystack: &str, needle: &str) -> bool {
         .contains(&needle.to_ascii_lowercase())
 }
 
-/// Formats like C# `v.ToString("0.#", CultureInfo.InvariantCulture)`.
 fn fmt_ms(v: f64) -> String {
     fmt_fixed_trim(v, 1)
 }
 
-/// Formats like C# `v.ToString("0.###", CultureInfo.InvariantCulture)`.
 fn fmt_num(v: f64) -> String {
     fmt_fixed_trim(v, 3)
 }
 
-/// Formats like C# `(v * 100).ToString("0.#", CultureInfo.InvariantCulture)`.
 fn fmt_pct(v: f64) -> String {
     fmt_fixed_trim(v * 100.0, 1)
 }

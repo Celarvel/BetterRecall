@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-//! 0.4.5: ML-DSA-65 halves of root and release keys. Each P-256 key file gets a sibling with
-//! `.mldsa65` appended to its full name (`root.pem.mldsa65`, `root.pub.mldsa65`) (private: PKCS#8 holding the 32-byte seed, passphrase-encrypted
-//! like the P-256 key; public: one base64 line). The seed uses the `seed [0]` choice of the
-//! ML-DSA private key encoding (draft-ietf-lamps-dilithium-certificates).
+//! 0.4.5: ML-DSA-65 halves of root and release keys.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,20 +11,15 @@ use pkcs8::der::{Decode, Encode};
 use pkcs8::{AlgorithmIdentifierRef, EncryptedPrivateKeyInfo, LineEnding, ObjectIdentifier, PrivateKeyInfo};
 use rand_core::{OsRng, RngCore};
 
-/// id-ml-dsa-65 (NIST CSOR, FIPS 204).
 const OID_ML_DSA_65: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.18");
-const SEED_TAG: [u8; 2] = [0x80, 0x20]; // [0] IMPLICIT OCTET STRING, 32 bytes
+const SEED_TAG: [u8; 2] = [0x80, 0x20];
 
-/// Path of the ML-DSA-65 half that belongs to the P-256 key file `p`.
 pub fn pq_path(p: &Path) -> PathBuf {
-    // Full name + suffix: `root.pem` and `root.pub` must not share a half.
     let mut s = p.as_os_str().to_os_string();
     s.push(".mldsa65");
     PathBuf::from(s)
 }
 
-/// Generates a seed and writes `pq_path(private)` (encrypted when `passphrase` is set) and
-/// `pq_path(public)`; refuses to overwrite either.
 pub fn generate(private: &Path, public: &Path, passphrase: Option<&str>) -> Result<String, String> {
     let (sp, pp) = (pq_path(private), pq_path(public));
     for p in [&sp, &pp] {
@@ -66,8 +58,6 @@ fn encode_private(seed: &[u8; 32], passphrase: Option<&str>) -> Result<Zeroizing
     }
 }
 
-/// Seed of the ML-DSA half of private key `private`, or `None` when there is no such file.
-/// `passphrase` opens an encrypted file.
 pub fn read_seed(private: &Path, passphrase: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
     let p = pq_path(private);
     if !p.exists() {
@@ -107,7 +97,6 @@ pub fn read_seed(private: &Path, passphrase: Option<&str>) -> Result<Option<Zero
     Ok(Some(seed))
 }
 
-/// Base64 ML-DSA-65 public half of public key file `public`, or `None` when absent.
 pub fn read_public(public: &Path) -> Result<Option<String>, String> {
     let p = pq_path(public);
     if !p.exists() {

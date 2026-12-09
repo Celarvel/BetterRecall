@@ -25,8 +25,6 @@ pub struct VideoFormat {
     pub config: Vec<u8>,
 }
 
-/// One track to mux. Video: `codec` is `av01`/`hev1`/`avc1`, `config` is `av1C`/`hvcC`/`avcC`.
-/// Audio: `codec` is `mp4a`, `config` is `AudioSpecificConfig`.
 pub struct MuxTrack<'a> {
     pub kind: TrackKind,
     pub codec: String,
@@ -55,17 +53,12 @@ struct TrackPlan<'a> {
     cursor: usize,
 }
 
-/// 0.4.6 N3: where a track's packets come from: an owned copy ([`RingSnapshot`]) or the live
-/// ring read one fragment at a time (`RingView`).
 pub trait PacketSource {
     fn packets(&self) -> &[RingPacket];
-    /// Copies the bytes of `pk` (in order, back to back) into `out`.
     fn read_into(&self, pk: &[RingPacket], out: &mut LockedScratch) -> Result<(), String>;
-    /// True when the export buffer should be `VirtualLock`ed.
     fn lock_memory(&self) -> bool {
         false
     }
-    /// The writer finished a fragment ending with `last`; earlier packets are no longer needed.
     fn fragment_done(&self, _last: &RingPacket) {}
 }
 
@@ -119,7 +112,6 @@ impl Fmp4Writer {
         map
     }
 
-    /// Writes a fragmented MP4 to `output`. Returns the duration in milliseconds.
     pub fn write<W: Write + ?Sized>(output: &mut W, tracks: &[MuxTrack<'_>]) -> Result<i32, String> {
         if tracks.is_empty() {
             return Err("No tracks.".to_string());
@@ -357,7 +349,6 @@ fn write_fragment<W: Write + ?Sized>(
 ) -> Result<(), String> {
     let pk = p.track.samples.packets();
     let n = to - from;
-    // 0.4.6 N3: read this fragment's bytes once (one ring lock), then slice them twice.
     let frag: Vec<RingPacket> = (from..to).map(|i| pk[p.indices[i]]).collect();
     p.track.samples.read_into(&frag, frag_data)?;
     let mut spans = Vec::with_capacity(n);
@@ -395,7 +386,7 @@ fn write_fragment<W: Write + ?Sized>(
     let trun_start = moof.begin_full(b"trun", 0, TRUN_FLAGS);
     moof.u32(n as u32);
     let data_offset_pos = moof.position();
-    moof.u32(0); // patched
+    moof.u32(0);
     for (i, &sz) in sizes.iter().enumerate() {
         let pkt = pk[p.indices[from + i]];
         moof.u32(p.durations[from + i]);
@@ -570,7 +561,7 @@ fn trak(b: &mut BoxBuilder, p: &TrackPlan<'_>, duration_ms: i64) {
         x.u32(0);
         x.u32(p.timescale as u32);
         x.u32(0);
-        x.u16(0x55C4); // 'und'
+        x.u16(0x55C4);
         x.u16(0);
     });
     b.full_box(b"hdlr", 0, 0, |x| {
@@ -703,7 +694,6 @@ fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
     o
 }
 
-/// Big-endian ISOBMFF box builder for metadata boxes.
 pub struct BoxBuilder {
     buf: Vec<u8>,
 }

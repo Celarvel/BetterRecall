@@ -4,12 +4,6 @@
 //! Port of tests/BetterRecall.Worker.Tests/RealModelTests.cs: the built worker with the real
 //! models under br-fake-agent `--real` (hello, bench, two text embeds, a 1280x720 image, optional
 //! WAV transcripts, a silent transcript, shutdown).
-//!
-//! Gate: `BR_REAL_MODELS` = an existing models folder (read only: the worker writes its caches
-//! under the test home), else the test prints why and passes. Worker: `BR_REAL_WORKER_DIR`, else
-//! the layout's `worker\` (`BR_LAYOUT_DIR`). Optional: `BR_REAL_DEVICE` (default auto),
-//! `BR_REAL_WAV` (16 kHz mono 16-bit WAV), `BR_REAL_HOME` (only checked: refused when it is the
-//! installed app's data folder).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,7 +22,6 @@ fn env_dir(var: &str) -> Option<PathBuf> {
         .filter(|p| p.is_dir())
 }
 
-/// Refuses `BR_REAL_HOME` when it points at the installed app's data folder.
 fn check_real_home() {
     let Some(home) = std::env::var_os("BR_REAL_HOME").filter(|v| !v.is_empty()) else {
         return;
@@ -103,7 +96,6 @@ fn real_published_worker_exe_under_fake_agent() {
     }
     let mut agent = ChildGuard::new(cmd.spawn().expect("start fake agent"));
     if agent.wait_timeout(Duration::from_secs(30 * 60)).is_none() {
-        // The out file is written only at the end: show the worker log instead.
         if let Ok(logs) = fs::read_dir(DataPaths::logs_dir(&home)) {
             for e in logs.flatten() {
                 println!("--- {}", e.path().display());

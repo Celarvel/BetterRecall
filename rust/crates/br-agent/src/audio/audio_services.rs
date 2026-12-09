@@ -37,8 +37,6 @@ struct HubState {
     restarts: i32,
 }
 
-/// One process-loopback stream (48 kHz stereo 16-bit, own process tree excluded) shared by the
-/// replay and system transcripts. Restarts with backoff when the stream ends (A13).
 pub struct LoopbackHub {
     open: OpenStreamFn,
     state: Mutex<HubState>,
@@ -133,9 +131,7 @@ impl LoopbackHub {
         res
     }
 
-    /// Called from status tick: restarts an ended stream once backoff allows.
     pub fn check_health(self: &Arc<Self>, now_ms: i64) -> bool {
-        // D1: recover if a panic poisoned the state mutex instead of staying "busy" forever.
         let Some(mut g) = crate::util::try_lock_recover(&self.state, "loopback_hub") else {
             return false;
         };
@@ -228,7 +224,6 @@ impl Drop for LoopbackHub {
 
 type BoolProvider = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// Desktop audio for the replay: AAC into a RAM ring with QPC timestamps (`AudioReplayEncoder`).
 pub struct AudioReplayEncoder {
     aac: Arc<AacEncoder>,
     ring: Arc<PacketRing>,
@@ -343,7 +338,6 @@ impl AudioReplayEncoder {
         self.silent_packets.load(Ordering::Acquire)
     }
 
-    /// The packet goes into the ring as silence: no sound, near silence, or muted by the guard (D1). Pure.
     pub fn quiet(silent: bool, muted: bool, data: &[u8]) -> bool {
         silent || muted || Self::is_near_silent_16(data)
     }
@@ -352,7 +346,6 @@ impl AudioReplayEncoder {
         data.iter().all(|&b| b == 0)
     }
 
-    /// Peak below about -54 dBFS on 16-bit PCM: dither and idle-device noise.
     pub fn is_near_silent_16(data: &[u8]) -> bool {
         for chunk in data.as_chunks::<2>().0 {
             let v = i16::from_le_bytes([chunk[0], chunk[1]]);
@@ -378,7 +371,6 @@ impl Drop for AudioReplayEncoder {
     }
 }
 
-/// Guard verdicts over time for one audio source (A-H2).
 #[derive(Default)]
 pub struct AudioGuardTimeline {
     entries: Vec<(i64, AudioVerdict)>,
@@ -414,8 +406,6 @@ impl AudioGuardTimeline {
         }
     }
 
-    /// Blocked when any verdict in `[start, end]` blocks, Unknown when one is still unresolved,
-    /// else Allowed with the app in front for most of the span.
     pub fn check(&self, start: i64, end: i64) -> AudioVerdict {
         if self.entries.is_empty() || start < self.entries[0].0 - Self::START_SLACK_100NS {
             return AudioVerdict {
@@ -481,8 +471,6 @@ impl AudioGuardTimeline {
             if v.gate == AudioGate::Unknown {
                 continue;
             }
-            // 0.4.6 A6: a later scan vouches for the Unknown span when it saw the same
-            // foreground event (epoch) or the same window (hwnd) under a later epoch.
             return if v.epoch == u.epoch || (u.hwnd != 0 && v.hwnd == u.hwnd) {
                 AudioVerdict {
                     epoch: u.epoch,
@@ -500,9 +488,6 @@ impl AudioGuardTimeline {
         u.clone()
     }
 
-    /// 0.4.6 A6: the verdicts over `[start, end]` as consecutive spans (neighbours with the same
-    /// gate and app merged). Audio before the first entry (minus the start slack) is one
-    /// Blocked span, as in [`Self::check`].
     pub fn spans(&self, start: i64, end: i64) -> Vec<GuardSpan> {
         let mut out: Vec<GuardSpan> = Vec::new();
         if end <= start {
@@ -557,17 +542,14 @@ impl AudioGuardTimeline {
     }
 }
 
-/// 0.4.6 A6: result of [`Transcriber::split_by_guard`].
 #[derive(Debug, Default)]
 pub struct GuardSplit {
-    /// Set when the whole segment is allowed under this one label (no pieces made).
     pub whole: Option<String>,
     pub pieces: Vec<SpeechSegment>,
     pub blocked_spans: i64,
     pub blocked_ms: i64,
 }
 
-/// 0.4.6 A6: one stretch of a segment with a single guard verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuardSpan {
     pub from: i64,
@@ -584,8 +566,6 @@ struct QueueInner {
     closed: bool,
 }
 
-/// 0.4.6 A3: share of speech dropped over the last 10 minutes, in 1-minute buckets. Pure:
-/// `now_ms` is injected (agent: `tick_count64`).
 #[derive(Debug, Clone)]
 pub struct AudioLossWindow {
     buckets: [LossBucket; LOSS_WINDOW_MINUTES],
@@ -608,9 +588,7 @@ impl Default for AudioLossWindow {
 
 impl AudioLossWindow {
     pub const MINUTES: usize = LOSS_WINDOW_MINUTES;
-    /// Do not judge on less than a minute of speech (decision A-Q3).
     pub const MIN_PRODUCED_MS: i64 = 60_000;
-    /// The warning turns on at this share and off below [`Self::OFF_SHARE`] (hysteresis).
     pub const ON_SHARE: f64 = 0.20;
     pub const OFF_SHARE: f64 = 0.10;
 
@@ -618,7 +596,6 @@ impl AudioLossWindow {
         Self { buckets: [LossBucket::default(); Self::MINUTES], head_minute: i64::MIN }
     }
 
-    /// Moves the head to `now_ms`'s minute, clearing buckets that fell out of the window.
     fn advance(&mut self, now_ms: i64) {
         let minute = now_ms.div_euclid(60_000);
         if self.head_minute == i64::MIN || minute - self.head_minute >= Self::MINUTES as i64 {
@@ -647,7 +624,6 @@ impl AudioLossWindow {
         self.bucket(now_ms).dropped_ms += ms.max(0);
     }
 
-    /// Dropped / produced over the last 10 minutes; `None` below [`Self::MIN_PRODUCED_MS`].
     pub fn share(&mut self, now_ms: i64) -> Option<f64> {
         self.advance(now_ms);
         let produced: i64 = self.buckets.iter().map(|b| b.produced_ms).sum();
@@ -658,7 +634,6 @@ impl AudioLossWindow {
         Some((dropped as f64 / produced as f64).min(1.0))
     }
 
-    /// Next `dropping` flag: on at 20 %, off below 10 % or without enough speech to judge.
     pub fn dropping_next(prev: bool, share: Option<f64>) -> bool {
         match share {
             None => false,
@@ -678,7 +653,6 @@ struct TranscriptInner {
     evict_warn_at: i64,
 }
 
-/// Speech transcripts for one source (`"system"` or `"mic"`): 16 kHz mono, energy gate and segmenter.
 pub struct TranscriptSource {
     source: String,
     settings: SettingsProvider,
@@ -694,28 +668,20 @@ pub struct TranscriptSource {
     has_buffered: AtomicBool,
     segments_count: AtomicI64,
     evicted: AtomicI64,
-    /// 0.4.6 A3: audio dropped (queue eviction, gave up), total milliseconds.
     dropped_ms: AtomicI64,
     loss: Mutex<AudioLossWindow>,
     dropping: AtomicBool,
-    /// 0.4.6 A4: "Model not installed" already logged (once until a transcript works again).
     model_missing_logged: AtomicBool,
-    /// 0.4.6 A7: system audio only: which app made the sound.
     session_meter: Mutex<Option<Arc<SessionMeter>>>,
     disposed: AtomicBool,
 }
 
-/// Error returned by [`TranscriptSource::recv_timeout`] when the queue is closed and empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueueClosed;
 
 impl TranscriptSource {
-    /// Initial queue capacity (segments). The bound is [`Self::QUEUE_MAX_AUDIO_MS`].
     pub const QUEUE_SEGMENTS: usize = 8;
-    /// 0.4.6 A1 (decision A-Q1): the queue holds at most 120 s of audio per source (about
-    /// 7.7 MB at 16 kHz float); the oldest segments beyond it are dropped and counted.
     pub const QUEUE_MAX_AUDIO_MS: i64 = 120_000;
-    /// Safety cap on the number of queued segments (many tiny pieces).
     pub const QUEUE_MAX_SEGMENTS: usize = 64;
     pub const GUARD_PAD_100NS: i64 = 2_500_000;
 
@@ -765,8 +731,6 @@ impl TranscriptSource {
         })
     }
 
-    /// 0.4.6 A7: labels this source's speech by the loudest audio session (system audio).
-    /// The source owns the meter: it is stopped with the source.
     pub fn set_session_meter(&self, meter: Arc<SessionMeter>) {
         let old = self
             .session_meter
@@ -778,7 +742,6 @@ impl TranscriptSource {
         }
     }
 
-    /// 0.4.6 A7: the app that made the sound over `[start, end]`, when known.
     pub fn sound_label(&self, start_qpc: i64, end_qpc: i64) -> Option<String> {
         self.session_meter
             .lock()
@@ -823,7 +786,6 @@ impl TranscriptSource {
         Ok(ts)
     }
 
-    /// Creates a detached source for unit tests (no WASAPI device opened).
     pub fn new_detached(
         source: &str,
         settings: SettingsProvider,
@@ -854,37 +816,28 @@ impl TranscriptSource {
         self.evicted.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 A3: milliseconds of audio dropped so far (queue eviction and gave up).
     pub fn dropped_ms(&self) -> i64 {
         self.dropped_ms.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 A3: counts `ms` of audio as dropped (queue eviction, or the transcriber gave up).
-    /// Guard-blocked, short, filler and cleared segments are not drops.
     pub fn note_dropped_at(&self, now_ms: i64, ms: i64) {
         let ms = ms.max(0);
         self.dropped_ms.fetch_add(ms, Ordering::AcqRel);
         self.loss.lock().unwrap_or_else(|e| e.into_inner()).note_dropped(now_ms, ms);
     }
 
-    /// 0.4.6 A3: share of speech dropped in the last 10 minutes (`None`: under a minute of speech).
     pub fn loss_share_at(&self, now_ms: i64) -> Option<f64> {
         self.loss.lock().unwrap_or_else(|e| e.into_inner()).share(now_ms)
     }
 
-    /// 0.4.6 A4: the worker answered "Model not installed"; true only the first time (log once
-    /// per source until a transcript works again).
     pub fn note_model_missing(&self) -> bool {
         !self.model_missing_logged.swap(true, Ordering::AcqRel)
     }
 
-    /// 0.4.6 A3: the drop warning is on (20 % on, below 10 % off).
     pub fn dropping(&self) -> bool {
         self.dropping.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 A3: re-evaluates the drop warning (status tick, 1 s). Returns the new value when it
-    /// changed and logs the change once.
     pub fn update_dropping_at(&self, now_ms: i64) -> Option<bool> {
         let share = self.loss_share_at(now_ms);
         let prev = self.dropping();
@@ -944,7 +897,6 @@ impl TranscriptSource {
             .note(qpc_100ns, v);
     }
 
-    /// 0.4.6 A6: guard spans over the segment (no padding; the Transcriber pads Blocked spans).
     pub fn guard_spans_for(&self, s: &SpeechSegment) -> Vec<GuardSpan> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.guard_timeline.spans(
@@ -961,7 +913,6 @@ impl TranscriptSource {
         )
     }
 
-    /// Feeds PCM directly (used by WASAPI callback and tests).
     pub fn on_pcm(&self, data: &[u8], frames: usize, qpc: i64, silent: bool) {
         if (self.paused)() {
             if self.has_buffered.load(Ordering::Acquire) {
@@ -1004,18 +955,14 @@ impl TranscriptSource {
         }
     }
 
-    /// Enqueues a segment directly (used by `on_pcm`, `flush`, and tests).
     pub fn enqueue_segment(&self, seg: SpeechSegment) {
         let _ = self.enqueue_segment_for_test(seg);
     }
 
-    /// Enqueues a segment and, if an oldest segment was evicted, returns it after zeroization
-    /// along with its original sample count (for tests).
     pub fn enqueue_segment_for_test(&self, seg: SpeechSegment) -> Option<(SpeechSegment, usize)> {
         self.enqueue_segment_at(seg, tick_count64())
     }
 
-    /// [`Self::enqueue_segment_for_test`] with the loss-window clock injected (0.4.6 A3 tests).
     pub fn enqueue_segment_at(
         &self,
         seg: SpeechSegment,
@@ -1090,8 +1037,6 @@ impl TranscriptSource {
         None
     }
 
-    /// Waits up to `timeout` for a segment; returns `Ok(Some(seg))`, `Ok(None)` on timeout,
-    /// or `Err(QueueClosed)` when the queue is closed and empty.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Option<SpeechSegment>, QueueClosed> {
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(seg) = q.items.pop_front() {
@@ -1116,7 +1061,6 @@ impl TranscriptSource {
         }
     }
 
-    /// 0.4.6 A1: `(start_qpc_100ns, duration_ms)` of the queue head, without copying PCM.
     pub fn peek_front_meta(&self) -> Option<(i64, i32)> {
         self.queue
             .lock()
@@ -1126,8 +1070,6 @@ impl TranscriptSource {
             .map(|s| (s.start_qpc_100ns, s.duration_ms))
     }
 
-    /// 0.4.6 A1: pops the queue head only when `take(start_qpc_100ns, duration_ms)` says so
-    /// (checked under the queue lock, so an eviction between peek and pop cannot slip in).
     pub fn try_recv_if(&self, take: impl FnOnce(i64, i32) -> bool) -> Option<SpeechSegment> {
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         let ok = q
@@ -1172,7 +1114,6 @@ impl TranscriptSource {
         self.has_buffered.store(false, Ordering::Release);
     }
 
-    /// Panic or purge reaching replay window: drops buffered & queued audio and cancels waits.
     pub fn clear(&self) {
         let old = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -1246,7 +1187,6 @@ impl Drop for TranscriptSource {
     }
 }
 
-/// Minimal store surface for [`Transcriber`] (implemented for [`EncryptedStore`] and fakes).
 pub trait AudioStore: Send + Sync {
     fn add_audio_capture(&self, cap: &NewAudioCapture) -> Result<String, AudioStoreError>;
 }
@@ -1275,7 +1215,6 @@ impl AudioStore for EncryptedStore {
     }
 }
 
-/// Transcription backend (implemented for [`WorkerClient`] and test fakes).
 pub trait TranscribeBackend: Send + Sync {
     fn transcribe(
         &self,
@@ -1304,7 +1243,6 @@ struct HeldTranscript {
     raw: String,
     language: String,
     app: String,
-    /// 0.4.6 A7: the app in front (the guard's label); `app` is the sound source.
     fg_app: String,
     clear_gen: i32,
     end_qpc: i64,
@@ -1352,10 +1290,8 @@ impl HeldSlot {
 type AudioStoreProvider = Arc<dyn Fn() -> Option<Arc<dyn AudioStore>> + Send + Sync>;
 type RetryDelayFn = Arc<dyn Fn(i32) -> Duration + Send + Sync>;
 type HeldSlotMap = HashMap<usize, (Arc<TranscriptSource>, Arc<HeldSlot>)>;
-/// Character-index span pair `(first_spans, second_spans)` returned by [`Transcriber::boundary_spans`].
 pub type BoundarySpanPair = (Vec<(usize, usize)>, Vec<(usize, usize)>);
 
-/// Sends speech segments to the worker and stores redacted transcripts (`Transcriber`).
 pub struct Transcriber {
     worker: Arc<dyn TranscribeBackend>,
     store: AudioStoreProvider,
@@ -1370,14 +1306,11 @@ pub struct Transcriber {
     blocked: AtomicI64,
     blocked_spans: AtomicI64,
     blocked_ms: AtomicI64,
-    /// 0.4.6 S2: "transcripts not stored" logged once per run.
     fake_logged: AtomicBool,
     filler: AtomicI64,
     short: AtomicI64,
 }
 
-/// 0.4.6 A2: Whisper outputs on short or nearly silent clips that are not real speech
-/// (normalised: lowercase, no punctuation). English only (decision A-Q2).
 pub const FILLER_OUTPUTS: &[&str] = &[
     "you",
     "thank you",
@@ -1395,7 +1328,6 @@ pub const FILLER_OUTPUTS: &[&str] = &[
     "um",
     "hmm",
     "music",
-    // "Subtitles by the Amara.org community" after normalising (the dot is stripped).
     "subtitles by the amara org community",
 ];
 
@@ -1404,19 +1336,11 @@ impl Transcriber {
     pub const HOLD_MS: i64 = 4000;
     pub const JOIN_GAP_100NS: i64 = 30_000_000;
     pub const MAX_HOLD_MS: i64 = 120_000;
-    /// How long a segment waits before asking again while the worker loads Whisper in the
-    /// background (0.4.4-beta.hotfix1). Loading does not count as a failed try.
     pub const LOADING_WAIT: Duration = Duration::from_secs(5);
-    /// 0.4.6 A2: a joined group shorter than this is not sent to Whisper.
     pub const MIN_TRANSCRIBE_MS: i32 = 1_500;
-    /// A2: filler outputs are dropped only on clips shorter than this ...
     pub const FILLER_MAX_DURATION_MS: i32 = 5_000;
-    /// ... or with less VAD speech than this.
     pub const FILLER_MAX_SPEECH_MS: i64 = 2_000;
-    /// 0.4.6 A1: queued segments are joined only when the next starts at most this long
-    /// after the previous one ends.
     pub const COALESCE_GAP_100NS: i64 = 100_000_000;
-    /// A1: silence put between joined pieces (300 ms at 16 kHz).
     pub const COALESCE_SILENCE_SAMPLES: usize = 4_800;
 
     pub fn new(
@@ -1468,21 +1392,14 @@ impl Transcriber {
         self.gave_up.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 A6: blocked stretches cut out of segments that were otherwise kept.
     pub fn blocked_spans(&self) -> i64 {
         self.blocked_spans.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 A6: audio cut out by blocked stretches, in ms.
     pub fn blocked_ms(&self) -> i64 {
         self.blocked_ms.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 A6: splits `seg` by guard verdict. Blocked and still-Unknown stretches, padded by
-    /// [`TranscriptSource::GUARD_PAD_100NS`] on both sides, are zeroed in `seg` itself; every
-    /// allowed stretch with one app label becomes its own piece (exact-size copy, `app` set to
-    /// the label). When the whole segment is allowed under one label, `whole` is that label and
-    /// no copy is made.
     pub fn split_by_guard(seg: &mut SpeechSegment, spans: &[GuardSpan]) -> GuardSplit {
         let start = seg.start_qpc_100ns;
         let n = seg.samples.len();
@@ -1490,7 +1407,6 @@ impl Transcriber {
             (((t - start).max(0) as i128 * 16_000 / 10_000_000) as usize).min(n)
         };
         let end = start + (n as i64) * 10_000_000 / 16_000;
-        // Blocked ranges (Unknown counts as Blocked), padded, clipped and merged.
         let mut blocked: Vec<(i64, i64)> = Vec::new();
         for s in spans.iter().filter(|s| s.gate != AudioGate::Allowed) {
             let a = (s.from - TranscriptSource::GUARD_PAD_100NS).max(start);
@@ -1520,7 +1436,6 @@ impl Transcriber {
             out.blocked_spans += 1;
             out.blocked_ms += (ib - ia) as i64 * 1000 / 16_000;
         }
-        // Allowed stretches: allowed spans minus the padded blocked ranges.
         for s in spans.iter().filter(|s| s.gate == AudioGate::Allowed) {
             let mut cur = s.from.max(start);
             let to = s.to.min(end);
@@ -1551,7 +1466,6 @@ impl Transcriber {
         out
     }
 
-    /// 0.4.6 A6: guard spans for `seg`, waiting up to `guard_wait` while any is Unknown.
     fn wait_guard_spans(
         &self,
         src: &TranscriptSource,
@@ -1573,19 +1487,14 @@ impl Transcriber {
         self.blocked.load(Ordering::Acquire)
     }
 
-    /// A2: transcripts dropped as filler (never held or stored).
     pub fn filler(&self) -> i64 {
         self.filler.load(Ordering::Acquire)
     }
 
-    /// A2: segments or joined groups not sent because they were under [`Self::MIN_TRANSCRIBE_MS`].
     pub fn short(&self) -> i64 {
         self.short.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 A1: joins pieces into one buffer of exact capacity with
-    /// [`Self::COALESCE_SILENCE_SAMPLES`] zeros between them. The caller wipes it with
-    /// [`Pcm::wipe`] after use.
     pub fn join_pieces(pieces: &[&SpeechSegment]) -> Vec<f32> {
         let total: usize = pieces.iter().map(|p| p.samples.len()).sum::<usize>()
             + pieces.len().saturating_sub(1) * Self::COALESCE_SILENCE_SAMPLES;
@@ -1599,9 +1508,6 @@ impl Transcriber {
         out
     }
 
-    /// 0.4.6 A1: when the worker is behind, takes more queued segments of the same source
-    /// while each starts within [`Self::COALESCE_GAP_100NS`] of the previous end and the
-    /// sum stays within `audio.maxSegmentS`. When the worker keeps up the queue is empty.
     fn take_batch(&self, src: &TranscriptSource, first: SpeechSegment) -> Vec<SpeechSegment> {
         let max_ms = ((self.settings)().audio.max_segment_s.clamp(5, 30) as i64) * 1000;
         let mut total = first.duration_ms.max(0) as i64;
@@ -1621,12 +1527,10 @@ impl Transcriber {
         batch
     }
 
-    /// 0.4.6 A2: a segment or joined group under [`Self::MIN_TRANSCRIBE_MS`] is not sent.
     pub fn too_short_to_send(duration_ms: i32) -> bool {
         duration_ms < Self::MIN_TRANSCRIBE_MS
     }
 
-    /// A2: trim, lowercase, strip `. , ! ? ... " ' ( ) [ ]` and the music note, collapse spaces.
     pub fn normalize_transcript(text: &str) -> String {
         const STRIP: &[char] = &[
             '.', ',', '!', '?', '\u{2026}', '"', '\'', '(', ')', '[', ']', '\u{266A}',
@@ -1639,9 +1543,6 @@ impl Transcriber {
         cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// 0.4.6 A2: true when a short or nearly silent clip's text is a known Whisper filler
-    /// output, or nothing but punctuation and music notes. Filler words inside long speech are
-    /// kept.
     pub fn is_filler(text: &str, duration_ms: i32, speech_ms: i64) -> bool {
         let short =
             duration_ms < Self::FILLER_MAX_DURATION_MS || speech_ms < Self::FILLER_MAX_SPEECH_MS;
@@ -1652,7 +1553,6 @@ impl Transcriber {
         norm.is_empty() || FILLER_OUTPUTS.contains(&norm.as_str())
     }
 
-    /// Stores every held transcript now (session end, shutdown).
     pub fn flush_held(&self) {
         let pairs: Vec<(Arc<TranscriptSource>, Arc<HeldSlot>)> = self
             .slots
@@ -1668,7 +1568,6 @@ impl Transcriber {
         }
     }
 
-    /// Blocking consumer loop for one [`TranscriptSource`].
     pub fn run(&self, src: Arc<TranscriptSource>, ct: &CancelToken) {
         let key = Arc::as_ptr(&src) as usize;
         let slot = {
@@ -1731,9 +1630,6 @@ impl Transcriber {
             .remove(&key);
     }
 
-    /// A1/A2: guard per piece, join consecutive allowed pieces with the same app label, drop
-    /// groups under [`Self::MIN_TRANSCRIBE_MS`], send each group as one call. Every piece is
-    /// zeroized at the end; a joined buffer is wiped right after its call.
     fn process_batch(
         &self,
         src: &TranscriptSource,
@@ -1751,7 +1647,6 @@ impl Transcriber {
 
         let mut pieces: Vec<(SpeechSegment, Option<AudioVerdict>)> =
             Vec::with_capacity(batch.len());
-        // 0.4.6 A6: segments split into pieces; their (partly zeroed) PCM is wiped at the end.
         let mut spent: Vec<SpeechSegment> = Vec::new();
         let mut cancelled = false;
         for mut seg in batch {
@@ -1901,7 +1796,6 @@ impl Transcriber {
             }
             Ok(None) => return,
             Err(e) => {
-                // 0.4.6 A4 (F7): models missing: one warning per source, then debug only.
                 let model_missing = e.contains("Model not installed");
                 if model_missing && !ct.is_cancelled() && !src.note_model_missing() {
                     AgentLog::debug(&format!(
@@ -1922,8 +1816,6 @@ impl Transcriber {
         if !res.speech || res.text.trim().is_empty() {
             return;
         }
-        // 0.4.6 A2: VAD speech length from the worker; 0 means a worker before 0.4.6 (unknown),
-        // then only the clip length decides "short".
         let speech_ms = if res.speech_ms > 0 { res.speech_ms } else { i64::MAX };
         if Self::is_filler(&res.text, duration_ms, speech_ms) {
             self.filler.fetch_add(1, Ordering::AcqRel);
@@ -1940,7 +1832,6 @@ impl Transcriber {
             duration_ms,
             raw: res.text.trim().to_string(),
             language: res.language,
-            // 0.4.6 A7: system audio is labelled by the app that made the sound.
             app: src
                 .sound_label(start_qpc, end)
                 .unwrap_or_else(|| verdict.app.clone()),
@@ -2014,7 +1905,6 @@ impl Transcriber {
                 }
                 Err(e) => {
                     self.gave_up.fetch_add(1, Ordering::AcqRel);
-                    // 0.4.6 A3: 16 kHz mono, so samples / 16 = milliseconds.
                     src.note_dropped_at(tick_count64(), samples.len() as i64 / 16);
                     return Err(format!(
                         "segment dropped after {} tries: {}",
@@ -2031,7 +1921,6 @@ impl Transcriber {
             AgentLog::debug(&format!("transcribe {}: held transcript cleared", src.source()));
             return;
         }
-        // 0.4.6 S2: fake transcripts are never stored as if a real model heard them.
         if br_contracts::developer::effective_fake_inference(
             &(self.settings)(),
             br_integrity::is_release_build(),
@@ -2072,7 +1961,6 @@ impl Transcriber {
         }
     }
 
-    /// Transcript text with the text detectors' spans and `forced` spans left out. Pure.
     pub fn redact(raw: &str, o: RedactionOptions, forced: Option<&[(usize, usize)]>) -> String {
         let mut spans = Redactor::transcript_spans(raw, o);
         if let Some(extra) = forced
@@ -2084,7 +1972,6 @@ impl Transcriber {
         Redactor::remove(raw, &spans)
     }
 
-    /// Spans of two neighbouring transcripts found in their joined text, split back onto each (A-M7). Pure.
     pub fn boundary_spans(
         first: &str,
         second: &str,
@@ -2106,7 +1993,6 @@ impl Transcriber {
         (a, b)
     }
 
-    /// Maps a QPC time (100 ns) to wall clock using the current offset.
     pub fn qpc_to_wall(qpc_100ns: i64) -> DateTime<Utc> {
         let now = OutputCapture::qpc_100ns(qpc());
         let delta_ns = (now - qpc_100ns).saturating_mul(100);

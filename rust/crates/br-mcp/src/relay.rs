@@ -2,12 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! MCP relay (`betterrecall-mcp.exe` when started outside an install folder).
-//!
-//! Relays JSON-RPC stdio between the MCP client and `<install>\betterrecall-mcp.exe` with
-//! `BETTERRECALL_MCP_RELAY=1`. When the installer/updater holds the scoped setup mutex, the
-//! installed server exits with code 75 (or is ended by the installer); the relay waits for the
-//! mutex to clear, verifies install integrity, restarts the server, and resends every request
-//! the old server left unanswered.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -37,12 +31,10 @@ const INSTALL_PATH_VALUE: &str = "InstallPath";
 const REINIT_ID: &str = "__betterrecall_relay_reinit__";
 const REINIT_KEY: &str = "s:__betterrecall_relay_reinit__";
 
-/// Waiter handle for one spawned MCP server child.
 pub trait ChildWaiter: Send {
     fn try_wait(&mut self) -> io::Result<Option<i32>>;
 }
 
-/// Real child process waiter.
 pub struct ProcessWaiter(Child);
 
 impl ChildWaiter for ProcessWaiter {
@@ -54,21 +46,18 @@ impl ChildWaiter for ProcessWaiter {
     }
 }
 
-/// Split I/O and exit handles of one MCP server child.
 pub struct ChildHandles {
     pub stdin: Box<dyn Write + Send>,
     pub stdout: Box<dyn Read + Send>,
     pub waiter: Box<dyn ChildWaiter>,
 }
 
-/// Failure when validating or starting the installed MCP server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError {
     Integrity(String),
     Other(String),
 }
 
-/// Tuning parameters for [`run_relay`].
 #[derive(Debug, Clone, Copy)]
 pub struct RelayConfig {
     pub mutex_poll: Duration,
@@ -85,7 +74,6 @@ impl Default for RelayConfig {
             mutex_poll: Duration::from_millis(500),
             mutex_max_wait: Duration::from_secs(600),
             mutex_grace: Duration::from_secs(5),
-            // The relay lives as long as the MCP session: 4 wake-ups a second, not 40.
             child_poll: Duration::from_millis(250),
             restart_window: Duration::from_secs(60),
             max_restarts: 5,
@@ -93,14 +81,12 @@ impl Default for RelayConfig {
     }
 }
 
-/// Final result of [`run_relay`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RelayOutcome {
     pub exit_code: i32,
     pub restarts: usize,
 }
 
-/// Streams and hooks passed into [`run_relay`].
 pub struct RelayDeps<R, W, E, M, S> {
     pub client_in: R,
     pub client_out: W,
@@ -123,23 +109,14 @@ struct ChildStdinState {
     stdin: Option<Box<dyn Write + Send>>,
 }
 
-/// Install record the installer writes next to the relay copy (`<home>\app\bin\install.path`);
-/// same name as `br_mcp_clients::RELAY_INSTALL_FILE` (checked by a test).
 pub const RELAY_INSTALL_FILE: &str = "install.path";
 
-/// Reads the install folder from `<relay_dir>\install.path` (UTF-8, one line), `None` when absent
-/// or empty. The relay reads it before the registry so a relay placed for a dev-root or other
-/// non-default data folder starts the server of the installation placed with it, not the
-/// production one the registry names (sweep 9 D3).
 pub fn read_install_record(relay_dir: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(relay_dir.join(RELAY_INSTALL_FILE)).ok()?;
     let trimmed = text.trim_start_matches('\u{feff}').trim();
     (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
 
-/// Resolves the install folder and remaining args for the relay:
-/// `--install <dir>` as first two args, else `reg_reader` (the relay passes its install record,
-/// then HKCU `Software\BetterRecall\InstallPath`), else `%LOCALAPPDATA%\Programs\BetterRecall`.
 pub fn resolve_install_dir(
     args: &[String],
     reg_reader: impl FnOnce() -> Option<PathBuf>,
@@ -159,7 +136,6 @@ pub fn resolve_install_dir(
     Ok((default_dir(), args.to_vec()))
 }
 
-/// Reads `HKCU\Software\BetterRecall` `InstallPath` (`REG_SZ`), or `None` if absent.
 pub fn read_registry_install_path() -> Option<PathBuf> {
     let subkey: Vec<u16> = OsString::from(APP_SUBKEY)
         .encode_wide()
@@ -254,8 +230,6 @@ fn verify_install_outcome(
     Ok(())
 }
 
-/// Verifies `<install_dir>` has both executables and passes `br_integrity::check_install`, then
-/// spawns `<install_dir>\betterrecall-mcp.exe` with `BETTERRECALL_MCP_RELAY=1`.
 pub fn start_real_server(install_dir: &Path, args: &[String]) -> Result<ChildHandles, StartError> {
     let agent_exe = install_dir.join(InstallLayout::AGENT_EXE);
     let mcp_exe = install_dir.join(InstallLayout::MCP_EXE);
@@ -297,7 +271,6 @@ pub fn start_real_server(install_dir: &Path, args: &[String]) -> Result<ChildHan
     })
 }
 
-/// Runs the relay loop until client EOF or fatal server exit.
 pub fn run_relay<R, W, E, M, S>(deps: RelayDeps<R, W, E, M, S>) -> RelayOutcome
 where
     R: Read + Send + 'static,
@@ -319,17 +292,11 @@ where
     let gate = Arc::new(Mutex::new(ChildStdinState { stdin: None }));
     let pending_gate = Arc::new(Mutex::new(Vec::<Pending>::new()));
     let protocol_version = Arc::new(Mutex::new(Option::<String>::None));
-    // Sweep 12 Fc4: the client's own `initialize` params, replayed to a restarted server so it
-    // keeps the client's name (the claim in approval prompts) and capabilities.
     let client_init = Arc::new(Mutex::new(Option::<Value>::None));
     let out_gate = Arc::new(Mutex::new(client_out));
     let client_ended = Arc::new(AtomicBool::new(false));
-    // Sweep 13 N24: the client has asked for the tool list. Clients on the modern protocol send
-    // no `initialize`, so this, not a re-initialize, decides whether a restart is announced.
     let client_listed = Arc::new(AtomicBool::new(false));
 
-    // Read client stdin on a dedicated thread so requests keep queueing while waiting for the
-    // setup mutex or restarting the server.
     let gate_in = Arc::clone(&gate);
     let pending_in = Arc::clone(&pending_gate);
     let ended_in = Arc::clone(&client_ended);
@@ -418,8 +385,6 @@ where
 
         let child = match start_child(&install_dir) {
             Ok(c) => c,
-            // Sweep 8 S6-4 (recheck): Setup took its mutex after the check above and is
-            // swapping files; wait for it again instead of failing the client.
             Err(_) if mutex_exists() => continue,
             Err(StartError::Integrity(msg)) => {
                 let _ = writeln!(stderr, "betterrecall-mcp: {msg}");
@@ -484,8 +449,6 @@ where
                 st.stdin = Some(stdin);
             }
         }
-        // Sweep 13 N24: no re-initialize went out (modern client), but the new server still
-        // has no record of the client's tools/list: have the client list again now.
         if restart_needs_list_changed(first, reinit_pending, client_listed.load(Ordering::Acquire)) {
             write_client(&out_gate, LIST_CHANGED_LINE);
         }
@@ -499,8 +462,6 @@ where
                 if let Some((key, _)) = message_id(&line, false) {
                     if reinit_pending && key == REINIT_KEY {
                         reinit_pending = false;
-                        // The new server has no record of the client's tools/list, so it would
-                        // never report a tool switch: have the client list again (Fc4).
                         write_client(&out_pump, LIST_CHANGED_LINE);
                         continue;
                     }
@@ -540,7 +501,6 @@ where
             }
         };
 
-        // Drain every answer the old server wrote before deciding whether to resend anything.
         let _ = pump_handle.join();
         {
             let mut st = gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -616,11 +576,9 @@ fn wait_for_mutex_clear(
     true
 }
 
-/// Sent to the client after a server restart: makes it call `tools/list` again.
 pub const LIST_CHANGED_LINE: &[u8] =
     b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n";
 
-/// `params` of a client's `initialize` request.
 fn initialize_params(line: &[u8]) -> Option<Value> {
     let json = line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(line);
     serde_json::from_slice::<Value>(json)
@@ -630,9 +588,6 @@ fn initialize_params(line: &[u8]) -> Option<Value> {
         .cloned()
 }
 
-/// The relay's own `initialize` for a restarted server: the client's original params (name,
-/// capabilities) with the negotiated protocol version; a generic client name only when the
-/// client's request was never seen. Pure (sweep 12 Fc4).
 pub fn reinit_request(protocol_version: &str, client_params: Option<&Value>) -> Vec<u8> {
     let mut params = client_params.cloned().unwrap_or_else(|| {
         serde_json::json!({
@@ -653,7 +608,6 @@ pub fn reinit_request(protocol_version: &str, client_params: Option<&Value>) -> 
     line
 }
 
-/// `method` of a client request line.
 fn request_method(line: &[u8]) -> Option<String> {
     let json = line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(line);
     serde_json::from_slice::<Value>(json)
@@ -663,9 +617,6 @@ fn request_method(line: &[u8]) -> Option<String> {
         .map(String::from)
 }
 
-/// Whether a server start must tell the client to list its tools again without waiting for a
-/// re-initialize answer: a restart, no re-initialize sent, and the client has listed before.
-/// Pure (sweep 13 N24).
 pub fn restart_needs_list_changed(first: bool, reinit_sent: bool, client_listed: bool) -> bool {
     !first && !reinit_sent && client_listed
 }
@@ -705,9 +656,6 @@ fn fail_pending<W: Write>(pending_gate: &Mutex<Vec<Pending>>, out_gate: &Mutex<W
     }
 }
 
-/// Id of a JSON-RPC request (`is_request == true`: has string `method` and string/number `id`)
-/// or response (`is_request == false`: has string/number `id`, no `method`).
-/// Key is kind-prefixed (`s:` / `n:`) so `1` and `"1"` differ and escaped strings match.
 pub fn message_id(line: &[u8], is_request: bool) -> Option<(String, String)> {
     let json = line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(line);
     let root: Value = serde_json::from_slice(json).ok()?;
@@ -734,8 +682,6 @@ pub fn message_id(line: &[u8], is_request: bool) -> Option<(String, String)> {
     }
 }
 
-/// Splits a byte stream into lines, each with its `'\n'`; the last one may lack it.
-/// `None` at end of stream. Lines longer than `MAX_LINE` are yielded in `MAX_LINE` chunks.
 pub struct LineSplitter<R> {
     stream: R,
     buf: Vec<u8>,

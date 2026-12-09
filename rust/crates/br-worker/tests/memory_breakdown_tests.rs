@@ -2,14 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! Per-step worker memory breakdown with real models (ignored by default).
-//!
-//! Run with:
-//! - `BR_MEM_MODELS`: existing models root directory (not copied)
-//! - `BR_MEM_DEVICE`: optional `inference.device` (default `auto`)
-//! - `BR_MEM_OCR_DEVICE`: optional `ocr.device` (default `auto`)
-//! - `BR_MEM_OUT`: optional path to write all measured rows as JSON
-//!
-//! `text_length_latency` (0.4.6 M1) has its own variables, listed on the test.
 
 mod common;
 
@@ -77,7 +69,6 @@ struct ScreenStyle {
     font_size: i32,
 }
 
-/// Renders a synthetic multi-line screenshot into a top-down BGRA buffer using Win32 GDI.
 fn render_screen(
     width: i32,
     height: i32,
@@ -442,10 +433,8 @@ fn run_pass(
         record_step(rows, last_private, &format!("{phase}/nsfw"));
     }
 
-    // BR_MEM_SOAK=N (warm pass only): N rounds of image embed + OCR + NER, a row every 50.
     let soak: usize = std::env::var("BR_MEM_SOAK").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     if phase == "warm" && soak > 0 {
-        // Varied sizes and text, as real captures are (OCR shapes differ per size/line width).
         let sizes = [(1280, 720), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (1024, 768), (800, 600), (1440, 900), (3840, 2160), (1920, 1200), (1280, 1024), (2880, 1800)];
         let style = ScreenStyle { bg: [250, 250, 250], fg: [20, 20, 20], accent: Some([40, 90, 160]), grid: false, font_size: 26 };
         let long = "The quarterly review meeting moved to Thursday at 3 pm in room 4B with the finance team";
@@ -468,7 +457,6 @@ fn run_pass(
         }
     }
 
-    // BR_MEM_IDLE_S=N (warm pass): stay idle N s so the worker's idle trim can run.
     let idle_s: u64 = std::env::var("BR_MEM_IDLE_S").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     if phase == "warm" && idle_s > 0 {
         std::thread::sleep(Duration::from_secs(idle_s));
@@ -500,7 +488,6 @@ fn breakdown_cold_then_warm() {
         .unwrap_or_else(|| "auto".to_string());
 
     let home = ScopedDir::new("mem-breakdown");
-    // Worker log at Debug: "mem after <step>" and per-run usage lines land in BR_MEM_LOGS (or <home>/logs).
     let logs = std::env::var_os("BR_MEM_LOGS").map(PathBuf::from).unwrap_or_else(|| home.path().join("logs"));
     br_worker::hosting::Log::init(Some(logs), "debug");
     let s = build_settings(&models_dir, &device, &ocr_device);
@@ -516,10 +503,8 @@ fn breakdown_cold_then_warm() {
     let mut rows = Vec::new();
     let mut last_private = None;
 
-    // Cold start: no device cache yet, so device selection benchmarks and writes device.json.
     run_pass("cold", home.path(), &s, &screens, &ner_screens, &mut rows, &mut last_private);
 
-    // Warm start: second engine on the same scratch home (device cache now present).
     run_pass("warm", home.path(), &s, &screens, &ner_screens, &mut rows, &mut last_private);
 
     if let Some(out_os) = std::env::var_os("BR_MEM_OUT")
@@ -1066,11 +1051,8 @@ fn per_graph_breakdown() {
     }
 }
 
-// ---- 0.4.6 M1: text length latency (one layout per process) ----
-
 const LATENCY_WARMUP_RUNS: usize = 3;
 const LATENCY_TIMED_RUNS: usize = 30;
-/// Vectors of a layout must match layout A's this closely, or the index needs a re-embed.
 const SAME_VECTOR_COSINE: f64 = 0.999;
 
 #[derive(Debug, Serialize)]
@@ -1083,8 +1065,6 @@ struct LatencyRow {
     p95_ms: f64,
     private_mb: i64,
     ws_mb: i64,
-    /// Text rows: compile time of every kept text length together; image row: vision (and fusion
-    /// when it needs its own length) compile time.
     compile_ms: f64,
 }
 
@@ -1103,7 +1083,6 @@ struct LatencyOut {
     vectors: BTreeMap<String, Vec<f32>>,
 }
 
-/// `A`..`D` when `lengths` is one of the M1 layouts (order ignored), else `custom [..]`.
 fn layout_name(lengths: &[i32]) -> String {
     let mut want = lengths.to_vec();
     want.sort_unstable();
@@ -1122,8 +1101,6 @@ fn percentile(sorted_ms: &[f64], p: f64) -> f64 {
     sorted_ms[idx.min(sorted_ms.len() - 1)]
 }
 
-/// Deterministic text whose prompt (`template` applied) encodes to at least `target` tokens.
-/// Returns the text and the prompt's token count.
 fn text_of_tokens(tok: &GemmaTokenizer, template: &str, target: usize) -> (String, usize) {
     const WORDS: &[&str] = &[
         "quarterly", "sales", "report", "for", "the", "widget", "alpha", "product", "line",
@@ -1141,16 +1118,6 @@ fn text_of_tokens(tok: &GemmaTokenizer, template: &str, target: usize) -> (Strin
     panic!("could not build a {target}-token text");
 }
 
-/// 0.4.6 M1 measurement: latency, memory and vectors of one text-length layout on OpenVINO.
-///
-/// - `BR_MEM_MODELS`: models root (the embedder folder is read, not copied)
-/// - `BR_MEM_GRAPH_DEVICE`: `gpu` (default) | `npu` | `cpu`, an OpenVINO device
-/// - `BR_TEXT_LENGTHS`: layout, `64,256,320,512` = A, `512` = B (default), `512,64` = C, `512,320` = D
-/// - `BR_MEM_BUDGET`: image token budget (default 140)
-/// - `BR_MEM_GRAPH_OUT`: optional JSON output (rows + every vector)
-/// - `BR_TEXT_REF`: optional layout A JSON; every vector must have cosine >= 0.999 against it
-///
-/// Run one layout per process (the GPU plugin memory pool would carry over otherwise).
 #[test]
 #[ignore = "needs BR_MEM_MODELS"]
 fn text_length_latency() {
@@ -1174,8 +1141,6 @@ fn text_length_latency() {
         "npu" => DeviceKind::Npu,
         other => panic!("unsupported BR_MEM_GRAPH_DEVICE={other:?} (expected cpu, gpu, or npu)"),
     };
-    // The test reads BR_TEXT_LENGTHS itself and sets the seam, so release test builds (which ignore
-    // the variable in the embedder) measure the same layout.
     let lengths = match std::env::var("BR_TEXT_LENGTHS") {
         Ok(s) => parse_text_lengths(&s)
             .unwrap_or_else(|| panic!("BR_TEXT_LENGTHS={s:?} is not a comma list of lengths")),
@@ -1243,7 +1208,6 @@ fn text_length_latency() {
         }
     };
 
-    // (path, kind, text, prompt tokens); the query is a fixed 12-token string.
     let mut texts: Vec<(String, TextKind, String, usize)> = Vec::new();
     let (query, _) = text_of_tokens(&tok, "{text}", 12);
     let query_tokens = tok.encode(&prompts.query.replace("{text}", &query), 4096).len();

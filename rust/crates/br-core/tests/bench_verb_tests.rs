@@ -148,7 +148,6 @@ fn long_running_detection() {
     assert!(!CommandProcessor::is_long_running(PipeKind::Mcp, "bench full"));
 }
 
-/// Sweep 13 N6: only long requests that read the history hold the UI side of the gate open.
 #[test]
 fn only_history_reads_hold_the_ui_open() {
     for line in ["export a.zip", "replay export 1 a.mp4", "chat send hi", "search cats", "describe send 3"] {
@@ -183,7 +182,6 @@ fn bench_full_is_not_cut_by_request_timeout_and_cancels_when_pipe_closes() {
         Duration::from_secs(10)
     ));
 
-    // Confirm bench stays running (not cancelled immediately or by any request timeout).
     thread::sleep(Duration::from_millis(300));
     assert!(!*f.agent.full_bench_cancelled.0.lock().unwrap());
 

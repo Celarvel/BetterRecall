@@ -83,8 +83,6 @@ fn build_zip(path: &Path, version: &str, files: &[(&str, &[u8])]) {
     writer.finish().expect("finish zip");
 }
 
-/// Builds a minimal valid PE32+ (or PE32) image with 16 data directories, all zeroed
-/// CheckSum and security directory, plus `extra_tail` deterministic bytes at the end.
 fn make_minimal_pe_stub(is_pe32_plus: bool, extra_tail: usize) -> Vec<u8> {
     let e_lfanew: usize = 0x40;
     let opt_size: u16 = if is_pe32_plus { 240 } else { 224 };
@@ -95,7 +93,6 @@ fn make_minimal_pe_stub(is_pe32_plus: bool, extra_tail: usize) -> Vec<u8> {
     buf[0x3C..0x40].copy_from_slice(&(e_lfanew as u32).to_le_bytes());
     buf[e_lfanew..e_lfanew + 4].copy_from_slice(b"PE\0\0");
 
-    // COFF file header (20 bytes at e_lfanew + 4): Machine, NumberOfSections, ..., SizeOfOptionalHeader.
     let machine: u16 = if is_pe32_plus { 0x8664 } else { 0x014C };
     buf[e_lfanew + 4..e_lfanew + 6].copy_from_slice(&machine.to_le_bytes());
     buf[e_lfanew + 20..e_lfanew + 22].copy_from_slice(&opt_size.to_le_bytes());
@@ -107,19 +104,12 @@ fn make_minimal_pe_stub(is_pe32_plus: bool, extra_tail: usize) -> Vec<u8> {
     let num_rva_off = opt_off + if is_pe32_plus { 108 } else { 92 };
     buf[num_rva_off..num_rva_off + 4].copy_from_slice(&16u32.to_le_bytes());
 
-    // Fill the trailing bytes with a deterministic non-zero pattern.
     for (i, b) in buf[e_lfanew + 24 + usize::from(opt_size)..].iter_mut().enumerate() {
         *b = ((i % 251) + 1) as u8;
     }
     buf
 }
 
-/// Simulates Authenticode signing on `unsigned_installer`:
-/// - pads with 0..7 zero bytes to 8-byte alignment
-/// - appends `cert_len` fake certificate-table bytes
-/// - writes a non-zero CheckSum and populates data directory 4 (`IMAGE_DIRECTORY_ENTRY_SECURITY`).
-///
-/// Returns `(signed_bytes, pad_len, cert_offset)`.
 fn simulate_authenticode_sign(
     unsigned_installer: &[u8],
     cert_len: usize,
@@ -157,7 +147,6 @@ fn signed_installer_trailer_and_verify_work_for_all_alignment_paddings() {
     let zip_len = fs::metadata(&zip_path).expect("zip meta").len() as usize;
 
     for target_pad in 0..=7usize {
-        // Choose stub length so (stub_len + zip_len + TRAILER_LEN + target_pad) % 8 == 0.
         let base_stub = make_minimal_pe_stub(true, 0);
         let rem = (base_stub.len() + zip_len + TRAILER_LEN as usize + target_pad) % 8;
         let extra = (8 - rem) % 8;
@@ -206,7 +195,6 @@ fn signed_installer_rejects_security_dir_not_ending_at_eof() {
 
     let unsigned_bytes = fs::read(&unsigned_path).expect("read unsigned");
     let (mut trailing_bytes, _, _) = simulate_authenticode_sign(&unsigned_bytes, 64, true);
-    // Append extra bytes after the certificate table -> offset + size < file_len.
     trailing_bytes.extend_from_slice(b"EXTRA");
     let trailing_path = env.root.join("trailing-after-cert.exe");
     fs::write(&trailing_path, &trailing_bytes).expect("write trailing");
@@ -219,7 +207,6 @@ fn signed_installer_rejects_security_dir_not_ending_at_eof() {
     let verify_err = verify(&trailing_path, &trailer).expect_err("verify must also reject");
     assert!(matches!(verify_err, InstallError::Payload(_)));
 
-    // Truncate inside the certificate table -> offset + size > file_len.
     let (mut truncated_bytes, _, _) = simulate_authenticode_sign(&unsigned_bytes, 64, true);
     truncated_bytes.truncate(truncated_bytes.len() - 8);
     let truncated_path = env.root.join("truncated-cert.exe");
@@ -239,7 +226,6 @@ fn signed_installer_rejects_non_zero_alignment_padding() {
     build_zip(&zip_path, "0.4.0-dev", &[("file.txt", b"hello")]);
     let zip_len = fs::metadata(&zip_path).expect("zip meta").len() as usize;
 
-    // Force target_pad == 3 so there is padding to corrupt.
     let base_stub = make_minimal_pe_stub(true, 0);
     let rem = (base_stub.len() + zip_len + TRAILER_LEN as usize + 3) % 8;
     let stub = make_minimal_pe_stub(true, (8 - rem) % 8);
@@ -283,10 +269,8 @@ fn copy_stub_exe_and_install_restore_exact_unsigned_stub_bytes() {
         let (signed_bytes, _, _) = simulate_authenticode_sign(&unsigned_bytes, 96, is_pe32_plus);
         fs::write(&signed_path, &signed_bytes).expect("write signed");
 
-        // Signed prefix differs from unsigned stub (CheckSum and security dir are non-zero).
         assert_ne!(&signed_bytes[..stub.len()], stub.as_slice());
 
-        // Direct copy_stub_exe restores exact unsigned stub bytes.
         let direct_dir = env.root.join("direct");
         fs::create_dir_all(&direct_dir).expect("create direct dir");
         let trailer = read_trailer(&signed_path).expect("read_trailer");
@@ -294,7 +278,6 @@ fn copy_stub_exe_and_install_restore_exact_unsigned_stub_bytes() {
         let copied_direct = fs::read(direct_dir.join(SETUP_EXE)).expect("read copied stub");
         assert_eq!(copied_direct, stub);
 
-        // Full install also places byte-identical unsigned stub.
         let outcome = install(&env.ctx, &signed_path, &InstallOpts::default()).expect("install");
         assert_eq!(
             outcome,
@@ -314,7 +297,6 @@ fn unsigned_pe_and_non_pe_installers_still_work() {
     let zip_path = env.root.join("payload.zip");
     build_zip(&zip_path, "0.4.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
 
-    // 1. Unsigned valid PE32+ stub.
     let pe_stub = make_minimal_pe_stub(true, 5);
     let pe_stub_path = env.root.join("pe-stub.exe");
     let pe_installer = env.root.join("pe-unsigned.exe");
@@ -332,7 +314,6 @@ fn unsigned_pe_and_non_pe_installers_still_work() {
     copy_stub_exe(&pe_installer, stub_len(&pe_found), &pe_out).expect("copy_stub_exe");
     assert_eq!(fs::read(pe_out.join(SETUP_EXE)).expect("read"), pe_stub);
 
-    // 2. Non-PE plain bytes stub (unit-test fixture style).
     let plain_stub = b"NOT-A-PE-STUB-0123456789";
     let plain_stub_path = env.root.join("plain-stub.bin");
     let plain_installer = env.root.join("plain-unsigned.exe");

@@ -23,7 +23,6 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 use windows::core::PCWSTR;
 
-/// Describes the WASAPI shared-mode mix format so Media Foundation can output matching audio.
 #[derive(Debug, Clone, Copy)]
 pub struct AudioMixFormat {
     pub sample_rate: u32,
@@ -40,11 +39,6 @@ enum AudioCmd {
     Stop,
 }
 
-/// Pure audio clock state shared between the decode/UI callers and the WASAPI render loop.
-///
-/// Tracks seek/flush generations so an in-flight pre-flush WASAPI cycle cannot overwrite the
-/// seek target with a stale hardware position, and subtracts silence frames written during
-/// underruns so the master clock never drifts ahead of audio actually heard.
 #[derive(Debug, Clone)]
 struct AudioClockTracker {
     base_pts_ms: i64,
@@ -149,7 +143,6 @@ impl SendHandle {
     }
 }
 
-/// RAII guard for a Win32 event `HANDLE` so setup errors cannot leak it.
 struct EventHandle(HANDLE);
 
 impl EventHandle {
@@ -200,7 +193,6 @@ pub struct WasapiPlayer {
 }
 
 impl WasapiPlayer {
-    /// Open the default audio render endpoint in event-driven shared mode.
     pub fn open() -> Result<Self, String> {
         let (init_tx, init_rx) = mpsc::channel::<Result<AudioMixFormat, String>>();
         let (cmd_tx, cmd_rx) = mpsc::channel::<AudioCmd>();
@@ -388,7 +380,6 @@ fn run_wasapi_thread(
             .map_err(|e| format!("IAudioClient::GetMixFormat: {e}"))?;
         let format = parse_mix_format(mix_ptr);
 
-        // 100ms shared buffer (in 100ns units).
         let init_res = unsafe {
             client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
@@ -526,7 +517,6 @@ fn run_wasapi_thread(
             continue;
         }
 
-        // If a flush was queued while we were waiting, drain commands before rendering/clocking.
         if shared
             .clock
             .lock()
@@ -548,7 +538,6 @@ fn run_wasapi_thread(
                                 let mut filled = 0usize;
                                 if let Ok(mut q) = shared.pcm_queue.lock() {
                                     let take = byte_count.min(q.len());
-                                    // Only copy whole frames.
                                     let aligned = take - (take % block_align);
                                     if aligned > 0 {
                                         let dst = unsafe {
@@ -612,7 +601,6 @@ fn run_wasapi_thread(
                 }
             }
 
-            // Update master audio clock (guarded by flush generation and silence subtraction).
             if let (Some(c), Some(freq)) = (&clock, clock_freq) {
                 let mut pos = 0u64;
                 match unsafe { c.GetPosition(&mut pos, None) } {
@@ -661,21 +649,17 @@ mod tests {
     #[test]
     fn flush_resets_clock_atomically_and_ignores_stale_cycle() {
         let mut clk = AudioClockTracker::new(48_000);
-        // Play 2 seconds of audio cleanly.
         clk.record_submitted(96_000, 0);
         assert_eq!(clk.update_from_hw_clock(96_000, 48_000), 2_000);
 
-        // Seek to 10_000 ms; first clock read must immediately return the seek target.
         let seq = clk.begin_flush(10_000);
         assert_eq!(clk.clock_ms, 10_000);
         assert!(clk.has_pending_flush());
 
-        // A stale in-flight WASAPI cycle reporting the old hardware position must NOT overwrite clock_ms.
         clk.record_submitted(4_800, 0);
         assert_eq!(clk.update_from_hw_clock(100_800, 48_000), 10_000);
         assert_eq!(clk.update_from_fallback(), 10_000);
 
-        // Once the WASAPI thread processes Flush and resets the hardware offset, clock advances from 10_000.
         clk.complete_flush(seq, 10_000);
         assert!(!clk.has_pending_flush());
         assert_eq!(clk.clock_ms, 10_000);
@@ -686,23 +670,19 @@ mod tests {
     #[test]
     fn silence_underrun_does_not_advance_clock() {
         let mut clk = AudioClockTracker::new(48_000);
-        // 100 ms initial underrun silence before real audio arrives.
         clk.record_submitted(0, 4_800);
         assert_eq!(clk.update_from_hw_clock(2_400, 48_000), 0);
         assert_eq!(clk.update_from_hw_clock(4_800, 48_000), 0);
 
-        // Now 200 ms of real audio plays; hardware pos includes the 100 ms silence.
         clk.record_submitted(9_600, 0);
         assert_eq!(clk.update_from_hw_clock(9_600, 48_000), 100);
         assert_eq!(clk.update_from_hw_clock(14_400, 48_000), 200);
 
-        // Mid-playback 100 ms silence underrun: clock must not jump backward or drift forward.
         clk.record_submitted(0, 4_800);
         assert_eq!(clk.update_from_hw_clock(14_400, 48_000), 200);
         assert_eq!(clk.update_from_hw_clock(16_800, 48_000), 200);
         assert_eq!(clk.update_from_hw_clock(19_200, 48_000), 200);
 
-        // Resume with 100 ms real audio: clock advances smoothly to 300 ms (no drift).
         clk.record_submitted(4_800, 0);
         assert_eq!(clk.update_from_hw_clock(24_000, 48_000), 300);
     }

@@ -2,25 +2,17 @@
 // Copyright (c) BetterRecall contributors
 
 //! Feature tour on the Progress page while models download (plan 0.4.2 item 3).
-//!
-//! The slides are data: `tour/tour.json` plus one GIF per slide inside the payload zip, so they
-//! can be added or reordered without code changes. This module holds the deck format and the
-//! timing state; `tour_player` draws it.
 
 use serde::Deserialize;
 
-/// Payload folder of the tour.
 pub const TOUR_DIR: &str = "tour";
 pub const TOUR_JSON: &str = "tour/tour.json";
 
 const MAX_SLIDES: usize = 20;
 const MAX_TITLE: usize = 60;
 const MAX_TEXT: usize = 240;
-/// Time a slide without animation (no GIF, or Limited Motion) stays up.
 pub const DEFAULT_SLIDE_MS: u32 = 7000;
-/// Plan 0.4.4 item 5: an animated slide moves on after its GIF has played this many times.
 pub const PLAYS_PER_SLIDE: u32 = 2;
-/// Frame time of the recorded GIFs (10 fps).
 pub const FRAME_MS: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -29,9 +21,7 @@ pub struct TourSlide {
     pub id: String,
     pub title: String,
     pub text: String,
-    /// GIF file name inside `tour/`; may be missing from the payload (text only then).
     pub image: String,
-    /// Screen-reader description of the animation.
     pub alt: String,
 }
 
@@ -58,7 +48,6 @@ fn safe_file_name(name: &str) -> bool {
         && !name.starts_with('.')
 }
 
-/// Parses and checks `tour.json`. A deck that fails a check is not shown at all.
 pub fn parse_tour(json: &str) -> Result<TourDeck, String> {
     let deck: TourDeck = serde_json::from_str(json).map_err(|e| format!("tour.json: {e}"))?;
     if deck.version != 1 {
@@ -91,16 +80,12 @@ pub fn parse_tour(json: &str) -> Result<TourDeck, String> {
     Ok(deck)
 }
 
-/// What a timer tick changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Tick {
     pub frame: bool,
     pub slide: bool,
 }
 
-/// Slide and frame position. `still` (Limited Motion or Windows animations off) keeps frame 0.
-/// An animated slide plays its GIF `PLAYS_PER_SLIDE` times, then the next slide starts; a slide
-/// with one frame stays up for `slide_ms`. There are no Back and Next buttons (plan 0.4.4 item 5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TourState {
     pub slides: usize,
@@ -131,7 +116,6 @@ impl TourState {
         !self.still && self.frames > 1
     }
 
-    /// Called every `FRAME_MS`.
     pub fn tick(&mut self, ms: u32) -> Tick {
         let mut t = Tick::default();
         if self.animated() {
@@ -156,7 +140,6 @@ impl TourState {
         t
     }
 
-    /// The next slide, wrapping after the last.
     pub fn next(&mut self) {
         self.index = (self.index + 1) % self.slides;
         self.frame = 0;
@@ -165,7 +148,6 @@ impl TourState {
         self.plays = 0;
     }
 
-    /// "3 of 12".
     pub fn counter(&self) -> String {
         format!("{} of {}", self.index + 1, self.slides)
     }
@@ -229,13 +211,11 @@ mod tests {
     fn an_animated_slide_plays_twice_then_moves_on() {
         let mut s = TourState::new(3, 1000, false);
         s.frames = 4;
-        // First play: frames 1, 2, 3, then back to 0.
         for want in [1, 2, 3, 0] {
             assert_eq!(FRAME, s.tick(100));
             assert_eq!(want, s.frame);
         }
         assert_eq!(1, s.plays);
-        // Second play ends on the next slide, whatever slide_ms says.
         for _ in 0..3 {
             assert_eq!(FRAME, s.tick(100));
         }

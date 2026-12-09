@@ -31,7 +31,6 @@ use crate::running::{normalized_dir_prefix, path_is_under_prefix};
 use crate::strings;
 use crate::wizard;
 
-/// Requested installer action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Install,
@@ -39,7 +38,6 @@ pub enum Action {
     Modify,
 }
 
-/// Parsed command-line arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliArgs {
     pub silent: bool,
@@ -47,29 +45,19 @@ pub struct CliArgs {
     pub no_run: bool,
     pub allow_downgrade: bool,
     pub model_mode: Option<ModelMode>,
-    /// `/edition=lite|full` (plan 0.4.2 item 9); `None` = preselect on a fresh install, keep on
-    /// an upgrade.
     pub edition: Option<Edition>,
     pub delete_data: bool,
-    /// `/keepmodels` (with `/deletedata`): the downloaded models stay.
     pub keep_models: bool,
     pub dev_root: Option<PathBuf>,
     pub dev_reg_prefix: Option<String>,
-    /// Test/dev seam: path to a catalog JSON file (only allowed with `--dev-root`).
     pub dev_models_catalog: Option<PathBuf>,
-    /// Test/dev seam: local loopback base URL override (only allowed with `--dev-root`).
     pub dev_models_url: Option<String>,
-    /// Test/dev seam: `/dev-windows-build=<n>` judges the edition floors against build `n`
-    /// instead of this PC's (0 = unknown, which allows both editions).
     pub dev_windows_build: Option<u32>,
-    /// Internal: this process is the temp copy started by an uninstall from inside the install folder.
     pub relaunched: bool,
 }
 
-/// Internal flag passed to the temp copy of the uninstaller.
 pub const RELAUNCHED_FLAG: &str = "--relaunched";
 
-/// Parses arguments (without `argv[0]`).
 pub fn parse_args<I, S>(args: I) -> Result<CliArgs, InstallError>
 where
     I: IntoIterator<Item = S>,
@@ -189,7 +177,6 @@ where
             "--dev-root and --dev-reg-prefix must be supplied together".to_string(),
         ));
     }
-    // Sweep 10 L16: faking the Windows build is a test aid, like the other dev flags.
     if dev_windows_build.is_some() && dev_root.is_none() {
         return Err(InstallError::Usage(
             "/dev-windows-build requires --dev-root and --dev-reg-prefix".to_string(),
@@ -225,8 +212,6 @@ where
             "/models cannot be used with /uninstall".to_string(),
         ));
     }
-    // Modify keeps the edition (the switch lives in Settings > Models), so /edition= only
-    // goes with an install or upgrade.
     if edition.is_some() && resolved_action != Action::Install {
         return Err(InstallError::Usage(
             "/edition cannot be used with /uninstall or /modify".to_string(),
@@ -257,7 +242,6 @@ fn strip_flag_prefix(arg: &str) -> Option<&str> {
         .or_else(|| arg.strip_prefix('-'))
 }
 
-/// Entry point called by `main.rs`. Returns the process exit code.
 pub fn run_main() -> i32 {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let args = match parse_args(&raw_args) {
@@ -336,7 +320,6 @@ pub fn run_main() -> i32 {
     if args.relaunched
         && let Ok(me) = std::env::current_exe()
     {
-        // C5: delete stale temp uninstall copies other than itself at start
         sweep_stale_uninstall_temp(&ctx.temp_dir, &me);
     }
 
@@ -350,7 +333,6 @@ pub fn run_main() -> i32 {
     };
 
     if args.relaunched {
-        // C5: schedule self-deletion at end of temp-copy run
         schedule_self_delete(&ctx.temp_dir);
     }
 
@@ -369,9 +351,6 @@ fn build_ctx(args: &CliArgs) -> Result<Ctx, InstallError> {
 }
 
 fn should_relaunch_uninstall(ctx: &Ctx, args: &CliArgs) -> bool {
-    // A running exe cannot be deleted, and a per-user process may not schedule a delete
-    // at reboot. So the installed BetterRecall-Setup.exe copies itself out of the install
-    // folder and lets that copy uninstall; the copy is left in `ctx.temp_dir`.
     !args.relaunched
         && std::env::current_exe()
             .ok()
@@ -407,7 +386,6 @@ fn dispatch_silent(ctx: &Ctx, args: &CliArgs) -> Result<Outcome, InstallError> {
     dispatch_silent_for_exe(ctx, args, &exe)
 }
 
-/// Runs the silent CLI action using an explicit installer executable path (exposed for tests).
 pub fn dispatch_silent_for_exe(
     ctx: &Ctx,
     args: &CliArgs,
@@ -416,8 +394,6 @@ pub fn dispatch_silent_for_exe(
     let dev_catalog = load_dev_catalog(args)?;
     let outcome = match args.action {
         Action::Install => {
-            // Stage 1 hardware check (0.4.1): a silent install only logs it, and (plan 0.4.2
-            // item 9) a fresh install preselects Lite when it warns.
             let hw = crate::hwcheck::probe();
             let verdict = crate::hwcheck::evaluate(&hw);
             log_line(&ctx.home, &verdict.log_line(&hw));
@@ -471,7 +447,6 @@ pub fn dispatch_silent_for_exe(
             },
         )?,
         Action::Modify => {
-            // C2: without /models=, use the effective mode from disk + registry so nothing is removed.
             let model_mode = args
                 .model_mode
                 .unwrap_or_else(|| effective_model_mode(ctx, dev_catalog.as_ref()));
@@ -531,9 +506,6 @@ fn relaunch_from_temp(
     ));
     fs::copy(me, &copy)
         .map_err(|e| InstallError::io(format!("copying the uninstaller to {}", copy.display()), e))?;
-    // C5: The parent cannot wait for the temp copy (its own image locks the install folder).
-    // The exit code cannot be returned because the parent process must exit immediately
-    // so its executable handle is closed, allowing the uninstaller to rename/remove the folder.
     log_line(home, &format!("uninstall handed over to {}", copy.display()));
     Command::new(&copy)
         .args(raw_args)
@@ -544,14 +516,12 @@ fn relaunch_from_temp(
     Ok(())
 }
 
-/// Matches the exact name pattern `BetterRecall-uninstall-<pid>.exe` (C5).
 pub fn is_uninstall_temp_file_name(name: &str) -> bool {
     name.strip_prefix("BetterRecall-uninstall-")
         .and_then(|rest| rest.strip_suffix(".exe"))
         .is_some_and(|pid_str| !pid_str.is_empty() && pid_str.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// Sweeps stale `%TEMP%\BetterRecall-uninstall-*.exe` files other than itself (C5).
 pub fn sweep_stale_uninstall_temp(temp_dir: &Path, current_exe: &Path) {
     let Ok(entries) = fs::read_dir(temp_dir) else {
         return;

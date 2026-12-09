@@ -14,7 +14,6 @@ use zeroize::Zeroize;
 
 use crate::capture::ImageCodec;
 
-/// Minimal store surface needed by [`AgentThumbnailer`] and [`crate::privacy::AgentDescribeRedactor`].
 pub trait KeyframeBlobStore: Send + Sync {
     fn get_keyframe(&self, id: &str) -> Result<Option<ThumbData>, String>;
 }
@@ -30,16 +29,12 @@ struct LruInner<K> {
     bytes: usize,
     order: VecDeque<K>,
     map: HashMap<K, ThumbData>,
-    /// Bumped by every clear, under the same lock as inserts (S1-4).
     generation: u64,
-    /// 0.4.6 N7: last `try_get` or insert; `None` until the first.
     last_access: Option<Instant>,
 }
 
-/// 0.4.6 N7: the thumbnail cache is cleared after this long without a thumbnail request.
 pub const THUMB_IDLE_CLEAR: Duration = Duration::from_secs(600);
 
-/// Byte-bounded LRU cache. Cleared values are zeroed in place. Thread-safe.
 pub struct ByteLruCache<K> {
     inner: Mutex<LruInner<K>>,
 }
@@ -86,13 +81,10 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
         Self::put_locked(&mut g, key, value);
     }
 
-    /// The generation the next clear will bump. Pair with `put_if_generation`.
     pub fn generation(&self) -> u64 {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).generation
     }
 
-    /// Inserts only if no clear ran since `generation` was read; the check and the insert share
-    /// one lock, so a purge can never land between them (S1-4). Returns whether it was cached.
     pub fn put_if_generation(&self, key: K, value: ThumbData, generation: u64) -> bool {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.generation != generation {
@@ -131,8 +123,6 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
         let _ = self.clear_for_test();
     }
 
-    /// 0.4.6 N7: clears (zeroing) a non-empty cache that saw no request for `idle` before `now`.
-    /// Returns whether it cleared. `now` is a parameter so tests can move the clock.
     pub fn clear_if_idle(&self, now: Instant, idle: Duration) -> bool {
         let idle_now = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -147,8 +137,6 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
         idle_now
     }
 
-    /// Clears the cache, zeroizing all cached byte buffers and returning each zeroized
-    /// buffer paired with its original length before drop (for tests).
     pub fn clear_for_test(&self) -> Vec<(Vec<u8>, usize)> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::with_capacity(g.map.len());
@@ -170,7 +158,6 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
             };
             if let Some(mut removed) = g.map.remove(&last_key) {
                 g.bytes = g.bytes.saturating_sub(removed.bytes.len());
-                // S1-18: evicted thumbnails are decrypted pixels; zero them before the free.
                 removed.bytes.zeroize();
             }
         }
@@ -223,7 +210,6 @@ impl Drop for SemGuard<'_> {
 type BlobStoreProvider = Arc<dyn Fn() -> Option<Arc<dyn KeyframeBlobStore>> + Send + Sync>;
 type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
 
-/// On-demand previews from stored keyframes. RAM only, never written to disk (`Thumbnailer.cs`).
 pub struct AgentThumbnailer {
     store: BlobStoreProvider,
     settings: SettingsProvider,
@@ -249,9 +235,6 @@ impl AgentThumbnailer {
     }
 }
 
-/// 0.4.6 N7: once a minute, clear the cache after [`THUMB_IDLE_CLEAR`] without a request (the UI
-/// closed or left the Timeline), so it does not hold up to `thumbCacheMb` all day. Ends with the
-/// thumbnailer.
 fn spawn_idle_clear(cache: Weak<ByteLruCache<(String, i32)>>) {
     let _ = std::thread::Builder::new()
         .name("thumb-idle-clear".to_string())
@@ -293,8 +276,6 @@ impl Thumbnailer for AgentThumbnailer {
             height: h,
             bytes,
         };
-        // A purge (`clear_cache`) ran while this was read: do not cache a possibly-purged row
-        // (A10). The check and the insert are atomic under the cache lock (S1-4).
         self.cache.put_if_generation(key, thumb.clone(), generation);
         Some(thumb)
     }

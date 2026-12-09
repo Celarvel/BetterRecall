@@ -26,7 +26,6 @@ use crate::engine::{EngineFactory, IWorkerEngine};
 use crate::hosting::{Log, ProcessHardening, WorkerSettings};
 use crate::protocol::{AgentPipe, LoopExit, RequestHandler, WorkerLoop};
 
-/// Executes `init_mta` strictly before `first_model_step`.
 pub fn run_with_mta_init<T>(
     init_mta: impl FnOnce(),
     first_model_step: impl FnOnce() -> T,
@@ -35,7 +34,6 @@ pub fn run_with_mta_init<T>(
     first_model_step()
 }
 
-/// Initialises the process-wide WinRT MTA and profile-language cache, then runs `build_engine`.
 pub fn start_engine_with_mta<T>(build_engine: impl FnOnce() -> T) -> T {
     run_with_mta_init(
         crate::models::ocr::windows_ocr::init_winrt_for_worker,
@@ -43,15 +41,6 @@ pub fn start_engine_with_mta<T>(build_engine: impl FnOnce() -> T) -> T {
     )
 }
 
-/// Entry point for `BetterRecall.Worker.exe`.
-///
-/// Exit codes:
-/// - `0`: normal exit (shutdown, idle, or clean pipe close)
-/// - `2`: bad arguments or settings
-/// - `3`: pipe connect failed
-/// - `4`: pipe server is not the expected agent
-/// - `5`: protocol error
-/// - `6`: `--bench-once` failed (no device passed, or the result could not be written)
 pub fn run() -> i32 {
     let raw_args: Vec<String> = std::env::args().collect();
     if raw_args.get(1).map(String::as_str) == Some(BENCH_ONCE_FLAG) {
@@ -63,7 +52,6 @@ pub fn run() -> i32 {
     let home = parsed.home.clone();
     let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
 
-    // Logging first, so a settings.json parse warning is written; then again at the configured level.
     Log::init(Some(DataPaths::logs_dir(&home)), "info");
     let settings = if parsed.settings_from_stdin {
         let mut stdin = std::io::stdin().lock();
@@ -168,12 +156,8 @@ pub fn run() -> i32 {
     }
 }
 
-/// Setup's hardware check, stage 2: `--bench-once <out.json> --home <dir>` runs the engine's
-/// device benchmark on the installed models with the settings in `<home>`, writes the
-/// [`br_contracts::BenchResult`] JSON to `<out.json>` and exits. No pipe and no agent.
 pub const BENCH_ONCE_FLAG: &str = "--bench-once";
 
-/// Parses `<out.json> --home <dir>` (the arguments after [`BENCH_ONCE_FLAG`]).
 pub fn parse_bench_once<S: AsRef<str>>(args: &[S]) -> Option<(PathBuf, PathBuf)> {
     match args {
         [out, flag, home] if flag.as_ref() == "--home" => {
@@ -190,13 +174,10 @@ pub fn parse_bench_once<S: AsRef<str>>(args: &[S]) -> Option<(PathBuf, PathBuf)>
     }
 }
 
-/// 0.4.6 C7b: Setup's partial benchmark file written after each device outcome beside `out`.
 pub fn partial_bench_path(out: &Path) -> PathBuf {
     out.with_file_name("setup-bench.partial.json")
 }
 
-/// 0.4.6 C7b: runs `engine` in Setup benchmark mode (`setup: true`), writes
-/// `setup-bench.partial.json` after each device outcome, and writes the final result to `out`.
 pub fn bench_once_with(engine: &dyn IWorkerEngine, out: &Path) -> Result<BenchResult, String> {
     let partial_path = partial_bench_path(out);
     let _ = std::fs::remove_file(&partial_path);
@@ -224,10 +205,6 @@ fn bench_once(args: &[String]) -> i32 {
     let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
     Log::init(Some(DataPaths::logs_dir(&home)), "info");
     let settings = WorkerSettings::load(&home);
-    // Sweep 9 F3 (recheck): Setup's speed check runs this worker too; it gets the same DLL
-    // search hardening as a normal worker before any model runtime loads.
-    // 0.4.5: the same throttling as a running worker, so the device choice uses the speeds
-    // the worker really gets (benched unthrottled, the iGPU looked 4x faster than it ran).
     ProcessHardening::apply(
         settings.memory_isolation,
         settings.worker_eco_qos,

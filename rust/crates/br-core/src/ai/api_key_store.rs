@@ -14,9 +14,6 @@ use zeroize::Zeroize;
 use crate::log::Log;
 use crate::win32;
 
-/// Cloud API key in `keys\ai-key.bin`: `"BRA2"` + DPAPI (CurrentUser) blob of UTF-8
-/// `"provider|endpoint\nkey"`. Also supports legacy `"BRA1"` files (0.2, no binding) on default
-/// endpoints when the key prefix identifies the provider.
 pub struct ApiKeyStore {
     file: PathBuf,
     gate: Mutex<()>,
@@ -34,7 +31,6 @@ impl ApiKeyStore {
         }
     }
 
-    /// What a key is bound to: provider and effective endpoint (lower case).
     pub fn binding(a: &AiSettings) -> String {
         format!("{}|{}", a.provider, AiDefaults::effective_endpoint(a)).to_lowercase()
     }
@@ -103,8 +99,6 @@ impl ApiKeyStore {
         Ok(())
     }
 
-    /// The key for these AI settings, or `None` when none is stored, it was entered for another
-    /// provider or endpoint, or the file cannot be decrypted.
     pub fn read(&self, a: &AiSettings) -> Option<String> {
         let file = {
             let _g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -156,7 +150,6 @@ impl ApiKeyStore {
         result
     }
 
-    /// The provider a 0.2 key was most likely entered for, from its published prefix; `None` when unknown.
     pub fn legacy_provider(key: &str) -> Option<&'static str> {
         if key.starts_with("sk-ant-") {
             Some(AiDefaults::CLAUDE)
@@ -169,7 +162,6 @@ impl ApiKeyStore {
         }
     }
 
-    /// DPAPI-protects raw bytes with the cloud describe key description (also used by legacy tests).
     pub fn protect(data: &[u8]) -> Result<Vec<u8>, u32> {
         win32::dpapi_protect(data, "BetterRecall cloud describe key")
     }

@@ -4,9 +4,6 @@
 //! WinUI 3 `LauncherWindow` pixel-level port (`src/BetterRecall.UI/Views/LauncherWindow.xaml(.cs)`):
 //! Borderless Mica search overlay (`1204×732` client DIPs), search box with IME & clear button,
 //! Ask toggle & close button, 4 WinUI ComboBox filters + result summary line, grouped result grid
-//! (`Text matches`, `Visual matches`, `Audio matches`, `Replay matches`) with `Show all (N)`,
-//! recent searches history panel & empty hint, card context `MenuFlyout` (`--mock-menu`),
-//! delete & cloud-describe `ContentDialog`s, right `DetailPane`, and bottom status footer bar.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -93,7 +90,6 @@ enum ModalDialog {
     },
     Describe {
         preview: DescribePreview,
-        /// A1: decoded once when the dialog opens; dropping the dialog frees its atlas tiles.
         image: Option<SharedImage>,
     },
 }
@@ -107,20 +103,14 @@ enum FocusRegion {
 
 pub struct LauncherView {
     agent: Arc<dyn AgentApi>,
-    /// Save picker is up (WinUI `_modal++`): deactivation must not hide the launcher.
     save_picker_open: bool,
     assets_dir: Option<PathBuf>,
     show_main_cb: ShowMainCallback,
     on_visibility_changed: Option<VisibilityChangedCb>,
-    /// Whether the main window is shown (set by `main.rs`). While it is, its status bar already
-    /// shows the status, so the footer leaves the status line out (sweep 11 U25: two status
-    /// bars stacked one over the other).
     main_visible: Option<Rc<std::cell::Cell<bool>>>,
     capturable: bool,
     pending_open_menu: bool,
     search_seq: u64,
-    /// U9: query and filters of the search running or shown, so Enter on the same query does
-    /// not start it again (the spinner then turned on next to finished results).
     search_key: Option<String>,
     detail_seq: u64,
     facets_seq: u64,
@@ -150,9 +140,6 @@ pub struct LauncherView {
     selected_index: Option<usize>,
     message_text: String,
     is_busy: bool,
-    /// Query the shown results were found for. Sweep 11 U13: while a search for another query
-    /// runs, the old cards ("Found settings") are dimmed, so they do not read as matches for
-    /// the new query.
     results_query: String,
 
     detail: DetailState,
@@ -161,15 +148,11 @@ pub struct LauncherView {
     active_dropdown: Option<(ActiveDropdown, Option<usize>)>,
     card_menu: Option<CardMenuState>,
     modal_dialog: Option<ModalDialog>,
-    /// Bumped when the launcher's data is dropped (hide, Lock): a Describe preview that finishes
-    /// after it is discarded, not shown (sweep 9 review 2).
     describe_seq: u64,
     focus_region: FocusRegion,
 
-    /// Remembered client width for arrow-key column math.
     last_viewport_w: f32,
     last_viewport_h: f32,
-    /// Language the placeholder was set in; it is set again when it changes.
     last_lang: &'static str,
     viewer: Option<ViewerState>,
 
@@ -211,7 +194,6 @@ impl LauncherView {
             |this, state, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
                     let next = state.read(cx).value().to_string();
-                    // Keep BR_UI_TRACE_INPUT stderr trace of UTF-16 code points.
                     if std::env::var_os("BR_UI_TRACE_INPUT").is_some() {
                         let cps: Vec<String> =
                             next.encode_utf16().map(|u| format!("{u:04X}")).collect();
@@ -252,7 +234,6 @@ impl LauncherView {
             },
         ));
 
-        // Hide the launcher on window deactivation unless a dropdown, card menu, dialog, or lock is active.
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active()
                 && this.is_shown
@@ -707,7 +688,6 @@ impl LauncherView {
     ) {
         if locked {
             self.drop_data();
-            // U8: a lock or Panic also drops the typed query (it showed greyed in the locked box).
             self.clear_query(window, cx);
             flush_retired_images_later(cx);
             if self.is_shown {
@@ -724,11 +704,9 @@ impl LauncherView {
     }
 
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
-        // WinUI LauncherWindow.OnRemoved: the Ask chat drops a cited or pending capture too (B6).
         self.chat_view.update(cx, |v, cx| {
             v.apply_removed(ev, cx);
         });
-        // WinUI LauncherWindow.OnRemoved: too many to list runs the search again.
         if ev.truncated {
             self.viewer = None;
             self.detail.clear();
@@ -801,8 +779,6 @@ impl LauncherView {
         );
     }
 
-    /// S8-5: Live settings refresh (invoked from MainShell on Settings Save or toggle changes,
-    /// even while the launcher window is hidden) so Ask mode & topmost stay immediately in sync.
     pub fn on_settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.agent.settings();
         if let Some(hwnd) = platform::hwnd_from_window(window) {
@@ -812,7 +788,6 @@ impl LauncherView {
         cx.notify();
     }
 
-    /// Position, configure, populate, and show the warm launcher window (matches `ShowLauncher`).
     pub fn show_launcher(
         &mut self,
         query: Option<&str>,
@@ -837,7 +812,6 @@ impl LauncherView {
         self.prepare_for_show(query, open_menu, window, cx);
     }
 
-    /// Populate launcher state right before / after showing.
     pub fn prepare_for_show(
         &mut self,
         query: Option<&str>,
@@ -869,7 +843,6 @@ impl LauncherView {
         if self.agent.status().locked {
             self.drop_data();
             self.clear_query(window, cx);
-            // S8-9: Focus root so Tab visits the top-right Close button first, then Unlock.
             window.focus(&self.root_focus, cx);
             cx.notify();
             return;
@@ -897,9 +870,6 @@ impl LauncherView {
 
         if open_menu && let Some(first) = self.flat_results.first().cloned() {
             self.pending_open_menu = false;
-            // Matches LauncherWindow.xaml.cs line 67: Placement = RightEdgeAlignedTop on first card.
-            // `--mock-menu` opens in mouse mode (`compact = false`, relaxed ~41px row pitch, no
-            // keyboard focus rectangle on item 0), matching WinUI's mouse-opened MenuFlyout.
             self.focus_region = FocusRegion::Results;
             window.focus(&self.root_focus, cx);
             self.card_menu = Some(CardMenuState {
@@ -917,7 +887,6 @@ impl LauncherView {
         cx.notify();
     }
 
-    /// Hide the launcher and drop decrypted data from memory (matches `HideLauncher` + `DropData`).
     pub fn hide_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.query_text.trim().is_empty() && !self.flat_results.is_empty() {
             self.commit_history(cx);
@@ -938,7 +907,6 @@ impl LauncherView {
         cx.notify();
     }
 
-    /// Close the modal dialog; a Describe dialog closed without Send ends its agent session (A4).
     fn close_modal_dialog(&mut self) {
         if let Some(ModalDialog::Describe { preview, .. }) = self.modal_dialog.take() {
             self.agent.describe_cancel(&preview.token);
@@ -952,10 +920,7 @@ impl LauncherView {
         self.card_menu = None;
         self.close_modal_dialog();
         self.describe_seq = self.describe_seq.wrapping_add(1);
-        // Sweep 12 Dc4: a search answered after the drop is discarded, not kept in memory.
         self.search_seq = self.search_seq.wrapping_add(1);
-        // Sweep 2 C6 (recheck): late side-data and detail replies are dropped too, so recent
-        // searches, app/site names and a capture's text do not come back into memory.
         self.facets_seq = self.facets_seq.wrapping_add(1);
         self.detail_seq = self.detail_seq.wrapping_add(1);
         self.search_key = None;
@@ -972,7 +937,6 @@ impl LauncherView {
         self.is_busy = false;
     }
 
-    /// Empty the search box and the query it holds.
     fn clear_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query_text.clear();
         self.search_input
@@ -1070,7 +1034,6 @@ impl LauncherView {
         self.groups.iter().map(ResultGroup::total).sum()
     }
 
-    /// The query and filters a search runs with.
     fn current_search_key(&self) -> String {
         format!(
             "{:?}",
@@ -1239,14 +1202,12 @@ impl LauncherView {
         if q.is_empty() || q.len() > 1024 {
             return;
         }
-        // B5: the history round trip runs off the GPUI thread; the list changes when it succeeds.
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let add = q.clone();
             let ok = cx.background_spawn(async move { agent.history_add(&add).is_ok() }).await;
             if ok {
                 let _ = weak.update(cx, |this, cx| {
-                    // Hidden or locked since: the history was dropped with the rest of the data.
                     if this.is_shown && !this.agent.status().locked {
                         this.history.retain(|h| h != &q);
                         this.history.insert(0, q);
@@ -1264,8 +1225,6 @@ impl LauncherView {
             && !self.history.is_empty()
             && !self.agent.status().locked
     }
-
-    // ---------------- filter options ----------------
 
     fn app_options(&self) -> Vec<(String, String)> {
         let mut opts = vec![(tr("All apps").to_string(), String::new())];
@@ -1375,8 +1334,6 @@ impl LauncherView {
         }
     }
 
-    // ---------------- card actions (copy, save as, delete, describe) ----------------
-
     fn copy_item(&mut self, item: &CaptureItem, cx: &mut Context<Self>) {
         let is_live = self.agent.is_live();
         let has_image = item.has_image();
@@ -1423,8 +1380,6 @@ impl LauncherView {
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                // Sweep 8 S8-2 (recheck): a lock (or hide) while the image was fetched and
-                // converted writes nothing to the clipboard.
                 if this.agent.status().locked || this.search_seq != copy_seq {
                     this.message_text = tr("BetterRecall locked before it was done, so nothing was written.").to_string();
                     this.mirror_to_viewer();
@@ -1481,7 +1436,6 @@ impl LauncherView {
         cx.spawn(async move |weak, cx| {
             let write_res: Result<(), String> = cx
                 .background_spawn(async move {
-                    // Sweep 8 S8-2 (recheck): nothing is written after a lock.
                     if agent.status().locked {
                         return Err(tr("BetterRecall locked before it was done, so nothing was written.").to_string());
                     }
@@ -1518,8 +1472,6 @@ impl LauncherView {
         .detach();
     }
 
-    /// WinUI `SaveAsAsync`: save picker with the suggested name; cancel = nothing. Keyframe /
-    /// capture text errors show `Loc.Error` and write nothing.
     fn save_as_item_live(
         &mut self,
         item: &CaptureItem,
@@ -1543,10 +1495,8 @@ impl LauncherView {
             let _ = weak.update(cx, |this, _| this.save_picker_open = false);
             let mut path = match picked {
                 Ok(Ok(Some(p))) => p,
-                // Cancelled, or the dialog failed: nothing is written (WinUI `file is null`).
                 _ => return,
             };
-            // FileSavePicker's single file type choice always adds the extension.
             if path.extension().is_none() {
                 path.set_extension(ext);
             }
@@ -1556,7 +1506,6 @@ impl LauncherView {
                 .unwrap_or_else(|| file_name.clone());
             let write_res: Result<(), String> = cx
                 .background_spawn(async move {
-                    // Sweep 8 S8-2 (recheck): checked again right before the file is written.
                     let unlocked = |agent: &Arc<dyn AgentApi>| {
                         if agent.status().locked {
                             Err(tr("BetterRecall locked before it was done, so nothing was written.").to_string())
@@ -1655,7 +1604,6 @@ impl LauncherView {
                 let res = match fresh {
                     FreshPurge::Done(r) => r,
                     FreshPurge::More(more) => {
-                        // More captures match now: confirm that count before anything is deleted.
                         if round < PURGE_CONFIRM_ROUNDS {
                             this.modal_dialog = Some(ModalDialog::Delete {
                                 item,
@@ -1739,8 +1687,6 @@ impl LauncherView {
             let _ = weak.update(cx, |this, cx| {
                 match res {
                     Ok((preview, image)) => {
-                        // Sweep 9 review 2: launcher hidden or locked while the preview ran: drop
-                        // the screenshot and end the agent session instead of showing it.
                         if seq != this.describe_seq || this.agent.status().locked {
                             this.agent.describe_cancel(&preview.token);
                             return;
@@ -1801,8 +1747,6 @@ impl LauncherView {
         .detach();
     }
 
-    // ---------------- grid & keyboard navigation ----------------
-
     fn grid_columns(&self) -> usize {
         let detail_w = if self.last_viewport_w < 900.0 {
             280.0
@@ -1819,7 +1763,7 @@ impl LauncherView {
         let mut y = 109.0f32;
         for g in &self.groups {
             let vis = g.visible().len();
-            y += 48.0; // section header
+            y += 48.0;
             if flat_idx < cursor + vis {
                 let local = flat_idx - cursor;
                 let row = local / cols;
@@ -1863,7 +1807,6 @@ impl LauncherView {
     }
 
     fn menu_item_count(item: &CaptureItem) -> usize {
-        // Copy, Save as, Delete + optional App + optional Site
         3 + usize::from(!item.app.is_empty()) + usize::from(item.has_site())
     }
 
@@ -1893,15 +1836,12 @@ impl LauncherView {
         let shift = ev.keystroke.modifiers.shift;
         let alt = ev.keystroke.modifiers.alt;
 
-        // Alt+F4 hides the warm launcher (explicitly handled because WS_SYSMENU is stripped
-        // to suppress DWM's ToolWindow red close box).
         if alt && key == "f4" {
             self.hide_launcher(window, cx);
             cx.stop_propagation();
             return;
         }
 
-        // 1. Modal dialog captures Escape / Enter
         if self.modal_dialog.is_some() {
             if key == "escape" {
                 self.close_modal_dialog();
@@ -1920,7 +1860,6 @@ impl LauncherView {
             return;
         }
 
-        // 2. Card context menu keyboard handling
         if let Some(ref mut menu) = self.card_menu {
             let count = Self::menu_item_count(&menu.item);
             match key {
@@ -1958,7 +1897,6 @@ impl LauncherView {
             return;
         }
 
-        // 3. Open filter dropdown keyboard handling
         if let Some((which, hi)) = self.active_dropdown {
             let (items, sel) = self.dropdown_items(which);
             let len = items.len();
@@ -1992,7 +1930,6 @@ impl LauncherView {
             return;
         }
 
-        // 4. Global launcher shortcuts: Escape hides, Ctrl+F / F3 focuses search
         if key == "escape" {
             self.hide_launcher(window, cx);
             cx.stop_propagation();
@@ -2028,7 +1965,6 @@ impl LauncherView {
             return;
         }
 
-        // 5. Results grid navigation
         if self.results_focus.is_focused(window) || self.focus_region == FocusRegion::Results {
             let count = self.flat_results.len();
             if count == 0 {
@@ -2098,7 +2034,6 @@ impl LauncherView {
             return;
         }
 
-        // 6. History list navigation
         if self.history_focus.is_focused(window) || self.focus_region == FocusRegion::History {
             if self.history.is_empty() {
                 return;
@@ -2183,8 +2118,6 @@ impl LauncherView {
         cx.notify();
     }
 
-    // ---------------- render sections ----------------
-
     fn render_search_row(&self, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let locked = self.agent.status().locked;
         let search_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
@@ -2208,11 +2141,8 @@ impl LauncherView {
             } else {
                 t.text_primary
             });
-        // `Input::h` is multi-line only and shadows `Styled::h`; call `Styled::h` explicitly
-        // to override `Size::Medium`'s 32px height so 20/28 text never clips descenders.
         search_field = gpui::Styled::h(search_field, px(42.0));
 
-        // WinUI TextBox FontSize=20, Padding="12,8,44,8", height 45px, focused 2px bottom accent line.
         let search_box = div()
             .id("launcher-search-box")
             .relative()
@@ -2245,7 +2175,6 @@ impl LauncherView {
                     .items_center()
                     .child(search_field),
             )
-            // Exact WinUI TextBox bottom border (2px accent when focused, 1px strong stroke at rest)
             .child(
                 div()
                     .absolute()
@@ -2323,7 +2252,6 @@ impl LauncherView {
                                 .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
                             this.chat_view.update(cx, |v, cx| v.send_text(&q, window, cx));
                         } else {
-                            // U26: the query moves to the Ask box; it is not shown twice.
                             if !q.is_empty() {
                                 this.query_text.clear();
                                 this.search_input
@@ -2377,7 +2305,6 @@ impl LauncherView {
             .map(|(l, _)| l.clone())
             .unwrap_or_else(|| tr("All apps").to_string());
         let app_enabled = !self.facets.apps.is_empty() || !self.app_filter.is_empty();
-        // Sweep 12 V26: a greyed filter says why: nothing to pick in this period.
         let app_sel_label = if app_enabled {
             app_sel_label
         } else {
@@ -2473,7 +2400,6 @@ impl LauncherView {
             let mut flat_cursor = 0usize;
             let mut sections: Vec<AnyElement> = Vec::with_capacity(self.groups.len());
 
-            // Snapshot groups metadata + items so we can mutably borrow self.thumbs during render.
             let groups_snapshot: Vec<_> = self
                 .groups
                 .iter()
@@ -2564,7 +2490,6 @@ impl LauncherView {
                         }),
                         cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                             let pos = ev.position();
-                            // BottomEdgeAlignedRight under the "..." button (284px menu width).
                             let x = (f32::from(pos.x) - 270.0).max(8.0);
                             let y = f32::from(pos.y) + 14.0;
                             this.open_card_menu(flat_idx, x, y, false, window, cx);
@@ -2591,7 +2516,6 @@ impl LauncherView {
             return div()
                 .id("launcher-results-grid")
                 .track_focus(&self.results_focus)
-                // Sweep 11 U22: a keyboard focus ring on the list as a tab stop.
                 .focus_visible({
                     let ring = focus_visual_shadows_inset(t);
                     move |s| s.shadow(ring.clone()).rounded(px(4.0))
@@ -2605,7 +2529,6 @@ impl LauncherView {
                 .into_any_element();
         }
 
-        // U9: no "Type what you remember" hint while a search for the typed query runs.
         if self.is_busy && !self.query_text.trim().is_empty() {
             return div().id("launcher-searching").size_full().into_any_element();
         }
@@ -2692,8 +2615,6 @@ impl LauncherView {
                         .max_w(px(620.0))
                         .gap(px(4.0))
                         .child(
-                            // Same side insets as the rows below, so "Clear history" ends where
-                            // the rows' X buttons end (sweep 12 V26).
                             h_flex()
                                 .w_full()
                                 .pl(px(16.0))
@@ -2722,7 +2643,6 @@ impl LauncherView {
                 .into_any_element();
         }
 
-        // Empty hint (`LauncherWindow.xaml` lines 141-144)
         div()
             .id("launcher-empty-hint")
             .size_full()
@@ -2803,7 +2723,6 @@ impl LauncherView {
                         FluentHyperlinkButton::new("launcher-link-timeline", tr("Timeline"))
                             .on_click(open_main(Page::Timeline, None)),
                     )
-                    // Sweep 12 Dc15: Lite has no Replays page.
                     .when(replays_on, |d| {
                         d.child(
                             FluentHyperlinkButton::new("launcher-link-replays", tr("Replays"))
@@ -3086,7 +3005,6 @@ impl LauncherView {
 
 impl Render for LauncherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A1: free atlas tiles of images nothing holds any more (before this frame paints).
         flush_retired_images(Some(window), cx);
         let lang = crate::i18n::current();
         if self.last_lang != lang {
@@ -3095,7 +3013,6 @@ impl Render for LauncherView {
                 inp.set_placeholder(tr("Search everything you have seen or heard"), window, cx)
             });
         }
-        // U21/U12: drop hover colours the pointer left behind when it left or the window hid.
         if !window.is_window_hovered() {
             platform::schedule_hover_check(window, cx);
         }
@@ -3149,8 +3066,6 @@ impl Render for LauncherView {
         let filter_row = show_filters.then(|| self.render_filter_row(&t, cx));
 
         let body_section = if locked {
-            // S8-9: sits below the search/close row so the top-right Close button stays
-            // uncovered, clickable, and ahead in Tab order.
             div()
                 .id("launcher-locked-panel")
                 .flex_1()
@@ -3312,7 +3227,6 @@ impl Render for LauncherView {
                 }
                 d.child(div().px(px(16.0)).pb(px(6.0)).child(bar))
             })
-            // Sweep 12 V39: no search model, so nothing is ever indexed or found.
             .when(
                 !is_offline && !locked && self.agent.models_list().search_models_missing(),
                 |d| {
@@ -3374,7 +3288,6 @@ impl Render for LauncherView {
                 )
             })
             .child(
-                // A flex column, so body_section's own flex_1 still fills the height (as before the offline dim).
                 v_flex()
                     .flex_1()
                     .min_h_0()
@@ -3391,8 +3304,6 @@ impl Render for LauncherView {
     }
 }
 
-/// Result line next to the filters: the count and why visual matches are missing, never the
-/// search time (sweep 12 V16: "60 results in 2345 ms" was developer text).
 fn result_message(total: usize, degraded: Option<&str>) -> String {
     let count = trn(total as i64, "1 result", "{0} results");
     match (total, degraded) {
@@ -3414,12 +3325,10 @@ fn result_message(total: usize, degraded: Option<&str>) -> String {
     }
 }
 
-/// Shown results belong to an older query while a search for the current one runs (U13).
 fn results_are_stale(busy: bool, results_query: &str, current: &str) -> bool {
     busy && !results_query.is_empty() && results_query != current
 }
 
-/// U9: Enter repeats a search only when the query or a filter changed since the one running or shown.
 fn same_search(running_or_shown: Option<&str>, next: &str) -> bool {
     running_or_shown == Some(next)
 }

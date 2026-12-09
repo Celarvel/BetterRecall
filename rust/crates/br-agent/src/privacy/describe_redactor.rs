@@ -22,7 +22,6 @@ type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
 type BlobStoreProvider = Arc<dyn Fn() -> Option<Arc<dyn KeyframeBlobStore>> + Send + Sync>;
 type OcrWaitProvider = Arc<dyn Fn() -> Duration + Send + Sync>;
 
-/// Runs OCR and `privacy.redact*` detectors on an image about to leave the PC for cloud describe/chat.
 pub struct AgentDescribeRedactor {
     reader: Arc<dyn KeyframeReader>,
     settings: SettingsProvider,
@@ -66,8 +65,6 @@ impl AgentDescribeRedactor {
         self
     }
 
-    /// Scales boxes on a `fw x fh` image onto a `w x h` copy, rounded outwards and grown by the
-    /// resize filter's reach (`ceil(1 / scale)` px, at least 1; S12), clipped to the image. Pure.
     pub fn scale_boxes(boxes: &[PixelBox], fw: i32, fh: i32, w: i32, h: i32) -> Vec<PixelBox> {
         let sx = w as f64 / fw as f64;
         let sy = h as f64 / fh as f64;
@@ -86,8 +83,6 @@ impl AgentDescribeRedactor {
         out
     }
 
-    /// Returns `(Some(bgra), fw, fh, true)` when the stored keyframe is larger than `w x h`,
-    /// `(None, 0, 0, true)` when not larger or absent, or `(None, 0, 0, false)` when unreadable.
     fn full_size(&self, capture_id: &str, w: i32, h: i32) -> (Option<Vec<u8>>, i32, i32, bool) {
         let Some(ref store_fn) = self.store else {
             return (None, 0, 0, true);
@@ -134,7 +129,6 @@ impl DescribeRedactor for AgentDescribeRedactor {
     ) -> Result<OutgoingImage, DescribeError> {
         let s = (self.settings)();
         let red = RedactionOptions::from_privacy(&s.privacy);
-        // Own a fresh copy before any work/early return (A2).
         let mut owned = image.bytes.clone();
         if !red.any_text() {
             return Ok(OutgoingImage {
@@ -170,7 +164,6 @@ impl DescribeRedactor for AgentDescribeRedactor {
             .filter(|&aw| aw > self.min_wait)
             .unwrap_or(self.min_wait);
 
-        // Start the worker first, outside the OCR wait (TH2 / S9).
         let ahead = match ready_with_timeout(&*self.reader, self.start_wait, ct) {
             Ok(a) => a,
             Err(ReadyErr::Cancelled) => {

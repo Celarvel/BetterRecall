@@ -27,7 +27,6 @@ use windows::core::PWSTR;
 use crate::log::Log;
 use crate::win32;
 
-/// Facts about a peer process read from its token and image name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerInfo {
     pub pid: i32,
@@ -36,7 +35,6 @@ pub struct PeerInfo {
     pub integrity_rid: i32,
     pub app_container: bool,
     pub image: Option<String>,
-    /// Start time of the process inspected, read from the same handle (PID reuse check).
     pub created_utc: Option<DateTime<Utc>>,
 }
 
@@ -51,11 +49,9 @@ impl Drop for OwnedHandle {
     }
 }
 
-/// Process inspection and PID-reuse helpers (`ProcessInfo.cs`).
 pub struct ProcessInfo;
 
 impl ProcessInfo {
-    /// Backward clock steps up to this size are left to the wall clock.
     pub const STEP_TOLERANCE_SECS: i64 = 10;
 
     pub fn current_session() -> u32 {
@@ -89,9 +85,6 @@ impl ProcessInfo {
         win32::process_id_to_session_id(pid as u32).unwrap_or(u32::MAX)
     }
 
-    /// Sweep 9 F1r1: whether the file at `path` (where the process started from) is still the
-    /// file the process runs, compared by volume and file id. `None` when it cannot be told, such
-    /// as an elevated process this one may not read: callers keep the path check alone.
     pub fn image_still_at_path(pid: i32, path: &str) -> Option<bool> {
         if pid <= 0 {
             return None;
@@ -105,7 +98,6 @@ impl ProcessInfo {
         }
         .ok()?;
         let _guard = OwnedHandle(h);
-        // The first module is the program's own image.
         let mut module = HMODULE::default();
         let mut needed = 0u32;
         let ok = unsafe {
@@ -119,7 +111,6 @@ impl ProcessInfo {
         if !ok.as_bool() || module.is_invalid() {
             return None;
         }
-        // The mapped file's name as it is now: a rename after the start shows here.
         let mut buf = vec![0u16; 32_768];
         let n = unsafe { K32GetMappedFileNameW(h, module.0 as *const c_void, &mut buf) } as usize;
         if n == 0 {
@@ -157,9 +148,6 @@ impl ProcessInfo {
         })
     }
 
-    /// N3: the boot reference for clock-step detection. The System process start time when
-    /// readable; otherwise (a standard user cannot open pid 4) wall time now minus uptime,
-    /// taken once, so later backward clock steps are still seen.
     pub fn boot_anchor(
         pid4_started: Option<DateTime<Utc>>,
         wall_now_utc: DateTime<Utc>,
@@ -180,12 +168,10 @@ impl ProcessInfo {
         })
     }
 
-    /// Latest start time a process that already ran at `wall_now_utc` can show (PID reuse checks).
     pub fn start_bound(wall_now_utc: DateTime<Utc>) -> DateTime<Utc> {
         Self::global_step_clock().bound(wall_now_utc, win32::tick_count64(), Self::system_started())
     }
 
-    /// The rule on a fresh [`StepClock`] (one detection), for tests.
     pub fn start_bound_fresh(
         wall_now_utc: DateTime<Utc>,
         ms_since_boot: i64,
@@ -194,8 +180,6 @@ impl ProcessInfo {
         StepClock::new(None).bound(wall_now_utc, ms_since_boot, system_started_utc)
     }
 
-    /// Image path of `pid`, only when that process started at or before `not_after_utc`.
-    /// One handle for both `GetProcessTimes` and `QueryFullProcessImageNameW`.
     pub fn image_path_if_started_before(pid: i32, not_after_utc: DateTime<Utc>) -> Option<String> {
         if pid < 0 {
             return None;
@@ -209,10 +193,6 @@ impl ProcessInfo {
         image_path_handle(h)
     }
 
-    /// Sweep 5 C3: image path of the pipe server `pid` when its start time cannot be compared
-    /// with the connect time (the clock stepped back after it started). With `pid` opened, a
-    /// pipe whose server end is still open proves `pid` is still that server: a process id is not
-    /// given to another process while its process lives.
     pub fn image_path_while(pid: i32, still_connected: impl Fn() -> bool) -> Option<String> {
         if pid <= 0 {
             return None;
@@ -225,7 +205,6 @@ impl ProcessInfo {
         image_path_handle(h)
     }
 
-    /// Reads session, user SID, integrity RID, AppContainer flag, image path, and creation time.
     pub fn read(pid: i32, session: u32) -> PeerInfo {
         if pid < 0 {
             return PeerInfo {
@@ -252,9 +231,6 @@ impl ProcessInfo {
         };
         let _proc_guard = OwnedHandle(h);
         let image = image_path_handle(h);
-        // Sweep 9 F1r1: a program renamed away while it runs, with the real exe put back at its
-        // path, would pass the path check and the hash of the file now at that path. Its image
-        // then names no path at all. (`h` stays open, so the pid is not reused meanwhile.)
         let image = match image {
             Some(path) if ProcessInfo::image_still_at_path(pid, &path) == Some(false) => {
                 Log::warn(&format!(
@@ -372,8 +348,6 @@ impl ProcessInfo {
     }
 }
 
-/// Volume serial and 128-bit file id of the file at `path`, opened for attributes only (a
-/// running program's image opens that way too).
 fn file_identity(path: &std::ffi::OsStr) -> Option<(u64, [u8; 16])> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Storage::FileSystem::{
@@ -435,7 +409,6 @@ fn created_utc_handle(h: HANDLE) -> Option<DateTime<Utc>> {
     filetime_to_utc(ticks)
 }
 
-/// Converts Windows FILETIME (100 ns ticks since 1601-01-01 UTC) to `DateTime<Utc>`.
 fn filetime_to_utc(ticks: u64) -> Option<DateTime<Utc>> {
     const EPOCH_DIFF_SECS: i64 = 11_644_473_600;
     let total_secs = (ticks / 10_000_000) as i64 - EPOCH_DIFF_SECS;
@@ -448,7 +421,6 @@ struct StepClockState {
     until: Option<DateTime<Utc>>,
 }
 
-/// Detects a backward clock step and bounds process start times for its catch-up period only (`StepClock`).
 pub struct StepClock {
     gate: Mutex<StepClockState>,
     on_step: Option<Box<dyn Fn(Duration) + Send + Sync>>,

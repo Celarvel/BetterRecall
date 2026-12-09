@@ -18,11 +18,9 @@ fn truncated_and_oversized_frames_drop_or_reject_client_and_agent_keeps_serving(
     let ui = h.ui();
     let none = CancelToken::none();
 
-    // was: Truncated_frame_drops_client_and_agent_keeps_serving
     let sid = PipeNames::user_sid().expect("user SID");
     let pub_name = PipeNames::public("BetterRecall", &sid, &h.home);
 
-    // Send an unterminated line and close immediately.
     {
         let truncated = RawPipe::connect_raw(&pub_name, 3000).expect("connect public pipe");
         truncated
@@ -31,7 +29,6 @@ fn truncated_and_oversized_frames_drop_or_reject_client_and_agent_keeps_serving(
         truncated.close();
     }
 
-    // Keep an incomplete line open briefly while another client makes a full request.
     {
         let stalled = RawPipe::connect_raw(&pub_name, 3000).expect("connect public pipe");
         stalled
@@ -45,7 +42,6 @@ fn truncated_and_oversized_frames_drop_or_reject_client_and_agent_keeps_serving(
         stalled.close();
     }
 
-    // Also send a truncated frame on the UI pipe and confirm the UI pipe keeps serving.
     let (raw_ok, _) = ui.raw_open("rawUi", &h.home);
     assert!(raw_ok);
     ui.raw_write("rawUi", b"pin");
@@ -55,8 +51,6 @@ fn truncated_and_oversized_frames_drop_or_reject_client_and_agent_keeps_serving(
     assert!(r.ok, "{:?}", r.error);
     assert_eq!(r.data["pong"].as_bool(), Some(true));
 
-    // was: Oversized_frame_returns_error_closes_connection_and_agent_keeps_serving
-    // Public pipe limit: 4096 bytes.
     {
         let mut pipe = h.wait_for_public_connect(Duration::from_secs(5));
         let reply = pipe.request(&format!("search {}", "x".repeat(5000)));
@@ -74,7 +68,6 @@ fn truncated_and_oversized_frames_drop_or_reject_client_and_agent_keeps_serving(
         assert_eq!(r.data["pong"].as_bool(), Some(true));
     }
 
-    // UI pipe limit: 65536 bytes.
     let (raw_ok2, _) = ui.raw_open("rawUi", &h.home);
     assert!(raw_ok2);
     ui.raw_write("rawUi", format!("search {}\n", "x".repeat(70_000)).as_bytes());

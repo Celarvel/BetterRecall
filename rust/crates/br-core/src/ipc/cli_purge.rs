@@ -8,11 +8,8 @@ use std::io::Write;
 use br_contracts::Envelope;
 use serde_json::Value;
 
-/// CLI purge: preview and confirm on ONE connection, since purge tokens belong to the connection
-/// that made them. Asks at the console, or confirms at once with `--yes`.
 pub struct CliPurge;
 
-/// Options for [`CliPurge::run`].
 pub struct CliPurgeOptions<'a, F, R, W1, W2> {
     pub request: F,
     pub preview_line: &'a str,
@@ -28,23 +25,18 @@ impl CliPurge {
     pub const HINT_YES: &'static str =
         "Not confirmed. Run it in a console to answer the prompt, or add --yes.";
 
-    /// True for a purge preview the CLI should confirm itself (not `purge confirm`, not bare `purge`).
     pub fn applies<S: AsRef<str>>(words: &[S]) -> bool {
         words.len() >= 2
             && words[0].as_ref().eq_ignore_ascii_case("purge")
             && !words[1].as_ref().eq_ignore_ascii_case("confirm")
     }
 
-    /// Removes `--yes` / `-y`; returns `true` when at least one was present.
     pub fn take_yes(words: &mut Vec<String>) -> bool {
         let before = words.len();
         words.retain(|w| w != "--yes" && w != "-y");
         words.len() < before
     }
 
-    /// Sends the preview, asks (unless `yes`), sends the confirm on the same connection.
-    /// Every response line goes to `output`; prompts and hints go to `prompt`.
-    /// Returns the CLI exit code (`0` purged, `1` otherwise).
     pub fn run<F, R, W1, W2>(mut opts: CliPurgeOptions<'_, F, R, W1, W2>) -> i32
     where
         F: FnMut(&str) -> Option<String>,

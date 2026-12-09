@@ -138,11 +138,9 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
     let s = Settings::default();
     assert_eq!(0, s.inference.image_tokens);
 
-    // Without a benchmark, Automatic resolves to 140 in worker JSON.
     let root: serde_json::Value = serde_json::from_str(&WorkerSettingsDiff::json(&s)).unwrap();
     assert_eq!(140, root["inference"]["imageTokens"].as_i64().unwrap());
 
-    // With a fast benchmark, Automatic resolves to 280.
     let fast = BenchReport {
         ts: Utc::now(),
         took_ms: 100,
@@ -168,7 +166,6 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
         serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&s, Some(&fast))).unwrap();
     assert_eq!(280, root_fast["inference"]["imageTokens"].as_i64().unwrap());
 
-    // Changing device when bench only has GPU rows shifts Automatic from 280 to 140 and triggers restart.
     let mut cpu = s.clone();
     cpu.inference.device = "cpu".to_string();
     let root_cpu: serde_json::Value =
@@ -188,12 +185,9 @@ fn developer_mode_restarts_worker_and_relaxes_unlock_until_turned_off() {
     assert!(s.security.require_unlock);
     let gate = ReadGate::new();
 
-    // Off: unlock required.
     assert!(!gate.is_ui_open(br_contracts::developer::effective_require_unlock(&s)));
     assert!(!gate.is_open(br_contracts::developer::effective_require_unlock(&s)));
 
-    // Turning Developer Mode on: restarts worker; unlocks only when machine flag is also present,
-    // without mutating security.requireUnlock.
     let mut on = s.clone();
     on.developer.mode = true;
     assert_eq!(Some("developer.mode"), WorkerSettingsDiff::changed(&s, &on));
@@ -209,7 +203,6 @@ fn developer_mode_restarts_worker_and_relaxes_unlock_until_turned_off() {
     });
     assert!(on.security.require_unlock);
 
-    // Turning Developer Mode off: restarts worker again and restores unlock requirement.
     s.developer.mode = false;
     assert_eq!(Some("developer.mode"), WorkerSettingsDiff::changed(&on, &s));
     br_contracts::developer::with_machine_flag_override(true, || {

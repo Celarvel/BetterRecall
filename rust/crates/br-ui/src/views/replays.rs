@@ -4,9 +4,6 @@
 //! WinUI 3 `ReplaysPage` port (`src/BetterRecall.UI/Views/ReplaysPage.xaml(.cs)`):
 //! Instant replays toolbar ("Save replay now", "Refresh"), permanent unencrypted-export
 //! warning InfoBar, closable result/replay-match InfoBar, 57px replay rows with icon,
-//! formatted date/duration/size/encryption details, Play & Delete buttons, right-click
-//! context menu, Export & Delete `ContentDialog`s, and the in-app WinUI `MediaPlayerElement`
-//! replay dialog (`PlayInAppAsync`).
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -53,7 +50,6 @@ enum ReplayBannerAction {
         clip: ReplayClip,
         path: String,
     },
-    /// Live: "Cancel" while the clip is written (WinUI `Replays_Exporting` bar's stop button).
     CancelExport,
 }
 
@@ -65,7 +61,6 @@ struct ReplayMenuState {
 
 #[derive(Debug, Clone)]
 enum ReplayDialog {
-    /// `offset_ms`: `Some` from a replay match (plays in-app from there), `None` from Play.
     ExportWarn {
         clip: ReplayClip,
         offset_ms: Option<i32>,
@@ -91,7 +86,6 @@ pub struct ReplaysView {
     row_menu: Option<ReplayMenuState>,
     dialog: Option<ReplayDialog>,
     in_app_player: Entity<PlayerView>,
-    /// Live export in flight: its sequence number and Cancel source (WinUI `_exportCts`).
     export_cancel: Option<(u64, br_core::CancelSource)>,
     export_seq: u64,
     focus_handle: FocusHandle,
@@ -160,9 +154,6 @@ impl ReplaysView {
         self.cancel_export();
     }
 
-    /// B3: Lock or Panic closes the in-app player (WinUI C2: `SensitiveDialogs` hidden, then
-    /// `mp.Pause()`), stops a running export and drops the clip list, so no clip keeps playing
-    /// (audio included) behind the unlock panel and no dialog comes back after the unlock.
     pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.in_app_player
             .update(cx, |p, cx| p.stop_and_clear(window, cx));
@@ -176,7 +167,6 @@ impl ReplaysView {
         cx.notify();
     }
 
-    /// WinUI `CancelExport`: page unloaded or BetterRecall locked stops a running export.
     fn cancel_export(&mut self) {
         if let Some((_, source)) = &self.export_cancel {
             source.cancel();
@@ -354,7 +344,6 @@ impl ReplaysView {
         .detach();
     }
 
-    /// WinUI `PlayAsync` after the warning: save picker (Videos, suggested name); cancel = nothing.
     fn start_live_export(
         &mut self,
         clip: ReplayClip,
@@ -375,10 +364,8 @@ impl ReplaysView {
         cx.spawn_in(window, async move |weak, cx| {
             let mut path = match picked.await {
                 Ok(Ok(Some(p))) => p,
-                // Cancelled, or the dialog failed: nothing is written (WinUI `picked is null`).
                 _ => return,
             };
-            // FileSavePicker's single ".mp4" choice always adds the extension.
             if path.extension().is_none() {
                 path.set_extension("mp4");
             }
@@ -389,7 +376,6 @@ impl ReplaysView {
         .detach();
     }
 
-    /// Export on its own connection with Cancel in the result bar (`Replays_Exporting`).
     fn run_live_export(
         &mut self,
         clip: ReplayClip,
@@ -405,8 +391,6 @@ impl ReplaysView {
         let ct = source.token();
         self.export_seq += 1;
         let seq = self.export_seq;
-        // Sweep 8 S8-3 (recheck): a new export stops the one before it; its cancel source was
-        // replaced unseen, so Lock or leaving the page no longer stopped it.
         if let Some((_, old)) = self.export_cancel.replace((seq, source)) {
             old.cancel();
         }
@@ -479,7 +463,6 @@ impl ReplaysView {
             return;
         }
         if self.agent.status().locked {
-            // Locked meanwhile: nothing is opened, and the "Saving the clip" bar is stale.
             self.banner = None;
             cx.notify();
             return;
@@ -496,7 +479,6 @@ impl ReplaysView {
         });
         if exists {
             match offset_ms {
-                // The default player cannot be told where to start: play in-app from that second.
                 Some(at) => self.open_in_app_player(clip, at, path, window, cx),
                 None => cx.open_with_system(Path::new(&path)),
             }
@@ -519,7 +501,6 @@ impl ReplaysView {
             trf("Replay of {0}", &[&when])
         };
 
-        // Prefer real MP4 path if exported file or --video exists; otherwise show mock demo preview.
         let candidate_path = {
             let p = PathBuf::from(&exported_path);
             if p.is_file() {
@@ -808,10 +789,6 @@ impl ReplaysView {
     }
 }
 
-/// Video size of the in-app player dialog. Width-based (480-960, 16:9) as before, but the
-/// dialog (video + 76 px controls + about 230 px title, padding and footer) also has to fit the
-/// window's height above the status bar, or its buttons drew over Pause/Lock/Search (sweep 13
-/// GIF run). Below 150 px of video it stops shrinking. Pure.
 pub fn inapp_player_size(vp_w: f32, vp_h: f32) -> (f32, f32) {
     let w = (vp_w - 160.0).clamp(480.0, 960.0);
     let h = (w * 9.0 / 16.0).clamp(270.0, 520.0);
@@ -827,7 +804,6 @@ impl Render for ReplaysView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
 
-        // WinUI `OnLockedChanged`: locking stops a running export.
         if self.export_cancel.is_some() && self.agent.status().locked {
             self.cancel_export();
         }
@@ -863,7 +839,6 @@ impl Render for ReplaysView {
                                 .label(tr("Unlock"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let agent = this.agent.clone();
-                                    // Live: Windows Hello (the agent prompts); mock: fixed secret.
                                     let secret = (!agent.is_live()).then_some("mock");
                                     cx.spawn(async move |weak, cx| {
                                         let res = cx
@@ -883,7 +858,6 @@ impl Render for ReplaysView {
                 .into_any_element();
         }
 
-        // Row 1: Toolbar ("Save replay now" Accent + "Refresh" + Busy ring)
         let toolbar = h_flex()
             .w_full()
             .gap(px(8.0))
@@ -909,7 +883,6 @@ impl Render for ReplaysView {
                 d.child(FluentProgressRing::new("replays-busy-ring").size(20.0))
             });
 
-        // Row 2: Permanent export warning InfoBar + optional closable ResultBar
         let warning_bar = FluentInfoBar::new(
             "replays-export-warning",
             InfoBarSeverity::Warning,
@@ -979,7 +952,6 @@ impl Render for ReplaysView {
             .child(warning_bar)
             .when_some(result_bar, |d, bar| d.child(bar));
 
-        // Row 3: ListView of saved replays or empty state
         let hover_bg = t.subtle_fill_secondary;
         let list_body: AnyElement = if self.replays.is_empty() {
             div()
@@ -1069,7 +1041,6 @@ impl Render for ReplaysView {
                                             this.start_play_flow(clip_play.clone(), None, cx);
                                         })),
                                 )
-                                // V10: Delete is set apart from Play and looks destructive.
                                 .child(
                                     div()
                                         .w(px(1.0))
@@ -1154,15 +1125,11 @@ mod tests {
 
     #[test]
     fn inapp_player_fits_the_window_height() {
-        // Tall window: width decides, 16:9 as before.
         assert_eq!((960.0, 520.0), inapp_player_size(1600.0, 1200.0));
         assert_eq!((480.0, 270.0), inapp_player_size(600.0, 900.0));
-        // Short window: the video shrinks so the dialog (video + about 300 px) stays above the
-        // status bar.
         let (w, h) = inapp_player_size(1280.0, 720.0);
         assert!(h <= 720.0 - 390.0 + 0.01, "{h}");
         assert!((w / h - 16.0 / 9.0).abs() < 0.01);
-        // Never below 150 px of video.
         assert_eq!(150.0, inapp_player_size(1280.0, 400.0).1);
     }
 

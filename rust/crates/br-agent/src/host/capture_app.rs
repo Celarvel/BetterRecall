@@ -3,7 +3,6 @@
 
 //! MCP `capture_app_now` (plan 0.4.2 item 7.3): a fresh capture of one app's window, refused for
 //! excluded apps, private windows, windows that block capture, and BetterRecall's own windows.
-//! The caller (command processor) redacts the image before it leaves.
 
 use std::ffi::c_void;
 
@@ -24,20 +23,13 @@ use crate::guardrails::{
     BadgeResult, BrowserBadgeDetector, GuardReason, GuardrailPolicy, WindowInspector,
 };
 
-/// `PW_RENDERFULLCONTENT`: captures DirectComposition and GPU-drawn windows too.
 const PW_RENDERFULLCONTENT: u32 = 2;
-/// Longest side kept; the redactor and the MCP size rules work from here.
 const MAX_WIDTH: i32 = 2048;
 
-/// Refusal when the explicit-image filter blocks the capture.
 pub const ERR_NSFW_BLOCKED: &str = "Not sent: the explicit-image filter blocked this window.";
-/// Refusal when the explicit-image filter is on but could not check the capture.
 pub const ERR_NSFW_UNCHECKED: &str =
     "Not sent: the explicit-image filter could not check this window. Try again later.";
 
-/// The NSFW gate for a fresh capture (sweep 12 Fc6): with `privacy.nsfwFilter` on, the image
-/// leaves only when `check` (the worker's NSFW check, `Ok(true)` = would be dropped) passes it.
-/// Fails closed: no answer from the check means no image.
 pub fn nsfw_gate(
     filter_on: bool,
     check: impl FnOnce() -> Result<bool, String>,
@@ -52,7 +44,6 @@ pub fn nsfw_gate(
     }
 }
 
-/// Why a window may not be captured on demand; `None` when it may.
 pub fn refusal(
     exe_path: &str,
     title: &str,
@@ -93,7 +84,6 @@ pub fn refusal(
     None
 }
 
-/// Finds the first visible, not minimized top-level window whose process name contains `app`.
 fn find_window(app: &str) -> Option<crate::guardrails::WindowInfo> {
     let want = app.trim().to_lowercase();
     WindowInspector::top_level_windows()
@@ -106,7 +96,6 @@ fn find_window(app: &str) -> Option<crate::guardrails::WindowInfo> {
         .find(|w| !w.title.is_empty() && w.process_name().to_lowercase().contains(&want))
 }
 
-/// Captures `app`'s window now as WebP, at most 2048 px wide.
 pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, String> {
     let w = find_window(app).ok_or("No visible window of that app.")?;
     let hwnd = HWND(w.hwnd as *mut c_void);
@@ -144,7 +133,6 @@ pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, St
     })
 }
 
-/// `PrintWindow` into a top-down 32-bit DIB; returns BGRA pixels.
 fn grab(hwnd: HWND) -> Result<(Vec<u8>, i32, i32), String> {
     let mut r = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut r) }.map_err(|e| e.to_string())?;
@@ -175,7 +163,6 @@ fn grab(hwnd: HWND) -> Result<(Vec<u8>, i32, i32), String> {
                 let px = if ok {
                     let len = (w as usize) * (h as usize) * 4;
                     let mut v = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
-                    // PrintWindow leaves alpha undefined; make every pixel opaque.
                     for a in v.iter_mut().skip(3).step_by(4) {
                         *a = 255;
                     }

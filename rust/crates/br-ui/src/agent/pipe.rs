@@ -33,7 +33,6 @@ use crate::agent::convert;
 use crate::agent::subscription::{StatusSubscription, SubscriptionEvent};
 use crate::mock::{AgentApi, AgentError, AgentErrorKind, AgentErrors, types as ui};
 
-/// Events pushed by `PipeAgent` to the GPUI foreground event loop.
 #[derive(Debug, Clone)]
 pub enum PipeUiEvent {
     StatusChanged,
@@ -46,7 +45,6 @@ pub enum PipeUiEvent {
     AgentExited,
 }
 
-/// UI exit decision when the agent has exited or a window hides (`AgentExitWatch.cs`).
 pub struct UiExitPolicy;
 
 impl UiExitPolicy {
@@ -55,7 +53,6 @@ impl UiExitPolicy {
     }
 }
 
-/// Starts the installed agent next to the UI folder (`AgentStart.cs`).
 pub struct AgentStart;
 
 impl AgentStart {
@@ -98,7 +95,6 @@ struct WatchState {
     thread: Option<JoinHandle<()>>,
 }
 
-/// Watches the connected agent PID and fires `on_exit` once when it terminates (`AgentExitWatch.cs`).
 pub struct AgentExitWatch {
     state: Mutex<WatchState>,
     on_exit: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -255,7 +251,6 @@ impl AgentExitWatch {
         }
     }
 
-    /// Re-checks the watched agent process synchronously (`AgentExitWatch.IsAlive`).
     pub fn is_alive(&self) -> bool {
         let (pid, proc_h) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -355,12 +350,8 @@ struct CachedState {
     agent_exited: bool,
     password_fallback: bool,
     subscription_connects: u32,
-    /// Sweep 13 N8: when the models list was last refreshed from a status push.
     models_refreshed_at: Option<std::time::Instant>,
-    /// Agent PID the status subscription is connected to (sweep 12 Dc12).
     subscription_pid: i32,
-    /// 0.4.3: the last `presence` sent, re-sent after an unlock (the agent assumes "in front"
-    /// at an unlock, the Hello prompt may have taken the front meanwhile).
     last_presence: Option<&'static str>,
 }
 
@@ -462,7 +453,6 @@ impl Default for CachedState {
     }
 }
 
-/// Live `AgentApi` backed by `PipeClient` connections and `StatusSubscription` (`Services.cs`).
 pub struct PipeAgent {
     pipe_name: String,
     trust: PipeTrust,
@@ -480,7 +470,6 @@ pub struct PipeAgent {
 }
 
 impl PipeAgent {
-    /// Shared tail of `unlock`: the agent opened the store after a password setup or reset.
     fn after_password_unlock(&self, unlocked: bool) -> bool {
         if unlocked {
             self.state.write().unwrap().password_fallback = false;
@@ -494,7 +483,6 @@ impl PipeAgent {
         unlocked
     }
 
-    /// Creates a `PipeAgent` wired to the live UI pipe of the current user SID and `DataPaths::home()`.
     pub fn new(ui_exe_dir: PathBuf, event_tx: async_channel::Sender<PipeUiEvent>) -> Arc<Self> {
         let sid = PipeNames::user_sid().unwrap_or_default();
         let home = DataPaths::home();
@@ -601,13 +589,6 @@ impl PipeAgent {
         AgentClient::new(self.pipe_name.clone(), self.trust.clone())
     }
 
-    /// Before a Windows Hello prompt: let the agent come to the front, and tell it which of our
-    /// windows is in front so the prompt opens above it (0.4.4: it opened behind the topmost
-    /// search window and behind the main window). An older agent answers "Unknown command".
-    ///
-    /// 0.4.4 hotfix2: the prompt is drawn by another Windows process, and our always-on-top search
-    /// window still covered it. While the returned guard lives, our always-on-top windows are
-    /// normal ones, and any process (the prompt's included) may take the foreground we hold.
     fn before_hello(&self) -> crate::platform::TopmostLowered {
         let pid = self.main_client.server_pid();
         unsafe {
@@ -712,7 +693,6 @@ impl PipeAgent {
         }
     }
 
-    /// A4: Lock/Panic end any open describe session, so the agent drops its screenshot ticket.
     fn close_describe_session(&self) {
         let session = self.describe_session.lock().unwrap().take();
         if let Some((_, c)) = session {
@@ -764,14 +744,9 @@ impl PipeAgent {
             }
             SubscriptionEvent::Status(status) => {
                 self.set_connection(AgentErrorKind::None);
-                // Dc12: the PID of the agent that sent it; `main_client` may still hold the old
-                // agent's PID until it reconnects, and watching that raised a false AgentExited.
                 let pid = self.state.read().unwrap().subscription_pid;
                 let pid = if pid > 0 { pid } else { self.main_client.server_pid() };
                 self.apply_status(status, pid);
-                // Sweep 13 N8: the worker records "needed" files at any restart while the UI
-                // runs; the status push says nothing about them, so the models list behind
-                // Home's banner is refreshed with the status, at most once a minute.
                 let due = {
                     let mut st = self.state.write().unwrap();
                     let due = st
@@ -884,8 +859,6 @@ impl AgentApi for PipeAgent {
     }
 
     fn is_agent_dead(&self) -> bool {
-        // Sweep 9 B7 (recheck): `is_alive` can fire the exit callback, which takes the state
-        // write lock on this thread; so the read lock is not held across it.
         if self.state.read().unwrap().agent_exited || !self.exit_watch.is_alive() {
             return true;
         }
@@ -954,12 +927,10 @@ impl AgentApi for PipeAgent {
     }
 
     fn refresh_settings(&self) -> Result<ui::Settings, AgentError> {
-        // B4: page loads never raise ConsentNeeded (WinUI `RefreshSettingsAsync`).
         self.fetch_settings(false)
     }
 
     fn reload_settings(&self) -> Result<ui::Settings, AgentError> {
-        // Start and reconnect only (WinUI `ReloadSettingsAsync`).
         self.fetch_settings(true)
     }
 
@@ -1321,8 +1292,6 @@ impl AgentApi for PipeAgent {
         }
 
         let api = WireAgentApi::new(&*self.main_client);
-        // Without Hello an empty unlock opens the agent's typed-DELETE wipe window, also with a
-        // forgotten password (sweep 12 V30). The page already made the user type the phrase.
         let p = if no_hello_no_password {
             api.purge_all_typed(&ct)?
         } else {
@@ -1342,9 +1311,6 @@ impl AgentApi for PipeAgent {
         match res {
             Ok(preview) => {
                 let mut guard = self.describe_session.lock().unwrap();
-                // Sweep 9 review 2: Lock arrived while the agent built the preview. `set_locked` /
-                // `apply_status` write the flag before `close_describe_session` takes this mutex,
-                // so either the flag is seen here or that close drops the session stored below.
                 if self.state.read().unwrap().status.locked {
                     drop(guard);
                     session.close();
@@ -1363,8 +1329,6 @@ impl AgentApi for PipeAgent {
         }
     }
 
-    /// A4: closing the describe connection ends the agent's `ClientSession`, which drops (and
-    /// zeroizes) its `DescribeTicket`; WinUI closed the session with the dialog the same way.
     fn describe_cancel(&self, token: &str) {
         let session = {
             let mut guard = self.describe_session.lock().unwrap();
@@ -1563,13 +1527,11 @@ impl AgentApi for PipeAgent {
         let ct = self.ct();
         let reply = WireAgentApi::new(&*self.main_client).password_setup(next, &ct)?;
         self.refresh_password_status();
-        // Recheck W1: the agent switches security.unlockMethod; pick it up for open views.
         let _ = self.refresh_settings();
         Ok(self.after_password_unlock(reply.unlocked))
     }
 
     fn password_reset(&self, code: Option<&str>, next: &str) -> Result<bool, AgentError> {
-        // Windows Hello asks in front of BetterRecall.
         let _topmost = code.is_none().then(|| self.before_hello());
         let ct = self.ct();
         let reply = WireAgentApi::new(&*self.main_client).password_reset(code, next, &ct)?;
@@ -1909,7 +1871,6 @@ fn run_chat_stream_helper(
         return Err(AgentError::server(err));
     }
     if approval_token.is_some() {
-        // Caller's `on_event` receives the `approval` event directly; return an empty placeholder detail.
         return Ok(ui::ChatDetail {
             chat: ui::ChatSummary {
                 id: chat_id.unwrap_or_default(),

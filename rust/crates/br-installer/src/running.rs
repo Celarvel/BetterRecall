@@ -37,7 +37,6 @@ const UI_QUIT_WAIT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const TERMINATE_WAIT_MS: u32 = 3000;
 
-/// Snapshot of a single running process used by [`pick_processes_to_end`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcInfo {
     pub pid: u32,
@@ -46,14 +45,6 @@ pub struct ProcInfo {
     pub image: Option<PathBuf>,
 }
 
-/// Pure selection of process IDs to terminate after graceful quit signaling.
-///
-/// - Only processes in `session` whose image path is strictly under `install_dir`
-///   (case-insensitive normalized path with a trailing separator check).
-/// - When `agent_pid` is `Some(root)`, restricts further to processes belonging to `root`'s
-///   process tree (`root` itself and its descendants in `session`).
-/// - When `agent_pid` is `None`, ends nothing by tree: only processes whose image is under
-///   `install_dir` and in `session`.
 pub fn pick_processes_to_end(
     procs: &[ProcInfo],
     agent_pid: Option<u32>,
@@ -98,8 +89,6 @@ pub fn pick_processes_to_end(
         .collect()
 }
 
-/// Sweep 9 C3 / sweep 8 S7-13: processes in `session` running exactly this install's
-/// `ui\BetterRecall.UI.exe`, whoever started them (agent, Start menu, a taskbar pin).
 pub fn pick_ui_processes(procs: &[ProcInfo], install_dir: &Path, session: u32) -> Vec<u32> {
     let ui_exe = install_dir.join(InstallLayout::UI_EXE);
     let want = normalized_file(&ui_exe);
@@ -115,30 +104,21 @@ pub fn pick_ui_processes(procs: &[ProcInfo], install_dir: &Path, session: u32) -
         .collect()
 }
 
-/// What [`close_running_report`] found running before it closed the app.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Closed {
-    /// The agent's quit event existed (an agent for this data folder was running).
     pub agent: bool,
-    /// A UI of this install had a visible window (sweep 9 E4: Setup reopens it afterwards).
     pub ui_visible: bool,
 }
 
-/// Signals the agent and UI quit events for `ctx.home`, waits for them to exit,
-/// then terminates any remaining processes selected by [`pick_processes_to_end`].
-/// Returns whether an agent was running (its quit event existed).
 pub fn close_running(ctx: &Ctx) -> Result<bool, InstallError> {
     close_running_report(ctx).map(|c| c.agent)
 }
 
-/// [`close_running`] that also reports whether a UI window was open.
 pub fn close_running_report(ctx: &Ctx) -> Result<Closed, InstallError> {
     let agent_pid = read_agent_pid(&ctx.home);
     let my_pid = unsafe { GetCurrentProcessId() };
     let my_session = process_session_id(my_pid).unwrap_or(0);
 
-    // Sweep 9 C3: wait on the UI processes themselves. The GPUI UI closes its quit event as soon
-    // as it is signalled, so "event gone" said nothing about the process having exited.
     let ui_pids: Vec<u32> = pick_ui_processes(&snapshot_processes(), &ctx.install_dir, my_session)
         .into_iter()
         .filter(|&pid| pid != my_pid)
@@ -178,7 +158,6 @@ pub fn close_running_report(ctx: &Ctx) -> Result<Closed, InstallError> {
 
     let procs = snapshot_processes();
     let mut targets = pick_processes_to_end(&procs, agent_pid, &ctx.install_dir, my_session);
-    // S7-13: a UI outside the agent's tree would otherwise keep running and fail the swap.
     for pid in pick_ui_processes(&procs, &ctx.install_dir, my_session) {
         if !targets.contains(&pid) {
             targets.push(pid);
@@ -198,7 +177,6 @@ pub fn close_running_report(ctx: &Ctx) -> Result<Closed, InstallError> {
     })
 }
 
-/// Waits until every process handle is signalled, up to `timeout` in total.
 fn wait_all_exited(handles: &[OwnedHandle], timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     for h in handles {
@@ -211,7 +189,6 @@ fn wait_all_exited(handles: &[OwnedHandle], timeout: Duration) -> bool {
     true
 }
 
-/// True when `pid` owns a visible top-level window (the UI was on screen, not tray-only).
 fn has_visible_window(pid: u32) -> bool {
     struct Search {
         pid: u32,
@@ -241,24 +218,19 @@ fn normalized_file(path: &Path) -> String {
     full.to_string_lossy().replace('/', "\\")
 }
 
-/// Executable paths of the processes this installer can query (its own session and user).
 pub fn running_images() -> Vec<PathBuf> {
     snapshot_processes().into_iter().filter_map(|p| p.image).collect()
 }
 
-/// C1 (sweep 5): true when any image lies inside `dir`; such a folder must not be deleted
-/// while the program runs from it (an old MCP server, CLI, or a slow-quitting agent).
 pub fn any_image_under(images: &[PathBuf], dir: &Path) -> bool {
     let prefix = normalized_dir_prefix(dir);
     images.iter().any(|img| path_is_under_prefix(img, &prefix))
 }
 
-/// True while an agent holds this data folder's single-instance mutex.
 pub fn agent_running(ctx: &Ctx) -> bool {
     named_mutex_exists(&PipeNames::agent_mutex_for(&ctx.home))
 }
 
-/// Normalizes a directory path to a full Windows path ending with `\`.
 pub(crate) fn normalized_dir_prefix(dir: &Path) -> String {
     let full = full_path(dir).unwrap_or_else(|_| dir.to_path_buf());
     let s = full.to_string_lossy().replace('/', "\\");
@@ -266,8 +238,6 @@ pub(crate) fn normalized_dir_prefix(dir: &Path) -> String {
     format!("{trimmed}\\")
 }
 
-/// True when `path` (after full normalization) lies strictly inside `dir_prefix`
-/// (which must end with `\`), case-insensitively.
 pub(crate) fn path_is_under_prefix(path: &Path, dir_prefix: &str) -> bool {
     let full = full_path(path).unwrap_or_else(|_| path.to_path_buf());
     let s = full.to_string_lossy().replace('/', "\\");

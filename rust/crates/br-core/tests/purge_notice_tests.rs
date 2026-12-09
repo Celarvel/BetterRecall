@@ -184,7 +184,6 @@ fn listener_failure_does_not_break_the_purge_or_later_listeners() {
     assert_eq!(later.lock().unwrap().len(), 1);
 }
 
-/// Regression B11.
 #[test]
 fn maintenance_that_throws_still_raises_the_retention_notice() {
     let t = TempStore::new();
@@ -212,7 +211,6 @@ fn maintenance_that_throws_still_raises_the_retention_notice() {
     assert!(list[0].ids.contains(&old));
 }
 
-/// Regression A-M2: app purge notifies even with no matching row, while a no-match id purge notifies nothing.
 #[test]
 fn app_purge_notice_names_its_scope_even_with_no_row() {
     let t = TempStore::new();

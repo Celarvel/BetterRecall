@@ -31,7 +31,6 @@ use windows::core::{PCWSTR, PWSTR};
 
 use crate::protocol::worker_loop::{FrameRead, PipeIo};
 
-/// Owned Win32 handle wrapper that closes on drop and is safe to share for overlapped pipe I/O.
 pub struct PipeHandle(HANDLE);
 
 unsafe impl Send for PipeHandle {}
@@ -72,7 +71,6 @@ impl Drop for EventHandle {
     }
 }
 
-/// Result of verifying the pipe server process image against the expected agent binary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerVerification {
     pub trusted: bool,
@@ -86,14 +84,11 @@ enum ReadStart {
     TimedOut,
 }
 
-/// Client side of the private worker pipe. Connects anonymously (`TokenImpersonationLevel.Anonymous`)
-/// and verifies that the server process is `<install>\BetterRecall.Agent.exe`.
 pub struct AgentPipe {
     handle: Arc<PipeHandle>,
 }
 
 impl AgentPipe {
-    /// Accepts `"BetterRecall.worker.<32 hex>"` with or without the `\\.\pipe\` prefix. `None` when invalid.
     pub fn normalize_name(configured: Option<&str>) -> Option<String> {
         let raw = configured?;
         let trimmed = raw.trim();
@@ -109,7 +104,6 @@ impl AgentPipe {
         }
     }
 
-    /// Install dir = parent of the directory holding the worker exe.
     pub fn install_dir(worker_base_dir: &Path) -> PathBuf {
         let s = worker_base_dir.to_string_lossy();
         let trimmed = s.trim_end_matches(['\\', '/']);
@@ -117,12 +111,10 @@ impl AgentPipe {
         full_path(&parent_join).unwrap_or(parent_join)
     }
 
-    /// Expected agent exe path `<install>\BetterRecall.Agent.exe`.
     pub fn expected_agent_image(worker_base_dir: &Path) -> PathBuf {
         InstallLayout::full(&Self::install_dir(worker_base_dir), InstallLayout::AGENT_EXE)
     }
 
-    /// Connects to `\\.\pipe\<name>` with overlapped I/O and anonymous impersonation level.
     pub fn connect(name: &str, timeout: Duration) -> io::Result<Self> {
         let base = PipeNames::base(name);
         let pipe_path = format!(r"\\.\pipe\{base}");
@@ -170,21 +162,18 @@ impl AgentPipe {
         }
     }
 
-    /// Wraps an already-opened overlapped pipe handle (used by tests).
     pub fn from_handle(handle: HANDLE) -> Self {
         Self {
             handle: Arc::new(PipeHandle(handle)),
         }
     }
 
-    /// Returns the pipe server process ID (`GetNamedPipeServerProcessId`).
     pub fn server_process_id(&self) -> io::Result<u32> {
         let mut pid = 0u32;
         unsafe { GetNamedPipeServerProcessId(self.handle.0, &mut pid) }.map_err(win32_to_io)?;
         Ok(pid)
     }
 
-    /// Full image path of a process (`QueryFullProcessImageNameW`), or `None`.
     pub fn image_path(pid: u32) -> Option<String> {
         let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
         let _guard = PipeHandle(h);
@@ -202,8 +191,6 @@ impl AgentPipe {
         Some(OsString::from_wide(&buf[..size as usize]).to_string_lossy().into_owned())
     }
 
-    /// Resolves junctions/symlinks/SUBST via `GetFinalPathNameByHandleW`, stripping `\\?\` / `\\?\UNC\`.
-    /// Falls back to `full_path` if the file cannot be opened.
     pub fn final_path(path: &Path) -> PathBuf {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         let Ok(h) = (unsafe {
@@ -233,7 +220,6 @@ impl AgentPipe {
         let s = OsString::from_wide(&buf[..ret as usize])
             .to_string_lossy()
             .into_owned();
-        // Sweep 8 N-1 (as S6-1): `get` so a non-ASCII char across the prefix cannot panic.
         if s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\")) {
             PathBuf::from(format!(r"\\{}", &s[8..]))
         } else if s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\")) {
@@ -243,7 +229,6 @@ impl AgentPipe {
         }
     }
 
-    /// Verifies that the pipe server process image matches `expected_image` (case-insensitive, link-resolved).
     pub fn verify_server(&self, expected_image: &Path) -> io::Result<ServerVerification> {
         let pid = self.server_process_id()?;
         let actual = Self::image_path(pid);
@@ -264,7 +249,6 @@ impl AgentPipe {
         })
     }
 
-    /// True when the agent has written bytes this end has not read yet (idle-exit race check).
     pub fn has_pending_input(&self) -> bool {
         let mut available = 0u32;
         unsafe { PeekNamedPipe(self.handle.0, None, 0, None, Some(&mut available), None) }.is_ok()
@@ -409,7 +393,6 @@ impl PipeIo for AgentPipe {
                 self.read_exact_wait(&mut header)?;
                 self.read_exact_wait(&mut len_buf)?;
                 let payload_len = BinaryFrame::validate_payload_len(u32::from_le_bytes(len_buf))?;
-                // E2: wrap payload before reading so partial reads on error paths are also zeroized.
                 let mut payload = crate::ZeroOnDrop::new(vec![0u8; payload_len]);
                 self.read_exact_wait(&mut payload)?;
                 Ok(FrameRead::Frame(header, payload))

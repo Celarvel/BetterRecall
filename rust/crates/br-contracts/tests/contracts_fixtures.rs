@@ -194,8 +194,6 @@ fn pipe_names_and_layout_paths() {
     assert!(sid.starts_with("S-1-"), "unexpected SID: {sid}");
 }
 
-// ---- FramingTests.cs ----
-
 #[test]
 fn exactly_4096_bytes_is_accepted_4097_is_rejected() {
     let ok = format!("{}\n", "a".repeat(4096));
@@ -281,8 +279,6 @@ fn envelope_shapes() {
     assert_eq!(Some("x".to_string()), err);
 }
 
-// ---- Sweep4PCoreTests ----
-
 #[test]
 fn purge_result_omits_undeleted_when_nothing_is_left() {
     let r = PurgeResult {
@@ -306,8 +302,6 @@ fn thumb_data_base64_round_trip() {
     let back: ThumbData = serde_json::from_str(&json).unwrap();
     assert_eq!(t, back);
 }
-
-// ---- Sweep2Tests (InstanceScopeTests) ----
 
 fn default_home_path() -> PathBuf {
     let local = std::env::var_os("LOCALAPPDATA")
@@ -391,9 +385,6 @@ fn dev_build_refuses_the_default_home_without_the_flag() {
     assert!(!InstallLayout::refuses_home(dir.path(), &default, false));
 }
 
-// ---- Sweep5LTests ----
-
-/// Regression B8.
 #[test]
 fn real_path_resolves_junctions() {
     let mut dir = ScopedDir::new("s5l-b8");
@@ -551,7 +542,6 @@ fn reindex_status_and_worker_hello_ocr_model_serde_roundtrip() {
     assert_eq!(hello.ocr_model, h_present.ocr_model);
 }
 
-/// 0.4.6 P5: `nsfwScores` rides on an NSFW drop only; replies from an older worker still parse.
 #[test]
 fn worker_response_nsfw_scores_round_trip() {
     let plain = WorkerResponse::ok(7);
@@ -579,8 +569,6 @@ fn worker_response_nsfw_scores_round_trip() {
     assert_eq!(drop, back);
 }
 
-// 0.4.6 A5 (F8): the "no audio device" flags are omitted when false and default when absent, so
-// the AgentStatus golden and older agents stay compatible.
 #[test]
 fn audio_state_no_device_flags_serde() {
     let old: br_contracts::AudioState =
@@ -603,7 +591,6 @@ fn audio_state_no_device_flags_serde() {
     assert_eq!(st, back);
 }
 
-// 0.4.6 P6: `CaptureDrops` serde round trip and compatibility with older AgentStatus JSON.
 #[test]
 fn capture_drops_serde_round_trip_and_old_status_compat() {
     let drops = br_contracts::CaptureDrops {
@@ -632,7 +619,6 @@ fn capture_drops_serde_round_trip_and_old_status_compat() {
     assert_eq!(None, st.replay_text);
 }
 
-// 0.4.6 P9: `ReplayTextStatus` serde round trip and old AgentStatus compatibility.
 #[test]
 fn replay_text_status_serde_round_trip() {
     use br_contracts::{ReplayTextReason, ReplayTextStatus};
@@ -649,7 +635,6 @@ fn replay_text_status_serde_round_trip() {
     assert_eq!(rt, back);
 }
 
-// 0.4.6 A3/A4: `dropping` and `modelsMissing` follow the same pattern (omitted when false).
 #[test]
 fn audio_state_dropping_and_models_missing_serde() {
     let old: br_contracts::AudioState =
@@ -698,7 +683,6 @@ fn capture_info_round_trip_and_missing_optionals() {
 
 #[test]
 fn transcribe_result_without_speech_ms_deserialises() {
-    // 0.4.6 A2: workers before 0.4.6 send no speechMs.
     let r: br_contracts::models::TranscribeResult = serde_json::from_str(
         r#"{"speech":true,"text":"hi","language":"en","segments":[],"ms":5}"#,
     )
@@ -710,7 +694,6 @@ fn transcribe_result_without_speech_ms_deserialises() {
 
 #[test]
 fn new_audio_capture_without_fg_app_deserialises() {
-    // 0.4.6 A7: agents before 0.4.6 send no fgApp.
     let c: br_contracts::NewAudioCapture = serde_json::from_str(
         r#"{"ts":"2026-12-09T01:00:00Z","source":"system","durationMs":4200,"text":"hi","language":"en","app":"teams"}"#,
     )
@@ -718,7 +701,6 @@ fn new_audio_capture_without_fg_app_deserialises() {
     assert_eq!("", c.fg_app);
 }
 
-// 0.4.6 C3.B2/B5: `CaptureRecheck` and `AgentStatus.wgc_border` serde round trip.
 #[test]
 fn capture_recheck_and_wgc_border_serde() {
     let r = br_contracts::CaptureRecheck {

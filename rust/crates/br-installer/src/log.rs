@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-//! Appends timestamped lines to `<home>\logs\setup.log`. Never logs file contents.
+//! Appends timestamped lines to `<home>\logs\setup.log`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -10,8 +10,6 @@ use std::path::Path;
 use br_contracts::DataPaths;
 use windows::Win32::System::SystemInformation::GetSystemTime;
 
-/// Appends one UTC-timestamped line to `<home>\logs\setup.log`.
-/// Errors are ignored so logging never masks a real install error.
 pub fn log_line(home: &Path, message: &str) {
     let dir = DataPaths::logs_dir(home);
     if fs::create_dir_all(&dir).is_err() {

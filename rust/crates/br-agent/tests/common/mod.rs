@@ -150,7 +150,6 @@ pub fn new_audio_capture(text: &str) -> NewAudioCapture {
     }
 }
 
-/// Real `EncryptedStore` in a scratch folder with a random 32-byte key (never touches default home).
 pub struct RealStore {
     pub dir: TempDir,
     pub store: Arc<EncryptedStore>,
@@ -179,7 +178,6 @@ impl RealStore {
     }
 }
 
-/// In-memory store implementing [`EmbeddingStore`] and [`StorageStore`].
 pub struct FakeStoreInner {
     pub screens: HashMap<String, NewScreenCapture>,
     pub audio: HashMap<String, NewAudioCapture>,
@@ -188,7 +186,6 @@ pub struct FakeStoreInner {
     pub failed: HashMap<String, String>,
     pub settled_no_vector: Vec<String>,
     pub pending: VecDeque<String>,
-    /// Ids handed out with `fresh` set (new captures, store state 0).
     pub fresh: HashSet<String>,
     pub space: Option<EmbeddingInfo>,
     pub storage_use: StorageUse,
@@ -241,7 +238,6 @@ impl FakeStore {
         id
     }
 
-    /// A new capture (store state 0): handed out first, with `fresh` set, like the real store.
     pub fn add_fresh_screen(&self, c: NewScreenCapture) -> String {
         let id = format!("s{}", self.next.fetch_add(1, Ordering::AcqRel) + 1);
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -361,7 +357,6 @@ impl StorageStore for FakeStore {
     }
 }
 
-/// Connects to a named pipe as a client (overlapped) for in-process fake workers.
 pub fn connect_named_pipe(pipe_name: &str, timeout: Duration) -> io::Result<PipeStream> {
     let full = format!(r"\\.\pipe\{}", br_contracts::PipeNames::base(pipe_name));
     let full_w = to_wide_z(&full);
@@ -558,7 +553,6 @@ pub fn default_worker_reply(req: &WorkerRequest, payload: &[u8]) -> (WorkerRespo
     }
 }
 
-/// Wrapper implementing `WorkerLauncher` cleanly with shared `Arc<FakeWorkerState>`.
 pub struct FakeWorkerState {
     pub starts: AtomicUsize,
     pub kills: AtomicUsize,
@@ -569,7 +563,6 @@ pub struct FakeWorkerState {
     pub crash_when: Mutex<Option<ReqPred>>,
     pub keepalive_every: Mutex<Option<Duration>>,
     pub keepalive_max: Mutex<Duration>,
-    /// Recorded `(op, text)` for every request received by the fake worker (CC P4).
     pub seen: Mutex<Vec<(String, Option<String>)>>,
     current_cts: Mutex<Option<Arc<CancelSource>>>,
     current_done: Mutex<Option<Arc<AtomicBool>>>,
@@ -615,7 +608,6 @@ impl FakeWorker {
         until(|| self.seen_count(op, text) > 0, timeout)
     }
 
-    /// Sends one keepalive frame (`id = 0`) over the active pipe stream (for deterministic liveness tests).
     pub fn send_keepalive(&self) -> bool {
         let stream = self
             .state
@@ -828,7 +820,6 @@ impl WorkerLauncher for FakeWorker {
     }
 }
 
-/// Fake worker with a unique fake pid per start that lingers after shutdown (`PidWorkerLauncher`).
 pub struct PidWorkerLauncher {
     next_pid: AtomicU32,
     pub alive: Arc<Mutex<HashMap<u32, Arc<CancelSource>>>>,
@@ -918,7 +909,6 @@ impl WorkerLauncher for PidWorkerLauncher {
     }
 }
 
-/// Slow fake worker for A2 tests (`SlowWorkerLauncher`).
 pub struct SlowWorkerLauncher {
     next_pid: AtomicU32,
     pub transcribe_ms: u64,
@@ -1011,7 +1001,6 @@ impl WorkerLauncher for SlowWorkerLauncher {
     }
 }
 
-/// In-memory duplex stream with a gated first write (`GatedDuplexStream`).
 pub struct GatedDuplexStream {
     inbound: Mutex<(VecDeque<u8>, bool)>,
     inbound_cv: Condvar,
@@ -1146,7 +1135,6 @@ impl WorkerStream for GatedDuplexStream {
     }
 }
 
-/// Resolves the Rust worker exe for tests that spawn the real worker (`BR_WORKER_DIR`, else target dir).
 pub fn resolve_worker_exe() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("BR_WORKER_DIR")
         && !dir.trim().is_empty()
@@ -1172,8 +1160,6 @@ pub fn resolve_worker_exe() -> Option<PathBuf> {
     }
     None
 }
-
-// ---------------- A5 test helpers ----------------
 
 use br_agent::capture::{
     ImageCodec, KeyframeReader, KeyframeStore, KeyframeStoreError, ReplaySample, ReplaySampleSink,
@@ -1355,7 +1341,6 @@ impl KeyframeReader for SwitchReader {
     }
 }
 
-/// Deterministic LCG so synthetic screen generators match C# tests without extra crates.
 struct Lcg(u64);
 
 impl Lcg {
@@ -1479,8 +1464,6 @@ pub fn ocr_line(text: &str, x: i32, y: i32, h: i32, entities: Option<Vec<OcrEnti
     }
 }
 
-// ---------------- Shared HTTP server, AgentHost fixture, and WrongPidLauncher ----------------
-
 pub fn sha256_hex(data: &[u8]) -> String {
     let digest = Sha256::digest(data);
     let mut s = String::with_capacity(64);
@@ -1494,7 +1477,6 @@ pub fn sha256_hex(data: &[u8]) -> String {
 pub struct RecordedReq {
     pub path: String,
     pub range: Option<String>,
-    /// Status the server answered with (0 until the answer is chosen).
     pub status: u16,
 }
 
@@ -1502,17 +1484,12 @@ pub struct RecordedReq {
 struct HttpServerState {
     files: HashMap<String, Vec<u8>>,
     slow_path: Option<(String, usize, Duration)>,
-    /// Next request for the path sends this many body bytes, holds the connection silent for
-    /// the delay, then closes it without the rest. One-shot.
     stall_once: Option<(String, usize, Duration)>,
-    /// Paths answered with a full 200 even when a Range is asked for.
     ignore_range: Vec<String>,
-    /// Paths whose 206 answers carry a Content-Range one byte off from the request.
     bad_content_range: Vec<String>,
     requests: Vec<RecordedReq>,
 }
 
-/// Loopback HTTP test server supporting Range resume and optional slow-drip responses.
 pub struct LocalHttpServer {
     addr: String,
     state: Arc<Mutex<HttpServerState>>,
@@ -1583,8 +1560,6 @@ impl LocalHttpServer {
             .slow_path = Some((path.to_string(), first_chunk, delay));
     }
 
-    /// The next request for `path` sends `first_bytes` of body, goes silent for `hold`, then
-    /// closes without the rest.
     pub fn stall_once(&self, path: &str, first_bytes: usize, hold: Duration) {
         self.state
             .lock()
@@ -1592,7 +1567,6 @@ impl LocalHttpServer {
             .stall_once = Some((path.to_string(), first_bytes, hold));
     }
 
-    /// Answers `path` with a full 200 even when a Range is requested.
     pub fn ignore_range(&self, path: &str) {
         self.state
             .lock()
@@ -1601,7 +1575,6 @@ impl LocalHttpServer {
             .push(path.to_string());
     }
 
-    /// Answers ranged requests for `path` with a 206 whose Content-Range start is one byte off.
     pub fn bad_content_range(&self, path: &str) {
         self.state
             .lock()
@@ -1755,7 +1728,6 @@ fn serve_http_one(mut stream: TcpStream, state: &Arc<Mutex<HttpServerState>>) {
     let _ = stream.flush();
 }
 
-/// Builds an isolated `AgentHost` + `CoreHost` in `dir` with hello probing disabled.
 pub fn make_test_host(dir: &TempDir) -> Arc<AgentHost> {
     let home = dir.path().join("home");
     let install = dir.path().join("install");
@@ -1778,8 +1750,6 @@ pub fn make_test_host(dir: &TempDir) -> Arc<AgentHost> {
     )
 }
 
-/// Launcher that connects from the current process while reporting a different PID,
-/// exercising `WorkerSupervisor`'s `verify_client_pid` rejection path.
 pub struct WrongPidLauncher {
     pub reported_pid: u32,
     pub killed: Mutex<Vec<u32>>,

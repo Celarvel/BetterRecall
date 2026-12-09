@@ -10,11 +10,8 @@ use br_contracts::{Envelope, LineError};
 use br_core::{CancelToken, CliPurge, CliPurgeOptions, PipeClient, PipeConnectResult};
 use br_mcp_clients::{Change, ChangeKind, ClientEnv, ClientKind, EntryState, McpTarget};
 
-/// Usage text written to stderr when arguments do not match a known command.
 pub const USAGE: &str = "Usage: betterrecall ipc <words...>\n       betterrecall mcp <clients|add <id>|remove <id>|snippet <id>>\n       betterrecall os-check [--json]\n       betterrecall --version";
 
-/// `betterrecall --version` text: the version, then who signed the installed build (plan 0.4.2
-/// section 6) or that the build is unsigned (dev builds skip the integrity check).
 pub fn version_text(signed_by: Option<&str>) -> String {
     let signer = match signed_by.filter(|s| !s.trim().is_empty()) {
         Some(s) => format!("Signed by {s}"),
@@ -23,8 +20,6 @@ pub fn version_text(signed_by: Option<&str>) -> String {
     format!("BetterRecall {}\n{signer}", env!("CARGO_PKG_VERSION"))
 }
 
-/// `betterrecall os-check` text and exit code: 0 nothing open, 1 open warnings only, 2 an open
-/// critical finding. Ignored findings (Settings > OS Integrity) are listed but do not count.
 pub fn os_check_text(
     report: &br_osintegrity::Report,
     ignore: &br_osintegrity::IgnoreList,
@@ -98,16 +93,13 @@ pub fn os_check_text(
     (out, code)
 }
 
-/// Line written to stdout when the agent fails the client trust check.
 pub const ERR_NOT_TRUSTED: &str = "err BetterRecall not trusted";
 
-/// Transport seam for the CLI so argument grammar, purge flow, and exit codes can be unit-tested.
 pub trait CliConnection {
     fn request(&mut self, line: &str) -> Result<Option<String>, LineError>;
     fn read_line(&mut self) -> Result<Option<String>, LineError>;
 }
 
-/// Real named-pipe connection wrapping [`PipeClient`].
 pub struct PipeCliConnection<'a> {
     client: PipeClient,
     ct: &'a CancelToken,
@@ -129,7 +121,6 @@ impl CliConnection for PipeCliConnection<'_> {
     }
 }
 
-/// Dependencies for [`run_cli`].
 pub struct CliEnv<'a, C, ConnFn, PresFn, ReadFn, W1, W2> {
     pub connect: ConnFn,
     pub not_answering: PresFn,
@@ -140,7 +131,6 @@ pub struct CliEnv<'a, C, ConnFn, PresFn, ReadFn, W1, W2> {
     pub _marker: std::marker::PhantomData<C>,
 }
 
-/// Runs the CLI command grammar and returns the process exit code (0, 1, 2, or 3).
 pub fn run_cli<C, ConnFn, PresFn, ReadFn, W1, W2>(
     args: &[String],
     env: CliEnv<'_, C, ConnFn, PresFn, ReadFn, W1, W2>,
@@ -209,14 +199,12 @@ where
         return 1;
     }
 
-    // subscribe turns the connection into a stream: print every line until the agent closes it or Ctrl+C.
     let trimmed = line.trim_start();
     if trimmed.len() >= 9
         && trimmed.is_char_boundary(9)
         && trimmed[..9].eq_ignore_ascii_case("subscribe")
     {
         while let Ok(Some(next)) = client.read_line() {
-            // Sweep 8 S6-5 (recheck): stop when the output is closed (`| head`, a closed pipe).
             if writeln!(env.stdout, "{next}").is_err() || env.stdout.flush().is_err() {
                 break;
             }
@@ -235,7 +223,6 @@ fn change_verb(kind: ChangeKind) -> &'static str {
     }
 }
 
-/// `<id>: <verb> <path>`, plus the backup note only when this change wrote or reused one (D5).
 fn write_change<W: Write>(stdout: &mut W, id: &str, change: &Change) {
     let _ = writeln!(
         stdout,
@@ -246,10 +233,6 @@ fn write_change<W: Write>(stdout: &mut W, id: &str, change: &Change) {
     );
 }
 
-/// Runs the local `betterrecall mcp <subcommand>` grammar without connecting to the IPC pipe.
-/// `args` is the slice of arguments after `"mcp"`; `target` names the relay and the
-/// `BETTERRECALL_HOME` rule for this data folder. `add` refuses a relay that cannot serve the
-/// folder (D3); `clients` warns about it on stderr. Returns 0 on success and 1 on error.
 pub fn run_mcp_cli<W1, W2>(
     args: &[String],
     client_env: &ClientEnv,

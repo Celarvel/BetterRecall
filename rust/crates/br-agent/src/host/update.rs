@@ -63,24 +63,15 @@ const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
 const HASH_BUF_LEN: usize = 1024 * 1024;
 const STATE_FILE_NAME: &str = "state.json";
 
-/// Installer download: no body bytes for this long drops the connection and reconnects with
-/// `Range` from the `.part` (release-assets.githubusercontent.com sometimes stops mid-body).
 const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
-/// Installer download throughput floor: under 128 KiB/s averaged over 30 s reconnects too (a
-/// stuck CDN connection crawled at ~95 KB/s while fresh ones ran at 3-6 MB/s).
 const DOWNLOAD_MIN_RATE: (u64, Duration) = (128 * 1024, Duration::from_secs(30));
-/// Longest one installer connection may run before it is recycled (bounds an abandoned reader).
 const DOWNLOAD_MAX_BODY_TIME: Duration = Duration::from_secs(10 * 60);
-/// Backoff between reconnects that made no progress; a connection that grew the part restarts it.
 const DOWNLOAD_RETRY_DELAYS_SECS: [u64; 8] = [1, 2, 4, 8, 15, 30, 30, 30];
-/// Test mode: stall timeout above the 2 s slow drips existing tests use.
 const TEST_DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Test launcher hook invoked instead of `CreateProcessW` so tests never start a process.
 pub type InstallerLauncher =
     Arc<dyn Fn(&Path, &[String]) -> io::Result<Option<HANDLE>> + Send + Sync>;
 
-// C1: RAII wrapper for installer process handle
 struct ProcessHandle(HANDLE);
 unsafe impl Send for ProcessHandle {}
 impl Drop for ProcessHandle {
@@ -93,8 +84,6 @@ impl Drop for ProcessHandle {
     }
 }
 
-/// Test-only seam configuring feed URL, allowed prefix, trust root, version, retries, launcher, and clock.
-/// Production never reads any of these from settings, environment, or files.
 #[derive(Clone)]
 pub struct UpdateTestConfig {
     pub feed_url: String,
@@ -106,7 +95,6 @@ pub struct UpdateTestConfig {
     pub now_override: Option<DateTime<Utc>>,
 }
 
-/// Outcome of one scheduler evaluation step (`UpdateManager::auto_step`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoStepOutcome {
     Disabled,
@@ -126,7 +114,6 @@ struct PersistedState {
     latest: Option<PersistedLatest>,
     #[serde(default)]
     downloaded: Option<String>,
-    // C1: Backoff and failure tracking
     #[serde(default)]
     failed_version: Option<String>,
     #[serde(default)]
@@ -149,7 +136,6 @@ impl PersistedState {
     }
 }
 
-// C1: Installer report written by installer slice to last-install.json
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LastInstallReport {
@@ -158,7 +144,6 @@ struct LastInstallReport {
     utc: String,
 }
 
-// C1: Backoff: 1 h doubling per failure, capped at 24 h
 fn failure_backoff(failed_count: u32) -> ChronoDuration {
     if failed_count == 0 {
         return ChronoDuration::zero();
@@ -245,13 +230,11 @@ struct EffectiveConfig {
 struct RuntimeState {
     state: String,
     error: Option<String>,
-    // D3: True when `state == "error"` came from an install failure (not a feed/download error).
     install_error: bool,
     persisted: PersistedState,
 }
 
 impl RuntimeState {
-    /// Sets `state`/`error` and clears the install-failure flag.
     fn settle(&mut self, state: &str, error: Option<String>) {
         self.state = state.to_string();
         self.error = error;
@@ -259,7 +242,6 @@ impl RuntimeState {
     }
 }
 
-/// Manages release checking, verified downloading, applying, and auto-update scheduling.
 pub struct UpdateManager {
     home: PathBuf,
     install_dir: Option<PathBuf>,
@@ -300,20 +282,14 @@ impl UpdateManager {
         let mut initial_error = None;
         let mut initial_install_error = false;
 
-        // C1: Read last-install.json at start
         let last_install_path = DataPaths::updates_dir(&home).join("last-install.json");
         if let Ok(content) = fs::read_to_string(&last_install_path)
             && let Ok(report) = serde_json::from_str::<LastInstallReport>(&content)
         {
-            // C3: Equality check (not time ordering) so a report written after a backward clock
-            // step is still handled once.
             let is_new = persisted.last_install_handled_utc.as_deref() != Some(&report.utc);
 
             if is_new {
                 persisted.last_install_handled_utc = Some(report.utc.clone());
-                // Sweep 10 M19: Setup said it installed a newer version, but this is still the old
-                // one (a payload labelled with the wrong version). Record a failure so the
-                // updater backs off instead of reinstalling the same payload at every idle wake.
                 let still_older = report.exit_code == 0
                     && matches!(
                         (Version::parse(&report.version), Version::parse(running_version)),
@@ -336,8 +312,6 @@ impl UpdateManager {
                     persisted.record_failure(&report.version, report_time);
                 }
                 if report.exit_code != 0 {
-                    // C4: A non-zero exit whose version equals the running version means the swap
-                    // succeeded and only a post-swap step failed; warn without recording an error.
                     let matches_running = report.version == running_version
                         || matches!(
                             (Version::parse(&report.version), Version::parse(running_version)),
@@ -399,7 +373,6 @@ impl UpdateManager {
         self.effective_config().trust_root.is_some()
     }
 
-    /// Removes any downloaded update folder whose version is not strictly newer than the running version.
     pub fn cleanup_on_start(&self) {
         let cfg = self.effective_config();
         let Ok(running) = Version::parse(&cfg.current_version) else {
@@ -425,7 +398,6 @@ impl UpdateManager {
             }
         }
 
-        // C1/C4: A successful install of a newer version (running version >= failedVersion) clears them.
         if let Some(ref fv_str) = rt.persisted.failed_version
             && Version::parse(fv_str).is_ok_and(|fv| running >= fv)
         {
@@ -436,7 +408,6 @@ impl UpdateManager {
             rt.persisted.failed_version = None;
             rt.persisted.failed_count = 0;
             rt.persisted.failed_at = None;
-            // C4: Clear install-failure error state once the running version is at or past the failed version.
             if rt.state == "error" && rt.install_error {
                 let next_state = if rt.persisted.downloaded.is_some()
                     && rt
@@ -455,8 +426,6 @@ impl UpdateManager {
         }
     }
 
-    /// Returns current update status from memory and `state.json` without any network call.
-    /// True while `apply` has started (or is starting) the update installer.
     pub fn is_applying(&self) -> bool {
         self.runtime
             .lock()
@@ -472,8 +441,6 @@ impl UpdateManager {
         self.build_status(&cfg, &rt, auto_enabled, now)
     }
 
-    /// Queries the trust chain and release feed, verifies signature/manifest when a trust root is
-    /// present, updates `state.json`, and returns the resulting [`UpdateStatus`].
     pub fn check(&self, auto_enabled: bool, ct: &CancelToken) -> Result<UpdateStatus, AgentError> {
         let now = self
             .effective_config()
@@ -496,7 +463,6 @@ impl UpdateManager {
 
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(outcome, CheckOutcome::Cancelled) {
-            // C4: A cancelled check logs one line and leaves state as it was before the check.
             AgentLog::info("update check cancelled");
             return Err(AgentError::Cancelled);
         }
@@ -528,7 +494,6 @@ impl UpdateManager {
                 ));
                 rt.persisted.last_check = Some(now);
                 rt.persisted.latest = None;
-                // D3: Do not overwrite `applying` state.
                 if !is_applying {
                     let next_state = if rt.persisted.downloaded.is_some() {
                         "ready"
@@ -557,7 +522,6 @@ impl UpdateManager {
                     installer_bytes: None,
                     signed_by: None,
                 });
-                // D3: Keep `applying` and keep an install-failure error while latest is still the failed version.
                 if !is_applying && !keep_install_error(&rt, Some(&ver_str)) {
                     rt.settle("idle", None);
                 }
@@ -577,7 +541,6 @@ impl UpdateManager {
                     installer_bytes: Some(rel.manifest.size),
                     signed_by: (!rel.signed_by.is_empty()).then_some(rel.signed_by),
                 });
-                // D3: Keep `applying` and keep an install-failure error while latest is still the failed version.
                 if !is_applying && !keep_install_error(&rt, Some(&ver_str)) {
                     let next_state = if rt.persisted.downloaded.as_deref() == Some(ver_str.as_str()) {
                         "ready"
@@ -604,8 +567,6 @@ impl UpdateManager {
         Ok(self.build_status(&cfg, &rt, auto_enabled, now))
     }
 
-    /// Re-checks the feed, downloads and verifies the installer into `<home>\cache\updates\<version>\`,
-    /// streaming throttled [`UpdateProgress`] updates.
     pub fn download(
         &self,
         emit: &mut dyn FnMut(UpdateProgress),
@@ -645,7 +606,6 @@ impl UpdateManager {
         let mut flag_guard = Some(FlagGuard {
             flag: &self.update_downloading,
         });
-        // Sweep 12 Cc5: never overwrite `applying` (apply refuses while this flag is set).
         if self.is_applying() {
             return Err(AgentError::InvalidOperation(
                 "Update is already being installed.".to_string(),
@@ -783,7 +743,6 @@ impl UpdateManager {
             return Ok(());
         }
 
-        // Remove other version folders under cache\updates\ before starting.
         clean_other_version_dirs(&updates_root, &ver_str);
 
         let ver_dir = updates_root.join(&ver_str);
@@ -824,8 +783,6 @@ impl UpdateManager {
             size: rel.manifest.size,
             sha256: rel.manifest.sha256.to_ascii_lowercase(),
         };
-        // A kept `.part` is resumed only when it was started for this same signed installer
-        // (version, size, sha256); otherwise it starts over. The final hash check is unchanged.
         if load_part_meta(&meta_path).is_none_or(|old| !old.same_installer(&part_meta)) {
             if part_path.exists() {
                 AgentLog::info(&format!(
@@ -887,10 +844,6 @@ impl UpdateManager {
                     let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
                 }
                 AgentLog::info(&format!("update download done: version={ver_str}"));
-                // 0.4.5 part 2: the download is over before "done" goes out. The app sends
-                // `update apply` the moment it reads "done"; with the flag still set, apply
-                // refused with "An update download is already running" and the button had to
-                // be pressed again.
                 drop(flag_guard.take());
                 sink.emit_now(UpdateProgress {
                     phase: "done".to_string(),
@@ -923,7 +876,6 @@ impl UpdateManager {
             }
             Err(e) => {
                 if matches!(e, FetchError::Verify { .. }) {
-                    // br-fetch already deleted the part; its resume info goes with it.
                     let _ = fs::remove_file(&part_path);
                     let _ = fs::remove_file(&meta_path);
                 }
@@ -944,8 +896,6 @@ impl UpdateManager {
         Ok(())
     }
 
-    /// Re-verifies the downloaded manifest, signature, and installer through a share-locked handle,
-    /// then launches the installer with `/S`.
     pub fn apply(&self, auto_enabled: bool) -> Result<UpdateStatus, AgentError> {
         let now = self
             .effective_config()
@@ -963,7 +913,6 @@ impl UpdateManager {
         let Some(ref v1) = cfg.trust_root else {
             return Err(AgentError::InvalidOperation(NO_KEY_REASON.to_string()));
         };
-        // C7: apply must refuse while a model download is running
         if self.models_downloading.load(Ordering::Acquire) {
             return Err(AgentError::InvalidOperation(
                 CommandProcessor::ERR_MODELS_RUNNING_FOR_UPDATE.to_string(),
@@ -973,8 +922,6 @@ impl UpdateManager {
             AgentError::Other(format!("invalid running version '{}': {e}", cfg.current_version))
         })?;
 
-        // D3: Test-and-set `applying` under the runtime lock before verifying/starting the
-        // installer so two concurrent apply calls cannot both start an installer.
         let (downloaded_ver, mut applying_guard) = {
             let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             if rt.state == "applying" {
@@ -982,7 +929,6 @@ impl UpdateManager {
                     "Update is already being installed.".to_string(),
                 ));
             }
-            // Sweep 12 Cc5: a running download would overwrite `applying` and the files.
             if self.update_downloading.load(Ordering::Acquire) {
                 return Err(AgentError::InvalidOperation(
                     CommandProcessor::ERR_UPDATE_BUSY.to_string(),
@@ -993,8 +939,6 @@ impl UpdateManager {
                     "No downloaded update is ready to install.".to_string(),
                 ));
             };
-            // Sweep 8 S2-9 part 3: check the model download again under the runtime lock, right
-            // before `applying` is set (models_download sets its flag first, then checks this).
             if self.models_downloading.load(Ordering::Acquire) {
                 return Err(AgentError::InvalidOperation(
                     CommandProcessor::ERR_MODELS_RUNNING_FOR_UPDATE.to_string(),
@@ -1061,8 +1005,6 @@ impl UpdateManager {
         }
 
         let installer_path = ver_dir.join(&manifest.installer);
-        // Hold the file open with FILE_SHARE_READ only (no write or delete sharing) while hashing
-        // and until after the process has started.
         let mut file = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ.0)
@@ -1129,7 +1071,6 @@ impl UpdateManager {
             "update apply started installer: version={downloaded_ver}"
         ));
 
-        // C1: Watch the installer
         if let Some(h) = proc_handle {
             let runtime = Arc::clone(&self.runtime);
             let home = self.home.clone();
@@ -1138,14 +1079,12 @@ impl UpdateManager {
             let _ = std::thread::Builder::new()
                 .name("br-installer-watcher".to_string())
                 .spawn(move || {
-                    // Move the whole Send wrapper in (closures capture fields disjointly).
                     let wrapper = wrapper;
                     let wait_res = unsafe { WaitForSingleObject(wrapper.0, INFINITE) };
                     if wait_res == WAIT_OBJECT_0 {
                         let mut exit_code = 0u32;
                         let ok = unsafe { GetExitCodeProcess(wrapper.0, &mut exit_code) };
                         if ok.is_ok() {
-                            // C3: Read last-install.json so start-up does not count this exit again.
                             let report_utc = fs::read_to_string(
                                 DataPaths::updates_dir(&home).join("last-install.json"),
                             )
@@ -1189,7 +1128,6 @@ impl UpdateManager {
         Ok(self.build_status(&cfg, &rt, auto_enabled, now))
     }
 
-    /// One evaluation step of the auto-update scheduler (injectable time, idle, busy, and setting for tests).
     pub fn auto_step(
         &self,
         now: DateTime<Utc>,
@@ -1202,7 +1140,6 @@ impl UpdateManager {
             return AutoStepOutcome::Disabled;
         }
 
-        // C1: auto_step must not apply a version while state is applying
         {
             let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             if rt.state == "applying" {
@@ -1231,7 +1168,6 @@ impl UpdateManager {
         let latest_ver = status.latest_version.clone();
         let already_downloaded = latest_ver.is_some() && status.downloaded_version == latest_ver;
 
-        // C1: auto_step must not re-apply failedVersion until failedAt + backoff
         {
             let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             if let (Some(target), Some(failed_ver)) = (&latest_ver, &rt.persisted.failed_version)
@@ -1435,9 +1371,6 @@ impl UpdateManager {
         }
     }
 
-    /// Walks `<allowed_prefix>download/trust/trust-{N}.json` + `.sig.json` from (highest verified + 1)
-    /// until 404, verifying each step and storing new trust files under `<home>\cache\updates\trust\`.
-    /// Fetch or verification errors are logged and the check continues with the trust already held.
     fn fetch_trust_chain(
         &self,
         cfg: &EffectiveConfig,
@@ -1520,8 +1453,6 @@ impl UpdateManager {
             };
 
             match verify_next(&current, &trust_bytes, &sig_file) {
-                // Sweep 10 L17 (spec key-trust "not expired"): an already-expired next file is not
-                // adopted while the current one is still valid; every update would be refused.
                 Ok(next_trust)
                     if parse_rfc3339_utc(&next_trust.expires).is_ok_and(|exp| now_sys >= exp)
                         && parse_rfc3339_utc(&current.expires).is_ok_and(|exp| now_sys < exp) =>
@@ -1538,8 +1469,6 @@ impl UpdateManager {
                     if let Err(e) = save_bytes_atomic(&json_path, &trust_bytes)
                         .and_then(|()| save_bytes_atomic(&sig_path, &sig_bytes))
                     {
-                        // Sweep 10 M18 (recheck): trust that is not on disk is not used either;
-                        // apply reloads trust from disk, so check and apply would disagree.
                         AgentLog::warn(&format!(
                             "trust v{next_ver} verified but could not be stored: {e}; keeping v{}",
                             current.version
@@ -1592,9 +1521,7 @@ impl UpdateManager {
         let cancel = || ct.is_cancelled();
         let dl = make_downloader(cfg.fast_retries);
 
-        // K3: Fetch the trust chain before checking the release feed.
         let now_sys = system_time_from_utc(now);
-        // 0.4.5: a hybrid trust root reads the hybrid signature asset.
         let sig_name = cfg
             .trust_root
             .as_ref()
@@ -1819,7 +1746,6 @@ fn is_trust_expiring_soon(expires_rfc3339: &str, now: SystemTime) -> bool {
             .is_ok_and(|rem| rem <= Duration::from_secs(TRUST_EXPIRY_WARN_DAYS * 86_400))
 }
 
-// D3: Restores runtime state if `apply` fails before the installer starts.
 struct ApplyingGuard<'a> {
     runtime: &'a Mutex<RuntimeState>,
     prev_state: String,
@@ -1851,9 +1777,7 @@ impl Drop for FlagGuard<'_> {
 
 struct UpdateProgressSink<'a> {
     emit: RefCell<&'a mut dyn FnMut(UpdateProgress)>,
-    /// Bytes shown to the UI: never goes down, even when a reconnect has to start over.
     done: RefCell<u64>,
-    /// Bytes really in the `.part` on the current connection.
     actual: RefCell<u64>,
     total: RefCell<u64>,
     last_emit: RefCell<Option<Instant>>,
@@ -1931,8 +1855,6 @@ fn make_downloader(fast_retries: bool) -> Downloader {
     }
 }
 
-/// Downloader for the installer: stall detection, throughput floor, and reconnects with `Range`.
-/// Test mode keeps stall detection but drops the floor so loopback tests stay fast and steady.
 fn make_installer_downloader(fast_retries: bool) -> Downloader {
     let (delays, policy) = if fast_retries {
         (
@@ -1963,7 +1885,6 @@ fn make_installer_downloader(fast_retries: bool) -> Downloader {
         .with_stall_policy(policy)
 }
 
-/// Resume info kept next to `<installer>.part`: which signed installer the part belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PartMeta {
@@ -1974,7 +1895,6 @@ struct PartMeta {
 }
 
 impl PartMeta {
-    /// Same signed installer bytes. The URL is recorded but not compared: the hash decides.
     fn same_installer(&self, other: &PartMeta) -> bool {
         self.version == other.version
             && self.size == other.size
@@ -2153,8 +2073,6 @@ fn launch_installer_detached(installer_path: &Path, work_dir: &Path) -> io::Resu
     }
 }
 
-/// `windows::core::Error` carries an HRESULT; `HRESULT_FROM_WIN32` errors (facility 7) map back to
-/// the Win32 code so `ERROR_ACCESS_DENIED` (5) can be recognised.
 fn win32_code_from_hresult(hr: i32) -> i32 {
     let u = hr as u32;
     if u & 0xFFFF_0000 == 0x8007_0000 {
@@ -2176,7 +2094,6 @@ fn spawn_with_flags(
         ..Default::default()
     };
     let mut pi = PROCESS_INFORMATION::default();
-    // SAFETY: All wide buffers are NUL-terminated and live for the duration of CreateProcessW.
     unsafe {
         CreateProcessW(
             PCWSTR(app_w.as_ptr()),

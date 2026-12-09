@@ -2,10 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! Append-only hash-chained privacy trail (`logs\privacy.log`).
-//!
-//! Written regardless of `log.level` on every privacy-weakening change, out-of-app restore, and
-//! consent. Each line includes `prev=<sha256 hex of previous line>` so edits or deleted lines in
-//! the middle are detectable.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -17,13 +13,11 @@ use br_contracts::json::utc_timestamp;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 
-/// `prev=` value for the first line of a new `privacy.log`.
 pub const GENESIS_PREV: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 
 static WRITE_GATE: Mutex<()> = Mutex::new(());
 
-/// Error reported by [`verify_chain`] / [`verify_file`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrivacyLogError {
     Io(String),
@@ -51,7 +45,6 @@ impl std::fmt::Display for PrivacyLogError {
     }
 }
 
-/// Appends one hash-chained entry to `<home>\logs\privacy.log`.
 pub fn append(
     home: &Path,
     now: DateTime<Utc>,
@@ -62,7 +55,6 @@ pub fn append(
     append_to_path(&path, now, event, keys)
 }
 
-/// Appends one hash-chained entry to `path` (creating parent directories if needed).
 pub fn append_to_path(
     path: &Path,
     now: DateTime<Utc>,
@@ -100,7 +92,6 @@ pub fn append_to_path(
     Ok(line)
 }
 
-/// Verifies the SHA-256 chain of `privacy.log` content. Returns the number of verified lines.
 pub fn verify_chain(content: &str) -> Result<usize, PrivacyLogError> {
     let mut expected_prev = GENESIS_PREV.to_string();
     let mut count = 0usize;
@@ -125,7 +116,6 @@ pub fn verify_chain(content: &str) -> Result<usize, PrivacyLogError> {
     Ok(count)
 }
 
-/// Reads and verifies `path`.
 pub fn verify_file(path: &Path) -> Result<usize, PrivacyLogError> {
     let content = fs::read_to_string(path).map_err(|e| PrivacyLogError::Io(e.to_string()))?;
     verify_chain(&content)
@@ -208,7 +198,6 @@ mod tests {
         let err = verify_chain(&tampered).unwrap_err();
         assert!(matches!(err, PrivacyLogError::BrokenChain { line: 3, .. }));
 
-        // Deleting the middle line is also detected on line 2.
         let lines: Vec<&str> = original.lines().collect();
         let deleted_mid = format!("{}\r\n{}\r\n", lines[0], lines[2]);
         let err2 = verify_chain(&deleted_mid).unwrap_err();

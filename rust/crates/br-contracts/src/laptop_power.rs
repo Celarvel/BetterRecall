@@ -2,27 +2,19 @@
 // Copyright (c) BetterRecall contributors
 
 //! Power-limited laptop mode (0.4.4, `inference.laptopMode`): what background models may use on a
-//! laptop with a battery and no graphics card, on AC and on battery. Pure; the agent and the worker
-//! each probe the PC and apply the same plan.
+//! laptop with a battery and no graphics card, on AC and on battery.
 
-/// `inference.laptopMode` values, in Settings order.
 pub const LAPTOP_MODES: [&str; 3] = ["npuElseCpu", "igpuOnAcOnly", "npuElseWindowsOcr"];
 
-/// `inference.laptopMode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LaptopMode {
-    /// Background models never on the integrated GPU: NPU when there is one, else the CPU.
     #[default]
     NpuElseCpu,
-    /// The integrated GPU on AC (as on other PCs); on battery NPU, else the CPU.
     IgpuOnAcOnly,
-    /// No PaddleOCR or image models on the CPU or integrated GPU: Windows OCR reads text, image
-    /// embedding and the NSFW gate need an NPU (screens are then embedded by their text).
     NpuElseWindowsOcr,
 }
 
 impl LaptopMode {
-    /// Unknown values read as the default.
     pub fn parse(s: &str) -> Self {
         match s.trim() {
             "igpuOnAcOnly" => Self::IgpuOnAcOnly,
@@ -40,18 +32,13 @@ impl LaptopMode {
     }
 }
 
-/// A graphics adapter that is not integrated, software or Microsoft Basic Render: more than 1 GB
-/// of dedicated memory (the agent's integrated-adapter rule; Intel and AMD integrated GPUs report
-/// at most a small carve-out). Pure.
 pub fn is_discrete_adapter(vendor_id: u32, dedicated_bytes: u64, software: bool) -> bool {
     const VENDOR_MICROSOFT: u32 = 0x1414;
     !software && vendor_id != VENDOR_MICROSOFT && dedicated_bytes / 1_048_576 > 1024
 }
 
-/// The PC's power situation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PowerState {
-    /// A laptop with a battery and no graphics card: the laptop mode applies.
     pub power_limited: bool,
     pub on_battery: bool,
 }
@@ -64,14 +51,11 @@ impl PowerState {
         }
     }
 
-    /// `ac` or `battery`.
     pub const fn source(&self) -> &'static str {
         if self.on_battery { "battery" } else { "ac" }
     }
 }
 
-/// What background inference may do now. Off a power-limited laptop every field allows what it
-/// did before 0.4.4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PowerPlan {
     pub igpu_allowed: bool,
@@ -98,9 +82,6 @@ impl PowerPlan {
         }
     }
 
-    /// Effective `inference.device` for the embedder: an explicit choice wins; `auto` becomes
-    /// `npu` (NPU, then the CPU) when the GPU is off limits and there is no NPU (with one, `auto`
-    /// already leaves the GPU out). Pure.
     pub fn embedder_device<'a>(&self, setting: &'a str, has_npu: bool) -> &'a str {
         if setting == "auto" && !self.igpu_allowed && !has_npu {
             "npu"
@@ -109,7 +90,6 @@ impl PowerPlan {
         }
     }
 
-    /// The decision line logged once per power change.
     pub fn describe(&self, mode: LaptopMode, p: PowerState) -> String {
         if !p.power_limited {
             return format!(

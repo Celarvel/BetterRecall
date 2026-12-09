@@ -48,7 +48,6 @@ use crate::capture::wgc_capture::WgcCapture;
 use crate::native::{Rect, qpc, tick_count64};
 use crate::util::{AgentLog, HighResTimer, RetryBackoff};
 
-/// Keyframe request sent from [`crate::capture::CaptureService`] to one [`OutputCapture`].
 #[derive(Debug, Clone)]
 pub struct KeyframeRequest {
     pub ts: DateTime<Utc>,
@@ -66,13 +65,10 @@ pub struct KeyframeRequest {
     pub secrets: Option<Vec<Rect>>,
     pub bounds: Rect,
     pub mask_only: bool,
-    /// D4: true for benchmark probe grabs; never allowed to enter the real keyframe store path.
     pub bench: bool,
-    /// 0.4.6 P4: the foreground window is on this monitor; its keyframe is read first.
     pub foreground: bool,
 }
 
-/// Grabbed, downscaled BGRA keyframe. Zeroes its pixel buffer on drop.
 pub struct KeyframeGrab {
     pub monitor: i32,
     pub request: KeyframeRequest,
@@ -81,9 +77,7 @@ pub struct KeyframeGrab {
     pub stride: i32,
     pixels: Vec<u8>,
     pub grab_ticks: i64,
-    /// Optional live counter for tests that verify grabs are zeroed and freed promptly.
     live_counter: Option<Arc<AtomicI64>>,
-    /// 0.4.6 P1 (P-Q2): pixels pinned in RAM via `VirtualLock` while held for OCR retry.
     locked: bool,
 }
 
@@ -114,7 +108,6 @@ impl KeyframeGrab {
         self
     }
 
-    /// 0.4.6 P1 (P-Q2): pins the pixel buffer in RAM so held unredacted frames are not paged.
     pub fn lock_pixels(&mut self) -> bool {
         if self.locked || self.pixels.is_empty() {
             return self.locked;
@@ -157,7 +150,6 @@ impl Drop for KeyframeGrab {
     }
 }
 
-/// Dirty rectangle helpers (`Replay.DirtyMapper`).
 pub struct DirtyMapper;
 
 impl DirtyMapper {
@@ -184,7 +176,6 @@ impl DirtyMapper {
     }
 }
 
-/// Drift-free frame pacer on QPC ticks (`Replay.FramePacer`).
 pub struct FramePacer {
     fps: i32,
     frequency: i64,
@@ -268,57 +259,37 @@ struct SharedCapture {
     grab_ticks: AtomicU64,
     grab_count: AtomicU64,
     skipped_no_change: AtomicU64,
-    /// Sweep 12 Bc2: bumped by a panic; grabs staged under an older value are dropped.
     panic_epoch: AtomicU64,
-    /// Duplications in a row lost before their first frame; 0 once a frame arrives (sweep 12 V14).
     barren_streak: AtomicI32,
-    /// Sweep 13 N10: tick (ms) of the first failed duplication try in a row; 0 while up.
     down_since: AtomicI64,
-    /// Set by [`OutputCapture::retry_duplication_now`]: skip the barren back-off once.
     retry_now: AtomicBool,
-    /// 0.4.6 C1: HRESULT of the last failed try (0: none or not an HRESULT).
     last_hr: AtomicI32,
-    /// 0.4.6 C1: [`DownReason`] of the last failed try, as `u8`.
     last_reason: AtomicU8,
-    /// 0.4.6 C1: failed tries in the current (or last) down episode.
     fail_count: AtomicU64,
-    /// 0.4.6 C1: 0 none, 1 Desktop Duplication, 2 Windows.Graphics.Capture.
     backend: AtomicU8,
-    /// 0.4.6 C1: adapter the capture device is made on (starts at `info.adapter_luid`).
     effective_luid: AtomicI64,
-    /// 0.4.6 C1: adapter that drives the monitor (`QueryDisplayConfig`); 0 unknown.
     display_luid: AtomicI64,
-    /// 0.4.6 C4: output/adapter gone or geometry drift requests an async capture rebuild.
     needs_rescan: AtomicBool,
-    /// 0.4.6 C2 (H1): session-wide working adapter LUID per monitor stable_id.
     adapter_memo: Arc<Mutex<HashMap<String, i64>>>,
-    /// 0.4.6 C6: per-reason frame drops in `grab` / `finish_grab`.
     drop_panic: AtomicU64,
     drop_device_changed: AtomicU64,
     drop_map_failed: AtomicU64,
     drop_rotation_blocked: AtomicU64,
     drop_bench_orphan: AtomicU64,
-    /// 0.4.6 C3.B4: nonzero (`Borderless::as_blocked_u8`) when WGC is wanted but borderless is off.
     wgc_blocked: AtomicU8,
-    /// 0.4.6 C3: true once WGC start failed with `WgcFailed` (not `BorderRequired`).
     wgc_failed: AtomicBool,
-    /// 0.4.6 C3.B1-B4: shared screenshot-border consent gate (optional in standalone tests).
     borderless: Option<Arc<dyn BorderlessGateOps>>,
 }
 
-/// 0.4.6 C3: active capture backend kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
     Duplication,
     Wgc,
 }
 
-/// 0.4.6 C3: consecutive `Unsupported` duplication tries before switching to WGC.
 pub const WGC_AFTER_UNSUPPORTED: i32 = 3;
-/// 0.4.6 C3: ms a live duplication may run with 0 frames before switching to WGC.
 pub const WGC_AFTER_NO_FIRST_FRAME_MS: i64 = 10_000;
 
-/// 0.4.6 C3 + C3.B4: inputs to [`next_backend`] and [`wgc_wanted`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwitchInput {
     pub kind: BackendKind,
@@ -332,7 +303,6 @@ pub struct SwitchInput {
     pub borderless: Borderless,
 }
 
-/// Pure: true when DXGI conditions call for switching from Desktop Duplication to WGC.
 pub const fn wgc_wanted(i: &SwitchInput) -> bool {
     matches!(i.kind, BackendKind::Duplication)
         && i.wgc_supported
@@ -341,7 +311,6 @@ pub const fn wgc_wanted(i: &SwitchInput) -> bool {
             || (i.dup_up && i.frames_since_up == 0 && i.up_ms >= WGC_AFTER_NO_FIRST_FRAME_MS))
 }
 
-/// Pure (C3 + C3.B4 + C3.B6): switches to `Wgc` only when wanted and `borderless == Allowed`.
 pub const fn next_backend(i: &SwitchInput) -> BackendKind {
     if wgc_wanted(i) && matches!(i.borderless, Borderless::Allowed) {
         BackendKind::Wgc
@@ -350,13 +319,10 @@ pub const fn next_backend(i: &SwitchInput) -> BackendKind {
     }
 }
 
-/// Pure (C3.B4): while capturing via WGC, stop immediately if borderless consent is revoked.
 pub const fn wgc_must_stop(kind: BackendKind, borderless: Borderless) -> bool {
     matches!(kind, BackendKind::Wgc) && !matches!(borderless, Borderless::Allowed)
 }
 
-/// 0.4.6 C3.B4: evaluates `gate` (watching + requesting access only the first time WGC is wanted),
-/// returning `(next_kind, wgc_blocked_u8)`.
 pub fn apply_switch_decision(
     input: &mut SwitchInput,
     gate: Option<&dyn BorderlessGateOps>,
@@ -384,7 +350,6 @@ pub fn apply_switch_decision(
     (next, blocked)
 }
 
-/// 0.4.6 C1: why an output's capture is down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum DownReason {
@@ -402,12 +367,9 @@ pub enum DownReason {
 }
 
 impl DownReason {
-    /// `DXGI_ERROR_UNSUPPORTED`: Desktop Duplication across adapters (hybrid laptops).
     pub const HR_UNSUPPORTED: i32 = 0x887A_0004_u32 as i32;
-    /// `E_ACCESSDENIED`.
     pub const HR_ACCESS_DENIED: i32 = 0x8007_0005_u32 as i32;
 
-    /// Maps a failing HRESULT to a reason. Pure.
     pub const fn from_hr(hr: i32) -> Self {
         if hr == Self::HR_UNSUPPORTED {
             Self::Unsupported
@@ -433,7 +395,6 @@ impl DownReason {
         }
     }
 
-    /// Short name for logs and diagnostics.
     pub const fn name(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -451,11 +412,9 @@ impl DownReason {
     }
 }
 
-/// 0.4.6 C1: one failed capture try.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureFailure {
     pub reason: DownReason,
-    /// HRESULT; 0 if none.
     pub hr: i32,
     pub detail: String,
 }
@@ -469,7 +428,6 @@ impl CaptureFailure {
         }
     }
 
-    /// A failure from a Windows error: reason from its HRESULT.
     pub fn from_error(e: &windows::core::Error) -> Self {
         let hr = e.code().0;
         Self {
@@ -480,7 +438,6 @@ impl CaptureFailure {
     }
 }
 
-/// 0.4.6 C1: what [`OutputCapture::down_log`] says to do with a failed try.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DownLog {
     Error,
@@ -491,7 +448,6 @@ pub enum DownLog {
 unsafe impl Send for SharedCapture {}
 unsafe impl Sync for SharedCapture {}
 
-/// Desktop Duplication of one output (`OutputCapture.cs`).
 pub struct OutputCapture {
     shared: Arc<SharedCapture>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -500,14 +456,12 @@ pub struct OutputCapture {
 impl OutputCapture {
     pub const BARREN_MS: i64 = 5000;
     pub const BARREN_MAX_MS: i64 = 15_000;
-    /// 0.4.6 C5: max time `stop()` waits for a stuck capture thread before detaching it.
     pub const STOP_WAIT_MS: u64 = 3000;
 
     pub fn new(info: OutputInfo, devices: Arc<GpuDeviceCache>, on_grab: GrabCallback) -> Self {
         Self::with_test_loop(info, devices, on_grab, None, Arc::new(Mutex::new(HashMap::new())), None)
     }
 
-    /// 0.4.6 C2 (H1): creates an output with a session-shared working-adapter memo map.
     pub fn with_adapter_memo(
         info: OutputInfo,
         devices: Arc<GpuDeviceCache>,
@@ -517,7 +471,6 @@ impl OutputCapture {
         Self::with_test_loop(info, devices, on_grab, None, adapter_memo, None)
     }
 
-    /// 0.4.6 C3.B1-B4: creates an output with both adapter memo and shared borderless gate.
     pub fn with_adapter_memo_and_borderless(
         info: OutputInfo,
         devices: Arc<GpuDeviceCache>,
@@ -535,7 +488,6 @@ impl OutputCapture {
         )
     }
 
-    /// 0.4.6 C5 test seam: runs `loop_fn` instead of the DXGI capture worker.
     pub fn new_with_loop_for_test(
         info: OutputInfo,
         devices: Arc<GpuDeviceCache>,
@@ -652,14 +604,11 @@ impl OutputCapture {
                     Some(next)
                 }
             }
-            // Sweep 13 N9: a benchmark request never replaces a pending real one (the real
-            // keyframe would be lost); the bench sets its request again a moment later.
             (Some(prev), Some(next)) if !prev.bench && next.bench => Some(prev),
             (_, req) => req,
         };
     }
 
-    /// Sweep 12 Bc2 (panic): drops the queued request and any grab already staged from it.
     pub fn discard_pending_keyframe(&self) {
         self.shared.panic_epoch.fetch_add(1, Ordering::AcqRel);
         *self
@@ -677,8 +626,6 @@ impl OutputCapture {
             .clone()
     }
 
-    /// D4: drops any pending request marked `bench` so an output without duplication cannot
-    /// deliver it to the real keyframe pipeline after the benchmark ends.
     pub fn clear_pending_bench_keyframe(&self) {
         let mut slot = self
             .shared
@@ -690,7 +637,6 @@ impl OutputCapture {
         }
     }
 
-    /// TH1: next request grabs again even when no new desktop frame arrived.
     pub fn retry_keyframe(&self) {
         self.shared.retry_keyframe.store(true, Ordering::Release);
     }
@@ -767,27 +713,22 @@ impl OutputCapture {
         self.shared.skipped_no_change.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C6: grabs dropped in `finish_grab` because the panic epoch advanced.
     pub fn drop_panic(&self) -> u64 {
         self.shared.drop_panic.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C6: grabs dropped in `finish_grab` because the D3D device or scaler changed.
     pub fn drop_device_changed(&self) -> u64 {
         self.shared.drop_device_changed.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C6: grabs dropped in `finish_grab` because staging `Map` failed.
     pub fn drop_map_failed(&self) -> u64 {
         self.shared.drop_map_failed.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C6: grabs dropped in `grab` because output rotation exceeded GPU cap.
     pub fn drop_rotation_blocked(&self) -> u64 {
         self.shared.drop_rotation_blocked.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C6: bench grabs dropped because the override cleared before `finish_grab`.
     pub fn drop_bench_orphan(&self) -> u64 {
         self.shared.drop_bench_orphan.load(Ordering::Acquire)
     }
@@ -826,8 +767,6 @@ impl OutputCapture {
             Rect::new(0, 0, self.source_width(), self.source_height());
     }
 
-    /// 0.4.6 C5: signals stop and waits up to `limit` for the capture thread to exit.
-    /// Returns `true` if the thread exited (or was not running), `false` if detached on timeout.
     pub fn stop_within(&self, limit: Duration) -> bool {
         self.shared.stop.store(true, Ordering::Release);
         let mut clean = true;
@@ -874,7 +813,6 @@ impl OutputCapture {
         let _ = self.stop_within(Duration::from_millis(Self::STOP_WAIT_MS));
     }
 
-    /// True if frame textures made for `old` sizes and rotation serve `now`. Pure (T3).
     pub const fn same_frames(
         have_frames: bool,
         old: (i32, i32, i32, i32, i32),
@@ -888,44 +826,29 @@ impl OutputCapture {
             && old.4 == now.4
     }
 
-    /// A duplication lost before delivering a frame and within `BARREN_MS` of coming up. Pure.
     pub const fn barren(frames_since_up: i64, lived_ms: i64) -> bool {
         frames_since_up == 0 && lived_ms < Self::BARREN_MS
     }
 
-    /// A new duplication may be tried: 1 s after `last_try` and past `barren_next_at`. Pure.
     pub const fn retry_due(now: i64, last_try: i64, barren_next_at: i64) -> bool {
         now - last_try >= 1000 && now >= barren_next_at
     }
 
-    /// Barren duplications in a row after which the output counts as stalled.
     pub const STALL_STREAK: i32 = 2;
-    /// Every this many barren duplications in a row, the D3D device is made again too.
     pub const RENEW_DEVICE_EVERY: i32 = 3;
 
-    /// The output delivers no frames: its last `streak` duplications died before a frame. Pure.
     pub const fn stalled_streak(streak: i32) -> bool {
         streak >= Self::STALL_STREAK
     }
 
-    /// The next duplication also gets a new D3D device: a duplication on the same device kept
-    /// losing access before its first frame (sweep 12 V14, after an agent restart). Pure.
     pub const fn renew_device_due(streak: i32) -> bool {
         streak > 0 && streak % Self::RENEW_DEVICE_EVERY == 0
     }
 
-    /// Sweep 13 N10: a duplication that never comes up for this long counts as stalled.
     pub const DOWN_STALL_MS: i64 = 10_000;
-    /// 0.4.6 C1: while down, one debug line at most this often.
     pub const DOWN_DEBUG_EVERY_MS: i64 = 60_000;
-    /// 0.4.6 C1: a new down episode with the same reason logs an error again only after this
-    /// long (caps a flapping output).
     pub const DOWN_ERROR_AGAIN_MS: i64 = 600_000;
 
-    /// 0.4.6 C1: how a failed try is logged. `Error` for the first failure of an episode (at
-    /// most once per [`Self::DOWN_ERROR_AGAIN_MS`]) or when the reason differs from the last
-    /// error line's (at most once per [`Self::DOWN_DEBUG_EVERY_MS`]); else `Debug` at most
-    /// once per [`Self::DOWN_DEBUG_EVERY_MS`]; else `Silent`. `last_*_at` 0: never. Pure.
     pub const fn down_log(
         first_in_episode: bool,
         reason_changed: bool,
@@ -945,16 +868,13 @@ impl OutputCapture {
         }
     }
 
-    /// 0.4.6 C4: consecutive `OutputGone`/`AdapterGone` tries before requesting a rescan.
     pub const RESCAN_AFTER_TRIES: i32 = 3;
 
-    /// 0.4.6 C4: true once `gone_streak` reaches [`Self::RESCAN_AFTER_TRIES`] on a gone error. Pure.
     pub const fn rescan_due(reason: DownReason, gone_streak: i32) -> bool {
         matches!(reason, DownReason::OutputGone | DownReason::AdapterGone)
             && gone_streak >= Self::RESCAN_AFTER_TRIES
     }
 
-    /// 0.4.6 C4: true when the live desktop size of a duplication differs from stored `OutputInfo`. Pure.
     pub const fn geometry_drift(info: (i32, i32), desk: (i32, i32)) -> bool {
         info.0 != desk.0 || info.1 != desk.1
     }
@@ -967,12 +887,10 @@ impl OutputCapture {
         self.shared.needs_rescan.swap(false, Ordering::AcqRel)
     }
 
-    /// Test helper (0.4.6 C4): flags this output as needing a capture rescan.
     pub fn set_needs_rescan_for_test(&self, v: bool) {
         self.shared.needs_rescan.store(v, Ordering::Release);
     }
 
-    /// 0.4.6 C1: why the output is down; [`DownReason::None`] while it is up.
     pub fn down_reason(&self) -> DownReason {
         if self.shared.down_since.load(Ordering::Acquire) == 0 {
             DownReason::None
@@ -981,27 +899,22 @@ impl OutputCapture {
         }
     }
 
-    /// 0.4.6 C1: reason of the last failed try, kept after recovery (diagnostics).
     pub fn last_reason(&self) -> DownReason {
         DownReason::from_u8(self.shared.last_reason.load(Ordering::Acquire))
     }
 
-    /// 0.4.6 C1: HRESULT of the last failed try (0: none).
     pub fn last_hr(&self) -> i32 {
         self.shared.last_hr.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C1: failed tries in the current (or last) down episode.
     pub fn fail_count(&self) -> u64 {
         self.shared.fail_count.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C1: capture backend name for diagnostics.
     pub fn backend_name(&self) -> &'static str {
         Self::backend_label(self.shared.backend.load(Ordering::Acquire))
     }
 
-    /// Pure.
     pub const fn backend_label(backend: u8) -> &'static str {
         match backend {
             1 => "duplication",
@@ -1010,17 +923,14 @@ impl OutputCapture {
         }
     }
 
-    /// 0.4.6 C1: adapter the capture device is made on.
     pub fn effective_adapter_luid(&self) -> i64 {
         self.shared.effective_luid.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C1: adapter that drives the monitor (0: unknown or not looked up yet).
     pub fn display_adapter_luid(&self) -> i64 {
         self.shared.display_luid.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C3: active capture backend kind.
     pub fn backend_kind(&self) -> BackendKind {
         match self.shared.backend.load(Ordering::Acquire) {
             2 => BackendKind::Wgc,
@@ -1028,22 +938,18 @@ impl OutputCapture {
         }
     }
 
-    /// 0.4.6 C3.B4: nonzero while WGC is wanted but borderless capture is off/blocked.
     pub fn wgc_blocked_raw(&self) -> u8 {
         self.shared.wgc_blocked.load(Ordering::Acquire)
     }
 
-    /// 0.4.6 C3.B4: typed blocking reason when [`Self::wgc_blocked_raw`] is nonzero.
     pub fn wgc_blocked(&self) -> Option<Borderless> {
         Borderless::from_blocked_u8(self.shared.wgc_blocked.load(Ordering::Acquire))
     }
 
-    /// 0.4.6 C3: true when WGC failed with an unexpected error (not border refusal).
     pub fn wgc_failed(&self) -> bool {
         self.shared.wgc_failed.load(Ordering::Acquire)
     }
 
-    /// Test helper (0.4.6 C3.B5): sets backend (`true` = WGC, `false` = Duplication) and `wgc_blocked`.
     pub fn set_wgc_state_for_test(&self, active_wgc: bool, blocked: Option<Borderless>) {
         self.shared
             .backend
@@ -1054,7 +960,6 @@ impl OutputCapture {
         );
     }
 
-    /// Test helper: sets the down state as a failed try would (no thread needed).
     pub fn set_down_for_test(&self, reason: DownReason, hr: i32, display_luid: i64) {
         self.shared
             .down_since
@@ -1064,14 +969,10 @@ impl OutputCapture {
         self.shared.display_luid.store(display_luid, Ordering::Release);
     }
 
-    /// The duplication has failed every try since `down_since` (0: it is up) for
-    /// [`Self::DOWN_STALL_MS`] or more at `now`. Pure.
     pub const fn down_stalled(down_since: i64, now: i64) -> bool {
         down_since > 0 && now - down_since >= Self::DOWN_STALL_MS
     }
 
-    /// True while this output delivers no frames: its duplications die before a frame
-    /// (see [`Self::stalled_streak`]) or never come up (sweep 13 N10).
     pub fn stalled(&self) -> bool {
         Self::stalled_streak(self.shared.barren_streak.load(Ordering::Acquire))
             || Self::down_stalled(
@@ -1080,7 +981,6 @@ impl OutputCapture {
             )
     }
 
-    /// Tries a new duplication at once instead of waiting out the back-off (session unlock).
     pub fn retry_duplication_now(&self) {
         self.shared.retry_now.store(true, Ordering::Release);
     }
@@ -1161,26 +1061,16 @@ struct CaptureWorker {
     frames_at_up: u64,
     lost_why: Option<String>,
     barren: RetryBackoff,
-    /// 0.4.6 C1: when a failed try was last logged at error / debug (0: never).
     down_error_at: i64,
     down_debug_at: i64,
-    /// 0.4.6 C1: reason of the last error line.
     down_error_reason: DownReason,
-    /// 0.4.6 C1: failed tries since the last log line.
     down_tries_since_log: u64,
-    /// 0.4.6 C1: the driving adapter was looked up for this output.
     display_checked: bool,
-    /// 0.4.6 C4: consecutive `OutputGone` / `AdapterGone` tries.
     gone_streak: i32,
-    /// 0.4.6 C2 (H1): gathered candidate adapters for the current down episode.
     candidates: Option<Vec<(AdapterCandidate, Option<IDXGIOutput>)>>,
-    /// 0.4.6 C2 (H1): true once H1 tried every candidate adapter and all failed.
     h1_exhausted: bool,
-    /// 0.4.6 C3: consecutive `Unsupported` duplication tries.
     unsupported_streak: i32,
-    /// 0.4.6 C3: true once WGC start failed with an error other than border refusal.
     wgc_failed: bool,
-    /// 0.4.6 C3.B4: true once the worker has started watching & requested borderless access.
     borderless_requested: bool,
 }
 
@@ -1234,9 +1124,6 @@ impl CaptureWorker {
         }
     }
 
-    /// A duplication try failed (sweep 13 N10, 0.4.6 C1). The first failure of a down episode
-    /// is logged at error with reason, HRESULT and adapters, then a debug line at most once a
-    /// minute (see [`OutputCapture::down_log`]).
     fn note_down(&mut self, f: &CaptureFailure) {
         let now = tick_count64();
         let first = self
@@ -1299,7 +1186,6 @@ impl CaptureWorker {
         }
     }
 
-    /// 0.4.6 C1: the error line for a failed try.
     fn down_error_text(&self, f: &CaptureFailure) -> String {
         let i = self.shared.info.index;
         let device = &self.shared.info.adapter_name;
@@ -2318,7 +2204,6 @@ impl CaptureWorker {
             rects.push(Rect::from_win32(*dr));
         }
         for mr in &self.move_buf[..move_n] {
-            // Sweep 8 S1-13 (recheck): moved content (scroll, drag) counts toward the change.
             rects.push(Rect::from_win32(mr.DestinationRect));
         }
         let (mut union_rect, dirty_pct) = WgcCapture::dirty_summary(&rects, self.tex_w, self.tex_h);
@@ -2346,8 +2231,6 @@ impl CaptureWorker {
             self.finish_grab();
         }
         let stamp = KeyframePipeline::next_stamp();
-        // Sweep 13 N9: a benchmark grab leaves the change gates (and a pending retry) alone, so
-        // a still screen is not left without its next real keyframe or text read.
         if !req.bench && self.shared.retry_keyframe.swap(false, Ordering::AcqRel) {
             self.keyframe_gate.invalidate();
             self.sample_gate.invalidate();
@@ -2490,14 +2373,11 @@ impl CaptureWorker {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        // Sweep 13 N9: the bench override takes only bench grabs; real ones still reach the
-        // keyframe pipeline while a benchmark runs.
         if !grab.request.bench {
             (self.shared.on_grab)(grab);
         } else if let Some(cb) = deliver {
             cb(grab);
         } else {
-            // D4: bench requests bypass guardrails/secrets; never deliver to the real store path.
             self.shared
                 .drop_bench_orphan
                 .fetch_add(1, Ordering::Relaxed);
@@ -2506,8 +2386,6 @@ impl CaptureWorker {
     }
 }
 
-/// Attaches the calling thread to the current input desktop; ignored when that fails (the
-/// secure desktop, or a thread that already owns windows).
 fn attach_input_desktop() {
     use windows::Win32::System::StationsAndDesktops::{
         CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, OpenInputDesktop,

@@ -41,8 +41,6 @@ use common::{
     screen_ui,
 };
 
-// ---------------- CaptureLogicTests: DHashTests ----------------
-
 fn dhash_gradient(w: i32, h: i32, left_to_right: bool, noise_seed: u64) -> Vec<u8> {
     let mut px = vec![0u8; (w as usize) * (h as usize) * 4];
     let mut state = noise_seed.wrapping_add(1);
@@ -95,8 +93,6 @@ fn respects_stride_padding() {
         DHash::compute(&padded, 100, 80, stride).unwrap()
     );
 }
-
-// ---------------- CaptureRecoveryTests: OutputRotationTests + GpuDeviceRecoveryTests ----------------
 
 #[test]
 fn degrees_from_dxgi() {
@@ -314,8 +310,6 @@ fn device_disposed_by_another_output_is_reported_gone_without_throwing() {
     assert!(cache.is_current(&fresh));
 }
 
-// ---------------- DuplicationBackoffT3Tests ----------------
-
 const T3_START: i64 = 10_000;
 
 fn t3_ups(minutes: i64, lost_after_ms: i64, frames_before_loss: i64, backoff: bool) -> Vec<i64> {
@@ -428,8 +422,6 @@ fn a_frame_resets_the_backoff() {
         barren.next_at()
     ));
 }
-
-// ---------------- EncodeGovernorTests ----------------
 
 struct GovItem {
     id: i32,
@@ -703,8 +695,6 @@ fn every_item_is_disposed_exactly_once() {
     assert!(counters.iter().all(|c| c.load(Ordering::Acquire) == 1));
 }
 
-// ---------------- SmartCaptureTests: ChangeMapTests + ImageCodecTests ----------------
-
 #[test]
 fn identical_frames_score_zero_and_size_change_is_first() {
     let (w, h) = (1280, 720);
@@ -914,8 +904,6 @@ fn thumbnailer_transcodes_avif_for_the_ui_and_jpeg_for_export() {
     assert_eq!(0xFF, jpeg.bytes[0]);
 }
 
-// ---------------- AvifWriterTests ----------------
-
 fn mdat_payload(file: &[u8]) -> &[u8] {
     let mut pos = 0usize;
     while pos + 8 <= file.len() {
@@ -942,9 +930,9 @@ fn writer_wraps_av1_obus_into_a_decodable_avif() {
     let reference =
         unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, "avif", 75) }.unwrap();
     let mut tu = Vec::new();
-    tu.extend_from_slice(&[0x12, 0x00]); // temporal delimiter
+    tu.extend_from_slice(&[0x12, 0x00]);
     tu.extend_from_slice(mdat_payload(&reference));
-    tu.extend_from_slice(&[0x7A, 0x02, 0xAA, 0xBB]); // padding
+    tu.extend_from_slice(&[0x7A, 0x02, 0xAA, 0xBB]);
 
     let avif = AvifWriter::write(&tu, w, h).expect("AvifWriter::write");
     assert_eq!(b"ftyp", &avif[4..8]);
@@ -997,8 +985,6 @@ fn writer_rejects_units_without_a_sequence_header_or_larger_pictures() {
     let cropped = AvifWriter::write(mdat_payload(&reference), 126, 120).expect("cropped");
     assert!(has_box(&cropped, b"clap"));
 }
-
-// ---------------- ReliabilitySweep2Tests (A8, A12, A19) ----------------
 
 #[test]
 fn sample_grab_does_not_reset_the_keyframe_gate() {
@@ -1129,8 +1115,6 @@ fn sample_waits_while_a_keyframe_waits_for_budget() {
     assert_eq!(1, g.waiting());
     assert!(!g.try_admit_sample());
 }
-
-// ---------------- ServiceTests: ThumbnailCacheTests ----------------
 
 fn thumb_of(id: &str, size: usize) -> ThumbData {
     ThumbData {
@@ -1264,8 +1248,6 @@ fn thumbnailer_resizes_to_webp_and_caches_in_ram() {
     assert_eq!(0, thumbs.cache().count());
 }
 
-// ---------------- Sweep3KTests ----------------
-
 #[test]
 fn one_slow_encode_does_not_disable_a_level_for_good() {
     let clock = Arc::new(Mutex::new(0i64));
@@ -1334,8 +1316,6 @@ fn same_sizes_and_rotation_reuse_the_frames() {
     ));
 }
 
-// Sweep 12 V14: duplications that keep losing access before a frame make the output stalled;
-// a frame clears it. Every third barren duplication in a row also gets a new GPU device.
 #[test]
 fn stall_streak_and_device_renewal() {
     assert!(!OutputCapture::stalled_streak(0));
@@ -1354,8 +1334,6 @@ fn stall_streak_and_device_renewal() {
     assert!(CaptureService::all_stalled(&[true, true]));
 }
 
-// Sweep 13 N10: an output whose duplication never comes up counts as stalled after 10 s, gets
-// its own warning when the other outputs run, and does not raise the replay-text warning alone.
 #[test]
 fn output_that_never_comes_up_is_stalled_not_text_unchecked() {
     assert!(!OutputCapture::down_stalled(0, 50_000));
@@ -1368,51 +1346,32 @@ fn output_that_never_comes_up_is_stalled_not_text_unchecked() {
     assert!(!CaptureService::some_stalled(&[false, false]));
     assert!(!CaptureService::some_stalled(&[]));
 
-    // Only the stalled output is unchecked: no text warning (it has its own).
     assert!(!CaptureService::text_warning_applies(&[1], &[1]));
-    // A running output is unchecked too: the text warning stays.
     assert!(CaptureService::text_warning_applies(&[0, 1], &[1]));
-    // Nothing tracked yet keeps the warning (masks stay closed).
     assert!(CaptureService::text_warning_applies(&[], &[1]));
 }
 
-/// 0.4.4 hotfix3 (main PC): the Windows Hello prompt is a denied process. Capture skipped the
-/// screen it was on, which then had no text read, and the replay-text warning came on 36 s after
-/// Unlock although every read worked.
 #[test]
 fn guard_held_monitors_follow_the_denied_window() {
     use br_agent::capture::CaptureService;
     let mons = [(0, Some(true)), (1, Some(false)), (2, None)];
-    // Hello prompt on screen 0 (denial with mask refresh): screen 0 and the one with no guard
-    // entry are held; screen 1 still gets its masks refreshed.
     assert_eq!(vec![0, 2], CaptureService::guard_held_monitors(false, true, &mons));
-    // Any other denial (display affinity, session locked): every screen is held.
     assert_eq!(vec![0, 1, 2], CaptureService::guard_held_monitors(false, false, &mons));
-    // Allowed: only a screen showing a denied window (or with no entry) is held.
     assert_eq!(vec![0, 2], CaptureService::guard_held_monitors(true, false, &mons));
     let free = [(0, Some(false)), (1, Some(false))];
     assert!(CaptureService::guard_held_monitors(true, false, &free).is_empty());
-    // The warning skips held screens like stalled ones.
     assert!(!CaptureService::text_warning_applies(&[0], &[0]));
 }
 
-/// 0.4.4 item 2 (main PC, three screens): a still screen with unchecked text masks gets a forced
-/// sample, so "nothing changed" cannot keep the replay text warning on for good.
 #[test]
 fn unchecked_still_screen_sample_is_forced_item2() {
     use br_agent::capture::CaptureService;
-    // Replay sample tick, screen unchecked: forced past the change gate.
     assert!(CaptureService::sample_forced(false, true, true));
-    // Checked screen: the change gate decides as before.
     assert!(!CaptureService::sample_forced(false, true, false));
-    // A keyframe-only tick is not forced for text masks.
     assert!(!CaptureService::sample_forced(false, false, true));
-    // An explicit force stays forced.
     assert!(CaptureService::sample_forced(true, false, false));
 }
 
-/// Real user report (one screen, 0.4.3-beta): the replay text warning showed while OCR worked,
-/// because the idle-stopped OCR worker's restart counted toward the 5 s warning delay.
 #[test]
 fn starting_ocr_worker_gets_a_grace_period_before_the_text_warning() {
     use br_agent::capture::CaptureService;
@@ -1420,12 +1379,9 @@ fn starting_ocr_worker_gets_a_grace_period_before_the_text_warning() {
     assert!(!CaptureService::text_warning_due(4_999, false, false));
     assert!(!CaptureService::text_warning_due(30_000, true, false), "model still loading");
     assert!(CaptureService::text_warning_due(90_000, true, false), "a start that hangs still warns");
-    // 0.4.4 hotfix2: reads succeed but one waits behind Whisper: slow, not broken.
     assert!(!CaptureService::text_warning_due(29_999, false, true));
     assert!(CaptureService::text_warning_due(30_000, false, true), "a screen never read still warns");
 }
-
-// ---------------- 0.4.6 P9: replay_text_step hysteresis and reason transitions ----------------
 
 #[test]
 fn replay_text_behind_waits_60s() {
@@ -1610,20 +1566,17 @@ fn replay_text_not_applicable_is_none() {
     assert_eq!(None, l.shown);
 }
 
-// 0.4.6 C1: capture failures log one error per down episode, then debug at most once a minute.
 #[test]
 fn down_log_errors_once_per_episode_then_debug_per_minute() {
     use br_agent::capture::DownLog;
     let t0 = 1_000_000;
     assert_eq!(OutputCapture::down_log(true, true, 0, 0, t0), DownLog::Error);
-    // Next tries in the same episode: silent until a minute passed since the error line.
     assert_eq!(OutputCapture::down_log(false, false, t0, t0, t0 + 1000), DownLog::Silent);
     assert_eq!(OutputCapture::down_log(false, false, t0, t0, t0 + 59_999), DownLog::Silent);
     assert_eq!(OutputCapture::down_log(false, false, t0, t0, t0 + 60_000), DownLog::Debug);
     let d = t0 + 60_000;
     assert_eq!(OutputCapture::down_log(false, false, t0, d, d + 30_000), DownLog::Silent);
     assert_eq!(OutputCapture::down_log(false, false, t0, d, d + 60_000), DownLog::Debug);
-    // Never an error again in a long episode with one reason.
     assert_eq!(
         OutputCapture::down_log(false, false, t0, d, t0 + 3_600_000),
         DownLog::Debug
@@ -1635,7 +1588,6 @@ fn down_log_errors_again_on_reason_change() {
     use br_agent::capture::DownLog;
     let t0 = 1_000_000;
     assert_eq!(OutputCapture::down_log(false, true, t0, t0, t0 + 60_000), DownLog::Error);
-    // A reason change right after an error line is held to the one-minute pace.
     assert_eq!(OutputCapture::down_log(false, true, t0, t0, t0 + 1_000), DownLog::Silent);
 }
 
@@ -1643,7 +1595,6 @@ fn down_log_errors_again_on_reason_change() {
 fn down_log_caps_flapping_errors_at_ten_minutes() {
     use br_agent::capture::DownLog;
     let t0 = 1_000_000;
-    // Up, then down again with the same reason: no second error within 10 minutes.
     assert_eq!(OutputCapture::down_log(true, false, t0, t0, t0 + 5_000), DownLog::Silent);
     assert_eq!(OutputCapture::down_log(true, false, t0, t0, t0 + 120_000), DownLog::Debug);
     assert_eq!(
@@ -1684,7 +1635,6 @@ fn down_reason_maps_dxgi_unsupported_and_access_denied() {
 fn stall_code_hybrid_only_when_display_adapter_differs() {
     use br_agent::capture::{CaptureService, DownReason};
     let unsupported = [DownReason::Unsupported];
-    // The monitor is driven by the iGPU, BetterRecall's device is on the dGPU.
     assert!(CaptureService::hybrid(0x11, 0x22, 1));
     assert!(!CaptureService::hybrid(0x22, 0x22, 1));
     assert!(!CaptureService::hybrid(0, 0x22, 1), "unknown display adapter alone is not hybrid");
@@ -1726,7 +1676,6 @@ fn stall_code_gone_when_every_output_is_gone() {
     assert_eq!(CaptureService::stall_code(&[], false, false), "capture-stalled");
 }
 
-// 0.4.6 C1 harness (main PC, 3 GPUs): DXGI-listed adapter vs the adapter that drives the monitor.
 #[test]
 #[ignore = "hardware harness: prints adapters per output"]
 fn display_adapter_luid_matches_dxgi_output_adapter() {
@@ -1751,8 +1700,6 @@ fn display_adapter_luid_matches_dxgi_output_adapter() {
         assert!(shown.is_some(), "output {} not in the display config", o.index);
     }
 }
-
-// ---------------- 0.4.6 C5: bounded capture stop ----------------
 
 #[test]
 fn stop_returns_within_limit_when_capture_loop_never_returns() {
@@ -1852,8 +1799,6 @@ fn capture_service_stops_stuck_outputs_in_parallel() {
         "sequential stop would exceed 6s; took {elapsed:?}"
     );
 }
-
-// ---------------- 0.4.6 C4: RDP rescan, geometry drift, zero outputs ----------------
 
 #[test]
 fn rescan_due_after_three_gone_tries() {
@@ -1955,20 +1900,17 @@ fn rescan_backoff_limits_rebuilds_and_resets_when_outputs_are_up() {
         std::time::Duration::from_secs(5)
     ));
 
-    // Inside the 5 s backoff window, another rescan flag does not rebuild yet.
     out.set_needs_rescan_for_test(true);
     cs.tick_rescan_at(14_999);
     std::thread::sleep(std::time::Duration::from_millis(40));
     assert_eq!(1, rebuilds.load(Ordering::Acquire));
 
-    // At 5 s elapsed, the pending rescan fires.
     cs.tick_rescan_at(15_000);
     assert!(common::until(
         || rebuilds.load(Ordering::Acquire) == 2,
         std::time::Duration::from_secs(5)
     ));
 
-    // Backoff resets once outputs are up (down_reason == None && !stalled); next rescan runs immediately.
     cs.tick_rescan_at(15_100);
     out.set_needs_rescan_for_test(true);
     cs.tick_rescan_at(15_200);
@@ -1979,7 +1921,6 @@ fn rescan_backoff_limits_rebuilds_and_resets_when_outputs_are_up() {
     cs.stop();
 }
 
-// 0.4.6 C2 (H1) hardware harness: lists adapters/outputs and tries DuplicateOutput on each pair.
 #[test]
 #[ignore = "hardware harness: tests DuplicateOutput on all (adapter, output) pairs"]
 fn h1_duplicate_all_adapter_output_pairs() {
@@ -2019,7 +1960,6 @@ fn h1_duplicate_all_adapter_output_pairs() {
                 }
                 (Err(e), _) => format!("DeviceErr({e})"),
                 (_, None) => {
-                    // Also test finding adapter's output handle directly via find_adapter
                     let _ = factory.clone();
                     "NoOutputOnAdapter".to_string()
                 }
@@ -2031,8 +1971,6 @@ fn h1_duplicate_all_adapter_output_pairs() {
         }
     }
 }
-
-// ---------------- 0.4.6 C6: per-reason guard skip counters in diagnostics ----------------
 
 fn make_c6_test_capture_service() -> (
     std::sync::Arc<br_agent::capture::CaptureService>,
@@ -2105,7 +2043,6 @@ fn request_keyframes_counts_guard_skips_by_reason() {
         false,
         false,
     );
-    // Allowed globally, missing per_monitor entry -> no-monitor-entry.
     cs.request_keyframes_with_snap(
         GuardSnapshot {
             decision: GuardDecision::ALLOWED,
@@ -2117,7 +2054,6 @@ fn request_keyframes_counts_guard_skips_by_reason() {
         false,
         false,
     );
-    // Allowed globally, denied window visible on monitor 0 -> denied-visible.
     let mut per_monitor = HashMap::new();
     per_monitor.insert(
         0,
@@ -2233,8 +2169,6 @@ fn diagnostics_lists_only_nonzero_reasons() {
     cs.stop();
 }
 
-// ---------------- 0.4.6 C3 + Y2 (C3.B1-B8): WGC backend & borderless switch ----------------
-
 fn c3_switch_input() -> br_agent::capture::SwitchInput {
     use br_agent::capture::{BackendKind, Borderless, SwitchInput};
     SwitchInput {
@@ -2295,7 +2229,6 @@ fn next_backend_ignores_still_screen_after_first_frame() {
 #[test]
 fn next_backend_never_on_output_gone() {
     use br_agent::capture::{BackendKind, next_backend};
-    // `OutputGone` resets `unsupported_streak` to 0 and keeps `dup_up = false`.
     let mut i = c3_switch_input();
     i.h1_exhausted = true;
     i.unsupported_streak = 0;
@@ -2479,7 +2412,6 @@ fn next_backend_never_wgc_without_api() {
     assert_eq!(0, blocked, "NoApi must keep wgc_blocked=0 so capture-stalled-hybrid shows");
 }
 
-// 0.4.6 C3 hardware harness: tests borderless WGC capture on every monitor.
 #[test]
 #[ignore = "hardware harness: requires GPU and Windows screenshot borders consent"]
 fn wgc_captures_each_monitor() {
@@ -2525,7 +2457,6 @@ fn wgc_captures_each_monitor() {
     }
 }
 
-// 0.4.6 C3.B8 hardware harness: verifies unpackaged borderless behavior and consent signals.
 #[test]
 #[ignore = "hardware harness: interactive unpackaged borderless toggle verification"]
 fn wgc_borderless_unpackaged() {

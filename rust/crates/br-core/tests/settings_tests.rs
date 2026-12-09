@@ -21,8 +21,6 @@ fn j(json: &str) -> Value {
     serde_json::from_str(json).expect("valid test json")
 }
 
-// ---- SettingsTests.cs ----
-
 #[test]
 fn missing_file_gives_defaults_and_writes_camel_case() {
     let h = TempHome::new(None);
@@ -356,8 +354,6 @@ fn load_resets_bad_keys_and_keeps_good_ones() {
     assert_eq!(90, s.current().retention.days);
 }
 
-// ---- StorageTests.cs (StorageSettingsTests) ----
-
 #[test]
 fn defaults_of_batch_2() {
     let s = Settings::default();
@@ -409,8 +405,6 @@ fn old_file_keeps_values_the_user_changed() {
     assert_eq!(20, s.storage.max_gb);
 }
 
-// ---- Batch4Tests.cs (settings cases) ----
-
 #[test]
 fn good_settings_accepted() {
     let cases = [
@@ -433,8 +427,6 @@ fn good_settings_accepted() {
     }
 }
 
-/// Batch4Tests.Bad_settings_rejected: cleartext remote endpoints, credentials in the endpoint
-/// and an API key in the settings file are refused, with the exact error the UI shows.
 #[test]
 fn bad_settings_rejected() {
     let cases = [
@@ -455,8 +447,6 @@ fn bad_settings_rejected() {
         assert_eq!(before, store.current().ai.endpoint, "json={json}");
     }
 }
-
-// ---- Sweep2GTests.cs ----
 
 #[test]
 fn audio_language_is_checked_against_whisper_codes() {
@@ -491,9 +481,6 @@ fn settings_file_with_an_unknown_language_keeps_auto() {
     assert_eq!(512, store.current().index.dim);
 }
 
-// ---- Sweep3KTests.cs ----
-
-/// Regression B3: unreadable settings refuse saves until reset, preserve `.bad`, and second reset returns false.
 #[test]
 fn unparsable_file_is_kept_until_the_next_save() {
     let h = TempHome::new(None);
@@ -527,9 +514,6 @@ fn readable_and_missing_files_have_no_load_error() {
     assert!(SettingsStore::load(h.path()).load_error().is_none());
 }
 
-// ---- Sweep4UCoreTests.cs ----
-
-/// Regression S6.
 #[test]
 fn settings_reset_keeps_the_latest_bad_file() {
     let h = TempHome::new(None);
@@ -552,7 +536,6 @@ fn settings_reset_keeps_the_latest_bad_file() {
     );
 }
 
-/// Regressions S4 and C9.
 #[test]
 fn readonly_during_saves_never_returns_defaults() {
     let h = TempHome::new(Some("dpapi"));
@@ -590,7 +573,6 @@ fn readonly_during_saves_never_returns_defaults() {
     assert!(vals.iter().all(|t| t == "dark" || t == "light"));
 }
 
-/// Regression C9.
 #[test]
 fn save_succeeds_while_a_reader_holds_the_file() {
     let h = TempHome::new(Some("dpapi"));
@@ -633,7 +615,6 @@ fn concurrent_settings_updates_do_not_notify_out_of_order_e4() {
         *last_seen_cb.lock().unwrap() = s.ai.provider.clone();
     });
 
-    // Two writers that update concurrently (both values must pass validation).
     for _ in 0..10 {
         let s1 = store.clone();
         let s2 = store.clone();
@@ -653,8 +634,6 @@ fn concurrent_settings_updates_do_not_notify_out_of_order_e4() {
     }
 }
 
-/// Sweep 8 S3-4: overlapping concurrent commits deliver the newest settings last, and a listener
-/// that calls `try_update` re-entrantly does not deadlock.
 #[test]
 fn concurrent_settings_updates_deliver_latest_last_and_reentrant_safe_s3_4() {
     use std::sync::Condvar;
@@ -693,19 +672,16 @@ fn concurrent_settings_updates_deliver_latest_last_and_reentrant_safe_s3_4() {
         }
     }
 
-    // Commit a newer value while t1 is paused inside its listener.
     let s2 = store.clone();
     let t2 = thread::spawn(move || {
         assert_eq!(None, s2.try_update(&j(r#"{"ai":{"provider":"claude"}}"#)));
     });
-    // Wait until t2 has committed to store.current().
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while store.current().ai.provider != "claude" {
         assert!(std::time::Instant::now() < deadline, "t2 did not commit");
         thread::sleep(Duration::from_millis(5));
     }
 
-    // Unblock t1's listener; t1 must NOT overwrite last_seen with stale "openai-compatible" last.
     *release.0.lock().unwrap() = true;
     release.1.notify_all();
     t1.join().unwrap();
@@ -715,7 +691,6 @@ fn concurrent_settings_updates_deliver_latest_last_and_reentrant_safe_s3_4() {
     assert_eq!("claude", *last_seen.lock().unwrap());
     drop(g);
 
-    // Re-entrant update inside on_changed must not deadlock and must deliver the inner commit last.
     let reentrant_done = Arc::new(AtomicBool::new(false));
     let seen_themes = Arc::new(Mutex::new(Vec::<String>::new()));
     let s_re = store.clone();
@@ -732,7 +707,6 @@ fn concurrent_settings_updates_deliver_latest_last_and_reentrant_safe_s3_4() {
     assert_eq!(vec!["dark".to_string(), "light".to_string()], *seen_themes.lock().unwrap());
 }
 
-/// Sweep 8 S3-2: keys that only validate together survive a restart, and the store stays usable.
 #[test]
 fn interdependent_keys_survive_reload_s3_2() {
     let h = TempHome::new(None);
@@ -753,7 +727,6 @@ fn interdependent_keys_survive_reload_s3_2() {
     assert!(s.try_update(&j(r#"{"capture":{"intervalMs":3000}}"#)).is_none());
 }
 
-/// Sweep 8 S3-2: a real conflict (two hotkeys equal) is repaired to a valid file, never saved invalid.
 #[test]
 fn conflicting_hotkeys_are_repaired_not_saved_invalid_s3_2() {
     let h = TempHome::new(None);
@@ -765,7 +738,6 @@ fn conflicting_hotkeys_are_repaired_not_saved_invalid_s3_2() {
     assert!(s.try_update(&j(r#"{"capture":{"intervalMs":3000}}"#)).is_none());
 }
 
-/// Sweep 10 M4: a patch naming one MCP tool keeps every other tool switch.
 #[test]
 fn try_update_merges_mcp_tools_entry_by_entry() {
     let h = TempHome::new(None);
@@ -800,8 +772,6 @@ fn laptop_mode_defaults_and_validates() {
     assert_eq!("npuElseCpu", s.current().inference.laptop_mode);
 }
 
-// 0.4.5 `inference.cpuThreads`: 0 is Auto; 1..=64 a fixed count (the worker caps it at the
-// logical processors).
 #[test]
 fn cpu_threads_defaults_and_validates() {
     let h = TempHome::new(None);
