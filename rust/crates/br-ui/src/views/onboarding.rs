@@ -57,7 +57,6 @@ pub struct Card {
     /// One line on what it means for privacy or battery.
     pub note: &'static str,
     pub ctl: Ctl,
-    pub group: &'static str,
     /// `(model id, name)` the option needs; without it the card offers Download instead.
     pub needs_model: Option<(&'static str, &'static str)>,
     pub recommended: bool,
@@ -82,14 +81,12 @@ const fn card(
     what: &'static str,
     note: &'static str,
     ctl: Ctl,
-    group: &'static str,
 ) -> Card {
     Card {
         title,
         what,
         note,
         ctl,
-        group,
         needs_model: None,
         recommended: false,
     }
@@ -126,7 +123,6 @@ pub const PAGES: &[OnboardingPage] = &[
             "Windows look or a Catppuccin flavor.",
             "",
             Ctl::Chips("ui.theme", THEMES),
-            "appearance",
         )],
     },
     OnboardingPage {
@@ -140,21 +136,18 @@ pub const PAGES: &[OnboardingPage] = &[
                 "Pause anytime from the tray.",
                 "",
                 Ctl::Toggle("capture.enabled"),
-                "capture",
             ),
             card(
                 "Pause in full screen",
                 "Stops capture while a game or video fills the screen.",
                 "",
                 Ctl::Toggle("capture.pauseOnFullscreen"),
-                "capture",
             ),
             card(
                 "Instant replay",
                 "Keeps the last minutes of screen video in memory until you press the replay key.",
                 "",
                 Ctl::Toggle("replay.enabled"),
-                "replay",
             ),
         ],
     },
@@ -178,21 +171,18 @@ pub const PAGES: &[OnboardingPage] = &[
                     ("privacy.redactNames", "Names"),
                     ("privacy.redactAddresses", "Addresses"),
                 ]),
-                "redaction",
             ),
             card(
                 "Private windows",
                 "Detects private browser windows by their badge and skips them.",
                 "",
                 Ctl::Toggle("privacy.browserBadgeDetection"),
-                "privacy",
             ),
             card(
                 "NSFW filter",
                 "Explicit images are not kept.",
                 "Checked on this PC.",
                 Ctl::Toggle("privacy.nsfwFilter"),
-                "nsfw",
             ),
         ],
     },
@@ -210,14 +200,12 @@ pub const PAGES: &[OnboardingPage] = &[
                     "security.unlockMethod",
                     &[("hello", "Windows Hello"), ("password", "Password")],
                 ),
-                "security",
             ),
             card(
                 "Lock when Windows locks",
                 "Locks your history with the PC.",
                 "Unlock again with Hello or your password.",
                 Ctl::Toggle("security.lockOnSessionLock"),
-                "security",
             ),
             card(
                 "Lock when you close it",
@@ -227,7 +215,6 @@ pub const PAGES: &[OnboardingPage] = &[
                     "security.backgroundRelockMin",
                     &[(0, "Instant"), (5, "5 min"), (15, "15 min"), (60, "1 hour")],
                 ),
-                "security",
             ),
         ],
     },
@@ -244,7 +231,6 @@ pub const PAGES: &[OnboardingPage] = &[
                     "Transcribes what you say.",
                     "",
                     Ctl::Toggle("audio.mic"),
-                    "audio",
                 )
             },
             Card {
@@ -254,7 +240,6 @@ pub const PAGES: &[OnboardingPage] = &[
                     "Transcribes what your PC plays, such as meetings.",
                     "",
                     Ctl::Toggle("audio.system"),
-                    "audio",
                 )
             },
         ],
@@ -270,7 +255,6 @@ pub const PAGES: &[OnboardingPage] = &[
                 "Lets Claude, Cursor and other AI tools search your history. Add clients on the MCP page.",
                 "Each tool has its own switch.",
                 Ctl::Toggle("mcp.enabled"),
-                "ipc",
             ),
             card(
                 "Cloud describe and chat",
@@ -283,7 +267,6 @@ pub const PAGES: &[OnboardingPage] = &[
                         tr("Off").to_string()
                     }
                 }),
-                "ai",
             ),
         ],
     },
@@ -313,14 +296,6 @@ pub fn art_layout(w: f32, h: f32) -> ArtLayout {
     }
 }
 
-pub fn column_width(viewport_w: f32, viewport_h: f32) -> f32 {
-    let w = viewport_w.max(360.0);
-    match art_layout(w, viewport_h) {
-        ArtLayout::Side(pane) => w - pane,
-        _ => w,
-    }
-}
-
 /// One option added in a version, for "What's new" after an upgrade.
 pub struct WhatsNew {
     pub since: (u32, u32, u32),
@@ -337,7 +312,6 @@ pub const WHATS_NEW: &[WhatsNew] = &[
                 "Checks Windows for signs of backdoors at start and once a day.",
                 "Runs on this PC; nothing is sent.",
                 Ctl::Toggle("security.osIntegrity"),
-                "osIntegrity",
             )
         },
     },
@@ -354,7 +328,6 @@ pub const WHATS_NEW: &[WhatsNew] = &[
                     tr("MCP server off").to_string()
                 }
             }),
-            "ipc",
         ),
     },
     WhatsNew {
@@ -364,7 +337,6 @@ pub const WHATS_NEW: &[WhatsNew] = &[
             "The first press locks at once; a second press within 10 seconds deletes recent history.",
             "",
             Ctl::Info(|s| s.hotkeys.panic.clone()),
-            "appearance",
         ),
     },
 ];
@@ -1742,14 +1714,6 @@ mod tests {
                     "{k} is not a setting"
                 );
             }
-            assert!(
-                crate::views::settings_schema::SETTINGS_NAV_GROUPS
-                    .iter()
-                    .any(|g| g.id == c.group),
-                "{} links to unknown group {}",
-                c.title,
-                c.group
-            );
         }
     }
 
@@ -1786,24 +1750,6 @@ mod tests {
                 Ctl::Chips(k, _) | Ctl::IntChips(k, _) => panic!("no validation test for {k}"),
                 _ => {}
             }
-        }
-    }
-
-    #[test]
-    fn cards_and_buttons_share_the_right_edge() {
-        let sizes = [
-            (360.0_f32, 400.0_f32),
-            (700.0, 900.0),
-            (800.0, 600.0),
-            (1196.0, 800.0),
-            (1920.0, 1080.0),
-        ];
-        for (vw, vh) in sizes {
-            let pane = match art_layout(vw, vh) {
-                ArtLayout::Side(p) => p,
-                _ => 0.0,
-            };
-            assert_eq!(pane + column_width(vw, vh), vw, "viewport {vw}x{vh}");
         }
     }
 

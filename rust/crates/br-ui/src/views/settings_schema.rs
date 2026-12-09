@@ -244,6 +244,7 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
 
 /// Stored keys that no page shows. `ui.settingsCollapsed` is retired in 0.4.6 (kept in the
 /// contract for one release so old settings.json files load).
+#[cfg(test)]
 pub const HIDDEN_KEYS: &[&str] = &[
     "ui.onboarded",
     "ui.donateShown",
@@ -410,6 +411,7 @@ pub fn parse_page_route(route: &str) -> Option<(crate::args::Page, Option<String
 }
 
 /// "Settings > Category > Sub" in the UI language, for strings built at run time.
+#[cfg(test)]
 pub fn settings_path(route: SettingsRoute) -> String {
     std::iter::once(tr("Settings"))
         .chain(route.crumbs().into_iter().map(|(_, l)| l))
@@ -542,7 +544,7 @@ fn search_settings_in(
         }
     }
     // Stable: ties keep table order.
-    hits.sort_by(|a, b| b.score.cmp(&a.score));
+    hits.sort_by_key(|h| std::cmp::Reverse(h.score));
     hits.truncate(max);
     hits
 }

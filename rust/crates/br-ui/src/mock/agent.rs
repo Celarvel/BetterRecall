@@ -182,7 +182,9 @@ struct MockState {
     ai_key_set: bool,
     last_unlock: Option<DateTime<Utc>>,
     last_presence: Option<DateTime<Utc>>,
+    #[cfg(test)]
     presence_calls: usize,
+    #[cfg(test)]
     apply_calls: usize,
     mcp_approvals: Vec<McpStandingApproval>,
     purge_tokens: HashMap<String, (PurgeScope, DateTime<Utc>)>,
@@ -430,6 +432,7 @@ impl MockState {
 }
 
 impl MockAgent {
+    #[cfg(test)]
     pub fn call_counts(&self) -> (usize, usize) {
         let st = self.state.lock().unwrap();
         (st.presence_calls, st.apply_calls)
@@ -734,7 +737,9 @@ impl MockAgent {
                 ai_key_set: true,
                 last_unlock: None,
             last_presence: None,
+            #[cfg(test)]
             presence_calls: 0,
+            #[cfg(test)]
             apply_calls: 0,
                 purge_tokens: HashMap::new(),
                 describe_tokens: HashMap::new(),
@@ -1017,7 +1022,10 @@ impl AgentApi for MockAgent {
 
     fn apply_settings(&self, mut next: Settings) -> Result<Settings, AgentError> {
         let mut st = self.state.lock().unwrap();
-        st.apply_calls += 1;
+        #[cfg(test)]
+        {
+            st.apply_calls += 1;
+        }
         // Server-side validation matching MockAgent.cs / Core:
         if next.security.unlock_method == "password" && !st.password_set {
             return Err(AgentError::server(
@@ -1404,7 +1412,10 @@ impl AgentApi for MockAgent {
         let mut st = self.state.lock().unwrap();
         let now = st.now();
         st.last_presence = Some(now);
-        st.presence_calls += 1;
+        #[cfg(test)]
+        {
+            st.presence_calls += 1;
+        }
         Ok(())
     }
 
