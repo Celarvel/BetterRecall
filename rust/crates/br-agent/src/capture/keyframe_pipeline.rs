@@ -642,7 +642,7 @@ impl PipelineInner {
         frame
     }
 
-    fn push_hold_front(&self, mut frame: HeldFrame) {
+    fn push_hold_front(&self, frame: HeldFrame) {
         let monitor = frame.p.grab.monitor;
         let limit = self.hold_per_monitor.load(Ordering::Acquire).max(1);
         let evicted = {

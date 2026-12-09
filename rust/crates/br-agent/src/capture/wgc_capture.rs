@@ -24,7 +24,7 @@ use windows::Win32::System::WinRT::Direct3D11::{
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::core::Interface;
 
-use crate::capture::change_map::DirtyMapper;
+use crate::capture::DirtyMapper;
 use crate::capture::gpu_devices::GpuDevice;
 use crate::capture::output_capture::{CaptureFailure, DownReason};
 use crate::capture::wgc_borderless::{Borderless, BorderlessState};

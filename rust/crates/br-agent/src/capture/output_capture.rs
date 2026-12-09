@@ -43,7 +43,7 @@ use crate::capture::keyframe_pipeline::KeyframePipeline;
 use crate::capture::monitor_selection::MonitorSelection;
 use crate::capture::output_rotation::OutputRotation;
 use crate::capture::video_scaler::{VideoScaler, VideoScalerError, VideoScalerParams};
-use crate::capture::wgc_borderless::{Borderless, BorderlessGateOps, api_present};
+use crate::capture::wgc_borderless::{Borderless, BorderlessGate, BorderlessGateOps};
 use crate::capture::wgc_capture::WgcCapture;
 use crate::native::{Rect, qpc, tick_count64};
 use crate::util::{AgentLog, HighResTimer, RetryBackoff};
@@ -504,7 +504,7 @@ impl OutputCapture {
     pub const STOP_WAIT_MS: u64 = 3000;
 
     pub fn new(info: OutputInfo, devices: Arc<GpuDeviceCache>, on_grab: GrabCallback) -> Self {
-        Self::with_test_loop(info, devices, on_grab, None, Arc::new(Mutex::new(HashMap::new())))
+        Self::with_test_loop(info, devices, on_grab, None, Arc::new(Mutex::new(HashMap::new())), None)
     }
 
     /// 0.4.6 C2 (H1): creates an output with a session-shared working-adapter memo map.

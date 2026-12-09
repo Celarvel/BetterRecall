@@ -3722,11 +3722,6 @@ impl AgentHost {
     }
 
     #[doc(hidden)]
-    pub fn set_capture_started_for_test(&self, started: bool) {
-        self.capture_started.store(started, Ordering::Release);
-    }
-
-    #[doc(hidden)]
     pub fn sampler_for_test(&self) -> Arc<ReplaySampler> {
         self.sampler.clone()
     }

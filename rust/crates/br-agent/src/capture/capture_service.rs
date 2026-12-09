@@ -52,6 +52,21 @@ struct OutputsState {
     layout_gen: i32,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplayTextInput {
+    pub unchecked_ms: i64,
+    pub applies: bool,
+    pub starting: bool,
+    pub reads_working: bool,
+    pub ocr_failing: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplayTextLatch {
+    pub shown: Option<ReplayTextReason>,
+    pub ok_since_ms: Option<i64>,
+}
+
 /// Owns per-output DXGI capture threads, keyframe clock, event triggers, replay engine, and replay audio.
 pub struct CaptureService {
     settings: SettingsProvider,
@@ -81,85 +96,6 @@ pub struct CaptureService {
     skip_no_monitor_entry: AtomicU64,
     skip_denied_visible: AtomicU64,
     ticks_bench_held: AtomicU64,
-    /// 0.4.6 P9 (V-Q10): wait this long while OCR reads succeed before showing `Behind`.
-    pub const WARN_AFTER_BEHIND_MS: i64 = 60_000;
-    /// 0.4.6 P9 (V-Q10): keep `Behind`/`Starting` shown for this long after masks clear.
-    pub const CLEAR_AFTER_OK_MS: i64 = 10_000;
-
-    /// 0.4.6 P9: inputs for [`replay_text_step`].
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-    pub struct ReplayTextInput {
-        pub unchecked_ms: i64,
-        pub applies: bool,
-        pub starting: bool,
-        pub reads_working: bool,
-        pub ocr_failing: bool,
-    }
-
-    /// 0.4.6 P9: hysteresis state for [`replay_text_step`].
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-    pub struct ReplayTextLatch {
-        pub shown: Option<ReplayTextReason>,
-        pub ok_since_ms: Option<i64>,
-    }
-
-    /// 0.4.6 P9: maps a replay-text reason to its UI warning code. Pure.
-    pub const fn replay_text_warning_code(reason: ReplayTextReason) -> &'static str {
-        match reason {
-            ReplayTextReason::Failing => "replay-text-unchecked",
-            ReplayTextReason::Starting => "replay-text-starting",
-            ReplayTextReason::Behind => "replay-text-behind",
-        }
-    }
-
-    /// 0.4.6 P9: pure state step for the reasoned replay-text banner with hysteresis.
-    pub fn replay_text_step(
-        prev: ReplayTextLatch,
-        i: ReplayTextInput,
-        now_ms: i64,
-    ) -> ReplayTextLatch {
-        let unchecked = i.applies && i.unchecked_ms > 0;
-        if unchecked {
-            let reason = if i.starting {
-                ReplayTextReason::Starting
-            } else if i.ocr_failing || !i.reads_working {
-                ReplayTextReason::Failing
-            } else {
-                ReplayTextReason::Behind
-            };
-            let due = i.unchecked_ms
-                >= match reason {
-                    ReplayTextReason::Failing => Self::WARN_AFTER_MS,
-                    ReplayTextReason::Starting => Self::WARN_AFTER_STARTING_MS,
-                    ReplayTextReason::Behind => Self::WARN_AFTER_BEHIND_MS,
-                };
-            // Once shown, follow the live reason (Behind -> Failing when reads stop; Failing -> Behind after Retry).
-            let shown = if due || prev.shown.is_some() {
-                Some(reason)
-            } else {
-                None
-            };
-            return ReplayTextLatch {
-                shown,
-                ok_since_ms: None,
-            };
-        }
-        match prev.shown {
-            None | Some(ReplayTextReason::Failing) => ReplayTextLatch::default(),
-            Some(r) => {
-                let since = prev.ok_since_ms.unwrap_or(now_ms);
-                if now_ms - since >= Self::CLEAR_AFTER_OK_MS {
-                    ReplayTextLatch::default()
-                } else {
-                    ReplayTextLatch {
-                        shown: Some(r),
-                        ok_since_ms: Some(since),
-                    }
-                }
-            }
-        }
-    }
-
     /// 0.4.6 P3: measured OCR time per read (ms, f64 bits), EWMA; 0 until the first read.
     ocr_ms_estimate: AtomicU64,
     /// 0.4.6 P9: replay-text banner latch + active `(reason, entered_at_ms)`.
@@ -220,6 +156,62 @@ impl CaptureService {
     /// 0.4.4 hotfix2: while text reads succeed (one within the last minute) a monitor whose read
     /// waits behind other work is slow, not broken, so the warning waits this long for it.
     pub const WARN_AFTER_READING_MS: i64 = 30_000;
+    pub const WARN_AFTER_BEHIND_MS: i64 = 60_000;
+    pub const CLEAR_AFTER_OK_MS: i64 = 10_000;
+
+    pub const fn replay_text_warning_code(reason: ReplayTextReason) -> &'static str {
+        match reason {
+            ReplayTextReason::Failing => "replay-text-unchecked",
+            ReplayTextReason::Starting => "replay-text-starting",
+            ReplayTextReason::Behind => "replay-text-behind",
+        }
+    }
+
+    pub fn replay_text_step(
+        prev: ReplayTextLatch,
+        i: ReplayTextInput,
+        now_ms: i64,
+    ) -> ReplayTextLatch {
+        let unchecked = i.applies && i.unchecked_ms > 0;
+        if unchecked {
+            let reason = if i.starting {
+                ReplayTextReason::Starting
+            } else if i.ocr_failing || !i.reads_working {
+                ReplayTextReason::Failing
+            } else {
+                ReplayTextReason::Behind
+            };
+            let due = i.unchecked_ms
+                >= match reason {
+                    ReplayTextReason::Failing => Self::WARN_AFTER_MS,
+                    ReplayTextReason::Starting => Self::WARN_AFTER_STARTING_MS,
+                    ReplayTextReason::Behind => Self::WARN_AFTER_BEHIND_MS,
+                };
+            let shown = if due || prev.shown.is_some() {
+                Some(reason)
+            } else {
+                None
+            };
+            return ReplayTextLatch {
+                shown,
+                ok_since_ms: None,
+            };
+        }
+        match prev.shown {
+            None | Some(ReplayTextReason::Failing) => ReplayTextLatch::default(),
+            Some(r) => {
+                let since = prev.ok_since_ms.unwrap_or(now_ms);
+                if now_ms - since >= Self::CLEAR_AFTER_OK_MS {
+                    ReplayTextLatch::default()
+                } else {
+                    ReplayTextLatch {
+                        shown: Some(r),
+                        ok_since_ms: Some(since),
+                    }
+                }
+            }
+        }
+    }
 
     pub fn new(
         settings: SettingsProvider,

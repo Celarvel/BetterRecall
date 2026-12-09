@@ -360,14 +360,14 @@ impl CaptureLoadRun {
             Arc::new(move || Some(st_for_sched.clone() as Arc<dyn EmbeddingStore>)),
             Arc::new(move || s_for_sched.clone()),
             worker,
-            || GovernanceInputs {
+            Arc::new(move || GovernanceInputs {
                 cpu_percent: 1.0,
                 igpu_percent: Some(0.0),
                 on_battery: false,
                 notification: UserNotificationState::AcceptsNotifications,
                 user_idle_ms: 0,
-            },
-            || false,
+            }),
+            Arc::new(|| false),
             Some(Arc::new(move || dim_for_sched)),
             Arc::new(ImageCodecDecoder),
         );
