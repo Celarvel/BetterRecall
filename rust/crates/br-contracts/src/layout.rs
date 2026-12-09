@@ -335,6 +335,18 @@ impl DataPaths {
         home.join("cache").join("nsfw.json")
     }
 
+    pub fn ocr_cache(home: &Path) -> PathBuf {
+        home.join("cache").join("ocr.json")
+    }
+
+    pub fn whisper_cache(home: &Path) -> PathBuf {
+        home.join("cache").join("whisper.json")
+    }
+
+    pub fn ner_cache(home: &Path) -> PathBuf {
+        home.join("cache").join("ner.json")
+    }
+
     pub fn cpu_threads_cache(home: &Path) -> PathBuf {
         home.join("cache").join("cpu-threads.json")
     }

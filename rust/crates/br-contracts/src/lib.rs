@@ -16,6 +16,7 @@ pub mod layout;
 pub mod logfiles;
 pub mod mcp_tools;
 pub mod model_files;
+pub mod model_pick;
 pub mod models;
 pub mod ner_models;
 pub mod nsfw;

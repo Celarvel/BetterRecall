@@ -67,6 +67,24 @@ pub fn trim_working_set(reason: &str) {
     }
 }
 
+pub fn system_memory_mb() -> (f64, f64) {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut st = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GlobalMemoryStatusEx(&mut st) }.is_err() {
+        return (0.0, 0.0);
+    }
+    let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+    (mb(st.ullAvailPhys), mb(st.ullTotalPhys))
+}
+
+pub fn headroom_ok_now() -> bool {
+    let (avail, total) = system_memory_mb();
+    br_contracts::model_pick::headroom_ok(avail, total)
+}
+
 pub fn process_memory_mb() -> (i64, i64) {
     br_contracts::usage::sample_memory(std::process::id())
 }
