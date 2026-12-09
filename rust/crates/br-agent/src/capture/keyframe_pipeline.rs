@@ -384,6 +384,7 @@ struct ChannelState {
 
 struct PendingEncode {
     grab: KeyframeGrab,
+    flush_gen: u64,
     hash: u64,
     change: ChangeResult,
     reason: KeepReason,
@@ -1691,22 +1692,7 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
             }
         }
 
-        let waiting = {
-            let mut g = inner.governor.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(ref mut gov) = *g {
-                gov.pump();
-                inner
-                    .budget_deferred
-                    .store(gov.deferred, Ordering::Relaxed);
-                inner.budget_dropped.store(gov.dropped, Ordering::Relaxed);
-                inner
-                    .budget_webp
-                    .store(gov.webp_fallbacks, Ordering::Relaxed);
-                gov.waiting()
-            } else {
-                0
-            }
-        };
+        let waiting = drain_governor(&inner, None);
 
         let has_hold = inner.hold_non_empty();
         let mut ch = inner.channel.lock().unwrap_or_else(|e| e.into_inner());
@@ -2349,6 +2335,7 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
 
     let pending = PendingEncode {
         grab,
+        flush_gen,
         hash,
         change,
         reason,
@@ -2356,16 +2343,46 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         text,
         ocr_rev,
     };
-    let mut gov_g = inner.governor.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(ref mut gov) = *gov_g {
-        gov.offer(pending);
-        inner
-            .budget_deferred
-            .store(gov.deferred, Ordering::Relaxed);
-        inner.budget_dropped.store(gov.dropped, Ordering::Relaxed);
-        inner
-            .budget_webp
-            .store(gov.webp_fallbacks, Ordering::Relaxed);
+    let ticket = {
+        let mut gov_g = inner.governor.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ref mut gov) = *gov_g else {
+            return;
+        };
+        gov.enqueue(pending)
+    };
+    drain_governor(inner, Some(ticket));
+}
+
+fn drain_governor(inner: &PipelineInner, ticket: Option<u64>) -> usize {
+    loop {
+        let (mut item, level) = {
+            let mut g = inner.governor.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(ref mut gov) = *g else {
+                return 0;
+            };
+            let job = gov.next_job();
+            if job.is_none()
+                && let Some(t) = ticket
+            {
+                gov.note_if_deferred(t);
+            }
+            inner
+                .budget_deferred
+                .store(gov.deferred, Ordering::Relaxed);
+            inner.budget_dropped.store(gov.dropped, Ordering::Relaxed);
+            inner
+                .budget_webp
+                .store(gov.webp_fallbacks, Ordering::Relaxed);
+            match job {
+                Some(j) => j,
+                None => return gov.waiting(),
+            }
+        };
+        let ms = encode_and_store(inner, &mut item, level);
+        drop(item);
+        if let Some(ref mut gov) = *inner.governor.lock().unwrap_or_else(|e| e.into_inner()) {
+            gov.finish(level, ms);
+        }
     }
 }
 
@@ -2490,6 +2507,9 @@ fn map_worker_err(e: WorkerError, ocr_installed: bool) -> OcrReadOutcome {
 }
 
 fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeLevel) -> f64 {
+    if inner.flushed_since(p.flush_gen) {
+        return 0.0;
+    }
     let s = (inner.settings)();
     let Some(store) = (inner.store)() else {
         return 0.0;
@@ -2498,7 +2518,7 @@ fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeL
     let cpu0 = current_thread_cpu_ms();
     let sw = Instant::now();
     let enc = unsafe { KeyframeEncoder::encode(g.pixels().as_ptr(), g.width, g.height, g.stride, &s, level) };
-    let (bytes, format, w, h) = match enc {
+    let (mut bytes, format, w, h) = match enc {
         Ok(v) => v,
         Err(e) => {
             inner.failed.fetch_add(1, Ordering::AcqRel);
@@ -2525,6 +2545,10 @@ fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeL
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         KeyframeEncoder::log_change(&mut last, &KeyframeEncoder::describe(format, level));
+    }
+    if inner.flushed_since(p.flush_gen) {
+        bytes.zeroize();
+        return gov_charge;
     }
     match inner.store_keyframe(StoreKeyframeArgs {
         store: &*store,

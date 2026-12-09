@@ -138,23 +138,40 @@ impl<T> EncodeGovernor<T> {
     }
 
     pub fn offer(&mut self, item: T) {
+        let ticket = self.enqueue(item);
+        self.pump();
+        self.note_if_deferred(ticket);
+    }
+
+    pub fn enqueue(&mut self, item: T) -> u64 {
         let ticket = self.next_ticket;
         self.next_ticket = self.next_ticket.wrapping_add(1);
         let now = (self.clock_ms)();
         self.waiting.push_back((ticket, item, now));
-        self.pump();
+        ticket
+    }
+
+    pub fn note_if_deferred(&mut self, ticket: u64) {
         if self.waiting.iter().any(|(tid, _, _)| *tid == ticket) {
             self.deferred += 1;
         }
     }
 
     pub fn pump(&mut self) {
+        while let Some((mut item, level)) = self.next_job() {
+            let ms = (self.encode)(&mut item, level);
+            drop(item);
+            self.finish(level, ms);
+        }
+    }
+
+    pub fn next_job(&mut self) -> Option<(T, EncodeLevel)> {
         while !self.waiting.is_empty() {
             let now = (self.clock_ms)();
             self.prune(now);
             if let Some(level) = self.choose() {
                 if let Some((_, item, _)) = self.waiting.pop_front() {
-                    self.run_item(item, level);
+                    return Some((item, level));
                 }
                 continue;
             }
@@ -164,14 +181,12 @@ impl<T> EncodeGovernor<T> {
                 .front()
                 .is_some_and(|(_, _, since)| now - *since > Self::MAX_WAIT_MS);
             if !full && !stale {
-                return;
+                return None;
             }
-            let Some((_, mut item, _)) = self.waiting.pop_front() else {
-                return;
-            };
+            let (_, mut item, _) = self.waiting.pop_front()?;
             if self.fits(EncodeLevel::WebP) {
                 self.webp_fallbacks += 1;
-                self.run_item(item, EncodeLevel::WebP);
+                return Some((item, EncodeLevel::WebP));
             } else {
                 self.dropped += 1;
                 let reason = if full { "queue full" } else { "waited too long" };
@@ -179,6 +194,7 @@ impl<T> EncodeGovernor<T> {
                 drop(item);
             }
         }
+        None
     }
 
     pub fn choose(&mut self) -> Option<EncodeLevel> {
@@ -251,9 +267,8 @@ impl<T> EncodeGovernor<T> {
         self.used60 += ms;
     }
 
-    fn run_item(&mut self, mut item: T, level: EncodeLevel) {
-        let ms = (self.encode)(&mut item, level).max(0.0);
-        drop(item);
+    pub fn finish(&mut self, level: EncodeLevel, ms: f64) {
+        let ms = ms.max(0.0);
         let now = (self.clock_ms)();
         self.samples.push_back((now, ms));
         self.used10 += ms;

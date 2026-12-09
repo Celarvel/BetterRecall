@@ -1116,6 +1116,33 @@ fn sample_waits_while_a_keyframe_waits_for_budget() {
     assert!(!g.try_admit_sample());
 }
 
+#[test]
+fn next_job_hands_out_work_without_encoding_and_finish_charges_it() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let r = runs.clone();
+    let mut g = EncodeGovernor::<u32>::new(
+        || 0,
+        4,
+        move |_, _| {
+            r.fetch_add(1, Ordering::AcqRel);
+            10.0
+        },
+        |_, _| {},
+        [10.0; 4],
+    );
+    let t = g.enqueue(7);
+    let (item, level) = g.next_job().expect("job");
+    assert_eq!(7, item);
+    assert_eq!(0, g.waiting());
+    assert!(g.next_job().is_none());
+    g.note_if_deferred(t);
+    assert_eq!(0, g.deferred);
+    g.finish(level, 25.0);
+    assert_eq!(1, g.encoded);
+    assert_eq!(0, runs.load(Ordering::Acquire));
+    assert_eq!((25.0, 25.0), g.used());
+}
+
 fn thumb_of(id: &str, size: usize) -> ThumbData {
     ThumbData {
         id: id.to_string(),
