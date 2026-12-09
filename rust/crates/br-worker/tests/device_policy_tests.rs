@@ -215,9 +215,23 @@ fn nsfw_cache_key_changes_with_manifest_hash_and_precision() {
         }),
         rows: Vec::new(),
         written_utc: "2026-12-09T00:00:00Z".into(),
+        pick: Some(br_contracts::model_pick::ModelPick {
+            kind: br_contracts::model_pick::KIND_NSFW.into(),
+            class: "balanced".into(),
+            precision: Some("fp16".into()),
+            device: "NPU".into(),
+            ms_or_rtf: 25.0,
+            mem_mb: None,
+            meets_target: true,
+            key: Default::default(),
+            measured_utc: String::new(),
+        }),
     };
     NsfwCache::write(&path, &file).unwrap();
-    assert!(NsfwCache::read(&path, &k1).is_some());
+    let back = NsfwCache::read(&path, &k1).expect("nsfw cache with pick");
+    assert_eq!(Some("fp16"), back.pick.as_ref().and_then(|p| p.precision.as_deref()));
+    let old: NsfwCacheFile = serde_json::from_str(r#"{"rows":[],"writtenUtc":""}"#).unwrap();
+    assert!(old.pick.is_none(), "old nsfw.json without a pick still reads");
 
     let mut k_hash = k1.clone();
     k_hash.model_hash = "bbbb".into();
@@ -514,6 +528,7 @@ fn roundtrip_and_invalidation() {
         }),
         written_utc: "2026-01-01T00:00:00Z".to_string(),
         fp16_cpu_ref: None,
+        pick: None,
     };
     DeviceCache::write(&path, &file).expect("write device cache");
     let back = DeviceCache::read(&path, &key).expect("read cache back");

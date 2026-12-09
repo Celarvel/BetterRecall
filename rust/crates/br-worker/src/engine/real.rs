@@ -1535,6 +1535,9 @@ impl RealState {
             && let Some(cached) = DeviceCache::read(&cache_path, &key)
             && let Some(cc) = cached.chosen
         {
+            if let Some(p) = &cached.pick {
+                Log::info(&p.diag_line(br_contracts::model_pick::PickSource::Auto));
+            }
             let lite_devices = if text_only {
                 self.text_only_devices(gpu.as_ref())?
             } else {
@@ -1884,11 +1887,16 @@ impl RealState {
             ));
         }
         if force || self.failed_devices.is_empty() || model_switched {
+            let pick = self.embedder_pick(&new_choice, &result, &key.model_hash);
+            if let Some(p) = &pick {
+                Log::info(&p.diag_line(br_contracts::model_pick::PickSource::Auto));
+            }
             let file = DeviceCacheFile {
                 key: Some(key),
                 chosen: Some(new_choice.clone()),
                 bench: Some(result.clone()),
                 fp16_cpu_ref,
+                pick,
                 written_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
             };
             if let Err(e) = DeviceCache::write(&cache_path, &file) {
@@ -2475,10 +2483,12 @@ impl RealState {
             fp32_ref,
         )?;
         if let Some((chosen, rows)) = loaded.probed {
+            let pick = self.nsfw_pick(&chosen, &m.hash);
             let f = NsfwCacheFile {
                 key: Some(key),
                 chosen: Some(chosen),
                 rows,
+                pick,
                 written_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
             };
             if let Err(e) = NsfwCache::write(&cache_path, &f) {
@@ -2488,6 +2498,74 @@ impl RealState {
         crate::models::needs::used(&m, &[&loaded.gate.filter.file]);
         self.nsfw = Some(loaded.gate);
         Ok(())
+    }
+
+    fn keyframes_per_second(&self) -> f64 {
+        br_contracts::model_pick::keyframes_per_second(self.s.capture_monitors, self.s.capture_interval_ms)
+    }
+
+    fn embedder_pick(
+        &mut self,
+        choice: &DeviceChoice,
+        result: &BenchResult,
+        model_hash: &str,
+    ) -> Option<br_contracts::model_pick::ModelPick> {
+        use br_contracts::model_pick as mp;
+        let row = result
+            .devices
+            .iter()
+            .filter(|d| d.ok && d.ep == choice.ep && d.model.as_deref().is_none_or(|m| m == choice.model))
+            .find(|d| d.device == choice.device)?;
+        let target = mp::duty_target_ms(mp::EMBEDDER_DUTY, self.keyframes_per_second());
+        let cand = mp::PickCandidate {
+            class: choice.model.clone(),
+            precision: choice.precision.clone(),
+            device: choice.device_id.clone(),
+            class_rank: 1,
+            cost: row.image_ms,
+            mem_mb: None,
+            ok: true,
+            headroom_ok: true,
+            capped: false,
+        };
+        let key = self.pick_key(model_hash)?;
+        Some(mp::ModelPick::of(
+            mp::KIND_EMBEDDER,
+            &cand,
+            target,
+            key,
+            Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+        ))
+    }
+
+    fn nsfw_pick(
+        &mut self,
+        chosen: &crate::inference::nsfw_precision::NsfwChosen,
+        model_hash: &str,
+    ) -> Option<br_contracts::model_pick::ModelPick> {
+        use br_contracts::model_pick as mp;
+        let target = mp::duty_target_ms(mp::NSFW_DUTY, self.keyframes_per_second());
+        let cand = mp::PickCandidate {
+            class: self.s.nsfw_level.clone(),
+            precision: Some(chosen.precision.clone()),
+            device: chosen.device_id.clone(),
+            class_rank: 1,
+            cost: chosen.ms,
+            mem_mb: None,
+            ok: true,
+            headroom_ok: true,
+            capped: false,
+        };
+        let key = self.pick_key(model_hash)?;
+        let pick = mp::ModelPick::of(
+            mp::KIND_NSFW,
+            &cand,
+            target,
+            key,
+            Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+        );
+        Log::info(&pick.diag_line(mp::PickSource::Auto));
+        Some(pick)
     }
 
     fn pick_key(&mut self, model_hash: &str) -> Option<br_contracts::model_pick::PickKey> {
@@ -2930,10 +3008,12 @@ impl RealState {
         let nsfw_cands = self.nsfw_candidates(&m.hash).ok()?;
         let (rows, chosen) = NsfwGate::bench_all(&nsfw_cands, &m, &RealEngine::bench_image(), 5);
         if let Some(c) = chosen {
+            let pick = self.nsfw_pick(&c, &m.hash);
             let f = NsfwCacheFile {
                 key: Some(key),
                 chosen: Some(c),
                 rows: rows.clone(),
+                pick,
                 written_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
             };
             if let Err(e) = NsfwCache::write(&DataPaths::nsfw_cache(&self.home), &f) {
