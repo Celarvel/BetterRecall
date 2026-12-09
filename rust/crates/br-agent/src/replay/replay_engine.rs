@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Background replay engine managing pipelines, video streams, backoff, and saving (`Replay\ReplayEngine.cs`).
+//! Background replay engine managing pipelines, video streams, backoff, and saving.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -446,7 +446,9 @@ fn run_engine(shared: Arc<EngineShared>) {
             shared.pipelines_count.store(0, Ordering::Release);
         }
 
-        apply_pending_config(&shared, &mut pipelines, freq);
+        if !shared.suspended.load(Ordering::Acquire) {
+            apply_pending_config(&shared, &mut pipelines, freq);
+        }
 
         let not_running = {
             let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -459,6 +461,10 @@ fn run_engine(shared: Arc<EngineShared>) {
                 o.set_replay_poll_fps(0);
             }
             shared.ticking.store(false, Ordering::Release);
+            if shared.stats_requested.load(Ordering::Acquire) {
+                update_pipeline_stats(&shared, &pipelines);
+                shared.stats_requested.store(false, Ordering::Release);
+            }
             thread::sleep(Duration::from_millis(100));
             continue;
         }
