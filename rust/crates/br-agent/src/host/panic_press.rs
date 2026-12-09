@@ -20,6 +20,7 @@ pub struct PanicPresses {
 impl PanicPresses {
     pub const WINDOW: Duration = Duration::from_secs(10);
 
+    // PRIVACY: First press locks at once; purging recent data requires a second press within WINDOW while purge_minutes > 0.
     pub fn press(&mut self, now: Instant, purge_minutes: i32) -> PressAction {
         if self.purging {
             return PressAction::Ignore;

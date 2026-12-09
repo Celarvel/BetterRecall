@@ -36,6 +36,7 @@ impl CanvasBlit {
         let dst_top = (dy + r.top) as usize;
 
         for y in 0..h {
+            // SAFETY: Caller guarantees src and dst cover r and r+(dx,dy) in Y without overlap.
             unsafe {
                 let s_line = src.ptr.add((src_top + y) * src.pitch + src_left);
                 let d_line = dst.ptr.add((dst_top + y) * dst.pitch + dst_left);
@@ -43,12 +44,15 @@ impl CanvasBlit {
             }
         }
 
+        // SAFETY: Caller guarantees src holds pitch * plane_height Y bytes followed by UV.
         let src_uv_base = unsafe { src.ptr.add(src.pitch * src.plane_height) };
+        // SAFETY: Caller guarantees dst holds pitch * plane_height Y bytes followed by UV.
         let dst_uv_base = unsafe { dst.ptr.add(dst.pitch * dst.plane_height) };
         let uv_rows = h / 2;
         let src_uv_top = src_top / 2;
         let dst_uv_top = dst_top / 2;
         for y in 0..uv_rows {
+            // SAFETY: Caller guarantees even-aligned UV rows for r and r+(dx,dy) lie within non-overlapping planes.
             unsafe {
                 let s_line = src_uv_base.add((src_uv_top + y) * src.pitch + src_left);
                 let d_line = dst_uv_base.add((dst_uv_top + y) * dst.pitch + dst_left);
@@ -71,16 +75,19 @@ impl CanvasBlit {
         let bottom = r.bottom as usize;
 
         for y in top..bottom {
+            // SAFETY: Caller guarantees nv12.ptr is writable across r within the Y plane.
             unsafe {
                 let line = nv12.ptr.add(y * nv12.pitch + left);
                 std::ptr::write_bytes(line, 16, w);
             }
         }
 
+        // SAFETY: Caller guarantees nv12 holds pitch * plane_height Y bytes followed by UV.
         let uv_base = unsafe { nv12.ptr.add(nv12.pitch * nv12.plane_height) };
         let uv_top = top / 2;
         let uv_bottom = bottom / 2;
         for y in uv_top..uv_bottom {
+            // SAFETY: Caller guarantees even-aligned UV rows for r lie within the writable UV plane.
             unsafe {
                 let line = uv_base.add(y * nv12.pitch + left);
                 std::ptr::write_bytes(line, 128, w);
@@ -93,14 +100,17 @@ impl CanvasBlit {
             return;
         }
         for y in 0..nv12.plane_height {
+            // SAFETY: Caller guarantees nv12.ptr has plane_height writable Y rows of at least width bytes.
             unsafe {
                 let line = nv12.ptr.add(y * nv12.pitch);
                 std::ptr::write_bytes(line, 16, width);
             }
         }
+        // SAFETY: Caller guarantees nv12 holds pitch * plane_height Y bytes followed by UV.
         let uv_base = unsafe { nv12.ptr.add(nv12.pitch * nv12.plane_height) };
         let uv_height = nv12.plane_height / 2;
         for y in 0..uv_height {
+            // SAFETY: Caller guarantees nv12 has plane_height / 2 writable UV rows of at least width bytes.
             unsafe {
                 let line = uv_base.add(y * nv12.pitch);
                 std::ptr::write_bytes(line, 128, width);
@@ -114,6 +124,7 @@ impl CanvasBlit {
         if w == 0 || h == 0 {
             return;
         }
+        // SAFETY: Caller guarantees nv12 holds pitch * plane_height Y bytes followed by UV.
         let uv_base = unsafe { nv12.ptr.add(nv12.pitch * nv12.plane_height) };
         for ty in 0..(h / 16) {
             for tx in 0..(w / 16) {
@@ -122,12 +133,14 @@ impl CanvasBlit {
                 let u_val = (16 + (v >> 8) % 225) as u8;
                 let v_val = (16 + (v >> 16) % 225) as u8;
                 for r in 0..16 {
+                    // SAFETY: w and h are rounded to multiples of 16 within width/2 and height/2, keeping each Y tile row in bounds.
                     unsafe {
                         let line = nv12.ptr.add((ty * 16 + r) * nv12.pitch + tx * 16);
                         std::ptr::write_bytes(line, y_val, 16);
                     }
                 }
                 for r in 0..8 {
+                    // SAFETY: Caller guarantees writable UV rows for height/2 and width/2; each 16-byte UV row slice is valid and unique.
                     unsafe {
                         let line = uv_base.add((ty * 8 + r) * nv12.pitch + tx * 16);
                         let slice = std::slice::from_raw_parts_mut(line, 16);

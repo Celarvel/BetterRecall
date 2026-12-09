@@ -165,6 +165,7 @@ impl StorageGuard {
         };
         let w = to_wide_z(&root);
         let mut free_avail = 0u64;
+        // SAFETY: w is NUL-terminated UTF-16 alive for the call, free_avail is a valid writable u64, and Win32 retains neither pointer.
         if unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free_avail), None, None) }
             .is_ok()
         {

@@ -21,6 +21,7 @@ pub type ProviderFactory = Arc<dyn Fn() -> Box<dyn SystemProvider> + Send + Sync
 pub struct OsIntegrityService {
     dir: PathBuf,
     provider: ProviderFactory,
+    // LOCK: Lock order is run_lock -> report -> ignore; never acquire report while holding ignore.
     report: Mutex<Option<Report>>,
     ignore: Mutex<IgnoreList>,
     running: AtomicBool,

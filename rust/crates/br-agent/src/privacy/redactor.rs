@@ -110,6 +110,7 @@ impl RedactionOptions {
         self.names || self.addresses
     }
 
+    // PRIVACY: Request NER whenever any text redaction option is enabled because NER also emits card, ID, email, phone, and password spans.
     pub const fn ner_wanted(self) -> bool {
         self.any_text()
     }
@@ -272,6 +273,7 @@ impl Redactor {
         }
 
         let mut boxes = Vec::new();
+        // PRIVACY: Always mask UIA secret-field boxes in pixels even when OCR detected no text inside them.
         if o.passwords {
             boxes.extend(secret_fields.iter().copied().filter(|f| f.w > 0 && f.h > 0));
         }
@@ -294,6 +296,7 @@ impl Redactor {
             text.push_str(&kept);
         }
 
+        // PRIVACY: Redact window titles too so secrets in browser tabs or document titles do not leak into capture metadata.
         let title_char_len = title.chars().count();
         let title_spans = Self::merge(&Self::string_spans(title, o), title_char_len);
         let redacted_title = Self::remove(title, &title_spans);
@@ -509,6 +512,7 @@ impl Redactor {
         best
     }
 
+    // PRIVACY: Fail closed to the full OCR line width when per-character cuts are absent or mismatched, and pad all sides by PAD px.
     pub fn span_box(l: &OcrLine, s: usize, e: usize) -> PixelBox {
         let mut x0 = l.x;
         let mut x1 = l.x + l.w;

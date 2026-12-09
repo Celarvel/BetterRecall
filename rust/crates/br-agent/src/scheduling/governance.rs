@@ -143,8 +143,10 @@ impl Governance {
     }
 
     pub(crate) unsafe fn apply_eco_qos(process: HANDLE, idle_priority: bool) -> bool {
+        // SAFETY: Caller guarantees process is a valid process handle with PROCESS_SET_INFORMATION access.
         let ok = unsafe { Self::set_process_eco_qos(process, true) };
         if idle_priority {
+            // SAFETY: Caller guarantees process is a valid process handle alive for the call.
             unsafe {
                 let _ = SetPriorityClass(process, IDLE_PRIORITY_CLASS);
             }
@@ -162,6 +164,7 @@ impl Governance {
                 0
             },
         };
+        // SAFETY: Caller guarantees process is a valid handle and state is a valid PROCESS_POWER_THROTTLING_STATE matching the passed byte size.
         unsafe {
             SetProcessInformation(
                 process,
@@ -183,6 +186,7 @@ impl Governance {
                 0
             },
         };
+        // SAFETY: GetCurrentThread returns the current-thread pseudo-handle and state is a valid struct matching the passed byte size.
         unsafe {
             SetThreadInformation(
                 GetCurrentThread(),
@@ -208,6 +212,7 @@ pub struct SystemProbe {
     igpu_luid: Option<String>,
 }
 
+// SAFETY: PDH query and counter handles are not thread-affine, and SystemProbe is !Sync so all PDH calls require &mut self.
 unsafe impl Send for SystemProbe {}
 
 impl SystemProbe {
@@ -228,6 +233,7 @@ impl SystemProbe {
         let mut idle = FILETIME::default();
         let mut kernel = FILETIME::default();
         let mut user = FILETIME::default();
+        // SAFETY: idle, kernel, and user are valid writable stack FILETIME values for the duration of the call.
         if unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.is_err() {
             return 0.0;
         }
@@ -245,6 +251,7 @@ impl SystemProbe {
 
     pub fn on_battery() -> bool {
         let mut s = SYSTEM_POWER_STATUS::default();
+        // SAFETY: s is a valid writable stack SYSTEM_POWER_STATUS struct.
         if unsafe { GetSystemPowerStatus(&mut s) }.is_err() {
             return false;
         }
@@ -252,6 +259,7 @@ impl SystemProbe {
     }
 
     pub fn notification() -> UserNotificationState {
+        // SAFETY: SHQueryUserNotificationState takes no borrowed pointers and returns the shell notification state enum.
         match unsafe { SHQueryUserNotificationState() } {
             Ok(st) => UserNotificationState::from_raw(st.0),
             Err(_) => UserNotificationState::Unknown,
@@ -266,12 +274,15 @@ impl SystemProbe {
         if self.pdh_query.is_invalid() {
             let mut q = PDH_HQUERY::default();
             let mut c = PDH_HCOUNTER::default();
+            // SAFETY: Null data source opens a real-time PDH query and q is a valid out-pointer.
             if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut q) } != 0 {
                 self.pdh_failed = true;
                 return None;
             }
             let counter_path = to_wide_z(r"\GPU Engine(*)\Utilization Percentage");
+            // SAFETY: q is an open PDH query, counter_path is NUL-terminated UTF-16 alive for the call, and c is a valid out-pointer.
             if unsafe { PdhAddEnglishCounterW(q, PCWSTR(counter_path.as_ptr()), 0, &mut c) } != 0 {
+                // SAFETY: q was opened by PdhOpenQueryW above and is closed once on this error path.
                 unsafe {
                     let _ = PdhCloseQuery(q);
                 }
@@ -280,16 +291,19 @@ impl SystemProbe {
             }
             self.pdh_query = q;
             self.pdh_counter = c;
+            // SAFETY: q is a valid open PDH query with an attached counter.
             unsafe {
                 let _ = PdhCollectQueryData(q);
             }
             return None;
         }
+        // SAFETY: self.pdh_query is a valid open PDH query owned by self.
         if unsafe { PdhCollectQueryData(self.pdh_query) } != 0 {
             return None;
         }
         let mut size = 0u32;
         let mut count = 0u32;
+        // SAFETY: Passing None queries the required buffer byte size into size and item count into count for self.pdh_counter.
         let rc = unsafe {
             PdhGetFormattedCounterArrayW(
                 self.pdh_counter,
@@ -303,6 +317,7 @@ impl SystemProbe {
             return None;
         }
         let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+        // SAFETY: buf is 8-byte aligned (>= align_of::<PDH_FMT_COUNTERVALUE_ITEM_W>()) and at least size writable bytes long.
         let rc = unsafe {
             PdhGetFormattedCounterArrayW(
                 self.pdh_counter,
@@ -316,6 +331,7 @@ impl SystemProbe {
             return None;
         }
         let luid_lower = luid.to_ascii_lowercase();
+        // SAFETY: PdhGetFormattedCounterArrayW succeeded and initialized count PDH_FMT_COUNTERVALUE_ITEM_W entries at the start of 8-byte-aligned buf.
         let items = unsafe {
             std::slice::from_raw_parts(
                 buf.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
@@ -327,6 +343,7 @@ impl SystemProbe {
             if item.szName.is_null() {
                 continue;
             }
+            // SAFETY: item.szName is non-null and points to a NUL-terminated UTF-16 string stored inside buf, which stays alive for this loop.
             let name = unsafe {
                 let mut len = 0usize;
                 while *item.szName.0.add(len) != 0 {
@@ -350,6 +367,7 @@ impl SystemProbe {
             if item.FmtValue.CStatus > 1 {
                 continue;
             }
+            // SAFETY: PDH_FMT_DOUBLE was requested and CStatus <= 1 confirms doubleValue is the active union field.
             let val = unsafe { item.FmtValue.Anonymous.doubleValue };
             if !val.is_finite() {
                 continue;
@@ -364,6 +382,7 @@ impl SystemProbe {
 impl Drop for SystemProbe {
     fn drop(&mut self) {
         if !self.pdh_query.is_invalid() {
+            // SAFETY: self.pdh_query is an owned open PDH query handle closed once here and reset immediately.
             unsafe {
                 let _ = PdhCloseQuery(self.pdh_query);
             }

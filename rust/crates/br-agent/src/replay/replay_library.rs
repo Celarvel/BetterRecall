@@ -55,6 +55,7 @@ pub struct ReplayLibrary {
     cipher: Option<Arc<dyn ReplayBlobCipher>>,
     durations: Mutex<HashMap<PathBuf, (u64, i32)>>,
     reserved: Mutex<HashSet<String>>,
+    // LOCK: Lock order is purge_lock before purge_cts; purge_epoch and purge_lock fence in-flight saves and exports against purge-all.
     purge_epoch: AtomicI32,
     purge_cts: Mutex<CancelSource>,
     purge_lock: Mutex<()>,
@@ -274,7 +275,9 @@ impl ReplayLibrary {
                 return Err(AgentError::Cancelled);
             }
 
+            // LOCK: Hold purge_lock across the purge_epoch check and final rename so a concurrent purge-all cannot race a clip onto disk.
             let _g = self.purge_lock.lock().unwrap_or_else(|e| e.into_inner());
+            // PRIVACY: Discard the clip and delete its partial file if a purge ran during the save.
             if self.purge_epoch() != epoch || self.is_purging() {
                 return Err(AgentError::InvalidOperation(
                     "A purge ran during the replay save; the clip was discarded.".to_string(),
@@ -471,6 +474,7 @@ impl ReplayLibrary {
     }
 
     pub fn export(&self, id: &str, target: &Path, ct: &CancelToken) -> Result<(), AgentError> {
+        // LOCK: Acquire purge_lock before purge_cts to capture the purge cancellation token, then release before disk I/O.
         let purge = {
             let _g = self.purge_lock.lock().unwrap_or_else(|e| e.into_inner());
             self.purge_cts
@@ -559,6 +563,7 @@ impl ReplayLibrary {
             drop(src);
 
             {
+                // LOCK: Hold purge_lock across the final purge/lock checks and move_replace so purge-all cannot miss the exported file.
                 let _g = self.purge_lock.lock().unwrap_or_else(|e| e.into_inner());
                 if ct.is_cancelled() {
                     return Err(AgentError::Cancelled);
@@ -569,6 +574,7 @@ impl ReplayLibrary {
                         "Purge all is running.".to_string(),
                     ));
                 }
+                // PRIVACY: Refuse to finalize export if the store locked while decrypting.
                 if self.is_locked() {
                     return Err(AgentError::InvalidOperation("Store is locked.".to_string()));
                 }
@@ -576,6 +582,7 @@ impl ReplayLibrary {
                     .map_err(|e| AgentError::Other(e.to_string()))?;
             }
             ExportJournal::remove(Some(&self.home), &partial);
+            // PRIVACY: Delete the exported clip immediately if the store locked right after move_replace.
             if self.is_locked() {
                 let _ = fs::remove_file(&full);
                 return Err(AgentError::InvalidOperation("Store is locked.".to_string()));

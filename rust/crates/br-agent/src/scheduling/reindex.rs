@@ -306,6 +306,7 @@ struct RunnerInner {
     on_queue_embeddings: Callback,
     on_progress: Callback,
     clock: ClockFn,
+    // LOCK: Never hold state across store I/O, worker OCR calls, or on_progress / on_queue_embeddings callbacks.
     state: Mutex<RunnerState>,
     wake: Mutex<WakeState>,
     wake_cv: Condvar,
@@ -945,6 +946,7 @@ impl ReindexRunner {
 
             let mut thumb_bytes = thumb.bytes;
             let decoded = self.inner.decoder.decode_bgra(&thumb_bytes, &thumb.mime);
+            // PRIVACY: Zeroize decrypted keyframe bytes immediately after decoding to BGRA.
             thumb_bytes.zeroize();
             let (mut bgra, w, h) = match decoded {
                 Ok(v) => v,
@@ -970,6 +972,7 @@ impl ReindexRunner {
                 Some(s.budget.ocr_max_explore),
                 ct,
             );
+            // PRIVACY: Zeroize decoded BGRA pixels as soon as worker OCR returns.
             bgra.zeroize();
             match ocr_res {
                 Ok(res) => {
@@ -985,6 +988,7 @@ impl ReindexRunner {
                         (self.inner.on_progress)();
                         return Self::TRANSIENT_BACKOFF;
                     }
+                    // PRIVACY: Fail closed when NER entity redaction is enabled but unavailable; never save unredacted OCR text.
                     if red.entities() && res.entities_missing {
                         AgentLog::debug("reindex ocr read without the NER detector; backing off");
                         let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -994,6 +998,7 @@ impl ReindexRunner {
                         (self.inner.on_progress)();
                         return Self::TRANSIENT_BACKOFF;
                     }
+                    // PRIVACY: Apply redaction to re-OCR text before writing it back into the encrypted store.
                     let redacted = Redactor::apply(&res.lines, &[], red, &row.title);
                     if let Err(e) =
                         store.replace_capture_text(row.rid, &redacted.text, cur, requeue_embedding)

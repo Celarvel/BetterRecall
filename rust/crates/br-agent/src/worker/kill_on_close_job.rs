@@ -19,6 +19,7 @@ pub struct KillOnCloseJob {
 
 impl KillOnCloseJob {
     pub fn try_create() -> Option<Self> {
+        // SAFETY: Both optional pointers are None, creating an anonymous owned job object handle.
         let h = unsafe { CreateJobObjectW(None, None) }.ok()?;
         let info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
             BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
@@ -27,6 +28,7 @@ impl KillOnCloseJob {
             },
             ..Default::default()
         };
+        // SAFETY: h is a valid owned job handle and info is an initialized struct whose exact byte size is passed.
         let ok = unsafe {
             SetInformationJobObject(
                 h,
@@ -36,6 +38,7 @@ impl KillOnCloseJob {
             )
         };
         if ok.is_err() {
+            // SAFETY: h was just returned by CreateJobObjectW and is closed once on this error path.
             unsafe {
                 let _ = CloseHandle(h);
             }
@@ -51,12 +54,14 @@ impl KillOnCloseJob {
         if h == 0 {
             return false;
         }
+        // SAFETY: Caller guarantees process_handle is a valid process handle and self.close() is not racing with assign.
         unsafe { AssignProcessToJobObject(HANDLE(h as *mut c_void), process_handle) }.is_ok()
     }
 
     pub fn close(&self) {
         let h = self.handle.swap(0, Ordering::AcqRel);
         if h != 0 {
+            // SAFETY: Atomic swap guarantees this owned job handle is closed at most once.
             unsafe {
                 let _ = CloseHandle(HANDLE(h as *mut c_void));
             }

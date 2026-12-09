@@ -20,6 +20,7 @@ pub struct YieldChange {
 }
 
 pub struct GpuYield {
+    // LOCK: Never nest apps, hold, programs, or requested; apps.scan() runs without holding the other locks.
     apps: Mutex<GpuApps>,
     hold: Mutex<YieldHold>,
     programs: Mutex<Vec<GpuProgram>>,

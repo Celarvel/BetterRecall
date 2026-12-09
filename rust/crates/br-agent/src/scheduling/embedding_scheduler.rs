@@ -322,6 +322,7 @@ impl EmbeddingScheduler {
         }
     }
 
+    // PRIVACY: Zeroizes every queued image buffer and flags in_flight_dropped so purged or locked captures leave RAM and cannot be requeued.
     pub fn clear(&self) {
         {
             let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
@@ -357,6 +358,7 @@ impl EmbeddingScheduler {
         q.queue.iter().cloned().collect()
     }
 
+    // PRIVACY: Zeroizes purged queued images and marks in_flight_dropped if a purged ID is currently being embedded.
     fn remove_inner(
         &self,
         ids: &HashSet<String>,
@@ -506,6 +508,7 @@ impl EmbeddingScheduler {
         match store.ensure_embedding_space(info) {
             Ok(()) => {
                 sp.space_store_id = Some(id);
+                // LOCK: Drop space before invoking on_space_ensured so callbacks cannot deadlock on scheduler locks.
                 drop(sp);
                 if let Some(cb) = self
                     .inner
@@ -733,6 +736,7 @@ impl EmbeddingScheduler {
                 j
             };
 
+            // LOCK: qstate is released before worker and store calls; in_flight_dropped fences against concurrent purge or clear.
             if self.dropped_in_flight(&job.id) {
                 self.finish_in_flight(&mut job, false);
                 continue;
@@ -882,6 +886,7 @@ impl EmbeddingScheduler {
                 q.in_flight = None;
             }
         }
+        // PRIVACY: Zeroize completed or dropped job image bytes as soon as the job leaves in-flight.
         if !requeued && let Some(ref mut img) = job.image {
             img.zeroize();
         }
@@ -968,6 +973,7 @@ impl EmbeddingScheduler {
             };
             if r.dropped_nsfw {
                 AgentLog::info(&nsfw_drop_line(r.nsfw_scores.as_ref(), s));
+                // PRIVACY: Drop the capture from the store immediately when the NSFW filter rejects it.
                 let _ = store.drop_capture(&job.id, "nsfw");
                 self.inner.dropped.fetch_add(1, Ordering::AcqRel);
                 return Ok(());
@@ -989,6 +995,7 @@ impl EmbeddingScheduler {
                 let v = self.check_nsfw_only(img, mime, s.privacy.nsfw_threshold, lane, ct)?;
                 if v.dropped {
                     AgentLog::info(&nsfw_drop_line(v.scores.as_ref(), s));
+                    // PRIVACY: Drop the capture from the store immediately when the NSFW filter rejects it.
                     let _ = store.drop_capture(&job.id, "nsfw");
                     self.inner.dropped.fetch_add(1, Ordering::AcqRel);
                     return Ok(());

@@ -66,6 +66,7 @@ impl VcRuntime {
 
 fn system_directory() -> PathBuf {
     let mut buf = [0u16; 512];
+    // SAFETY: buf is a valid writable UTF-16 buffer of length 512 and Win32 bounds writes to its slice length.
     let n = unsafe { GetSystemDirectoryW(Some(&mut buf)) };
     if n > 0 && (n as usize) <= buf.len() {
         PathBuf::from(OsString::from_wide(&buf[..n as usize]))
