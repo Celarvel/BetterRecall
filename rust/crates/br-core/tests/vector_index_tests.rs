@@ -70,3 +70,13 @@ fn compaction_clears_the_tail() {
     assert_eq!(index.name_counts().0, 7);
     assert_eq!(index.scan(&v, VectorFilter::ALL, 1).len(), 1);
 }
+
+#[test]
+fn filter_all_includes_replay_frames() {
+    let index = BinaryVectorIndex::new();
+    let v = vec![1.0f32; 64];
+    for kind in 0..3 {
+        index.upsert(i64::from(kind) + 1, &v, 1, kind, "app", "");
+    }
+    assert_eq!(index.scan(&v, VectorFilter::ALL, 10).len(), 3);
+}

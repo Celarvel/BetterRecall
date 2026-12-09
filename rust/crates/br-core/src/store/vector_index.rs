@@ -20,7 +20,7 @@ impl VectorFilter {
     pub const ALL: Self = Self {
         from_ms: i64::MIN,
         to_ms: i64::MAX,
-        kind_mask: 3,
+        kind_mask: 7,
         app_id: -1,
         site_id: -1,
     };
