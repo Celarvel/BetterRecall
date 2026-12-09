@@ -21,6 +21,10 @@ use crate::fluent::typography::{body, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AuditEntry, format_date_time_upper_g};
 
+fn audit_narrow_widths(narrow: bool) -> (f32, f32) {
+    if narrow { (80.0, 0.0) } else { (120.0, 120.0) }
+}
+
 pub struct AuditView {
     agent: Arc<dyn AgentApi>,
     entries: Vec<AuditEntry>,
@@ -88,6 +92,7 @@ impl Render for AuditView {
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let narrow = viewport_w < 840.0;
+        let (verb_w, client_min_w) = audit_narrow_widths(narrow);
         let hover_bg = t.subtle_fill_secondary;
         let sel_bg = t.subtle_fill_secondary;
 
@@ -153,7 +158,7 @@ impl Render for AuditView {
                     )
                     .child(
                         body(e.verb.clone())
-                            .w(px(120.0))
+                            .w(px(verb_w))
                             .flex_shrink_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -177,7 +182,7 @@ impl Render for AuditView {
                     .child(
                         v_flex()
                             .flex_1()
-                            .min_w(px(120.0))
+                            .min_w(px(client_min_w))
                             .child(
                                 body(e.client_image.clone())
                                     .w_full()
@@ -239,12 +244,12 @@ impl Render for AuditView {
                     .bg(t.subtle_fill_secondary)
                     .child(caption(tr("Time")).w(px(150.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
                     .child(caption(tr("Pipe")).w(px(44.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
-                    .child(caption(tr("Request")).w(px(120.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
+                    .child(caption(tr("Request")).w(px(verb_w)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
                     .when(!narrow, |r| {
                         r.child(caption(tr("Results")).w(px(52.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
                             .child(caption("PID").w(px(60.0)).flex_shrink_0().text_color(t.text_primary))
                     })
-                    .child(caption(tr("Client")).flex_1().min_w(px(120.0)).text_color(t.text_primary)),
+                    .child(caption(tr("Client")).flex_1().min_w(px(client_min_w)).text_color(t.text_primary)),
             )
             .when_some(self.error.clone(), |col, err| {
                 col.child(

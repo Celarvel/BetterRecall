@@ -61,6 +61,8 @@ struct ChatContextMenu {
     y: f32,
 }
 
+const CHAT_DETAIL_OVERLAY_W: f32 = 900.0;
+
 pub struct ChatPageView {
     agent: Arc<dyn AgentApi>,
     assets_dir: Option<PathBuf>,
@@ -634,6 +636,12 @@ impl Render for ChatPageView {
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let narrow = viewport_w < 1160.0;
         let sidebar_w = if narrow { 200.0 } else { 260.0 };
+        let detail_overlay = viewport_w < CHAT_DETAIL_OVERLAY_W;
+        let detail_w = if detail_overlay {
+            (viewport_w - 24.0).clamp(260.0, 380.0)
+        } else {
+            380.0
+        };
         let ai_on = self.agent.settings().ai.enabled;
         let hover_bg = t.subtle_fill_secondary;
         let sel_bg = t.subtle_fill_secondary;
@@ -828,15 +836,18 @@ impl Render for ChatPageView {
                 &self.detail,
                 detail_img,
                 show_describe,
-                380.0,
+                detail_w,
                 &t,
                 callbacks,
             );
 
             v_flex()
-                .w(px(380.0))
+                .w(px(detail_w))
                 .h_full()
                 .flex_shrink_0()
+                .when(detail_overlay, |d| {
+                    d.absolute().top(px(0.0)).right(px(0.0)).bottom(px(0.0))
+                })
                 .bg(t.layer_fill_default)
                 .border_l_1()
                 .border_color(t.card_stroke_default)
@@ -989,6 +1000,7 @@ impl Render for ChatPageView {
                     })
                     .child(
                     h_flex()
+                        .relative()
                         .flex_1()
                         .w_full()
                         .min_w_0()
