@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use br_contracts::{DataPaths, Settings, extract_guarded_values, restore_weakened_keys};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::crypto::KeyVault;
 use crate::log::Log;
@@ -269,7 +268,7 @@ fn write_with_seq(
 ) -> Result<(), String> {
     let values = extract_guarded_values(settings);
     let payload = canonical_mac_payload(seq, &values).map_err(|e| e.to_string())?;
-    let mac = hex_lower(&hmac_sha256(subkey, payload.as_bytes()));
+    let mac = hex_lower(&win32::hmac_sha256(subkey, payload.as_bytes()));
     let file = GuardFile {
         v: GUARD_VERSION,
         seq,
@@ -297,7 +296,7 @@ fn verify_guard_json(raw: &str, subkey: &[u8]) -> Result<GuardFile, &'static str
         return Err("invalid seq");
     }
     let payload = canonical_mac_payload(gf.seq, &gf.values).map_err(|_| "canonicalize failed")?;
-    let expected = hmac_sha256(subkey, payload.as_bytes());
+    let expected = win32::hmac_sha256(subkey, payload.as_bytes());
     let Some(given) = decode_hex_32(&gf.mac) else {
         return Err("malformed mac");
     };
@@ -313,35 +312,6 @@ fn canonical_mac_payload(
 ) -> Result<String, serde_json::Error> {
     let json = serde_json::to_string(values)?;
     Ok(format!("{seq}:{json}"))
-}
-
-pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    const BLOCK: usize = 64;
-    let mut k_block = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        let h = Sha256::digest(key);
-        k_block[..32].copy_from_slice(&h);
-    } else {
-        k_block[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; BLOCK];
-    let mut opad = [0x5cu8; BLOCK];
-    for i in 0..BLOCK {
-        ipad[i] ^= k_block[i];
-        opad[i] ^= k_block[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    let out = outer.finalize();
-    let mut res = [0u8; 32];
-    res.copy_from_slice(&out);
-    res
 }
 
 fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {

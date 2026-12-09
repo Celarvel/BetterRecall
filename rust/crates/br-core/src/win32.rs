@@ -500,41 +500,7 @@ pub fn tpm_delete_key(name: &str) -> Result<(), i32> {
 }
 
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-
-    const BLOCK: usize = 64;
-    let mut k_block = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        let hashed = Sha256::digest(key);
-        k_block[..32].copy_from_slice(&hashed);
-    } else {
-        k_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut ipad = [0x36u8; BLOCK];
-    let mut opad = [0x5cu8; BLOCK];
-    for i in 0..BLOCK {
-        ipad[i] ^= k_block[i];
-        opad[i] ^= k_block[i];
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    let out = outer.finalize();
-
-    k_block.zeroize();
-    ipad.zeroize();
-    opad.zeroize();
-
-    let mut res = [0u8; 32];
-    res.copy_from_slice(&out);
-    res
+    crate::crypto::secure_key::hmac_sha256(key, &[data])
 }
 
 pub const SECURITY_MANDATORY_MEDIUM_RID: i32 = 0x2000;
