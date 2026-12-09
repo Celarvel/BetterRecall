@@ -781,15 +781,12 @@ impl RealState {
         self.power.plan().image_models_npu_only && !self.has_npu()
     }
 
-    /// The laptop mode wants Windows OCR now: on battery, or `npuElseWindowsOcr` without an NPU.
-    /// Only for `ocr.engine` `onnx` with `ocr.device` `auto` (an explicit device wins).
     fn ocr_prefers_windows(&mut self) -> bool {
         if !self.s.ocr_enabled || self.s.ocr_engine == "windows" || self.s.ocr_device != "auto" {
             return false;
         }
         let plan = self.power.plan();
-        let wants =
-            plan.windows_ocr || (plan.paddle_npu_only && (self.paddle_npu_failed || !self.has_npu()));
+        let wants = plan.paddle_npu_only && (self.paddle_npu_failed || !self.has_npu());
         wants && !self.windows_ocr_lacks_language()
     }
 

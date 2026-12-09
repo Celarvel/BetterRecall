@@ -381,6 +381,7 @@ pub struct AgentHost {
     loop_ended: AtomicBool,
     exit_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     last_perf_state: Mutex<PerfSnapshot>,
+    power_hold: Mutex<(bool, Option<(bool, Instant)>)>,
 }
 
 type PerfSnapshot = (PerfMode, bool, Vec<(String, String, String)>);
@@ -474,6 +475,8 @@ impl AgentHost {
         let ocr_dir = DataPaths::models_dir(&opt.home, &initial_stored).join("ocr");
         let (installed_ocr, installed_ocr_precisions) = Self::scan_installed_ocr(&ocr_dir);
         let mut initial_ctx = core.settings().perf_context();
+        initial_ctx.has_battery = HardwareProbe::probe_battery();
+        initial_ctx.on_battery = initial_ctx.has_battery && SystemProbe::on_battery();
         initial_ctx.installed_ocr = installed_ocr;
         initial_ctx.installed_ocr_precisions = installed_ocr_precisions;
         core.settings().set_perf_context(initial_ctx.clone());
@@ -660,6 +663,7 @@ impl AgentHost {
                 initial_on_bat,
                 initial_perf_sources,
             )),
+            power_hold: Mutex::new((initial_on_bat, None)),
         });
         *host.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
         host
@@ -993,6 +997,14 @@ impl AgentHost {
             window.set_on_end_session(Arc::new(move || {
                 if let Some(h) = me.upgrade() {
                     h.on_end_session();
+                }
+            }));
+        }
+        {
+            let me = Arc::downgrade(self);
+            window.set_on_power_changed(Arc::new(move || {
+                if let Some(h) = me.upgrade() {
+                    h.power_mode_tick();
                 }
             }));
         }
@@ -2921,25 +2933,69 @@ impl AgentHost {
         }
     }
 
-    /// 0.4.4 laptop mode, every status tick: image embedding waits on battery, the keyframe
-    /// interval doubles, and in `igpuOnAcOnly` an AC/battery change restarts the worker.
+    pub fn power_mode_tick(self: &Arc<Self>) {
+        let has_battery = HardwareProbe::probe_battery();
+        let raw_on_battery = has_battery && SystemProbe::on_battery();
+        self.power_mode_tick_at(has_battery, raw_on_battery, Instant::now());
+    }
+
+    pub fn power_mode_tick_at(self: &Arc<Self>, has_battery: bool, raw_on_battery: bool, now: Instant) {
+        const POWER_SWITCH_HOLD: Duration = Duration::from_secs(30);
+        let applied_on_battery = {
+            let mut hold = self
+                .power_hold
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let cur = hold.0;
+            if raw_on_battery == cur {
+                hold.1 = None;
+                cur
+            } else {
+                match hold.1 {
+                    Some((pending, since)) if pending == raw_on_battery => {
+                        if now.duration_since(since) >= POWER_SWITCH_HOLD {
+                            hold.0 = raw_on_battery;
+                            hold.1 = None;
+                            raw_on_battery
+                        } else {
+                            cur
+                        }
+                    }
+                    _ => {
+                        hold.1 = Some((raw_on_battery, now));
+                        cur
+                    }
+                }
+            }
+        };
+        let mut ctx = self.core.settings().perf_context();
+        ctx.has_battery = has_battery;
+        ctx.on_battery = has_battery && applied_on_battery;
+        if self.core.settings().set_perf_context(ctx.clone()) {
+            let stored = self.core.settings().current();
+            let mode = br_contracts::performance::active_mode(&stored.performance, &ctx);
+            AgentLog::info(&format!(
+                "power: {} -> mode {}",
+                if ctx.has_battery && ctx.on_battery {
+                    "battery"
+                } else {
+                    "plugged in"
+                },
+                mode.as_str()
+            ));
+            self.on_settings_changed(stored);
+        }
+    }
+
     fn laptop_power_tick(&self, s: &Settings) {
-        let (plan, t) = self.laptop_power.tick(s);
+        let (_plan, t) = self.laptop_power.tick(s);
         if t.restart_worker {
             self.supervisor.request_restart("power");
-        }
-        if let Some(sc) = self.scheduler() {
-            sc.set_defer_images(plan.defer_image_embedding);
-        }
-        if let Some(rx) = self.reindex() {
-            rx.set_defer_images(plan.defer_image_embedding);
-        }
-        if let Some(c) = self.capture() {
-            c.set_keyframe_interval_factor(plan.keyframe_interval_factor);
         }
     }
 
     fn status_tick(self: &Arc<Self>) {
+        self.power_mode_tick();
         let s = self.settings();
         self.laptop_power_tick(&s);
         let n = SystemProbe::notification();

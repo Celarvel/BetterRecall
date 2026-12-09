@@ -111,8 +111,6 @@ pub struct CaptureService {
     bench_hold: AtomicBool,
     last_guard_reason: Mutex<GuardReason>,
     lock_memory: AtomicBool,
-    /// 0.4.4 laptop mode: 2 on battery (the keyframe interval doubles), else 1.
-    keyframe_interval_factor: AtomicU32,
     timer_stop: Arc<(Mutex<bool>, Condvar)>,
     timer_thread: Mutex<Option<JoinHandle<()>>>,
     // Unused in A5; kept for tick state parity.
@@ -305,7 +303,6 @@ impl CaptureService {
             bench_hold: AtomicBool::new(false),
             last_guard_reason: Mutex::new(GuardReason::None),
             lock_memory: AtomicBool::new(opts.lock_memory),
-            keyframe_interval_factor: AtomicU32::new(1),
             timer_stop: Arc::new((Mutex::new(false), Condvar::new())),
             timer_thread: Mutex::new(None),
             _last_input_tick_atomic: AtomicU32::new(0),
@@ -632,15 +629,8 @@ impl CaptureService {
         self.lock_memory.store(on, Ordering::Release);
     }
 
-    /// 0.4.4 laptop mode: the keyframe interval is multiplied by `factor` (2 on battery).
-    pub fn set_keyframe_interval_factor(&self, factor: u32) {
-        self.keyframe_interval_factor
-            .store(factor.max(1), Ordering::Release);
-    }
-
-    /// `capture.intervalMs` (500 ms to 60 s) times the laptop-mode factor. Pure.
-    pub fn keyframe_interval_ms(interval_ms: i32, factor: u32) -> i64 {
-        i64::from(interval_ms.clamp(500, 60_000)) * i64::from(factor.max(1))
+    pub fn keyframe_interval_ms(interval_ms: i32) -> i64 {
+        i64::from(interval_ms.clamp(500, 60_000))
     }
 
     pub fn skipped_by_guard(&self) -> i64 {
@@ -1443,10 +1433,7 @@ impl CaptureService {
             return;
         }
 
-        let interval = Self::keyframe_interval_ms(
-            s.capture.interval_ms,
-            self.keyframe_interval_factor.load(Ordering::Acquire),
-        );
+        let interval = Self::keyframe_interval_ms(s.capture.interval_ms);
         let (due, trigger) = {
             let mut guard = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());
             let ts = &mut *guard;

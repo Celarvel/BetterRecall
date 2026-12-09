@@ -919,3 +919,17 @@ fn effective_of_matches_effective() {
     let cur = s.current();
     assert_eq!(s.effective_of(&cur), s.effective());
 }
+
+#[test]
+fn set_perf_context_reports_change_once() {
+    let h = TempHome::new(None);
+    let s = SettingsStore::load(h.path());
+    let ctx = br_contracts::PerfContext {
+        has_battery: true,
+        on_battery: true,
+        ..Default::default()
+    };
+    assert!(s.set_perf_context(ctx.clone()));
+    assert!(!s.set_perf_context(ctx));
+    assert_eq!(4_000, s.effective().capture.interval_ms);
+}

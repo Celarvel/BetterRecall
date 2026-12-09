@@ -49,6 +49,8 @@ use crate::util::AgentLog;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_INVOKE: u32 = WM_APP + 2;
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
+const WM_POWERBROADCAST: u32 = 0x0218;
+const PBT_APMPOWERSTATUSCHANGE: usize = 0x000A;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -104,6 +106,7 @@ struct WindowCallbacks {
     display_changed: Option<SimpleHandler>,
     end_session: Option<SimpleHandler>,
     foreground_changed: Option<SimpleHandler>,
+    power_changed: Option<SimpleHandler>,
     menu_state: Option<MenuStateProvider>,
 }
 
@@ -157,6 +160,7 @@ impl MessageWindow {
                 display_changed: None,
                 end_session: None,
                 foreground_changed: None,
+                power_changed: None,
                 menu_state: None,
             }),
         });
@@ -282,6 +286,14 @@ impl MessageWindow {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .foreground_changed = Some(cb);
+    }
+
+    pub fn set_on_power_changed(&self, cb: SimpleHandler) {
+        self.inner
+            .callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .power_changed = Some(cb);
     }
 
     pub fn set_menu_state(&self, cb: MenuStateProvider) {
@@ -818,6 +830,19 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_SETTINGCHANGE => {
             refresh_tray_icon(&w);
+        }
+        WM_POWERBROADCAST => {
+            if wparam.0 == PBT_APMPOWERSTATUSCHANGE {
+                let cb = w
+                    .callbacks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .power_changed
+                    .clone();
+                if let Some(cb) = cb {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb()));
+                }
+            }
         }
         _ => {}
     }

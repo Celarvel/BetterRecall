@@ -1408,7 +1408,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "inference.laptopMode", group: "inference", kind: SettingKind::Choice,
         label: "Laptop without a graphics card",
-        description: Some("Battery laptops with no graphics card. On battery, Windows OCR reads text, image indexing waits for AC or idle time, and keyframes come half as often. \"NPU, Windows OCR\" without an NPU indexes screens by text only."),
+        description: Some("Battery laptops with no graphics card. Chooses when background models use the iGPU; \"NPU, Windows OCR\" without an NPU indexes screens by text only."),
         min: None, max: None, choices: CHOICES_LAPTOP_MODE, warning: None, enabled_when: None,
     },
     SettingDescriptor {

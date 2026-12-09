@@ -1065,4 +1065,85 @@ mod tests {
         assert!(!eff.replay.enabled);
         assert_eq!("lite", eff.ocr.model);
     }
+
+    #[test]
+    fn unplug_switches_to_battery_mode() {
+        let mut s = Settings::default();
+        s.performance.mode = "high".to_string();
+        s.performance.battery_mode = "low".to_string();
+        let ac = PerfContext {
+            has_battery: true,
+            on_battery: false,
+            ..Default::default()
+        };
+        let bat = PerfContext {
+            has_battery: true,
+            on_battery: true,
+            ..Default::default()
+        };
+        let mut eff_ac = s.clone();
+        apply(&mut eff_ac, &ac);
+        assert_eq!(1_500, eff_ac.capture.interval_ms);
+
+        let mut eff_bat = s;
+        apply(&mut eff_bat, &bat);
+        assert_eq!(4_000, eff_bat.capture.interval_ms);
+        assert_eq!(PerfMode::Low, active_mode(&eff_bat.performance, &bat));
+    }
+
+    #[test]
+    fn plug_in_switches_back() {
+        let mut s = Settings::default();
+        s.performance.mode = "highest".to_string();
+        s.performance.battery_mode = "throttled".to_string();
+        let bat = PerfContext {
+            has_battery: true,
+            on_battery: true,
+            ..Default::default()
+        };
+        let ac = PerfContext {
+            has_battery: true,
+            on_battery: false,
+            ..Default::default()
+        };
+        let mut eff = s.clone();
+        apply(&mut eff, &bat);
+        assert_eq!(10_000, eff.capture.interval_ms);
+        let mut eff2 = s;
+        apply(&mut eff2, &ac);
+        assert_eq!(1_000, eff2.capture.interval_ms);
+        assert_eq!(PerfMode::Highest, active_mode(&eff2.performance, &ac));
+    }
+
+    #[test]
+    fn no_battery_one_mode() {
+        let mut s = Settings::default();
+        s.performance.mode = "high".to_string();
+        s.performance.battery_mode = "throttled".to_string();
+        let ctx = PerfContext {
+            has_battery: false,
+            on_battery: true,
+            ..Default::default()
+        };
+        apply(&mut s, &ctx);
+        assert_eq!(PerfMode::High, active_mode(&s.performance, &ctx));
+        assert_eq!(1_500, s.capture.interval_ms);
+    }
+
+    #[test]
+    fn gaming_laptop_with_battery_gets_battery_mode() {
+        let mut s = Settings::default();
+        s.performance.mode = "normal".to_string();
+        s.performance.battery_mode = "low".to_string();
+        let dgpu_power = crate::laptop_power::PowerState::new(true, true, true);
+        assert!(!dgpu_power.power_limited);
+        let ctx = PerfContext {
+            has_battery: true,
+            on_battery: dgpu_power.on_battery,
+            ..Default::default()
+        };
+        apply(&mut s, &ctx);
+        assert_eq!(PerfMode::Low, active_mode(&s.performance, &ctx));
+        assert_eq!(4_000, s.capture.interval_ms);
+    }
 }
