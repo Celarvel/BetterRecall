@@ -347,6 +347,10 @@ impl DataPaths {
         home.join("cache").join("ner.json")
     }
 
+    pub fn amd_ep_cache(home: &Path) -> PathBuf {
+        home.join("cache").join("amd-ep.json")
+    }
+
     pub fn cpu_threads_cache(home: &Path) -> PathBuf {
         home.join("cache").join("cpu-threads.json")
     }

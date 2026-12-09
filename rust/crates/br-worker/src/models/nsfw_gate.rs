@@ -146,7 +146,7 @@ impl NsfwGate {
             }));
         }
 
-        for c in candidates {
+        for c in candidates.iter().filter(|c| !c.device.is_experimental()) {
             for &prec in &nsfw_precision::order(precision_setting, c.device.kind) {
                 let started = Instant::now();
                 match Self::try_load_one(c, manifest, prec) {
@@ -390,17 +390,18 @@ impl NsfwGate {
         }
         times.sort_by(f64::total_cmp);
         let median = times[times.len() / 2];
-        let (within, diff) = nsfw_precision::within_tolerance(precision, last_score, fp32_cpu_ref);
+        let (within, diff) = nsfw_precision::within_tolerance_for(
+            filter.device().is_experimental(),
+            precision,
+            last_score,
+            fp32_cpu_ref,
+        );
         if !within {
-            return (
-                false,
-                median,
-                diff,
-                Some(format!(
-                    "nsfw {precision} drift {} exceeds tolerance",
-                    diff.unwrap_or(0.0)
-                )),
-            );
+            let why = match diff {
+                Some(d) => format!("nsfw {precision} drift {d} exceeds tolerance"),
+                None => format!("nsfw {precision} has no CPU reference to check against"),
+            };
+            return (false, median, diff, Some(why));
         }
         (true, median, diff, None)
     }

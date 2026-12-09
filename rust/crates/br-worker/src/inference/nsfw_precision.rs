@@ -49,6 +49,25 @@ pub fn within_tolerance(
     }
 }
 
+pub const EXPERIMENTAL_FP32_TOLERANCE: f64 = 0.01;
+
+pub fn within_tolerance_for(
+    experimental: bool,
+    precision: &str,
+    score: (f64, f64),
+    fp32_ref: Option<(f64, f64)>,
+) -> (bool, Option<f64>) {
+    if !experimental {
+        return within_tolerance(precision, score, fp32_ref);
+    }
+    let Some((ref_n, ref_b)) = fp32_ref else {
+        return (false, None);
+    };
+    let diff = (score.0 - ref_n).abs().max((score.1 - ref_b).abs());
+    let tol = tolerance(precision).unwrap_or(EXPERIMENTAL_FP32_TOLERANCE);
+    (diff <= tol, Some(diff))
+}
+
 #[derive(Debug, Clone)]
 pub struct PrecisionEval {
     pub precision: String,

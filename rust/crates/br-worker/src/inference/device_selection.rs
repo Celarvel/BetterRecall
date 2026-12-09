@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::hosting::Log;
 use crate::inference::gpu_selection::GpuSelection;
-use crate::inference::{DeviceInfo, DeviceKind};
+use crate::inference::{DeviceInfo, DeviceKind, EXPERIMENTAL_SUFFIX, PLUGIN_EP_PREFIX};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,6 +117,16 @@ pub struct DeviceChoice {
     pub text_device_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precision: Option<String>,
+}
+
+impl DeviceChoice {
+    pub fn shown_device(&self) -> String {
+        if self.ep.starts_with(PLUGIN_EP_PREFIX) && !self.device.ends_with(EXPERIMENTAL_SUFFIX) {
+            format!("{}{EXPERIMENTAL_SUFFIX}", self.device)
+        } else {
+            self.device.clone()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -387,6 +397,10 @@ impl DevicePolicy {
 
     pub fn accept_precision(cosine: f64, output_has_nan: bool) -> bool {
         !output_has_nan && !cosine.is_nan() && cosine >= Self::PRECISION_MIN_COSINE
+    }
+
+    pub fn accept_checked(ok: bool, checked: bool, devices: &[&DeviceInfo]) -> bool {
+        ok && (checked || !devices.iter().any(|d| d.is_experimental()))
     }
 
     pub fn choose_precision<'a>(

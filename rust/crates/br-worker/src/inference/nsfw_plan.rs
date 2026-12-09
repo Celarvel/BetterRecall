@@ -43,9 +43,28 @@ impl NsfwDevicePlan {
         }
     }
 
+    pub fn experimental_kinds(setting: &str) -> &'static [DeviceKind] {
+        match setting {
+            "npu" => &[DeviceKind::Npu],
+            "igpu" | "gpu" => &[DeviceKind::Gpu],
+            "cpu" => &[],
+            _ => &[DeviceKind::Npu, DeviceKind::Gpu],
+        }
+    }
+
     pub fn order(setting: &str, available: &[DeviceInfo]) -> Vec<DeviceInfo> {
         let mut list = Vec::new();
         for &slot in Self::slots(setting) {
+            if slot == NsfwSlot::Cpu {
+                for &kind in Self::experimental_kinds(setting) {
+                    list.extend(
+                        available
+                            .iter()
+                            .filter(|d| d.is_experimental() && d.kind == kind)
+                            .cloned(),
+                    );
+                }
+            }
             if let Some(dev) = available.iter().find(|d| Self::slot_of(d) == Some(slot)) {
                 list.push(dev.clone());
             }
@@ -54,6 +73,9 @@ impl NsfwDevicePlan {
     }
 
     pub fn label(d: &DeviceInfo) -> String {
+        if d.is_experimental() {
+            return d.name.clone();
+        }
         match Self::slot_of(d) {
             Some(NsfwSlot::Npu) => "NPU".to_string(),
             Some(NsfwSlot::IntegratedGpu) => "iGPU".to_string(),

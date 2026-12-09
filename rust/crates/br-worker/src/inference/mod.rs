@@ -9,6 +9,7 @@ pub mod nsfw_plan;
 pub mod nsfw_precision;
 pub mod onnx;
 pub mod openvino;
+pub mod winml_catalog;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,9 @@ use windows::Win32::System::LibraryLoader::{
 };
 
 use crate::protocol::WorkerError;
+
+pub const PLUGIN_EP_PREFIX: &str = "Plugin:";
+pub const EXPERIMENTAL_SUFFIX: &str = " (Experimental)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeviceKind {
@@ -52,6 +56,10 @@ impl DeviceInfo {
             ep: ep.into(),
             integrated,
         }
+    }
+
+    pub fn is_experimental(&self) -> bool {
+        self.ep.starts_with(PLUGIN_EP_PREFIX)
     }
 
     pub fn label(&self) -> &'static str {

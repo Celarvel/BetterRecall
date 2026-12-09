@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -266,6 +266,7 @@ impl Drop for RealEngine {
 impl RealEngine {
     pub fn new(settings: WorkerSettings, home: PathBuf) -> Self {
         crate::models::needs::init(home.clone());
+        crate::inference::onnx::set_amd_experimental(settings.amd_experimental);
         let mode = LaptopMode::parse(&settings.laptop_mode);
         let mut st = RealState::fresh(settings, home, None, None, true);
         st.power = Arc::new(PowerWatch::probe(mode));
@@ -512,7 +513,8 @@ impl RealEngine {
         gpus: &[DeviceInfo],
         auto_gpu: Option<&DeviceInfo>,
     ) -> BenchDevice {
-        let named = o.device.kind == DeviceKind::Gpu && gpus.len() > 1;
+        let named =
+            o.device.is_experimental() || (o.device.kind == DeviceKind::Gpu && gpus.len() > 1);
         BenchDevice {
             device: o.device.label().to_string(),
             ep: o.device.ep.clone(),
@@ -897,7 +899,84 @@ impl RealState {
         Ok(ort)
     }
 
+    fn amd_backend(&mut self) -> Option<Arc<dyn IInferenceBackend>> {
+        let main = self.main_backend().ok()?;
+        if main.is_onnx_backend() && main.devices().iter().any(DeviceInfo::is_experimental) {
+            return Some(main);
+        }
+        if !self.s.amd_experimental || !self.probe_dml {
+            return None;
+        }
+        if main.is_onnx_backend() {
+            return Some(main);
+        }
+        if let Some(ref b) = self.gpu_ort {
+            return Some(Arc::clone(b));
+        }
+        let ort: Arc<dyn IInferenceBackend> = Arc::new(OnnxBackend::new(false).ok()?);
+        self.gpu_ort = Some(Arc::clone(&ort));
+        Some(ort)
+    }
+
+    fn amd_devices(&mut self) -> Vec<DeviceInfo> {
+        let Some(b) = self.amd_backend() else {
+            return Vec::new();
+        };
+        self.note_amd();
+        b.devices()
+            .iter()
+            .filter(|d| d.is_experimental() && !crate::inference::onnx::amd_device_failed(&d.id))
+            .cloned()
+            .collect()
+    }
+
+    fn note_amd(&self) {
+        static NOTED: AtomicBool = AtomicBool::new(false);
+        let Some(st) = crate::inference::onnx::amd_state() else {
+            return;
+        };
+        if NOTED.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let devices: Vec<serde_json::Value> = st
+            .devices
+            .iter()
+            .map(|d| {
+                serde_json::json!({
+                    "id": d.id,
+                    "name": d.name,
+                    "ep": d.ep,
+                    "kind": d.label(),
+                })
+            })
+            .collect();
+        let doc = serde_json::json!({
+            "providers": st.providers,
+            "registered": st.registered,
+            "devices": devices,
+            "errors": st.errors,
+            "writtenUtc": Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+        });
+        let path = DataPaths::amd_ep_cache(&self.home);
+        let write = || -> std::io::Result<()> {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&doc).map_err(std::io::Error::other)?)?;
+            std::fs::rename(&tmp, &path)
+        };
+        if let Err(e) = write() {
+            Log::warn(&format!("amd-ep.json write failed: {}", e.kind()));
+        }
+    }
+
     fn backend_for(&mut self, d: &DeviceInfo) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
+        if d.is_experimental() {
+            return self.amd_backend().ok_or_else(|| {
+                WorkerError::DeviceFailed(format!("{} {} is off", d.label(), d.ep))
+            });
+        }
         if d.ep == "CPU"
             && self
                 .main_backend()
@@ -992,7 +1071,12 @@ impl RealState {
             .unwrap_or_default();
         let dml = self.dml_available();
         let adapters = self.adapters().to_vec();
-        let gpus = GpuSelection::all(&main_devs, &adapters, dml);
+        let mut gpus = GpuSelection::all(&main_devs, &adapters, dml);
+        for d in self.amd_devices() {
+            if d.kind == DeviceKind::Gpu && !gpus.iter().any(|g| g.id == d.id) {
+                gpus.push(d);
+            }
+        }
         let desc: Vec<String> = gpus.iter().map(|g| format!("{} {}", g.id, g.name)).collect();
         Log::info(&format!("GPUs: [{}]", desc.join("; ")));
         self.gpus = Some(gpus.clone());
@@ -1034,6 +1118,9 @@ impl RealState {
         }
         if id.starts_with("DML:") || ep == Some("DirectML") {
             return self.gpus().into_iter().find(|d| d.id == id);
+        }
+        if ep.is_some_and(|e| e.starts_with(crate::inference::PLUGIN_EP_PREFIX)) {
+            return self.amd_devices().into_iter().find(|d| d.id == id);
         }
         if let Ok(main) = self.main_backend()
             && let Some(d) = main.devices().iter().find(|d| d.id == id)
@@ -1136,12 +1223,15 @@ impl RealState {
             runtime_version: b.version().to_string(),
             npu_driver: b.npu_driver_version().to_string(),
             model_hash,
-            setting: DeviceCacheKey::setting_of_full(
-                &embedder_setting,
-                &self.s.gpu_adapter,
-                &self.s.embedding_precision,
-                &eff_family,
-                &self.s.runtime,
+            setting: amd_tagged(
+                DeviceCacheKey::setting_of_full(
+                    &embedder_setting,
+                    &self.s.gpu_adapter,
+                    &self.s.embedding_precision,
+                    &eff_family,
+                    &self.s.runtime,
+                ),
+                self.s.amd_experimental,
             ),
             image_tokens: self.s.image_tokens,
             policy: DeviceCacheKey::POLICY_VERSION,
@@ -2279,6 +2369,9 @@ impl RealState {
             let text_runs = if dev.kind == text_dev.kind { runs } else { 1 };
             let (txt, txt_ms) = time_fn(|| e.embed_text(BENCH_TEXT, TextKind::Query), text_runs)?;
             let nan = VectorMath::has_non_finite(&img) || VectorMath::has_non_finite(&txt);
+            let checked = computing_fp16_ref
+                || !is_multi_prec
+                || (ref_txt.is_some() && (text_only || ref_img.is_some()));
             let cos = if computing_fp16_ref
                 || (!is_multi_prec && dev.kind == DeviceKind::Cpu && text_dev.kind == DeviceKind::Cpu)
             {
@@ -2325,10 +2418,13 @@ impl RealState {
             } else {
                 (DevicePolicy::accept(cos, nan), DevicePolicy::MIN_COSINE)
             };
+            let ok = DevicePolicy::accept_checked(ok, checked, &[dev, text_dev]);
             let err = if ok {
                 None
             } else if nan {
                 Some("output contains NaN".to_string())
+            } else if !checked {
+                Some("no CPU reference to check against".to_string())
             } else {
                 Some(format!("cosine {cos:.4} below {min_cos}"))
             };
@@ -2411,10 +2507,13 @@ impl RealState {
             runtime_version: main.version().to_string(),
             npu_driver: main.npu_driver_version().to_string(),
             model_hash: model_hash.to_string(),
-            setting: NsfwCacheKey::setting_of(
-                &self.s.nsfw_device,
-                &self.s.nsfw_gpu_adapter,
-                &self.s.nsfw_precision,
+            setting: amd_tagged(
+                NsfwCacheKey::setting_of(
+                    &self.s.nsfw_device,
+                    &self.s.nsfw_gpu_adapter,
+                    &self.s.nsfw_precision,
+                ),
+                self.s.amd_experimental,
             ),
         })
     }
@@ -3029,6 +3128,15 @@ impl RealState {
         {
             backend_map.insert(dml.id.clone(), Arc::clone(&cpu_ort));
             available.push(dml);
+        }
+        if tag == "nsfw" && setting != "cpu" {
+            let amd = self.amd_devices();
+            if let Some(b) = self.amd_backend() {
+                for d in amd {
+                    backend_map.insert(d.id.clone(), Arc::clone(&b));
+                    available.push(d);
+                }
+            }
         }
         if let Some(cpu) = cpu_ort
             .devices()
@@ -3923,7 +4031,7 @@ impl IWorkerEngine for RealEngine {
         let mut text_revision: Option<String> = None;
         let mut embedding_model: Option<String> = None;
         if let (Some(c), Some(e)) = (&st.choice, &st.embedder) {
-            device = c.device.clone();
+            device = c.shown_device();
             ep = c.ep.clone();
             model = e.manifest.id.clone();
             rev = e.manifest.revision.clone();
@@ -4535,7 +4643,7 @@ impl IWorkerEngine for RealEngine {
         Some(EmbedderIdentity {
             model: e.manifest.id.clone(),
             revision: e.manifest.revision.clone(),
-            device: c.device.clone(),
+            device: c.shown_device(),
         })
     }
 }
@@ -4611,6 +4719,14 @@ fn preload_step(state: &Mutex<RealState>, loaded: &Condvar, step: PreloadStep) {
     };
     crate::memory::log_step(mem_step);
     loaded.notify_all();
+}
+
+fn amd_tagged(setting: String, amd: bool) -> String {
+    if amd {
+        format!("{setting}|amd")
+    } else {
+        setting
+    }
 }
 
 fn dml_device(adapter_setting: &str, what: &str) -> Option<DeviceInfo> {
