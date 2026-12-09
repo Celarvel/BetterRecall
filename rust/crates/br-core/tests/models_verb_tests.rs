@@ -25,6 +25,7 @@ fn sample_models_list() -> ModelsList {
             sets: vec!["full".to_string()],
             bytes: 2_329_089,
             state: "missing".to_string(),
+            update_pending: false,
         }],
         full_bytes: 6_555_959_572,
         minimal_bytes: 3_476_218_217,

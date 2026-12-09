@@ -665,6 +665,7 @@ pub fn to_ui_models_list(m: c::ModelsList) -> ui::ModelsList {
                 sets: comp.sets,
                 bytes: comp.bytes.min(i64::MAX as u64) as i64,
                 state: comp.state,
+                update_pending: comp.update_pending,
             })
             .collect(),
         full_bytes: m.full_bytes.min(i64::MAX as u64) as i64,

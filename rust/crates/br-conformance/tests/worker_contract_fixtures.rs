@@ -369,6 +369,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                         sets: vec!["full".into(), "minimal".into()],
                         bytes: 2_782_236_945,
                         state: "complete".into(),
+                        update_pending: false,
                     },
                     ModelComponent {
                         id: "silero-vad".into(),
@@ -377,6 +378,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                         sets: vec!["full".into()],
                         bytes: 2_329_089,
                         state: "missing".into(),
+                        update_pending: false,
                     },
                 ],
                 full_bytes: 6_555_959_572,

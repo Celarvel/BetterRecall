@@ -642,6 +642,7 @@ impl ModelsView {
         t: &FluentTheme,
         id: &'static str,
         label: &'static str,
+        note: Option<&'static str>,
         body_el: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -674,7 +675,15 @@ impl ModelsView {
                         }
                         cx.notify();
                     }))
-                    .child(body(label).text_color(t.text_primary).flex_1().min_w_0())
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(body(label).text_color(t.text_primary))
+                            .when_some(note, |row, n| row.child(caption(n).text_color(t.text_secondary))),
+                    )
                     .when(!open, |row| row.child(caption(summary).text_color(t.text_secondary)))
                     .child(
                         glyph_icon(if open { CHEVRON_UP } else { CHEVRON_DOWN }, 12.0)
@@ -1336,6 +1345,7 @@ impl Render for ModelsView {
             .iter()
             .enumerate()
             .map(|(i, c)| {
+                let note = update_note(c.update_pending);
                 let state_label = match c.state.as_str() {
                     "complete" => tr("Installed"),
                     "partial" => tr("Partly downloaded"),
@@ -1382,7 +1392,10 @@ impl Render for ModelsView {
                     None
                 };
                 let choices = choices
-                    .map(|(id, label, body_el)| self.render_choices_expander(&t, id, label, body_el, cx));
+                    .map(|(id, label, body_el)| {
+                        let n = if id == CHOICES_EMBEDDING { note } else { None };
+                        self.render_choices_expander(&t, id, label, n, body_el, cx)
+                    });
                 let chosen = chosen_in(&c.id).zip(self.on_open_setting.clone());
                 let loaded = if c.id == br_contracts::nsfw::FILTER_COMPONENT {
                     let st = self.agent.status();
@@ -1415,7 +1428,15 @@ impl Render for ModelsView {
                                     .flex_1()
                                     .min_w_0()
                                     .gap(px(2.0))
-                                    .child(body_strong(c.title.clone()).text_color(t.text_primary))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .child(body_strong(c.title.clone()).text_color(t.text_primary))
+                                            .when_some(note, |row, n| {
+                                                row.child(caption(n).text_color(t.text_secondary))
+                                            }),
+                                    )
                                     .child(
                                         caption(c.description.clone())
                                             .text_color(t.text_secondary),
@@ -1730,6 +1751,21 @@ pub fn set_button_label(set: &str, bytes: i64, list_loaded: bool) -> String {
         trf("{0} installed", &[&set])
     } else {
         trf("Download {0} ({1})", &[&set, &format_decimal_size(bytes)])
+    }
+}
+
+pub fn update_note(update_pending: bool) -> Option<&'static str> {
+    update_pending.then(|| tr("Update not finished"))
+}
+
+#[cfg(test)]
+mod update_note_tests {
+    use super::update_note;
+
+    #[test]
+    fn update_not_finished_shown_only_when_pending() {
+        assert_eq!(Some("Update not finished"), update_note(true));
+        assert_eq!(None, update_note(false));
     }
 }
 

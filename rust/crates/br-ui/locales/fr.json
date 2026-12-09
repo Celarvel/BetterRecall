@@ -1362,6 +1362,7 @@
  "Up": "Up",
  "Update": "Mettre à jour",
  "Update failed: {0}": "Échec mise à jour : {0}",
+ "Update not finished": "Mise à jour inachevée",
  "Update now": "Mettre à jour",
  "Update older captures": "Mettre à jour les anciennes captures",
  "Updated": "Mis à jour",

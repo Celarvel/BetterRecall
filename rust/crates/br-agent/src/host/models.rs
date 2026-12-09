@@ -90,6 +90,18 @@ pub fn component_meta_in<'a>(models_dir: &Path, id: &'a str) -> (&'a str, &'a st
     (title, desc)
 }
 
+pub fn listed_title<'a>(models_dir: &Path, id: &'a str, state: ComponentState) -> (&'a str, &'a str, bool) {
+    let (disk_title, desc) = component_meta_in(models_dir, id);
+    let (catalog_title, _) = component_meta(id);
+    let embedding = id == br_contracts::embedding_models::COMPONENT_FULL
+        || id == br_contracts::embedding_models::COMPONENT_LITE;
+    if embedding && state == ComponentState::Partial && disk_title != catalog_title {
+        (catalog_title, desc, true)
+    } else {
+        (disk_title, desc, false)
+    }
+}
+
 fn state_str(state: ComponentState) -> &'static str {
     match state {
         ComponentState::Missing => "missing",
@@ -130,11 +142,11 @@ pub fn list_models(
         .components
         .iter()
         .map(|c| {
-            let (title, desc) = component_meta_in(models_dir, &c.id);
             let state = states
                 .get(&c.id)
                 .copied()
                 .unwrap_or(ComponentState::Missing);
+            let (title, desc, update_pending) = listed_title(models_dir, &c.id, state);
             ModelComponent {
                 id: c.id.clone(),
                 title: title.to_string(),
@@ -152,6 +164,7 @@ pub fn list_models(
                 } else {
                     state_str(state).to_string()
                 },
+                update_pending,
             }
         })
         .collect();
@@ -693,6 +706,68 @@ mod tests {
             .map(|c| c.id.as_str())
             .collect();
         assert_eq!(vec!["silero-vad", "whisper-large-v3-turbo"], ids);
+    }
+
+    fn embedding_catalog(manifest: &[u8]) -> Catalog {
+        use sha2::Digest as _;
+        let sha: String = sha2::Sha256::digest(manifest).iter().map(|b| format!("{b:02x}")).collect();
+        let mut cat = test_catalog(false);
+        cat.components = vec![Component {
+            id: br_contracts::embedding_models::COMPONENT_FULL.to_string(),
+            sets: vec!["full".to_string()],
+            bytes: manifest.len() as u64 + 64,
+            files: vec![
+                br_fetch::CatalogFile {
+                    path: "manifest.json".to_string(),
+                    size: manifest.len() as u64,
+                    sha256: sha,
+                    backend: None,
+                },
+                br_fetch::CatalogFile {
+                    path: "model.onnx".to_string(),
+                    size: 64,
+                    sha256: "d".repeat(64),
+                    backend: None,
+                },
+            ],
+        }];
+        cat
+    }
+
+    #[test]
+    fn partial_embedding_update_shows_new_name() {
+        let base = std::env::var_os("BR_TEST_TMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("models-update-pending-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let comp_dir = base.join(br_contracts::embedding_models::COMPONENT_FULL);
+        std::fs::create_dir_all(&comp_dir).unwrap();
+        let old = br#"{"id":"google/embeddinggemma-2"}"#;
+        std::fs::write(comp_dir.join("manifest.json"), old).unwrap();
+        std::fs::write(comp_dir.join("model.onnx.part"), [0u8; 10]).unwrap();
+        let none = ModelFileList::default();
+
+        let new = br#"{"id":"celarvel/betterrecall-embedding-1.0"}"#;
+        let list = list_models(&base, &embedding_catalog(new), false, &none);
+        let c = &list.components[0];
+        assert_eq!("partial", c.state);
+        assert_eq!("BetterRecall Embedding 1.0", c.title);
+        assert!(c.update_pending);
+
+        let list = list_models(&base, &embedding_catalog(old), false, &none);
+        let c = &list.components[0];
+        assert_eq!("complete", c.state);
+        assert_eq!("EmbeddingGemma 2", c.title);
+        assert!(!c.update_pending);
+
+        std::fs::remove_file(comp_dir.join("manifest.json")).unwrap();
+        let list = list_models(&base, &embedding_catalog(new), false, &none);
+        let c = &list.components[0];
+        assert_eq!("partial", c.state);
+        assert_eq!("BetterRecall Embedding 1.0", c.title);
+        assert!(!c.update_pending);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn test_catalog(ocr_in_lite: bool) -> Catalog {
