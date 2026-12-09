@@ -1930,8 +1930,12 @@ fn stale_ocr_count_batch_and_mark_ocr_rev() {
     let c4 = screen(t0 + ChronoDuration::seconds(30), "app4.exe", "Title 4", false);
     let id4 = t.store().add_screen_capture(&c4).expect("c4");
 
+    let mut c5 = screen(t0 + ChronoDuration::seconds(40), "app5.exe", "Title 5", true);
+    c5.ocr_rev = Some(br_contracts::ocr_models::UNREAD_OCR_REV.to_string());
+    let id5 = t.store().add_screen_capture(&c5).expect("c5");
+
     let _ = t.store().take_pending_embeddings(10).expect("take");
-    for (i, id) in [&id1, &id2, &id3, &id4].iter().enumerate() {
+    for (i, id) in [&id1, &id2, &id3, &id4, &id5].iter().enumerate() {
         t.store()
             .set_embedding(id, &vec_seeded(i as i32 + 1), &vec_info())
             .expect("embed");

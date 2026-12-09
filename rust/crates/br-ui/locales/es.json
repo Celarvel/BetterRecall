@@ -12,6 +12,8 @@
  "0.8 is the tested setting. Lower blocks more.": "0,8 es el ajuste probado. Un valor menor bloquea más.",
  "1 day": "1 día",
  "1 hour": "1 hora",
+ "1 older capture can be read again with the new text model.": "1 captura antigua se puede volver a leer con el nuevo modelo de texto.",
+ "1 older capture can be updated for search.": "1 captura antigua se puede actualizar para la búsqueda.",
  "1 result": "1 resultado",
  "1 screen was not saved because text could not be checked in time": "1 pantalla no se guardó porque no se pudo comprobar su texto a tiempo",
  "1 unsaved change": "1 cambio sin guardar",

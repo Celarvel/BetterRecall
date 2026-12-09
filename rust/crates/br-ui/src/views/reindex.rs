@@ -32,15 +32,17 @@ pub fn reindex_prompt_visible(status: Option<&ReindexStatus>, dismissed: bool) -
 pub fn reindex_prompt_message(rx: &ReindexStatus) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(3);
     if rx.offer_ocr > 0 {
-        parts.push(trf(
+        parts.push(trn(
+            rx.offer_ocr,
+            "1 older capture can be read again with the new text model.",
             "{0} older captures can be read again with the new text model.",
-            &[&format_int_commas(rx.offer_ocr)],
         ));
     }
     if rx.offer_embed > 0 {
-        parts.push(trf(
+        parts.push(trn(
+            rx.offer_embed,
+            "1 older capture can be updated for search.",
             "{0} older captures can be updated for search.",
-            &[&format_int_commas(rx.offer_embed)],
         ));
     }
     parts.push(tr("It runs in the background and waits while the PC is busy or on battery.").to_string());

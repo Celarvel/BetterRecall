@@ -818,8 +818,11 @@ impl EncryptedStore {
         Ok(r.query_scalar_i64(
             "SELECT count(*) FROM captures
              WHERE kind IN (0, 2) AND state = 1 AND has_keyframe = 1
-               AND (ocr_rev IS NULL OR ocr_rev <> $cur)",
-            &[("$cur", Value::Text(cur))],
+               AND (ocr_rev IS NULL OR (ocr_rev <> $cur AND ocr_rev <> $unread))",
+            &[
+                ("$cur", Value::Text(cur)),
+                ("$unread", Value::Text(br_contracts::ocr_models::UNREAD_OCR_REV)),
+            ],
         )?
         .unwrap_or(0))
     }
@@ -833,11 +836,12 @@ impl EncryptedStore {
         let mut stmt = r.prepare(
             "SELECT rid, id, title, app FROM captures
              WHERE kind IN (0, 2) AND state = 1 AND has_keyframe = 1
-               AND (ocr_rev IS NULL OR ocr_rev <> $cur)
+               AND (ocr_rev IS NULL OR (ocr_rev <> $cur AND ocr_rev <> $unread))
              ORDER BY rid ASC LIMIT $limit",
         )?;
         stmt.bind_all(&[
             ("$cur", Value::Text(cur)),
+            ("$unread", Value::Text(br_contracts::ocr_models::UNREAD_OCR_REV)),
             ("$limit", Value::Int64(limit as i64)),
         ])?;
         let mut out = Vec::new();

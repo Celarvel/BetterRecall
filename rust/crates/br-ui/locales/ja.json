@@ -12,6 +12,8 @@
  "0.8 is the tested setting. Lower blocks more.": "0.8 が検証済みの設定です。低いほど多くブロックします。",
  "1 day": "1 日",
  "1 hour": "1 時間",
+ "1 older capture can be read again with the new text model.": "1 件の古いキャプチャを新しいテキストモデルで読み直せます。",
+ "1 older capture can be updated for search.": "1 件の古いキャプチャを検索用に更新できます。",
  "1 result": "1 件の結果",
  "1 screen was not saved because text could not be checked in time": "テキストを時間内に確認できなかったため、1 画面が保存されませんでした",
  "1 unsaved change": "1 件の未保存の変更",

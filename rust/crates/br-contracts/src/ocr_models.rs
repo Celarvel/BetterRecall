@@ -7,6 +7,8 @@
 pub const FAKE_OCR_ENGINE: &str = "fake";
 pub const FAKE_OCR_REV: &str = "fake";
 
+pub const UNREAD_OCR_REV: &str = "unread";
+
 pub const OCR_MODELS: [&str; 4] = ["auto", "medium", "lite", "original"];
 pub const OCR_PRECISIONS: [&str; 4] = ["auto", "fp32", "fp16", "int8"];
 

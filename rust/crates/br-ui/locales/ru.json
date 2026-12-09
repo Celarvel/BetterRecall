@@ -12,6 +12,8 @@
  "0.8 is the tested setting. Lower blocks more.": "0,8 — проверенное значение. Чем ниже, тем больше блокируется.",
  "1 day": "1 день",
  "1 hour": "1 час",
+ "1 older capture can be read again with the new text model.": "1 старый снимок можно прочитать заново новой текстовой моделью.",
+ "1 older capture can be updated for search.": "1 старый снимок можно обновить для поиска.",
  "1 result": "1 результат",
  "1 screen was not saved because text could not be checked in time": "1 экран не сохранён: текст не удалось проверить вовремя",
  "1 unsaved change": "1 несохранённое изменение",
