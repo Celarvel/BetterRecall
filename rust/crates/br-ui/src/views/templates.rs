@@ -237,10 +237,18 @@ impl ThumbnailCache {
     /// so tiles scrolled far away leave memory (and the GPU atlas once retired images are
     /// flushed). Returns whether anything was dropped.
     pub fn release_thumbs_outside(&mut self, keep: &HashSet<String>) -> bool {
+        self.release_outside("t:", keep)
+    }
+
+    pub fn release_keyframes_outside(&mut self, keep: &HashSet<String>) -> bool {
+        self.release_outside("k:", keep)
+    }
+
+    fn release_outside(&mut self, prefix: &str, keep: &HashSet<String>) -> bool {
         let drop: Vec<String> = self
             .live_entries
             .keys()
-            .filter(|k| k.starts_with("t:") && !keep.contains(*k) && !self.pinned.contains(*k))
+            .filter(|k| k.starts_with(prefix) && !keep.contains(*k) && !self.pinned.contains(*k))
             .cloned()
             .collect();
         if drop.is_empty() {
@@ -995,4 +1003,45 @@ mod tests {
         assert_eq!(cache.live_bytes(), 300);
         assert!(!cache.release_thumbs_outside(&keep));
     }
+
+    fn fetch_keyframe(cache: &mut ThumbnailCache, id: &str, cost: usize) {
+        assert!(cache.claim_keyframe_fetch(id), "{id} should be fetchable");
+        let g = cache.live_generation();
+        cache.finish_live_fetch_bounded(
+            ThumbnailCache::keyframe_key(id),
+            g,
+            Some((tiny_image(), cost)),
+            1 << 30,
+        );
+    }
+
+    #[test]
+    fn release_keyframes_outside_keeps_pinned_and_listed() {
+        let mut cache = ThumbnailCache::default();
+        for id in ["a", "b", "c", "d"] {
+            fetch_keyframe(&mut cache, id, 100);
+        }
+        cache.set_pinned(HashSet::from([ThumbnailCache::keyframe_key("b")]));
+        let keep = HashSet::from([
+            ThumbnailCache::keyframe_key("a"),
+            ThumbnailCache::keyframe_key("c"),
+        ]);
+        assert!(cache.release_keyframes_outside(&keep));
+        assert!(cache.has_live("k:a") && cache.has_live("k:b") && cache.has_live("k:c"));
+        assert!(!cache.has_live("k:d"));
+        assert_eq!(cache.live_bytes(), 300);
+        assert!(!cache.release_keyframes_outside(&keep));
+    }
+
+    #[test]
+    fn release_keyframes_outside_leaves_thumbs() {
+        let mut cache = ThumbnailCache::default();
+        fetch(&mut cache, "a", 10, 1 << 30);
+        fetch_keyframe(&mut cache, "a", 100);
+        assert!(cache.release_keyframes_outside(&HashSet::new()));
+        assert!(cache.has_live("t:a"));
+        assert!(!cache.has_live("k:a"));
+        assert_eq!(cache.live_bytes(), 10);
+    }
+
 }

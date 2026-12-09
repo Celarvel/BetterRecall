@@ -131,6 +131,7 @@ pub struct MainShell {
     /// Whether a recovery code exists, asked once each time the keylost bar appears.
     recovery_set: Option<bool>,
     player_full_window: bool,
+    timeline_full_window: bool,
     /// B5: a Pause/Resume/Lock/feature call is running off the GPUI thread; its buttons stay disabled.
     agent_call_busy: bool,
     on_show_launcher: ShowLauncherCallback,
@@ -233,8 +234,20 @@ impl MainShell {
         });
 
         let nav_tl = make_nav_cb(cx);
-        let timeline_view =
-            cx.new(|cx| TimelineView::new(agent.clone(), assets_dir.clone(), nav_tl, cx));
+        let weak_for_timeline = cx.entity().downgrade();
+        let timeline_view = cx.new(|cx| {
+            let mut v = TimelineView::new(agent.clone(), assets_dir.clone(), nav_tl, cx);
+            v.set_on_full_window(Rc::new(move |full, _window, cx| {
+                let weak = weak_for_timeline.clone();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.timeline_full_window = full;
+                        cx.notify();
+                    });
+                });
+            }));
+            v
+        });
 
         let nav_chat = make_nav_cb(cx);
         let chat_view =
@@ -494,6 +507,7 @@ impl MainShell {
             recovery_error: None,
             recovery_set: None,
             player_full_window: false,
+            timeline_full_window: false,
             agent_call_busy: false,
             on_show_launcher,
             // N2: the shell's own handlers run inside its update; keep the external hook here.
@@ -570,7 +584,13 @@ impl MainShell {
                 });
                 self.player_full_window = false;
             }
-            Page::Timeline => self.timeline_view.update(cx, |v, cx| v.on_leave(cx)),
+            Page::Timeline => {
+                self.timeline_view.update(cx, |v, cx| {
+                    v.close_viewer(window, cx);
+                    v.on_leave(cx);
+                });
+                self.timeline_full_window = false;
+            }
             Page::Replays => self.replays_view.update(cx, |r, cx| r.on_leave(cx)),
             Page::Chat => self.chat_view.update(cx, |c, cx| c.on_leave(window, cx)),
             Page::Bench => self.bench_view.update(cx, |b, cx| b.on_leave(cx)),
@@ -648,7 +668,11 @@ impl MainShell {
             self.player_full_window = false;
         }
         self.replays_view.update(cx, |r, cx| r.on_lock(window, cx));
-        self.timeline_view.update(cx, |v, cx| v.on_lock(cx));
+        self.timeline_view.update(cx, |v, cx| {
+            v.close_viewer(window, cx);
+            v.on_lock(cx);
+        });
+        self.timeline_full_window = false;
         self.chat_view.update(cx, |c, cx| c.on_lock(window, cx));
         flush_retired_images_later(cx);
     }
@@ -998,7 +1022,11 @@ impl MainShell {
             self.player_full_window = false;
         } else if prev == Page::Timeline && page != Page::Timeline {
             // WinUI TimelinePage.Unloaded: the day's items and the detail leave memory.
-            self.timeline_view.update(cx, |v, cx| v.on_leave(cx));
+            self.timeline_view.update(cx, |v, cx| {
+                v.close_viewer(window, cx);
+                v.on_leave(cx);
+            });
+            self.timeline_full_window = false;
         } else if prev == Page::Replays && page != Page::Replays {
             self.replays_view.update(cx, |r, cx| r.on_leave(cx));
         } else if prev == Page::Chat && page != Page::Chat {
@@ -1280,7 +1308,9 @@ impl Render for MainShell {
             };
         }
 
-        let full_window = self.active_page == Page::Player && self.player_full_window;
+        let full_window = (self.active_page == Page::Player && self.player_full_window)
+            || (self.active_page == Page::Timeline && self.timeline_full_window);
+
         let pane_visible =
             !self.show_intro_wizard && self.active_page != Page::Consent && !full_window;
         let show_status_bar = !self.show_intro_wizard

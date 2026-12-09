@@ -37,5 +37,6 @@ pub mod timeline;
 pub mod timeline_filter;
 pub mod tip;
 pub mod unlock;
+pub mod viewer;
 pub mod os_integrity_page;
 pub mod update_page;
