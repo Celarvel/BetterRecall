@@ -741,6 +741,7 @@ impl IInferenceBackend for OpenVinoBackend {
                 core: self.core.clone(),
                 compiled: compiled_ptr,
                 request: req_ptr,
+                blob: None,
             }),
         }))
     }
@@ -770,7 +771,6 @@ impl OpenVinoBackend {
                 &mut compiled_ptr,
             )
         };
-        drop(mapped);
         api.check(st, "import model")?;
 
         let compiled_guard = CompiledModelGuard {
@@ -800,6 +800,7 @@ impl OpenVinoBackend {
                 core: self.core.clone(),
                 compiled,
                 request: req_ptr,
+                blob: Some(mapped),
             }),
         }))
     }
@@ -964,6 +965,7 @@ struct OvSessionState {
     request: *mut c_void,
     compiled: *mut c_void,
     core: Arc<OvCore>,
+    blob: Option<MappedBlob>,
 }
 
 unsafe impl Send for OvSessionState {}

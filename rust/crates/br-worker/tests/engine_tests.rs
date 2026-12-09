@@ -753,7 +753,6 @@ fn table_layout_agrees_across_runtimes_and_npu() {
 }
 
 #[test]
-#[ignore = "OpenVINO CPU plugin crashes in infer-request teardown after other engine tests in one process; run alone with --ignored"]
 fn openvino_auto_benchmark_uses_the_npu_when_present() {
     let ov = Arc::new(OpenVinoBackend::try_create().expect("OpenVINO available"));
     // Persist the home under BR_TEST_TMP so compiled NPU blobs are reused across runs;
