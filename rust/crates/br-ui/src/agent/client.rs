@@ -895,10 +895,14 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         })
     }
 
-    pub fn bench_last(&self, ct: &CancelToken) -> Result<ui::BenchReport, AgentError> {
-        self.client.send("bench last", ct).into_typed(|d| {
+    pub fn bench_last(&self, ct: &CancelToken) -> Result<Option<ui::BenchReport>, AgentError> {
+        let raw = self.client.send("bench last", ct);
+        if raw.kind == AgentErrorKind::Server && raw.error.as_deref() == Some(AgentErrors::NOT_FOUND) {
+            return Ok(None);
+        }
+        raw.into_typed(|d| {
             let rep: c::BenchReport = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_bench_report(rep))
+            Ok(Some(convert::to_ui_bench_report(rep)))
         })
     }
 

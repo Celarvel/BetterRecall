@@ -1414,17 +1414,7 @@ impl AgentApi for PipeAgent {
     }
 
     fn bench_last(&self) -> Result<Option<ui::BenchReport>, AgentError> {
-        let ct = self.ct();
-        match WireAgentApi::new(&*self.main_client).bench_last(&ct) {
-            Ok(rep) => Ok(Some(rep)),
-            Err(e)
-                if e.kind == AgentErrorKind::Server
-                    && e.message == "That item no longer exists." =>
-            {
-                Ok(None)
-            }
-            Err(e) => Err(e),
-        }
+        WireAgentApi::new(&*self.main_client).bench_last(&self.ct())
     }
 
     fn bench_run(&self) -> Result<ui::BenchReport, AgentError> {

@@ -16,6 +16,8 @@ use br_contracts::{ChatEvent, ModelsProgress, UpdateProgress};
 use br_core::CancelToken;
 use chrono::{DateTime, Utc};
 
+use crate::i18n::{tr, trf};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentErrorKind {
     None,
@@ -92,15 +94,15 @@ impl AgentErrors {
 
 pub fn friendly_error_text(kind: AgentErrorKind, error: Option<&str>) -> String {
     match kind {
-        AgentErrorKind::NotRunning => "BetterRecall is not running".to_string(),
-        AgentErrorKind::NotTrusted => "BetterRecall is not trusted".to_string(),
-        AgentErrorKind::Locked => "The store is locked.".to_string(),
+        AgentErrorKind::NotRunning => tr("BetterRecall is not running").to_string(),
+        AgentErrorKind::NotTrusted => tr("BetterRecall is not trusted").to_string(),
+        AgentErrorKind::Locked => tr("The store is locked.").to_string(),
         AgentErrorKind::NotOpen => {
-            "Your history cannot be shown because the store is not open. The banner says why."
+            tr("Your history cannot be shown because the store is not open. The banner says why.")
                 .to_string()
         }
         AgentErrorKind::Protocol => {
-            "The agent sent a response this version cannot read.".to_string()
+            tr("The agent sent a response this version cannot read.").to_string()
         }
         AgentErrorKind::None | AgentErrorKind::Server => friendly_server_error(error),
     }
@@ -142,80 +144,80 @@ pub const PURGE_CONFIRM_ROUNDS: u8 = 3;
 
 pub fn friendly_server_error(error: Option<&str>) -> String {
     match error {
-        Some(AgentErrors::NOT_FOUND) => "That item no longer exists.".to_string(),
+        Some(AgentErrors::NOT_FOUND) => tr("That item no longer exists.").to_string(),
         Some(AgentErrors::AUDIO_MODELS) => {
-            "Audio transcription needs the speech models. Download them in Settings > Inference & Performance > Models."
+            tr("Audio transcription needs the speech models. Download them in Settings > Inference & Performance > Models.")
                 .to_string()
         }
-        Some(AgentErrors::UNLOCK_CANCELLED) => "Unlock was cancelled.".to_string(),
-        Some(AgentErrors::WRONG_PASSPHRASE) => "That passphrase is not correct.".to_string(),
-        Some(AgentErrors::UNLOCK_REQUIRED) => "Unlock again to confirm, then retry.".to_string(),
+        Some(AgentErrors::UNLOCK_CANCELLED) => tr("Unlock was cancelled.").to_string(),
+        Some(AgentErrors::WRONG_PASSPHRASE) => tr("That passphrase is not correct.").to_string(),
+        Some(AgentErrors::UNLOCK_REQUIRED) => tr("Unlock again to confirm, then retry.").to_string(),
         Some(AgentErrors::INVALID_TOKEN) => {
-            "The confirmation expired. Start again.".to_string()
+            tr("The confirmation expired. Start again.").to_string()
         }
-        Some(AgentErrors::WRONG_PASSWORD) => "That password is not correct.".to_string(),
+        Some(AgentErrors::WRONG_PASSWORD) => tr("That password is not correct.").to_string(),
         Some(AgentErrors::NO_PASSWORD) => {
-            "No unlock password is set. Set one in Settings > Privacy & Security > Security first.".to_string()
+            tr("No unlock password is set. Set one in Settings > Privacy & Security > Security first.").to_string()
         }
         Some(AgentErrors::HELLO_MISSING) => {
-            "Windows Hello is not available on this PC. Enter your unlock password instead."
+            tr("Windows Hello is not available on this PC. Enter your unlock password instead.")
                 .to_string()
         }
         Some(AgentErrors::SETTINGS_UNREADABLE) => {
-            "Settings cannot be saved because settings.json could not be read. Reset the settings from the banner at the top of the window, or fix the file and restart BetterRecall."
+            tr("Settings cannot be saved because settings.json could not be read. Reset the settings from the banner at the top of the window, or fix the file and restart BetterRecall.")
                 .to_string()
         }
         Some(AgentErrors::PURGED_DURING) => {
-            "Your history was purged while this ran, so nothing was saved or written.".to_string()
+            tr("Your history was purged while this ran, so nothing was saved or written.").to_string()
         }
         Some(AgentErrors::PASSWORD_RULE) => {
-            "The password must be 6 to 256 characters.".to_string()
+            tr("The password must be 6 to 256 characters.").to_string()
         }
         Some(AgentErrors::PASSWORD_IN_USE) => {
-            "The password is in use. Switch the unlock method to Windows Hello before removing it."
+            tr("The password is in use. Switch the unlock method to Windows Hello before removing it.")
                 .to_string()
         }
         Some(AgentErrors::PASSPHRASE_RULE) => {
-            "A new passphrase must be 8 to 1024 characters.".to_string()
+            tr("A new passphrase must be 8 to 1024 characters.").to_string()
         }
         Some(AgentErrors::PASSPHRASE_FIRST) => {
-            "Set the passphrase first: with Windows Hello unlock, unlock with a new passphrase, then switch to Password."
+            tr("Set the passphrase first: with Windows Hello unlock, unlock with a new passphrase, then switch to Password.")
                 .to_string()
         }
         Some(AgentErrors::PASSPHRASE_NEEDED) => {
-            "Enter your data-key passphrase to change key protection.".to_string()
+            tr("Enter your data-key passphrase to change key protection.").to_string()
         }
         Some(AgentErrors::PASSPHRASE_NEEDS_HELLO) => {
-            "Passphrase key protection with Windows Hello unlock requires Windows Hello on this PC."
+            tr("Passphrase key protection with Windows Hello unlock requires Windows Hello on this PC.")
                 .to_string()
         }
         Some(AgentErrors::AI_OFF) => {
-            "Cloud describe is off. Turn it on in Settings > Inference & Performance > Cloud describe.".to_string()
+            tr("Cloud describe is off. Turn it on in Settings > Inference & Performance > Cloud describe.").to_string()
         }
         Some(AgentErrors::NO_API_KEY) => {
-            "No API key is set for this provider. Add one in Settings > Inference & Performance > Cloud describe."
+            tr("No API key is set for this provider. Add one in Settings > Inference & Performance > Cloud describe.")
                 .to_string()
         }
         Some(AgentErrors::API_KEY_RULE) => {
-            "That API key is not valid: no spaces, at most 4096 characters.".to_string()
+            tr("That API key is not valid: no spaces, at most 4096 characters.").to_string()
         }
-        Some(AgentErrors::NO_IMAGE) => "This capture has no image to describe.".to_string(),
+        Some(AgentErrors::NO_IMAGE) => tr("This capture has no image to describe.").to_string(),
         Some(AgentErrors::PROVIDER_UNREACHABLE) => {
-            "The provider could not be reached. Check the endpoint and your connection.".to_string()
+            tr("The provider could not be reached. Check the endpoint and your connection.").to_string()
         }
         Some(AgentErrors::PROVIDER_TIMEOUT) => {
-            "The provider did not answer in time.".to_string()
+            tr("The provider did not answer in time.").to_string()
         }
         _ if AgentErrors::retry_after(error).is_some() => {
             let wait = AgentErrors::retry_after(error).unwrap_or(1);
-            format!("Too many wrong tries. Try again in {wait} s.")
+            trf("Too many wrong tries. Try again in {0} s.", &[&wait])
         }
         Some(AgentErrors::INTERNAL) | None => {
-            "Something went wrong in the agent.".to_string()
+            tr("Something went wrong in the agent.").to_string()
         }
         _ if AgentErrors::invalid_key(error).is_some() => {
             let key = AgentErrors::invalid_key(error).unwrap_or_default();
-            format!("Invalid value for {key}.")
+            trf("Invalid value for {0}.", &[&key])
         }
         Some(raw) => raw.to_string(),
     }

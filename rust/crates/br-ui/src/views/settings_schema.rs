@@ -2382,12 +2382,15 @@ pub fn copy_setting(from: &Settings, to: &mut Settings, d: &SettingDescriptor) {
 }
 
 pub fn agent_invalid_key(message: &str) -> Option<&str> {
-    if let Some(rest) = message.strip_prefix("Invalid value for ")
-        && let Some(key) = rest.strip_suffix('.')
-        && !key.is_empty()
-        && !key.contains(' ')
-    {
-        return Some(key);
+    for template in [tr("Invalid value for {0}."), "Invalid value for {0}."] {
+        if let Some((head, tail)) = template.split_once("{0}")
+            && let Some(rest) = message.strip_prefix(head)
+            && let Some(key) = rest.strip_suffix(tail)
+            && !key.is_empty()
+            && !key.contains(' ')
+        {
+            return Some(key);
+        }
     }
     crate::mock::AgentErrors::invalid_key(Some(message))
 }

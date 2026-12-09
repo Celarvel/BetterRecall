@@ -154,8 +154,9 @@ def extract():
                 continue
             p = os.path.join(root, f)
             rel = os.path.relpath(p, SRC)
-            if rel in SKIP_FILES or f == "tests.rs" or f.endswith("_tests.rs") or f == "i18n.rs":
+            if f == "tests.rs" or f.endswith("_tests.rs") or f == "i18n.rs":
                 continue
+            only_tr = rel in SKIP_FILES
             text = open(p, encoding="utf-8").read().replace("\r\n", "\n")
             text = strip_test_mods(text)
             lines = text.split("\n")
@@ -164,6 +165,8 @@ def extract():
                 ctx = lines[ln - 1].strip()[:200]
                 if re.search(r"\b(tr|trf)\(\s*$", before) or re.search(r"\btrn\([^()]*,\s*$", before):
                     add(val, ref, ctx)
+                    continue
+                if only_tr:
                     continue
                 call = re.search(r"([a-z_]+)!\(\s*$", before)
                 if call and call.group(1) in SKIP_CALLS:

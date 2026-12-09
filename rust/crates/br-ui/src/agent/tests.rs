@@ -315,3 +315,15 @@ fn every_no_unlock_method_answer_opens_the_delete_everything_fallback() {
     }
     assert!(!AgentErrors::is_no_unlock_method(None));
 }
+
+#[test]
+fn missing_bench_report_is_none_from_the_wire_error_not_the_shown_text() {
+    let server = FakeLineServer::new(|_| Some(Envelope::error("Not found.")));
+    let c = server.client();
+    assert!(WireAgentApi::new(&c).bench_last(&none()).unwrap().is_none());
+    assert_eq!(server.received(), ["bench last"]);
+    let other = FakeLineServer::new(|_| Some(Envelope::error("Internal error.")));
+    let c = other.client();
+    let e = WireAgentApi::new(&c).bench_last(&none()).unwrap_err();
+    assert_eq!(e.kind, AgentErrorKind::Server);
+}
