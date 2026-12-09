@@ -36,15 +36,14 @@ SOURCES = {
         "licence": "MIT", "approx_mb": 1620,
         "allow": ["*.json", "*.txt", "model.safetensors"],
     },
-    # TODO(user): replace "main" with pinned commit SHAs once verified for whisper-small and whisper-base.
     "whisper-small": {
-        "repo": "openai/whisper-small", "revision": "main",
-        "licence": "MIT", "approx_mb": 500,
+        "repo": "openai/whisper-small", "revision": "973afd24965f72e36ca33b3055d56a652f456b4d",
+        "licence": "Apache-2.0", "approx_mb": 500,
         "allow": ["*.json", "*.txt", "model.safetensors"],
     },
     "whisper-base": {
-        "repo": "openai/whisper-base", "revision": "main",
-        "licence": "MIT", "approx_mb": 150,
+        "repo": "openai/whisper-base", "revision": "e37978b90ca9030d5170a5c07aadb050351a65bb",
+        "licence": "Apache-2.0", "approx_mb": 150,
         "allow": ["*.json", "*.txt", "model.safetensors"],
     },
     "nsfw-classifier": {
