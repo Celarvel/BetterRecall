@@ -471,13 +471,19 @@ impl WorkerSupervisor {
     }
 
     pub fn is_running(&self) -> bool {
+        self.connection().is_some()
+    }
+
+    /// Current live worker connection, if running and not closed.
+    pub fn connection(&self) -> Option<Arc<WorkerConnection>> {
         self.inner
             .start_gate
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .conn
             .as_ref()
-            .is_some_and(|c| !c.is_closed())
+            .filter(|c| !c.is_closed())
+            .cloned()
     }
 
     pub fn pid(&self) -> u32 {

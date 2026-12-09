@@ -931,6 +931,9 @@ impl CaptureService {
             sample_interval,
         );
         if kf_paused {
+            if let Some(ref p) = self.pipeline {
+                p.clear_hold("paused");
+            }
             if sample_due {
                 {
                     let mut ts = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());

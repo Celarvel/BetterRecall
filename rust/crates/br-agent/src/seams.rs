@@ -26,6 +26,8 @@ pub trait CaptureSubsystem: Send + Sync {
 /// Trait surface for `KeyframePipeline`.
 pub trait KeyframeSubsystem: Send + Sync {
     fn mark_all_unchecked(&self);
+    fn clear_hold(&self, why: &str);
+    fn ocr_not_installed(&self) -> bool;
     fn ocr_failing(&self) -> bool;
     fn entities_missing(&self) -> bool;
     fn budget_status(&self) -> Option<String>;

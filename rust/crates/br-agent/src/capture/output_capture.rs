@@ -3,6 +3,7 @@
 
 //! Per-output DXGI Desktop Duplication thread (`Capture\OutputCapture.cs`).
 
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -21,6 +22,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
     IDXGIOutput5, IDXGIOutputDuplication,
 };
+use windows::Win32::System::Memory::{VirtualLock, VirtualUnlock};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
@@ -71,6 +73,8 @@ pub struct KeyframeGrab {
     pub grab_ticks: i64,
     /// Optional live counter for tests that verify grabs are zeroed and freed promptly.
     live_counter: Option<Arc<AtomicI64>>,
+    /// 0.4.6 P1 (P-Q2): pixels pinned in RAM via `VirtualLock` while held for OCR retry.
+    locked: bool,
 }
 
 impl KeyframeGrab {
@@ -90,6 +94,7 @@ impl KeyframeGrab {
             pixels: vec![0u8; (stride as usize) * (h as usize)],
             grab_ticks: stamp,
             live_counter: None,
+            locked: false,
         }
     }
 
@@ -97,6 +102,24 @@ impl KeyframeGrab {
         counter.fetch_add(1, Ordering::AcqRel);
         self.live_counter = Some(counter);
         self
+    }
+
+    /// 0.4.6 P1 (P-Q2): pins the pixel buffer in RAM so held unredacted frames are not paged.
+    pub fn lock_pixels(&mut self) -> bool {
+        if self.locked || self.pixels.is_empty() {
+            return self.locked;
+        }
+        let ok = unsafe {
+            VirtualLock(
+                self.pixels.as_ptr().cast::<c_void>(),
+                self.pixels.len(),
+            )
+        }
+        .is_ok();
+        if ok {
+            self.locked = true;
+        }
+        ok
     }
 
     pub fn pixels(&self) -> &[u8] {
@@ -110,7 +133,14 @@ impl KeyframeGrab {
 
 impl Drop for KeyframeGrab {
     fn drop(&mut self) {
+        let ptr = self.pixels.as_ptr();
+        let len = self.pixels.len();
         self.pixels.zeroize();
+        if self.locked && len > 0 {
+            unsafe {
+                let _ = VirtualUnlock(ptr.cast::<c_void>(), len);
+            }
+        }
         if let Some(ref c) = self.live_counter {
             c.fetch_sub(1, Ordering::AcqRel);
         }

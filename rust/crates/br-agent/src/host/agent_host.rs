@@ -4348,6 +4348,8 @@ impl AgentControl for AgentHost {
             },
             reindex: self.reindex().and_then(|r| r.status()),
             gpu_yield: self.gpu_yield.status(&s),
+            ocr_not_installed: s.ocr.enabled
+                && self.keyframes().is_some_and(|k| k.ocr_not_installed()),
         }
     }
 
@@ -4748,6 +4750,9 @@ impl AgentControl for AgentHost {
         self.gate.lock_by_user();
         self.thumbs.clear_cache();
         self.sampler.clear();
+        if let Some(k) = self.keyframes() {
+            k.clear_hold("lock");
+        }
         self.raise_status(true);
     }
 

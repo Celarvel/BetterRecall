@@ -455,6 +455,9 @@ pub struct AgentStatus {
     /// 0.4.5: BetterRecall is giving the GPU to these programs (`governance.gpuYield`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_yield: Option<crate::gpu_yield::GpuYieldStatus>,
+    /// 0.4.6 P1: OCR is enabled, and the worker reported that the OCR model is not installed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ocr_not_installed: bool,
 }
 
 /// Stream event (`subscribe` and `subscribe captures`): captures left the store.

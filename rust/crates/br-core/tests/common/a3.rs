@@ -379,6 +379,7 @@ impl FakeAgent {
                 developer_mode_used: false,
                 reindex: None,
                 gpu_yield: None,
+                ocr_not_installed: false,
             }),
             replays: Mutex::new(Vec::new()),
             full_report: Mutex::new(None),

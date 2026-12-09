@@ -2006,11 +2006,14 @@ fn ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept() {
         Some(Duration::from_millis(200)),
     );
     pipe.post(white_grab(0, 64, 32, None, 1, None));
-    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
-    assert_eq!(Duration::from_millis(400), pipe.ocr_wait());
+    assert!(until(
+        || pipe.ocr_wait() == Duration::from_millis(400) && pipe.hold_recovered() == 1,
+        Duration::from_secs(5)
+    ));
+    assert_eq!(0, pipe.redact_dropped());
     pipe.post(white_grab(0, 64, 32, None, 2, Some(200)));
-    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
-    assert_eq!(1, pipe.ocr_read());
+    assert!(until(|| pipe.kept() == 2, Duration::from_secs(5)));
+    assert_eq!(2, pipe.ocr_read());
     assert!(pipe.ocr_wait() >= Duration::from_millis(500));
     pipe.stop();
 }
@@ -4010,4 +4013,308 @@ fn sample_lane_promotes_screen_unchecked_over_30_s() {
         WorkerLane::Keyframe,
         sample_lane(Some(now - UNCHECKED_PROMOTE_MS - 1), now)
     );
+}
+
+// ---------------- 0.4.6 P1: RAM hold for timed-out keyframes ----------------
+
+#[test]
+fn timed_out_keyframe_is_held_and_stored_after_a_later_read() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_cb = calls.clone();
+    let reader = SwitchReader::with_answer(move || {
+        if calls_cb.fetch_add(1, Ordering::AcqRel) == 0 {
+            Err(WorkerError::Cancelled)
+        } else {
+            Ok(OcrResult {
+                lines: vec![ocr_line("hello world", 5, 5, 16, None)],
+                engine: "onnx".to_string(),
+                ms: 4.0,
+                entities_missing: false,
+            })
+        }
+    });
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let mut g = white_grab(0, 64, 32, None, 1, None);
+    let orig_ts = Utc::now() - ChronoDuration::seconds(42);
+    g.request.ts = orig_ts;
+    pipe.post(g);
+
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    assert_eq!(0, pipe.redact_dropped());
+    assert_eq!(1, pipe.hold_recovered());
+    assert_eq!(0, pipe.held_count());
+    let guard = store.inner.lock().unwrap();
+    let cap = guard.screens.values().next().unwrap();
+    assert_eq!(orig_ts, cap.ts);
+    assert!(cap.text.as_deref().unwrap_or("").contains("hello world"));
+    drop(guard);
+    pipe.stop();
+}
+
+#[test]
+fn held_keyframe_is_never_stored_without_a_read() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let now = Arc::new(AtomicI64::new(10_000));
+    let now_cb = now.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_clock_for_test(Arc::new(move || now_cb.load(Ordering::Acquire)));
+    pipe.set_hold_limits_for_test(3, 1_000);
+
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+    now.fetch_add(1_000, Ordering::AcqRel);
+    assert!(until(|| pipe.hold_dropped_age() == 1, Duration::from_secs(5)));
+    assert_eq!(1, pipe.redact_dropped());
+    assert_eq!(0, pipe.held_count());
+    assert!(store.inner.lock().unwrap().screens.is_empty());
+    pipe.stop();
+}
+
+#[test]
+fn hold_is_bounded_per_monitor() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let dropped = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let dropped_cb = dropped.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_ocr_dropped(Some(Arc::new(move |m| {
+        dropped_cb.lock().unwrap().push(m);
+    })));
+
+    let total = KeyframePipeline::HOLD_PER_MONITOR + 1;
+    for i in 0..total {
+        pipe.post(white_grab(0, 64, 32, None, i as u64, Some((i * 10) as u8)));
+        assert!(until(
+            || reader.calls.load(Ordering::Acquire) == i + 1,
+            Duration::from_secs(5)
+        ));
+    }
+    assert!(until(
+        || pipe.hold_dropped_full() == 1,
+        Duration::from_secs(5)
+    ));
+    assert_eq!(KeyframePipeline::HOLD_PER_MONITOR, pipe.held_count());
+    assert_eq!(1, pipe.redact_dropped());
+    assert_eq!(vec![0], *dropped.lock().unwrap());
+    pipe.stop();
+}
+
+#[test]
+fn flush_clears_hold_and_zeroes_pixels() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let live = Arc::new(AtomicI64::new(0));
+    let g = white_grab(0, 64, 32, None, 1, None).with_live_counter(live.clone());
+    pipe.post(g);
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+    assert_eq!(1, live.load(Ordering::Acquire));
+
+    pipe.flush();
+    assert_eq!(0, pipe.held_count());
+    assert_eq!(1, pipe.hold_cleared());
+    assert_eq!(0, pipe.redact_dropped());
+    assert_eq!(0, live.load(Ordering::Acquire));
+    pipe.stop();
+}
+
+#[test]
+fn pause_clears_hold() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+
+    pipe.clear_hold("paused");
+    assert_eq!(0, pipe.held_count());
+    assert_eq!(1, pipe.hold_cleared());
+    assert_eq!(0, pipe.redact_dropped());
+    pipe.stop();
+}
+
+#[test]
+fn samples_are_not_held() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let mut g = white_grab(0, 64, 32, None, 1, None);
+    g.request.keyframe = false;
+    g.request.replay_sample = true;
+    pipe.post(g);
+
+    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
+    assert_eq!(0, pipe.held_count());
+    assert_eq!(0, pipe.held_total());
+    pipe.stop();
+}
+
+#[test]
+fn retry_waits_for_worker_free() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+    thread::sleep(Duration::from_millis(80));
+    assert_eq!(1, reader.calls.load(Ordering::Acquire));
+
+    reader.set_answer(|| {
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "onnx".to_string(),
+            ms: 2.0,
+            entities_missing: false,
+        })
+    });
+    reader.set_worker_free(true);
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    assert_eq!(1, pipe.hold_recovered());
+    assert_eq!(2, reader.calls.load(Ordering::Acquire));
+    pipe.stop();
+}
+
+#[test]
+fn no_text_redaction_stores_without_text_unchanged() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    s.privacy.redact_passwords = false;
+    s.privacy.redact_cards = false;
+    s.privacy.redact_ids = false;
+    s.privacy.redact_birth_dates = false;
+    s.privacy.redact_emails = false;
+    s.privacy.redact_phones = false;
+    s.privacy.redact_names = false;
+    s.privacy.redact_addresses = false;
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    assert_eq!(1, pipe.ocr_failed());
+    assert_eq!(0, pipe.held_total());
+    assert!(store.inner.lock().unwrap().screens.values().next().unwrap().text.is_none());
+    pipe.stop();
+}
+
+#[test]
+fn permanent_missing_ocr_sets_ocr_not_installed() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| {
+        Err(WorkerError::Reply("Model not installed: ocr.".to_string()))
+    });
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    assert!(!pipe.ocr_not_installed());
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.ocr_unavailable() == 1, Duration::from_secs(5)));
+    assert!(pipe.ocr_not_installed());
+
+    reader.set_answer(|| {
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "onnx".to_string(),
+            ms: 1.0,
+            entities_missing: false,
+        })
+    });
+    pipe.post(white_grab(0, 64, 32, None, 2, Some(10)));
+    assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
+    assert!(!pipe.ocr_not_installed());
+    pipe.stop();
 }

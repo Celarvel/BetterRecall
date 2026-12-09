@@ -296,6 +296,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 developer_mode_used: false,
                 reindex: None,
                 gpu_yield: None,
+                ocr_not_installed: false,
             }),
         ),
         (
