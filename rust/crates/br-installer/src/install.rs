@@ -592,6 +592,12 @@ where
         }
         shortcut::create_shortcut(ctx)?;
 
+        let sel_cat = model_plan
+            .as_ref()
+            .map(|(cat, _)| cat)
+            .or(opts.catalog.as_ref());
+        write_model_selection(&ctx.home, edition == Edition::Lite, sel_cat);
+
         restart_on_exit.armed = false;
         if ctx.start_after {
             start_agent(ctx)?;
@@ -600,12 +606,6 @@ where
             false
         }
     };
-
-    let sel_cat = model_plan
-        .as_ref()
-        .map(|(cat, _)| cat)
-        .or(opts.catalog.as_ref());
-    write_model_selection(&ctx.home, edition == Edition::Lite, sel_cat);
 
     let models = if let Some((ref cat, set)) = model_plan {
         progress.step(Step::DownloadingModels);
