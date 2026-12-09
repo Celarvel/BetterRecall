@@ -5099,9 +5099,9 @@ fn dml_device(adapter_setting: &str, what: &str) -> Option<DeviceInfo> {
     let picked = pick
         .as_ref()
         .map(|p| format!("{} {}", p.index, p.description))
-        .unwrap_or_else(|| "none".to_string());
+        .unwrap_or_else(|| "no DirectML adapter, other devices are tried".to_string());
     Log::info(&format!(
-        "{what}: DXGI adapters [{}], setting '{adapter_setting}' -> {picked}",
+        "{what}: DXGI adapters [{}], DirectML setting '{adapter_setting}' -> {picked}",
         desc.join("; ")
     ));
     pick.map(|p| {
