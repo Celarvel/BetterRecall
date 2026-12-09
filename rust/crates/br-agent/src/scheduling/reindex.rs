@@ -985,6 +985,15 @@ impl ReindexRunner {
                         (self.inner.on_progress)();
                         return Self::TRANSIENT_BACKOFF;
                     }
+                    if red.entities() && res.entities_missing {
+                        AgentLog::debug("reindex ocr read without the NER detector; backing off");
+                        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.state = Some("waiting");
+                        st.rate.pause();
+                        drop(st);
+                        (self.inner.on_progress)();
+                        return Self::TRANSIENT_BACKOFF;
+                    }
                     let redacted = Redactor::apply(&res.lines, &[], red, &row.title);
                     if let Err(e) =
                         store.replace_capture_text(row.rid, &redacted.text, cur, requeue_embedding)

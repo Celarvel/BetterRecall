@@ -516,6 +516,91 @@ fn reindex_ocr_backs_off_on_windows_ocr_stand_in() {
 }
 
 #[test]
+fn reindex_ocr_backs_off_when_ner_detector_missing_and_names_wanted() {
+    struct NoNerReader;
+    impl KeyframeReader for NoNerReader {
+        fn read(
+            &self,
+            _bgra: &[u8],
+            _width: i32,
+            _height: i32,
+            _stride: i32,
+            _entities: bool,
+            _ct: &CancelToken,
+        ) -> Result<OcrResult, WorkerError> {
+            Ok(OcrResult {
+                lines: vec![OcrLine {
+                    text: "Jane Doe 12 Main Street".into(),
+                    x: 0,
+                    y: 0,
+                    w: 100,
+                    h: 20,
+                    confidence: 0.9,
+                    cuts: Vec::new(),
+                    entities: None,
+                }],
+                engine: "onnx".to_string(),
+                ms: 3.0,
+                entities_missing: true,
+            })
+        }
+    }
+
+    let run = |names: bool| {
+        let mut fs = FakeStoreState::default();
+        fs.ocr_rows.push((
+            StaleOcrRow {
+                rid: 1,
+                id: "s_1".into(),
+                title: "Doc".into(),
+                app: "code.exe".into(),
+            },
+            None,
+        ));
+        fs.keyframes.insert(
+            "s_1".into(),
+            ThumbData {
+                id: "s_1".into(),
+                mime: "image/webp".into(),
+                width: 4,
+                height: 4,
+                bytes: vec![1, 2, 3, 4],
+            },
+        );
+        let store = FakeReindexStore::new(fs);
+        let s_for_r = store.clone();
+        let runner = ReindexRunner::new(
+            Arc::new(move || Some(s_for_r.clone() as Arc<dyn ReindexStore>)),
+            Arc::new(move || {
+                let mut s = Settings::default();
+                s.privacy.redact_names = names;
+                s
+            }),
+            Some(Arc::new(NoNerReader)),
+            Arc::new(FakeDecoder),
+            Arc::new(idle_inputs),
+            Arc::new(|| false),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        runner.on_hello(&sample_hello(Some("rec_v2.onnx@1234567890ab"), None));
+        let _ = runner.start_reindex().expect("start");
+        let wait = runner.step(&CancelToken::none());
+        (wait, store)
+    };
+
+    let (wait, store) = run(true);
+    assert_eq!(ReindexRunner::TRANSIENT_BACKOFF, wait);
+    let st = store.st.lock().unwrap();
+    assert!(st.replaced.is_empty(), "must not rewrite text without NER");
+    assert!(st.marked.is_empty(), "must not stamp ocr_rev without NER");
+    drop(st);
+
+    let (_, store) = run(false);
+    assert_eq!(1, store.st.lock().unwrap().replaced.len());
+}
+
+#[test]
 fn reindex_ocr_on_lite_requeues_embeddings() {
     let mut fs = FakeStoreState::default();
     fs.ocr_rows.push((
