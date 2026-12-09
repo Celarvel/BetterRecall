@@ -933,3 +933,35 @@ fn set_perf_context_reports_change_once() {
     assert!(!s.set_perf_context(ctx));
     assert_eq!(4_000, s.effective().capture.interval_ms);
 }
+
+#[test]
+fn user_edit_survives_mode_change() {
+    let h = TempHome::new(None);
+    let s = SettingsStore::load(h.path());
+    assert_eq!(None, s.try_update(&j(r#"{"capture":{"intervalMs":3000}}"#)));
+    assert!(s.current().performance.custom.iter().any(|k| k == "capture.intervalMs"));
+
+    assert_eq!(None, s.try_update(&j(r#"{"performance":{"mode":"high"}}"#)));
+    let eff = s.effective();
+    assert_eq!(3_000, eff.capture.interval_ms);
+    let stored = s.current();
+    let ctx = s.perf_context();
+    let src = br_contracts::performance::sources(&stored, &eff, &ctx)
+        .into_iter()
+        .find(|(k, _, _)| k == "capture.intervalMs")
+        .map(|(_, _, src)| src);
+    assert_eq!(Some(br_contracts::performance::Source::User), src);
+
+    assert_eq!(None, s.try_update(&j(r#"{"performance":{"custom":[]}}"#)));
+    let eff2 = s.effective();
+    assert_eq!(1_500, eff2.capture.interval_ms);
+    let stored2 = s.current();
+    let src2 = br_contracts::performance::sources(&stored2, &eff2, &ctx)
+        .into_iter()
+        .find(|(k, _, _)| k == "capture.intervalMs")
+        .map(|(_, _, src)| src);
+    assert_eq!(
+        Some(br_contracts::performance::Source::Mode(br_contracts::performance::PerfMode::High)),
+        src2
+    );
+}

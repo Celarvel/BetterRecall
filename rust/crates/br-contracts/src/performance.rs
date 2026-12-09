@@ -1041,6 +1041,14 @@ mod tests {
         let paces = [5_000, 2_000, 1_000, 500, 250, 0];
         let idle_only = [true, false, false, false, false, false];
         let queues = [4, 8, 8, 16, 32, 64];
+        let whisper = [
+            WhisperRule::Base,
+            WhisperRule::Small,
+            WhisperRule::AutoLargeOnAccelElseSmall,
+            WhisperRule::Large,
+            WhisperRule::Large,
+            WhisperRule::Large,
+        ];
         for (i, m) in PerfMode::ALL.iter().enumerate() {
             let b = &s_all[i].budget;
             assert_eq!(enc_avg[i], b.encode_avg_pct, "encode_avg_pct in {}", m.as_str());
@@ -1065,6 +1073,7 @@ mod tests {
             assert_eq!(paces[i], b.reindex_pace_ms, "reindex_pace_ms in {}", m.as_str());
             assert_eq!(idle_only[i], b.reindex_idle_only, "reindex_idle_only in {}", m.as_str());
             assert_eq!(queues[i], b.transcribe_queue, "transcribe_queue in {}", m.as_str());
+            assert_eq!(whisper[i], b.whisper_rule, "whisper_rule in {}", m.as_str());
         }
     }
 
@@ -1247,5 +1256,95 @@ mod tests {
         assert!(low < norm, "low={low} < norm={norm}");
         assert!(high > norm, "high={high} > norm={norm}");
         assert!(highest > high, "highest={highest} > high={high}");
+    }
+
+    fn strip_mode_keys(v: &mut Value) {
+        let Some(root) = v.as_object_mut() else {
+            return;
+        };
+        for &full_key in MODE_KEYS {
+            if let Some((sec, field)) = full_key.split_once('.')
+                && let Some(obj) = root.get_mut(sec).and_then(Value::as_object_mut)
+            {
+                obj.remove(field);
+            }
+        }
+        if let Some(obj) = root.get_mut("performance").and_then(Value::as_object_mut) {
+            obj.remove("mode");
+        }
+    }
+
+    #[test]
+    fn privacy_and_feature_keys_unchanged_by_modes() {
+        let mut base = Settings::default();
+        base.privacy.pause_on_lock = false;
+        base.privacy.redact_passwords = true;
+        base.privacy.nsfw_filter = true;
+        base.privacy.nsfw_detector = true;
+        base.privacy.nsfw_grid = 2;
+        base.retention.days = 90;
+        base.storage.max_gb = 250;
+        base.security.require_unlock = true;
+        base.capture.monitors = vec![1];
+        base.capture.event_triggers = false;
+        base.capture.pause_on_fullscreen = false;
+        base.replay.enabled = false;
+        base.replay.seconds = 45;
+        base.replay.layout = "perMonitor".to_string();
+        base.replay.encoder = "cpu".to_string();
+        base.ocr.engine = "windows".to_string();
+        base.audio.system = true;
+        base.audio.mic = true;
+        base.governance.gpu_yield = "always".to_string();
+        base.governance.pause_on_battery = true;
+
+        let mut expected = serde_json::to_value(&base).unwrap();
+        strip_mode_keys(&mut expected);
+        let ctx = full_ctx();
+
+        for m in PerfMode::ALL {
+            let mut s = base.clone();
+            s.performance.mode = m.as_str().to_string();
+            apply(&mut s, &ctx);
+            assert_eq!(base.privacy, s.privacy, "privacy changed in {}", m.as_str());
+            assert_eq!(base.retention, s.retention, "retention changed in {}", m.as_str());
+            assert_eq!(base.storage, s.storage, "storage changed in {}", m.as_str());
+            assert_eq!(base.security, s.security, "security changed in {}", m.as_str());
+            assert_eq!(base.capture.monitors, s.capture.monitors, "monitors in {}", m.as_str());
+            assert_eq!(base.capture.event_triggers, s.capture.event_triggers, "eventTriggers in {}", m.as_str());
+            assert_eq!(base.capture.pause_on_fullscreen, s.capture.pause_on_fullscreen, "pauseOnFullscreen in {}", m.as_str());
+            assert_eq!(base.replay.enabled, s.replay.enabled, "replay.enabled in {}", m.as_str());
+            assert_eq!(base.replay.seconds, s.replay.seconds, "replay.seconds in {}", m.as_str());
+            assert_eq!(base.replay.layout, s.replay.layout, "replay.layout in {}", m.as_str());
+            assert_eq!(base.replay.encoder, s.replay.encoder, "replay.encoder in {}", m.as_str());
+            assert_eq!(base.ocr.engine, s.ocr.engine, "ocr.engine in {}", m.as_str());
+            assert_eq!(base.audio.system, s.audio.system, "audio.system in {}", m.as_str());
+            assert_eq!(base.audio.mic, s.audio.mic, "audio.mic in {}", m.as_str());
+            assert_eq!(base.governance.gpu_yield, s.governance.gpu_yield, "gpuYield in {}", m.as_str());
+            assert_eq!(base.governance.pause_on_battery, s.governance.pause_on_battery, "pauseOnBattery in {}", m.as_str());
+            let mut stripped = serde_json::to_value(&s).unwrap();
+            strip_mode_keys(&mut stripped);
+            assert_eq!(expected, stripped, "non-mode keys changed in {}", m.as_str());
+        }
+    }
+
+    #[test]
+    fn nsfw_grid_never_lowered() {
+        let ctx = full_ctx();
+        for stored_grid in [1, 2, 3] {
+            for m in PerfMode::ALL {
+                let mut s = Settings::default();
+                s.privacy.nsfw_grid = stored_grid;
+                s.performance.mode = m.as_str().to_string();
+                apply(&mut s, &ctx);
+                assert!(
+                    s.privacy.nsfw_grid >= stored_grid,
+                    "nsfw_grid lowered from {stored_grid} to {} in {}",
+                    s.privacy.nsfw_grid,
+                    m.as_str()
+                );
+                assert_eq!(stored_grid, s.privacy.nsfw_grid);
+            }
+        }
     }
 }
