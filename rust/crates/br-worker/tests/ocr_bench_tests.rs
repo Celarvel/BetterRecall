@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! OCR benchmark rows from fake OCR backends.
+
+use std::cell::Cell;
+
+use br_contracts::ocr_models::{OcrModel, OcrPrecision};
+use br_worker::models::image_pipeline::RgbImage;
+use br_worker::models::ocr::bench::{
+    OcrBenchId, OcrBenchInput, OcrBenchLoad, OcrBenchTarget, candidates, expected_text,
+    languages_covered, measure,
+};
+
+struct Fake {
+    present: bool,
+    fail_load: bool,
+    text: String,
+    reads: usize,
+    device: &'static str,
+}
+
+impl Fake {
+    fn new(device: &'static str) -> Self {
+        Self {
+            present: true,
+            fail_load: false,
+            text: "hello world".to_string(),
+            reads: 0,
+            device,
+        }
+    }
+}
+
+impl OcrBenchTarget for Fake {
+    fn load(&mut self) -> Result<OcrBenchId, OcrBenchLoad> {
+        if !self.present {
+            return Err(OcrBenchLoad::Absent);
+        }
+        if self.fail_load {
+            return Err(OcrBenchLoad::Failed("load failed".to_string()));
+        }
+        Ok(OcrBenchId {
+            model: Some("lite".to_string()),
+            precision: Some("int8".to_string()),
+            device: self.device.to_string(),
+        })
+    }
+
+    fn read(&mut self, _img: &RgbImage) -> Result<String, String> {
+        self.reads += 1;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        Ok(self.text.clone())
+    }
+}
+
+fn img() -> RgbImage {
+    RgbImage {
+        width: 4,
+        height: 4,
+        rgb: vec![255; 48],
+    }
+}
+
+fn input<'a>(
+    img: &'a RgbImage,
+    private: &'a dyn Fn() -> i64,
+    headroom: &'a dyn Fn() -> bool,
+) -> OcrBenchInput<'a> {
+    OcrBenchInput {
+        img,
+        expected: Some("Hello world"),
+        private_mb: private,
+        headroom_ok: headroom,
+    }
+}
+
+#[test]
+fn bench_fills_both_rows_with_fake_backends() {
+    let mem = Cell::new(1_000i64);
+    let private = || {
+        let v = mem.get();
+        mem.set(v + 250);
+        v
+    };
+    let yes = || true;
+    let image = img();
+    let inp = input(&image, &private, &yes);
+    let mut br = Fake::new("cpu");
+    let mut win = Fake::new("cpu");
+    let rows: Vec<_> = [
+        measure("br", true, &mut br, &inp),
+        measure("windows", true, &mut win, &inp),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    assert_eq!(2, rows.len());
+    assert_eq!(4, br.reads);
+    assert_eq!(4, win.reads);
+    assert!(rows.iter().all(|r| r.ok && r.ms >= 1.0), "{rows:?}");
+    assert_eq!(Some(250.0), rows[0].mem_mb);
+    assert_eq!(Some("int8"), rows[0].precision.as_deref());
+    assert_eq!("windows", rows[1].engine);
+}
+
+#[test]
+fn no_windows_pack_gives_no_windows_row() {
+    let private = || 0i64;
+    let yes = || true;
+    let image = img();
+    let mut win = Fake::new("cpu");
+    win.present = false;
+    assert!(measure("windows", true, &mut win, &input(&image, &private, &yes)).is_none());
+    assert_eq!(0, win.reads);
+}
+
+#[test]
+fn failed_load_wrong_text_and_low_memory_fail_the_row() {
+    let private = || 0i64;
+    let yes = || true;
+    let no = || false;
+    let image = img();
+    let mut br = Fake::new("igpu");
+    br.fail_load = true;
+    let r = measure("br", true, &mut br, &input(&image, &private, &yes)).unwrap();
+    assert!(!r.ok);
+    assert_eq!(Some("load failed"), r.error.as_deref());
+    let mut garbled = Fake::new("igpu");
+    garbled.text = "xx".to_string();
+    let r = measure("br", true, &mut garbled, &input(&image, &private, &yes)).unwrap();
+    assert!(!r.ok && r.error.as_deref().is_some_and(|e| e.starts_with("text check failed")));
+    let mut tight = Fake::new("cpu");
+    let r = measure("br", true, &mut tight, &input(&image, &private, &no)).unwrap();
+    assert_eq!(Some("not enough free memory"), r.error.as_deref());
+    assert_eq!(0, tight.reads);
+}
+
+#[test]
+fn candidates_cover_both_families_on_every_device() {
+    let all = candidates(|_| true);
+    let has = |d: &str, m: OcrModel, p: OcrPrecision| {
+        all.iter().any(|c| c.device == d && c.model == m && c.precision == p)
+    };
+    assert!(has("cpu", OcrModel::Lite, OcrPrecision::Int8));
+    assert!(has("cpu", OcrModel::Medium, OcrPrecision::Fp32));
+    assert!(!has("cpu", OcrModel::Medium, OcrPrecision::Fp16));
+    assert!(has("igpu", OcrModel::Medium, OcrPrecision::Fp16));
+    assert!(!has("npu", OcrModel::Lite, OcrPrecision::Int8));
+    let lite_only = candidates(|f| f.starts_with("rec-br-lite"));
+    assert!(lite_only.iter().all(|c| c.model == OcrModel::Lite));
+}
+
+#[test]
+fn languages_are_covered_only_when_every_code_has_a_pack() {
+    let codes = vec!["en-US".to_string(), "vi-VN".to_string()];
+    assert!(languages_covered(&codes, |_| true));
+    assert!(!languages_covered(&codes, |c| c == "en-US"));
+    assert!(!languages_covered(&[], |_| true));
+}
+
+#[test]
+fn bench_text_image_is_screen_sized() {
+    let img = br_worker::models::ocr::bench::ocr_bench_image().expect("gdi text image");
+    assert_eq!((1280, 720), (img.width, img.height));
+    let dark = img.rgb.chunks(3).filter(|p| p[0] < 128).count();
+    assert!(dark > 1_000 && dark < 200_000, "{dark}");
+    assert!(expected_text().contains("Quarterly report"));
+}

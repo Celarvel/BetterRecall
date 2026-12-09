@@ -218,6 +218,7 @@ impl IWorkerEngine for FakeEngine {
             tokens: None,
             chosen_adapter: None,
             nsfw: None,
+            ocr: None,
         })
     }
 

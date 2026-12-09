@@ -201,6 +201,97 @@ pub fn recommended_value(raw: &str) -> String {
     serde_json::from_str::<String>(t).unwrap_or_else(|_| t.to_string())
 }
 
+pub fn ocr_device_label(device: &str) -> &'static str {
+    crate::views::settings_schema::find_descriptor("ocr.device")
+        .and_then(|d| d.choices.iter().find(|c| c.value.eq_ignore_ascii_case(device)))
+        .map_or("CPU", |c| tr(c.label))
+}
+
+pub fn ocr_screens_per_min(ms: f64, keyframes_per_min: f64) -> Option<i64> {
+    (ms > 0.0).then(|| (60_000.0 / ms).min(keyframes_per_min.max(0.0)).round() as i64)
+}
+
+pub fn ocr_marked_rows(
+    rows: &[br_contracts::OcrBenchRow],
+    engine: &str,
+    device: &str,
+    recs: &[(String, String)],
+) -> Vec<(bool, bool)> {
+    let rec = |key: &str| {
+        recs.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| recommended_value(v))
+    };
+    let rec_engine = rec("ocr.engine");
+    let rec_device = rec("ocr.device");
+    let fastest_br = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.ok && r.engine == br_contracts::OCR_BENCH_BR)
+        .min_by(|a, b| a.1.ms.total_cmp(&b.1.ms))
+        .map(|(i, _)| i);
+    rows.iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let windows = r.engine == br_contracts::OCR_BENCH_WINDOWS;
+            let in_use = if windows {
+                engine == "windows"
+            } else {
+                engine == "onnx" && r.device.eq_ignore_ascii_case(device)
+            };
+            let recommended = r.ok
+                && if windows {
+                    rec_engine.as_deref() == Some("windows")
+                } else if let Some(d) = rec_device.as_deref() {
+                    r.device.eq_ignore_ascii_case(d)
+                } else {
+                    rec_engine.as_deref() == Some("onnx") && fastest_br == Some(i)
+                };
+            (in_use, recommended)
+        })
+        .collect()
+}
+
+pub fn ocr_bench_line(
+    row: &br_contracts::OcrBenchRow,
+    per_min: Option<i64>,
+    in_use: bool,
+    recommended: bool,
+) -> String {
+    let engine = if row.engine == br_contracts::OCR_BENCH_WINDOWS {
+        tr("Windows OCR").to_string()
+    } else {
+        let name = match row.model.as_deref() {
+            Some("lite") => tr("BetterRecall OCR Lite"),
+            _ => tr("BetterRecall OCR"),
+        };
+        match row.precision.as_deref() {
+            Some(p) => format!("{name} {}", p.to_ascii_uppercase()),
+            None => name.to_string(),
+        }
+    };
+    let device = ocr_device_label(&row.device);
+    let mut line = if !row.ok {
+        trf("{0} on {1}: failed", &[&engine, &device])
+    } else {
+        let base = trf("{0} on {1}: {2} ms", &[&engine, &device, &format!("{:.0}", row.ms)]);
+        match per_min {
+            Some(n) => trf("{0}, about {1} screens a minute", &[&base, &n.to_string()]),
+            None => base,
+        }
+    };
+    if row.picked {
+        line = trf("{0} (benchmark pick)", &[&line]);
+    }
+    if in_use {
+        line = trf("{0} (in use)", &[&line]);
+    }
+    if recommended {
+        line = recommended_suffix(&line, true);
+    }
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,5 +411,47 @@ mod tests {
         assert_eq!("SigLIP 2 (Recommended)", recommended_suffix("SigLIP 2", true));
         assert_eq!("siglip2", recommended_value("\"siglip2\""));
         assert_eq!("auto", recommended_value("auto"));
+    }
+
+    fn ocr_row(engine: &str, device: &str, ms: f64, ok: bool) -> br_contracts::OcrBenchRow {
+        br_contracts::OcrBenchRow {
+            engine: engine.into(),
+            model: None,
+            device: device.into(),
+            ms,
+            mem_mb: None,
+            ok,
+            error: None,
+            languages_covered: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ocr_bench_rows_render_with_in_use_and_recommended_marks() {
+        let rows = vec![
+            ocr_row("br", "cpu", 6_020.0, true),
+            ocr_row("br", "igpu", 13_100.0, true),
+            ocr_row("windows", "CPU", 186.0, true),
+            ocr_row("br", "npu", 0.0, false),
+        ];
+        let recs = vec![("ocr.engine".to_string(), "\"windows\"".to_string())];
+        let marks = ocr_marked_rows(&rows, "onnx", "igpu", &recs);
+        assert_eq!(vec![(false, false), (true, false), (false, true), (false, false)], marks);
+        assert_eq!(
+            "BetterRecall OCR on Integrated GPU: 13100 ms, about 5 screens a minute (in use)",
+            ocr_bench_line(&rows[1], ocr_screens_per_min(13_100.0, 18.0), marks[1].0, marks[1].1)
+        );
+        assert_eq!(
+            "Windows OCR on CPU: 186 ms, about 18 screens a minute (Recommended)",
+            ocr_bench_line(&rows[2], ocr_screens_per_min(186.0, 18.0), marks[2].0, marks[2].1)
+        );
+        assert_eq!("BetterRecall OCR on NPU: failed", ocr_bench_line(&rows[3], None, false, false));
+        let dev = vec![("ocr.device".to_string(), "\"cpu\"".to_string())];
+        assert_eq!((false, true), ocr_marked_rows(&rows, "onnx", "igpu", &dev)[0]);
+        let back = vec![("ocr.engine".to_string(), "\"onnx\"".to_string())];
+        let m = ocr_marked_rows(&rows, "windows", "auto", &back);
+        assert_eq!(vec![(false, true), (false, false), (true, false), (false, false)], m);
+        assert_eq!(None, ocr_screens_per_min(0.0, 18.0));
     }
 }

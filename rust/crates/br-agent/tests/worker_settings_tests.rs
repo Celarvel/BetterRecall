@@ -155,6 +155,7 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
             ]),
             chosen_adapter: None,
             nsfw: None,
+            ocr: None,
         }),
         encoders: Vec::new(),
         capture: None,

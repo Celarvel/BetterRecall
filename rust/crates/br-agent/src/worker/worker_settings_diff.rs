@@ -123,6 +123,14 @@ impl WorkerSettingsDiff {
             "ocrPrecisionBest".to_string(),
             Value::Bool(resolved.budget.ocr_precision_best),
         );
+        perf.insert(
+            "captureMonitors".to_string(),
+            Value::from(resolved.capture.monitors.len().max(1)),
+        );
+        perf.insert(
+            "captureIntervalMs".to_string(),
+            Value::from(resolved.capture.interval_ms),
+        );
         out.insert("perf".to_string(), Value::Object(perf));
         serde_json::to_string(&Value::Object(out)).unwrap_or_else(|_| "{}".to_string())
     }

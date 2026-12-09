@@ -82,6 +82,10 @@ pub fn headroom_ok(available_mb: f64, total_mb: f64) -> bool {
     available_mb >= HEADROOM_MIN_MB.max(total_mb * HEADROOM_SHARE)
 }
 
+pub fn keyframes_per_second(monitors: i32, interval_ms: i32) -> f64 {
+    f64::from(monitors.max(1)) * 0.3 / (f64::from(interval_ms.max(1)) / 1000.0)
+}
+
 pub fn duty_target_ms(duty: f64, keyframes_per_second: f64) -> f64 {
     if keyframes_per_second <= 0.0 {
         f64::INFINITY

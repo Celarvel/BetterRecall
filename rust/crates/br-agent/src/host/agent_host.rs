@@ -4290,11 +4290,20 @@ impl AgentHost {
         let used = br_contracts::ModelFileList::load(&DataPaths::models_used(&self.opt.home));
         let loaded = used.components.get("ocr");
         let model = br_contracts::ocr_models::OcrModel::resolve(&s.ocr.model, lite);
-        br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| {
+        let any_wanted_loaded = |l: &std::collections::BTreeSet<String>| {
+            l.is_empty() || wanted.iter().any(|w| *w != model.dict() && l.contains(*w))
+        };
+        let mut keep = br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| {
             let rec_wanted = wanted.contains(&f) && f != model.dict();
-            dir.join(f).is_file()
-                && (!rec_wanted || loaded.is_some_and(|l| l.is_empty() || l.contains(f)))
-        })
+            dir.join(f).is_file() && (!rec_wanted || loaded.is_some_and(any_wanted_loaded))
+        });
+        for f in br_contracts::ocr_models::choice_files() {
+            let in_use = loaded.is_some_and(|l| l.contains(f));
+            if in_use && dir.join(f).is_file() && !keep.contains(&f) {
+                keep.push(f);
+            }
+        }
+        keep
     }
 
     fn ner_keep(

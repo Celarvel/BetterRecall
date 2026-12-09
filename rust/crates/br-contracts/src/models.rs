@@ -1444,6 +1444,39 @@ pub struct BenchResult {
     pub chosen_adapter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nsfw: Option<Vec<NsfwBenchRow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr: Option<Vec<OcrBenchRow>>,
+}
+
+pub const OCR_BENCH_BR: &str = "br";
+pub const OCR_BENCH_WINDOWS: &str = "windows";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrBenchRow {
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precision: Option<String>,
+    pub device: String,
+    #[serde(serialize_with = "dotnet_float::ser_f64")]
+    pub ms: f64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub mem_mb: Option<f64>,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub languages_covered: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub meets_target: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub picked: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

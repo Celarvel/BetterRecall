@@ -508,6 +508,7 @@ fn roundtrip_and_invalidation() {
             tokens: None,
             chosen_adapter: None,
             nsfw: None,
+            ocr: None,
         }),
         written_utc: "2026-01-01T00:00:00Z".to_string(),
         fp16_cpu_ref: None,

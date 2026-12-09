@@ -2883,6 +2883,44 @@ fn mock_bench_inference() -> BenchResult {
                 chosen: *p == "fp16",
             })
             .collect(),
+        ocr: vec![
+            br_contracts::OcrBenchRow {
+                engine: "br".to_string(),
+                model: Some("lite".to_string()),
+                precision: Some("int8".to_string()),
+                device: "cpu".to_string(),
+                ms: 6_020.0,
+                picked: true,
+                mem_mb: Some(310.0),
+                ok: true,
+                error: None,
+                languages_covered: true,
+                ..Default::default()
+            },
+            br_contracts::OcrBenchRow {
+                engine: "br".to_string(),
+                model: Some("lite".to_string()),
+                precision: Some("fp32".to_string()),
+                device: "igpu".to_string(),
+                ms: 13_100.0,
+                mem_mb: Some(1_450.0),
+                ok: true,
+                error: None,
+                languages_covered: true,
+                ..Default::default()
+            },
+            br_contracts::OcrBenchRow {
+                engine: "windows".to_string(),
+                model: Some("en-US".to_string()),
+                device: "CPU".to_string(),
+                ms: 186.0,
+                mem_mb: Some(42.0),
+                ok: true,
+                error: None,
+                languages_covered: true,
+                ..Default::default()
+            },
+        ],
     }
 }
 

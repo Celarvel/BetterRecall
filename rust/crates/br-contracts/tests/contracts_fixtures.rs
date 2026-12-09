@@ -742,3 +742,60 @@ fn index_queue_long_rule() {
     let back: br_contracts::IndexQueueStatus = serde_json::from_str(&j).unwrap();
     assert_eq!(q, back);
 }
+
+#[test]
+fn ocr_bench_rows_round_trip_and_old_json_reads() {
+    let row = br_contracts::OcrBenchRow {
+        engine: "br".into(),
+        model: Some("lite".into()),
+        precision: Some("int8".into()),
+        device: "cpu".into(),
+        ms: 6_020.5,
+        mem_mb: Some(310.0),
+        ok: true,
+        error: None,
+        languages_covered: true,
+        meets_target: false,
+        picked: true,
+    };
+    let j = serde_json::to_string(&row).unwrap();
+    assert!(j.contains("\"languagesCovered\":true") && j.contains("\"memMb\""), "{j}");
+    assert!(!j.contains("meetsTarget"), "{j}");
+    let back: br_contracts::OcrBenchRow = serde_json::from_str(&j).unwrap();
+    assert_eq!(row, back);
+    let old = r#"{"chosen":"CPU","devices":[]}"#;
+    let b: br_contracts::BenchResult = serde_json::from_str(old).unwrap();
+    assert!(b.ocr.is_none());
+    assert!(!br_contracts::to_json_string(&b).unwrap().contains("ocr"));
+}
+
+#[test]
+fn ocr_pick_applies_to_auto_settings_only() {
+    use br_contracts::model_pick::{ModelPick, PickKey, PickSource};
+    use br_contracts::ocr_models::apply_pick;
+    let p = ModelPick {
+        kind: "ocr".into(),
+        class: "medium".into(),
+        precision: Some("fp32".into()),
+        device: "cpu".into(),
+        ms_or_rtf: 900.0,
+        mem_mb: None,
+        meets_target: true,
+        key: PickKey::default(),
+        measured_utc: String::new(),
+    };
+    assert_eq!(
+        ("medium".to_string(), "fp32".to_string(), "cpu".to_string(), PickSource::Auto),
+        apply_pick("auto", "auto", "auto", Some(&p))
+    );
+    assert_eq!(
+        ("lite".to_string(), "int8".to_string(), "igpu".to_string(), PickSource::User),
+        apply_pick("lite", "int8", "igpu", Some(&p))
+    );
+    assert_eq!(
+        ("auto".to_string(), "auto".to_string(), "auto".to_string(), PickSource::Auto),
+        apply_pick("auto", "auto", "auto", None)
+    );
+    assert_eq!(br_contracts::ocr_models::OcrModel::Medium, br_contracts::ocr_models::OcrModel::resolve("medium", true));
+}
+

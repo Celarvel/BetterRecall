@@ -173,6 +173,30 @@ pub fn wanted_files(
     intel_npu: bool,
     intel_gpu: bool,
 ) -> Vec<&'static str> {
+    if model_setting.trim() == "auto" {
+        let classes = if ocr_device.trim() == "auto" {
+            let mut c = vec![OcrDeviceClass::Cpu];
+            if intel_npu || intel_gpu {
+                c.push(OcrDeviceClass::OpenVino);
+            }
+            c
+        } else {
+            vec![predicted_device(ocr_device, intel_npu, intel_gpu)]
+        };
+        let mut v: Vec<&'static str> = Vec::new();
+        for m in [OcrModel::Medium, OcrModel::Lite] {
+            for &c in &classes {
+                let p = OcrPrecision::resolve(precision_setting, c, false);
+                let p = if c != OcrDeviceClass::Cpu && p.cpu_only() { OcrPrecision::Fp32 } else { p };
+                let f = m.file(p);
+                if !v.contains(&f) {
+                    v.push(f);
+                }
+            }
+        }
+        v.push(DICT_VI);
+        return v;
+    }
     let model = OcrModel::resolve(model_setting, lite_edition);
     if model == OcrModel::Original {
         return vec![model.file(OcrPrecision::Fp32), model.dict()];
@@ -180,6 +204,123 @@ pub fn wanted_files(
     let device = predicted_device(ocr_device, intel_npu, intel_gpu);
     let p = OcrPrecision::resolve(precision_setting, device, lite_edition);
     vec![model.file(p), model.dict()]
+}
+
+pub const BR_SLOW_MS: f64 = 2_000.0;
+pub const BR_FAST_DUTY: f64 = 0.10;
+pub const WINDOWS_FACTOR: f64 = 5.0;
+pub const DEVICE_FACTOR: f64 = 1.5;
+
+pub fn class_rank(model: &str) -> i32 {
+    match model.trim() {
+        "medium" => 2,
+        "lite" => 1,
+        _ => 0,
+    }
+}
+
+pub fn pick_candidate(r: &crate::OcrBenchRow) -> crate::model_pick::PickCandidate {
+    crate::model_pick::PickCandidate {
+        class: r.model.clone().unwrap_or_default(),
+        precision: r.precision.clone(),
+        device: r.device.clone(),
+        class_rank: class_rank(r.model.as_deref().unwrap_or_default()),
+        cost: r.ms,
+        mem_mb: r.mem_mb,
+        ok: r.ok,
+        headroom_ok: true,
+        capped: false,
+    }
+}
+
+pub fn bench_pick(rows: &[crate::OcrBenchRow], target_ms: f64) -> Option<usize> {
+    let br: Vec<usize> = (0..rows.len())
+        .filter(|&i| rows[i].engine == crate::OCR_BENCH_BR)
+        .collect();
+    let cands: Vec<_> = br.iter().map(|&i| pick_candidate(&rows[i])).collect();
+    crate::model_pick::pick(&cands, target_ms).map(|k| br[k])
+}
+
+pub fn mark_pick(rows: &mut [crate::OcrBenchRow], target_ms: f64) -> Option<usize> {
+    let picked = bench_pick(rows, target_ms);
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.picked = Some(i) == picked;
+        r.meets_target = r.ok
+            && r.engine == crate::OCR_BENCH_BR
+            && crate::model_pick::meets_target(r.ms, target_ms);
+    }
+    picked
+}
+
+fn picked_row(rows: &[crate::OcrBenchRow], target_ms: f64) -> Option<&crate::OcrBenchRow> {
+    rows.iter()
+        .find(|r| r.picked && r.ok && r.engine == crate::OCR_BENCH_BR)
+        .or_else(|| bench_pick(rows, target_ms).map(|i| &rows[i]))
+}
+
+pub fn engine_choice(
+    rows: &[crate::OcrBenchRow],
+    keyframes_per_second: f64,
+    current_engine: &str,
+) -> Option<(&'static str, f64, Option<f64>)> {
+    let target = crate::model_pick::duty_target_ms(crate::model_pick::OCR_DUTY, keyframes_per_second);
+    let br = picked_row(rows, target)?;
+    let win = rows
+        .iter()
+        .find(|r| r.engine == crate::OCR_BENCH_WINDOWS)
+        .filter(|w| w.ok)?;
+    let duty = br.ms / 1000.0 * keyframes_per_second;
+    let slow = duty > crate::model_pick::OCR_DUTY || br.ms > BR_SLOW_MS || br.ms > WINDOWS_FACTOR * win.ms;
+    if win.languages_covered && slow {
+        return (current_engine != "windows").then_some(("windows", br.ms, Some(win.ms)));
+    }
+    let fast = duty <= BR_FAST_DUTY;
+    if current_engine == "windows" && (fast || !win.languages_covered) {
+        return Some(("onnx", br.ms, Some(win.ms)));
+    }
+    None
+}
+
+pub fn device_choice<'a>(
+    rows: &'a [crate::OcrBenchRow],
+    current_device: &str,
+) -> Option<&'a crate::OcrBenchRow> {
+    let br = || {
+        rows.iter()
+            .filter(|r| r.ok && r.engine == crate::OCR_BENCH_BR && r.ms > 0.0)
+    };
+    let fastest = br().min_by(|a, b| a.ms.total_cmp(&b.ms))?;
+    let current = br()
+        .filter(|r| r.device.eq_ignore_ascii_case(current_device.trim()))
+        .min_by(|a, b| a.ms.total_cmp(&b.ms))?;
+    (!fastest.device.eq_ignore_ascii_case(&current.device) && fastest.ms * DEVICE_FACTOR < current.ms)
+        .then_some(fastest)
+}
+
+pub fn apply_pick(
+    model: &str,
+    precision: &str,
+    device: &str,
+    pick: Option<&crate::model_pick::ModelPick>,
+) -> (String, String, String, crate::model_pick::PickSource) {
+    let mut used = false;
+    let mut take = |setting: &str, picked: Option<String>| match picked {
+        Some(v) if setting.trim() == "auto" => {
+            used = true;
+            v
+        }
+        _ => setting.to_string(),
+    };
+    let m = take(model, pick.map(|p| p.class.clone()));
+    let p = take(precision, pick.and_then(|p| p.precision.clone()));
+    let d = take(device, pick.map(|p| p.device.clone()));
+    let any_auto = [model, precision, device].iter().any(|s| s.trim() == "auto");
+    let source = if used || any_auto {
+        crate::model_pick::PickSource::Auto
+    } else {
+        crate::model_pick::PickSource::User
+    };
+    (m, p, d, source)
 }
 
 pub fn choice_files() -> Vec<&'static str> {
@@ -239,9 +380,9 @@ mod tests {
         let keep = keep_files("auto", false, &wanted, |f| {
             ["rec-br.int8.onnx", "rec-br.onnx", DICT_VI].contains(&f)
         });
-        assert_eq!(vec!["rec-br.int8.onnx", DICT_VI, "rec-br.onnx"], keep);
+        assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_VI, "rec-br.onnx"], keep);
         let keep = keep_files("auto", false, &wanted, |_| false);
-        assert_eq!(vec!["rec-br.int8.onnx", DICT_VI], keep);
+        assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_VI], keep);
         let w = wanted_files("original", "auto", "auto", false, false, false);
         assert_eq!(w, keep_files("original", false, &w, |_| true));
         assert_eq!(9, choice_files().len());
@@ -250,7 +391,7 @@ mod tests {
     #[test]
     fn lite_switch_keeps_medium_until_lite_is_on_disk() {
         let wanted = wanted_files("auto", "auto", "auto", true, false, false);
-        assert_eq!(vec!["rec-br-lite.int8.onnx", DICT_VI], wanted);
+        assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_VI], wanted);
         let keep = keep_files("auto", true, &wanted, |f| f == "rec-br.onnx" || f == DICT_VI);
         assert!(keep.contains(&"rec-br.onnx"));
         assert!(keep.contains(&"rec-br-lite.int8.onnx") && keep.contains(&DICT_VI));
@@ -260,9 +401,14 @@ mod tests {
     }
 
     #[test]
-    fn medium_goes_once_lite_is_on_disk() {
+    fn auto_keeps_both_families_in_lite_and_explicit_lite_drops_medium() {
         let wanted = wanted_files("auto", "auto", "auto", true, false, false);
         let keep = keep_files("auto", true, &wanted, |f| {
+            ["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", DICT_VI].contains(&f)
+        });
+        assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_VI], keep);
+        let wanted = wanted_files("lite", "auto", "auto", true, false, false);
+        let keep = keep_files("lite", true, &wanted, |f| {
             ["rec-br.onnx", "rec-br-lite.int8.onnx", DICT_VI].contains(&f)
         });
         assert_eq!(vec!["rec-br-lite.int8.onnx", DICT_VI], keep);
@@ -298,16 +444,20 @@ mod tests {
         assert_eq!(6, variant_files().len());
         assert_eq!("rec-main.onnx", OcrModel::Original.file(OcrPrecision::Int8));
         assert_eq!(
-            vec!["rec-br.onnx", DICT_VI],
+            vec!["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", "rec-br-lite.onnx", DICT_VI],
             wanted_files("auto", "auto", "auto", false, true, false)
         );
         assert_eq!(
-            vec!["rec-br.int8.onnx", DICT_VI],
+            vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_VI],
             wanted_files("auto", "auto", "auto", false, false, false)
         );
         assert_eq!(
-            vec!["rec-br-lite.int8.onnx", DICT_VI],
+            vec!["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", "rec-br-lite.onnx", DICT_VI],
             wanted_files("auto", "auto", "auto", true, true, true)
+        );
+        assert_eq!(
+            vec!["rec-br.onnx", "rec-br-lite.onnx", DICT_VI],
+            wanted_files("auto", "auto", "igpu", true, false, true)
         );
         assert_eq!(
             vec!["rec-br-lite.fp16.onnx", DICT_VI],

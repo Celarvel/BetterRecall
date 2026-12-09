@@ -1607,6 +1607,7 @@ impl RealState {
                             tokens: None,
                             chosen_adapter: None,
                             nsfw: None,
+                            ocr: None,
                         }));
                     }
                     Err(ex) => {
@@ -1967,6 +1968,7 @@ impl RealState {
                 }
             }),
             nsfw: None,
+            ocr: None,
         };
         (chosen, result)
     }
@@ -2484,6 +2486,191 @@ impl RealState {
         Ok(())
     }
 
+    fn pick_key(&mut self, model_hash: &str) -> Option<br_contracts::model_pick::PickKey> {
+        let main = self.main_backend().ok()?;
+        let mut ids: Vec<String> = main.devices().iter().map(|d| format!("{}:{}", d.id, d.ep)).collect();
+        ids.sort();
+        let (_, total) = crate::memory::system_memory_mb();
+        Some(br_contracts::model_pick::PickKey {
+            runtime: main.name().to_string(),
+            runtime_version: main.version().to_string(),
+            npu_driver: main.npu_driver_version().to_string(),
+            model_hash: model_hash.to_string(),
+            devices: ids.join(","),
+            ram_mb: (total / 1024.0).round() as i64 * 1024,
+        })
+    }
+
+    fn ocr_pick(&mut self) -> Option<br_contracts::model_pick::ModelPick> {
+        let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR)?;
+        let key = self.pick_key(&m.hash)?;
+        br_contracts::model_pick::read_pick(
+            &DataPaths::ocr_cache(&self.home),
+            br_contracts::model_pick::KIND_OCR,
+            &key,
+        )
+    }
+
+    fn bench_ocr(&mut self) -> Option<Vec<br_contracts::OcrBenchRow>> {
+        use crate::models::ocr::bench::{
+            self as ob, OcrBenchId, OcrBenchInput, OcrBenchLoad, OcrBenchTarget, OcrCandidate,
+        };
+
+        fn joined(lines: Vec<br_contracts::OcrLine>) -> String {
+            lines.into_iter().map(|l| l.text).collect::<Vec<_>>().join(" ")
+        }
+
+        struct BrOcr<'a> {
+            st: &'a mut RealState,
+            cand: OcrCandidate,
+            seen: &'a mut HashSet<(String, String, String)>,
+        }
+        impl OcrBenchTarget for BrOcr<'_> {
+            fn load(&mut self) -> Result<OcrBenchId, OcrBenchLoad> {
+                if self.st.ocr.is_some() {
+                    self.st.unload(Slot::Ocr);
+                }
+                self.st.s.ocr_device = self.cand.device.to_string();
+                self.st.s.ocr_model = self.cand.model.as_str().to_string();
+                self.st.s.ocr_precision = self.cand.precision.as_str().to_string();
+                if let Err(e) = self.st.ensure_ocr() {
+                    return Err(if self.cand.device == "cpu" {
+                        OcrBenchLoad::Failed(e.wire_message())
+                    } else {
+                        OcrBenchLoad::Absent
+                    });
+                }
+                let dev = self.st.ocr.as_ref().map(|o| o.device.id.clone()).unwrap_or_default();
+                let wrong_model = self.st.ocr_loaded_model != Some(self.cand.model);
+                let key = (
+                    dev,
+                    self.cand.model.as_str().to_string(),
+                    self.cand.precision.as_str().to_string(),
+                );
+                if wrong_model || !self.seen.insert(key) {
+                    self.st.unload(Slot::Ocr);
+                    return Err(OcrBenchLoad::Absent);
+                }
+                Ok(OcrBenchId {
+                    model: Some(self.cand.model.as_str().to_string()),
+                    precision: Some(self.cand.precision.as_str().to_string()),
+                    device: self.cand.device.to_string(),
+                })
+            }
+            fn read(&mut self, img: &RgbImage) -> Result<String, String> {
+                self.st
+                    .ocr_onnx_with_limits(img, None, None, None)
+                    .map(joined)
+                    .map_err(|e| e.wire_message())
+            }
+        }
+
+        struct WinOcr<'a>(&'a mut RealState);
+        impl OcrBenchTarget for WinOcr<'_> {
+            fn load(&mut self) -> Result<OcrBenchId, OcrBenchLoad> {
+                self.0.win_ocr = None;
+                self.0.ensure_windows_ocr().map_err(|_| OcrBenchLoad::Absent)?;
+                Ok(OcrBenchId {
+                    model: self.0.win_ocr.as_ref().map(|w| w.language.clone()),
+                    precision: None,
+                    device: "cpu".to_string(),
+                })
+            }
+            fn read(&mut self, img: &RgbImage) -> Result<String, String> {
+                self.0
+                    .win_ocr
+                    .as_ref()
+                    .ok_or_else(|| "Windows OCR not loaded".to_string())?
+                    .read(img)
+                    .map(joined)
+                    .map_err(|e| e.wire_message())
+            }
+        }
+
+        let rendered = ob::ocr_bench_image();
+        let expected = rendered.as_ref().map(|_| ob::expected_text());
+        let img = rendered.unwrap_or_else(RealEngine::bench_image);
+        let codes = self.ocr_language_codes();
+        let covered = ob::languages_covered(&codes, WindowsOcr::supports);
+        let mem = || crate::memory::process_memory_mb().1;
+        let headroom = crate::memory::headroom_ok_now;
+        let input = OcrBenchInput {
+            img: &img,
+            expected: expected.as_deref(),
+            private_mb: &mem,
+            headroom_ok: &headroom,
+        };
+        let had_win = self.win_ocr.is_some();
+        let manifest = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR);
+        let cands = manifest
+            .as_ref()
+            .map(|m| ob::candidates(|f| m.has_file(f)))
+            .unwrap_or_default();
+        let saved = (
+            self.s.ocr_device.clone(),
+            self.s.ocr_model.clone(),
+            self.s.ocr_precision.clone(),
+            self.s.ocr_precision_best,
+        );
+        self.s.ocr_precision_best = false;
+        let mut seen = HashSet::new();
+        let mut rows = Vec::new();
+        for cand in cands {
+            let mut target = BrOcr {
+                st: self,
+                cand,
+                seen: &mut seen,
+            };
+            rows.extend(ob::measure(br_contracts::OCR_BENCH_BR, true, &mut target, &input));
+        }
+        (
+            self.s.ocr_device,
+            self.s.ocr_model,
+            self.s.ocr_precision,
+            self.s.ocr_precision_best,
+        ) = saved;
+        if self.ocr.is_some() {
+            self.unload(Slot::Ocr);
+        }
+        rows.extend(ob::measure(br_contracts::OCR_BENCH_WINDOWS, covered, &mut WinOcr(self), &input));
+        if !had_win {
+            self.win_ocr = None;
+        }
+        let target_ms = br_contracts::model_pick::duty_target_ms(
+            br_contracts::model_pick::OCR_DUTY,
+            br_contracts::model_pick::keyframes_per_second(self.s.capture_monitors, self.s.capture_interval_ms),
+        );
+        let picked = br_contracts::ocr_models::mark_pick(&mut rows, target_ms);
+        for r in &rows {
+            Log::info(&format!(
+                "bench ocr {} {} {} {}: {} ms, +{} MB{}{}",
+                r.engine,
+                r.model.as_deref().unwrap_or("-"),
+                r.precision.as_deref().unwrap_or("-"),
+                r.device,
+                r.ms,
+                r.mem_mb.map_or("?".to_string(), |m| m.to_string()),
+                if r.picked { " picked" } else { "" },
+                r.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default()
+            ));
+        }
+        if let (Some(m), Some(i)) = (manifest.as_ref(), picked)
+            && let Some(key) = self.pick_key(&m.hash)
+        {
+            let pick = br_contracts::model_pick::ModelPick::of(
+                br_contracts::model_pick::KIND_OCR,
+                &br_contracts::ocr_models::pick_candidate(&rows[i]),
+                target_ms,
+                key,
+                Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+            );
+            if let Err(e) = br_contracts::model_pick::write_pick(&DataPaths::ocr_cache(&self.home), &pick) {
+                Log::warn(&format!("ocr pick write failed: {e}"));
+            }
+        }
+        (!rows.is_empty()).then_some(rows)
+    }
+
     fn bench_nsfw(&mut self) -> Option<Vec<br_contracts::NsfwBenchRow>> {
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_FILTER)?;
         let key = self.nsfw_cache_key(&m.hash).ok()?;
@@ -2657,7 +2844,32 @@ impl RealState {
         }
         let (_, p0) = crate::memory::process_memory_mb();
         self.make_room_for(Slot::Ocr);
+        let saved = (
+            self.s.ocr_model.clone(),
+            self.s.ocr_precision.clone(),
+            self.s.ocr_device.clone(),
+        );
+        let auto = saved.0 == "auto" || saved.1 == "auto" || saved.2 == "auto";
+        let pick = if auto { self.ocr_pick() } else { None };
+        let (m, p, d, used) =
+            br_contracts::ocr_models::apply_pick(&saved.0, &saved.1, &saved.2, pick.as_ref());
+        self.s.ocr_model = m;
+        self.s.ocr_precision = p;
+        self.s.ocr_device = d;
         let res = self.ensure_ocr_inner();
+        if res.is_ok() {
+            match pick.as_ref().filter(|_| used == br_contracts::model_pick::PickSource::Auto) {
+                Some(p) => Log::info(&p.diag_line(used)),
+                None => Log::info(&format!(
+                    "diag pick ocr: {} {} {} - - ({})",
+                    self.ocr_loaded_model.map_or("-", |m| m.as_str()),
+                    self.s.ocr_precision,
+                    self.s.ocr_device,
+                    used.as_str()
+                )),
+            }
+        }
+        (self.s.ocr_model, self.s.ocr_precision, self.s.ocr_device) = saved;
         match &res {
             Ok(()) => {
                 self.last_ocr_err = None;
@@ -3817,6 +4029,9 @@ impl IWorkerEngine for RealEngine {
         })?;
         if res.nsfw.is_none() {
             res.nsfw = st.bench_nsfw();
+        }
+        if res.ocr.is_none() {
+            res.ocr = st.bench_ocr();
         }
         Ok(res)
     }

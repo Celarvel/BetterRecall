@@ -222,6 +222,7 @@ mod tests {
             tokens: None,
             chosen_adapter: None,
             nsfw: None,
+            ocr: None,
         }
     }
 

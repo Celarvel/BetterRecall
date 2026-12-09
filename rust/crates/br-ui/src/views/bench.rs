@@ -630,6 +630,12 @@ fn format_reason(reason: &str, args: &[String]) -> String {
             "BetterRecall Embedding is too slow on this PC; SigLIP 2 embeds an image in {1} ms on {0}. Switching re-indexes your history."
         }
         "R_family_auto" => "BetterRecall Embedding keeps up on this PC: {1} ms per image on {0}.",
+        "R_ocr_windows" => "Windows OCR reads a screen in {0} ms here; BetterRecall OCR takes {1} ms.",
+        "R_ocr_onnx" => "BetterRecall OCR reads a screen in {1} ms here; Windows OCR takes {0} ms.",
+        "R_ocr_onnx_languages" => {
+            "Windows OCR has no language pack for one of your languages; BetterRecall OCR reads a screen in {1} ms."
+        }
+        "R_ocr_device" => "{0} reads text fastest here: {1} ms per screen.",
         other => other,
     };
     let mut out = tr(tmpl).to_string();
@@ -968,6 +974,40 @@ impl Render for BenchView {
                             let mark = marked.filter(|(i, _)| *i == idx).map(|(_, chosen)| chosen);
                             let line = crate::views::engine_choice::nsfw_bench_line(r, mark);
                             let el = if mark.is_some() { body_strong(line) } else { body(line) };
+                            inf_rows.push(
+                                el.text_color(if r.ok { t.text_primary } else { t.system_critical })
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                    if !inf.ocr.is_empty() {
+                        let s = self.agent.settings();
+                        let recs: Vec<(String, String)> = rep
+                            .recommendations
+                            .iter()
+                            .map(|r| (r.key.clone(), r.value.clone()))
+                            .collect();
+                        let marks = crate::views::engine_choice::ocr_marked_rows(
+                            &inf.ocr,
+                            &s.ocr.engine,
+                            &s.ocr.device,
+                            &recs,
+                        );
+                        let monitors = i32::try_from(s.capture.monitors.len()).unwrap_or(1).max(1);
+                        let kpm = br_core::Recommender::expected_keyframes_per_second(
+                            monitors,
+                            s.capture.interval_ms,
+                        ) * 60.0;
+                        inf_rows.push(
+                            caption(tr("Text recognition"))
+                                .mt(px(8.0))
+                                .text_color(t.text_secondary)
+                                .into_any_element(),
+                        );
+                        for (r, (in_use, recommended)) in inf.ocr.iter().zip(marks) {
+                            let per_min = crate::views::engine_choice::ocr_screens_per_min(r.ms, kpm);
+                            let line = crate::views::engine_choice::ocr_bench_line(r, per_min, in_use, recommended);
+                            let el = if in_use || recommended { body_strong(line) } else { body(line) };
                             inf_rows.push(
                                 el.text_color(if r.ok { t.text_primary } else { t.system_critical })
                                     .into_any_element(),
