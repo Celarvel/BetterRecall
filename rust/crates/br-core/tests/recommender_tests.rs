@@ -184,6 +184,7 @@ fn this_pc() -> BenchReport {
                 tok("CPU", 140, 900.0),
             ]),
             chosen_adapter: None,
+            nsfw: None,
         }),
         vec![
             enc(INTEL_IGPU, "av1", "composited", 6400, 1440, 30, 9.0, 0.6, true),
@@ -222,6 +223,7 @@ fn multi_gpu() -> BenchReport {
             tok("NPU", 70, 170.0),
         ]),
         chosen_adapter: None,
+        nsfw: None,
     });
     r
 }
@@ -276,6 +278,7 @@ fn nvidia_desktop() -> BenchReport {
                 tok("GPU", 70, 30.0),
             ]),
             chosen_adapter: None,
+            nsfw: None,
         }),
         vec![
             enc("NVIDIA GeForce RTX 4070", "av1", "composited", 3840, 2160, 30, 3.0, 0.4, true),
@@ -328,6 +331,7 @@ fn amd_laptop() -> BenchReport {
                 tok("GPU", 70, 140.0),
             ]),
             chosen_adapter: None,
+            nsfw: None,
         }),
         vec![
             enc("AMD Radeon 780M Graphics", "av1", "composited", 2880, 1800, 30, 12.0, 0.8, true),
@@ -386,6 +390,7 @@ fn old_intel() -> BenchReport {
                 tok("GPU", 70, 2000.0),
             ]),
             chosen_adapter: None,
+            nsfw: None,
         }),
         vec![
             enc("Intel(R) UHD Graphics 630", "hevc", "composited", 3840, 1080, 30, 18.0, 1.5, true),
@@ -428,6 +433,7 @@ fn no_encoder() -> BenchReport {
             devices: vec![dev("CPU", "CPU", true, 700.0, 50.0, 1.0, None)],
             tokens: Some(vec![tok("CPU", 140, 700.0)]),
             chosen_adapter: None,
+            nsfw: None,
         }),
         Vec::new(),
     )

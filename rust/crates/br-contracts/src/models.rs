@@ -1336,6 +1336,26 @@ pub struct TokenBench {
     pub image_ms: f64,
 }
 
+/// One NSFW filter benchmark row (device x precision).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NsfwBenchRow {
+    pub device: String,
+    pub ep: String,
+    pub precision: String,
+    pub ok: bool,
+    #[serde(serialize_with = "dotnet_float::ser_f64")]
+    pub ms: f64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub diff: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Result of the `bench` worker op.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1346,6 +1366,8 @@ pub struct BenchResult {
     pub tokens: Option<Vec<TokenBench>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen_adapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw: Option<Vec<NsfwBenchRow>>,
 }
 
 /// Request header for the worker pipe. Unused fields stay None.

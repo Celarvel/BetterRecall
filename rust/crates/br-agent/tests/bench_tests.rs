@@ -79,6 +79,7 @@ impl Default for FakeBenchTarget {
                     }],
                     tokens: None,
                     chosen_adapter: None,
+                    nsfw: None,
                 }))
             }),
             on_encoder_options: Box::new(|| {

@@ -6,6 +6,7 @@ pub mod device_selection;
 pub mod dxgi;
 pub mod gpu_selection;
 pub mod nsfw_plan;
+pub mod nsfw_precision;
 pub mod onnx;
 pub mod openvino;
 

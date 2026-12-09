@@ -776,6 +776,7 @@ fn embed_reply_naming_a_new_model_moves_the_space_and_the_device() {
                 devices: Vec::new(),
                 tokens: None,
                 chosen_adapter: None,
+                nsfw: None,
             });
             r.model = Some("fake-model".to_string());
             r.revision = Some("r2".to_string());
@@ -1030,6 +1031,7 @@ fn three_cancelled_benches_do_not_set_the_queued_job_aside() {
             devices: Vec::new(),
             tokens: None,
             chosen_adapter: None,
+            nsfw: None,
         });
         Some((r, Vec::new()))
     });

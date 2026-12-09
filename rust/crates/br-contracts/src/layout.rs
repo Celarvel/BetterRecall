@@ -349,6 +349,10 @@ impl DataPaths {
         home.join("cache").join("device.json")
     }
 
+    pub fn nsfw_cache(home: &Path) -> PathBuf {
+        home.join("cache").join("nsfw.json")
+    }
+
     /// The worker's CPU thread benchmark result (0.4.5), read at worker start for Auto.
     pub fn cpu_threads_cache(home: &Path) -> PathBuf {
         home.join("cache").join("cpu-threads.json")

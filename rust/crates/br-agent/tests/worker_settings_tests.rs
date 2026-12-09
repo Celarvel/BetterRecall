@@ -140,6 +140,7 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
                 TokenBench { device: "GPU".to_string(), image_tokens: 280, image_ms: 160.0 },
             ]),
             chosen_adapter: None,
+            nsfw: None,
         }),
         encoders: Vec::new(),
         capture: None,
