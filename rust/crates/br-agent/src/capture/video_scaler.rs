@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! D3D11 fixed-function video processor scaler and rotator (`Capture\VideoScaler.cs`).
+//! D3D11 fixed-function video processor scaler and rotator.
 
 use std::sync::Arc;
 

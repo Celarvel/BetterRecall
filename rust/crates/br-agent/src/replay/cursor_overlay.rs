@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Mouse pointer probe and NV12 cursor painter (`Replay\CursorOverlay.cs`).
+//! Mouse pointer probe and NV12 cursor painter.
 
 use std::collections::HashMap;
 use std::ffi::c_void;

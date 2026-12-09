@@ -4,7 +4,6 @@
 //! Desktop capture, smart change detection, keyframe encoding, and pipeline (`Capture\`).
 
 pub mod av1;
-pub mod avif_writer;
 pub mod capture_service;
 pub mod change_gate;
 pub mod change_map;
@@ -22,7 +21,6 @@ pub mod wgc_borderless;
 pub mod wgc_capture;
 
 pub use av1::{Av1, BitReader, Obu, SeqInfo};
-pub use avif_writer::AvifWriter;
 pub use capture_service::{CaptureService, CaptureServiceOptions};
 pub use change_gate::ChangeGate;
 pub use change_map::{CapturePolicy, ChangeMap, ChangeResult, KeepReason};

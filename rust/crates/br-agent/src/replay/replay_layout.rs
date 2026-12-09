@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Canvas layout, scaling, rate selection, and dirty-rect mapping (`Replay\ReplayLayout.cs`).
+//! Canvas layout, scaling, rate selection, and dirty-rect mapping.
 
 use br_contracts::ReplaySettings;
 
@@ -55,13 +55,7 @@ pub struct ReplayRate;
 
 impl ReplayRate {
     pub fn normalize_refresh(hz: i32) -> i32 {
-        if hz <= 1 {
-            return 60;
-        }
-        if ReplaySettings::FPS_CHOICES.contains(&(hz + 1)) {
-            return hz + 1;
-        }
-        hz
+        crate::capture::gpu_devices::normalize_refresh(hz)
     }
 
     pub fn effective(requested_fps: i32, max_refresh_hz: i32) -> i32 {

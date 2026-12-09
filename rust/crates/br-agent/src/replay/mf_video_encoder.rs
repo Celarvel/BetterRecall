@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Media Foundation hardware video encoder MFT over D3D11 NV12 (`Replay\MfVideoEncoder.cs`).
+//! Media Foundation hardware video encoder MFT over D3D11 NV12.
 
 use std::collections::HashMap;
 use std::ffi::c_void;

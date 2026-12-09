@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Pre-grab change gate of one output (`Capture\ChangeGate.cs`).
+//! Pre-grab change gate of one output.
 
 #[derive(Debug, Clone)]
 pub struct ChangeGate {

@@ -2,7 +2,7 @@
 // Copyright (c) Celarvel
 
 //! Stage A5 tests: dHash, ChangeMap, CapturePolicy, DedupFilter, OutputRotation, GpuDeviceCache,
-//! DuplicationBackoff, EncodeGovernor, ImageCodec, AvifWriter, MonitorSelection, ChangeGate,
+//! DuplicationBackoff, EncodeGovernor, ImageCodec, MonitorSelection, ChangeGate,
 //! Thumbnailer / ByteLruCache, and Sweep3K.
 
 mod common;
@@ -12,12 +12,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use br_agent::capture::{
-    Av1, AvifWriter, CapturePolicy, ChangeGate, ChangeMap, ChangeResult, DHash, DedupFilter,
+    CapturePolicy, ChangeGate, ChangeMap, ChangeResult, DHash, DedupFilter,
     EncodeGovernor, EncodeLevel, GpuDeviceCache, GpuDevices, ImageCodec, KeepReason,
     KeyframeEncoder, KeyframeRequest, MonitorPin, MonitorSelection, OutputCapture, OutputInfo,
     OutputRotation, VideoScaler, VideoScalerError, VideoScalerParams,
 };
-use br_agent::codecs::Avif;
 use br_agent::native::Rect;
 use br_agent::privacy::{PixelBox, RedactionMasks};
 use br_agent::thumbs::{AgentThumbnailer, ByteLruCache, KeyframeBlobStore};
@@ -904,88 +903,6 @@ fn thumbnailer_transcodes_avif_for_the_ui_and_jpeg_for_export() {
     assert_eq!(0xFF, jpeg.bytes[0]);
 }
 
-fn mdat_payload(file: &[u8]) -> &[u8] {
-    let mut pos = 0usize;
-    while pos + 8 <= file.len() {
-        let len = u32::from_be_bytes(file[pos..pos + 4].try_into().unwrap()) as usize;
-        if &file[pos + 4..pos + 8] == b"mdat" {
-            return &file[pos + 8..pos + len];
-        }
-        pos += len;
-    }
-    panic!("no mdat");
-}
-
-fn has_box(file: &[u8], tag: &[u8]) -> bool {
-    file.windows(tag.len()).any(|w| w == tag)
-}
-
-#[test]
-fn writer_wraps_av1_obus_into_a_decodable_avif() {
-    if !Avif::try_load() {
-        return;
-    }
-    let (w, h) = (640, 360);
-    let px = screen_ui(w, h);
-    let reference =
-        unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, "avif", 75) }.unwrap();
-    let mut tu = Vec::new();
-    tu.extend_from_slice(&[0x12, 0x00]);
-    tu.extend_from_slice(mdat_payload(&reference));
-    tu.extend_from_slice(&[0x7A, 0x02, 0xAA, 0xBB]);
-
-    let avif = AvifWriter::write(&tu, w, h).expect("AvifWriter::write");
-    assert_eq!(b"ftyp", &avif[4..8]);
-    for tag in [
-        b"avif".as_slice(),
-        b"hdlr",
-        b"pict",
-        b"pitm",
-        b"iloc",
-        b"iinf",
-        b"infe",
-        b"av01",
-        b"ispe",
-        b"av1C",
-        b"pixi",
-        b"colr",
-        b"nclx",
-        b"ipma",
-        b"mdat",
-    ] {
-        assert!(has_box(&avif, tag), "missing box {}", String::from_utf8_lossy(tag));
-    }
-    assert!(!has_box(&avif, b"clap"));
-    let mut expected = vec![0u8; tu.len()];
-    let n = Av1::strip_for_mp4(&tu, &mut expected).unwrap();
-    assert_eq!(&expected[..n], mdat_payload(&avif));
-    assert!(
-        !Av1::split(mdat_payload(&avif))
-            .unwrap()
-            .iter()
-            .any(|o| matches!(o.obu_type, 2 | 15))
-    );
-
-    let (dec, dw, dh) = ImageCodec::decode_bgra(&avif, "image/avif").unwrap();
-    assert_eq!((w, h), (dw, dh));
-    let mad = mean_abs_diff(&px, &dec);
-    assert!(mad < 12.0, "mad {mad:.2}");
-}
-
-#[test]
-fn writer_rejects_units_without_a_sequence_header_or_larger_pictures() {
-    assert!(AvifWriter::write(&[0x12, 0x00], 64, 64).is_none());
-    if !Avif::try_load() {
-        return;
-    }
-    let px = screen_ui(128, 128);
-    let reference =
-        unsafe { ImageCodec::encode_bgra(px.as_ptr(), 128, 128, 512, "avif", 75) }.unwrap();
-    assert!(AvifWriter::write(mdat_payload(&reference), 130, 128).is_none());
-    let cropped = AvifWriter::write(mdat_payload(&reference), 126, 120).expect("cropped");
-    assert!(has_box(&cropped, b"clap"));
-}
-
 #[test]
 fn sample_grab_does_not_reset_the_keyframe_gate() {
     let mut kf = ChangeGate::new();
@@ -1397,17 +1314,6 @@ fn unchecked_still_screen_sample_is_forced_item2() {
     assert!(!CaptureService::sample_forced(false, true, false));
     assert!(!CaptureService::sample_forced(false, false, true));
     assert!(CaptureService::sample_forced(true, false, false));
-}
-
-#[test]
-fn starting_ocr_worker_gets_a_grace_period_before_the_text_warning() {
-    use br_agent::capture::CaptureService;
-    assert!(CaptureService::text_warning_due(5_000, false, false), "reads failing: 5 s as before");
-    assert!(!CaptureService::text_warning_due(4_999, false, false));
-    assert!(!CaptureService::text_warning_due(30_000, true, false), "model still loading");
-    assert!(CaptureService::text_warning_due(90_000, true, false), "a start that hangs still warns");
-    assert!(!CaptureService::text_warning_due(29_999, false, true));
-    assert!(CaptureService::text_warning_due(30_000, false, true), "a screen never read still warns");
 }
 
 #[test]

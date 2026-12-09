@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Intel AV1 hardware encoder through oneVPL (`libvpl.dll`) (`Replay\VplAv1Encoder.cs`).
+//! Intel AV1 hardware encoder through oneVPL (`libvpl.dll`).
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;

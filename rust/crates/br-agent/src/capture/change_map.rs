@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Tile signature (`ChangeMap`) and smart-capture decision (`CapturePolicy`) (`Capture\ChangeMap.cs`).
+//! Tile signature (`ChangeMap`) and smart-capture decision (`CapturePolicy`).
 
 use zeroize::Zeroize;
 

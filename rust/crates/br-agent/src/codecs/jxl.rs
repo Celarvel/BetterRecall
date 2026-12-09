@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Dynamic FFI binding for `jxl.dll` + `jxl_threads.dll` (libjxl 0.12; `Native\Jxl.cs`).
+//! Dynamic FFI binding for `jxl.dll` + `jxl_threads.dll` (libjxl 0.12).
 
 use std::ffi::{c_float, c_int, c_longlong, c_uint, c_void};
 use std::sync::OnceLock;

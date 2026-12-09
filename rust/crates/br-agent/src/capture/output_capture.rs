@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Per-output DXGI Desktop Duplication thread (`Capture\OutputCapture.cs`).
+//! Per-output DXGI Desktop Duplication thread.
 
 use std::collections::HashMap;
 use std::ffi::c_void;

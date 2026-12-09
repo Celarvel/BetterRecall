@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Snapshots video and audio rings and muxes them to fragmented MP4 (`Replay\ReplayMux.cs`).
+//! Snapshots video and audio rings and muxes them to fragmented MP4.
 
 use std::io::Write;
 use std::sync::Arc;

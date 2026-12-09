@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Native-memory ring buffer for encoded video/audio packets (`Replay\PacketRing.cs`).
+//! Native-memory ring buffer for encoded video/audio packets.
 
 use std::collections::{HashSet, VecDeque};
 use std::ffi::c_void;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Fragmented MP4 (ISO/IEC 14496-12) muxer (`Replay\Fmp4Writer.cs`).
+//! Fragmented MP4 (ISO/IEC 14496-12) muxer.
 
 use std::collections::HashMap;
 use std::io::Write;

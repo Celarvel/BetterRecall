@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! AV1 OBU helpers and `av1C` builder (`Replay\Bitstream.cs`, AV1-ISOBMFF section 2.3).
+//! AV1 OBU helpers and `av1C` builder (AV1-ISOBMFF section 2.3).
 
 pub struct BitReader<'a> {
     data: &'a [u8],

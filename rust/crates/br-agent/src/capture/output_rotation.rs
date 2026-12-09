@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Desktop Duplication scan-out rotation math (`Capture\OutputRotation.cs`).
+//! Desktop Duplication scan-out rotation math.
 
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_VIDEO_PROCESSOR_ROTATION, D3D11_VIDEO_PROCESSOR_ROTATION_90,

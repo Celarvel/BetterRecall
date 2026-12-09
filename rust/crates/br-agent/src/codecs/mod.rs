@@ -20,7 +20,6 @@ pub use vpl::{MfxVariant, Vpl, VplApi};
 
 pub fn find_agent_native_dll(file_name: &str) -> Option<PathBuf> {
     #[cfg(debug_assertions)]
-    #[cfg(debug_assertions)]
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(3)

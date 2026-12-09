@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Stable monitor-id pinning across hot-plug renumbering (`Capture\MonitorSelection.cs`).
+//! Stable monitor-id pinning across hot-plug renumbering.
 
 use std::collections::HashSet;
 use std::ffi::OsString;

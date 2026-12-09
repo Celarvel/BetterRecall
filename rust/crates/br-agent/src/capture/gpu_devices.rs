@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! DXGI adapter/output enumeration and shared D3D11 device cache (`Capture\GpuDevices.cs`).
+//! DXGI adapter/output enumeration and shared D3D11 device cache.
 
 use std::collections::HashMap;
 use std::ffi::OsString;

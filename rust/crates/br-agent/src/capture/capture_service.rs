@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Per-output capture coordinator, keyframe clock, event triggers, and replay mask merger (`Capture\CaptureService.cs`).
+//! Per-output capture coordinator, keyframe clock, event triggers, and replay mask merger.
 
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -103,7 +103,6 @@ pub struct CaptureService {
     lock_memory: AtomicBool,
     timer_stop: Arc<(Mutex<bool>, Condvar)>,
     timer_thread: Mutex<Option<JoinHandle<()>>>,
-    _last_input_tick_atomic: AtomicU32,
     adapters: Mutex<Vec<AdapterInfo>>,
     weak_self: Mutex<Weak<Self>>,
     rebuild_wake: Arc<RebuildWake>,
@@ -131,7 +130,6 @@ impl CaptureService {
 
     pub const WARN_AFTER_MS: i64 = 5000;
     pub const WARN_AFTER_STARTING_MS: i64 = 90_000;
-    pub const WARN_AFTER_READING_MS: i64 = 30_000;
     pub const WARN_AFTER_BEHIND_MS: i64 = 60_000;
     pub const CLEAR_AFTER_OK_MS: i64 = 10_000;
 
@@ -285,7 +283,6 @@ impl CaptureService {
             lock_memory: AtomicBool::new(opts.lock_memory),
             timer_stop: Arc::new((Mutex::new(false), Condvar::new())),
             timer_thread: Mutex::new(None),
-            _last_input_tick_atomic: AtomicU32::new(0),
             adapters: Mutex::new(Vec::new()),
             weak_self: Mutex::new(Weak::new()),
             rebuild_wake: Arc::new((Mutex::new((None, false)), Condvar::new())),
@@ -432,22 +429,9 @@ impl CaptureService {
         force || (sample && unchecked)
     }
 
-    pub const fn text_warning_due(unchecked_ms: i64, worker_starting: bool, reads_working: bool) -> bool {
-        unchecked_ms
-            >= if worker_starting {
-                Self::WARN_AFTER_STARTING_MS
-            } else if reads_working {
-                Self::WARN_AFTER_READING_MS
-            } else {
-                Self::WARN_AFTER_MS
-            }
-    }
-
-    pub const WGC_BUILT: bool = true;
-
     pub fn stall_code(reasons: &[DownReason], hybrid: bool, wgc_failed: bool) -> &'static str {
         if hybrid
-            && (wgc_failed || !Self::WGC_BUILT)
+            && wgc_failed
             && reasons.contains(&DownReason::Unsupported)
         {
             "capture-stalled-hybrid"
@@ -1787,9 +1771,6 @@ impl CaptureService {
 }
 
 impl CaptureSubsystem for CaptureService {
-    fn start(&self) {
-    }
-
     fn apply_settings(&self) {
         CaptureService::apply_settings(self);
     }

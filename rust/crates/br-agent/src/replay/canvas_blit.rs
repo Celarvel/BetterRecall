@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Pure CPU NV12 compositing helpers (`Replay\CanvasBlit.cs`).
+//! Pure CPU NV12 compositing helpers.
 
 use crate::capture::output_capture::DirtyMapper;
 use crate::native::Rect;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Encoded video stream combining a [`PacketRing`] with per-session codec formats (`Replay\VideoStream.cs`).
+//! Encoded video stream combining a [`PacketRing`] with per-session codec formats.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

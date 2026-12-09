@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Video codec enum and Annex B (H.264 / HEVC) bitstream helpers (`Replay\Bitstream.cs`).
+//! Video codec enum and Annex B (H.264 / HEVC) bitstream helpers.
 
 pub use crate::capture::av1::{Av1, BitReader, Obu, SeqInfo};
 

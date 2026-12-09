@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Dynamic FFI bindings for `libvpl.dll` (oneVPL dispatcher, Intel, MIT) (`Native\Vpl.cs`).
+//! Dynamic FFI bindings for `libvpl.dll` (oneVPL dispatcher, Intel, MIT).
 
 use std::ffi::c_void;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use libloading::Library;
 use libloading::os::windows::Library as WinLibrary;
@@ -76,7 +76,6 @@ unsafe impl Send for VplApi {}
 unsafe impl Sync for VplApi {}
 
 static VPL_STATE: OnceLock<Result<VplApi, String>> = OnceLock::new();
-static LOAD_GATE: Mutex<()> = Mutex::new(());
 
 pub struct Vpl;
 
@@ -158,7 +157,6 @@ impl Vpl {
     pub const FI_GET_NATIVE_HANDLE: usize = 56;
 
     pub fn api() -> Result<&'static VplApi, String> {
-        let _g = LOAD_GATE.lock().unwrap_or_else(|e| e.into_inner());
         VPL_STATE.get_or_init(load_vpl).as_ref().map_err(Clone::clone)
     }
 

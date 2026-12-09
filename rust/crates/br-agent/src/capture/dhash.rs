@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! 64-bit difference hash (`DHash`) and per-monitor `DedupFilter` (`Capture\DHash.cs`).
+//! 64-bit difference hash (`DHash`) and per-monitor `DedupFilter`.
 
 use crate::capture::change_map::{CapturePolicy, ChangeMap, ChangeResult, KeepReason};
 use crate::capture::output_capture::KeyframeRequest;

@@ -2,7 +2,7 @@
 // Copyright (c) Celarvel
 
 //! Per-canvas / per-monitor replay pipeline: dirty-rect compositing, masks, cursor overlay,
-//! encoder submission, and watchdog (`Replay\ReplayPipeline.cs`).
+//! encoder submission, and watchdog.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Watchdog detecting failed or stalled hardware replay encoders (`Replay\EncoderWatchdog.cs`).
+//! Watchdog detecting failed or stalled hardware replay encoders.
 
 pub struct EncoderWatchdog {
     stall_ms: i64,

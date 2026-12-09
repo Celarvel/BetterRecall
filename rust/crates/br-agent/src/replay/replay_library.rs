@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Saved replay clip library: encrypted/plain writes, listing, mvhd duration, export, delete (`Replay\ReplayLibrary.cs`).
+//! Saved replay clip library: encrypted/plain writes, listing, mvhd duration, export, delete.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};

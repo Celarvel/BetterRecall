@@ -2,7 +2,7 @@
 // Copyright (c) Celarvel
 
 //! Keyframe processing pipeline: dedup, OCR, redaction, replay sample hook, CPU-governed encode,
-//! and encrypted store persistence (`Capture\KeyframePipeline.cs`).
+//! and encrypted store persistence.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};

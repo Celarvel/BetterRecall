@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Video encoder trait, selection plan, factory, latency stats, and bitstream helpers (`Replay\VideoEncoders.cs`).
+//! Video encoder trait, selection plan, factory, latency stats, and bitstream helpers.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};

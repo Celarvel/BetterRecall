@@ -1754,7 +1754,6 @@ impl AgentHost {
                 },
             );
             *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Some(cap.clone());
-            cap.start();
         }
         ImageCodec::preload();
         self.sync_audio_sources_async();

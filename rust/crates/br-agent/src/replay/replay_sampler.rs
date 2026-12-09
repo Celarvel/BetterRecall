@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! RAM-only ring of encoded replay frame samples for searchable replays (`Replay\ReplaySampler.cs`).
+//! RAM-only ring of encoded replay frame samples for searchable replays.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

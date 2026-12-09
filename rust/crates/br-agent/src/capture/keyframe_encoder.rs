@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Keyframe encoding at one [`EncodeLevel`] on the calling thread (`Capture\KeyframeEncoder.cs`).
+//! Keyframe encoding at one [`EncodeLevel`] on the calling thread.
 
 use br_contracts::Settings;
 use zeroize::Zeroize;
@@ -15,9 +15,6 @@ use crate::util::AgentLog;
 pub struct KeyframeEncoder;
 
 impl KeyframeEncoder {
-    pub const NORMAL_SPEED: i32 = 7;
-    pub const FAST_SPEED: i32 = 8;
-    pub const REDUCED_SPEED: i32 = 9;
     pub const REDUCED_SCALE: f64 = 0.75;
     pub const REDUCED_QUALITY_DROP: i32 = 10;
     pub const TUNE_CONTENT: Option<&'static str> = None;

@@ -8,7 +8,6 @@ use br_contracts::ReplayTextStatus;
 use crate::native::Rect;
 
 pub trait CaptureSubsystem: Send + Sync {
-    fn start(&self);
     fn apply_settings(&self);
     fn rebuild(&self);
     fn request_rebuild(&self, why: &'static str);

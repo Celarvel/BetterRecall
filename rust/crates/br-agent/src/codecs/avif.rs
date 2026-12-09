@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Dynamic FFI binding for `avif.dll` (libavif 1.4: aom encoder, dav1d decoder, libyuv; `Native\Avif.cs`).
+//! Dynamic FFI binding for `avif.dll` (libavif 1.4: aom encoder, dav1d decoder, libyuv).
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::sync::OnceLock;
