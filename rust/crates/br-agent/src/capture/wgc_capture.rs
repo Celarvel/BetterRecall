@@ -216,8 +216,12 @@ impl WgcCapture {
 
     pub fn next_frame(&mut self) -> Result<Option<WgcFrame>, CaptureFailure> {
         let mut last: Option<Direct3D11CaptureFrame> = None;
+        let mut skipped: Option<Vec<Rect>> = Some(Vec::new());
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             if let Some(prev) = last.replace(frame) {
+                if self.dirty_supported {
+                    skipped = merge_dirty(skipped, read_dirty_rects(&prev));
+                }
                 let _ = prev.Close();
             }
         }
@@ -237,7 +241,7 @@ impl WgcCapture {
             .ContentSize()
             .map_err(|e| CaptureFailure::new(DownReason::WgcFailed, format!("ContentSize: {e}")))?;
         let dirty = if self.dirty_supported {
-            read_dirty_rects(&frame)
+            merge_dirty(skipped, read_dirty_rects(&frame))
         } else {
             None
         };
@@ -275,6 +279,12 @@ impl Drop for WgcCapture {
     }
 }
 
+fn merge_dirty(acc: Option<Vec<Rect>>, next: Option<Vec<Rect>>) -> Option<Vec<Rect>> {
+    let (mut acc, next) = (acc?, next?);
+    acc.extend(next);
+    Some(acc)
+}
+
 fn read_dirty_rects(frame: &Direct3D11CaptureFrame) -> Option<Vec<Rect>> {
     let view = frame.DirtyRegions().ok()?;
     let n = view.Size().ok()?;
@@ -297,6 +307,16 @@ mod tests {
         fn state(&self) -> Borderless {
             self.0
         }
+    }
+
+    #[test]
+    fn dirty_rects_of_skipped_frames_are_kept() {
+        let a = Rect::new(0, 0, 10, 10);
+        let b = Rect::new(20, 20, 30, 30);
+        assert_eq!(Some(vec![a, b]), merge_dirty(Some(vec![a]), Some(vec![b])));
+        assert_eq!(None, merge_dirty(None, Some(vec![b])));
+        assert_eq!(None, merge_dirty(Some(vec![a]), None));
+        assert_eq!(Some(vec![b]), merge_dirty(Some(Vec::new()), Some(vec![b])));
     }
 
     #[test]
