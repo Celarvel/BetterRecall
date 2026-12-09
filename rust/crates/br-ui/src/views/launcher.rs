@@ -1206,7 +1206,9 @@ impl LauncherView {
                 match res {
                     Ok(d) => {
                         this.detail.detail_text = d.text;
+                        this.detail.fg_app = d.fg_app;
                         this.detail.error_message = None;
+
                     }
                     Err(e) => {
                         this.detail.detail_text.clear();

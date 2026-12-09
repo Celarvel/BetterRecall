@@ -1647,10 +1647,16 @@ impl AgentApi for MockAgent {
             site: m.site.clone(),
             replay_id: m.replay_id.clone(),
             replay_offset_ms: m.replay_offset_ms,
+            fg_app: if m.kind == CaptureKind::Audio && m.app == "chrome.exe" {
+                "Code.exe".to_string()
+            } else {
+                String::new()
+            },
         })
     }
 
-    fn capture_info(&self, id: &str) -> Result<Option<br_contracts::CaptureInfo>, AgentError> {
+    fn capture_info(
+&self, id: &str) -> Result<Option<br_contracts::CaptureInfo>, AgentError> {
         let mut st = self.state.lock().unwrap();
         let now = st.now();
         check_data_unlocked(&mut st, now)?;

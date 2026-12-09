@@ -35,6 +35,7 @@ pub struct DescribeBanner {
 pub struct DetailState {
     pub item: Option<CaptureItem>,
     pub detail_text: String,
+    pub fg_app: String,
     pub error_message: Option<String>,
     pub is_busy: bool,
     pub describe_busy: bool,
@@ -45,6 +46,7 @@ impl DetailState {
     pub fn clear(&mut self) {
         self.item = None;
         self.detail_text.clear();
+        self.fg_app.clear();
         self.error_message = None;
         self.is_busy = false;
         self.describe_busy = false;
@@ -64,6 +66,7 @@ impl DetailState {
             .is_some_and(|(a, b)| a.id == b.id);
         if !same_id {
             self.describe_banner = None;
+            self.fg_app.clear();
         }
         self.item = item;
         self.detail_text = detail_text;
@@ -163,7 +166,10 @@ pub fn render_detail_pane(
                 .text_color(t.text_primary),
         );
 
-    let app_text = if item.has_site() {
+    let app_text = if item.is_audio() {
+        crate::mock::types::audio_source_text(&item.app, &state.fg_app)
+    } else if item.has_site() {
+
         format!("{}  ·  {}", item.app, item.site)
     } else {
         item.app.clone()

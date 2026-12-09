@@ -52,6 +52,19 @@ pub struct CaptureDetail {
     pub site: String,
     pub replay_id: Option<String>,
     pub replay_offset_ms: Option<i32>,
+    pub fg_app: String,
+}
+
+pub fn audio_source_text(app: &str, fg_app: &str) -> String {
+    let src = app_name(app.trim());
+    let fg = app_name(fg_app.trim());
+    if src.is_empty() {
+        return String::new();
+    }
+    if fg.is_empty() || fg.eq_ignore_ascii_case(src) {
+        return trf("Sound from {0}", &[&src]);
+    }
+    trf("Sound from {0} while {1} was in front", &[&src, &fg])
 }
 
 #[derive(Debug, Clone)]
@@ -1964,6 +1977,18 @@ pub fn demo_image_filename_for_title(title: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_source_text_names_the_app_in_front_only_when_it_differs() {
+        assert_eq!("Sound from ms-teams", audio_source_text("ms-teams.exe", ""));
+        assert_eq!("Sound from chrome", audio_source_text("chrome.exe", "Chrome.exe"));
+        assert_eq!(
+            "Sound from chrome while Code was in front",
+            audio_source_text("chrome.exe", "Code.exe")
+        );
+        assert_eq!("", audio_source_text("", "Code.exe"));
+    }
+
 
     #[test]
     fn index_queue_banner_text_variants() {

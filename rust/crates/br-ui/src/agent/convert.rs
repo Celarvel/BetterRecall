@@ -327,8 +327,10 @@ pub fn to_ui_capture_detail(d: c::CaptureDetail) -> ui::CaptureDetail {
         site: d.site,
         replay_id: d.replay_id,
         replay_offset_ms: d.replay_offset_ms,
+        fg_app: d.fg_app,
     }
 }
+
 
 pub fn to_ui_search_response(r: c::SearchResponse) -> ui::SearchResponse {
     ui::SearchResponse {

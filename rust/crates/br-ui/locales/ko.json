@@ -1149,6 +1149,8 @@
  "Some values are not valid. Fix the highlighted settings.": "일부 값이 올바르지 않습니다. 강조 표시된 설정을 수정하세요.",
  "Someone may be able to open your BetterRecall data": "다른 사람이 내 BetterRecall 데이터를 열 수 있습니다",
  "Something went wrong in the agent.": "에이전트에서 오류가 발생했습니다.",
+ "Sound from {0}": "{0}의 소리",
+ "Sound from {0} while {1} was in front": "{0}의 소리 ({1}이(가) 앞에 있을 때)",
  "Source code, releases, and issue tracker": "소스 코드, 릴리스 및 이슈 트래커",
  "Source: github.com/Celarvel/BetterRecall": "출처: github.com/Celarvel/BetterRecall",
  "Source: huggingface.co/{0} (revision {1})": "출처: huggingface.co/{0} (리비전 {1})",

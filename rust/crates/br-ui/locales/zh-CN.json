@@ -1149,6 +1149,8 @@
  "Some values are not valid. Fix the highlighted settings.": "部分值无效，请修正高亮显示的设置。",
  "Someone may be able to open your BetterRecall data": "其他人可能可以打开你的 BetterRecall 数据",
  "Something went wrong in the agent.": "代理服务出错。",
+ "Sound from {0}": "来自 {0} 的声音",
+ "Sound from {0} while {1} was in front": "来自 {0} 的声音（当时 {1} 在前台）",
  "Source code, releases, and issue tracker": "源代码、发行版与问题反馈",
  "Source: github.com/Celarvel/BetterRecall": "来源：github.com/Celarvel/BetterRecall",
  "Source: huggingface.co/{0} (revision {1})": "来源：huggingface.co/{0}（版本 {1}）",

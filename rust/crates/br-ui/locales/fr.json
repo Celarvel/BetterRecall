@@ -1149,6 +1149,8 @@
  "Some values are not valid. Fix the highlighted settings.": "Certaines valeurs sont invalides. Corrigez les champs surlignés.",
  "Someone may be able to open your BetterRecall data": "Un tiers pourrait ouvrir vos données BetterRecall",
  "Something went wrong in the agent.": "Une erreur est survenue dans l'agent.",
+ "Sound from {0}": "Son de {0}",
+ "Sound from {0} while {1} was in front": "Son de {0} pendant que {1} était au premier plan",
  "Source code, releases, and issue tracker": "Code source, versions et suivi des bogues",
  "Source: github.com/Celarvel/BetterRecall": "Source : github.com/Celarvel/BetterRecall",
  "Source: huggingface.co/{0} (revision {1})": "Source : huggingface.co/{0} (révision {1})",

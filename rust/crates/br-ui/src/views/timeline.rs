@@ -1001,7 +1001,9 @@ impl TimelineView {
                 match res {
                     Ok(detail) => {
                         this.detail.detail_text = detail.text;
+                        this.detail.fg_app = detail.fg_app;
                         this.detail.error_message = None;
+
                     }
                     Err(err) => {
                         this.detail.detail_text.clear();
