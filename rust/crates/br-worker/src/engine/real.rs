@@ -1238,13 +1238,27 @@ impl RealState {
     }
 
     fn select_device(&mut self, force: bool) -> Result<BenchResult, WorkerError> {
-        let res = self.select_device_inner(force);
+        self.select_device_with_options(force, false, &mut |_| {})
+    }
+
+    fn select_device_with_options(
+        &mut self,
+        force: bool,
+        setup: bool,
+        on_partial: &mut dyn FnMut(&BenchResult),
+    ) -> Result<BenchResult, WorkerError> {
+        let res = self.select_device_inner(force, setup, on_partial);
         crate::memory::log_step("select_device");
         crate::memory::trim_working_set("bench done");
         res
     }
 
-    fn select_device_inner(&mut self, force: bool) -> Result<BenchResult, WorkerError> {
+    fn select_device_inner(
+        &mut self,
+        force: bool,
+        setup: bool,
+        on_partial: &mut dyn FnMut(&BenchResult),
+    ) -> Result<BenchResult, WorkerError> {
         let (primary, fallback, key) = self.models()?;
         let text_only = primary.as_ref().is_some_and(ModelManifest::is_text_only);
         let primary_name = primary
@@ -1382,7 +1396,7 @@ impl RealState {
         // hf2: keep no compiled candidate during the bench (one device x precision at a time);
         // the winner is loaded once after the choice. Keeping all of them peaked at 6.8 GB.
         let keep_none: HashSet<String> = HashSet::new();
-        let measured = if force && !text_only {
+        let measured = if force && !text_only && !setup {
             DevicePolicy::bench_devices(&allowed, &all_gpus)
         } else {
             allowed.clone()
@@ -1392,6 +1406,11 @@ impl RealState {
             .as_ref()
             .and_then(|p| DeviceCache::read_fp16_ref(&cache_path, &p.hash));
 
+        let replan_keep = if !force {
+            self.replan_model.as_deref()
+        } else {
+            None
+        };
         if let Some(ref p) = primary {
             self.bench_model(
                 p,
@@ -1401,6 +1420,18 @@ impl RealState {
                 &mut keep,
                 &keep_none,
                 &mut fp16_cpu_ref,
+                &mut |partial_outcomes| {
+                    let (_, partial) = Self::build_bench_result(
+                        partial_outcomes,
+                        &allowed_ids,
+                        &primary_name,
+                        None,
+                        &main_devices,
+                        &all_gpus,
+                        None,
+                    );
+                    on_partial(&partial);
+                },
             )?;
         }
         let npu_primary_failed = outcomes
@@ -1440,24 +1471,30 @@ impl RealState {
                 &mut keep,
                 &keep_none,
                 &mut no_ref,
+                &mut |partial_outcomes| {
+                    let (_, partial) = Self::build_bench_result(
+                        partial_outcomes,
+                        &allowed_ids,
+                        &primary_name,
+                        None,
+                        &main_devices,
+                        &all_gpus,
+                        None,
+                    );
+                    on_partial(&partial);
+                },
             )?;
         }
 
-        let mut candidates: Vec<BenchOutcome> = outcomes
-            .iter()
-            .filter(|o| allowed_ids.contains(&o.device.id))
-            .cloned()
-            .collect();
-        // A replan after a run-time failure keeps the model it unloaded when that model passes somewhere (A-M3).
-        if !force
-            && let Some(ref km) = self.replan_model
-            && candidates.iter().any(|o| o.ok && o.model == *km)
-        {
-            candidates.retain(|o| o.model == *km);
-        }
-
-        let chosen =
-            DevicePolicy::choose(&candidates, &primary_name, ModelCatalog::SIGLIP).cloned();
+        let (chosen, mut result) = Self::build_bench_result(
+            &outcomes,
+            &allowed_ids,
+            &primary_name,
+            replan_keep,
+            &main_devices,
+            &all_gpus,
+            None,
+        );
 
         let mut chosen_embedder = chosen.as_ref().and_then(|c| keep.remove(&outcome_key(c)));
         if chosen_embedder.is_none()
@@ -1475,37 +1512,14 @@ impl RealState {
             bench_budgets(emb, c, tok_rows);
         }
 
-        let token_rows: Option<Vec<TokenBench>> = tokens.map(|rows| {
-            rows.into_iter()
-                .filter(|t| chosen.as_ref().is_some_and(|c| c.model == t.model))
-                .map(|t| t.row)
-                .collect()
-        });
-        let gpus_for_report: Vec<DeviceInfo> = if outcomes.iter().any(|o| o.device.kind == DeviceKind::Gpu) {
-            all_gpus
-        } else {
-            Vec::new()
-        };
-        let auto_gpu = GpuSelection::auto(&main_devices);
-        let devices_out: Vec<BenchDevice> = outcomes
-            .iter()
-            .map(|o| RealEngine::to_bench_device(o, &gpus_for_report, auto_gpu.as_ref()))
-            .collect();
-        let result = BenchResult {
-            chosen: chosen
-                .as_ref()
-                .map(|c| c.device.label().to_string())
-                .unwrap_or_else(|| "none".to_string()),
-            devices: devices_out,
-            tokens: token_rows.filter(|v| !v.is_empty()),
-            chosen_adapter: chosen.as_ref().and_then(|c| {
-                if c.device.kind == DeviceKind::Gpu && gpus_for_report.len() > 1 {
-                    Some(c.device.name.clone())
-                } else {
-                    None
-                }
-            }),
-        };
+        result.tokens = tokens
+            .map(|rows| {
+                rows.into_iter()
+                    .filter(|t| chosen.as_ref().is_some_and(|c| c.model == t.model))
+                    .map(|t| t.row)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty());
 
         let Some(chosen) = chosen else {
             let why = outcomes
@@ -1602,6 +1616,63 @@ impl RealState {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn build_bench_result(
+        outcomes: &[BenchOutcome],
+        allowed_ids: &HashSet<String>,
+        primary_name: &str,
+        replan_keep: Option<&str>,
+        main_devices: &[DeviceInfo],
+        all_gpus: &[DeviceInfo],
+        tokens: Option<Vec<TokenRow>>,
+    ) -> (Option<BenchOutcome>, BenchResult) {
+        let mut candidates: Vec<BenchOutcome> = outcomes
+            .iter()
+            .filter(|o| allowed_ids.contains(&o.device.id))
+            .cloned()
+            .collect();
+        // A replan after a run-time failure keeps the model it unloaded when that model passes somewhere (A-M3).
+        if let Some(km) = replan_keep
+            && candidates.iter().any(|o| o.ok && o.model == km)
+        {
+            candidates.retain(|o| o.model == km);
+        }
+        let chosen = DevicePolicy::choose(&candidates, primary_name, ModelCatalog::SIGLIP).cloned();
+        let token_rows: Option<Vec<TokenBench>> = tokens.map(|rows| {
+            rows.into_iter()
+                .filter(|t| chosen.as_ref().is_some_and(|c| c.model == t.model))
+                .map(|t| t.row)
+                .collect()
+        });
+        let gpus_for_report: Vec<DeviceInfo> =
+            if outcomes.iter().any(|o| o.device.kind == DeviceKind::Gpu) {
+                all_gpus.to_vec()
+            } else {
+                Vec::new()
+            };
+        let auto_gpu = GpuSelection::auto(main_devices);
+        let devices_out: Vec<BenchDevice> = outcomes
+            .iter()
+            .map(|o| RealEngine::to_bench_device(o, &gpus_for_report, auto_gpu.as_ref()))
+            .collect();
+        let result = BenchResult {
+            chosen: chosen
+                .as_ref()
+                .map(|c| c.device.label().to_string())
+                .unwrap_or_else(|| "none".to_string()),
+            devices: devices_out,
+            tokens: token_rows.filter(|v| !v.is_empty()),
+            chosen_adapter: chosen.as_ref().and_then(|c| {
+                if c.device.kind == DeviceKind::Gpu && gpus_for_report.len() > 1 {
+                    Some(c.device.name.clone())
+                } else {
+                    None
+                }
+            }),
+        };
+        (chosen, result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn bench_model(
         &mut self,
         m: &ModelManifest,
@@ -1611,6 +1682,7 @@ impl RealState {
         keep: &mut HashMap<OutcomeKey, Embedder>,
         keep_ids: &HashSet<String>,
         fp16_cpu_ref: &mut Option<PrecisionRef>,
+        on_outcome: &mut dyn FnMut(&[BenchOutcome]),
     ) -> Result<(), WorkerError> {
         let image = RealEngine::bench_image();
         let mut ref_img: Option<Vec<f32>> = None;
@@ -1790,6 +1862,7 @@ impl RealState {
                         }
                     }
                 }
+                on_outcome(outcomes);
             }
             return Ok(());
         }
@@ -1832,6 +1905,7 @@ impl RealState {
                     outcomes.push(split_o);
                 }
             }
+            on_outcome(outcomes);
         }
         Ok(())
     }
@@ -3210,6 +3284,14 @@ impl IWorkerEngine for RealEngine {
     }
 
     fn bench(&self) -> Result<BenchResult, WorkerError> {
+        self.bench_with_options(false, None)
+    }
+
+    fn bench_with_options(
+        &self,
+        setup: bool,
+        mut on_partial: Option<&mut dyn FnMut(&BenchResult)>,
+    ) -> Result<BenchResult, WorkerError> {
         let st = self.state.lock().expect("real engine lock");
         // The user's bench replaces the embedder: let the one hello started finish first.
         let mut st = self
@@ -3221,7 +3303,11 @@ impl IWorkerEngine for RealEngine {
         crate::memory::log_step("drop_embedder_for_bench");
         // User's bench chooses afresh; its reply tells the agent the model it chose.
         st.replan_model = None;
-        st.select_device(true)
+        st.select_device_with_options(true, setup, &mut |r| {
+            if let Some(cb) = on_partial.as_deref_mut() {
+                cb(r);
+            }
+        })
     }
 
     fn bench_threads(&self) -> Result<Option<CpuThreadsBench>, WorkerError> {
