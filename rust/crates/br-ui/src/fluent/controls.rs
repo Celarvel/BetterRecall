@@ -1809,7 +1809,9 @@ fn menu_flyout_div(
                                 .text_color(item_fg)
                                 .flex_1()
                                 .min_w_0()
-                                .whitespace_nowrap(),
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis(),
                         )
                         .when_some(accelerator, |d, accel| {
                             d.child(
