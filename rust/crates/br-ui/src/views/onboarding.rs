@@ -2,11 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 //! Onboarding after the first install, and "What's new" after an upgrade (plan 0.4.2 item 4).
-//!
-//! Pages of option cards. Every control writes the same setting key as Settings, at once, so
-//! leaving half way keeps what was chosen. Skip writes nothing but the `ui.onboarded` marker.
-//! Defaults are never changed unless the user changes them; nothing that sends data off the PC
-//! is switched on here.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -16,10 +11,10 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas,
-    div, point, px,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    anchored, canvas, div, point, px,
 };
-use gpui_component::input::InputState;
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
@@ -27,10 +22,17 @@ use crate::fluent::controls::{
     FluentButton, FluentCheckBox, FluentDropdownButton, FluentHyperlinkButton, FluentToggleSwitch,
     fluent_card, focus_visual_shadows, render_dropdown_popup, render_fluent_text_box,
 };
+use crate::fluent::icons::{CHECKMARK_GLYPH, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentErrorKind, Settings};
+use crate::views::onboarding_art::{ART_H, ART_W, Art, render_art};
+use crate::views::presence::{
+    HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
+    decide_presence_start, render_presence_password_dialog,
+};
+use crate::views::protections::{ProtectionContext, protection_lines};
 
 /// What a card's control does.
 #[derive(Clone, Copy)]
@@ -55,7 +57,6 @@ pub struct Card {
     /// One line on what it means for privacy or battery.
     pub note: &'static str,
     pub ctl: Ctl,
-    /// Settings group for "More in Settings".
     pub group: &'static str,
     /// `(model id, name)` the option needs; without it the card offers Download instead.
     pub needs_model: Option<(&'static str, &'static str)>,
@@ -95,62 +96,50 @@ const fn card(
 }
 
 pub struct OnboardingPage {
+    pub id: &'static str,
     pub title: &'static str,
     pub intro: &'static str,
+    pub art: Art,
     pub cards: &'static [Card],
-}
-
-fn monitors_text(s: &Settings) -> String {
-    if s.capture.monitors.is_empty() {
-        tr("All monitors").to_string()
-    } else {
-        trf("{0} selected monitors", &[&s.capture.monitors.len()])
-    }
-}
-
-fn language_text(s: &Settings) -> String {
-    if s.audio.language.is_empty() || s.audio.language == "auto" {
-        tr("Detect the language").to_string()
-    } else {
-        s.audio.language.clone()
-    }
-}
-
-fn excluded_text(s: &Settings) -> String {
-    trf(
-        "{0} apps, {1} window titles",
-        &[&s.privacy.deny_processes.len(), &s.privacy.deny_title_patterns.len()],
-    )
-}
-
-fn key_protection_text(s: &Settings) -> String {
-    match s.security.key_protection.as_str() {
-        "passphrase" => tr("Passphrase").to_string(),
-        "dpapi" => tr("Windows account").to_string(),
-        "tpm" => "TPM".to_string(),
-        _ => tr("Automatic").to_string(),
-    }
 }
 
 const SPEECH: Option<(&str, &str)> = Some(("whisper", "speech"));
 
+const THEMES: &[(&str, &str)] = &[
+    ("system", "System"),
+    ("light", "Light"),
+    ("dark", "Dark"),
+    ("catppuccin-latte", "Latte"),
+    ("catppuccin-frappe", "Frappe"),
+    ("catppuccin-macchiato", "Macchiato"),
+    ("catppuccin-mocha", "Mocha"),
+];
+
 pub const PAGES: &[OnboardingPage] = &[
     OnboardingPage {
-        title: "Capture",
-        intro: "What BetterRecall keeps.",
+        id: "look",
+        title: "Language and theme",
+        intro: "Both change right away.",
+        art: Art::Look,
+        cards: &[card(
+            "Theme",
+            "Windows look or a Catppuccin flavor.",
+            "",
+            Ctl::Chips("ui.theme", THEMES),
+            "appearance",
+        )],
+    },
+    OnboardingPage {
+        id: "capture",
+        title: "Screen capture",
+        intro: "BetterRecall keeps a screen image about every 2 seconds while the screen changes. Everything stays on this PC.",
+        art: Art::Capture,
         cards: &[
             card(
                 "Screen capture",
-                "Keeps a screen image about every 2 seconds while the screen changes.",
                 "Pause anytime from the tray.",
-                Ctl::Toggle("capture.enabled"),
-                "capture",
-            ),
-            card(
-                "Monitors",
-                "Which screens are captured.",
                 "",
-                Ctl::Info(monitors_text),
+                Ctl::Toggle("capture.enabled"),
                 "capture",
             ),
             card(
@@ -160,90 +149,21 @@ pub const PAGES: &[OnboardingPage] = &[
                 Ctl::Toggle("capture.pauseOnFullscreen"),
                 "capture",
             ),
-            Card {
-                needs_model: SPEECH,
-                ..card(
-                    "Microphone",
-                    "Transcribes what you say.",
-                    "Transcribed on this PC; no audio leaves it.",
-                    Ctl::Toggle("audio.mic"),
-                    "audio",
-                )
-            },
-            Card {
-                needs_model: SPEECH,
-                ..card(
-                    "PC sound",
-                    "Transcribes what your PC plays, such as meetings.",
-                    "Transcribed on this PC; no audio leaves it.",
-                    Ctl::Toggle("audio.system"),
-                    "audio",
-                )
-            },
-            card(
-                "Speech language",
-                "The language of what is said.",
-                "",
-                Ctl::Info(language_text),
-                "audio",
-            ),
-        ],
-    },
-    OnboardingPage {
-        title: "Instant replay",
-        intro: "Save the last minutes of your screen with one key.",
-        cards: &[
             card(
                 "Instant replay",
-                "Keeps the last minutes of screen video in memory.",
-                "Kept in memory only until you press the replay key.",
+                "Keeps the last minutes of screen video in memory until you press the replay key.",
+                "",
                 Ctl::Toggle("replay.enabled"),
                 "replay",
             ),
-            card(
-                "Length",
-                "How much is kept.",
-                "Longer uses more memory.",
-                Ctl::IntChips(
-                    "replay.seconds",
-                    &[(30, "30 s"), (60, "1 min"), (120, "2 min"), (300, "5 min")],
-                ),
-                "replay",
-            ),
-            card(
-                "With sound",
-                "Saves PC sound with the video.",
-                "Sound stays in memory until you save.",
-                Ctl::Toggle("replay.audio"),
-                "replay",
-            ),
-            card(
-                "Encrypt exported clips",
-                "Exports are locked with your key.",
-                "Exports are plain video files unless this is on.",
-                Ctl::Toggle("replay.encryptExports"),
-                "replay",
-            ),
         ],
     },
     OnboardingPage {
-        title: "Privacy",
-        intro: "What is never kept.",
+        id: "privacy",
+        title: "Private information",
+        intro: "Blacked out or skipped before a screen is saved.",
+        art: Art::Privacy,
         cards: &[
-            card(
-                "Excluded apps and sites",
-                "Password managers, remote desktops and private windows are not captured.",
-                "",
-                Ctl::Info(excluded_text),
-                "privacy",
-            ),
-            card(
-                "Private windows",
-                "Detects private browser windows by their badge and skips them.",
-                "",
-                Ctl::Toggle("privacy.browserBadgeDetection"),
-                "privacy",
-            ),
             card(
                 "Redaction",
                 "Hides these in text and images before anything is saved.",
@@ -261,6 +181,13 @@ pub const PAGES: &[OnboardingPage] = &[
                 "redaction",
             ),
             card(
+                "Private windows",
+                "Detects private browser windows by their badge and skips them.",
+                "",
+                Ctl::Toggle("privacy.browserBadgeDetection"),
+                "privacy",
+            ),
+            card(
                 "NSFW filter",
                 "Explicit images are not kept.",
                 "Checked on this PC.",
@@ -270,8 +197,10 @@ pub const PAGES: &[OnboardingPage] = &[
         ],
     },
     OnboardingPage {
-        title: "Security",
+        id: "lock",
+        title: "Lock and unlock",
         intro: "Your history is encrypted on this PC.",
+        art: Art::Lock,
         cards: &[
             card(
                 "Unlock with",
@@ -291,16 +220,6 @@ pub const PAGES: &[OnboardingPage] = &[
                 "security",
             ),
             card(
-                "Stay unlocked while you use it",
-                "Locks again after this long with no input while BetterRecall is open.",
-                "",
-                Ctl::IntChips(
-                    "security.foregroundRelockMin",
-                    &[(15, "15 min"), (30, "30 min"), (60, "1 hour")],
-                ),
-                "security",
-            ),
-            card(
                 "Lock when you close it",
                 "Locks again after this long once BetterRecall is closed to the tray or minimized.",
                 "",
@@ -310,38 +229,48 @@ pub const PAGES: &[OnboardingPage] = &[
                 ),
                 "security",
             ),
+        ],
+    },
+    OnboardingPage {
+        id: "audio",
+        title: "Audio",
+        intro: "Transcribed on this PC; no audio leaves it.",
+        art: Art::Audio,
+        cards: &[
             Card {
-                recommended: true,
+                needs_model: SPEECH,
                 ..card(
-                    "Key and recovery",
-                    "Where the key that opens your history is kept. Automatic uses the TPM when this PC has one.",
-                    "Create a recovery code in Settings so you can still open it after a TPM clear or a Windows reinstall.",
-                    Ctl::Info(key_protection_text),
-                    "security",
+                    "Microphone",
+                    "Transcribes what you say.",
+                    "",
+                    Ctl::Toggle("audio.mic"),
+                    "audio",
                 )
             },
             Card {
-                recommended: true,
+                needs_model: SPEECH,
                 ..card(
-                    "OS Integrity check",
-                    "Checks Windows for signs of backdoors at start and once a day.",
-                    "Runs on this PC; nothing is sent.",
-                    Ctl::Toggle("security.osIntegrity"),
-                    "osIntegrity",
+                    "PC sound",
+                    "Transcribes what your PC plays, such as meetings.",
+                    "",
+                    Ctl::Toggle("audio.system"),
+                    "audio",
                 )
             },
         ],
     },
     OnboardingPage {
-        title: "AI",
-        intro: "Search runs on this PC. Cloud AI is off unless you turn it on.",
+        id: "connections",
+        title: "AI and connections",
+        intro: "Search and Ask run on this PC. Cloud describe and the MCP server stay off unless you turn them on.",
+        art: Art::Connections,
         cards: &[
             card(
-                "Search and Ask on this PC",
-                "Finds captures by their text and by what they look like.",
-                "Runs on this PC's NPU, GPU or CPU.",
-                Ctl::Info(|_| tr("Always on").to_string()),
-                "inference",
+                "MCP server for AI tools",
+                "Lets Claude, Cursor and other AI tools search your history. Add clients on the MCP page.",
+                "Each tool has its own switch.",
+                Ctl::Toggle("mcp.enabled"),
+                "ipc",
             ),
             card(
                 "Cloud describe and chat",
@@ -358,79 +287,39 @@ pub const PAGES: &[OnboardingPage] = &[
             ),
         ],
     },
-    OnboardingPage {
-        title: "Connections",
-        intro: "Other programs that may use your history.",
-        cards: &[
-            card(
-                "MCP server for AI tools",
-                "Lets Claude, Cursor and other AI tools search your history. Add clients on the MCP page.",
-                "Off by default. Each tool has its own switch.",
-                Ctl::Toggle("mcp.enabled"),
-                "ipc",
-            ),
-            card(
-                "Automatic update checks",
-                "Checks GitHub for signed updates.",
-                "",
-                Ctl::Toggle("update.auto"),
-                "about",
-            ),
-        ],
-    },
-    OnboardingPage {
-        title: "Look",
-        intro: "",
-        cards: &[
-            card(
-                "Theme",
-                "Windows look or a Catppuccin flavor.",
-                "Live preview.",
-                Ctl::Chips(
-                    "ui.theme",
-                    &[
-                        ("system", "System"),
-                        ("light", "Light"),
-                        ("dark", "Dark"),
-                        ("catppuccin-latte", "Latte"),
-                        ("catppuccin-frappe", "Frappe"),
-                        ("catppuccin-macchiato", "Macchiato"),
-                        ("catppuccin-mocha", "Mocha"),
-                    ],
-                ),
-                "appearance",
-            ),
-            card(
-                "Start minimized",
-                "Starts in the tray when Windows starts.",
-                "Capture runs in the background either way.",
-                Ctl::Toggle("ui.startMinimized"),
-                "appearance",
-            ),
-            card(
-                "Animations",
-                "Follows Windows Settings > Accessibility > Animation effects.",
-                "Turn animations off there for Limited Motion.",
-                Ctl::Info(|_| tr("Follows Windows").to_string()),
-                "appearance",
-            ),
-        ],
-    },
 ];
 
 /// Left and right padding of the scrolling card column and of the button row, so cards and
-/// buttons share both edges.
 pub const PAGE_PAD_X: f32 = 24.0;
 
-/// Outer width of the card column. Its `PAGE_PAD_X` padding is inside this width (border box),
-/// like the button row's, so the column takes the whole window. Sweep 12 V34: c595833 used
-/// `viewport - 48` and then padded inside it again, so cards ended 48 px before the buttons.
-pub fn column_width(viewport_w: f32) -> f32 {
-    viewport_w.max(360.0)
+pub const TWO_PANE_MIN_W: f32 = 760.0;
+pub const STACKED_ART_MIN_H: f32 = 560.0;
+pub const STACKED_ART_SCALE: f32 = 0.6;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ArtLayout {
+    Side(f32),
+    Top,
+    Hidden,
 }
 
-/// The last page (summary) comes after `PAGES`.
-pub const TOTAL_PAGES: usize = PAGES.len() + 1;
+pub fn art_layout(w: f32, h: f32) -> ArtLayout {
+    if w >= TWO_PANE_MIN_W {
+        ArtLayout::Side((w * 0.4).clamp(300.0, 480.0))
+    } else if h >= STACKED_ART_MIN_H {
+        ArtLayout::Top
+    } else {
+        ArtLayout::Hidden
+    }
+}
+
+pub fn column_width(viewport_w: f32, viewport_h: f32) -> f32 {
+    let w = viewport_w.max(360.0);
+    match art_layout(w, viewport_h) {
+        ArtLayout::Side(pane) => w - pane,
+        _ => w,
+    }
+}
 
 /// One option added in a version, for "What's new" after an upgrade.
 pub struct WhatsNew {
@@ -480,6 +369,8 @@ pub const WHATS_NEW: &[WhatsNew] = &[
     },
 ];
 
+pub const PROTECTIONS_SINCE: (u32, u32, u32) = (0, 4, 6);
+
 /// `0.4.2-dev` -> `(0, 4, 2)`; `None` for an empty or unreadable version.
 pub fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
     let core = v.trim().split(['-', '+']).next()?;
@@ -504,13 +395,57 @@ pub fn whats_new_since(onboarded: &str) -> Vec<&'static Card> {
         .collect()
 }
 
+fn protections_new_since(onboarded: &str) -> bool {
+    parse_version(onboarded).unwrap_or((0, 0, 0)) < PROTECTIONS_SINCE
+}
+
 /// At start of a consented install: "What's new" when the marker is older than this build and
 /// something was added since; nothing otherwise. A fresh install gets `Full` from the consent page.
 pub fn start_mode(onboarded: &str, current: &str) -> Option<OnboardingMode> {
     let cur = parse_version(current)?;
     match parse_version(onboarded) {
         Some(v) if v >= cur => None,
-        _ => (!whats_new_since(onboarded).is_empty()).then_some(OnboardingMode::WhatsNew),
+        _ => (!whats_new_since(onboarded).is_empty() || protections_new_since(onboarded))
+            .then_some(OnboardingMode::WhatsNew),
+    }
+}
+
+pub const MOCK_PAGES: &[(usize, &str)] = &[
+    (1, "look"),
+    (2, "capture"),
+    (3, "privacy"),
+    (4, "lock"),
+    (5, "audio"),
+    (6, "connections"),
+    (7, "protections"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Page(usize),
+    WhatsNew,
+    Protections,
+}
+
+pub fn steps(mode: OnboardingMode, onboarded: &str, audio_ready: bool) -> Vec<Step> {
+    match mode {
+        OnboardingMode::Full => PAGES
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.id != "audio" || audio_ready)
+            .map(|(i, _)| Step::Page(i))
+            .chain(std::iter::once(Step::Protections))
+            .collect(),
+        OnboardingMode::WhatsNew => {
+            let mut v = Vec::new();
+            if !whats_new_since(onboarded).is_empty() {
+                v.push(Step::WhatsNew);
+            }
+            if protections_new_since(onboarded) || v.is_empty() {
+                v.push(Step::Protections);
+            }
+            v
+        }
     }
 }
 
@@ -523,6 +458,54 @@ pub fn written_keys(c: &Card) -> Vec<&'static str> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Write {
+    Bool(&'static str, bool),
+    Str(&'static str, &'static str),
+    Int(&'static str, i64),
+}
+
+impl Write {
+    pub fn key(&self) -> &'static str {
+        match *self {
+            Self::Bool(k, _) | Self::Str(k, _) | Self::Int(k, _) => k,
+        }
+    }
+
+    pub fn is_live(&self) -> bool {
+        matches!(self.key(), "ui.language" | "ui.theme")
+    }
+}
+
+pub fn apply_write(s: &mut Settings, w: Write) {
+    use crate::views::settings_schema::{set_bool, set_int, set_string};
+    match w {
+        Write::Bool(k, v) => set_bool(s, k, v),
+        Write::Str(k, v) => set_string(s, k, v.to_string()),
+        Write::Int(k, v) => set_int(s, k, v),
+    }
+}
+
+pub fn finish_settings(current: &Settings, touched: &[Write]) -> Settings {
+    let mut next = current.clone();
+    for w in touched {
+        apply_write(&mut next, *w);
+    }
+    next.ui.onboarded = env!("CARGO_PKG_VERSION").to_string();
+    next
+}
+
+fn to_contract(s: &Settings) -> Option<br_contracts::Settings> {
+    serde_json::from_value(serde_json::to_value(s).ok()?).ok()
+}
+
+pub fn needs_presence(current: &Settings, next: &Settings) -> bool {
+    match (to_contract(current), to_contract(next)) {
+        (Some(a), Some(b)) => !br_contracts::weakened_keys(&a, &b).is_empty(),
+        _ => false,
+    }
+}
+
 pub enum OnboardingEvent {
     /// Finished or skipped; go to `Page` (Home, or Bench when the benchmark was chosen).
     Done(Page, Option<String>),
@@ -531,13 +514,12 @@ pub enum OnboardingEvent {
 pub struct OnboardingView {
     agent: Arc<dyn AgentApi>,
     mode: OnboardingMode,
-    /// 0-based page; `PAGES.len()` is the summary.
     page: usize,
     settings: Settings,
+    touched: Vec<Write>,
     error: Option<String>,
     focus_handle: FocusHandle,
     /// New unlock password and confirmation, made on first render (a PC with no Windows Hello
-    /// and no password sets one on the security page).
     pw_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
     /// Language the password placeholders were set in; they are set again when it changes.
     pw_lang: &'static str,
@@ -548,6 +530,12 @@ pub struct OnboardingView {
     lang_open: bool,
     /// Where the Language box was painted, so its list opens under it.
     lang_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    finish_busy: bool,
+    finish_to: (Page, Option<String>),
+    presence_input: Option<Entity<InputState>>,
+    presence_dialog: Option<Option<String>>,
+    show_all_pages: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<OnboardingEvent> for OnboardingView {}
@@ -560,6 +548,7 @@ impl OnboardingView {
             mode: OnboardingMode::Full,
             page: 0,
             settings,
+            touched: Vec::new(),
             error: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             pw_inputs: None,
@@ -568,6 +557,12 @@ impl OnboardingView {
             pw_msg: None,
             lang_open: false,
             lang_bounds: Rc::new(Cell::new(None)),
+            finish_busy: false,
+            finish_to: (Page::Home, None),
+            presence_input: None,
+            presence_dialog: None,
+            show_all_pages: false,
+            _subscriptions: Vec::new(),
         }
     }
 
@@ -609,8 +604,9 @@ impl OnboardingView {
             .child(
                 h_flex()
                     .w_full()
+                    .flex_wrap()
                     .gap(px(8.0))
-                    .child(div().flex_1().child(render_fluent_text_box(
+                    .child(div().flex_1().min_w(px(160.0)).child(render_fluent_text_box(
                         "onb-pw-new",
                         &new_in,
                         self.pw_busy,
@@ -619,7 +615,7 @@ impl OnboardingView {
                         window,
                         cx,
                     )))
-                    .child(div().flex_1().child(render_fluent_text_box(
+                    .child(div().flex_1().min_w(px(160.0)).child(render_fluent_text_box(
                         "onb-pw-confirm",
                         &confirm_in,
                         self.pw_busy,
@@ -632,6 +628,7 @@ impl OnboardingView {
             .child(
                 h_flex()
                     .w_full()
+                    .flex_wrap()
                     .gap(px(12.0))
                     .items_center()
                     .child(
@@ -681,7 +678,9 @@ impl OnboardingView {
                 this.pw_busy = false;
                 match res {
                     Ok(_) => {
-                        this.settings = this.agent.settings();
+                        let fresh = this.agent.settings();
+                        this.settings.security.unlock_method = fresh.security.unlock_method.clone();
+                        this.settings.security.require_unlock = fresh.security.require_unlock;
                         this.pw_msg = Some((
                             true,
                             tr("Password set. It now unlocks your history.").to_string(),
@@ -704,10 +703,35 @@ impl OnboardingView {
 
     pub fn start(&mut self, mode: OnboardingMode, page: usize, cx: &mut Context<Self>) {
         self.mode = mode;
-        self.page = page.min(TOTAL_PAGES - 1);
         self.settings = self.agent.settings();
+        self.touched.clear();
+        self.page = page.min(self.steps().len().saturating_sub(1));
         self.error = None;
+        self.finish_busy = false;
+        self.presence_dialog = None;
         cx.notify();
+    }
+
+    fn audio_ready(&self) -> bool {
+        crate::views::edition::is_on(br_contracts::edition::Feature::Audio, &self.settings)
+            && self
+                .agent
+                .models_list()
+                .components
+                .iter()
+                .any(|m| m.id == "whisper" && m.state == "complete")
+    }
+
+    fn steps(&self) -> Vec<Step> {
+        steps(
+            self.mode,
+            &self.settings.ui.onboarded,
+            self.show_all_pages || self.audio_ready(),
+        )
+    }
+
+    pub fn set_show_all_pages(&mut self, on: bool) {
+        self.show_all_pages = on;
     }
 
     /// The agent is not running or settings.json could not be read: only Skip is offered.
@@ -727,40 +751,43 @@ impl OnboardingView {
     }
 
     fn write(&mut self, w: Write, cx: &mut Context<Self>) {
-        let agent = self.agent.clone();
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move {
-                    match w {
-                        Write::Bool(k, v) => agent.set_bool_setting(k, v),
-                        Write::Str(k, v) => agent.set_string_setting(k, v.to_string()),
-                        Write::Int(k, v) => agent.set_int_setting(k, v),
-                    }
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                match res {
-                    Ok(s) => {
-                        this.settings = s;
-                        this.error = None;
-                    }
-                    Err(e) => {
+        apply_write(&mut self.settings, w);
+        self.touched.retain(|x| x.key() != w.key());
+        self.touched.push(w);
+        self.error = None;
+        if w.is_live() {
+            let agent = self.agent.clone();
+            cx.spawn(async move |weak, cx| {
+                let res = cx
+                    .background_spawn(async move {
+                        match w {
+                            Write::Str(k, v) => agent.set_string_setting(k, v.to_string()),
+                            Write::Bool(k, v) => agent.set_bool_setting(k, v),
+                            Write::Int(k, v) => agent.set_int_setting(k, v),
+                        }
+                    })
+                    .await;
+                let _ = weak.update(cx, |this, cx| {
+                    if let Err(e) = res {
                         this.error = Some(e.message);
-                        if matches!(w, Write::Str("ui.language", _)) {
-                            this.settings = this.agent.settings();
-                            crate::i18n::apply_language_setting(&this.settings.ui.language, cx);
+                        if w.key() == "ui.language" {
+                            let saved = this.agent.settings().ui.language;
+                            crate::i18n::apply_language_setting(&saved, cx);
+                            this.settings.ui.language = saved;
+                            this.touched.retain(|x| x.key() != "ui.language");
                         }
                     }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
-    /// Ends the flow; only the `ui.onboarded` marker is written here.
     fn done(&mut self, to: Page, param: Option<String>, cx: &mut Context<Self>) {
         let agent = self.agent.clone();
+        self.touched.clear();
         cx.background_spawn(async move {
             let _ = agent.set_string_setting("ui.onboarded", env!("CARGO_PKG_VERSION").to_string());
         })
@@ -768,18 +795,142 @@ impl OnboardingView {
         cx.emit(OnboardingEvent::Done(to, param));
     }
 
-    fn go(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let last = if self.mode == OnboardingMode::WhatsNew {
-            0
-        } else {
-            TOTAL_PAGES - 1
-        };
-        let next = (self.page as isize + delta).clamp(0, last as isize) as usize;
-        if delta > 0 && self.page == last {
-            self.done(Page::Home, None, cx);
+    fn finish(&mut self, to: Page, param: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.finish_busy {
             return;
         }
-        self.page = next;
+        self.finish_to = (to, param);
+        self.error = None;
+        let current = self.agent.settings();
+        let next = finish_settings(&current, &self.touched);
+        if !needs_presence(&current, &next) {
+            self.save_draft(cx);
+            return;
+        }
+        match decide_presence_start(self.agent.as_ref()) {
+            PresenceStart::NeedsPassword => self.open_presence_dialog(None, window, cx),
+            PresenceStart::RunHello => {
+                self.finish_busy = true;
+                cx.notify();
+                let agent = self.agent.clone();
+                cx.spawn_in(window, async move |weak, cx| {
+                    let res = cx
+                        .background_spawn(async move { agent.confirm_presence(None) })
+                        .await;
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        this.finish_busy = false;
+                        match classify_hello_presence(res, this.agent.password_status().set) {
+                            HelloPresenceOutcome::Confirmed => this.save_draft(cx),
+                            HelloPresenceOutcome::FallbackToPassword => {
+                                this.open_presence_dialog(None, window, cx)
+                            }
+                            HelloPresenceOutcome::Cancelled => {
+                                this.error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
+                                cx.notify();
+                            }
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn open_presence_dialog(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let input = match self.presence_input.clone() {
+            Some(i) => i,
+            None => {
+                let i = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .masked(true)
+                        .placeholder(tr("Unlock password"))
+                });
+                let sub = cx.subscribe_in(&i, window, |this, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        this.submit_presence_password(window, cx);
+                    }
+                });
+                self._subscriptions.push(sub);
+                self.presence_input = Some(i.clone());
+                i
+            }
+        };
+        input.update(cx, |i, cx| {
+            i.set_value(String::new(), window, cx);
+            i.focus(window, cx);
+        });
+        self.presence_dialog = Some(error);
+        cx.notify();
+    }
+
+    fn submit_presence_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.presence_input.clone() else {
+            return;
+        };
+        let pw = input.read(cx).value().to_string();
+        if pw.is_empty() || self.finish_busy {
+            return;
+        }
+        self.finish_busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.confirm_presence(Some(&pw)) })
+                .await;
+            let _ = weak.update_in(cx, |this, _window, cx| {
+                this.finish_busy = false;
+                match res {
+                    Ok(()) => {
+                        this.presence_dialog = None;
+                        this.save_draft(cx);
+                    }
+                    Err(e) => this.presence_dialog = Some(Some(e.message)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_draft(&mut self, cx: &mut Context<Self>) {
+        self.finish_busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        let touched = self.touched.clone();
+        let (to, param) = self.finish_to.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    let next = finish_settings(&agent.settings(), &touched);
+                    agent.apply_settings(next)
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.finish_busy = false;
+                match res {
+                    Ok(saved) => {
+                        this.settings = saved;
+                        this.touched.clear();
+                        cx.emit(OnboardingEvent::Done(to, param));
+                    }
+                    Err(e) => this.error = Some(e.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn go(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.steps().len();
+        let last = count.saturating_sub(1);
+        let cur = self.page.min(last);
+        if delta > 0 && cur == last {
+            self.finish(Page::Home, None, window, cx);
+            return;
+        }
+        self.page = (cur as isize + delta).clamp(0, last as isize) as usize;
         self.error = None;
         self.lang_open = false;
         cx.notify();
@@ -796,7 +947,6 @@ impl OnboardingView {
         let s = &self.settings;
         let blocked = self.blocked().is_some();
         let weak = cx.entity().downgrade();
-        let link_weak = weak.clone();
         let missing_model = c.needs_model.filter(|(id, _)| {
             !self
                 .agent
@@ -828,9 +978,9 @@ impl OnboardingView {
                 .child(
                     FluentButton::new(("onb-download", idx))
                         .label(tr("Download"))
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.done(Page::Settings, Some("models".to_string()), cx)
+                                this.finish(Page::Settings, Some("models".to_string()), window, cx)
                             });
                         }),
                 )
@@ -908,16 +1058,14 @@ impl OnboardingView {
             }
         };
 
-        let group = c.group;
-        // Values sit in the right column on every card; only the check box list (eight boxes)
-        // goes under the text.
-        let wide = matches!(c.ctl, Ctl::Checks(_));
+        let wide = matches!(c.ctl, Ctl::Checks(_)) || matches!(c.ctl, Ctl::Chips(_, o) if o.len() > 3);
         let text_col = v_flex()
             .flex_1()
             .min_w_0()
             .gap(px(2.0))
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap(px(8.0))
                     .child(body_strong(tr(c.title)).text_color(t.text_primary))
                     .when(c.recommended, |d| {
@@ -938,20 +1086,7 @@ impl OnboardingView {
                     caption(tr("Windows Hello is not set up on this PC.")).text_color(t.text_secondary),
                 )
             })
-            .when_some(extra, |d, e| d.child(e))
-            // Left-aligned on every card: a bare child of the column would stretch and centre it
-            // under text of varying width.
-            .child(
-                h_flex().child(
-                    FluentHyperlinkButton::new(("onb-more", idx), tr("More in Settings"))
-                        .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                        .on_click(move |_, _, cx| {
-                            let _ = link_weak.update(cx, |this, cx| {
-                                this.done(Page::Settings, Some(group.to_string()), cx)
-                            });
-                        }),
-                ),
-            );
+            .when_some(extra, |d, e| d.child(e));
         let row = if wide {
             v_flex()
                 .w_full()
@@ -973,113 +1108,71 @@ impl OnboardingView {
             .into_any_element()
     }
 
-    fn render_summary(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
-        let s = &self.settings;
-        let on = |b: bool| if b { tr("On") } else { tr("Off") };
-        // Recheck W2: in Lite (or on an old Windows) a feature that cannot run says why, as on its
-        // own page, instead of its stored On.
-        let gate = |key: &str, v: String| crate::views::edition::key_reason(key, s).unwrap_or(v);
-        let rows = [
-            ("Screen capture", on(s.capture.enabled).to_string()),
-            (
-                "Microphone / PC sound",
-                gate(
-                    "audio.mic",
-                    format!("{} / {}", on(s.audio.mic), on(s.audio.system)),
-                ),
+    fn render_protections(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.agent.settings();
+        let preview = finish_settings(&current, &self.touched);
+        let ctx = ProtectionContext {
+            dev_active: br_contracts::developer::active_with(
+                preview.developer.mode,
+                br_contracts::developer::machine_flag_present(),
             ),
-            (
-                "Instant replay",
-                gate("replay.enabled", on(s.replay.enabled).to_string()),
-            ),
-            ("Cloud AI", on(s.ai.enabled).to_string()),
-            ("MCP server", on(s.mcp.enabled).to_string()),
-            (
-                "OS Integrity check",
-                on(s.security.os_integrity).to_string(),
-            ),
-        ];
-        let keys = [
-            ("Search", s.hotkeys.search.clone()),
-            (
-                "Save replay",
-                gate("replay.enabled", s.hotkeys.replay.clone()),
-            ),
-            ("Lock", s.hotkeys.lock.clone()),
-            ("Panic", s.hotkeys.panic.clone()),
-        ];
-        let line = |a: &str, b: String| {
-            h_flex()
-                .w_full()
-                .justify_between()
-                .child(body(tr(a).to_string()).text_color(t.text_primary))
-                .child(
-                    body(if b.is_empty() {
-                        tr("Not set").to_string()
-                    } else {
-                        b
-                    })
-                    .text_color(t.text_secondary),
-                )
+            ocr_ready: crate::views::protections::ocr_ready(&preview, &self.agent.models_list()),
+            hello_available: self.agent.password_status().hello_available,
         };
+        let lines = protection_lines(&preview, ctx);
         let weak = cx.entity().downgrade();
         let weak2 = weak.clone();
         v_flex()
-            .gap(px(8.0))
+            .w_full()
+            .gap(px(12.0))
             .child(
                 fluent_card(t).px(px(16.0)).py(px(12.0)).child(
-                    v_flex()
-                        .gap(px(6.0))
-                        .child(body_strong(tr("What is on")).text_color(t.text_primary))
-                        .children(rows.into_iter().map(|(a, b)| line(a, b))),
+                    v_flex().w_full().gap(px(10.0)).children(lines.into_iter().map(|l| {
+                        h_flex()
+                            .w_full()
+                            .gap(px(12.0))
+                            .items_start()
+                            .child(
+                                glyph_icon(CHECKMARK_GLYPH, 16.0)
+                                    .flex_none()
+                                    .mt(px(2.0))
+                                    .text_color(t.accent_text_primary),
+                            )
+                            .child(body(l.text).flex_1().min_w_0().text_color(t.text_primary))
+                    })),
                 ),
             )
             .child(
-                fluent_card(t).px(px(16.0)).py(px(12.0)).child(
-                    v_flex()
-                        .gap(px(6.0))
-                        .child(body_strong(tr("Keys")).text_color(t.text_primary))
-                        .children(keys.into_iter().map(|(a, b)| line(a, b))),
-                ),
+                caption(tr("Change any of these later in Settings > Privacy & Security."))
+                    .text_color(t.text_secondary),
             )
             .child(
-                fluent_card(t).px(px(16.0)).py(px(12.0)).child(
-                    v_flex()
-                        .gap(px(8.0))
-                        .child(body_strong(tr("Tune BetterRecall for this PC?")).text_color(t.text_primary))
-                        .child(
-                            body(tr("A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply."))
-                                .text_color(t.text_secondary),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .child(
-                                    FluentButton::new("onb-bench")
-                                        .label(tr("Run benchmark"))
-                                        .on_click(move |_, _, cx| {
-                                            let _ = weak.update(cx, |this, cx| {
-                                                this.done(Page::Bench, Some("run".to_string()), cx)
-                                            });
-                                        }),
-                                )
-                                .child(
-                                    FluentHyperlinkButton::new("onb-guide", tr("Open the user guide"))
-                                        .on_click(move |_, _, cx| {
-                                            let _ = weak2.update(cx, |this, cx| {
-                                                this.done(Page::Help, None, cx)
-                                            });
-                                        }),
-                                ),
-                        ),
-                ),
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(
+                        FluentHyperlinkButton::new("onb-bench", tr("Run the benchmark"))
+                            .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                            .on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.finish(Page::Bench, Some("run".to_string()), window, cx)
+                                });
+                            }),
+                    )
+                    .child(
+                        FluentHyperlinkButton::new("onb-guide", tr("Open the user guide"))
+                            .padding(px(0.0), px(0.0), px(0.0), px(16.0))
+                            .on_click(move |_, window, cx| {
+                                let _ = weak2.update(cx, |this, cx| {
+                                    this.finish(Page::Help, None, window, cx)
+                                });
+                            }),
+                    ),
             )
             .into_any_element()
     }
 
     /// 0.4.5: "Language" and its box, beside the first page's title. A pick applies at once
-    /// (the page redraws in it) and is saved like every other onboarding choice.
     fn render_language_row(&self, disabled: bool, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let cur = self.settings.ui.language.as_str();
         let choices = language_choices();
@@ -1146,7 +1239,6 @@ impl OnboardingView {
                 let _ = weak.update(cx, |this, cx| {
                     this.lang_open = false;
                     if this.settings.ui.language != value {
-                        this.settings.ui.language = value.to_string();
                         this.write(Write::Str("ui.language", value), cx);
                     }
                     cx.notify();
@@ -1324,39 +1416,37 @@ impl gpui::RenderOnce for Radio {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Write {
-    Bool(&'static str, bool),
-    Str(&'static str, &'static str),
-    Int(&'static str, i64),
-}
-
 impl Render for OnboardingView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
-        // Cards span the window like the button row below them (no narrower column).
-        let col_w = column_width(viewport_w);
+        let viewport = window.viewport_size();
+        let vw = f32::from(viewport.width).max(360.0);
+        let vh = f32::from(viewport.height);
         let blocked = self.blocked();
         let whats_new = self.mode == OnboardingMode::WhatsNew;
-        let last = if whats_new { 0 } else { TOTAL_PAGES - 1 };
-        let on_summary = !whats_new && self.page == PAGES.len();
+        let steps = self.steps();
+        let count = steps.len().max(1);
+        let idx = self.page.min(count - 1);
+        let step = steps.get(idx).copied().unwrap_or(Step::Protections);
+        let last = idx + 1 == count;
 
-        let (heading, intro, cards): (String, String, Vec<Card>) = if whats_new {
-            let list: Vec<Card> = whats_new_since(&self.settings.ui.onboarded)
-                .into_iter()
-                .copied()
-                .collect();
-            (
+        let (heading, intro, cards, art): (String, String, Vec<Card>, Art) = match step {
+            Step::WhatsNew => (
                 tr("What's new").to_string(),
                 tr("Options added since your last version.").to_string(),
-                list,
-            )
-        } else if on_summary {
-            (tr("You're set").to_string(), String::new(), Vec::new())
-        } else {
-            let p = &PAGES[self.page];
-            (tr(p.title).to_string(), tr(p.intro).to_string(), p.cards.to_vec())
+                whats_new_since(&self.settings.ui.onboarded).into_iter().copied().collect(),
+                Art::New,
+            ),
+            Step::Protections => (
+                tr("Your moments are protected").to_string(),
+                tr("With the choices you made, this is what protects your history.").to_string(),
+                Vec::new(),
+                Art::Protected,
+            ),
+            Step::Page(i) => {
+                let p = &PAGES[i];
+                (tr(p.title).to_string(), tr(p.intro).to_string(), p.cards.to_vec(), p.art)
+            }
         };
         // No Windows Hello and no password: the unlock card carries the set-password form.
         let pw_status = self.agent.password_status();
@@ -1382,10 +1472,11 @@ impl Render for OnboardingView {
                 .filter(|(ok, _)| *ok)
                 .map(|(_, msg)| caption(msg).text_color(t.system_success).into_any_element())
         };
-        let body_el: AnyElement = if on_summary {
-            self.render_summary(&t, cx)
+        let body_el: AnyElement = if step == Step::Protections {
+            self.render_protections(&t, cx)
         } else {
             v_flex()
+                .w_full()
                 .gap(px(8.0))
                 .children(cards.iter().enumerate().map(|(i, c)| {
                     let extra = if matches!(c.ctl, Ctl::Chips("security.unlockMethod", _)) {
@@ -1393,23 +1484,23 @@ impl Render for OnboardingView {
                     } else {
                         None
                     };
-                    self.render_card(self.page * 32 + i, c, &t, extra, cx)
+                    self.render_card(idx * 32 + i, c, &t, extra, cx)
                 }))
                 .into_any_element()
         };
 
-        let step_text = if whats_new {
-            String::new()
+        let step_text = if count > 1 {
+            trf("Step {0} of {1}", &[&(idx + 1), &count])
         } else {
-            trf("Step {0} of {1}", &[&(self.page + 1), &TOTAL_PAGES])
+            String::new()
         };
-        let dots = (!whats_new).then(|| {
-            h_flex().gap(px(6.0)).children((0..TOTAL_PAGES).map(|i| {
+        let dots = (count > 1).then(|| {
+            h_flex().gap(px(6.0)).children((0..count).map(|i| {
                 div()
-                    .w(px(if i == self.page { 16.0 } else { 6.0 }))
+                    .w(px(if i == idx { 16.0 } else { 6.0 }))
                     .h(px(6.0))
                     .rounded(px(3.0))
-                    .bg(if i == self.page {
+                    .bg(if i == idx {
                         t.accent_fill_default
                     } else {
                         t.control_strong_stroke_default
@@ -1417,80 +1508,150 @@ impl Render for OnboardingView {
             }))
         });
 
-        let next_label = if self.page == last { tr("Finish") } else { tr("Next") };
+        let next_label = if last { tr("Finish") } else { tr("Next") };
         // 0.4.5: the language picker sits beside the first page's title (no extra height).
-        let show_lang = !whats_new && !on_summary && self.page == 0;
+        let show_lang = !whats_new && matches!(step, Step::Page(i) if PAGES[i].id == "look");
         let lang_row = show_lang.then(|| self.render_language_row(blocked.is_some(), &t, cx));
         let lang_popup = if show_lang {
             self.render_language_popup(&t, cx)
         } else {
             None
         };
+
+        let layout = art_layout(vw, vh);
+        let animate = !crate::motion::is_reduced(cx);
+        let art_el: Option<AnyElement> = match layout {
+            ArtLayout::Side(pane_w) => {
+                let scale = ((pane_w - 64.0) / ART_W).clamp(1.0, 1.6);
+                Some(
+                    div()
+                        .flex_none()
+                        .w(px(pane_w))
+                        .h_full()
+                        .bg(t.subtle_fill_secondary)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .overflow_hidden()
+                        .child(render_art(art, &t, scale, animate))
+                        .into_any_element(),
+                )
+            }
+            ArtLayout::Top => Some(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .h(px(ART_H * STACKED_ART_SCALE + 24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(render_art(art, &t, STACKED_ART_SCALE, animate))
+                    .into_any_element(),
+            ),
+            ArtLayout::Hidden => None,
+        };
+        let side = matches!(layout, ArtLayout::Side(_));
+        let (side_art, top_art) = if side { (art_el, None) } else { (None, art_el) };
+
+        let content = v_flex()
+            .id("onboarding-scroll")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .overflow_y_scroll()
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .pt(px(if side { 32.0 } else { 8.0 }))
+                    .px(px(PAGE_PAD_X))
+                    .pb(px(24.0))
+                    .gap(px(12.0))
+                    .children(top_art)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .child(caption(step_text).text_color(t.text_secondary))
+                            .children(dots),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.0))
+                            .child(
+                                title(heading)
+                                    .text_color(t.text_primary)
+                                    .min_h(px(38.0))
+                                    .flex_1()
+                                    .min_w(px(160.0)),
+                            )
+                            .children(lang_row),
+                    )
+                    .when(!intro.is_empty(), |d| {
+                        d.child(body(intro).text_color(t.text_secondary))
+                    })
+                    .when_some(blocked.clone(), |d, msg| {
+                        d.child(body(msg).text_color(t.system_critical))
+                    })
+                    .when_some(self.error.clone(), |d, msg| {
+                        d.child(caption(msg).text_color(t.system_critical))
+                    })
+                    .child(body_el),
+            );
+
+        let presence_overlay = self.presence_dialog.clone().and_then(|err| {
+            let input = self.presence_input.clone()?;
+            Some(render_presence_password_dialog(
+                "onb-presence-dialog",
+                "onb-presence-input",
+                &input,
+                err,
+                &t,
+                cx.listener(|this, _, window, cx| this.submit_presence_password(window, cx)),
+                cx.listener(|this, _, _, cx| {
+                    this.presence_dialog = None;
+                    this.error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
+                    cx.notify();
+                }),
+                window,
+                cx,
+            ))
+        });
+
         v_flex()
             .id("onboarding-root")
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" && this.lang_open {
-                    this.lang_open = false;
-                    cx.notify();
-                    cx.stop_propagation();
-                } else if ev.keystroke.key == "escape" {
-                    this.done(Page::Home, None, cx);
-                    cx.stop_propagation();
+                if ev.keystroke.key != "escape" {
+                    return;
                 }
+                if this.presence_dialog.is_some() {
+                    this.presence_dialog = None;
+                    this.error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
+                } else if this.lang_open {
+                    this.lang_open = false;
+                } else {
+                    this.done(Page::Home, None, cx);
+                }
+                cx.notify();
+                cx.stop_propagation();
             }))
             .child(
-                // The content scrolls; the button row below stays at the window's bottom edge.
-                v_flex()
-                    .id("onboarding-scroll")
+                h_flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .w(px(col_w))
-                            .pt(px(8.0))
-                            .px(px(PAGE_PAD_X))
-                            .pb(px(24.0))
-                            .gap(px(12.0))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .justify_between()
-                                    .items_center()
-                                    .child(caption(step_text).text_color(t.text_secondary))
-                                    .children(dots),
-                            )
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(16.0))
-                                    .child(
-                                        title(heading)
-                                            .text_color(t.text_primary)
-                                            .min_h(px(38.0))
-                                            .flex_1()
-                                            .min_w_0(),
-                                    )
-                                    .children(lang_row),
-                            )
-                            .when(!intro.is_empty(), |d| {
-                                d.child(body(intro).text_color(t.text_secondary))
-                            })
-                            .when_some(blocked.clone(), |d, msg| {
-                                d.child(body(msg).text_color(t.system_critical))
-                            })
-                            .when_some(self.error.clone(), |d, msg| {
-                                d.child(caption(msg).text_color(t.system_critical))
-                            })
-                            .child(body_el),
-                    ),
+                    .children(side_art)
+                    .child(content),
             )
             .child(
                 // Skip at the bottom-left edge, Back and Next/Finish at the bottom-right edge.
@@ -1501,10 +1662,13 @@ impl Render for OnboardingView {
                     .py(px(16.0))
                     .gap(px(8.0))
                     .justify_between()
+                    .border_t_1()
+                    .border_color(t.card_stroke_default)
                     .child(
                         FluentButton::new("onb-skip")
                             .label(tr("Skip"))
                             .accessible_name(tr("Skip the rest and keep the defaults"))
+                            .disabled(self.finish_busy)
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.done(Page::Home, None, cx)),
                             ),
@@ -1513,27 +1677,30 @@ impl Render for OnboardingView {
                         d.child(
                             h_flex()
                                 .gap(px(8.0))
-                                // A one-step "What's new" has nowhere to go back to.
-                                .when(!whats_new, |d| {
+                                .when(count > 1, |d| {
                                     d.child(
                                         FluentButton::new("onb-back")
                                             .label(tr("Back"))
-                                            .disabled(self.page == 0)
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| this.go(-1, cx)),
-                                            ),
+                                            .disabled(idx == 0 || self.finish_busy)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.go(-1, window, cx)
+                                            })),
                                     )
                                 })
                                 .child(
                                     FluentButton::new("onb-next")
                                         .accent()
                                         .label(next_label)
-                                        .on_click(cx.listener(|this, _, _, cx| this.go(1, cx))),
+                                        .disabled(self.finish_busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.go(1, window, cx)
+                                        })),
                                 ),
                         )
                     }),
             )
             .when_some(lang_popup, |d, p| d.child(p))
+            .when_some(presence_overlay, |d, p| d.child(p))
     }
 }
 
@@ -1542,10 +1709,20 @@ mod tests {
     use super::*;
     use crate::mock::{MockAgent, MockOptions};
 
+    fn all_cards() -> impl Iterator<Item = &'static Card> {
+        PAGES
+            .iter()
+            .flat_map(|p| p.cards.iter())
+            .chain(WHATS_NEW.iter().map(|w| &w.card))
+    }
+
     #[test]
     fn w3_w4_card_text_fits_the_pc() {
-        let all = PAGES.iter().flat_map(|p| p.cards.iter());
-        let texts: Vec<&str> = all.flat_map(|c| [c.what, c.note]).collect();
+        let texts: Vec<&str> = PAGES
+            .iter()
+            .flat_map(|p| p.cards.iter())
+            .flat_map(|c| [c.what, c.note])
+            .collect();
         for t in texts {
             let lite_no_hello = adapted_text(t, true, false);
             assert!(!lite_no_hello.contains("what they look like"), "{t}");
@@ -1557,11 +1734,7 @@ mod tests {
     #[test]
     fn every_card_writes_a_real_setting_key() {
         let s = Settings::default();
-        let all = PAGES
-            .iter()
-            .flat_map(|p| p.cards.iter())
-            .chain(WHATS_NEW.iter().map(|w| &w.card));
-        for c in all {
+        for c in all_cards() {
             for k in written_keys(c) {
                 assert!(
                     crate::views::settings_schema::find_descriptor(k).is_some()
@@ -1577,6 +1750,13 @@ mod tests {
                 c.title,
                 c.group
             );
+        }
+    }
+
+    #[test]
+    fn s11b_one_decision_per_page_and_few_choices() {
+        for p in PAGES {
+            assert!(!p.cards.is_empty() && p.cards.len() <= 3, "{}", p.id);
         }
     }
 
@@ -1597,18 +1777,6 @@ mod tests {
                         assert!(br_contracts::validate_settings(&s).is_none(), "{v}");
                     }
                 }
-                Ctl::IntChips("replay.seconds", opts) => {
-                    for (v, _) in opts {
-                        s.replay.seconds = *v as i32;
-                        assert!(br_contracts::validate_settings(&s).is_none(), "{v}");
-                    }
-                }
-                Ctl::IntChips("security.foregroundRelockMin", opts) => {
-                    for (v, _) in opts {
-                        s.security.foreground_relock_min = *v as i32;
-                        assert!(br_contracts::validate_settings(&s).is_none(), "{v}");
-                    }
-                }
                 Ctl::IntChips("security.backgroundRelockMin", opts) => {
                     for (v, _) in opts {
                         s.security.background_relock_min = *v as i32;
@@ -1622,13 +1790,38 @@ mod tests {
     }
 
     #[test]
-    fn cards_and_buttons_share_both_edges() {
-        for vw in [360.0_f32, 800.0, 1196.0, 1920.0] {
-            // Border box: the column's right content edge is its width minus its own padding.
-            let cards_right = column_width(vw) - PAGE_PAD_X;
-            let buttons_right = vw - PAGE_PAD_X;
-            assert_eq!(cards_right, buttons_right, "viewport {vw}");
+    fn cards_and_buttons_share_the_right_edge() {
+        let sizes = [
+            (360.0_f32, 400.0_f32),
+            (700.0, 900.0),
+            (800.0, 600.0),
+            (1196.0, 800.0),
+            (1920.0, 1080.0),
+        ];
+        for (vw, vh) in sizes {
+            let pane = match art_layout(vw, vh) {
+                ArtLayout::Side(p) => p,
+                _ => 0.0,
+            };
+            assert_eq!(pane + column_width(vw, vh), vw, "viewport {vw}x{vh}");
         }
+    }
+
+    #[test]
+    fn art_collapses_on_small_windows() {
+        assert!(matches!(art_layout(1200.0, 400.0), ArtLayout::Side(_)));
+        assert_eq!(ArtLayout::Top, art_layout(TWO_PANE_MIN_W - 1.0, STACKED_ART_MIN_H));
+        assert_eq!(
+            ArtLayout::Hidden,
+            art_layout(TWO_PANE_MIN_W - 1.0, STACKED_ART_MIN_H - 1.0)
+        );
+        for w in [TWO_PANE_MIN_W, 1000.0, 4000.0] {
+            let ArtLayout::Side(pane) = art_layout(w, 600.0) else {
+                panic!("{w}")
+            };
+            assert!(pane >= ART_W && w - pane >= 360.0, "{w}: {pane}");
+        }
+        assert!(ART_W * STACKED_ART_SCALE + 2.0 * PAGE_PAD_X <= 360.0);
     }
 
     #[test]
@@ -1639,13 +1832,8 @@ mod tests {
             "Instant is safest.",
             "Hidden before anything is saved.",
         ];
-        for c in PAGES
-            .iter()
-            .flat_map(|p| p.cards.iter())
-            .chain(WHATS_NEW.iter().map(|w| &w.card))
-        {
+        for c in all_cards() {
             assert!(!fillers.contains(&c.note), "{}: {}", c.title, c.note);
-            // A note under a value that can change must not state the value (V4).
             if matches!(c.ctl, Ctl::Info(_) | Ctl::Toggle(_)) {
                 assert!(
                     !c.note.starts_with("Off.") && !c.note.starts_with("On."),
@@ -1659,11 +1847,7 @@ mod tests {
     #[test]
     fn info_values_fit_the_value_column() {
         let s = Settings::default();
-        for c in PAGES
-            .iter()
-            .flat_map(|p| p.cards.iter())
-            .chain(WHATS_NEW.iter().map(|w| &w.card))
-        {
+        for c in all_cards() {
             if let Ctl::Info(f) = c.ctl {
                 assert!(f(&s).chars().count() <= 40, "{}: {}", c.title, f(&s));
             }
@@ -1676,6 +1860,9 @@ mod tests {
         for k in ["mcp.enabled", "ai.enabled", "update.auto"] {
             assert_eq!(Some(false), s.get_bool(k), "{k}");
         }
+        for c in all_cards() {
+            assert!(!written_keys(c).contains(&"ai.enabled"), "{}", c.title);
+        }
     }
 
     #[test]
@@ -1685,13 +1872,95 @@ mod tests {
         assert_eq!(None, parse_version(""));
         assert_eq!(3, whats_new_since("0.4.1").len());
         assert!(whats_new_since("0.4.2").is_empty());
-        assert_eq!(
-            Some(OnboardingMode::WhatsNew),
-            start_mode("0.4.1", "0.4.2-dev")
-        );
+        assert_eq!(Some(OnboardingMode::WhatsNew), start_mode("0.4.1", "0.4.2-dev"));
         assert_eq!(Some(OnboardingMode::WhatsNew), start_mode("", "0.4.2"));
         assert_eq!(None, start_mode("0.4.2", "0.4.2-dev"));
         assert_eq!(None, start_mode("0.5.0", "0.4.2"));
+        assert_eq!(Some(OnboardingMode::WhatsNew), start_mode("0.4.5", "0.4.6"));
+        assert_eq!(None, start_mode("0.4.6", "0.4.6"));
+    }
+
+    #[test]
+    fn steps_audio_only_when_ready_and_protections_last() {
+        let audio = PAGES.iter().position(|p| p.id == "audio").unwrap();
+        let without = steps(OnboardingMode::Full, "", false);
+        let with = steps(OnboardingMode::Full, "", true);
+        assert!(!without.contains(&Step::Page(audio)));
+        assert!(with.contains(&Step::Page(audio)));
+        assert_eq!(with.len(), without.len() + 1);
+        assert_eq!(Some(&Step::Protections), with.last());
+        assert_eq!(Some(&Step::Protections), without.last());
+        assert_eq!(MOCK_PAGES.len(), with.len());
+        for (i, (n, id)) in MOCK_PAGES.iter().enumerate() {
+            assert_eq!(*n, i + 1);
+            let shown = match with[i] {
+                Step::Page(p) => PAGES[p].id,
+                Step::Protections => "protections",
+                Step::WhatsNew => "whatsnew",
+            };
+            assert_eq!(*id, shown, "page {n}");
+        }
+        assert_eq!(
+            vec![Step::WhatsNew, Step::Protections],
+            steps(OnboardingMode::WhatsNew, "0.4.1", false)
+        );
+        assert_eq!(
+            vec![Step::Protections],
+            steps(OnboardingMode::WhatsNew, "0.4.5", false)
+        );
+    }
+
+    #[test]
+    fn only_language_and_theme_apply_live() {
+        assert!(Write::Str("ui.language", "vi").is_live());
+        assert!(Write::Str("ui.theme", "dark").is_live());
+        assert!(!Write::Bool("capture.enabled", false).is_live());
+        assert!(!Write::Bool("privacy.redactCards", false).is_live());
+        assert!(!Write::Int("security.backgroundRelockMin", 60).is_live());
+    }
+
+    #[test]
+    fn finish_puts_choices_on_top_of_current_settings() {
+        let mut current = Settings::default();
+        current.capture.enabled = true;
+        current.privacy.nsfw_filter = true;
+        let touched = [
+            Write::Bool("capture.enabled", false),
+            Write::Int("security.backgroundRelockMin", 15),
+            Write::Str("security.unlockMethod", "password"),
+        ];
+        let next = finish_settings(&current, &touched);
+        assert!(!next.capture.enabled);
+        assert_eq!(15, next.security.background_relock_min);
+        assert_eq!("password", next.security.unlock_method);
+        assert!(next.privacy.nsfw_filter);
+        assert_eq!(env!("CARGO_PKG_VERSION"), next.ui.onboarded);
+        assert!(!needs_presence(&current, &next));
+    }
+
+    #[test]
+    fn guarded_choices_saved_once_at_finish_with_one_presence() {
+        let agent = MockAgent::new(MockOptions::default());
+        let current = agent.settings();
+        assert!(current.privacy.redact_cards && current.security.lock_on_session_lock);
+        let touched = [
+            Write::Bool("mcp.enabled", true),
+            Write::Bool("privacy.redactCards", false),
+            Write::Bool("security.lockOnSessionLock", false),
+        ];
+        let next = finish_settings(&current, &touched);
+        assert!(needs_presence(&current, &next));
+        let (p0, a0) = agent.call_counts();
+        assert!(agent.apply_settings(next).is_err());
+        agent.confirm_presence(None).unwrap();
+        let saved = agent
+            .apply_settings(finish_settings(&agent.settings(), &touched))
+            .unwrap();
+        let (p1, a1) = agent.call_counts();
+        assert_eq!((1, 2), (p1 - p0, a1 - a0));
+        assert!(saved.mcp.enabled);
+        assert!(!saved.privacy.redact_cards && !saved.security.lock_on_session_lock);
+        assert_eq!(env!("CARGO_PKG_VERSION"), saved.ui.onboarded);
     }
 
     #[test]
@@ -1705,5 +1974,6 @@ mod tests {
         assert_eq!("0.4.2", after["ui"]["onboarded"]);
         after["ui"]["onboarded"] = before["ui"]["onboarded"].clone();
         assert_eq!(before, after);
+        assert_eq!((0, 0), agent.call_counts());
     }
 }

@@ -458,7 +458,10 @@ impl MainShell {
             .as_deref()
             .and_then(|v| v.parse::<usize>().ok());
         cx.defer_in(window, move |this: &mut Self, window, cx| match mock_onboarding_page {
-            Some(n) => this.start_onboarding(OnboardingMode::Full, n - 1, window, cx),
+            Some(n) => {
+                this.onboarding_view.update(cx, |v, _| v.set_show_all_pages(true));
+                this.start_onboarding(OnboardingMode::Full, n.saturating_sub(1), window, cx)
+            }
             None => this.maybe_show_whats_new(window, cx),
         });
 

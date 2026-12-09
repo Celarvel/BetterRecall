@@ -256,6 +256,7 @@ pub struct SettingsShellView {
     highlight: std::cell::Cell<Option<(&'static str, std::time::Instant)>>,
     /// Y1.7: the breadcrumb heading, focused after a route change so a screen reader reads it.
     header_focus: FocusHandle,
+    protections_open: bool,
     /// Recheck W6: the category list scrolls the open category into view when it changes.
     nav_scroll: gpui::ScrollHandle,
     nav_scrolled_to: String,
@@ -391,6 +392,7 @@ impl SettingsShellView {
             }),
             highlight: std::cell::Cell::new(None),
             header_focus: cx.focus_handle(),
+            protections_open: false,
             nav_scroll: gpui::ScrollHandle::new(),
             nav_scrolled_to: String::new(),
             nav_scrolled_h: 0.0,
@@ -1840,6 +1842,72 @@ impl SettingsShellView {
             .into_any_element()
     }
 
+    fn render_protections_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, SHIELD};
+        use crate::views::protections::{ProtectionContext, ocr_ready, protection_lines};
+        let open = self.protections_open;
+        let weak = cx.entity().downgrade();
+        let card = FluentSettingsCard::new(
+            "settings-sec-protections",
+            SHIELD,
+            tr("What protects your moments"),
+        )
+        .description(tr("What keeps your history private with the settings as they are saved."))
+        .action_glyph(if open { CHEVRON_UP } else { CHEVRON_DOWN })
+        .on_click(move |_, _window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.protections_open = !this.protections_open;
+                cx.notify();
+            });
+        });
+        if !open {
+            return card.into_any_element();
+        }
+        let s = self.agent.settings();
+        let ctx = ProtectionContext {
+            dev_active: br_contracts::developer::active_with(
+                s.developer.mode,
+                br_contracts::developer::machine_flag_present(),
+            ),
+            ocr_ready: ocr_ready(&s, &self.agent.models_list()),
+            hello_available: self.pw_status.hello_available,
+        };
+        let rows: Vec<AnyElement> = protection_lines(&s, ctx)
+            .into_iter()
+            .enumerate()
+            .map(|(i, line)| {
+                let to = resolve_route(Some(line.settings_key));
+                let weak = cx.entity().downgrade();
+                h_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(body(line.text).text_color(t.text_primary).flex_1().min_w_0())
+                    .child(
+                        FluentHyperlinkButton::new(("settings-sec-protection-open", i), tr("Open"))
+                            .on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.go(to, true, window, cx);
+                                    window.focus(&this.header_focus, cx);
+                                });
+                            }),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .w_full()
+            .gap(px(2.0))
+            .child(card)
+            .child(
+                fluent_card(t)
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .child(v_flex().w_full().gap(px(8.0)).children(rows)),
+            )
+            .into_any_element()
+    }
+
     fn render_password_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let is_set = self.pw_status.set;
         // Recheck W10: password and recovery code change only while the history is unlocked.
@@ -2932,6 +3000,7 @@ impl SettingsShellView {
         if group == "security" {
             cards.push(self.render_password_card(t, cx));
             cards.push(self.render_recovery_card(t, cx));
+            cards.push(self.render_protections_card(t, cx));
         }
         if group == "ai" {
             cards.push(self.render_api_key_card(t, window, cx));

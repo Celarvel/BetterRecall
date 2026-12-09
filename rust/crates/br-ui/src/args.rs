@@ -100,8 +100,6 @@ pub struct LaunchArgs {
     pub mock_os_integrity: Option<String>,
     /// `--mock-ocr <failing|no-models|ner>`: text recognition warning banners with Retry (0.4.3).
     pub mock_ocr: Option<String>,
-    /// `--mock-onboarding <1-8|new>`: open onboarding at that page, or "What's new" after an
-    /// upgrade from 0.4.1 (plan 0.4.2 item 4 screenshots).
     pub mock_onboarding: Option<String>,
     /// `--mock-edition lite|full` and `--mock-build <n>`: BetterRecall Lite and the Windows build
     /// floors (plan 0.4.2 item 9 screenshots).
@@ -196,7 +194,7 @@ impl LaunchArgs {
 
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:category|group|key]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner] [--mock-onboarding 1-8|new] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+    [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner] [--mock-onboarding 1-7|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>] [--mock-lang <code>]";
 
@@ -273,9 +271,10 @@ impl LaunchArgs {
                 "--mock-onboarding" => {
                     args.mock = true;
                     let val = next_value("--mock-onboarding", &mut it)?;
-                    let page_ok = val.parse::<usize>().is_ok_and(|n| (1..=8).contains(&n));
+                    let pages = crate::views::onboarding::MOCK_PAGES.len();
+                    let page_ok = val.parse::<usize>().is_ok_and(|n| (1..=pages).contains(&n));
                     if !page_ok && val != "new" {
-                        return Err(format!("--mock-onboarding expects 1-8 or new (got '{val}')"));
+                        return Err(format!("--mock-onboarding expects 1-{pages} or new (got '{val}')"));
                     }
                     args.mock_onboarding = Some(val);
                 }
@@ -374,6 +373,16 @@ impl LaunchArgs {
                 "--stats" => args.stats = true,
                 "--mock-no-shell" => args.mock_no_shell = true,
                 "--mock-tips" => args.mock_tips = true,
+                "--mock-page" => {
+                    args.mock = true;
+                    let val = next_value("--mock-page", &mut it)?;
+                    let (page, param) = crate::views::settings_schema::parse_page_route(&val)
+                        .ok_or_else(|| format!("--mock-page: unknown route '{val}'"))?;
+                    args.page = page;
+                    args.page_explicit = true;
+                    args.settings_group = if page == Page::Settings { param } else { None };
+                    args.replay_link = None;
+                }
                 "--page" => {
                     let val = next_value("--page", &mut it)?;
                     let (page, group) = Page::parse_spec(&val);
@@ -476,6 +485,15 @@ mod tests {
         let sk = parse_slice(&["--page", "settings:privacy.nsfwFilter"]).unwrap();
         assert_eq!(sk.page, Page::Settings);
         assert_eq!(sk.settings_group.as_deref(), Some("privacy.nsfwfilter"));
+
+        let mp = parse_slice(&["--mock-page", "settings/privacy-security/redaction"]).unwrap();
+        assert!(mp.mock && mp.page_explicit);
+        assert_eq!((mp.page, mp.settings_group.as_deref()), (Page::Settings, Some("redaction")));
+        let mb = parse_slice(&["--mock-page", "settings/diagnostic-feedback/bench"]).unwrap();
+        assert_eq!((mb.page, mb.settings_group), (Page::Bench, None));
+        assert!(parse_slice(&["--mock-page", "settings/nowhere"]).is_err());
+        assert!(parse_slice(&["--mock-onboarding", "7"]).is_ok());
+        assert!(parse_slice(&["--mock-onboarding", "8"]).is_err());
 
         let su = parse_slice(&["--page", "settings:update"]).unwrap();
         assert_eq!(su.page, Page::About);

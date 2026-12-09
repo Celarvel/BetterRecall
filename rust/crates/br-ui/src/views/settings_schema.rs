@@ -364,6 +364,51 @@ pub fn page_of_route(route: SettingsRoute) -> Option<crate::args::Page> {
     }
 }
 
+pub fn parse_page_route(route: &str) -> Option<(crate::args::Page, Option<String>)> {
+    use crate::args::Page;
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| *c != '-' && *c != '_')
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    let mut parts = route.trim().trim_matches('/').split('/');
+    let head = parts.next()?.to_ascii_lowercase();
+    if head != "settings" {
+        if parts.next().is_some() {
+            return None;
+        }
+        return Page::from_nav_id(&head).map(|p| (p, None));
+    }
+    let Some(cat) = parts.next() else {
+        return Some((Page::Settings, None));
+    };
+    let c = SETTINGS_CATEGORIES.iter().find(|c| norm(c.id) == norm(cat))?;
+    let Some(sub) = parts.next() else {
+        return Some((Page::Settings, Some(c.id.to_string())));
+    };
+    let s = c.subs.iter().copied().find(|s| norm(s) == norm(sub))?;
+    let route = match parts.next() {
+        None => SettingsRoute::Sub(s),
+        Some(key) => match resolve_route(Some(key)) {
+            r @ SettingsRoute::Setting { sub, .. } if sub == s => r,
+            _ => return None,
+        },
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    if let Some(p) = page_of_route(route) {
+        return Some((p, None));
+    }
+    let param = match route {
+        SettingsRoute::Category(c) => c,
+        SettingsRoute::Sub(s) => s,
+        SettingsRoute::Setting { key, .. } => key,
+    };
+    Some((Page::Settings, Some(param.to_string())))
+}
+
 /// "Settings > Category > Sub" in the UI language, for strings built at run time.
 pub fn settings_path(route: SettingsRoute) -> String {
     std::iter::once(tr("Settings"))
@@ -2861,6 +2906,38 @@ mod tests {
             SettingsRoute::Setting { sub: "models", key: "inference.edition" },
             resolve_route(Some("inference.edition"))
         );
+    }
+
+    #[test]
+    fn mock_page_routes_reach_every_settings_page() {
+        use crate::args::Page;
+        assert_eq!(Some((Page::Settings, None)), parse_page_route("settings"));
+        assert_eq!(Some((Page::Home, None)), parse_page_route("home"));
+        assert_eq!(Some((Page::Mcp, None)), parse_page_route("MCP"));
+        assert_eq!(
+            Some((Page::Settings, Some("privacySecurity".to_string()))),
+            parse_page_route("settings/privacy-security")
+        );
+        assert_eq!(
+            Some((Page::Settings, Some("osIntegrity".to_string()))),
+            parse_page_route("settings/privacy-security/os-integrity")
+        );
+        assert_eq!(
+            Some((Page::Settings, Some("privacy.nsfwFilter".to_string()))),
+            parse_page_route("settings/privacy-security/nsfw/privacy.nsfwFilter")
+        );
+        assert_eq!(Some((Page::Bench, None)), parse_page_route("settings/diagnostic-feedback/bench"));
+        assert_eq!(Some((Page::Mcp, None)), parse_page_route("settings/privacy-security/mcp-tools"));
+        assert_eq!(None, parse_page_route("settings/privacy-security/replay"));
+        assert_eq!(None, parse_page_route("settings/nope"));
+        assert_eq!(None, parse_page_route("settings/privacy-security/nsfw/capture.enabled"));
+        assert_eq!(None, parse_page_route("home/extra"));
+        for c in SETTINGS_CATEGORIES {
+            assert!(parse_page_route(&format!("settings/{}", c.id)).is_some(), "{}", c.id);
+            for s in c.subs {
+                assert!(parse_page_route(&format!("settings/{}/{s}", c.id)).is_some(), "{s}");
+            }
+        }
     }
 
     #[test]
