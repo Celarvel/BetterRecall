@@ -113,7 +113,7 @@ pub fn run() -> i32 {
 
     ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
     if !settings.fake {
-        crate::memory::set_low_memory_priority();
+        crate::memory::set_memory_priority(true);
     }
 
     let pipe = match AgentPipe::connect(&parsed.pipe, Duration::from_secs(10)) {
@@ -195,7 +195,7 @@ fn bench_once(args: &[String]) -> i32 {
     // the worker really gets (benched unthrottled, the iGPU looked 4x faster than it ran).
     ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
     if !settings.fake {
-        crate::memory::set_low_memory_priority();
+        crate::memory::set_memory_priority(true);
     }
     let tokens_str = br_contracts::format_image_tokens(
         if settings.image_tokens_auto { 0 } else { settings.image_tokens },

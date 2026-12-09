@@ -3,6 +3,7 @@
 
 pub mod fake;
 pub mod real;
+pub mod residency;
 
 use std::path::Path;
 

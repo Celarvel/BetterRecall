@@ -618,6 +618,9 @@ pub struct InferenceSettings {
     /// `auto` (INT8 on the CPU, Full on an iGPU/GPU), `full`, or `int8` (runs on the CPU).
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub ner_precision: String,
+    /// 0.4.6 M6: model residency LRU budget and idle unload (disabled by default until the GPU
+    /// pool release pre-check runs on hardware).
+    pub residency_enabled: bool,
 }
 
 impl Default for InferenceSettings {
@@ -636,6 +639,7 @@ impl Default for InferenceSettings {
             embedding_precision: "auto".to_string(),
             embedding_model: "auto".to_string(),
             ner_precision: "auto".to_string(),
+            residency_enabled: false,
         }
     }
 }

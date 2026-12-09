@@ -57,6 +57,8 @@ pub struct WorkerSettings {
     pub embedding_model: String,
     /// 0.4.5-beta.part3.hf1 `inference.nerPrecision` (`auto` | `full` | `int8`).
     pub ner_precision: String,
+    /// 0.4.6 M6: enable LRU / idle model unload in the worker.
+    pub residency_enabled: bool,
 }
 
 impl WorkerSettings {
@@ -334,6 +336,7 @@ impl WorkerSettings {
             },
             laptop_mode,
             cpu_threads,
+            residency_enabled: inf.residency_enabled,
         }
     }
 }

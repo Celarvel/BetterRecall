@@ -44,6 +44,7 @@ impl WorkerSettingsDiff {
         "inference.embeddingPrecision",
         "inference.embeddingModel",
         "inference.nerPrecision",
+        "inference.residencyEnabled",
     ];
 
     /// Returns a copy of `s` with Automatic (`0`) `inference.imageTokens` resolved to a concrete
@@ -135,6 +136,7 @@ fn get_key(s: &Settings, key: &str) -> String {
         "inference.embeddingPrecision" => s.inference.embedding_precision.clone(),
         "inference.embeddingModel" => s.inference.embedding_model.clone(),
         "inference.nerPrecision" => s.inference.ner_precision.clone(),
+        "inference.residencyEnabled" => s.inference.residency_enabled.to_string(),
         _ => String::new(),
     }
 }

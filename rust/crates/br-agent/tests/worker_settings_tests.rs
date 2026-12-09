@@ -97,6 +97,7 @@ fn worker_settings_keys_are_pinned() {
             "inference.embeddingPrecision",
             "inference.embeddingModel",
             "inference.nerPrecision",
+            "inference.residencyEnabled",
         ],
         WorkerSettingsDiff::KEY_NAMES
     );

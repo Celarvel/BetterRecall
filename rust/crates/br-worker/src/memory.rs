@@ -8,8 +8,8 @@ use std::sync::OnceLock;
 
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW, ProcessMemoryPriority,
-    SetProcessInformation,
+    GetCurrentProcess, GetProcessInformation, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW,
+    MEMORY_PRIORITY_NORMAL, ProcessMemoryPriority, SetProcessInformation,
 };
 
 use crate::hosting::Log;
@@ -24,11 +24,16 @@ pub fn lean_memory() -> bool {
     })
 }
 
-/// Lowers this process's memory priority so Windows trims the worker's pages before user apps.
-/// Best effort: logs a warning on failure, never errors.
-pub fn set_low_memory_priority() {
+/// 0.4.6 M7: sets this process's Windows memory priority (`MEMORY_PRIORITY_LOW` when `low` is
+/// true, `MEMORY_PRIORITY_NORMAL` otherwise). Best effort: logs a warning on failure.
+pub fn set_memory_priority(low: bool) {
+    let prio = if low {
+        MEMORY_PRIORITY_LOW
+    } else {
+        MEMORY_PRIORITY_NORMAL
+    };
     let info = MEMORY_PRIORITY_INFORMATION {
-        MemoryPriority: MEMORY_PRIORITY_LOW,
+        MemoryPriority: prio,
     };
     let res = unsafe {
         SetProcessInformation(
@@ -38,10 +43,16 @@ pub fn set_low_memory_priority() {
             std::mem::size_of::<MEMORY_PRIORITY_INFORMATION>() as u32,
         )
     };
+    let label = if low { "low" } else { "normal" };
     match res {
-        Ok(()) => Log::info("memory priority: low"),
-        Err(e) => Log::warn(&format!("memory priority low failed: {}", e.code().0)),
+        Ok(()) => Log::info(&format!("memory priority: {label}")),
+        Err(e) => Log::warn(&format!("memory priority {label} failed: {}", e.code().0)),
     }
+}
+
+/// Lowers this process's memory priority so Windows trims the worker's pages before user apps.
+pub fn set_low_memory_priority() {
+    set_memory_priority(true);
 }
 
 /// Empties the worker's working set (`K32EmptyWorkingSet`) so untouched mapped weight pages
@@ -78,4 +89,26 @@ pub fn log_step(step: &str) {
 /// outside the private and working-set numbers).
 fn device_memory_tail() -> String {
     br_contracts::usage::sample_gpu_memory(std::process::id()).log_tail()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_priority_can_set_normal_and_read_back() {
+        set_memory_priority(false);
+        let mut info = MEMORY_PRIORITY_INFORMATION::default();
+        let res = unsafe {
+            GetProcessInformation(
+                GetCurrentProcess(),
+                ProcessMemoryPriority,
+                (&raw mut info).cast::<c_void>(),
+                std::mem::size_of::<MEMORY_PRIORITY_INFORMATION>() as u32,
+            )
+        };
+        assert!(res.is_ok(), "GetProcessInformation failed: {res:?}");
+        assert_eq!(MEMORY_PRIORITY_NORMAL, info.MemoryPriority);
+        set_memory_priority(true);
+    }
 }

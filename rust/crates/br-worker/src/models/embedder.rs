@@ -306,6 +306,25 @@ impl Embedder {
         self.sessions.retain(|k, _| keep.contains(k));
     }
 
+    /// 0.4.6 M6: unloads only compiled vision graph sessions, leaving text and fusion sessions
+    /// loaded. `embed_image` recompiles cleanly on next use.
+    pub fn drop_vision(&mut self) {
+        let Some(ref v) = self.vision else {
+            return;
+        };
+        let resolved = self
+            .manifest
+            .file_for_precision(
+                &v.file,
+                self.precision.as_deref(),
+                self.backend.is_onnx_backend(),
+            )
+            .to_ascii_lowercase();
+        let needle = format!("|{resolved}");
+        self.sessions
+            .retain(|k, _| !k.ends_with(&needle) && !k.contains(&format!("{needle}|")));
+    }
+
     fn session(
         &mut self,
         file: &str,

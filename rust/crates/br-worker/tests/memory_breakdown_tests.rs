@@ -1438,3 +1438,86 @@ fn ov_import_roundtrip() {
     let cos = VectorMath::cosine(v1, v2).expect("cosine");
     assert!(cos >= 0.9999, "cosine {cos} < 0.9999");
 }
+
+#[test]
+#[ignore = "requires GPU + BR_MEM_MODELS; run manually to check OpenVINO GPU pool release"]
+fn gpu_pool_release() {
+    let models_dir = PathBuf::from(
+        std::env::var("BR_MEM_MODELS")
+            .expect("set BR_MEM_MODELS to a directory containing models (e.g. embeddinggemma/siglip2)"),
+    );
+    let target = std::env::var("BR_MEM_DEVICE").unwrap_or_else(|_| "gpu".to_string());
+    let ov = OpenVinoBackend::try_create().expect("OpenVINO must be available");
+    let dev = ov
+        .devices()
+        .iter()
+        .find(|d| match target.as_str() {
+            "npu" => d.kind == DeviceKind::Npu,
+            "gpu" => d.kind == DeviceKind::Gpu,
+            _ => d.kind == DeviceKind::Cpu,
+        })
+        .cloned()
+        .expect("target OpenVINO device not found");
+    let graphs = discover_graphs(&models_dir);
+    let entry = graphs.first().expect("at least one graph in BR_MEM_MODELS");
+    let manifest = ModelCatalog::load(&models_dir, &entry.component);
+    let shapes = representative_shapes(entry, manifest.as_ref(), dev.kind != DeviceKind::Cpu);
+    let cache = ScopedDir::new("m6-gpu-pool-release");
+
+    let (ws_base, priv_base) = process_memory_mb();
+    let gpu_base = br_contracts::usage::sample_gpu_memory(std::process::id());
+    println!(
+        "gpu_pool_release base ({}): ws={}MB priv={}MB{}",
+        entry.label,
+        ws_base,
+        priv_base,
+        gpu_base.log_tail()
+    );
+
+    let s1 = ov
+        .load(&entry.path, &dev, Some(&cache.path), shapes.as_ref())
+        .expect("load session 1");
+    let feed = zero_feed(entry, s1.inputs(), shapes.as_ref());
+    let _out1 = s1.run(&feed).expect("run session 1");
+    let (ws_loaded, priv_loaded) = process_memory_mb();
+    let gpu_loaded = br_contracts::usage::sample_gpu_memory(std::process::id());
+    println!(
+        "gpu_pool_release loaded: ws={}MB priv={}MB{}",
+        ws_loaded,
+        priv_loaded,
+        gpu_loaded.log_tail()
+    );
+
+    drop(s1);
+    trim_working_set("gpu_pool_release after drop 1");
+    let (ws_dropped, priv_dropped) = process_memory_mb();
+    let gpu_dropped = br_contracts::usage::sample_gpu_memory(std::process::id());
+    println!(
+        "gpu_pool_release after drop+trim: ws={}MB priv={}MB{}",
+        ws_dropped,
+        priv_dropped,
+        gpu_dropped.log_tail()
+    );
+    assert!(
+        gpu_dropped.gpu_dedicated_mb <= gpu_loaded.gpu_dedicated_mb,
+        "dedicated GPU memory did not decrease or hold after drop: dropped={} > loaded={}",
+        gpu_dropped.gpu_dedicated_mb,
+        gpu_loaded.gpu_dedicated_mb
+    );
+
+    let s2 = ov
+        .load(&entry.path, &dev, Some(&cache.path), shapes.as_ref())
+        .expect("reload session 2");
+    let out2 = s2.run(&feed).expect("run reloaded session 2");
+    assert!(!out2.is_empty());
+    drop(s2);
+    trim_working_set("gpu_pool_release after drop 2");
+    let (ws_final, priv_final) = process_memory_mb();
+    let gpu_final = br_contracts::usage::sample_gpu_memory(std::process::id());
+    println!(
+        "gpu_pool_release after reload+drop+trim: ws={}MB priv={}MB{}",
+        ws_final,
+        priv_final,
+        gpu_final.log_tail()
+    );
+}

@@ -15,6 +15,7 @@ use br_contracts::ocr_models::{OcrDeviceClass, OcrModel, OcrPrecision};
 use chrono::{SecondsFormat, Utc};
 
 use crate::audio::{SileroVad, WhisperGenAi, WhisperModel};
+use crate::engine::residency::{Residency, Slot};
 use crate::engine::{
     EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, NsfwVerdict, TextKind,
 };
@@ -183,6 +184,8 @@ struct RealState {
     /// `replacesMain` recognisers that failed to load for a manifest hash: `(manifest_hash, name)`.
     /// Skipped until the manifest changes or the worker restarts; warning logged once on insert.
     failed_replaces_main: HashSet<(String, String)>,
+    /// 0.4.6 M6: LRU model budget and idle-unload tracker (`inference.residencyEnabled`).
+    residency: Residency,
 }
 
 /// Picks OCR recognisers in reading order; when `allow_replaces_main` is false, `replacesMain`
@@ -369,6 +372,7 @@ impl RealEngine {
                 const IDLE_MS: u64 = 120_000;
                 const CHECK_EVERY: Duration = Duration::from_secs(15);
                 let mut trimmed_for_ms: Option<u64> = None;
+                let mut last_diag = Instant::now();
                 loop {
                     let (lock, cv) = &idle.stop;
                     let g = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -385,6 +389,7 @@ impl RealEngine {
                     if idle.is_busy() {
                         continue;
                     }
+                    Self::idle_residency_step(&state, Instant::now(), &mut last_diag);
                     let last = idle.last_activity_ms.load(Ordering::Acquire);
                     let now = idle.now_ms();
                     if now.saturating_sub(last) >= IDLE_MS && trimmed_for_ms != Some(last) {
@@ -399,6 +404,45 @@ impl RealEngine {
                     }
                 }
             });
+    }
+
+    fn idle_residency_step(state: &Mutex<RealState>, now: Instant, last_diag: &mut Instant) {
+        let Ok(mut st) = state.try_lock() else {
+            return;
+        };
+        if !st.s.residency_enabled || st.preload.pending() {
+            return;
+        }
+        let expired = st.residency.idle(now);
+        for slot in expired {
+            st.unload(slot);
+        }
+        if Log::debug_enabled() && now.saturating_duration_since(*last_diag) >= Duration::from_secs(60)
+        {
+            *last_diag = now;
+            let dev = br_contracts::usage::sample_gpu_memory(std::process::id()).log_tail();
+            Log::debug(&format!("residency: {} {dev}", st.residency.summary()));
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn idle_unload_for_test(&self, now: Instant) {
+        let mut diag = now;
+        Self::idle_residency_step(&self.state, now, &mut diag);
+    }
+
+    #[doc(hidden)]
+    pub fn has_nsfw_for_test(&self) -> bool {
+        self.state.lock().expect("real engine lock").nsfw.is_some()
+    }
+
+    #[doc(hidden)]
+    pub fn has_vision_sessions_for_test(&self) -> bool {
+        let st = self.state.lock().expect("real engine lock");
+        let Some(ref e) = st.embedder else {
+            return false;
+        };
+        e.session_keys().iter().any(|k| k.contains("vision"))
     }
 
     /// Loads hello started that are still running (for tests).
@@ -618,6 +662,18 @@ impl RealState {
             paddle_deferred: false,
             paddle_npu_failed: false,
             failed_replaces_main: HashSet::new(),
+            residency: {
+                let mut r = Residency::for_edition(s.lite_edition);
+                if let Ok(secs_s) = std::env::var("BR_MEM_IDLE_S")
+                    && let Ok(secs) = secs_s.trim().parse::<u64>()
+                {
+                    let d = Duration::from_secs(secs);
+                    for v in r.idle_after.values_mut() {
+                        *v = d;
+                    }
+                }
+                r
+            },
         }
     }
 
@@ -665,17 +721,33 @@ impl RealState {
         }
         if self.ocr.is_none() {
             self.ocr = o.ocr.take();
+            if self.ocr.is_some() {
+                self.residency
+                    .loaded(Slot::Ocr, Residency::estimate_mb(Slot::Ocr), Instant::now());
+            }
         }
         if self.embedder.is_none()
             && let Some(e) = o.embedder.take()
         {
+            let has_v = e.has_vision();
             self.embedder = Some(e);
             self.choice = o.choice.take();
             self.replan_model = o.replan_model.take();
             self.nsfw_head = o.nsfw_head.take();
+            let now = Instant::now();
+            self.residency
+                .loaded(Slot::TextTower, Residency::estimate_mb(Slot::TextTower), now);
+            if has_v {
+                self.residency
+                    .loaded(Slot::VisionTower, Residency::estimate_mb(Slot::VisionTower), now);
+            }
         }
         if self.nsfw.is_none() {
             self.nsfw = o.nsfw.take();
+            if self.nsfw.is_some() {
+                self.residency
+                    .loaded(Slot::Nsfw, Residency::estimate_mb(Slot::Nsfw), Instant::now());
+            }
         }
         if self.whisper.is_none()
             && let Some(w) = o.whisper.take()
@@ -683,6 +755,11 @@ impl RealState {
             self.whisper = Some(w);
             self.whisper_device = o.whisper_device.take();
             self.whisper_model = o.whisper_model.take();
+            self.residency.loaded(
+                Slot::Whisper,
+                Residency::estimate_mb(Slot::Whisper),
+                Instant::now(),
+            );
         }
         self.paddle_npu_failed |= o.paddle_npu_failed;
         self.failed_replaces_main
@@ -1255,9 +1332,75 @@ impl RealState {
         )
     }
 
+    fn make_room_for(&mut self, slot: Slot) {
+        if !self.s.residency_enabled {
+            return;
+        }
+        let evict = self.residency.make_room(Residency::estimate_mb(slot), slot);
+        for s in evict {
+            self.unload(s);
+        }
+    }
+
+    fn note_residency_load(&mut self, slot: Slot, priv_before: i64) {
+        if !self.s.residency_enabled {
+            return;
+        }
+        let (_, priv_after) = crate::memory::process_memory_mb();
+        let delta = (priv_after - priv_before).max(0) as u32;
+        let cost = if delta > 0 {
+            delta
+        } else {
+            Residency::estimate_mb(slot)
+        };
+        self.residency.loaded(slot, cost, Instant::now());
+    }
+
+    fn unload(&mut self, slot: Slot) {
+        match slot {
+            Slot::TextTower => {}
+            Slot::VisionTower => {
+                if let Some(ref mut e) = self.embedder {
+                    e.drop_vision();
+                }
+            }
+            Slot::Nsfw => {
+                self.nsfw = None;
+            }
+            Slot::Ocr => {
+                self.ocr = None;
+            }
+            Slot::Ner => {
+                self.ner = None;
+            }
+            Slot::Whisper => {
+                self.whisper = None;
+                self.whisper_device = None;
+                self.whisper_model = None;
+            }
+            Slot::Vad => {
+                self.vad = None;
+            }
+        }
+        self.residency.unloaded(slot);
+        let label = slot.label();
+        crate::memory::log_step(&format!("unload_{label}"));
+        crate::memory::trim_working_set(&format!("unload {label}"));
+    }
+
     fn ensure_embedder(&mut self) -> Result<(), WorkerError> {
         if self.embedder.is_none() {
+            let (_, p0) = crate::memory::process_memory_mb();
+            self.make_room_for(Slot::TextTower);
             self.select_device(false)?;
+            self.note_residency_load(Slot::TextTower, p0);
+            if self.embedder.as_ref().is_some_and(Embedder::has_vision) {
+                self.residency.loaded(
+                    Slot::VisionTower,
+                    Residency::estimate_mb(Slot::VisionTower),
+                    Instant::now(),
+                );
+            }
         }
         self.ensure_nsfw_head();
         Ok(())
@@ -2297,8 +2440,13 @@ impl RealState {
         if self.nsfw.is_some() {
             return Ok(());
         }
+        let (_, p0) = crate::memory::process_memory_mb();
+        self.make_room_for(Slot::Nsfw);
         let res = self.ensure_nsfw_inner();
         crate::memory::log_step("load_nsfw");
+        if res.is_ok() {
+            self.note_residency_load(Slot::Nsfw, p0);
+        }
         res
     }
 
@@ -2553,6 +2701,8 @@ impl RealState {
         if self.ocr.is_some() {
             return Ok(());
         }
+        let (_, p0) = crate::memory::process_memory_mb();
+        self.make_room_for(Slot::Ocr);
         let res = self.ensure_ocr_inner();
         // 0.4.6 S7: the agent retries about every 2 s while a recogniser is missing; log the
         // memory step on a load only and each distinct failure once.
@@ -2562,6 +2712,7 @@ impl RealState {
             Ok(()) => {
                 *last = None;
                 crate::memory::log_step("load_ocr");
+                self.note_residency_load(Slot::Ocr, p0);
             }
             Err(e) => {
                 let msg = e.to_string();
@@ -2835,6 +2986,7 @@ impl RealState {
 
     fn ocr_onnx(&mut self, rgb: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
         self.ensure_ocr()?;
+        self.residency.touch(Slot::Ocr, Instant::now());
         let dev = self.ocr.as_ref().expect("ocr").device.clone();
         let dev_label = NsfwDevicePlan::label(&dev);
         let res = run_usage("ocr", ModelCatalog::OCR, &dev_label, || {
@@ -2853,8 +3005,13 @@ impl RealState {
         if self.ner.is_some() {
             return Ok(());
         }
+        let (_, p0) = crate::memory::process_memory_mb();
+        self.make_room_for(Slot::Ner);
         let res = self.ensure_ner_inner();
         crate::memory::log_step("load_ner");
+        if res.is_ok() {
+            self.note_residency_load(Slot::Ner, p0);
+        }
         res
     }
 
@@ -2959,6 +3116,7 @@ impl RealState {
     fn run_ner(&mut self, texts: &[String]) -> Result<Vec<Option<Vec<OcrEntity>>>, WorkerError> {
         for attempt in 0..2 {
             self.ensure_ner()?;
+            self.residency.touch(Slot::Ner, Instant::now());
             let dev = self.ner.as_ref().expect("ner").device().clone();
             let dev_label = NsfwDevicePlan::label(&dev);
             let res = run_usage("ner", ModelCatalog::NER, &dev_label, || {
@@ -2985,8 +3143,13 @@ impl RealState {
         if self.whisper.is_some() {
             return Ok(());
         }
+        let (_, p0) = crate::memory::process_memory_mb();
+        self.make_room_for(Slot::Whisper);
         let res = self.load_whisper_inner();
         crate::memory::log_step("load_whisper");
+        if res.is_ok() {
+            self.note_residency_load(Slot::Whisper, p0);
+        }
         res
     }
 
@@ -3084,28 +3247,10 @@ impl RealState {
             ));
             match component {
                 "embedder" => self.drop_embedder(),
-                "nsfw" => {
-                    self.nsfw = None;
-                    crate::memory::log_step("drop_nsfw");
-                    crate::memory::trim_working_set("drop nsfw");
-                }
-                "ocr" => {
-                    self.ocr = None;
-                    crate::memory::log_step("drop_ocr");
-                    crate::memory::trim_working_set("drop ocr");
-                }
-                "ner" => {
-                    self.ner = None;
-                    crate::memory::log_step("drop_ner");
-                    crate::memory::trim_working_set("drop ner");
-                }
-                "whisper" => {
-                    self.whisper = None;
-                    self.whisper_device = None;
-                    self.whisper_model = None;
-                    crate::memory::log_step("drop_whisper");
-                    crate::memory::trim_working_set("drop whisper");
-                }
+                "nsfw" => self.unload(Slot::Nsfw),
+                "ocr" => self.unload(Slot::Ocr),
+                "ner" => self.unload(Slot::Ner),
+                "whisper" => self.unload(Slot::Whisper),
                 _ => {}
             }
         }
@@ -3368,6 +3513,15 @@ impl IWorkerEngine for RealEngine {
                 ModelCatalog::EMBEDDING_GEMMA.to_string(),
             ));
         }
+        if st.s.residency_enabled && !st.residency.has(Slot::VisionTower) {
+            st.make_room_for(Slot::VisionTower);
+            st.residency.loaded(
+                Slot::VisionTower,
+                Residency::estimate_mb(Slot::VisionTower),
+                Instant::now(),
+            );
+        }
+        st.residency.touch(Slot::VisionTower, Instant::now());
         let (devs, model_id, tokens) = {
             let emb = st.embedder.as_ref().expect("embedder");
             let id = if Log::debug_enabled() {
@@ -3460,6 +3614,15 @@ impl IWorkerEngine for RealEngine {
             let level =
                 br_contracts::nsfw::effective_level(&st.s.nsfw_level, st.head_available());
             if matches!(level, "fast" | "strongest") {
+                if st.s.residency_enabled && !st.residency.has(Slot::VisionTower) {
+                    st.make_room_for(Slot::VisionTower);
+                    st.residency.loaded(
+                        Slot::VisionTower,
+                        Residency::estimate_mb(Slot::VisionTower),
+                        Instant::now(),
+                    );
+                }
+                st.residency.touch(Slot::VisionTower, Instant::now());
                 let (devs, model_id, tokens) = {
                     let emb = st.embedder.as_ref().expect("embedder");
                     let id = if Log::debug_enabled() {
@@ -3501,6 +3664,7 @@ impl IWorkerEngine for RealEngine {
             return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
         }
         st.ensure_embedder()?;
+        st.residency.touch(Slot::TextTower, Instant::now());
         let (devs, model_id) = {
             let emb = st.embedder.as_ref().expect("embedder");
             let id = if Log::debug_enabled() {
@@ -3535,6 +3699,8 @@ impl IWorkerEngine for RealEngine {
         let started = Instant::now();
         let mut st = self.state.lock().expect("real engine lock");
         if st.vad.is_none() {
+            let (_, p0) = crate::memory::process_memory_mb();
+            st.make_room_for(Slot::Vad);
             let vad_res = (|| -> Result<SileroVad, WorkerError> {
                 let vad_path = ModelCatalog::vad_path(&st.s.model_dir)
                     .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::VAD.to_string()))?;
@@ -3545,6 +3711,7 @@ impl IWorkerEngine for RealEngine {
                 Ok(v) => {
                     st.vad = Some(v);
                     crate::memory::log_step("load_vad");
+                    st.note_residency_load(Slot::Vad, p0);
                 }
                 Err(e) => {
                     crate::memory::log_step("load_vad");
@@ -3552,6 +3719,7 @@ impl IWorkerEngine for RealEngine {
                 }
             }
         }
+        st.residency.touch(Slot::Vad, Instant::now());
         let segs = run_usage("vad", ModelCatalog::VAD, "CPU", || {
             st.vad.as_ref().expect("vad").segments(pcm_16k_mono)
         })?;
@@ -3590,6 +3758,7 @@ impl IWorkerEngine for RealEngine {
             return Err(WorkerError::Loading(ModelCatalog::WHISPER.to_string()));
         }
         st.load_whisper()?;
+        st.residency.touch(Slot::Whisper, Instant::now());
         let whisper_label = st
             .whisper_device
             .as_ref()
@@ -4045,6 +4214,7 @@ impl RealState {
 
     fn run_cnn_gate(&mut self, rgb: &RgbImage, scores: &mut NsfwScores) -> Result<bool, WorkerError> {
         self.ensure_nsfw()?;
+        self.residency.touch(Slot::Nsfw, Instant::now());
         let (gate_dev, gate_label) = {
             let gate = self.nsfw.as_ref().expect("nsfw gate");
             (gate.device.clone(), gate.device_label.clone())
