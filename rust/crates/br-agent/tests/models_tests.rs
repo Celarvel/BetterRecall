@@ -1531,8 +1531,8 @@ fn fetch_nsfw_models_when_missing() {
     ]
     .into_iter()
     .collect();
-    let server = LocalHttpServer::serve(files);
-    let host = make_test_host(&dir);
+    let server = LocalHttpServer::start(files);
+    let (core, host) = host_with_core(&dir);
     let catalog = make_test_catalog(
         &server.base_url(),
         vec![Component {
@@ -1553,9 +1553,11 @@ fn fetch_nsfw_models_when_missing() {
     assert!(!models.join("nsfw-filter").join("manifest.json").exists());
 
     // Filter on: fetches nsfw-filter.
-    let mut s = host.settings();
-    s.privacy.nsfw_filter = true;
-    host.apply_settings(s).unwrap();
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } }))
+            .is_none()
+    );
     assert!(host.fetch_nsfw_models());
     assert!(models.join("nsfw-filter").join("manifest.json").is_file());
     assert!(models.join("nsfw-filter").join("model.fp32.onnx").is_file());
@@ -1565,7 +1567,7 @@ fn fetch_nsfw_models_when_missing() {
 #[test]
 fn prune_after_bench_keeps_used_nsfw_precision() {
     let dir = TempDir::new("prune-nsfw-prec");
-    let host = make_test_host(&dir);
+    let (core, host) = host_with_core(&dir);
     let home = dir.path().join("home");
     let models = DataPaths::models_dir(&home, &Default::default());
     let catalog = make_test_catalog(
@@ -1592,15 +1594,20 @@ fn prune_after_bench_keeps_used_nsfw_precision() {
     used.save(&DataPaths::models_used(&home)).unwrap();
 
     // Pending precision whose file is absent skips pruning.
-    let mut s = host.settings();
-    s.privacy.nsfw_precision = "fp16".to_string();
-    host.apply_settings(s.clone()).unwrap();
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwPrecision": "fp16" } }))
+            .is_none()
+    );
     host.prune_stale_models();
     assert!(models.join("nsfw-filter").join("model.fp32.onnx").is_file());
 
     // Auto (no missing pinned precision) prunes the unused precision.
-    s.privacy.nsfw_precision = "auto".to_string();
-    host.apply_settings(s).unwrap();
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwPrecision": "auto" } }))
+            .is_none()
+    );
     host.prune_stale_models();
     assert!(models.join("nsfw-filter").join("model.int8.onnx").is_file());
     assert!(!models.join("nsfw-filter").join("model.fp32.onnx").exists());
@@ -1610,7 +1617,7 @@ fn prune_after_bench_keeps_used_nsfw_precision() {
 #[test]
 fn siglip_not_pruned_when_chosen() {
     let dir = TempDir::new("siglip-keep-x3a");
-    let host = make_test_host(&dir);
+    let (core, host) = host_with_core(&dir);
     let home = dir.path().join("home");
     let models = DataPaths::models_dir(&home, &Default::default());
     let file = |p: &str| catalog_file(p, p.as_bytes());
@@ -1645,12 +1652,39 @@ fn siglip_not_pruned_when_chosen() {
     )
     .unwrap();
 
-    let mut s = host.settings();
-    s.inference.embedding_model = "siglip2".to_string();
-    host.apply_settings(s).unwrap();
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "inference": { "embeddingModel": "siglip2" } }))
+            .is_none()
+    );
     host.prune_stale_models();
 
     assert!(models.join("siglip2-base").is_dir());
     assert!(models.join("siglip2-base").join("text.onnx").is_file());
     host.shutdown();
+}
+
+fn host_with_core(
+    dir: &TempDir,
+) -> (Arc<br_core::CoreHost>, Arc<br_agent::host::AgentHost>) {
+    let home = dir.path().join("home");
+    let install = dir.path().join("install");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&install).unwrap();
+    let core = br_core::CoreHost::create_with_hello_probe(
+        br_contracts::CoreHostOptions {
+            home: home.clone(),
+            install_dir: install.clone(),
+        },
+        false,
+    );
+    let host = br_agent::host::AgentHost::new(
+        Arc::clone(&core),
+        br_agent::host::AgentOptions {
+            install_dir: install,
+            home,
+            autostart: false,
+        },
+    );
+    (core, host)
 }

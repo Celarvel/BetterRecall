@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 use br_contracts::{BenchDevice, BenchResult};
-use br_worker::engine::RealEngine;
+use br_worker::engine::{IWorkerEngine, RealEngine};
 use br_worker::hosting::FullSpeed;
 use br_worker::inference::compile_cache::{CompileCache, CompileCacheUse};
 use br_worker::inference::device_selection::{
