@@ -160,6 +160,7 @@ impl BypassFlow {
         }
     }
 
+    // PRIVACY: Clear the password field and pending state whenever the bypass dialog closes.
     pub fn close(&mut self, window: &mut Window, cx: &mut gpui::App) {
         self.key = None;
         self.busy = false;
@@ -276,6 +277,7 @@ pub(crate) fn error_is_one_of(message: &str, raw: &[&str]) -> bool {
     })
 }
 
+// PRIVACY: Fail closed when neither Windows Hello nor an unlock password exists; bypass requires authentication.
 fn confirm_way(agent: &dyn AgentApi) -> (bool, bool) {
     let pw = agent.password_status();
     if !pw.hello_available && !pw.set {
@@ -287,6 +289,7 @@ fn confirm_way(agent: &dyn AgentApi) -> (bool, bool) {
 const NO_METHOD_TEXT: &str =
     "This needs an unlock password. Set one in Settings > Privacy & Security > Security, then try again.";
 
+// PRIVACY: Prove authentication via unlock before enabling Bypass Permissions so approval gates cannot be lowered silently.
 pub fn turn_on(
     agent: &Arc<dyn AgentApi>,
     key: &str,

@@ -110,6 +110,8 @@ impl Ctx {
 }
 
 fn known_folder(id: &GUID) -> Option<PathBuf> {
+    // SAFETY: id is a valid GUID; on Ok SHGetKnownFolderPath returns a non-null, NUL-terminated UTF-16
+    //  buffer that we copy into OsString before freeing once with CoTaskMemFree.
     unsafe {
         let pwstr = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let mut len = 0usize;

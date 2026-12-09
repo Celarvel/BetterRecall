@@ -219,6 +219,7 @@ where
             .flatten()
             .filter(|v| v.get("enabled").is_some_and(Value::is_array))
             .and_then(|v| serde_json::from_value::<McpToolsState>(v).ok());
+        // PRIVACY: if the agent cannot report enabled tools, expose default-on tools only and never opt-in ones.
         match parsed {
             Some(st) => st.enabled,
             None => MCP_TOOLS
@@ -441,6 +442,7 @@ where
                     "args".to_string(),
                     Value::Object(args.cloned().unwrap_or_default()),
                 );
+                // PRIVACY: forward the client name with tool calls so the agent's approval prompt identifies the caller.
                 if let Some(c) = &self.client_name {
                     env.insert("client".to_string(), Value::String(c.clone()));
                 }
@@ -901,6 +903,7 @@ fn image_result(id: Option<&Value>, modern: bool, mut parsed: Value) -> String {
     }
     let text = serde_json::to_string(&parsed).expect("image list serialize");
     content.push(serde_json::json!({"type": "text", "text": text}));
+    // PRIVACY: only agent-redacted images are attached; if none survived redaction, return no raw image data.
     if images.is_empty() {
         content.push(serde_json::json!({"type": "text", "text": "No image could be shared: images leave only after private details were removed."}));
     }
@@ -993,6 +996,7 @@ fn tool_result(
             content: if is_error {
                 vec![TextContent { kind: "text", text }]
             } else {
+                // PRIVACY: mark every successful tool reply as untrusted screen or audio content to deter prompt injection.
                 vec![
                     TextContent { kind: "text", text },
                     TextContent {

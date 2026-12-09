@@ -416,6 +416,7 @@ impl WorkerServer {
             .encode_utf16()
             .chain(Some(0))
             .collect();
+        // SAFETY: full is a NUL-terminated UTF-16 pipe path alive across the call and security attributes are null.
         let handle = unsafe {
             CreateNamedPipeW(
                 PCWSTR(full.as_ptr()),
@@ -431,6 +432,7 @@ impl WorkerServer {
         if handle == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: handle is a valid owned overlapped named-pipe handle from CreateNamedPipeW, checked against INVALID_HANDLE_VALUE above.
         let stream = unsafe { PipeStream::from_raw_handle(handle) }?;
         let deadline = CancelSource::with_timeout(&CancelToken::none(), timeout);
         let ct = deadline.token();

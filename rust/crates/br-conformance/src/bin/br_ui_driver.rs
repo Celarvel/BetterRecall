@@ -212,11 +212,13 @@ impl Driver {
         let connected = ProcessInfo::start_bound(Utc::now());
         let mut pid = 0u32;
         let mut session = 0u32;
+        // SAFETY: stream.raw_handle() is a live named-pipe handle and pid and session are valid out-pointers.
         let ok = unsafe {
             GetNamedPipeServerProcessId(stream.raw_handle(), &mut pid).is_ok()
                 && GetNamedPipeServerSessionId(stream.raw_handle(), &mut session).is_ok()
         };
         let own = ProcessInfo::current_session();
+        // PRIVACY: reject any UI pipe whose server process is outside this session or does not match the expected agent executable.
         let trusted = ok
             && pid > 0
             && session == own

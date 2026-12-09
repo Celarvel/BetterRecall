@@ -31,6 +31,7 @@ impl TestMutex {
             std::process::id()
         );
         let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive for the duration of the call.
         let handle = unsafe { CreateMutexW(None, true, PCWSTR(wide.as_ptr())) }
             .expect("CreateMutexW failed");
         Self { name, handle }
@@ -44,6 +45,7 @@ impl TestMutex {
 impl Drop for TestMutex {
     fn drop(&mut self) {
         if !self.handle.is_invalid() {
+            // SAFETY: self.handle is an owned mutex handle from CreateMutexW and checked non-invalid above.
             unsafe {
                 let _ = CloseHandle(self.handle);
             }

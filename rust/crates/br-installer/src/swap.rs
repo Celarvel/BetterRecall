@@ -22,6 +22,7 @@ pub const OLD_PREFIX: &str = ".BetterRecall.old-";
 const RENAME_RETRIES: usize = 10;
 const RENAME_DELAY: Duration = Duration::from_millis(250);
 
+// LOCK: Caller must hold SETUP_LOCK and SETUP_MUTEX with running processes closed before swapping folders.
 pub fn swap_into_place(ctx: &Ctx, staged: Staged) -> Result<(), InstallError> {
     let parent = ctx
         .install_dir
@@ -129,6 +130,7 @@ fn remove_dir_logged(dir: &Path, home: &Path, label: &str) {
 
 fn random_hex_16() -> String {
     let mut bytes = [0u8; 8];
+    // SAFETY: bytes is a valid mutable 8-byte buffer and None is valid with BCRYPT_USE_SYSTEM_PREFERRED_RNG.
     let status = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
     assert!(status.is_ok(), "BCryptGenRandom failed");
     let mut out = String::with_capacity(16);

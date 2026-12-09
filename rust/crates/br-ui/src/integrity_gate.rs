@@ -20,6 +20,7 @@ pub fn enforce() {
     let root = std::env::current_exe()
         .map(|exe| install_root(&exe))
         .unwrap_or_else(|_| PathBuf::from(".."));
+    // PRIVACY: verifies the signed install manifest before UI startup and exits on tampering.
     enforce_or_exit(&root, ProgramKind::Gui);
 }
 

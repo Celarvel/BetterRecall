@@ -151,11 +151,13 @@ fn short_path(path: &Path) -> Option<PathBuf> {
     use windows::core::PCWSTR;
 
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: wide is a NUL-terminated UTF-16 path alive across the call; None queries only the needed length.
     let needed = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), None) };
     if needed == 0 {
         return None;
     }
     let mut buf = vec![0u16; needed as usize];
+    // SAFETY: wide is a NUL-terminated UTF-16 path and buf is a writable u16 slice of length needed.
     let len = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf)) } as usize;
     if len == 0 || len >= buf.len() {
         return None;
@@ -163,6 +165,7 @@ fn short_path(path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])))
 }
 
+// PRIVACY: Removes BetterRecall MCP entries from AI client configs on uninstall so no local references remain.
 pub fn remove_client_entries(ctx: &Ctx) {
     let Some(env) = ctx.mcp_client_env() else {
         log_line(

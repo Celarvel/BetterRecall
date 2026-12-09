@@ -28,14 +28,17 @@ pub fn tpm_key_name_for(home: &Path) -> String {
     format!("{LEGACY_TPM_KEY_NAME}.{hex}")
 }
 
+// PRIVACY: Deletes only the SHA-256-scoped TPM wrapping key for this home folder so other keys stay untouched.
 pub fn delete_key_for(home: &Path) -> Result<bool, i32> {
     let name = tpm_key_name_for(home);
     let name_w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let mut prov = NCRYPT_PROV_HANDLE::default();
+    // SAFETY: prov is a valid out-parameter, MS_PLATFORM_CRYPTO_PROVIDER is static UTF-16, and prov is freed below.
     if unsafe { NCryptOpenStorageProvider(&mut prov, MS_PLATFORM_CRYPTO_PROVIDER, 0) }.is_err() {
         return Ok(false);
     }
     let mut key = NCRYPT_KEY_HANDLE::default();
+    // SAFETY: prov is an open provider handle, key is a valid out-parameter, and name_w is NUL-terminated UTF-16.
     let opened = unsafe {
         NCryptOpenKey(
             prov,
@@ -48,10 +51,12 @@ pub fn delete_key_for(home: &Path) -> Result<bool, i32> {
     let result = match opened {
         Err(e) if e.code().0 == NTE_BAD_KEYSET => Ok(false),
         Err(e) => Err(e.code().0),
+        // SAFETY: NCryptOpenKey succeeded so key is valid; NCryptDeleteKey deletes the key and frees the handle.
         Ok(()) => unsafe { NCryptDeleteKey(key, 0) }
             .map(|()| true)
             .map_err(|e| e.code().0),
     };
+    // SAFETY: prov was opened by NCryptOpenStorageProvider above and is freed once here.
     unsafe {
         let _ = NCryptFreeObject(prov.into());
     }

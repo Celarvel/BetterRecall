@@ -191,6 +191,7 @@ impl WizardModel {
             licence_accepted: false,
             model_mode,
             start_after: !init.cli_no_run,
+            // PRIVACY: Uninstall defaults to keeping user data; destructive deletion always requires fresh UI confirmation.
             delete_data: init.cli_delete_data,
             keep_models: init.cli_delete_data && init.cli_keep_models,
             delete_understood: false,
@@ -262,6 +263,7 @@ impl WizardModel {
             },
             PageId::UninstallConfirm => WizardButtons {
                 back: false,
+                // PRIVACY: Block Uninstall whenever delete_data is chosen until the user confirms understanding.
                 next: !self.delete_data || self.delete_understood,
                 finish: false,
                 cancel: true,

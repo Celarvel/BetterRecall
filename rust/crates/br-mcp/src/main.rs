@@ -33,6 +33,7 @@ fn main() {
 }
 
 fn run_server(exe_dir: &Path) -> i32 {
+    // PRIVACY: refuse to serve MCP requests if the install integrity manifest check fails.
     enforce_or_exit(exe_dir, ProgramKind::Headless);
 
     let home = DataPaths::home();
@@ -86,6 +87,7 @@ fn run_relay_role(exe_dir: &Path) -> i32 {
         install_dir,
         mutex_exists: move || win32::mutex_exists(&setup_mutex),
         start_child: move |dir: &Path| {
+            // PRIVACY: verify this relay binary against the install's signed manifest before starting the MCP server.
             if let Some(ref v1) = trust_root {
                 let trust = load_startup_trust_with_root(
                     v1,

@@ -47,6 +47,7 @@ pub enum HelloPresenceOutcome {
     Cancelled,
 }
 
+// PRIVACY: Fail closed on Hello errors; only fall back to password when Hello is missing and a password is set.
 pub fn classify_hello_presence(
     res: Result<(), AgentError>,
     password_set: bool,
@@ -174,6 +175,7 @@ impl PresencePrompt {
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| match res {
                 Ok(_) => done(this, Ok(()), window, cx),
+                // PRIVACY: Hold privacy-weakening writes pending until presence is confirmed via Hello or password.
                 Err(e) if AgentErrors::is_presence_required(&e.message) => {
                     get(this).pending = Some((key, value));
                     Self::confirm(get, agent, done, this, window, cx);
@@ -260,6 +262,7 @@ impl PresencePrompt {
             return;
         }
         p.busy = true;
+        // PRIVACY: Clear the password field before confirming presence so the secret does not remain in UI state.
         p.input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         cx.notify();
         cx.spawn_in(window, async move |weak, cx| {
@@ -285,6 +288,7 @@ impl PresencePrompt {
         .detach();
     }
 
+    // PRIVACY: Fail closed on cancel by wiping the password field and discarding the pending privacy change.
     pub fn cancel<V: 'static>(
         get: fn(&mut V) -> &mut PresencePrompt,
         done: PresenceDone<V>,

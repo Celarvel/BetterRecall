@@ -28,6 +28,7 @@ pub fn ocr_ready(s: &Settings, models: &crate::mock::ModelsList) -> bool {
             || models.components.iter().any(|c| c.id == "ocr" && c.state == "complete"))
 }
 
+// PRIVACY: Report only enforced protections; omit unlock in dev mode, redaction without OCR, and local-only if AI/MCP is on.
 pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionLine> {
     let mut out = Vec::new();
     let mut push = |id: &'static str, text: String, settings_key: &'static str| {

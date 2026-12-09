@@ -41,6 +41,7 @@ const CATALOGS: &[(&str, &str)] = &[
 
 type Catalog = HashMap<&'static str, &'static str>;
 
+// LOCK: Relaxed atomic reads/swaps suffice because catalog initialization synchronizes via OnceLock.
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
@@ -343,6 +344,8 @@ mod win {
             DateStyle::YearMonth => DATE_YEARMONTH,
         };
         let mut buf = [0u16; 128];
+        // SAFETY: st is an initialized SYSTEMTIME, buf is a valid mutable UTF-16 slice, and null
+        //  PCWSTR selects the user default locale and date picture.
         let n = unsafe { GetDateFormatEx(PCWSTR::null(), flags, Some(&st), PCWSTR::null(), Some(&mut buf), PCWSTR::null()) };
         text(&buf, n)
     }
@@ -350,6 +353,8 @@ mod win {
     pub fn time(h: u32, m: u32) -> Option<String> {
         let st = SYSTEMTIME { wYear: 2000, wMonth: 1, wDay: 1, wHour: h as u16, wMinute: m as u16, ..Default::default() };
         let mut buf = [0u16; 64];
+        // SAFETY: st is an initialized SYSTEMTIME, buf is a valid mutable UTF-16 slice, and null
+        //  PCWSTR selects the user default locale and time picture.
         let n = unsafe { GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(&st), PCWSTR::null(), Some(&mut buf)) };
         text(&buf, n)
     }
@@ -365,12 +370,15 @@ mod win {
             ..Default::default()
         };
         let mut buf = [0u16; 64];
+        // SAFETY: st is an initialized SYSTEMTIME, buf is a valid mutable UTF-16 slice, and null
+        //  PCWSTR selects the user default locale and time picture.
         let n = unsafe { GetTimeFormatEx(PCWSTR::null(), Default::default(), Some(&st), PCWSTR::null(), Some(&mut buf)) };
         text(&buf, n)
     }
 
     fn locale_info(lctype: u32) -> Option<String> {
         let mut buf = [0u16; 32];
+        // SAFETY: buf is a valid mutable UTF-16 slice and null PCWSTR selects the user default locale.
         let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), lctype, Some(&mut buf)) };
         text(&buf, n)
     }
@@ -394,8 +402,10 @@ mod win {
     }
 
     pub fn ui_language() -> Option<String> {
+        // SAFETY: GetUserDefaultUILanguage takes no pointers and returns the user's UI LANGID.
         let lang = unsafe { GetUserDefaultUILanguage() };
         let mut buf = [0u16; 85];
+        // SAFETY: buf is a valid 85-u16 slice (LOCALE_NAME_MAX_LENGTH) passed with its exact length.
         let n = unsafe { LCIDToLocaleName(u32::from(lang), Some(&mut buf), 0) };
         text(&buf, n)
     }

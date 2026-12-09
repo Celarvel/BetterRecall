@@ -179,6 +179,7 @@ impl UnlockPanelView {
             self.recovery_set = self.agent.recovery_status().set;
         }
         self.reset_open = false;
+        // PRIVACY: Wipe password, new-password, and recovery-code inputs on refresh so secrets never linger in UI state.
         for inp in [&self.new_input, &self.confirm_input, &self.code_input] {
             inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
         }
@@ -251,6 +252,7 @@ impl UnlockPanelView {
         if secret.is_empty() {
             return;
         }
+        // PRIVACY: Clear the password field before spawning unlock so the secret is not left in UI state.
         self.pass_input
             .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
         self.busy = true;
@@ -293,6 +295,7 @@ impl UnlockPanelView {
             return;
         }
         let hello = self.agent.password_status().hello_available;
+        // PRIVACY: Fail closed on password reset without Windows Hello; a recovery code is required.
         let code = (!setup && !hello).then_some(code);
         if code.as_deref().is_some_and(str::is_empty) {
             self.set_error(tr("Enter your recovery code.").to_string(), ErrField::Code);

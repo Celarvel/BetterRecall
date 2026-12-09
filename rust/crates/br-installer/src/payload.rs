@@ -258,6 +258,7 @@ pub fn read_trailer(path: &Path) -> Result<Trailer, InstallError> {
     })
 }
 
+// PRIVACY: Fails closed on trailer bounds, zero-only alignment padding, and constant-time SHA-256 before extraction.
 pub fn verify(path: &Path, trailer: &Trailer) -> Result<(), InstallError> {
     let mut file = File::open(path)
         .map_err(|e| InstallError::io(format!("opening {}", path.display()), e))?;
