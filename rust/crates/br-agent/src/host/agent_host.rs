@@ -3,18 +3,18 @@
 
 //! Composition root and `br_core::AgentControl` implementation (`AgentHost.cs`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    AgentStatus, AudioState, BenchReport, BenchResult, CaptureMeta, DataPaths, HotkeySettings,
-    InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PipeNames, PrivacySettings,
-    PurgeNotice, PurgeScope, QueueState, ReplayClip, Settings, StorageSettings, StoreStats,
-    UpdateProgress, UpdateStatus,
+    AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
+    HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PipeNames,
+    PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip, ReplayTextStatus, Settings,
+    StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
 };
 use br_core::{
     AgentControl, AgentError, CancelSource, CancelToken, CoreHost, EncryptedStore,
@@ -62,7 +62,7 @@ use crate::scheduling::{
     EmbeddingScheduler, EmbeddingStore, Governance, GovernanceInputs, ReindexRunner, ReindexStore,
     SystemProbe, UserNotificationState,
 };
-use crate::seams::{CaptureSubsystem, KeyframeSubsystem};
+use crate::seams::{CaptureSubsystem, KeyframeDropCounts, KeyframeSubsystem};
 use crate::security::MemoryIsolation;
 use crate::thumbs::{AgentThumbnailer, KeyframeBlobStore};
 use crate::util::{AgentLog, RetryBackoff};
@@ -203,11 +203,77 @@ impl AutoUpdateHandle {
     }
 }
 
+/// 0.4.6 C5: max time the message loop may stay running after quit is requested.
+pub const QUIT_LOOP_LIMIT_MS: i64 = 15_000;
+
+/// 0.4.6 C5: true when the message loop has not ended within [`QUIT_LOOP_LIMIT_MS`] of quit. Pure.
+pub const fn quit_watchdog_due(requested_at_ms: i64, loop_ended: bool, now_ms: i64) -> bool {
+    requested_at_ms > 0 && !loop_ended && now_ms - requested_at_ms >= QUIT_LOOP_LIMIT_MS
+}
+
 #[derive(Default)]
 struct ReindexPushState {
     last_done: i64,
     last_eta: Option<i64>,
     last_push_ms: i64,
+}
+
+/// 0.4.6 P6: builds `AgentStatus.capture_drops` when any drop counter is positive. Pure.
+pub fn capture_drops_of(
+    counts: KeyframeDropCounts,
+    nsfw: i64,
+    since: DateTime<Utc>,
+) -> Option<CaptureDrops> {
+    if counts.unchecked <= 0
+        && counts.ocr_timeouts <= 0
+        && nsfw <= 0
+        && counts.worker_busy <= 0
+        && counts.superseded <= 0
+    {
+        return None;
+    }
+    Some(CaptureDrops {
+        unchecked: counts.unchecked,
+        ocr_timeouts: counts.ocr_timeouts,
+        nsfw,
+        worker_busy: counts.worker_busy,
+        superseded: counts.superseded,
+        guard: BTreeMap::new(),
+        since,
+    })
+}
+
+/// 0.4.6 P6: snapshot of cumulative drop counters for the 10-minute delta log line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DropLogSnapshot {
+    pub unchecked: i64,
+    pub ocr_timeouts: i64,
+    pub nsfw: i64,
+    pub worker_busy: i64,
+    pub superseded: i64,
+    pub held_total: i64,
+    pub hold_recovered: i64,
+    pub replay_text_behind_secs: i64,
+}
+
+/// 0.4.6 P6: formats the 10-minute `capture drops` log line when any counter increased. Pure.
+pub fn capture_drops_log_line(prev: &DropLogSnapshot, cur: &DropLogSnapshot) -> Option<String> {
+    let a = cur.unchecked.saturating_sub(prev.unchecked);
+    let b = cur.ocr_timeouts.saturating_sub(prev.ocr_timeouts);
+    let c = cur.nsfw.saturating_sub(prev.nsfw);
+    let d = cur.worker_busy.saturating_sub(prev.worker_busy);
+    let e = cur.superseded.saturating_sub(prev.superseded);
+    let f = cur.held_total.saturating_sub(prev.held_total);
+    let g = cur.hold_recovered.saturating_sub(prev.hold_recovered);
+    let h = cur
+        .replay_text_behind_secs
+        .saturating_sub(prev.replay_text_behind_secs);
+    if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 && h == 0 {
+        return None;
+    }
+    Some(format!(
+        "capture drops (10 min): unchecked {a}, ocr timeouts {b}, nsfw {c}, worker busy {d}, superseded {e}, held {f}/recovered {g}, replay_text_behind {h} s"
+    ))
 }
 
 /// Composition root and `AgentControl`: wires `CoreHost`, worker supervision, embedding scheduler,
@@ -290,6 +356,8 @@ pub struct AgentHost {
     ocr_choice_gate: Mutex<()>,
     /// `(was_failing, last_shown)` for the `ocr-failing-dropping` tray balloon.
     ocr_drop_balloon: Mutex<(bool, Option<Instant>)>,
+    /// 0.4.6 C4: `(was_shown, stalled_since)` for the capture-stalled tray balloon (60 s).
+    capture_stall_balloon: Mutex<(bool, Option<Instant>)>,
     /// True when the last tray balloon should open Home instead of Replays on click.
     balloon_click_home: AtomicBool,
     ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
@@ -302,6 +370,15 @@ pub struct AgentHost {
     purged_guard: Mutex<Option<ListenerGuard>>,
     dev_mode_active: AtomicBool,
     dev_guard_logged: AtomicBool,
+    /// 0.4.6 P6 (P-Q4): 24 h capped window `(since, base_counts, base_nsfw)` for `capture_drops`.
+    capture_drops_window: Mutex<(DateTime<Utc>, KeyframeDropCounts, i64)>,
+    /// 0.4.6 P6: `(last_logged_at, last_snapshot)` for the 10-minute `capture drops` log line.
+    last_drops_log: Mutex<(Instant, DropLogSnapshot)>,
+    /// 0.4.6 C5: quit watchdog state (`request_quit` -> `run` exit).
+    weak_self: Mutex<Weak<Self>>,
+    quit_requested_at: AtomicI64,
+    loop_ended: AtomicBool,
+    exit_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl AgentHost {
@@ -339,6 +416,47 @@ impl AgentHost {
                 win2.notify(
                     "BetterRecall is not saving new screens",
                     "Text recognition keeps failing, so new screens are dropped to protect your privacy. Open BetterRecall to retry.",
+                );
+            });
+        }
+        self.check_capture_stall_balloon();
+    }
+
+    /// 0.4.6 C4 (C-Q3): shows a tray balloon once per episode after capture has been stalled for 60 s.
+    fn check_capture_stall_balloon(&self) {
+        let s = self.settings();
+        let paused = self.pause.current().0.is_some();
+        let stalled_now = Self::capture_state(
+            self.capture_started.load(Ordering::Acquire),
+            paused,
+            s.capture.enabled,
+            self.capture().is_some_and(|c| c.capture_stalled()),
+        )
+        .1;
+        let quiet = is_balloon_quiet_state(SystemProbe::notification());
+        let show = {
+            let mut st = self
+                .capture_stall_balloon
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let d = capture_stall_balloon_step(Instant::now(), st.1, st.0, stalled_now, quiet);
+            *st = (d.next_was_shown, d.next_stalled_since);
+            d.show
+        };
+        if show
+            && let Some(win) = self
+                .window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        {
+            self.balloon_click_home.store(true, Ordering::Release);
+            AgentLog::info("capture-stalled tray balloon shown");
+            let win2 = win.clone();
+            win.invoke(move || {
+                win2.notify(
+                    "Screen capture stopped",
+                    "Screen capture stopped: Windows gives BetterRecall no images. Open BetterRecall for details.",
                 );
             });
         }
@@ -422,7 +540,7 @@ impl AgentHost {
             br_contracts::DataPaths::mcp_relay(&opt.home),
         );
 
-        Arc::new(Self {
+        let host = Arc::new(Self {
             core,
             opt,
             gate,
@@ -499,6 +617,7 @@ impl AgentHost {
             models_downloading,
             ocr_choice_gate: Mutex::new(()),
             ocr_drop_balloon: Mutex::new((false, None)),
+            capture_stall_balloon: Mutex::new((false, None)),
             balloon_click_home: AtomicBool::new(false),
             ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
             update_downloading,
@@ -510,7 +629,15 @@ impl AgentHost {
             purged_guard: Mutex::new(None),
             dev_mode_active: AtomicBool::new(false),
             dev_guard_logged: AtomicBool::new(false),
-        })
+            capture_drops_window: Mutex::new((Utc::now(), KeyframeDropCounts::default(), 0)),
+            last_drops_log: Mutex::new((Instant::now(), DropLogSnapshot::default())),
+            weak_self: Mutex::new(Weak::new()),
+            quit_requested_at: AtomicI64::new(0),
+            loop_ended: AtomicBool::new(false),
+            exit_hook: Mutex::new(None),
+        });
+        *host.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
+        host
     }
 
     /// 0.4.4: the window that owns a Windows Hello prompt. br-ui's window in front when it
@@ -608,14 +735,84 @@ impl AgentHost {
         }
     }
 
-    pub fn request_quit(&self) {
-        if let Some(w) = self
+    /// 0.4.6 C5: registers the pid-file cleanup hook run if the quit watchdog forces exit.
+    pub fn set_exit_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        *self
+            .exit_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    /// 0.4.6 C5: requests quit from `source` (`"tray"`, `"event"`, `"end_session"`, `"diagnostics"`).
+    pub fn request_quit_with_source(&self, source: &str) {
+        AgentLog::info(&format!("quit requested ({source})"));
+        let win = self
             .window
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
+            .clone();
+        if let Some(ref w) = win {
+            let now = tick_count64().max(1);
+            if self
+                .quit_requested_at
+                .compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+                && !self.loop_ended.load(Ordering::Acquire)
+            {
+                let weak = self
+                    .weak_self
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let _ = thread::Builder::new()
+                    .name("BetterRecall.QuitWatchdog".to_string())
+                    .spawn(move || {
+                        loop {
+                            thread::sleep(Duration::from_millis(250));
+                            let Some(h) = weak.upgrade() else { return };
+                            let ended = h.loop_ended.load(Ordering::Acquire);
+                            if ended {
+                                return;
+                            }
+                            let req_at = h.quit_requested_at.load(Ordering::Acquire);
+                            if quit_watchdog_due(req_at, ended, tick_count64()) {
+                                AgentLog::error(
+                                    "quit: message loop did not end within 15 s; forcing shutdown",
+                                );
+                                let h_sd = h.clone();
+                                run_bounded("shutdown", Duration::from_secs(10), move || {
+                                    h_sd.shutdown();
+                                });
+                                let core_sd = h.core.clone();
+                                run_bounded("core shutdown", Duration::from_secs(10), move || {
+                                    core_sd.shutdown();
+                                });
+                                AgentLog::flush();
+                                if let Some(hook) = h
+                                    .exit_hook
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .take()
+                                {
+                                    hook();
+                                }
+                                std::process::exit(0);
+                            }
+                        }
+                    });
+            }
             w.quit();
+        }
+    }
+
+    pub fn request_quit(&self) {
+        self.request_quit_with_source("unknown");
+    }
+
+    /// 0.4.6 C5: non-blocking display-change callback (queues async capture rebuild).
+    pub fn handle_display_change(&self) {
+        if let Some(c) = self.capture() {
+            c.request_rebuild("display change");
         }
     }
 
@@ -714,7 +911,7 @@ impl AgentHost {
         let me_quit = Arc::downgrade(self);
         if let Some(watcher) = QuitEventWatcher::start(&self.opt.home, move || {
             if let Some(h) = me_quit.upgrade() {
-                h.request_quit();
+                h.request_quit_with_source("event");
             }
         }) {
             *self.quit_watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(watcher);
@@ -761,10 +958,8 @@ impl AgentHost {
         {
             let me = Arc::downgrade(self);
             window.set_on_display_changed(Arc::new(move || {
-                if let Some(h) = me.upgrade()
-                    && let Some(c) = h.capture()
-                {
-                    c.rebuild();
+                if let Some(h) = me.upgrade() {
+                    h.handle_display_change();
                 }
             }));
         }
@@ -1169,6 +1364,7 @@ impl AgentHost {
 
         AgentLog::info("agent running");
         window.run();
+        self.loop_ended.store(true, Ordering::Release);
         AgentLog::info("message loop ended");
         if let Some(w) = self.window.lock().unwrap_or_else(|e| e.into_inner()).take() {
             w.dispose();
@@ -1307,6 +1503,40 @@ impl AgentHost {
             AgentLog::warn(&l);
         }
         if let Some(l) = mem_line {
+            AgentLog::info(&l);
+        }
+        let drops_line = {
+            let counts = self
+                .keyframes()
+                .map(|k| k.drop_counts())
+                .unwrap_or_default();
+            let nsfw = self.scheduler().map_or(0, |sc| sc.dropped() as i64);
+            let behind_secs = self
+                .capture()
+                .map_or(0, |c| c.replay_text_behind_secs());
+            let cur = DropLogSnapshot {
+                unchecked: counts.unchecked,
+                ocr_timeouts: counts.ocr_timeouts,
+                nsfw,
+                worker_busy: counts.worker_busy,
+                superseded: counts.superseded,
+                held_total: counts.held_total,
+                hold_recovered: counts.hold_recovered,
+                replay_text_behind_secs: behind_secs,
+            };
+            let mut st = self
+                .last_drops_log
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if st.0.elapsed() >= Duration::from_secs(600) {
+                let line = capture_drops_log_line(&st.1, &cur);
+                *st = (Instant::now(), cur);
+                line
+            } else {
+                None
+            }
+        };
+        if let Some(l) = drops_line {
             AgentLog::info(&l);
         }
         if first {
@@ -2030,16 +2260,26 @@ impl AgentHost {
                 if !hotkeys_equal(&old_hk, &next.hotkeys) {
                     me.register_hotkeys();
                 }
-                if next.capture.consented && !old_consented {
+                let need_start_capture = next.capture.consented && !old_consented;
+                if need_start_capture {
                     me.pause.clear("consent");
-                    me.start_capture();
                 }
-                if old_monitors != next.capture.monitors {
-                    if let Some(c) = me.capture() {
-                        c.rebuild();
-                    }
-                } else if let Some(c) = me.capture() {
-                    c.apply_settings();
+                let monitors_changed = old_monitors != next.capture.monitors;
+                if monitors_changed && let Some(c) = me.capture() {
+                    c.request_rebuild("monitors setting");
+                }
+                if need_start_capture || !monitors_changed {
+                    let me_apply = me.clone();
+                    let _ = thread::Builder::new()
+                        .name("BetterRecall.CaptureApply".to_string())
+                        .spawn(move || {
+                            if need_start_capture {
+                                me_apply.start_capture();
+                            }
+                            if !monitors_changed && let Some(c) = me_apply.capture() {
+                                c.apply_settings();
+                            }
+                        });
                 }
                 me.sync_audio_sources_async();
                 me.raise_status(true);
@@ -2387,7 +2627,7 @@ impl AgentHost {
             TrayCommand::Settings => {
                 UiLauncher::start(&self.opt.install_dir, &["--settings"]);
             }
-            TrayCommand::Quit => self.request_quit(),
+            TrayCommand::Quit => self.request_quit_with_source("tray"),
             TrayCommand::Status => {}
         }
     }
@@ -2411,7 +2651,11 @@ impl AgentHost {
                 self.session_locked.store(false, Ordering::Release);
                 self.pause.clear("lock");
                 if let Some(c) = self.capture() {
-                    c.retry_duplication_now();
+                    if code == WTS_SESSION_UNLOCK {
+                        c.retry_duplication_now();
+                    } else {
+                        c.request_rebuild("session connect");
+                    }
                 }
                 // Fix 5: Hello can differ per session (remote desktop has no camera or reader).
                 let keys = self.core.keys().clone();
@@ -2696,6 +2940,16 @@ impl AgentHost {
             if !VcRuntime::present() {
                 return "Capturing (search off: install the Microsoft Visual C++ 2015-2022 Redistributable, x64)".to_string();
             }
+            if Self::capture_state(
+                true,
+                false,
+                s.capture.enabled,
+                self.capture().is_some_and(|c| c.capture_stalled()),
+            )
+            .1
+            {
+                return "Not capturing: no images from the screen".to_string();
+            }
             if s.ocr.enabled && self.keyframes().is_some_and(|k| k.ocr_failing()) {
                 return if ocr_failure_drops_keyframes(&s) {
                     "Not saving new screens: text recognition failing".to_string()
@@ -2810,7 +3064,7 @@ impl AgentHost {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -2819,7 +3073,8 @@ impl AgentHost {
             st.device,
             st.queue.pending,
             st.audio,
-            st.user_paused
+            st.user_paused,
+            st.wgc_border
         );
         {
             let mut last = self
@@ -3163,7 +3418,39 @@ impl AgentHost {
         st.system_audio.iter().chain(st.mic_audio.iter()).cloned().collect()
     }
 
-    fn warnings(&self) -> Option<Vec<String>> {
+    /// 0.4.6 P6 (P-Q4): returns `(capture_drops, window_since)`, resetting the window if 24 h elapsed.
+    pub fn capture_drops_status(&self) -> (Option<CaptureDrops>, DateTime<Utc>) {
+        let counts = self
+            .keyframes()
+            .map(|k| k.drop_counts())
+            .unwrap_or_default();
+        let nsfw = self.scheduler().map_or(0, |sc| sc.dropped() as i64);
+        let now = Utc::now();
+        let mut w = self
+            .capture_drops_window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if now - w.0 >= ChronoDuration::hours(24) {
+            *w = (now, counts, nsfw);
+        }
+        let delta = KeyframeDropCounts {
+            unchecked: counts.unchecked.saturating_sub(w.1.unchecked),
+            ocr_timeouts: counts.ocr_timeouts.saturating_sub(w.1.ocr_timeouts),
+            worker_busy: counts.worker_busy.saturating_sub(w.1.worker_busy),
+            superseded: counts.superseded.saturating_sub(w.1.superseded),
+            held_total: counts.held_total.saturating_sub(w.1.held_total),
+            hold_recovered: counts.hold_recovered.saturating_sub(w.1.hold_recovered),
+        };
+        let delta_nsfw = nsfw.saturating_sub(w.2);
+        (capture_drops_of(delta, delta_nsfw, w.0), w.0)
+    }
+
+    pub fn replay_text_behind_secs(&self) -> i64 {
+        self.capture()
+            .map_or(0, |c| c.replay_text_behind_secs())
+    }
+
+    fn warnings_with(&self, replay_text: Option<&ReplayTextStatus>) -> Option<Vec<String>> {
         let mut list = Vec::new();
         if self.open_audio_sources().iter().any(|s| s.dropping()) {
             list.push("audio-dropping".to_string());
@@ -3186,33 +3473,30 @@ impl AgentHost {
         }
         // Sweep 11 U10 (recheck): while models are removed the worker is held on purpose; the
         // masks stay closed, but that is no "cannot check screen text" problem to report.
-        if !self.supervisor.is_held() && self.capture().is_some_and(|c| c.replay_text_unchecked()) {
-            list.push("replay-text-unchecked".to_string());
+        if !self.supervisor.is_held()
+            && let Some(rt) = replay_text
+        {
+            list.push(CaptureService::replay_text_warning_code(rt.reason).to_string());
         }
-        if Self::capture_state(
-            self.capture_started.load(Ordering::Acquire),
-            self.pause.current().0.is_some(),
-            self.settings().capture.enabled,
-            self.capture().is_some_and(|c| c.capture_stalled()),
-        )
-        .1
-        {
-            // 0.4.6 C1: the code carries the reason (hybrid GPU, screens gone, or plain).
-            list.push(
-                self.capture()
-                    .map_or("capture-stalled", |c| c.current_stall_code())
-                    .to_string(),
-            );
-        } else if Self::capture_state(
-            self.capture_started.load(Ordering::Acquire),
-            self.pause.current().0.is_some(),
-            self.settings().capture.enabled,
-            false,
-        )
-        .0 && self.capture().is_some_and(|c| c.some_outputs_stalled())
-        {
-            // Sweep 13 N10: one screen gets no images while the others do.
-            list.push("capture-output-stalled".to_string());
+        let capture_running =
+            self.capture_started.load(Ordering::Acquire) && self.pause.current().0.is_none() && self.settings().capture.enabled;
+        if capture_running {
+            if let Some(code) = self.capture().and_then(|c| c.wgc_blocked_warning()) {
+                list.push(code.to_string());
+            } else if self.capture().is_some_and(|c| c.capture_stalled()) {
+                // 0.4.6 C1: the code carries the reason (hybrid GPU, screens gone, or plain).
+                list.push(
+                    self.capture()
+                        .map_or("capture-stalled", |c| c.current_stall_code())
+                        .to_string(),
+                );
+            } else if self.capture().is_some_and(|c| c.some_outputs_stalled()) {
+                // Sweep 13 N10: one screen gets no images while the others do.
+                list.push("capture-output-stalled".to_string());
+            }
+            if self.capture().is_some_and(|c| c.any_wgc_active()) {
+                list.push("capture-wgc".to_string());
+            }
         }
         let s = self.settings();
         if s.ocr.enabled {
@@ -3392,7 +3676,7 @@ impl AgentHost {
         AgentLog::info("session ending: stopping pipes and writers, checkpointing the store");
         self.end_session_shutdown();
         AgentLog::flush();
-        self.request_quit();
+        self.request_quit_with_source("end_session");
     }
 
     pub fn set_on_stop_pipes_for_test(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
@@ -4312,6 +4596,12 @@ impl AgentControl for AgentHost {
         } else {
             "none".to_string()
         };
+        let replay_text = if !self.supervisor.is_held() {
+            self.capture().and_then(|c| c.replay_text())
+        } else {
+            None
+        };
+        let warnings = self.warnings_with(replay_text.as_ref());
         AgentStatus {
             capturing: Self::capture_state(
                 self.capture_started.load(Ordering::Acquire),
@@ -4337,7 +4627,7 @@ impl AgentControl for AgentHost {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
-            warnings: self.warnings(),
+            warnings,
             user_paused: self.pause.has("user") || self.pause.has("ipc") || self.pause.has("mcp"),
             unlock_needs: None, // filled in by CommandProcessor for UI pipe
             pause_detail: if self.pause.has("keylost") {
@@ -4360,6 +4650,13 @@ impl AgentControl for AgentHost {
             },
             reindex: self.reindex().and_then(|r| r.status()),
             gpu_yield: self.gpu_yield.status(&s),
+            ocr_not_installed: s.ocr.enabled
+                && self.keyframes().is_some_and(|k| k.ocr_not_installed()),
+            capture_drops: self.capture_drops_status().0,
+            replay_text,
+            wgc_border: self
+                .capture()
+                .and_then(|c| c.wgc_border_status().map(str::to_string)),
         }
     }
 
@@ -4596,6 +4893,14 @@ impl AgentControl for AgentHost {
         self.raise_status(true);
     }
 
+    fn capture_recheck(&self) -> Result<br_contracts::CaptureRecheck, AgentError> {
+        let borderless = self
+            .capture()
+            .map(|c| c.recheck_borderless())
+            .unwrap_or_else(|| "unknown".to_string());
+        Ok(br_contracts::CaptureRecheck { borderless })
+    }
+
     fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
         let models_missing = self.text_models_missing();
         if models_missing.iter().any(|m| m == "ocr") {
@@ -4760,6 +5065,9 @@ impl AgentControl for AgentHost {
         self.gate.lock_by_user();
         self.thumbs.clear_cache();
         self.sampler.clear();
+        if let Some(k) = self.keyframes() {
+            k.clear_hold("lock");
+        }
         self.raise_status(true);
     }
 
@@ -5456,6 +5764,46 @@ pub fn ocr_drop_balloon_step(
             show: false,
             next_was_failing: was_failing,
             next_last_shown: last_shown,
+        }
+    }
+}
+
+/// 0.4.6 C4: decision returned by [`capture_stall_balloon_step`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureStallBalloonDecision {
+    pub show: bool,
+    pub next_was_shown: bool,
+    pub next_stalled_since: Option<Instant>,
+}
+
+/// 0.4.6 C4 (C-Q3): shows a tray balloon once per stall episode after 60 s of no images. Pure.
+pub fn capture_stall_balloon_step(
+    now: Instant,
+    stalled_since: Option<Instant>,
+    was_shown: bool,
+    currently_stalled: bool,
+    quiet: bool,
+) -> CaptureStallBalloonDecision {
+    if !currently_stalled {
+        return CaptureStallBalloonDecision {
+            show: false,
+            next_was_shown: false,
+            next_stalled_since: None,
+        };
+    }
+    let since = stalled_since.unwrap_or(now);
+    let due = now.saturating_duration_since(since) >= Duration::from_secs(60);
+    if due && !was_shown && !quiet {
+        CaptureStallBalloonDecision {
+            show: true,
+            next_was_shown: true,
+            next_stalled_since: Some(since),
+        }
+    } else {
+        CaptureStallBalloonDecision {
+            show: false,
+            next_was_shown: was_shown,
+            next_stalled_since: Some(since),
         }
     }
 }

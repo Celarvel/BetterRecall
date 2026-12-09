@@ -21,18 +21,24 @@ pub struct DeviceCacheKey {
     pub model_hash: String,
     pub setting: String,
     pub image_tokens: i32,
+    #[serde(default)]
+    pub policy: u32,
 }
 
 impl DeviceCacheKey {
+    /// 0.4.6 C7a: bumped when device policy semantics change (so stale cached choices re-bench).
+    pub const POLICY_VERSION: u32 = 2;
+
     pub fn id(&self) -> String {
         sha256_hex_16(&format!(
-            "{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}",
             self.runtime,
             self.runtime_version,
             self.npu_driver,
             self.model_hash,
             self.setting,
-            self.image_tokens
+            self.image_tokens,
+            self.policy
         ))
     }
 
@@ -251,10 +257,14 @@ impl DevicePolicy {
     pub const PRECISION_MIN_COSINE: f64 = 0.95;
 
     /// Devices to try, CPU always last.
+    ///
+    /// 0.4.6 C7a: on `auto`, includes NPU (if any) followed by every GPU in `gpus` (or the
+    /// main backend's first GPU if `gpus` is empty), then CPU.
     pub fn allowed(
         setting: &str,
         available: &[DeviceInfo],
         gpu_choice: Option<&DeviceInfo>,
+        gpus: &[DeviceInfo],
     ) -> Vec<DeviceInfo> {
         let npu = available.iter().find(|d| d.kind == DeviceKind::Npu).cloned();
         let mut gpu = available.iter().find(|d| d.kind == DeviceKind::Gpu).cloned();
@@ -285,8 +295,17 @@ impl DevicePolicy {
             _ => {
                 if let Some(d) = npu {
                     list.push(d);
-                } else if let Some(d) = gpu {
-                    list.push(d);
+                }
+                if gpus.is_empty() {
+                    if let Some(d) = gpu {
+                        list.push(d);
+                    }
+                } else {
+                    for g in gpus {
+                        if g.kind == DeviceKind::Gpu && !list.iter().any(|x| x.id == g.id) {
+                            list.push(g.clone());
+                        }
+                    }
                 }
             }
         }
@@ -300,7 +319,7 @@ impl DevicePolicy {
         } else {
             "npu"
         };
-        Self::allowed(effective, available, None)
+        Self::allowed(effective, available, None, &[])
     }
 
     /// Devices the bench op measures: allowed ones plus every other GPU when there is more than one GPU.

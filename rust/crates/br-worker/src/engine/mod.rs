@@ -72,6 +72,21 @@ pub trait IWorkerEngine: Sync {
 
     fn bench(&self) -> Result<BenchResult, WorkerError>;
 
+    /// 0.4.6 C7b: Setup benchmark mode — when `setup` is true, measures only the allowed
+    /// devices (skips report-only devices), and invokes `on_partial` after each device outcome.
+    fn bench_with_options(
+        &self,
+        setup: bool,
+        mut on_partial: Option<&mut dyn FnMut(&BenchResult)>,
+    ) -> Result<BenchResult, WorkerError> {
+        let _ = setup;
+        let res = self.bench()?;
+        if let Some(cb) = on_partial.as_deref_mut() {
+            cb(&res);
+        }
+        Ok(res)
+    }
+
     /// 0.4.5 `benchThreads`: times CPU embedding at a few thread counts on a CPU without
     /// efficiency cores and stores Auto's pick. `None` where it does not apply (hybrid CPU, fake
     /// engine, nothing timed).

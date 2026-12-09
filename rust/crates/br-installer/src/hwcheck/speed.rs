@@ -116,6 +116,16 @@ pub fn worker_exe(install_dir: &Path) -> PathBuf {
     install_dir.join(InstallLayout::WORKER_EXE)
 }
 
+fn read_passing_partial(partial: &Path) -> Option<BenchResult> {
+    let raw = std::fs::read_to_string(partial).ok()?;
+    let bench: BenchResult = serde_json::from_str(&raw).ok()?;
+    if bench.devices.iter().any(|d| d.ok) {
+        Some(bench)
+    } else {
+        None
+    }
+}
+
 /// Runs `worker --bench-once <home>\cache\setup-bench.json --home <home>` and reads the result.
 /// `cancel` (the wizard's "Skip check") kills the worker and ends the check early.
 pub fn run_bench(
@@ -127,7 +137,9 @@ pub fn run_bench(
     let dir = home.join("cache");
     std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
     let out = dir.join("setup-bench.json");
+    let partial = dir.join("setup-bench.partial.json");
     let _ = std::fs::remove_file(&out);
+    let _ = std::fs::remove_file(&partial);
     let mut child = spawn(worker, &out, home)?;
     let started = Instant::now();
     let status = loop {
@@ -136,17 +148,28 @@ pub fn run_bench(
             Ok(None) if started.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(res) = read_passing_partial(&partial) {
+                    let _ = std::fs::remove_file(&partial);
+                    crate::log::log_line(
+                        home,
+                        &format!("hwcheck stage 2: partial result after {} s", timeout.as_secs()),
+                    );
+                    return Ok(res);
+                }
+                let _ = std::fs::remove_file(&partial);
                 return Err(format!("no result within {} s", timeout.as_secs()));
             }
             Ok(None) if cancel() => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = std::fs::remove_file(&partial);
                 return Err("skipped by the user".to_string());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(250)),
             Err(e) => return Err(format!("waiting for the worker: {e}")),
         }
     };
+    let _ = std::fs::remove_file(&partial);
     if !status.success() {
         return Err(format!("worker exited with {status}"));
     }
@@ -336,5 +359,42 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ---------------- 0.4.6 C7b: Setup timeout uses partial result ----------------
+
+    #[test]
+    fn run_bench_uses_partial_result_on_timeout() {
+        let root = std::env::var_os("BR_TEST_TMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("br-speed-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let script = root.join("fake-worker.cmd");
+        let cmd_body = "@echo off\r\n> \"%~dp2setup-bench.partial.json\" echo {\"chosen\":\"GPU\",\"devices\":[{\"device\":\"GPU\",\"ep\":\"DirectML\",\"ok\":true,\"imageMs\":120.0,\"textMs\":5.0,\"cosine\":0.9999,\"model\":\"embeddinggemma-2\"}]}\r\nping -n 6 127.0.0.1 >nul 2>&1\r\n";
+        std::fs::write(&script, cmd_body).unwrap();
+
+        let res = run_bench(&script, &home, Duration::from_millis(1200), &|| false)
+            .expect("timeout should return passing partial result");
+        assert_eq!("GPU", res.chosen);
+        assert_eq!(1, res.devices.len());
+        assert!((res.devices[0].image_ms - 120.0).abs() < 1e-6);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn evaluate_speed_on_partial_rows() {
+        let mut rtx = row("GPU", "embeddinggemma-2", 386.0, true);
+        rtx.adapter = Some("NVIDIA GeForce RTX 4050".into());
+        let cpu = row("CPU", "embeddinggemma-2", 1800.0, true);
+        let mut partial = bench("GPU", vec![cpu, rtx]);
+        partial.chosen_adapter = Some("NVIDIA GeForce RTX 4050".into());
+        let check = evaluate_speed(&partial, 140, true).expect("speed verdict");
+        assert_eq!("GPU (NVIDIA GeForce RTX 4050)", check.device);
+        assert!((check.image_ms - 386.0).abs() < 1e-6);
+        assert!(!check.weak);
     }
 }

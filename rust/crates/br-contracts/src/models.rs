@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -419,6 +420,53 @@ pub struct ReindexStatus {
     pub state: Option<String>,
 }
 
+/// 0.4.6 P9: why replay text masks are currently unchecked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReplayTextReason {
+    /// Reads fail (5 in a row) or none succeeded in the last minute.
+    Failing,
+    /// The OCR worker is starting or loading its model.
+    Starting,
+    /// Reads work, but this screen waits behind other worker jobs.
+    Behind,
+}
+
+/// 0.4.6 P9: reasoned state for the replay-text banner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayTextStatus {
+    pub reason: ReplayTextReason,
+    /// Longest time a screen has been unchecked, seconds.
+    pub unchecked_secs: i64,
+    /// Screens unchecked (count, no names).
+    pub screens: i32,
+}
+
+/// 0.4.6 C3.B2: reply to `capture recheck`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureRecheck {
+    pub borderless: String,
+}
+
+/// 0.4.6 P6: per-reason capture drop counts since agent start (capped to 24 h).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureDrops {
+    /// Keyframes not saved because their text could not be checked (fail-closed).
+    pub unchecked: i64,
+    pub ocr_timeouts: i64,
+    pub nsfw: i64,
+    /// Grabs lost because the pipeline could not take them (queue full or closed).
+    pub worker_busy: i64,
+    pub superseded: i64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub guard: BTreeMap<String, i64>,
+    #[serde(with = "utc_timestamp")]
+    pub since: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStatus {
@@ -464,6 +512,18 @@ pub struct AgentStatus {
     /// 0.4.5: BetterRecall is giving the GPU to these programs (`governance.gpuYield`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_yield: Option<crate::gpu_yield::GpuYieldStatus>,
+    /// 0.4.6 P1: OCR is enabled, and the worker reported that the OCR model is not installed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ocr_not_installed: bool,
+    /// 0.4.6 P6: capture drop counts since `since` (present only when any count > 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_drops: Option<CaptureDrops>,
+    /// 0.4.6 P9: reasoned state for the replay-text banner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_text: Option<ReplayTextStatus>,
+    /// 0.4.6 C3.B5: WGC screenshot-border state when an output wants or uses WGC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wgc_border: Option<String>,
 }
 
 /// Stream event (`subscribe` and `subscribe captures`): captures left the store.

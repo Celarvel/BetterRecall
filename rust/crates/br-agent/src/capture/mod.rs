@@ -18,6 +18,8 @@ pub mod monitor_selection;
 pub mod output_capture;
 pub mod output_rotation;
 pub mod video_scaler;
+pub mod wgc_borderless;
+pub mod wgc_capture;
 
 pub use av1::{Av1, BitReader, Obu, SeqInfo};
 pub use avif_writer::AvifWriter;
@@ -27,7 +29,8 @@ pub use change_map::{CapturePolicy, ChangeMap, ChangeResult, KeepReason};
 pub use dhash::{DHash, DedupFilter};
 pub use encode_governor::{EncodeGovernor, EncodeLevel};
 pub use gpu_devices::{
-    AdapterInfo, GpuDevice, GpuDeviceCache, GpuDevices, OutputInfo, normalize_refresh, refresh_hz,
+    AdapterCandidate, AdapterInfo, GpuDevice, GpuDeviceCache, GpuDevices, OutputInfo,
+    candidate_adapters, dedupe_outputs, normalize_refresh, refresh_hz,
 };
 pub use image_codec::{ImageCodec, ImageCodecDecoder};
 pub use keyframe_encoder::KeyframeEncoder;
@@ -37,8 +40,11 @@ pub use keyframe_pipeline::{
 };
 pub use monitor_selection::{MonitorPin, MonitorSelection};
 pub use output_capture::{
-    CaptureFailure, DirtyMapper, DownLog, DownReason, FramePacer, KeyframeGrab, KeyframeRequest,
-    OutputCapture,
+    BackendKind, CaptureFailure, DirtyMapper, DownLog, DownReason, FramePacer, KeyframeGrab,
+    KeyframeRequest, OutputCapture, SwitchInput, WGC_AFTER_NO_FIRST_FRAME_MS,
+    WGC_AFTER_UNSUPPORTED, apply_switch_decision, next_backend, wgc_must_stop, wgc_wanted,
 };
 pub use output_rotation::OutputRotation;
 pub use video_scaler::{VideoScaler, VideoScalerError, VideoScalerParams};
+pub use wgc_borderless::{Borderless, BorderlessGate, BorderlessGateOps, BorderlessState};
+pub use wgc_capture::{WgcCapture, WgcFrame};

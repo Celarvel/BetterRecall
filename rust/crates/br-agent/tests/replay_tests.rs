@@ -2087,6 +2087,49 @@ fn encoder_plan_orders_codecs_apis_and_adapters() {
     assert_eq!(vec![nvidia, intel], named);
 }
 
+// 0.4.6 C2 (H1): `build_pipelines` passes each output's `effective_adapter_luid()` so
+// `EncoderPlan::adapter_order` picks the working adapter's encoder (e.g. Quick Sync).
+#[test]
+fn adapter_order_uses_effective_adapter_of_output() {
+    let intel = AdapterInfo {
+        luid: 1,
+        vendor_id: GpuDevices::VENDOR_INTEL,
+        name: "Intel UHD".to_string(),
+        software: false,
+        integrated: true,
+        vram_mb: 0,
+        device_id: 0,
+    };
+    let nvidia = AdapterInfo {
+        luid: 2,
+        vendor_id: GpuDevices::VENDOR_NVIDIA,
+        name: "NVIDIA RTX 4050".to_string(),
+        software: false,
+        integrated: false,
+        vram_mb: 6144,
+        device_id: 0,
+    };
+    let out = OutputInfo {
+        index: 0,
+        device_name: "D0".to_string(),
+        adapter_luid: 1, // effective_adapter_luid() replaced the listed 2 with working 1
+        vendor_id: GpuDevices::VENDOR_NVIDIA,
+        adapter_name: nvidia.name.clone(),
+        left: 0,
+        top: 0,
+        width: 1920,
+        height: 1080,
+        monitor: 0,
+        refresh_hz: 60,
+    };
+    let order = EncoderPlan::adapter_order(
+        &[nvidia.clone(), intel.clone()],
+        std::slice::from_ref(&out),
+        Some("auto"),
+    );
+    assert_eq!(vec![intel, nvidia], order);
+}
+
 #[test]
 fn encoder_plan_candidates_selection_order() {
     let make_output =

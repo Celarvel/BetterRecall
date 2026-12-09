@@ -2006,11 +2006,17 @@ fn ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept() {
         Some(Duration::from_millis(200)),
     );
     pipe.post(white_grab(0, 64, 32, None, 1, None));
-    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
-    assert_eq!(Duration::from_millis(400), pipe.ocr_wait());
+    assert!(until(
+        || pipe.ocr_timeouts() == 1 && pipe.hold_recovered() == 1 && pipe.kept() == 1,
+        Duration::from_secs(5)
+    ));
+    assert!(pipe.ocr_wait() >= Duration::from_millis(500));
+    assert_eq!(0, pipe.redact_dropped());
     pipe.post(white_grab(0, 64, 32, None, 2, Some(200)));
-    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
-    assert_eq!(1, pipe.ocr_read());
+    assert!(until(|| pipe.kept() == 2, Duration::from_secs(10)));
+    assert_eq!(1, pipe.ocr_timeouts());
+    assert_eq!(1, pipe.hold_recovered());
+    assert_eq!(2, pipe.ocr_read());
     assert!(pipe.ocr_wait() >= Duration::from_millis(500));
     pipe.stop();
 }
@@ -2296,13 +2302,18 @@ fn c2_replay_masks_the_foreground_while_text_masks_are_unchecked_and_warns() {
     );
 
     let unchecked_masks = cs.masks();
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Failing),
+        cs.replay_text_state().map(|s| s.reason)
+    );
     assert!(cs.replay_text_unchecked());
 
     pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
     assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
     let checked_masks = cs.masks();
+    assert!(cs.replay_text_state().is_none());
     assert!(!cs.replay_text_unchecked());
     assert_eq!(checked_masks.len() + 1, unchecked_masks.len());
     let extra = *unchecked_masks.last().unwrap();
@@ -2315,14 +2326,17 @@ fn c2_replay_masks_the_foreground_while_text_masks_are_unchecked_and_warns() {
     reader.set_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
     pipe.post(non_forced_grab(0, 64, 32, 0, true, false, None));
     assert!(until(|| pipe.masks_unchecked(), Duration::from_secs(5)));
-    assert!(!cs.replay_text_unchecked());
-    // 0.4.4 hotfix2: a read succeeded a moment ago, so 5 s is slow, not broken.
+    assert!(cs.replay_text_state().is_none());
+    // 0.4.6 P9: a read succeeded a moment ago, so 5 s / 30 s are not enough; 60 s raises Behind.
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
-    assert!(!cs.replay_text_unchecked());
-    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_READING_MS);
-    assert!(cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_BEHIND_MS);
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Behind),
+        cs.replay_text_state().map(|s| s.reason)
+    );
     settings.lock().unwrap().ocr.enabled = false;
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     assert_eq!(checked_masks.len(), cs.masks().len());
     pipe.stop();
 }
@@ -2847,17 +2861,23 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
     // 0.4.4: while the worker starts, 5 s is not enough for the warning (real user report).
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
     assert!(pipe.worker_starting());
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(
         tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
     );
-    assert!(cs.replay_text_unchecked());
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Starting),
+        cs.replay_text_state().map(|s| s.reason)
+    );
 
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
     assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
     assert!(!pipe.masks_unchecked());
     assert!(!cs.replay_text_unchecked());
+    let ok_now = tick_count64();
+    assert!(cs.replay_text_state_at(ok_now).is_some());
+    assert!(cs.replay_text_state_at(ok_now + CaptureService::CLEAR_AFTER_OK_MS).is_none());
 
     // Restarted worker after idle exit.
     *entered.0.lock().unwrap() = false;
@@ -2883,17 +2903,22 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
     // 0.4.4: while the worker starts, 5 s is not enough for the warning (real user report).
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
     assert!(pipe.worker_starting());
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(
         tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
     );
-    assert!(cs.replay_text_unchecked());
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Starting),
+        cs.replay_text_state().map(|s| s.reason)
+    );
 
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
     assert!(until(|| pipe.ocr_read() == 2, Duration::from_secs(5)));
     assert!(!pipe.masks_unchecked());
-    assert!(!cs.replay_text_unchecked());
+    let ok_now2 = tick_count64();
+    assert!(cs.replay_text_state_at(ok_now2).is_some());
+    assert!(cs.replay_text_state_at(ok_now2 + CaptureService::CLEAR_AFTER_OK_MS).is_none());
     pipe.stop();
 }
 
@@ -3688,11 +3713,14 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
     assert!(pipe.masks_unchecked());
     // Loading is not failing: no read counted, and the 5 s warning delay does not apply.
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(
         tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
     );
-    assert!(cs.replay_text_unchecked());
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Starting),
+        cs.replay_text_state().map(|s| s.reason)
+    );
 
     // Loaded (or Windows OCR stands in): the next read checks the masks.
     reader.set_answer(|| Ok(card_ocr_result(10, 10, false)));
@@ -3708,7 +3736,9 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
     assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
     assert!(!pipe.worker_starting());
     assert!(!pipe.masks_unchecked());
-    assert!(!cs.replay_text_unchecked());
+    let ok_now = tick_count64();
+    assert!(cs.replay_text_state_at(ok_now).is_some());
+    assert!(cs.replay_text_state_at(ok_now + CaptureService::CLEAR_AFTER_OK_MS).is_none());
     pipe.stop();
 }
 
@@ -4010,4 +4040,347 @@ fn sample_lane_promotes_screen_unchecked_over_30_s() {
         WorkerLane::Keyframe,
         sample_lane(Some(now - UNCHECKED_PROMOTE_MS - 1), now)
     );
+}
+
+// ---------------- 0.4.6 P1: RAM hold for timed-out keyframes ----------------
+
+#[test]
+fn timed_out_keyframe_is_held_and_stored_after_a_later_read() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_cb = calls.clone();
+    let reader = SwitchReader::with_answer(move || {
+        if calls_cb.fetch_add(1, Ordering::AcqRel) == 0 {
+            Err(WorkerError::Cancelled)
+        } else {
+            Ok(OcrResult {
+                lines: vec![ocr_line("hello world", 5, 5, 16, None)],
+                engine: "onnx".to_string(),
+                ms: 4.0,
+                entities_missing: false,
+            })
+        }
+    });
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let mut g = white_grab(0, 64, 32, None, 1, None);
+    let orig_ts = Utc::now() - ChronoDuration::seconds(42);
+    g.request.ts = orig_ts;
+    pipe.post(g);
+
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    assert_eq!(0, pipe.redact_dropped());
+    assert_eq!(1, pipe.hold_recovered());
+    assert_eq!(0, pipe.held_count());
+    let guard = store.inner.lock().unwrap();
+    let cap = guard.screens.values().next().unwrap();
+    assert_eq!(orig_ts, cap.ts);
+    assert!(cap.text.as_deref().unwrap_or("").contains("hello world"));
+    drop(guard);
+    pipe.stop();
+}
+
+#[test]
+fn held_keyframe_is_never_stored_without_a_read() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let now = Arc::new(AtomicI64::new(10_000));
+    let now_cb = now.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_clock_for_test(Arc::new(move || now_cb.load(Ordering::Acquire)));
+    pipe.set_hold_limits_for_test(3, 1_000);
+
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+    now.fetch_add(1_000, Ordering::AcqRel);
+    assert!(until(|| pipe.hold_dropped_age() == 1, Duration::from_secs(5)));
+    assert_eq!(1, pipe.redact_dropped());
+    assert_eq!(0, pipe.held_count());
+    assert!(store.inner.lock().unwrap().screens.is_empty());
+    pipe.stop();
+}
+
+#[test]
+fn hold_is_bounded_per_monitor() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let dropped = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let dropped_cb = dropped.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_ocr_dropped(Some(Arc::new(move |m| {
+        dropped_cb.lock().unwrap().push(m);
+    })));
+
+    let total = KeyframePipeline::HOLD_PER_MONITOR + 1;
+    for i in 0..total {
+        pipe.post(white_grab(0, 64, 32, None, i as u64, Some((i * 10) as u8)));
+        assert!(until(
+            || reader.calls.load(Ordering::Acquire) == i + 1,
+            Duration::from_secs(5)
+        ));
+    }
+    assert!(until(
+        || pipe.hold_dropped_full() == 1,
+        Duration::from_secs(5)
+    ));
+    assert_eq!(KeyframePipeline::HOLD_PER_MONITOR, pipe.held_count());
+    assert_eq!(1, pipe.redact_dropped());
+    assert_eq!(vec![0], *dropped.lock().unwrap());
+    pipe.stop();
+}
+
+#[test]
+fn flush_clears_hold_and_zeroes_pixels() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let live = Arc::new(AtomicI64::new(0));
+    let g = white_grab(0, 64, 32, None, 1, None).with_live_counter(live.clone());
+    pipe.post(g);
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+    assert_eq!(1, live.load(Ordering::Acquire));
+
+    pipe.flush();
+    assert_eq!(0, pipe.held_count());
+    assert_eq!(1, pipe.hold_cleared());
+    assert_eq!(0, pipe.redact_dropped());
+    assert_eq!(0, live.load(Ordering::Acquire));
+    pipe.stop();
+}
+
+#[test]
+fn pause_clears_hold() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+
+    pipe.clear_hold("paused");
+    assert_eq!(0, pipe.held_count());
+    assert_eq!(1, pipe.hold_cleared());
+    assert_eq!(0, pipe.redact_dropped());
+    pipe.stop();
+}
+
+#[test]
+fn samples_are_not_held() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let mut g = white_grab(0, 64, 32, None, 1, None);
+    g.request.keyframe = false;
+    g.request.replay_sample = true;
+    pipe.post(g);
+
+    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
+    assert_eq!(0, pipe.held_count());
+    assert_eq!(0, pipe.held_total());
+    pipe.stop();
+}
+
+#[test]
+fn retry_waits_for_worker_free() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+    thread::sleep(Duration::from_millis(80));
+    assert_eq!(1, reader.calls.load(Ordering::Acquire));
+
+    reader.set_answer(|| {
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "onnx".to_string(),
+            ms: 2.0,
+            entities_missing: false,
+        })
+    });
+    reader.set_worker_free(true);
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    assert_eq!(1, pipe.hold_recovered());
+    assert_eq!(2, reader.calls.load(Ordering::Acquire));
+    pipe.stop();
+}
+
+#[test]
+fn no_text_redaction_stores_without_text_unchanged() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    s.privacy.redact_passwords = false;
+    s.privacy.redact_cards = false;
+    s.privacy.redact_ids = false;
+    s.privacy.redact_birth_dates = false;
+    s.privacy.redact_emails = false;
+    s.privacy.redact_phones = false;
+    s.privacy.redact_names = false;
+    s.privacy.redact_addresses = false;
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    assert_eq!(1, pipe.ocr_failed());
+    assert_eq!(0, pipe.held_total());
+    assert!(store.inner.lock().unwrap().screens.values().next().unwrap().text.is_none());
+    pipe.stop();
+}
+
+#[test]
+fn permanent_missing_ocr_sets_ocr_not_installed() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| {
+        Err(WorkerError::Reply("Model not installed: ocr.".to_string()))
+    });
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    assert!(!pipe.ocr_not_installed());
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.ocr_unavailable() == 1, Duration::from_secs(5)));
+    assert!(pipe.ocr_not_installed());
+
+    reader.set_answer(|| {
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "onnx".to_string(),
+            ms: 1.0,
+            entities_missing: false,
+        })
+    });
+    pipe.post(white_grab(0, 64, 32, None, 2, Some(10)));
+    assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
+    assert!(!pipe.ocr_not_installed());
+    pipe.stop();
+}
+
+// ---------------- 0.4.6 P6: per-reason pipeline drop counters ----------------
+
+#[test]
+fn forced_timeout_increments_ocr_timeouts() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.ocr_timeouts() == 1, Duration::from_secs(5)));
+    assert_eq!(1, pipe.drop_counts().ocr_timeouts);
+    pipe.stop();
+}
+
+#[test]
+fn full_queue_eviction_increments_worker_busy() {
+    let reader = BlockedReader::new();
+    let pipe = blocked_pipeline(&reader);
+    pipe.post(white_grab(0, 16, 8, None, 0, None));
+    assert!(until(|| reader.calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+    for m in 1..=(KeyframePipeline::CHANNEL_CAPACITY as i32 + 1) {
+        pipe.post(white_grab(m, 16, 8, None, m as u64, None));
+    }
+    assert_eq!(1, pipe.dropped());
+    assert_eq!(1, pipe.drop_counts().worker_busy);
+    reader.release();
+    pipe.stop();
 }

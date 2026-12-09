@@ -16,13 +16,13 @@ pub mod zero;
 
 pub use zero::ZeroOnDrop;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use br_contracts::DataPaths;
+use br_contracts::{BenchResult, DataPaths};
 
 use crate::args::WorkerArgs;
-use crate::engine::EngineFactory;
+use crate::engine::{EngineFactory, IWorkerEngine};
 use crate::hosting::{Log, ProcessHardening, WorkerSettings};
 use crate::protocol::{AgentPipe, LoopExit, RequestHandler, WorkerLoop};
 
@@ -182,6 +182,33 @@ pub fn parse_bench_once<S: AsRef<str>>(args: &[S]) -> Option<(PathBuf, PathBuf)>
     }
 }
 
+/// 0.4.6 C7b: Setup's partial benchmark file written after each device outcome beside `out`.
+pub fn partial_bench_path(out: &Path) -> PathBuf {
+    out.with_file_name("setup-bench.partial.json")
+}
+
+/// 0.4.6 C7b: runs `engine` in Setup benchmark mode (`setup: true`), writes
+/// `setup-bench.partial.json` after each device outcome, and writes the final result to `out`.
+pub fn bench_once_with(engine: &dyn IWorkerEngine, out: &Path) -> Result<BenchResult, String> {
+    let partial_path = partial_bench_path(out);
+    let _ = std::fs::remove_file(&partial_path);
+    let write_partial = |res: &BenchResult| {
+        if let Ok(json) = br_contracts::to_json_string(res) {
+            let tmp = PathBuf::from(format!("{}.tmp", partial_path.display()));
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &partial_path);
+            }
+        }
+    };
+    let result = engine
+        .bench_with_options(true, Some(&mut |res| write_partial(res)))
+        .map_err(|e| e.to_string())?;
+    let json = br_contracts::to_json_string(&result).map_err(|e| e.to_string())?;
+    std::fs::write(out, json).map_err(|e| format!("could not write the result: {e}"))?;
+    let _ = std::fs::remove_file(&partial_path);
+    Ok(result)
+}
+
 fn bench_once(args: &[String]) -> i32 {
     let Some((out, home)) = parse_bench_once(args) else {
         return 2;
@@ -208,20 +235,13 @@ fn bench_once(args: &[String]) -> i32 {
     ));
     crate::hosting::CpuTopology::apply_setting(settings.cpu_threads, &home);
     let engine = start_engine_with_mta(|| EngineFactory::create(&settings, &home));
-    let result = match engine.bench() {
+    let result = match bench_once_with(&*engine, &out) {
         Ok(r) => r,
         Err(e) => {
             Log::error(&format!("bench-once failed: {e}"));
             return 6;
         }
     };
-    let Ok(json) = br_contracts::to_json_string(&result) else {
-        return 6;
-    };
-    if let Err(e) = std::fs::write(&out, json) {
-        Log::error(&format!("bench-once could not write the result: {e}"));
-        return 6;
-    }
     Log::info(&format!("bench-once chosen={}", result.chosen));
     0
 }

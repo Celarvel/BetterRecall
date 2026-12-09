@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use br_contracts::{
-    AgentStatus, BenchReport, BenchResult, CaptureMeta, ModelsList, ModelsProgress, OcrRetry,
-    OsIntegrityState, ReindexStatus, ReplayClip, ThumbData, UpdateProgress, UpdateStatus,
+    AgentStatus, BenchReport, BenchResult, CaptureMeta, CaptureRecheck, ModelsList, ModelsProgress,
+    OcrRetry, OsIntegrityState, ReindexStatus, ReplayClip, ThumbData, UpdateProgress, UpdateStatus,
 };
 use thiserror::Error;
 
@@ -132,6 +132,11 @@ pub trait AgentControl: Send + Sync {
     /// Tries text recognition again now (0.4.3): clears the OCR failure state and restarts the
     /// worker when idle, unless the OCR model is not installed.
     fn ocr_retry(&self) -> Result<OcrRetry, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// 0.4.6 C3.B2: re-evaluates screenshot border consent and wakes waiting outputs.
+    fn capture_recheck(&self) -> Result<CaptureRecheck, AgentError> {
         Err(AgentError::NotSupported)
     }
 

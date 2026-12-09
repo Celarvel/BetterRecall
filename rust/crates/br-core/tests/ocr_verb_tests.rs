@@ -61,3 +61,43 @@ fn ocr_verb_grammar_reply_and_pipe_gate() {
     assert!(f.p.help_verbs(br_core::PipeKind::Ui).iter().any(|v| v == "ocr"));
     assert!(!f.p.help_verbs(br_core::PipeKind::Public).iter().any(|v| v == "ocr"));
 }
+
+#[test]
+fn capture_recheck_verb_parses() {
+    use br_contracts::CaptureRecheck;
+
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+
+    for bad in ["capture", "capture bogus", "capture recheck now"] {
+        let (ok, _, err) = f.call(&mut ui, bad);
+        assert!(!ok, "{bad}");
+        assert_eq!(CommandProcessor::USAGE_CAPTURE, err.unwrap(), "{bad}");
+    }
+
+    let (ok, _, err) = f.call(&mut ui, "capture recheck");
+    assert!(!ok);
+    assert_eq!("Not supported.", err.unwrap());
+    assert_eq!(0, f.agent.warnings_changed_calls.load(Ordering::Acquire));
+
+    f.agent.unlocked.store(false, Ordering::Release);
+    *f.agent.capture_recheck_reply.lock().unwrap() = Some(CaptureRecheck {
+        borderless: "allowed".to_string(),
+    });
+    let (ok, data, _) = f.call(&mut ui, "Capture Recheck");
+    assert!(ok);
+    let data = data.unwrap();
+    assert_eq!(serde_json::json!({ "borderless": "allowed" }), data);
+    let parsed: CaptureRecheck = serde_json::from_value(data).unwrap();
+    assert_eq!("allowed", parsed.borderless);
+    assert_eq!(1, f.agent.warnings_changed_calls.load(Ordering::Acquire));
+
+    for mut other in [PortFixture::mcp(), PortFixture::pub_sess()] {
+        let (ok, _, err) = f.call(&mut other, "capture recheck");
+        assert!(!ok);
+        assert_eq!("Unknown command 'capture'.", err.unwrap());
+    }
+
+    assert!(f.p.help_verbs(br_core::PipeKind::Ui).iter().any(|v| v == "capture"));
+    assert!(!f.p.help_verbs(br_core::PipeKind::Public).iter().any(|v| v == "capture"));
+}

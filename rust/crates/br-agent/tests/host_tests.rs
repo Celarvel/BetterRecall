@@ -1581,3 +1581,389 @@ fn no_output_device_reports_system_audio_off() {
     let c = AgentHost::audio_state_with_devices(true, true, true, false, false, false);
     assert_eq!(c, AgentHost::audio_state_of(true, true, true, false));
 }
+
+// 0.4.6 P6: `capture_drops_of` omits zero counts and `capture_drops_log_line` logs only deltas.
+#[test]
+fn capture_drops_of_none_when_all_zero() {
+    use br_agent::host::agent_host::{DropLogSnapshot, capture_drops_log_line, capture_drops_of};
+    use br_agent::seams::KeyframeDropCounts;
+
+    let now = Utc::now();
+    assert_eq!(
+        None,
+        capture_drops_of(KeyframeDropCounts::default(), 0, now)
+    );
+
+    let some = capture_drops_of(
+        KeyframeDropCounts {
+            unchecked: 2,
+            ocr_timeouts: 3,
+            worker_busy: 1,
+            superseded: 4,
+            held_total: 5,
+            hold_recovered: 4,
+        },
+        7,
+        now,
+    )
+    .expect("non-zero counts should return Some");
+    assert_eq!(2, some.unchecked);
+    assert_eq!(3, some.ocr_timeouts);
+    assert_eq!(7, some.nsfw);
+    assert_eq!(1, some.worker_busy);
+    assert_eq!(4, some.superseded);
+    assert_eq!(now, some.since);
+
+    let base = DropLogSnapshot {
+        unchecked: 1,
+        ocr_timeouts: 2,
+        nsfw: 0,
+        worker_busy: 0,
+        superseded: 3,
+        held_total: 1,
+        hold_recovered: 1,
+        replay_text_behind_secs: 0,
+    };
+    assert_eq!(None, capture_drops_log_line(&base, &base));
+    let next = DropLogSnapshot {
+        unchecked: 3,
+        ocr_timeouts: 5,
+        nsfw: 1,
+        worker_busy: 0,
+        superseded: 4,
+        held_total: 2,
+        hold_recovered: 1,
+        replay_text_behind_secs: 15,
+    };
+    let line = capture_drops_log_line(&base, &next).expect("delta line");
+    assert!(line.contains("unchecked 2"), "{line}");
+    assert!(line.contains("ocr timeouts 3"), "{line}");
+    assert!(line.contains("nsfw 1"), "{line}");
+    assert!(line.contains("superseded 1"), "{line}");
+    assert!(line.contains("held 1/recovered 0"), "{line}");
+    assert!(line.contains("replay_text_behind 15 s"), "{line}");
+}
+
+// 0.4.6 P9: AgentHost status carries `replay_text` and maps each reason to its warning code.
+#[test]
+fn status_carries_replay_text_and_warnings_map_reasons() {
+    use br_agent::capture::CaptureService;
+    use br_contracts::ReplayTextReason;
+
+    assert_eq!(
+        "replay-text-unchecked",
+        CaptureService::replay_text_warning_code(ReplayTextReason::Failing)
+    );
+    assert_eq!(
+        "replay-text-starting",
+        CaptureService::replay_text_warning_code(ReplayTextReason::Starting)
+    );
+    assert_eq!(
+        "replay-text-behind",
+        CaptureService::replay_text_warning_code(ReplayTextReason::Behind)
+    );
+
+    let dir = TempDir::new("p9-host-rt");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+
+    let pipe = br_agent::capture::KeyframePipeline::new(
+        Arc::new(|| None),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        None,
+        None,
+        None,
+    );
+    pipe.track_monitors(&[0]);
+    pipe.set_any_unchecked_at_ms_for_test(
+        br_agent::native::tick_count64() - CaptureService::WARN_AFTER_MS,
+    );
+    let guard = br_agent::guardrails::GuardrailService::new(
+        Settings::default,
+        || false,
+        Vec::new,
+        dir.path(),
+    );
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        Some(pipe.clone()),
+        None,
+        false,
+    );
+    agent.set_capture_for_test(cs);
+
+    let st = agent.get_status();
+    let rt = st.replay_text.expect("replay_text status");
+    assert_eq!(ReplayTextReason::Failing, rt.reason);
+    assert!(
+        st.warnings
+            .unwrap_or_default()
+            .contains(&"replay-text-unchecked".to_string())
+    );
+    pipe.stop();
+    agent.shutdown();
+    core.shutdown();
+}
+
+// ---------------- 0.4.6 C5: quit watchdog and non-blocking display change ----------------
+
+#[test]
+fn quit_watchdog_due_only_after_limit_without_loop_end() {
+    use br_agent::host::agent_host::{QUIT_LOOP_LIMIT_MS, quit_watchdog_due};
+
+    assert!(!quit_watchdog_due(0, false, 100_000));
+    assert!(!quit_watchdog_due(10_000, true, 10_000 + QUIT_LOOP_LIMIT_MS + 1000));
+    assert!(!quit_watchdog_due(10_000, false, 10_000 + QUIT_LOOP_LIMIT_MS - 1));
+    assert!(quit_watchdog_due(10_000, false, 10_000 + QUIT_LOOP_LIMIT_MS));
+}
+
+#[test]
+fn display_change_does_not_block_message_thread() {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+
+    let dir = TempDir::new("c5-disp");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+    let guard = GuardrailService::new(Settings::default, || false, Vec::new, dir.path());
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let gate_cb = gate.clone();
+    let calls = Arc::new(AtomicI32::new(0));
+    let calls_cb = calls.clone();
+    cs.set_rebuild_hook_for_test(Some(Arc::new(move || {
+        calls_cb.fetch_add(1, Ordering::AcqRel);
+        let mut g = gate_cb.0.lock().unwrap();
+        while !*g {
+            let (next, _) = gate_cb.1.wait_timeout(g, Duration::from_secs(5)).unwrap();
+            g = next;
+        }
+    })));
+    agent.set_capture_for_test(cs.clone());
+
+    let t0 = Instant::now();
+    agent.handle_display_change();
+    let elapsed = t0.elapsed();
+    assert!(elapsed < Duration::from_millis(250), "blocked for {elapsed:?}");
+    assert!(common::until(|| calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    cs.stop();
+    agent.shutdown();
+    core.shutdown();
+}
+
+// ---------------- 0.4.6 C4: session connect rebuild and stall tray balloon ----------------
+
+#[test]
+fn session_connect_requests_capture_rebuild() {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+    use br_agent::native::WTS_CONSOLE_CONNECT;
+
+    let dir = TempDir::new("c4-sess");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+    let guard = GuardrailService::new(Settings::default, || false, Vec::new, dir.path());
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    let rebuilds = Arc::new(AtomicI32::new(0));
+    let rebuilds_cb = rebuilds.clone();
+    cs.set_rebuild_hook_for_test(Some(Arc::new(move || {
+        rebuilds_cb.fetch_add(1, Ordering::AcqRel);
+    })));
+    agent.set_capture_for_test(cs.clone());
+
+    agent.on_session_changed(WTS_CONSOLE_CONNECT);
+    assert!(common::until(
+        || rebuilds.load(Ordering::Acquire) == 1,
+        Duration::from_secs(5)
+    ));
+
+    cs.stop();
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
+fn capture_stall_balloon_once_per_episode() {
+    use br_agent::host::agent_host::capture_stall_balloon_step;
+
+    let t0 = Instant::now();
+    // Rising stall records start, no balloon before 60 s.
+    let s1 = capture_stall_balloon_step(t0, None, false, true, false);
+    assert!(!s1.show);
+    assert_eq!(Some(t0), s1.next_stalled_since);
+
+    let s2 = capture_stall_balloon_step(t0 + Duration::from_secs(59), s1.next_stalled_since, s1.next_was_shown, true, false);
+    assert!(!s2.show);
+
+    // At 60 s: shows once.
+    let s3 = capture_stall_balloon_step(t0 + Duration::from_secs(60), s2.next_stalled_since, s2.next_was_shown, true, false);
+    assert!(s3.show);
+    assert!(s3.next_was_shown);
+
+    // Still stalled: does not repeat in the same episode.
+    let s4 = capture_stall_balloon_step(t0 + Duration::from_secs(120), s3.next_stalled_since, s3.next_was_shown, true, false);
+    assert!(!s4.show);
+
+    // Recovery resets the episode; a new stall can show again after 60 s.
+    let s5 = capture_stall_balloon_step(t0 + Duration::from_secs(130), s4.next_stalled_since, s4.next_was_shown, false, false);
+    assert!(!s5.show);
+    assert!(!s5.next_was_shown);
+    assert_eq!(None, s5.next_stalled_since);
+}
+
+#[test]
+fn wgc_border_warnings_and_status_fields() {
+    use br_agent::capture::{Borderless, CaptureService, DownReason, OutputCapture, OutputInfo};
+    use br_agent::guardrails::GuardrailService;
+    use br_agent::seams::CaptureSubsystem;
+
+    let dir = TempDir::new("c3-b5-warn");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+    let out = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        Arc::new(br_agent::capture::GpuDeviceCache::new()),
+        Arc::new(|_| {}),
+    ));
+    let guard = GuardrailService::new(Settings::default, || false, Vec::new, dir.path());
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    cs.set_outputs_for_test(vec![out.clone()], false);
+    agent.set_capture_for_test(cs.clone());
+    agent.set_capture_started_for_test(true);
+
+    // Normal Duplication: wgc_border is None and no borderless tag in diagnostics.
+    out.set_wgc_state_for_test(false, None);
+    let st_ok = agent.get_status();
+    assert_eq!(None, st_ok.wgc_border);
+    assert!(!cs.diagnostics().unwrap().contains("borderless"));
+
+    // Blocked by user setting while stalled: capture-border-off:apps replaces capture-stalled.
+    out.set_down_for_test(DownReason::Unsupported, 0x887A_0004_u32 as i32, 0x22);
+    out.set_wgc_state_for_test(false, Some(Borderless::OffUser));
+    let st_off = agent.get_status();
+    assert_eq!(Some("off-user"), st_off.wgc_border.as_deref());
+    let warns = st_off.warnings.unwrap_or_default();
+    assert!(warns.contains(&"capture-border-off:apps".to_string()), "{warns:?}");
+    assert!(!warns.contains(&"capture-stalled".to_string()), "{warns:?}");
+    assert!(!warns.contains(&"capture-stalled-hybrid".to_string()), "{warns:?}");
+    assert!(cs.diagnostics().unwrap().contains("borderless off-user"));
+
+    // Blocked by policy.
+    out.set_wgc_state_for_test(false, Some(Borderless::OffPolicy));
+    let st_pol = agent.get_status();
+    assert_eq!(Some("off-policy"), st_pol.wgc_border.as_deref());
+    assert!(
+        st_pol
+            .warnings
+            .unwrap_or_default()
+            .contains(&"capture-border-policy".to_string())
+    );
+
+    // WGC active without border.
+    out.set_down_for_test(DownReason::None, 0, 0);
+    out.set_wgc_state_for_test(true, None);
+    let st_wgc = agent.get_status();
+    assert_eq!(Some("allowed"), st_wgc.wgc_border.as_deref());
+    let warns_wgc = st_wgc.warnings.unwrap_or_default();
+    assert!(warns_wgc.contains(&"capture-wgc".to_string()), "{warns_wgc:?}");
+    assert!(cs.diagnostics().unwrap().contains("borderless allowed"));
+
+    cs.stop();
+    agent.shutdown();
+    core.shutdown();
+}

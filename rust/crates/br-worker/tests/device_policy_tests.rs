@@ -390,26 +390,29 @@ fn allowed_devices_respects_setting_and_resolved_gpu() {
     ));
 
     for (setting, has_npu, has_gpu, resolved, expected) in [
-        ("auto", true, true, None, "NPU,CPU"),
-        ("auto", false, true, None, "GPU.0,CPU"),
+        ("auto", true, true, None, "NPU,GPU.0,DML:1,CPU"),
+        ("auto", false, true, None, "GPU.0,DML:1,CPU"),
         ("auto", false, false, None, "CPU"),
         ("npu", true, true, None, "NPU,CPU"),
         ("npu", false, true, None, "CPU"),
         ("gpu", true, true, None, "GPU.0,CPU"),
         ("cpu", true, true, None, "CPU"),
         ("gpu", true, true, Some(&rtx), "DML:1,CPU"),
-        ("auto", true, true, Some(&rtx), "NPU,CPU"),
+        ("auto", true, true, Some(&rtx), "NPU,GPU.0,DML:1,CPU"),
         ("cpu", true, true, Some(&rtx), "CPU"),
     ] {
         let mut avail = Vec::new();
         if has_npu {
             avail.push(npu.clone());
         }
+        let mut gpus = Vec::new();
         if has_gpu {
             avail.push(gpu.clone());
+            gpus.push(gpu.clone());
+            gpus.push(rtx.clone());
         }
         avail.push(cpu.clone());
-        let ids: Vec<String> = DevicePolicy::allowed(setting, &avail, resolved)
+        let ids: Vec<String> = DevicePolicy::allowed(setting, &avail, resolved, &gpus)
             .into_iter()
             .map(|d| d.id)
             .collect();
@@ -580,6 +583,7 @@ fn roundtrip_and_invalidation() {
         model_hash: "abc+def".to_string(),
         setting: "auto".to_string(),
         image_tokens: 140,
+        policy: DeviceCacheKey::POLICY_VERSION,
     };
     assert!(DeviceCache::read(&path, &key).is_none());
     let file = DeviceCacheFile {
@@ -693,6 +697,7 @@ fn key_ids_change_with_every_part_and_adapter_setting() {
         model_hash: "abc+def".to_string(),
         setting: "auto".to_string(),
         image_tokens: 140,
+        policy: DeviceCacheKey::POLICY_VERSION,
     };
     let ids: HashSet<String> = [
         key.clone(),
@@ -718,6 +723,7 @@ fn key_ids_change_with_every_part_and_adapter_setting() {
         DeviceCacheKey {
             setting: "cpu".to_string(),
             image_tokens: 70,
+            policy: 0,
             ..key.clone()
         }
         .compiled_id()
@@ -742,6 +748,7 @@ fn key_ids_change_with_every_part_and_adapter_setting() {
         model_hash: "h".to_string(),
         setting: DeviceCacheKey::setting_of("gpu", "auto"),
         image_tokens: 140,
+        policy: DeviceCacheKey::POLICY_VERSION,
     };
     assert_ne!(
         k.id(),
@@ -992,13 +999,13 @@ fn bench_devices_add_every_other_gpu_only_with_several_gpus() {
     let (ov_main, dxgi) = gpu_selection_fixture();
     let igpu = ov_main[1].clone();
     let gpus = GpuSelection::all(&ov_main, &dxgi[..3], true);
-    let allowed = DevicePolicy::allowed("auto", &ov_main, None);
+    let allowed = DevicePolicy::allowed("auto", &ov_main, None, &gpus);
     let ids = |v: Vec<DeviceInfo>| v.into_iter().map(|d| d.id).collect::<Vec<_>>().join(",");
     assert_eq!(
-        "NPU,CPU,GPU.0,DML:0,DML:1",
+        "NPU,GPU.0,DML:0,DML:1,CPU",
         ids(DevicePolicy::bench_devices(&allowed, &gpus))
     );
-    let gpu_allowed = DevicePolicy::allowed("gpu", &ov_main, Some(&gpus[2]));
+    let gpu_allowed = DevicePolicy::allowed("gpu", &ov_main, Some(&gpus[2]), &gpus);
     assert_eq!(
         "DML:1,CPU,GPU.0,DML:0",
         ids(DevicePolicy::bench_devices(&gpu_allowed, &gpus))
@@ -1403,4 +1410,78 @@ fn openvino_onnx_path_uses_null_weights_and_per_budget_compile_cache_markers() {
         assert!(markers.insert(m), "budget {tokens} must have a distinct marker");
     }
     assert_eq!(3, markers.len());
+}
+
+// ---------------- 0.4.6 C7a: device=auto competes every GPU ----------------
+
+#[test]
+fn auto_with_npu_lists_npu_then_every_gpu_then_cpu() {
+    let (ov_main, dxgi) = gpu_selection_fixture();
+    let gpus = GpuSelection::all(&ov_main, &dxgi[..3], true);
+    let ids: Vec<String> = DevicePolicy::allowed("auto", &ov_main, None, &gpus)
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!("NPU,GPU.0,DML:0,DML:1,CPU", ids.join(","));
+}
+
+#[test]
+fn choose_picks_fastest_passing_gpu_on_auto() {
+    let uhd = dev(DeviceKind::Gpu, "GPU.0", "Intel UHD Graphics", "OpenVINO", Some(true));
+    let rtx = GpuSelection::dml(&adapter(1, "NVIDIA GeForce RTX 4050", 6u64 << 30, 0, 0x10DE));
+    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
+    let outcomes = [
+        outcome(&uhd, "embeddinggemma-2", true, 3994.0, 20.0, 0.9999, None, None),
+        outcome(&rtx, "embeddinggemma-2", true, 386.0, 5.0, 0.9999, None, None),
+        outcome(&cpu, "embeddinggemma-2", true, 5000.0, 30.0, 0.9999, None, None),
+    ];
+    let chosen = DevicePolicy::choose(&outcomes, "embeddinggemma-2", "siglip-2").expect("winner");
+    assert_eq!("DML:1", chosen.device.id);
+}
+
+#[test]
+fn cache_key_policy_change_misses_old_entries() {
+    let dir = ScopedDir::new("policy-cache");
+    let path = dir.path().join("device.json");
+    let old_json = serde_json::json!({
+        "key": {
+            "runtime": "OpenVINO",
+            "runtimeVersion": "2026.4.1-22982",
+            "npuDriver": "1005540",
+            "modelHash": "abc+def",
+            "setting": "auto",
+            "imageTokens": 140
+        },
+        "chosen": {
+            "device": "GPU",
+            "deviceId": "GPU.0",
+            "ep": "OpenVINO",
+            "model": "embeddinggemma-2"
+        },
+        "writtenUtc": "2026-01-01T00:00:00Z"
+    });
+    fs::write(&path, serde_json::to_vec_pretty(&old_json).unwrap()).unwrap();
+
+    let key = DeviceCacheKey {
+        runtime: "OpenVINO".to_string(),
+        runtime_version: "2026.4.1-22982".to_string(),
+        npu_driver: "1005540".to_string(),
+        model_hash: "abc+def".to_string(),
+        setting: "auto".to_string(),
+        image_tokens: 140,
+        policy: DeviceCacheKey::POLICY_VERSION,
+    };
+    assert!(DeviceCache::read(&path, &key).is_none());
+
+    let old_key = DeviceCacheKey { policy: 0, ..key.clone() };
+    assert_ne!(old_key.id(), key.id());
+    assert_eq!(old_key.compiled_id(), key.compiled_id());
+}
+
+#[test]
+fn bench_devices_is_identity_on_auto() {
+    let (ov_main, dxgi) = gpu_selection_fixture();
+    let gpus = GpuSelection::all(&ov_main, &dxgi[..3], true);
+    let allowed = DevicePolicy::allowed("auto", &ov_main, None, &gpus);
+    assert_eq!(allowed, DevicePolicy::bench_devices(&allowed, &gpus));
 }
