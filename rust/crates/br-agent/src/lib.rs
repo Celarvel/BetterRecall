@@ -206,7 +206,10 @@ pub fn run_with_args(args: &[String]) -> i32 {
                 dev_bench = Some(args[i].clone());
             }
             flag if flag == InstallLayout::ALLOW_DEFAULT_HOME_FLAG => allow_default_home = true,
-            flag if flag == InstallLayout::FROM_SETUP_FLAG => from_setup = true,
+            flag if flag == InstallLayout::FROM_SETUP_FLAG => {
+                from_setup = true;
+                host::agent_host::mark_started_by_setup();
+            }
             _ => {}
         }
         i += 1;

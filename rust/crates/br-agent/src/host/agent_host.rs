@@ -79,6 +79,36 @@ const HK_TIMELINE: i32 = 5;
 const HK_HOME: i32 = 6;
 const HK_LOCK: i32 = 7;
 
+static STARTED_BY_SETUP: AtomicBool = AtomicBool::new(false);
+
+pub fn mark_started_by_setup() {
+    STARTED_BY_SETUP.store(true, Ordering::Release);
+}
+
+fn version_triple(v: &str) -> Option<(u32, u32, u32)> {
+    let core = v.trim().split(['-', '+']).next()?;
+    let mut it = core.split('.').map(|p| p.parse::<u32>().ok());
+    Some((it.next()??, it.next()??, it.next().flatten().unwrap_or(0)))
+}
+
+pub fn ui_due_at_start(
+    start_minimized: bool,
+    consented: bool,
+    from_setup: bool,
+    onboarded: &str,
+    current: &str,
+) -> bool {
+    if !start_minimized || !consented {
+        return true;
+    }
+    from_setup
+        && match (version_triple(onboarded), version_triple(current)) {
+            (Some(done), Some(cur)) => done < cur,
+            (None, Some(_)) => true,
+            _ => false,
+        }
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentOptions {
     pub install_dir: PathBuf,
@@ -1332,7 +1362,13 @@ impl AgentHost {
         if s.capture.consented {
             self.start_capture();
         }
-        if !s.ui.start_minimized {
+        if ui_due_at_start(
+            s.ui.start_minimized,
+            s.capture.consented,
+            STARTED_BY_SETUP.load(Ordering::Acquire),
+            &s.ui.onboarded,
+            env!("CARGO_PKG_VERSION"),
+        ) {
             UiLauncher::start(&self.opt.install_dir, &["--page", "home"]);
         }
 
