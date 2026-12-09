@@ -1399,6 +1399,106 @@ impl EncryptedStore {
         Ok(r.query_scalar_i64(PENDING_NEW_COUNT_SQL, &[])?.unwrap_or(0))
     }
 
+    /// 0.4.6 P8: seeds `count` settled (state=1) screen captures with a small keyframe and job row
+    /// for `--selftest-capture-load`. Refuses unless `expected_home` matches this store's folder.
+    #[doc(hidden)]
+    pub fn seed_backlog_for_selftest(
+        &self,
+        count: usize,
+        expected_home: &Path,
+        image: &[u8],
+        image_mime: &str,
+    ) -> Result<usize, StoreError> {
+        if self.home != expected_home {
+            return Err(StoreError::InvalidArgument(
+                "seed_backlog_for_selftest: store dir mismatch".to_string(),
+            ));
+        }
+        if count == 0 {
+            return Ok(0);
+        }
+        let mut st = self.wl.lock();
+        st.check_open()?;
+        let base_ts = Utc::now() - chrono::Duration::days(1);
+        let ts_ms = base_ts.timestamp_millis();
+        let month = Self::month_str(ts_ms);
+        let now = Utc::now().timestamp_millis();
+        let mut rids = Vec::with_capacity(count);
+        {
+            let w = st.w()?;
+            let tx = Self::begin_write(w)?;
+            let mut ins_cap = w.prepare(
+                "INSERT INTO captures(id, ts, kind, app, app_lc, exe, title, text, monitor, width, height, dhash, duration_ms, state, has_keyframe, keep_keyframe, kf_month, site)
+                 VALUES($id, $ts, 0, 'seed', 'seed', '', 'seed', 'backlog seed', 0, 16, 16, 0, 0, 1, 1, 1, $month, '') RETURNING rid",
+            )?;
+            let mut ins_job =
+                w.prepare("INSERT INTO jobs(rid, created) VALUES($rid, $now)")?;
+            for i in 0..count {
+                let row_ts = ts_ms - i as i64;
+                let id = format!("s_seed_{ts_ms}_{i:06}");
+                ins_cap.reset()?;
+                ins_cap.bind_all(&[
+                    ("$id", Value::Text(&id)),
+                    ("$ts", Value::Int64(row_ts)),
+                    ("$month", Value::Text(&month)),
+                ])?;
+                if !ins_cap.step()? {
+                    return Err(StoreError::InvalidArgument(
+                        "seed INSERT RETURNING rid failed".to_string(),
+                    ));
+                }
+                let rid = ins_cap.get_i64(0)?;
+                ins_job.reset()?;
+                ins_job.bind_all(&[("$rid", Value::Int64(rid)), ("$now", Value::Int64(now))])?;
+                ins_job.step()?;
+                rids.push(rid);
+            }
+            drop(ins_job);
+            drop(ins_cap);
+            tx.commit()?;
+        }
+        let mime = if image_mime.is_empty() {
+            "image/webp"
+        } else {
+            image_mime
+        };
+        let kc = self
+            .kf_conn(&mut st, &month, true)?
+            .ok_or_else(|| StoreError::InvalidArgument("keyframe db missing".to_string()))?;
+        let tx_kf = Self::begin_write(kc)?;
+        {
+            let mut ins_kf = kc.prepare(
+                "INSERT OR REPLACE INTO kf(rid, mime, width, height, data) VALUES($rid, $mime, 16, 16, $data)",
+            )?;
+            for rid in rids {
+                ins_kf.reset()?;
+                ins_kf.bind_all(&[
+                    ("$rid", Value::Int64(rid)),
+                    ("$mime", Value::Text(mime)),
+                    ("$data", Value::Blob(image)),
+                ])?;
+                ins_kf.step()?;
+            }
+        }
+        tx_kf.commit()?;
+        Ok(count)
+    }
+
+    /// 0.4.6 P8: counts settled screen captures stored at or after `since` with `text IS NULL`.
+    #[doc(hidden)]
+    pub fn count_screens_without_text_since_for_selftest(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Result<i64, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        Ok(r.query_scalar_i64(
+            "SELECT count(*) FROM captures WHERE kind=0 AND state=1 AND ts >= $ts AND text IS NULL",
+            &[("$ts", Value::Int64(since.timestamp_millis()))],
+        )?
+        .unwrap_or(0))
+    }
+
     pub fn set_embedding(
         &self,
         id: &str,

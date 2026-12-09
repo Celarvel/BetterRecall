@@ -38,8 +38,8 @@ use windows::Win32::System::Threading::{
 use windows::core::PCWSTR;
 
 use crate::host::{
-    AgentHost, AgentOptions, DevSelfTest, Diagnostics, KeyframeBudgetRun, StartupRegistration,
-    UiLauncher,
+    AgentHost, AgentOptions, CaptureLoadRun, DevSelfTest, Diagnostics, KeyframeBudgetRun,
+    StartupRegistration, UiLauncher,
 };
 use crate::native::to_wide_z;
 use crate::util::AgentLog;
@@ -162,6 +162,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
             "--selftest-bench" => return DevSelfTest::bench(args),
             "--selftest-codec" => return DevSelfTest::codec(args),
             "--selftest-keyframe-budget" => return KeyframeBudgetRun::run(args),
+            "--selftest-capture-load" => return CaptureLoadRun::run(args),
             _ => {}
         }
     }
