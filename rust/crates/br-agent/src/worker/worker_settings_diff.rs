@@ -40,13 +40,19 @@ impl WorkerSettingsDiff {
         "inference.edition",
         "inference.embeddingPrecision",
         "inference.nerPrecision",
+        "perf.workerEcoQos",
+        "perf.workerPriority",
+        "perf.workerMemoryLow",
+        "perf.cpuThreadsRule",
+        "perf.ocrPrecisionBest",
     ];
 
-    /// Returns a copy of `s` with Automatic (`0`) `inference.imageTokens` resolved to a concrete
-    /// budget (`70`, `140` or `280`) from `bench`.
     pub fn resolved(s: &Settings, bench: Option<&BenchReport>) -> Settings {
         let mut out = s.clone();
-        out.inference.image_tokens = Recommender::resolve_image_tokens(s, bench);
+        if s.inference.image_tokens == 0 {
+            out.inference.image_tokens = Recommender::resolve_image_tokens(s, bench)
+                .max(s.budget.image_tokens_floor);
+        }
         out
     }
 
@@ -84,6 +90,9 @@ impl WorkerSettingsDiff {
             let Some((section, name)) = key.split_once('.') else {
                 continue;
             };
+            if section == "perf" {
+                continue;
+            }
             let Some(val) = full.get(section).and_then(|sec| sec.get(name)) else {
                 continue;
             };
@@ -94,6 +103,28 @@ impl WorkerSettingsDiff {
                 map.insert(name.to_string(), val.clone());
             }
         }
+        let mut perf = Map::new();
+        perf.insert(
+            "workerEcoQos".to_string(),
+            Value::Bool(resolved.budget.worker_eco_qos),
+        );
+        perf.insert(
+            "workerPriority".to_string(),
+            Value::String(resolved.budget.worker_priority.as_str().to_string()),
+        );
+        perf.insert(
+            "workerMemoryLow".to_string(),
+            Value::Bool(resolved.budget.worker_memory_low),
+        );
+        perf.insert(
+            "cpuThreadsRule".to_string(),
+            Value::String(resolved.budget.cpu_threads_rule.as_str().to_string()),
+        );
+        perf.insert(
+            "ocrPrecisionBest".to_string(),
+            Value::Bool(resolved.budget.ocr_precision_best),
+        );
+        out.insert("perf".to_string(), Value::Object(perf));
         serde_json::to_string(&Value::Object(out)).unwrap_or_else(|_| "{}".to_string())
     }
 }
@@ -127,6 +158,35 @@ fn get_key(s: &Settings, key: &str) -> String {
         "inference.edition" => s.inference.edition.clone(),
         "inference.embeddingPrecision" => s.inference.embedding_precision.clone(),
         "inference.nerPrecision" => s.inference.ner_precision.clone(),
+        "perf.workerEcoQos" => s.budget.worker_eco_qos.to_string(),
+        "perf.workerPriority" => s.budget.worker_priority.as_str().to_string(),
+        "perf.workerMemoryLow" => s.budget.worker_memory_low.to_string(),
+        "perf.cpuThreadsRule" => s.budget.cpu_threads_rule.as_str().to_string(),
+        "perf.ocrPrecisionBest" => s.budget.ocr_precision_best.to_string(),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use br_contracts::{PerfContext, PerfMode, performance};
+
+    use super::*;
+
+    #[test]
+    fn mode_switch_restarts_only_for_restart_keys() {
+        let mut high = Settings::default();
+        high.performance.mode = PerfMode::High.as_str().to_string();
+        performance::apply(&mut high, &PerfContext::default());
+
+        let mut highest = Settings::default();
+        highest.performance.mode = PerfMode::Highest.as_str().to_string();
+        performance::apply(&mut highest, &PerfContext::default());
+
+        assert!(WorkerSettingsDiff::changed(&high, &highest).is_some());
+
+        let mut interval_only = high.clone();
+        interval_only.capture.interval_ms = 5_000;
+        assert_eq!(None, WorkerSettingsDiff::changed(&high, &interval_only));
     }
 }

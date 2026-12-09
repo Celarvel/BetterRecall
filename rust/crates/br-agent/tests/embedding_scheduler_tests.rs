@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchResult, BinaryFrame, CaptureSettings, EmbeddingInfo, GovernanceSettings, Settings,
-    WorkerRequest,
+    BenchResult, BinaryFrame, CaptureSettings, EmbeddingInfo, GovernanceSettings, PerfBudget,
+    Settings, WorkerRequest,
 };
 use br_core::{CancelSource, CancelToken};
 
@@ -49,12 +49,14 @@ fn gov_in(
 fn defers_on_battery_fullscreen_and_load() {
     let g = GovernanceSettings::default();
     let c = CaptureSettings::default();
+    let b = &PerfBudget::NORMAL;
     assert_eq!(
         "battery",
         Governance::decide(
             gov_in(10.0, Some(5.0), true, UserNotificationState::AcceptsNotifications, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .reason
     );
@@ -62,7 +64,8 @@ fn defers_on_battery_fullscreen_and_load() {
         !Governance::decide(
             gov_in(10.0, Some(5.0), true, UserNotificationState::AcceptsNotifications, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .run
     );
@@ -74,7 +77,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(10.0, Some(5.0), true, UserNotificationState::AcceptsNotifications, 0),
             &g_no_bat,
-            &c
+            &c,
+            b
         )
         .run
     );
@@ -83,7 +87,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(10.0, Some(5.0), false, UserNotificationState::FullscreenD3D, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .reason
     );
@@ -92,7 +97,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(10.0, Some(5.0), false, UserNotificationState::Presentation, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .reason
     );
@@ -104,7 +110,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(10.0, Some(5.0), false, UserNotificationState::FullscreenD3D, 0),
             &g,
-            &c_no_fs
+            &c_no_fs,
+            b
         )
         .run
     );
@@ -113,7 +120,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(71.0, Some(5.0), false, UserNotificationState::AcceptsNotifications, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .reason
     );
@@ -121,7 +129,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(70.0, Some(5.0), false, UserNotificationState::AcceptsNotifications, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .run
     );
@@ -130,7 +139,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(10.0, Some(61.0), false, UserNotificationState::AcceptsNotifications, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .reason
     );
@@ -138,7 +148,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(10.0, None, false, UserNotificationState::AcceptsNotifications, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .run
     );
@@ -148,15 +159,18 @@ fn defers_on_battery_fullscreen_and_load() {
 fn drains_faster_when_user_idle() {
     let g = GovernanceSettings::default();
     let c = CaptureSettings::default();
+    let b = &PerfBudget::NORMAL;
     let busy = Governance::decide(
         gov_in(10.0, Some(5.0), false, UserNotificationState::AcceptsNotifications, 1000),
         &g,
         &c,
+        b,
     );
     let idle = Governance::decide(
         gov_in(10.0, Some(5.0), false, UserNotificationState::AcceptsNotifications, 120_000),
         &g,
         &c,
+        b,
     );
     assert!(idle.batch_size > busy.batch_size);
     assert!(idle.next_check < busy.next_check);

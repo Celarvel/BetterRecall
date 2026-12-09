@@ -341,6 +341,7 @@ pub struct AgentHost {
     last_reindex_push: Mutex<ReindexPushState>,
     stats_cache: Mutex<Option<(StoreStats, i64)>>,
     settings_snapshot: Mutex<Settings>,
+    stored_snapshot: Mutex<Settings>,
     status_listeners: Arc<Mutex<Vec<(u64, StatusListener)>>>,
     capture_listeners: Arc<Mutex<Vec<(u64, CaptureListener)>>>,
     panic_listeners: Arc<Mutex<Vec<(u64, PanicListener)>>>,
@@ -470,7 +471,12 @@ impl AgentHost {
 
     pub fn new(core: Arc<CoreHost>, opt: AgentOptions) -> Arc<Self> {
         let initial_stored = core.settings().current();
-        let initial_ctx = core.settings().perf_context();
+        let ocr_dir = DataPaths::models_dir(&opt.home, &initial_stored).join("ocr");
+        let (installed_ocr, installed_ocr_precisions) = Self::scan_installed_ocr(&ocr_dir);
+        let mut initial_ctx = core.settings().perf_context();
+        initial_ctx.installed_ocr = installed_ocr;
+        initial_ctx.installed_ocr_precisions = installed_ocr_precisions;
+        core.settings().set_perf_context(initial_ctx.clone());
         let initial_settings = core.settings().effective_of(&initial_stored);
         let initial_perf_mode =
             br_contracts::performance::active_mode(&initial_stored.performance, &initial_ctx);
@@ -493,7 +499,7 @@ impl AgentHost {
         let core_for_json = core.clone();
         let launcher = Arc::new(ProcessWorkerLauncher::new(
             worker_exe,
-            move || settings_for_eco.current().governance.eco_qos,
+            move || settings_for_eco.effective().budget.worker_eco_qos,
             Some(Arc::new(move || {
                 let bench = Self::cached_bench(&last_bench_for_json, &core_for_json);
                 Self::worker_json(
@@ -613,6 +619,7 @@ impl AgentHost {
             last_reindex_push: Mutex::new(ReindexPushState::default()),
             stats_cache: Mutex::new(None),
             settings_snapshot: Mutex::new(initial_settings),
+            stored_snapshot: Mutex::new(initial_stored),
             status_listeners: Arc::new(Mutex::new(Vec::new())),
             capture_listeners: Arc::new(Mutex::new(Vec::new())),
             panic_listeners: Arc::new(Mutex::new(Vec::new())),
@@ -917,7 +924,7 @@ impl AgentHost {
         if s.security.memory_isolation {
             MemoryIsolation::apply_early(&self.opt.install_dir);
         }
-        if s.governance.eco_qos {
+        if self.settings().budget.agent_eco_qos {
             unsafe {
                 Governance::apply_eco_qos(GetCurrentProcess(), false);
             }
@@ -1174,6 +1181,7 @@ impl AgentHost {
             None,
         );
         pipeline.set_sampler(Some(self.sampler.clone()));
+        pipeline.set_budget(&self.settings().budget);
         pipeline.set_ocr_installed(self.ocr_manifest_present(&self.core.settings().current()));
         *self.keyframes.lock().unwrap_or_else(|e| e.into_inner()) = Some(pipeline.clone());
 
@@ -2259,6 +2267,13 @@ impl AgentHost {
                 .unwrap_or_else(|e| e.into_inner());
             std::mem::replace(&mut *snap, s.clone())
         };
+        let old_stored = {
+            let mut snap = self
+                .stored_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *snap, stored.clone())
+        };
         AgentLog::set_level(&s.log.level);
         for l in crate::host::diag_log::config_changes(&old, &s) {
             AgentLog::info(&l);
@@ -2373,22 +2388,28 @@ impl AgentHost {
         {
             rx.on_space_changed();
         }
-        // 0.4.5-beta.part2: another OCR recogniser, precision, or NER device: keep the chosen
-        // files (the Models page downloads them) and remove the ones no longer chosen.
-        if old.ocr.model != s.ocr.model
-            || old.ocr.precision != s.ocr.precision
-            || old.ocr.device != s.ocr.device
-            || old.inference.device != s.inference.device
-            || old.inference.edition != s.inference.edition
-            || old.inference.embedding_precision != s.inference.embedding_precision
-            || old.inference.ner_precision != s.inference.ner_precision
+        if s.budget.agent_eco_qos != old.budget.agent_eco_qos {
+            unsafe {
+                Governance::set_process_eco_qos(GetCurrentProcess(), s.budget.agent_eco_qos);
+            }
+        }
+        if let Some(kf) = self.keyframes() {
+            kf.set_budget(&s.budget);
+        }
+        if old_stored.ocr.model != stored.ocr.model
+            || old_stored.ocr.precision != stored.ocr.precision
+            || old_stored.ocr.device != stored.ocr.device
+            || old_stored.inference.device != stored.inference.device
+            || old_stored.inference.edition != stored.inference.edition
+            || old_stored.inference.embedding_precision != stored.inference.embedding_precision
+            || old_stored.inference.ner_precision != stored.inference.ner_precision
         {
             let me = self.clone();
             let _ = thread::Builder::new()
                 .name("BetterRecall.OcrChoice".to_string())
                 .spawn(move || me.apply_ocr_choice());
         }
-        if old.models.dir != s.models.dir {
+        if old.inference.model_dir != s.inference.model_dir {
             self.refresh_ocr_installed();
         }
         if old.update.auto != s.update.auto {
@@ -4328,11 +4349,49 @@ impl AgentHost {
             .is_file()
     }
 
+    fn scan_installed_ocr(ocr_dir: &std::path::Path) -> (Vec<String>, Vec<String>) {
+        let mut models = Vec::new();
+        let mut precisions = Vec::new();
+        for m in [
+            br_contracts::ocr_models::OcrModel::Lite,
+            br_contracts::ocr_models::OcrModel::Medium,
+            br_contracts::ocr_models::OcrModel::Original,
+        ] {
+            if m.precisions().iter().any(|&p| ocr_dir.join(m.file(p)).is_file()) {
+                models.push(m.as_str().to_string());
+            }
+        }
+        for p in [
+            br_contracts::ocr_models::OcrPrecision::Int8,
+            br_contracts::ocr_models::OcrPrecision::Fp16,
+            br_contracts::ocr_models::OcrPrecision::Fp32,
+        ] {
+            let has_p = [
+                br_contracts::ocr_models::OcrModel::Lite,
+                br_contracts::ocr_models::OcrModel::Medium,
+            ]
+            .iter()
+            .any(|m| ocr_dir.join(m.file(p)).is_file());
+            if has_p {
+                precisions.push(p.as_str().to_string());
+            }
+        }
+        (models, precisions)
+    }
+
     fn refresh_ocr_installed(&self) {
         let s = self.core.settings().current();
-        let present = self.ocr_manifest_present(&s);
+        let ocr_dir = DataPaths::models_dir(&self.opt.home, &s).join("ocr");
+        let present = ocr_dir.join("manifest.json").is_file();
         if let Some(kp) = self.keyframes() {
             kp.set_ocr_installed(present);
+        }
+        let (installed_ocr, installed_ocr_precisions) = Self::scan_installed_ocr(&ocr_dir);
+        let mut ctx = self.core.settings().perf_context();
+        ctx.installed_ocr = installed_ocr;
+        ctx.installed_ocr_precisions = installed_ocr_precisions;
+        if self.core.settings().set_perf_context(ctx) {
+            self.on_settings_changed(self.core.settings().current());
         }
     }
 

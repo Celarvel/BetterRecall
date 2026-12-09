@@ -13,6 +13,7 @@ use crate::seams::ImageDecoder;
 use crate::util::AgentLog;
 
 static AVIF_SPEED: AtomicI32 = AtomicI32::new(7);
+static AVIF_THREADS: AtomicI32 = AtomicI32::new(1);
 static JXL_EFFORT: AtomicI32 = AtomicI32::new(3);
 static WARNED_AVIF: AtomicBool = AtomicBool::new(false);
 static WARNED_JXL: AtomicBool = AtomicBool::new(false);
@@ -30,6 +31,14 @@ impl ImageCodec {
 
     pub fn set_avif_speed(speed: i32) {
         AVIF_SPEED.store(speed, Ordering::Relaxed);
+    }
+
+    pub fn avif_threads() -> i32 {
+        AVIF_THREADS.load(Ordering::Relaxed)
+    }
+
+    pub fn set_avif_threads(threads: i32) {
+        AVIF_THREADS.store(threads.max(1), Ordering::Relaxed);
     }
 
     pub fn jxl_effort() -> i32 {

@@ -2540,16 +2540,38 @@ impl RealState {
             let mut recs_c = recs.to_vec();
             if let Some(i) = recs_c.iter().position(|r| !r.model.is_empty()) {
                 let class = ocr_device_class(&c.device);
-                let want = OcrPrecision::resolve(&self.s.ocr_precision, class, lite);
-                let pick = std::iter::once(want)
-                    .chain(want.fallbacks())
-                    .filter(|p| class == OcrDeviceClass::Cpu || !p.cpu_only())
-                    .map(|p| active_model.file(p))
-                    .find(|f| m.has_file(f));
-                let wanted_ok = class == OcrDeviceClass::Cpu || !want.cpu_only();
-                if active_model == chosen && pick != Some(active_model.file(want)) && wanted_ok {
-                    crate::models::needs::need(m, &[active_model.file(want)]);
-                }
+                let (want, pick) = if self.s.ocr_precision_best {
+                    let order: &[OcrPrecision] = match class {
+                        OcrDeviceClass::Cpu => &[
+                            OcrPrecision::Fp32,
+                            OcrPrecision::Fp16,
+                            OcrPrecision::Int8,
+                        ],
+                        OcrDeviceClass::OpenVino | OcrDeviceClass::DirectMl => {
+                            &[OcrPrecision::Fp16, OcrPrecision::Fp32]
+                        }
+                    };
+                    (
+                        order[0],
+                        order
+                            .iter()
+                            .map(|&p| active_model.file(p))
+                            .find(|f| m.has_file(f)),
+                    )
+                } else {
+                    let want = OcrPrecision::resolve(&self.s.ocr_precision, class, lite);
+                    let pick = std::iter::once(want)
+                        .chain(want.fallbacks())
+                        .filter(|p| class == OcrDeviceClass::Cpu || !p.cpu_only())
+                        .map(|p| active_model.file(p))
+                        .find(|f| m.has_file(f));
+                    let wanted_ok = class == OcrDeviceClass::Cpu || !want.cpu_only();
+                    if active_model == chosen && pick != Some(active_model.file(want)) && wanted_ok
+                    {
+                        crate::models::needs::need(m, &[active_model.file(want)]);
+                    }
+                    (want, pick)
+                };
                 match pick {
                     Some(f) => recs_c[i].file = f.to_string(),
                     None => {
@@ -2627,12 +2649,23 @@ impl RealState {
         ))
     }
 
-    fn ocr_onnx(&mut self, rgb: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
+    fn ocr_onnx_with_limits(
+        &mut self,
+        rgb: &RgbImage,
+        retry_boxes: Option<u32>,
+        max_explore: Option<u32>,
+        recogniser_unload_s: Option<u64>,
+    ) -> Result<Vec<OcrLine>, WorkerError> {
         self.ensure_ocr()?;
         let dev = self.ocr.as_ref().expect("ocr").device.clone();
         let dev_label = NsfwDevicePlan::label(&dev);
         let res = run_usage("ocr", ModelCatalog::OCR, &dev_label, || {
-            self.ocr.as_mut().expect("ocr").read(rgb)
+            self.ocr.as_mut().expect("ocr").read_with_limits(
+                rgb,
+                retry_boxes,
+                max_explore,
+                recogniser_unload_s,
+            )
         });
         match res {
             Ok(lines) => {
@@ -3370,6 +3403,17 @@ impl IWorkerEngine for RealEngine {
     }
 
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
+        self.ocr_with_limits(image, entities, None, None, None)
+    }
+
+    fn ocr_with_limits(
+        &self,
+        image: &ImageInput<'_>,
+        entities: bool,
+        retry_boxes: Option<u32>,
+        max_explore: Option<u32>,
+        recogniser_unload_s: Option<u64>,
+    ) -> Result<OcrResult, WorkerError> {
         let _req = self.idle.begin_request();
         let started = Instant::now();
         let (lines, engine) = {
@@ -3431,7 +3475,12 @@ impl IWorkerEngine for RealEngine {
                             Log::info("ocr: Windows OCR reads while PaddleOCR loads");
                         }
                     }
-                    OcrRoute::Paddle => match st.ocr_onnx(rgb) {
+                    OcrRoute::Paddle => match st.ocr_onnx_with_limits(
+                        rgb,
+                        retry_boxes,
+                        max_explore,
+                        recogniser_unload_s,
+                    ) {
                         Ok(l) => break Ok((l, "onnx")),
                         Err(e) if !prefer_windows && st.ocr_prefers_windows() => {
                             Log::info(&format!(

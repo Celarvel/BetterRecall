@@ -374,23 +374,44 @@ impl PaddleOcr {
                 rgb,
             },
             false,
+            None,
+            None,
+            None,
         )
         .map(|_| ())
     }
 
-    /// False when any value is NaN or infinite.
     pub fn all_finite(values: &[f32]) -> bool {
         values.iter().all(|v| v.is_finite())
     }
 
     pub fn read(&mut self, img: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
-        self.read_with(img, true)
+        self.read_with(img, true, None, None, None)
     }
 
-    /// [`Self::read`]; `retry` false reads with the first recogniser only (warm-up: the
-    /// synthetic stripes would otherwise load script recognisers at start).
-    fn read_with(&mut self, img: &RgbImage, retry: bool) -> Result<Vec<OcrLine>, WorkerError> {
-        self.unload_idle(Self::IDLE_UNLOAD);
+    pub fn read_with_limits(
+        &mut self,
+        img: &RgbImage,
+        retry_boxes: Option<u32>,
+        max_explore: Option<u32>,
+        recogniser_unload_s: Option<u64>,
+    ) -> Result<Vec<OcrLine>, WorkerError> {
+        self.read_with(img, true, retry_boxes, max_explore, recogniser_unload_s)
+    }
+
+    fn read_with(
+        &mut self,
+        img: &RgbImage,
+        retry: bool,
+        retry_boxes: Option<u32>,
+        max_explore: Option<u32>,
+        recogniser_unload_s: Option<u64>,
+    ) -> Result<Vec<OcrLine>, WorkerError> {
+        match recogniser_unload_s {
+            Some(0) => {}
+            Some(s) => self.unload_idle(Duration::from_secs(s)),
+            None => self.unload_idle(Self::IDLE_UNLOAD),
+        }
         // E2: zeroize detector resize, input tensor, text-line crops and retry crops on drop.
         // 0.4.6 M5: on GPU/NPU the scaled image sits top-left in one of two fixed canvases, so every
         // screen size runs on the same 2 compiled detector shapes. CPU keeps dynamic shapes.
@@ -467,7 +488,13 @@ impl PaddleOcr {
             &boxes,
         )?;
         if retry && self.recs.len() > 1 {
-            self.retry_weak(&mut best, &crops, &boxes)?;
+            let max_weak = retry_boxes
+                .map(|v| v as usize)
+                .unwrap_or(Self::MAX_RETRY_BOXES);
+            let max_exp = max_explore
+                .map(|v| v as usize)
+                .unwrap_or(Self::MAX_EXPLORE);
+            self.retry_weak(&mut best, &crops, &boxes, max_weak, max_exp)?;
         }
         Ok(best
             .into_iter()
@@ -492,6 +519,8 @@ impl PaddleOcr {
         best: &mut [Option<OcrLine>],
         crops: &[RgbImage],
         boxes: &[TextBox],
+        max_retry_boxes: usize,
+        max_explore: usize,
     ) -> Result<(), WorkerError> {
         self.reads = self.reads.wrapping_add(1);
         let reads = self.reads;
@@ -507,7 +536,6 @@ impl PaddleOcr {
             .zip(boxes)
             .map(|(l, b)| OcrMath::main_score(as_read(l), b.w, b.h, Self::MAIN_BONUS))
             .collect();
-        // Sweep: foreign-looking boxes first, so a table of weak numbers cannot fill the cap.
         let grades: Vec<Weakness> = best
             .iter()
             .zip(boxes)
@@ -516,7 +544,7 @@ impl PaddleOcr {
         let mut weak: Vec<(usize, bool)> = Vec::new();
         for want in [Weakness::Foreign, Weakness::Weak] {
             for (i, g) in grades.iter().enumerate() {
-                if *g == want && weak.len() < Self::MAX_RETRY_BOXES {
+                if *g == want && weak.len() < max_retry_boxes {
                     weak.push((i, want == Weakness::Foreign));
                 }
             }
@@ -525,7 +553,6 @@ impl PaddleOcr {
             return Ok(());
         }
         let mut settled = vec![false; best.len()];
-        // 1. Recent winners, newest first.
         for r in self.recent.iter().map(|e| e.0).collect::<Vec<usize>>() {
             let idx: Vec<usize> = weak.iter().map(|w| w.0).filter(|&i| !settled[i]).collect();
             if idx.is_empty() {
@@ -533,11 +560,10 @@ impl PaddleOcr {
             }
             self.offer(r, &idx, best, &mut score, &mut settled, crops, boxes);
         }
-        // 2. Explore foreign-looking boxes.
         let n = self.recs.len() - 1;
         let names: Vec<String> = self.recs[1..].iter().map(|r| r.spec.name.clone()).collect();
         let mut explored_now = 0;
-        while explored_now < Self::MAX_EXPLORE {
+        while explored_now < max_explore {
             let rep = weak
                 .iter()
                 .filter(|(i, foreign)| *foreign && !settled[*i] && !self.was_explored(&boxes[*i]))

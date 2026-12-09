@@ -1468,7 +1468,7 @@ impl CaptureService {
                 {
                     trigger = true;
                 }
-                if trigger && now - ts.last_event_trigger < 1000 {
+                if trigger && now - ts.last_event_trigger < s.budget.event_gap_ms {
                     trigger = false;
                 }
             }

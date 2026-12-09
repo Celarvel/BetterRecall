@@ -36,20 +36,18 @@ pub struct WorkerSettings {
     pub ocr_engine: String,
     pub ocr_languages: String,
     pub ocr_device: String,
-    /// `inference.laptopMode` (0.4.4), a valid value or the default.
     pub laptop_mode: String,
-    /// `inference.cpuThreads` (0.4.5): 0 (Auto) or 1..=`CPU_THREADS_MAX`; out of range is Auto.
     pub cpu_threads: i32,
-    /// 0.4.5-beta.part2 `ocr.model` (a `br_contracts::ocr_models::OCR_MODELS` value).
     pub ocr_model: String,
-    /// 0.4.5-beta.part2 `ocr.precision` (a `br_contracts::ocr_models::OCR_PRECISIONS` value).
     pub ocr_precision: String,
-    /// `inference.edition` is `lite` (`ocr.model` `auto` then means BetterRecall OCR Lite).
     pub lite_edition: bool,
-    /// `inference.embeddingPrecision` (`auto` | `fp16` | `int8`).
     pub embedding_precision: String,
-    /// 0.4.5-beta.part3.hf1 `inference.nerPrecision` (`auto` | `full` | `int8`).
     pub ner_precision: String,
+    pub worker_eco_qos: bool,
+    pub worker_priority: br_contracts::WorkerPriority,
+    pub worker_memory_low: bool,
+    pub cpu_threads_rule: br_contracts::ThreadsRule,
+    pub ocr_precision_best: bool,
 }
 
 impl WorkerSettings {
@@ -112,11 +110,28 @@ impl WorkerSettings {
         String::from_utf8(buf).map_err(|_| "InvalidUtf8".to_string())
     }
 
-    /// Parses the agent's partial settings JSON object (SF1: fails closed on non-objects or bad JSON;
-    /// a key of the wrong type keeps its default as in `parse`).
     pub fn try_from_json(json: &str, home: &Path) -> Result<Self, String> {
+        let obj = parse_jsonc_object(json)?;
         let s = Self::parse(json)?;
-        Ok(Self::from(&s, home))
+        let mut out = Self::from(&s, home);
+        if let Some(Value::Object(perf)) = obj.get("perf") {
+            if let Some(v) = perf.get("workerEcoQos").and_then(Value::as_bool) {
+                out.worker_eco_qos = v;
+            }
+            if let Some(v) = perf.get("workerPriority").and_then(Value::as_str) {
+                out.worker_priority = br_contracts::WorkerPriority::parse(v);
+            }
+            if let Some(v) = perf.get("workerMemoryLow").and_then(Value::as_bool) {
+                out.worker_memory_low = v;
+            }
+            if let Some(v) = perf.get("cpuThreadsRule").and_then(Value::as_str) {
+                out.cpu_threads_rule = br_contracts::ThreadsRule::parse(v);
+            }
+            if let Some(v) = perf.get("ocrPrecisionBest").and_then(Value::as_bool) {
+                out.ocr_precision_best = v;
+            }
+        }
+        Ok(out)
     }
 
     /// Reads `settings.json` leniently: strips a UTF-8 BOM, `//` and `/* */` comments, and trailing commas;
@@ -292,6 +307,11 @@ impl WorkerSettings {
             },
             laptop_mode,
             cpu_threads,
+            worker_eco_qos: s.budget.worker_eco_qos,
+            worker_priority: s.budget.worker_priority,
+            worker_memory_low: s.budget.worker_memory_low,
+            cpu_threads_rule: s.budget.cpu_threads_rule,
+            ocr_precision_best: s.budget.ocr_precision_best,
         }
     }
 }

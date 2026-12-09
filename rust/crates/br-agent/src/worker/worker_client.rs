@@ -394,7 +394,6 @@ impl WorkerClient {
         self.ocr_in(bgra, width, height, stride, entities, WorkerLane::Normal, ct)
     }
 
-    /// 0.4.6 P2: [`Self::ocr`] in `lane`.
     #[allow(clippy::too_many_arguments)]
     pub fn ocr_in(
         &self,
@@ -406,6 +405,25 @@ impl WorkerClient {
         lane: WorkerLane,
         ct: &CancelToken,
     ) -> Result<OcrResult, WorkerError> {
+        self.ocr_in_with_limits(
+            bgra, width, height, stride, entities, lane, None, None, None, ct,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn ocr_in_with_limits(
+        &self,
+        bgra: &[u8],
+        width: i32,
+        height: i32,
+        stride: i32,
+        entities: bool,
+        lane: WorkerLane,
+        retry_boxes: Option<u32>,
+        max_explore: Option<u32>,
+        recogniser_unload_s: Option<u64>,
+        ct: &CancelToken,
+    ) -> Result<OcrResult, WorkerError> {
         let req = WorkerRequest {
             id: 0,
             op: "ocr".to_string(),
@@ -414,6 +432,9 @@ impl WorkerClient {
             height: Some(height),
             stride: Some(stride),
             entities: if entities { Some(true) } else { None },
+            retry_boxes,
+            max_explore,
+            recogniser_unload_s,
             ..Default::default()
         };
         let _read = self.screen_reads.read();

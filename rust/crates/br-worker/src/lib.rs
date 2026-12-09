@@ -109,10 +109,18 @@ pub fn run() -> i32 {
         settings.nsfw_device,
     ));
     Log::info(&crate::hosting::CpuTopology::current().log_line());
-    crate::hosting::CpuTopology::apply_setting(settings.cpu_threads, &home);
+    crate::hosting::CpuTopology::apply_setting_with_rule(
+        settings.cpu_threads,
+        settings.cpu_threads_rule,
+        &home,
+    );
 
-    ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
-    if !settings.fake {
+    ProcessHardening::apply(
+        settings.memory_isolation,
+        settings.worker_eco_qos,
+        settings.worker_priority,
+    );
+    if !settings.fake && settings.worker_memory_low {
         crate::memory::set_low_memory_priority();
     }
 
@@ -220,8 +228,12 @@ fn bench_once(args: &[String]) -> i32 {
     // search hardening as a normal worker before any model runtime loads.
     // 0.4.5: the same throttling as a running worker, so the device choice uses the speeds
     // the worker really gets (benched unthrottled, the iGPU looked 4x faster than it ran).
-    ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
-    if !settings.fake {
+    ProcessHardening::apply(
+        settings.memory_isolation,
+        settings.worker_eco_qos,
+        settings.worker_priority,
+    );
+    if !settings.fake && settings.worker_memory_low {
         crate::memory::set_low_memory_priority();
     }
     let tokens_str = br_contracts::format_image_tokens(
@@ -233,7 +245,11 @@ fn bench_once(args: &[String]) -> i32 {
         settings.model_dir.display(),
         settings.device,
     ));
-    crate::hosting::CpuTopology::apply_setting(settings.cpu_threads, &home);
+    crate::hosting::CpuTopology::apply_setting_with_rule(
+        settings.cpu_threads,
+        settings.cpu_threads_rule,
+        &home,
+    );
     let engine = start_engine_with_mta(|| EngineFactory::create(&settings, &home));
     let result = match bench_once_with(&*engine, &out) {
         Ok(r) => r,

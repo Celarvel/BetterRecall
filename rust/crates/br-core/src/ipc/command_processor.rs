@@ -4252,7 +4252,13 @@ impl CommandProcessor {
                     report.search = Some(search);
                 }
                 report.took_ms = report.took_ms.max(sw.elapsed().as_millis() as i64);
-                report.recommendations = Recommender::recommend(&report, &self.settings());
+                let eff_s = self.settings();
+                let rec_limits = crate::recommender::RecLimits {
+                    cpu_limit_pct: eff_s.budget.rec_cpu_limit_pct,
+                    realtime_share: eff_s.budget.rec_realtime_share,
+                };
+                report.recommendations =
+                    Recommender::recommend_with(&report, &eff_s, rec_limits);
                 self.save_report(&report);
                 Reply::ok(CoreJson::to_string(&report).unwrap())
             }

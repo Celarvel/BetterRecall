@@ -9,7 +9,7 @@ use br_contracts::{
     BenchDevice, BenchReport, BenchResult, CaptureBench, EncoderBench, GpuInfo, HardwareInfo,
     MonitorInfo, NpuInfo, Recommendation, Settings, TokenBench,
 };
-use br_core::{Recommender, SettingsStore};
+use br_core::{RecLimits, Recommender, SettingsStore};
 use chrono::{DateTime, Utc};
 
 use common::TempHome;
@@ -964,8 +964,17 @@ fn automatic_image_tokens_emits_no_tokens_recommendation() {
     assert_eq!(auto.inference.image_tokens, 0);
     assert!(!run(&this_pc(), Some(&auto)).contains_key("inference.imageTokens"));
     assert!(!run(&nvidia_desktop(), Some(&auto)).contains_key("inference.imageTokens"));
-    // On a slow PC, Automatic still omits inference.imageTokens but keeps capture.intervalMs.
     let slow = run(&old_intel(), Some(&auto));
     assert!(!slow.contains_key("inference.imageTokens"));
     assert_eq!(slow["capture.intervalMs"].value, "3000");
+}
+
+#[test]
+fn recommend_with_limits_matches_recommend_at_normal() {
+    let s = Settings::default();
+    let r = this_pc();
+    assert_eq!(
+        Recommender::recommend(&r, &s),
+        Recommender::recommend_with(&r, &s, RecLimits::default())
+    );
 }

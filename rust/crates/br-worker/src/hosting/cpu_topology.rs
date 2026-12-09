@@ -150,16 +150,27 @@ impl CpuTopology {
         format!("cpu threads: {threads} ({})", source.as_str())
     }
 
-    /// Worker start: resolves `inference.cpuThreads` against this CPU and the stored benchmark
-    /// result, sets it for every session created from now on and logs the count and why.
     pub fn apply_setting(setting: i32, home: &Path) -> (usize, ThreadSource) {
+        Self::apply_setting_with_rule(setting, br_contracts::ThreadsRule::Auto, home)
+    }
+
+    pub fn apply_setting_with_rule(
+        setting: i32,
+        rule: br_contracts::ThreadsRule,
+        home: &Path,
+    ) -> (usize, ThreadSource) {
         let cpu = Self::current();
         let bench = if setting > 0 || cpu.hybrid() {
             None
         } else {
             read_bench(home).and_then(|b| b.recommended_for(cpu.logical))
         };
-        let (n, source) = cpu.resolve_threads(setting, bench);
+        let (auto_n, source) = cpu.resolve_threads(setting, bench);
+        let n = if setting > 0 {
+            auto_n
+        } else {
+            br_contracts::performance::threads(rule, auto_n, cpu.logical)
+        };
         Self::set_session_threads(n);
         crate::hosting::Log::info(&Self::threads_log_line(n, source));
         (n, source)
@@ -252,4 +263,22 @@ fn efficiency_classes() -> Vec<u8> {
         offset += size;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use br_contracts::{ThreadsRule, performance};
+
+    #[test]
+    fn threads_rule_maps_auto() {
+        assert_eq!(1, performance::threads(ThreadsRule::One, 4, 16));
+        assert_eq!(2, performance::threads(ThreadsRule::AutoHalf, 4, 16));
+        assert_eq!(1, performance::threads(ThreadsRule::AutoHalf, 1, 16));
+        assert_eq!(4, performance::threads(ThreadsRule::Auto, 4, 16));
+        assert_eq!(8, performance::threads(ThreadsRule::AutoDouble, 4, 16));
+        assert_eq!(8, performance::threads(ThreadsRule::AutoDouble, 6, 16));
+        assert_eq!(8, performance::threads(ThreadsRule::HalfLogical, 4, 16));
+        assert_eq!(15, performance::threads(ThreadsRule::AllButOne, 4, 16));
+        assert_eq!(1, performance::threads(ThreadsRule::AllButOne, 1, 1));
+    }
 }

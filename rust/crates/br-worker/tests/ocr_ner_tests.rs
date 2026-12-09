@@ -3313,3 +3313,141 @@ fn ocr_falls_back_to_other_br_model_when_chosen_absent() {
         .unwrap_or_default();
     assert!(need.contains(&"rec-br-lite.int8.onnx".to_string()), "got {need:?}");
 }
+
+#[test]
+fn ocr_request_limits_override_consts() {
+    let dir = ScopedDir::new("ocr-req-limits");
+    let ocr_dir = ModelCatalog::dir(&dir.path().join("models"), ModelCatalog::OCR);
+    let dict_en = "a\nb\nc\nd\ne\nf\n";
+    let dict_ar = "\u{0627}\n\u{0628}\n\u{062A}\n";
+    let files = vec![
+        write_stub_file(&ocr_dir, "det.onnx", b"stub-det"),
+        write_stub_file(&ocr_dir, "rec-main.onnx", b"stub-main"),
+        write_stub_file(&ocr_dir, "dict-main.txt", dict_en.as_bytes()),
+        write_stub_file(&ocr_dir, "rec-ar.onnx", b"stub-ar"),
+        write_stub_file(&ocr_dir, "dict-ar.txt", dict_ar.as_bytes()),
+    ];
+    let manifest = ModelManifest {
+        name: ModelCatalog::OCR.to_string(),
+        id: "synthetic/ocr".to_string(),
+        revision: "syn-limits".to_string(),
+        ocr: Some(OcrSpec {
+            det: OcrDetSpec {
+                file: "det.onnx".to_string(),
+                input: "x".to_string(),
+                thresh: 0.2,
+                box_thresh: 0.45,
+                unclip: 1.0,
+                mean: vec![0.5, 0.5, 0.5],
+                std: vec![0.5, 0.5, 0.5],
+                max_side: 320,
+            },
+            rec: vec![
+                OcrRecSpec {
+                    name: "main".to_string(),
+                    file: "rec-main.onnx".to_string(),
+                    dict: "dict-main.txt".to_string(),
+                    input: "x".to_string(),
+                    height: 48,
+                    languages: vec!["en".to_string()],
+                    classes: 8,
+                    replaces_main: false,
+                    model: String::new(),
+                },
+                OcrRecSpec {
+                    name: "ar".to_string(),
+                    file: "rec-ar.onnx".to_string(),
+                    dict: "dict-ar.txt".to_string(),
+                    input: "x".to_string(),
+                    height: 48,
+                    languages: vec!["ar".to_string()],
+                    classes: 5,
+                    replaces_main: false,
+                    model: String::new(),
+                },
+            ],
+        }),
+        files,
+        ..ModelManifest::default()
+    };
+    let ar_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ar_c = Arc::clone(&ar_calls);
+    let backend: Arc<dyn IInferenceBackend> = Arc::new(MockBackend {
+        name: "Mock",
+        is_ov: false,
+        devices: vec![dev_cpu()],
+        loader: Box::new(move |model_path, device, _| {
+            let file = model_path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            let d = device.clone();
+            if file == "det.onnx" {
+                return Ok(Box::new(FnSession {
+                    device: d,
+                    inputs: vec![spec("x", TensorType::Float32, &[1, 3, -1, -1])],
+                    outputs: vec![spec("out", TensorType::Float32, &[1, 1, -1, -1])],
+                    handler: Box::new(|inputs| {
+                        let h = inputs[0].shape[2] as i32;
+                        let w = inputs[0].shape[3] as i32;
+                        let mut prob = vec![0.0f32; (w * h) as usize];
+                        for bx in 0..4 {
+                            let x0 = 4 + bx * 50;
+                            paint_box(&mut prob, w, x0, 4, x0 + 40, (h - 4).max(8), 0.9);
+                        }
+                        let mut map = HashMap::new();
+                        map.insert("out".into(), HostTensor::f("out", prob, &[1, 1, h as i64, w as i64]));
+                        Ok(map)
+                    }),
+                }));
+            }
+            if file == "rec-ar.onnx" {
+                let ar_c = Arc::clone(&ar_c);
+                return Ok(Box::new(FnSession {
+                    device: d,
+                    inputs: vec![spec("x", TensorType::Float32, &[1, 3, 48, -1])],
+                    outputs: vec![spec("out", TensorType::Float32, &[1, -1, 5])],
+                    handler: Box::new(move |inputs| {
+                        ar_c.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                        let n = inputs[0].shape[0];
+                        let t = 8i64;
+                        let mut logits = vec![-10.0f32; (n * t * 5) as usize];
+                        for bi in 0..n {
+                            for ti in 0..t {
+                                let cls = if ti % 2 == 0 { 1 } else { 0 };
+                                logits[((bi * t + ti) * 5 + cls as i64) as usize] = 10.0;
+                            }
+                        }
+                        let mut map = HashMap::new();
+                        map.insert("out".into(), HostTensor::f("out", logits, &[n, t, 5]));
+                        Ok(map)
+                    }),
+                }));
+            }
+            Ok(Box::new(FnSession {
+                device: d,
+                inputs: vec![spec("x", TensorType::Float32, &[1, 3, 48, -1])],
+                outputs: vec![spec("out", TensorType::Float32, &[1, -1, 8])],
+                handler: Box::new(|inputs| {
+                    let n = inputs[0].shape[0];
+                    let t = 8i64;
+                    let mut logits = vec![-10.0f32; (n * t * 8) as usize];
+                    for bi in 0..n {
+                        for ti in 0..t {
+                            let cls = if ti == 0 { 1 } else { 0 };
+                            logits[((bi * t + ti) * 8 + cls as i64) as usize] = 10.0;
+                        }
+                    }
+                    let mut map = HashMap::new();
+                    map.insert("out".into(), HostTensor::f("out", logits, &[n, t, 8]));
+                    Ok(map)
+                }),
+            }))
+        }),
+    });
+    let mut ocr = PaddleOcr::new(backend, dev_cpu(), &manifest, manifest.ocr.as_ref().unwrap().rec.as_slice(), None, Some(false)).unwrap();
+    let img = RgbImage {
+        width: 240,
+        height: 48,
+        rgb: vec![200u8; 240 * 48 * 3],
+    };
+    let _ = ocr.read_with_limits(&img, Some(0), Some(0), Some(0)).unwrap();
+    assert_eq!(0, ar_calls.load(std::sync::atomic::Ordering::Acquire));
+}
