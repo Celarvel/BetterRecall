@@ -4473,8 +4473,14 @@ impl AgentHost {
         let mut ctx = self.core.settings().perf_context();
         ctx.installed_ocr = installed_ocr;
         ctx.installed_ocr_precisions = installed_ocr_precisions;
-        if self.core.settings().set_perf_context(ctx) {
-            self.on_settings_changed(self.core.settings().current());
+        if self.core.settings().set_perf_context(ctx)
+            && let Some(me) = self
+                .weak_self
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .upgrade()
+        {
+            me.on_settings_changed(self.core.settings().current());
         }
     }
 

@@ -155,6 +155,9 @@ fn worker_contract_fixtures_match_contracts_json() {
                 nsfw_grid: Some(2),
                 nsfw_detector: Some(0.4),
                 entities: Some(true),
+                retry_boxes: None,
+                max_explore: None,
+                recogniser_unload_s: None,
             }),
         ),
         (

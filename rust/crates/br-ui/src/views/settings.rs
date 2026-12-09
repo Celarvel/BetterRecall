@@ -2987,12 +2987,12 @@ impl SettingsShellView {
         let selected = PerfMode::parse(selected_mode);
         let hover_bg = t.subtle_fill_secondary;
         let active_bg = t.subtle_fill_tertiary;
-        let items = PerfMode::ALL.into_iter().map(|m| {
+        let items = PerfMode::ALL.into_iter().enumerate().map(|(ix, m)| {
             let is_sel = m == selected;
             let code = m.as_str();
             let weak = cx.entity().downgrade();
             div()
-                .id((id_prefix, code))
+                .id((id_prefix, ix))
                 .flex_1()
                 .min_w(px(88.0))
                 .relative()
@@ -3046,7 +3046,7 @@ impl SettingsShellView {
             .rounded(px(4.0))
             .border_1()
             .border_color(t.control_stroke_default)
-            .bg(t.card_background_secondary)
+            .bg(t.card_bg_default)
             .children(items)
             .into_any_element()
     }

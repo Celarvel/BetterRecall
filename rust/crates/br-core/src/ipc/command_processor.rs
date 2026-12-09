@@ -3968,12 +3968,14 @@ impl CommandProcessor {
         (merged.audio.system && !current.audio.system) || (merged.audio.mic && !current.audio.mic)
     }
 
-    fn performance_verb(&self, args: &[String]) -> Reply {
-        if args.first().map(String::as_str) != Some("estimate") || args.len() != 1 {
+    fn performance_verb(&self, args: &[&str]) -> Reply {
+        if args.first().copied() != Some("estimate") || args.len() != 1 {
             return Reply::err("Usage: performance estimate");
         }
         let since_ms = (Utc::now() - ChronoDuration::hours(24)).timestamp_millis();
-        let recent = (self.d.store)().recent_bytes(since_ms).unwrap_or_default();
+        let recent = (self.d.store)()
+            .and_then(|st| st.recent_bytes(since_ms).ok())
+            .unwrap_or_default();
         let stored = self.d.settings.current();
         let eff = self.d.settings.effective_of(&stored);
         let mut per_mode = serde_json::Map::new();
