@@ -218,21 +218,18 @@ impl AgentExitWatch {
 
         let proc_s = SendHandle::from_handle(proc_h);
         let stop_s = SendHandle::from_handle(stop_ev);
-        {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if st.disposed || st.pid != pid {
-                unsafe {
-                    let _ = CloseHandle(proc_h);
-                    let _ = CloseHandle(stop_ev);
-                }
-                return;
-            }
-            st.proc_handle = Some(proc_s);
-            st.stop_event = Some(stop_s);
-        }
-
         let weak = Arc::downgrade(self);
-        let thread = thread::Builder::new()
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.disposed || st.pid != pid {
+            unsafe {
+                let _ = CloseHandle(proc_h);
+                let _ = CloseHandle(stop_ev);
+            }
+            return;
+        }
+        st.proc_handle = Some(proc_s);
+        st.stop_event = Some(stop_s);
+        st.thread = thread::Builder::new()
             .name("br-ui-agent-watch".into())
             .spawn(move || {
                 let handles = [proc_s.as_handle(), stop_s.as_handle()];
@@ -244,11 +241,6 @@ impl AgentExitWatch {
                 }
             })
             .ok();
-
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !st.disposed && st.pid == pid {
-            st.thread = thread;
-        }
     }
 
     pub fn is_alive(&self) -> bool {
@@ -1732,10 +1724,12 @@ impl AgentApi for PipeAgent {
         on_progress: &(dyn Fn(c::ModelsProgress) + Send + Sync),
         ct: &CancelToken,
     ) -> Result<ui::ModelsList, AgentError> {
+        let source = br_core::CancelSource::linked2(&self.ct(), ct);
+        let ct = source.token();
         let run = self.new_run_client();
         let mut last_err: Option<String> = None;
         let mut final_phase: Option<String> = None;
-        let res = models_download_stream(&run, target, ct, |p| {
+        let res = models_download_stream(&run, target, &ct, |p| {
             if matches!(
                 p.phase.as_str(),
                 "done" | "cancelled" | "offline" | "failed"
@@ -1791,10 +1785,12 @@ impl AgentApi for PipeAgent {
                 .is_some_and(|v| !v.is_empty() && current.downloaded_version.as_deref() == Some(v));
 
         if !already_downloaded {
+            let source = br_core::CancelSource::linked2(&self.ct(), ct);
+            let ct = source.token();
             let run = self.new_run_client();
             let mut last_err: Option<String> = None;
             let mut final_phase: Option<String> = None;
-            let res = update_download_stream(&run, ct, |p| {
+            let res = update_download_stream(&run, &ct, |p| {
                 if matches!(
                     p.phase.as_str(),
                     "done" | "cancelled" | "offline" | "failed"
@@ -1839,6 +1835,8 @@ fn run_chat_stream_helper(
     on_event: &(dyn Fn(c::ChatEvent) + Send + Sync),
     ct: &CancelToken,
 ) -> Result<ui::ChatDetail, AgentError> {
+    let source = br_core::CancelSource::linked2(&agent.ct(), ct);
+    let ct = &source.token();
     let run = agent.new_run_client();
     let mut chat_id = fallback_chat_id.map(str::to_string);
     let mut assistant_text = String::new();
