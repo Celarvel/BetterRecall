@@ -907,17 +907,15 @@ unsafe extern "system" fn wnd_proc(
         WM_SETTINGCHANGE => {
             refresh_tray_icon(&w);
         }
-        WM_POWERBROADCAST => {
-            if wparam.0 == PBT_APMPOWERSTATUSCHANGE {
-                let cb = w
-                    .callbacks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .power_changed
-                    .clone();
-                if let Some(cb) = cb {
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb()));
-                }
+        WM_POWERBROADCAST if wparam.0 == PBT_APMPOWERSTATUSCHANGE => {
+            let cb = w
+                .callbacks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .power_changed
+                .clone();
+            if let Some(cb) = cb {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb()));
             }
         }
         _ => {}

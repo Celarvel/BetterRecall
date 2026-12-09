@@ -741,7 +741,7 @@ impl IInferenceBackend for OpenVinoBackend {
                 core: self.core.clone(),
                 compiled: compiled_ptr,
                 request: req_ptr,
-                blob: None,
+                _blob: None,
             }),
         }))
     }
@@ -800,7 +800,7 @@ impl OpenVinoBackend {
                 core: self.core.clone(),
                 compiled,
                 request: req_ptr,
-                blob: Some(mapped),
+                _blob: Some(mapped),
             }),
         }))
     }
@@ -965,7 +965,7 @@ struct OvSessionState {
     request: *mut c_void,
     compiled: *mut c_void,
     core: Arc<OvCore>,
-    blob: Option<MappedBlob>,
+    _blob: Option<MappedBlob>,
 }
 
 unsafe impl Send for OvSessionState {}
