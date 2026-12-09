@@ -1488,6 +1488,8 @@ impl CaptureWorker {
         if self.shared.retry_now.swap(false, Ordering::AcqRel) {
             self.barren.succeeded();
             self.last_retry = 0;
+            self.wgc_failed = false;
+            self.shared.wgc_failed.store(false, Ordering::Release);
         }
         if !OutputCapture::retry_due(now, self.last_retry, self.barren.next_at()) {
             return false;
