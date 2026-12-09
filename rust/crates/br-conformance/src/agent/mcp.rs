@@ -3,6 +3,7 @@
 
 //! JSON-RPC over stdio to `betterrecall-mcp.exe` (`McpProcessClient.cs`).
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -21,6 +22,8 @@ pub struct McpProcessClient {
     lines: Receiver<String>,
     stderr: Arc<Mutex<String>>,
     next_id: i64,
+    replies: VecDeque<Value>,
+    notes: VecDeque<Value>,
 }
 
 impl McpProcessClient {
@@ -61,6 +64,8 @@ impl McpProcessClient {
             lines: rx,
             stderr,
             next_id: 0,
+            replies: VecDeque::new(),
+            notes: VecDeque::new(),
         }
     }
 
@@ -105,19 +110,43 @@ impl McpProcessClient {
     }
 
     pub fn recv_reply(&mut self, timeout: Duration) -> Option<Value> {
-        let deadline = std::time::Instant::now() + timeout;
+        let deadline = Instant::now() + timeout;
         loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            match self.lines.recv_timeout(left) {
-                Ok(line) => {
-                    let v: Value = serde_json::from_str(&line)
-                        .unwrap_or_else(|e| panic!("bad JSON from betterrecall-mcp '{line}': {e}"));
-                    if v.get("id").is_some() {
-                        return Some(v);
-                    }
-                }
-                Err(e) => return self.recv_failed(e),
+            if let Some(v) = self.replies.pop_front() {
+                return Some(v);
             }
+            if !self.recv_one(deadline) {
+                return None;
+            }
+        }
+    }
+
+    pub fn wait_notification(&mut self, method: &str, timeout: Duration) -> Option<Value> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(i) = self.notes.iter().position(|n| n["method"].as_str() == Some(method)) {
+                return self.notes.remove(i);
+            }
+            if !self.recv_one(deadline) {
+                return None;
+            }
+        }
+    }
+
+    fn recv_one(&mut self, deadline: Instant) -> bool {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match self.lines.recv_timeout(left) {
+            Ok(line) => {
+                let v: Value = serde_json::from_str(&line)
+                    .unwrap_or_else(|e| panic!("bad JSON from betterrecall-mcp '{line}': {e}"));
+                if v.get("id").is_some() {
+                    self.replies.push_back(v);
+                } else {
+                    self.notes.push_back(v);
+                }
+                true
+            }
+            Err(e) => self.recv_failed(e).is_some(),
         }
     }
 

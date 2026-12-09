@@ -9,6 +9,7 @@ use br_conformance::agent::{McpProcessClient, TempDir, process::NamedMutex};
 use br_conformance::agent_harness;
 use br_contracts::mcp_tools::MCP_TOOLS;
 use br_contracts::{AgentStatus, InstallLayout, PipeNames, SearchResponse};
+use br_core::CommandProcessor;
 use serde_json::{Value, json};
 
 fn tool_names(tools_resp: &Value) -> Vec<String> {
@@ -136,4 +137,106 @@ fn mcp_relay_restarts_server_after_setup_mutex_and_answers_pending_request() {
         assert!(!st.locked);
         assert_eq!(st.store.rows, 0);
     }
+}
+
+#[test]
+fn mcp_sends_list_changed_when_a_tool_is_switched_off() {
+    let Some(h) = agent_harness!(|s| s.mcp.enabled = true) else { return };
+    h.start_and_connect_ui("ui", None);
+    h.setup_passphrase_and_wait_store("ui", None);
+
+    let mut mcp = h.start_mcp();
+    let init = mcp.initialize("2025-11-25");
+    assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"].as_bool(), Some(true), "{init}");
+    let before = tool_names(&mcp.request("tools/list", None));
+    assert_default_tools(&before);
+    assert!(before.iter().any(|n| n == "get_capture"), "{before:?}");
+
+    assert!(
+        mcp.wait_notification("notifications/tools/list_changed", Duration::from_secs(6))
+            .is_none(),
+        "list_changed sent while no tool changed"
+    );
+
+    let r = h.ui().request("ui", r#"settings set {"mcp":{"tools":{"get_capture":false}}}"#);
+    assert!(r.ok, "{:?}", r.error);
+
+    let note = mcp
+        .wait_notification("notifications/tools/list_changed", Duration::from_secs(20))
+        .expect("list_changed after mcp.tools changed");
+    assert_eq!(note["jsonrpc"].as_str(), Some("2.0"));
+    assert!(note.get("id").is_none(), "{note}");
+
+    let after = tool_names(&mcp.request("tools/list", None));
+    assert!(!after.iter().any(|n| n == "get_capture"), "{after:?}");
+    assert!(after.iter().any(|n| n == "search_history"), "{after:?}");
+    let off = call_tool(&mut mcp, "get_capture", json!({"id": "1"}));
+    assert_eq!(off["result"]["isError"].as_bool(), Some(true), "{off}");
+    assert_eq!(first_text(&off["result"]), "This tool is turned off in BetterRecall.");
+}
+
+fn cursor(offset: u32, to: &str, degraded: Option<&str>, q: &str) -> String {
+    let hash = CommandProcessor::sha256_hex(&format!("{{\"q\":{},\"to\":{}}}", json!(q), json!(to)));
+    let mut data = json!({"o": offset, "t": to, "h": &hash[..32]});
+    if let Some(d) = degraded {
+        data["d"] = json!(d);
+    }
+    data.to_string().bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn mcp_search_cursor_is_checked_against_the_query_and_anchor() {
+    let Some(h) = agent_harness!(|s| s.mcp.enabled = true) else { return };
+    h.start_and_connect_ui("ui", None);
+    h.setup_passphrase_and_wait_store("ui", None);
+    h.wait_for_worker_warm("ui", Duration::from_secs(15));
+
+    let mut mcp = h.start_mcp();
+    mcp.initialize("2025-11-25");
+    let to = "2026-12-01T00:00:00Z";
+
+    let first = call_tool(&mut mcp, "search_history", json!({"q": "quarterly", "limit": 2, "to": to}));
+    let result = &first["result"];
+    assert_eq!(result["isError"].as_bool(), Some(false), "{first}");
+    let page: Value = serde_json::from_str(first_text(result)).expect("search JSON");
+    assert_eq!(page["count"].as_i64(), Some(0), "{page}");
+    assert!(page.get("nextCursor").is_none(), "{page}");
+    let degraded = page["degraded"].as_str().map(str::to_string);
+
+    let good = cursor(2, to, degraded.as_deref(), "quarterly");
+    let next = call_tool(&mut mcp, "search_history", json!({"q": "quarterly", "limit": 2, "cursor": good}));
+    let result = &next["result"];
+    assert_eq!(result["isError"].as_bool(), Some(false), "{next}");
+    let page2: Value = serde_json::from_str(first_text(result)).expect("page 2 JSON");
+    assert_eq!(page2["count"].as_i64(), Some(0), "{page2}");
+    assert!(page2.get("nextCursor").is_none(), "{page2}");
+
+    let same_to = call_tool(&mut mcp, "search_history", json!({"q": "quarterly", "to": to, "cursor": good}));
+    assert_eq!(same_to["result"]["isError"].as_bool(), Some(false), "{same_to}");
+
+    let invalid = |v: &Value| {
+        let result = &v["result"];
+        assert_eq!(result["isError"].as_bool(), Some(true), "{v}");
+        assert_eq!(first_text(result), "Invalid cursor.");
+    };
+    invalid(&call_tool(&mut mcp, "search_history", json!({"q": "budget", "cursor": good})));
+    invalid(&call_tool(
+        &mut mcp,
+        "search_history",
+        json!({"q": "quarterly", "to": "2026-11-30T00:00:00Z", "cursor": good}),
+    ));
+    invalid(&call_tool(&mut mcp, "search_history", json!({"q": "quarterly", "cursor": "zz"})));
+    invalid(&call_tool(&mut mcp, "search_history", json!({"q": "quarterly", "cursor": 5})));
+    let other_hash = cursor(2, to, degraded.as_deref(), "budget");
+    invalid(&call_tool(&mut mcp, "search_history", json!({"q": "quarterly", "cursor": other_hash})));
+
+    let wrong_degraded = if degraded.is_some() { None } else { Some("text-only") };
+    let changed = call_tool(
+        &mut mcp,
+        "search_history",
+        json!({"q": "quarterly", "cursor": cursor(2, to, wrong_degraded, "quarterly")}),
+    );
+    let result = &changed["result"];
+    assert_eq!(result["isError"].as_bool(), Some(true), "{changed}");
+    assert_eq!(first_text(result), "Search results changed; search again without cursor.");
 }
