@@ -182,6 +182,7 @@ impl WasapiCapture {
         while !g.ready {
             let rem = deadline.saturating_duration_since(std::time::Instant::now());
             if rem.is_zero() {
+                // LOCK: drop `ready` before `cap.stop()` because the capture thread acquires `ready` in `signal_ready()`.
                 drop(g);
                 cap.stop();
                 return Err("Audio start timed out.".to_string());
@@ -193,6 +194,7 @@ impl WasapiCapture {
             g = next;
         }
         if let Some(err) = g.error.clone() {
+            // LOCK: drop `ready` before `cap.stop()` so joining the capture thread cannot deadlock on `ready`.
             drop(g);
             cap.stop();
             return Err(err);
@@ -263,6 +265,7 @@ fn signal_ready(shared: &WasapiShared, err: Option<String>) {
 }
 
 fn run_wasapi(shared: Arc<WasapiShared>) {
+    // SAFETY: GetCurrentThread() returns the valid pseudo-handle for this thread.
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
@@ -275,6 +278,7 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
         return;
     }
 
+    // SAFETY: COM is initialized as MTA on this dedicated WASAPI capture thread.
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
 
     let start_res = (|| -> Result<(IAudioClient, IAudioCaptureClient, PcmFormat), String> {
@@ -289,6 +293,7 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
         if shared.source == "loopback" {
             flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
         }
+        // SAFETY: `client` is a live IAudioClient on this MTA thread and `fmt` is a valid stack WAVEFORMATEX.
         unsafe {
             client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
@@ -307,8 +312,10 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
             is_float: fmt.wFormatTag == WAVE_FORMAT_IEEE_FLOAT,
             bits_per_sample: fmt.wBitsPerSample as i32,
         };
+        // SAFETY: `client` is initialized and live on this MTA thread.
         let capture: IAudioCaptureClient = unsafe { client.GetService() }
             .map_err(|e| format!("GetService failed ({e})"))?;
+        // SAFETY: `client` is initialized and ready to start streaming.
         unsafe { client.Start() }.map_err(|e| format!("Start failed ({e})"))?;
         Ok((client, capture, pcm_fmt))
     })();
@@ -323,6 +330,7 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
             signal_ready(&shared, Some(e));
             shared.ended.store(true, Ordering::Release);
             if com_ok {
+                // SAFETY: paired with CoInitializeEx on this thread; no COM objects survive this error path.
                 unsafe { CoUninitialize() };
             }
             return;
@@ -341,6 +349,7 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
     while !shared.stop.load(Ordering::Acquire) {
         timer.sleep(400_000);
         while !shared.stop.load(Ordering::Acquire) {
+            // SAFETY: `capture` is a live IAudioCaptureClient owned by this MTA thread.
             let pending = match unsafe { capture.GetNextPacketSize() } {
                 Ok(n) => n,
                 Err(e) => {
@@ -362,6 +371,7 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
             let mut bflags = 0u32;
             let mut dev_pos = 0u64;
             let mut qpc_pos = 0u64;
+            // SAFETY: `capture` is live and all out-pointers reference valid stack variables.
             if let Err(e) = unsafe {
                 capture.GetBuffer(
                     &mut data,
@@ -389,6 +399,7 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
             shared.packets.fetch_add(1, Ordering::Relaxed);
             let byte_len = (frames as usize) * block;
             let slice = if !data.is_null() && byte_len > 0 {
+                // SAFETY: GetBuffer succeeded and keeps `data` readable for `frames * block` bytes until ReleaseBuffer.
                 unsafe { std::slice::from_raw_parts(data, byte_len) }
             } else {
                 &[]
@@ -397,15 +408,18 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 (shared.handler)(slice, frames as usize, t, silent);
             }));
+            // SAFETY: releases the packet acquired by GetBuffer with the exact frame count it returned; `slice` is no longer used.
             let _ = unsafe { capture.ReleaseBuffer(frames) };
         }
     }
 
     shared.ended.store(true, Ordering::Release);
+    // SAFETY: `client` is still live on this MTA thread.
     let _ = unsafe { client.Stop() };
     drop(capture);
     drop(client);
     if com_ok {
+        // SAFETY: paired with CoInitializeEx on this thread after `capture` and `client` are dropped.
         unsafe { CoUninitialize() };
     }
 }
@@ -426,11 +440,14 @@ pub fn map_endpoint_error(hr: HRESULT) -> String {
 }
 
 fn activate_default_mic() -> Result<IAudioClient, String> {
+    // SAFETY: COM is initialized as MTA on this thread; MMDeviceEnumerator is a standard in-proc CLSID.
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
             .map_err(|e| format!("CoCreateInstance MMDeviceEnumerator: {e}"))?;
+    // SAFETY: `enumerator` is a valid IMMDeviceEnumerator on this MTA thread.
     let device = unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) }
         .map_err(|e| map_endpoint_error(e.code()))?;
+    // SAFETY: `device` is a valid IMMDevice activating IAudioClient on this MTA thread.
     unsafe { device.Activate::<IAudioClient>(CLSCTX_ALL, None) }
         .map_err(|e| format!("IMMDevice.Activate: {e}"))
 }
@@ -446,6 +463,8 @@ fn activate_process_loopback() -> Result<IAudioClient, String> {
         },
     };
     let mut pv = std::mem::ManuallyDrop::new(PROPVARIANT::default());
+    // SAFETY: `pv` is a 24-byte 64-bit PROPVARIANT wrapped in ManuallyDrop (so PropVariantClear is never called on `&mut params`);
+    //  offsets 0, 8, and 16 match vt, blob.cbSize, and blob.pBlobData, and `params` stays live until after activation completes.
     unsafe {
         let raw = (&raw mut *pv).cast::<u8>();
         std::ptr::write_unaligned(raw.cast::<u16>(), VT_BLOB.0);
@@ -460,10 +479,12 @@ fn activate_process_loopback() -> Result<IAudioClient, String> {
     }
 
     let handler_raw = completion_handler::create()?;
+    // SAFETY: `handler_raw` is a freshly heap-allocated COM object with ref_count = 1 and a valid IActivateAudioInterfaceCompletionHandler vtable.
     let handler_iface: IActivateAudioInterfaceCompletionHandler =
         unsafe { IActivateAudioInterfaceCompletionHandler::from_raw(handler_raw.cast()) };
     let path_w = to_wide_z("VAD\\Process_Loopback");
 
+    // SAFETY: `path_w` is NUL-terminated UTF-16, `pv` points to a valid VT_BLOB referencing live `params`, and `handler_iface` is a valid COM object.
     let op = unsafe {
         ActivateAudioInterfaceAsync(
             PCWSTR(path_w.as_ptr()),
@@ -479,6 +500,7 @@ fn activate_process_loopback() -> Result<IAudioClient, String> {
     }
     let mut activate_hr = S_OK;
     let mut unk: Option<IUnknown> = None;
+    // SAFETY: `op` completed activation and `activate_hr`/`unk` are valid out-pointers.
     unsafe { op.GetActivateResult(&mut activate_hr, &mut unk) }
         .map_err(|e| format!("GetActivateResult: {e}"))?;
     activate_hr
@@ -519,6 +541,7 @@ mod completion_handler {
     };
 
     pub fn create() -> Result<*mut Obj, String> {
+        // SAFETY: CreateEventW with default security and unnamed manual-reset event has no pointer preconditions.
         let ev = unsafe { CreateEventW(None, true, false, None) }
             .map_err(|e| format!("CreateEventW: {e}"))?;
         let obj = Box::new(Obj {
@@ -530,7 +553,9 @@ mod completion_handler {
     }
 
     pub fn wait(obj: *mut Obj, ms: u32) -> bool {
+        // SAFETY: caller holds `handler_iface` owning a reference to `obj`, so `obj` and its `event` handle remain alive.
         let ev = unsafe { (*obj).event };
+        // SAFETY: `ev` is an open Win32 event handle kept alive by `handler_iface` for the duration of this wait.
         unsafe { WaitForSingleObject(ev, ms) == WAIT_OBJECT_0 }
     }
 
@@ -539,14 +564,17 @@ mod completion_handler {
         iid: *const GUID,
         ppv: *mut *mut c_void,
     ) -> HRESULT {
+        // SAFETY: COM passes a valid readable `iid` pointer to QueryInterface.
         let g = unsafe { *iid };
         if g == IID_IUNKNOWN || g == IID_HANDLER || g == IID_IAGILE_OBJECT {
+            // SAFETY: COM passes a live `self_ptr` and valid writable `ppv`; incrementing `ref_count` accounts for the returned interface.
             unsafe {
                 (*self_ptr).ref_count.fetch_add(1, Ordering::Relaxed);
                 *ppv = self_ptr.cast();
             }
             S_OK
         } else {
+            // SAFETY: COM requires QueryInterface to null out `*ppv` on E_NOINTERFACE and passes a valid writable `ppv`.
             unsafe {
                 *ppv = std::ptr::null_mut();
             }
@@ -555,14 +583,18 @@ mod completion_handler {
     }
 
     unsafe extern "system" fn add_ref(self_ptr: *mut Obj) -> u32 {
+        // SAFETY: COM passes a live `self_ptr` allocated by `create()`.
         unsafe { (*self_ptr).ref_count.fetch_add(1, Ordering::Relaxed) + 1 }
     }
 
     unsafe extern "system" fn release(self_ptr: *mut Obj) -> u32 {
+        // SAFETY: COM passes a live `self_ptr`; AcqRel synchronizes all prior accesses before freeing at ref_count 0.
         let prev = unsafe { (*self_ptr).ref_count.fetch_sub(1, Ordering::AcqRel) };
         let next = prev.saturating_sub(1);
         if next == 0 {
+            // SAFETY: `self_ptr` came from `Box::into_raw` in `create()` and the last COM reference was just released.
             let obj = unsafe { Box::from_raw(self_ptr) };
+            // SAFETY: `obj.event` is an owned event handle and no further callers can wait on or signal `obj`.
             unsafe {
                 let _ = CloseHandle(obj.event);
             }
@@ -571,6 +603,7 @@ mod completion_handler {
     }
 
     unsafe extern "system" fn activate_completed(self_ptr: *mut Obj, _op: *mut c_void) -> HRESULT {
+        // SAFETY: COM holds a live reference to `self_ptr`, keeping `(*self_ptr).event` valid for SetEvent.
         unsafe {
             let _ = SetEvent((*self_ptr).event);
         }

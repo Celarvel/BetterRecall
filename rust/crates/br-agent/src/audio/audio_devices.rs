@@ -71,6 +71,7 @@ fn ensure_thread() {
 }
 
 fn poll_loop() {
+    // SAFETY: COM is initialized as MTA on this thread for MMDeviceEnumerator.
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let mut enumerator: Option<IMMDeviceEnumerator> = None;
     loop {
@@ -86,12 +87,14 @@ fn poll_loop() {
     }
     drop(enumerator);
     if com_ok {
+        // SAFETY: paired with the successful CoInitializeEx call on this thread after all COM objects are dropped.
         unsafe { CoUninitialize() };
     }
 }
 
 fn poll_once(enumerator: &mut Option<IMMDeviceEnumerator>) -> i64 {
     if enumerator.is_none() {
+        // SAFETY: COM is initialized as MTA on this thread; MMDeviceEnumerator is a standard in-proc CLSID.
         let created: windows::core::Result<IMMDeviceEnumerator> =
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) };
         *enumerator = created.ok();
@@ -99,7 +102,9 @@ fn poll_once(enumerator: &mut Option<IMMDeviceEnumerator>) -> i64 {
     let Some(en) = enumerator.as_ref() else {
         return UNAVAILABLE;
     };
+    // SAFETY: `en` is a live IMMDeviceEnumerator owned by this MTA thread.
     match unsafe { en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }
+        // SAFETY: `c` is a valid IMMDeviceCollection returned by EnumAudioEndpoints on this MTA thread.
         .and_then(|c| unsafe { c.GetCount() })
     {
         Ok(n) => i64::from(n),

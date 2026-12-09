@@ -36,6 +36,7 @@ struct AacInner {
     disposed: bool,
 }
 
+// SAFETY: `AacInner` is only accessed through `AacEncoder`'s Mutex and the in-proc software AAC MFT is free-threaded.
 unsafe impl Send for AacInner {}
 
 pub struct AacEncoder {
@@ -51,12 +52,15 @@ impl AacEncoder {
 
     pub fn new(ring: Arc<PacketRing>) -> Result<Self, String> {
         MediaFoundationRuntime::ensure_started()?;
+        // SAFETY: Media Foundation is started and AACMFTEncoder is a standard in-proc software MFT CLSID.
         let mft: IMFTransform =
             unsafe { CoCreateInstance(&AACMFTEncoder, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| format!("CoCreateInstance AAC MFT: {e}"))?;
 
+        // SAFETY: Media Foundation runtime is initialized via `ensure_started()`.
         let in_type: IMFMediaType =
             unsafe { MFCreateMediaType() }.map_err(|e| format!("MFCreateMediaType in: {e}"))?;
+        // SAFETY: `in_type` is a valid IMFMediaType just created by MFCreateMediaType.
         unsafe {
             in_type
                 .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
@@ -84,8 +88,10 @@ impl AacEncoder {
                 .map_err(|e| e.to_string())?;
         }
 
+        // SAFETY: Media Foundation runtime is initialized via `ensure_started()`.
         let out_type: IMFMediaType =
             unsafe { MFCreateMediaType() }.map_err(|e| format!("MFCreateMediaType out: {e}"))?;
+        // SAFETY: `out_type` is a valid IMFMediaType just created by MFCreateMediaType.
         unsafe {
             out_type
                 .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
@@ -113,15 +119,18 @@ impl AacEncoder {
                 .map_err(|e| e.to_string())?;
         }
 
+        // SAFETY: `mft`, `in_type`, and `out_type` are valid COM objects configured for stream 0.
         unsafe {
             mft.SetInputType(0, &in_type, 0)
                 .map_err(|e| format!("AAC SetInputType: {e}"))?;
             mft.SetOutputType(0, &out_type, 0)
                 .map_err(|e| format!("AAC SetOutputType: {e}"))?;
         }
+        // SAFETY: `mft` is a live IMFTransform with input and output types set on stream 0.
         let info = unsafe { mft.GetOutputStreamInfo(0) }
             .map_err(|e| format!("AAC GetOutputStreamInfo: {e}"))?;
         let out_size = info.cbSize.max(8192);
+        // SAFETY: `mft` is a live, configured IMFTransform owned by this encoder.
         unsafe {
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
                 .map_err(|e| e.to_string())?;
@@ -204,6 +213,7 @@ impl AacEncoder {
             return;
         }
         g.disposed = true;
+        // SAFETY: `g.mft` is a live IMFTransform and access is serialized by `self.inner`.
         let _ = unsafe { g.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0) };
     }
 }
@@ -228,35 +238,45 @@ fn end_run(g: &mut AacInner) {
     if !g.timeline.in_run() {
         return;
     }
+    // SAFETY: `g.mft` is a live IMFTransform accessed exclusively under `AacEncoder::inner`.
     let _ = unsafe { g.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) };
     drain(g);
+    // SAFETY: `g.mft` is a live IMFTransform accessed exclusively under `AacEncoder::inner`.
     let _ = unsafe { g.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0) };
 }
 
 fn feed(g: &mut AacInner, pcm: &[u8]) {
     let frames = (pcm.len() / 4) as i64;
+    // SAFETY: Media Foundation is started and `pcm.len()` fits in u32 for audio chunks.
     let Ok(buffer) = (unsafe { MFCreateMemoryBuffer(pcm.len() as u32) }) else {
         return;
     };
     let mut ptr: *mut u8 = std::ptr::null_mut();
+    // SAFETY: `buffer` is a valid IMFMediaBuffer and `ptr` is a valid out-pointer.
     if unsafe { buffer.Lock(&mut ptr, None, None) }.is_err() || ptr.is_null() {
         return;
     }
+    // SAFETY: `buffer` was allocated for `pcm.len()` bytes, `ptr` is non-null and disjoint from `pcm`, and Unlock matches Lock.
     unsafe {
         std::ptr::copy_nonoverlapping(pcm.as_ptr(), ptr, pcm.len());
         let _ = buffer.Unlock();
         let _ = buffer.SetCurrentLength(pcm.len() as u32);
     }
+    // SAFETY: Media Foundation is started.
     let Ok(sample) = (unsafe { MFCreateSample() }) else {
         return;
     };
     let dur = frames * 10_000_000 / AacEncoder::SAMPLE_RATE as i64;
+    // SAFETY: `sample` and `buffer` are valid Media Foundation COM objects owned by this call.
     if unsafe { sample.AddBuffer(&buffer) }.is_err()
+        // SAFETY: `sample` is a valid IMFSample owned by this call.
         || unsafe { sample.SetSampleTime(g.in_pts) }.is_err()
+        // SAFETY: `sample` is a valid IMFSample owned by this call.
         || unsafe { sample.SetSampleDuration(dur) }.is_err()
     {
         return;
     }
+    // SAFETY: `g.mft` and `sample` are valid COM objects and access is serialized by `AacEncoder::inner`.
     if unsafe { g.mft.ProcessInput(0, &sample, 0) }.is_ok() {
         g.in_pts += dur;
         g.frames_in += frames;
@@ -266,12 +286,15 @@ fn feed(g: &mut AacInner, pcm: &[u8]) {
 
 fn drain(g: &mut AacInner) {
     loop {
+        // SAFETY: Media Foundation is started and `g.out_size` is at least the MFT's required output size.
         let Ok(out_buf) = (unsafe { MFCreateMemoryBuffer(g.out_size) }) else {
             return;
         };
+        // SAFETY: Media Foundation is started.
         let Ok(out_sample) = (unsafe { MFCreateSample() }) else {
             return;
         };
+        // SAFETY: `out_sample` and `out_buf` are valid COM objects owned by this loop iteration.
         if unsafe { out_sample.AddBuffer(&out_buf) }.is_err() {
             return;
         }
@@ -282,8 +305,11 @@ fn drain(g: &mut AacInner) {
             pEvents: std::mem::ManuallyDrop::new(None),
         }];
         let mut status = 0u32;
+        // SAFETY: `g.mft` is live under the mutex and `odb` holds a valid stream-0 output buffer descriptor.
         let res = unsafe { g.mft.ProcessOutput(0, &mut odb, &mut status) };
+        // SAFETY: `odb[0].pSample` is initialized and taken once here to release the COM reference.
         let _sample = unsafe { std::mem::ManuallyDrop::take(&mut odb[0].pSample) };
+        // SAFETY: `odb[0].pEvents` is initialized and taken once here to release any COM collection returned by the MFT.
         let _events = unsafe { std::mem::ManuallyDrop::take(&mut odb[0].pEvents) };
         if let Err(e) = res {
             if e.code() != MF_E_TRANSFORM_NEED_MORE_INPUT {
@@ -296,12 +322,16 @@ fn drain(g: &mut AacInner) {
         g.out_frames += 1;
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut cur_len = 0u32;
+        // SAFETY: `out_buf` is a valid IMFMediaBuffer and `ptr`/`cur_len` are valid out-pointers.
         if unsafe { out_buf.Lock(&mut ptr, None, Some(&mut cur_len)) }.is_ok() {
             if !ptr.is_null() && cur_len > 0 {
+                // SAFETY: `out_buf` is locked and valid for `cur_len` mutable bytes until `Unlock()`.
                 let slice = unsafe { std::slice::from_raw_parts_mut(ptr, cur_len as usize) };
                 g.ring.write(slice, t, true, 0);
+                // PRIVACY: zeroize the MFT output buffer before unlocking so encoded audio does not linger in pooled memory.
                 slice.zeroize();
             }
+            // SAFETY: matches the preceding successful `out_buf.Lock()` call.
             let _ = unsafe { out_buf.Unlock() };
         }
     }

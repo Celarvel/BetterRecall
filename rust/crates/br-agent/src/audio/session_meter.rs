@@ -148,6 +148,7 @@ pub fn host_label(pid: u32, own_stem: &str, procs: &HashMap<u32, (u32, String)>)
 
 fn process_snapshot() -> HashMap<u32, (u32, String)> {
     let mut map = HashMap::new();
+    // SAFETY: TH32CS_SNAPPROCESS takes a valid process-list snapshot with pid 0 ignored.
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return map;
     };
@@ -155,6 +156,7 @@ fn process_snapshot() -> HashMap<u32, (u32, String)> {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
+    // SAFETY: `snap` is an owned snapshot handle and `entry.dwSize` is initialized to `size_of::<PROCESSENTRY32W>()`.
     if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
         loop {
             let len = entry
@@ -164,11 +166,13 @@ fn process_snapshot() -> HashMap<u32, (u32, String)> {
                 .unwrap_or(entry.szExeFile.len());
             let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
             map.insert(entry.th32ProcessID, (entry.th32ParentProcessID, exe));
+            // SAFETY: `snap` is live and `entry` was initialized by Process32FirstW/Process32NextW.
             if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
                 break;
             }
         }
     }
+    // SAFETY: `snap` is an owned Win32 handle not closed elsewhere.
     unsafe {
         let _ = CloseHandle(snap);
     }
@@ -259,6 +263,7 @@ impl SessionMeter {
             .clear();
     }
 
+    // LOCK: take the JoinHandle and release `self.thread` before joining so stop() cannot deadlock with thread cleanup.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
         let h = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -284,7 +289,9 @@ struct Session {
 }
 
 fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_exe: DeniedExe) {
+    // SAFETY: COM is initialized as MTA on this dedicated polling thread.
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    // SAFETY: COM is initialized as MTA on this thread; MMDeviceEnumerator is a standard in-proc CLSID.
     let enumerator: windows::core::Result<IMMDeviceEnumerator> =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) };
     let Ok(enumerator) = enumerator else {
@@ -293,6 +300,7 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_exe: Denie
             me.working.store(false, Ordering::Release);
         }
         if com_ok {
+            // SAFETY: paired with the successful CoInitializeEx on this thread; no COM objects are live.
             unsafe { CoUninitialize() };
         }
         return;
@@ -320,6 +328,7 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_exe: Denie
         }
         let mut loudest: Option<(f32, Arc<str>)> = None;
         let mut denied: Option<Arc<str>> = None;
+        // SAFETY: `s.meter` is a live IAudioMeterInformation created on this MTA thread.
         sessions.retain(|s| match unsafe { s.meter.GetPeakValue() } {
             Ok(p) => {
                 if p >= PEAK_FLOOR && loudest.as_ref().is_none_or(|(b, _)| p > *b) {
@@ -348,20 +357,25 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_exe: Denie
     drop(managers);
     drop(enumerator);
     if com_ok {
+        // SAFETY: paired with CoInitializeEx on this thread after sessions, managers, and enumerator are dropped.
         unsafe { CoUninitialize() };
     }
 }
 
 fn device_managers(en: &IMMDeviceEnumerator) -> Vec<IAudioSessionManager2> {
     let mut out = Vec::new();
+    // SAFETY: `en` is a live IMMDeviceEnumerator owned by this MTA thread.
     let Ok(devices) = (unsafe { en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }) else {
         return out;
     };
+    // SAFETY: `devices` is a valid IMMDeviceCollection returned by EnumAudioEndpoints.
     let n = unsafe { devices.GetCount() }.unwrap_or(0);
     for i in 0..n {
+        // SAFETY: `i < n` is within `devices`'s reported count.
         let Ok(dev) = (unsafe { devices.Item(i) }) else {
             continue;
         };
+        // SAFETY: `dev` is a live IMMDevice and CLSCTX_ALL activates IAudioSessionManager2 on this MTA thread.
         if let Ok(m) = unsafe { dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) } {
             out.push(m);
         }
@@ -379,23 +393,29 @@ fn active_sessions(
     let mut procs: Option<HashMap<u32, (u32, String)>> = None;
     let mut seen: Vec<u32> = Vec::new();
     for m in managers {
+        // SAFETY: `m` is a live IAudioSessionManager2 on this MTA thread.
         let Ok(list) = (unsafe { m.GetSessionEnumerator() }) else {
             continue;
         };
+        // SAFETY: `list` is a valid IAudioSessionEnumerator returned by GetSessionEnumerator.
         let n = unsafe { list.GetCount() }.unwrap_or(0);
         for i in 0..n {
+            // SAFETY: `i < n` is within `list`'s reported count.
             let Ok(ctl) = (unsafe { list.GetSession(i) }) else {
                 continue;
             };
             let Ok(ctl2) = ctl.cast::<IAudioSessionControl2>() else {
                 continue;
             };
+            // SAFETY: `ctl2` is a live IAudioSessionControl2 obtained via QueryInterface on this MTA thread.
             if unsafe { ctl2.IsSystemSoundsSession() } == S_OK {
                 continue;
             }
+            // SAFETY: `ctl2` is a live IAudioSessionControl2 on this MTA thread.
             if unsafe { ctl2.GetState() }.ok() != Some(AudioSessionStateActive) {
                 continue;
             }
+            // SAFETY: `ctl2` is a live IAudioSessionControl2 on this MTA thread.
             let pid = unsafe { ctl2.GetProcessId() }.unwrap_or(0);
             if pid == 0 || own_pids(pid) {
                 continue;
@@ -416,6 +436,7 @@ fn active_sessions(
             if label.is_empty() {
                 continue;
             }
+            // PRIVACY: flag denied audio sessions by both exe path and resolved WebView2 host so background denied apps are excluded from transcripts.
             let denied = denied_exe(&path) || denied_exe(&format!("{label}.exe"));
             out.push(Session {
                 meter,

@@ -65,13 +65,16 @@ impl KeyframeEncoder {
             } else {
                 normal
             };
+            // SAFETY: caller upholds `bgra` is valid for `height * stride` readable BGRA bytes.
             let bytes = unsafe { encode_at(bgra, width, height, stride, format, quality, speed) }?;
             return Ok((bytes, format, width, height));
         }
 
         let w = (((width as f64 * Self::REDUCED_SCALE) as i32) & !1).max(2);
         let h = (((height as f64 * Self::REDUCED_SCALE) as i32) & !1).max(2);
+        // SAFETY: caller upholds `bgra` is valid for `height * stride` readable BGRA bytes.
         let mut small = unsafe { Skia::scale_bgra(bgra, width, height, stride, w, h, false) }?;
+        // SAFETY: `small` was allocated by `Skia::scale_bgra` with `w * h * 4` tightly packed BGRA bytes.
         let res = unsafe {
             encode_at(
                 small.as_ptr(),
@@ -83,6 +86,7 @@ impl KeyframeEncoder {
                 reduced,
             )
         };
+        // PRIVACY: zeroize the scaled screen pixel buffer before returning.
         small.zeroize();
         res.map(|bytes| (bytes, format, w, h))
     }
@@ -107,6 +111,7 @@ unsafe fn encode_at(
     speed: i32,
 ) -> Result<Vec<u8>, String> {
     if format == "avif" {
+        // SAFETY: caller upholds `bgra` is valid for `h * stride` readable BGRA bytes.
         unsafe {
             Avif::encode(
                 bgra,
@@ -122,6 +127,7 @@ unsafe fn encode_at(
             )
         }
     } else {
+        // SAFETY: caller upholds `bgra` is valid for `h * stride` readable BGRA bytes.
         unsafe { ImageCodec::encode_bgra(bgra, w, h, stride, format, quality) }
     }
 }

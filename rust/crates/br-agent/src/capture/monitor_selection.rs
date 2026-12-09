@@ -131,6 +131,7 @@ fn device_interface_path(adapter_device: &str) -> Option<String> {
         cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
         ..Default::default()
     };
+    // SAFETY: `wide` is NUL-terminated UTF-16 and `dd.cb` is initialized to `size_of::<DISPLAY_DEVICEW>()`.
     let ok = unsafe {
         EnumDisplayDevicesW(
             PCWSTR(wide.as_ptr()),

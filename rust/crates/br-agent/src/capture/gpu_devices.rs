@@ -118,7 +118,9 @@ pub struct GpuDevice {
     disposed: AtomicBool,
 }
 
+// SAFETY: D3D11 device/context interfaces are created with `SetMultithreadProtected(true)` and shared access is serialized by `gate`.
 unsafe impl Send for GpuDevice {}
+// SAFETY: `ID3D11Device` is free-threaded and immediate context/video context access is protected by `SetMultithreadProtected(true)` and `gate`.
 unsafe impl Sync for GpuDevice {}
 
 impl GpuDevice {
@@ -154,12 +156,15 @@ impl GpuDevices {
 
     pub fn adapters() -> Vec<AdapterInfo> {
         let mut list = Vec::new();
+        // SAFETY: CreateDXGIFactory1 has no pointer preconditions and returns a fresh DXGI factory.
         let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
             return list;
         };
         let mut i = 0u32;
+        // SAFETY: `factory` is a live IDXGIFactory1.
         while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
             i += 1;
+            // SAFETY: `adapter` is a live IDXGIAdapter1 returned by EnumAdapters1.
             if let Ok(d) = unsafe { adapter.GetDesc1() } {
                 let vram = (d.DedicatedVideoMemory / 1_048_576) as i64;
                 let software = (d.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0;
@@ -179,13 +184,16 @@ impl GpuDevices {
 
     pub fn outputs() -> Vec<OutputInfo> {
         let mut list = Vec::new();
+        // SAFETY: CreateDXGIFactory1 has no pointer preconditions and returns a fresh DXGI factory.
         let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
             return list;
         };
         let mut index = 0i32;
         let mut a = 0u32;
+        // SAFETY: `factory` is a live IDXGIFactory1.
         while let Ok(adapter) = unsafe { factory.EnumAdapters1(a) } {
             a += 1;
+            // SAFETY: `adapter` is a live IDXGIAdapter1 returned by EnumAdapters1.
             let Ok(ad) = (unsafe { adapter.GetDesc1() }) else {
                 continue;
             };
@@ -195,8 +203,10 @@ impl GpuDevices {
             let adapter_name = wide_z_to_string(&ad.Description);
             let luid = Self::luid_to_i64(ad.AdapterLuid);
             let mut o = 0u32;
+            // SAFETY: `adapter` is a live IDXGIAdapter1.
             while let Ok(output) = unsafe { adapter.EnumOutputs(o) } {
                 o += 1;
+                // SAFETY: `output` is a live IDXGIOutput returned by EnumOutputs.
                 let Ok(od) = (unsafe { output.GetDesc() }) else {
                     continue;
                 };
@@ -228,6 +238,7 @@ impl GpuDevices {
     pub fn adapter_candidates(
         output: &OutputInfo,
     ) -> Vec<(AdapterCandidate, Option<IDXGIOutput>)> {
+        // SAFETY: CreateDXGIFactory1 has no pointer preconditions and returns a fresh DXGI factory.
         let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
             return Vec::new();
         };
@@ -235,6 +246,7 @@ impl GpuDevices {
         let mut adapters_raw: Vec<IDXGIAdapter1> = Vec::new();
         if let Ok(f6) = factory.cast::<IDXGIFactory6>() {
             let mut i = 0u32;
+            // SAFETY: `f6` is a valid IDXGIFactory6 obtained via QueryInterface.
             while let Ok(a) = unsafe {
                 f6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, DXGI_GPU_PREFERENCE_MINIMUM_POWER)
             } {
@@ -243,6 +255,7 @@ impl GpuDevices {
             }
         } else {
             let mut i = 0u32;
+            // SAFETY: `factory` is a live IDXGIFactory1.
             while let Ok(a) = unsafe { factory.EnumAdapters1(i) } {
                 adapters_raw.push(a);
                 i += 1;
@@ -250,6 +263,7 @@ impl GpuDevices {
         }
         let mut out = Vec::with_capacity(adapters_raw.len());
         for adapter in adapters_raw {
+            // SAFETY: `adapter` is a live IDXGIAdapter1 from factory enumeration.
             let Ok(ad) = (unsafe { adapter.GetDesc1() }) else {
                 continue;
             };
@@ -258,8 +272,10 @@ impl GpuDevices {
             let integrated = is_integrated_adapter(ad.DedicatedVideoMemory as u64, software);
             let mut matched: Option<IDXGIOutput> = None;
             let mut o = 0u32;
+            // SAFETY: `adapter` is a live IDXGIAdapter1.
             while let Ok(dx_out) = unsafe { adapter.EnumOutputs(o) } {
                 o += 1;
+                // SAFETY: `dx_out` is a live IDXGIOutput returned by EnumOutputs.
                 let Ok(od) = (unsafe { dx_out.GetDesc() }) else {
                     continue;
                 };
@@ -291,6 +307,7 @@ impl GpuDevices {
     pub fn display_adapter_luid(device_name: &str) -> Option<i64> {
         let mut n_paths = 0u32;
         let mut n_modes = 0u32;
+        // SAFETY: `n_paths` and `n_modes` are valid stack out-pointers.
         let r = unsafe {
             GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, &mut n_modes)
         };
@@ -299,6 +316,7 @@ impl GpuDevices {
         }
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); n_paths as usize];
         let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); n_modes as usize];
+        // SAFETY: `paths` and `modes` are allocated with capacities matching `n_paths` and `n_modes`.
         let r = unsafe {
             QueryDisplayConfig(
                 QDC_ONLY_ACTIVE_PATHS,
@@ -319,6 +337,7 @@ impl GpuDevices {
             src.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
             src.header.adapterId = p.sourceInfo.adapterId;
             src.header.id = p.sourceInfo.id;
+            // SAFETY: `src.header` is the leading field of `DISPLAYCONFIG_SOURCE_DEVICE_NAME` with `header.size` set to the full struct size.
             let rc = unsafe { DisplayConfigGetDeviceInfo(&mut src.header) };
             if rc == 0 && wide_z_to_string(&src.viewGdiDeviceName).eq_ignore_ascii_case(device_name)
             {
@@ -330,8 +349,10 @@ impl GpuDevices {
 
     pub fn find_adapter(factory: &IDXGIFactory1, luid: i64) -> Option<IDXGIAdapter1> {
         let mut i = 0u32;
+        // SAFETY: `factory` is a live IDXGIFactory1.
         while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
             i += 1;
+            // SAFETY: `adapter` is a live IDXGIAdapter1 returned by EnumAdapters1.
             if let Ok(d) = unsafe { adapter.GetDesc1() }
                 && Self::luid_to_i64(d.AdapterLuid) == luid
             {
@@ -342,10 +363,12 @@ impl GpuDevices {
     }
 
     pub fn create_device(luid: i64) -> Result<Arc<GpuDevice>, String> {
+        // SAFETY: CreateDXGIFactory1 has no pointer preconditions.
         let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }
             .map_err(|e| format!("CreateDXGIFactory1: {e}"))?;
         let adapter =
             Self::find_adapter(&factory, luid).ok_or_else(|| "Adapter not found.".to_string())?;
+        // SAFETY: `adapter` is a live IDXGIAdapter1 returned by `find_adapter`.
         let desc = unsafe { adapter.GetDesc1() }.map_err(|e| format!("GetDesc1: {e}"))?;
         let base_adapter: IDXGIAdapter = adapter
             .cast()
@@ -354,6 +377,7 @@ impl GpuDevices {
         let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
         let mut device = None;
         let mut context = None;
+        // SAFETY: `base_adapter` is a valid IDXGIAdapter, `levels` is a valid slice, and `device`/`context` are valid out-pointers.
         unsafe {
             D3D11CreateDevice(
                 &base_adapter,
@@ -374,6 +398,7 @@ impl GpuDevices {
         let multithread: ID3D11Multithread = device
             .cast()
             .map_err(|e| format!("ID3D11Multithread: {e}"))?;
+        // SAFETY: `multithread` is a valid ID3D11Multithread queried from the newly created device.
         unsafe {
             let _ = multithread.SetMultithreadProtected(true);
         }
@@ -424,6 +449,7 @@ impl GpuDeviceCache {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&luid);
+        // LOCK: drop `self.devices` before `dispose_shared()` which polls `d.gate` for up to 1 s.
         if let Some(d) = removed {
             dispose_shared(&d);
         }
@@ -441,6 +467,7 @@ impl GpuDeviceCache {
         if !self.is_current(dev) {
             return true;
         }
+        // SAFETY: `dev.device` is a live, multithread-protected ID3D11Device.
         let removed = unsafe { dev.device.GetDeviceRemovedReason() }.is_err();
         if !removed {
             return false;
@@ -453,6 +480,7 @@ impl GpuDeviceCache {
                 None
             }
         };
+        // LOCK: drop `self.devices` before `dispose_shared()` so cache lookups do not block on `d.gate`.
         if let Some(d) = dropped {
             dispose_shared(&d);
         }
@@ -471,6 +499,7 @@ impl GpuDeviceCache {
             .drain()
             .map(|(_, d)| d)
             .collect();
+        // LOCK: drain and drop `self.devices` before calling `dispose_shared()` on each device.
         for d in all {
             dispose_shared(&d);
         }
@@ -504,6 +533,7 @@ pub fn refresh_hz(device_name: &str) -> i32 {
         dmSize: std::mem::size_of::<DEVMODEW>() as u16,
         ..Default::default()
     };
+    // SAFETY: `wide` is NUL-terminated UTF-16 and `dm.dmSize` is initialized to `size_of::<DEVMODEW>()`.
     let ok = unsafe { EnumDisplaySettingsW(PCWSTR(wide.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm) };
     if ok.as_bool() {
         dm.dmDisplayFrequency as i32

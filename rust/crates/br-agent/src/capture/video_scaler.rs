@@ -54,6 +54,7 @@ pub struct VideoScaler {
     pub format: DXGI_FORMAT,
 }
 
+// SAFETY: `VideoScaler` holds D3D11 interfaces on a multithread-protected `GpuDevice` and requires `&mut self` for `run()`.
 unsafe impl Send for VideoScaler {}
 
 #[derive(Debug, Clone, Copy)]
@@ -94,10 +95,12 @@ impl VideoScaler {
             OutputHeight: dst_h as u32,
             Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
         };
+        // SAFETY: `dev.video_device` is a live ID3D11VideoDevice and `content` is a valid descriptor.
         let enumerator = unsafe { dev.video_device.CreateVideoProcessorEnumerator(&content) }
             .map_err(|e| VideoScalerError::Failed(format!("CreateVideoProcessorEnumerator: {e}")))?;
         if rotation_degrees != 0 {
             let mut caps = D3D11_VIDEO_PROCESSOR_CAPS::default();
+            // SAFETY: `enumerator` is live and `caps` is a valid out-pointer.
             unsafe { enumerator.GetVideoProcessorCaps(&mut caps) }.map_err(|e| {
                 VideoScalerError::Failed(format!("GetVideoProcessorCaps: {e}"))
             })?;
@@ -105,6 +108,7 @@ impl VideoScaler {
                 return Err(VideoScalerError::RotationUnsupported);
             }
         }
+        // SAFETY: `dev.video_device` and `enumerator` are live COM interfaces on the same device.
         let vp = unsafe { dev.video_device.CreateVideoProcessor(&enumerator, 0) }
             .map_err(|e| VideoScalerError::Failed(format!("CreateVideoProcessor: {e}")))?;
 
@@ -124,6 +128,7 @@ impl VideoScaler {
             MiscFlags: 0,
         };
         let mut output = None;
+        // SAFETY: `dev.device` is live, `out_desc` is a valid texture descriptor, and `output` is a valid out-pointer.
         unsafe { dev.device.CreateTexture2D(&out_desc, None, Some(&mut output)) }
             .map_err(|e| VideoScalerError::Failed(format!("CreateTexture2D output: {e}")))?;
         let output =
@@ -137,6 +142,7 @@ impl VideoScaler {
                 ..out_desc
             };
             let mut st = None;
+            // SAFETY: `dev.device` is live, `st_desc` is a valid staging descriptor, and `st` is a valid out-pointer.
             unsafe { dev.device.CreateTexture2D(&st_desc, None, Some(&mut st)) }
                 .map_err(|e| VideoScalerError::Failed(format!("CreateTexture2D staging: {e}")))?;
             st
@@ -152,6 +158,7 @@ impl VideoScaler {
             .cast()
             .map_err(|e| VideoScalerError::Failed(format!("output resource cast: {e}")))?;
         let mut out_view = None;
+        // SAFETY: `out_res` and `enumerator` belong to `dev.video_device` and `ovd`/`out_view` are valid pointers.
         unsafe {
             dev.video_device.CreateVideoProcessorOutputView(
                 &out_res,
@@ -185,6 +192,7 @@ impl VideoScaler {
             right: dst_w,
             bottom: dst_h,
         };
+        // SAFETY: `vc` and `vp` are live interfaces on the same multithread-protected device and all rect/color-space pointers are valid stack values.
         unsafe {
             vc.VideoProcessorSetStreamColorSpace(&vp, 0, &in_cs);
             vc.VideoProcessorSetOutputColorSpace(&vp, &out_cs);
@@ -236,6 +244,7 @@ impl VideoScaler {
                 .cast()
                 .map_err(|e| format!("source resource cast: {e}"))?;
             let mut iv = None;
+            // SAFETY: `src_res` and `self.enumerator` belong to `self.dev.video_device` and `ivd`/`iv` are valid pointers.
             unsafe {
                 self.dev.video_device.CreateVideoProcessorInputView(
                     &src_res,
@@ -253,11 +262,13 @@ impl VideoScaler {
             pInputSurface: std::mem::ManuallyDrop::new(self.in_view.clone()),
             ..Default::default()
         }];
+        // SAFETY: `self.vp`, `self.out_view`, and `streams[0].pInputSurface` are live views on `self.dev`.
         let res = unsafe {
             self.dev
                 .video_context
                 .VideoProcessorBlt(&self.vp, &self.out_view, 0, &streams)
         };
+        // SAFETY: `streams[0].pInputSurface` was initialized above and is dropped once here after `VideoProcessorBlt` returns.
         unsafe {
             std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
         }
@@ -272,6 +283,7 @@ impl VideoScaler {
                 .output
                 .cast()
                 .map_err(|e| format!("output resource cast: {e}"))?;
+            // SAFETY: `st_res` and `out_res` are matching-dimension textures on the same multithread-protected D3D11 device.
             unsafe {
                 self.dev.context.CopyResource(&st_res, &out_res);
             }
