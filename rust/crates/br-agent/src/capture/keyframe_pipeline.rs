@@ -2383,8 +2383,7 @@ fn read_ocr(
     entities: bool,
     ct: &CancelToken,
 ) -> OcrReadOutcome {
-    let mut copy = g.pixels().to_vec();
-    let res = (|| -> OcrReadOutcome {
+    (|| -> OcrReadOutcome {
         let needs_start = !reader.is_ready();
         if needs_start {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -2411,24 +2410,13 @@ fn read_ocr(
         }
 
         let wait = Duration::from_millis(inner.ocr_wait_ms.load(Ordering::Acquire));
-        let cs = Arc::new(CancelSource::new());
-        let cs_parent = cs.clone();
-        let _parent_guard = ct.on_cancel(move || cs_parent.cancel());
-        let cs_timer = cs.clone();
-        let _ = thread::Builder::new()
-            .name("BetterRecall.KfOcrTimeout".to_string())
-            .spawn(move || {
-                let tok = cs_timer.token();
-                if !tok.wait_timeout(wait) {
-                    cs_timer.cancel();
-                }
-            });
+        let cs = CancelSource::with_timeout(ct, wait);
         let tok = cs.token();
         let sw = Instant::now();
         let budget = (inner.settings)().budget;
         let lane = inner.ocr_lane(g.request.keyframe, g.monitor);
         let read_res = reader.read_in_with_limits(
-            &copy,
+            g.pixels(),
             g.width,
             g.height,
             g.stride,
@@ -2487,9 +2475,7 @@ fn read_ocr(
             }
             Err(e) => map_worker_err(e, inner.ocr_installed.load(Ordering::Acquire)),
         }
-    })();
-    copy.zeroize();
-    res
+    })()
 }
 
 fn map_worker_err(e: WorkerError, ocr_installed: bool) -> OcrReadOutcome {
