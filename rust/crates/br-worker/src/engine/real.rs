@@ -4727,10 +4727,14 @@ impl IWorkerEngine for RealEngine {
         mut on_partial: Option<&mut dyn FnMut(&BenchResult)>,
     ) -> Result<BenchResult, WorkerError> {
         let st = self.state.lock().expect("real engine lock");
-        let mut st = self
+        let (mut st, waited) = self
             .loaded
-            .wait_while(st, |st| st.preload.embedder)
+            .wait_timeout_while(st, Duration::from_secs(300), |st| st.preload.pending())
             .expect("real engine lock");
+        if waited.timed_out() {
+            Log::warn("bench skipped: models still loading");
+            return Err(WorkerError::Loading("bench".to_string()));
+        }
         st.embedder = None;
         st.choice = None;
         crate::memory::log_step("drop_embedder_for_bench");

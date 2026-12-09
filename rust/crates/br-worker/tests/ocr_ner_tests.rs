@@ -1822,6 +1822,51 @@ fn hello_answers_before_the_embedder_loads_and_ocr_is_served_meanwhile() {
 }
 
 #[test]
+fn bench_waits_for_the_nsfw_preload_not_only_the_embedder() {
+    let dir = ScopedDir::new("d1-bench-wait");
+    let models = dir.path().join("models");
+    common::install_embedding_gemma(&models, None);
+    common::install_nsfw(&models);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = true;
+        x.privacy.nsfw_level = "balanced".into();
+    });
+    let gate = Gate::new();
+    let onnx: Arc<dyn IInferenceBackend> =
+        Arc::new(br_worker::inference::onnx::OnnxBackend::new(true).unwrap());
+    let main: Arc<dyn IInferenceBackend> = Arc::new(GatedBackend {
+        inner: onnx,
+        folder: ModelCatalog::NSFW_FILTER,
+        gate: Arc::clone(&gate),
+    });
+    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), Arc::clone(&main), main)
+        .with_background_preload();
+    engine.hello(768).expect("hello");
+    assert!(gate.wait_reached(Duration::from_secs(60)), "nsfw preload never started");
+    assert!(!engine.preload().embedder);
+    assert!(engine.preload().nsfw);
+    let done = AtomicBool::new(false);
+    std::thread::scope(|sc| {
+        let bench = sc.spawn(|| {
+            let r = engine.bench();
+            done.store(true, Ordering::Release);
+            r
+        });
+        std::thread::sleep(Duration::from_secs(3));
+        let reached = gate.reached.load(Ordering::Acquire);
+        let finished = done.load(Ordering::Acquire);
+        gate.open();
+        let res = bench.join().unwrap();
+        assert!(!finished, "bench ran while the nsfw preload was still loading");
+        assert_eq!(1, reached, "bench loaded nsfw concurrently with the preload");
+        assert!(res.is_ok(), "{:?}", res.err());
+    });
+    assert!(!engine.preload().pending());
+}
+
+#[test]
 fn windows_ocr_stands_in_while_paddle_ocr_loads() {
     let dir = ScopedDir::new("preload-ocr");
     let models = dir.path().join("models");
