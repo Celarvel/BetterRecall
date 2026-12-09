@@ -417,6 +417,44 @@ fn unlock_lock_consent_panic_bench_and_hello_cancel_and_no_opengate() {
 }
 
 #[test]
+fn lock_panic_and_relock_end_the_unlock_and_presence_window() {
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    f.agent.unlock_result.store(true, Ordering::Release);
+
+    assert!(f.call(&mut ui_s, "unlock").0);
+    let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"privacy":{"searchHistory":false}}"#);
+    assert!(ok, "{err:?}");
+    let (ok, _, err) = f.call(&mut ui_s, "purge all");
+    assert!(ok, "purge all right after unlock: {err:?}");
+
+    assert!(f.call(&mut ui_s, "lock").0);
+    let (ok, _, err) = f.call(&mut ui_s, "purge all");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
+
+    assert!(f.call(&mut ui_s, "unlock").0);
+    assert!(f.call(&mut ui_s, "panic").0);
+    let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"privacy":{"searchHistory":true}}"#);
+    assert!(!ok);
+    assert!(
+        err.unwrap()
+            .starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED)
+    );
+    let (ok, _, err) = f.call(&mut ui_s, "purge all");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
+
+    assert!(f.call(&mut ui_s, "unlock").0);
+    f.agent.raise_status();
+    f.agent.unlocked.store(false, Ordering::Release);
+    f.agent.raise_status();
+    let (ok, _, err) = f.call(&mut ui_s, "purge all");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
+}
+
+#[test]
 fn password_method_guard_unlock_change_clear_first_gate_and_rate_limit() {
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();

@@ -355,15 +355,16 @@ pub struct CommandDeps {
 }
 
 type RemovedHandler = Arc<dyn Fn(&PurgeNotice) + Send + Sync>;
+type EpochStamp = Mutex<(DateTime<Utc>, u64)>;
 
 pub struct CommandProcessor {
     d: CommandDeps,
     mcp_gate: Arc<McpGate>,
     connect_audit: AuditThrottle,
-    last_unlock: Mutex<DateTime<Utc>>,
-    last_presence: Mutex<DateTime<Utc>>,
-    last_no_hello_purge: Mutex<DateTime<Utc>>,
-    last_no_hello_purge_pw: Mutex<DateTime<Utc>>,
+    last_unlock: EpochStamp,
+    last_presence: EpochStamp,
+    last_no_hello_purge: EpochStamp,
+    last_no_hello_purge_pw: EpochStamp,
     now: Mutex<ClockFn>,
     status_heartbeat_ms: AtomicI64,
     idle_timeout_override_ms: AtomicI64,
@@ -700,10 +701,10 @@ impl CommandProcessor {
             d: deps,
             mcp_gate,
             connect_audit: AuditThrottle::new(Duration::from_secs(60), 30, 512),
-            last_unlock: Mutex::new(DateTime::<Utc>::MIN_UTC),
-            last_presence: Mutex::new(DateTime::<Utc>::MIN_UTC),
-            last_no_hello_purge: Mutex::new(DateTime::<Utc>::MIN_UTC),
-            last_no_hello_purge_pw: Mutex::new(DateTime::<Utc>::MIN_UTC),
+            last_unlock: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
+            last_presence: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
+            last_no_hello_purge: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
+            last_no_hello_purge_pw: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
             now: Mutex::new(Arc::new(Utc::now)),
             status_heartbeat_ms: AtomicI64::new(60_000),
             idle_timeout_override_ms: AtomicI64::new(0),
@@ -1422,6 +1423,7 @@ impl CommandProcessor {
             "consent" => self.consent_verb(s),
             "panic" => {
                 self.d.agent.panic();
+                self.pipe_lock_epoch.fetch_add(1, Ordering::AcqRel);
                 self.mcp_gate.clear_temporary();
                 Reply::ok("null".to_string())
             }
@@ -2584,18 +2586,12 @@ impl CommandProcessor {
                 }
                 let now = self.now();
                 let pw = self.d.password.as_deref();
-                let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
+                let last_u = self.stamp(&self.last_unlock);
                 let recent_unlock =
                     now.signed_duration_since(last_u) <= ChronoDuration::seconds(60);
-                let last_nh = *self
-                    .last_no_hello_purge
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let last_nh = self.stamp(&self.last_no_hello_purge);
                 let recent_nh = now.signed_duration_since(last_nh) <= ChronoDuration::seconds(60);
-                let last_nh_pw = *self
-                    .last_no_hello_purge_pw
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let last_nh_pw = self.stamp(&self.last_no_hello_purge_pw);
                 let recent_nh_pw =
                     now.signed_duration_since(last_nh_pw) <= ChronoDuration::seconds(60);
 
@@ -2639,10 +2635,7 @@ impl CommandProcessor {
                             };
                         }
                         PasswordCheck::Ok => {
-                            *self
-                                .last_no_hello_purge_pw
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner()) = now;
+                            self.set_stamp(&self.last_no_hello_purge_pw, now);
                         }
                     }
                 } else {
@@ -2865,11 +2858,12 @@ impl CommandProcessor {
         }
         self.unlocked_with_passphrase
             .store(passphrase_checked || rewrap, Ordering::Release);
-        *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
+        self.set_stamp(&self.last_unlock, self.now());
 
         if (key_needs || require_passphrase) && rest.is_empty() {
             if !was_unlocked && self.d.agent.is_unlocked() {
                 self.d.agent.lock();
+                self.set_stamp(&self.last_unlock, self.now());
             }
             return Self::unlock_reply(false, None);
         }
@@ -2891,10 +2885,7 @@ impl CommandProcessor {
         let pw = self.d.password.as_deref();
         let pw_set = pw.is_some_and(UnlockPassword::is_set);
         if rest.is_empty() {
-            *self
-                .last_no_hello_purge
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = self.now();
+            self.set_stamp(&self.last_no_hello_purge, self.now());
             return if pw_set {
                 Reply::err(Self::ERR_HELLO_MISSING)
             } else {
@@ -2952,7 +2943,7 @@ impl CommandProcessor {
 
     fn open_verified(&self, s: &ClientSession, what: &str) -> Reply {
         self.d.agent.open_read_gate();
-        *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
+        self.set_stamp(&self.last_unlock, self.now());
         self.audit(s, what, 1, "");
         let until = self.d.agent.get_status().unlocked_until;
         Self::unlock_reply(true, until)
@@ -3719,12 +3710,26 @@ impl CommandProcessor {
         false
     }
 
+    fn set_stamp(&self, m: &EpochStamp, at: DateTime<Utc>) {
+        let epoch = self.pipe_lock_epoch.load(Ordering::SeqCst);
+        *m.lock().unwrap_or_else(|e| e.into_inner()) = (at, epoch);
+    }
+
+    fn stamp(&self, m: &EpochStamp) -> DateTime<Utc> {
+        let (at, epoch) = *m.lock().unwrap_or_else(|e| e.into_inner());
+        if epoch == self.pipe_lock_epoch.load(Ordering::SeqCst) {
+            at
+        } else {
+            DateTime::<Utc>::MIN_UTC
+        }
+    }
+
     fn fresh_presence(&self) -> bool {
         if br_contracts::developer::active(&self.settings()) {
             return true;
         }
-        let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
-        let last_p = *self.last_presence.lock().unwrap_or_else(|e| e.into_inner());
+        let last_u = self.stamp(&self.last_unlock);
+        let last_p = self.stamp(&self.last_presence);
         let latest = last_u.max(last_p);
         latest != DateTime::<Utc>::MIN_UTC
             && self.now().signed_duration_since(latest) <= ChronoDuration::seconds(60)
@@ -3758,7 +3763,7 @@ impl CommandProcessor {
                     };
                 }
                 PasswordCheck::Ok => {
-                    *self.last_presence.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
+                    self.set_stamp(&self.last_presence, self.now());
                     self.audit(s, "confirm-presence password", 1, "");
                     return Reply::ok("null".to_string());
                 }
@@ -3771,7 +3776,7 @@ impl CommandProcessor {
                 .agent
                 .verify_user_message(Self::PRESENCE_HELLO_MESSAGE, ct);
             if res.is_verified() {
-                *self.last_presence.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
+                self.set_stamp(&self.last_presence, self.now());
                 self.audit(s, "confirm-presence hello", 1, "");
                 return Reply::ok("null".to_string());
             }
@@ -3787,7 +3792,7 @@ impl CommandProcessor {
             return Reply::err(Self::ERR_HELLO_MISSING);
         }
         if self.d.agent.is_unlocked() && !self.key_needs_passphrase() {
-            *self.last_presence.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
+            self.set_stamp(&self.last_presence, self.now());
             Log::info(
                 "confirm-presence: no Hello or password on this PC; accepted from unlocked UI pipe",
             );
