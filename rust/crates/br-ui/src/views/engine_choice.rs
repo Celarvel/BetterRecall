@@ -252,6 +252,47 @@ pub fn ocr_marked_rows(
         .collect()
 }
 
+pub fn bench_picks(r: &crate::mock::BenchReport) -> Vec<(&'static str, String)> {
+    let Some(inf) = r.inference.as_ref() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(o) = inf
+        .ocr
+        .iter()
+        .find(|o| o.picked && o.engine == br_contracts::OCR_BENCH_BR)
+    {
+        if let Some(m) = &o.model {
+            out.push(("ocr.model", m.clone()));
+        }
+        if let Some(p) = &o.precision {
+            out.push(("ocr.precision", p.clone()));
+        }
+        out.push(("ocr.device", o.device.clone()));
+    }
+    if let Some(w) = inf.whisper.iter().find(|w| w.picked) {
+        out.push(("audio.whisperModel", w.model.clone()));
+    }
+    if let Some(n) = inf.ner.iter().find(|n| n.picked) {
+        out.push(("inference.nerPrecision", n.precision.clone()));
+    }
+    if let Some(n) = inf.nsfw.iter().find(|n| n.chosen) {
+        out.push(("privacy.nsfwPrecision", n.precision.clone()));
+    }
+    out
+}
+
+pub fn pick_caption(key: &str, current: &str, picks: &[(&'static str, String)]) -> Option<String> {
+    if current != "auto" {
+        return None;
+    }
+    let (_, value) = picks.iter().find(|(k, _)| *k == key)?;
+    let label = crate::views::settings_schema::find_descriptor(key)
+        .and_then(|d| d.choices.iter().find(|c| c.value == value.as_str()))
+        .map_or_else(|| value.clone(), |c| tr(c.label).to_string());
+    Some(trf("Chosen by the benchmark: {0}", &[&label]))
+}
+
 pub fn ner_bench_line(row: &br_contracts::NerBenchRow) -> String {
     let name = trf("Name detector {0}", &[&row.precision.to_ascii_uppercase()]);
     let device = ocr_device_label(&row.device);
@@ -327,6 +368,21 @@ pub fn ocr_bench_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bench_picks_caption_auto_settings_only() {
+        use crate::mock::AgentApi;
+        let agent = crate::mock::MockAgent::new(crate::mock::MockOptions::default());
+        let rep = agent.bench_run().unwrap();
+        let picks = bench_picks(&rep);
+        assert!(picks.iter().any(|(k, v)| *k == "audio.whisperModel" && v == "small"), "{picks:?}");
+        assert!(picks.iter().any(|(k, v)| *k == "inference.nerPrecision" && v == "full"), "{picks:?}");
+        assert!(picks.iter().any(|(k, v)| *k == "ocr.precision" && v == "int8"), "{picks:?}");
+        let cap = pick_caption("audio.whisperModel", "auto", &picks).expect("caption");
+        assert!(cap.starts_with("Chosen by the benchmark: "), "{cap}");
+        assert_eq!(None, pick_caption("audio.whisperModel", "base", &picks));
+        assert_eq!(None, pick_caption("ocr.engine", "auto", &picks));
+    }
 
     #[test]
     fn ner_rows_render_precision_device_and_pick() {

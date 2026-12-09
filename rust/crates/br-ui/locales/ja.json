@@ -273,6 +273,7 @@
  "Choose how much processor, graphics, and storage BetterRecall uses": "BetterRecall が使用するプロセッサ、グラフィックス、ストレージの量を選択します",
  "Choose where to save": "保存先を選択",
  "Choose which tools AI clients can use. {0} of {1} on.": "AI クライアントが使用できるツールを選択します ({0}/{1} オン)。",
+ "Chosen by the benchmark: {0}": "ベンチマークで選択: {0}",
  "Chosen device: {0}": "選択されたデバイス: {0}",
  "Chosen in Settings > Capture & Search > Audio": "選択場所: 設定 > キャプチャと検索 > 音声",
  "Chosen in Settings > Capture & Search > Search and index": "選択場所: 設定 > キャプチャと検索 > 検索とインデックス",

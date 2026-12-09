@@ -273,6 +273,7 @@
  "Choose how much processor, graphics, and storage BetterRecall uses": "Выберите, сколько ресурсов процессора, графики и диска использует BetterRecall",
  "Choose where to save": "Куда сохранить",
  "Choose which tools AI clients can use. {0} of {1} on.": "Выберите инструменты для ИИ-клиентов (вкл. {0} из {1}).",
+ "Chosen by the benchmark: {0}": "Выбрано тестом производительности: {0}",
  "Chosen device: {0}": "Выбранное устройство: {0}",
  "Chosen in Settings > Capture & Search > Audio": "Выбирается в Параметры > Запись и поиск > Звук",
  "Chosen in Settings > Capture & Search > Search and index": "Выбирается в Параметры > Запись и поиск > Поиск и индекс",

@@ -1316,6 +1316,14 @@ impl SettingsShellView {
             .when_some(gate_reason, |col, why| {
                 col.child(caption(why).text_color(t.text_secondary))
             })
+            .when_some(
+                crate::views::engine_choice::pick_caption(
+                    d.key,
+                    &crate::views::settings_schema::get_string(&self.editor.working, d.key),
+                    &self.bench_hints.picks,
+                ),
+                |col, text| col.child(caption(text).text_color(t.text_secondary)),
+            )
             .when(d.key == "audio.whisperModel" && self.bench_hints.whisper_slow, |col| {
                 col.child(
                     caption(tr(
@@ -4594,6 +4602,7 @@ struct BenchHints {
     runtime_pairs: Option<Vec<String>>,
     recommended: Vec<(String, String)>,
     whisper_slow: bool,
+    picks: Vec<(&'static str, String)>,
 }
 
 fn bench_hints(r: &crate::mock::BenchReport) -> BenchHints {
@@ -4611,6 +4620,7 @@ fn bench_hints(r: &crate::mock::BenchReport) -> BenchHints {
             .inference
             .as_ref()
             .is_some_and(|i| br_contracts::whisper_models::cannot_keep_up(&i.whisper)),
+        picks: crate::views::engine_choice::bench_picks(r),
     }
 }
 

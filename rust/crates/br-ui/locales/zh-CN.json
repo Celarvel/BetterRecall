@@ -273,6 +273,7 @@
  "Choose how much processor, graphics, and storage BetterRecall uses": "选择 BetterRecall 使用多少处理器、显卡和存储空间",
  "Choose where to save": "选择保存位置",
  "Choose which tools AI clients can use. {0} of {1} on.": "选择 AI 客户端可用的工具（已开启 {0}/{1}）。",
+ "Chosen by the benchmark: {0}": "由基准测试选择：{0}",
  "Chosen device: {0}": "所选设备：{0}",
  "Chosen in Settings > Capture & Search > Audio": "在 设置 > 捕获和搜索 > 音频 中选择",
  "Chosen in Settings > Capture & Search > Search and index": "在 设置 > 捕获和搜索 > 搜索与索引 中选择",

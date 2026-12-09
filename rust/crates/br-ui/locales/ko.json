@@ -273,6 +273,7 @@
  "Choose how much processor, graphics, and storage BetterRecall uses": "BetterRecall이 사용할 프로세서, 그래픽 및 저장 공간 수준을 선택합니다",
  "Choose where to save": "저장 위치 선택",
  "Choose which tools AI clients can use. {0} of {1} on.": "AI 클라이언트가 사용할 도구를 선택하세요 ({0}/{1} 켜짐).",
+ "Chosen by the benchmark: {0}": "벤치마크가 선택함: {0}",
  "Chosen device: {0}": "선택된 장치: {0}",
  "Chosen in Settings > Capture & Search > Audio": "선택 위치: 설정 > 캡처 및 검색 > 오디오",
  "Chosen in Settings > Capture & Search > Search and index": "선택 위치: 설정 > 캡처 및 검색 > 검색 및 색인",

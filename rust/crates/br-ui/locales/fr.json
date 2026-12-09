@@ -273,6 +273,7 @@
  "Choose how much processor, graphics, and storage BetterRecall uses": "Choisissez la part de processeur, de carte graphique et de stockage utilisée par BetterRecall",
  "Choose where to save": "Choisir destination",
  "Choose which tools AI clients can use. {0} of {1} on.": "Choisissez les outils accessibles aux clients IA ({0}/{1} actifs).",
+ "Chosen by the benchmark: {0}": "Choisi par le test de performances : {0}",
  "Chosen device: {0}": "Périphérique choisi : {0}",
  "Chosen in Settings > Capture & Search > Audio": "Choisi dans Paramètres > Capture et recherche > Audio",
  "Chosen in Settings > Capture & Search > Search and index": "Choisi dans Paramètres > Capture et recherche > Recherche et index",
