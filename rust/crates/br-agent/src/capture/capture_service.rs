@@ -1362,16 +1362,18 @@ impl CaptureService {
             return;
         }
         self.zero_outputs_since.store(0, Ordering::Release);
-        let all_up = outs
-            .iter()
-            .all(|o| !o.stalled() && o.down_reason() == DownReason::None);
+        let any_rescan = outs.iter().any(|o| o.needs_rescan());
+        let all_up = !any_rescan
+            && outs
+                .iter()
+                .all(|o| !o.stalled() && o.down_reason() == DownReason::None);
         if all_up {
             self.rescan_backoff
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .succeeded();
         }
-        if outs.iter().any(|o| o.needs_rescan()) {
+        if any_rescan {
             let mut bo = self
                 .rescan_backoff
                 .lock()
