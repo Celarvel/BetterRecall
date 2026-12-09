@@ -2295,6 +2295,13 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 false,
                 false,
             ),
+            // 0.4.6 A3 (decision A-Q4): the only audio warning with a top banner.
+            "audio-dropping" => (
+                tr("Most of your audio is being dropped").to_string(),
+                tr("This PC transcribes too slowly, so most speech gets no transcript. Use the smaller speech model, or turn audio transcription off.").to_string(),
+                false,
+                false,
+            ),
             "vc-runtime-missing" => (
                 tr("Visual C++ runtime missing").to_string(),
                 tr("Search and text recognition need the Microsoft Visual C++ 2015-2022 x64 runtime. Install it, then restart BetterRecall.").to_string(),
@@ -2497,6 +2504,16 @@ mod warning_banner_tests {
         assert!(b[0].message.contains("System > Display > Graphics"));
         assert!(b[0].message.contains("BetterRecall.Agent.exe"));
         assert!(b[0].message.contains("Power saving"));
+        assert!(b[0].closable);
+    }
+
+    #[test]
+    fn audio_dropping_banner_has_its_own_copy_and_closes() {
+        let b = warning_banners(&["audio-dropping".to_string()]);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].title, "Most of your audio is being dropped");
+        assert!(b[0].message.contains("transcribes too slowly"));
+        assert!(!b[0].message.starts_with("Warning code:"));
         assert!(b[0].closable);
     }
 

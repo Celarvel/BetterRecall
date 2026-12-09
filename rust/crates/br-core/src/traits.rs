@@ -65,6 +65,11 @@ pub trait AgentControl: Send + Sync {
     fn diag_report(&self) -> String {
         String::new()
     }
+    /// 0.4.6 A4 (F7): the speech detector and this PC's Whisper model are installed. `settings set`
+    /// refuses turning `audio.system`/`audio.mic` on while this is false.
+    fn audio_models_ready(&self) -> bool {
+        true
+    }
     /// A long UI request (export, chat answer, search) starts (`true`) or ends (`false`).
     /// Sweep 12 Ac1: the UI side does not relock in the background while one runs.
     fn ui_busy(&self, _busy: bool) {}

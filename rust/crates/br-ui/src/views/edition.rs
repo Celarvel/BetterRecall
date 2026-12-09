@@ -69,6 +69,14 @@ pub fn key_reason(key: &str, s: &Settings) -> Option<String> {
     key_feature(key).and_then(|f| reason_text(feature(f, s)))
 }
 
+/// 0.4.6 A4 (F7): greys an audio switch that is off while the speech models are missing. A switch
+/// that is on stays enabled so it can be turned off.
+pub fn audio_models_reason(key: &str, s: &Settings, models_missing: bool) -> Option<String> {
+    let audio_key = key == "audio.system" || key == "audio.mic";
+    (audio_key && models_missing && !s.get_bool(key).unwrap_or(false))
+        .then(|| tr("Needs the speech models").to_string())
+}
+
 /// `Availability::reason` with the Lite text translated (the OS-floor text comes from br-contracts).
 fn reason_text(a: Availability) -> Option<String> {
     match a {
@@ -101,6 +109,28 @@ pub fn group_banner(group: &str, s: &Settings) -> Option<(bool, String, String)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_switch_is_greyed_with_reason_when_models_missing() {
+        let s = Settings::default();
+        assert_eq!(
+            Some("Needs the speech models".to_string()),
+            audio_models_reason("audio.system", &s, true)
+        );
+        assert_eq!(
+            Some("Needs the speech models".to_string()),
+            audio_models_reason("audio.mic", &s, true)
+        );
+        assert_eq!(None, audio_models_reason("audio.system", &s, false));
+        assert_eq!(None, audio_models_reason("audio.language", &s, true));
+    }
+
+    #[test]
+    fn audio_switch_that_is_on_stays_enabled() {
+        let mut s = Settings::default();
+        s.audio.mic = true;
+        assert_eq!(None, audio_models_reason("audio.mic", &s, true));
+    }
 
     #[test]
     fn lite_greys_the_full_only_settings_and_keeps_the_rest() {

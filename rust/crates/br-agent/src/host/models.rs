@@ -39,6 +39,22 @@ const COMPONENT_META: [(&str, &str, &str); 9] = [
 
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
 
+/// 0.4.6 A4 (F7): the components audio transcription needs on this PC (speech detector and
+/// Whisper). Fix 2 (smaller Whisper on weak PCs) changes only this helper.
+pub fn audio_components(_settings: &br_contracts::Settings) -> Vec<&'static str> {
+    vec!["silero-vad", "whisper-large-v3-turbo"]
+}
+
+/// 0.4.6 A4: true when every component in `needed` is `Complete` in `states`. A component the
+/// catalog does not list counts as missing.
+pub fn audio_models_ready_in(states: &[(String, ComponentState)], needed: &[&str]) -> bool {
+    needed.iter().all(|id| {
+        states
+            .iter()
+            .any(|(cid, st)| cid == id && *st == ComponentState::Complete)
+    })
+}
+
 /// Returns `(title, description)` for a catalog component id.
 pub fn component_meta(id: &str) -> (&str, &str) {
     for &(cid, title, desc) in &COMPONENT_META {
@@ -253,6 +269,14 @@ fn resolve_target<'a>(catalog: &'a Catalog, target: &str) -> Option<Vec<&'a Comp
         if target.eq_ignore_ascii_case(set.as_str()) {
             return Some(catalog.components_for(set));
         }
+    }
+    // 0.4.6 A4: `audio` = the speech detector and this PC's Whisper (Settings > Audio download).
+    if target.eq_ignore_ascii_case("audio") {
+        let comps: Vec<&Component> = audio_components(&br_contracts::Settings::default())
+            .into_iter()
+            .filter_map(|id| catalog.component(id))
+            .collect();
+        return (!comps.is_empty()).then_some(comps);
     }
     catalog.component(target).map(|c| vec![c])
 }
@@ -633,7 +657,40 @@ pub fn download_models(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn audio_models_ready_needs_vad_and_whisper_complete() {
+        let needed = audio_components(&br_contracts::Settings::default());
+        let st = |w: ComponentState, v: Option<ComponentState>| {
+            let mut out = vec![("whisper-large-v3-turbo".to_string(), w)];
+            if let Some(v) = v {
+                out.push(("silero-vad".to_string(), v));
+            }
+            out
+        };
+        assert!(!audio_models_ready_in(&st(ComponentState::Missing, Some(ComponentState::Complete)), &needed));
+        assert!(!audio_models_ready_in(&st(ComponentState::Partial, Some(ComponentState::Complete)), &needed));
+        assert!(!audio_models_ready_in(&st(ComponentState::Complete, None), &needed));
+        assert!(audio_models_ready_in(&st(ComponentState::Complete, Some(ComponentState::Complete)), &needed));
+    }
+
     use super::*;
+
+    #[test]
+    fn resolve_target_audio_lists_vad_and_whisper() {
+        let mut cat = test_catalog(false);
+        assert!(resolve_target(&cat, "audio").is_none());
+        for id in ["silero-vad", "whisper-large-v3-turbo"] {
+            let mut c = cat.components[0].clone();
+            c.id = id.to_string();
+            cat.components.push(c);
+        }
+        let ids: Vec<&str> = resolve_target(&cat, "audio")
+            .expect("audio target")
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(vec!["silero-vad", "whisper-large-v3-turbo"], ids);
+    }
 
     fn test_catalog(ocr_in_lite: bool) -> Catalog {
         let mut ocr_sets = vec!["full".to_string(), "minimal".to_string()];

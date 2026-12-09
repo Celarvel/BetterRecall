@@ -968,7 +968,13 @@ impl SettingsShellView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let enabled = d.is_enabled(&self.editor.working);
+        // 0.4.6 A4: an audio switch that is off greys while the speech models are missing.
+        let audio_reason = crate::views::edition::audio_models_reason(
+            d.key,
+            &self.editor.working,
+            d.key.starts_with("audio.") && self.agent.status().audio.models_missing,
+        );
+        let enabled = d.is_enabled(&self.editor.working) && audio_reason.is_none();
         // U29: on a narrow window every control but a switch goes under its text.
         let wide = d.is_wide()
             || (stack_controls(f32::from(window.viewport_size().width))
@@ -977,7 +983,8 @@ impl SettingsShellView {
         let err_text = self.editor.errors.get(d.key).cloned();
         // Only shown when the group has no banner saying the same.
         let gate_reason = crate::views::edition::key_reason(d.key, &self.editor.working)
-            .filter(|_| crate::views::edition::group_banner(d.group, &self.editor.working).is_none());
+            .filter(|_| crate::views::edition::group_banner(d.group, &self.editor.working).is_none())
+            .or(audio_reason);
 
         let text_col = v_flex()
             .flex_1()
@@ -2525,6 +2532,37 @@ impl SettingsShellView {
                 .available_width(settings_bar_w)
                 .into_any_element(),
             );
+        }
+
+        // 0.4.6 A3/A4: audio drop warning and missing speech models.
+        if group == "audio" {
+            let audio = self.agent.status().audio;
+            if audio.dropping {
+                cards.push(
+                    FluentInfoBar::new(
+                        "settings-audio-dropping",
+                        InfoBarSeverity::Warning,
+                        tr("Most of your audio is being dropped: this PC transcribes too slowly"),
+                        tr("Use the smaller speech model in Settings > Models, or turn audio transcription off."),
+                    )
+                    .closable(false)
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+                );
+            }
+            if audio.models_missing {
+                cards.push(
+                    FluentInfoBar::new(
+                        "settings-audio-models-missing",
+                        InfoBarSeverity::Informational,
+                        tr("Audio transcription needs the speech models"),
+                        tr("Download Whisper and speech detection in Settings > Models, then turn audio on."),
+                    )
+                    .closable(false)
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+                );
+            }
         }
 
         if group == "ai" {

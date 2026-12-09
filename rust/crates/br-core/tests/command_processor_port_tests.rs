@@ -1580,3 +1580,49 @@ fn purge_all_during_capture_export_and_replay_save_or_export() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_NOT_FOUND, err.unwrap());
 }
+
+// 0.4.6 A4 (F7): the core refuses turning audio on while the speech models are missing.
+#[test]
+fn turning_audio_on_without_models_is_refused() {
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    f.agent.audio_models.store(false, Ordering::Release);
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
+    for patch in [r#"{"audio":{"system":true}}"#, r#"{"audio":{"mic":true}}"#] {
+        let (ok, _, err) = f.call(&mut ui_s, &format!("settings set {patch}"));
+        assert!(!ok, "{patch} must be refused");
+        assert_eq!(Some(CommandProcessor::ERR_AUDIO_MODELS), err.as_deref());
+    }
+    let (_, s, _) = f.call(&mut ui_s, "settings get");
+    let s = s.unwrap();
+    assert_eq!(false, s["audio"]["system"]);
+    assert_eq!(false, s["audio"]["mic"]);
+}
+
+#[test]
+fn turning_audio_off_without_models_is_allowed() {
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
+    let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"audio":{"system":true,"mic":true}}"#);
+    assert!(ok, "{err:?}");
+    f.agent.audio_models.store(false, Ordering::Release);
+    let (ok, s, err) = f.call(&mut ui_s, r#"settings set {"audio":{"system":false,"mic":false}}"#);
+    assert!(ok, "turning audio off is never blocked: {err:?}");
+    let s = s.unwrap();
+    assert_eq!(false, s["audio"]["system"]);
+    assert_eq!(false, s["audio"]["mic"]);
+    // Unrelated keys still save while models are missing.
+    let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"retention":{"days":14}}"#);
+    assert!(ok, "{err:?}");
+}
+
+#[test]
+fn audio_on_with_models_is_saved() {
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
+    let (ok, s, err) = f.call(&mut ui_s, r#"settings set {"audio":{"mic":true}}"#);
+    assert!(ok, "{err:?}");
+    assert_eq!(true, s.unwrap()["audio"]["mic"]);
+}

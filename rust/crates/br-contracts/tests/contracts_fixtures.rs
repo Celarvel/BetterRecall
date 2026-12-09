@@ -596,3 +596,22 @@ fn audio_state_no_device_flags_serde() {
     let back: br_contracts::AudioState = serde_json::from_str(&j).expect("de audio state");
     assert_eq!(st, back);
 }
+
+// 0.4.6 A3/A4: `dropping` and `modelsMissing` follow the same pattern (omitted when false).
+#[test]
+fn audio_state_dropping_and_models_missing_serde() {
+    let old: br_contracts::AudioState =
+        serde_json::from_str(r#"{"system":true,"mic":false}"#).expect("de old audio state");
+    assert!(!old.dropping && !old.models_missing);
+    let st = br_contracts::AudioState {
+        system: true,
+        dropping: true,
+        models_missing: true,
+        ..Default::default()
+    };
+    let j = to_json_string(&st).expect("ser audio state");
+    assert!(j.contains("\"dropping\":true"), "{j}");
+    assert!(j.contains("\"modelsMissing\":true"), "{j}");
+    let back: br_contracts::AudioState = serde_json::from_str(&j).expect("de audio state");
+    assert_eq!(st, back);
+}

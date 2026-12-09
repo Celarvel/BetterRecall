@@ -12,7 +12,7 @@ pub mod wasapi;
 
 pub use aac_encoder::AacEncoder;
 pub use audio_services::{
-    AudioGuardTimeline, AudioReplayEncoder, AudioStore, AudioStoreError, BoundarySpanPair,
+    AudioGuardTimeline, AudioLossWindow, AudioReplayEncoder, AudioStore, AudioStoreError, BoundarySpanPair,
     LoopbackHub, QueueClosed, TranscribeBackend, Transcriber, TranscriptSource,
 };
 pub use audio_timeline::{AudioTimeline, TimelineStep};

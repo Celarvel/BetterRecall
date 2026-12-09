@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -226,6 +226,9 @@ pub struct AgentHost {
     loopback: Arc<LoopbackHub>,
     transcriber: Mutex<Option<Arc<Transcriber>>>,
     audio_sources: Mutex<AudioSourcesState>,
+    /// 0.4.6 A4: last `audio_models_ready` answer and when it was taken (`tick_count64`).
+    audio_models_ok: AtomicBool,
+    audio_models_checked_at: AtomicI64,
     /// Serializes `sync_audio_sources` (S2-4).
     audio_sync: Mutex<()>,
     save_lock: Mutex<()>,
@@ -432,6 +435,8 @@ impl AgentHost {
             sampler: Arc::new(ReplaySampler::new()),
             loopback: Arc::new(LoopbackHub::new()),
             transcriber: Mutex::new(None),
+            audio_models_ok: AtomicBool::new(true),
+            audio_models_checked_at: AtomicI64::new(i64::MIN),
             audio_sources: Mutex::new(AudioSourcesState {
                 system_audio: None,
                 mic_audio: None,
@@ -1731,14 +1736,28 @@ impl AgentHost {
             )
         };
         // Loopback state read outside the audio_sources lock.
-        Self::audio_state_with_devices(
+        let mut a = Self::audio_state_with_devices(
             system_src,
             self.loopback.running(),
             mic_src,
             mic_lost,
             no_output,
             no_mic,
-        )
+        );
+        // 0.4.6 A3/A4.
+        a.dropping = self.open_audio_sources().iter().any(|s| s.dropping());
+        a.models_missing = !self.audio_models_ready_cached();
+        a
+    }
+
+    /// 0.4.6 A4: [`Self::audio_models_ready`] at most once a minute (status path).
+    fn audio_models_ready_cached(&self) -> bool {
+        let now = tick_count64();
+        let at = self.audio_models_checked_at.load(Ordering::Acquire);
+        if at != i64::MIN && now.saturating_sub(at) < 60_000 {
+            return self.audio_models_ok.load(Ordering::Acquire);
+        }
+        self.audio_models_ready()
     }
 
     /// 0.4.6 A5 (F8): [`Self::audio_state_of`] plus the "no audio device" flags; a source with no
@@ -1757,6 +1776,7 @@ impl AgentHost {
             mic: base.mic && !no_mic_device,
             no_output_device,
             no_mic_device,
+            ..AudioState::default()
         }
     }
 
@@ -2606,6 +2626,15 @@ impl AgentHost {
             self.sync_audio_sources();
         }
         let _ = self.loopback.check_health(tick_count64());
+        // 0.4.6 A3: drop warning per source (20 % of speech over 10 min on, below 10 % off).
+        let now_ms = tick_count64();
+        let mut dropping_changed = false;
+        for src in self.open_audio_sources() {
+            dropping_changed |= src.update_dropping_at(now_ms).is_some();
+        }
+        if dropping_changed {
+            self.raise_status(true);
+        }
 
         let store_open = self.store().is_some();
         Self::sync_key_lock_pause(&self.pause, store_open, self.core.keys().needs_passphrase());
@@ -3116,8 +3145,17 @@ impl AgentHost {
         }
     }
 
+    /// 0.4.6 A3: the transcript sources open now (system audio, microphone).
+    fn open_audio_sources(&self) -> Vec<Arc<TranscriptSource>> {
+        let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
+        st.system_audio.iter().chain(st.mic_audio.iter()).cloned().collect()
+    }
+
     fn warnings(&self) -> Option<Vec<String>> {
         let mut list = Vec::new();
+        if self.open_audio_sources().iter().any(|s| s.dropping()) {
+            list.push("audio-dropping".to_string());
+        }
         if self.core.settings().load_error().is_some() {
             list.push("settings-unreadable".to_string());
         }
@@ -3513,6 +3551,24 @@ impl AgentHost {
             .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
         AgentLog::info(&format!("edition {edition} (from Setup)"));
         true
+    }
+
+    /// 0.4.6 A4 (F7): the speech detector and this PC's Whisper model are fully installed. An
+    /// unreadable catalog does not block (same as `text_models_missing`).
+    pub fn audio_models_ready(&self) -> bool {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return true;
+        };
+        let live = self.core.settings().effective();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live);
+        let needed = crate::host::models::audio_components(&live);
+        let ok = crate::host::models::audio_models_ready_in(
+            &br_fetch::installed_state(&models_dir, &catalog),
+            &needed,
+        );
+        self.audio_models_ok.store(ok, Ordering::Release);
+        self.audio_models_checked_at.store(tick_count64(), Ordering::Release);
+        ok
     }
 
     /// Text-recognition model components that are not fully installed: `ocr`, and `ner` while
@@ -4385,6 +4441,10 @@ impl AgentControl for AgentHost {
         self.unlock_detailed(ct).is_verified()
     }
 
+    fn audio_models_ready(&self) -> bool {
+        AgentHost::audio_models_ready(self)
+    }
+
     fn diag_report(&self) -> String {
         use crate::host::diag_log;
         let mut out = diag_log::system_line(
@@ -4398,6 +4458,31 @@ impl AgentControl for AgentHost {
         }
         out.push('\n');
         out.push_str(&crate::host::diagnostics::Diagnostics::report(self));
+        // 0.4.6 A3: audio loss counts, one line per open source (counts only).
+        let now_ms = tick_count64();
+        let tr = self.transcriber.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for src in self.open_audio_sources() {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&format!(
+                "audio {}: segments {}, queue dropped {}, dropped audio {} s, last 10 min dropped {}",
+                src.source(),
+                src.segments(),
+                src.evicted(),
+                src.dropped_ms() / 1000,
+                src.loss_share_at(now_ms)
+                    .map_or_else(|| "n/a".to_string(), |p| format!("{:.0} %", p * 100.0)),
+            ));
+            if let Some(tr) = tr.as_ref() {
+                out.push_str(&format!(
+                    ", transcriber gave up {}, blocked {}",
+                    tr.gave_up(),
+                    tr.blocked()
+                ));
+            }
+            out.push('\n');
+        }
         out
     }
 

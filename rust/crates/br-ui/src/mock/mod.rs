@@ -39,6 +39,8 @@ impl AgentErrors {
     pub const WRONG_PASSPHRASE: &'static str = "Wrong passphrase.";
     pub const UNLOCK_REQUIRED: &'static str = "Unlock required.";
     pub const PRESENCE_REQUIRED: &'static str = "Presence confirmation required.";
+    /// 0.4.6 A4: `settings set` turning audio on without the speech models.
+    pub const AUDIO_MODELS: &'static str = "Audio models are not installed.";
     pub const NOT_FOUND: &'static str = "Not found.";
     pub const INVALID_TOKEN: &'static str = "Invalid or expired token.";
     pub const INTERNAL: &'static str = "Internal error.";
@@ -157,6 +159,10 @@ pub const PURGE_CONFIRM_ROUNDS: u8 = 3;
 pub fn friendly_server_error(error: Option<&str>) -> String {
     match error {
         Some(AgentErrors::NOT_FOUND) => "That item no longer exists.".to_string(),
+        Some(AgentErrors::AUDIO_MODELS) => {
+            "Audio transcription needs the speech models. Download them in Settings > Models."
+                .to_string()
+        }
         Some(AgentErrors::UNLOCK_CANCELLED) => "Unlock was cancelled.".to_string(),
         Some(AgentErrors::WRONG_PASSPHRASE) => "That passphrase is not correct.".to_string(),
         Some(AgentErrors::UNLOCK_REQUIRED) => "Unlock again to confirm, then retry.".to_string(),

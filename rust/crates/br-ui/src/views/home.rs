@@ -127,6 +127,8 @@ pub fn render_home_page(
 ) -> impl IntoElement {
     let t = FluentTheme::of(cx);
     let st = agent.status();
+    // 0.4.6 A4: greys the audio quick toggles while the speech models are missing.
+    let audio_models_missing = st.audio.models_missing;
     let settings = agent.settings();
     let replays_on =
         crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &settings);
@@ -474,7 +476,13 @@ pub fn render_home_page(
                     |(idx, (key, glyph, label, group))| {
                         // Sweep 10 M12: a feature the edition or Windows turns off shows off,
                         // greyed, with the reason (as in Settings).
-                        let gated = crate::views::edition::key_reason(key, &settings);
+                        let gated = crate::views::edition::key_reason(key, &settings).or_else(|| {
+                            crate::views::edition::audio_models_reason(
+                                key,
+                                &settings,
+                                audio_models_missing,
+                            )
+                        });
                         let checked = gated.is_none() && settings.get_bool(key).unwrap_or(false);
                         let agent_toggle = agent.clone();
                         let call_toggle = callbacks.on_agent_call.clone();
