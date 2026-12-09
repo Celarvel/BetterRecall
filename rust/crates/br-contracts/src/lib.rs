@@ -18,6 +18,7 @@ pub mod mcp_tools;
 pub mod model_files;
 pub mod models;
 pub mod ner_models;
+pub mod nsfw;
 pub mod ocr_models;
 pub mod privacy_guard;
 pub mod settings;
@@ -47,12 +48,12 @@ pub use models::{
     AgentStatus, AiStatus, AiUsage, AudioState, AuditEntry, BenchDevice, BenchReport, BenchResult,
     CaptureBench, CaptureDetail, CaptureDrops, CaptureKind, CaptureMeta, CaptureRecheck, ChatApprovalItem, ChatDetail, ChatEvent,
     ChatMessage, ChatRecord, ChatSource, ChatSummary, CoreHostOptions, DescribePreview,
-    DescribeResult, EmbeddingInfo, EncoderBench, ExportRequest, ExportResult, FacetCount,
+    DescribeResult, EmbeddingInfo, EmbeddingSwitchEstimate, EncoderBench, ExportRequest, ExportResult, FacetCount,
     FacetsReply, GpuInfo, HardwareInfo, HistoryEntry, ItemsReply, McpInputSchema,
     McpOutputProperties, McpOutputProperty, McpOutputSchema, McpSchemaItems, McpSchemaProperties,
     McpSchemaProperty, McpTool, McpToolAnnotations, McpToolList, ModelComponent, ModelsList,
     ModelsProgress, MonitorInfo, NeededModel, NewAudioCapture, NewReplayFrame, NewScreenCapture,
-    NpuInfo, NsfwScores, OcrEntity, OcrLine, OcrResult, OcrRetry, OsIntegrityFinding, OsIntegrityRow,
+    NpuInfo, NsfwBenchRow, NsfwScores, OcrEntity, OcrLine, OcrResult, OcrRetry, OsIntegrityFinding, OsIntegrityRow,
     OsIntegrityState, PasswordStatus, PauseSpan, PendingJob, PurgeConfirmReply, PurgeNotice,
     PurgeResult, PurgeScope, PurgedWindowError, QueueState, Recommendation, RecoveryCodeReply,
     RecoveryStatus, ReindexStatus, RemovedEvent, ReplayClip, ReplayTextReason, ReplayTextStatus,

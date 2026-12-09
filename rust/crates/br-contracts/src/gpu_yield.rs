@@ -162,6 +162,9 @@ pub fn is_compute_engine(engtype: &str) -> bool {
 /// The settings handed to the worker while yielding: each model device that may use a GPU
 /// becomes `npu` (the NPU, else the CPU). `cpu` stays.
 pub fn worker_settings_while_yielding(s: &mut Settings) {
+    if s.inference.device != "cpu" {
+        s.inference.runtime = "auto".to_string();
+    }
     for d in [
         &mut s.inference.device,
         &mut s.privacy.nsfw_device,
@@ -309,6 +312,13 @@ mod tests {
                 d.ocr.device.as_str()
             )
         );
+
+        let mut dm = Settings::default();
+        dm.inference.device = "gpu".into();
+        dm.inference.runtime = "directml".into();
+        worker_settings_while_yielding(&mut dm);
+        assert_eq!("npu", dm.inference.device);
+        assert_eq!("auto", dm.inference.runtime);
     }
 
     #[test]

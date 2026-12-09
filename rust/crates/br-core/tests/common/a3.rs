@@ -698,6 +698,7 @@ impl AgentControl for FakeAgent {
             }],
             tokens: None,
             chosen_adapter: None,
+            nsfw: None,
         })
     }
 
@@ -967,6 +968,7 @@ pub fn profile_this_pc() -> BenchReport {
             }],
             tokens: None,
             chosen_adapter: None,
+            nsfw: None,
         }),
         encoders: vec![EncoderBench {
             adapter: "Intel(R) Graphics".to_string(),

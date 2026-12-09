@@ -25,6 +25,21 @@ fn worker_side_settings_are_detected() {
     e.capture.interval_ms = 5000;
     e.privacy.nsfw_threshold = 0.5;
     assert_eq!(None, WorkerSettingsDiff::changed(&a, &e));
+
+    let mut f = Settings::default();
+    f.privacy.nsfw_level = "balanced".to_string();
+    assert_eq!(Some("privacy.nsfwLevel"), WorkerSettingsDiff::changed(&a, &f));
+
+    let mut g = Settings::default();
+    g.privacy.nsfw_precision = "int8".to_string();
+    assert_eq!(Some("privacy.nsfwPrecision"), WorkerSettingsDiff::changed(&a, &g));
+
+    let mut h = Settings::default();
+    h.inference.embedding_model = "siglip2".to_string();
+    assert_eq!(
+        Some("inference.embeddingModel"),
+        WorkerSettingsDiff::changed(&a, &h)
+    );
 }
 
 #[test]
@@ -52,6 +67,7 @@ fn worker_settings_keys_are_pinned() {
     assert_eq!(
         &[
             "inference.device",
+            "inference.runtime",
             "inference.gpuAdapter",
             "inference.modelDir",
             "inference.imageTokens",
@@ -62,11 +78,13 @@ fn worker_settings_keys_are_pinned() {
             "inference.cpuThreads",
             "index.dim",
             "audio.language",
+            "audio.whisperModel",
             "governance.ecoQos",
             "security.memoryIsolation",
             "log.level",
             "privacy.nsfwFilter",
-            "privacy.nsfwDetector",
+            "privacy.nsfwLevel",
+            "privacy.nsfwPrecision",
             "privacy.nsfwDevice",
             "privacy.nsfwGpuAdapter",
             "ocr.enabled",
@@ -77,7 +95,9 @@ fn worker_settings_keys_are_pinned() {
             "ocr.precision",
             "inference.edition",
             "inference.embeddingPrecision",
+            "inference.embeddingModel",
             "inference.nerPrecision",
+            "inference.residencyEnabled",
         ],
         WorkerSettingsDiff::KEY_NAMES
     );
@@ -131,6 +151,7 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
                 TokenBench { device: "GPU".to_string(), image_tokens: 280, image_ms: 160.0 },
             ]),
             chosen_adapter: None,
+            nsfw: None,
         }),
         encoders: Vec::new(),
         capture: None,

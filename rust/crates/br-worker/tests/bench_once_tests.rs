@@ -27,7 +27,7 @@ fn bench_once_rejects_anything_else() {
 #[test]
 fn bench_once_writes_partial_after_each_device() {
     use br_contracts::{BenchDevice, BenchResult, OcrResult, TranscribeResult, WorkerHello};
-    use br_worker::engine::{IWorkerEngine, ImageInput, ImageEmbedding, TextKind};
+    use br_worker::engine::{IWorkerEngine, ImageInput, ImageEmbedding, NsfwVerdict, TextKind};
     use br_worker::protocol::WorkerError;
     use br_worker::{bench_once_with, partial_bench_path};
 
@@ -45,9 +45,10 @@ fn bench_once_writes_partial_after_each_device() {
             &self,
             _: &ImageInput<'_>,
             _: Option<f64>,
-            _: i32,
-            _: Option<f64>,
         ) -> Result<ImageEmbedding, WorkerError> {
+            unreachable!()
+        }
+        fn nsfw_check(&self, _: &ImageInput<'_>, _: f64) -> Result<NsfwVerdict, WorkerError> {
             unreachable!()
         }
         fn embed_text(&self, _: &str, _: TextKind) -> Result<Vec<f32>, WorkerError> {
@@ -85,6 +86,7 @@ fn bench_once_writes_partial_after_each_device() {
                 devices: vec![row("CPU", 1500.0)],
                 tokens: None,
                 chosen_adapter: None,
+                nsfw: None,
             };
             if let Some(cb) = on_partial.as_deref_mut() {
                 cb(&first);
@@ -100,6 +102,7 @@ fn bench_once_writes_partial_after_each_device() {
                 devices: vec![row("CPU", 1500.0), row("GPU", 380.0)],
                 tokens: None,
                 chosen_adapter: None,
+                nsfw: None,
             };
             if let Some(cb) = on_partial.as_deref_mut() {
                 cb(&second);

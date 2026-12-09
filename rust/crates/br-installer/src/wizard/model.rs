@@ -952,11 +952,11 @@ mod tests {
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Full, Some(&cat), None),
-            "Full (about 5.5 GB)"
+            "Full (about 5.1 GB)"
         );
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Minimal, Some(&cat), None),
-            "Minimal (about 2.4 GB)"
+            "Minimal (about 2.0 GB)"
         );
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Later, Some(&cat), None),
@@ -984,7 +984,7 @@ mod tests {
         );
         assert!(
             strings::model_mode_radio_label(ModelMode::Full, Some(&cat), Some(&planned))
-                .starts_with("Full (about 3.")
+                .starts_with("Full (about 2.")
         );
 
         let prog = strings::format_download_progress(

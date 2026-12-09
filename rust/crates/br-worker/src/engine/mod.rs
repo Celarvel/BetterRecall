@@ -3,6 +3,7 @@
 
 pub mod fake;
 pub mod real;
+pub mod residency;
 
 use std::path::Path;
 
@@ -37,8 +38,15 @@ pub struct ImageInput<'a> {
 pub struct ImageEmbedding {
     pub vector: Option<Vec<f32>>,
     pub dropped: Option<String>,
-    /// 0.4.6 P5: the scores behind an NSFW drop; `None` otherwise.
+    /// 0.4.6 X1e: scores when the NSFW gate ran; `None` otherwise.
     pub nsfw_scores: Option<NsfwScores>,
+}
+
+/// Result of `nsfw_check` (never carries an embedding vector).
+#[derive(Debug, Clone, Copy)]
+pub struct NsfwVerdict {
+    pub dropped: bool,
+    pub scores: Option<NsfwScores>,
 }
 
 /// Identity of the embedder that served a request (sweep 4 A-M3).
@@ -57,9 +65,13 @@ pub trait IWorkerEngine: Sync {
         &self,
         image: &ImageInput<'_>,
         nsfw_threshold: Option<f64>,
-        nsfw_grid: i32,
-        nsfw_detector: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError>;
+
+    fn nsfw_check(
+        &self,
+        image: &ImageInput<'_>,
+        threshold: f64,
+    ) -> Result<NsfwVerdict, WorkerError>;
 
     fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError>;
 

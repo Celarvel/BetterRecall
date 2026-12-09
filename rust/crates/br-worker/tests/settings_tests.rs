@@ -53,20 +53,24 @@ fn worker_settings_fall_back_on_bad_and_out_of_range_values() {
     let w = WorkerSettings::from(&Settings::default(), home);
     assert_eq!("auto", w.nsfw_device);
     assert_eq!("auto", w.nsfw_gpu_adapter);
-    assert!(w.nsfw_filter && w.nsfw_detector);
+    assert!(w.nsfw_filter);
+    assert_eq!("strongest", w.nsfw_level);
+    assert_eq!("auto", w.nsfw_precision);
     assert_eq!("auto", w.gpu_adapter);
 
     // Valid overrides (trimmed / lowercased)
     let mut s = Settings::default();
     s.privacy.nsfw_device = " IGPU ".into();
     s.privacy.nsfw_gpu_adapter = " RTX 3050 ".into();
-    s.privacy.nsfw_detector = false;
+    s.privacy.nsfw_level = " BALANCED ".into();
+    s.privacy.nsfw_precision = " FP16 ".into();
     s.inference.gpu_adapter = " RTX 3050 ".into();
     s.audio.language = "DE".into();
     let w = WorkerSettings::from(&s, home);
     assert_eq!("igpu", w.nsfw_device);
     assert_eq!("RTX 3050", w.nsfw_gpu_adapter);
-    assert!(!w.nsfw_detector);
+    assert_eq!("balanced", w.nsfw_level);
+    assert_eq!("fp16", w.nsfw_precision);
     assert_eq!("RTX 3050", w.gpu_adapter);
     assert_eq!("de", w.audio_language);
 

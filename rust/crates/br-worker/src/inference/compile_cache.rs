@@ -46,14 +46,13 @@ impl CompileCache {
     /// A compile with a marker present that takes this long did not load its blob.
     pub const SLOW_REUSE: Duration = Duration::from_secs(20);
     pub const MARKER_EXT: &'static str = "compiled";
+    pub const BLOB_EXT: &'static str = "blob";
 
-    /// Marker of `model_path` compiled for `device_id` with `static_shapes` in `cache_dir`. Pure.
-    pub fn marker(
-        cache_dir: &Path,
+    fn cache_stem(
         model_path: &Path,
         device_id: &str,
         static_shapes: Option<&HashMap<String, Vec<i64>>>,
-    ) -> PathBuf {
+    ) -> String {
         let stem = model_path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -66,8 +65,32 @@ impl CompileCache {
                 name.push_str(&format!("{b:02x}"));
             }
         }
+        name
+    }
+
+    /// Marker of `model_path` compiled for `device_id` with `static_shapes` in `cache_dir`. Pure.
+    pub fn marker(
+        cache_dir: &Path,
+        model_path: &Path,
+        device_id: &str,
+        static_shapes: Option<&HashMap<String, Vec<i64>>>,
+    ) -> PathBuf {
+        let mut name = Self::cache_stem(model_path, device_id, static_shapes);
         name.push('.');
         name.push_str(Self::MARKER_EXT);
+        cache_dir.join(name)
+    }
+
+    /// 0.4.6 M4: exported OpenVINO blob path for `model_path`, `device_id`, `static_shapes`. Pure.
+    pub fn blob(
+        cache_dir: &Path,
+        model_path: &Path,
+        device_id: &str,
+        static_shapes: Option<&HashMap<String, Vec<i64>>>,
+    ) -> PathBuf {
+        let mut name = Self::cache_stem(model_path, device_id, static_shapes);
+        name.push('.');
+        name.push_str(Self::BLOB_EXT);
         cache_dir.join(name)
     }
 
@@ -150,4 +173,26 @@ fn safe(s: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blob_naming_matches_marker_and_varies_with_shape() {
+        let dir = Path::new("C:/cache/compiled/emb-0123");
+        let model = Path::new("C:/models/emb/text.onnx");
+        let s64: HashMap<String, Vec<i64>> = [("input_ids".into(), vec![1, 64])].into();
+        let s256: HashMap<String, Vec<i64>> = [("input_ids".into(), vec![1, 256])].into();
+
+        let b1 = CompileCache::blob(dir, model, "NPU", Some(&s64));
+        let b2 = CompileCache::blob(dir, model, "NPU", Some(&s64));
+        let b3 = CompileCache::blob(dir, model, "NPU", Some(&s256));
+        assert_eq!(b1, b2);
+        assert_ne!(b1, b3);
+        assert_eq!(Some("blob"), b1.extension().and_then(|e| e.to_str()));
+        let marker = CompileCache::marker(dir, model, "NPU", Some(&s64));
+        assert_eq!(marker.with_extension("blob"), b1);
+    }
 }

@@ -17,6 +17,8 @@ use crate::hosting::Log;
 pub struct WorkerSettings {
     pub fake: bool,
     pub device: String,
+    /// 0.4.6 X3b: `inference.runtime` (`auto` | `openvino` | `ort` | `directml`).
+    pub runtime: String,
     pub model_dir: PathBuf,
     pub image_tokens: i32,
     /// True when the input had `inference.imageTokens == 0` (Automatic) before fallback to 140.
@@ -24,11 +26,14 @@ pub struct WorkerSettings {
     pub idle_exit_s: i32,
     pub dim: i32,
     pub audio_language: String,
+    /// 0.4.6 M3: `audio.whisperModel` (`auto` | `large-v3-turbo` | `small` | `base`).
+    pub whisper_model: String,
     pub eco_qos: bool,
     pub memory_isolation: bool,
     pub log_level: String,
     pub nsfw_filter: bool,
-    pub nsfw_detector: bool,
+    pub nsfw_level: String,
+    pub nsfw_precision: String,
     pub nsfw_device: String,
     pub nsfw_gpu_adapter: String,
     pub gpu_adapter: String,
@@ -48,8 +53,12 @@ pub struct WorkerSettings {
     pub lite_edition: bool,
     /// `inference.embeddingPrecision` (`auto` | `fp16` | `int8`).
     pub embedding_precision: String,
+    /// 0.4.6 X3a: `inference.embeddingModel` (`auto` | `betterrecall` | `siglip2` | `text`).
+    pub embedding_model: String,
     /// 0.4.5-beta.part3.hf1 `inference.nerPrecision` (`auto` | `full` | `int8`).
     pub ner_precision: String,
+    /// 0.4.6 M6: enable LRU / idle model unload in the worker.
+    pub residency_enabled: bool,
 }
 
 impl WorkerSettings {
@@ -162,6 +171,12 @@ impl WorkerSettings {
         } else {
             "auto".to_string()
         };
+        let rt_norm = inf.runtime.trim().to_ascii_lowercase();
+        let runtime = if br_contracts::settings::INFERENCE_RUNTIMES.contains(&rt_norm.as_str()) {
+            rt_norm
+        } else {
+            "auto".to_string()
+        };
         let image_tokens_auto = inf.image_tokens == 0;
         let image_tokens = if Self::TOKEN_BUDGETS.contains(&inf.image_tokens) {
             inf.image_tokens
@@ -183,8 +198,27 @@ impl WorkerSettings {
         } else {
             lang_norm
         };
+        let wm_norm = s.audio.whisper_model.trim().to_ascii_lowercase();
+        let whisper_model = if br_contracts::settings::WHISPER_MODELS.contains(&wm_norm.as_str()) {
+            wm_norm
+        } else {
+            "auto".to_string()
+        };
 
         let pv = &s.privacy;
+        let nsfw_level_norm = pv.nsfw_level.trim().to_ascii_lowercase();
+        let nsfw_level = if br_contracts::nsfw::NSFW_LEVELS.contains(&nsfw_level_norm.as_str()) {
+            nsfw_level_norm
+        } else {
+            "strongest".to_string()
+        };
+        let nsfw_prec_norm = pv.nsfw_precision.trim().to_ascii_lowercase();
+        let nsfw_precision = if br_contracts::nsfw::NSFW_PRECISIONS.contains(&nsfw_prec_norm.as_str())
+        {
+            nsfw_prec_norm
+        } else {
+            "auto".to_string()
+        };
         let nsfw_dev_norm = pv.nsfw_device.trim().to_ascii_lowercase();
         let nsfw_device = if Self::NSFW_DEVICE_VALUES.contains(&nsfw_dev_norm.as_str()) {
             nsfw_dev_norm
@@ -245,17 +279,20 @@ impl WorkerSettings {
         Self {
             fake,
             device,
+            runtime,
             model_dir,
             image_tokens,
             image_tokens_auto,
             idle_exit_s,
             dim,
             audio_language,
+            whisper_model,
             eco_qos: s.governance.eco_qos,
             memory_isolation: s.security.memory_isolation,
             log_level: s.log.level.to_ascii_lowercase(),
             nsfw_filter: pv.nsfw_filter,
-            nsfw_detector: pv.nsfw_detector,
+            nsfw_level,
+            nsfw_precision,
             nsfw_device,
             nsfw_gpu_adapter,
             gpu_adapter,
@@ -283,6 +320,13 @@ impl WorkerSettings {
             } else {
                 "auto".to_string()
             },
+            embedding_model: if br_contracts::embedding_models::EMBEDDING_MODELS
+                .contains(&inf.embedding_model.trim())
+            {
+                inf.embedding_model.trim().to_string()
+            } else {
+                "auto".to_string()
+            },
             ner_precision: if br_contracts::ner_models::NER_PRECISIONS
                 .contains(&inf.ner_precision.trim())
             {
@@ -292,6 +336,7 @@ impl WorkerSettings {
             },
             laptop_mode,
             cpu_threads,
+            residency_enabled: inf.residency_enabled,
         }
     }
 }

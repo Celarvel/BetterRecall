@@ -9,7 +9,9 @@ use br_contracts::{
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::engine::{EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, TextKind};
+use crate::engine::{
+    EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, NsfwVerdict, TextKind,
+};
 use crate::protocol::WorkerError;
 use crate::vectors::VectorMath;
 
@@ -85,6 +87,9 @@ impl IWorkerEngine for FakeEngine {
             image_embedding: None,
             ocr_model: None,
             text_revision: None,
+            nsfw_level: None,
+            nsfw_precision: None,
+            embedding_model: Some("betterrecall".to_string()),
         })
     }
 
@@ -92,8 +97,6 @@ impl IWorkerEngine for FakeEngine {
         &self,
         image: &ImageInput<'_>,
         _nsfw_threshold: Option<f64>,
-        _nsfw_grid: i32,
-        _nsfw_detector: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
         let mut h = Sha256::new();
         h.update(format!("img|{}|{}x{}|", image.format, image.width, image.height).as_bytes());
@@ -104,6 +107,17 @@ impl IWorkerEngine for FakeEngine {
             vector: Some(v),
             dropped: None,
             nsfw_scores: None,
+        })
+    }
+
+    fn nsfw_check(
+        &self,
+        _image: &ImageInput<'_>,
+        _threshold: f64,
+    ) -> Result<NsfwVerdict, WorkerError> {
+        Ok(NsfwVerdict {
+            dropped: false,
+            scores: None,
         })
     }
 
@@ -208,6 +222,7 @@ impl IWorkerEngine for FakeEngine {
             }],
             tokens: None,
             chosen_adapter: None,
+            nsfw: None,
         })
     }
 

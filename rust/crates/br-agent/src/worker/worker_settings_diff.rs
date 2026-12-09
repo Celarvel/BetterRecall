@@ -13,6 +13,7 @@ impl WorkerSettingsDiff {
     /// Pinned list of keys handed to the worker over `--settings-stdin` and watched for restarts.
     pub const KEY_NAMES: &'static [&'static str] = &[
         "inference.device",
+        "inference.runtime",
         "inference.gpuAdapter",
         "inference.modelDir",
         "inference.imageTokens",
@@ -23,11 +24,13 @@ impl WorkerSettingsDiff {
         "inference.cpuThreads",
         "index.dim",
         "audio.language",
+        "audio.whisperModel",
         "governance.ecoQos",
         "security.memoryIsolation",
         "log.level",
         "privacy.nsfwFilter",
-        "privacy.nsfwDetector",
+        "privacy.nsfwLevel",
+        "privacy.nsfwPrecision",
         "privacy.nsfwDevice",
         "privacy.nsfwGpuAdapter",
         "ocr.enabled",
@@ -39,7 +42,9 @@ impl WorkerSettingsDiff {
         // 0.4.5-beta.part2: `ocr.model` `auto` follows the edition.
         "inference.edition",
         "inference.embeddingPrecision",
+        "inference.embeddingModel",
         "inference.nerPrecision",
+        "inference.residencyEnabled",
     ];
 
     /// Returns a copy of `s` with Automatic (`0`) `inference.imageTokens` resolved to a concrete
@@ -101,6 +106,7 @@ impl WorkerSettingsDiff {
 fn get_key(s: &Settings, key: &str) -> String {
     match key {
         "inference.device" => s.inference.device.clone(),
+        "inference.runtime" => s.inference.runtime.clone(),
         "inference.gpuAdapter" => s.inference.gpu_adapter.clone(),
         "inference.modelDir" => s.inference.model_dir.clone(),
         "inference.imageTokens" => s.inference.image_tokens.to_string(),
@@ -111,11 +117,13 @@ fn get_key(s: &Settings, key: &str) -> String {
         "inference.cpuThreads" => s.inference.cpu_threads.to_string(),
         "index.dim" => s.index.dim.to_string(),
         "audio.language" => s.audio.language.clone(),
+        "audio.whisperModel" => s.audio.whisper_model.clone(),
         "governance.ecoQos" => s.governance.eco_qos.to_string(),
         "security.memoryIsolation" => s.security.memory_isolation.to_string(),
         "log.level" => s.log.level.clone(),
         "privacy.nsfwFilter" => s.privacy.nsfw_filter.to_string(),
-        "privacy.nsfwDetector" => s.privacy.nsfw_detector.to_string(),
+        "privacy.nsfwLevel" => s.privacy.nsfw_level.clone(),
+        "privacy.nsfwPrecision" => s.privacy.nsfw_precision.clone(),
         "privacy.nsfwDevice" => s.privacy.nsfw_device.clone(),
         "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter.clone(),
         "ocr.enabled" => s.ocr.enabled.to_string(),
@@ -126,7 +134,9 @@ fn get_key(s: &Settings, key: &str) -> String {
         "ocr.precision" => s.ocr.precision.clone(),
         "inference.edition" => s.inference.edition.clone(),
         "inference.embeddingPrecision" => s.inference.embedding_precision.clone(),
+        "inference.embeddingModel" => s.inference.embedding_model.clone(),
         "inference.nerPrecision" => s.inference.ner_precision.clone(),
+        "inference.residencyEnabled" => s.inference.residency_enabled.to_string(),
         _ => String::new(),
     }
 }

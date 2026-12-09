@@ -534,6 +534,9 @@ fn reindex_status_and_worker_hello_ocr_model_serde_roundtrip() {
         image_embedding: None,
         ocr_model: None,
         text_revision: None,
+        nsfw_level: None,
+        nsfw_precision: None,
+        embedding_model: None,
     };
     let j_absent = to_json_string(&hello).expect("ser hello absent");
     assert!(!j_absent.contains("ocrModel"));
@@ -564,11 +567,13 @@ fn worker_response_nsfw_scores_round_trip() {
     let mut drop = WorkerResponse::ok(8);
     drop.dropped = Some("nsfw".to_string());
     drop.nsfw_scores = Some(NsfwScores {
-        classifier: Some(0.875),
-        detector: None,
+        head_yes: None,
+        head_border: None,
+        filter_nsfw: Some(0.875),
+        filter_border: Some(0.125),
     });
     let j_drop = to_json_string(&drop).expect("ser drop");
-    assert!(j_drop.contains("\"nsfwScores\":{\"classifier\":0.875}"), "{j_drop}");
+    assert!(j_drop.contains("\"nsfwScores\":{\"filterNsfw\":0.875,\"filterBorder\":0.125}"), "{j_drop}");
     let back: WorkerResponse = serde_json::from_str(&j_drop).expect("de drop");
     assert_eq!(drop, back);
 }

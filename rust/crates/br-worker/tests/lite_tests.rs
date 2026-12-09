@@ -21,7 +21,8 @@ use br_worker::models::manifest::{
 };
 use br_worker::protocol::WorkerError;
 use common::{
-    ScopedDir, bgra, copy_model_file, dev, install_embedding_gemma, test_settings, write_manifest,
+    ScopedDir, bgra, copy_model_file, dev, install_embedding_gemma, install_nsfw, test_settings,
+    write_manifest,
 };
 
 const LITE_ID: &str = "synthetic/embeddinggemma-2";
@@ -204,7 +205,13 @@ fn lite_hello_reports_the_full_space_and_only_lite_components() {
     install_lite(&dir.path().join("models"));
     let engine = lite_engine(&dir, "auto");
     let hello = engine.hello(768).expect("hello");
-    assert_eq!(vec![ModelCatalog::OCR.to_string()], hello.missing);
+    assert_eq!(
+        vec![
+            ModelCatalog::OCR.to_string(),
+            ModelCatalog::NSFW_FILTER.to_string(),
+        ],
+        hello.missing
+    );
     assert_eq!("CPU", hello.device);
     assert_eq!("CPU", hello.ep);
     assert_eq!(LITE_ID, hello.model);
@@ -236,10 +243,8 @@ fn lite_embed_image_is_model_not_installed_and_keeps_the_embedder() {
         stride: 32,
         bytes: &px,
     };
-    // Before the embedder is loaded: refused ahead of the NSFW gate, which Lite does not have.
-    let err = engine
-        .embed_image(&img, Some(0.8), 1, Some(0.5))
-        .unwrap_err();
+    // Before the embedder is loaded: refused ahead of the NSFW gate.
+    let err = engine.embed_image(&img, Some(0.8)).unwrap_err();
     assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
     assert!(engine.embedder().is_none());
 
@@ -250,7 +255,7 @@ fn lite_embed_image_is_model_not_installed_and_keeps_the_embedder() {
             .is_empty()
     );
     for _ in 0..3 {
-        let err = engine.embed_image(&img, None, 1, None).unwrap_err();
+        let err = engine.embed_image(&img, None).unwrap_err();
         assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
     }
     assert!(engine.failed_devices().is_empty());
@@ -314,7 +319,7 @@ fn full_install_still_reports_every_component_missing() {
     );
     let hello = engine.hello(768).unwrap();
     assert!(hello.missing.contains(&ModelCatalog::SIGLIP.to_string()));
-    assert!(hello.missing.contains(&ModelCatalog::NSFW.to_string()));
+    assert!(hello.missing.contains(&ModelCatalog::NSFW_FILTER.to_string()));
     assert!(
         !hello
             .missing
@@ -376,7 +381,36 @@ fn embed_image_refused_in_lite_with_full_installed() {
         stride: 32,
         bytes: &px,
     };
-    let err = e.embed_image(&img, Some(0.8), 1, Some(0.5)).unwrap_err();
+    let err = e.embed_image(&img, Some(0.8)).unwrap_err();
     assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
     assert!(e.embedder().is_none());
+}
+
+#[test]
+fn lite_worker_answers_nsfw_check_and_refuses_embed_image() {
+    let dir = ScopedDir::new("lite-nsfw-check");
+    let models = dir.path().join("models");
+    install_lite(&models);
+    install_nsfw(&models);
+    let e = lite_engine(&dir, "cpu");
+
+    let red = bgra(224, 224, 255, 0, 0);
+    let blue = bgra(224, 224, 0, 0, 255);
+    let img_red = ImageInput {
+        format: "bgra8",
+        width: 224,
+        height: 224,
+        stride: 224 * 4,
+        bytes: &red,
+    };
+    let img_blue = ImageInput {
+        format: "bgra8",
+        width: 224,
+        height: 224,
+        stride: 224 * 4,
+        bytes: &blue,
+    };
+    assert!(e.nsfw_check(&img_red, 0.8).unwrap().dropped);
+    assert!(!e.nsfw_check(&img_blue, 0.8).unwrap().dropped);
+    assert!(e.embed_image(&img_blue, Some(0.8)).is_err());
 }

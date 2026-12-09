@@ -142,22 +142,7 @@ impl<'a> RequestHandler<'a> {
                 {
                     return Err(WorkerError::bad_request("nsfw range"));
                 }
-                if let Some(g) = r.nsfw_grid
-                    && !(1..=3).contains(&g)
-                {
-                    return Err(WorkerError::bad_request("nsfw grid"));
-                }
-                if let Some(dt) = r.nsfw_detector
-                    && (dt.is_nan() || dt <= 0.0 || dt > 1.0)
-                {
-                    return Err(WorkerError::bad_request("nsfw detector range"));
-                }
-                let result = self.engine.embed_image(
-                    &image,
-                    r.nsfw,
-                    r.nsfw_grid.unwrap_or(1),
-                    r.nsfw_detector,
-                )?;
+                let result = self.engine.embed_image(&image, r.nsfw)?;
                 if let Some(dropped) = result.dropped {
                     let mut resp = WorkerResponse::ok(r.id);
                     resp.ms = Some(ms(sw));
@@ -174,9 +159,31 @@ impl<'a> RequestHandler<'a> {
                 let mut resp = WorkerResponse::ok(r.id);
                 resp.dim = Some(v.len() as i32);
                 resp.ms = Some(ms(sw));
+                resp.nsfw_scores = result.nsfw_scores;
                 Ok(WorkerReply {
                     header: self.served(resp),
                     payload: BinaryFrame::floats_to_bytes(&v),
+                    shutdown: false,
+                })
+            }
+            "nsfw_check" => {
+                let image = Self::validate_image(r, payload)?;
+                let Some(t) = r.nsfw else {
+                    return Err(WorkerError::bad_request("nsfw threshold missing"));
+                };
+                if t.is_nan() || t <= 0.0 || t > 1.0 {
+                    return Err(WorkerError::bad_request("nsfw range"));
+                }
+                let verdict = self.engine.nsfw_check(&image, t)?;
+                let mut resp = WorkerResponse::ok(r.id);
+                resp.ms = Some(ms(sw));
+                resp.nsfw_scores = verdict.scores;
+                if verdict.dropped {
+                    resp.dropped = Some("nsfw".to_string());
+                }
+                Ok(WorkerReply {
+                    header: self.served(resp),
+                    payload: Vec::new(),
                     shutdown: false,
                 })
             }

@@ -21,11 +21,18 @@ use crate::worker::worker_supervisor::WorkerSupervisor;
 pub struct ImageEmbedResult {
     pub vector: Option<Vec<f32>>,
     pub dropped_nsfw: bool,
-    /// 0.4.6 P5: the scores behind an NSFW drop, when the worker sent them.
+    /// 0.4.6 P5 / X1f: the scores behind an NSFW gate decision, when the worker sent them.
     pub nsfw_scores: Option<NsfwScores>,
     pub ms: f64,
     pub model: Option<String>,
     pub revision: Option<String>,
+}
+
+/// 0.4.6 X1f: reply from `nsfw_check` (explicit-image filter without image embedding).
+#[derive(Debug, Clone)]
+pub struct NsfwVerdict {
+    pub dropped: bool,
+    pub scores: Option<NsfwScores>,
 }
 
 #[derive(Debug, Clone)]
@@ -33,6 +40,15 @@ pub struct TextEmbedResult {
     pub vector: Vec<f32>,
     pub model: Option<String>,
     pub revision: Option<String>,
+}
+
+fn image_format(mime: &str) -> Result<&'static str, WorkerError> {
+    match mime {
+        "image/webp" => Ok("webp"),
+        "image/jpeg" => Ok("jpeg"),
+        "image/png" => Ok("png"),
+        _ => Err(WorkerError::Reply("Unsupported image type.".to_string())),
+    }
 }
 
 fn image_embed_result(reply: WorkerReply) -> ImageEmbedResult {
@@ -49,7 +65,7 @@ fn image_embed_result(reply: WorkerReply) -> ImageEmbedResult {
     ImageEmbedResult {
         vector: Some(BinaryFrame::bytes_to_floats(&reply.payload)),
         dropped_nsfw: false,
-        nsfw_scores: None,
+        nsfw_scores: reply.header.nsfw_scores,
         ms: reply.header.ms.unwrap_or(0.0),
         model: reply.header.model,
         revision: reply.header.revision,
@@ -205,48 +221,26 @@ impl WorkerClient {
         image: &[u8],
         mime: &str,
         nsfw_threshold: Option<f64>,
-        nsfw_grid: i32,
-        nsfw_detector: Option<f64>,
         ct: &CancelToken,
     ) -> Result<ImageEmbedResult, WorkerError> {
-        self.embed_image_in(
-            image,
-            mime,
-            nsfw_threshold,
-            nsfw_grid,
-            nsfw_detector,
-            WorkerLane::Normal,
-            ct,
-        )
+        self.embed_image_in(image, mime, nsfw_threshold, WorkerLane::Normal, ct)
     }
 
     /// 0.4.6 P2: [`Self::embed_image`] in `lane`.
-    #[allow(clippy::too_many_arguments)]
     pub fn embed_image_in(
         &self,
         image: &[u8],
         mime: &str,
         nsfw_threshold: Option<f64>,
-        nsfw_grid: i32,
-        nsfw_detector: Option<f64>,
         lane: WorkerLane,
         ct: &CancelToken,
     ) -> Result<ImageEmbedResult, WorkerError> {
-        let format = match mime {
-            "image/webp" => "webp",
-            "image/jpeg" => "jpeg",
-            "image/png" => "png",
-            _ => {
-                return Err(WorkerError::Reply("Unsupported image type.".to_string()));
-            }
-        };
+        let format = image_format(mime)?;
         let req = WorkerRequest {
             id: 0,
             op: "embed_image".to_string(),
             format: Some(format.to_string()),
             nsfw: nsfw_threshold,
-            nsfw_grid: Some(nsfw_grid),
-            nsfw_detector,
             ..Default::default()
         };
         let reply = self.call(req, image, ct, lane)?;
@@ -258,30 +252,17 @@ impl WorkerClient {
         bgra: &[u8],
         dims: (i32, i32),
         nsfw_threshold: Option<f64>,
-        nsfw_grid: i32,
-        nsfw_detector: Option<f64>,
         ct: &CancelToken,
     ) -> Result<ImageEmbedResult, WorkerError> {
-        self.embed_bgra_in(
-            bgra,
-            dims,
-            nsfw_threshold,
-            nsfw_grid,
-            nsfw_detector,
-            WorkerLane::Normal,
-            ct,
-        )
+        self.embed_bgra_in(bgra, dims, nsfw_threshold, WorkerLane::Normal, ct)
     }
 
     /// 0.4.6 P2: [`Self::embed_bgra`] in `lane`.
-    #[allow(clippy::too_many_arguments)]
     pub fn embed_bgra_in(
         &self,
         bgra: &[u8],
         dims: (i32, i32),
         nsfw_threshold: Option<f64>,
-        nsfw_grid: i32,
-        nsfw_detector: Option<f64>,
         lane: WorkerLane,
         ct: &CancelToken,
     ) -> Result<ImageEmbedResult, WorkerError> {
@@ -294,12 +275,72 @@ impl WorkerClient {
             height: Some(height),
             stride: Some(width * 4),
             nsfw: nsfw_threshold,
-            nsfw_grid: Some(nsfw_grid),
-            nsfw_detector,
             ..Default::default()
         };
         let reply = self.call(req, bgra, ct, lane)?;
         Ok(image_embed_result(reply))
+    }
+
+    /// 0.4.6 X1f: run the explicit-image filter on an encoded image without computing an embedding.
+    pub fn nsfw_check(
+        &self,
+        image: &[u8],
+        mime: &str,
+        threshold: f64,
+        ct: &CancelToken,
+    ) -> Result<NsfwVerdict, WorkerError> {
+        self.nsfw_check_in(image, mime, threshold, WorkerLane::Normal, ct)
+    }
+
+    /// 0.4.6 X1f: [`Self::nsfw_check`] in `lane`.
+    pub fn nsfw_check_in(
+        &self,
+        image: &[u8],
+        mime: &str,
+        threshold: f64,
+        lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<NsfwVerdict, WorkerError> {
+        let format = image_format(mime)?;
+        let req = WorkerRequest {
+            id: 0,
+            op: "nsfw_check".to_string(),
+            format: Some(format.to_string()),
+            nsfw: Some(threshold),
+            ..Default::default()
+        };
+        let reply = self.call(req, image, ct, lane)?;
+        Ok(NsfwVerdict {
+            dropped: reply.header.dropped.as_deref() == Some("nsfw"),
+            scores: reply.header.nsfw_scores,
+        })
+    }
+
+    /// 0.4.6 X1f: [`Self::nsfw_check`] for decoded BGRA pixels in `lane`.
+    pub fn nsfw_check_bgra_in(
+        &self,
+        bgra: &[u8],
+        dims: (i32, i32),
+        threshold: f64,
+        lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<NsfwVerdict, WorkerError> {
+        let (width, height) = dims;
+        let req = WorkerRequest {
+            id: 0,
+            op: "nsfw_check".to_string(),
+            format: Some("bgra8".to_string()),
+            width: Some(width),
+            height: Some(height),
+            stride: Some(width * 4),
+            nsfw: Some(threshold),
+            ..Default::default()
+        };
+        let reply = self.call(req, bgra, ct, lane)?;
+        Ok(NsfwVerdict {
+            dropped: reply.header.dropped.as_deref() == Some("nsfw"),
+            scores: reply.header.nsfw_scores,
+        })
     }
 
     pub fn embed_text(

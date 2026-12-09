@@ -11,7 +11,7 @@ use ort::environment::Environment;
 use ort::ep;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionInputValue};
-use ort::value::{Tensor, TensorElementType, ValueType};
+use ort::value::{Tensor, TensorElementType, TensorRef, ValueType};
 
 use crate::hosting::{CpuTopology, Log};
 use crate::inference::{
@@ -201,6 +201,7 @@ impl IInferenceBackend for OnnxBackend {
         // keeps the session in the background on hybrid and uniform CPUs alike.
         let threads = CpuTopology::current().session_threads();
 
+        let opt_level = opt_level_from_env();
         let mut builder = Session::builder(&self.env)
             .map_err(|e| ort_err(device, e))?
             .with_intra_threads(threads)
@@ -209,7 +210,7 @@ impl IInferenceBackend for OnnxBackend {
             .map_err(|e| ort_err(device, e))?
             .with_parallel_execution(false)
             .map_err(|e| ort_err(device, e))?
-            .with_optimization_level(GraphOptimizationLevel::All)
+            .with_optimization_level(opt_level)
             .map_err(|e| ort_err(device, e))?
             .with_config_entry("session.intra_op.allow_spinning", "0")
             .map_err(|e| ort_err(device, e))?;
@@ -348,10 +349,9 @@ impl IInferenceSession for OrtSession {
                 TensorType::Float32 => {
                     let data = t
                         .floats
-                        .as_ref()
-                        .ok_or_else(|| missing_input(&t.name))?
-                        .clone();
-                    Tensor::from_array((dims, data))
+                        .as_deref()
+                        .ok_or_else(|| missing_input(&t.name))?;
+                    TensorRef::from_array_view((dims, data))
                         .map_err(|e| ort_err(&self.device, e))?
                         .into()
                 }
@@ -365,10 +365,9 @@ impl IInferenceSession for OrtSession {
                 TensorType::Int64 => {
                     let data = t
                         .longs
-                        .as_ref()
-                        .ok_or_else(|| missing_input(&t.name))?
-                        .clone();
-                    Tensor::from_array((dims, data))
+                        .as_deref()
+                        .ok_or_else(|| missing_input(&t.name))?;
+                    TensorRef::from_array_view((dims, data))
                         .map_err(|e| ort_err(&self.device, e))?
                         .into()
                 }
@@ -435,4 +434,30 @@ impl IInferenceSession for OrtSession {
 
 fn missing_input(name: &str) -> WorkerError {
     WorkerError::DeviceFailed(format!("input {name} has the wrong size or type"))
+}
+
+pub fn parse_ort_opt_level(raw: Option<&str>) -> GraphOptimizationLevel {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("basic") | Some("level1") => GraphOptimizationLevel::Level1,
+        Some("disable") | Some("off") | Some("0") => GraphOptimizationLevel::Disable,
+        _ => GraphOptimizationLevel::All,
+    }
+}
+
+fn opt_level_from_env() -> GraphOptimizationLevel {
+    let v = std::env::var("BR_ORT_OPT").ok();
+    parse_ort_opt_level(v.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_ort_opt_level_maps_env_values() {
+        assert!(matches!(parse_ort_opt_level(None), GraphOptimizationLevel::All));
+        assert!(matches!(parse_ort_opt_level(Some("all")), GraphOptimizationLevel::All));
+        assert!(matches!(parse_ort_opt_level(Some("basic")), GraphOptimizationLevel::Level1));
+        assert!(matches!(parse_ort_opt_level(Some("disable")), GraphOptimizationLevel::Disable));
+    }
 }

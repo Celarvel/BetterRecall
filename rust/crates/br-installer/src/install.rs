@@ -2330,11 +2330,11 @@ mod tests {
     fn hardware_selection_brings_back_pruned_ocr_scripts() {
         let mut sel = br_fetch::Selection::default();
         sel.exclude("ocr", Some(&["rec-korean.onnx".to_string(), "dict-korean.txt".to_string()]));
-        sel.exclude("nsfw-classifier", Some(&["model_fp16.onnx".to_string()]));
+        sel.exclude("nsfw-filter", Some(&["model.fp32.onnx".to_string()]));
         let profile = br_fetch::HardwareProfile::default();
         apply_hardware_selection(&mut sel, &profile, true, false);
         assert!(!sel.exclude_files.contains_key("ocr"));
-        assert!(sel.exclude_files.contains_key("nsfw-classifier"));
+        assert!(sel.exclude_files.contains_key("nsfw-filter"));
         assert!(sel.wants_component("ocr"));
     }
     use zip::CompressionMethod;

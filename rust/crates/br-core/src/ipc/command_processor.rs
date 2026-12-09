@@ -571,7 +571,7 @@ impl CommandProcessor {
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 29] = [
+    const UI_ONLY_VERBS: [&'static str; 30] = [
         "unlock",
         "confirm-presence",
         "hello-owner",
@@ -593,6 +593,7 @@ impl CommandProcessor {
         "capture",
         "ocr",
         "reindex",
+        "embedding-switch-estimate",
         "ai",
         "describe",
         "export",
@@ -1522,6 +1523,9 @@ impl CommandProcessor {
             "capture" => self.capture_verb(&args),
             "ocr" => self.ocr_verb(&args),
             "reindex" => self.reindex_verb(&args),
+            "embedding-switch-estimate" | "embedding_switch_estimate" => {
+                self.embedding_switch_estimate_verb(&args)
+            }
             "ai" => self.ai_verb(s, raw_rest(line)),
             "describe" => self.describe(s, &args, ct),
             "export" => self.export(s, rest, ct),
@@ -3531,6 +3535,22 @@ impl CommandProcessor {
             Err(AgentError::NotSupported) => Reply::err("Not supported."),
             Err(e) => {
                 Log::error_err("reindex verb failed", &e.to_string());
+                Reply::err(Self::ERR_INTERNAL)
+            }
+        }
+    }
+
+    /// 0.4.6 X3a: `embedding-switch-estimate <family>` returns `{captures, etaS}`.
+    fn embedding_switch_estimate_verb(&self, args: &[&str]) -> Reply {
+        if args.len() != 1 {
+            return Reply::err("Usage: embedding-switch-estimate <family>");
+        }
+        match self.d.agent.embedding_switch_estimate(args[0]) {
+            Ok(r) => Reply::ok(CoreJson::to_string(&r).unwrap()),
+            Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+            Err(AgentError::NotSupported) => Reply::err("Not supported."),
+            Err(e) => {
+                Log::error_err("embedding-switch-estimate verb failed", &e.to_string());
                 Reply::err(Self::ERR_INTERNAL)
             }
         }

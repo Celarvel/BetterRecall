@@ -249,7 +249,7 @@ fn lite_embeds_a_screen_by_its_ocr_text_without_the_image_model() {
     let mut settings = Settings::default();
     settings.inference.edition = "lite".to_string();
     let settings = br_contracts::edition::effective_settings(&settings, 26100);
-    let mut with_text = new_screen_capture(vec![0xEE, 2, 3]);
+    let mut with_text = new_screen_capture(vec![1, 2, 3]);
     with_text.text = Some("invoice 42".to_string());
     let with_text = store.add_screen(with_text);
     let blank = store.add_screen(new_screen_capture(vec![1, 2, 3]));
@@ -266,8 +266,9 @@ fn lite_embeds_a_screen_by_its_ocr_text_without_the_image_model() {
     );
     sched.step(&CancelToken::none());
     let g = store.inner.lock().unwrap();
-    // The NSFW-marked image is not looked at: Lite has no image model or NSFW gate.
+    // Clean image passes `nsfw_check`; Lite embeds its OCR text without `embed_image`.
     assert!(g.dropped.is_empty());
+    assert_eq!(0, launcher.seen_count("embed_image", None));
     assert_eq!(10.0, g.vectors[&with_text][0], "text vector (the fake encodes its length)");
     assert!(!g.vectors.contains_key(&blank), "no OCR text, no vector");
     // Sweep 10 M2: kept (shown in the timeline), not failed.
@@ -284,7 +285,7 @@ fn rejected_jobs_settle_and_missing_models_wait_with_the_image_intact() {
     store.add_screen(new_screen_capture(vec![1, 2, 3]));
     let launcher = FakeWorker::new();
     let err_msg = Arc::new(Mutex::new(Some(
-        "Model not installed: nsfw-detector.".to_string(),
+        "Model not installed: nsfw-filter.".to_string(),
     )));
     let sent = Arc::new(Mutex::new(None::<Vec<u8>>));
     let em = err_msg.clone();
@@ -328,18 +329,12 @@ fn rejected_jobs_settle_and_missing_models_wait_with_the_image_intact() {
 }
 
 #[test]
-fn nsfw_detector_threshold_sent_only_when_filter_and_detector_on() {
-    let cases = [
-        (true, true, Some(0.8), Some(0.6)),
-        (true, false, Some(0.8), None),
-        (false, true, None, None),
-    ];
-    for (filter, detector, nsfw, expected) in cases {
+fn image_path_sends_threshold_only() {
+    for (filter, expected_nsfw) in [(true, Some(0.75)), (false, None)] {
         let store = FakeStore::new();
         let mut settings = Settings::default();
         settings.privacy.nsfw_filter = filter;
-        settings.privacy.nsfw_detector = detector;
-        settings.privacy.nsfw_detector_threshold = 0.6;
+        settings.privacy.nsfw_threshold = 0.75;
         store.add_screen(new_screen_capture(vec![1, 2]));
         let launcher = FakeWorker::new();
         let seen = Arc::new(Mutex::new(None::<WorkerRequest>));
@@ -362,12 +357,82 @@ fn nsfw_detector_threshold_sent_only_when_filter_and_detector_on() {
         );
         sched.step(&CancelToken::none());
         let req = seen.lock().unwrap().clone().expect("seen embed_image");
-        assert_eq!(nsfw, req.nsfw);
-        assert_eq!(expected, req.nsfw_detector);
-        assert_eq!(Some(1), req.nsfw_grid);
+        assert_eq!(expected_nsfw, req.nsfw);
         sched.stop();
         sup.dispose();
     }
+}
+
+#[test]
+fn lite_screen_checked_by_filter_before_text_embed() {
+    let store = FakeStore::new();
+    let mut settings = Settings::default();
+    settings.inference.edition = "lite".to_string();
+    let settings = br_contracts::edition::effective_settings(&settings, 26100);
+    let mut bad = new_screen_capture(vec![0xEE, 2, 3]);
+    bad.text = Some("invoice 42".to_string());
+    let bad = store.add_screen(bad);
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(|| gov_in(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0)),
+        Arc::new(|| false),
+        None,
+    );
+    sched.step(&CancelToken::none());
+    let g = store.inner.lock().unwrap();
+    assert_eq!(Some("nsfw"), g.dropped.get(&bad).map(String::as_str));
+    assert_eq!(1, g.dropped.len());
+    assert!(!g.vectors.contains_key(&bad));
+    assert_eq!(1, launcher.seen_count("nsfw_check", None));
+    assert_eq!(0, launcher.seen_count("embed_text", None));
+    drop(g);
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn lite_check_model_missing_keeps_job() {
+    let store = FakeStore::new();
+    let mut settings = Settings::default();
+    settings.inference.edition = "lite".to_string();
+    let settings = br_contracts::edition::effective_settings(&settings, 26100);
+    let mut cap = new_screen_capture(vec![1, 2, 3]);
+    cap.text = Some("invoice 42".to_string());
+    let cap = store.add_screen(cap);
+    let launcher = FakeWorker::new();
+    launcher.set_handler(|req, _| {
+        if req.op == "nsfw_check" {
+            return Some((resp_err(req.id, "Model not installed."), Vec::new()));
+        }
+        None
+    });
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(|| gov_in(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0)),
+        Arc::new(|| false),
+        None,
+    );
+    let wait = sched.step(&CancelToken::none());
+    assert_eq!(Duration::from_secs(600), wait);
+    assert_eq!("model-missing", sched.last_decision());
+    let g = store.inner.lock().unwrap();
+    assert!(g.dropped.is_empty());
+    assert!(g.failed.is_empty());
+    assert!(!g.vectors.contains_key(&cap));
+    assert!(g.screens.contains_key(&cap), "fail closed: capture stays pending");
+    assert_eq!(0, launcher.seen_count("embed_text", None));
+    drop(g);
+    sched.stop();
+    sup.dispose();
 }
 
 #[test]
@@ -439,6 +504,48 @@ fn hello_before_the_store_opens_is_applied_once_it_opens() {
     );
     sched.stop();
     sup.dispose();
+}
+
+#[test]
+fn hello_from_1_1_manifest_keeps_same_space() {
+    let store = FakeStore::new();
+    let info_10 = EmbeddingInfo {
+        model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
+        revision: "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3".to_string(),
+        dim: 768,
+        text_revision: Some("f9972ac22e696a105c482202646979e33e4b5a1e".to_string()),
+        text_only: false,
+    };
+    store.ensure_embedding_space(&info_10).unwrap();
+
+    // 1.1 manifest preserves (id, revision, textRevision); WorkerHello sends those same fields.
+    let hello = br_contracts::WorkerHello {
+        protocol: 1,
+        device: "NPU".to_string(),
+        ep: "OpenVINO".to_string(),
+        model: info_10.model_id.clone(),
+        revision: info_10.revision.clone(),
+        dim: 768,
+        asr: false,
+        vad: true,
+        missing: Vec::new(),
+        nsfw_device: None,
+        ocr_device: None,
+        image_embedding: None,
+        ocr_model: None,
+        text_revision: info_10.text_revision.clone(),
+        nsfw_level: None,
+        nsfw_precision: None,
+        embedding_model: None,
+    };
+    let info_11 = EmbeddingInfo {
+        model_id: hello.model,
+        revision: hello.revision,
+        dim: hello.dim,
+        text_revision: hello.text_revision,
+        text_only: hello.image_embedding == Some(false),
+    };
+    assert_eq!(info_10, info_11);
 }
 
 #[test]
@@ -737,6 +844,7 @@ fn embed_reply_naming_a_new_model_moves_the_space_and_the_device() {
                 devices: Vec::new(),
                 tokens: None,
                 chosen_adapter: None,
+                nsfw: None,
             });
             r.model = Some("fake-model".to_string());
             r.revision = Some("r2".to_string());
@@ -991,6 +1099,7 @@ fn three_cancelled_benches_do_not_set_the_queued_job_aside() {
             devices: Vec::new(),
             tokens: None,
             chosen_adapter: None,
+            nsfw: None,
         });
         Some((r, Vec::new()))
     });
@@ -1260,9 +1369,7 @@ fn embedding_scheduler_behind_urgent_query_does_not_take_crash_strike() {
     big[0] = 1;
     let c1 = client.clone();
     let tok1 = ct.token();
-    let i1 = thread::spawn(move || {
-        c1.embed_image(&big, "image/webp", None, 1, None, &tok1)
-    });
+    let i1 = thread::spawn(move || c1.embed_image(&big, "image/webp", None, &tok1));
     assert!(until(
         || {
             let st = conn.write_gate_state();
@@ -1444,39 +1551,38 @@ fn nsfw_drop_logs_scores_without_content() {
 
     let mut s = Settings::default();
     s.privacy.nsfw_threshold = 0.8;
-    s.privacy.nsfw_grid = 2;
-    s.privacy.nsfw_detector = true;
-    s.privacy.nsfw_detector_threshold = 0.45;
 
-    let by_classifier = nsfw_drop_line(
+    let by_head = nsfw_drop_line(
         Some(&NsfwScores {
-            classifier: Some(0.91234),
-            detector: None,
+            head_yes: Some(0.91234),
+            head_border: Some(0.15),
+            filter_nsfw: None,
+            filter_border: None,
         }),
         &s,
     );
     assert_eq!(
-        "capture dropped by the NSFW filter: classifier 0.912 (threshold 0.80, grid 2), \
-         detector not run (threshold 0.45)",
-        by_classifier
+        "nsfw drop (level strongest, precision auto, threshold 0.80): head yes 0.912, head border 0.150, filter nsfw not run, filter border not run",
+        by_head
     );
 
-    let by_detector = nsfw_drop_line(
+    let by_filter = nsfw_drop_line(
         Some(&NsfwScores {
-            classifier: Some(0.1),
-            detector: Some(0.5),
+            head_yes: Some(0.1),
+            head_border: Some(0.45),
+            filter_nsfw: Some(0.88),
+            filter_border: Some(0.22),
         }),
         &s,
     );
-    assert!(by_detector.contains("classifier 0.100"), "{by_detector}");
-    assert!(by_detector.contains("detector 0.500 (threshold 0.45)"), "{by_detector}");
+    assert!(by_filter.contains("head yes 0.100"), "{by_filter}");
+    assert!(by_filter.contains("filter nsfw 0.880"), "{by_filter}");
 
-    s.privacy.nsfw_detector = false;
     let old_worker = nsfw_drop_line(None, &s);
-    assert!(old_worker.contains("classifier not run"), "{old_worker}");
-    assert!(old_worker.ends_with("detector off"), "{old_worker}");
+    assert!(old_worker.contains("head yes not run"), "{old_worker}");
+    assert!(old_worker.contains("filter nsfw not run"), "{old_worker}");
     // Numbers only: nothing from the capture can reach the line.
-    for line in [&by_classifier, &by_detector, &old_worker] {
+    for line in [&by_head, &by_filter, &old_worker] {
         assert!(!line.contains("s1") && !line.contains("app") && !line.contains("title"));
     }
 }
@@ -1538,7 +1644,7 @@ fn fresh_signal_pulls_new_capture_ahead_of_queued_backlog() {
 fn screens_are_embedded_by_their_text_when_the_worker_has_no_image_models() {
     let store = FakeStore::new();
     let settings = Settings::default();
-    let mut with_text = new_screen_capture(vec![0xEE, 2, 3]);
+    let mut with_text = new_screen_capture(vec![1, 2, 3]);
     with_text.text = Some("invoice 42".to_string());
     let with_text = store.add_screen(with_text);
     let launcher = FakeWorker::new();
@@ -1564,8 +1670,9 @@ fn screens_are_embedded_by_their_text_when_the_worker_has_no_image_models() {
     );
     sched.step(&CancelToken::none());
     let g = store.inner.lock().unwrap();
-    assert!(g.dropped.is_empty(), "no NSFW gate without image models");
+    assert!(g.dropped.is_empty());
     assert_eq!(10.0, g.vectors[&with_text][0], "text vector (the fake encodes its length)");
+    assert_eq!(1, launcher.seen_count("nsfw_check", None));
     assert_eq!(0, launcher.seen_count("embed_image", None));
     drop(g);
     sched.stop();
@@ -1651,6 +1758,78 @@ fn scheduler_holds_stale_jobs_while_keyframe_waits() {
 
     sched.step(&ct.token());
     assert!(store.inner.lock().unwrap().vectors.contains_key(&stale));
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn queue_never_exceeds_max_queued() {
+    let store = FakeStore::new();
+    for i in 0..500 {
+        let mut cap = new_screen_capture(vec![1, 2, (i & 0xFF) as u8]);
+        cap.text = Some(format!("capture {i}"));
+        store.add_screen(cap);
+    }
+    let calls = AtomicUsize::new(0);
+    let launcher = FakeWorker::new();
+    launcher.set_handler(move |req, _| {
+        if req.op == "embed_image" {
+            let n = calls.fetch_add(1, Ordering::AcqRel);
+            if n % 2 == 0 {
+                return Some((resp_err(req.id, "Device failed: transient"), Vec::new()));
+            }
+        }
+        None
+    });
+    let sup = WorkerSupervisor::new(launcher, PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(Settings::default),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+    for _ in 0..20 {
+        sched.signal_fresh();
+        sched.step(&CancelToken::none());
+        assert!(
+            sched.queued() <= EmbeddingScheduler::MAX_QUEUED + 1,
+            "queued {} exceeded cap",
+            sched.queued()
+        );
+    }
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn queued_bytes_counts_images_and_text() {
+    let store = FakeStore::new();
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher, PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(Settings::default),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+    assert_eq!(0, sched.queued_bytes());
+    sched.enqueue_for_test([br_contracts::PendingJob {
+        id: "j1".to_string(),
+        kind: br_contracts::CaptureKind::Screen,
+        text: Some("hello".to_string()),
+        image: Some(vec![0u8; 100]),
+        image_mime: Some("image/webp".to_string()),
+        fresh: true,
+    }]);
+    assert_eq!(105, sched.queued_bytes());
+    sched.clear();
+    assert_eq!(0, sched.queued_bytes());
     sched.stop();
     sup.dispose();
 }

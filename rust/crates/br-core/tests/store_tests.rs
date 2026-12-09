@@ -2215,3 +2215,105 @@ fn take_pending_new_only_skips_captures_with_vectors() {
     let ids: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
     assert_eq!(vec![fresh.as_str()], ids);
 }
+
+#[test]
+fn same_id_revision_with_head_keeps_vectors() {
+    let t = TempStore::new();
+    let v10 = EmbeddingInfo {
+        model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
+        revision: "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3".to_string(),
+        dim: 768,
+        text_revision: Some("f9972ac22e696a105c482202646979e33e4b5a1e".to_string()),
+        text_only: false,
+    };
+    t.store().ensure_embedding_space(&v10).expect("1.0");
+    let t0 = Utc::now() - ChronoDuration::minutes(10);
+    let id = t
+        .store()
+        .add_screen_capture(&screen(t0, "app.exe", "hello", true))
+        .expect("screen");
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    t.store()
+        .set_embedding(&id, &vec_seeded(1), &v10)
+        .expect("set");
+
+    // 1.1 rollout keeps the same (id, revision, text_revision) space key.
+    let v11 = EmbeddingInfo {
+        model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
+        revision: "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3".to_string(),
+        dim: 768,
+        text_revision: Some("f9972ac22e696a105c482202646979e33e4b5a1e".to_string()),
+        text_only: false,
+    };
+    t.store().ensure_embedding_space(&v11).expect("1.1");
+    assert_eq!(0, t.store().count_stale_vectors().expect("stale"));
+    assert_eq!(0, t.store().queue_stale_vectors().expect("queue"));
+}
+
+#[test]
+fn switch_to_siglip_marks_all_stale() {
+    let t = TempStore::new();
+    let betterrecall = EmbeddingInfo {
+        model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
+        revision: "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3".to_string(),
+        dim: 768,
+        text_revision: Some("f9972ac22e696a105c482202646979e33e4b5a1e".to_string()),
+        text_only: false,
+    };
+    t.store().ensure_embedding_space(&betterrecall).expect("br");
+    let t0 = Utc::now() - ChronoDuration::minutes(10);
+    let id = t
+        .store()
+        .add_screen_capture(&screen(t0, "app.exe", "hello", true))
+        .expect("screen");
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    t.store()
+        .set_embedding(&id, &vec_seeded(2), &betterrecall)
+        .expect("set");
+    assert_eq!((1, 0), t.store().count_switch_captures(true).expect("est siglip"));
+    assert_eq!((0, 0), t.store().count_switch_captures(false).expect("est text"));
+
+    let siglip = EmbeddingInfo {
+        model_id: "google/siglip2-base-patch16-224".to_string(),
+        revision: "siglip-r1".to_string(),
+        dim: 768,
+        text_revision: None,
+        text_only: false,
+    };
+    t.store().ensure_embedding_space(&siglip).expect("siglip");
+    assert_eq!(1, t.store().count_stale_vectors().expect("stale"));
+    assert_eq!(1, t.store().queue_stale_vectors().expect("queue"));
+}
+
+#[test]
+fn switch_to_text_keeps_vectors() {
+    let t = TempStore::new();
+    let betterrecall = EmbeddingInfo {
+        model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
+        revision: "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3".to_string(),
+        dim: 768,
+        text_revision: Some("f9972ac22e696a105c482202646979e33e4b5a1e".to_string()),
+        text_only: false,
+    };
+    t.store().ensure_embedding_space(&betterrecall).expect("br");
+    let t0 = Utc::now() - ChronoDuration::minutes(10);
+    let id = t
+        .store()
+        .add_screen_capture(&screen(t0, "app.exe", "hello", true))
+        .expect("screen");
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    t.store()
+        .set_embedding(&id, &vec_seeded(3), &betterrecall)
+        .expect("set");
+
+    let text_mode = EmbeddingInfo {
+        model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
+        revision: "lite-r1".to_string(),
+        dim: 768,
+        text_revision: Some("f9972ac22e696a105c482202646979e33e4b5a1e".to_string()),
+        text_only: true,
+    };
+    t.store().ensure_embedding_space(&text_mode).expect("text");
+    assert_eq!(0, t.store().count_stale_vectors().expect("stale"));
+    assert_eq!(0, t.store().queue_stale_vectors().expect("queue"));
+}

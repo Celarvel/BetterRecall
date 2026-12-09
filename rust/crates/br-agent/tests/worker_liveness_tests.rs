@@ -239,9 +239,7 @@ fn keepalives_prevent_recycling_slow_transcribe_and_embed() {
     // Case 2: long embed_image kept alive by keepalives.
     let c3 = client.clone();
     let tok3 = ct.token();
-    let img = thread::spawn(move || {
-        c3.embed_image(&[1, 2, 3], "image/webp", None, 1, None, &tok3)
-    });
+    let img = thread::spawn(move || c3.embed_image(&[1, 2, 3], "image/webp", None, &tok3));
     assert!(launcher.wait_seen("embed_image", None, Duration::from_secs(5)));
     for _ in 0..4 {
         now.fetch_add(200, Ordering::AcqRel);

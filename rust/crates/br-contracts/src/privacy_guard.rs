@@ -26,7 +26,8 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "privacy.pauseOnLock",
     "privacy.browserBadgeDetection",
     "privacy.nsfwFilter",
-    "privacy.nsfwDetector",
+    "privacy.nsfwLevel",
+    "privacy.nsfwPrecision",
     "privacy.redactPasswords",
     "privacy.redactCards",
     "privacy.redactIds",
@@ -36,7 +37,6 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "privacy.redactNames",
     "privacy.redactAddresses",
     "privacy.nsfwThreshold",
-    "privacy.nsfwDetectorThreshold",
     "privacy.recordSite",
     "privacy.searchHistory",
     "audio.system",
@@ -148,8 +148,13 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     if old.privacy.nsfw_filter && !new.privacy.nsfw_filter {
         out.push("privacy.nsfwFilter");
     }
-    if old.privacy.nsfw_detector && !new.privacy.nsfw_detector {
-        out.push("privacy.nsfwDetector");
+    if crate::nsfw::level_rank(&new.privacy.nsfw_level)
+        < crate::nsfw::level_rank(&old.privacy.nsfw_level)
+    {
+        out.push("privacy.nsfwLevel");
+    }
+    if new.privacy.nsfw_precision == "int8" && old.privacy.nsfw_precision != "int8" {
+        out.push("privacy.nsfwPrecision");
     }
     if old.privacy.redact_passwords && !new.privacy.redact_passwords {
         out.push("privacy.redactPasswords");
@@ -177,9 +182,6 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     }
     if new.privacy.nsfw_threshold > old.privacy.nsfw_threshold {
         out.push("privacy.nsfwThreshold");
-    }
-    if new.privacy.nsfw_detector_threshold > old.privacy.nsfw_detector_threshold {
-        out.push("privacy.nsfwDetectorThreshold");
     }
     if !old.privacy.record_site && new.privacy.record_site {
         out.push("privacy.recordSite");
@@ -280,7 +282,8 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("privacy.pauseOnLock".to_string(), json!(s.privacy.pause_on_lock));
     map.insert("privacy.browserBadgeDetection".to_string(), json!(s.privacy.browser_badge_detection));
     map.insert("privacy.nsfwFilter".to_string(), json!(s.privacy.nsfw_filter));
-    map.insert("privacy.nsfwDetector".to_string(), json!(s.privacy.nsfw_detector));
+    map.insert("privacy.nsfwLevel".to_string(), json!(s.privacy.nsfw_level));
+    map.insert("privacy.nsfwPrecision".to_string(), json!(s.privacy.nsfw_precision));
     map.insert("privacy.redactPasswords".to_string(), json!(s.privacy.redact_passwords));
     map.insert("privacy.redactCards".to_string(), json!(s.privacy.redact_cards));
     map.insert("privacy.redactIds".to_string(), json!(s.privacy.redact_ids));
@@ -290,7 +293,6 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("privacy.redactNames".to_string(), json!(s.privacy.redact_names));
     map.insert("privacy.redactAddresses".to_string(), json!(s.privacy.redact_addresses));
     map.insert("privacy.nsfwThreshold".to_string(), json!(s.privacy.nsfw_threshold));
-    map.insert("privacy.nsfwDetectorThreshold".to_string(), json!(s.privacy.nsfw_detector_threshold));
     map.insert("privacy.recordSite".to_string(), json!(s.privacy.record_site));
     map.insert("privacy.searchHistory".to_string(), json!(s.privacy.search_history));
 
@@ -401,9 +403,13 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
             let Some(v) = value.as_bool() else { return false };
             target.privacy.nsfw_filter = v;
         }
-        "privacy.nsfwDetector" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.nsfw_detector = v;
+        "privacy.nsfwLevel" => {
+            let Some(v) = value.as_str() else { return false };
+            target.privacy.nsfw_level = v.to_string();
+        }
+        "privacy.nsfwPrecision" => {
+            let Some(v) = value.as_str() else { return false };
+            target.privacy.nsfw_precision = v.to_string();
         }
         "privacy.redactPasswords" => {
             let Some(v) = value.as_bool() else { return false };
@@ -440,10 +446,6 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
         "privacy.nsfwThreshold" => {
             let Some(v) = value.as_f64() else { return false };
             target.privacy.nsfw_threshold = v;
-        }
-        "privacy.nsfwDetectorThreshold" => {
-            let Some(v) = value.as_f64() else { return false };
-            target.privacy.nsfw_detector_threshold = v;
         }
         "privacy.recordSite" => {
             let Some(v) = value.as_bool() else { return false };
@@ -633,7 +635,8 @@ mod tests {
             ("privacy.pauseOnLock", |x| x.privacy.pause_on_lock = true, |x| x.privacy.pause_on_lock = false),
             ("privacy.browserBadgeDetection", |x| x.privacy.browser_badge_detection = true, |x| x.privacy.browser_badge_detection = false),
             ("privacy.nsfwFilter", |x| x.privacy.nsfw_filter = true, |x| x.privacy.nsfw_filter = false),
-            ("privacy.nsfwDetector", |x| x.privacy.nsfw_detector = true, |x| x.privacy.nsfw_detector = false),
+            ("privacy.nsfwLevel", |x| x.privacy.nsfw_level = "strongest".to_string(), |x| x.privacy.nsfw_level = "fast".to_string()),
+            ("privacy.nsfwPrecision", |x| x.privacy.nsfw_precision = "auto".to_string(), |x| x.privacy.nsfw_precision = "int8".to_string()),
             ("privacy.redactPasswords", |x| x.privacy.redact_passwords = true, |x| x.privacy.redact_passwords = false),
             ("privacy.redactCards", |x| x.privacy.redact_cards = true, |x| x.privacy.redact_cards = false),
             ("privacy.redactIds", |x| x.privacy.redact_ids = true, |x| x.privacy.redact_ids = false),
@@ -643,7 +646,6 @@ mod tests {
             ("privacy.redactNames", |x| x.privacy.redact_names = true, |x| x.privacy.redact_names = false),
             ("privacy.redactAddresses", |x| x.privacy.redact_addresses = true, |x| x.privacy.redact_addresses = false),
             ("privacy.nsfwThreshold", |x| x.privacy.nsfw_threshold = 0.5, |x| x.privacy.nsfw_threshold = 0.9),
-            ("privacy.nsfwDetectorThreshold", |x| x.privacy.nsfw_detector_threshold = 0.3, |x| x.privacy.nsfw_detector_threshold = 0.7),
             ("privacy.recordSite", |x| x.privacy.record_site = false, |x| x.privacy.record_site = true),
             ("privacy.searchHistory", |x| x.privacy.search_history = false, |x| x.privacy.search_history = true),
         ];
@@ -831,5 +833,31 @@ mod tests {
         assert!(weakened_keys(&on, &off).is_empty());
         assert!(weakened_keys(&off, &off).is_empty());
         assert!(weakened_keys(&on, &on).is_empty());
+    }
+
+    #[test]
+    fn nsfw_level_and_precision_guard_rules() {
+        let mut strongest = s();
+        strongest.privacy.nsfw_level = "strongest".into();
+        let mut fast = s();
+        fast.privacy.nsfw_level = "fast".into();
+        let mut balanced = s();
+        balanced.privacy.nsfw_level = "balanced".into();
+
+        assert_eq!(weakened_keys(&strongest, &fast), vec!["privacy.nsfwLevel"]);
+        assert_eq!(weakened_keys(&strongest, &balanced), vec!["privacy.nsfwLevel"]);
+        assert!(weakened_keys(&fast, &balanced).is_empty());
+        assert!(weakened_keys(&balanced, &fast).is_empty());
+        assert!(weakened_keys(&balanced, &strongest).is_empty());
+
+        let auto_p = s();
+        let mut int8_p = s();
+        int8_p.privacy.nsfw_precision = "int8".into();
+        let mut fp16_p = s();
+        fp16_p.privacy.nsfw_precision = "fp16".into();
+
+        assert_eq!(weakened_keys(&auto_p, &int8_p), vec!["privacy.nsfwPrecision"]);
+        assert!(weakened_keys(&int8_p, &fp16_p).is_empty());
+        assert!(weakened_keys(&auto_p, &fp16_p).is_empty());
     }
 }

@@ -14,8 +14,11 @@ use br_contracts::{
 use br_contracts::ocr_models::{OcrDeviceClass, OcrModel, OcrPrecision};
 use chrono::{SecondsFormat, Utc};
 
-use crate::audio::{SileroVad, WhisperGenAi};
-use crate::engine::{EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, TextKind};
+use crate::audio::{SileroVad, WhisperGenAi, WhisperModel};
+use crate::engine::residency::{Residency, Slot};
+use crate::engine::{
+    EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, NsfwVerdict, TextKind,
+};
 use crate::hosting::{CpuTopology, FullSpeed, Log, PowerWatch, WorkerSettings};
 use crate::inference::device_selection::{
     BenchOutcome, DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
@@ -24,6 +27,7 @@ use crate::inference::device_selection::{
 use crate::inference::dxgi::{DxgiAdapter, DxgiAdapters};
 use crate::inference::gpu_selection::GpuSelection;
 use crate::inference::nsfw_plan::NsfwDevicePlan;
+use crate::inference::nsfw_precision::{NsfwCache, NsfwCacheFile, NsfwCacheKey};
 use crate::inference::onnx::OnnxBackend;
 use crate::inference::openvino::OpenVinoBackend;
 use crate::inference::{DeviceInfo, DeviceKind, IInferenceBackend};
@@ -33,6 +37,7 @@ use crate::models::image_pipeline::{ImagePipeline, RgbImage};
 use crate::models::manifest::{ModelManifest, OcrRecSpec, OcrSpec};
 use crate::models::ner::{NerGate, PiiNer};
 use crate::models::nsfw_gate::{NsfwCandidate, NsfwGate};
+use crate::models::nsfw_head::NsfwHead;
 use crate::models::ocr::windows_ocr::user_profile_languages;
 use crate::models::ocr::{OcrMath, PaddleOcr, WindowsOcr};
 use crate::protocol::{WorkerError, WorkerErrors};
@@ -50,12 +55,13 @@ const NSFW_LOADING: &str = "nsfw gate";
 pub const BENCH_TEXT: &str =
     "BetterRecall benchmark: quarterly sales spreadsheet, Tabelle mit Umsatzzahlen, bảng doanh thu.";
 
-type OutcomeKey = (String, String, Option<String>, Option<String>);
+type OutcomeKey = (String, String, String, Option<String>, Option<String>);
 
 fn outcome_key(o: &BenchOutcome) -> OutcomeKey {
     (
         o.model.clone(),
         o.device.id.clone(),
+        o.device.ep.clone(),
         o.text_device.as_ref().map(|d| d.id.clone()),
         o.precision.clone(),
     )
@@ -86,7 +92,7 @@ impl Preload {
         match step {
             PreloadStep::Ocr => self.ocr = on,
             PreloadStep::Embedder => self.embedder = on,
-            PreloadStep::Nsfw { .. } => self.nsfw = on,
+            PreloadStep::Nsfw => self.nsfw = on,
             PreloadStep::Whisper => self.whisper = on,
         }
     }
@@ -96,7 +102,7 @@ impl Preload {
 enum PreloadStep {
     Ocr,
     Embedder,
-    Nsfw { detector: bool },
+    Nsfw,
     Whisper,
 }
 
@@ -105,7 +111,7 @@ impl PreloadStep {
         match self {
             Self::Ocr => "ocr",
             Self::Embedder => "embedder",
-            Self::Nsfw { .. } => "nsfw gate",
+            Self::Nsfw => "nsfw gate",
             Self::Whisper => "whisper",
         }
     }
@@ -139,10 +145,13 @@ struct RealState {
     embedder: Option<Embedder>,
     choice: Option<DeviceChoice>,
     nsfw: Option<NsfwGate>,
+    nsfw_head: Option<NsfwHead>,
     vad: Option<SileroVad>,
     whisper: Option<WhisperGenAi>,
     /// Device the loaded Whisper runs on, for run-failure failover (S5-4).
     whisper_device: Option<DeviceInfo>,
+    /// 0.4.6 M3: loaded Whisper variant (`large-v3-turbo`, `small`, `base`).
+    whisper_model: Option<WhisperModel>,
     /// When a background Whisper load last failed and why: requests in the next minute get that
     /// error instead of starting another load.
     whisper_failed: Option<(Instant, String)>,
@@ -175,6 +184,8 @@ struct RealState {
     /// `replacesMain` recognisers that failed to load for a manifest hash: `(manifest_hash, name)`.
     /// Skipped until the manifest changes or the worker restarts; warning logged once on insert.
     failed_replaces_main: HashSet<(String, String)>,
+    /// 0.4.6 M6: LRU model budget and idle-unload tracker (`inference.residencyEnabled`).
+    residency: Residency,
 }
 
 /// Picks OCR recognisers in reading order; when `allow_replaces_main` is false, `replacesMain`
@@ -361,6 +372,7 @@ impl RealEngine {
                 const IDLE_MS: u64 = 120_000;
                 const CHECK_EVERY: Duration = Duration::from_secs(15);
                 let mut trimmed_for_ms: Option<u64> = None;
+                let mut last_diag = Instant::now();
                 loop {
                     let (lock, cv) = &idle.stop;
                     let g = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -377,6 +389,7 @@ impl RealEngine {
                     if idle.is_busy() {
                         continue;
                     }
+                    Self::idle_residency_step(&state, Instant::now(), &mut last_diag);
                     let last = idle.last_activity_ms.load(Ordering::Acquire);
                     let now = idle.now_ms();
                     if now.saturating_sub(last) >= IDLE_MS && trimmed_for_ms != Some(last) {
@@ -391,6 +404,45 @@ impl RealEngine {
                     }
                 }
             });
+    }
+
+    fn idle_residency_step(state: &Mutex<RealState>, now: Instant, last_diag: &mut Instant) {
+        let Ok(mut st) = state.try_lock() else {
+            return;
+        };
+        if !st.s.residency_enabled || st.preload.pending() {
+            return;
+        }
+        let expired = st.residency.idle(now);
+        for slot in expired {
+            st.unload(slot);
+        }
+        if Log::debug_enabled() && now.saturating_duration_since(*last_diag) >= Duration::from_secs(60)
+        {
+            *last_diag = now;
+            let dev = br_contracts::usage::sample_gpu_memory(std::process::id()).log_tail();
+            Log::debug(&format!("residency: {} {dev}", st.residency.summary()));
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn idle_unload_for_test(&self, now: Instant) {
+        let mut diag = now;
+        Self::idle_residency_step(&self.state, now, &mut diag);
+    }
+
+    #[doc(hidden)]
+    pub fn has_nsfw_for_test(&self) -> bool {
+        self.state.lock().expect("real engine lock").nsfw.is_some()
+    }
+
+    #[doc(hidden)]
+    pub fn has_vision_sessions_for_test(&self) -> bool {
+        let st = self.state.lock().expect("real engine lock");
+        let Some(ref e) = st.embedder else {
+            return false;
+        };
+        e.session_keys().iter().any(|k| k.contains("vision"))
     }
 
     /// Loads hello started that are still running (for tests).
@@ -575,6 +627,7 @@ impl RealState {
         cpu_ort: Option<Arc<dyn IInferenceBackend>>,
         probe_dml: bool,
     ) -> Self {
+        let lite_edition = s.lite_edition;
         Self {
             s,
             home,
@@ -587,9 +640,11 @@ impl RealState {
             embedder: None,
             choice: None,
             nsfw: None,
+            nsfw_head: None,
             vad: None,
             whisper: None,
             whisper_device: None,
+            whisper_model: None,
             whisper_failed: None,
             ocr: None,
             win_ocr: None,
@@ -608,6 +663,18 @@ impl RealState {
             paddle_deferred: false,
             paddle_npu_failed: false,
             failed_replaces_main: HashSet::new(),
+            residency: {
+                let mut r = Residency::for_edition(lite_edition);
+                if let Ok(secs_s) = std::env::var("BR_MEM_IDLE_S")
+                    && let Ok(secs) = secs_s.trim().parse::<u64>()
+                {
+                    let d = Duration::from_secs(secs);
+                    for v in r.idle_after.values_mut() {
+                        *v = d;
+                    }
+                }
+                r
+            },
         }
     }
 
@@ -655,22 +722,45 @@ impl RealState {
         }
         if self.ocr.is_none() {
             self.ocr = o.ocr.take();
+            if self.ocr.is_some() {
+                self.residency
+                    .loaded(Slot::Ocr, Residency::estimate_mb(Slot::Ocr), Instant::now());
+            }
         }
         if self.embedder.is_none()
             && let Some(e) = o.embedder.take()
         {
+            let has_v = e.has_vision();
             self.embedder = Some(e);
             self.choice = o.choice.take();
             self.replan_model = o.replan_model.take();
+            self.nsfw_head = o.nsfw_head.take();
+            let now = Instant::now();
+            self.residency
+                .loaded(Slot::TextTower, Residency::estimate_mb(Slot::TextTower), now);
+            if has_v {
+                self.residency
+                    .loaded(Slot::VisionTower, Residency::estimate_mb(Slot::VisionTower), now);
+            }
         }
         if self.nsfw.is_none() {
             self.nsfw = o.nsfw.take();
+            if self.nsfw.is_some() {
+                self.residency
+                    .loaded(Slot::Nsfw, Residency::estimate_mb(Slot::Nsfw), Instant::now());
+            }
         }
         if self.whisper.is_none()
             && let Some(w) = o.whisper.take()
         {
             self.whisper = Some(w);
             self.whisper_device = o.whisper_device.take();
+            self.whisper_model = o.whisper_model.take();
+            self.residency.loaded(
+                Slot::Whisper,
+                Residency::estimate_mb(Slot::Whisper),
+                Instant::now(),
+            );
         }
         self.paddle_npu_failed |= o.paddle_npu_failed;
         self.failed_replaces_main
@@ -682,10 +772,10 @@ impl RealState {
     /// `windows_reads`: Windows OCR reads for power now, so PaddleOCR is not loaded yet;
     /// `image_models_off`: the laptop mode keeps the NSFW gate off this PC (no NPU).
     fn preload_plan(
-        &self,
+        &mut self,
         missing: &[String],
         windows_reads: bool,
-        image_models_off: bool,
+        _image_models_off: bool,
     ) -> Vec<PreloadStep> {
         let mut steps = Vec::new();
         if self.s.ocr_enabled
@@ -703,20 +793,14 @@ impl RealState {
         {
             steps.push(PreloadStep::Embedder);
         }
-        // Checked on disk, not in `missing`: Lite leaves NSFW out of `missing` without installing it.
+        let head_avail = self.head_available();
+        let eff_level = br_contracts::nsfw::effective_level(&self.s.nsfw_level, head_avail);
         if self.s.nsfw_filter
-            && !image_models_off
-            && ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW).is_some()
+            && matches!(eff_level, "balanced" | "strongest")
+            && self.nsfw.is_none()
+            && ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_FILTER).is_some()
         {
-            let detector = self.s.nsfw_detector
-                && ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_DETECTOR).is_some();
-            if !self
-                .nsfw
-                .as_ref()
-                .is_some_and(|g| !detector || g.detector.is_some())
-            {
-                steps.push(PreloadStep::Nsfw { detector });
-            }
+            steps.push(PreloadStep::Nsfw);
         }
         steps
     }
@@ -724,6 +808,75 @@ impl RealState {
     /// Model id, revision, optional textRevision and execution provider the embedder will have,
     /// while it still loads: the cached device choice, else the only installed embedder. `None`
     /// when that is not known (no device cache and both embedders installed, or none).
+    fn effective_text_only(&mut self) -> bool {
+        self.s.lite_edition
+            || self.image_models_off()
+            || (self.s.embedding_model == "text"
+                && ModelCatalog::load_embedder_for(&self.s.model_dir, true).is_some())
+    }
+
+    /// 0.4.6 X3a: resolves `(primary, fallback, fell_back_to_auto)` from `inference.embeddingModel`.
+    fn resolve_models(&self) -> (Option<ModelManifest>, Option<ModelManifest>, bool) {
+        let auto_pair = |dir: &Path, lite: bool| {
+            let primary = ModelCatalog::load_embedder_for(dir, lite);
+            // A text-only primary (Lite) never falls back to SigLIP 2: that would be another space.
+            let fallback = if primary.as_ref().is_some_and(ModelManifest::is_text_only) {
+                None
+            } else {
+                ModelCatalog::load(dir, ModelCatalog::SIGLIP)
+            };
+            (primary, fallback)
+        };
+        if self.s.lite_edition {
+            let (p, f) = auto_pair(&self.s.model_dir, true);
+            return (p, f, false);
+        }
+        match self.s.embedding_model.as_str() {
+            "betterrecall" => {
+                if let Some(m) = ModelCatalog::load(&self.s.model_dir, ModelCatalog::EMBEDDING_GEMMA)
+                {
+                    (Some(m), None, false)
+                } else {
+                    let (p, f) = auto_pair(&self.s.model_dir, false);
+                    (p, f, true)
+                }
+            }
+            "siglip2" => {
+                if let Some(m) = ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP) {
+                    (Some(m), None, false)
+                } else {
+                    let (p, f) = auto_pair(&self.s.model_dir, false);
+                    (p, f, true)
+                }
+            }
+            "text" => {
+                if let Some(m) = ModelCatalog::load_embedder_for(&self.s.model_dir, true) {
+                    (Some(m), None, false)
+                } else {
+                    let (p, f) = auto_pair(&self.s.model_dir, false);
+                    (p, f, true)
+                }
+            }
+            _ => {
+                let (p, f) = auto_pair(&self.s.model_dir, false);
+                (p, f, false)
+            }
+        }
+    }
+
+    fn expected_family(&self) -> Option<String> {
+        let (primary, fallback, _) = self.resolve_models();
+        let m = match (primary, fallback) {
+            (Some(m), None) | (None, Some(m)) => m,
+            _ => return None,
+        };
+        if m.is_text_only() {
+            Some("text".to_string())
+        } else {
+            br_contracts::embedding_models::family_of_component(&m.name).map(str::to_string)
+        }
+    }
+
     fn expected_embedder(&mut self) -> Option<(String, String, Option<String>, Option<String>)> {
         let (primary, fallback, key) = self.models().ok()?;
         if let Some(cached) = DeviceCache::read(&DataPaths::device_cache(&self.home), &key)
@@ -766,8 +919,11 @@ impl RealState {
             .unwrap_or(false)
     }
 
-    /// `inference.device` after the laptop mode (an explicit choice wins).
+    /// `inference.device` after the laptop mode (an explicit device or runtime wins).
     fn embedder_setting(&mut self) -> String {
+        if self.s.runtime != "auto" {
+            return self.s.device.clone();
+        }
         let plan = self.power.plan();
         let npu = self.has_npu();
         plan.embedder_device(&self.s.device, npu).to_string()
@@ -840,6 +996,14 @@ impl RealState {
     }
 
     fn backend_for(&mut self, d: &DeviceInfo) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
+        if d.ep == "CPU"
+            && self
+                .main_backend()
+                .ok()
+                .is_none_or(|m| m.is_openvino_backend())
+        {
+            return self.cpu_ort_backend();
+        }
         let main = self.main_backend()?;
         if d.ep == "DirectML" && !main.is_onnx_backend() {
             if let Some(ref b) = self.gpu_ort {
@@ -969,24 +1133,39 @@ impl RealState {
         gpu
     }
 
-    fn find_device(&mut self, id: &str) -> Option<DeviceInfo> {
+    fn find_device_ep(&mut self, id: &str, ep: Option<&str>) -> Option<DeviceInfo> {
+        if ep == Some("CPU")
+            && let Ok(ort) = self.cpu_ort_backend()
+            && let Some(d) = ort.devices().iter().find(|d| d.id == id)
+        {
+            return Some(d.clone());
+        }
+        if id.starts_with("DML:") || ep == Some("DirectML") {
+            return self.gpus().into_iter().find(|d| d.id == id);
+        }
         if let Ok(main) = self.main_backend()
             && let Some(d) = main.devices().iter().find(|d| d.id == id)
         {
             return Some(d.clone());
         }
-        if id.starts_with("DML:") {
-            return self.gpus().into_iter().find(|d| d.id == id);
-        }
         None
+    }
+
+    fn find_device(&mut self, id: &str) -> Option<DeviceInfo> {
+        self.find_device_ep(id, None)
     }
 
     fn missing(&self) -> Vec<String> {
         let mut m = Vec::new();
-        // Lite: text embedder + OCR only; the image, audio, NSFW and NER models are not part of it.
+        // Lite: text embedder + OCR + nsfw-filter (when enabled); image/audio/NER models stay excluded.
         if ModelCatalog::text_only_for(&self.s.model_dir, self.s.lite_edition) {
             if ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR).is_none() {
                 m.push(ModelCatalog::OCR.to_string());
+            }
+            if self.s.nsfw_filter
+                && ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_FILTER).is_none()
+            {
+                m.push(ModelCatalog::NSFW_FILTER.to_string());
             }
             return m;
         }
@@ -1002,11 +1181,8 @@ impl RealState {
         if ModelCatalog::vad_path(&self.s.model_dir).is_none() {
             m.push(ModelCatalog::VAD.to_string());
         }
-        if ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW).is_none() {
-            m.push(ModelCatalog::NSFW.to_string());
-        }
-        if ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_DETECTOR).is_none() {
-            m.push(ModelCatalog::NSFW_DETECTOR.to_string());
+        if ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_FILTER).is_none() {
+            m.push(ModelCatalog::NSFW_FILTER.to_string());
         }
         if ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR).is_none() {
             m.push(ModelCatalog::OCR.to_string());
@@ -1014,24 +1190,56 @@ impl RealState {
         if ModelCatalog::load(&self.s.model_dir, ModelCatalog::NER).is_none() {
             m.push(ModelCatalog::NER.to_string());
         }
+        // 0.4.6 X3a: an explicit embedding family not installed still allows fallback, and is
+        // surfaced in `hello.missing`.
+        let req_missing = match self.s.embedding_model.as_str() {
+            "betterrecall"
+                if ModelCatalog::load(&self.s.model_dir, ModelCatalog::EMBEDDING_GEMMA).is_none() =>
+            {
+                Some(ModelCatalog::EMBEDDING_GEMMA)
+            }
+            "siglip2" if ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP).is_none() => {
+                Some(ModelCatalog::SIGLIP)
+            }
+            "text" if ModelCatalog::load_embedder_for(&self.s.model_dir, true).is_none() => {
+                Some(ModelCatalog::EMBEDDING_GEMMA_LITE)
+            }
+            _ => None,
+        };
+        if let Some(comp) = req_missing
+            && !m.iter().any(|x| x == comp)
+        {
+            m.push(comp.to_string());
+        }
         m
     }
 
     fn models(
         &mut self,
     ) -> Result<(Option<ModelManifest>, Option<ModelManifest>, DeviceCacheKey), WorkerError> {
-        let primary = ModelCatalog::load_embedder_for(&self.s.model_dir, self.s.lite_edition);
-        // A text-only primary (Lite) never falls back to SigLIP 2: that would be another embedding space.
-        let fallback = if primary.as_ref().is_some_and(ModelManifest::is_text_only) {
-            None
-        } else {
-            ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP)
-        };
+        let (primary, fallback, fell_back) = self.resolve_models();
         if primary.is_none() && fallback.is_none() {
             return Err(WorkerError::ModelNotInstalled(
                 ModelCatalog::EMBEDDING_GEMMA.to_string(),
             ));
         }
+        if fell_back && self.s.embedding_model != "auto" {
+            let actual = primary
+                .as_ref()
+                .or(fallback.as_ref())
+                .map(|m| m.name.as_str())
+                .unwrap_or("none");
+            Log::warn(&format!(
+                "embedding model {} not installed; using {actual}",
+                self.s.embedding_model
+            ));
+        }
+        let eff_family = if fell_back {
+            "auto".to_string()
+        } else {
+            self.s.embedding_model.clone()
+        };
+        let embedder_setting = self.embedder_setting();
         let b = self.main_backend()?;
         let model_hash = format!(
             "{}+{}",
@@ -1043,10 +1251,12 @@ impl RealState {
             runtime_version: b.version().to_string(),
             npu_driver: b.npu_driver_version().to_string(),
             model_hash,
-            setting: DeviceCacheKey::setting_of_with_precision(
-                &self.embedder_setting(),
+            setting: DeviceCacheKey::setting_of_full(
+                &embedder_setting,
                 &self.s.gpu_adapter,
                 &self.s.embedding_precision,
+                &eff_family,
+                &self.s.runtime,
             ),
             image_tokens: self.s.image_tokens,
             policy: DeviceCacheKey::POLICY_VERSION,
@@ -1104,10 +1314,22 @@ impl RealState {
     }
 
     fn compiled_dir(&self, m: &ModelManifest, key: &DeviceCacheKey) -> PathBuf {
+        let gpu_drv = self
+            .main
+            .as_ref()
+            .map(|b| b.gpu_driver_version())
+            .unwrap_or("");
+        let driver = if gpu_drv.is_empty() {
+            key.npu_driver.clone()
+        } else if key.npu_driver.is_empty() {
+            format!("gpu={gpu_drv}")
+        } else {
+            format!("{}|gpu={gpu_drv}", key.npu_driver)
+        };
         let sub_key = DeviceCacheKey {
             runtime: key.runtime.clone(),
             runtime_version: key.runtime_version.clone(),
-            npu_driver: key.npu_driver.clone(),
+            npu_driver: driver,
             model_hash: m.hash.clone(),
             setting: String::new(),
             image_tokens: 0,
@@ -1120,11 +1342,151 @@ impl RealState {
         )
     }
 
-    fn ensure_embedder(&mut self) -> Result<(), WorkerError> {
-        if self.embedder.is_some() {
-            return Ok(());
+    fn make_room_for(&mut self, slot: Slot) {
+        if !self.s.residency_enabled {
+            return;
         }
-        self.select_device(false).map(|_| ())
+        let evict = self.residency.make_room(Residency::estimate_mb(slot), slot);
+        for s in evict {
+            self.unload(s);
+        }
+    }
+
+    fn note_residency_load(&mut self, slot: Slot, priv_before: i64) {
+        if !self.s.residency_enabled {
+            return;
+        }
+        let (_, priv_after) = crate::memory::process_memory_mb();
+        let delta = (priv_after - priv_before).max(0) as u32;
+        let cost = if delta > 0 {
+            delta
+        } else {
+            Residency::estimate_mb(slot)
+        };
+        self.residency.loaded(slot, cost, Instant::now());
+    }
+
+    fn unload(&mut self, slot: Slot) {
+        match slot {
+            Slot::TextTower => {}
+            Slot::VisionTower => {
+                if let Some(ref mut e) = self.embedder {
+                    e.drop_vision();
+                }
+            }
+            Slot::Nsfw => {
+                self.nsfw = None;
+            }
+            Slot::Ocr => {
+                self.ocr = None;
+            }
+            Slot::Ner => {
+                self.ner = None;
+            }
+            Slot::Whisper => {
+                self.whisper = None;
+                self.whisper_device = None;
+                self.whisper_model = None;
+            }
+            Slot::Vad => {
+                self.vad = None;
+            }
+        }
+        self.residency.unloaded(slot);
+        let label = slot.label();
+        crate::memory::log_step(&format!("unload_{label}"));
+        crate::memory::trim_working_set(&format!("unload {label}"));
+    }
+
+    fn ensure_embedder(&mut self) -> Result<(), WorkerError> {
+        if self.embedder.is_none() {
+            let (_, p0) = crate::memory::process_memory_mb();
+            self.make_room_for(Slot::TextTower);
+            self.select_device(false)?;
+            self.note_residency_load(Slot::TextTower, p0);
+            if self.embedder.as_ref().is_some_and(Embedder::has_vision) {
+                self.residency.loaded(
+                    Slot::VisionTower,
+                    Residency::estimate_mb(Slot::VisionTower),
+                    Instant::now(),
+                );
+            }
+        }
+        self.ensure_nsfw_head();
+        Ok(())
+    }
+
+    fn head_available(&mut self) -> bool {
+        if self.effective_text_only() {
+            return false;
+        }
+        if let Some(ref e) = self.embedder {
+            return e.has_vision() && e.manifest.nsfw_head.is_some();
+        }
+        if self.s.embedding_model == "siglip2"
+            && ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP).is_some()
+        {
+            return false;
+        }
+        ModelCatalog::load_embedder_for(&self.s.model_dir, false)
+            .is_some_and(|m| !m.is_text_only() && m.nsfw_head.is_some())
+    }
+
+    fn is_betterrecall_vision(&mut self) -> bool {
+        if self.effective_text_only() {
+            return false;
+        }
+        if let Some(ref e) = self.embedder {
+            return e.has_vision() && e.manifest.name != ModelCatalog::SIGLIP;
+        }
+        if self.s.embedding_model == "siglip2"
+            && ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP).is_some()
+        {
+            return false;
+        }
+        ModelCatalog::load_embedder_for(&self.s.model_dir, false)
+            .is_some_and(|m| !m.is_text_only() && m.name != ModelCatalog::SIGLIP)
+    }
+
+    fn ensure_nsfw_head(&mut self) {
+        let Some(ref emb) = self.embedder else {
+            self.nsfw_head = None;
+            return;
+        };
+        if !emb.has_vision() || emb.manifest.nsfw_head.is_none() {
+            self.nsfw_head = None;
+            return;
+        }
+        let want_prec = emb.precision.clone();
+        if let Some(ref cur) = self.nsfw_head
+            && cur.manifest_hash == emb.manifest.hash
+            && want_prec.as_deref().is_none_or(|p| p == cur.build)
+        {
+            return;
+        }
+        let manifest = emb.manifest.clone();
+        let cpu = match self.cpu_ort_backend() {
+            Ok(c) => c,
+            Err(e) => {
+                Log::warn(&format!(
+                    "nsfw head cpu backend unavailable: {}",
+                    e.wire_message()
+                ));
+                self.nsfw_head = None;
+                return;
+            }
+        };
+        match NsfwHead::load(cpu.as_ref(), &manifest, want_prec.as_deref()) {
+            Ok(Some(h)) => {
+                Log::info(&format!("nsfw head [{}] loaded on CPU", h.build));
+                self.nsfw_head = Some(h);
+            }
+            Ok(None) => self.nsfw_head = None,
+            Err(e) => {
+                Log::warn(&format!("nsfw head not loaded: {}", e.wire_message()));
+                self.nsfw_head = None;
+            }
+        }
     }
 
     fn without_failed(&self, devices: &[DeviceInfo]) -> Vec<DeviceInfo> {
@@ -1287,7 +1649,7 @@ impl RealState {
                 if text_only {
                     lite_devices.iter().find(|d| d.id == id).cloned()
                 } else {
-                    st.find_device(id)
+                    st.find_device_ep(id, Some(&cc.ep))
                 }
             };
             let mut dev = find(self, &cc.device_id);
@@ -1343,11 +1705,13 @@ impl RealState {
                         ));
                         self.embedder = Some(e);
                         self.choice = Some(cc.clone());
+                        self.ensure_nsfw_head();
                         return Ok(cached.bench.unwrap_or(BenchResult {
                             chosen: cc.device,
                             devices: Vec::new(),
                             tokens: None,
                             chosen_adapter: None,
+                            nsfw: None,
                         }));
                     }
                     Err(ex) => {
@@ -1364,16 +1728,53 @@ impl RealState {
 
         let main = self.main_backend()?;
         let main_devices = main.devices().to_vec();
+        let main_is_ov = main.is_openvino_backend();
         let all_gpus = self.gpus();
+        let ort_cpu = if main_is_ov {
+            self.cpu_ort_backend()
+                .ok()
+                .and_then(|b| b.devices().iter().find(|d| d.kind == DeviceKind::Cpu).cloned())
+        } else {
+            None
+        };
         let mut outcomes: Vec<BenchOutcome> = Vec::new();
         let mut keep: HashMap<OutcomeKey, Embedder> = HashMap::new();
         let mut tokens: Option<Vec<TokenRow>> = if force { Some(Vec::new()) } else { None };
         let base_allowed = if text_only {
             self.text_only_devices(gpu.as_ref())?
         } else {
-            // 0.4.4: `auto` on a power-limited laptop may become `npu` (NPU, then the CPU).
+            // 0.4.6 X3b: explicit runtime narrows the device pool before DevicePolicy runs;
+            // unavailable pair logs a warning and falls back to Auto.
+            let mut pool = main_devices.clone();
+            if matches!(self.s.runtime.as_str(), "directml" | "ort") {
+                for g in &all_gpus {
+                    if !pool.iter().any(|d| d.id == g.id && d.ep == g.ep) {
+                        pool.push(g.clone());
+                    }
+                }
+                if let Some(ref oc) = ort_cpu
+                    && !pool.iter().any(|d| d.id == oc.id && d.ep == oc.ep)
+                {
+                    pool.push(oc.clone());
+                }
+            }
             let setting = self.embedder_setting();
-            DevicePolicy::allowed(&setting, &main_devices, gpu.as_ref(), &all_gpus)
+            let picked =
+                DevicePolicy::allowed_for_runtime(&self.s.runtime, &setting, &pool, gpu.as_ref(), &all_gpus);
+            if picked.is_empty() && self.s.runtime != "auto" {
+                Log::warn(&format!(
+                    "runtime {} + device {} unavailable on this PC; falling back to auto",
+                    self.s.runtime, self.s.device
+                ));
+                let auto_setting = {
+                    let plan = self.power.plan();
+                    let npu = self.has_npu();
+                    plan.embedder_device("auto", npu).to_string()
+                };
+                DevicePolicy::allowed_for_runtime("auto", &auto_setting, &main_devices, gpu.as_ref(), &all_gpus)
+            } else {
+                picked
+            }
         };
         let mut allowed = if force {
             base_allowed
@@ -1392,15 +1793,25 @@ impl RealState {
                 })
                 .collect();
         }
-        let allowed_ids: HashSet<String> = allowed.iter().map(|d| d.id.clone()).collect();
+        let allowed_keys: HashSet<(String, String)> =
+            allowed.iter().map(|d| (d.id.clone(), d.ep.clone())).collect();
         // hf2: keep no compiled candidate during the bench (one device x precision at a time);
         // the winner is loaded once after the choice. Keeping all of them peaked at 6.8 GB.
         let keep_none: HashSet<String> = HashSet::new();
-        let measured = if force && !text_only && !setup {
+        let mut measured = if force && !text_only && !setup {
             DevicePolicy::bench_devices(&allowed, &all_gpus)
         } else {
             allowed.clone()
         };
+        // 0.4.6 X3b: on OpenVINO PCs, bench includes an ONNX Runtime CPU row for the picker.
+        if force
+            && !text_only
+            && main_is_ov
+            && let Some(ref oc) = ort_cpu
+            && !measured.iter().any(|d| d.id == oc.id && d.ep == oc.ep)
+        {
+            measured.push(oc.clone());
+        }
 
         let mut fp16_cpu_ref: Option<PrecisionRef> = primary
             .as_ref()
@@ -1418,7 +1829,7 @@ impl RealState {
                 &mut |partial_outcomes| {
                     let (_, partial) = Self::build_bench_result(
                         partial_outcomes,
-                        &allowed_ids,
+                        &allowed_keys,
                         &primary_name,
                         None,
                         &main_devices,
@@ -1433,11 +1844,14 @@ impl RealState {
             .iter()
             .any(|o| o.model == primary_name && o.device.kind == DeviceKind::Npu && !o.ok);
         let primary_all_failed = primary.is_none()
-            || !outcomes
-                .iter()
-                .any(|o| o.model == primary_name && o.ok && allowed_ids.contains(&o.device.id));
-        // 0.4.3: SigLIP 2 is only downloaded where EmbeddingGemma 2 fails on an Intel NPU.
+            || !outcomes.iter().any(|o| {
+                o.model == primary_name
+                    && o.ok
+                    && allowed_keys.contains(&(o.device.id.clone(), o.device.ep.clone()))
+            });
+        // 0.4.3: SigLIP 2 is only downloaded where EmbeddingGemma 2 fails on an Intel NPU (auto family).
         if fallback.is_none()
+            && self.s.embedding_model == "auto"
             && npu_primary_failed
             && primary.as_ref().is_some_and(|p| !p.is_text_only())
         {
@@ -1469,7 +1883,7 @@ impl RealState {
                 &mut |partial_outcomes| {
                     let (_, partial) = Self::build_bench_result(
                         partial_outcomes,
-                        &allowed_ids,
+                        &allowed_keys,
                         &primary_name,
                         None,
                         &main_devices,
@@ -1488,7 +1902,7 @@ impl RealState {
         };
         let (chosen, mut result) = Self::build_bench_result(
             &outcomes,
-            &allowed_ids,
+            &allowed_keys,
             &primary_name,
             replan_keep,
             &main_devices,
@@ -1612,13 +2026,14 @@ impl RealState {
         ));
         self.embedder = Some(chosen_embedder);
         self.choice = Some(new_choice);
+        self.ensure_nsfw_head();
         Ok(result)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn build_bench_result(
         outcomes: &[BenchOutcome],
-        allowed_ids: &HashSet<String>,
+        allowed_keys: &HashSet<(String, String)>,
         primary_name: &str,
         replan_keep: Option<&str>,
         main_devices: &[DeviceInfo],
@@ -1627,7 +2042,7 @@ impl RealState {
     ) -> (Option<BenchOutcome>, BenchResult) {
         let mut candidates: Vec<BenchOutcome> = outcomes
             .iter()
-            .filter(|o| allowed_ids.contains(&o.device.id))
+            .filter(|o| allowed_keys.contains(&(o.device.id.clone(), o.device.ep.clone())))
             .cloned()
             .collect();
         // A replan after a run-time failure keeps the model it unloaded when that model passes somewhere (A-M3).
@@ -1668,6 +2083,7 @@ impl RealState {
                     None
                 }
             }),
+            nsfw: None,
         };
         (chosen, result)
     }
@@ -2104,58 +2520,112 @@ impl RealState {
         }
     }
 
-    fn ensure_nsfw(&mut self, detector: bool) -> Result<(), WorkerError> {
-        if let Some(ref gate) = self.nsfw
-            && (!detector || gate.detector.is_some())
-        {
+    fn ensure_nsfw(&mut self) -> Result<(), WorkerError> {
+        if self.nsfw.is_some() {
             return Ok(());
         }
-        let res = self.ensure_nsfw_inner(detector);
+        let (_, p0) = crate::memory::process_memory_mb();
+        self.make_room_for(Slot::Nsfw);
+        let res = self.ensure_nsfw_inner();
         crate::memory::log_step("load_nsfw");
+        if res.is_ok() {
+            self.note_residency_load(Slot::Nsfw, p0);
+        }
         res
     }
 
-    fn ensure_nsfw_inner(&mut self, detector: bool) -> Result<(), WorkerError> {
-        let cls = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW)
-            .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::NSFW.to_string()))?;
-        let det = if detector {
-            Some(
-                ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_DETECTOR).ok_or_else(
-                    || WorkerError::ModelNotInstalled(ModelCatalog::NSFW_DETECTOR.to_string()),
-                )?,
-            )
-        } else {
-            None
-        };
+    fn nsfw_cache_key(&mut self, model_hash: &str) -> Result<NsfwCacheKey, WorkerError> {
+        let main = self.main_backend()?;
+        Ok(NsfwCacheKey {
+            runtime: main.name().to_string(),
+            runtime_version: main.version().to_string(),
+            npu_driver: main.npu_driver_version().to_string(),
+            model_hash: model_hash.to_string(),
+            setting: NsfwCacheKey::setting_of(
+                &self.s.nsfw_device,
+                &self.s.nsfw_gpu_adapter,
+                &self.s.nsfw_precision,
+            ),
+        })
+    }
+
+    fn nsfw_candidates(&mut self, model_hash: &str) -> Result<Vec<NsfwCandidate>, WorkerError> {
+        let setting = self.s.nsfw_device.clone();
+        let gpu_adapter = self.s.nsfw_gpu_adapter.clone();
+        let cands = self.candidates(&setting, &gpu_adapter, "nsfw", model_hash, true, true)?;
+        Ok(cands
+            .into_iter()
+            .map(|c| NsfwCandidate {
+                device: c.device,
+                backend: c.backend,
+                cache_dir: c.cache_dir,
+            })
+            .collect())
+    }
+
+    fn ensure_nsfw_inner(&mut self) -> Result<(), WorkerError> {
+        let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_FILTER)
+            .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::NSFW_FILTER.to_string()))?;
         if self.nsfw.take().is_some() {
             crate::memory::log_step("drop_nsfw");
             crate::memory::trim_working_set("drop nsfw");
         }
-
-        let det_for_key = det
-            .as_ref()
-            .cloned()
-            .or_else(|| ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_DETECTOR));
-        let combined_hash = format!(
-            "{}+{}",
-            cls.hash,
-            det_for_key.as_ref().map(|d| d.hash.as_str()).unwrap_or("none")
-        );
-        let setting = self.s.nsfw_device.clone();
-        let gpu_adapter = self.s.nsfw_gpu_adapter.clone();
-        let cands = self.candidates(&setting, &gpu_adapter, "nsfw", &combined_hash, true, true)?;
-        let nsfw_cands: Vec<NsfwCandidate<'_>> = cands
-            .iter()
-            .map(|c| NsfwCandidate {
-                device: c.device.clone(),
-                backend: c.backend.as_ref(),
-                cache_dir: c.cache_dir.clone(),
-            })
-            .collect();
-        let gate = NsfwGate::load(&nsfw_cands, &cls, det.as_ref())?;
-        crate::models::needs::used(&cls, &[&gate.classifier.file]);
-        self.nsfw = Some(gate);
+        let key = self.nsfw_cache_key(&m.hash)?;
+        let cache_path = DataPaths::nsfw_cache(&self.home);
+        let cached = if self.s.nsfw_precision == "auto" {
+            NsfwCache::read(&cache_path, &key).and_then(|f| f.chosen)
+        } else {
+            None
+        };
+        let nsfw_cands = self.nsfw_candidates(&m.hash)?;
+        let bench_img = RealEngine::bench_image();
+        let fp32_ref = if self.s.nsfw_precision == "auto" && cached.is_none() {
+            let cpu_cand = nsfw_cands.iter().find(|c| c.device.kind == DeviceKind::Cpu);
+            NsfwGate::fp32_cpu_reference(cpu_cand, &m, &bench_img)
+        } else {
+            None
+        };
+        let loaded = NsfwGate::load(
+            &nsfw_cands,
+            &m,
+            &self.s.nsfw_precision,
+            cached.as_ref(),
+            &bench_img,
+            fp32_ref,
+        )?;
+        if let Some((chosen, rows)) = loaded.probed {
+            let f = NsfwCacheFile {
+                key: Some(key),
+                chosen: Some(chosen),
+                rows,
+                written_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+            };
+            if let Err(e) = NsfwCache::write(&cache_path, &f) {
+                Log::warn(&format!("nsfw cache write failed: {e}"));
+            }
+        }
+        crate::models::needs::used(&m, &[&loaded.gate.filter.file]);
+        self.nsfw = Some(loaded.gate);
         Ok(())
+    }
+
+    fn bench_nsfw(&mut self) -> Option<Vec<br_contracts::NsfwBenchRow>> {
+        let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_FILTER)?;
+        let key = self.nsfw_cache_key(&m.hash).ok()?;
+        let nsfw_cands = self.nsfw_candidates(&m.hash).ok()?;
+        let (rows, chosen) = NsfwGate::bench_all(&nsfw_cands, &m, &RealEngine::bench_image(), 5);
+        if let Some(c) = chosen {
+            let f = NsfwCacheFile {
+                key: Some(key),
+                chosen: Some(c),
+                rows: rows.clone(),
+                written_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+            };
+            if let Err(e) = NsfwCache::write(&DataPaths::nsfw_cache(&self.home), &f) {
+                Log::warn(&format!("nsfw cache write failed: {e}"));
+            }
+        }
+        Some(rows)
     }
 
     fn candidates(
@@ -2207,7 +2677,8 @@ impl RealState {
         if setting == "auto" {
             let plan = self.power.plan();
             let npu_only = match tag {
-                "nsfw" => plan.image_models_npu_only,
+                // 0.4.6 X-Q6: the CNN falls back to CPU int8 on laptop mode without an NPU.
+                "nsfw" => false,
                 // 0.4.5 sweep: Paddle reads for a language Windows OCR lacks, so it may not be
                 // held to an NPU this PC may not have.
                 "ocr" => plan.paddle_npu_only && !self.windows_ocr_lacks_language(),
@@ -2220,10 +2691,16 @@ impl RealState {
         }
         let ov_cache = if order.iter().any(|d| d.ep == "OpenVINO") {
             let main = self.main_backend()?;
+            let gdrv = main.gpu_driver_version();
+            let drv = if gdrv.is_empty() {
+                main.npu_driver_version().to_string()
+            } else {
+                format!("{}|gpu={gdrv}", main.npu_driver_version())
+            };
             let cache_id = DeviceCacheKey {
                 runtime: main.name().to_string(),
                 runtime_version: main.version().to_string(),
-                npu_driver: main.npu_driver_version().to_string(),
+                npu_driver: drv,
                 model_hash: model_hash.to_string(),
                 setting: String::new(),
                 image_tokens: 0,
@@ -2309,6 +2786,8 @@ impl RealState {
         if self.ocr.is_some() {
             return Ok(());
         }
+        let (_, p0) = crate::memory::process_memory_mb();
+        self.make_room_for(Slot::Ocr);
         let res = self.ensure_ocr_inner();
         // 0.4.6 S7: the agent retries about every 2 s while a recogniser is missing; log the
         // memory step on a load only and each distinct failure once.
@@ -2318,6 +2797,7 @@ impl RealState {
             Ok(()) => {
                 *last = None;
                 crate::memory::log_step("load_ocr");
+                self.note_residency_load(Slot::Ocr, p0);
             }
             Err(e) => {
                 let msg = e.to_string();
@@ -2591,6 +3071,7 @@ impl RealState {
 
     fn ocr_onnx(&mut self, rgb: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
         self.ensure_ocr()?;
+        self.residency.touch(Slot::Ocr, Instant::now());
         let dev = self.ocr.as_ref().expect("ocr").device.clone();
         let dev_label = NsfwDevicePlan::label(&dev);
         let res = run_usage("ocr", ModelCatalog::OCR, &dev_label, || {
@@ -2609,8 +3090,13 @@ impl RealState {
         if self.ner.is_some() {
             return Ok(());
         }
+        let (_, p0) = crate::memory::process_memory_mb();
+        self.make_room_for(Slot::Ner);
         let res = self.ensure_ner_inner();
         crate::memory::log_step("load_ner");
+        if res.is_ok() {
+            self.note_residency_load(Slot::Ner, p0);
+        }
         res
     }
 
@@ -2715,6 +3201,7 @@ impl RealState {
     fn run_ner(&mut self, texts: &[String]) -> Result<Vec<Option<Vec<OcrEntity>>>, WorkerError> {
         for attempt in 0..2 {
             self.ensure_ner()?;
+            self.residency.touch(Slot::Ner, Instant::now());
             let dev = self.ner.as_ref().expect("ner").device().clone();
             let dev_label = NsfwDevicePlan::label(&dev);
             let res = run_usage("ner", ModelCatalog::NER, &dev_label, || {
@@ -2741,13 +3228,19 @@ impl RealState {
         if self.whisper.is_some() {
             return Ok(());
         }
+        let (_, p0) = crate::memory::process_memory_mb();
+        self.make_room_for(Slot::Whisper);
         let res = self.load_whisper_inner();
         crate::memory::log_step("load_whisper");
+        if res.is_ok() {
+            self.note_residency_load(Slot::Whisper, p0);
+        }
         res
     }
 
     fn load_whisper_inner(&mut self) -> Result<(), WorkerError> {
-        if !ModelCatalog::whisper_present(&self.s.model_dir) {
+        let installed = WhisperModel::installed(&self.s.model_dir);
+        if installed.is_empty() {
             return Err(WorkerError::ModelNotInstalled(
                 ModelCatalog::WHISPER.to_string(),
             ));
@@ -2770,34 +3263,39 @@ impl RealState {
             )]
         };
         let devices = self.without_failed(&DevicePolicy::whisper_allowed(&self.s.device, &ov_devs));
-        let model_dir = ModelCatalog::dir(&self.s.model_dir, ModelCatalog::WHISPER);
-        let key = DeviceCacheKey {
-            runtime: main.name().to_string(),
-            runtime_version: main.version().to_string(),
-            npu_driver: main.npu_driver_version().to_string(),
-            model_hash: folder_hash(&model_dir),
-            setting: String::new(),
-            image_tokens: 0,
-            policy: 0,
-        }
-        .compiled_id();
         let cache_root = DataPaths::compiled_cache(&self.home);
         // 0.4.4-beta.hotfix1: a real user's first Whisper compile on the NPU ran over 26 minutes
         // under EcoQoS and background priority; compiles run at full speed like the others.
         let _fast = FullSpeed::begin("whisper load");
         let mut last: Option<WorkerError> = None;
         for dev in devices {
-            let cache_dir = DeviceCache::compiled_dir(&cache_root, ModelCatalog::WHISPER, &key);
+            let Some(wm) = WhisperModel::pick(&self.s.whisper_model, dev.kind, &installed) else {
+                continue;
+            };
+            let comp = wm.component_id();
+            let model_dir = ModelCatalog::dir(&self.s.model_dir, comp);
+            let key = DeviceCacheKey {
+                runtime: main.name().to_string(),
+                runtime_version: main.version().to_string(),
+                npu_driver: main.npu_driver_version().to_string(),
+                model_hash: folder_hash(&model_dir),
+                setting: String::new(),
+                image_tokens: 0,
+                policy: 0,
+            }
+            .compiled_id();
+            let cache_dir = DeviceCache::compiled_dir(&cache_root, comp, &key);
             match WhisperGenAi::new(&model_dir, &dev.id, Some(&cache_dir)) {
                 Ok(w) => {
-                    Log::info(&format!("whisper on {} ({})", dev.label(), dev.id));
+                    Log::info(&format!("whisper {comp} on {} ({})", dev.label(), dev.id));
                     self.whisper = Some(w);
                     self.whisper_device = Some(dev.clone());
+                    self.whisper_model = Some(wm);
                     return Ok(());
                 }
                 Err(e) => {
                     Log::warn(&format!(
-                        "whisper on {} ({}) failed: {}",
+                        "whisper {comp} on {} ({}) failed: {}",
                         dev.label(),
                         dev.id,
                         e.wire_message()
@@ -2835,27 +3333,10 @@ impl RealState {
             ));
             match component {
                 "embedder" => self.drop_embedder(),
-                "nsfw" => {
-                    self.nsfw = None;
-                    crate::memory::log_step("drop_nsfw");
-                    crate::memory::trim_working_set("drop nsfw");
-                }
-                "ocr" => {
-                    self.ocr = None;
-                    crate::memory::log_step("drop_ocr");
-                    crate::memory::trim_working_set("drop ocr");
-                }
-                "ner" => {
-                    self.ner = None;
-                    crate::memory::log_step("drop_ner");
-                    crate::memory::trim_working_set("drop ner");
-                }
-                "whisper" => {
-                    self.whisper = None;
-                    self.whisper_device = None;
-                    crate::memory::log_step("drop_whisper");
-                    crate::memory::trim_working_set("drop whisper");
-                }
+                "nsfw" => self.unload(Slot::Nsfw),
+                "ocr" => self.unload(Slot::Ocr),
+                "ner" => self.unload(Slot::Ner),
+                "whisper" => self.unload(Slot::Whisper),
                 _ => {}
             }
         }
@@ -2868,6 +3349,9 @@ impl RealState {
         }
         self.embedder = None;
         self.choice = None;
+        if self.nsfw_head.take().is_some() {
+            crate::memory::log_step("drop_nsfw_head");
+        }
         crate::memory::log_step("drop_embedder");
         crate::memory::trim_working_set("drop embedder");
     }
@@ -2954,12 +3438,19 @@ impl IWorkerEngine for RealEngine {
         let mut model = br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string();
         let mut rev = String::new();
         let mut text_revision: Option<String> = None;
+        let mut embedding_model: Option<String> = None;
         if let (Some(c), Some(e)) = (&st.choice, &st.embedder) {
             device = c.device.clone();
             ep = c.ep.clone();
             model = e.manifest.id.clone();
             rev = e.manifest.revision.clone();
             text_revision = e.manifest.text_revision.clone();
+            embedding_model = if !e.has_vision() {
+                Some("text".to_string())
+            } else {
+                br_contracts::embedding_models::family_of_component(&e.manifest.name)
+                    .map(str::to_string)
+            };
         } else if st.preload.embedder {
             // Still loading: no device is claimed ("none" shows as "Not loaded"); the first reply
             // after the load names it. Model and revision are said when they are already certain,
@@ -2973,8 +3464,16 @@ impl IWorkerEngine for RealEngine {
                     ep = e;
                 }
             }
+            embedding_model = st.expected_family();
         }
         let nsfw_device = st.nsfw.as_ref().map(|g| g.device_label.clone());
+        let nsfw_level = if st.s.nsfw_filter {
+            let head_avail = st.head_available();
+            Some(br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail).to_string())
+        } else {
+            None
+        };
+        let nsfw_precision = st.nsfw.as_ref().map(|g| g.filter.precision.clone());
         let vad = ModelCatalog::vad_path(&st.s.model_dir).is_some();
         let asr = ModelCatalog::whisper_present(&st.s.model_dir) && WhisperGenAi::runtime_present();
         let ocr_device = if !st.s.ocr_enabled {
@@ -2987,8 +3486,10 @@ impl IWorkerEngine for RealEngine {
                 .map(|o| format!("onnx {}", NsfwDevicePlan::label(&o.device)))
         };
         // 0.4.4: `npuElseWindowsOcr` without an NPU: the agent embeds screens by their text.
-        // 0.4.6 S8: Lite runs no image model even with the full embedder on disk.
-        let image_embedding = (st.image_models_off() || st.s.lite_edition).then_some(false);
+        // 0.4.6 S8 / X3a: Lite or `embeddingModel: "text"` runs no image model.
+        let image_embedding = (st.effective_text_only()
+            || st.embedder.as_ref().is_some_and(|e| !e.has_vision()))
+        .then_some(false);
         // 0.4.5: primary ONNX OCR recogniser identity; absent when OCR is off, Windows OCR is
         // active, or OCR models are missing.
         let ocr_model = if !st.s.ocr_enabled
@@ -3023,6 +3524,9 @@ impl IWorkerEngine for RealEngine {
             image_embedding,
             ocr_model,
             text_revision,
+            nsfw_level,
+            nsfw_precision,
+            embedding_model,
         })
     }
 
@@ -3038,15 +3542,13 @@ impl IWorkerEngine for RealEngine {
         &self,
         image: &ImageInput<'_>,
         nsfw_threshold: Option<f64>,
-        nsfw_grid: i32,
-        nsfw_detector: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
         let _req = self.idle.begin_request();
         let mut st = self.state.lock().expect("real engine lock");
-        // Lite has no image model: refuse before the NSFW gate loads (it is not installed there either).
+        // Lite or `embeddingModel: "text"` has no image model: refuse before the NSFW gate loads.
         let text_only = match st.embedder.as_ref() {
             Some(e) => !e.has_vision(),
-            None => ModelCatalog::text_only_for(&st.s.model_dir, st.s.lite_edition),
+            None => st.effective_text_only(),
         };
         if text_only {
             return Err(Embedder::no_image_model());
@@ -3062,105 +3564,186 @@ impl IWorkerEngine for RealEngine {
         if st.preload.embedder {
             return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
         }
-        if st.preload.nsfw && (nsfw_threshold.is_some() || nsfw_detector.is_some()) {
+        let pre_head = st.head_available();
+        let pre_level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, pre_head);
+        if st.preload.nsfw
+            && nsfw_threshold.is_some()
+            && matches!(pre_level, "balanced" | "strongest")
+        {
             return Err(WorkerError::Loading(NSFW_LOADING.to_string()));
         }
-        let rgb = ImagePipeline::decode(image)?;
-        if nsfw_threshold.is_some() || nsfw_detector.is_some() {
-            st.ensure_nsfw(nsfw_detector.is_some())?;
-            let (gate_dev, gate_label) = {
-                let gate = st.nsfw.as_ref().expect("nsfw gate");
-                (gate.device.clone(), gate.device_label.clone())
-            };
-            // 0.4.6 P5: the scores behind a drop go back to the agent for its log.
-            let mut classifier_score: Option<f64> = None;
-            if let Some(t) = nsfw_threshold {
-                let res = run_usage("nsfw_classifier", ModelCatalog::NSFW, &gate_label, || {
-                    st.nsfw
-                        .as_ref()
-                        .expect("nsfw gate")
-                        .classifier
-                        .score(&rgb, t, nsfw_grid)
-                });
-                match res {
-                    Ok(score) => {
-                        // S5-3: a passing classifier clears the count only when no detector stage follows,
-                        // or a detector that fails every time would never reach the unload threshold.
-                        if nsfw_detector.is_none() || score >= t {
-                            st.run_failures.remove("nsfw");
-                        }
-                        if score >= t {
-                            return Ok(ImageEmbedding {
-                                vector: None,
-                                dropped: Some("nsfw".to_string()),
-                                nsfw_scores: Some(NsfwScores {
-                                    classifier: Some(score),
-                                    detector: None,
-                                }),
-                            });
-                        }
-                        classifier_score = Some(score);
-                    }
-                    Err(e) => return Err(st.record_failure("nsfw", e, &[gate_dev])),
-                }
+        let rgb = crate::ZeroOnDrop::new(ImagePipeline::decode(image)?);
+        let mut scores = NsfwScores::default();
+        if nsfw_threshold.is_some() {
+            if st.s.nsfw_level == "strongest"
+                && st.is_betterrecall_vision()
+                && !st.head_available()
+            {
+                return Err(WorkerError::ModelNotInstalled(
+                    ModelCatalog::EMBEDDING_GEMMA.to_string(),
+                ));
             }
-            if let Some(dt) = nsfw_detector {
-                let res = run_usage(
-                    "nsfw_detector",
-                    ModelCatalog::NSFW_DETECTOR,
-                    &gate_label,
-                    || {
-                        st.nsfw
-                            .as_ref()
-                            .expect("nsfw gate")
-                            .detector
-                            .as_ref()
-                            .expect("nsfw detector")
-                            .score(&rgb)
-                    },
-                );
-                match res {
-                    Ok(score) => {
-                        st.run_failures.remove("nsfw");
-                        if score >= dt {
-                            return Ok(ImageEmbedding {
-                                vector: None,
-                                dropped: Some("nsfw".to_string()),
-                                nsfw_scores: Some(NsfwScores {
-                                    classifier: classifier_score,
-                                    detector: Some(score),
-                                }),
-                            });
-                        }
-                    }
-                    Err(e) => return Err(st.record_failure("nsfw", e, &[gate_dev])),
-                }
+            if matches!(pre_level, "balanced" | "strongest") && st.run_cnn_gate(&rgb, &mut scores)? {
+                log_nsfw_drop(&scores, pre_level, 0, st.nsfw_precision());
+                return Ok(ImageEmbedding {
+                    vector: None,
+                    dropped: Some("nsfw".to_string()),
+                    nsfw_scores: Some(scores),
+                });
             }
         }
         st.ensure_embedder()?;
-        let (devs, model_id) = {
+        if nsfw_threshold.is_some()
+            && st.s.nsfw_level == "strongest"
+            && st.is_betterrecall_vision()
+            && !st.head_available()
+        {
+            return Err(WorkerError::ModelNotInstalled(
+                ModelCatalog::EMBEDDING_GEMMA.to_string(),
+            ));
+        }
+        if st.s.residency_enabled && !st.residency.has(Slot::VisionTower) {
+            st.make_room_for(Slot::VisionTower);
+            st.residency.loaded(
+                Slot::VisionTower,
+                Residency::estimate_mb(Slot::VisionTower),
+                Instant::now(),
+            );
+        }
+        st.residency.touch(Slot::VisionTower, Instant::now());
+        let (devs, model_id, tokens) = {
             let emb = st.embedder.as_ref().expect("embedder");
             let id = if Log::debug_enabled() {
                 emb.manifest.id.clone()
             } else {
                 String::new()
             };
-            ([emb.device.clone(), emb.text_device.clone()], id)
+            ([emb.device.clone(), emb.text_device.clone()], id, emb.image_tokens())
         };
         let res = run_usage("embed_image", &model_id, devs[0].label(), || {
             st.embedder.as_mut().expect("embedder").embed_image(&rgb, None)
         });
-        match res {
+        let mut vec_guard = match res {
             Ok(v) => {
                 st.run_failures.remove("embedder");
-                Ok(ImageEmbedding {
-                    vector: Some(v),
-                    dropped: None,
-                    nsfw_scores: None,
-                })
+                crate::ZeroOnDrop::new(v)
             }
-            Err(e) => Err(st.record_failure("embedder", e, &devs)),
+            Err(e) => return Err(st.record_failure("embedder", e, &devs)),
+        };
+        if let Some(t) = nsfw_threshold {
+            let head_avail = st.head_available();
+            let level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
+            if matches!(level, "fast" | "strongest")
+                && st.run_head_gate(&vec_guard, tokens, t, &mut scores)?
+            {
+                log_nsfw_drop(&scores, level, tokens, st.nsfw_precision());
+                return Ok(ImageEmbedding {
+                    vector: None,
+                    dropped: Some("nsfw".to_string()),
+                    nsfw_scores: Some(scores),
+                });
+            }
         }
+        let out_vec = std::mem::take(&mut *vec_guard);
+        Ok(ImageEmbedding {
+            vector: Some(out_vec),
+            dropped: None,
+            nsfw_scores: nsfw_threshold.map(|_| scores),
+        })
+    }
+
+    fn nsfw_check(
+        &self,
+        image: &ImageInput<'_>,
+        threshold: f64,
+    ) -> Result<NsfwVerdict, WorkerError> {
+        let _req = self.idle.begin_request();
+        let mut st = self.state.lock().expect("real engine lock");
+        let rgb = crate::ZeroOnDrop::new(ImagePipeline::decode(image)?);
+        let can_embed = !st.s.lite_edition
+            && !st.image_models_off()
+            && !ModelCatalog::text_only_for(&st.s.model_dir, st.s.lite_edition);
+        if can_embed && st.preload.embedder {
+            return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
+        }
+        let head_avail = can_embed && st.head_available();
+        if can_embed
+            && st.s.nsfw_level == "strongest"
+            && st.is_betterrecall_vision()
+            && !head_avail
+        {
+            return Err(WorkerError::ModelNotInstalled(
+                ModelCatalog::EMBEDDING_GEMMA.to_string(),
+            ));
+        }
+        let pre_level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
+        let mut scores = NsfwScores::default();
+        if matches!(pre_level, "balanced" | "strongest") {
+            if st.preload.nsfw {
+                return Err(WorkerError::Loading(NSFW_LOADING.to_string()));
+            }
+            if st.run_cnn_gate(&rgb, &mut scores)? {
+                log_nsfw_drop(&scores, pre_level, 0, st.nsfw_precision());
+                return Ok(NsfwVerdict {
+                    dropped: true,
+                    scores: Some(scores),
+                });
+            }
+        }
+        if can_embed && matches!(st.s.nsfw_level.as_str(), "fast" | "strongest") {
+            st.ensure_embedder()?;
+            if st.s.nsfw_level == "strongest"
+                && st.is_betterrecall_vision()
+                && !st.head_available()
+            {
+                return Err(WorkerError::ModelNotInstalled(
+                    ModelCatalog::EMBEDDING_GEMMA.to_string(),
+                ));
+            }
+            let head_avail = st.head_available();
+            let level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
+            if matches!(level, "fast" | "strongest") {
+                if st.s.residency_enabled && !st.residency.has(Slot::VisionTower) {
+                    st.make_room_for(Slot::VisionTower);
+                    st.residency.loaded(
+                        Slot::VisionTower,
+                        Residency::estimate_mb(Slot::VisionTower),
+                        Instant::now(),
+                    );
+                }
+                st.residency.touch(Slot::VisionTower, Instant::now());
+                let (devs, model_id, tokens) = {
+                    let emb = st.embedder.as_ref().expect("embedder");
+                    let id = if Log::debug_enabled() {
+                        emb.manifest.id.clone()
+                    } else {
+                        String::new()
+                    };
+                    ([emb.device.clone(), emb.text_device.clone()], id, emb.image_tokens())
+                };
+                let res = run_usage("embed_image", &model_id, devs[0].label(), || {
+                    st.embedder.as_mut().expect("embedder").embed_image(&rgb, None)
+                });
+                let vec_guard = match res {
+                    Ok(v) => {
+                        st.run_failures.remove("embedder");
+                        crate::ZeroOnDrop::new(v)
+                    }
+                    Err(e) => return Err(st.record_failure("embedder", e, &devs)),
+                };
+                if st.run_head_gate(&vec_guard, tokens, threshold, &mut scores)? {
+                    log_nsfw_drop(&scores, level, tokens, st.nsfw_precision());
+                    return Ok(NsfwVerdict {
+                        dropped: true,
+                        scores: Some(scores),
+                    });
+                }
+            }
+        }
+        Ok(NsfwVerdict {
+            dropped: false,
+            scores: Some(scores),
+        })
     }
 
     fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
@@ -3170,6 +3753,7 @@ impl IWorkerEngine for RealEngine {
             return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
         }
         st.ensure_embedder()?;
+        st.residency.touch(Slot::TextTower, Instant::now());
         let (devs, model_id) = {
             let emb = st.embedder.as_ref().expect("embedder");
             let id = if Log::debug_enabled() {
@@ -3204,6 +3788,8 @@ impl IWorkerEngine for RealEngine {
         let started = Instant::now();
         let mut st = self.state.lock().expect("real engine lock");
         if st.vad.is_none() {
+            let (_, p0) = crate::memory::process_memory_mb();
+            st.make_room_for(Slot::Vad);
             let vad_res = (|| -> Result<SileroVad, WorkerError> {
                 let vad_path = ModelCatalog::vad_path(&st.s.model_dir)
                     .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::VAD.to_string()))?;
@@ -3214,6 +3800,7 @@ impl IWorkerEngine for RealEngine {
                 Ok(v) => {
                     st.vad = Some(v);
                     crate::memory::log_step("load_vad");
+                    st.note_residency_load(Slot::Vad, p0);
                 }
                 Err(e) => {
                     crate::memory::log_step("load_vad");
@@ -3221,6 +3808,7 @@ impl IWorkerEngine for RealEngine {
                 }
             }
         }
+        st.residency.touch(Slot::Vad, Instant::now());
         let segs = run_usage("vad", ModelCatalog::VAD, "CPU", || {
             st.vad.as_ref().expect("vad").segments(pcm_16k_mono)
         })?;
@@ -3262,11 +3850,15 @@ impl IWorkerEngine for RealEngine {
             return Err(WorkerError::Loading(ModelCatalog::WHISPER.to_string()));
         }
         st.load_whisper()?;
+        st.residency.touch(Slot::Whisper, Instant::now());
         let whisper_label = st
             .whisper_device
             .as_ref()
             .map_or("CPU", DeviceInfo::label);
-        let res = run_usage("whisper", ModelCatalog::WHISPER, whisper_label, || {
+        let whisper_comp = st
+            .whisper_model
+            .map_or(ModelCatalog::WHISPER, WhisperModel::component_id);
+        let res = run_usage("whisper", whisper_comp, whisper_label, || {
             st.whisper
                 .as_ref()
                 .expect("whisper")
@@ -3307,11 +3899,15 @@ impl IWorkerEngine for RealEngine {
         crate::memory::log_step("drop_embedder_for_bench");
         // User's bench chooses afresh; its reply tells the agent the model it chose.
         st.replan_model = None;
-        st.select_device_with_options(true, setup, &mut |r| {
+        let mut res = st.select_device_with_options(true, setup, &mut |r| {
             if let Some(cb) = on_partial.as_deref_mut() {
                 cb(r);
             }
-        })
+        })?;
+        if res.nsfw.is_none() {
+            res.nsfw = st.bench_nsfw();
+        }
+        Ok(res)
     }
 
     fn bench_threads(&self) -> Result<Option<CpuThreadsBench>, WorkerError> {
@@ -3491,7 +4087,7 @@ fn preload_step(state: &Mutex<RealState>, loaded: &Condvar, step: PreloadStep) {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match step {
         PreloadStep::Ocr => scratch.ensure_ocr(),
         PreloadStep::Embedder => scratch.ensure_embedder(),
-        PreloadStep::Nsfw { detector } => scratch.ensure_nsfw(detector),
+        PreloadStep::Nsfw => scratch.ensure_nsfw(),
         PreloadStep::Whisper => scratch.load_whisper(),
     }));
     let mut st = state.lock().expect("real engine lock");
@@ -3522,7 +4118,7 @@ fn preload_step(state: &Mutex<RealState>, loaded: &Condvar, step: PreloadStep) {
     let mem_step = match step {
         PreloadStep::Ocr => "preload_ocr",
         PreloadStep::Embedder => "preload_embedder",
-        PreloadStep::Nsfw { .. } => "preload_nsfw",
+        PreloadStep::Nsfw => "preload_nsfw",
         PreloadStep::Whisper => "preload_whisper",
     };
     crate::memory::log_step(mem_step);
@@ -3701,4 +4297,65 @@ fn run_usage<T>(component: &str, model: &str, device: &str, f: impl FnOnce() -> 
 fn round_dp(v: f64, digits: i32) -> f64 {
     let factor = 10.0f64.powi(digits);
     (v * factor).round_ties_even() / factor
+}
+
+fn log_nsfw_drop(scores: &NsfwScores, level: &str, tokens: i32, precision: &str) {
+    let fmt = |v: Option<f64>| v.map_or_else(|| "-".to_string(), |x| format!("{x:.3}"));
+    Log::info(&format!(
+        "nsfw drop: head {}/{} filter {}/{} level {level} tokens {tokens} precision {precision}",
+        fmt(scores.head_yes),
+        fmt(scores.head_border),
+        fmt(scores.filter_nsfw),
+        fmt(scores.filter_border),
+    ));
+}
+
+impl RealState {
+    fn nsfw_precision(&self) -> &str {
+        self.nsfw
+            .as_ref()
+            .map_or("none", |g| g.filter.precision.as_str())
+    }
+
+    fn run_cnn_gate(&mut self, rgb: &RgbImage, scores: &mut NsfwScores) -> Result<bool, WorkerError> {
+        self.ensure_nsfw()?;
+        self.residency.touch(Slot::Nsfw, Instant::now());
+        let (gate_dev, gate_label) = {
+            let gate = self.nsfw.as_ref().expect("nsfw gate");
+            (gate.device.clone(), gate.device_label.clone())
+        };
+        let res = run_usage("nsfw_filter", ModelCatalog::NSFW_FILTER, &gate_label, || {
+            self.nsfw.as_mut().expect("nsfw gate").filter.score(rgb)
+        });
+        match res {
+            Ok(s) => {
+                self.run_failures.remove("nsfw");
+                scores.filter_nsfw = Some(round_dp(s.nsfw, 3));
+                scores.filter_border = Some(round_dp(s.border, 3));
+                Ok(s.blocked)
+            }
+            Err(e) => Err(self.record_failure("nsfw", e, &[gate_dev])),
+        }
+    }
+
+    fn run_head_gate(
+        &mut self,
+        vec768: &[f32],
+        tokens: i32,
+        threshold: f64,
+        scores: &mut NsfwScores,
+    ) -> Result<bool, WorkerError> {
+        self.ensure_nsfw_head();
+        let Some(ref head) = self.nsfw_head else {
+            return Err(WorkerError::ModelNotInstalled(
+                ModelCatalog::EMBEDDING_GEMMA.to_string(),
+            ));
+        };
+        let s = run_usage("nsfw_head", ModelCatalog::EMBEDDING_GEMMA, "CPU", || {
+            head.score(vec768, tokens, threshold)
+        })?;
+        scores.head_yes = Some(round_dp(s.p_yes, 3));
+        scores.head_border = Some(round_dp(s.p_border, 3));
+        Ok(s.blocked)
+    }
 }

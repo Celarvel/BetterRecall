@@ -225,6 +225,7 @@ mod tests {
             devices,
             tokens: None,
             chosen_adapter: None,
+            nsfw: None,
         }
     }
 

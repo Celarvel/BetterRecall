@@ -137,6 +137,8 @@ impl EmbeddingScheduler {
     /// 0.4.6 P0: jobs taken from the store per call. Small, so a new capture does not wait
     /// behind a long in-memory batch of backlog jobs.
     pub const TAKE_BATCH: usize = 8;
+    /// 0.4.6 N5: explicit upper bound on pending jobs held in RAM by the scheduler queue.
+    pub const MAX_QUEUED: usize = 32;
     /// 0.4.6 P2: wait before the next step while a keyframe waits for the worker.
     pub const KEYFRAME_FIRST_RETRY: Duration = Duration::from_millis(300);
 
@@ -247,6 +249,20 @@ impl EmbeddingScheduler {
             .unwrap_or_else(|e| e.into_inner())
             .queue
             .len()
+    }
+
+    /// 0.4.6 N5: bytes held by queued jobs (decoded/compressed keyframe images + text).
+    pub fn queued_bytes(&self) -> usize {
+        self.inner
+            .qstate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .iter()
+            .map(|j| {
+                j.image.as_ref().map_or(0, Vec::len) + j.text.as_ref().map_or(0, String::len)
+            })
+            .sum()
     }
 
     pub fn attempts(&self, id: &str) -> i32 {
@@ -622,7 +638,7 @@ impl EmbeddingScheduler {
             }
         };
         if !have_work {
-            let jobs = match take(Self::TAKE_BATCH) {
+            let jobs = match take(Self::TAKE_BATCH.min(Self::MAX_QUEUED)) {
                 Ok(j) => j,
                 Err(e) => {
                     AgentLog::warn_err("TakePendingEmbeddings", &e);
@@ -638,9 +654,13 @@ impl EmbeddingScheduler {
         } else if fresh_signal && !self.queue_has_fresh() {
             // A new capture arrived while backlog jobs are queued: take it now and put it in
             // front. The store skips leased rows, so nothing queued is handed out twice.
-            match take(Self::TAKE_BATCH) {
-                Ok(jobs) => self.enqueue_fresh_first(jobs),
-                Err(e) => AgentLog::warn_err("TakePendingEmbeddings", &e),
+            let room = Self::MAX_QUEUED.saturating_sub(self.queued());
+            let n = Self::TAKE_BATCH.min(room);
+            if n > 0 {
+                match take(n) {
+                    Ok(jobs) => self.enqueue_fresh_first(jobs),
+                    Err(e) => AgentLog::warn_err("TakePendingEmbeddings", &e),
+                }
             }
         }
 
@@ -886,6 +906,7 @@ impl EmbeddingScheduler {
             q.in_flight = None;
         }
         q.queue.push_front(job);
+        debug_assert!(q.queue.len() <= Self::MAX_QUEUED + 1);
         true
     }
 
@@ -895,6 +916,34 @@ impl EmbeddingScheduler {
             WorkerLane::Keyframe
         } else {
             WorkerLane::Backlog
+        }
+    }
+
+    fn check_nsfw_only(
+        &self,
+        img: &[u8],
+        mime: &str,
+        threshold: f64,
+        lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<crate::worker::NsfwVerdict, JobErr> {
+        if commonly_decodable(mime) {
+            self.inner
+                .worker
+                .nsfw_check_in(img, mime, threshold, lane, ct)
+                .map_err(JobErr::Worker)
+        } else {
+            let (mut px, w, h) = self
+                .inner
+                .decoder
+                .decode_bgra(img, mime)
+                .map_err(JobErr::Local)?;
+            let res = self
+                .inner
+                .worker
+                .nsfw_check_bgra_in(&px, (w, h), threshold, lane, ct);
+            px.zeroize();
+            res.map_err(JobErr::Worker)
         }
     }
 
@@ -911,20 +960,11 @@ impl EmbeddingScheduler {
                 let _ = store.fail_embedding(&job.id, "no image");
                 return Ok(());
             };
-            let nsfw = if s.privacy.nsfw_filter {
-                Some(s.privacy.nsfw_threshold)
-            } else {
-                None
-            };
-            let detector = if s.privacy.nsfw_filter && s.privacy.nsfw_detector {
-                Some(s.privacy.nsfw_detector_threshold)
-            } else {
-                None
-            };
+            let nsfw = s.privacy.nsfw_filter.then_some(s.privacy.nsfw_threshold);
             let r = if commonly_decodable(mime) {
                 self.inner
                     .worker
-                    .embed_image_in(img, mime, nsfw, s.privacy.nsfw_grid, detector, lane, ct)
+                    .embed_image_in(img, mime, nsfw, lane, ct)
                     .map_err(JobErr::Worker)?
             } else {
                 let (mut px, w, h) = self
@@ -932,15 +972,7 @@ impl EmbeddingScheduler {
                     .decoder
                     .decode_bgra(img, mime)
                     .map_err(JobErr::Local)?;
-                let res = self.inner.worker.embed_bgra_in(
-                    &px,
-                    (w, h),
-                    nsfw,
-                    s.privacy.nsfw_grid,
-                    detector,
-                    lane,
-                    ct,
-                );
+                let res = self.inner.worker.embed_bgra_in(&px, (w, h), nsfw, lane, ct);
                 px.zeroize();
                 res.map_err(JobErr::Worker)?
             };
@@ -960,6 +992,18 @@ impl EmbeddingScheduler {
                 .map_err(JobErr::Local)?;
             self.inner.processed.fetch_add(1, Ordering::AcqRel);
         } else {
+            if job.kind != CaptureKind::Audio
+                && s.privacy.nsfw_filter
+                && let (Some(img), Some(mime)) = (job.image.as_deref(), job.image_mime.as_deref())
+            {
+                let v = self.check_nsfw_only(img, mime, s.privacy.nsfw_threshold, lane, ct)?;
+                if v.dropped {
+                    AgentLog::info(&nsfw_drop_line(v.scores.as_ref(), s));
+                    let _ = store.drop_capture(&job.id, "nsfw");
+                    self.inner.dropped.fetch_add(1, Ordering::AcqRel);
+                    return Ok(());
+                }
+            }
             let text = job.text.as_deref().unwrap_or("");
             if text.is_empty() {
                 // Sweep 10 M2: keep the screen (timeline, app and title search) with no vector.
@@ -1047,28 +1091,23 @@ impl Drop for EmbeddingScheduler {
     }
 }
 
-/// 0.4.6 P5: log line for a capture the NSFW filter dropped. Numbers only: no app, title, id or
-/// text. A score the worker did not send (an older worker, or a stage that did not run) reads
-/// "not run".
+/// 0.4.6 P5 / X1f: log line for a capture the NSFW filter dropped. Numbers only: no app,
+/// title, id or text. A score the worker did not send (an older worker, or a stage that did not
+/// run) reads "not run".
 pub fn nsfw_drop_line(scores: Option<&NsfwScores>, s: &Settings) -> String {
     fn score(v: Option<f64>) -> String {
         v.map_or_else(|| "not run".to_string(), |x| format!("{x:.3}"))
     }
     let p = &s.privacy;
-    let detector = if p.nsfw_detector {
-        format!(
-            "detector {} (threshold {:.2})",
-            score(scores.and_then(|x| x.detector)),
-            p.nsfw_detector_threshold
-        )
-    } else {
-        "detector off".to_string()
-    };
     format!(
-        "capture dropped by the NSFW filter: classifier {} (threshold {:.2}, grid {}), {detector}",
-        score(scores.and_then(|x| x.classifier)),
+        "nsfw drop (level {}, precision {}, threshold {:.2}): head yes {}, head border {}, filter nsfw {}, filter border {}",
+        p.nsfw_level,
+        p.nsfw_precision,
         p.nsfw_threshold,
-        p.nsfw_grid
+        score(scores.and_then(|x| x.head_yes)),
+        score(scores.and_then(|x| x.head_border)),
+        score(scores.and_then(|x| x.filter_nsfw)),
+        score(scores.and_then(|x| x.filter_border)),
     )
 }
 

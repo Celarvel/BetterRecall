@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 use br_contracts::{BenchDevice, BenchResult};
-use br_worker::engine::RealEngine;
+use br_worker::engine::{IWorkerEngine, RealEngine};
 use br_worker::hosting::FullSpeed;
 use br_worker::inference::compile_cache::{CompileCache, CompileCacheUse};
 use br_worker::inference::device_selection::{
@@ -18,13 +18,11 @@ use br_worker::inference::device_selection::{
 use br_worker::inference::dxgi::{DxgiAdapter, DxgiAdapters};
 use br_worker::inference::gpu_selection::GpuSelection;
 use br_worker::inference::nsfw_plan::NsfwDevicePlan;
+use br_worker::inference::nsfw_precision::{NsfwCache, NsfwCacheFile, NsfwCacheKey, NsfwChosen};
 use br_worker::inference::onnx::OnnxBackend;
 use br_worker::inference::openvino::OpenVinoBackend;
 use br_worker::inference::{DeviceInfo, DeviceKind, IInferenceBackend};
-use br_worker::models::image_pipeline::RgbImage;
-use br_worker::models::manifest::{ClassifierSpec, DetectorSpec, ModelManifest};
-use br_worker::models::nsfw_classifier::NsfwClassifier;
-use br_worker::models::nsfw_detector::NsfwDetector;
+use br_worker::models::manifest::ModelManifest;
 use br_worker::protocol::WorkerError;
 use common::{ScopedDir, adapter, dev};
 
@@ -201,133 +199,37 @@ fn dxgi_enumerate_does_not_throw() {
 }
 
 #[test]
-fn block_score_is_max_of_block_rows() {
-    let mut o = [
-        900.0f32, 900.0, 900.0, 900.0, // cx
-        900.0, 900.0, 900.0, 900.0, // cy
-        900.0, 900.0, 900.0, 900.0, // w
-        900.0, 900.0, 900.0, 900.0, // h
-        0.9, 0.1, 0.2, 0.3, // label 0
-        0.1, 0.6, 0.2, 0.05, // label 1
-        0.2, 0.3, 0.7, 0.1, // label 2
-    ];
-    assert!(
-        (NsfwDetector::block_score(&o, 7, 4, &[5]).unwrap() - 0.6).abs() < 1e-6,
-        "single row"
-    );
-    assert!(
-        (NsfwDetector::block_score(&o, 7, 4, &[5, 6]).unwrap() - 0.7).abs() < 1e-6,
-        "max of rows"
-    );
-    assert!((NsfwDetector::block_score(&o, 7, 4, &[]).unwrap() - 0.0).abs() < 1e-6);
-    assert!((NsfwDetector::block_score(&o, 7, 4, &[5, 99]).unwrap() - 0.6).abs() < 1e-6);
-    o[4 * 4 + 4 + 2] = f32::NAN;
-    assert!(NsfwDetector::block_score(&o, 7, 4, &[5]).unwrap().is_nan());
-    assert!(matches!(
-        NsfwDetector::block_score(&o[..10], 7, 4, &[5]),
-        Err(WorkerError::DeviceFailed(_))
-    ));
-}
-
-#[test]
-fn block_rows_follow_labels() {
-    let spec = DetectorSpec {
-        labels: common::NUDENET_LABELS.iter().map(|s| (*s).to_string()).collect(),
-        block_labels: vec![
-            "FEMALE_GENITALIA_COVERED".to_string(),
-            "BUTTOCKS_COVERED".to_string(),
-            "NOPE".to_string(),
-        ],
-        ..DetectorSpec::default()
+fn nsfw_cache_key_changes_with_manifest_hash_and_precision() {
+    let dir = ScopedDir::new("nsfw-cache");
+    let path = dir.path().join("nsfw.json");
+    let k1 = NsfwCacheKey {
+        runtime: "OpenVINO".into(),
+        runtime_version: "2026.4".into(),
+        npu_driver: "32.0".into(),
+        model_hash: "aaaa".into(),
+        setting: NsfwCacheKey::setting_of("auto", "auto", "auto"),
     };
-    assert_eq!(vec![4usize, 21usize], NsfwDetector::block_rows(&spec));
-}
-
-#[test]
-fn letterbox_pads_bottom_and_right_with_black() {
-    let wide = RgbImage {
-        width: 4,
-        height: 2,
-        rgb: vec![200u8; 4 * 2 * 3],
+    let file = NsfwCacheFile {
+        key: Some(k1.clone()),
+        chosen: Some(NsfwChosen {
+            device_id: "NPU".into(),
+            ep: "OpenVINO".into(),
+            precision: "fp16".into(),
+            ms: 25.0,
+        }),
+        rows: Vec::new(),
+        written_utc: "2026-12-09T00:00:00Z".into(),
     };
-    let t = NsfwDetector::letterbox(&wide, 4);
-    assert_eq!(3 * 16, t.len());
-    for c in 0..3 {
-        for y in 0..4 {
-            for x in 0..4 {
-                let want = if y < 2 { 200.0 / 255.0 } else { 0.0 };
-                assert!((t[c * 16 + y * 4 + x] - want).abs() < 1e-5);
-            }
-        }
-    }
+    NsfwCache::write(&path, &file).unwrap();
+    assert!(NsfwCache::read(&path, &k1).is_some());
 
-    let tall = RgbImage {
-        width: 2,
-        height: 4,
-        rgb: vec![255u8; 2 * 4 * 3],
-    };
-    let t = NsfwDetector::letterbox(&tall, 4);
-    for y in 0..4 {
-        for x in 0..4 {
-            let want = if x < 2 { 1.0f32 } else { 0.0 };
-            assert!((t[16 + y * 4 + x] - want).abs() < 1e-5);
-        }
-    }
+    let mut k_hash = k1.clone();
+    k_hash.model_hash = "bbbb".into();
+    assert!(NsfwCache::read(&path, &k_hash).is_none());
 
-    let big = RgbImage {
-        width: 8,
-        height: 4,
-        rgb: vec![100u8; 8 * 4 * 3],
-    };
-    let t = NsfwDetector::letterbox(&big, 4);
-    for x in 0..4 {
-        assert!((t[x] - 100.0 / 255.0).abs() < 1e-5);
-        assert!((t[3 * 4 + x] - 0.0).abs() < 1e-5);
-    }
-}
-
-#[test]
-fn classifier_file_per_device() {
-    let spec = ClassifierSpec {
-        file: "model_int8.onnx".to_string(),
-        accelerator_file: Some("model_fp32.onnx".to_string()),
-        ..ClassifierSpec::default()
-    };
-    assert_eq!(
-        "model_int8.onnx",
-        NsfwClassifier::file_for(&spec, DeviceKind::Cpu)
-    );
-    assert_eq!(
-        "model_fp32.onnx",
-        NsfwClassifier::file_for(&spec, DeviceKind::Npu)
-    );
-    assert_eq!(
-        "model_fp32.onnx",
-        NsfwClassifier::file_for(&spec, DeviceKind::Gpu)
-    );
-    let cpu_only = ClassifierSpec {
-        file: "model_int8.onnx".to_string(),
-        ..ClassifierSpec::default()
-    };
-    assert_eq!(
-        "model_int8.onnx",
-        NsfwClassifier::file_for(&cpu_only, DeviceKind::Npu)
-    );
-}
-
-#[test]
-fn manifest_detector_section_round_trips() {
-    let json = r#"{"name":"nsfw-detector","detector":{"file":"model.onnx","input":"images","output":"output0","size":640,"labels":["A","B"],"blockLabels":["B"]},"classifier":{"file":"model_int8.onnx","acceleratorFile":"model_fp32.onnx"},"embeddings":{"dType":"bf16"}}"#;
-    let m: ModelManifest = serde_json::from_str(json).expect("parse manifest");
-    assert_eq!(640, m.detector.as_ref().unwrap().size);
-    assert_eq!(vec!["B"], m.detector.as_ref().unwrap().block_labels);
-    assert_eq!(
-        Some("model_fp32.onnx"),
-        m.classifier.as_ref().unwrap().accelerator_file.as_deref()
-    );
-    assert_eq!("bf16", m.embeddings.as_ref().unwrap().dtype);
-    let m2: ModelManifest = serde_json::from_str(r#"{"classifier":{"file":"x"}}"#).unwrap();
-    assert!(m2.classifier.unwrap().accelerator_file.is_none());
+    let mut k_prec = k1;
+    k_prec.setting = NsfwCacheKey::setting_of("auto", "auto", "int8");
+    assert!(NsfwCache::read(&path, &k_prec).is_none());
 }
 
 #[test]
@@ -614,6 +516,7 @@ fn roundtrip_and_invalidation() {
             }],
             tokens: None,
             chosen_adapter: None,
+            nsfw: None,
         }),
         written_utc: "2026-01-01T00:00:00Z".to_string(),
         fp16_cpu_ref: None,
@@ -1092,6 +995,10 @@ fn compile_marker_names_graph_device_and_shapes() {
     assert_ne!(a, CompileCache::marker(dir, model, "CPU", Some(&s64)));
     let vision = CompileCache::marker(dir, Path::new("C:/m/embeddinggemma-2/vision_140.xml"), "GPU.0", None);
     assert_eq!("vision_140-GPU.0.compiled", vision.file_name().unwrap().to_string_lossy());
+    let blob = CompileCache::blob(dir, model, "GPU.0", Some(&s64));
+    assert_eq!(a.with_extension("blob"), blob);
+    assert_eq!(blob, CompileCache::blob(dir, model, "GPU.0", Some(&s64_again)));
+    assert_ne!(blob, CompileCache::blob(dir, model, "GPU.0", Some(&s256)));
     assert_eq!(
         "embeddinggemma-2/text.xml [attention_mask=1x64, inputs_embeds=1x64x512]",
         CompileCache::graph_label(model, Some(&s64))
@@ -1484,4 +1391,136 @@ fn bench_devices_is_identity_on_auto() {
     let gpus = GpuSelection::all(&ov_main, &dxgi[..3], true);
     let allowed = DevicePolicy::allowed("auto", &ov_main, None, &gpus);
     assert_eq!(allowed, DevicePolicy::bench_devices(&allowed, &gpus));
+}
+
+struct NpuFailForGemmaBackend {
+    cpu: OnnxBackend,
+    devices: Vec<DeviceInfo>,
+}
+
+impl NpuFailForGemmaBackend {
+    fn new() -> Self {
+        Self {
+            cpu: OnnxBackend::new(true).expect("OnnxBackend"),
+            devices: vec![
+                dev(DeviceKind::Npu, "NPU", "Fake NPU", "OpenVINO", None),
+                dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None),
+            ],
+        }
+    }
+}
+
+impl IInferenceBackend for NpuFailForGemmaBackend {
+    fn name(&self) -> &str {
+        "FakeOV"
+    }
+    fn version(&self) -> &str {
+        "1"
+    }
+    fn npu_driver_version(&self) -> &str {
+        "1"
+    }
+    fn devices(&self) -> &[DeviceInfo] {
+        &self.devices
+    }
+    fn load(
+        &self,
+        model_path: &Path,
+        device: &DeviceInfo,
+        _cache_dir: Option<&Path>,
+        static_shapes: Option<&std::collections::HashMap<String, Vec<i64>>>,
+    ) -> Result<Box<dyn br_worker::inference::IInferenceSession>, WorkerError> {
+        let s = model_path.to_string_lossy();
+        if device.kind == DeviceKind::Npu && s.contains("embeddinggemma-2") {
+            return Err(WorkerError::DeviceFailed("gemma fails on NPU".into()));
+        }
+        let cpu_dev = self.cpu.devices().last().unwrap();
+        self.cpu.load(model_path, cpu_dev, None, static_shapes)
+    }
+}
+
+#[test]
+fn explicit_betterrecall_never_takes_siglip() {
+    let dir = ScopedDir::new("x3a-betterrecall");
+    let models = dir.path().join("models");
+    common::install_embedding_gemma(&models, None);
+    common::install_siglip(&models);
+
+    let s = common::test_settings(dir.path(), |x| {
+        x.inference.embedding_model = "betterrecall".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::with_backends(
+        s,
+        dir.path().to_path_buf(),
+        std::sync::Arc::new(NpuFailForGemmaBackend::new()),
+        std::sync::Arc::new(OnnxBackend::new(true).unwrap()),
+    );
+    let r = engine.bench().expect("bench");
+    assert!(!r.devices.iter().any(|d| d.model.as_deref() == Some("siglip2-base")));
+    assert_eq!("CPU", r.chosen);
+    let h = engine.hello(768).unwrap();
+    assert_eq!(Some("betterrecall"), h.embedding_model.as_deref());
+    assert!(h.model.contains("BetterRecall") || h.model.contains("embeddinggemma"), "{}", h.model);
+}
+
+#[test]
+fn explicit_siglip_is_primary() {
+    let dir = ScopedDir::new("x3a-siglip");
+    let models = dir.path().join("models");
+    common::install_embedding_gemma(&models, None);
+    common::install_siglip(&models);
+
+    let s = common::test_settings(dir.path(), |x| {
+        x.inference.embedding_model = "siglip2".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::with_backends(
+        s,
+        dir.path().to_path_buf(),
+        std::sync::Arc::new(NpuFailForGemmaBackend::new()),
+        std::sync::Arc::new(OnnxBackend::new(true).unwrap()),
+    );
+    let r = engine.bench().expect("bench");
+    assert_eq!("NPU", r.chosen);
+    assert!(!r.devices.iter().any(|d| d.model.as_deref() == Some("embeddinggemma-2")));
+    let h = engine.hello(768).unwrap();
+    assert_eq!(Some("siglip2"), h.embedding_model.as_deref());
+    assert!(h.model.contains("siglip2"), "{}", h.model);
+}
+
+#[test]
+fn runtime_filters_devices() {
+    let npu = dev(DeviceKind::Npu, "NPU", "Intel NPU", "OpenVINO", None);
+    let igpu = dev(DeviceKind::Gpu, "GPU.0", "Intel iGPU", "OpenVINO", Some(true));
+    let ov_cpu = dev(DeviceKind::Cpu, "CPU", "Intel CPU", "OpenVINO", None);
+    let ort_cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "CPU", None);
+    let dml = dev(DeviceKind::Gpu, "DML:1", "RTX 3050", "DirectML", None);
+    let all = [npu, igpu, ov_cpu, ort_cpu, dml.clone()];
+
+    let ov_npu = DevicePolicy::allowed_for_runtime("openvino", "npu", &all, None, &[]);
+    assert_eq!(
+        vec![("NPU", "OpenVINO"), ("CPU", "OpenVINO")],
+        ov_npu
+            .iter()
+            .map(|d| (d.id.as_str(), d.ep.as_str()))
+            .collect::<Vec<_>>()
+    );
+
+    let ort = DevicePolicy::allowed_for_runtime("ort", "cpu", &all, None, &[]);
+    assert_eq!(vec![("CPU", "CPU")], ort.iter().map(|d| (d.id.as_str(), d.ep.as_str())).collect::<Vec<_>>());
+
+    let dml_list = DevicePolicy::allowed_for_runtime("directml", "gpu", &all, Some(&dml), &[]);
+    assert_eq!(
+        vec![("DML:1", "DirectML")],
+        dml_list
+            .iter()
+            .map(|d| (d.id.as_str(), d.ep.as_str()))
+            .collect::<Vec<_>>()
+    );
+
+    let auto_npu = DevicePolicy::allowed_for_runtime("auto", "npu", &all, None, &[]);
+    assert!(auto_npu.iter().any(|d| d.ep == "OpenVINO"));
 }

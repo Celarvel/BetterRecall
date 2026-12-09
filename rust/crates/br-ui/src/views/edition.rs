@@ -141,7 +141,7 @@ mod tests {
             key_reason("replay.seconds", &s)
         );
         assert!(key_reason("audio.mic", &s).is_some());
-        assert!(key_reason("privacy.nsfwFilter", &s).is_some());
+        assert!(key_reason("privacy.nsfwFilter", &s).is_none());
         assert!(key_reason("privacy.redactNames", &s).is_some());
         assert!(key_reason("mcp.fullImages", &s).is_some());
         assert!(key_reason("privacy.redactCards", &s).is_none());
@@ -149,7 +149,7 @@ mod tests {
         assert!(key_reason("capture.intervalMs", &s).is_none());
         let (red, title, _) = group_banner("replay", &s).unwrap();
         assert!(!red && title.contains("Lite"));
-        assert!(group_banner("nsfw", &s).is_some());
+        assert!(group_banner("nsfw", &s).is_none());
         assert!(group_banner("security", &s).is_none());
         s.inference.edition = "full".to_string();
         assert!(key_reason("replay.seconds", &s).is_none());

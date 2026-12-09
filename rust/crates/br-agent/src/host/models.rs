@@ -21,19 +21,20 @@ use br_fetch::{
 use crate::util::AgentLog;
 
 /// Display titles and one-line descriptions for every model component in the pinned catalog.
-const COMPONENT_META: [(&str, &str, &str); 9] = [
+const COMPONENT_META: [(&str, &str, &str); 10] = [
     ("embeddinggemma-2", "BetterRecall Embedding 1.0", "Search"),
     (
         "embeddinggemma-2-lite",
         "BetterRecall Embedding 1.0 Lite",
         "Text search (BetterRecall Lite)",
     ),
-    ("nsfw-classifier", "NSFW classifier", "Privacy filter"),
-    ("nsfw-detector", "NSFW detector", "Privacy filter"),
+    ("nsfw-filter", "Celarvel NSFW Filter 1.0", "Explicit-image filter"),
     ("ocr", "BetterRecall OCR", "On-screen text"),
     ("ner", "BetterRecall NER 1.0", "Redaction of names, addresses and other personal data"),
     ("siglip2-base", "SigLIP 2", "NPU image search fallback"),
     ("whisper-large-v3-turbo", "Whisper", "Audio transcription"),
+    ("whisper-small", "Whisper small", "Audio transcription (smaller, CPU-friendly)"),
+    ("whisper-base", "Whisper base", "Audio transcription (smallest)"),
     ("silero-vad", "Silero VAD", "Speech detection for transcription"),
 ];
 
@@ -66,7 +67,8 @@ pub fn component_meta(id: &str) -> (&str, &str) {
 }
 
 /// Returns `(title, description)` for `id`, keeping `"EmbeddingGemma 2"` / `"EmbeddingGemma 2 Lite"`
-/// when an older install's `manifest.json` on disk has id `"google/embeddinggemma-2"`.
+/// when an older install's `manifest.json` on disk has id `"google/embeddinggemma-2"` and reading
+/// `release` (e.g. `"1.1"`).
 pub fn component_meta_in<'a>(models_dir: &Path, id: &'a str) -> (&'a str, &'a str) {
     let (title, desc) = component_meta(id);
     if id == br_contracts::embedding_models::COMPONENT_FULL
@@ -77,9 +79,10 @@ pub fn component_meta_in<'a>(models_dir: &Path, id: &'a str) -> (&'a str, &'a st
             && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
             && let Some(model_id) = val.get("id").and_then(|v| v.as_str())
         {
+            let release = val.get("release").and_then(|v| v.as_str());
             let lite = id == br_contracts::embedding_models::COMPONENT_LITE;
             return (
-                br_contracts::embedding_models::display_name(model_id, lite),
+                br_contracts::embedding_models::display_name_for_release(model_id, release, lite),
                 desc,
             );
         }

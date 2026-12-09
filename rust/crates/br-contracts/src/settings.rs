@@ -463,6 +463,9 @@ pub struct AudioSettings {
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub language: String,
     pub max_segment_s: i32,
+    /// 0.4.6 M3: `auto` | `large-v3-turbo` | `small` | `base`.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub whisper_model: String,
 }
 
 impl Default for AudioSettings {
@@ -472,9 +475,13 @@ impl Default for AudioSettings {
             mic: false,
             language: "auto".to_string(),
             max_segment_s: 30,
+            whisper_model: "auto".to_string(),
         }
     }
 }
+
+/// Allowed `audio.whisperModel` values (0.4.6 M3).
+pub const WHISPER_MODELS: [&str; 4] = ["auto", "large-v3-turbo", "small", "base"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -489,12 +496,12 @@ pub struct PrivacySettings {
     pub pause_on_lock: bool,
     pub browser_badge_detection: bool,
     pub nsfw_filter: bool,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub nsfw_level: String,
     #[serde(serialize_with = "dotnet_float::ser_f64")]
     pub nsfw_threshold: f64,
-    pub nsfw_grid: i32,
-    pub nsfw_detector: bool,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub nsfw_detector_threshold: f64,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub nsfw_precision: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub nsfw_device: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
@@ -551,10 +558,9 @@ impl Default for PrivacySettings {
             pause_on_lock: true,
             browser_badge_detection: true,
             nsfw_filter: true,
+            nsfw_level: "strongest".to_string(),
             nsfw_threshold: 0.8,
-            nsfw_grid: 1,
-            nsfw_detector: true,
-            nsfw_detector_threshold: 0.4,
+            nsfw_precision: "auto".to_string(),
             nsfw_device: "auto".to_string(),
             nsfw_gpu_adapter: "auto".to_string(),
             panic_purge_minutes: 0,
@@ -578,6 +584,9 @@ impl Default for PrivacySettings {
 pub struct InferenceSettings {
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub device: String,
+    /// 0.4.6 X3b: inference runtime (`auto` | `openvino` | `ort` | `directml`).
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub runtime: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub gpu_adapter: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
@@ -601,16 +610,24 @@ pub struct InferenceSettings {
     /// (fastest passing precision on this device), `fp16`, or `int8`.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub embedding_precision: String,
+    /// 0.4.6 X3a: embedding model family (`crate::embedding_models::EMBEDDING_MODELS`):
+    /// `auto`, `betterrecall`, `siglip2`, or `text`.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub embedding_model: String,
     /// 0.4.5-beta.part3.hf1: NER model precision (`crate::ner_models::NER_PRECISIONS`):
     /// `auto` (INT8 on the CPU, Full on an iGPU/GPU), `full`, or `int8` (runs on the CPU).
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub ner_precision: String,
+    /// 0.4.6 M6: model residency LRU budget and idle unload (disabled by default until the GPU
+    /// pool release pre-check runs on hardware).
+    pub residency_enabled: bool,
 }
 
 impl Default for InferenceSettings {
     fn default() -> Self {
         Self {
             device: "auto".to_string(),
+            runtime: "auto".to_string(),
             gpu_adapter: "auto".to_string(),
             model_dir: String::new(),
             image_tokens: 0,
@@ -620,7 +637,9 @@ impl Default for InferenceSettings {
             laptop_mode: "npuElseCpu".to_string(),
             cpu_threads: 0,
             embedding_precision: "auto".to_string(),
+            embedding_model: "auto".to_string(),
             ner_precision: "auto".to_string(),
+            residency_enabled: false,
         }
     }
 }
@@ -1079,9 +1098,23 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
     a.len() <= 1024 && a.iter().all(|x| each(x))
 }
 
+/// Allowed `inference.runtime` values (0.4.6 X3b).
+pub const INFERENCE_RUNTIMES: [&str; 4] = ["auto", "openvino", "ort", "directml"];
+
+/// 0.4.6 X3b: valid `(inference.runtime, inference.device)` pairs.
+pub fn valid_runtime_pair(inf: &InferenceSettings) -> bool {
+    match (inf.runtime.as_str(), inf.device.as_str()) {
+        ("auto", _) => true,
+        ("openvino", "npu" | "gpu" | "cpu") => true,
+        ("ort", "cpu") => true,
+        ("directml", "gpu") => true,
+        _ => false,
+    }
+}
+
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 90] = [
+    let rules: [(&'static str, bool); 93] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1127,6 +1160,10 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ("audio.language", WhisperLanguages::is_valid(&s.audio.language)),
         ("audio.maxSegmentS", range_i32(s.audio.max_segment_s, 5, 30)),
         (
+            "audio.whisperModel",
+            WHISPER_MODELS.contains(&s.audio.whisper_model.as_str()),
+        ),
+        (
             "privacy.denyProcesses",
             strings_ok(&s.privacy.deny_processes, |x| {
                 let n = x.trim().encode_utf16().count();
@@ -1144,23 +1181,31 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
                 (1..=256).contains(&n)
             }),
         ),
-        ("privacy.nsfwThreshold", range_f64(s.privacy.nsfw_threshold, 0.01, 0.99)),
-        ("privacy.nsfwGrid", range_i32(s.privacy.nsfw_grid, 1, 3)),
         (
-            "privacy.nsfwDetectorThreshold",
-            range_f64(s.privacy.nsfw_detector_threshold, 0.01, 0.99),
+            "privacy.nsfwLevel",
+            crate::nsfw::NSFW_LEVELS.contains(&s.privacy.nsfw_level.as_str()),
+        ),
+        ("privacy.nsfwThreshold", range_f64(s.privacy.nsfw_threshold, 0.01, 0.99)),
+        (
+            "privacy.nsfwPrecision",
+            crate::nsfw::NSFW_PRECISIONS.contains(&s.privacy.nsfw_precision.as_str()),
         ),
         (
             "privacy.nsfwDevice",
             ["auto", "npu", "igpu", "gpu", "cpu"].contains(&s.privacy.nsfw_device.as_str()),
         ),
         ("privacy.nsfwGpuAdapter", non_empty_trimmed_len_128(&s.privacy.nsfw_gpu_adapter)),
+        (
+            "inference.embeddingModel",
+            crate::embedding_models::EMBEDDING_MODELS.contains(&s.inference.embedding_model.as_str()),
+        ),
         ("privacy.panicPurgeMinutes", range_i32(s.privacy.panic_purge_minutes, 0, 1440)),
         ("privacy.searchHistoryMax", range_i32(s.privacy.search_history_max, 10, 1000)),
         (
             "inference.device",
             ["auto", "npu", "gpu", "cpu"].contains(&s.inference.device.as_str()),
         ),
+        ("inference.runtime", valid_runtime_pair(&s.inference)),
         ("inference.gpuAdapter", non_empty_trimmed_len_128(&s.inference.gpu_adapter)),
         ("inference.modelDir", abs_or_empty(&s.inference.model_dir)),
         ("inference.imageTokens", matches!(s.inference.image_tokens, 0 | 70 | 140 | 280)),
@@ -1354,6 +1399,73 @@ mod tests {
                 Some("inference.embeddingPrecision"),
                 "invalid={invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn nsfw_level_validates() {
+        let mut s = Settings::default();
+        assert_eq!(s.privacy.nsfw_level, "strongest");
+        assert_eq!(validate_settings(&s), None);
+
+        for valid in ["fast", "balanced", "strongest"] {
+            s.privacy.nsfw_level = valid.to_string();
+            assert_eq!(validate_settings(&s), None, "valid={valid}");
+        }
+        for invalid in ["", "max", "STRONGEST"] {
+            s.privacy.nsfw_level = invalid.to_string();
+            assert_eq!(
+                validate_settings(&s),
+                Some("privacy.nsfwLevel"),
+                "invalid={invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn nsfw_precision_validates() {
+        let mut s = Settings::default();
+        assert_eq!(s.privacy.nsfw_precision, "auto");
+        assert_eq!(validate_settings(&s), None);
+
+        for valid in ["auto", "fp32", "fp16", "int8"] {
+            s.privacy.nsfw_precision = valid.to_string();
+            assert_eq!(validate_settings(&s), None, "valid={valid}");
+        }
+        for invalid in ["", "bf16", "INT8"] {
+            s.privacy.nsfw_precision = invalid.to_string();
+            assert_eq!(
+                validate_settings(&s),
+                Some("privacy.nsfwPrecision"),
+                "invalid={invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_pairs_validate() {
+        for (runtime, device, ok) in [
+            ("auto", "auto", true),
+            ("auto", "npu", true),
+            ("openvino", "npu", true),
+            ("openvino", "gpu", true),
+            ("openvino", "cpu", true),
+            ("openvino", "auto", false),
+            ("ort", "cpu", true),
+            ("ort", "npu", false),
+            ("directml", "gpu", true),
+            ("directml", "npu", false),
+            ("DirectML", "gpu", false),
+        ] {
+            let mut s = Settings::default();
+            s.inference.runtime = runtime.to_string();
+            s.inference.device = device.to_string();
+            let got = validate_settings(&s);
+            if ok {
+                assert_eq!(None, got, "{runtime}+{device}");
+            } else {
+                assert_eq!(Some("inference.runtime"), got, "{runtime}+{device}");
+            }
         }
     }
 }

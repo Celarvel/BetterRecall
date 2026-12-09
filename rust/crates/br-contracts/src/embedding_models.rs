@@ -7,6 +7,19 @@
 /// `inference.embeddingPrecision` values, in Settings order.
 pub const EMBEDDING_PRECISIONS: [&str; 3] = ["auto", "fp16", "int8"];
 
+/// `inference.embeddingModel` values, in Settings order (0.4.6 X3a).
+pub const EMBEDDING_MODELS: [&str; 4] = ["auto", "betterrecall", "siglip2", "text"];
+
+/// Maps a worker model folder name to its user-facing embedding family (`X3a`).
+pub fn family_of_component(component: &str) -> Option<&'static str> {
+    match component.trim() {
+        COMPONENT_FULL => Some("betterrecall"),
+        COMPONENT_LITE => Some("text"),
+        "siglip2-base" => Some("siglip2"),
+        _ => None,
+    }
+}
+
 /// Model id of BetterRecall Embedding 1.0 (fine-tuned EmbeddingGemma 2).
 pub const MODEL_ID_BETTERRECALL_1_0: &str = "Celarvel/BetterRecall-Embedding-1.0";
 /// Model id of stock EmbeddingGemma 2 (kept for older installs).
@@ -73,6 +86,8 @@ pub fn choice_files(lite: bool) -> Vec<&'static str> {
             "text.int8.onnx",
             "vision.fp16.onnx",
             "vision.int8.onnx",
+            "nsfw_head.fp32.onnx",
+            "nsfw_head.int8.onnx",
         ]
     }
 }
@@ -82,8 +97,12 @@ pub fn files_for_precision(precision: EmbeddingPrecision, lite: bool) -> Vec<&'s
     match (precision, lite) {
         (EmbeddingPrecision::Fp16, true) => vec!["text.fp16.onnx"],
         (EmbeddingPrecision::Int8, true) => vec!["text.int8.onnx"],
-        (EmbeddingPrecision::Fp16, false) => vec!["text.fp16.onnx", "vision.fp16.onnx"],
-        (EmbeddingPrecision::Int8, false) => vec!["text.int8.onnx", "vision.int8.onnx"],
+        (EmbeddingPrecision::Fp16, false) => {
+            vec!["text.fp16.onnx", "vision.fp16.onnx", "nsfw_head.fp32.onnx"]
+        }
+        (EmbeddingPrecision::Int8, false) => {
+            vec!["text.int8.onnx", "vision.int8.onnx", "nsfw_head.int8.onnx"]
+        }
     }
 }
 
@@ -126,11 +145,26 @@ pub fn keep_files(
 /// User-facing display name for an embedding model id (`google/embeddinggemma-2` keeps
 /// "EmbeddingGemma 2" for older installs; everything else shows "BetterRecall Embedding 1.0").
 pub fn display_name(model_id: &str, lite: bool) -> &'static str {
+    display_name_for_release(model_id, None, lite)
+}
+
+/// User-facing display name accounting for an optional manifest `release` (e.g. `"1.1"`).
+pub fn display_name_for_release(
+    model_id: &str,
+    release: Option<&str>,
+    lite: bool,
+) -> &'static str {
     if model_id.trim() == MODEL_ID_STOCK_GEMMA2 {
         if lite {
             "EmbeddingGemma 2 Lite"
         } else {
             "EmbeddingGemma 2"
+        }
+    } else if release.map(str::trim) == Some("1.1") {
+        if lite {
+            "BetterRecall Embedding 1.1 Lite"
+        } else {
+            "BetterRecall Embedding 1.1"
         }
     } else if lite {
         "BetterRecall Embedding 1.0 Lite"
@@ -153,22 +187,40 @@ mod tests {
     #[test]
     fn keep_files_prunes_unused_precision_when_wanted_is_ready() {
         let keep = keep_files("int8", false, None, |f| {
-            matches!(f, "text.int8.onnx" | "vision.int8.onnx" | "text.fp16.onnx")
+            matches!(
+                f,
+                "text.int8.onnx" | "vision.int8.onnx" | "nsfw_head.int8.onnx" | "text.fp16.onnx"
+            )
         });
-        assert_eq!(vec!["text.int8.onnx", "vision.int8.onnx"], keep);
+        assert_eq!(
+            vec!["text.int8.onnx", "vision.int8.onnx", "nsfw_head.int8.onnx"],
+            keep
+        );
 
         // While int8 is not yet on disk, keep fp16 so search/indexing keeps working.
         let keep = keep_files("int8", false, None, |f| {
-            matches!(f, "text.fp16.onnx" | "vision.fp16.onnx")
+            matches!(f, "text.fp16.onnx" | "vision.fp16.onnx" | "nsfw_head.fp32.onnx")
         });
         assert!(keep.contains(&"text.int8.onnx"));
         assert!(keep.contains(&"vision.int8.onnx"));
+        assert!(keep.contains(&"nsfw_head.int8.onnx"));
         assert!(keep.contains(&"text.fp16.onnx"));
         assert!(keep.contains(&"vision.fp16.onnx"));
+        assert!(keep.contains(&"nsfw_head.fp32.onnx"));
 
         // Under auto after bench picked fp16, only fp16 stays.
         let keep = keep_files("auto", true, Some(EmbeddingPrecision::Fp16), |_| true);
         assert_eq!(vec!["text.fp16.onnx"], keep);
+    }
+
+    #[test]
+    fn files_for_precision_includes_nsfw_head_for_full_only() {
+        assert!(files_for_precision(EmbeddingPrecision::Int8, false).contains(&"nsfw_head.int8.onnx"));
+        assert!(files_for_precision(EmbeddingPrecision::Fp16, false).contains(&"nsfw_head.fp32.onnx"));
+        assert_eq!(vec!["text.int8.onnx"], files_for_precision(EmbeddingPrecision::Int8, true));
+        assert!(choice_files(false).contains(&"nsfw_head.fp32.onnx"));
+        assert!(choice_files(false).contains(&"nsfw_head.int8.onnx"));
+        assert!(!choice_files(true).contains(&"nsfw_head.int8.onnx"));
     }
 
     #[test]
@@ -180,6 +232,14 @@ mod tests {
         assert_eq!(
             "BetterRecall Embedding 1.0 Lite",
             display_name(MODEL_ID_BETTERRECALL_1_0, true)
+        );
+        assert_eq!(
+            "BetterRecall Embedding 1.1",
+            display_name_for_release(MODEL_ID_BETTERRECALL_1_0, Some("1.1"), false)
+        );
+        assert_eq!(
+            "BetterRecall Embedding 1.1 Lite",
+            display_name_for_release(MODEL_ID_BETTERRECALL_1_0, Some("1.1"), true)
         );
         assert_eq!(
             "EmbeddingGemma 2",

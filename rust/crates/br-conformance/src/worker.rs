@@ -229,16 +229,34 @@ pub fn install_embedding_gemma(model_dir: &Path) {
 }
 
 pub fn install_nsfw(model_dir: &Path) {
-    let name = "nsfw-classifier";
+    let name = "nsfw-filter";
     let dir = model_dir.join(name);
-    let f = copy_file(&dir, "nsfw.onnxt", "model_int8.onnx");
+    let files = vec![
+        copy_file(&dir, "nsfw.onnxt", "model.fp32.onnx"),
+        copy_file(&dir, "nsfw.onnxt", "model.fp16.onnx"),
+        copy_file(&dir, "nsfw.onnxt", "model.int8.onnx"),
+    ];
     write_manifest(
         &dir,
         &json!({
             "name": name,
-            "id": "synthetic/nsfw",
-            "classifier": { "file": "model_int8.onnx", "output": "logits", "labels": ["normal", "nsfw"], "blockLabels": ["nsfw"] },
-            "files": [f],
+            "id": "synthetic/nsfw-filter",
+            "precisions": ["fp32", "fp16", "int8"],
+            "filter": {
+                "file": "model.onnx",
+                "input": "pixel_values",
+                "cellsOutput": "cells",
+                "frameOutput": "logits",
+                "fit": [224, 224],
+                "pad": [224, 224],
+                "stride": 32,
+                "thresholds": {
+                    "fp32": { "nsfw": 0.7, "border": 0.8 },
+                    "fp16": { "nsfw": 0.7, "border": 0.8 },
+                    "int8": { "nsfw": 0.45, "border": 0.65 }
+                }
+            },
+            "files": files,
         }),
     );
 }

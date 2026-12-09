@@ -675,7 +675,7 @@ fn edition_switch_in_settings_file_queues_lite_download() {
         vec![
             comp("embeddinggemma-2", &["full", "minimal"]),
             comp("ocr", &["full", "minimal", "lite"]),
-            comp("nsfw-classifier", &["full"]),
+            comp("siglip2-base", &["full"]),
             comp("embeddinggemma-2-lite", &["lite"]),
         ],
     );
@@ -688,7 +688,7 @@ fn edition_switch_in_settings_file_queues_lite_download() {
     assert!(!edition_set_pending(&models, &catalog, Edition::Lite));
     install("embeddinggemma-2");
     install("ocr");
-    install("nsfw-classifier");
+    install("siglip2-base");
     // settings.json says Lite, the Full set is on disk: the Lite set is fetched.
     assert!(edition_set_pending(&models, &catalog, Edition::Lite));
     assert!(!edition_set_pending(&models, &catalog, Edition::Full));
@@ -696,7 +696,7 @@ fn edition_switch_in_settings_file_queues_lite_download() {
     install("embeddinggemma-2-lite");
     assert!(!edition_set_pending(&models, &catalog, Edition::Lite));
     assert_eq!(
-        vec!["embeddinggemma-2".to_string(), "nsfw-classifier".to_string()],
+        vec!["embeddinggemma-2".to_string(), "siglip2-base".to_string()],
         stale_components(&models, &catalog, Edition::Lite)
     );
     // Back to Full with only the Lite embedder: the Full embedder is fetched.
@@ -841,12 +841,12 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
         vec![
             comp("siglip2-base", &["manifest.json", "text.onnx"]),
             comp(
-                "nsfw-classifier",
+                "nsfw-filter",
                 &[
                     "manifest.json",
                     "LICENSE",
-                    "model_int8.onnx",
-                    "model_fp32.onnx",
+                    "model.int8.onnx",
+                    "model.fp32.onnx",
                 ],
             ),
             comp(
@@ -879,7 +879,7 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     )
     .unwrap();
     let mut used = br_contracts::ModelFileList::default();
-    used.set("nsfw-classifier", &["model_int8.onnx"]);
+    used.set("nsfw-filter", &["model.int8.onnx"]);
     used.set("ocr", &["det.onnx", "rec-main.onnx", "dict-main.txt"]);
     used.save(&DataPaths::models_used(&home)).unwrap();
 
@@ -893,13 +893,13 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     assert!(models.join("ocr").join("dict-th.txt").is_file());
     assert!(
         !models
-            .join("nsfw-classifier")
-            .join("model_fp32.onnx")
+            .join("nsfw-filter")
+            .join("model.fp32.onnx")
             .exists()
     );
     for keep in [
-        "nsfw-classifier/model_int8.onnx",
-        "nsfw-classifier/LICENSE",
+        "nsfw-filter/model.int8.onnx",
+        "nsfw-filter/LICENSE",
         "ocr/rec-main.onnx",
         "ocr/det.onnx",
         "ocr/manifest.json",
@@ -1511,4 +1511,185 @@ fn ensure_ner_choice_writes_the_cpu_variant_once_and_keeps_other_choices() {
     let ner_ex = sel.exclude_files.get("ner").cloned().unwrap_or_default();
     assert!(ner_ex.contains("model.int8.onnx"), "existing choice kept: {ner_ex:?}");
     host.shutdown();
+}
+
+#[test]
+fn component_meta_for_nsfw_filter() {
+    let (title, desc) = br_agent::host::models::component_meta("nsfw-filter");
+    assert_eq!("Celarvel NSFW Filter 1.0", title);
+    assert_eq!("Explicit-image filter", desc);
+}
+
+#[test]
+fn fetch_nsfw_models_when_missing() {
+    let dir = TempDir::new("fetch-nsfw");
+    let manifest_bytes = br#"{"id":"nsfw-filter"}"#.to_vec();
+    let weights_bytes = b"nsfw-cnn-bytes".to_vec();
+    let files: HashMap<String, Vec<u8>> = [
+        ("/nsfw-filter/manifest.json".into(), manifest_bytes.clone()),
+        ("/nsfw-filter/model.fp32.onnx".into(), weights_bytes.clone()),
+    ]
+    .into_iter()
+    .collect();
+    let server = LocalHttpServer::start(files);
+    let (core, host) = host_with_core(&dir);
+    let catalog = make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "nsfw-filter".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
+            bytes: (manifest_bytes.len() + weights_bytes.len()) as u64,
+            files: vec![
+                catalog_file("manifest.json", &manifest_bytes),
+                catalog_file("model.fp32.onnx", &weights_bytes),
+            ],
+        }],
+    );
+    host.set_catalog_for_test(Some(catalog));
+
+    // Filter off (make_test_host sets nsfw_filter = false): nothing fetched.
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": false } }))
+            .is_none()
+    );
+    assert!(host.fetch_nsfw_models());
+    let models = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
+    assert!(!models.join("nsfw-filter").join("manifest.json").exists());
+
+    // Filter on: fetches nsfw-filter.
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } }))
+            .is_none()
+    );
+    assert!(host.fetch_nsfw_models());
+    assert!(models.join("nsfw-filter").join("manifest.json").is_file());
+    assert!(models.join("nsfw-filter").join("model.fp32.onnx").is_file());
+    host.shutdown();
+}
+
+#[test]
+fn prune_after_bench_keeps_used_nsfw_precision() {
+    let dir = TempDir::new("prune-nsfw-prec");
+    let (core, host) = host_with_core(&dir);
+    let home = dir.path().join("home");
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![Component {
+            id: "nsfw-filter".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
+            bytes: 3,
+            files: vec![
+                catalog_file("manifest.json", b"{}"),
+                catalog_file("model.int8.onnx", b"i8"),
+                catalog_file("model.fp32.onnx", b"f32"),
+            ],
+        }],
+    );
+    host.set_catalog_for_test(Some(catalog.clone()));
+    fs::create_dir_all(models.join("nsfw-filter")).unwrap();
+    for f in ["manifest.json", "model.int8.onnx", "model.fp32.onnx"] {
+        fs::write(models.join("nsfw-filter").join(f), f.as_bytes()).unwrap();
+    }
+    let mut used = br_contracts::ModelFileList::default();
+    used.set("nsfw-filter", &["model.int8.onnx"]);
+    fs::create_dir_all(home.join("cache")).unwrap();
+    used.save(&DataPaths::models_used(&home)).unwrap();
+
+    // Pending precision whose file is absent skips pruning.
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwPrecision": "fp16" } }))
+            .is_none()
+    );
+    host.prune_stale_models();
+    assert!(models.join("nsfw-filter").join("model.fp32.onnx").is_file());
+
+    // Auto (no missing pinned precision) prunes the unused precision.
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwPrecision": "auto" } }))
+            .is_none()
+    );
+    host.prune_stale_models();
+    assert!(models.join("nsfw-filter").join("model.int8.onnx").is_file());
+    assert!(!models.join("nsfw-filter").join("model.fp32.onnx").exists());
+    host.shutdown();
+}
+
+#[test]
+fn siglip_not_pruned_when_chosen() {
+    let dir = TempDir::new("siglip-keep-x3a");
+    let (core, host) = host_with_core(&dir);
+    let home = dir.path().join("home");
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let file = |p: &str| catalog_file(p, p.as_bytes());
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            Component {
+                id: "embeddinggemma-2".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 1,
+                files: vec![file("manifest.json")],
+            },
+            Component {
+                id: "siglip2-base".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 1,
+                files: vec![file("manifest.json"), file("text.onnx")],
+            },
+        ],
+    );
+    host.set_catalog_for_test(Some(catalog.clone()));
+    for c in &catalog.components {
+        fs::create_dir_all(models.join(&c.id)).unwrap();
+        for f in &c.files {
+            fs::write(models.join(&c.id).join(&f.path), f.path.as_bytes()).unwrap();
+        }
+    }
+    fs::create_dir_all(home.join("cache")).unwrap();
+    fs::write(
+        DataPaths::device_cache(&home),
+        r#"{"chosen":{"device":"CPU","deviceId":"CPU","ep":"CPU","model":"embeddinggemma-2"}}"#,
+    )
+    .unwrap();
+
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "inference": { "embeddingModel": "siglip2" } }))
+            .is_none()
+    );
+    host.prune_stale_models();
+
+    assert!(models.join("siglip2-base").is_dir());
+    assert!(models.join("siglip2-base").join("text.onnx").is_file());
+    host.shutdown();
+}
+
+fn host_with_core(
+    dir: &TempDir,
+) -> (Arc<br_core::CoreHost>, Arc<br_agent::host::AgentHost>) {
+    let home = dir.path().join("home");
+    let install = dir.path().join("install");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&install).unwrap();
+    let core = br_core::CoreHost::create_with_hello_probe(
+        br_contracts::CoreHostOptions {
+            home: home.clone(),
+            install_dir: install.clone(),
+        },
+        false,
+    );
+    let host = br_agent::host::AgentHost::new(
+        Arc::clone(&core),
+        br_agent::host::AgentOptions {
+            install_dir: install,
+            home,
+            autostart: false,
+        },
+    );
+    (core, host)
 }

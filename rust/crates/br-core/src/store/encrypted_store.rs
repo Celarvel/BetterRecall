@@ -791,6 +791,33 @@ impl EncryptedStore {
         .unwrap_or(0))
     }
 
+    /// 0.4.6 X3a: counts eligible `(image, text)` captures that would need re-embedding when
+    /// switching to `to_siglip` (SigLIP 2) vs BetterRecall / Text.
+    pub fn count_switch_captures(&self, to_siglip: bool) -> Result<(i64, i64), StoreError> {
+        {
+            let st = self.wl.lock();
+            st.check_open()?;
+        }
+        let cond = if to_siglip {
+            "v.rid IS NULL OR lower(v.model_id) NOT LIKE '%siglip2%'"
+        } else {
+            "v.rid IS NULL OR lower(v.model_id) LIKE '%siglip2%'"
+        };
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let img_sql = format!(
+            "SELECT count(*) FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+             WHERE c.state = 1 AND c.kind IN (0, 2) AND c.has_keyframe = 1 AND ({cond})"
+        );
+        let txt_sql = format!(
+            "SELECT count(*) FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+             WHERE c.state = 1 AND c.kind = 1 AND c.text IS NOT NULL AND c.text <> '' AND ({cond})"
+        );
+        let images = r.query_scalar_i64(&img_sql, &[])?.unwrap_or(0);
+        let text = r.query_scalar_i64(&txt_sql, &[])?.unwrap_or(0);
+        Ok((images, text))
+    }
+
     /// 0.4.5: queues eligible captures whose vector is missing or from a different embedding space.
     pub fn queue_stale_vectors(&self) -> Result<usize, StoreError> {
         let st = self.wl.lock();

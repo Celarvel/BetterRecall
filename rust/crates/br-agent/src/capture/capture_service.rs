@@ -1031,10 +1031,13 @@ impl CaptureService {
         eng.save(output, audio_src.as_ref(), s.replay.seconds.clamp(15, 600))
     }
 
+    pub fn audio_ring_bytes(&self) -> usize {
+        self.audio().map_or(0, |a| a.ring().committed_bytes())
+    }
+
     pub fn replay_ring_bytes(&self) -> usize {
         let v = self.engine().map_or(0, |e| e.ring_bytes());
-        let a = self.audio().map_or(0, |a| a.ring().committed_bytes());
-        v + a
+        v + self.audio_ring_bytes()
     }
 
     /// A1: oldest packet timestamp across all live video and audio replay rings, mapped to UTC.

@@ -357,20 +357,21 @@ fn catalog_file(path: &str, data: &[u8]) -> CatalogFile {
     }
 }
 
-// 1. Embedded catalog parses and validates; minimal=5, full=8; bad catalogs rejected.
+// 1. Embedded catalog parses and validates; minimal=4, full=7; bad catalogs rejected.
 #[test]
 fn catalog_embedded_validates_and_bad_catalogs_rejected() {
     let cat = Catalog::embedded().expect("embedded catalog must parse");
-    assert_eq!(cat.components_for(ModelSet::Minimal).len(), 5);
-    assert_eq!(cat.components_for(ModelSet::Full).len(), 8);
-    // Lite: OCR now; the int8 embedder joins once it is on Hugging Face. Never a Full-only model.
+    assert_eq!(cat.components_for(ModelSet::Minimal).len(), 4);
+    assert_eq!(cat.components_for(ModelSet::Full).len(), 7);
+    // Lite: OCR and nsfw-filter; the int8 embedder joins once it is on Hugging Face. Never a Full-only model.
     let lite: Vec<&str> = cat
         .components_for(ModelSet::Lite)
         .iter()
         .map(|c| c.id.as_str())
         .collect();
     assert!(lite.contains(&"ocr"));
-    assert!(lite.iter().all(|id| ["ocr", br_fetch::LITE_EMBEDDER].contains(id)));
+    assert!(lite.contains(&"nsfw-filter"));
+    assert!(lite.iter().all(|id| ["ocr", "nsfw-filter", br_fetch::LITE_EMBEDDER].contains(id)));
 
     let minimal_ids: Vec<&str> = cat
         .components_for(ModelSet::Minimal)
@@ -381,12 +382,13 @@ fn catalog_embedded_validates_and_bad_catalogs_rejected() {
         minimal_ids,
         vec![
             "embeddinggemma-2",
-            "nsfw-classifier",
-            "nsfw-detector",
+            "nsfw-filter",
             "ocr",
             "ner"
         ]
     );
+    assert!(cat.component("nsfw-classifier").is_none());
+    assert!(cat.component("nsfw-detector").is_none());
 
     let full_ids: Vec<&str> = cat
         .components_for(ModelSet::Full)
@@ -1550,6 +1552,29 @@ fn remove_old_models_keeps_an_old_model_until_its_new_manifest_is_in() {
     assert_eq!(removed, vec!["embeddinggemma-2/text.bin", "embeddinggemma-2/text.xml"]);
 }
 
+#[test]
+fn remove_old_models_deletes_retired_nsfw_folders() {
+    let dir = TestDir::new("retired-nsfw");
+    let models = dir.path().join("models");
+    for old in ["nsfw-classifier", "nsfw-detector"] {
+        let d = models.join(old);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("manifest.json"), b"{}").unwrap();
+        fs::write(d.join("weights.onnx"), b"w").unwrap();
+    }
+    let keep = models.join("nsfw-filter");
+    fs::create_dir_all(&keep).unwrap();
+    fs::write(keep.join("manifest.json"), b"{}").unwrap();
+
+    let catalog = Catalog::embedded().unwrap();
+    let removed = remove_old_models(&models, &catalog, false).unwrap();
+    assert!(removed.contains(&"nsfw-classifier/".to_string()), "{removed:?}");
+    assert!(removed.contains(&"nsfw-detector/".to_string()), "{removed:?}");
+    assert!(!models.join("nsfw-classifier").exists());
+    assert!(!models.join("nsfw-detector").exists());
+    assert!(models.join("nsfw-filter").is_dir());
+}
+
 // 0.4.3: every graph of the two-backend models carries its backend; other models are untagged.
 // 0.4.5 part3: BetterRecall Embedding 1.0 is ONNX only and read by both backends, so its graphs are
 // untagged (tagged "onnx", an Intel PC would never download them).
@@ -1577,7 +1602,7 @@ fn embedded_catalog_tags_both_backends_of_twin_models() {
     for id in [
         "embeddinggemma-2",
         "embeddinggemma-2-lite",
-        "nsfw-classifier",
+        "nsfw-filter",
         "ocr",
         "whisper-large-v3-turbo",
     ] {
