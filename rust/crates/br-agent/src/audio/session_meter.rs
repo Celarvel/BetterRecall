@@ -35,6 +35,7 @@ const SESSIONS_EVERY: Duration = Duration::from_secs(2);
 const DEVICES_EVERY: Duration = Duration::from_secs(5);
 
 pub type OwnPids = Arc<dyn Fn(u32) -> bool + Send + Sync>;
+pub type DeniedExe = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 #[derive(Debug, Default)]
 pub struct SoundTimeline {
@@ -88,6 +89,24 @@ impl SoundTimeline {
         time.into_iter()
             .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
             .map(|(a, _)| a.to_string())
+    }
+
+    pub fn spans(&self, start: i64, end: i64) -> Vec<(i64, i64, String)> {
+        let mut out: Vec<(i64, i64, String)> = Vec::new();
+        if end <= start {
+            return out;
+        }
+        for (i, (at, app)) in self.entries.iter().enumerate() {
+            let Some(a) = app else {
+                continue;
+            };
+            let to = self.entries.get(i + 1).map_or(end, |(n, _)| (*n).min(end));
+            let from = (*at).max(start);
+            if to > from {
+                out.push((from, to, a.to_string()));
+            }
+        }
+        out
     }
 
     pub fn clear(&mut self) {
@@ -158,15 +177,17 @@ fn process_snapshot() -> HashMap<u32, (u32, String)> {
 
 pub struct SessionMeter {
     timeline: Mutex<SoundTimeline>,
+    denied: Mutex<SoundTimeline>,
     stop: AtomicBool,
     working: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl SessionMeter {
-    pub fn start(own_pids: OwnPids) -> Arc<Self> {
+    pub fn start(own_pids: OwnPids, denied_exe: DeniedExe) -> Arc<Self> {
         let me = Arc::new(Self {
             timeline: Mutex::new(SoundTimeline::new()),
+            denied: Mutex::new(SoundTimeline::new()),
             stop: AtomicBool::new(false),
             working: AtomicBool::new(true),
             thread: Mutex::new(None),
@@ -174,7 +195,7 @@ impl SessionMeter {
         let weak = Arc::downgrade(&me);
         let h = thread::Builder::new()
             .name("BetterRecall.AudioSessions".to_string())
-            .spawn(move || run(weak, own_pids))
+            .spawn(move || run(weak, own_pids, denied_exe))
             .ok();
         if h.is_none() {
             me.working.store(false, Ordering::Release);
@@ -186,6 +207,7 @@ impl SessionMeter {
     pub fn for_test() -> Arc<Self> {
         Arc::new(Self {
             timeline: Mutex::new(SoundTimeline::new()),
+            denied: Mutex::new(SoundTimeline::new()),
             stop: AtomicBool::new(true),
             working: AtomicBool::new(true),
             thread: Mutex::new(None),
@@ -197,6 +219,23 @@ impl SessionMeter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .note(qpc_100ns, app.map(Arc::from));
+    }
+
+    pub fn note_denied(&self, qpc_100ns: i64, app: Option<&str>) {
+        self.denied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note(qpc_100ns, app.map(Arc::from));
+    }
+
+    pub fn denied_spans(&self, start_qpc: i64, end_qpc: i64) -> Vec<(i64, i64, String)> {
+        if !self.working.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        self.denied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spans(start_qpc, end_qpc)
     }
 
     pub fn loudest_app(&self, start_qpc: i64, end_qpc: i64) -> Option<String> {
@@ -211,6 +250,10 @@ impl SessionMeter {
 
     pub fn clear(&self) {
         self.timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.denied
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -237,9 +280,10 @@ impl Drop for SessionMeter {
 struct Session {
     meter: IAudioMeterInformation,
     label: Arc<str>,
+    denied: bool,
 }
 
-fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids) {
+fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_exe: DeniedExe) {
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let enumerator: windows::core::Result<IMMDeviceEnumerator> =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) };
@@ -255,7 +299,7 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids) {
     };
     let mut managers: Vec<IAudioSessionManager2> = Vec::new();
     let mut sessions: Vec<Session> = Vec::new();
-    let mut labels: HashMap<u32, Arc<str>> = HashMap::new();
+    let mut labels: HashMap<u32, (Arc<str>, String)> = HashMap::new();
     let mut last_devices: Option<Instant> = None;
     let mut last_sessions: Option<Instant> = None;
     loop {
@@ -271,14 +315,18 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids) {
             last_sessions = None;
         }
         if last_sessions.is_none_or(|t| t.elapsed() >= SESSIONS_EVERY) {
-            sessions = active_sessions(&managers, &own_pids, &mut labels);
+            sessions = active_sessions(&managers, &own_pids, &denied_exe, &mut labels);
             last_sessions = Some(Instant::now());
         }
         let mut loudest: Option<(f32, Arc<str>)> = None;
+        let mut denied: Option<Arc<str>> = None;
         sessions.retain(|s| match unsafe { s.meter.GetPeakValue() } {
             Ok(p) => {
                 if p >= PEAK_FLOOR && loudest.as_ref().is_none_or(|(b, _)| p > *b) {
                     loudest = Some((p, s.label.clone()));
+                }
+                if p >= PEAK_FLOOR && s.denied && denied.is_none() {
+                    denied = Some(s.label.clone());
                 }
                 true
             }
@@ -289,6 +337,10 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .note(now, loudest.map(|(_, l)| l));
+        me.denied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note(now, denied);
         drop(me);
         thread::sleep(METER_EVERY);
     }
@@ -320,7 +372,8 @@ fn device_managers(en: &IMMDeviceEnumerator) -> Vec<IAudioSessionManager2> {
 fn active_sessions(
     managers: &[IAudioSessionManager2],
     own_pids: &OwnPids,
-    labels: &mut HashMap<u32, Arc<str>>,
+    denied_exe: &DeniedExe,
+    labels: &mut HashMap<u32, (Arc<str>, String)>,
 ) -> Vec<Session> {
     let mut out = Vec::new();
     let mut procs: Option<HashMap<u32, (u32, String)>> = None;
@@ -351,18 +404,24 @@ fn active_sessions(
                 continue;
             };
             seen.push(pid);
-            let label = labels
+            let (label, path) = labels
                 .entry(pid)
                 .or_insert_with(|| {
-                    let s = stem(&WindowInspector::process_path(pid));
+                    let path = WindowInspector::process_path(pid);
+                    let s = stem(&path);
                     let procs = procs.get_or_insert_with(process_snapshot);
-                    Arc::from(host_label(pid, &s, procs))
+                    (Arc::from(host_label(pid, &s, procs)), path)
                 })
                 .clone();
             if label.is_empty() {
                 continue;
             }
-            out.push(Session { meter, label });
+            let denied = denied_exe(&path) || denied_exe(&format!("{label}.exe"));
+            out.push(Session {
+                meter,
+                label,
+                denied,
+            });
         }
     }
     labels.retain(|pid, _| seen.contains(pid));
@@ -403,6 +462,20 @@ mod tests {
         t.note(SoundTimeline::KEEP_FOR_100NS + 2 * SEC, Some(Arc::from("new")));
         assert_eq!(2, t.len());
         assert_eq!(None, t.loudest(0, SEC));
+    }
+
+    #[test]
+    fn denied_spans_cover_only_time_a_denied_app_played() {
+        let mut t = SoundTimeline::new();
+        t.note(0, None);
+        t.note(2 * SEC, Some(Arc::from("vault")));
+        t.note(4 * SEC, None);
+        t.note(6 * SEC, Some(Arc::from("vault")));
+        assert_eq!(
+            vec![(2 * SEC, 4 * SEC, "vault".to_string()), (6 * SEC, 7 * SEC, "vault".to_string())],
+            t.spans(SEC, 7 * SEC)
+        );
+        assert!(t.spans(0, 2 * SEC).is_empty());
     }
 
     #[test]

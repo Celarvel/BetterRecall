@@ -3,8 +3,6 @@
 
 //! Settings recommendations from a full benchmark (v1-design section 10).
 
-use std::collections::HashSet;
-
 use br_contracts::{
     BenchDevice, BenchReport, EncoderBench, HardwareInfo, IMAGE_TOKEN_FALLBACK, Recommendation,
     ReplaySettings, Settings, TokenBench, to_json_string,
@@ -198,21 +196,8 @@ impl Recommender {
     }
 
     pub fn captured_monitors(hw: &HardwareInfo, s: &Settings) -> i32 {
-        let all = (hw.monitors.len() as i32).max(1);
-        let chosen = &s.capture.monitors;
-        if chosen.is_empty() {
-            return all;
-        }
-        let distinct: HashSet<i32> = chosen.iter().copied().collect();
-        let n = if !hw.monitors.is_empty() {
-            distinct
-                .iter()
-                .filter(|&&i| hw.monitors.iter().any(|m| m.index == i))
-                .count() as i32
-        } else {
-            distinct.len() as i32
-        };
-        n.max(1)
+        let attached: Vec<i32> = hw.monitors.iter().map(|m| m.index).collect();
+        br_contracts::model_pick::captured_monitors(&attached, &s.capture.monitors)
     }
 
     pub fn period_ms(fps: i32) -> f64 {

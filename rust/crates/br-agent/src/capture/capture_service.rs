@@ -827,6 +827,7 @@ impl CaptureService {
                 resolution: r.resolution.clone(),
                 scale_percent: r.scale_percent,
                 lock_memory: self.lock_memory.load(Ordering::Acquire),
+                uncapped: ReplayEngine::mode_uncapped(&s),
             });
             let rp = (self.replay_paused_fn)();
             self.replay_paused_cached.store(rp, Ordering::Release);
@@ -1041,7 +1042,7 @@ impl CaptureService {
             let unchecked_monitors = p.unchecked_monitors();
             let masks_unchecked = p.masks_unchecked();
             let unchecked_ms = if masks_unchecked {
-                p.unchecked_for_ms_except(&held)
+                p.unchecked_for_ms_except(&skip)
             } else {
                 0
             };

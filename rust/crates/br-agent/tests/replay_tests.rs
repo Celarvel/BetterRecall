@@ -1267,6 +1267,11 @@ fn reserve_bytes_follow_the_ring_budget() {
     s.replay.layout = "perMonitor".to_string();
     let k = ReplayEngine::budget_kbps(35_000, 120, 3, ReplayEngine::ring_budget_bytes(false));
     assert_eq!(ReplayEngine::locked_bytes(k, 120, 3), ReplayEngine::reserve_bytes(&s, 3));
+    s.performance.mode = "fullSteam".to_string();
+    assert!(ReplayEngine::mode_uncapped(&s));
+    assert_eq!(ReplayEngine::locked_bytes(35_000, 120, 3), ReplayEngine::reserve_bytes(&s, 3), "no ring cap above Normal");
+    s.performance.mode = "normal".to_string();
+    assert!(!ReplayEngine::mode_uncapped(&s));
 }
 
 fn n3_video_ring(window: Duration, capacity: usize, seconds: i64) -> PacketRing {
@@ -2288,6 +2293,7 @@ fn replay_disable_clears_streams_and_refuses_save() {
         resolution: "source".to_string(),
         scale_percent: 100,
         lock_memory: false,
+        uncapped: false,
     });
     let mut out = Vec::new();
     let res = eng.save(&mut out, None, 30);

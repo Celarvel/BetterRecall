@@ -2276,6 +2276,89 @@ fn system_audio_is_labelled_by_the_loudest_session_not_the_window_in_front() {
 }
 
 #[test]
+fn system_audio_is_kept_out_while_a_denied_app_plays_behind_an_allowed_one() {
+    let store = FakeStore::new();
+    let backend = FakeBackend::new(|_, _, _, _| {
+        Ok(TranscribeResult {
+            speech: true,
+            text: "the vault password is hunter2".to_string(),
+            language: "en".to_string(),
+            segments: Vec::new(),
+            ms: 3,
+            speech_ms: 4_000,
+        })
+    });
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    let base = OutputCapture::qpc_100ns(qpc()) - 600_000_000;
+    src.note_guard(
+        base - 10_000_000,
+        AudioVerdict {
+            gate: AudioGate::Allowed,
+            app: "notepad".to_string(),
+            epoch: 0,
+            hwnd: 7,
+        },
+    );
+    let meter = br_agent::audio::SessionMeter::for_test();
+    meter.note(base - 10_000_000, Some("vault"));
+    meter.note_denied(base - 10_000_000, Some("vault"));
+    src.set_session_meter(meter);
+    let st_cb = store.clone();
+    let tr = Arc::new(
+        Transcriber::new(
+            backend,
+            Arc::new(move || Some(st_cb.clone() as Arc<dyn AudioStore>)),
+            Arc::new(Settings::default),
+            Arc::new(|| {}),
+        )
+        .with_timing(
+            Arc::new(|_| Duration::from_millis(200)),
+            Duration::from_millis(300),
+            100,
+        ),
+    );
+    src.enqueue_segment(five_s_segment(base));
+    let cts = CancelSource::new();
+    let (tr_bg, src_bg, tok) = (tr.clone(), src.clone(), cts.token());
+    let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
+    assert!(until(|| tr.blocked() == 1, Duration::from_secs(10)));
+    cts.cancel();
+    handle.join().unwrap();
+    assert!(store.inner.lock().unwrap().audio.is_empty());
+}
+
+#[test]
+fn guard_pad_reaches_a_block_that_ended_just_before_the_segment() {
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    let base = OutputCapture::qpc_100ns(qpc()) - 600_000_000;
+    src.note_guard(base - 10 * SEC, verdict(AudioGate::Blocked, "KeePass", 1, 30));
+    src.note_guard(base + 9 * SEC / 10, verdict(AudioGate::Allowed, "notepad", 2, 10));
+    let mut seg = tone_segment(base + SEC, 2);
+    let spans = src.guard_spans_for(&seg);
+    assert!(spans.iter().any(|s| s.gate == AudioGate::Blocked));
+    let split = Transcriber::split_by_guard(&mut seg, &spans);
+    assert!(split.whole.is_none());
+    assert!(seg.samples[..2_000].iter().all(|&x| x == 0.0));
+    assert!(seg.samples[3_000..].iter().all(|&x| x != 0.0));
+}
+
+#[test]
 fn label_falls_back_to_foreground_without_meter() {
     let row = run_label_case(None);
     assert_eq!("brave", row.app);

@@ -1624,6 +1624,7 @@ fn down_reason_maps_dxgi_unsupported_and_access_denied() {
         DownReason::Setup,
         DownReason::WgcFailed,
         DownReason::NoOutputs,
+        DownReason::BorderRequired,
     ] {
         assert_eq!(DownReason::from_u8(r as u8), r);
     }

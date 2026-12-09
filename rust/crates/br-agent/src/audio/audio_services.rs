@@ -898,11 +898,26 @@ impl TranscriptSource {
     }
 
     pub fn guard_spans_for(&self, s: &SpeechSegment) -> Vec<GuardSpan> {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.guard_timeline.spans(
-            s.start_qpc_100ns,
-            s.start_qpc_100ns + (s.duration_ms as i64) * 10_000,
-        )
+        let start = s.start_qpc_100ns - Self::GUARD_PAD_100NS;
+        let end = s.start_qpc_100ns + (s.duration_ms as i64) * 10_000 + Self::GUARD_PAD_100NS;
+        let mut spans = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.guard_timeline.spans(start, end)
+        };
+        let denied = self
+            .session_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|m| m.denied_spans(start, end))
+            .unwrap_or_default();
+        spans.extend(denied.into_iter().map(|(from, to, app)| GuardSpan {
+            from,
+            to,
+            gate: AudioGate::Blocked,
+            app,
+        }));
+        spans
     }
 
     pub fn guard_for(&self, s: &SpeechSegment) -> AudioVerdict {
@@ -1407,20 +1422,30 @@ impl Transcriber {
             (((t - start).max(0) as i128 * 16_000 / 10_000_000) as usize).min(n)
         };
         let end = start + (n as i64) * 10_000_000 / 16_000;
+        let mut raw: Vec<(i64, i64)> = spans
+            .iter()
+            .filter(|s| s.gate != AudioGate::Allowed)
+            .map(|s| {
+                (
+                    (s.from - TranscriptSource::GUARD_PAD_100NS).max(start),
+                    (s.to + TranscriptSource::GUARD_PAD_100NS).min(end),
+                )
+            })
+            .filter(|(a, b)| b > a)
+            .collect();
+        raw.sort_unstable();
         let mut blocked: Vec<(i64, i64)> = Vec::new();
-        for s in spans.iter().filter(|s| s.gate != AudioGate::Allowed) {
-            let a = (s.from - TranscriptSource::GUARD_PAD_100NS).max(start);
-            let b = (s.to + TranscriptSource::GUARD_PAD_100NS).min(end);
-            if b <= a {
-                continue;
-            }
+        for (a, b) in raw {
             match blocked.last_mut() {
                 Some(last) if a <= last.1 => last.1 = last.1.max(b),
                 _ => blocked.push((a, b)),
             }
         }
         if blocked.is_empty() {
-            let mut apps = spans.iter().map(|s| s.app.as_str());
+            let mut apps = spans
+                .iter()
+                .filter(|s| s.to > start && s.from < end)
+                .map(|s| s.app.as_str());
             let first = apps.next().unwrap_or("");
             if apps.all(|a| a == first) {
                 return GuardSplit {
@@ -1705,6 +1730,16 @@ impl Transcriber {
             spent.push(seg);
         }
 
+        let labels: Vec<Option<String>> = pieces
+            .iter()
+            .map(|(p, v)| {
+                v.as_ref().map(|v| {
+                    let end = p.start_qpc_100ns + (p.duration_ms as i64) * 10_000;
+                    src.sound_label(p.start_qpc_100ns, end)
+                        .unwrap_or_else(|| v.app.clone())
+                })
+            })
+            .collect();
         let mut i = 0;
         while !cancelled && i < pieces.len() {
             let Some(verdict) = pieces[i].1.clone() else {
@@ -1712,7 +1747,7 @@ impl Transcriber {
                 continue;
             };
             let mut j = i + 1;
-            while j < pieces.len() && pieces[j].1.as_ref().is_some_and(|w| w.app == verdict.app) {
+            while j < pieces.len() && labels[j].is_some() && labels[j] == labels[i] {
                 j += 1;
             }
             let start = pieces[i].0.start_qpc_100ns;

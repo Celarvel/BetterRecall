@@ -139,6 +139,15 @@ fn bench_bad_argument_gives_usage() {
 }
 
 #[test]
+fn bench_cancel_is_a_short_ui_verb() {
+    let f = VerbFixture::new();
+    let mut ui = VerbFixture::ui();
+    let (ok, _, error) = f.call(&mut ui, "bench cancel");
+    assert!(ok, "{error:?}");
+    assert!(!CommandProcessor::is_long_running(PipeKind::Ui, "bench cancel"));
+}
+
+#[test]
 fn long_running_detection() {
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "bench full"));
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "BENCH  FULL"));

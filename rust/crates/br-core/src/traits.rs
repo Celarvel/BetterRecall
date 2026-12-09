@@ -90,6 +90,8 @@ pub trait AgentControl: Send + Sync {
         Err(AgentError::NotSupported)
     }
 
+    fn bench_cancel(&self) {}
+
     fn models_list(&self) -> Result<ModelsList, AgentError> {
         Err(AgentError::NotSupported)
     }

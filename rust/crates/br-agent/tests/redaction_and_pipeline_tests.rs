@@ -3758,6 +3758,36 @@ fn replaced_sample_keeps_keyframe_flag() {
 }
 
 #[test]
+fn mask_only_grab_never_becomes_a_keyframe() {
+    let reader = BlockedReader::new();
+    let pipe = blocked_pipeline(&reader);
+    pipe.post(white_grab(1, 64, 32, None, 0, None));
+    assert!(until(
+        || reader.calls.load(Ordering::Acquire) == 1,
+        Duration::from_secs(5)
+    ));
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    let mut mask = non_forced_grab(0, 64, 32, 10, false, true, None);
+    mask.request.mask_only = true;
+    mask.request.app = String::new();
+    mask.request.title = String::new();
+    mask.request.exe_path = String::new();
+    pipe.post(mask);
+    assert_eq!(1, pipe.superseded());
+    reader.release();
+    assert!(until(
+        || reader.calls.load(Ordering::Acquire) == 2,
+        Duration::from_secs(5)
+    ));
+    assert!(
+        !until(|| pipe.kept() >= 2, Duration::from_millis(500)),
+        "a grab taken while the foreground was denied is not stored"
+    );
+    assert_eq!(1, pipe.kept());
+    pipe.stop();
+}
+
+#[test]
 fn foreground_keyframe_is_taken_first() {
     let slots = vec![
         slot_grab(0, true, false, false, 10),
@@ -4135,6 +4165,44 @@ fn samples_are_not_held() {
     assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
     assert_eq!(0, pipe.held_count());
     assert_eq!(0, pipe.held_total());
+    pipe.stop();
+}
+
+#[test]
+fn late_retry_of_an_older_frame_keeps_newer_masks() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let masks = Arc::new(RedactionMasks::new());
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(masks.clone()),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+    reader.set_answer(|| Ok(card_ocr_result(5, 5, false)));
+    pipe.post(white_grab(0, 64, 32, None, 2, None));
+    assert!(until(|| !masks.get(0).is_empty(), Duration::from_secs(5)));
+    reader.set_answer(|| {
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "onnx".to_string(),
+            ms: 2.0,
+            entities_missing: false,
+        })
+    });
+    reader.set_worker_free(true);
+    assert!(until(|| pipe.held_count() == 0, Duration::from_secs(5)));
+    thread::sleep(Duration::from_millis(100));
+    assert!(!masks.get(0).is_empty(), "the older frame's empty boxes do not replace newer masks");
+    assert!(!pipe.masks_unchecked());
     pipe.stop();
 }
 

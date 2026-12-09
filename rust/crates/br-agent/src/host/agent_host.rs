@@ -288,6 +288,7 @@ pub struct AgentHost {
     audio_sync: Mutex<()>,
     save_lock: Mutex<()>,
     bench_lock: Mutex<()>,
+    bench_cancels: Mutex<Vec<std::sync::Weak<CancelSource>>>,
     last_bench: Arc<Mutex<Option<BenchReport>>>,
     cts: CancelSource,
     window: Mutex<Option<Arc<MessageWindow>>>,
@@ -485,7 +486,7 @@ impl AgentHost {
         ));
         let settings_for_idle = settings_store.clone();
         let supervisor = WorkerSupervisor::new(launcher, opt.home.clone(), move || {
-            settings_for_idle.current().inference.idle_exit_s
+            settings_for_idle.effective().inference.idle_exit_s
         });
         let worker = Arc::new(WorkerClient::new(supervisor.clone()));
         let core_for_thumbs = core.clone();
@@ -560,6 +561,7 @@ impl AgentHost {
             audio_sync: Mutex::new(()),
             save_lock: Mutex::new(()),
             bench_lock: Mutex::new(()),
+            bench_cancels: Mutex::new(Vec::new()),
             last_bench,
             cts: CancelSource::new(),
             window: Mutex::new(None),
@@ -1883,13 +1885,24 @@ impl AgentHost {
                 Ok(src) => {
                     let me_p = Arc::downgrade(self);
                     let own = crate::native::current_process_id();
-                    src.set_session_meter(SessionMeter::start(Arc::new(move |pid| {
-                        pid == own
-                            || me_p
-                                .upgrade()
-                                .and_then(|h| h.memory_report_worker_pid())
-                                == Some(pid)
-                    })));
+                    let me_d = me_p.clone();
+                    src.set_session_meter(SessionMeter::start(
+                        Arc::new(move |pid| {
+                            pid == own
+                                || me_p
+                                    .upgrade()
+                                    .and_then(|h| h.memory_report_worker_pid())
+                                    == Some(pid)
+                        }),
+                        Arc::new(move |exe| {
+                            me_d.upgrade().is_some_and(|h| {
+                                crate::guardrails::GuardrailPolicy::is_denied_process(
+                                    exe,
+                                    &h.settings().privacy.deny_processes,
+                                )
+                            })
+                        }),
+                    ));
                     start(&src, "BetterRecall.TranscribeSystem");
                     st.system_audio = Some(src);
                     st.system_retry.succeeded();
@@ -3773,6 +3786,17 @@ impl AgentHost {
         &self.updater
     }
 
+    fn bench_cancel_source(&self) -> Arc<CancelSource> {
+        let local = Arc::new(CancelSource::new());
+        let mut list = self
+            .bench_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        list.retain(|w| w.strong_count() > 0);
+        list.push(Arc::downgrade(&local));
+        local
+    }
+
     pub fn is_busy_for_auto_update(&self) -> bool {
         self.models_downloading.load(Ordering::Acquire)
             || self.update_downloading.load(Ordering::Acquire)
@@ -3904,11 +3928,14 @@ impl AgentHost {
         };
         let live = self.core.settings().effective();
         let models_dir = DataPaths::models_dir(&self.opt.home, &live);
-        let needed = crate::host::models::audio_components(&live);
-        let ok = crate::host::models::audio_models_ready_in(
-            &br_fetch::installed_state(&models_dir, &catalog),
-            &needed,
-        );
+        let states = br_fetch::installed_state(&models_dir, &catalog);
+        let installed = |id: &str| {
+            states
+                .iter()
+                .any(|(cid, st)| cid == id && *st == br_fetch::ComponentState::Complete)
+        };
+        let needed = crate::host::models::audio_components(&live, &installed);
+        let ok = crate::host::models::audio_models_ready_in(&states, &needed);
         self.audio_models_ok.store(ok, Ordering::Release);
         self.audio_models_checked_at.store(tick_count64(), Ordering::Release);
         ok
@@ -4010,10 +4037,29 @@ impl AgentHost {
     }
 
     fn download_edition_set(&self, target: &str) {
-        match self.models_download(target, &mut |_| {}, &CancelToken::none()) {
-            Ok(()) => AgentLog::info(&format!("edition {target}: model set fetched")),
-            Err(e) => AgentLog::warn(&format!("edition {target}: model set not fetched: {e}")),
+        let ct = self.cts.token();
+        for _ in 0..30 {
+            match self.models_download(target, &mut |_| {}, &CancelToken::none()) {
+                Ok(()) => {
+                    AgentLog::info(&format!("edition {target}: model set fetched"));
+                    return;
+                }
+                Err(AgentError::InvalidOperation(ref m))
+                    if m == br_core::CommandProcessor::ERR_MODELS_BUSY =>
+                {
+                    if ct.wait_timeout(Duration::from_secs(10)) {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    AgentLog::warn(&format!("edition {target}: model set not fetched: {e}"));
+                    return;
+                }
+            }
         }
+        AgentLog::warn(&format!(
+            "edition {target}: model set not fetched: another model download kept running"
+        ));
     }
 
     pub fn fetch_nsfw_models(&self) -> bool {
@@ -4213,6 +4259,7 @@ impl AgentHost {
             update_downloading_flag: Some(&self.update_downloading),
             update_applying: Some(&|| self.updater.is_applying()),
             needed: Some(&needed_ids),
+            audio: &[],
         };
         let ct = self.cts.token();
         let res = crate::host::models::download_models(&ctx, "needed", &mut |_| {}, &ct, || {
@@ -4304,10 +4351,24 @@ impl AgentHost {
                 keep.push(f);
             }
         }
+        let pick = br_contracts::model_pick::read_pick_of_kind(
+            &DataPaths::ocr_cache(&self.opt.home),
+            br_contracts::model_pick::KIND_OCR,
+        );
+        if let Some(files) = pick.and_then(|p| {
+            br_contracts::ocr_models::pick_files(&s.ocr.model, &s.ocr.precision, &s.ocr.device, lite, &p)
+        }) {
+            for f in files {
+                if dir.join(f).is_file() && !keep.contains(&f) {
+                    keep.push(f);
+                }
+            }
+        }
         keep
     }
 
     fn ner_keep(
+        &self,
         models_dir: &std::path::Path,
         catalog: &br_fetch::Catalog,
         s: &Settings,
@@ -4319,7 +4380,7 @@ impl AgentHost {
         );
         let dir = models_dir.join("ner");
         let comp = catalog.component("ner");
-        br_contracts::ner_models::keep_files(on_cpu, |f| {
+        let on_disk = |f: &str| {
             let Some(expected) = comp
                 .and_then(|c| c.files.iter().find(|cf| cf.path == f))
                 .map(|cf| cf.size)
@@ -4329,7 +4390,19 @@ impl AgentHost {
             std::fs::metadata(dir.join(f))
                 .map(|m| m.is_file() && m.len() == expected)
                 .unwrap_or(false)
-        })
+        };
+        let mut keep = br_contracts::ner_models::keep_files(on_cpu, on_disk);
+        let pick = br_contracts::model_pick::read_pick_of_kind(
+            &DataPaths::ner_cache(&self.opt.home),
+            br_contracts::model_pick::KIND_NER,
+        );
+        if let Some(f) = pick.and_then(|p| br_contracts::ner_models::pick_file(&s.inference.ner_precision, &p))
+            && on_disk(f)
+            && !keep.contains(&f)
+        {
+            keep.push(f);
+        }
+        keep
     }
 
     fn embedding_keep(
@@ -4438,7 +4511,7 @@ impl AgentHost {
         let s = self.core.settings().current();
         let models_dir = DataPaths::models_dir(&self.opt.home, &s);
         let keep = self.ocr_keep(&models_dir, &s);
-        let ner_keep = Self::ner_keep(&models_dir, &catalog, &s);
+        let ner_keep = self.ner_keep(&models_dir, &catalog, &s);
         let lite = s.inference.edition.trim() == "lite";
         let emb_keep = Self::embedding_keep(&models_dir, &catalog, &s, lite, None);
         if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
@@ -4500,7 +4573,7 @@ impl AgentHost {
         {
             return;
         }
-        let ner_keep = Self::ner_keep(&models_dir, &catalog, &s);
+        let ner_keep = self.ner_keep(&models_dir, &catalog, &s);
         if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
             sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &ner_keep);
         }) {
@@ -4538,7 +4611,7 @@ impl AgentHost {
         let used = br_contracts::ModelFileList::load(&DataPaths::models_used(home));
         let cur = self.core.settings().current();
         let ocr_keep = self.ocr_keep(models_dir, &cur);
-        let ner_keep = Self::ner_keep(models_dir, catalog, &cur);
+        let ner_keep = self.ner_keep(models_dir, catalog, &cur);
         let lite = cur.inference.edition.trim() == "lite";
         let emb_keep = Self::embedding_keep(models_dir, catalog, &cur, lite, chosen_precision);
         let res = br_fetch::Selection::update(models_dir, |sel| {
@@ -5371,7 +5444,17 @@ impl AgentControl for AgentHost {
     }
 
     fn bench(&self, ct: &CancelToken) -> Result<BenchResult, AgentError> {
+        let Some(_bench_guard) = crate::util::try_lock_recover(&self.bench_lock, "bench_lock")
+        else {
+            return Err(AgentError::InvalidOperation(
+                "A benchmark is already running.".to_string(),
+            ));
+        };
         let _paused = self.pause.hold("bench");
+        let local = self.bench_cancel_source();
+        let l2 = local.clone();
+        let _link = ct.on_cancel(move || l2.cancel());
+        let ct = &local.token();
         let res = self.worker.bench(ct).map_err(|e| match e {
             WorkerError::Cancelled => AgentError::Cancelled,
             other => AgentError::Other(other.message().to_string()),
@@ -5404,6 +5487,10 @@ impl AgentControl for AgentHost {
             ));
         };
         let _paused = self.pause.hold("bench");
+        let local = self.bench_cancel_source();
+        let l2 = local.clone();
+        let _link = ct.on_cancel(move || l2.cancel());
+        let ct = &local.token();
         let worker = self.worker.clone();
         let threads_worker = self.worker.clone();
         let settings_store = self.core.settings().clone();
@@ -5442,6 +5529,23 @@ impl AgentControl for AgentHost {
         self.prune_stale_models();
         self.apply_bench_report(report.clone());
         Ok(report)
+    }
+
+    fn bench_cancel(&self) {
+        let list = std::mem::take(
+            &mut *self
+                .bench_cancels
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        let mut n = 0;
+        for c in list.iter().filter_map(std::sync::Weak::upgrade) {
+            c.cancel();
+            n += 1;
+        }
+        if n > 0 {
+            AgentLog::info("benchmark cancelled");
+        }
     }
 
     fn models_list(&self) -> Result<ModelsList, AgentError> {
@@ -5493,23 +5597,43 @@ impl AgentControl for AgentHost {
             None
         };
         let live_settings = self.core.settings().current();
-        if br_contracts::Edition::parse(&live_settings.inference.edition)
-            == br_contracts::Edition::Lite
-            && let Some(c) = catalog.component(target)
-            && !c.sets.iter().any(|s| s == br_fetch::ModelSet::Lite.as_str())
-        {
+        let lite_edition = br_contracts::Edition::parse(&live_settings.inference.edition)
+            == br_contracts::Edition::Lite;
+        let not_lite = |id: &str| {
+            catalog
+                .component(id)
+                .is_some_and(|c| !c.sets.iter().any(|s| s == br_fetch::ModelSet::Lite.as_str()))
+        };
+        if lite_edition && (target.eq_ignore_ascii_case("audio") || not_lite(target)) {
             return Err(AgentError::InvalidOperation(
                 "Not in BetterRecall Lite.".to_string(),
             ));
         }
         let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
+        let audio_ids = {
+            let eff = self.core.settings().effective();
+            let states = br_fetch::installed_state(&models_dir, &catalog);
+            let installed = |id: &str| {
+                states
+                    .iter()
+                    .any(|(cid, st)| cid == id && *st == br_fetch::ComponentState::Complete)
+            };
+            crate::host::models::audio_components(&eff, &installed)
+        };
         let needed_path = DataPaths::models_needed(&self.opt.home);
-        let needed_list = crate::host::models::needed_for_edition(
+        let mut needed_list = crate::host::models::needed_for_edition(
             br_contracts::ModelFileList::load(&needed_path),
             &catalog,
-            br_contracts::Edition::parse(&live_settings.inference.edition)
-                == br_contracts::Edition::Lite,
+            lite_edition,
         );
+        if target.eq_ignore_ascii_case("needed") {
+            let from_settings =
+                crate::host::models::settings_needs(&models_dir, &catalog, &live_settings);
+            for (id, files) in &from_settings.components {
+                let files: Vec<&str> = files.iter().map(String::as_str).collect();
+                needed_list.add(id, &files);
+            }
+        }
         let needed_ids: Vec<String> = if target.eq_ignore_ascii_case("needed") {
             crate::host::models::needed_models(&models_dir, &catalog, &needed_list)
                 .into_iter()
@@ -5541,6 +5665,10 @@ impl AgentControl for AgentHost {
                         files.is_empty() || !models_dir.join(id).join("manifest.json").is_file();
                     sel.include(&catalog, id, if whole { None } else { Some(&files) });
                 }
+            } else if target.eq_ignore_ascii_case("audio") {
+                for id in &audio_ids {
+                    sel.include(&catalog, id, None);
+                }
             } else if catalog.component(target).is_some() {
                 sel.include(&catalog, target, None);
             }
@@ -5553,7 +5681,7 @@ impl AgentControl for AgentHost {
                 sel.keep_only_in(
                     "ner",
                     &br_contracts::ner_models::choice_files(),
-                    &Self::ner_keep(&models_dir, &catalog, &live_settings),
+                    &self.ner_keep(&models_dir, &catalog, &live_settings),
                 );
                 let lite = live_settings.inference.edition.trim() == "lite";
                 if let Some((cid, ref files)) =
@@ -5592,6 +5720,7 @@ impl AgentControl for AgentHost {
             update_downloading_flag: Some(&self.update_downloading),
             update_applying: Some(&|| self.updater.is_applying()),
             needed: Some(&needed_ids),
+            audio: &audio_ids,
         };
         let mut held_done: Option<ModelsProgress> = None;
         let res = {
@@ -5632,7 +5761,7 @@ impl AgentControl for AgentHost {
                 self.tidy_models(&models_dir, &catalog);
             } else if target.eq_ignore_ascii_case("ner") {
                 let cur = self.core.settings().current();
-                let keep = Self::ner_keep(&models_dir, &catalog, &cur);
+                let keep = self.ner_keep(&models_dir, &catalog, &cur);
                 if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
                     sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &keep);
                 }) {
@@ -5666,6 +5795,7 @@ impl AgentControl for AgentHost {
         if let Some(p) = held_done {
             emit(p);
         }
+        self.audio_models_checked_at.store(i64::MIN, Ordering::Release);
         res?;
         self.refresh_ocr_installed();
         Ok(())
@@ -5696,7 +5826,10 @@ impl AgentControl for AgentHost {
             return Err(AgentError::InvalidOperation("This model is not installed.".to_string()));
         }
         match self.remove_models_held(&models_dir, &catalog, &[id]) {
-            Ok(()) => AgentLog::info(&format!("models remove: {id}")),
+            Ok(()) => {
+                self.audio_models_checked_at.store(i64::MIN, Ordering::Release);
+                AgentLog::info(&format!("models remove: {id}"));
+            }
             Err(e) => {
                 AgentLog::warn(&format!("models remove {id} failed: {e}"));
                 return Err(AgentError::InvalidOperation(format!(

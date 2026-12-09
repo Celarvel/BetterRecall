@@ -469,6 +469,7 @@ fn c7_models_download_rechecks_update_downloading_and_clears_flag() {
         update_downloading_flag: Some(&update_flag),
         update_applying: None,
         needed: None,
+        audio: &[],
     };
 
     let err = match br_agent::host::download_models(
@@ -516,6 +517,7 @@ fn models_download_refused_while_update_applies_s2_9p3() {
         update_downloading_flag: None,
         update_applying: Some(&applying),
         needed: None,
+        audio: &[],
     };
     let res = br_agent::host::download_models(
         &ctx,
@@ -1547,6 +1549,66 @@ fn prune_after_bench_keeps_used_nsfw_precision() {
     host.prune_stale_models();
     assert!(models.join("nsfw-filter").join("model.int8.onnx").is_file());
     assert!(!models.join("nsfw-filter").join("model.fp32.onnx").exists());
+    host.shutdown();
+}
+
+#[test]
+fn prune_after_bench_keeps_the_files_the_pick_caches_name() {
+    let dir = TempDir::new("prune-picks");
+    let (_core, host) = host_with_core(&dir);
+    let home = dir.path().join("home");
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let file = |p: &str| catalog_file(p, p.as_bytes());
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            Component {
+                id: "ner".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 1,
+                files: vec![file("manifest.json"), file("model.onnx"), file("model.int8.onnx")],
+            },
+            Component {
+                id: "ocr".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 1,
+                files: vec![
+                    file("manifest.json"),
+                    file("dict-vi.txt"),
+                    file("rec-br.onnx"),
+                    file("rec-br.fp16.onnx"),
+                    file("rec-br.int8.onnx"),
+                ],
+            },
+        ],
+    );
+    host.set_catalog_for_test(Some(catalog.clone()));
+    for c in &catalog.components {
+        fs::create_dir_all(models.join(&c.id)).unwrap();
+        for f in &c.files {
+            fs::write(models.join(&c.id).join(&f.path), f.path.as_bytes()).unwrap();
+        }
+    }
+    let key = br_contracts::model_pick::PickKey::default();
+    let cand = |class: &str, precision: &str, device: &str| br_contracts::model_pick::PickCandidate {
+        class: class.into(),
+        precision: Some(precision.into()),
+        device: device.into(),
+        class_rank: 2,
+        cost: 50.0,
+        mem_mb: None,
+        ok: true,
+        headroom_ok: true,
+        capped: false,
+    };
+    let ner = br_contracts::model_pick::ModelPick::of("ner", &cand("ner", "fp32", "cpu"), 150.0, key.clone(), "t".into());
+    br_contracts::model_pick::write_pick(&DataPaths::ner_cache(&home), &ner).unwrap();
+    let ocr = br_contracts::model_pick::ModelPick::of("ocr", &cand("medium", "fp16", "gpu"), 900.0, key, "t".into());
+    br_contracts::model_pick::write_pick(&DataPaths::ocr_cache(&home), &ocr).unwrap();
+    host.prune_stale_models();
+    assert!(models.join("ner").join("model.onnx").is_file(), "NER pick kept");
+    assert!(models.join("ocr").join("rec-br.fp16.onnx").is_file(), "OCR pick kept");
+    assert!(models.join("ocr").join("dict-vi.txt").is_file());
     host.shutdown();
 }
 

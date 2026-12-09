@@ -240,6 +240,7 @@ struct RunnerState {
     checked_persisted: bool,
     last_store_id: Option<usize>,
     fake_skip_logged: bool,
+    start_pending_until: i64,
 }
 
 impl RunnerState {
@@ -264,6 +265,7 @@ impl RunnerState {
             checked_persisted: false,
             last_store_id: None,
             fake_skip_logged: false,
+            start_pending_until: 0,
         }
     }
 
@@ -320,6 +322,7 @@ pub struct ReindexRunner {
 impl ReindexRunner {
     pub const OCR_BATCH_SIZE: usize = 8;
     pub const OFFER_REFRESH_MS: i64 = 5 * 60 * 1000;
+    pub const START_PENDING_MS: i64 = 10 * 60 * 1000;
     pub const TRANSIENT_BACKOFF: Duration = Duration::from_secs(15);
     pub const ACTIVE_PACE_DELAY: Duration = Duration::from_secs(1);
     pub const KEYFRAME_FIRST_RETRY: Duration = Duration::from_millis(300);
@@ -502,6 +505,7 @@ impl ReindexRunner {
                 st.rate.reset();
                 st.offers_dirty = false;
                 st.last_offer_refresh_ms = (self.inner.clock)();
+                st.start_pending_until = st.last_offer_refresh_ms + Self::START_PENDING_MS;
                 st.snapshot()
             };
             (self.inner.on_progress)();
@@ -511,6 +515,7 @@ impl ReindexRunner {
         let snap = {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             st.active = true;
+            st.start_pending_until = 0;
             st.phase = Some(if stale_ocr > 0 { "ocr" } else { "embed" });
             st.state = Some("waiting");
             st.total = total;
@@ -773,6 +778,21 @@ impl ReindexRunner {
                 if changed {
                     (self.inner.on_progress)();
                 }
+            }
+            let start_now = {
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let due = st.start_pending_until > now_ms && st.offer_ocr + st.offer_embed > 0;
+                if due || st.start_pending_until <= now_ms {
+                    st.start_pending_until = 0;
+                }
+                due
+            };
+            if start_now {
+                AgentLog::info("reindex: starting the update asked for before the model switch finished");
+                if let Err(e) = self.start_reindex() {
+                    AgentLog::warn(&format!("reindex: start failed: {e}"));
+                }
+                return Duration::from_secs(1);
             }
             return Duration::from_secs(30);
         }
