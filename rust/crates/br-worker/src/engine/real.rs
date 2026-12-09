@@ -1049,6 +1049,7 @@ impl RealState {
                 &self.s.embedding_precision,
             ),
             image_tokens: self.s.image_tokens,
+            policy: DeviceCacheKey::POLICY_VERSION,
         };
         Ok((primary, fallback, key))
     }
@@ -1110,6 +1111,7 @@ impl RealState {
             model_hash: m.hash.clone(),
             setting: String::new(),
             image_tokens: 0,
+            policy: 0,
         };
         DeviceCache::compiled_dir(
             &DataPaths::compiled_cache(&self.home),
@@ -1357,7 +1359,7 @@ impl RealState {
         } else {
             // 0.4.4: `auto` on a power-limited laptop may become `npu` (NPU, then the CPU).
             let setting = self.embedder_setting();
-            DevicePolicy::allowed(&setting, &main_devices, gpu.as_ref())
+            DevicePolicy::allowed(&setting, &main_devices, gpu.as_ref(), &all_gpus)
         };
         let mut allowed = if force {
             base_allowed
@@ -2151,6 +2153,7 @@ impl RealState {
                 model_hash: model_hash.to_string(),
                 setting: String::new(),
                 image_tokens: 0,
+                policy: 0,
             }
             .compiled_id();
             Some(DeviceCache::compiled_dir(
@@ -2701,6 +2704,7 @@ impl RealState {
             model_hash: folder_hash(&model_dir),
             setting: String::new(),
             image_tokens: 0,
+            policy: 0,
         }
         .compiled_id();
         let cache_root = DataPaths::compiled_cache(&self.home);
