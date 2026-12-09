@@ -1065,6 +1065,8 @@ pub struct Recommendation {
     pub current: String,
     pub reason: String,
     pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub needs_confirm: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

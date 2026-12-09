@@ -2989,6 +2989,7 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
                             format_one_decimal(kps_r),
                             format_one_decimal(load_r),
                         ],
+                        needs_confirm: false,
                     });
                 }
                 break;
@@ -3009,6 +3010,7 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
                 format_one_decimal(av1.encode_ms_p95),
                 frame_ms.clone(),
             ],
+            needs_confirm: false,
         });
     }
     if settings.replay.encoder_adapter != ARC {
@@ -3023,6 +3025,7 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
                 format_one_decimal(av1.encode_ms_p95),
                 frame_ms.clone(),
             ],
+            needs_confirm: false,
         });
     }
     if settings.replay.fps != 60 {
@@ -3037,6 +3040,7 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
                 frame_ms,
                 format_one_decimal(av1.cpu_percent),
             ],
+            needs_confirm: false,
         });
     }
     if settings.replay.bitrate_kbps != 19_500 {
@@ -3052,6 +3056,7 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
                 "60".to_string(),
                 "0.035".to_string(),
             ],
+            needs_confirm: false,
         });
     }
 

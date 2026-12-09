@@ -610,6 +610,7 @@ fn multi_gpu_recommends_the_fastest_graphics_card_by_name() {
     let mut s = Settings::default();
     apply(&mut s, &r["inference.device"]);
     apply(&mut s, &r["inference.gpuAdapter"]);
+    apply(&mut s, &r["inference.runtime"]);
     assert_eq!((s.inference.device.as_str(), s.inference.gpu_adapter.as_str()), ("gpu", RTX));
     assert!(!Recommender::recommend(&rep, &s).iter().any(|x| x.key.starts_with("inference.")));
 
@@ -837,6 +838,7 @@ fn every_reason_code_is_covered_by_a_profile() {
         Recommender::R_DIM,
         Recommender::R_BATTERY,
         Recommender::R_GPU_ADAPTER,
+        Recommender::R_RUNTIME,
     ]
     .into_iter()
     .map(ToOwned::to_owned)
@@ -974,4 +976,60 @@ fn automatic_image_tokens_emits_no_tokens_recommendation() {
     let slow = run(&old_intel(), Some(&auto));
     assert!(!slow.contains_key("inference.imageTokens"));
     assert_eq!(slow["capture.intervalMs"].value, "3000");
+}
+
+#[test]
+fn recommends_runtime_from_target_ep() {
+    let r = run(&slow_npu(multi_gpu()), None);
+    let dev = r["inference.device"].value.trim_matches('"').to_string();
+    let rt = r["inference.runtime"].value.trim_matches('"').to_string();
+    assert_eq!(Recommender::R_RUNTIME, r["inference.runtime"].reason);
+    assert!(!r["inference.runtime"].needs_confirm);
+    let pair = br_contracts::settings::InferenceSettings {
+        runtime: rt.clone(),
+        device: dev,
+        ..Default::default()
+    };
+    assert!(br_contracts::settings::valid_runtime_pair(&pair), "{rt}");
+    assert!(!run(&multi_gpu(), None).contains_key("inference.runtime"));
+}
+
+fn with_families(br_ms: f64, siglip_ms: f64) -> BenchReport {
+    let mut rep = this_pc();
+    if let Some(ref mut inf) = rep.inference {
+        for d in &mut inf.devices {
+            d.model = Some("embeddinggemma-2".to_string());
+            d.image_ms = br_ms;
+        }
+        let mut sig = dev("NPU", "OpenVINO", true, siglip_ms, 5.0, 0.999, None);
+        sig.model = Some("siglip2-base".to_string());
+        inf.devices.push(sig);
+    }
+    rep
+}
+
+#[test]
+fn recommends_siglip_only_when_betterrecall_too_slow() {
+    let r = run(&with_families(9_000.0, 120.0), None);
+    let rec = &r["inference.embeddingModel"];
+    assert_eq!("\"siglip2\"", rec.value);
+    assert_eq!(Recommender::R_FAMILY_SIGLIP, rec.reason);
+    assert!(!run(&with_families(150.0, 120.0), None).contains_key("inference.embeddingModel"));
+    assert!(!run(&this_pc(), None).contains_key("inference.embeddingModel"));
+}
+
+#[test]
+fn family_recommendation_not_preselected() {
+    let r = run(&with_families(9_000.0, 120.0), None);
+    assert!(r["inference.embeddingModel"].needs_confirm);
+    let mut s = Settings::default();
+    s.inference.embedding_model = "siglip2".to_string();
+    let back = run(&with_families(150.0, 120.0), Some(&s));
+    assert_eq!("\"auto\"", back["inference.embeddingModel"].value);
+    assert!(back["inference.embeddingModel"].needs_confirm);
+    s.inference.embedding_model = "text".to_string();
+    let text = run(&with_families(150.0, 120.0), Some(&s));
+    assert!(!text["inference.embeddingModel"].needs_confirm);
+    let json = serde_json::to_string(&text["inference.embeddingModel"]).unwrap();
+    assert!(!json.contains("needsConfirm"), "{json}");
 }

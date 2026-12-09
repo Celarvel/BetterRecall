@@ -170,6 +170,24 @@ pub fn runtime_offered(value: &str, current: &str, pairs: Option<&[String]>) -> 
     value == "auto" || value == current || pairs.is_none_or(|p| p.iter().any(|x| x == value))
 }
 
+pub fn runtime_label(runtime: &str) -> &'static str {
+    match runtime {
+        "openvino" => "OpenVINO",
+        "ort" => "ONNX Runtime",
+        "directml" => "DirectML",
+        _ => tr("Automatic (benchmark)"),
+    }
+}
+
+pub fn recs_need_confirm<'a>(mut selected: impl Iterator<Item = (&'a str, &'a str, bool)>, current_family: &str) -> Option<String> {
+    selected.find_map(|(key, value, needs_confirm)| {
+        let family = recommended_value(value);
+        (key == "inference.embeddingModel"
+            && (needs_confirm || switch_needs_reembed(current_family, &family)))
+        .then_some(family)
+    })
+}
+
 pub fn recommended_suffix(label: &str, recommended: bool) -> String {
     if recommended {
         trf("{0} (Recommended)", &[&label])
@@ -245,6 +263,22 @@ mod tests {
         assert_eq!(None, nsfw_marked_row(&[]));
         assert_eq!(Some("Loaded: INT8".to_string()), nsfw_loaded_line(Some("int8")));
         assert_eq!(None, nsfw_loaded_line(None));
+    }
+
+    #[test]
+    fn family_recommendations_ask_before_applying() {
+        let sel = [("inference.device", "\"gpu\"", false), ("inference.embeddingModel", "\"siglip2\"", true)];
+        assert_eq!(
+            Some("siglip2".to_string()),
+            recs_need_confirm(sel.iter().map(|(k, v, c)| (*k, *v, *c)), "auto")
+        );
+        let plain = [("inference.embeddingModel", "\"auto\"", false)];
+        assert_eq!(None, recs_need_confirm(plain.iter().map(|(k, v, c)| (*k, *v, *c)), "text"));
+        assert_eq!(
+            Some("auto".to_string()),
+            recs_need_confirm(plain.iter().map(|(k, v, c)| (*k, *v, *c)), "siglip2")
+        );
+        assert_eq!("ONNX Runtime", runtime_label("ort"));
     }
 
     #[test]

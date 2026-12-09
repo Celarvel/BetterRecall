@@ -844,6 +844,7 @@ pub struct Recommendation {
     pub current: String,
     pub reason: String,
     pub args: Vec<String>,
+    pub needs_confirm: bool,
 }
 
 #[derive(Debug, Clone)]

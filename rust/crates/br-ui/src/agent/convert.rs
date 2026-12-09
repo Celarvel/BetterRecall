@@ -644,6 +644,7 @@ pub fn to_ui_bench_report(r: c::BenchReport) -> ui::BenchReport {
                 current: rec.current,
                 reason: rec.reason,
                 args: rec.args,
+                needs_confirm: rec.needs_confirm,
             })
             .collect(),
     }

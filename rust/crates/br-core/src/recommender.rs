@@ -34,6 +34,9 @@ impl Recommender {
     pub const R_UNSUPPORTED: &'static str = "R_replay_unsupported";
     pub const R_DIM: &'static str = "R_dim_ram";
     pub const R_BATTERY: &'static str = "R_battery";
+    pub const R_RUNTIME: &'static str = "R_runtime_fastest";
+    pub const R_FAMILY_SIGLIP: &'static str = "R_family_siglip";
+    pub const R_FAMILY_AUTO: &'static str = "R_family_auto";
 
     pub const DUTY_LIMIT: f64 = 0.5;
     pub const REALTIME_SHARE: f64 = 0.5;
@@ -395,8 +398,31 @@ fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>
         &device,
         &s.inference.device,
         Recommender::R_DEVICE,
-        &[shown, fmt_ms(target.map_or(0.0, |t| t.image_ms))],
+        &[shown.clone(), fmt_ms(target.map_or(0.0, |t| t.image_ms))],
     );
+
+    if let Some(t) = target {
+        let runtime = if is_auto_pick { Some("auto") } else { runtime_of_ep(&t.ep) };
+        let pair = br_contracts::settings::InferenceSettings {
+            runtime: runtime.unwrap_or("auto").to_string(),
+            device: device.clone(),
+            ..Default::default()
+        };
+        if let Some(rt) = runtime
+            && br_contracts::settings::valid_runtime_pair(&pair)
+        {
+            add_str(
+                list,
+                "inference.runtime",
+                rt,
+                &s.inference.runtime,
+                Recommender::R_RUNTIME,
+                &[shown, t.ep.clone()],
+            );
+        }
+    }
+
+    family_rules(&passing, kps, s, list);
 
     if let Some(t) = target
         && let Some(ref name) = t.adapter
@@ -518,6 +544,55 @@ fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>
                 fmt_pct(Recommender::duty(t70.image_ms, k)),
             ],
         );
+    }
+}
+
+fn runtime_of_ep(ep: &str) -> Option<&'static str> {
+    if is_ci(ep, "OpenVINO") {
+        Some("openvino")
+    } else if is_ci(ep, "DirectML") {
+        Some("directml")
+    } else if is_ci(ep, "CPU") {
+        Some("ort")
+    } else {
+        None
+    }
+}
+
+fn family_rules(passing: &[&BenchDevice], kps: f64, s: &Settings, list: &mut Vec<Recommendation>) {
+    use br_contracts::embedding_models::family_of_component;
+    let fastest_of = |fam: &str| {
+        passing
+            .iter()
+            .copied()
+            .filter(|d| d.model.as_deref().and_then(family_of_component) == Some(fam))
+            .filter(|d| Recommender::duty(d.image_ms, kps) <= Recommender::DUTY_LIMIT)
+            .min_by(|a, b| a.image_ms.total_cmp(&b.image_ms))
+    };
+    let current = s.inference.embedding_model.as_str();
+    let (value, reason, d) = if let Some(d) = fastest_of("betterrecall") {
+        ("auto", Recommender::R_FAMILY_AUTO, d)
+    } else if let Some(d) = fastest_of("siglip2") {
+        ("siglip2", Recommender::R_FAMILY_SIGLIP, d)
+    } else {
+        return;
+    };
+    if value == current || (value == "auto" && current == "betterrecall") {
+        return;
+    }
+    let space = |f: &str| if f == "siglip2" { "siglip2" } else { "betterrecall" };
+    let mut rec_list = Vec::new();
+    add_str(
+        &mut rec_list,
+        "inference.embeddingModel",
+        value,
+        current,
+        reason,
+        &[d.device.to_ascii_uppercase(), fmt_ms(d.image_ms)],
+    );
+    for mut r in rec_list {
+        r.needs_confirm = space(value) != space(current);
+        list.push(r);
     }
 }
 
@@ -831,6 +906,7 @@ fn add_int(
             current: current.to_string(),
             reason: reason.to_string(),
             args: args.to_vec(),
+            needs_confirm: false,
         });
     }
 }
@@ -850,6 +926,7 @@ fn add_bool(
             current: if current { "true" } else { "false" }.to_string(),
             reason: reason.to_string(),
             args: args.to_vec(),
+            needs_confirm: false,
         });
     }
 }
@@ -869,6 +946,7 @@ fn add_str(
             current: to_json_string(&current).unwrap_or_else(|_| format!("\"{current}\"")),
             reason: reason.to_string(),
             args: args.to_vec(),
+            needs_confirm: false,
         });
     }
 }

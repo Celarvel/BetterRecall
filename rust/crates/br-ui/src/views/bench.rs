@@ -18,6 +18,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
     FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressRing, InfoBarSeverity, fluent_card,
+    render_content_dialog,
 };
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
 use crate::fluent::page::page_column;
@@ -58,6 +59,8 @@ pub struct BenchView {
     /// recommendations are dropped (the PC or the settings may have changed since).
     recs_stale: bool,
     focus_handle: FocusHandle,
+    reembed_dialog: Option<(String, Option<i64>, Option<i64>)>,
+    reembed_ok: bool,
 }
 
 /// 0.4.5-beta.part3.hf1: recommendations of a benchmark older than this are not offered.
@@ -88,6 +91,8 @@ impl BenchView {
             run_gen: 0,
             recs_stale: false,
             focus_handle,
+            reembed_dialog: None,
+            reembed_ok: false,
         };
         view.reload(cx);
         view
@@ -251,8 +256,8 @@ impl BenchView {
                 .iter()
                 .cloned()
                 .map(|rec| RecRow {
+                    selected: !rec.needs_confirm,
                     rec,
-                    selected: true,
                     error: None,
                 })
                 .collect()
@@ -266,7 +271,7 @@ impl BenchView {
     /// `BenchViewModel.ApplyAsync` (live): one settings update with the selected keys at their proposed values. On
     /// success the applied rows go and the agent's settings are the new state; on "Invalid key." the error goes on
     /// that row and nothing is saved. No benchmark runs again.
-    fn apply_selected_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_selected_live(&mut self, start_reindex: bool, window: &mut Window, cx: &mut Context<Self>) {
         for row in &mut self.recs {
             row.error = None;
         }
@@ -312,6 +317,13 @@ impl BenchView {
             let _ = weak.update_in(cx, |this, window, cx| {
                 match res {
                     Ok(_saved) => {
+                        if start_reindex {
+                            let agent = this.agent.clone();
+                            cx.background_spawn(async move {
+                                let _ = agent.reindex_start();
+                            })
+                            .detach();
+                        }
                         this.recs.retain(|r| !applied_keys.contains(&r.rec.key));
                         this.result_bar = Some((
                             InfoBarSeverity::Success,
@@ -338,8 +350,41 @@ impl BenchView {
     }
 
     fn apply_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current_family = self.agent.settings().inference.embedding_model;
+        let pending = crate::views::engine_choice::recs_need_confirm(
+            self.recs
+                .iter()
+                .filter(|r| r.selected)
+                .map(|r| (r.rec.key.as_str(), r.rec.value.as_str(), r.rec.needs_confirm)),
+            &current_family,
+        );
+        if let Some(family) = pending.clone()
+            && !self.reembed_ok
+        {
+            let agent = self.agent.clone();
+            let fam = family.clone();
+            cx.spawn_in(window, async move |weak, cx| {
+                let est = cx
+                    .background_spawn(async move { agent.embedding_switch_estimate(&fam) })
+                    .await
+                    .ok()
+                    .flatten();
+                let _ = weak.update(cx, |this, cx| {
+                    this.reembed_dialog = Some((
+                        family,
+                        est.as_ref().map(|e| e.captures),
+                        est.as_ref().map(|e| e.eta_s),
+                    ));
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        self.reembed_ok = false;
+        let start_reindex = pending.is_some();
         if self.agent.is_live() {
-            self.apply_selected_live(window, cx);
+            self.apply_selected_live(start_reindex, window, cx);
             return;
         }
         let selected_indices: Vec<usize> = self
@@ -375,7 +420,7 @@ impl BenchView {
                 }
                 "replay.fps" => raw.parse::<i32>().map(|v| next.replay.fps = v).is_ok(),
                 "replay.bitrateKbps" => raw.parse::<i32>().map(|v| next.replay.bitrate_kbps = v).is_ok(),
-                _ => false,
+                _ => patch_setting(&mut next, &rec.key, &rec.value),
             };
             if ok {
                 applied += 1;
@@ -388,6 +433,9 @@ impl BenchView {
             let out = cx
                 .background_spawn(async move {
                     let applied_res = agent.apply_settings(next);
+                    if start_reindex && applied_res.is_ok() {
+                        let _ = agent.reindex_start();
+                    }
                     let bench_res = if applied_res.is_ok() {
                         Some(agent.bench_run())
                     } else {
@@ -530,6 +578,9 @@ fn display_rec_value(key: &str, raw_json: &str) -> String {
     if trimmed == "false" {
         return tr("Off").to_string();
     }
+    if key == "inference.runtime" {
+        return tr(crate::views::engine_choice::runtime_label(trimmed)).to_string();
+    }
     if let Some(d) = find_descriptor(key) {
         if let Some(c) = d.choices.iter().find(|c| c.value == trimmed) {
             return tr(c.label).to_string();
@@ -560,6 +611,11 @@ fn format_reason(reason: &str, args: &[String]) -> String {
             "{0} embeds an image in {1} ms, the fastest device whose output matches the CPU."
         }
         "R_gpu_fastest" => "{0} is the fastest graphics card here: {1} ms per image.",
+        "R_runtime_fastest" => "{0} runs the search model fastest with {1}.",
+        "R_family_siglip" => {
+            "BetterRecall Embedding is too slow on this PC; SigLIP 2 embeds an image in {1} ms on {0}. Switching re-indexes your history."
+        }
+        "R_family_auto" => "BetterRecall Embedding keeps up on this PC: {1} ms per image on {0}.",
         other => other,
     };
     let mut out = tr(tmpl).to_string();
@@ -1096,7 +1152,31 @@ impl Render for BenchView {
         });
 
 
-        v_flex()
+        let reembed_dialog = self.reembed_dialog.clone().map(|(family, captures, eta_s)| {
+            render_content_dialog(
+                "bench-reembed-confirm",
+                tr(crate::views::engine_choice::REEMBED_CONFIRM_TITLE),
+                body(crate::views::engine_choice::reembed_confirm_text(&family, captures, eta_s))
+                    .text_color(t.text_primary)
+                    .into_any_element(),
+                tr(crate::views::engine_choice::REEMBED_CONFIRM_OK),
+                tr("Cancel"),
+                true,
+                false,
+                &t,
+                cx.listener(|this, _, window, cx| {
+                    this.reembed_dialog = None;
+                    this.reembed_ok = true;
+                    this.apply_selected(window, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.reembed_dialog = None;
+                    cx.notify();
+                }),
+            )
+        });
+
+        let page = v_flex()
             .id("bench-scroll")
             .track_focus(&self.focus_handle)
             .size_full()
@@ -1172,7 +1252,12 @@ impl Render for BenchView {
                     .when_some(hardware_card, |col, el| col.child(el))
                     .when_some(recs_card, |col, el| col.child(el))
                     .when_some(raw_expander, |col, el| col.child(el)),
-            )
+            );
+        div()
+            .relative()
+            .size_full()
+            .child(page)
+            .when_some(reembed_dialog, |d, el| d.child(el))
     }
 }
 
