@@ -14,6 +14,7 @@ pub mod detail_pane;
 pub mod diagnostics;
 pub mod donate;
 pub mod edition;
+pub mod engine_choice;
 pub mod help;
 pub mod home;
 pub mod launcher;
