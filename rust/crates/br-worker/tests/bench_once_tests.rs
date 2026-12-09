@@ -104,7 +104,7 @@ fn bench_once_writes_partial_after_each_device() {
                 chosen_adapter: None,
                 nsfw: None,
             };
-            if let Some(cb) = on_partial.as_deref_mut() {
+            if let Some(cb) = on_partial.as_mut() {
                 cb(&second);
             }
             let raw2 = std::fs::read_to_string(&self.partial_path).expect("partial after 2nd");

@@ -93,7 +93,7 @@ pub trait IWorkerEngine: Sync {
     ) -> Result<BenchResult, WorkerError> {
         let _ = setup;
         let res = self.bench()?;
-        if let Some(cb) = on_partial.as_deref_mut() {
+        if let Some(cb) = on_partial.as_mut() {
             cb(&res);
         }
         Ok(res)

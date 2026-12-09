@@ -396,7 +396,6 @@ struct Prepared {
     reason: KeepReason,
     keep: bool,
     sample: bool,
-    mask_only: bool,
     flush_gen: u64,
 }
 
@@ -1833,7 +1832,6 @@ fn prepare_grab(
         reason,
         keep,
         sample,
-        mask_only,
         flush_gen,
     })
 }
@@ -2184,7 +2182,6 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         reason,
         keep,
         sample,
-        mask_only: _,
         flush_gen,
     } = p;
     let req = grab.request.clone();

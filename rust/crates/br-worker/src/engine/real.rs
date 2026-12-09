@@ -1151,10 +1151,6 @@ impl RealState {
         None
     }
 
-    fn find_device(&mut self, id: &str) -> Option<DeviceInfo> {
-        self.find_device_ep(id, None)
-    }
-
     fn missing(&self) -> Vec<String> {
         let mut m = Vec::new();
         // Lite: text embedder + OCR + nsfw-filter (when enabled); image/audio/NER models stay excluded.

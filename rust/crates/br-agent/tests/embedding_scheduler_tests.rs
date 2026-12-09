@@ -1776,7 +1776,7 @@ fn queue_never_exceeds_max_queued() {
     launcher.set_handler(move |req, _| {
         if req.op == "embed_image" {
             let n = calls.fetch_add(1, Ordering::AcqRel);
-            if n % 2 == 0 {
+            if n.is_multiple_of(2) {
                 return Some((resp_err(req.id, "Device failed: transient"), Vec::new()));
             }
         }

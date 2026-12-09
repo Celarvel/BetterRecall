@@ -52,6 +52,8 @@ struct OutputsState {
     layout_gen: i32,
 }
 
+type RebuildWake = (Mutex<(Option<&'static str>, bool)>, Condvar);
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReplayTextInput {
     pub unchecked_ms: i64,
@@ -121,7 +123,7 @@ pub struct CaptureService {
     adapters: Mutex<Vec<AdapterInfo>>,
     /// 0.4.6 C5/C4: async capture rebuild queue (`BetterRecall.CaptureRebuild`).
     weak_self: Mutex<Weak<Self>>,
-    rebuild_wake: Arc<(Mutex<(Option<&'static str>, bool)>, Condvar)>,
+    rebuild_wake: Arc<RebuildWake>,
     rebuild_thread: Mutex<Option<JoinHandle<()>>>,
     rebuild_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// 0.4.6 C4: backoff for rescanning after repeated `OutputGone`/`AdapterGone` or 0 outputs.
@@ -1352,7 +1354,7 @@ impl CaptureService {
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 );
-                let mut bo = self
+                let bo = self
                     .rescan_backoff
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
@@ -1377,7 +1379,7 @@ impl CaptureService {
                 .succeeded();
         }
         if any_rescan {
-            let mut bo = self
+            let bo = self
                 .rescan_backoff
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
