@@ -25,6 +25,14 @@ fn worker_side_settings_are_detected() {
     e.capture.interval_ms = 5000;
     e.privacy.nsfw_threshold = 0.5;
     assert_eq!(None, WorkerSettingsDiff::changed(&a, &e));
+
+    let mut f = Settings::default();
+    f.privacy.nsfw_level = "balanced".to_string();
+    assert_eq!(Some("privacy.nsfwLevel"), WorkerSettingsDiff::changed(&a, &f));
+
+    let mut g = Settings::default();
+    g.privacy.nsfw_precision = "int8".to_string();
+    assert_eq!(Some("privacy.nsfwPrecision"), WorkerSettingsDiff::changed(&a, &g));
 }
 
 #[test]
@@ -66,7 +74,8 @@ fn worker_settings_keys_are_pinned() {
             "security.memoryIsolation",
             "log.level",
             "privacy.nsfwFilter",
-            "privacy.nsfwDetector",
+            "privacy.nsfwLevel",
+            "privacy.nsfwPrecision",
             "privacy.nsfwDevice",
             "privacy.nsfwGpuAdapter",
             "ocr.enabled",

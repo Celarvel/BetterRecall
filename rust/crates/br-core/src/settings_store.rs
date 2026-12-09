@@ -365,6 +365,20 @@ impl SettingsStore {
         true
     }
 
+    /// Removes retired 0.4.5 NSFW grid and detector keys while preserving `nsfwThreshold`.
+    pub fn migrate_nsfw_046(obj: &mut Map<String, Value>) -> bool {
+        let Some(Value::Object(p)) = obj.get_mut("privacy") else {
+            return false;
+        };
+        let had = p.remove("nsfwGrid").is_some()
+            | p.remove("nsfwDetector").is_some()
+            | p.remove("nsfwDetectorThreshold").is_some();
+        if had {
+            Log::info("settings: NSFW grid and detector keys removed (0.4.6 filter)");
+        }
+        had
+    }
+
     // E4 / S3-4: Deliver notifications strictly in commit order, dropping stale snapshots, without
     // holding a lock across listeners and without deadlocking if a listener calls try_update.
     fn raise_changed(&self, seq: u64, s: &Settings) {
@@ -581,6 +595,7 @@ fn merge_and_validate(current: &Settings, partial: &Value) -> Result<Settings, S
 /// Applies each known key of `obj` over the defaults, skipping keys that do not parse or validate.
 fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
     let mut changed = SettingsStore::migrate_legacy(obj);
+    changed |= SettingsStore::migrate_nsfw_046(obj);
     let Value::Object(schema) =
         serde_json::to_value(Settings::default()).expect("default settings serialize")
     else {

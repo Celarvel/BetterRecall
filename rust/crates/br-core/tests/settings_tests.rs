@@ -89,11 +89,8 @@ fn try_update_rejects_bad_values_and_saves_nothing() {
         (r#"{"audio":{"maxSegmentS":31}}"#, "Invalid audio.maxSegmentS."),
         (r#"{"privacy":{"nsfwThreshold":0}}"#, "Invalid privacy.nsfwThreshold."),
         (r#"{"privacy":{"nsfwThreshold":1.0}}"#, "Invalid privacy.nsfwThreshold."),
-        (r#"{"privacy":{"nsfwGrid":4}}"#, "Invalid privacy.nsfwGrid."),
-        (r#"{"privacy":{"nsfwGrid":0}}"#, "Invalid privacy.nsfwGrid."),
-        (r#"{"privacy":{"nsfwDetectorThreshold":0}}"#, "Invalid privacy.nsfwDetectorThreshold."),
-        (r#"{"privacy":{"nsfwDetectorThreshold":1.0}}"#, "Invalid privacy.nsfwDetectorThreshold."),
-        (r#"{"privacy":{"nsfwDetector":"yes"}}"#, "Invalid privacy.nsfwDetector."),
+        (r#"{"privacy":{"nsfwLevel":"max"}}"#, "Invalid privacy.nsfwLevel."),
+        (r#"{"privacy":{"nsfwPrecision":"bf16"}}"#, "Invalid privacy.nsfwPrecision."),
         (r#"{"privacy":{"nsfwDevice":"tpu"}}"#, "Invalid privacy.nsfwDevice."),
         (r#"{"privacy":{"nsfwDevice":"NPU"}}"#, "Invalid privacy.nsfwDevice."),
         (r#"{"privacy":{"nsfwGpuAdapter":""}}"#, "Invalid privacy.nsfwGpuAdapter."),
@@ -221,9 +218,8 @@ fn replay_keys_accept_spec_values() {
 fn nsfw_gate_keys_accept_spec_values() {
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
-    assert_eq!(1, s.current().privacy.nsfw_grid);
-    assert!(s.current().privacy.nsfw_detector);
-    assert_eq!(0.4, s.current().privacy.nsfw_detector_threshold);
+    assert_eq!("strongest", s.current().privacy.nsfw_level);
+    assert_eq!("auto", s.current().privacy.nsfw_precision);
     assert_eq!("auto", s.current().privacy.nsfw_device);
     assert_eq!("auto", s.current().privacy.nsfw_gpu_adapter);
     for d in ["auto", "npu", "igpu", "gpu", "cpu"] {
@@ -232,16 +228,28 @@ fn nsfw_gate_keys_accept_spec_values() {
             s.try_update(&j(&format!(r#"{{"privacy":{{"nsfwDevice":"{d}"}}}}"#)))
         );
     }
+    for lvl in ["fast", "balanced", "strongest"] {
+        assert_eq!(
+            None,
+            s.try_update(&j(&format!(r#"{{"privacy":{{"nsfwLevel":"{lvl}"}}}}"#)))
+        );
+    }
+    for prec in ["auto", "fp32", "fp16", "int8"] {
+        assert_eq!(
+            None,
+            s.try_update(&j(&format!(r#"{{"privacy":{{"nsfwPrecision":"{prec}"}}}}"#)))
+        );
+    }
     assert_eq!(
         None,
         s.try_update(&j(
-            r#"{"privacy":{"nsfwDetector":false,"nsfwDetectorThreshold":0.01,"nsfwThreshold":0.01,"nsfwGpuAdapter":"RTX 3050"}}"#
+            r#"{"privacy":{"nsfwThreshold":0.01,"nsfwGpuAdapter":"RTX 3050"}}"#
         ))
     );
     assert_eq!(
         None,
         s.try_update(&j(
-            r#"{"privacy":{"nsfwDetectorThreshold":0.99,"nsfwThreshold":0.99}}"#
+            r#"{"privacy":{"nsfwThreshold":0.99}}"#
         ))
     );
     assert_eq!("RTX 3050", s.current().privacy.nsfw_gpu_adapter);
@@ -855,4 +863,33 @@ fn image_tokens_defaults_to_auto_validates_and_preserves_stored_140() {
     .unwrap();
     let s2 = SettingsStore::load(h2.path());
     assert_eq!(140, s2.current().inference.image_tokens);
+}
+
+#[test]
+fn migrates_046_nsfw_keys() {
+    let h = TempHome::new(None);
+    let file = DataPaths::settings_file(h.path());
+    fs::write(
+        &file,
+        r#"{"privacy":{"nsfwGrid":3,"nsfwDetector":false,"nsfwDetectorThreshold":0.3,"nsfwThreshold":0.7}}"#,
+    )
+    .unwrap();
+    let s = SettingsStore::load(h.path());
+    assert_eq!(0.7, s.current().privacy.nsfw_threshold);
+    assert_eq!("strongest", s.current().privacy.nsfw_level);
+    assert_eq!("auto", s.current().privacy.nsfw_precision);
+    let rewritten = fs::read_to_string(&file).unwrap();
+    assert!(!rewritten.contains("nsfwGrid"), "{rewritten}");
+    assert!(!rewritten.contains("nsfwDetector"), "{rewritten}");
+    assert!(!rewritten.contains("nsfwDetectorThreshold"), "{rewritten}");
+}
+
+#[test]
+fn guard_file_with_removed_keys_loads() {
+    let mut guard = std::collections::BTreeMap::new();
+    guard.insert("privacy.nsfwDetector".to_string(), serde_json::json!(true));
+    guard.insert("privacy.nsfwDetectorThreshold".to_string(), serde_json::json!(0.4));
+    let mut s = Settings::default();
+    let restored = br_contracts::restore_weakened_keys(&guard, &mut s);
+    assert!(restored.is_empty());
 }

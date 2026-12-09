@@ -489,12 +489,12 @@ pub struct PrivacySettings {
     pub pause_on_lock: bool,
     pub browser_badge_detection: bool,
     pub nsfw_filter: bool,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub nsfw_level: String,
     #[serde(serialize_with = "dotnet_float::ser_f64")]
     pub nsfw_threshold: f64,
-    pub nsfw_grid: i32,
-    pub nsfw_detector: bool,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub nsfw_detector_threshold: f64,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub nsfw_precision: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub nsfw_device: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
@@ -551,10 +551,9 @@ impl Default for PrivacySettings {
             pause_on_lock: true,
             browser_badge_detection: true,
             nsfw_filter: true,
+            nsfw_level: "strongest".to_string(),
             nsfw_threshold: 0.8,
-            nsfw_grid: 1,
-            nsfw_detector: true,
-            nsfw_detector_threshold: 0.4,
+            nsfw_precision: "auto".to_string(),
             nsfw_device: "auto".to_string(),
             nsfw_gpu_adapter: "auto".to_string(),
             panic_purge_minutes: 0,
@@ -1144,11 +1143,14 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
                 (1..=256).contains(&n)
             }),
         ),
-        ("privacy.nsfwThreshold", range_f64(s.privacy.nsfw_threshold, 0.01, 0.99)),
-        ("privacy.nsfwGrid", range_i32(s.privacy.nsfw_grid, 1, 3)),
         (
-            "privacy.nsfwDetectorThreshold",
-            range_f64(s.privacy.nsfw_detector_threshold, 0.01, 0.99),
+            "privacy.nsfwLevel",
+            crate::nsfw::NSFW_LEVELS.contains(&s.privacy.nsfw_level.as_str()),
+        ),
+        ("privacy.nsfwThreshold", range_f64(s.privacy.nsfw_threshold, 0.01, 0.99)),
+        (
+            "privacy.nsfwPrecision",
+            crate::nsfw::NSFW_PRECISIONS.contains(&s.privacy.nsfw_precision.as_str()),
         ),
         (
             "privacy.nsfwDevice",
@@ -1352,6 +1354,46 @@ mod tests {
             assert_eq!(
                 validate_settings(&s),
                 Some("inference.embeddingPrecision"),
+                "invalid={invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn nsfw_level_validates() {
+        let mut s = Settings::default();
+        assert_eq!(s.privacy.nsfw_level, "strongest");
+        assert_eq!(validate_settings(&s), None);
+
+        for valid in ["fast", "balanced", "strongest"] {
+            s.privacy.nsfw_level = valid.to_string();
+            assert_eq!(validate_settings(&s), None, "valid={valid}");
+        }
+        for invalid in ["", "max", "STRONGEST"] {
+            s.privacy.nsfw_level = invalid.to_string();
+            assert_eq!(
+                validate_settings(&s),
+                Some("privacy.nsfwLevel"),
+                "invalid={invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn nsfw_precision_validates() {
+        let mut s = Settings::default();
+        assert_eq!(s.privacy.nsfw_precision, "auto");
+        assert_eq!(validate_settings(&s), None);
+
+        for valid in ["auto", "fp32", "fp16", "int8"] {
+            s.privacy.nsfw_precision = valid.to_string();
+            assert_eq!(validate_settings(&s), None, "valid={valid}");
+        }
+        for invalid in ["", "bf16", "INT8"] {
+            s.privacy.nsfw_precision = invalid.to_string();
+            assert_eq!(
+                validate_settings(&s),
+                Some("privacy.nsfwPrecision"),
                 "invalid={invalid}"
             );
         }

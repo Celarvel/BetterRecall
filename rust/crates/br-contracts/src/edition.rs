@@ -70,7 +70,7 @@ pub enum Feature {
     Audio,
     /// Search by what a screen looked like (image vectors).
     ImageSearch,
-    /// NSFW classifier and detector gate.
+    /// Explicit content filter (NSFW CNN and embedding head).
     NsfwFilter,
     /// Name and address redaction (NER model).
     NameRedaction,
@@ -116,7 +116,6 @@ impl Feature {
             Self::InstantReplay
                 | Self::Audio
                 | Self::ImageSearch
-                | Self::NsfwFilter
                 | Self::NameRedaction
                 | Self::ImageTools
         )
@@ -253,7 +252,6 @@ pub fn effective_settings(stored: &crate::settings::Settings, build: u32) -> cra
     }
     if !on(Feature::NsfwFilter) {
         s.privacy.nsfw_filter = false;
-        s.privacy.nsfw_detector = false;
     }
     if !on(Feature::NameRedaction) {
         s.privacy.redact_names = false;
@@ -321,7 +319,6 @@ mod tests {
                 Feature::InstantReplay,
                 Feature::Audio,
                 Feature::ImageSearch,
-                Feature::NsfwFilter,
                 Feature::NameRedaction,
                 Feature::ImageTools
             ],
@@ -377,7 +374,7 @@ mod tests {
         stored.mcp.tools.insert("search_history".to_string(), true);
         let e = effective_settings(&stored, 26100);
         assert!(!e.replay.enabled && !e.audio.mic && !e.audio.system);
-        assert!(!e.privacy.nsfw_filter && !e.privacy.nsfw_detector && !e.privacy.redact_names);
+        assert!(e.privacy.nsfw_filter && !e.privacy.redact_names);
         assert!(!e.mcp.full_images && !e.ai.full_images);
         assert_eq!("text", e.ai.share);
         assert_eq!(Some(&false), e.mcp.tools.get("get_images"));

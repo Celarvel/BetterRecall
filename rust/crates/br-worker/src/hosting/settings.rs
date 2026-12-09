@@ -28,7 +28,8 @@ pub struct WorkerSettings {
     pub memory_isolation: bool,
     pub log_level: String,
     pub nsfw_filter: bool,
-    pub nsfw_detector: bool,
+    pub nsfw_level: String,
+    pub nsfw_precision: String,
     pub nsfw_device: String,
     pub nsfw_gpu_adapter: String,
     pub gpu_adapter: String,
@@ -185,6 +186,19 @@ impl WorkerSettings {
         };
 
         let pv = &s.privacy;
+        let nsfw_level_norm = pv.nsfw_level.trim().to_ascii_lowercase();
+        let nsfw_level = if br_contracts::nsfw::NSFW_LEVELS.contains(&nsfw_level_norm.as_str()) {
+            nsfw_level_norm
+        } else {
+            "strongest".to_string()
+        };
+        let nsfw_prec_norm = pv.nsfw_precision.trim().to_ascii_lowercase();
+        let nsfw_precision = if br_contracts::nsfw::NSFW_PRECISIONS.contains(&nsfw_prec_norm.as_str())
+        {
+            nsfw_prec_norm
+        } else {
+            "auto".to_string()
+        };
         let nsfw_dev_norm = pv.nsfw_device.trim().to_ascii_lowercase();
         let nsfw_device = if Self::NSFW_DEVICE_VALUES.contains(&nsfw_dev_norm.as_str()) {
             nsfw_dev_norm
@@ -255,7 +269,8 @@ impl WorkerSettings {
             memory_isolation: s.security.memory_isolation,
             log_level: s.log.level.to_ascii_lowercase(),
             nsfw_filter: pv.nsfw_filter,
-            nsfw_detector: pv.nsfw_detector,
+            nsfw_level,
+            nsfw_precision,
             nsfw_device,
             nsfw_gpu_adapter,
             gpu_adapter,

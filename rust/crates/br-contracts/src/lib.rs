@@ -18,6 +18,7 @@ pub mod mcp_tools;
 pub mod model_files;
 pub mod models;
 pub mod ner_models;
+pub mod nsfw;
 pub mod ocr_models;
 pub mod privacy_guard;
 pub mod settings;
