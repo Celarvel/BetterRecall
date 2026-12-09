@@ -1568,8 +1568,8 @@ fn remove_old_models_deletes_retired_nsfw_folders() {
 
     let catalog = Catalog::embedded().unwrap();
     let removed = remove_old_models(&models, &catalog, false).unwrap();
-    assert!(removed.contains(&"nsfw-classifier".to_string()), "{removed:?}");
-    assert!(removed.contains(&"nsfw-detector".to_string()), "{removed:?}");
+    assert!(removed.contains(&"nsfw-classifier/".to_string()), "{removed:?}");
+    assert!(removed.contains(&"nsfw-detector/".to_string()), "{removed:?}");
     assert!(!models.join("nsfw-classifier").exists());
     assert!(!models.join("nsfw-detector").exists());
     assert!(models.join("nsfw-filter").is_dir());

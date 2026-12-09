@@ -33,8 +33,8 @@ use br_worker::models::catalog::ModelCatalog;
 use br_worker::models::embedder::Embedder;
 use br_worker::models::image_pipeline::RgbImage;
 use br_worker::models::manifest::{
-    FilterThresholds, FusionGraph, HeadBuild, HeadCalibration, ManifestFile, ModelManifest,
-    NsfwFilterSpec, NsfwHeadSpec, Platt, PromptSpec, TextGraph, TokenizerSpec, VisionGraph,
+    FilterThresholds, FusionGraph, HeadBuild, HeadCalibration, ModelManifest, NsfwFilterSpec,
+    NsfwHeadSpec, Platt, PromptSpec, TextGraph, TokenizerSpec, VisionGraph,
 };
 use br_worker::protocol::{RequestHandler, WorkerError};
 use br_worker::vectors::VectorMath;
@@ -276,7 +276,6 @@ fn real_engine_on_cpu_end_to_end_over_the_pipe() {
         vec![
             ModelCatalog::SIGLIP,
             ModelCatalog::WHISPER,
-            ModelCatalog::NSFW_DETECTOR,
             ModelCatalog::OCR,
             ModelCatalog::NER,
         ],
@@ -1640,6 +1639,7 @@ fn hello_json_says_image_embedding_only_when_off() {
         text_revision: None,
         nsfw_level: None,
         nsfw_precision: None,
+        embedding_model: None,
     };
     assert!(!serde_json::to_string(&h).unwrap().contains("imageEmbedding"));
     h.image_embedding = Some(false);
@@ -2302,7 +2302,7 @@ fn missing_family_falls_back_to_auto() {
         x.ocr.enabled = false;
         x.privacy.nsfw_filter = false;
     });
-    let engine = RealEngine::new(s, dir.path().to_path_buf()).unwrap();
+    let engine = RealEngine::new(s, dir.path().to_path_buf());
     let _ = engine.bench().expect("falls back cleanly to auto");
     let h = engine.hello(768).unwrap();
     assert!(h.missing.contains(&"siglip2-base".to_string()), "{:?}", h.missing);
@@ -2320,7 +2320,7 @@ fn text_family_reports_image_embedding_false() {
         x.ocr.enabled = false;
         x.privacy.nsfw_filter = false;
     });
-    let engine = RealEngine::new(s, dir.path().to_path_buf()).unwrap();
+    let engine = RealEngine::new(s, dir.path().to_path_buf());
     let _ = engine.bench().expect("text-only bench");
     let h = engine.hello(768).unwrap();
     assert_eq!(Some(false), h.image_embedding);
@@ -2345,7 +2345,7 @@ fn missing_does_not_list_whisper_with_only_whisper_small() {
         x.ocr.enabled = false;
         x.privacy.nsfw_filter = false;
     });
-    let engine = RealEngine::new(s, dir.path().to_path_buf()).unwrap();
+    let engine = RealEngine::new(s, dir.path().to_path_buf());
     let h = engine.hello(768).unwrap();
     assert!(!h.missing.contains(&ModelCatalog::WHISPER.to_string()), "{:?}", h.missing);
     assert!(!h.missing.contains(&ModelCatalog::WHISPER_SMALL.to_string()), "{:?}", h.missing);

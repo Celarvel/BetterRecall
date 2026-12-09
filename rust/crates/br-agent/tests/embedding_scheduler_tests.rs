@@ -385,7 +385,8 @@ fn lite_screen_checked_by_filter_before_text_embed() {
     );
     sched.step(&CancelToken::none());
     let g = store.inner.lock().unwrap();
-    assert_eq!(vec![(bad.clone(), "nsfw".to_string())], g.dropped);
+    assert_eq!(Some("nsfw"), g.dropped.get(&bad).map(String::as_str));
+    assert_eq!(1, g.dropped.len());
     assert!(!g.vectors.contains_key(&bad));
     assert_eq!(1, launcher.seen_count("nsfw_check", None));
     assert_eq!(0, launcher.seen_count("embed_text", None));
