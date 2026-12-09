@@ -48,7 +48,8 @@ pub use laptop_power::{
 pub use layout::{DataPaths, InstallLayout, PipeNames, full_path};
 pub use model_files::ModelFileList;
 pub use models::{
-    AgentStatus, AiStatus, AiUsage, AudioState, AuditEntry, BenchDevice, BenchReport, BenchResult,
+    AMD_EP_DOWNLOADED, AMD_EP_DOWNLOADING, AMD_EP_FAILED, AMD_EP_READY, AMD_EP_UNAVAILABLE,
+    AMD_EP_UNSUPPORTED, AgentStatus, AiStatus, AmdEpStatus, AiUsage, AudioState, AuditEntry, BenchDevice, BenchReport, BenchResult,
     CaptureBench, CaptureDetail, CaptureDrops, CaptureInfo, INDEX_QUEUE_CLEAR_SECS, INDEX_QUEUE_LONG_COUNT, INDEX_QUEUE_LONG_SECS, IndexQueueStatus, index_queue_long, CaptureKind, CaptureMeta, CaptureRecheck, ChatApprovalItem, ChatDetail, ChatEvent,
     ChatMessage, ChatRecord, ChatSource, ChatSummary, CoreHostOptions, DescribePreview,
     DescribeResult, EmbeddingInfo, EmbeddingSwitchEstimate, EncoderBench, ExportRequest, ExportResult, FacetCount,

@@ -391,6 +391,7 @@ impl Default for CachedState {
                 replay_text: None,
                 index_queue: None,
                 nsfw_engine: None,
+                amd_ep: None,
             },
 
             has_status: false,

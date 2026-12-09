@@ -4,8 +4,11 @@
 //! AMD execution providers from the Windows ML catalog (0.5.0, Experimental).
 
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::sync::OnceLock;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use br_contracts::AmdEpStatus;
 
 use serde::{Deserialize, Serialize};
 
@@ -69,6 +72,67 @@ pub fn amd_only(all: Vec<CatalogProvider>) -> Vec<CatalogProvider> {
 
 pub fn needs_ensure_ready(p: &CatalogProvider) -> bool {
     matches!(p.ready, ReadyState::NotReady | ReadyState::NotPresent)
+}
+
+pub fn status_after_enumerate(result: &Result<Vec<CatalogProvider>, String>, build: u32) -> AmdEpStatus {
+    use br_contracts::{AMD_EP_DOWNLOADING, AMD_EP_READY, AMD_EP_UNAVAILABLE, AMD_EP_UNSUPPORTED};
+    match result {
+        Err(_) if !build_supported(build) => AmdEpStatus::new(AMD_EP_UNSUPPORTED, None),
+        Err(why) => AmdEpStatus::new(AMD_EP_UNAVAILABLE, Some(why.clone())),
+        Ok(found) if found.is_empty() => AmdEpStatus::new(AMD_EP_UNAVAILABLE, None),
+        Ok(found) if found.iter().any(needs_ensure_ready) => AmdEpStatus::new(AMD_EP_DOWNLOADING, None),
+        Ok(_) => AmdEpStatus::new(AMD_EP_READY, None),
+    }
+}
+
+pub fn status_after_ensure(failures: &[String]) -> AmdEpStatus {
+    match failures.first() {
+        None => AmdEpStatus::new(br_contracts::AMD_EP_DOWNLOADED, None),
+        Some(why) => AmdEpStatus::new(br_contracts::AMD_EP_FAILED, Some(why.clone())),
+    }
+}
+
+struct StatusSink {
+    path: Option<PathBuf>,
+    last: Option<AmdEpStatus>,
+}
+
+fn status_sink() -> &'static Mutex<StatusSink> {
+    static SINK: OnceLock<Mutex<StatusSink>> = OnceLock::new();
+    SINK.get_or_init(|| Mutex::new(StatusSink { path: None, last: None }))
+}
+
+fn write_status(path: &std::path::Path, st: &AmdEpStatus) {
+    let write = || -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+        std::fs::write(&tmp, serde_json::to_vec(st).map_err(std::io::Error::other)?)?;
+        std::fs::rename(&tmp, path)
+    };
+    if let Err(e) = write() {
+        Log::warn(&format!("amd-ep-status.json write failed: {}", e.kind()));
+    }
+}
+
+pub fn set_status_path(path: PathBuf) {
+    let mut sink = status_sink().lock().unwrap_or_else(|e| e.into_inner());
+    match sink.last.clone() {
+        Some(st) => write_status(&path, &st),
+        None => {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    sink.path = Some(path);
+}
+
+pub fn publish_status(st: AmdEpStatus) {
+    let mut sink = status_sink().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref path) = sink.path {
+        write_status(path, &st);
+    }
+    sink.last = Some(st);
 }
 
 #[repr(C)]
@@ -197,9 +261,16 @@ pub fn enumerate() -> Result<Vec<CatalogProvider>, String> {
 
 pub fn amd_providers() -> &'static [CatalogProvider] {
     static AMD: OnceLock<Vec<CatalogProvider>> = OnceLock::new();
-    AMD.get_or_init(|| match enumerate() {
-        Ok(all) => {
-            let found = amd_only(all);
+    AMD.get_or_init(|| {
+        let result = enumerate().map(amd_only);
+        publish_status(status_after_enumerate(&result, windows_build()));
+        result_providers(result)
+    })
+}
+
+fn result_providers(result: Result<Vec<CatalogProvider>, String>) -> Vec<CatalogProvider> {
+    match result {
+        Ok(found) => {
             if found.is_empty() {
                 Log::info("amd: Windows ML lists no AMD execution provider on this PC");
             }
@@ -218,7 +289,7 @@ pub fn amd_providers() -> &'static [CatalogProvider] {
             Log::info(&format!("amd: unavailable ({why})"));
             Vec::new()
         }
-    })
+    }
 }
 
 fn ensure_ready(name: &str, package_family_name: &str) -> Result<(), String> {
@@ -260,17 +331,23 @@ pub fn ensure_ready_in_background(providers: &[CatalogProvider]) {
     let spawned = std::thread::Builder::new()
         .name("amd-ep-ready".to_string())
         .spawn(move || {
+            let mut failures = Vec::new();
             for (name, pfn) in todo {
                 match ensure_ready(&name, &pfn) {
                     Ok(()) => Log::info(&format!(
                         "amd: {name} is ready; the next worker start uses it"
                     )),
-                    Err(why) => Log::warn(&format!("amd: {name} could not be made ready ({why})")),
+                    Err(why) => {
+                        Log::warn(&format!("amd: {name} could not be made ready ({why})"));
+                        failures.push(why);
+                    }
                 }
             }
+            publish_status(status_after_ensure(&failures));
         });
     if let Err(e) = spawned {
         Log::warn(&format!("amd: ensure-ready thread did not start: {e}"));
+        publish_status(status_after_ensure(&[e.to_string()]));
     }
 }
 
@@ -326,6 +403,31 @@ mod tests {
             "AMDGPUExecutionProvider",
             ReadyState::Unknown
         )));
+    }
+
+    #[test]
+    fn status_follows_the_catalog_and_the_download() {
+        use br_contracts::{
+            AMD_EP_DOWNLOADED, AMD_EP_DOWNLOADING, AMD_EP_FAILED, AMD_EP_READY, AMD_EP_UNAVAILABLE,
+            AMD_EP_UNSUPPORTED,
+        };
+        let old = status_after_enumerate(&Err("Windows build 22631 is older than 26100".to_string()), 22631);
+        assert_eq!(AMD_EP_UNSUPPORTED, old.state);
+        let missing = status_after_enumerate(&Err("dll missing".to_string()), 26100);
+        assert_eq!(AMD_EP_UNAVAILABLE, missing.state);
+        assert_eq!(Some("dll missing"), missing.detail.as_deref());
+        assert_eq!(AMD_EP_UNAVAILABLE, status_after_enumerate(&Ok(Vec::new()), 26100).state);
+        let pending = vec![
+            provider("VitisAIExecutionProvider", ReadyState::NotPresent),
+            provider("AMDGPUExecutionProvider", ReadyState::Ready),
+        ];
+        assert_eq!(AMD_EP_DOWNLOADING, status_after_enumerate(&Ok(pending), 26100).state);
+        let ready = vec![provider("AMDGPUExecutionProvider", ReadyState::Ready)];
+        assert_eq!(AMD_EP_READY, status_after_enumerate(&Ok(ready), 26100).state);
+        assert_eq!(AMD_EP_DOWNLOADED, status_after_ensure(&[]).state);
+        let failed = status_after_ensure(&["WinMLEpEnsureReady 0x80070005".to_string()]);
+        assert_eq!(AMD_EP_FAILED, failed.state);
+        assert_eq!(Some("WinMLEpEnsureReady 0x80070005"), failed.detail.as_deref());
     }
 
     #[test]

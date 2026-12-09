@@ -351,6 +351,10 @@ impl DataPaths {
         home.join("cache").join("amd-ep.json")
     }
 
+    pub fn amd_ep_status(home: &Path) -> PathBuf {
+        home.join("cache").join("amd-ep-status.json")
+    }
+
     pub fn amd_checked(home: &Path) -> PathBuf {
         home.join("cache").join("amd-checked.json")
     }

@@ -1065,6 +1065,11 @@ impl AgentApi for MockAgent {
             replay_text: mock_replay_text(&st),
             index_queue: st.index_queue.then(mock_index_queue),
             nsfw_engine: Some(mock_nsfw_engine(&st.settings)),
+            amd_ep: st
+                .settings
+                .inference
+                .amd_experimental
+                .then(|| br_contracts::AmdEpStatus::new(br_contracts::AMD_EP_DOWNLOADING, None)),
         }
     }
 

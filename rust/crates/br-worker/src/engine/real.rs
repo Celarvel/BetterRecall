@@ -269,6 +269,9 @@ impl RealEngine {
     pub fn new(settings: WorkerSettings, home: PathBuf) -> Self {
         crate::models::needs::init(home.clone());
         crate::inference::onnx::set_amd_experimental(settings.amd_experimental);
+        if settings.amd_experimental {
+            crate::inference::winml_catalog::set_status_path(DataPaths::amd_ep_status(&home));
+        }
         let mode = LaptopMode::parse(&settings.laptop_mode);
         let mut st = RealState::fresh(settings, home, None, None, true);
         st.power = Arc::new(PowerWatch::probe(mode));

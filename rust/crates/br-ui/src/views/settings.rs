@@ -3435,6 +3435,30 @@ impl SettingsShellView {
                 scroll_index = Some(cards.len());
             }
             cards.push(self.render_setting_card(d, t, window, cx));
+            if d.key == crate::views::settings_schema::AMD_EXPERIMENTAL_KEY
+                && let Some((level, text)) = crate::views::settings_schema::amd_ep_note(
+                    self.agent.status().amd_ep.as_ref(),
+                    get_bool(&self.editor.working, d.key),
+                )
+            {
+                use crate::views::settings_schema::AmdNoteLevel;
+                let severity = match level {
+                    AmdNoteLevel::Info => InfoBarSeverity::Informational,
+                    AmdNoteLevel::Ready => InfoBarSeverity::Success,
+                    AmdNoteLevel::Warning => InfoBarSeverity::Warning,
+                    AmdNoteLevel::Error => InfoBarSeverity::Error,
+                };
+                cards.push(
+                    div()
+                        .mt(px(6.0))
+                        .child(
+                            FluentInfoBar::new("settings-amd-ep", severity, "", text)
+                                .closable(false)
+                                .available_width(settings_bar_w),
+                        )
+                        .into_any_element(),
+                );
+            }
         }
 
         if group == "index" {

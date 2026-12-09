@@ -3147,7 +3147,7 @@ impl AgentHost {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -3157,7 +3157,8 @@ impl AgentHost {
             st.queue.pending,
             st.audio,
             st.user_paused,
-            st.wgc_border
+            st.wgc_border,
+            st.amd_ep
         );
         {
             let mut last = self
@@ -4946,6 +4947,11 @@ impl AgentControl for AgentHost {
                 .hello()
                 .as_ref()
                 .and_then(br_contracts::NsfwEngineStatus::from_hello),
+            amd_ep: if s.inference.amd_experimental {
+                br_contracts::AmdEpStatus::load(&DataPaths::amd_ep_status(&self.opt.home))
+            } else {
+                None
+            },
         }
     }
 

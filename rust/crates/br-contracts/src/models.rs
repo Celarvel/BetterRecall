@@ -529,6 +529,37 @@ pub struct AgentStatus {
     pub index_queue: Option<IndexQueueStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nsfw_engine: Option<NsfwEngineStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amd_ep: Option<AmdEpStatus>,
+}
+
+pub const AMD_EP_DOWNLOADING: &str = "downloading";
+pub const AMD_EP_DOWNLOADED: &str = "downloaded";
+pub const AMD_EP_READY: &str = "ready";
+pub const AMD_EP_FAILED: &str = "failed";
+pub const AMD_EP_UNAVAILABLE: &str = "unavailable";
+pub const AMD_EP_UNSUPPORTED: &str = "unsupported";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmdEpStatus {
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl AmdEpStatus {
+    pub fn new(state: &str, detail: Option<String>) -> Self {
+        Self {
+            state: state.to_string(),
+            detail,
+        }
+    }
+
+    pub fn load(path: &std::path::Path) -> Option<Self> {
+        let bytes = std::fs::read(path).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

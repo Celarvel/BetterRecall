@@ -577,6 +577,7 @@ pub struct AgentStatus {
     pub replay_text: Option<br_contracts::ReplayTextStatus>,
     pub index_queue: Option<br_contracts::IndexQueueStatus>,
     pub nsfw_engine: Option<br_contracts::NsfwEngineStatus>,
+    pub amd_ep: Option<br_contracts::AmdEpStatus>,
 }
 
 pub fn unchecked_drops_line(st: &AgentStatus) -> Option<String> {

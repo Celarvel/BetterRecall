@@ -1763,6 +1763,49 @@ pub fn amd_setting_shown(amd_hardware: Option<bool>, on: bool) -> bool {
     on || amd_hardware != Some(false)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmdNoteLevel {
+    Info,
+    Ready,
+    Warning,
+    Error,
+}
+
+pub fn amd_ep_note(st: Option<&br_contracts::AmdEpStatus>, on: bool) -> Option<(AmdNoteLevel, String)> {
+    if !on {
+        return None;
+    }
+    let st = st?;
+    let detail = st.detail.as_deref().map(str::trim).filter(|d| !d.is_empty());
+    Some(match st.state.as_str() {
+        br_contracts::AMD_EP_DOWNLOADING => (
+            AmdNoteLevel::Info,
+            tr("Downloading the AMD driver from Windows.").to_string(),
+        ),
+        br_contracts::AMD_EP_DOWNLOADED => (
+            AmdNoteLevel::Ready,
+            tr("AMD driver downloaded. BetterRecall uses it after its AI worker restarts.").to_string(),
+        ),
+        br_contracts::AMD_EP_READY => (AmdNoteLevel::Ready, tr("AMD driver ready.").to_string()),
+        br_contracts::AMD_EP_FAILED => (
+            AmdNoteLevel::Error,
+            match detail {
+                Some(d) => trf("AMD driver download failed: {0}", &[&d]),
+                None => tr("AMD driver download failed.").to_string(),
+            },
+        ),
+        br_contracts::AMD_EP_UNSUPPORTED => (
+            AmdNoteLevel::Warning,
+            tr("AMD support needs Windows 11 24H2 or later.").to_string(),
+        ),
+        br_contracts::AMD_EP_UNAVAILABLE => (
+            AmdNoteLevel::Warning,
+            tr("Windows offers no AMD driver for this PC.").to_string(),
+        ),
+        _ => return None,
+    })
+}
+
 pub fn adapter_choices(gpus: &[GpuInfo]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -2763,6 +2806,37 @@ pub fn download_size_for(list: &ModelsList, target: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amd_ep_note_shows_the_driver_state_while_the_toggle_is_on() {
+        use br_contracts::AmdEpStatus;
+        let st = |state: &str, detail: Option<&str>| AmdEpStatus::new(state, detail.map(str::to_string));
+        let downloading = st(br_contracts::AMD_EP_DOWNLOADING, None);
+        assert_eq!(None, amd_ep_note(Some(&downloading), false));
+        assert_eq!(None, amd_ep_note(None, true));
+        assert_eq!(AmdNoteLevel::Info, amd_ep_note(Some(&downloading), true).unwrap().0);
+        assert_eq!(
+            AmdNoteLevel::Ready,
+            amd_ep_note(Some(&st(br_contracts::AMD_EP_READY, None)), true).unwrap().0
+        );
+        assert_eq!(
+            AmdNoteLevel::Ready,
+            amd_ep_note(Some(&st(br_contracts::AMD_EP_DOWNLOADED, None)), true).unwrap().0
+        );
+        let (level, text) =
+            amd_ep_note(Some(&st(br_contracts::AMD_EP_FAILED, Some("0x80070005"))), true).unwrap();
+        assert_eq!(AmdNoteLevel::Error, level);
+        assert_eq!("AMD driver download failed: 0x80070005", text);
+        assert_eq!(
+            "AMD support needs Windows 11 24H2 or later.",
+            amd_ep_note(Some(&st(br_contracts::AMD_EP_UNSUPPORTED, None)), true).unwrap().1
+        );
+        assert_eq!(
+            AmdNoteLevel::Warning,
+            amd_ep_note(Some(&st(br_contracts::AMD_EP_UNAVAILABLE, Some("dll missing"))), true).unwrap().0
+        );
+        assert_eq!(None, amd_ep_note(Some(&st("later", None)), true));
+    }
 
     #[test]
     fn amd_toggle_is_off_by_default_and_shown_only_where_relevant() {

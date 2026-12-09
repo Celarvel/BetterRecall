@@ -372,6 +372,7 @@ impl FakeAgent {
                 wgc_border: None,
                 index_queue: None,
                 nsfw_engine: None,
+                amd_ep: None,
             }),
             replays: Mutex::new(Vec::new()),
             full_report: Mutex::new(None),

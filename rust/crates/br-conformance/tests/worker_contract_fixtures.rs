@@ -310,7 +310,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 replay_text: None,
                 wgc_border: None,
                 index_queue: None,
-                nsfw_engine: None,
+                nsfw_engine: None, amd_ep: None 
             }),
         ),
         (

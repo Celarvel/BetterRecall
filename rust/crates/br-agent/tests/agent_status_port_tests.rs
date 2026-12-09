@@ -196,3 +196,37 @@ fn agent_status_over_command_processor_reports_unlock_needs_transitions() {
     agent.shutdown();
     core.shutdown();
 }
+
+#[test]
+fn amd_driver_state_from_the_worker_shows_only_while_the_setting_is_on() {
+    let write_status = |home: &std::path::Path, json: &[u8]| {
+        let path = br_contracts::DataPaths::amd_ep_status(home);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, json).unwrap();
+        path
+    };
+
+    let off = TempDir::new("amd-ep-status-off");
+    write_status(off.path(), br#"{"state":"downloading"}"#);
+    let (_core, agent, _proc) = make_agent(&off);
+    assert!(agent.get_status().amd_ep.is_none());
+    agent.shutdown();
+
+    let on = TempDir::new("amd-ep-status-on");
+    std::fs::write(
+        br_contracts::DataPaths::settings_file(on.path()),
+        br#"{"inference":{"amdExperimental":true}}"#,
+    )
+    .unwrap();
+    let path = write_status(on.path(), br#"{"state":"downloading"}"#);
+    let (_core, agent, _proc) = make_agent(&on);
+    let st = agent.get_status().amd_ep.expect("amd status");
+    assert_eq!(br_contracts::AMD_EP_DOWNLOADING, st.state);
+    write_status(on.path(), br#"{"state":"failed","detail":"WinMLEpEnsureReady 0x80070005"}"#);
+    let st = agent.get_status().amd_ep.expect("amd status");
+    assert_eq!(br_contracts::AMD_EP_FAILED, st.state);
+    assert_eq!(Some("WinMLEpEnsureReady 0x80070005"), st.detail.as_deref());
+    std::fs::remove_file(&path).unwrap();
+    assert!(agent.get_status().amd_ep.is_none());
+    agent.shutdown();
+}
