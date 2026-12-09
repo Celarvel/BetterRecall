@@ -52,13 +52,13 @@ fn round_trip_over_real_pipe_with_pid_check() {
     assert_eq!(32, pipe.rsplit('.').next().unwrap().len());
 
     let img = client
-        .embed_image(&vec![0u8; 1000], "image/webp", Some(0.8), 3, Some(0.5), &ct.token())
+        .embed_image(&vec![0u8; 1000], "image/webp", Some(0.8), &ct.token())
         .unwrap();
     assert!(!img.dropped_nsfw);
     assert_eq!(1000.0, img.vector.unwrap()[0]);
 
     let nsfw = client
-        .embed_image(&[0xEE, 1, 2], "image/webp", Some(0.8), 3, Some(0.5), &ct.token())
+        .embed_image(&[0xEE, 1, 2], "image/webp", Some(0.8), &ct.token())
         .unwrap();
     assert!(nsfw.dropped_nsfw);
     assert!(nsfw.vector.is_none());

@@ -91,16 +91,24 @@ impl Diagnostics {
                 g.password_probe_failures()
             );
         }
-        let sup = host.supervisor();
-        let nsfw_dev = sup
-            .hello()
-            .and_then(|h| h.nsfw_device)
+        let hello = sup.hello();
+        let nsfw_dev = hello
+            .as_ref()
+            .and_then(|h| h.nsfw_device.clone())
             .unwrap_or_else(|| "not loaded".to_string());
+        let nsfw_level = hello
+            .as_ref()
+            .and_then(|h| h.nsfw_level.clone())
+            .unwrap_or_else(|| "unknown".to_string());
+        let nsfw_precision = hello
+            .as_ref()
+            .and_then(|h| h.nsfw_precision.clone())
+            .unwrap_or_else(|| "unknown".to_string());
         let (raw_tokens, resolved_tokens) = host.resolved_image_tokens();
         let tokens_text = br_contracts::format_image_tokens(raw_tokens, resolved_tokens);
         let _ = writeln!(
             sb,
-            "worker running {}, failures {}, nsfw device {nsfw_dev}, image tokens {tokens_text}",
+            "worker running {}, failures {}, nsfw device {nsfw_dev}, nsfw level {nsfw_level}, precision {nsfw_precision}, image tokens {tokens_text}",
             sup.is_running(),
             sup.failures()
         );

@@ -137,7 +137,6 @@ impl AgentHarness {
         s.audio.mic = false;
         s.ocr.enabled = false;
         s.privacy.nsfw_filter = false;
-        s.privacy.nsfw_detector = false;
         s.privacy.redact_passwords = false;
         s.privacy.redact_cards = false;
         s.privacy.redact_ids = false;

@@ -11,7 +11,8 @@ pub mod worker_supervisor;
 pub use kill_on_close_job::KillOnCloseJob;
 pub use vc_runtime::VcRuntime;
 pub use worker_client::{
-    ImageEmbedResult, QueryEmbedderImpl, ScreenReadsFirst, TextEmbedResult, WorkerClient,
+    ImageEmbedResult, NsfwVerdict, QueryEmbedderImpl, ScreenReadsFirst, TextEmbedResult,
+    WorkerClient,
 };
 pub use worker_connection::{
     CRASHED_ELSEWHERE_MESSAGE, NOT_SENT_MESSAGE, PipeWorkerStream, STOPPED_MESSAGE,

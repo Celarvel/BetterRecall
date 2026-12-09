@@ -512,6 +512,19 @@ pub fn default_worker_reply(req: &WorkerRequest, payload: &[u8]) -> (WorkerRespo
             let len = req.text.as_deref().unwrap_or("").len() as f32;
             (r, BinaryFrame::floats_to_bytes(&[len, 0.0, 0.0, 1.0]))
         }
+        "nsfw_check" => {
+            let mut r = resp_ok(req.id);
+            if !payload.is_empty() && payload[0] == 0xEE {
+                r.dropped = Some("nsfw".to_string());
+                r.nsfw_scores = Some(br_contracts::NsfwScores {
+                    head_yes: None,
+                    head_border: None,
+                    filter_nsfw: Some(0.95),
+                    filter_border: Some(0.1),
+                });
+            }
+            (r, Vec::new())
+        }
         "embed_image" if !payload.is_empty() && payload[0] == 0xEE && req.nsfw.is_some() => {
             let mut r = resp_ok(req.id);
             r.dropped = Some("nsfw".to_string());

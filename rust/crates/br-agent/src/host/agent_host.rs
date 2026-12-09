@@ -4653,20 +4653,12 @@ impl AgentControl for AgentHost {
         }
         let mut shot = crate::host::capture_app::capture_app(app, &s.privacy)
             .map_err(AgentError::InvalidOperation)?;
-        // Sweep 12 Fc6: the same NSFW check stored captures get, before the image leaves.
+        // Sweep 12 Fc6 / 0.4.6 X1f: explicit-image filter without computing an embedding vector.
         let p = &s.privacy;
         let gate = crate::host::capture_app::nsfw_gate(p.nsfw_filter, || {
-            let detector = p.nsfw_detector.then_some(p.nsfw_detector_threshold);
             self.worker
-                .embed_image(
-                    &shot.bytes,
-                    &shot.mime,
-                    Some(p.nsfw_threshold),
-                    p.nsfw_grid,
-                    detector,
-                    ct,
-                )
-                .map(|r| r.dropped_nsfw)
+                .nsfw_check(&shot.bytes, &shot.mime, p.nsfw_threshold, ct)
+                .map(|r| r.dropped)
                 .map_err(|e| e.to_string())
         });
         if let Err(why) = gate {
