@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Byte-bounded RAM-only LRU thumbnail cache and [`AgentThumbnailer`] (`Thumbs\Thumbnailer.cs`).
+//! Byte-bounded RAM-only LRU thumbnail cache and [`AgentThumbnailer`].
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
@@ -85,16 +85,17 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).generation
     }
 
-    pub fn put_if_generation(&self, key: K, value: ThumbData, generation: u64) -> bool {
+    pub fn put_if_generation(&self, key: K, mut value: ThumbData, generation: u64) -> bool {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.generation != generation {
+            value.bytes.zeroize();
             return false;
         }
         Self::put_locked(&mut g, key, value);
         true
     }
 
-    fn put_locked(g: &mut LruInner<K>, key: K, value: ThumbData) {
+    fn put_locked(g: &mut LruInner<K>, key: K, mut value: ThumbData) {
         g.last_access = Some(Instant::now());
         let size = value.bytes.len();
         if let Some(mut old) = g.map.remove(&key) {
@@ -105,6 +106,7 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
             old.bytes.zeroize();
         }
         if size > g.max_bytes {
+            value.bytes.zeroize();
             return;
         }
         g.order.push_front(key.clone());
@@ -284,7 +286,7 @@ impl Thumbnailer for AgentThumbnailer {
         self.cache.clear();
     }
 
-    fn transcode(&self, keyframe: ThumbData, target: &str) -> ThumbData {
+    fn transcode(&self, mut keyframe: ThumbData, target: &str) -> ThumbData {
         let to = match target {
             "jpeg" if keyframe.mime != "image/jpeg" => Some("jpeg"),
             "ui" if !ImageCodec::commonly_decodable(&keyframe.mime) => Some("webp"),
@@ -294,13 +296,16 @@ impl Thumbnailer for AgentThumbnailer {
             return keyframe;
         };
         match ImageCodec::transcode(&keyframe.bytes, &keyframe.mime, to_fmt, 90) {
-            Ok((bytes, mime, width, height)) => ThumbData {
-                id: keyframe.id,
-                mime: mime.to_string(),
-                width,
-                height,
-                bytes,
-            },
+            Ok((bytes, mime, width, height)) => {
+                keyframe.bytes.zeroize();
+                ThumbData {
+                    id: keyframe.id,
+                    mime: mime.to_string(),
+                    width,
+                    height,
+                    bytes,
+                }
+            }
             Err(_) => keyframe,
         }
     }
