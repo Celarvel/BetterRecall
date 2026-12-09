@@ -2865,7 +2865,7 @@ impl RealState {
             }
             fn read(&mut self, img: &RgbImage) -> Result<String, String> {
                 self.st
-                    .ocr_onnx_with_limits(img, None, None, None)
+                    .ocr_onnx_with_limits(img, None, None)
                     .map(joined)
                     .map_err(|e| e.wire_message())
             }
@@ -4407,7 +4407,7 @@ impl IWorkerEngine for RealEngine {
     }
 
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
-        self.ocr_with_limits(image, entities, None, None, None)
+        self.ocr_with_limits(image, entities, None, None)
     }
 
     fn ocr_with_limits(

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use br_contracts::OcrLine;
 
@@ -331,7 +331,6 @@ impl PaddleOcr {
             false,
             None,
             None,
-            None,
         )
         .map(|_| ())
     }
@@ -341,7 +340,7 @@ impl PaddleOcr {
     }
 
     pub fn read(&mut self, img: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
-        self.read_with(img, true, None, None, None)
+        self.read_with(img, true, None, None)
     }
 
     pub fn read_with_limits(

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-//! 0.4.6 M6: Pure model residency and LRU / idle eviction policy (`L3`).
+//! 0.4.6 M6: Pure model residency and LRU eviction by memory budget (`L3`).
 
-use std::collections::HashMap;
 use std::fmt::Write;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Slot {

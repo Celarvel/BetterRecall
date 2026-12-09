@@ -425,7 +425,7 @@ impl WorkerClient {
         ct: &CancelToken,
     ) -> Result<OcrResult, WorkerError> {
         self.ocr_in_with_limits(
-            bgra, width, height, stride, entities, lane, None, None, None, ct,
+            bgra, width, height, stride, entities, lane, None, None, ct,
         )
     }
 

@@ -3309,6 +3309,6 @@ fn ocr_request_limits_override_consts() {
         height: 48,
         rgb: vec![200u8; 240 * 48 * 3],
     };
-    let _ = ocr.read_with_limits(&img, Some(0), Some(0), Some(0)).unwrap();
+    let _ = ocr.read_with_limits(&img, Some(0), Some(0)).unwrap();
     assert_eq!(0, ar_calls.load(std::sync::atomic::Ordering::Acquire));
 }
