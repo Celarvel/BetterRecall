@@ -2621,13 +2621,16 @@ impl RealState {
             runtime_version: main.version().to_string(),
             npu_driver: main.npu_driver_version().to_string(),
             model_hash: model_hash.to_string(),
-            setting: amd_tagged(
-                NsfwCacheKey::setting_of(
-                    &self.s.nsfw_device,
-                    &self.s.nsfw_gpu_adapter,
-                    &self.s.nsfw_precision,
+            setting: lite_tagged(
+                amd_tagged(
+                    NsfwCacheKey::setting_of(
+                        &self.s.nsfw_device,
+                        &self.s.nsfw_gpu_adapter,
+                        &self.s.nsfw_precision,
+                    ),
+                    self.s.amd_experimental,
                 ),
-                self.s.amd_experimental,
+                self.s.lite_edition,
             ),
         })
     }
@@ -3428,7 +3431,7 @@ impl RealState {
                 (!npu_only || d.kind == DeviceKind::Npu)
                     && (plan.igpu_allowed || d.kind != DeviceKind::Gpu)
             });
-            if tag == "ocr" && self.s.lite_edition {
+            if matches!(tag, "ocr" | "nsfw") && self.s.lite_edition {
                 NsfwDevicePlan::cpu_first(&mut order);
             }
         }
@@ -5042,6 +5045,14 @@ fn preload_step(state: &Mutex<RealState>, loaded: &Condvar, step: PreloadStep) {
     };
     crate::memory::log_step(mem_step);
     loaded.notify_all();
+}
+
+fn lite_tagged(setting: String, lite: bool) -> String {
+    if lite {
+        format!("{setting}|lite")
+    } else {
+        setting
+    }
 }
 
 fn amd_tagged(setting: String, amd: bool) -> String {
