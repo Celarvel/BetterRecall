@@ -305,6 +305,17 @@ fn check_install_skips_without_trust_root() {
 }
 
 #[test]
+fn enforce_without_trust_root_does_not_walk_the_folder() {
+    assert!(br_integrity::embedded_trust_root().is_none());
+    let tmp = TempDir::new("enforce-skip");
+    let dump = tmp.path.join("worker").join("kernel.errors.txt");
+    fs::create_dir_all(dump.parent().unwrap()).unwrap();
+    fs::write(&dump, b"dump").unwrap();
+    br_integrity::enforce_or_exit(&tmp.path, br_integrity::ProgramKind::Headless);
+    assert!(dump.exists());
+}
+
+#[test]
 fn update_manifest_sign_verify_and_tamper_detection() {
     let tmp = TempDir::new("update");
     let installer_path = tmp.path.join("BetterRecall-Setup-0.3.1.exe");

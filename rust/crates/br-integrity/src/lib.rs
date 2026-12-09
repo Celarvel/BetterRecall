@@ -853,6 +853,9 @@ pub fn enforce_outcome_in(
 }
 
 pub fn enforce_or_exit(root: &Path, kind: ProgramKind) {
+    let Some(v1) = embedded_trust_root() else {
+        return;
+    };
     let home = DataPaths::home();
     let removed = remove_known_driver_dumps(root);
     if !removed.is_empty() {
@@ -860,7 +863,7 @@ pub fn enforce_or_exit(root: &Path, kind: ProgramKind) {
             append_driver_dump_removed_log(&home, root, path);
         }
     }
-    let outcome = check_install(root);
+    let outcome = check_install_in(root, &home, Some(&v1), SystemTime::now());
     let (action, err) = enforce_outcome_in(&home, root, kind, outcome);
     if let (EnforceAction::Exit(code), Some(err)) = (action, err) {
         let msg = failure_message(&err);
