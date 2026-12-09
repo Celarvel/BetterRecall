@@ -16,7 +16,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{DataPaths, InstallLayout};
-use br_integrity::{CheckOutcome, INTEGRITY_EXIT_CODE, ProgramKind, check_install, log_failure_in};
+use br_integrity::{
+    CheckOutcome, EnforceAction, INTEGRITY_EXIT_CODE, ProgramKind, check_install, enforce_outcome_in,
+};
 use serde_json::Value;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows::Win32::System::Registry::{
@@ -220,14 +222,16 @@ fn verify_install_outcome(
     home: &Path,
     outcome: CheckOutcome,
 ) -> Result<(), StartError> {
-    if let CheckOutcome::Failed(err) = outcome {
-        log_failure_in(home, install_dir, ProgramKind::Headless, &err);
-        return Err(StartError::Integrity(format!(
+    match enforce_outcome_in(home, install_dir, ProgramKind::Headless, outcome) {
+        (EnforceAction::Exit(_), Some(err)) => Err(StartError::Integrity(format!(
             "BetterRecall's files were changed or are damaged ({}). Reinstall BetterRecall.",
             err.offending_path()
-        )));
+        ))),
+        (EnforceAction::Exit(_), None) => Err(StartError::Integrity(
+            "BetterRecall's files were changed or are damaged. Reinstall BetterRecall.".to_string(),
+        )),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 pub fn start_real_server(install_dir: &Path, args: &[String]) -> Result<ChildHandles, StartError> {
@@ -764,6 +768,34 @@ mod tests {
         let text = std::fs::read_to_string(&log_path).expect("integrity.log written");
         assert!(text.contains("[headless]"));
         assert!(text.contains("BetterRecall.Agent.exe"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_install_outcome_allows_a_changed_file_in_developer_mode() {
+        let tmp = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = tmp.join(format!(
+            "br-mcp-f5-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let settings = DataPaths::settings_file(&dir);
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, r#"{"developer":{"mode":true}}"#).unwrap();
+        let install = PathBuf::from(r"C:\fake\install");
+        let changed = || CheckOutcome::Failed(IntegrityError::Changed("BetterRecall.Agent.exe".to_string()));
+        br_contracts::developer::with_machine_flag_override(true, || {
+            verify_install_outcome(&install, &dir, changed()).expect("developer mode allows a changed file");
+        });
+        br_contracts::developer::with_machine_flag_override(false, || {
+            assert!(matches!(
+                verify_install_outcome(&install, &dir, changed()),
+                Err(StartError::Integrity(_))
+            ));
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
