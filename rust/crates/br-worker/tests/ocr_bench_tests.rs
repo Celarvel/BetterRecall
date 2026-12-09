@@ -68,11 +68,45 @@ fn input<'a>(
     headroom: &'a dyn Fn() -> bool,
 ) -> OcrBenchInput<'a> {
     OcrBenchInput {
-        img,
+        samples: std::slice::from_ref(img),
         expected: Some("Hello world"),
         private_mb: private,
         headroom_ok: headroom,
+        best_ms: Box::leak(Box::new(Cell::new(None))),
     }
+}
+
+#[test]
+fn warm_up_over_ten_times_the_best_skips_the_runs() {
+    let private = || 0i64;
+    let yes = || true;
+    let image = img();
+    let best = Cell::new(Some(0.1));
+    let inp = OcrBenchInput {
+        samples: std::slice::from_ref(&image),
+        expected: Some("Hello world"),
+        private_mb: &private,
+        headroom_ok: &yes,
+        best_ms: &best,
+    };
+    let mut slow = Fake::new("cpu");
+    let r = measure("br", true, &mut slow, &inp).unwrap();
+    assert_eq!(1, slow.reads, "warm-up only");
+    assert!(r.ok && r.error.as_deref() == Some(br_worker::models::ocr::bench::OCR_TOO_SLOW));
+    let unset = Cell::new(None);
+    let fresh = OcrBenchInput { best_ms: &unset, ..inp };
+    let mut first = Fake::new("cpu");
+    let r = measure("br", true, &mut first, &fresh).unwrap();
+    assert_eq!(4, first.reads);
+    assert_eq!(Some(r.ms), unset.get().map(|v| (v * 10.0).round() / 10.0));
+}
+
+#[test]
+fn bench_samples_add_small_text_and_jpeg() {
+    let s = br_worker::models::ocr::bench::ocr_bench_samples().expect("samples");
+    assert_eq!(3, s.len());
+    assert!(s.iter().all(|i| (i.width, i.height) == (1280, 720)));
+    assert_ne!(s[0].rgb, s[2].rgb, "the JPEG sample differs from the clean one");
 }
 
 #[test]
@@ -143,7 +177,7 @@ fn candidates_cover_both_families_on_every_device() {
         all.iter().any(|c| c.device == d && c.model == m && c.precision == p)
     };
     assert!(has("cpu", OcrModel::Lite, OcrPrecision::Int8));
-    assert!(has("cpu", OcrModel::Medium, OcrPrecision::Fp32));
+    assert!(has("cpu", OcrModel::Medium, OcrPrecision::Fp32), "Full fp32 on the CPU is measured too");
     assert!(!has("cpu", OcrModel::Medium, OcrPrecision::Fp16));
     assert!(has("igpu", OcrModel::Medium, OcrPrecision::Fp16));
     assert!(!has("npu", OcrModel::Lite, OcrPrecision::Int8));

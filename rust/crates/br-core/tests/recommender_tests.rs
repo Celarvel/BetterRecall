@@ -1149,6 +1149,23 @@ fn ocr_recommendation_table() {
 }
 
 #[test]
+fn ocr_pick_full_fp32_cpu_only_when_measured_fast() {
+    use br_contracts::ocr_models::bench_pick;
+    let fast_full = vec![
+        ocr_row("br", "lite", "int8", "cpu", 900.0, true, true),
+        ocr_row("br", "medium", "fp32", "cpu", 400.0, true, true),
+        ocr_row("br", "medium", "fp16", "igpu", 1_800.0, true, true),
+    ];
+    assert_eq!(Some(1), bench_pick(&fast_full, 1_333.0), "Full fp32 on the CPU is fastest here: picked");
+    let slow_full = vec![
+        ocr_row("br", "lite", "int8", "cpu", 300.0, true, true),
+        ocr_row("br", "medium", "fp32", "cpu", 9_000.0, true, true),
+        ocr_row("br", "medium", "int8", "cpu", 2_000.0, true, true),
+    ];
+    assert_eq!(Some(0), bench_pick(&slow_full, 1_333.0), "Full fp32 on the CPU is slowest here: not picked");
+}
+
+#[test]
 fn ocr_pick_prefers_accuracy_within_the_target() {
     use br_contracts::ocr_models::{bench_pick, mark_pick};
     let mut rows = vec![

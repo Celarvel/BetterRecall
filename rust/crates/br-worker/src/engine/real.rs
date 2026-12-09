@@ -2720,18 +2720,20 @@ impl RealState {
             }
         }
 
-        let rendered = ob::ocr_bench_image();
+        let rendered = ob::ocr_bench_samples();
         let expected = rendered.as_ref().map(|_| ob::expected_text());
-        let img = rendered.unwrap_or_else(RealEngine::bench_image);
+        let samples = rendered.unwrap_or_else(|| vec![RealEngine::bench_image()]);
+        let best = std::cell::Cell::new(None);
         let codes = self.ocr_language_codes();
         let covered = ob::languages_covered(&codes, WindowsOcr::supports);
         let mem = || crate::memory::process_memory_mb().1;
         let headroom = crate::memory::headroom_ok_now;
         let input = OcrBenchInput {
-            img: &img,
+            samples: &samples,
             expected: expected.as_deref(),
             private_mb: &mem,
             headroom_ok: &headroom,
+            best_ms: &best,
         };
         let had_win = self.win_ocr.is_some();
         let manifest = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR);

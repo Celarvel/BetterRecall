@@ -3,6 +3,7 @@
 
 //! OCR rows of the device benchmark: timing, memory delta and the text image they read.
 
+use std::cell::Cell;
 use std::time::Instant;
 
 use br_contracts::OcrBenchRow;
@@ -13,6 +14,11 @@ use crate::models::image_pipeline::RgbImage;
 
 pub const OCR_BENCH_RUNS: usize = 3;
 pub const OCR_SLOW_WARMUP_MS: f64 = 4_000.0;
+pub const OCR_TOO_SLOW_FACTOR: f64 = 10.0;
+pub const OCR_TOO_SLOW: &str = "too slow, runs skipped";
+pub const OCR_BENCH_FONT_PX: i32 = 18;
+pub const OCR_SMALL_FONT_PX: i32 = 12;
+pub const OCR_JPEG_QUALITY: u8 = 60;
 pub const OCR_BENCH_DEVICES: [&str; 4] = ["cpu", "igpu", "gpu", "npu"];
 
 pub enum OcrBenchLoad {
@@ -33,10 +39,11 @@ pub trait OcrBenchTarget {
 }
 
 pub struct OcrBenchInput<'a> {
-    pub img: &'a RgbImage,
+    pub samples: &'a [RgbImage],
     pub expected: Option<&'a str>,
     pub private_mb: &'a dyn Fn() -> i64,
     pub headroom_ok: &'a dyn Fn() -> bool,
+    pub best_ms: &'a Cell<Option<f64>>,
 }
 
 pub fn languages_covered(codes: &[String], supports: impl Fn(&str) -> bool) -> bool {
@@ -58,8 +65,9 @@ pub fn measure(
     target: &mut dyn OcrBenchTarget,
     input: &OcrBenchInput<'_>,
 ) -> Option<OcrBenchRow> {
-    let img = input.img;
     let private_mb = input.private_mb;
+    let (first, rest) = input.samples.split_first()?;
+    let per_sample = |ms: f64| ms / input.samples.len() as f64;
     let failed = |id: OcrBenchId, e: String| OcrBenchRow {
         engine: engine.to_string(),
         model: id.model,
@@ -85,39 +93,56 @@ pub fn measure(
         return Some(failed(id, "not enough free memory".to_string()));
     }
     let warm = Instant::now();
-    let text = match target.read(img) {
+    let text = match target.read(first) {
         Ok(t) => t,
         Err(e) => return Some(failed(id, e)),
     };
+    let first_ms = warm.elapsed().as_secs_f64() * 1000.0;
     if let Some(want) = input.expected {
         let cer = char_error_rate(want, &text);
         if cer > MAX_CHAR_ERROR {
             return Some(failed(id, format!("text check failed: {:.0} % character error", cer * 100.0)));
         }
     }
-    let warm_ms = warm.elapsed().as_secs_f64() * 1000.0;
+    let rest_start = Instant::now();
+    for img in rest {
+        if let Err(e) = target.read(img) {
+            return Some(failed(id, e));
+        }
+    }
+    let warm_ms = per_sample(first_ms + rest_start.elapsed().as_secs_f64() * 1000.0);
+    let row = |ms: f64, error: Option<String>| OcrBenchRow {
+        engine: engine.to_string(),
+        model: id.model.clone(),
+        precision: id.precision.clone(),
+        device: id.device.clone(),
+        ms: round1(ms),
+        mem_mb,
+        ok: true,
+        error,
+        languages_covered,
+        meets_target: false,
+        picked: false,
+    };
+    if input.best_ms.get().is_some_and(|best| warm_ms > best * OCR_TOO_SLOW_FACTOR) {
+        return Some(row(warm_ms, Some(OCR_TOO_SLOW.to_string())));
+    }
     let runs = if warm_ms > OCR_SLOW_WARMUP_MS { 1 } else { OCR_BENCH_RUNS };
     let mut times = Vec::with_capacity(runs);
     for _ in 0..runs {
         let t = Instant::now();
-        if let Err(e) = target.read(img) {
-            return Some(failed(id, e));
+        for img in input.samples {
+            if let Err(e) = target.read(img) {
+                return Some(failed(id, e));
+            }
         }
-        times.push(t.elapsed().as_secs_f64() * 1000.0);
+        times.push(per_sample(t.elapsed().as_secs_f64() * 1000.0));
     }
-    Some(OcrBenchRow {
-        engine: engine.to_string(),
-        model: id.model,
-        precision: id.precision,
-        device: id.device,
-        ms: round1(median(times)),
-        mem_mb,
-        ok: true,
-        error: None,
-        languages_covered,
-        meets_target: false,
-        picked: false,
-    })
+    let ms = median(times);
+    if input.best_ms.get().is_none_or(|best| ms < best) {
+        input.best_ms.set(Some(ms));
+    }
+    Some(row(ms, None))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,7 +200,36 @@ const BENCH_LINES: [&str; 12] = [
     "Total due: 2,450.00 USD   Payment terms: 30 days   Account 7781",
 ];
 
+pub fn ocr_bench_samples() -> Option<Vec<RgbImage>> {
+    let main = ocr_bench_image_px(OCR_BENCH_FONT_PX)?;
+    let mut out = vec![main];
+    out.extend(ocr_bench_image_px(OCR_SMALL_FONT_PX));
+    out.extend(jpeg_roundtrip(&out[0], OCR_JPEG_QUALITY));
+    Some(out)
+}
+
+pub fn jpeg_roundtrip(img: &RgbImage, quality: u8) -> Option<RgbImage> {
+    let w = u32::try_from(img.width).ok()?;
+    let h = u32::try_from(img.height).ok()?;
+    let mut buf = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality)
+        .encode(&img.rgb, w, h, image::ExtendedColorType::Rgb8)
+        .ok()?;
+    let decoded = image::load_from_memory_with_format(&buf, image::ImageFormat::Jpeg)
+        .ok()?
+        .to_rgb8();
+    Some(RgbImage {
+        width: img.width,
+        height: img.height,
+        rgb: decoded.into_raw(),
+    })
+}
+
 pub fn ocr_bench_image() -> Option<RgbImage> {
+    ocr_bench_image_px(OCR_BENCH_FONT_PX)
+}
+
+pub fn ocr_bench_image_px(font_px: i32) -> Option<RgbImage> {
     use windows::Win32::Foundation::COLORREF;
     use windows::Win32::Graphics::Gdi::{
         ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS,
@@ -242,7 +296,7 @@ pub fn ocr_bench_image() -> Option<RgbImage> {
         };
         let old_bmp = SelectObject(hdc, HGDIOBJ(hbmp.0));
         let hfont = CreateFontW(
-            -18,
+            -font_px,
             0,
             0,
             0,
