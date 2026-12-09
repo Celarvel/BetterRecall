@@ -697,6 +697,14 @@ impl AgentHost {
                     me.fetch_missing_ocr_scripts();
                 });
         }
+        // 0.4.6 X1g: missing nsfw-filter / embeddinggemma-2 head downloads immediately so
+        // upgraded PCs have explicit-image protection without waiting.
+        {
+            let me = Arc::clone(self);
+            let _ = std::thread::Builder::new()
+                .name("nsfw-models".into())
+                .spawn(move || me.run_nsfw_model_fetch());
+        }
         if s.security.memory_isolation {
             MemoryIsolation::apply_early(&self.opt.install_dir);
         }
@@ -3695,6 +3703,92 @@ impl AgentHost {
     /// worker did not load (`cache\models-used.json`) go. Each is written to `selection.json`
     /// so no download brings it back unasked; when the worker later wants one, the Models page
     /// offers it. Then [`Self::tidy_models`] deletes.
+    /// 0.4.6 X1g: downloads `nsfw-filter` (when `privacy.nsfwFilter` is on and incomplete) and
+    /// any missing `manifest.json` / `nsfw_head.*.onnx` updates for `embeddinggemma-2`.
+    /// Returns `true` when nothing is needed or all required downloads succeeded.
+    pub fn fetch_nsfw_models(&self) -> bool {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return true;
+        };
+        let live = self.core.settings().current();
+        let eff = br_contracts::edition::effective_settings(&live, br_core::win32::windows_build());
+        if !eff.privacy.nsfw_filter {
+            return true;
+        }
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live);
+        let states: std::collections::HashMap<String, br_fetch::ComponentState> =
+            br_fetch::installed_state(&models_dir, &catalog)
+                .into_iter()
+                .collect();
+        let mut targets: Vec<&'static str> = Vec::new();
+        if catalog.component(br_contracts::nsfw::FILTER_COMPONENT).is_some()
+            && states.get(br_contracts::nsfw::FILTER_COMPONENT)
+                != Some(&br_fetch::ComponentState::Complete)
+        {
+            targets.push(br_contracts::nsfw::FILTER_COMPONENT);
+        }
+        if states.get("embeddinggemma-2") == Some(&br_fetch::ComponentState::Partial)
+            && let Some(comp) = catalog.component("embeddinggemma-2")
+        {
+            let sel = br_fetch::Selection::load(&models_dir);
+            let comp_dir = models_dir.join("embeddinggemma-2");
+            let wanted: Vec<&str> = comp
+                .files
+                .iter()
+                .map(|f| f.path.as_str())
+                .filter(|p| sel.wants_file("embeddinggemma-2", p))
+                .filter(|p| !comp_dir.join(p).is_file())
+                .collect();
+            let only_head_or_manifest = !wanted.is_empty()
+                && wanted
+                    .iter()
+                    .all(|p| *p == "manifest.json" || p.starts_with("nsfw_head."));
+            if only_head_or_manifest {
+                targets.push("embeddinggemma-2");
+            }
+        }
+        if targets.is_empty() {
+            return true;
+        }
+        AgentLog::info(&format!(
+            "models: fetching explicit-image filter models: {}",
+            targets.join(", ")
+        ));
+        let mut all_ok = true;
+        for id in targets {
+            match self.models_download(id, &mut |_| {}, &self.cts.token()) {
+                Ok(()) => AgentLog::info(&format!("models: {id} fetched")),
+                Err(e) => {
+                    AgentLog::warn(&format!("models: {id} not fetched: {e}"));
+                    all_ok = false;
+                }
+            }
+        }
+        all_ok
+    }
+
+    fn run_nsfw_model_fetch(&self) {
+        let ct = self.cts.token();
+        if ct.is_cancelled() || self.fetch_nsfw_models() {
+            return;
+        }
+        for mins in [1u64, 5, 15] {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(mins * 60);
+            while std::time::Instant::now() < deadline {
+                if ct.is_cancelled() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            if !self.core.settings().current().capture.enabled {
+                return;
+            }
+            if self.fetch_nsfw_models() {
+                return;
+            }
+        }
+    }
+
     /// 0.4.5 (D1): with OCR installed, downloads the recognisers missing from its folder
     /// (verified files are skipped). Quiet: no UI stream, a log line either way.
     pub fn fetch_missing_ocr_scripts(&self) {
@@ -4124,26 +4218,39 @@ impl AgentHost {
             {
                 sel.exclude(br_fetch::selection::SIGLIP, None);
             }
-            // 0.4.5 (user decision D1): every OCR recogniser stays installed; only the NSFW
-            // precision this PC does not load is pruned.
-            for id in ["nsfw-classifier"] {
-                let (Some(files), Some(comp)) = (used.components.get(id), catalog.component(id))
-                else {
-                    continue;
-                };
-                if files.is_empty() {
-                    continue;
-                }
-                let drop: Vec<String> = comp
-                    .files
-                    .iter()
-                    .map(|f| f.path.clone())
-                    .filter(|p| {
-                        (p.ends_with(".onnx") || p.ends_with(".txt")) && !files.contains(p)
-                    })
-                    .collect();
-                if !drop.is_empty() {
-                    sel.exclude(id, Some(&drop));
+            // 0.4.5 (user decision D1) / 0.4.6 X1g: every OCR recogniser stays installed; only the
+            // unused `nsfw-filter` CNN precision (`model.*.onnx`) is pruned once fetched.
+            let nsfw_want = cur.privacy.nsfw_precision.trim();
+            let nsfw_pending = br_contracts::nsfw::filter_file(nsfw_want).is_some_and(|f| {
+                !models_dir
+                    .join(br_contracts::nsfw::FILTER_COMPONENT)
+                    .join(f)
+                    .is_file()
+            });
+            if !nsfw_pending {
+                for id in [br_contracts::nsfw::FILTER_COMPONENT] {
+                    let (Some(files), Some(comp)) = (used.components.get(id), catalog.component(id))
+                    else {
+                        continue;
+                    };
+                    if files.is_empty() {
+                        continue;
+                    }
+                    let drop: Vec<String> = comp
+                        .files
+                        .iter()
+                        .map(|f| f.path.clone())
+                        .filter(|p| {
+                            let fname = std::path::Path::new(p)
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or(p.as_str());
+                            fname.starts_with("model.") && p.ends_with(".onnx") && !files.contains(p)
+                        })
+                        .collect();
+                    if !drop.is_empty() {
+                        sel.exclude(id, Some(&drop));
+                    }
                 }
             }
         });

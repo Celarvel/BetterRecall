@@ -1552,6 +1552,29 @@ fn remove_old_models_keeps_an_old_model_until_its_new_manifest_is_in() {
     assert_eq!(removed, vec!["embeddinggemma-2/text.bin", "embeddinggemma-2/text.xml"]);
 }
 
+#[test]
+fn remove_old_models_deletes_retired_nsfw_folders() {
+    let dir = TempDir::new("retired-nsfw");
+    let models = dir.path().join("models");
+    for old in ["nsfw-classifier", "nsfw-detector"] {
+        let d = models.join(old);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("manifest.json"), b"{}").unwrap();
+        fs::write(d.join("weights.onnx"), b"w").unwrap();
+    }
+    let keep = models.join("nsfw-filter");
+    fs::create_dir_all(&keep).unwrap();
+    fs::write(keep.join("manifest.json"), b"{}").unwrap();
+
+    let catalog = Catalog::embedded().unwrap();
+    let removed = remove_old_models(&models, &catalog, false).unwrap();
+    assert!(removed.contains(&"nsfw-classifier".to_string()), "{removed:?}");
+    assert!(removed.contains(&"nsfw-detector".to_string()), "{removed:?}");
+    assert!(!models.join("nsfw-classifier").exists());
+    assert!(!models.join("nsfw-detector").exists());
+    assert!(models.join("nsfw-filter").is_dir());
+}
+
 // 0.4.3: every graph of the two-backend models carries its backend; other models are untagged.
 // 0.4.5 part3: BetterRecall Embedding 1.0 is ONNX only and read by both backends, so its graphs are
 // untagged (tagged "onnx", an Intel PC would never download them).

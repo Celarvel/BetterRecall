@@ -285,7 +285,7 @@ fn rejected_jobs_settle_and_missing_models_wait_with_the_image_intact() {
     store.add_screen(new_screen_capture(vec![1, 2, 3]));
     let launcher = FakeWorker::new();
     let err_msg = Arc::new(Mutex::new(Some(
-        "Model not installed: nsfw-detector.".to_string(),
+        "Model not installed: nsfw-filter.".to_string(),
     )));
     let sent = Arc::new(Mutex::new(None::<Vec<u8>>));
     let em = err_msg.clone();

@@ -10,12 +10,11 @@ use br_conformance::agent::UiReply;
 use br_conformance::agent_harness;
 use br_contracts::{ModelsList, UpdateStatus, VersionReply};
 
-/// The C# suite's eight ids plus `embeddinggemma-2-lite`, the BetterRecall Lite text embedder
-/// (plan 0.4.2 item 9; br-agent `host/models.rs`).
-const EXPECTED_CATALOG_IDS: [&str; 9] = [
+/// Catalog component ids exposed to the UI (`br-agent` `host/models.rs`, updated for 0.4.6
+/// `nsfw-filter` replacing `nsfw-classifier` and `nsfw-detector`).
+const EXPECTED_CATALOG_IDS: [&str; 8] = [
     "embeddinggemma-2",
-    "nsfw-classifier",
-    "nsfw-detector",
+    "nsfw-filter",
     "ocr",
     "ner",
     "siglip2-base",
