@@ -123,4 +123,4 @@ Build a full layout into `artifacts\dev\` with `python Scripts/dev_build.py` (ad
 
 ## Licence
 
-BetterRecall is published by its contributors under AGPL-3.0-only ([`LICENSING.md`](LICENSING.md)). The models keep their own licences.
+BetterRecall is published by Celarvel under AGPL-3.0-only ([`LICENSING.md`](LICENSING.md)). The models keep their own licences.

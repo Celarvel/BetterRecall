@@ -1,6 +1,6 @@
 # Licensing
 
-BetterRecall is published by its contributors and licensed under the GNU Affero General Public License, version 3 only (AGPL-3.0-only). The full text is in `LICENSE` and `LICENSES/AGPL-3.0.txt`. Every source file starts with an `SPDX-License-Identifier: AGPL-3.0-only` line.
+BetterRecall is published by Celarvel and licensed under the GNU Affero General Public License, version 3 only (AGPL-3.0-only). The full text is in `LICENSE` and `LICENSES/AGPL-3.0.txt`. Every source file starts with an `SPDX-License-Identifier: AGPL-3.0-only` line.
 
 This covers all of the code: the agent, worker, core, CLI, MCP server, installer, the user interface, the shared contracts, the tests and the scripts. If you change BetterRecall and let people use it over a network, you must offer them your source.
 
