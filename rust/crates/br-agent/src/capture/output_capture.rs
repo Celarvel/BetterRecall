@@ -11,9 +11,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_MAP_READ,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_MAP_READ,
     D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Resource,
     ID3D11Texture2D,
 };
@@ -23,11 +23,14 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
     IDXGIOutput5, IDXGIOutputDuplication,
 };
+use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONULL, MonitorFromPoint};
 use windows::Win32::System::Memory::{VirtualLock, VirtualUnlock};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
 };
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+use windows::Graphics::SizeInt32;
 use windows::core::Interface;
 use zeroize::Zeroize;
 
@@ -40,6 +43,8 @@ use crate::capture::keyframe_pipeline::KeyframePipeline;
 use crate::capture::monitor_selection::MonitorSelection;
 use crate::capture::output_rotation::OutputRotation;
 use crate::capture::video_scaler::{VideoScaler, VideoScalerError, VideoScalerParams};
+use crate::capture::wgc_borderless::{Borderless, BorderlessGateOps, api_present};
+use crate::capture::wgc_capture::WgcCapture;
 use crate::native::{Rect, qpc, tick_count64};
 use crate::util::{AgentLog, HighResTimer, RetryBackoff};
 
@@ -293,6 +298,90 @@ struct SharedCapture {
     drop_map_failed: AtomicU64,
     drop_rotation_blocked: AtomicU64,
     drop_bench_orphan: AtomicU64,
+    /// 0.4.6 C3.B4: nonzero (`Borderless::as_blocked_u8`) when WGC is wanted but borderless is off.
+    wgc_blocked: AtomicU8,
+    /// 0.4.6 C3: true once WGC start failed with `WgcFailed` (not `BorderRequired`).
+    wgc_failed: AtomicBool,
+    /// 0.4.6 C3.B1-B4: shared screenshot-border consent gate (optional in standalone tests).
+    borderless: Option<Arc<dyn BorderlessGateOps>>,
+}
+
+/// 0.4.6 C3: active capture backend kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendKind {
+    Duplication,
+    Wgc,
+}
+
+/// 0.4.6 C3: consecutive `Unsupported` duplication tries before switching to WGC.
+pub const WGC_AFTER_UNSUPPORTED: i32 = 3;
+/// 0.4.6 C3: ms a live duplication may run with 0 frames before switching to WGC.
+pub const WGC_AFTER_NO_FIRST_FRAME_MS: i64 = 10_000;
+
+/// 0.4.6 C3 + C3.B4: inputs to [`next_backend`] and [`wgc_wanted`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwitchInput {
+    pub kind: BackendKind,
+    pub unsupported_streak: i32,
+    pub h1_exhausted: bool,
+    pub dup_up: bool,
+    pub up_ms: i64,
+    pub frames_since_up: u64,
+    pub wgc_supported: bool,
+    pub wgc_failed: bool,
+    pub borderless: Borderless,
+}
+
+/// Pure: true when DXGI conditions call for switching from Desktop Duplication to WGC.
+pub const fn wgc_wanted(i: &SwitchInput) -> bool {
+    matches!(i.kind, BackendKind::Duplication)
+        && i.wgc_supported
+        && !i.wgc_failed
+        && ((i.unsupported_streak >= WGC_AFTER_UNSUPPORTED && i.h1_exhausted)
+            || (i.dup_up && i.frames_since_up == 0 && i.up_ms >= WGC_AFTER_NO_FIRST_FRAME_MS))
+}
+
+/// Pure (C3 + C3.B4 + C3.B6): switches to `Wgc` only when wanted and `borderless == Allowed`.
+pub const fn next_backend(i: &SwitchInput) -> BackendKind {
+    if wgc_wanted(i) && matches!(i.borderless, Borderless::Allowed) {
+        BackendKind::Wgc
+    } else {
+        i.kind
+    }
+}
+
+/// Pure (C3.B4): while capturing via WGC, stop immediately if borderless consent is revoked.
+pub const fn wgc_must_stop(kind: BackendKind, borderless: Borderless) -> bool {
+    matches!(kind, BackendKind::Wgc) && !matches!(borderless, Borderless::Allowed)
+}
+
+/// 0.4.6 C3.B4: evaluates `gate` (watching + requesting access only the first time WGC is wanted),
+/// returning `(next_kind, wgc_blocked_u8)`.
+pub fn apply_switch_decision(
+    input: &mut SwitchInput,
+    gate: Option<&dyn BorderlessGateOps>,
+    requested: &mut bool,
+) -> (BackendKind, u8) {
+    if !wgc_wanted(input) {
+        return (input.kind, 0);
+    }
+    let Some(g) = gate else {
+        return (input.kind, 0);
+    };
+    if !*requested {
+        *requested = true;
+        g.ensure_watching();
+        g.evaluate();
+    }
+    let b = g.state();
+    input.borderless = b;
+    let next = next_backend(input);
+    let blocked = if matches!(next, BackendKind::Wgc) {
+        0
+    } else {
+        b.as_blocked_u8()
+    };
+    (next, blocked)
 }
 
 /// 0.4.6 C1: why an output's capture is down.
@@ -309,6 +398,7 @@ pub enum DownReason {
     Setup = 7,
     WgcFailed = 8,
     NoOutputs = 9,
+    BorderRequired = 10,
 }
 
 impl DownReason {
@@ -356,6 +446,7 @@ impl DownReason {
             Self::Setup => "frame setup failed",
             Self::WgcFailed => "Windows.Graphics.Capture failed",
             Self::NoOutputs => "no screens",
+            Self::BorderRequired => "border required",
         }
     }
 }
@@ -423,7 +514,25 @@ impl OutputCapture {
         on_grab: GrabCallback,
         adapter_memo: Arc<Mutex<HashMap<String, i64>>>,
     ) -> Self {
-        Self::with_test_loop(info, devices, on_grab, None, adapter_memo)
+        Self::with_test_loop(info, devices, on_grab, None, adapter_memo, None)
+    }
+
+    /// 0.4.6 C3.B1-B4: creates an output with both adapter memo and shared borderless gate.
+    pub fn with_adapter_memo_and_borderless(
+        info: OutputInfo,
+        devices: Arc<GpuDeviceCache>,
+        on_grab: GrabCallback,
+        adapter_memo: Arc<Mutex<HashMap<String, i64>>>,
+        borderless: Arc<BorderlessGate>,
+    ) -> Self {
+        Self::with_test_loop(
+            info,
+            devices,
+            on_grab,
+            None,
+            adapter_memo,
+            Some(borderless as Arc<dyn BorderlessGateOps>),
+        )
     }
 
     /// 0.4.6 C5 test seam: runs `loop_fn` instead of the DXGI capture worker.
@@ -439,6 +548,7 @@ impl OutputCapture {
             on_grab,
             Some(loop_fn),
             Arc::new(Mutex::new(HashMap::new())),
+            None,
         )
     }
 
@@ -448,6 +558,7 @@ impl OutputCapture {
         on_grab: GrabCallback,
         test_loop: Option<TestLoopFn>,
         adapter_memo: Arc<Mutex<HashMap<String, i64>>>,
+        borderless: Option<Arc<dyn BorderlessGateOps>>,
     ) -> Self {
         Self {
             shared: Arc::new(SharedCapture {
@@ -492,6 +603,9 @@ impl OutputCapture {
                 drop_map_failed: AtomicU64::new(0),
                 drop_rotation_blocked: AtomicU64::new(0),
                 drop_bench_orphan: AtomicU64::new(0),
+                wgc_blocked: AtomicU8::new(0),
+                wgc_failed: AtomicBool::new(false),
+                borderless,
                 info,
             }),
             thread: Mutex::new(None),
@@ -906,6 +1020,40 @@ impl OutputCapture {
         self.shared.display_luid.load(Ordering::Acquire)
     }
 
+    /// 0.4.6 C3: active capture backend kind.
+    pub fn backend_kind(&self) -> BackendKind {
+        match self.shared.backend.load(Ordering::Acquire) {
+            2 => BackendKind::Wgc,
+            _ => BackendKind::Duplication,
+        }
+    }
+
+    /// 0.4.6 C3.B4: nonzero while WGC is wanted but borderless capture is off/blocked.
+    pub fn wgc_blocked_raw(&self) -> u8 {
+        self.shared.wgc_blocked.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C3.B4: typed blocking reason when [`Self::wgc_blocked_raw`] is nonzero.
+    pub fn wgc_blocked(&self) -> Option<Borderless> {
+        Borderless::from_blocked_u8(self.shared.wgc_blocked.load(Ordering::Acquire))
+    }
+
+    /// 0.4.6 C3: true when WGC failed with an unexpected error (not border refusal).
+    pub fn wgc_failed(&self) -> bool {
+        self.shared.wgc_failed.load(Ordering::Acquire)
+    }
+
+    /// Test helper (0.4.6 C3.B5): sets backend (`true` = WGC, `false` = Duplication) and `wgc_blocked`.
+    pub fn set_wgc_state_for_test(&self, active_wgc: bool, blocked: Option<Borderless>) {
+        self.shared
+            .backend
+            .store(if active_wgc { 2 } else { 1 }, Ordering::Release);
+        self.shared.wgc_blocked.store(
+            blocked.map_or(0, Borderless::as_blocked_u8),
+            Ordering::Release,
+        );
+    }
+
     /// Test helper: sets the down state as a failed try would (no thread needed).
     pub fn set_down_for_test(&self, reason: DownReason, hr: i32, display_luid: i64) {
         self.shared
@@ -974,11 +1122,17 @@ struct PendingGrab {
     stamp: i64,
 }
 
+enum Backend {
+    Duplication(IDXGIOutputDuplication),
+    Wgc(WgcCapture),
+}
+
 struct CaptureWorker {
     shared: Arc<SharedCapture>,
     timer: HighResTimer,
     dev: Option<Arc<GpuDevice>>,
-    dup: Option<IDXGIOutputDuplication>,
+    backend: Option<Backend>,
+    kind: BackendKind,
     latest: Option<ID3D11Texture2D>,
     src_w: i32,
     src_h: i32,
@@ -1022,6 +1176,12 @@ struct CaptureWorker {
     candidates: Option<Vec<(AdapterCandidate, Option<IDXGIOutput>)>>,
     /// 0.4.6 C2 (H1): true once H1 tried every candidate adapter and all failed.
     h1_exhausted: bool,
+    /// 0.4.6 C3: consecutive `Unsupported` duplication tries.
+    unsupported_streak: i32,
+    /// 0.4.6 C3: true once WGC start failed with an error other than border refusal.
+    wgc_failed: bool,
+    /// 0.4.6 C3.B4: true once the worker has started watching & requested borderless access.
+    borderless_requested: bool,
 }
 
 impl CaptureWorker {
@@ -1030,7 +1190,8 @@ impl CaptureWorker {
             shared,
             timer: HighResTimer::new(),
             dev: None,
-            dup: None,
+            backend: None,
+            kind: BackendKind::Duplication,
             latest: None,
             src_w: 0,
             src_h: 0,
@@ -1067,6 +1228,9 @@ impl CaptureWorker {
             gone_streak: 0,
             candidates: None,
             h1_exhausted: false,
+            unsupported_streak: 0,
+            wgc_failed: false,
+            borderless_requested: false,
         }
     }
 
@@ -1091,6 +1255,11 @@ impl CaptureWorker {
         }
         self.shared.last_reason.store(f.reason as u8, Ordering::Release);
         self.shared.last_hr.store(f.hr, Ordering::Release);
+        if f.reason == DownReason::Unsupported {
+            self.unsupported_streak += 1;
+        } else {
+            self.unsupported_streak = 0;
+        }
         if matches!(f.reason, DownReason::OutputGone | DownReason::AdapterGone) {
             self.gone_streak += 1;
             if OutputCapture::rescan_due(f.reason, self.gone_streak) {
@@ -1143,6 +1312,14 @@ impl CaptureWorker {
                 .map_or_else(|| "another adapter".to_string(), |a| a.name);
             let next = if !self.h1_exhausted {
                 "trying the other graphics adapters"
+            } else if !self.wgc_failed
+                && self
+                    .shared
+                    .borderless
+                    .as_ref()
+                    .is_some_and(|g| g.state() != Borderless::NoApi)
+            {
+                "switching to Windows screen capture if needed"
             } else {
                 "no other capture path"
             };
@@ -1168,13 +1345,77 @@ impl CaptureWorker {
             .unwrap_or_else(|e| e.into_inner()) = s.to_string();
     }
 
+    fn check_backend_switch(&mut self) {
+        if self.kind == BackendKind::Wgc {
+            if let Some(ref gate) = self.shared.borderless {
+                let b = gate.state();
+                if wgc_must_stop(self.kind, b) {
+                    self.shared
+                        .wgc_blocked
+                        .store(b.as_blocked_u8(), Ordering::Release);
+                    self.reset_backend("screenshot border no longer allowed");
+                    self.kind = BackendKind::Duplication;
+                    self.last_retry = 0;
+                }
+            }
+            return;
+        }
+        let dup_up = matches!(self.backend, Some(Backend::Duplication(_)));
+        let frames_since_up = if dup_up {
+            self.shared
+                .frame_count
+                .load(Ordering::Acquire)
+                .saturating_sub(self.frames_at_up)
+        } else {
+            0
+        };
+        let up_ms = if dup_up {
+            (tick_count64() - self.up_at).max(0)
+        } else {
+            0
+        };
+        let mut input = SwitchInput {
+            kind: self.kind,
+            unsupported_streak: self.unsupported_streak,
+            h1_exhausted: self.h1_exhausted,
+            dup_up,
+            up_ms,
+            frames_since_up,
+            wgc_supported: self.shared.borderless.is_some(),
+            wgc_failed: self.wgc_failed,
+            borderless: self
+                .shared
+                .borderless
+                .as_ref()
+                .map_or(Borderless::Unknown, |g| g.state()),
+        };
+        let wanted = wgc_wanted(&input);
+        let (next, blocked) = apply_switch_decision(
+            &mut input,
+            self.shared.borderless.as_deref(),
+            &mut self.borderless_requested,
+        );
+        if wanted {
+            self.shared.wgc_blocked.store(blocked, Ordering::Release);
+        }
+        if next == BackendKind::Wgc {
+            self.shared.wgc_blocked.store(0, Ordering::Release);
+            if dup_up {
+                self.reset_backend("switch to wgc");
+            }
+            self.kind = BackendKind::Wgc;
+            self.last_retry = 0;
+        }
+    }
+
     fn run(&mut self) {
         unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
         }
         let freq = qpc_frequency();
         while !self.shared.stop.load(Ordering::Acquire) {
-            if self.dup.is_none() && !self.try_create_duplication() {
+            self.check_backend_switch();
+            if self.backend.is_none() && !self.try_start_backend() {
                 thread::sleep(Duration::from_millis(500));
                 continue;
             }
@@ -1246,13 +1487,13 @@ impl CaptureWorker {
                 self.handle_error(&e);
             }
         }
-        self.reset_duplication("stop");
+        self.reset_backend("stop");
         self.dispose_frame_resources();
     }
 
     fn handle_error(&mut self, msg: &str) {
         AgentLog::warn(&format!("capture {}: {msg}", self.shared.info.index));
-        self.reset_duplication("error");
+        self.reset_backend("error");
         self.drop_device_if_removed();
         thread::sleep(Duration::from_millis(500));
     }
@@ -1355,7 +1596,7 @@ impl CaptureWorker {
         })
     }
 
-    fn try_create_duplication(&mut self) -> bool {
+    fn try_start_backend(&mut self) -> bool {
         let now = tick_count64();
         if self.shared.retry_now.swap(false, Ordering::AcqRel) {
             self.barren.succeeded();
@@ -1365,8 +1606,6 @@ impl CaptureWorker {
             return false;
         }
         self.last_retry = now;
-        // DXGI duplicates the desktop the thread is attached to: follow the input desktop, as the
-        // Desktop Duplication sample does before each DuplicateOutput.
         attach_input_desktop();
         let streak = self.shared.barren_streak.load(Ordering::Acquire);
         if OutputCapture::renew_device_due(streak)
@@ -1379,13 +1618,18 @@ impl CaptureWorker {
             self.drop_device();
             self.shared.devices.invalidate(d);
         }
-
         if let Some(ref held) = self.dev
             && !self.shared.devices.is_current(held)
         {
             self.drop_device();
         }
+        match self.kind {
+            BackendKind::Duplication => self.start_duplication(),
+            BackendKind::Wgc => self.start_wgc(),
+        }
+    }
 
+    fn start_duplication(&mut self) -> bool {
         let stable_id = MonitorSelection::stable_id(&self.shared.info);
         let memo_luid = self
             .shared
@@ -1498,7 +1742,8 @@ impl CaptureWorker {
                 }
                 self.candidates = None;
                 self.h1_exhausted = false;
-                self.dup = Some(dup);
+                self.unsupported_streak = 0;
+                self.backend = Some(Backend::Duplication(dup));
                 self.gone_streak = 0;
                 let was_down = self.shared.down_since.swap(0, Ordering::AcqRel);
                 self.shared.backend.store(1, Ordering::Release);
@@ -1545,6 +1790,114 @@ impl CaptureWorker {
                 self.set_state("unavailable");
                 self.shared.backend.store(0, Ordering::Release);
                 self.note_down(&e);
+                self.drop_device_if_removed();
+                false
+            }
+        }
+    }
+
+    fn resolve_hmonitor(&self) -> HMONITOR {
+        let cx = self.shared.info.left + self.shared.info.width / 2;
+        let cy = self.shared.info.top + self.shared.info.height / 2;
+        let hmon = unsafe { MonitorFromPoint(POINT { x: cx, y: cy }, MONITOR_DEFAULTTONULL) };
+        if !hmon.is_invalid() && !hmon.0.is_null() {
+            hmon
+        } else {
+            HMONITOR(self.shared.info.monitor as *mut c_void)
+        }
+    }
+
+    fn start_wgc(&mut self) -> bool {
+        let Some(gate) = self.shared.borderless.clone() else {
+            self.kind = BackendKind::Duplication;
+            self.wgc_failed = true;
+            self.shared.wgc_failed.store(true, Ordering::Release);
+            self.note_down(&CaptureFailure::new(
+                DownReason::BorderRequired,
+                "no borderless gate",
+            ));
+            return false;
+        };
+        let target_luid = match self.shared.effective_luid.load(Ordering::Acquire) {
+            0 => self.shared.info.adapter_luid,
+            v => v,
+        };
+        let dev = if let Some(ref held) = self.dev
+            && self.shared.devices.is_current(held)
+        {
+            held.clone()
+        } else {
+            match self.shared.devices.get(target_luid) {
+                Ok(d) => d,
+                Err(e) => {
+                    self.set_state("unavailable");
+                    self.shared.backend.store(0, Ordering::Release);
+                    self.note_down(&CaptureFailure::new(DownReason::Device, e));
+                    return false;
+                }
+            }
+        };
+        let hmon = self.resolve_hmonitor();
+        let started = WgcCapture::start(&dev, hmon, 0, gate.as_state()).and_then(|wgc| {
+            let (w, h) = (wgc.pool_size.Width, wgc.pool_size.Height);
+            self.setup_frames(&dev, w, h, w, h, 0)
+                .map_err(|e| CaptureFailure::new(DownReason::Setup, e))?;
+            Ok(wgc)
+        });
+        match started {
+            Ok(wgc) => {
+                let dirty_note = if wgc.dirty_supported { "dirty-rects" } else { "full-frame" };
+                self.dev = Some(dev.clone());
+                *self
+                    .shared
+                    .dev_shared
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(dev.clone());
+                self.shared.effective_luid.store(dev.luid, Ordering::Release);
+                self.backend = Some(Backend::Wgc(wgc));
+                self.gone_streak = 0;
+                self.unsupported_streak = 0;
+                self.wgc_failed = false;
+                self.shared.wgc_failed.store(false, Ordering::Release);
+                self.shared.wgc_blocked.store(0, Ordering::Release);
+                let was_down = self.shared.down_since.swap(0, Ordering::AcqRel);
+                self.shared.backend.store(2, Ordering::Release);
+                if was_down > 0 {
+                    AgentLog::info(&format!(
+                        "output {} up after {} s ({} failed tries, backend {})",
+                        self.shared.info.index,
+                        (tick_count64() - was_down).max(0) / 1000,
+                        self.shared.fail_count.load(Ordering::Acquire),
+                        OutputCapture::backend_label(2)
+                    ));
+                }
+                self.keyframe_gate.invalidate();
+                self.sample_gate.invalidate();
+                self.set_state("running");
+                self.up_at = tick_count64();
+                self.frames_at_up = self.shared.frame_count.load(Ordering::Acquire);
+                AgentLog::info(&format!(
+                    "wgc up on output {} ({}x{}, {dirty_note}, vendor 0x{:04X})",
+                    self.shared.info.index, self.src_w, self.src_h, self.shared.info.vendor_id
+                ));
+                true
+            }
+            Err(f) => {
+                self.set_state("unavailable");
+                self.shared.backend.store(0, Ordering::Release);
+                self.kind = BackendKind::Duplication;
+                if f.reason == DownReason::BorderRequired {
+                    let b = gate.evaluate();
+                    let blocked = match b.as_blocked_u8() {
+                        0 => Borderless::Unknown.as_blocked_u8(),
+                        v => v,
+                    };
+                    self.shared.wgc_blocked.store(blocked, Ordering::Release);
+                } else {
+                    self.wgc_failed = true;
+                    self.shared.wgc_failed.store(true, Ordering::Release);
+                }
+                self.note_down(&f);
                 self.drop_device_if_removed();
                 false
             }
@@ -1685,12 +2038,18 @@ impl CaptureWorker {
         }
     }
 
-    fn reset_duplication(&mut self, why: &str) {
-        if self.dup.take().is_none() {
+    fn reset_backend(&mut self, why: &str) {
+        let Some(prev) = self.backend.take() else {
             return;
-        }
+        };
+        let label = match prev {
+            Backend::Duplication(_) => "duplication",
+            Backend::Wgc(_) => "wgc",
+        };
+        drop(prev);
+        self.shared.backend.store(0, Ordering::Release);
         self.set_state(why);
-        if why == "stop" {
+        if why == "stop" || why == "switch to wgc" {
             return;
         }
         self.resets += 1;
@@ -1723,98 +2082,191 @@ impl CaptureWorker {
                 ")".to_string()
             };
             AgentLog::info(&format!(
-                "duplication on output {} lost: {why} after {lived} ms, {frames} frames ({} so far{suffix}",
+                "{label} on output {} lost: {why} after {lived} ms, {frames} frames ({} so far{suffix}",
                 self.shared.info.index, self.resets
             ));
         }
     }
 
-    fn acquire(&mut self, timeout_ms: u32) -> Result<(), String> {
-        let Some(dup) = self.dup.clone() else {
+    fn ingest(
+        &mut self,
+        tex: &ID3D11Texture2D,
+        extent: Option<(u32, u32)>,
+        dirty: (Rect, f64),
+    ) -> Result<(), String> {
+        self.shared.frame_count.fetch_add(1, Ordering::Relaxed);
+        if self.shared.barren_streak.swap(0, Ordering::AcqRel) != 0 {
+            self.barren.succeeded();
+        }
+        let Some(dev) = self.dev.clone() else {
             return Ok(());
         };
-        self.shared.acquire_count.fetch_add(1, Ordering::Relaxed);
-        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-        let mut resource = None;
-        let r = unsafe { dup.AcquireNextFrame(timeout_ms, &mut info, &mut resource) };
-        if let Err(e) = r {
-            if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
+        let _g = dev.gate.lock().unwrap_or_else(|e| e.into_inner());
+        if self.rotation_blocked {
+            return Ok(());
+        }
+        let Some(latest) = self.latest.clone() else {
+            return Ok(());
+        };
+        if let Some(ref mut rotator) = self.rotator {
+            let mut td = D3D11_TEXTURE2D_DESC::default();
+            unsafe { tex.GetDesc(&mut td) };
+            if td.Width != self.tex_w as u32 || td.Height != self.tex_h as u32 {
+                self.rotation_blocked = true;
+                clear_texture_black(&dev, &latest);
+                AgentLog::warn(&format!(
+                    "output {}: rotated frame is {}x{}, expected {}x{}; recorded black",
+                    self.shared.info.index, td.Width, td.Height, self.tex_w, self.tex_h
+                ));
                 return Ok(());
             }
-            if e.code() == DXGI_ERROR_ACCESS_LOST {
-                self.shared.access_lost.fetch_add(1, Ordering::Relaxed);
-                self.reset_duplication("access lost");
+            if let Some(ref raw) = self.raw {
+                let raw_res: ID3D11Resource = raw.cast().map_err(|e| e.to_string())?;
+                let tex_res: ID3D11Resource = tex.cast().map_err(|e| e.to_string())?;
+                unsafe { dev.context.CopyResource(&raw_res, &tex_res) };
+                rotator.run(raw, false)?;
+                let latest_res: ID3D11Resource = latest.cast().map_err(|e| e.to_string())?;
+                let out_res: ID3D11Resource =
+                    rotator.output.cast().map_err(|e| e.to_string())?;
+                unsafe { dev.context.CopyResource(&latest_res, &out_res) };
+            }
+        } else if let Some((w, h)) = extent {
+            if w == 0 || h == 0 {
                 return Ok(());
             }
-            return Err(format!("AcquireNextFrame: {e}"));
+            let latest_res: ID3D11Resource = latest.cast().map_err(|e| e.to_string())?;
+            let tex_res: ID3D11Resource = tex.cast().map_err(|e| e.to_string())?;
+            let bx = D3D11_BOX {
+                left: 0,
+                top: 0,
+                front: 0,
+                right: w,
+                bottom: h,
+                back: 1,
+            };
+            unsafe {
+                dev.context
+                    .CopySubresourceRegion(&latest_res, 0, 0, 0, 0, &tex_res, 0, Some(&bx));
+            }
+        } else {
+            let latest_res: ID3D11Resource = latest.cast().map_err(|e| e.to_string())?;
+            let tex_res: ID3D11Resource = tex.cast().map_err(|e| e.to_string())?;
+            unsafe { dev.context.CopyResource(&latest_res, &tex_res) };
         }
 
-        let process_res = (|| -> Result<(), String> {
-            if info.LastPresentTime == 0 || info.AccumulatedFrames == 0 {
-                return Ok(()); // pointer-only update
+        let (dirty_rect, dirty_pct) = dirty;
+        {
+            let mut fd = self
+                .shared
+                .feed_dirty
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *fd = DirtyMapper::union(*fd, dirty_rect);
+        }
+        self.keyframe_gate.frame(dirty_pct);
+        self.sample_gate.frame(dirty_pct);
+        Ok(())
+    }
+
+    fn acquire(&mut self, timeout_ms: u32) -> Result<(), String> {
+        let Some(backend) = self.backend.take() else {
+            return Ok(());
+        };
+        match backend {
+            Backend::Duplication(dup) => {
+                self.shared.acquire_count.fetch_add(1, Ordering::Relaxed);
+                let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+                let mut resource = None;
+                let r = unsafe { dup.AcquireNextFrame(timeout_ms, &mut info, &mut resource) };
+                if let Err(e) = r {
+                    if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
+                        self.backend = Some(Backend::Duplication(dup));
+                        return Ok(());
+                    }
+                    if e.code() == DXGI_ERROR_ACCESS_LOST {
+                        self.shared.access_lost.fetch_add(1, Ordering::Relaxed);
+                        self.backend = Some(Backend::Duplication(dup));
+                        self.reset_backend("access lost");
+                        return Ok(());
+                    }
+                    self.backend = Some(Backend::Duplication(dup));
+                    return Err(format!("AcquireNextFrame: {e}"));
+                }
+
+                let process_res = (|| -> Result<(), String> {
+                    if info.LastPresentTime == 0 || info.AccumulatedFrames == 0 {
+                        return Ok(());
+                    }
+                    let res =
+                        resource.ok_or_else(|| "AcquireNextFrame resource null".to_string())?;
+                    let tex: ID3D11Texture2D = res
+                        .cast()
+                        .map_err(|e| format!("AcquireNextFrame texture cast: {e}"))?;
+                    let dirty = self.process_changes(&dup, info.TotalMetadataBufferSize);
+                    self.ingest(&tex, None, dirty)
+                })();
+
+                let _ = unsafe { dup.ReleaseFrame() };
+                self.backend = Some(Backend::Duplication(dup));
+                process_res
             }
-            self.shared.frame_count.fetch_add(1, Ordering::Relaxed);
-            if self.shared.barren_streak.swap(0, Ordering::AcqRel) != 0 {
-                self.barren.succeeded();
-            }
-            let res = resource.ok_or_else(|| "AcquireNextFrame resource null".to_string())?;
-            let tex: ID3D11Texture2D = res
-                .cast()
-                .map_err(|e| format!("AcquireNextFrame texture cast: {e}"))?;
-            let Some(dev) = self.dev.clone() else {
-                return Ok(());
-            };
-            let _g = dev.gate.lock().unwrap_or_else(|e| e.into_inner());
-            if self.rotation_blocked {
-                return Ok(());
-            }
-            let Some(latest) = self.latest.clone() else {
-                return Ok(());
-            };
-            if let Some(ref mut rotator) = self.rotator {
-                let mut td = D3D11_TEXTURE2D_DESC::default();
-                unsafe { tex.GetDesc(&mut td) };
-                if td.Width != self.tex_w as u32 || td.Height != self.tex_h as u32 {
-                    self.rotation_blocked = true;
-                    clear_texture_black(&dev, &latest);
-                    AgentLog::warn(&format!(
-                        "output {}: rotated frame is {}x{}, expected {}x{}; recorded black",
-                        self.shared.info.index, td.Width, td.Height, self.tex_w, self.tex_h
+            Backend::Wgc(mut wgc) => {
+                self.shared.acquire_count.fetch_add(1, Ordering::Relaxed);
+                if wgc.is_closed() {
+                    self.backend = Some(Backend::Wgc(wgc));
+                    self.reset_backend("closed");
+                    self.note_down(&CaptureFailure::new(
+                        DownReason::OutputGone,
+                        "WGC capture item closed",
                     ));
                     return Ok(());
                 }
-                if let Some(ref raw) = self.raw {
-                    let raw_res: ID3D11Resource = raw.cast().map_err(|e| e.to_string())?;
-                    let tex_res: ID3D11Resource = tex.cast().map_err(|e| e.to_string())?;
-                    unsafe { dev.context.CopyResource(&raw_res, &tex_res) };
-                    rotator.run(raw, false)?;
-                    let latest_res: ID3D11Resource = latest.cast().map_err(|e| e.to_string())?;
-                    let out_res: ID3D11Resource =
-                        rotator.output.cast().map_err(|e| e.to_string())?;
-                    unsafe { dev.context.CopyResource(&latest_res, &out_res) };
+                match wgc.next_frame() {
+                    Ok(None) => {
+                        self.backend = Some(Backend::Wgc(wgc));
+                        Ok(())
+                    }
+                    Ok(Some(frame)) => {
+                        let content = frame.content;
+                        let pool_sz = (wgc.pool_size.Width, wgc.pool_size.Height);
+                        if WgcCapture::pool_needs_recreate(pool_sz, content) {
+                            drop(frame);
+                            let recreate_res = wgc.recreate(SizeInt32 {
+                                Width: content.0,
+                                Height: content.1,
+                            });
+                            let dev_opt = self.dev.clone();
+                            self.backend = Some(Backend::Wgc(wgc));
+                            recreate_res.map_err(|e| e.detail)?;
+                            if let Some(dev) = dev_opt {
+                                self.setup_frames(
+                                    &dev,
+                                    content.0,
+                                    content.1,
+                                    content.0,
+                                    content.1,
+                                    0,
+                                )?;
+                            }
+                            return Ok(());
+                        }
+                        let mut td = D3D11_TEXTURE2D_DESC::default();
+                        unsafe { frame.tex.GetDesc(&mut td) };
+                        let extent = WgcCapture::copy_extent(content, (td.Width, td.Height));
+                        let dirty = match frame.dirty.as_deref() {
+                            Some(rects) => WgcCapture::dirty_summary(rects, self.src_w, self.src_h),
+                            None => (Rect::new(0, 0, self.src_w, self.src_h), 100.0),
+                        };
+                        self.backend = Some(Backend::Wgc(wgc));
+                        self.ingest(&frame.tex, Some(extent), dirty)
+                    }
+                    Err(f) => {
+                        self.backend = Some(Backend::Wgc(wgc));
+                        Err(f.detail)
+                    }
                 }
-            } else {
-                let latest_res: ID3D11Resource = latest.cast().map_err(|e| e.to_string())?;
-                let tex_res: ID3D11Resource = tex.cast().map_err(|e| e.to_string())?;
-                unsafe { dev.context.CopyResource(&latest_res, &tex_res) };
             }
-
-            let (dirty_rect, dirty_pct) = self.process_changes(&dup, info.TotalMetadataBufferSize);
-            {
-                let mut fd = self
-                    .shared
-                    .feed_dirty
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                *fd = DirtyMapper::union(*fd, dirty_rect);
-            }
-            self.keyframe_gate.frame(dirty_pct);
-            self.sample_gate.frame(dirty_pct);
-            Ok(())
-        })();
-
-        let _ = unsafe { dup.ReleaseFrame() };
-        process_res
+        }
     }
 
     fn process_changes(&mut self, dup: &IDXGIOutputDuplication, metadata_size: u32) -> (Rect, f64) {
@@ -1861,22 +2313,15 @@ impl CaptureWorker {
 
         let dirty_n = (dirty_req as usize) / rect_sz;
         let move_n = (move_req as usize) / move_sz;
-
-        let mut union_rect = Rect::default();
-        let mut dirty_area = 0i64;
+        let mut rects = Vec::with_capacity(dirty_n + move_n);
         for dr in &self.dirty_buf[..dirty_n] {
-            dirty_area += (dr.right - dr.left) as i64 * (dr.bottom - dr.top) as i64;
-            union_rect = DirtyMapper::union(union_rect, Rect::from_win32(*dr));
+            rects.push(Rect::from_win32(*dr));
         }
         for mr in &self.move_buf[..move_n] {
-            // Sweep 8 S1-13 (recheck): moved content (scroll, drag) changes the screen too;
-            // its destination counts toward the change, or a scroll-only frame read as 0 %.
-            let d = mr.DestinationRect;
-            dirty_area += (d.right - d.left) as i64 * (d.bottom - d.top) as i64;
-            union_rect = DirtyMapper::union(union_rect, Rect::from_win32(d));
+            // Sweep 8 S1-13 (recheck): moved content (scroll, drag) counts toward the change.
+            rects.push(Rect::from_win32(mr.DestinationRect));
         }
-        let pct = 100.0 * dirty_area as f64 / ((self.src_w as i64) * (self.src_h as i64)).max(1) as f64;
-        let dirty_pct = if dirty_n == 0 && move_n == 0 { 1.0 } else { pct };
+        let (mut union_rect, dirty_pct) = WgcCapture::dirty_summary(&rects, self.tex_w, self.tex_h);
         if self.rotation != 0 && !DirtyMapper::is_empty(union_rect) {
             union_rect =
                 OutputRotation::texture_to_desktop(union_rect, self.tex_w, self.tex_h, self.rotation);
@@ -2093,6 +2538,16 @@ impl Drop for CaptureExitGuard {
     }
 }
 
+struct RoCaptureGuard(bool);
+
+impl Drop for RoCaptureGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { RoUninitialize() };
+        }
+    }
+}
+
 fn run_capture(shared: Arc<SharedCapture>) {
     let _guard = CaptureExitGuard {
         shared: shared.clone(),
@@ -2106,6 +2561,7 @@ fn run_capture(shared: Arc<SharedCapture>) {
         f(shared.stop.clone());
         return;
     }
+    let _ro = RoCaptureGuard(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok());
     let mut worker = CaptureWorker::new(shared);
     worker.run();
 }

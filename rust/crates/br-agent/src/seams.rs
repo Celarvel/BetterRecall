@@ -23,6 +23,22 @@ pub trait CaptureSubsystem: Send + Sync {
     fn replay_text_behind_secs(&self) -> i64;
     fn replay_active(&self) -> bool;
     fn replay_last_error(&self) -> Option<String>;
+    /// 0.4.6 C3: true while any output actively captures via WGC.
+    fn any_wgc_active(&self) -> bool {
+        false
+    }
+    /// 0.4.6 C3.B5: `capture-border-off:*` or `capture-border-policy` when WGC is wanted but blocked.
+    fn wgc_blocked_warning(&self) -> Option<&'static str> {
+        None
+    }
+    /// 0.4.6 C3.B5: WGC border state label (`Some` only when any output wants or uses WGC).
+    fn wgc_border_status(&self) -> Option<&'static str> {
+        None
+    }
+    /// 0.4.6 C3.B2: re-evaluates screenshot border consent and returns the new state label.
+    fn recheck_borderless(&self) -> String {
+        "unknown".to_string()
+    }
     fn diagnostics(&self) -> Option<String>;
     fn stop(&self);
 }

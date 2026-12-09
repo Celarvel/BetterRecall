@@ -1872,3 +1872,98 @@ fn capture_stall_balloon_once_per_episode() {
     assert!(!s5.next_was_shown);
     assert_eq!(None, s5.next_stalled_since);
 }
+
+#[test]
+fn wgc_border_warnings_and_status_fields() {
+    use br_agent::capture::{Borderless, CaptureService, DownReason, OutputCapture, OutputInfo};
+    use br_agent::guardrails::GuardrailService;
+    use br_agent::seams::CaptureSubsystem;
+
+    let dir = TempDir::new("c3-b5-warn");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+    let out = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        Arc::new(br_agent::capture::GpuDeviceCache::new()),
+        Arc::new(|_| {}),
+    ));
+    let guard = GuardrailService::new(Settings::default, || false, Vec::new, dir.path());
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    cs.set_outputs_for_test(vec![out.clone()], false);
+    agent.set_capture_for_test(cs.clone());
+    agent.set_capture_started_for_test(true);
+
+    // Normal Duplication: wgc_border is None and no borderless tag in diagnostics.
+    out.set_wgc_state_for_test(false, None);
+    let st_ok = agent.get_status();
+    assert_eq!(None, st_ok.wgc_border);
+    assert!(!cs.diagnostics().unwrap().contains("borderless"));
+
+    // Blocked by user setting while stalled: capture-border-off:apps replaces capture-stalled.
+    out.set_down_for_test(DownReason::Unsupported, 0x887A_0004_u32 as i32, 0x22);
+    out.set_wgc_state_for_test(false, Some(Borderless::OffUser));
+    let st_off = agent.get_status();
+    assert_eq!(Some("off-user"), st_off.wgc_border.as_deref());
+    let warns = st_off.warnings.unwrap_or_default();
+    assert!(warns.contains(&"capture-border-off:apps".to_string()), "{warns:?}");
+    assert!(!warns.contains(&"capture-stalled".to_string()), "{warns:?}");
+    assert!(!warns.contains(&"capture-stalled-hybrid".to_string()), "{warns:?}");
+    assert!(cs.diagnostics().unwrap().contains("borderless off-user"));
+
+    // Blocked by policy.
+    out.set_wgc_state_for_test(false, Some(Borderless::OffPolicy));
+    let st_pol = agent.get_status();
+    assert_eq!(Some("off-policy"), st_pol.wgc_border.as_deref());
+    assert!(
+        st_pol
+            .warnings
+            .unwrap_or_default()
+            .contains(&"capture-border-policy".to_string())
+    );
+
+    // WGC active without border.
+    out.set_down_for_test(DownReason::None, 0, 0);
+    out.set_wgc_state_for_test(true, None);
+    let st_wgc = agent.get_status();
+    assert_eq!(Some("allowed"), st_wgc.wgc_border.as_deref());
+    let warns_wgc = st_wgc.warnings.unwrap_or_default();
+    assert!(warns_wgc.contains(&"capture-wgc".to_string()), "{warns_wgc:?}");
+    assert!(cs.diagnostics().unwrap().contains("borderless allowed"));
+
+    cs.stop();
+    agent.shutdown();
+    core.shutdown();
+}

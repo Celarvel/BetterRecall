@@ -3052,7 +3052,7 @@ impl AgentHost {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -3061,7 +3061,8 @@ impl AgentHost {
             st.device,
             st.queue.pending,
             st.audio,
-            st.user_paused
+            st.user_paused,
+            st.wgc_border
         );
         {
             let mut last = self
@@ -3465,30 +3466,25 @@ impl AgentHost {
         {
             list.push(CaptureService::replay_text_warning_code(rt.reason).to_string());
         }
-        if Self::capture_state(
-            self.capture_started.load(Ordering::Acquire),
-            self.pause.current().0.is_some(),
-            self.settings().capture.enabled,
-            self.capture().is_some_and(|c| c.capture_stalled()),
-        )
-        .1
-        {
-            // 0.4.6 C1: the code carries the reason (hybrid GPU, screens gone, or plain).
-            list.push(
-                self.capture()
-                    .map_or("capture-stalled", |c| c.current_stall_code())
-                    .to_string(),
-            );
-        } else if Self::capture_state(
-            self.capture_started.load(Ordering::Acquire),
-            self.pause.current().0.is_some(),
-            self.settings().capture.enabled,
-            false,
-        )
-        .0 && self.capture().is_some_and(|c| c.some_outputs_stalled())
-        {
-            // Sweep 13 N10: one screen gets no images while the others do.
-            list.push("capture-output-stalled".to_string());
+        let capture_running =
+            self.capture_started.load(Ordering::Acquire) && self.pause.current().0.is_none() && self.settings().capture.enabled;
+        if capture_running {
+            if let Some(code) = self.capture().and_then(|c| c.wgc_blocked_warning()) {
+                list.push(code.to_string());
+            } else if self.capture().is_some_and(|c| c.capture_stalled()) {
+                // 0.4.6 C1: the code carries the reason (hybrid GPU, screens gone, or plain).
+                list.push(
+                    self.capture()
+                        .map_or("capture-stalled", |c| c.current_stall_code())
+                        .to_string(),
+                );
+            } else if self.capture().is_some_and(|c| c.some_outputs_stalled()) {
+                // Sweep 13 N10: one screen gets no images while the others do.
+                list.push("capture-output-stalled".to_string());
+            }
+            if self.capture().is_some_and(|c| c.any_wgc_active()) {
+                list.push("capture-wgc".to_string());
+            }
         }
         let s = self.settings();
         if s.ocr.enabled {
@@ -3723,6 +3719,11 @@ impl AgentHost {
     #[doc(hidden)]
     pub fn set_capture_for_test(&self, cap: Arc<CaptureService>) {
         *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Some(cap);
+    }
+
+    #[doc(hidden)]
+    pub fn set_capture_started_for_test(&self, started: bool) {
+        self.capture_started.store(started, Ordering::Release);
     }
 
     #[doc(hidden)]
@@ -4646,6 +4647,9 @@ impl AgentControl for AgentHost {
                 && self.keyframes().is_some_and(|k| k.ocr_not_installed()),
             capture_drops: self.capture_drops_status().0,
             replay_text,
+            wgc_border: self
+                .capture()
+                .and_then(|c| c.wgc_border_status().map(str::to_string)),
         }
     }
 
@@ -4880,6 +4884,14 @@ impl AgentControl for AgentHost {
 
     fn on_warnings_changed(&self) {
         self.raise_status(true);
+    }
+
+    fn capture_recheck(&self) -> Result<br_contracts::CaptureRecheck, AgentError> {
+        let borderless = self
+            .capture()
+            .map(|c| c.recheck_borderless())
+            .unwrap_or_else(|| "unknown".to_string());
+        Ok(br_contracts::CaptureRecheck { borderless })
     }
 
     fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {

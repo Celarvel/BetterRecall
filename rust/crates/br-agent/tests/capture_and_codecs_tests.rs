@@ -1690,7 +1690,7 @@ fn stall_code_hybrid_only_when_display_adapter_differs() {
     assert!(!CaptureService::hybrid(0, 0x22, 1), "unknown display adapter alone is not hybrid");
     assert!(CaptureService::hybrid(0, 0x22, 2), "two hardware adapters");
     assert_eq!(
-        CaptureService::stall_code(&unsupported, CaptureService::hybrid(0x11, 0x22, 1), false),
+        CaptureService::stall_code(&unsupported, CaptureService::hybrid(0x11, 0x22, 1), true),
         "capture-stalled-hybrid"
     );
     assert_eq!(
@@ -2231,4 +2231,337 @@ fn diagnostics_lists_only_nonzero_reasons() {
     assert!(!diag.contains("denied-visible"));
     assert!(diag.contains("dropped: panic 0, device-changed 0, map-failed 0, rotation 0, bench-orphan 0"));
     cs.stop();
+}
+
+// ---------------- 0.4.6 C3 + Y2 (C3.B1-B8): WGC backend & borderless switch ----------------
+
+fn c3_switch_input() -> br_agent::capture::SwitchInput {
+    use br_agent::capture::{BackendKind, Borderless, SwitchInput};
+    SwitchInput {
+        kind: BackendKind::Duplication,
+        unsupported_streak: 0,
+        h1_exhausted: false,
+        dup_up: false,
+        up_ms: 0,
+        frames_since_up: 0,
+        wgc_supported: true,
+        wgc_failed: false,
+        borderless: Borderless::Allowed,
+    }
+}
+
+#[test]
+fn next_backend_switches_after_three_unsupported_with_h1_exhausted() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_UNSUPPORTED, next_backend};
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED - 1;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+    assert_eq!(BackendKind::Wgc, next_backend(&i));
+}
+
+#[test]
+fn next_backend_stays_on_duplication_while_h1_has_candidates() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_UNSUPPORTED, next_backend};
+    let mut i = c3_switch_input();
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED + 5;
+    i.h1_exhausted = false;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn next_backend_switches_when_up_ten_seconds_without_first_frame() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_NO_FIRST_FRAME_MS, next_backend};
+    let mut i = c3_switch_input();
+    i.dup_up = true;
+    i.frames_since_up = 0;
+    i.up_ms = WGC_AFTER_NO_FIRST_FRAME_MS - 1;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+    i.up_ms = WGC_AFTER_NO_FIRST_FRAME_MS;
+    assert_eq!(BackendKind::Wgc, next_backend(&i));
+}
+
+#[test]
+fn next_backend_ignores_still_screen_after_first_frame() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_NO_FIRST_FRAME_MS, next_backend};
+    let mut i = c3_switch_input();
+    i.dup_up = true;
+    i.frames_since_up = 1;
+    i.up_ms = WGC_AFTER_NO_FIRST_FRAME_MS * 10;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn next_backend_never_on_output_gone() {
+    use br_agent::capture::{BackendKind, next_backend};
+    // `OutputGone` resets `unsupported_streak` to 0 and keeps `dup_up = false`.
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = 0;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn next_backend_stays_duplication_when_wgc_failed_or_unsupported() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_UNSUPPORTED, next_backend};
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+    i.wgc_failed = true;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+
+    i.wgc_failed = false;
+    i.wgc_supported = false;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn wgc_stays_until_new_output_capture() {
+    use br_agent::capture::{BackendKind, next_backend};
+    let mut i = c3_switch_input();
+    i.kind = BackendKind::Wgc;
+    i.unsupported_streak = 0;
+    i.dup_up = false;
+    assert_eq!(BackendKind::Wgc, next_backend(&i));
+}
+
+#[test]
+fn next_backend_needs_borderless_allowed() {
+    use br_agent::capture::{BackendKind, Borderless, WGC_AFTER_UNSUPPORTED, next_backend};
+    for b in [
+        Borderless::OffDevice,
+        Borderless::OffUser,
+        Borderless::OffDesktopApps,
+        Borderless::OffPolicy,
+        Borderless::NoApi,
+        Borderless::Unknown,
+    ] {
+        let mut i = c3_switch_input();
+        i.h1_exhausted = true;
+        i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+        i.borderless = b;
+        assert_eq!(BackendKind::Duplication, next_backend(&i), "borderless={b:?}");
+    }
+}
+
+#[test]
+fn next_backend_marks_blocked_reason_when_wgc_wanted_but_border_off() {
+    use br_agent::capture::{
+        BackendKind, Borderless, BorderlessGateOps, BorderlessState, WGC_AFTER_UNSUPPORTED,
+        apply_switch_decision,
+    };
+
+    struct StubGate {
+        state: Borderless,
+        evals: AtomicUsize,
+        watches: AtomicUsize,
+    }
+    impl BorderlessState for StubGate {
+        fn state(&self) -> Borderless {
+            self.state
+        }
+    }
+    impl BorderlessGateOps for StubGate {
+        fn as_state(&self) -> &dyn BorderlessState {
+            self
+        }
+        fn evaluate(&self) -> Borderless {
+            self.evals.fetch_add(1, Ordering::AcqRel);
+            self.state
+        }
+        fn ensure_watching(&self) {
+            self.watches.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    let gate = StubGate {
+        state: Borderless::OffUser,
+        evals: AtomicUsize::new(0),
+        watches: AtomicUsize::new(0),
+    };
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+    let mut requested = false;
+    let (next, blocked) = apply_switch_decision(&mut i, Some(&gate), &mut requested);
+    assert_eq!(BackendKind::Duplication, next);
+    assert_eq!(Borderless::OffUser.as_blocked_u8(), blocked);
+    assert_eq!(Some("capture-border-off:apps"), Borderless::from_blocked_u8(blocked).and_then(Borderless::warning_code));
+    assert!(requested);
+    assert_eq!(1, gate.evals.load(Ordering::Acquire));
+    assert_eq!(1, gate.watches.load(Ordering::Acquire));
+}
+
+#[test]
+fn wgc_must_stop_when_borderless_revoked() {
+    use br_agent::capture::{BackendKind, Borderless, wgc_must_stop};
+    assert!(!wgc_must_stop(BackendKind::Wgc, Borderless::Allowed));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::OffUser));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::OffDevice));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::OffDesktopApps));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::OffPolicy));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::Unknown));
+    assert!(!wgc_must_stop(BackendKind::Duplication, Borderless::OffUser));
+}
+
+#[test]
+fn no_request_on_pc_where_duplication_works() {
+    use br_agent::capture::{
+        BackendKind, Borderless, BorderlessGateOps, BorderlessState, apply_switch_decision,
+    };
+
+    struct CountingGate {
+        evals: AtomicUsize,
+    }
+    impl BorderlessState for CountingGate {
+        fn state(&self) -> Borderless {
+            Borderless::Allowed
+        }
+    }
+    impl BorderlessGateOps for CountingGate {
+        fn as_state(&self) -> &dyn BorderlessState {
+            self
+        }
+        fn evaluate(&self) -> Borderless {
+            self.evals.fetch_add(1, Ordering::AcqRel);
+            Borderless::Allowed
+        }
+        fn ensure_watching(&self) {}
+    }
+
+    let gate = CountingGate {
+        evals: AtomicUsize::new(0),
+    };
+    let mut requested = false;
+    let mut i = c3_switch_input();
+    i.dup_up = true;
+    i.frames_since_up = 1;
+    i.up_ms = 60_000;
+    let (next, blocked) = apply_switch_decision(&mut i, Some(&gate), &mut requested);
+    assert_eq!(BackendKind::Duplication, next);
+    assert_eq!(0, blocked);
+    assert!(!requested);
+    assert_eq!(0, gate.evals.load(Ordering::Acquire));
+}
+
+#[test]
+fn next_backend_never_wgc_without_api() {
+    use br_agent::capture::{
+        BackendKind, Borderless, WGC_AFTER_UNSUPPORTED, apply_switch_decision, next_backend,
+    };
+    use br_agent::capture::{BorderlessGateOps, BorderlessState};
+
+    struct NoApiGate;
+    impl BorderlessState for NoApiGate {
+        fn state(&self) -> Borderless {
+            Borderless::NoApi
+        }
+    }
+    impl BorderlessGateOps for NoApiGate {
+        fn as_state(&self) -> &dyn BorderlessState {
+            self
+        }
+        fn evaluate(&self) -> Borderless {
+            Borderless::NoApi
+        }
+        fn ensure_watching(&self) {}
+    }
+
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+    i.borderless = Borderless::NoApi;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+    let mut requested = false;
+    let (next, blocked) = apply_switch_decision(&mut i, Some(&NoApiGate), &mut requested);
+    assert_eq!(BackendKind::Duplication, next);
+    assert_eq!(0, blocked, "NoApi must keep wgc_blocked=0 so capture-stalled-hybrid shows");
+}
+
+// 0.4.6 C3 hardware harness: tests borderless WGC capture on every monitor.
+#[test]
+#[ignore = "hardware harness: requires GPU and Windows screenshot borders consent"]
+fn wgc_captures_each_monitor() {
+    use br_agent::capture::{Borderless, BorderlessGate, WgcCapture};
+    use windows::Win32::Graphics::Gdi::HMONITOR;
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+
+    let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    let gate = BorderlessGate::new(Arc::new(|| {}));
+    let state = gate.evaluate();
+    println!("borderless gate evaluated: {state:?}");
+    if state == Borderless::Allowed {
+        let devices = GpuDeviceCache::new();
+        for out in GpuDevices::outputs() {
+            let dev = devices.get(out.adapter_luid).expect("gpu device");
+            let mut wgc = WgcCapture::start(
+                &dev,
+                HMONITOR(out.monitor as *mut std::ffi::c_void),
+                0,
+                gate.as_ref(),
+            )
+            .expect("WgcCapture::start");
+            println!(
+                "output {} ({}x{}) dirty_supported={}",
+                out.index, out.width, out.height, wgc.dirty_supported
+            );
+            let mut frames = 0;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while frames < 5 && std::time::Instant::now() < deadline {
+                if let Some(f) = wgc.next_frame().expect("next_frame") {
+                    assert_eq!((out.width, out.height), f.content);
+                    frames += 1;
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            assert!(frames >= 1, "expected frames on output {}", out.index);
+        }
+    }
+    gate.stop();
+    if ro {
+        unsafe { RoUninitialize() };
+    }
+}
+
+// 0.4.6 C3.B8 hardware harness: verifies unpackaged borderless behavior and consent signals.
+#[test]
+#[ignore = "hardware harness: interactive unpackaged borderless toggle verification"]
+fn wgc_borderless_unpackaged() {
+    use br_agent::capture::wgc_borderless::{api_present, read_consent_regs};
+    use br_agent::capture::{Borderless, BorderlessGate, WgcCapture};
+    use windows::Security::Authorization::AppCapabilityAccess::AppCapability;
+    use windows::Win32::Graphics::Gdi::HMONITOR;
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+    use windows::core::HSTRING;
+
+    let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    println!("api_present={}", api_present());
+    println!("regs={:?}", read_consent_regs());
+    if let Ok(cap) = AppCapability::Create(&HSTRING::from("graphicsCaptureWithoutBorder")) {
+        println!("AppCapability::CheckAccess={:?}", cap.CheckAccess());
+    }
+    let gate = BorderlessGate::new(Arc::new(|| println!("gate wake fired")));
+    let b = gate.evaluate();
+    println!("BorderlessGate::evaluate={b:?}");
+    if b == Borderless::Allowed
+        && let Some(out) = GpuDevices::outputs().into_iter().next()
+    {
+        let devices = GpuDeviceCache::new();
+        let dev = devices.get(out.adapter_luid).expect("gpu device");
+        let _wgc = WgcCapture::start(
+            &dev,
+            HMONITOR(out.monitor as *mut std::ffi::c_void),
+            0,
+            gate.as_ref(),
+        )
+        .expect("WgcCapture::start");
+        println!("started borderless session for 5 s; confirm no yellow border");
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+    gate.stop();
+    if ro {
+        unsafe { RoUninitialize() };
+    }
 }

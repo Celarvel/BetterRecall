@@ -19,7 +19,8 @@ use crate::capture::change_map::CapturePolicy;
 use crate::capture::gpu_devices::{AdapterInfo, GpuDeviceCache, GpuDevices, OutputInfo};
 use crate::capture::keyframe_pipeline::KeyframePipeline;
 use crate::capture::monitor_selection::MonitorSelection;
-use crate::capture::output_capture::{DownReason, KeyframeRequest, OutputCapture};
+use crate::capture::output_capture::{BackendKind, DownReason, KeyframeRequest, OutputCapture};
+use crate::capture::wgc_borderless::{Borderless, BorderlessGate};
 use crate::guardrails::{
     AudioGate, GuardReason, GuardSnapshot, GuardrailService, WindowInfo, WindowInspector,
 };
@@ -195,6 +196,8 @@ pub struct CaptureService {
     zero_outputs_since: AtomicI64,
     /// 0.4.6 C2 (H1): session-wide working adapter LUID per monitor `stable_id`.
     adapter_memo: Arc<Mutex<HashMap<String, i64>>>,
+    /// 0.4.6 C3.B1-B4: shared screenshot-border consent gate and registry watcher.
+    borderless: Arc<BorderlessGate>,
 }
 
 /// Optional configuration for [`CaptureService::with_options`].
@@ -253,6 +256,17 @@ impl CaptureService {
         opts: CaptureServiceOptions,
     ) -> Arc<Self> {
         let devices = Arc::new(GpuDeviceCache::new());
+        let wake_weak: Arc<Mutex<Weak<Self>>> = Arc::new(Mutex::new(Weak::new()));
+        let wake_target = wake_weak.clone();
+        let borderless = BorderlessGate::new(Arc::new(move || {
+            if let Some(cs) = wake_target
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .upgrade()
+            {
+                cs.retry_duplication_now();
+            }
+        }));
         let cs = Arc::new(Self {
             settings,
             keyframes_paused,
@@ -312,7 +326,9 @@ impl CaptureService {
             started_outputs: AtomicBool::new(false),
             zero_outputs_since: AtomicI64::new(0),
             adapter_memo: Arc::new(Mutex::new(HashMap::new())),
+            borderless,
         });
+        *wake_weak.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&cs);
         *cs.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&cs);
         let weak_out = Arc::downgrade(&cs);
         let weak_masks = Arc::downgrade(&cs);
@@ -480,9 +496,8 @@ impl CaptureService {
             }
     }
 
-    /// 0.4.6 C1: Windows.Graphics.Capture (C3) is in this build. While false, a hybrid
-    /// `Unsupported` stall has no other capture path.
-    pub const WGC_BUILT: bool = false;
+    /// 0.4.6 C3: Windows.Graphics.Capture backend is in this build.
+    pub const WGC_BUILT: bool = true;
 
     /// 0.4.6 C1: warning code for "all outputs stalled", from the stalled outputs' reasons.
     /// `capture-stalled-hybrid`: duplication refused across adapters on a hybrid PC with no other
@@ -532,7 +547,38 @@ impl CaptureService {
         let hybrid = outs.iter().any(|o| {
             Self::hybrid(o.display_adapter_luid(), o.effective_adapter_luid(), hardware)
         });
-        Self::stall_code(&reasons, hybrid, false)
+        let wgc_failed =
+            outs.iter().any(|o| o.wgc_failed()) || self.borderless.state() == Borderless::NoApi;
+        Self::stall_code(&reasons, hybrid, wgc_failed)
+    }
+
+    /// 0.4.6 C3: true while at least one output captures via Windows.Graphics.Capture.
+    pub fn any_wgc_active(&self) -> bool {
+        self.outputs()
+            .iter()
+            .any(|o| o.backend_kind() == BackendKind::Wgc)
+    }
+
+    /// 0.4.6 C3.B5: warning code when any output wants WGC but screenshot border consent blocks it.
+    pub fn wgc_blocked_warning(&self) -> Option<&'static str> {
+        self.outputs()
+            .into_iter()
+            .find_map(|o| o.wgc_blocked().and_then(Borderless::warning_code))
+    }
+
+    /// 0.4.6 C3.B5: `AgentStatus.wgc_border` value (`Some` only when any output wants or uses WGC).
+    pub fn wgc_border_status(&self) -> Option<&'static str> {
+        let outs = self.outputs();
+        if outs.iter().any(|o| o.backend_kind() == BackendKind::Wgc) {
+            return Some(Borderless::Allowed.as_str());
+        }
+        outs.into_iter()
+            .find_map(|o| o.wgc_blocked().map(Borderless::as_str))
+    }
+
+    /// 0.4.6 C3.B2: re-evaluates Windows screenshot border consent and returns its canonical label.
+    pub fn recheck_borderless(&self) -> String {
+        self.borderless.evaluate().as_str().to_string()
     }
 
     /// 0.4.6 C4: capture runs with zero outputs for at least `DOWN_STALL_MS`. Pure.
@@ -809,7 +855,7 @@ impl CaptureService {
         for o in selected {
             indices.push(o.index);
             let pipe = self.pipeline.clone();
-            let cap = Arc::new(OutputCapture::with_adapter_memo(
+            let cap = Arc::new(OutputCapture::with_adapter_memo_and_borderless(
                 o,
                 self.devices.clone(),
                 Arc::new(move |grab| {
@@ -818,6 +864,7 @@ impl CaptureService {
                     }
                 }),
                 self.adapter_memo.clone(),
+                self.borderless.clone(),
             ));
             list.push(cap);
         }
@@ -1798,6 +1845,7 @@ impl CaptureService {
     }
 
     pub fn stop(&self) {
+        self.borderless.stop();
         {
             let (lock, cv) = &*self.rebuild_wake;
             lock.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
@@ -1907,6 +1955,22 @@ impl CaptureSubsystem for CaptureService {
         self.engine().and_then(|e| e.last_error())
     }
 
+    fn any_wgc_active(&self) -> bool {
+        CaptureService::any_wgc_active(self)
+    }
+
+    fn wgc_blocked_warning(&self) -> Option<&'static str> {
+        CaptureService::wgc_blocked_warning(self)
+    }
+
+    fn wgc_border_status(&self) -> Option<&'static str> {
+        CaptureService::wgc_border_status(self)
+    }
+
+    fn recheck_borderless(&self) -> String {
+        CaptureService::recheck_borderless(self)
+    }
+
     fn diagnostics(&self) -> Option<String> {
         let outs = self.outputs();
         let by_reason: [u64; GuardReason::COUNT] =
@@ -1941,8 +2005,15 @@ impl CaptureSubsystem for CaptureService {
                 0 => "unknown".to_string(),
                 l => name_of(l).map_or_else(|| "unknown".to_string(), |(n, _)| n),
             };
+            let borderless_note = if o.backend_kind() == BackendKind::Wgc {
+                format!(", borderless {}", Borderless::Allowed.as_str())
+            } else if let Some(b) = o.wgc_blocked() {
+                format!(", borderless {}", b.as_str())
+            } else {
+                String::new()
+            };
             s.push_str(&format!(
-                "  output {} ({}x{}): state {}, backend {}, adapter '{}' (0x{:04X}), display adapter '{}', last error {} 0x{:08X} x{}, frames {}, grabs {}, skipped_no_change {}, access_lost {}, dropped: panic {}, device-changed {}, map-failed {}, rotation {}, bench-orphan {}\n",
+                "  output {} ({}x{}): state {}, backend {}, adapter '{}' (0x{:04X}), display adapter '{}', last error {} 0x{:08X} x{}, frames {}, grabs {}, skipped_no_change {}, access_lost {}, dropped: panic {}, device-changed {}, map-failed {}, rotation {}, bench-orphan {}{borderless_note}\n",
                 i.index,
                 i.width,
                 i.height,

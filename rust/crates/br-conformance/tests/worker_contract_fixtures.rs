@@ -299,6 +299,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 ocr_not_installed: false,
                 capture_drops: None,
                 replay_text: None,
+                wgc_border: None,
             }),
         ),
         (

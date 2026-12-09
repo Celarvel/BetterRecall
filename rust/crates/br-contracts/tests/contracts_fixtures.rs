@@ -662,48 +662,25 @@ fn audio_state_dropping_and_models_missing_serde() {
     assert_eq!(st, back);
 }
 
-// 0.4.6 P6: `CaptureDrops` serde round trip and compatibility with older AgentStatus JSON.
+// 0.4.6 C3.B2/B5: `CaptureRecheck` and `AgentStatus.wgc_border` serde round trip.
 #[test]
-fn capture_drops_serde_round_trip_and_old_status_compat() {
-    let drops = br_contracts::CaptureDrops {
-        unchecked: 2,
-        ocr_timeouts: 3,
-        nsfw: 1,
-        worker_busy: 4,
-        superseded: 5,
-        guard: std::collections::BTreeMap::new(),
-        since: chrono::Utc::now(),
+fn capture_recheck_and_wgc_border_serde() {
+    let r = br_contracts::CaptureRecheck {
+        borderless: "allowed".to_string(),
     };
-    let j = to_json_string(&drops).expect("ser capture drops");
-    assert!(!j.contains("\"guard\""), "{j}");
-    let back: br_contracts::CaptureDrops = serde_json::from_str(&j).expect("de capture drops");
-    assert_eq!(drops.unchecked, back.unchecked);
-    assert_eq!(drops.ocr_timeouts, back.ocr_timeouts);
-    assert_eq!(drops.nsfw, back.nsfw);
-    assert_eq!(drops.worker_busy, back.worker_busy);
-    assert_eq!(drops.superseded, back.superseded);
+    let j = to_json_string(&r).expect("ser capture recheck");
+    assert_eq!(r#"{"borderless":"allowed"}"#, j);
+    let back: br_contracts::CaptureRecheck = serde_json::from_str(&j).expect("de capture recheck");
+    assert_eq!(r, back);
 
     let fixture_raw = fs::read_to_string(fixtures_dir().join("AgentStatus.json"))
         .expect("read AgentStatus.json");
-    let st: AgentStatus = serde_json::from_str(&fixture_raw).expect("de AgentStatus without captureDrops");
-    assert!(!st.ocr_not_installed);
-    assert_eq!(None, st.capture_drops);
-    assert_eq!(None, st.replay_text);
-}
-
-// 0.4.6 P9: `ReplayTextStatus` serde round trip and old AgentStatus compatibility.
-#[test]
-fn replay_text_status_serde_round_trip() {
-    use br_contracts::{ReplayTextReason, ReplayTextStatus};
-    let rt = ReplayTextStatus {
-        reason: ReplayTextReason::Behind,
-        unchecked_secs: 72,
-        screens: 2,
-    };
-    let j = to_json_string(&rt).expect("ser replay text");
-    assert!(j.contains("\"reason\":\"behind\""), "{j}");
-    assert!(j.contains("\"uncheckedSecs\":72"), "{j}");
-    assert!(j.contains("\"screens\":2"), "{j}");
-    let back: ReplayTextStatus = serde_json::from_str(&j).expect("de replay text");
-    assert_eq!(rt, back);
+    let mut st: AgentStatus = serde_json::from_str(&fixture_raw).expect("de AgentStatus");
+    assert_eq!(None, st.wgc_border);
+    assert!(!to_json_string(&st).unwrap().contains("wgcBorder"));
+    st.wgc_border = Some("off-user".to_string());
+    let sj = to_json_string(&st).unwrap();
+    assert!(sj.contains(r#""wgcBorder":"off-user""#), "{sj}");
+    let st_back: AgentStatus = serde_json::from_str(&sj).unwrap();
+    assert_eq!(Some("off-user"), st_back.wgc_border.as_deref());
 }

@@ -434,6 +434,13 @@ pub struct ReplayTextStatus {
     pub screens: i32,
 }
 
+/// 0.4.6 C3.B2: reply to `capture recheck`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureRecheck {
+    pub borderless: String,
+}
+
 /// 0.4.6 P6: per-reason capture drop counts since agent start (capped to 24 h).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -505,6 +512,9 @@ pub struct AgentStatus {
     /// 0.4.6 P9: reasoned state for the replay-text banner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_text: Option<ReplayTextStatus>,
+    /// 0.4.6 C3.B5: WGC screenshot-border state when an output wants or uses WGC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wgc_border: Option<String>,
 }
 
 /// Stream event (`subscribe` and `subscribe captures`): captures left the store.
