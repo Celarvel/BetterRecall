@@ -822,11 +822,12 @@ fn measure_one_graph(
     manifest: Option<&ModelManifest>,
     backend: &dyn IInferenceBackend,
     device: &DeviceInfo,
+    cache_dir: Option<&Path>,
 ) -> GraphRow {
     let needs_static = device.kind != DeviceKind::Cpu;
     let shapes = representative_shapes(entry, manifest, needs_static);
     let (ws0, priv0) = process_memory_mb();
-    let loaded = backend.load(&entry.path, device, None, shapes.as_ref());
+    let loaded = backend.load(&entry.path, device, cache_dir, shapes.as_ref());
     let (ws1, priv1) = process_memory_mb();
     let session = match loaded {
         Ok(s) => s,
@@ -1012,6 +1013,13 @@ fn per_graph_breakdown() {
     );
     println!("{}", "-".repeat(138));
 
+    let ov_import = std::env::var_os("BR_OV_IMPORT").is_some_and(|v| v == "1");
+    let import_cache = if ov_import {
+        Some(ScopedDir::new("ov-import-cache"))
+    } else {
+        None
+    };
+
     let mut rows = Vec::new();
     for entry in &graphs {
         let is_xml = entry
@@ -1024,9 +1032,18 @@ fn per_graph_breakdown() {
             if is_xml && backend.is_onnx_backend() {
                 continue;
             }
-            let row = measure_one_graph(entry, manifest, backend.as_ref(), device);
+            let cdir = import_cache
+                .as_ref()
+                .filter(|_| !backend.is_onnx_backend())
+                .map(|d| d.path.as_path());
+            let row = measure_one_graph(entry, manifest, backend.as_ref(), device, cdir);
             print_graph_row(&row);
             rows.push(row);
+            if cdir.is_some() {
+                let imported = measure_one_graph(entry, manifest, backend.as_ref(), device, cdir);
+                print_graph_row(&imported);
+                rows.push(imported);
+            }
         }
     }
 
@@ -1367,4 +1384,57 @@ fn text_length_latency() {
             bad.join(", ")
         );
     }
+}
+
+#[test]
+#[ignore = "needs BR_MEM_MODELS and OpenVINO"]
+fn ov_import_roundtrip() {
+    let models_dir = PathBuf::from(
+        std::env::var_os("BR_MEM_MODELS")
+            .expect("BR_MEM_MODELS must be set to an existing models root"),
+    );
+    let target = std::env::var("BR_MEM_GRAPH_DEVICE")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "cpu".to_string());
+    let ov = OpenVinoBackend::try_create().expect("OpenVINO must be available");
+    let dev = ov
+        .devices()
+        .iter()
+        .find(|d| match target.as_str() {
+            "npu" => d.kind == DeviceKind::Npu,
+            "gpu" => d.kind == DeviceKind::Gpu,
+            _ => d.kind == DeviceKind::Cpu,
+        })
+        .cloned()
+        .expect("target OpenVINO device not found");
+    let graphs = discover_graphs(&models_dir);
+    let entry = graphs.first().expect("at least one graph in BR_MEM_MODELS");
+    let manifest = ModelCatalog::load(&models_dir, &entry.component);
+    let shapes = representative_shapes(entry, manifest.as_ref(), dev.kind != DeviceKind::Cpu);
+    let cache = ScopedDir::new("ov-import-roundtrip");
+
+    let s_compile = ov
+        .load(&entry.path, &dev, Some(&cache.path), shapes.as_ref())
+        .expect("compile + export");
+    let feed = zero_feed(entry, s_compile.inputs(), shapes.as_ref());
+    let out1 = s_compile.run(&feed).expect("run compiled");
+    drop(s_compile);
+    trim_working_set("ov_import_roundtrip after compile drop");
+    let (_, priv_before_import) = process_memory_mb();
+
+    let s_import = ov
+        .load(&entry.path, &dev, Some(&cache.path), shapes.as_ref())
+        .expect("import blob");
+    let (_, priv_after_import) = process_memory_mb();
+    let out2 = s_import.run(&feed).expect("run imported");
+    println!("ov_import_roundtrip {} priv before={} MB after={} MB", entry.label, priv_before_import, priv_after_import);
+
+    let (k, t1) = out1.iter().next().expect("at least one output");
+    let t2 = out2.get(k).expect("matching output name");
+    let v1 = t1.floats.as_deref().expect("float output");
+    let v2 = t2.floats.as_deref().expect("float output");
+    let cos = VectorMath::cosine(v1, v2).expect("cosine");
+    assert!(cos >= 0.9999, "cosine {cos} < 0.9999");
 }

@@ -988,6 +988,10 @@ fn compile_marker_names_graph_device_and_shapes() {
     assert_ne!(a, CompileCache::marker(dir, model, "CPU", Some(&s64)));
     let vision = CompileCache::marker(dir, Path::new("C:/m/embeddinggemma-2/vision_140.xml"), "GPU.0", None);
     assert_eq!("vision_140-GPU.0.compiled", vision.file_name().unwrap().to_string_lossy());
+    let blob = CompileCache::blob(dir, model, "GPU.0", Some(&s64));
+    assert_eq!(a.with_extension("blob"), blob);
+    assert_eq!(blob, CompileCache::blob(dir, model, "GPU.0", Some(&s64_again)));
+    assert_ne!(blob, CompileCache::blob(dir, model, "GPU.0", Some(&s256)));
     assert_eq!(
         "embeddinggemma-2/text.xml [attention_mask=1x64, inputs_embeds=1x64x512]",
         CompileCache::graph_label(model, Some(&s64))

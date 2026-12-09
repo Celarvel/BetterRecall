@@ -1224,10 +1224,22 @@ impl RealState {
     }
 
     fn compiled_dir(&self, m: &ModelManifest, key: &DeviceCacheKey) -> PathBuf {
+        let gpu_drv = self
+            .main
+            .as_ref()
+            .map(|b| b.gpu_driver_version())
+            .unwrap_or("");
+        let driver = if gpu_drv.is_empty() {
+            key.npu_driver.clone()
+        } else if key.npu_driver.is_empty() {
+            format!("gpu={gpu_drv}")
+        } else {
+            format!("{}|gpu={gpu_drv}", key.npu_driver)
+        };
         let sub_key = DeviceCacheKey {
             runtime: key.runtime.clone(),
             runtime_version: key.runtime_version.clone(),
-            npu_driver: key.npu_driver.clone(),
+            npu_driver: driver,
             model_hash: m.hash.clone(),
             setting: String::new(),
             image_tokens: 0,
@@ -2443,10 +2455,16 @@ impl RealState {
         }
         let ov_cache = if order.iter().any(|d| d.ep == "OpenVINO") {
             let main = self.main_backend()?;
+            let gdrv = main.gpu_driver_version();
+            let drv = if gdrv.is_empty() {
+                main.npu_driver_version().to_string()
+            } else {
+                format!("{}|gpu={gdrv}", main.npu_driver_version())
+            };
             let cache_id = DeviceCacheKey {
                 runtime: main.name().to_string(),
                 runtime_version: main.version().to_string(),
-                npu_driver: main.npu_driver_version().to_string(),
+                npu_driver: drv,
                 model_hash: model_hash.to_string(),
                 setting: String::new(),
                 image_tokens: 0,

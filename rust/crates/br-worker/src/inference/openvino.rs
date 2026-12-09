@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -10,6 +11,15 @@ use std::time::Instant;
 
 use half::f16;
 use libloading::Library;
+use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, GetFileSizeEx, OPEN_EXISTING,
+};
+use windows::Win32::System::Memory::{
+    CreateFileMappingW, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READONLY,
+    UnmapViewOfFile,
+};
+use windows::core::PCWSTR;
 
 use crate::hosting::{CpuTopology, FullSpeed, Log};
 use crate::inference::compile_cache::{CompileCache, CompileCacheUse};
@@ -79,6 +89,7 @@ struct OvApi {
     ov_available_devices_free: unsafe extern "C" fn(*mut OvAvailableDevices),
     ov_core_get_property:
         unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, *mut *mut c_char) -> c_int,
+    ov_core_set_property: Option<unsafe extern "C" fn(*mut c_void, *const c_char, ...) -> c_int>,
     ov_core_read_model_unicode:
         unsafe extern "C" fn(*mut c_void, *const u16, *const u16, *mut *mut c_void) -> c_int,
     ov_core_compile_model_props: unsafe extern "C" fn(
@@ -89,6 +100,17 @@ struct OvApi {
         *const OvProperty,
         *mut *mut c_void,
     ) -> c_int,
+    ov_core_import_model: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *const c_char,
+            usize,
+            *const c_char,
+            *mut *mut c_void,
+        ) -> c_int,
+    >,
+    ov_compiled_model_export_model:
+        Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int>,
     ov_model_free: unsafe extern "C" fn(*mut c_void),
     ov_model_inputs_size: unsafe extern "C" fn(*mut c_void, *mut usize) -> c_int,
     ov_model_outputs_size: unsafe extern "C" fn(*mut c_void, *mut usize) -> c_int,
@@ -96,6 +118,12 @@ struct OvApi {
         unsafe extern "C" fn(*mut c_void, usize, *mut *mut c_void) -> c_int,
     ov_model_const_output_by_index:
         unsafe extern "C" fn(*mut c_void, usize, *mut *mut c_void) -> c_int,
+    ov_compiled_model_inputs_size: Option<unsafe extern "C" fn(*mut c_void, *mut usize) -> c_int>,
+    ov_compiled_model_outputs_size: Option<unsafe extern "C" fn(*mut c_void, *mut usize) -> c_int>,
+    ov_compiled_model_input_by_index:
+        Option<unsafe extern "C" fn(*mut c_void, usize, *mut *mut c_void) -> c_int>,
+    ov_compiled_model_output_by_index:
+        Option<unsafe extern "C" fn(*mut c_void, usize, *mut *mut c_void) -> c_int>,
     ov_port_get_any_name: unsafe extern "C" fn(*mut c_void, *mut *mut c_char) -> c_int,
     ov_const_port_get_shape: unsafe extern "C" fn(*mut c_void, *mut OvShape) -> c_int,
     ov_port_get_element_type: unsafe extern "C" fn(*mut c_void, *mut c_int) -> c_int,
@@ -134,6 +162,12 @@ macro_rules! load_sym {
     };
 }
 
+macro_rules! load_opt {
+    ($lib:expr, $name:literal) => {
+        unsafe { $lib.get($name).ok().map(|s| *s) }
+    };
+}
+
 impl OvApi {
     fn load(path: &Path) -> Result<Self, libloading::Error> {
         let lib = load_native_library(path)?;
@@ -147,13 +181,23 @@ impl OvApi {
             ov_core_get_available_devices: load_sym!(lib, b"ov_core_get_available_devices\0"),
             ov_available_devices_free: load_sym!(lib, b"ov_available_devices_free\0"),
             ov_core_get_property: load_sym!(lib, b"ov_core_get_property\0"),
+            ov_core_set_property: load_opt!(lib, b"ov_core_set_property\0"),
             ov_core_read_model_unicode: load_sym!(lib, b"ov_core_read_model_unicode\0"),
             ov_core_compile_model_props: load_sym!(lib, b"ov_core_compile_model_props\0"),
+            ov_core_import_model: load_opt!(lib, b"ov_core_import_model\0"),
+            ov_compiled_model_export_model: load_opt!(lib, b"ov_compiled_model_export_model\0"),
             ov_model_free: load_sym!(lib, b"ov_model_free\0"),
             ov_model_inputs_size: load_sym!(lib, b"ov_model_inputs_size\0"),
             ov_model_outputs_size: load_sym!(lib, b"ov_model_outputs_size\0"),
             ov_model_const_input_by_index: load_sym!(lib, b"ov_model_const_input_by_index\0"),
             ov_model_const_output_by_index: load_sym!(lib, b"ov_model_const_output_by_index\0"),
+            ov_compiled_model_inputs_size: load_opt!(lib, b"ov_compiled_model_inputs_size\0"),
+            ov_compiled_model_outputs_size: load_opt!(lib, b"ov_compiled_model_outputs_size\0"),
+            ov_compiled_model_input_by_index: load_opt!(lib, b"ov_compiled_model_input_by_index\0"),
+            ov_compiled_model_output_by_index: load_opt!(
+                lib,
+                b"ov_compiled_model_output_by_index\0"
+            ),
             ov_port_get_any_name: load_sym!(lib, b"ov_port_get_any_name\0"),
             ov_const_port_get_shape: load_sym!(lib, b"ov_const_port_get_shape\0"),
             ov_port_get_element_type: load_sym!(lib, b"ov_port_get_element_type\0"),
@@ -220,6 +264,15 @@ impl OvApi {
         unsafe { (self.ov_free)(p) };
         s
     }
+
+    fn supports_own_blob(&self) -> bool {
+        self.ov_core_import_model.is_some()
+            && self.ov_compiled_model_export_model.is_some()
+            && self.ov_compiled_model_inputs_size.is_some()
+            && self.ov_compiled_model_outputs_size.is_some()
+            && self.ov_compiled_model_input_by_index.is_some()
+            && self.ov_compiled_model_output_by_index.is_some()
+    }
 }
 
 struct OvCore {
@@ -244,6 +297,7 @@ pub struct OpenVinoBackend {
     core: Arc<OvCore>,
     version: String,
     npu_driver: String,
+    gpu_driver: String,
     devices: Vec<DeviceInfo>,
     supported: Mutex<HashMap<String, HashSet<String>>>,
 }
@@ -287,6 +341,19 @@ impl OpenVinoBackend {
             api: api.clone(),
         });
 
+        // 0.4.6 M4-D: ensure OpenVINO IR weights mmap is explicitly enabled on core.
+        if let Some(set_prop) = api.ov_core_set_property
+            && let (Ok(k), Ok(v)) = (CString::new("ENABLE_MMAP"), CString::new("YES"))
+        {
+            let st = unsafe { set_prop(core.ptr, c"".as_ptr(), k.as_ptr(), v.as_ptr()) };
+            if st != OV_OK {
+                Log::debug(&format!(
+                    "OpenVINO ENABLE_MMAP=YES skipped: {}",
+                    api.last_error(st)
+                ));
+            }
+        }
+
         let mut names = Vec::new();
         let mut devs = OvAvailableDevices {
             devices: std::ptr::null(),
@@ -304,6 +371,7 @@ impl OpenVinoBackend {
 
         let mut devices = Vec::new();
         let mut npu_driver = String::new();
+        let mut gpu_driver = String::new();
         for n in names {
             let full = get_prop(&api, core.ptr, &n, "FULL_DEVICE_NAME").unwrap_or_else(|| n.clone());
             if n.starts_with("NPU") {
@@ -317,6 +385,10 @@ impl OpenVinoBackend {
                 npu_driver = get_prop(&api, core.ptr, &n, "NPU_DRIVER_VERSION").unwrap_or_default();
             } else if n.starts_with("GPU") {
                 if full.to_ascii_lowercase().contains("intel") {
+                    if gpu_driver.is_empty() {
+                        gpu_driver =
+                            get_prop(&api, core.ptr, &n, "GPU_DRIVER_VERSION").unwrap_or_default();
+                    }
                     let ty = get_prop(&api, core.ptr, &n, "DEVICE_TYPE");
                     let integrated = ty.map(|t| t.trim().eq_ignore_ascii_case("integrated"));
                     devices.push(DeviceInfo::new(
@@ -347,7 +419,7 @@ impl OpenVinoBackend {
             })
             .collect();
         Log::info(&format!(
-            "OpenVINO {version}: devices [{}] npuDriver={npu_driver}",
+            "OpenVINO {version}: devices [{}] npuDriver={npu_driver} gpuDriver={gpu_driver}",
             dev_summary.join(", ")
         ));
 
@@ -355,6 +427,7 @@ impl OpenVinoBackend {
             core,
             version,
             npu_driver,
+            gpu_driver,
             devices,
             supported: Mutex::new(HashMap::new()),
         })
@@ -454,6 +527,10 @@ impl IInferenceBackend for OpenVinoBackend {
         &self.npu_driver
     }
 
+    fn gpu_driver_version(&self) -> &str {
+        &self.gpu_driver
+    }
+
     fn devices(&self) -> &[DeviceInfo] {
         &self.devices
     }
@@ -470,6 +547,27 @@ impl IInferenceBackend for OpenVinoBackend {
         static_shapes: Option<&HashMap<String, Vec<i64>>>,
     ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
         let api = &self.core.api;
+        let graph = CompileCache::graph_label(model_path, static_shapes);
+        let use_own_blob = cache_dir.is_some()
+            && api.supports_own_blob()
+            && std::env::var_os("BR_OV_IMPORT").is_none_or(|v| v != "0");
+
+        if use_own_blob && let Some(cd) = cache_dir {
+            let blob = CompileCache::blob(cd, model_path, &device.id, static_shapes);
+            if blob.is_file() {
+                match self.try_import_blob(&blob, device, &graph) {
+                    Ok(session) => return Ok(session),
+                    Err(why) => {
+                        let _ = fs::remove_file(&blob);
+                        Log::warn(&format!(
+                            "import {graph} on {} failed ({why}); recompiling",
+                            device.id
+                        ));
+                    }
+                }
+            }
+        }
+
         let model_w = wide_null(model_path);
         let bin_path = Self::weights_path_for(model_path);
         let bin_w = bin_path.as_deref().map(wide_null);
@@ -515,16 +613,17 @@ impl IInferenceBackend for OpenVinoBackend {
                 let c_name = CString::new(name.as_str()).map_err(|_| {
                     WorkerError::DeviceFailed(format!("{} invalid tensor name", device.label()))
                 })?;
-                let res = unsafe { (api.ov_model_reshape_input_by_name)(model_ptr, c_name.as_ptr(), ps) };
+                let res =
+                    unsafe { (api.ov_model_reshape_input_by_name)(model_ptr, c_name.as_ptr(), ps) };
                 unsafe { (api.ov_partial_shape_free)(&mut ps) };
                 api.check(res, &format!("reshape {name}"))
                     .map_err(|e| WorkerError::DeviceFailed(format!("{} {e}", device.label())))?;
             }
         }
 
-        let inputs = ports(api, model_ptr, true)
+        let inputs = model_ports(api, model_ptr, true)
             .map_err(|e| WorkerError::DeviceFailed(format!("{} {e}", device.label())))?;
-        let outputs = ports(api, model_ptr, false)
+        let outputs = model_ports(api, model_ptr, false)
             .map_err(|e| WorkerError::DeviceFailed(format!("{} {e}", device.label())))?;
 
         // NPU needs static inputs and outputs; inner nodes may still look dynamic after reshape.
@@ -541,11 +640,13 @@ impl IInferenceBackend for OpenVinoBackend {
         }
 
         if let Some(cd) = cache_dir {
-            let _ = std::fs::create_dir_all(cd);
+            let _ = fs::create_dir_all(cd);
         }
 
+        // Drop `CACHE_DIR` when exporting our own blob so compiled blobs are not stored twice.
+        let props_cache = if use_own_blob { None } else { cache_dir };
         let supported = self.supported_props(&device.id);
-        let props: Vec<(CString, CString)> = Self::properties_for(device.kind, cache_dir)
+        let props: Vec<(CString, CString)> = Self::properties_for(device.kind, props_cache)
             .into_iter()
             // CACHE_DIR is a core property: the CPU plugin does not list it but the core still
             // caches with it (checked with OpenVINO 2026.4: CPU compile 222 ms -> 69 ms).
@@ -566,7 +667,6 @@ impl IInferenceBackend for OpenVinoBackend {
         let marker =
             cache_dir.map(|d| CompileCache::marker(d, model_path, &device.id, static_shapes));
         let marker_existed = marker.as_ref().is_some_and(|m| m.exists());
-        let graph = CompileCache::graph_label(model_path, static_shapes);
         let mut compiled_ptr: *mut c_void = std::ptr::null_mut();
         let started = Instant::now();
         let st = {
@@ -610,11 +710,18 @@ impl IInferenceBackend for OpenVinoBackend {
                 ));
             }
             (CompileCacheUse::First, _, Some(m)) => {
-                if let Err(e) = std::fs::write(m, format!("{} ms\r\n", took.as_millis())) {
+                if let Err(e) = fs::write(m, format!("{} ms\r\n", took.as_millis())) {
                     Log::warn(&format!("compile marker not written: {}", e.kind()));
                 }
             }
             _ => {}
+        }
+
+        if use_own_blob && let Some(cd) = cache_dir {
+            let blob = CompileCache::blob(cd, model_path, &device.id, static_shapes);
+            if let Err(why) = export_blob(api, compiled_ptr, &blob) {
+                Log::warn(&format!("export blob {} failed: {why}", blob.display()));
+            }
         }
 
         let mut req_ptr: *mut c_void = std::ptr::null_mut();
@@ -636,6 +743,194 @@ impl IInferenceBackend for OpenVinoBackend {
                 request: req_ptr,
             }),
         }))
+    }
+}
+
+impl OpenVinoBackend {
+    fn try_import_blob(
+        &self,
+        blob_path: &Path,
+        device: &DeviceInfo,
+        graph: &str,
+    ) -> Result<Box<dyn IInferenceSession>, String> {
+        let api = &self.core.api;
+        let import_fn = api
+            .ov_core_import_model
+            .ok_or_else(|| "ov_core_import_model unavailable".to_string())?;
+        let dev_c = CString::new(device.id.as_str()).map_err(|_| "invalid device id".to_string())?;
+        let started = Instant::now();
+        let mapped = MappedBlob::open(blob_path)?;
+        let mut compiled_ptr: *mut c_void = std::ptr::null_mut();
+        let st = unsafe {
+            import_fn(
+                self.core.ptr,
+                mapped.as_c_ptr(),
+                mapped.len(),
+                dev_c.as_ptr(),
+                &mut compiled_ptr,
+            )
+        };
+        drop(mapped);
+        api.check(st, "import model")?;
+
+        let compiled_guard = CompiledModelGuard {
+            ptr: compiled_ptr,
+            api: api.clone(),
+        };
+        let inputs = compiled_ports(api, compiled_guard.ptr, true)?;
+        let outputs = compiled_ports(api, compiled_guard.ptr, false)?;
+        let mut req_ptr: *mut c_void = std::ptr::null_mut();
+        api.check(
+            unsafe {
+                (api.ov_compiled_model_create_infer_request)(compiled_guard.ptr, &mut req_ptr)
+            },
+            "infer request",
+        )?;
+        let compiled = compiled_guard.disarm();
+        Log::info(&format!(
+            "import {graph} on {}: {} ms",
+            device.id,
+            started.elapsed().as_millis()
+        ));
+        Ok(Box::new(OvSession {
+            device: device.clone(),
+            inputs,
+            outputs,
+            state: Mutex::new(OvSessionState {
+                core: self.core.clone(),
+                compiled,
+                request: req_ptr,
+            }),
+        }))
+    }
+}
+
+fn export_blob(api: &OvApi, compiled_ptr: *mut c_void, blob_path: &Path) -> Result<(), String> {
+    let export_fn = api
+        .ov_compiled_model_export_model
+        .ok_or_else(|| "ov_compiled_model_export_model unavailable".to_string())?;
+    let tmp = blob_path.with_extension("blob.tmp");
+    let _ = fs::remove_file(&tmp);
+    let utf8 = tmp
+        .to_str()
+        .ok_or_else(|| "non-utf8 blob path".to_string())?;
+    let c_path = CString::new(utf8).map_err(|_| "interior nul in blob path".to_string())?;
+    let res = api.check(unsafe { export_fn(compiled_ptr, c_path.as_ptr()) }, "export model");
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return res;
+    }
+    fs::rename(&tmp, blob_path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+struct MappedBlob {
+    file: HANDLE,
+    mapping: HANDLE,
+    view: MEMORY_MAPPED_VIEW_ADDRESS,
+    len: usize,
+}
+
+impl MappedBlob {
+    fn open(path: &Path) -> Result<Self, String> {
+        let wide = wide_null(path);
+        let file = unsafe {
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                GENERIC_READ.0,
+                FILE_SHARE_READ,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        }
+        .map_err(|e| format!("CreateFileW: {e}"))?;
+        let mut size = 0i64;
+        if unsafe { GetFileSizeEx(file, &mut size) }.is_err() || size <= 0 {
+            unsafe {
+                let _ = CloseHandle(file);
+            }
+            return Err("empty or unreadable blob".to_string());
+        }
+        let Ok(len) = usize::try_from(size) else {
+            unsafe {
+                let _ = CloseHandle(file);
+            }
+            return Err("blob too large".to_string());
+        };
+        let mapping = match unsafe { CreateFileMappingW(file, None, PAGE_READONLY, 0, 0, None) } {
+            Ok(h) => h,
+            Err(e) => {
+                unsafe {
+                    let _ = CloseHandle(file);
+                }
+                return Err(format!("CreateFileMappingW: {e}"));
+            }
+        };
+        let view = unsafe { MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0) };
+        if view.Value.is_null() {
+            unsafe {
+                let _ = CloseHandle(mapping);
+                let _ = CloseHandle(file);
+            }
+            return Err(format!(
+                "MapViewOfFile: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(Self {
+            file,
+            mapping,
+            view,
+            len,
+        })
+    }
+
+    fn as_c_ptr(&self) -> *const c_char {
+        self.view.Value.cast::<c_char>()
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+}
+
+impl Drop for MappedBlob {
+    fn drop(&mut self) {
+        if !self.view.Value.is_null() {
+            let _ = unsafe { UnmapViewOfFile(self.view) };
+            self.view.Value = std::ptr::null_mut();
+        }
+        if !self.mapping.is_invalid() {
+            let _ = unsafe { CloseHandle(self.mapping) };
+        }
+        if !self.file.is_invalid() {
+            let _ = unsafe { CloseHandle(self.file) };
+        }
+    }
+}
+
+struct CompiledModelGuard {
+    ptr: *mut c_void,
+    api: Arc<OvApi>,
+}
+
+impl CompiledModelGuard {
+    fn disarm(mut self) -> *mut c_void {
+        let p = self.ptr;
+        self.ptr = std::ptr::null_mut();
+        p
+    }
+}
+
+impl Drop for CompiledModelGuard {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe { (self.api.ov_compiled_model_free)(self.ptr) };
+        }
     }
 }
 
@@ -897,23 +1192,51 @@ fn read_float(api: &OvApi, name: &str, tensor: *mut c_void) -> Result<HostTensor
     Ok(HostTensor::f(name, floats, &dims))
 }
 
-fn ports(api: &OvApi, model: *mut c_void, input: bool) -> Result<Vec<TensorSpec>, String> {
-    let mut n: usize = 0;
-    let st = if input {
-        unsafe { (api.ov_model_inputs_size)(model, &mut n) }
+fn model_ports(api: &OvApi, model: *mut c_void, input: bool) -> Result<Vec<TensorSpec>, String> {
+    let (size_fn, by_index_fn) = if input {
+        (api.ov_model_inputs_size, api.ov_model_const_input_by_index)
     } else {
-        unsafe { (api.ov_model_outputs_size)(model, &mut n) }
+        (api.ov_model_outputs_size, api.ov_model_const_output_by_index)
     };
-    api.check(st, "ports")?;
+    read_ports_with(api, model, size_fn, by_index_fn, input)
+}
+
+fn compiled_ports(
+    api: &OvApi,
+    compiled: *mut c_void,
+    input: bool,
+) -> Result<Vec<TensorSpec>, String> {
+    let (size_fn, by_index_fn) = if input {
+        (
+            api.ov_compiled_model_inputs_size
+                .ok_or_else(|| "ov_compiled_model_inputs_size unavailable".to_string())?,
+            api.ov_compiled_model_input_by_index
+                .ok_or_else(|| "ov_compiled_model_input_by_index unavailable".to_string())?,
+        )
+    } else {
+        (
+            api.ov_compiled_model_outputs_size
+                .ok_or_else(|| "ov_compiled_model_outputs_size unavailable".to_string())?,
+            api.ov_compiled_model_output_by_index
+                .ok_or_else(|| "ov_compiled_model_output_by_index unavailable".to_string())?,
+        )
+    };
+    read_ports_with(api, compiled, size_fn, by_index_fn, input)
+}
+
+fn read_ports_with(
+    api: &OvApi,
+    obj: *mut c_void,
+    size_fn: unsafe extern "C" fn(*mut c_void, *mut usize) -> c_int,
+    by_index_fn: unsafe extern "C" fn(*mut c_void, usize, *mut *mut c_void) -> c_int,
+    input: bool,
+) -> Result<Vec<TensorSpec>, String> {
+    let mut n: usize = 0;
+    api.check(unsafe { size_fn(obj, &mut n) }, "ports")?;
     let mut list = Vec::with_capacity(n);
     for i in 0..n {
         let mut port: *mut c_void = std::ptr::null_mut();
-        let pst = if input {
-            unsafe { (api.ov_model_const_input_by_index)(model, i, &mut port) }
-        } else {
-            unsafe { (api.ov_model_const_output_by_index)(model, i, &mut port) }
-        };
-        api.check(pst, "port")?;
+        api.check(unsafe { by_index_fn(obj, i, &mut port) }, "port")?;
         let mut name_ptr: *mut c_char = std::ptr::null_mut();
         let name = if unsafe { (api.ov_port_get_any_name)(port, &mut name_ptr) } == OV_OK {
             unsafe { api.take_string(name_ptr) }

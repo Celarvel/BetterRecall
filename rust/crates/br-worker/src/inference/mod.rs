@@ -154,6 +154,10 @@ pub trait IInferenceBackend: Send + Sync {
     fn version(&self) -> &str;
     /// NPU driver version, empty when the backend sees no NPU.
     fn npu_driver_version(&self) -> &str;
+    /// GPU driver version, empty when the backend sees no Intel GPU.
+    fn gpu_driver_version(&self) -> &str {
+        ""
+    }
     fn devices(&self) -> &[DeviceInfo];
     fn is_onnx_backend(&self) -> bool {
         false
