@@ -1238,6 +1238,7 @@ pub struct InferenceSettings {
     pub embedding_model: String,
     pub ner_precision: String,
     pub residency_enabled: bool,
+    pub amd_experimental: bool,
 }
 
 impl Default for InferenceSettings {
@@ -1257,6 +1258,7 @@ impl Default for InferenceSettings {
             embedding_model: "auto".to_string(),
             ner_precision: "auto".to_string(),
             residency_enabled: false,
+            amd_experimental: false,
         }
     }
 }
@@ -1658,6 +1660,7 @@ impl Settings {
             "privacy.redactNames" => self.privacy.redact_names,
             "privacy.redactAddresses" => self.privacy.redact_addresses,
             "inference.fake" => self.inference.fake,
+            "inference.amdExperimental" => self.inference.amd_experimental,
             "developer.mode" => self.developer.mode,
             "governance.ecoQos" => self.governance.eco_qos,
             "governance.pauseOnBattery" => self.governance.pause_on_battery,

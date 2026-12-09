@@ -600,6 +600,7 @@ pub struct InferenceSettings {
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub ner_precision: String,
     pub residency_enabled: bool,
+    pub amd_experimental: bool,
 }
 
 impl Default for InferenceSettings {
@@ -619,6 +620,7 @@ impl Default for InferenceSettings {
             embedding_model: "auto".to_string(),
             ner_precision: "auto".to_string(),
             residency_enabled: false,
+            amd_experimental: false,
         }
     }
 }

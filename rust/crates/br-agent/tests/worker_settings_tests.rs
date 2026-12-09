@@ -98,6 +98,7 @@ fn worker_settings_keys_are_pinned() {
             "inference.embeddingModel",
             "inference.nerPrecision",
             "inference.residencyEnabled",
+            "inference.amdExperimental",
             "perf.workerEcoQos",
             "perf.workerPriority",
             "perf.workerMemoryLow",
