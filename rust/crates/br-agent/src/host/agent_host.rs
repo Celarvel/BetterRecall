@@ -2249,6 +2249,7 @@ impl AgentHost {
         for l in crate::host::diag_log::config_changes(&old, &s) {
             AgentLog::info(&l);
         }
+        self.record_settings_needs(&s);
         let active_mode = br_contracts::performance::active_mode(&stored.performance, &ctx);
         let on_bat = ctx.has_battery && ctx.on_battery;
         let next_sources: Vec<(String, String, String)> =
@@ -4317,6 +4318,10 @@ impl AgentHost {
     }
 
     #[doc(hidden)]
+    pub fn record_settings_needs_for_test(&self) {
+        self.record_settings_needs(&self.core.settings().effective());
+    }
+
     pub fn auto_fetch_ocr_now_for_test(&self) -> bool {
         let Some(files) = self.plan_auto_fetch_ocr() else {
             return false;
@@ -4325,14 +4330,55 @@ impl AgentHost {
         true
     }
 
-    fn ocr_keep(&self, models_dir: &std::path::Path, s: &Settings) -> Vec<&'static str> {
+    fn intel_npu_gpu() -> (bool, bool) {
         static HW: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
-        let &(intel_npu, intel_gpu) = HW.get_or_init(|| {
+        *HW.get_or_init(|| {
             let gpu = crate::host::hardware_probe::HardwareProbe::probe_gpus()
                 .iter()
                 .any(|g| g.vendor.eq_ignore_ascii_case("intel"));
             (crate::host::hardware_probe::HardwareProbe::probe_npu().is_some(), gpu)
-        });
+        })
+    }
+
+    fn settings_needs_now(&self, s: &Settings) -> Option<br_contracts::ModelFileList> {
+        let (catalog, _) = self.effective_catalog().ok()?;
+        let models_dir = DataPaths::models_dir(&self.opt.home, s);
+        let (intel_npu, intel_gpu) = if s.ocr.enabled && s.ocr.model.trim() != "auto" {
+            Self::intel_npu_gpu()
+        } else {
+            (false, false)
+        };
+        let mut out = crate::host::models::settings_needs(&models_dir, &catalog, s);
+        let runtime = crate::host::models::runtime_setting_needs(
+            &models_dir,
+            &catalog,
+            s,
+            intel_npu,
+            intel_gpu,
+        );
+        for (id, files) in &runtime.components {
+            let files: Vec<&str> = files.iter().map(String::as_str).collect();
+            out.add(id, &files);
+        }
+        Some(out)
+    }
+
+    fn record_settings_needs(&self, s: &Settings) {
+        let Some(needs) = self.settings_needs_now(s) else {
+            return;
+        };
+        let path = DataPaths::models_needed(&self.opt.home);
+        for (id, files) in &needs.components {
+            let files: Vec<&str> = files.iter().map(String::as_str).collect();
+            if let Err(e) = br_contracts::ModelFileList::record(&path, id, &files) {
+                AgentLog::warn(&format!("models-needed.json: {e}"));
+                return;
+            }
+        }
+    }
+
+    fn ocr_keep(&self, models_dir: &std::path::Path, s: &Settings) -> Vec<&'static str> {
+        let (intel_npu, intel_gpu) = Self::intel_npu_gpu();
         let lite = s.inference.edition.trim() == "lite";
         let wanted = br_contracts::ocr_models::wanted_files(
             &s.ocr.model,
@@ -5634,9 +5680,9 @@ impl AgentControl for AgentHost {
             &catalog,
             lite_edition,
         );
-        if target.eq_ignore_ascii_case("needed") {
-            let from_settings =
-                crate::host::models::settings_needs(&models_dir, &catalog, &live_settings);
+        if target.eq_ignore_ascii_case("needed")
+            && let Some(from_settings) = self.settings_needs_now(&self.core.settings().effective())
+        {
             for (id, files) in &from_settings.components {
                 let files: Vec<&str> = files.iter().map(String::as_str).collect();
                 needed_list.add(id, &files);

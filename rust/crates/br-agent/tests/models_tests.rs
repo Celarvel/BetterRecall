@@ -1686,3 +1686,67 @@ fn host_with_core(
     );
     (core, host)
 }
+
+#[test]
+fn saved_settings_record_the_files_they_need_at_once() {
+    use br_agent::host::{AgentHost, AgentOptions};
+    use br_contracts::CoreHostOptions;
+    use br_core::CoreHost;
+    let dir = TempDir::new("settings-needs-on-save");
+    let home = dir.path().join("home");
+    let install = dir.path().join("install");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&install).unwrap();
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: home.clone(),
+            install_dir: install.clone(),
+        },
+        false,
+    );
+    let patch = serde_json::json!({
+        "ocr": { "enabled": true },
+        "inference": { "nerPrecision": "int8" }
+    });
+    assert!(core.settings().try_update(&patch).is_none());
+    let host = AgentHost::new(
+        core,
+        AgentOptions {
+            install_dir: install,
+            home: home.clone(),
+            autostart: false,
+        },
+    );
+    let manifest = br#"{"id":"ner"}"#.to_vec();
+    let full = b"ner-full".to_vec();
+    let int8 = b"ner-int8".to_vec();
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![Component {
+            id: "ner".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
+            bytes: 0,
+            files: vec![
+                catalog_file("manifest.json", &manifest),
+                catalog_file("model.onnx", &full),
+                catalog_file("model.int8.onnx", &int8),
+            ],
+        }],
+    );
+    host.set_catalog_for_test(Some(catalog));
+    let models = DataPaths::models_dir(&home, &Default::default());
+    fs::create_dir_all(models.join("ner")).unwrap();
+    fs::write(models.join("ner").join("manifest.json"), &manifest).unwrap();
+    fs::write(models.join("ner").join("model.onnx"), &full).unwrap();
+    assert!(host.models_list().unwrap().needed.is_empty());
+
+    host.record_settings_needs_for_test();
+    let recorded = br_contracts::ModelFileList::load(&DataPaths::models_needed(&home));
+    let ner: Vec<&str> = recorded.components["ner"].iter().map(String::as_str).collect();
+    assert_eq!(vec!["model.int8.onnx"], ner);
+    let list = host.models_list().unwrap();
+    assert_eq!(1, list.needed.len());
+    assert_eq!("ner", list.needed[0].id);
+    assert_eq!(int8.len() as u64, list.needed[0].bytes);
+    host.shutdown();
+}

@@ -90,6 +90,63 @@ pub fn settings_needs(models_dir: &Path, catalog: &Catalog, s: &br_contracts::Se
     out
 }
 
+pub fn runtime_setting_needs(
+    models_dir: &Path,
+    catalog: &Catalog,
+    s: &br_contracts::Settings,
+    intel_npu: bool,
+    intel_gpu: bool,
+) -> ModelFileList {
+    let mut out = ModelFileList::default();
+    if !s.ocr.enabled {
+        return out;
+    }
+    let missing = |id: &str, files: &[&str]| -> Vec<String> {
+        let Some(comp) = catalog.component(id) else {
+            return Vec::new();
+        };
+        let dir = models_dir.join(id);
+        if !dir.join("manifest.json").is_file() {
+            return Vec::new();
+        }
+        files
+            .iter()
+            .filter(|f| comp.files.iter().any(|x| x.path == **f))
+            .filter(|f| !dir.join(f).is_file())
+            .map(|f| (*f).to_string())
+            .collect()
+    };
+    if s.ocr.engine.trim() != "windows" && s.ocr.model.trim() != "auto" {
+        let lite = Edition::parse(&s.inference.edition) == Edition::Lite;
+        let wanted = br_contracts::ocr_models::wanted_files(
+            &s.ocr.model,
+            &s.ocr.precision,
+            &s.ocr.device,
+            lite,
+            intel_npu,
+            intel_gpu,
+        );
+        let files = missing("ocr", &wanted);
+        if !files.is_empty() {
+            let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+            out.add("ocr", &refs);
+        }
+    }
+    let ner_file = match s.inference.ner_precision.trim() {
+        "full" => Some(br_contracts::ner_models::FULL_FILE),
+        "int8" => Some(br_contracts::ner_models::CPU_FILE),
+        _ => None,
+    };
+    if let Some(f) = ner_file {
+        let files = missing("ner", &[f]);
+        if !files.is_empty() {
+            let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+            out.add("ner", &refs);
+        }
+    }
+    out
+}
+
 pub fn audio_models_ready_in(states: &[(String, ComponentState)], needed: &[&str]) -> bool {
     needed.iter().all(|id| {
         states
@@ -728,6 +785,55 @@ mod tests {
         let n = settings_needs(&base, &cat, &s);
         let ids: Vec<&str> = n.components.keys().map(String::as_str).collect();
         assert_eq!(vec!["siglip2-base", "silero-vad", "whisper-small"], ids);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn runtime_setting_needs_lists_chosen_ocr_and_ner_files_that_are_missing() {
+        let base = std::env::var_os("BR_TEST_TMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("models-runtime-needs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |path: &str| br_fetch::CatalogFile {
+            path: path.to_string(),
+            size: 1,
+            sha256: "d".repeat(64),
+            backend: None,
+        };
+        let mut cat = test_catalog(false);
+        cat.components[0].files = vec![file("rec-br.onnx"), file("rec-br.int8.onnx"), file("dict-vi.txt")];
+        let mut ner = cat.components[0].clone();
+        ner.id = "ner".to_string();
+        ner.files = vec![file("model.onnx"), file("model.int8.onnx")];
+        cat.components.push(ner);
+        let mut s = br_contracts::Settings::default();
+        s.ocr.enabled = true;
+        s.ocr.engine = "onnx".to_string();
+        s.ocr.model = "medium".to_string();
+        s.ocr.precision = "fp32".to_string();
+        s.ocr.device = "cpu".to_string();
+        s.inference.ner_precision = "int8".to_string();
+        assert!(
+            runtime_setting_needs(&base, &cat, &s, false, false).components.is_empty(),
+            "nothing is listed for a component that is not installed"
+        );
+        for id in ["ocr", "ner"] {
+            std::fs::create_dir_all(base.join(id)).unwrap();
+            std::fs::write(base.join(id).join("manifest.json"), b"{}").unwrap();
+        }
+        std::fs::write(base.join("ocr").join("dict-vi.txt"), b"d").unwrap();
+        let n = runtime_setting_needs(&base, &cat, &s, false, false);
+        let ocr: Vec<&str> = n.components["ocr"].iter().map(String::as_str).collect();
+        assert_eq!(vec!["rec-br.onnx"], ocr);
+        let ner: Vec<&str> = n.components["ner"].iter().map(String::as_str).collect();
+        assert_eq!(vec!["model.int8.onnx"], ner);
+        s.ocr.model = "auto".to_string();
+        s.inference.ner_precision = "auto".to_string();
+        assert!(runtime_setting_needs(&base, &cat, &s, false, false).components.is_empty());
+        s.ocr.model = "medium".to_string();
+        s.ocr.enabled = false;
+        assert!(runtime_setting_needs(&base, &cat, &s, false, false).components.is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
 
