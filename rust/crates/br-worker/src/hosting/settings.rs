@@ -24,7 +24,6 @@ pub struct WorkerSettings {
     pub dim: i32,
     pub audio_language: String,
     pub whisper_model: String,
-    pub eco_qos: bool,
     pub memory_isolation: bool,
     pub log_level: String,
     pub nsfw_filter: bool,
@@ -172,6 +171,8 @@ impl WorkerSettings {
                 "log" => merge_section("log", sec_map, &mut out.log, warn),
                 "ocr" => merge_section("ocr", sec_map, &mut out.ocr, warn),
                 "developer" => merge_section("developer", sec_map, &mut out.developer, warn),
+                "capture" => merge_section("capture", sec_map, &mut out.capture, warn),
+                "performance" => merge_section("performance", sec_map, &mut out.performance, warn),
                 _ => {}
             }
         }
@@ -302,7 +303,6 @@ impl WorkerSettings {
             dim,
             audio_language,
             whisper_model,
-            eco_qos: s.governance.eco_qos,
             memory_isolation: s.security.memory_isolation,
             log_level: s.log.level.to_ascii_lowercase(),
             nsfw_filter: pv.nsfw_filter,
