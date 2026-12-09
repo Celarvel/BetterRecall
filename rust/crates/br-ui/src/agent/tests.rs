@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Pipe client tests ported from `tests/BetterRecall.UI.Tests/AgentClientTests.cs`, run against a fake line server
 //! (br-core `PipeServer` on a unique test pipe, like `TestPipes.cs` `FakeLineServer`).

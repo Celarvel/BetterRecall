@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.5 hybrid signing with the real br-sign binary: ML-DSA halves, a format-2 trust chain,
 //! hybrid integrity and update signatures next to the classical update.sig.json.

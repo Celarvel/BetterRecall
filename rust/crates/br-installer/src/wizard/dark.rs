@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Dark Setup (plan 0.4.4 item 5): when Windows apps use dark mode (Settings > Personalization >
 //! Colors), the wizard is dark too.

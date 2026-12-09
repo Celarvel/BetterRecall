@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Keyframe processing pipeline: dedup, OCR, redaction, replay sample hook, CPU-governed encode,
 //! and encrypted store persistence (`Capture\KeyframePipeline.cs`).

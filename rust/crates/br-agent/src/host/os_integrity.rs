@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! OS Integrity runs in the agent (0.4.2 item 1): at start, once a day, on demand.
 

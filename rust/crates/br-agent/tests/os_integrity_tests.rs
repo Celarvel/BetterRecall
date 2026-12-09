@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Agent OS Integrity service on the fake system: open criticals, ignore per value and across
 //! restarts, Ignore all, daily due, state rows with manual steps.

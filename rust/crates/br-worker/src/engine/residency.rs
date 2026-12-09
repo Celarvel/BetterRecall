@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.6 M6: Pure model residency and LRU eviction by memory budget (`L3`).
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Dynamic FFI bindings for `avif.dll`, `jxl.dll` + `jxl_threads.dll`, and `libSkiaSharp.dll`.
 

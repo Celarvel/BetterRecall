@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Unit tests for all 22 OS Integrity checks using `FakeProvider`, plus an ignored smoke test
 //! against the real machine via `WindowsProvider`.

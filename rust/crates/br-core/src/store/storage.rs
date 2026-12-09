@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Storage policy: change score and window/app switch flag per screen row, progressive thinning,
 //! deletion for space (`storage.overwrite`), legacy month-file rebuild, and live/free byte counts.

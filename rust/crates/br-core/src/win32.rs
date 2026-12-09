@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Win32, DPAPI, memory-locking, and NCrypt TPM bindings used by stage A1.
 

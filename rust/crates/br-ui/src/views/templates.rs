@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Shared capture card / tile templates ported from `Views/Templates.xaml` (`CaptureTileTemplate`)
 //! and `Views/LauncherWindow.xaml` (`ResultCardTemplate`), plus demo/fallback thumbnail resolution.

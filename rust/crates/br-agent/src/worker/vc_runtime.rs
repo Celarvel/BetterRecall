@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Visual C++ 2015-2022 Redistributable (x64) presence probe (`VcRuntime.cs`).
 

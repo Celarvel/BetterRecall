@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! AV1 OBU helpers and `av1C` builder (`Replay\Bitstream.cs`, AV1-ISOBMFF section 2.3).
 

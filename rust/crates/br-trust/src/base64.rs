@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Minimal strict RFC 4648 standard Base64 encoder/decoder for 64-byte ECDSA signatures.
 

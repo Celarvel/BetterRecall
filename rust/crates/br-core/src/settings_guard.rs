@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Tamper-evident privacy settings guard (`keys\settings-guard.json` mirrored in
 //! `EncryptedStore` `meta.settings_guard`).

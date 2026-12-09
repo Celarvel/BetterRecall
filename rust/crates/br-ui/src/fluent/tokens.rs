@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Exact WinUI 3 theme tokens taken from Microsoft.UI.Xaml `generic.xaml` (Windows App SDK 2.6.5)
 //! for Dark (`Default`), Light (`Light`), and High Contrast (`HighContrast`).

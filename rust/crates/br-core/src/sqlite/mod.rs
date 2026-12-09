@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Safe wrapper over dynamically loaded `sqlite3mc.dll` (SQLite3MultipleCiphers).
 

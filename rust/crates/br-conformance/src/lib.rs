@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Shared harness for the black-box conformance tests: stages a built install layout and talks to
 //! the real exes over their pipes.

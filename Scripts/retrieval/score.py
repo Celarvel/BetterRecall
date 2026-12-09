@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Score retrieval: for each query, rank of its own image among 10; cosine stats."""
 import json, sys
 import numpy as np

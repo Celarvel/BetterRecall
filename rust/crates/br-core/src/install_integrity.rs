@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Release integrity checks shared by the agent's pipe trust and the GPUI UI start check
 //! (R9/R10, `docs\rust-port.md`).

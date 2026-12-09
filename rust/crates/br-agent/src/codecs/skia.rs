@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Minimal dynamic FFI binding for `libSkiaSharp.dll` (SkiaSharp 3.119.1 C API):
 //! lossy WebP encoding, 4:2:0 JPEG encoding (alpha ignored), Skia decoding to BGRA8888,

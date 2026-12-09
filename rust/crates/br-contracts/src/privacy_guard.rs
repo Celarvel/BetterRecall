@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Direction-aware privacy guard: identifies settings changes that lower privacy protection
 //! and extracts/applies the guarded subset of [`Settings`] for `keys\settings-guard.json`.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Ported `ChatProviderTests.cs` + Sweep3K linear-time stream test + BatchH B7 SSE/error-cap/retry-hint tests.
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Ported `CoreHostTests.cs` + CoreHost purge/passphrase/stop tests from Sweep2F, Sweep3I, Sweep4P, Sweep5U.
 

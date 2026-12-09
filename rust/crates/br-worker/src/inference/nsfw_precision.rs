@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Precision selection and `cache\nsfw.json` cache for Celarvel NSFW Filter 1.0 (X1c).
 

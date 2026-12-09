@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! MCP pipe `tools`, `client` and `tool` verbs (plan 0.4.2 item 7.3): switches, period limits,
 //! read tools on the store, approvals (Deny, Once, Always for a verified client), Bypass rules.

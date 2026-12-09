@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Whisper large-v3-turbo (openai/whisper-large-v3-turbo) -> OpenVINO IR (INT8 weights) for OpenVINO GenAI
 WhisperPipeline, which the worker drives through openvino_genai_c.dll.
 

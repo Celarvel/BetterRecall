@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.2 item 7: chat local tools (app_timeline, get_transcript, get_images) by share level, and
 //! Bypass Permissions skipping the approval card for text only.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Ported audio tests: AudioTimelineTests and audio/transcript/loopback/WASAPI cases from
 //! Sweep3J, Sweep4P, Sweep4R, Sweep5P, and ReliabilitySweep2.

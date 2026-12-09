@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Per-canvas / per-monitor replay pipeline: dirty-rect compositing, masks, cursor overlay,
 //! encoder submission, and watchdog (`Replay\ReplayPipeline.cs`).

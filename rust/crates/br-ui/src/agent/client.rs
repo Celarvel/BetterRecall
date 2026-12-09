@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Line-protocol pipe client (`AgentClient.cs`, `OneShotClient`, `OwnConnection`, `AgentResult.cs`,
 //! `ServerTrust.cs`, and `AgentApi.cs` verb wrappers).

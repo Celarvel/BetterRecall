@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Stages the OpenVINO GenAI C runtime (openvino_genai_c.dll and its OpenVINO Tokenizers dependencies) for Whisper.
 
 Downloads Intel's official archive (about 254 MB, Apache-2.0) into %BETTERRECALL_DEV%\\cache (or --cache), checks

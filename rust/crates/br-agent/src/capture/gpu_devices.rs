@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! DXGI adapter/output enumeration and shared D3D11 device cache (`Capture\GpuDevices.cs`).
 

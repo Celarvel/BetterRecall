@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Theoretical FP32 TFLOPS (shaders x 2 x boost clock, vendor reference specs) for discrete GPUs,
 //! matched on the DXGI adapter name.

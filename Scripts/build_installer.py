@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 r"""Build and pack the BetterRecall per-user offline installer (R6/R8/R9).
 
 Usage:

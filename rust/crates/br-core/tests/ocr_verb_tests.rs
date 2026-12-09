@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! `ocr retry` UI verb (0.4.3): grammar, UI-only, reply shape, warnings refreshed after a retry.
 

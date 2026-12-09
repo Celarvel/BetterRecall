@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.5: the data key as a TPM 2.0 sealed data object under the Windows storage root key
 //! (persistent handle `0x81000001`), through TBS.

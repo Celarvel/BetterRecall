@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.5-beta.part2: which OCR recogniser reads, and in which precision (`ocr.model`,
 //! `ocr.precision`).

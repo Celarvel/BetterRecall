@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Power-limited laptop mode (0.4.4, `inference.laptopMode`): what background models may use on a
 //! laptop with a battery and no graphics card, on AC and on battery.

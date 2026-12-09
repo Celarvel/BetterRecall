@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Saved cloud chats (`ai.chatHistory`) and the local daily AI budget counter in `store.db`.
 

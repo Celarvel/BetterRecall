@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Fine-tune NudeNet 320n (YOLOv8n, AGPL-3.0) on the screen composites from build_composites.py, then
 # export ONNX in the worker's format (input "images" [1,3,640,640], output [1,22,8400], no NMS).
 # Composites are already letterboxed to 640 like the worker, so mosaic/mixup are off and geometric

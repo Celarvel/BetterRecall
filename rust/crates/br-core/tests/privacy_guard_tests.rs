@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Integration tests for privacy-weakening presence checks, `confirm-presence`, `consent`
 //! presence enforcement, `privacy.log` trail, and MCP `change_settings` direction safety.

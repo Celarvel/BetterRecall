@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Stage `nsfw-filter` and Embedding 1.1 (`embeddinggemma-2` + `nsfwHead`) for Hugging Face.
 
 Builds both folders under OUT:

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Windows Hello via WinRT `Windows.Security.Credentials.UI.UserConsentVerifier` and
 //! `IUserConsentVerifierInterop::RequestVerificationForWindowAsync` for HWND-owned prompts.

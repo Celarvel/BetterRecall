@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Mouse pointer probe and NV12 cursor painter (`Replay\CursorOverlay.cs`).
 

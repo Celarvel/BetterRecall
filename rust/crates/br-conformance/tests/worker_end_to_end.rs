@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Port of tests/BetterRecall.Worker.Tests/EndToEndTests.cs: runs the built BetterRecall.Worker.exe
 //! from the layout (`BR_LAYOUT_DIR`).

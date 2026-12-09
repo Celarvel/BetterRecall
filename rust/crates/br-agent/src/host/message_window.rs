@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Hidden top-level Win32 message window on the main STA thread: owner HWND for Windows Hello,
 //! `RegisterHotKey` target, tray icon and menu, session lock notifications, and foreground WinEvent hook

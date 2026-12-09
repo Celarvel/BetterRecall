@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Lite/Full edition choice in Setup (plan 0.4.2 item 9): the Windows build, which edition a run
 //! installs, and which model set goes with it.

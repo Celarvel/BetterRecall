@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.4 `inference.laptopMode` in the agent: on a laptop with a battery and no graphics card,
 //! battery and AC changes defer image embedding, double the keyframe interval and, in

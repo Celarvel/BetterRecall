@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Lite/Full edition and the Windows build floor of each feature (plan 0.4.2 item 9).
 

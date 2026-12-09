@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Option (c) prototype, step 1: BetterRecall image vectors (installed EmbeddingGemma 2 ONNX twins),
 # mirroring br-worker embedder.rs embed_image + image_pipeline.rs to_patches, for the eval set.
 # usage: python -I -X utf8 embed_vectors.py <eval_root> <out.npz> [--tokens 140] [--provider cpu|dml] [--device 0] [--duty 1.0]

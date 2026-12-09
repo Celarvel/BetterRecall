@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! ULID-style ids: kind prefix, 48-bit ms timestamp and 80 random bits in Crockford base32.
 

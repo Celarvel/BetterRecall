@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Wire types, pipe framing (line and binary), full settings schema and validation,
 //! install/data layout, and Whisper language table shared across BetterRecall crates.

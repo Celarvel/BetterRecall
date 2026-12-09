@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! CoreHost entry point coordinating Settings, KeyVault, BlobCipher, EncryptedStore, and PipeManager (`CoreHost.cs`).
 

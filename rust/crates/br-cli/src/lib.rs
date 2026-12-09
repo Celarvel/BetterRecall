@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! BetterRecall CLI (`betterrecall.exe`): sends one command on the public IPC pipe, handles
 //! single-connection two-step purge (`--yes` or console prompt), and streams `subscribe` lines.

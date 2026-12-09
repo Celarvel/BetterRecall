@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Lossless JSON and JSONC editing via `jsonc-parser`'s CST so comments, key order, and
 //! formatting of unrelated entries survive untouched.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! NSFW filter level and precision, embedding family and runtime choices (0.4.6 X1h, X3c).
 

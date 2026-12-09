@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 / Fluent Design controls with exact metrics, states (rest, pointer over,
 //! pressed, disabled, keyboard focus with two-ring focus visual), and motion.

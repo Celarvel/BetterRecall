@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.5 GPU yield (`governance.gpuYield`): while another program runs AI work on the graphics
 //! card (CUDA, DirectML, OpenVINO and similar runtimes), BetterRecall gives it the GPU.

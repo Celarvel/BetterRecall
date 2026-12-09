@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Keyframe image codecs: WebP/JPEG via `libSkiaSharp.dll`, AVIF via `avif.dll`, JPEG XL via `jxl.dll` (`Capture\ImageCodec.cs`).
 

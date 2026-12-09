@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! File I/O helpers: UTF-8 BOM and CRLF/LF preservation, backup creation, and atomic replacement.
 

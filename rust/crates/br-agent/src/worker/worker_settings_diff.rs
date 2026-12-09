@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Worker-side settings diff and partial JSON extraction (`WorkerSettingsDiff.cs`).
 

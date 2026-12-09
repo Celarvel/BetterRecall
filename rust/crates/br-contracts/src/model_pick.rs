@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! One pick rule for every model kind: the most accurate runnable candidate that meets the
 //! kind's speed target, else the fastest; caps and user values limit it. Plus the cached pick.

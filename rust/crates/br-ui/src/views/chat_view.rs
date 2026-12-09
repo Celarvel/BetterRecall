@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `ChatView.xaml(.cs)` port — shared between `ChatPage` (Ask page) and
 //! `LauncherWindow`'s Ask mode.

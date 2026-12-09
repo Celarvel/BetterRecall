@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Tracks in-flight `.partial` export files and undeleted replay files in `<home>\exports.pending`
 //! so a killed agent's leftovers are swept at the next start.

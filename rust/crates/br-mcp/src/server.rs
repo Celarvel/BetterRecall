@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! MCP over stdio, JSON-RPC 2.0, one message per line (`McpServer.cs`).
 

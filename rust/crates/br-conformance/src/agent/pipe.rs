@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Line client for the agent's public, UI and MCP pipes (`PipeClient.cs`), on `br_core::PipeClient`:
 //! the same connect and server trust check the shipped clients use.

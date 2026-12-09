@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Blocking HTTP transport (`ureq` 3 + `native-tls`/SChannel, no redirects, 90 s header timeout),
 //! error mapping, retry policy, and local daily AI budget (`ProviderHttp.cs`).

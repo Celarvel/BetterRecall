@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! MCP `capture_app_now` refusal rules: deny lists, display affinity, private browser windows,
 //! BetterRecall's own windows.

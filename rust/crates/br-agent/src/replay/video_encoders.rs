@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Video encoder trait, selection plan, factory, latency stats, and bitstream helpers (`Replay\VideoEncoders.cs`).
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! The worker's view of `inference.laptopMode` (0.4.4): is this a power-limited laptop, is it on
 //! battery now, and what may background models use.

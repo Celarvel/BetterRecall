@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.2 Hello/TPM fixes (b5): TPM error classes and retry cap, rescue re-wrap, recovery code,
 //! owner SID, purge window without Hello, passphrase throttle persistence, DPAPI fallback notice.

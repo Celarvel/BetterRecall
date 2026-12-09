@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Ported replay tests: PacketRingTests, Fmp4WriterTests, ReplayLayoutTests, ReplaySamplerTests,
 //! CanvasBlitTests, CursorPainterTests, and replay cases from Sweep2F, Sweep3J, Sweep4P, Sweep4U,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! What the worker tells the agent about model files through `cache\` (0.4.3): files it wanted
 //! but the models folder leaves out (`models-needed.json`, shown as a banner with a Download

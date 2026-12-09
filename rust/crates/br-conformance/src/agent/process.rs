@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Process helpers by pid (`ProcessTree.cs`), plus the named quit event and mutex the tests use.
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Ported `PipeTests.cs` + pipe/trust/throttle/StepClock/AgentPresence/CliPurge tests from
 //! BatchHCoreTests, Sweep2Tests, Sweep3KTests, Sweep3LCoreTests, Sweep4LTests, Sweep5LTests.

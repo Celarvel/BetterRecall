@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Capture viewer: a big screenshot with its details over the Timeline or the launcher (0.4.6 V1).
 

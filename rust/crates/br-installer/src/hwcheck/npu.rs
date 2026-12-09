@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! NPU detection for stage 1: present devices in the Compute Accelerator setup class
 //! (`{F01A9D53-3FF6-48D2-9F97-C8A7004BE10C}`); Intel (`VEN_8086`) and AMD XDNA (Experimental).

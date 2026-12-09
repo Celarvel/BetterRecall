@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Overlapped Win32 named-pipe server with SDDL security and peer trust checks (`PipeServer.cs`).
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Model catalog inspection and verified Hugging Face downloads for the Models page (R7, stage I4).
 

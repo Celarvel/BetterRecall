@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.6 Y1.3: the Windows 11 Settings breadcrumb header ("Privacy & Security > Redaction").
 

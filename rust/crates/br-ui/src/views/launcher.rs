@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `LauncherWindow` pixel-level port (`src/BetterRecall.UI/Views/LauncherWindow.xaml(.cs)`):
 //! Borderless Mica search overlay (`1204×732` client DIPs), search box with IME & clear button,

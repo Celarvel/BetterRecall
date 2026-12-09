@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Onboarding after the first install, and "What's new" after an upgrade (plan 0.4.2 item 4).
 

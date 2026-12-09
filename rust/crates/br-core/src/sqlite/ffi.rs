@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Raw dynamic FFI bindings to `sqlite3mc.dll` (SQLite3MultipleCiphers).
 

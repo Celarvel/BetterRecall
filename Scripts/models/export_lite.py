@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """BetterRecall Lite embedder (plan 0.4.2 item 9): the text tower of the EmbeddingGemma 2 export as an int8 ONNX graph.
 
 Builds <out>\\embeddinggemma-2-lite from the full export in <src>\\embeddinggemma-2 (run export_onnx.py first: it

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Checks a BetterRecall release on VirusTotal before it is published.
 
 Looks up the SHA-256 of the installer and of every PE file (.exe, .dll) in the release layout. Nothing is uploaded

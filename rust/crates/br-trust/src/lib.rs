@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Release key trust chain verification, canonical trust/signature formats, and ECDSA P-256
 //! signing helpers for BetterRecall (stage K1).

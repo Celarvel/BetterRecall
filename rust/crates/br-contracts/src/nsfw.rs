@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Constants and helpers for the 0.4.6 explicit-content filter (CNN + Embedding 1.1 head).
 

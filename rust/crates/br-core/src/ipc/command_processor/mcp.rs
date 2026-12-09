@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! MCP pipe verbs of plan 0.4.2 item 7.3: `tools`, `client {json}` and `tool <name> {json}`.
 

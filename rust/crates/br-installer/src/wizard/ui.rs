@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Win32 Aero Wizard (`PropertySheetW` with `PSH_WIZARD | PSH_AEROWIZARD`).
 

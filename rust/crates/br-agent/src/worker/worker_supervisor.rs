@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Worker process supervision: private named pipe, PID verification, hello, backoff, liveness,
 //! idle exit, and graceful settings-change restarts (`WorkerSupervisor.cs`).

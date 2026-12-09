@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Port of tests/BetterRecall.Worker.Tests/ContractFixtureTests.cs: builds each wire type from
 //! br_contracts with fixed values, serializes it the way the exes do (`to_json_string`) and

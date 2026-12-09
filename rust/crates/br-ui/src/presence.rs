@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.3 relock trade-off: tells the agent whether a BetterRecall window (main or search) is in
 //! front, and that the user is working in it, so the history relocks after

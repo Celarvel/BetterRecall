@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.5 hybrid trust (format 2, `trust-pq-N`): every signature needs its P-256 and its
 //! ML-DSA-65 half; classical files keep their exact shape for 0.4.4 and older.

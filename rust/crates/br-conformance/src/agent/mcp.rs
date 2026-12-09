@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! JSON-RPC over stdio to `betterrecall-mcp.exe` (`McpProcessClient.cs`).
 

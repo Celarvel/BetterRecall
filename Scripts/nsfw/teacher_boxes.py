@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Label training images with the NudeNet 640m teacher (all 18 classes, class-aware NMS), the same
 # letterbox as the worker (pad bottom/right, bilinear). Appends to labels.jsonl; resumable.
 # --tiles also runs 2x2 overlapping tiles (each 60% of the side) on images at least 800 px and merges

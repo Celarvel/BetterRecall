@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Install-folder integrity checking and update manifest signing/verification (R8/R9/R10, stages I7/K2).
 

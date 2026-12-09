@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Downloads the official model files (pinned revisions) into HF_HOME, and Silero VAD into the models dir.
 
 Needs the user's go-ahead: see Scripts/models/README.md for every download, its source, size and licence.

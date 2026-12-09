@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Installer target locations (`install_dir`, `home`, HKCU registry prefix, Start menu folder).
 

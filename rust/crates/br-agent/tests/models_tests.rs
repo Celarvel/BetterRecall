@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Integration tests for `AgentHost` `models_list` and `models_download` (stage I4)
 //! against a local loopback HTTP server.

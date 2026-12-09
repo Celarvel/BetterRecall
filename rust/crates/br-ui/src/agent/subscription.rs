@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Second connection that sends `"subscribe"` and streams status and removed events,
 //! reconnecting with exponential backoff (`StatusSubscription.cs`).

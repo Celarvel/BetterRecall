@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Label QA, pass 1 (real people): scores every photo source with three signals and flags the ones whose
 # folder label looks wrong or uncertain, for the user to check on a local review page.
 #   F: Falconsai ViT classifier (installed nsfw-classifier, NSFW probability, 224 px, like the worker)

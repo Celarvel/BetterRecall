@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Strict RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) parsing to [`SystemTime`].
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! NER benchmark row: load, entity check on the bench sentence, median time and memory (0.4.6 O4).
 

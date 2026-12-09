@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `UpdatePage` port (`src/BetterRecall.UI/Views/UpdatePage.xaml(.cs)`):
 //! Installed version, Check for updates, Last checked, status headline, Download & install

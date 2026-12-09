@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! UI Automation lookup of Chromium private-mode badges and address-bar site (`BrowserBadgeDetector.cs`).
 

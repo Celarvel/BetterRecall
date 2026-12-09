@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use br_contracts::{CaptureKind, to_json_string, to_pretty_json_string, utc_timestamp};
 use chrono::{DateTime, Utc};

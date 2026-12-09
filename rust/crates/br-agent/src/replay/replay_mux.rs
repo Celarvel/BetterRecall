@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Snapshots video and audio rings and muxes them to fragmented MP4 (`Replay\ReplayMux.cs`).
 

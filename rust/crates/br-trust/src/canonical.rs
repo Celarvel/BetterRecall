@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Deterministic canonical JSON encoding (compact UTF-8, sorted object keys at every level, LF).
 

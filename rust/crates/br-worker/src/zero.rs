@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! E2: RAII wrapper that zeroizes sensitive worker buffers (frames, crops, tensors, PCM) on drop.
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Test helpers (feature `testkit`, dev-dependencies only): in-memory P-256 keys and signed trust
 //! chains.

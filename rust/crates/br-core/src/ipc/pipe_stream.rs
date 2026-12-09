@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Overlapped Win32 named-pipe handle wrapper with instant cancellation, timeouts, and buffered line reading.
 

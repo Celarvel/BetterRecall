@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """NSFW detector: NudeNet 320n (YOLOv8n; ONNX by deepghs/nudenet_onnx, Apache-2.0, of notAI-tech/NudeNet) into
 <models>\\nsfw-detector\\model.onnx, plus manifest.json with a detector section.
 

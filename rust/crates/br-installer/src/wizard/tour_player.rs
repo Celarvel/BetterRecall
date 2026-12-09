@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Draws the feature tour on the Progress page: the slide's title and text, its GIF (decoded
 //! with WIC, scaled to the picture box) and a counter.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Agent conformance harness (port of tests/BetterRecall.Agent.Conformance/Harness): stages a built
 //! install layout with the headless UI driver as `ui\BetterRecall.UI.exe`, starts agents on their own

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! `ShortcutRules.TryParse` + `Win32.HotkeyFree` port: whether another process already holds a global hotkey.
 

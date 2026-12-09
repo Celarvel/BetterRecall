@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.5: replay compositing that stays on the GPU when every captured monitor and the encoder
 //! share one D3D11 device.

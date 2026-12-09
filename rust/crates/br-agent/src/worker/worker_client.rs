@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Typed worker operations on top of [`WorkerSupervisor`] (`WorkerClient.cs`).
 

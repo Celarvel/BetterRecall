@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Agent API abstraction (`AgentApi`) and deterministic in-process `MockAgent` ported from
 //! `src/BetterRecall.UI/Logic/Mock/MockAgent.cs` and `MockBench.cs`.

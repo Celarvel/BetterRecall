@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! In-app copy of the installed version's release notes (0.4.6 S9): `RELEASE-NOTES.md` bundled
 //! by `Scripts/release_layout.py`, shown as plain text (headings, bullets, paragraphs).

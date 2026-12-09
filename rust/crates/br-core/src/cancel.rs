@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Cooperative thread-safe cancellation tokens with instant callbacks and Win32 event wakeup.
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `DetailPane` port (`src/BetterRecall.UI/Views/DetailPane.xaml(.cs)`):
 //! Full keyframe preview (or audio icon), OCR text lines / title, app · site metadata,

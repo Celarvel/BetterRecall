@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Whisper benchmark row: load, transcript check, real-time factor and memory (0.4.6 O2d).
 

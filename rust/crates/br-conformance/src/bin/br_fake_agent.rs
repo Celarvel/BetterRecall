@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Fake agent for the worker tests (port of tests/BetterRecall.Worker.Tests/FakeAgent).
 

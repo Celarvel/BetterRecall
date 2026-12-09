@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 r"""Third-party native DLLs the Rust exes load, taken from pinned NuGet packages (0.4.3: no .NET SDK needed).
 
 Each package is pinned by id, version and the SHA-512 of its .nupkg (the value NuGet stores in

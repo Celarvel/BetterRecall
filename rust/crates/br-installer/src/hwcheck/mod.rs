@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Installer hardware check, stage 1 (0.4.1 plan): CPU cores, installed RAM, and the AI accelerator
 //! against the limits below.

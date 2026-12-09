@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Stage A5 tests: Redactor, RedactionMasks, KeyframePipeline, DescribeRedactor,
 //! and capture/keyframe/thumbnail/redaction cases from Sweep2F, Sweep3I, Sweep3J,

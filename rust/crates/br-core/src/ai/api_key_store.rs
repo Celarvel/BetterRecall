@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! DPAPI-protected cloud API key store bound to provider and endpoint (`ApiKeyStore.cs`).
 

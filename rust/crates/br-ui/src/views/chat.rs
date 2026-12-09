@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `ChatPage.xaml(.cs)` port:
 //! 3-column Ask page with saved chats sidebar (260px, 200px below 900px),

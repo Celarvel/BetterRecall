@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 r"""Release keys for BetterRecall: the first key ceremony and signing a release (K5).
 
 User decision 2026-11-30: one script makes the keys and signs, and the keys live in the

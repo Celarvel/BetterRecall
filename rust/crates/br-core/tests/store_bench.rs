@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Ported `BenchmarkTests.cs`: 250k × 768-d search latency and binary-prefilter recall benchmark.
 

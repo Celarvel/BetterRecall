@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.6 M1: OpenVINO keeps only the chosen text lengths (one compiled copy per length); ONNX Runtime
 //! keeps them all in one dynamic session.

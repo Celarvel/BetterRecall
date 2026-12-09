@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `SettingsShellPage` + `SettingsPage` + `EditorControls` + `SecretCards` port:
 //! - Inner NavigationView (240px left group rail at width >= 860px; 48px top tab strip +

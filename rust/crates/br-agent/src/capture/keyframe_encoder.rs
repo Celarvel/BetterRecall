@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Keyframe encoding at one [`EncodeLevel`] on the calling thread (`Capture\KeyframeEncoder.cs`).
 

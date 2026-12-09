@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Watchdog detecting failed or stalled hardware replay encoders (`Replay\EncoderWatchdog.cs`).
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Catppuccin themes (Latte, Frappé, Macchiato, Mocha) mapped onto the Fluent token set.
 

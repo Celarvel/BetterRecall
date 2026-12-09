@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Build the YOLO training set for BetterRecall-NSFW-Filter-1.0 (plan section 7.1): every labelled
 # source image is pasted into 1920x1080 screens (browser windows at any size, video players, chat
 # thumbnails, image grids, social feed cards, partial at a screen edge, tilted/rotated in perspective,

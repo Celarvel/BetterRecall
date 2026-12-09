@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Ported `CommandProcessorTests.cs` + deferred command/password/describe/sweep tests from
 //! Batch4Tests, Sweep2Tests, Sweep3ICoreTests, Sweep3JCoreTests, Sweep3KTests, Sweep3LCoreTests,

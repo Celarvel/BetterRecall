@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! BetterRecall Lite and Windows build floors in the UI (plan 0.4.2 item 9): which settings,
 //! groups and pages are greyed or hidden, and why.

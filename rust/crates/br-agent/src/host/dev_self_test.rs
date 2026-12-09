@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Developer self-tests that need no Core and no data folder (`Host\DevSelfTest.cs`).
 

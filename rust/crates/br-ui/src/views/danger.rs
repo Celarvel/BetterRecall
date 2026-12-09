@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `DangerZonePage.xaml(.cs)` port + sweep finding S8-6:
 //! - Panic flush, Export captures, Delete a time range, Delete one app, Delete everything.

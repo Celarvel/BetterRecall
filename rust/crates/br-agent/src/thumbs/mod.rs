@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Byte-bounded RAM-only LRU thumbnail cache and [`AgentThumbnailer`] (`Thumbs\Thumbnailer.cs`).
 

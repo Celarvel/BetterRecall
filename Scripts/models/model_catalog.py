@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Writes rust/crates/br-fetch/models-catalog.json: every file of the converted models on Hugging Face at one pinned
 commit, with size and SHA-256, so the installer and the app download only what the catalog names and check each file.
 

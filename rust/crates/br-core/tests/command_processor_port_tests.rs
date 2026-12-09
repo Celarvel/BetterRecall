@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Sweep 6 G3 ported tests for `CommandProcessor` verbs, search, purge, settings,
 //! history, facets, export, timeline, replay, audit, and unreadable-settings recovery.

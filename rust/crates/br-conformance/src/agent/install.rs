@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! One staged install for the run (`InstallFixture.cs`): the built layout copied under the test
 //! root, with the headless UI driver as `ui\BetterRecall.UI.exe` so the agent trusts it.

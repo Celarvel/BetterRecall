@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Draws the BetterRecall icons from the Segoe Fluent Icons clock-history glyph (U+E81C).
 
   assets/icons/app.ico         dark glyph on a cyan rounded square, 16-256 px (exe, windows, taskbar)

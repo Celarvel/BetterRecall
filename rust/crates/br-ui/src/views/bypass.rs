@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Bypass Permissions (plan 0.4.2 item 7.2), shared by the Chat, MCP and Settings pages:
 //! the confirm dialog (Windows Hello or the unlock password), the red card border, and the red

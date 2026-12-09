@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Stable MCP relay copy, CLI shim placement/removal under `<home>\app\bin`,
 //! and launcher-era install cleanup under `<home>\app`.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! K2: `manifest` / `update` / `pack` write and ship `*.sig.json` under the trust chain, and refuse a
 //! signing key that is not `active` in the newest trust file.

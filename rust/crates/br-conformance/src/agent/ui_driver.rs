@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Drives the headless UI driver (`br_ui_driver`, staged as `ui\BetterRecall.UI.exe`) over JSON
 //! lines on its stdin and stdout (`UiDriverClient.cs`).

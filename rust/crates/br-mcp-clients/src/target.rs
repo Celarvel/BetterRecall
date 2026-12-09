@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Which relay a client entry names for one data folder, the `BETTERRECALL_HOME` rule shared by
 //! the CLI and the UI, and the check that the relay can reach an installation for that folder.

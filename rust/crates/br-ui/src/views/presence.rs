@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Shared `confirm-presence` (Windows Hello / unlock password) retry helper used by Settings
 //! and About pages so privacy-weakening saves follow one flow without duplicating UI or logic.

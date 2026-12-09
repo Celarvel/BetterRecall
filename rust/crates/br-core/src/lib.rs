@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! BetterRecall Core library (stages A1 + A2 + A3: settings, logging, CoreJson, crypto,
 //! hand-written SQLite3MC binding, encrypted store, vector index, export journal/exporter,

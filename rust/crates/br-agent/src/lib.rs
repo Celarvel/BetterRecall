@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! BetterRecall Agent host (stage A4: CLI args, single-instance mutex, message window, tray,
 //! hotkeys, hardware probe, governance, memory isolation, worker supervision, embedding scheduler,

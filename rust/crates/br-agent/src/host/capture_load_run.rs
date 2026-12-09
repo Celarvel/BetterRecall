@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 30-minute capture & indexing load harness (`--selftest-capture-load [minutes]`, 0.4.6 P8).
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Sweep 6 G3 ported tests for read-gate locking, guarded settings, Hello/password/passphrase
 //! unlock flows, rate-limit error text format, forgot-passphrase purge, and `unlockNeeds`.

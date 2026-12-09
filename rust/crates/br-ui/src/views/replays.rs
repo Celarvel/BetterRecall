@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `ReplaysPage` port (`src/BetterRecall.UI/Views/ReplaysPage.xaml(.cs)`):
 //! Instant replays toolbar ("Save replay now", "Refresh"), permanent unencrypted-export

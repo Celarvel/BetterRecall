@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Shared helpers for the model-prep scripts. Paths, pinned sources, hashing, manifest writing, cosine checks.
 
 Every script reads the same pinned revisions from SOURCES so the manifest records exactly what was converted.

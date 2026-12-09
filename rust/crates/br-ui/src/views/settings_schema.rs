@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Complete 1:1 port of WinUI `SettingsSchema.cs`, `SettingsEditor.cs`, `SettingsDiff.cs`,
 //! `HotkeyFormat.cs`, `ShortcutRules.cs`, and `ModelsFormat` (`ModelsLogic.cs`) with verbatim

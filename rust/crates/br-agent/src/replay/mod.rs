@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Continuous hardware-encoded replay buffer, fMP4 muxer, encrypted clip library, and sampler.
 

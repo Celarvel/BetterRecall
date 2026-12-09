@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Sweep 6 G3 ported tests for named-pipe streaming (`subscribe`), stale settings snapshot,
 //! UI 8-instance cap, `StepClock` edge cases, clock-stepped trust, junction normalization,

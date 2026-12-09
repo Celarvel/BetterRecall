@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Data models and formatting helpers ported from `BetterRecall.Contracts` (`Models.cs`,
 //! `Settings.cs`) and `BetterRecall.UI.Logic` (`ViewModels.cs`).

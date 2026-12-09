@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.6 M3: Whisper model choice (`large-v3-turbo`, `small`, `base`) by device and setting.
 

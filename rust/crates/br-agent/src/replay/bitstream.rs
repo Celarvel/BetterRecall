@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Video codec enum and Annex B (H.264 / HEVC) bitstream helpers (`Replay\Bitstream.cs`).
 

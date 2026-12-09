@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 Typography Ramp:
 //! - Caption:     12 / 16 Regular, Segoe UI Variable Text

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Windows Graphics Capture screenshot-border consent gate and registry watcher (0.4.6 C3.B1-B2).
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Worker harness (port of tests/BetterRecall.Worker.Tests/TestEnv.cs and the layout fixture in
 //! EndToEndTests.cs): scratch folders under `BR_TEST_TMP`, synthetic model installs, staging the

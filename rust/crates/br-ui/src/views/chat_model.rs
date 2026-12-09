@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Port of `src/BetterRecall.UI/Logic/ChatViewModel.cs`: one chat's messages, the streamed turn in flight, and the
 //! approval card the agent raises before captures leave the PC.

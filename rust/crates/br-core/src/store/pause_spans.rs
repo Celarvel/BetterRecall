@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! MCP capture pauses (plan 0.4.2 item 7.4): kept so the timeline can mark the gap
 //! ("Capture paused by <client>").

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! BetterRecall Embedding 1.0 precision choice (`inference.embeddingPrecision`), file naming,
 //! display names, and selection rules shared by Setup, the agent, the UI, and the worker.

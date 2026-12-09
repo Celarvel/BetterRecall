@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `ShortcutsPage` port (`src/BetterRecall.UI/Views/ShortcutsPage.xaml(.cs)`):
 //! Global shortcuts list (7 actions), WinUI `KeyChipStyle` keycaps, Change (live key-combo

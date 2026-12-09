@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Integration tests for signed auto-update (`br-agent::host::update`, stage I5)
 //! against a local loopback HTTP server and throwaway P-256 keys.

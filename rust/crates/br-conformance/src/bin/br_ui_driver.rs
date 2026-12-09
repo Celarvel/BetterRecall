@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Headless UI-pipe driver staged as `<install>\ui\BetterRecall.UI.exe` by the agent conformance
 //! harness (port of tests/BetterRecall.Agent.Conformance/UiDriver).

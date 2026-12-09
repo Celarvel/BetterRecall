@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Resumable, SHA-256-verified blocking HTTPS downloader built on `ureq` 3 + SChannel (`native-tls`).
 

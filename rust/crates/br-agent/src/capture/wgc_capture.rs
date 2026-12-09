@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! `Windows.Graphics.Capture` backend for hybrid-GPU systems where DXGI Desktop Duplication
 //! cannot duplicate across adapters (0.4.6 C3 + Y2 borderless gate).

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Summarise nsfw_eval.py CSVs: block rates per group x variant for today's gate and variants.
 # usage: python -I -X utf8 nsfw_report.py base_det.csv [base_cls.csv]
 import csv, sys

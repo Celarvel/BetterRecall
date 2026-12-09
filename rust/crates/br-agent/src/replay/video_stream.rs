@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Encoded video stream combining a [`PacketRing`] with per-session codec formats (`Replay\VideoStream.cs`).
 

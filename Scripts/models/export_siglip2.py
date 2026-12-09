@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """SigLIP 2 base (google/siglip2-base-patch16-224) -> OpenVINO IR: the NPU fallback when the EmbeddingGemma 2 vision
 tower fails there. Image and text towers, static shapes, 768-d pooled embeddings, plus manifest.json.
 

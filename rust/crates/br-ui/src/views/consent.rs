@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `ConsentPage.xaml(.cs)` port (`--page consent` and `--mock-firstrun`):
 //! First-run consent explanation ("Before BetterRecall starts"), 3 info cards, "The limit"

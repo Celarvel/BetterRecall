@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Dynamic FFI binding for `avif.dll` (libavif 1.4: aom encoder, dav1d decoder, libyuv; `Native\Avif.cs`).
 

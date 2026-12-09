@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! BetterRecall Lite (plan 0.4.2 item 9): a text-only embedder folder `embeddinggemma-2-lite` with the same model id
 //! and revision as the full EmbeddingGemma 2.

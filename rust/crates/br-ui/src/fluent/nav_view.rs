@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `NavigationView` layout & behavior:
 //! - `PaneDisplayMode="Auto"` breakpoints: `< 641` Minimal, `641..1008` Compact, `>= 1008` Expanded

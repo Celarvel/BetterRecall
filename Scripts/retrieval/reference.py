@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Reference embeddings with the official sentence-transformers path, plus prompt listing."""
 import json, os, sys, glob
 from pathlib import Path

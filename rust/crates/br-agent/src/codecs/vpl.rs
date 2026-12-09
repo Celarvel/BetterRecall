@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Dynamic FFI bindings for `libvpl.dll` (oneVPL dispatcher, Intel, MIT) (`Native\Vpl.cs`).
 

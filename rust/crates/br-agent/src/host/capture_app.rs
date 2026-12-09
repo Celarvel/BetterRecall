@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! MCP `capture_app_now` (plan 0.4.2 item 7.3): a fresh capture of one app's window, refused for
 //! excluded apps, private windows, windows that block capture, and BetterRecall's own windows.

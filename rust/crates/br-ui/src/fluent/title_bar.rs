@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Custom 48px-tall WinUI 3 TitleBar matching `MainWindow.xaml` (`TitleBarHeightOption.Tall`)
 //! and `WindowHelpers.ApplyTheme` caption button styling.

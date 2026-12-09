@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! D3D11 fixed-function video processor scaler and rotator (`Capture\VideoScaler.cs`).
 

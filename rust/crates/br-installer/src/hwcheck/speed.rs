@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Hardware check stage 2: after a fresh model download, Setup runs the installed worker's
 //! device benchmark (`--bench-once`) on the real models and judges the device it chose.

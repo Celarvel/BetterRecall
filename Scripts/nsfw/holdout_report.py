@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Today's gate and the option (c) head (out-of-fold) restricted to the held-out eval files (split.csv),
 # under policy A (explicit positive) and B (explicit + suggestive positive, decision D1).
 # usage: python -I -X utf8 holdout_report.py <eval_root> vec140.npz det_1280.csv cls_1280.csv

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.4 item 6: filters on the Timeline page (type, app, website, text), applied to the loaded
 //! day before the hour filter, so the histogram, the count line and the grid all follow them.

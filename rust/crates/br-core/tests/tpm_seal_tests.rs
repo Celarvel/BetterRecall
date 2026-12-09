@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.5: data key sealed in the TPM (key file mode byte 4) instead of the RSA-2048 wrap
 //! (mode byte 1): new keys, migration of RSA files, verify-before-write, unseal errors.

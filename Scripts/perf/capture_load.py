@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Load generator for --selftest-capture-load (0.4.6 P8): plays a looping local video on
 monitor 1 and changing scrolling text windows on monitors 2 and 3 for --minutes."""
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Settings > OS Integrity (0.4.2 item 1): the Recommended on/off switch, Check now, findings with
 //! their manual steps and Ignore, Ignore all, "not checked" rows, and the Ignored list with Stop

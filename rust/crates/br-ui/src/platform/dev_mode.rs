@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Machine-level Developer Mode registry flag (`HKLM\SOFTWARE\Celarvel\BetterRecall\DeveloperMode`)
 //! and elevated PowerShell (UAC) creation helper behind a testable trait.

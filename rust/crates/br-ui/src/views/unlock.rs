@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `UnlockPanel.xaml(.cs)` port — shared between `MainShell` (over data pages
 //! when locked or when Unlock is clicked) and `LauncherWindow` (leaving Close uncovered, S8-9).

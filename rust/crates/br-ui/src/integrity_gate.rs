@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Start-up install check (R9), as WinUI `Program.cs` did with `IntegrityCheck.EnforceOrExit`:
 //! in a release build the UI verifies the signed manifest of the whole install folder before

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! MCP tool approvals (plan 0.4.2 item 7.3): who the client is, standing approvals ("Always for
 //! this client", stored; "Allow for 15 minutes", in memory) and the image rate limit.

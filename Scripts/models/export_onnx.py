@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """ONNX graphs of the embedders for ONNX Runtime (DirectML graphics cards, and the CPU on PCs without OpenVINO).
 
 The OpenVINO IR export stays as it is; this adds next to it:
