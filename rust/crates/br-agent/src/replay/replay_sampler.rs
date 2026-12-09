@@ -185,6 +185,7 @@ impl ReplaySampler {
             .is_none_or(|age| age <= i64::from(sample_seconds.max(0)) * 1000)
     }
 
+    // PRIVACY: Fail closed by dropping and zeroizing samples whose redaction masks are older than one sample interval when text redaction is on.
     pub fn drop_stale_masks(
         samples: Vec<Sample>,
         sample_seconds: i32,
@@ -205,6 +206,7 @@ impl ReplaySampler {
         let _ = self.clear_for_test();
     }
 
+    // PRIVACY: Zeroize all cached replay sample image buffers on clear or purge so frames do not remain in RAM.
     pub fn clear_for_test(&self) -> Vec<(Vec<u8>, usize)> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::with_capacity(g.ring.len());

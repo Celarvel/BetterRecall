@@ -407,6 +407,7 @@ impl DevSelfTest {
                             .unwrap_or_else(|e| e.into_inner())
                             .push(sw.elapsed().as_secs_f64() * 1000.0);
                         let sw2 = Instant::now();
+                        // SAFETY: g.pixels() holds g.height * g.stride initialized BGRA bytes from OutputCapture and encode_bgra does not retain the pointer.
                         if let Ok(bytes) = unsafe {
                             ImageCodec::encode_bgra(
                                 g.pixels().as_ptr(),
@@ -521,6 +522,7 @@ impl DevSelfTest {
 
 fn run_codec_format(px: &[u8], w: i32, h: i32, format: &str) -> Result<(String, bool), String> {
     let sw = Instant::now();
+    // SAFETY: px was allocated with w * h * 4 initialized BGRA bytes in codec() and encode_bgra does not retain the pointer.
     let enc = unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, format, 75) }?;
     let enc_ms = sw.elapsed().as_secs_f64() * 1000.0;
     let sw2 = Instant::now();

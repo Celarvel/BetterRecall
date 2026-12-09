@@ -293,6 +293,7 @@ impl KeyframeBudgetRun {
                             let g = &item.grab;
                             let cpu0 = current_thread_cpu_ms();
                             let sw = Instant::now();
+                            // SAFETY: g.pixels() holds g.height * g.stride initialized BGRA bytes from OutputCapture and encode does not retain the pointer.
                             let enc = unsafe {
                                 KeyframeEncoder::encode(
                                     g.pixels().as_ptr(),
@@ -435,6 +436,7 @@ impl KeyframeBudgetRun {
                                     let w = g.width;
                                     let h = g.height;
                                     let st = g.stride;
+                                    // SAFETY: g.pixels_mut() owns h * st writable BGRA bytes and RedactionMasks::fill clamps rr.boxes within (w, h).
                                     unsafe {
                                         RedactionMasks::fill(
                                             g.pixels_mut().as_mut_ptr(),
@@ -485,6 +487,7 @@ impl KeyframeBudgetRun {
                                 dec.zeroize();
                                 let smallest = |format: &str| -> i32 {
                                     for q in [40, 50, 60, 70, 75, 80, 85, 90, 95] {
+                                        // SAFETY: item.px holds item.w * item.h * 4 initialized BGRA bytes matching stride item.w * 4, and encode_bgra does not retain the pointer.
                                         let Ok(enc) = (unsafe {
                                             ImageCodec::encode_bgra(
                                                 item.px.as_ptr(),

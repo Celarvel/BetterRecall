@@ -145,6 +145,7 @@ pub(crate) fn process_cpu_100ns() -> u64 {
     let mut e = FILETIME::default();
     let mut k = FILETIME::default();
     let mut u = FILETIME::default();
+    // SAFETY: GetCurrentProcess returns the current-process pseudo-handle and all four FILETIME out-pointers are valid stack locations.
     if unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) }.is_ok() {
         filetime_to_u64(k) + filetime_to_u64(u)
     } else {

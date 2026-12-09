@@ -25,6 +25,7 @@ const HIDDEN_KEYS: [&str; 10] = [
     "proxy",
 ];
 
+// PRIVACY: Hide secrets, API keys, paths, endpoints, and deny-list contents from diagnostic log output.
 fn hidden(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     HIDDEN_KEYS.iter().any(|h| h.eq_ignore_ascii_case(key))
@@ -327,6 +328,7 @@ pub fn sample(
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
+    // SAFETY: sys_mem is a valid writable MEMORYSTATUSEX with dwLength initialized to size_of::<MEMORYSTATUSEX>().
     let load = if unsafe { GlobalMemoryStatusEx(&mut sys_mem) }.is_ok() {
         sys_mem.dwMemoryLoad
     } else {

@@ -844,6 +844,7 @@ impl BenchTarget for AgentBenchTarget {
         let mut keyframe_encoder = String::new();
         for grab in grabs {
             let t0 = qpc();
+            // SAFETY: grab.pixels() holds grab.height * grab.stride initialized BGRA bytes from OutputCapture and encode does not retain the pointer.
             let enc = unsafe {
                 KeyframeEncoder::encode(
                     grab.pixels().as_ptr(),
@@ -855,6 +856,7 @@ impl BenchTarget for AgentBenchTarget {
                 )
             };
             if let Ok((mut bytes, format, _, _)) = enc {
+                // PRIVACY: Zeroize benchmarked keyframe bytes immediately so captured screen pixels are never retained.
                 bytes.zeroize();
                 keyframe_encoder = KeyframeEncoder::describe(format, EncodeLevel::Normal);
                 total_encode_ms += (qpc() - t0) as f64 * 1000.0 / freq as f64;

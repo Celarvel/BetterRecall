@@ -321,6 +321,7 @@ impl CodecBits {
 
     pub fn ticks_to_ms(ticks: i64) -> f64 {
         let mut f = 0i64;
+        // SAFETY: f is a valid writable stack i64 out-pointer.
         unsafe {
             let _ = QueryPerformanceFrequency(&mut f);
         }

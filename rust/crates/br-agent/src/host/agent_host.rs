@@ -96,13 +96,16 @@ struct QuitEventWatcher {
     thread: Option<JoinHandle<()>>,
 }
 
+// SAFETY: stop_event is an owned Win32 event handle not bound to a thread and closed only after joining thread in stop().
 unsafe impl Send for QuitEventWatcher {}
 
 impl QuitEventWatcher {
     fn start(home: &Path, on_quit: impl FnOnce() + Send + 'static) -> Option<Self> {
         let name = PipeNames::agent_quit_event_for(home);
         let name_w = to_wide_z(&name);
+        // SAFETY: name_w is NUL-terminated UTF-16 alive for the call; ownership of quit_ev transfers to the watcher thread below.
         let quit_ev = unsafe { CreateEventW(None, false, false, PCWSTR(name_w.as_ptr())) }.ok()?;
+        // SAFETY: Creates an anonymous manual-reset Win32 event handle owned by QuitEventWatcher and closed in stop().
         let stop_ev = unsafe { CreateEventW(None, true, false, None) }.ok()?;
         let q_raw = quit_ev.0 as isize;
         let s_raw = stop_ev.0 as isize;
@@ -113,7 +116,9 @@ impl QuitEventWatcher {
                     HANDLE(q_raw as *mut std::ffi::c_void),
                     HANDLE(s_raw as *mut std::ffi::c_void),
                 ];
+                // SAFETY: Both handles are valid open Win32 events; stop() joins this thread before closing stop_ev.
                 let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                // SAFETY: handles[0] (quit_ev) is owned exclusively by this thread and closed once after the wait ends.
                 unsafe {
                     let _ = CloseHandle(handles[0]);
                 }
@@ -131,12 +136,14 @@ impl QuitEventWatcher {
 
     fn stop(&mut self) {
         if !self.stop_event.is_invalid() && !self.stop_event.0.is_null() {
+            // SAFETY: self.stop_event is a valid non-null owned Win32 event handle checked above.
             unsafe {
                 let _ = SetEvent(self.stop_event);
             }
             if let Some(h) = self.thread.take() {
                 let _ = h.join();
             }
+            // SAFETY: The watcher thread has joined so self.stop_event is no longer waited on and is closed once here.
             unsafe {
                 let _ = CloseHandle(self.stop_event);
             }
@@ -892,6 +899,7 @@ impl AgentHost {
             MemoryIsolation::apply_early(&self.opt.install_dir);
         }
         if self.settings().budget.agent_eco_qos {
+            // SAFETY: GetCurrentProcess returns the current-process pseudo-handle with rights to set power throttling on self.
             unsafe {
                 Governance::apply_eco_qos(GetCurrentProcess(), false);
             }
@@ -2364,6 +2372,7 @@ impl AgentHost {
             rx.on_space_changed();
         }
         if s.budget.agent_eco_qos != old.budget.agent_eco_qos {
+            // SAFETY: GetCurrentProcess returns the current-process pseudo-handle with rights to set power throttling on self.
             unsafe {
                 Governance::set_process_eco_qos(GetCurrentProcess(), s.budget.agent_eco_qos);
             }
@@ -2596,6 +2605,7 @@ impl AgentHost {
         self.panic_tip(&format!("BetterRecall: {}", self.status_line()));
     }
 
+    // PRIVACY: Pause capture, wipe in-RAM rings/samples/thumbs/scheduler/audio, lock the read gate, and disable AI/MCP bypass permissions on panic.
     fn panic_lock(&self) {
         let sw = Instant::now();
         self.pause.set("panic", None);
@@ -2753,6 +2763,7 @@ impl AgentHost {
         n.to.is_some_and(|to| to >= edge) || n.newest.is_some_and(|newest| newest >= edge)
     }
 
+    // PRIVACY: Clear thumbnails, pending embeddings, and (when the purge reaches the replay window) replay rings, samples, audio, and in-flight saves so purged data leaves RAM.
     pub fn on_purged(&self, n: &PurgeNotice) {
         self.thumbs.clear_cache();
         if n.reason == "all" {
@@ -3358,6 +3369,7 @@ impl AgentHost {
         self.raise_status(true);
     }
 
+    // PRIVACY: Reconcile privacy settings against the HMAC-protected guard file and restore out-of-app weakenings unless Developer Mode is active.
     fn reconcile_settings_guard(&self) {
         if br_contracts::developer::active(&self.settings()) {
             if !self.dev_guard_logged.swap(true, Ordering::AcqRel) {
@@ -5310,6 +5322,7 @@ impl AgentControl for AgentHost {
         let mut shot = crate::host::capture_app::capture_app(app, &s.privacy)
             .map_err(AgentError::InvalidOperation)?;
         let p = &s.privacy;
+        // PRIVACY: Enforce the explicit-image filter before returning a live MCP capture and zeroize the image bytes on refusal or error.
         let gate = crate::host::capture_app::nsfw_gate(p.nsfw_filter, || {
             self.worker
                 .nsfw_check(&shot.bytes, &shot.mime, p.nsfw_threshold, ct)
@@ -5391,6 +5404,7 @@ impl AgentControl for AgentHost {
         self.raise_status(true);
     }
 
+    // PRIVACY: Lock the read gate and flush thumbnails, replay samples, and held keyframes from RAM.
     fn lock(&self) {
         self.gate.lock_by_user();
         self.thumbs.clear_cache();
@@ -5424,6 +5438,7 @@ impl AgentControl for AgentHost {
         let capture = self
             .capture()
             .ok_or_else(|| AgentError::InvalidOperation("Replay is not running.".to_string()))?;
+        // LOCK: Serialize replay saves via save_lock so concurrent saves do not collide on export scratch or clip IDs.
         let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let replays = self.replays();
         let ts = Utc::now();
@@ -5507,6 +5522,7 @@ impl AgentControl for AgentHost {
     }
 
     fn bench(&self, ct: &CancelToken) -> Result<BenchResult, AgentError> {
+        // LOCK: Non-blocking try-lock on bench_lock ensures only one benchmark runs at a time while holding pause reason "bench".
         let Some(_bench_guard) = crate::util::try_lock_recover(&self.bench_lock, "bench_lock")
         else {
             return Err(AgentError::InvalidOperation(
@@ -5543,6 +5559,7 @@ impl AgentControl for AgentHost {
         let capture = self
             .capture()
             .ok_or_else(|| AgentError::InvalidOperation("Capture is not running.".to_string()))?;
+        // LOCK: Non-blocking try-lock on bench_lock ensures only one benchmark runs at a time while holding pause reason "bench".
         let Some(_bench_guard) = crate::util::try_lock_recover(&self.bench_lock, "bench_lock")
         else {
             return Err(AgentError::InvalidOperation(
@@ -5595,6 +5612,7 @@ impl AgentControl for AgentHost {
     }
 
     fn bench_cancel(&self) {
+        // LOCK: Drain bench_cancels before calling cancel() so cancellation callbacks cannot re-enter bench_cancels.
         let list = std::mem::take(
             &mut *self
                 .bench_cancels
@@ -6021,6 +6039,7 @@ fn window_pid(hwnd: isize) -> Option<u32> {
         return None;
     }
     let mut pid = 0u32;
+    // SAFETY: pid is a valid writable stack u32 and GetWindowThreadProcessId validates hwnd.
     let tid = unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut std::ffi::c_void), Some(&mut pid)) };
     (tid != 0 && pid != 0).then_some(pid)
 }
@@ -6029,6 +6048,7 @@ fn window_shown(hwnd: isize) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
     let h = HWND(hwnd as *mut std::ffi::c_void);
+    // SAFETY: Win32 visibility queries validate h and safely return false if the window has closed.
     unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
 }
 

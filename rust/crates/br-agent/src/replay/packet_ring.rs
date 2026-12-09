@@ -54,6 +54,7 @@ impl Drop for RingPin<'_> {
     }
 }
 
+// SAFETY: base is an owned VirtualAlloc reservation freed only in Drop under PacketRing::inner, which serializes all access.
 unsafe impl Send for RingInner {}
 
 pub struct PacketRing {
@@ -87,8 +88,10 @@ impl PacketRing {
     pub fn new(capacity_bytes: usize, window: Duration, lock_memory: bool) -> Result<Self, String> {
         let cap = Self::rounded_capacity(capacity_bytes);
         let window_ticks = Self::ticks(window);
+        // SAFETY: Reserving virtual address space with address None takes no borrowed pointers; null return is checked below.
         let base = unsafe { VirtualAlloc(None, cap, MEM_RESERVE, PAGE_READWRITE) };
         if base.is_null() {
+            // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
             let err = unsafe { GetLastError().0 };
             return Err(format!("PacketRing reserve of {cap} bytes failed ({err})."));
         }
@@ -185,6 +188,7 @@ impl PacketRing {
         if !self.ensure_committed(&mut g, offset + data.len()) {
             return false;
         }
+        // SAFETY: ensure_committed verified offset + data.len() <= g.committed <= capacity, inner is locked, and data does not overlap g.base.
         unsafe {
             std::ptr::copy_nonoverlapping(data.as_ptr(), g.base.add(offset), data.len());
         }
@@ -249,6 +253,7 @@ impl PacketRing {
             .capacity
             .min(end.div_ceil(Self::COMMIT_CHUNK) * Self::COMMIT_CHUNK);
         let size = new_committed - g.committed;
+        // SAFETY: g.committed + size equals new_committed <= capacity, which lies within the reserved g.base region.
         let ptr = unsafe {
             VirtualAlloc(
                 Some(g.base.add(g.committed).cast::<c_void>()),
@@ -261,10 +266,13 @@ impl PacketRing {
             AgentLog::warn("PacketRing commit failed.");
             return false;
         }
+        // PRIVACY: Pin committed replay ring pages in RAM when lock_memory is enabled so encoded screen packets are not paged to disk.
+        // SAFETY: g.base.add(g.committed) for size bytes was just committed above and stays valid until Drop unlocks it.
         if self.lock_memory
             && unsafe { VirtualLock(g.base.add(g.committed).cast::<c_void>(), size) }.is_err()
             && !self.lock_failed.swap(true, Ordering::AcqRel)
         {
+            // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
             let err = unsafe { GetLastError().0 };
             AgentLog::warn(&format!(
                 "replay ring VirtualLock failed ({err}): replay video can be paged to disk"
@@ -287,6 +295,7 @@ impl PacketRing {
         let mut snap = RingSnapshot::new(total, count, self.lock_memory);
         let mut pos = 0usize;
         for p in g.packets.iter().skip(start) {
+            // SAFETY: Every live packet lies within g.committed, snap.buf has total bytes equal to the sum of p.length, and the buffers do not overlap.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     g.base.add(p.offset),
@@ -340,6 +349,7 @@ impl PacketRing {
             if p.offset + p.length > g.committed {
                 return Err(RingMoved);
             }
+            // SAFETY: p.offset + p.length <= g.committed was checked above, out.prepare(total) sized out.buf for all pk, and the buffers do not overlap.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     g.base.add(p.offset),
@@ -366,9 +376,11 @@ impl PacketRing {
         g.packets.iter().map(|p| p.format).collect()
     }
 
+    // PRIVACY: Zeroize all committed replay ring memory on clear or panic so video packets cannot linger in RAM.
     pub fn clear(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if !g.base.is_null() && g.committed > 0 {
+            // SAFETY: g.base is non-null with g.committed writable committed bytes held exclusively under inner.
             unsafe {
                 std::ptr::write_bytes(g.base, 0, g.committed);
             }
@@ -382,6 +394,7 @@ impl PacketRing {
         if g.base.is_null() || g.committed == 0 {
             return true;
         }
+        // SAFETY: g.base is non-null with g.committed committed initialized bytes and inner prevents concurrent writes.
         unsafe { std::slice::from_raw_parts(g.base, g.committed) }
             .iter()
             .all(|&b| b == 0)
@@ -395,6 +408,8 @@ impl Drop for PacketRing {
             return;
         }
         if g.committed > 0 {
+            // PRIVACY: Zeroize committed replay ring pages before unlocking and freeing the allocation.
+            // SAFETY: g.base is non-null with g.committed writable committed bytes owned exclusively during Drop.
             unsafe {
                 std::ptr::write_bytes(g.base, 0, g.committed);
                 if self.lock_memory {
@@ -402,6 +417,7 @@ impl Drop for PacketRing {
                 }
             }
         }
+        // SAFETY: g.base was allocated by VirtualAlloc(MEM_RESERVE) and is released once here before being nulled.
         unsafe {
             let _ = VirtualFree(g.base.cast::<c_void>(), 0, MEM_RELEASE);
         }
@@ -432,10 +448,12 @@ impl RingSnapshot {
         let mut locked = false;
         let mut lock_failed = false;
         if lock_memory && size > 0 {
+            // SAFETY: buf is a live heap allocation of size bytes and Drop unlocks it before buf is freed.
             if unsafe { VirtualLock(buf.as_ptr().cast::<c_void>(), size) }.is_ok() {
                 locked = true;
             } else {
                 lock_failed = true;
+                // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
                 let err = unsafe { GetLastError().0 };
                 AgentLog::warn(&format!(
                     "replay snapshot VirtualLock failed ({err}): the clip being saved can be paged to disk"
@@ -491,8 +509,10 @@ impl Drop for RingSnapshot {
         if !self.buf.is_empty() {
             let len = self.buf.len();
             let ptr = self.buf.as_ptr();
+            // PRIVACY: Zeroize snapshot packet bytes before unlocking and freeing RAM.
             self.buf.zeroize();
             if self.locked {
+                // SAFETY: ptr and len match the exact buf region locked in RingSnapshot::new and buf is still alive.
                 unsafe {
                     let _ = VirtualUnlock(ptr.cast::<c_void>(), len);
                 }
@@ -524,9 +544,11 @@ impl LockedScratch {
             let cap = size.next_power_of_two().max(1 << 20);
             self.buf = vec![0u8; cap];
             if self.lock_memory {
+                // SAFETY: self.buf is a live heap allocation of cap bytes and release() unlocks it before freeing.
                 if unsafe { VirtualLock(self.buf.as_ptr().cast::<c_void>(), cap) }.is_ok() {
                     self.locked = true;
                 } else {
+                    // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
                     let err = unsafe { GetLastError().0 };
                     AgentLog::warn(&format!(
                         "replay export VirtualLock failed ({err}): the clip being saved can be paged to disk"
@@ -558,8 +580,10 @@ impl LockedScratch {
         if !self.buf.is_empty() {
             let len = self.buf.len();
             let ptr = self.buf.as_ptr();
+            // PRIVACY: Zeroize export scratch bytes before unlocking and dropping the buffer.
             self.buf.zeroize();
             if self.locked {
+                // SAFETY: ptr and len match the exact self.buf region locked in prepare() and self.buf stays alive until after this call.
                 unsafe {
                     let _ = VirtualUnlock(ptr.cast::<c_void>(), len);
                 }

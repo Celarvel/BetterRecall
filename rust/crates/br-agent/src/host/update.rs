@@ -73,10 +73,12 @@ pub type InstallerLauncher =
     Arc<dyn Fn(&Path, &[String]) -> io::Result<Option<HANDLE>> + Send + Sync>;
 
 struct ProcessHandle(HANDLE);
+// SAFETY: HANDLE is an owned Win32 process handle not bound to a thread and closed once in Drop.
 unsafe impl Send for ProcessHandle {}
 impl Drop for ProcessHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() && !self.0.0.is_null() {
+            // SAFETY: self.0 is an owned non-null process handle closed once on drop.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -1080,9 +1082,11 @@ impl UpdateManager {
                 .name("br-installer-watcher".to_string())
                 .spawn(move || {
                     let wrapper = wrapper;
+                    // SAFETY: wrapper owns a valid Win32 process handle alive until wrapper drops after this call.
                     let wait_res = unsafe { WaitForSingleObject(wrapper.0, INFINITE) };
                     if wait_res == WAIT_OBJECT_0 {
                         let mut exit_code = 0u32;
+                        // SAFETY: wrapper.0 is an owned process handle and exit_code is a valid writable stack u32.
                         let ok = unsafe { GetExitCodeProcess(wrapper.0, &mut exit_code) };
                         if ok.is_ok() {
                             let report_utc = fs::read_to_string(
@@ -2094,6 +2098,7 @@ fn spawn_with_flags(
         ..Default::default()
     };
     let mut pi = PROCESS_INFORMATION::default();
+    // SAFETY: app_w, dir_w, and mutable cmd_w are NUL-terminated UTF-16 buffers alive for CreateProcessW; si.cb is set, pi.hThread is closed, and owned pi.hProcess is returned.
     unsafe {
         CreateProcessW(
             PCWSTR(app_w.as_ptr()),

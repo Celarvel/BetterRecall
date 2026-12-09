@@ -169,6 +169,7 @@ impl WorkerLauncher for ProcessWorkerLauncher {
         let pid = child.id();
         let raw_handle = HANDLE(child.as_raw_handle());
 
+        // SAFETY: child stays alive through this call, so raw_handle is valid and WORKER_JOB outlives the assignment.
         if let Some(ref job) = *WORKER_JOB
             // SAFETY: raw_handle is the live process handle of child and WORKER_JOB stays open for the process lifetime.
             && !unsafe { job.assign(raw_handle) }
