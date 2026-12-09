@@ -1763,6 +1763,38 @@ pub fn amd_setting_shown(amd_hardware: Option<bool>, on: bool) -> bool {
     on || amd_hardware != Some(false)
 }
 
+pub const AMD_PCI_VENDOR: u32 = 0x1002;
+
+pub fn amd_adapter_present() -> bool {
+    static PRESENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PRESENT.get_or_init(|| adapter_vendors().contains(&AMD_PCI_VENDOR))
+}
+
+#[cfg(windows)]
+fn adapter_vendors() -> Vec<u32> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    let mut out = Vec::new();
+    // SAFETY: CreateDXGIFactory1 has no pointer preconditions and returns a fresh DXGI factory.
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+        return out;
+    };
+    let mut i = 0u32;
+    // SAFETY: `factory` is a live IDXGIFactory1.
+    while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
+        i += 1;
+        // SAFETY: `adapter` is a live IDXGIAdapter1 returned by EnumAdapters1.
+        if let Ok(d) = unsafe { adapter.GetDesc1() } {
+            out.push(d.VendorId);
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn adapter_vendors() -> Vec<u32> {
+    Vec::new()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmdNoteLevel {
     Info,

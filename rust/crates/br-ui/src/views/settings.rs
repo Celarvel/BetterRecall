@@ -3404,7 +3404,9 @@ impl SettingsShellView {
         for d in descriptors_in_group(group) {
             if d.key == crate::views::settings_schema::AMD_EXPERIMENTAL_KEY
                 && !crate::views::settings_schema::amd_setting_shown(
-                    self.bench_hints.amd,
+                    self.bench_hints
+                        .amd
+                        .or_else(|| Some(crate::views::settings_schema::amd_adapter_present())),
                     get_bool(&self.editor.working, d.key),
                 )
             {
