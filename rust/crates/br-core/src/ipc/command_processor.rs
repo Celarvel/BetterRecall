@@ -1445,7 +1445,7 @@ impl CommandProcessor {
             "capture" => self.capture_verb(&args),
             "ocr" => self.ocr_verb(&args),
             "reindex" => self.reindex_verb(&args),
-            "embedding-switch-estimate" | "embedding_switch_estimate" => {
+            "embedding-switch-estimate" => {
                 self.embedding_switch_estimate_verb(&args)
             }
             "ai" => self.ai_verb(s, raw_rest(line)),
