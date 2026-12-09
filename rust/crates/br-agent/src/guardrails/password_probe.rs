@@ -51,9 +51,11 @@ impl PasswordFieldProbe {
     }
 
     pub fn new() -> Result<Self, String> {
+        // SAFETY: COM is initialized as MTA on the guardrail thread; CUIAutomation is a standard in-proc CLSID.
         let uia: IUIAutomation =
             unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| format!("CoCreateInstance CUIAutomation: {e}"))?;
+        // SAFETY: `uia` is a live IUIAutomation on this MTA thread and `VARIANT::from(true)` is a valid VT_BOOL.
         let cond = unsafe {
             uia.CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true))
         }
@@ -128,6 +130,7 @@ impl PasswordFieldProbe {
     }
 
     fn probe(&self, hwnd: isize) -> Option<Vec<Rect>> {
+        // SAFETY: `self.uia` is a live IUIAutomation on this MTA thread and ElementFromHandle validates the HWND.
         let root = match unsafe { self.uia.ElementFromHandle(HWND(hwnd as *mut c_void)) } {
             Ok(r) => r,
             Err(e) => {
@@ -135,6 +138,7 @@ impl PasswordFieldProbe {
                 return None;
             }
         };
+        // SAFETY: `root` and `self.cond` are live UIA COM objects on this MTA thread.
         let array = match unsafe { root.FindAll(TreeScope_Descendants, &self.cond) } {
             Ok(a) => a,
             Err(e) => {
@@ -142,15 +146,18 @@ impl PasswordFieldProbe {
                 return None;
             }
         };
+        // SAFETY: `array` is a valid IUIAutomationElementArray returned by FindAll.
         let n = unsafe { array.Length() }.ok()?;
         if n <= 0 {
             return Some(Vec::new());
         }
         let mut list = Vec::new();
         for i in 0..n.min(Self::MAX_FIELDS) {
+            // SAFETY: `i < n` is within `array`'s reported length.
             let Ok(el) = (unsafe { array.GetElement(i) }) else {
                 continue;
             };
+            // SAFETY: `el` is a live IUIAutomationElement returned by GetElement.
             if let Ok(rc) = unsafe { el.CurrentBoundingRectangle() } {
                 let r = Rect::from_win32(rc);
                 if r.width() > 0 && r.height() > 0 {

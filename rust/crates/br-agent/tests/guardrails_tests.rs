@@ -269,6 +269,7 @@ fn query_answers_on_this_session() {
 #[test]
 fn failed_password_search_returns_null() {
     let handle = thread::spawn(|| {
+        // SAFETY: initializes COM as MTA on this spawned test thread for UI Automation.
         let com = unsafe {
             windows::Win32::System::Com::CoInitializeEx(
                 None,
@@ -280,6 +281,7 @@ fn failed_password_search_returns_null() {
         let res = p.find(0x7FFF_0F01);
         drop(p);
         if com {
+            // SAFETY: paired with CoInitializeEx on this thread after `p` is dropped.
             unsafe { windows::Win32::System::Com::CoUninitialize() };
         }
         res

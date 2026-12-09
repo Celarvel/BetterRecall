@@ -170,6 +170,7 @@ impl GuardrailService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        // PRIVACY: fail closed with a closed sentinel if the guardrail snapshot is older than `max_age_ms`.
         if !s.is_closed_sentinel && tick_count64().saturating_sub(s.taken_at_ms) <= max_age_ms {
             s
         } else {
@@ -216,6 +217,7 @@ impl GuardrailService {
         if fresh.decision.reason != GuardReason::ForegroundChanged {
             return None;
         }
+        // PRIVACY: if foreground moved since the last scan, mask the new window (or the whole desktop if bounds fail) until rescanned.
         Some(foreground_bounds.unwrap_or(MASK_EVERYTHING))
     }
 
@@ -243,6 +245,7 @@ impl GuardrailService {
         fg_epoch_now: i64,
         ev: Option<&FgEvent>,
     ) -> AudioVerdict {
+        // PRIVACY: fail closed as Blocked when the guardrail snapshot is a closed sentinel.
         if s.is_closed_sentinel {
             return AudioVerdict {
                 gate: AudioGate::Blocked,
@@ -295,6 +298,7 @@ impl GuardrailService {
         session_locked: bool,
         any_affinity: bool,
     ) -> AudioGate {
+        // PRIVACY: defer Chromium audio gating to Unknown until UIA confirms the window is not private.
         if let Some(w) = fg
             && privacy.browser_badge_detection
             && GuardrailPolicy::is_chromium_browser(w.process_name())
@@ -330,6 +334,7 @@ impl GuardrailService {
         if s.is_closed_sentinel {
             return s.clone();
         }
+        // PRIVACY: fail closed when probes were paused or foreground changed since the snapshot was taken.
         if s.probes_off {
             return GuardSnapshot::closed();
         }
@@ -407,6 +412,7 @@ impl GuardrailService {
             *w = true;
             self.inner.wake_cv.notify_all();
         }
+        // LOCK: take the JoinHandle and release `self.thread` before waiting up to `STOP_WAIT` so a slow UIA call cannot deadlock stop().
         if let Some(h) = self
             .thread
             .lock()
@@ -450,6 +456,7 @@ fn app_name(exe: &str) -> String {
 }
 
 fn run_guardrails(inner: Arc<GuardInner>) {
+    // SAFETY: initializes COM as MTA on this dedicated guardrail thread for UI Automation.
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let mut badge: Option<BrowserBadgeDetector> = None;
     let mut passwords: Option<PasswordFieldProbe> = None;
@@ -526,6 +533,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
             }
         }
 
+        // PRIVACY: never read or store the address-bar site for a private browser window.
         let mut site = String::new();
         if let Some(ref fg_w) = fg
             && s.privacy.record_site
@@ -544,6 +552,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
             scan.any_affinity,
             badge_result,
         );
+        // PRIVACY: mask the foreground window in replay whenever badge detection returns Private, CheckFailed, or NotChecked.
         let mut masks = scan.masks;
         if GuardrailPolicy::badge_hides(badge_result)
             && let Some(ref fg_w) = fg
@@ -606,6 +615,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
 
         if fg_hwnd != last_fg {
             last_fg = fg_hwnd;
+            // LOCK: clone listeners and release `fg_listeners` before invoking callbacks so callbacks cannot deadlock.
             let listeners = inner
                 .fg_listeners
                 .lock()
@@ -633,6 +643,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
     drop(badge);
     drop(passwords);
     if com_ok {
+        // SAFETY: paired with CoInitializeEx on this thread after `badge` and `passwords` COM objects are dropped.
         unsafe { CoUninitialize() };
     }
 }

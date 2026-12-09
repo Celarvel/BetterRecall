@@ -769,6 +769,7 @@ fn masks_replace_per_monitor_and_merge_for_the_replay() {
 #[test]
 fn fill_blacks_out_clipped_boxes() {
     let mut px = vec![255u8; 8 * 4 * 4];
+    // SAFETY: `px` owns `8 * 4 * 4` writable BGRA bytes matching width 8, height 4, and stride 32.
     unsafe {
         RedactionMasks::fill(px.as_mut_ptr(), 8, 4, 32, &[PixelBox::new(6, 2, 10, 10)]);
     }
@@ -2441,6 +2442,7 @@ fn cas1_downscaled_image_is_checked_against_the_full_size_keyframe() {
     )];
     if Avif::try_load() {
         let px = vec![255u8; 800 * 120 * 4];
+        // SAFETY: `px` holds `800 * 120 * 4` tightly packed BGRA bytes matching stride `800 * 4`.
         let avif =
             unsafe { ImageCodec::encode_bgra(px.as_ptr(), 800, 120, 800 * 4, "avif", 80) }.unwrap();
         formats.push(("avif", "image/avif", avif));

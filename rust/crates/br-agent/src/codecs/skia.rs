@@ -119,7 +119,9 @@ struct SkiaApi {
     codec_get_pixels: FnCodecGetPixels,
 }
 
+// SAFETY: `SkiaApi` holds immutable C function pointers and the `Library` handle loaded once into a static OnceLock.
 unsafe impl Send for SkiaApi {}
+// SAFETY: SkiaSharp C API entry points are thread-safe when operating on separate pixmaps, codecs, streams, and data buffers.
 unsafe impl Sync for SkiaApi {}
 
 static API: OnceLock<Result<SkiaApi, String>> = OnceLock::new();
@@ -160,6 +162,7 @@ struct PixmapGuard<'a>(&'a SkiaApi, *mut c_void);
 impl Drop for PixmapGuard<'_> {
     fn drop(&mut self) {
         if !self.1.is_null() {
+            // SAFETY: `self.1` is an owned non-null `sk_pixmap_t*` from `sk_pixmap_new_with_params`.
             unsafe { (self.0.pixmap_destructor)(self.1) };
         }
     }
@@ -169,6 +172,7 @@ struct WStreamGuard<'a>(&'a SkiaApi, *mut c_void);
 impl Drop for WStreamGuard<'_> {
     fn drop(&mut self) {
         if !self.1.is_null() {
+            // SAFETY: `self.1` is an owned non-null `sk_dynamicmemorywstream_t*` from `sk_dynamicmemorywstream_new`.
             unsafe { (self.0.wstream_destroy)(self.1) };
         }
     }
@@ -178,6 +182,7 @@ struct DataGuard<'a>(&'a SkiaApi, *mut c_void);
 impl Drop for DataGuard<'_> {
     fn drop(&mut self) {
         if !self.1.is_null() {
+            // SAFETY: `self.1` is an owned non-null `sk_data_t*` with a reference to release.
             unsafe { (self.0.data_unref)(self.1) };
         }
     }
@@ -187,6 +192,7 @@ struct CodecGuard<'a>(&'a SkiaApi, *mut c_void);
 impl Drop for CodecGuard<'_> {
     fn drop(&mut self) {
         if !self.1.is_null() {
+            // SAFETY: `self.1` is an owned non-null `sk_codec_t*` from `sk_codec_new_from_data`.
             unsafe { (self.0.codec_destroy)(self.1) };
         }
     }
@@ -210,6 +216,7 @@ impl Skia {
         stride: i32,
         quality: i32,
     ) -> Result<Vec<u8>, String> {
+        // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes; `ws` and `pm` passed to the closure are live Skia objects.
         unsafe {
             encode_bgra_with(
                 bgra,
@@ -237,6 +244,7 @@ impl Skia {
         stride: i32,
         quality: i32,
     ) -> Result<Vec<u8>, String> {
+        // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes; `ws` and `pm` passed to the closure are live Skia objects.
         unsafe {
             encode_bgra_with(
                 bgra,
@@ -264,12 +272,14 @@ impl Skia {
         if encoded.is_empty() {
             return Err("Keyframe decode failed.".to_string());
         }
+        // SAFETY: `encoded` is a non-empty valid byte slice copied immediately by `sk_data_new_with_copy`.
         let data = DataGuard(a, unsafe {
             (a.data_new_with_copy)(encoded.as_ptr().cast(), encoded.len())
         });
         if data.1.is_null() {
             return Err("Keyframe decode failed.".to_string());
         }
+        // SAFETY: `data.1` is a live `sk_data_t*` and `codec` drops before `data`.
         let codec = CodecGuard(a, unsafe { (a.codec_new_from_data)(data.1) });
         if codec.1.is_null() {
             return Err("Keyframe decode failed.".to_string());
@@ -281,6 +291,7 @@ impl Skia {
             color_type: 0,
             alpha_type: 0,
         };
+        // SAFETY: `codec.1` is a live `sk_codec_t*` and `info` is a valid stack out-pointer.
         unsafe { (a.codec_get_info)(codec.1, &mut info) };
         let w = info.width;
         let h = info.height;
@@ -306,6 +317,7 @@ impl Skia {
             frame_index: 0,
             prior_frame: -1,
         };
+        // SAFETY: `codec.1` is live and `pixels` owns `row_bytes * h` writable bytes matching `dst_info`.
         let rc = unsafe {
             (a.codec_get_pixels)(
                 codec.1,
@@ -316,6 +328,7 @@ impl Skia {
             )
         };
         if rc != SK_CODEC_RESULT_SUCCESS {
+            // PRIVACY: zeroize partially decoded pixels on Skia decode failure.
             pixels.zeroize();
             return Err("Keyframe decode failed.".to_string());
         }
@@ -350,9 +363,11 @@ impl Skia {
             alpha_type: SK_ALPHA_TYPE_OPAQUE,
         };
         let mut dst = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+        // SAFETY: caller upholds `src` is readable for `src_h * src_stride` bytes and outlives `src_pm`.
         let src_pm = PixmapGuard(a, unsafe {
             (a.pixmap_new_with_params)(&src_info, src.cast(), src_stride as usize)
         });
+        // SAFETY: `dst` owns `dst_w * dst_h * 4` writable bytes and outlives `dst_pm`.
         let dst_pm = PixmapGuard(a, unsafe {
             (a.pixmap_new_with_params)(&dst_info, dst.as_mut_ptr().cast(), (dst_w as usize) * 4)
         });
@@ -371,7 +386,9 @@ impl Skia {
                 SK_MIPMAP_NONE
             },
         };
+        // SAFETY: `src_pm.1` and `dst_pm.1` are non-null pixmaps backed by live pixel buffers and `sampling` is valid on the stack.
         if !unsafe { (a.pixmap_scale_pixels)(src_pm.1, dst_pm.1, &sampling) } {
+            // PRIVACY: zeroize partially scaled screen pixels on failure.
             dst.zeroize();
             return Err("Resize failed.".to_string());
         }
@@ -398,12 +415,14 @@ unsafe fn encode_bgra_with(
         color_type: SK_COLOR_TYPE_BGRA8888,
         alpha_type: SK_ALPHA_TYPE_OPAQUE,
     };
+    // SAFETY: caller upholds `bgra` is readable for `height * stride` bytes for the duration of `pm`.
     let pm = PixmapGuard(a, unsafe {
         (a.pixmap_new_with_params)(&info, bgra.cast(), stride as usize)
     });
     if pm.1.is_null() {
         return Err("Image encode failed.".to_string());
     }
+    // SAFETY: `sk_dynamicmemorywstream_new` takes no arguments and returns an owned stream pointer.
     let ws = WStreamGuard(a, unsafe { (a.wstream_new)() });
     if ws.1.is_null() {
         return Err("Image encode failed.".to_string());
@@ -415,14 +434,18 @@ unsafe fn encode_bgra_with(
 }
 
 fn detach_data(a: &SkiaApi, ws: *mut c_void) -> Result<Vec<u8>, String> {
+    // SAFETY: `ws` is a live `sk_dynamicmemorywstream_t*` owned by the caller.
     let data = DataGuard(a, unsafe { (a.wstream_detach_as_data)(ws) });
     if data.1.is_null() {
         return Err("Image encode failed.".to_string());
     }
+    // SAFETY: `data.1` is a live non-null `sk_data_t*`.
     let ptr = unsafe { (a.data_get_data)(data.1) };
+    // SAFETY: `data.1` is a live non-null `sk_data_t*`.
     let size = unsafe { (a.data_get_size)(data.1) };
     if ptr.is_null() || size == 0 {
         return Err("Image encode failed.".to_string());
     }
+    // SAFETY: `ptr` is non-null and valid for `size` immutable bytes until `data` drops.
     Ok(unsafe { std::slice::from_raw_parts(ptr, size) }.to_vec())
 }

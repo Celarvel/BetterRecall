@@ -102,9 +102,11 @@ impl WindowInspector {
             return None;
         }
         let h = HWND(hwnd as *mut c_void);
+        // SAFETY: GetAncestor validates the HWND internally and returns null for invalid handles.
         let root = unsafe { GetAncestor(h, GA_ROOT) };
         let eff = if root.0.is_null() { hwnd } else { root.0 as isize };
         let mut pid = 0u32;
+        // SAFETY: GetWindowThreadProcessId validates the HWND and `pid` is a valid stack out-pointer.
         unsafe {
             let _ = GetWindowThreadProcessId(HWND(eff as *mut c_void), Some(&mut pid));
         }
@@ -118,15 +120,18 @@ impl WindowInspector {
     }
 
     pub fn foreground() -> Option<WindowInfo> {
+        // SAFETY: GetForegroundWindow has no pointer preconditions.
         let hwnd = unsafe { GetForegroundWindow() };
         Self::describe(hwnd.0 as isize)
     }
 
     pub fn foreground_root() -> isize {
+        // SAFETY: GetForegroundWindow has no pointer preconditions.
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.0.is_null() {
             return 0;
         }
+        // SAFETY: GetAncestor validates `hwnd` internally.
         let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
         if root.0.is_null() {
             hwnd.0 as isize
@@ -183,10 +188,12 @@ impl WindowInspector {
     pub fn top_level_windows() -> Vec<isize> {
         let mut list: Vec<isize> = Vec::with_capacity(256);
         unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            // SAFETY: EnumWindows invokes `enum_proc` synchronously on this thread with `lparam` pointing to the stack `list` Vec.
             let vec = unsafe { &mut *(lparam.0 as *mut Vec<isize>) };
             vec.push(hwnd.0 as isize);
             BOOL(1)
         }
+        // SAFETY: `list` stays live and exclusively borrowed by `enum_proc` for the synchronous duration of EnumWindows.
         unsafe {
             let _ = EnumWindows(Some(enum_proc), LPARAM((&raw mut list) as isize));
         }
@@ -196,6 +203,7 @@ impl WindowInspector {
     pub fn try_get_bounds(hwnd: isize) -> Option<Rect> {
         let h = HWND(hwnd as *mut c_void);
         let mut rect = RECT::default();
+        // SAFETY: `rect` is a valid stack `RECT` matching `size_of::<RECT>()` for both DwmGetWindowAttribute and GetWindowRect.
         let ok = unsafe {
             DwmGetWindowAttribute(
                 h,
@@ -232,7 +240,9 @@ impl WindowInspector {
 
         for hwnd in Self::top_level_windows() {
             let h = HWND(hwnd as *mut c_void);
+            // SAFETY: IsWindowVisible validates `h` internally.
             if !unsafe { IsWindowVisible(h) }.as_bool()
+                // SAFETY: IsIconic validates `h` internally.
                 || unsafe { IsIconic(h) }.as_bool()
                 || is_cloaked(hwnd)
             {
@@ -242,6 +252,7 @@ impl WindowInspector {
                 continue;
             };
             let mut pid = 0u32;
+            // SAFETY: GetWindowThreadProcessId validates `h` and `pid` is a valid stack out-pointer.
             unsafe {
                 let _ = GetWindowThreadProcessId(h, Some(&mut pid));
             }
@@ -252,7 +263,9 @@ impl WindowInspector {
                     && exe.is_char_boundary(install_dir.len())
                     && exe[..install_dir.len()].eq_ignore_ascii_case(install_dir));
             let mut aff = 0u32;
+            // PRIVACY: detect non-WDA_NONE display affinity on other apps so capture pauses when DRM or anti-capture windows are visible.
             if !own
+                // SAFETY: GetWindowDisplayAffinity validates `h` and `aff` is a valid stack out-pointer.
                 && unsafe { GetWindowDisplayAffinity(h, &mut aff) }.is_ok()
                 && aff != WDA_NONE.0
             {
@@ -272,9 +285,11 @@ impl WindowInspector {
             };
             let deny = GuardrailPolicy::match_deny_lists(&info, p) != GuardReason::None
                 || (!own && is_private.as_mut().is_some_and(|f| f(&info)));
+            // PRIVACY: mask every visible denied or private window in replay and mark intersecting monitors as denied_visible.
             if deny {
                 masks.push(r);
             }
+            // SAFETY: GetWindowLongPtrW validates `h` internally.
             let ex_style = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
             let tool = (ex_style & WS_EX_TOOLWINDOW.0) != 0;
             for &(index, mb) in monitors {

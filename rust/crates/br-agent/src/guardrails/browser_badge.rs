@@ -85,9 +85,11 @@ impl BrowserBadgeDetector {
     ];
 
     pub fn new() -> Result<Self, String> {
+        // SAFETY: COM is initialized as MTA on the guardrail thread; CUIAutomation is a standard in-proc CLSID.
         let uia: IUIAutomation =
             unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| format!("CoCreateInstance CUIAutomation: {e}"))?;
+        // SAFETY: `uia` is a live IUIAutomation on this MTA thread and the VARIANT holds a plain VT_I4 value.
         let edit_condition = unsafe {
             uia.CreatePropertyCondition(
                 UIA_ControlTypePropertyId,
@@ -96,10 +98,13 @@ impl BrowserBadgeDetector {
         }
         .map_err(|e| format!("CreatePropertyCondition edit: {e}"))?;
 
+        // SAFETY: `uia` is a live IUIAutomation on this MTA thread.
         let true_condition =
             unsafe { uia.CreateTrueCondition() }.map_err(|e| format!("CreateTrueCondition: {e}"))?;
+        // SAFETY: `uia` is a live IUIAutomation on this MTA thread.
         let cache_request = unsafe { uia.CreateCacheRequest() }
             .map_err(|e| format!("CreateCacheRequest: {e}"))?;
+        // SAFETY: `cache_request` and `uia` are live UIA COM interfaces owned by this MTA thread.
         unsafe {
             for prop in [
                 UIA_NamePropertyId,
@@ -147,9 +152,11 @@ impl BrowserBadgeDetector {
     }
 
     pub fn check(&mut self, hwnd: isize) -> BadgeResult {
+        // SAFETY: GetWindow validates the HWND internally and returns an error/null for invalid handles.
         let owner = unsafe { GetWindow(HWND(hwnd as *mut c_void), GW_OWNER) }
             .map(|h| h.0 as isize)
             .unwrap_or(0);
+        // PRIVACY: if a popup's owner browser window is private or fails the badge check, fail closed and hide the popup too.
         if owner != 0 && owner != hwnd {
             let owner_res = self.check_one(owner);
             if let Some(res) = Self::owner_hides_popup(owner_res) {
@@ -256,6 +263,7 @@ impl BrowserBadgeDetector {
         let mut toolbar: Option<IUIAutomationElement> = None;
         let (mut saw_brave, mut saw_avatar, mut saw_web_app) = (false, false, false);
         while let Some(node) = stack.pop() {
+            // SAFETY: `node`, `self.true_condition`, and `self.cache_request` are live UIA COM objects on this MTA thread.
             let kids = match unsafe {
                 node.FindAllBuildCache(TreeScope_Children, &self.true_condition, &self.cache_request)
             } {
@@ -266,17 +274,21 @@ impl BrowserBadgeDetector {
                     return Err(());
                 }
             };
+            // SAFETY: `kids` is a valid IUIAutomationElementArray returned by FindAllBuildCache.
             let n = unsafe { kids.Length() }.unwrap_or(0);
             let mut next = Vec::new();
             for i in 0..n {
+                // SAFETY: `i < n` is within `kids`'s reported length.
                 let Ok(el) = (unsafe { kids.GetElement(i) }) else {
                     return Err(());
                 };
                 seen += 1;
+                // SAFETY: `el` was built with `cache_request` including `UIA_ClassNamePropertyId`.
                 let class = unsafe { el.CachedClassName() }
                     .map(|b| b.to_string())
                     .unwrap_or_default();
                 let name = cached_name(&el);
+                // SAFETY: `el` was built with `cache_request` including `UIA_ControlTypePropertyId`.
                 let control = unsafe { el.CachedControlType() }.map(|t| t.0).unwrap_or(0);
                 if Self::element_marks_private(&class, &name) {
                     return Ok((true, true));
@@ -310,10 +322,12 @@ impl BrowserBadgeDetector {
     }
 
     fn probe(&mut self, hwnd: isize) -> BadgeResult {
+        // SAFETY: `self.uia` is a live IUIAutomation on this MTA thread and ElementFromHandle validates the HWND.
         let root = match unsafe { self.uia.ElementFromHandle(HWND(hwnd as *mut c_void)) } {
             Ok(el) => el,
             Err(e) => {
                 AgentLog::debug(&format!("uia badge check failed: {e}"));
+                // PRIVACY: fail closed as CheckFailed when UIA cannot inspect a browser window.
                 return BadgeResult::CheckFailed;
             }
         };
@@ -321,6 +335,7 @@ impl BrowserBadgeDetector {
         if Self::root_name_is_private(Some(&root_name)) {
             return BadgeResult::Private;
         }
+        // PRIVACY: fail closed as CheckFailed when the chrome walk fails or Brave's avatar button is missing.
         match self.walk_chrome(hwnd, &root) {
             Err(()) => BadgeResult::CheckFailed,
             Ok((_, true)) => BadgeResult::Private,
@@ -415,6 +430,7 @@ impl BrowserBadgeDetector {
         {
             return site;
         }
+        // SAFETY: `self.uia` is a live IUIAutomation on this MTA thread and ElementFromHandle validates the HWND.
         let Ok(root) = (unsafe { self.uia.ElementFromHandle(HWND(hwnd as *mut c_void)) }) else {
             return String::new();
         };
@@ -428,7 +444,9 @@ impl BrowserBadgeDetector {
     }
 
     fn site_in_toolbar(&self, toolbar: &IUIAutomationElement) -> Option<String> {
+        // SAFETY: `toolbar` and `self.edit_condition` are live UIA COM objects on this MTA thread.
         let edit = unsafe { toolbar.FindFirst(TreeScope_Descendants, &self.edit_condition) }.ok()?;
+        // SAFETY: `edit` is a live IUIAutomationElement returned by FindFirst.
         let val = unsafe { edit.GetCurrentPropertyValue(UIA_ValueValuePropertyId) }.ok()?;
         let s = variant_to_string(&val);
         Some(GuardrailPolicy::site_from_address(Some(&s)))
@@ -443,6 +461,7 @@ fn normalize(s: &str) -> String {
 }
 
 fn cached_name(element: &IUIAutomationElement) -> String {
+    // SAFETY: `element` was retrieved with `cache_request` caching `UIA_NamePropertyId`.
     match unsafe { element.GetCachedPropertyValue(UIA_NamePropertyId) } {
         Ok(v) => variant_to_string(&v),
         Err(_) => String::new(),
@@ -450,6 +469,7 @@ fn cached_name(element: &IUIAutomationElement) -> String {
 }
 
 fn element_name(element: &IUIAutomationElement) -> String {
+    // SAFETY: `element` is a live IUIAutomationElement on this MTA thread.
     match unsafe { element.GetCurrentPropertyValue(UIA_NamePropertyId) } {
         Ok(v) => variant_to_string(&v),
         Err(_) => String::new(),
@@ -457,6 +477,7 @@ fn element_name(element: &IUIAutomationElement) -> String {
 }
 
 fn variant_to_string(v: &VARIANT) -> String {
+    // SAFETY: `v` is a valid VARIANT and `bstrVal` is read only after verifying `vt == VT_BSTR`.
     unsafe {
         if v.Anonymous.Anonymous.vt != VT_BSTR {
             return String::new();
