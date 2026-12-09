@@ -3216,3 +3216,100 @@ fn ner_cpu_file_selection_fallback_and_missing() {
             .is_some_and(|s| s.contains("model.int8.onnx"))
     );
 }
+
+#[test]
+fn ocr_falls_back_to_other_br_model_when_chosen_absent() {
+    let dir = ScopedDir::new("ocr-br-fallback-other");
+    let models = dir.path().join("models");
+    let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
+    let dict = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA";
+    let medium_mf = write_stub_file(&ocr_dir, "rec-br.onnx", b"stub-medium");
+    let medium_sha = medium_mf.sha256.clone();
+    let lite_mf = write_stub_file(&ocr_dir, "rec-br-lite.int8.onnx", b"stub-lite");
+    fs::remove_file(ocr_dir.join("rec-br-lite.int8.onnx")).unwrap();
+    let main_mf = write_stub_file(&ocr_dir, "rec.onnx", b"stub-main");
+    fs::remove_file(ocr_dir.join("rec.onnx")).unwrap();
+    let files = vec![
+        write_stub_file(&ocr_dir, "det.onnx", b"stub-det"),
+        main_mf,
+        write_stub_file(&ocr_dir, "dict-main.txt", dict.as_bytes()),
+        write_stub_file(&ocr_dir, "dict-vi.txt", dict.as_bytes()),
+        medium_mf,
+        lite_mf,
+    ];
+    let rec = |name: &str, file: &str, dict_name: &str, model: &str| OcrRecSpec {
+        name: name.to_string(),
+        file: file.to_string(),
+        dict: dict_name.to_string(),
+        input: "x".to_string(),
+        height: 48,
+        languages: vec!["en".to_string()],
+        classes: 26,
+        replaces_main: !model.is_empty(),
+        model: model.to_string(),
+    };
+    let m = ModelManifest {
+        name: ModelCatalog::OCR.to_string(),
+        id: "synthetic/ocr".to_string(),
+        revision: "syn-br-fb".to_string(),
+        ocr: Some(OcrSpec {
+            det: OcrDetSpec {
+                file: "det.onnx".to_string(),
+                input: "x".to_string(),
+                thresh: 0.2,
+                box_thresh: 0.45,
+                unclip: 1.0,
+                mean: vec![0.5, 0.5, 0.5],
+                std: vec![0.5, 0.5, 0.5],
+                max_side: 320,
+            },
+            rec: vec![
+                rec("main", "rec.onnx", "dict-main.txt", ""),
+                rec("br", "rec-br.onnx", "dict-vi.txt", "medium"),
+                rec("br-lite", "rec-br-lite.onnx", "dict-vi.txt", "lite"),
+            ],
+        }),
+        files,
+        ..ModelManifest::default()
+    };
+    write_manifest(&ocr_dir, &m);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.edition = "lite".into();
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.languages = "en-US".into();
+        x.ocr.model = "auto".into();
+        x.ocr.precision = "auto".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let loaded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let b = recording_backend(Arc::clone(&loaded));
+    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
+    let h = RequestHandler::new(&engine, || s.clone());
+    let hello = send_req(
+        &h,
+        &WorkerRequest {
+            op: "hello".into(),
+            ..Default::default()
+        },
+        &[],
+    )
+    .hello
+    .expect("hello");
+    assert_eq!(
+        Some(format!("rec-br.onnx@{}", &medium_sha[..12])),
+        hello.ocr_model
+    );
+    let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+    assert!(resp.ok, "{:?}", resp.error);
+    assert_eq!(vec!["rec-br.onnx".to_string()], *loaded.lock().unwrap());
+    let needed =
+        br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_needed(dir.path()));
+    let need: Vec<String> = needed
+        .components
+        .get(ModelCatalog::OCR)
+        .map(|set| set.iter().cloned().collect())
+        .unwrap_or_default();
+    assert!(need.contains(&"rec-br-lite.int8.onnx".to_string()), "got {need:?}");
+}

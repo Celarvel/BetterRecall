@@ -1156,6 +1156,7 @@ impl AgentHost {
             None,
         );
         pipeline.set_sampler(Some(self.sampler.clone()));
+        pipeline.set_ocr_installed(self.ocr_manifest_present(&self.core.settings().current()));
         *self.keyframes.lock().unwrap_or_else(|e| e.into_inner()) = Some(pipeline.clone());
 
         let core_for_tr = self.core.clone();
@@ -2338,6 +2339,9 @@ impl AgentHost {
             let _ = thread::Builder::new()
                 .name("BetterRecall.OcrChoice".to_string())
                 .spawn(move || me.apply_ocr_choice());
+        }
+        if old.models.dir != s.models.dir {
+            self.refresh_ocr_installed();
         }
         if old.update.auto != s.update.auto {
             self.sync_auto_updater();
@@ -4269,6 +4273,21 @@ impl AgentHost {
     /// choices into `selection.json` and removes variant files no longer chosen. Serialized with
     /// `models_download` via `ocr_choice_gate` so a settings change right before or during
     /// `models download` never races `ModelsDirLock` or leaves the old variant behind.
+    fn ocr_manifest_present(&self, s: &Settings) -> bool {
+        DataPaths::models_dir(&self.opt.home, s)
+            .join("ocr")
+            .join("manifest.json")
+            .is_file()
+    }
+
+    fn refresh_ocr_installed(&self) {
+        let s = self.core.settings().current();
+        let present = self.ocr_manifest_present(&s);
+        if let Some(kp) = self.keyframes() {
+            kp.set_ocr_installed(present);
+        }
+    }
+
     pub fn apply_ocr_choice(&self) {
         let gate = self
             .ocr_choice_gate
@@ -4318,11 +4337,10 @@ impl AgentHost {
                 Err(e) => AgentLog::warn(&format!("models: chosen OCR files not fetched: {e}")),
             }
         }
-        // 0.4.6 S8: an edition switch (this runs on its own thread) fetches the edition's set,
-        // then prunes the other edition's models.
         if let Some(target) = self.edition_download_target() {
             self.download_edition_set(target);
         }
+        self.refresh_ocr_installed();
     }
 
     /// 0.4.5-beta.part3.hf1: writes the NER variant this PC uses into `selection.json` when
@@ -4512,7 +4530,10 @@ impl AgentHost {
             Ok(None) => return Err("the models folder is busy".to_string()),
             Err(e) => return Err(format!("models folder lock failed: {e}")),
         };
-        br_fetch::remove_components_from_catalog(models_dir, catalog, ids).map_err(|e| e.to_string())
+        let out = br_fetch::remove_components_from_catalog(models_dir, catalog, ids)
+            .map_err(|e| e.to_string());
+        self.refresh_ocr_installed();
+        out
     }
 
     fn effective_catalog(&self) -> Result<(br_fetch::Catalog, bool), AgentError> {
@@ -5501,6 +5522,7 @@ impl AgentControl for AgentHost {
             emit(p);
         }
         res?;
+        self.refresh_ocr_installed();
         Ok(())
     }
 

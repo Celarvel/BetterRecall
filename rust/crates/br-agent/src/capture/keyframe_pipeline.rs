@@ -469,7 +469,7 @@ struct PipelineInner {
     hold_dropped_full: AtomicI64,
     hold_dropped_age: AtomicI64,
     hold_cleared: AtomicI64,
-    // Governor (locked for Offer/Pump/Budget/Clear)
+    ocr_installed: Arc<AtomicBool>,
     governor: Mutex<Option<EncodeGovernor<PendingEncode>>>,
     budget_deferred: AtomicU64,
     budget_dropped: AtomicU64,
@@ -986,6 +986,7 @@ impl KeyframePipeline {
             hold_dropped_full: AtomicI64::new(0),
             hold_dropped_age: AtomicI64::new(0),
             hold_cleared: AtomicI64::new(0),
+            ocr_installed: Arc::new(AtomicBool::new(false)),
             governor: Mutex::new(None),
             budget_deferred: AtomicU64::new(0),
             budget_dropped: AtomicU64::new(0),
@@ -1044,14 +1045,20 @@ impl KeyframePipeline {
             .unwrap_or_else(|e| e.into_inner()) = cb;
     }
 
-    /// 0.4.6 P3: called with the wall time (ms) of each OCR attempt on a warm reader, including
-    /// the wait in the worker gate (a timeout counts as the full wait).
     pub fn set_ocr_time(&self, cb: Option<OcrTimeCallback>) {
         *self
             .inner
             .ocr_time
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = cb;
+    }
+
+    pub fn set_ocr_installed(&self, installed: bool) {
+        self.inner.ocr_installed.store(installed, Ordering::Release);
+    }
+
+    pub fn ocr_installed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.inner.ocr_installed)
     }
 
     pub fn post(&self, mut grab: KeyframeGrab) {
@@ -2423,7 +2430,7 @@ fn read_ocr(
             inner.restart_unchecked_clock_locked(&mut ms);
         }
         if let Err(e) = ready_res {
-            return map_worker_err(e);
+            return map_worker_err(e, inner.ocr_installed.load(Ordering::Acquire));
         }
 
         let wait = Duration::from_millis(inner.ocr_wait_ms.load(Ordering::Acquire));
@@ -2490,16 +2497,16 @@ fn read_ocr(
                     why: format!("timeout after {:.0} s", wait.as_secs_f64()),
                 }
             }
-            Err(e) => map_worker_err(e),
+            Err(e) => map_worker_err(e, inner.ocr_installed.load(Ordering::Acquire)),
         }
     })();
     copy.zeroize();
     res
 }
 
-fn map_worker_err(e: WorkerError) -> OcrReadOutcome {
+fn map_worker_err(e: WorkerError, ocr_installed: bool) -> OcrReadOutcome {
     let msg = e.message().to_string();
-    let permanent = msg.starts_with("Model not installed");
+    let permanent = msg.starts_with("Model not installed") && !ocr_installed;
     OcrReadOutcome {
         result: None,
         permanent,
