@@ -1035,7 +1035,7 @@ impl ChatService {
                     .flat_map(|p| &p.hits)
                     .filter(|h| !h.ref_id.is_empty())
                     .count();
-                (self.d.audit)("chat bypass", n as i32, "");
+                (turn.audit)("chat bypass", n as i32, "");
             }
             if !bypass && shares_data && (!approved || !unseen.is_empty()) {
                 let mut token_bytes = [0u8; 16];
@@ -1239,7 +1239,7 @@ impl ChatService {
                 if !app_filter.is_empty() {
                     spans.retain(|s| s.app.to_lowercase().contains(&app_filter));
                 }
-                spans.truncate(40);
+                spans.truncate(ChatShareGate::MAX_HITS as usize);
                 let hits = spans
                     .into_iter()
                     .map(|sp| {
@@ -1269,7 +1269,7 @@ impl ChatService {
                 let hits = lines
                     .into_iter()
                     .filter(|l| src.is_empty() || src == "all" || l.source == src)
-                    .take(40)
+                    .take(ChatShareGate::MAX_HITS as usize)
                     .map(|l| SearchHit {
                         id: l.id,
                         ts: l.ts,
@@ -1324,7 +1324,7 @@ impl ChatService {
         let mut plan = ChatShareGate::build(ShareGateInput {
             hits: &hits,
             share: &ai.share,
-            max_hits: 40,
+            max_hits: ChatShareGate::MAX_HITS,
             max_images,
             detail: &detail_fn,
             thumb: &thumb_fn,

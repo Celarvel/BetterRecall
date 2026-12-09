@@ -150,6 +150,31 @@ impl ChatHarness {
 }
 
 #[test]
+fn chat_share_gate_caps_period_tools_at_40() {
+    let hits: Vec<_> = (0..45)
+        .map(|i| sample_hit(&format!("s_{i}"), CaptureKind::Screen))
+        .collect();
+    let build = |max_hits: i32| {
+        ChatShareGate::build(ShareGateInput {
+            hits: &hits,
+            share: AiShare::METADATA,
+            max_hits,
+            max_images: 0,
+            detail: &|_| None,
+            thumb: &|_, _, _| None,
+            image_redactor: None,
+            text_redactor: &BasicTextRedactor,
+            ct: &CancelToken::none(),
+        })
+        .hits
+        .len()
+    };
+    assert_eq!(40, build(ChatShareGate::MAX_HITS));
+    assert_eq!(40, build(100));
+    assert_eq!(8, build(8));
+}
+
+#[test]
 fn chat_share_gate_metadata_text_redactor_mix_and_stored_text() {
     struct AlternatingRedactor(AtomicI32);
     impl DescribeRedactor for AlternatingRedactor {

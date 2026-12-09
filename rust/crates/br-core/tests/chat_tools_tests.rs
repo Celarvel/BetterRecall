@@ -178,6 +178,37 @@ fn bypass_skips_the_card_for_text_and_audits_it() {
 }
 
 #[test]
+fn bypass_audit_goes_to_the_turn_audit() {
+    let (_t, store, from) = transcript_store();
+    let (svc, deps_audit) = service(
+        store,
+        AiShare::TEXT,
+        true,
+        vec![
+            call_sse("get_transcript", &format!("{{\"from\":\"{from}\"}}")),
+            answer_sse("Noon [S1]."),
+        ],
+    );
+    let turn_audit: Audit = Arc::new(Mutex::new(Vec::new()));
+    let ta = turn_audit.clone();
+    let mut evs = Vec::new();
+    svc.send(
+        None,
+        "what did they say?",
+        &mut |e| evs.push(e),
+        &CancelToken::none(),
+        Some(Arc::new(move |verb: &str, n: i32, _: &str| {
+            ta.lock().unwrap().push(format!("{verb} {n}"))
+        })),
+    );
+    assert!(
+        turn_audit.lock().unwrap().iter().any(|a| a == "chat bypass 1"),
+        "{turn_audit:?}"
+    );
+    assert!(deps_audit.lock().unwrap().is_empty(), "{deps_audit:?}");
+}
+
+#[test]
 fn period_over_24_hours_is_refused_to_the_model() {
     let (_t, store, _) = transcript_store();
     let from = (Utc::now() - ChronoDuration::hours(30)).to_rfc3339_opts(SecondsFormat::Secs, true);
