@@ -167,6 +167,7 @@ struct RoGuard {
 
 impl RoGuard {
     fn init_mta() -> Option<Self> {
+        // SAFETY: Initializes WinRT MTA on the current thread; RoGuard::drop only uninitializes when this call returns Ok.
         match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
             Ok(()) => Some(Self {
                 should_uninit: true,
@@ -185,11 +186,13 @@ impl RoGuard {
 impl Drop for RoGuard {
     fn drop(&mut self) {
         if self.should_uninit {
+            // SAFETY: Only reached when init_mta succeeded with Ok(()), balancing that thread's RoInitialize call.
             unsafe { RoUninitialize() };
         }
     }
 }
 
+// LOCK: WinRT Hello calls run on a dedicated joined MTA thread so the caller's STA/UI apartment is never altered.
 fn run_mta_value<T, F>(fallback: T, body: F) -> T
 where
     T: Send + 'static,
@@ -228,12 +231,15 @@ fn request_for_window(
     message: &HSTRING,
 ) -> Option<IAsyncOperation<UserConsentVerificationResult>> {
     let class_id = HSTRING::from(CLASS_NAME);
+    // SAFETY: class_id is a valid HSTRING and the caller initialized WinRT MTA via RoGuard::init_mta.
     let factory: IUnknown = unsafe { RoGetActivationFactory(&class_id) }.ok()?;
     let mut interop_raw: *mut c_void = std::ptr::null_mut();
+    // SAFETY: factory is a live COM IUnknown, IID_INTEROP is a valid GUID, and interop_raw is a valid out-pointer.
     let qi_hr = unsafe { factory.query(&IID_INTEROP, &mut interop_raw) };
     if qi_hr.is_err() || interop_raw.is_null() {
         return None;
     }
+    // SAFETY: query returned S_OK with a non-null owned COM pointer whose reference is transferred to _interop_guard.
     let _interop_guard = unsafe { IUnknown::from_raw(interop_raw) };
 
     type RequestForWindowFn = unsafe extern "system" fn(
@@ -246,6 +252,8 @@ fn request_for_window(
 
     let riid = HelloInterop::iid_async_op_result();
     let mut op_raw: *mut c_void = std::ptr::null_mut();
+    // SAFETY: interop_raw is kept alive by _interop_guard, slot 6 is RequestVerificationForWindowAsync
+    //  after IInspectable's 6 slots, and HSTRING is ABI-compatible with a raw HSTRING pointer.
     let hr = unsafe {
         let vtable = *(interop_raw as *const *const *const c_void);
         let func: RequestForWindowFn = std::mem::transmute(*vtable.add(6));
@@ -264,6 +272,7 @@ fn request_for_window(
         ));
         return None;
     }
+    // SAFETY: hr succeeded and op_raw is a non-null owned IAsyncOperation<UserConsentVerificationResult> pointer.
     Some(unsafe { IAsyncOperation::from_raw(op_raw) })
 }
 
@@ -282,6 +291,7 @@ pub(crate) fn map_winrt_result(r: UserConsentVerificationResult) -> HelloVerifyR
     }
 }
 
+// LOCK: Polls the WinRT prompt without holding any KeyVault mutex so background callers are not blocked during user verification.
 fn wait_result(
     op: &IAsyncOperation<UserConsentVerificationResult>,
     cancelled_ptr: Option<usize>,
@@ -305,6 +315,7 @@ fn wait_result(
             return HelloVerifyResult::Error;
         }
         if let Some(ptr) = cancelled_ptr {
+            // SAFETY: verify_detailed_with_timeout joins the spawned MTA thread before returning, so the borrowed AtomicBool outlives wait_result.
             let flag = unsafe { &*(ptr as *const AtomicBool) };
             if flag.load(Ordering::Relaxed) {
                 let _ = info.Cancel();

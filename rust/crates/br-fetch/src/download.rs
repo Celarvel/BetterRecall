@@ -154,6 +154,7 @@ pub struct InstallOptions {
 
 pub const DOWNLOAD_LOCK_FILE: &str = ".download.lock";
 
+// LOCK: cross-process file lock on .download.lock serializes model writes between Setup and the agent.
 pub struct ModelsDirLock {
     file: Option<File>,
 }
@@ -1136,6 +1137,7 @@ pub fn available_disk_space(path: &Path) -> Result<u64, FetchError> {
     };
     let wide: Vec<u16> = existing.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut free_available = 0u64;
+    // SAFETY: wide is NUL-terminated UTF-16 and free_available is a valid stack out-pointer.
     unsafe {
         GetDiskFreeSpaceExW(
             PCWSTR(wide.as_ptr()),

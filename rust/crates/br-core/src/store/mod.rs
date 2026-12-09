@@ -73,7 +73,9 @@ pub(crate) struct TimedMutex<T> {
     data: UnsafeCell<T>,
 }
 
+// SAFETY: TimedMutex exclusively owns T and exposes it only through the internal Mutex<bool> lock protocol.
 unsafe impl<T: Send> Send for TimedMutex<T> {}
+// SAFETY: concurrent access to data is serialized by locked/cv so only one TimedMutexGuard exists at a time.
 unsafe impl<T: Send> Sync for TimedMutex<T> {}
 
 pub(crate) struct TimedMutexGuard<'a, T> {
@@ -123,12 +125,14 @@ impl<T> TimedMutex<T> {
 impl<T> Deref for TimedMutexGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
+        // SAFETY: holding TimedMutexGuard guarantees exclusive access to self.mutex.data.
         unsafe { &*self.mutex.data.get() }
     }
 }
 
 impl<T> DerefMut for TimedMutexGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        // SAFETY: holding TimedMutexGuard guarantees exclusive mutable access to self.mutex.data.
         unsafe { &mut *self.mutex.data.get() }
     }
 }

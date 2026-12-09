@@ -99,6 +99,7 @@ fn cli_says_ipc_is_off_when_the_agent_mutex_is_held() {
     );
     let mname = PipeNames::agent_mutex_for(home.path());
     let wide: Vec<u16> = mname.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `wide` is null-terminated UTF-16 valid for the call; returned handle is closed below.
     let handle = unsafe {
         windows::Win32::System::Threading::CreateMutexW(
             None,
@@ -116,6 +117,7 @@ fn cli_says_ipc_is_off_when_the_agent_mutex_is_held() {
         (AgentPresence::ERR_NOT_RUNNING, 2),
         AgentPresence::not_answering(home.path(), true)
     );
+    // SAFETY: `handle` is the valid mutex handle created above and is not used after closing.
     unsafe {
         let _ = windows::Win32::Foundation::CloseHandle(handle);
     }

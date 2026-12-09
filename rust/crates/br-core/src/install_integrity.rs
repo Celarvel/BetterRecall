@@ -27,6 +27,7 @@ pub fn dev_mode_bypassed() -> bool {
     DEV_MODE_BYPASSED.load(Ordering::Acquire) || br_integrity::startup_dev_mode_bypassed()
 }
 
+// PRIVACY: developer mode never relaxes a revoked signing key; revoked keys always fail closed.
 pub fn allow_on_failure_in_dev_mode(err: &IntegrityError, dev_mode: bool) -> bool {
     dev_mode && !err.is_revoked_key()
 }
@@ -97,6 +98,7 @@ fn file_usn(h: windows::Win32::Foundation::HANDLE) -> i64 {
     const FSCTL_READ_FILE_USN_DATA: u32 = 0x0009_00EB;
     let mut buf = [0u64; 128];
     let mut got = 0u32;
+    // SAFETY: h is an open file handle owned by the caller, buf is a 1024-byte writable buffer, and got receives the byte count.
     let ok = unsafe {
         DeviceIoControl(
             h,
@@ -112,6 +114,7 @@ fn file_usn(h: windows::Win32::Foundation::HANDLE) -> i64 {
     if ok.is_err() || got < 48 {
         return 0;
     }
+    // SAFETY: DeviceIoControl succeeded and wrote got bytes (<= buf byte length) into buf.
     let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), got as usize) };
     let at = |o: usize| i64::from_le_bytes(bytes[o..o + 8].try_into().unwrap_or([0; 8]));
     match u16::from_le_bytes([bytes[4], bytes[5]]) {
@@ -132,6 +135,7 @@ pub fn file_stamp(path: &Path) -> Option<FileStamp> {
     let h = HANDLE(file.as_raw_handle());
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     let mut basic = FILE_BASIC_INFO::default();
+    // SAFETY: h is borrowed from the live File above, and info/basic are valid stack structs sized to match the API calls.
     unsafe {
         GetFileInformationByHandle(h, &mut info).ok()?;
         GetFileInformationByHandleEx(
@@ -174,6 +178,7 @@ pub fn check_install_file_cached(
     {
         return Ok(());
     }
+    // LOCK: release cache lock before running disk/signature checks, then re-verify stamps before caching.
     let res = check();
     let mut c = cache.lock().unwrap_or_else(|p| p.into_inner());
     match (&res, before) {

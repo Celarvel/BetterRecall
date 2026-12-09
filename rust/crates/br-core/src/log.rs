@@ -123,6 +123,7 @@ impl Log {
     }
 
     fn write(level: LogLevel, msg: &str, err_kind: Option<&str>) {
+        // LOCK: Check atomic GLOBAL_LEVEL before acquiring global_sink so filtered log calls skip mutex contention.
         if (level as u8) < GLOBAL_LEVEL.load(Ordering::Relaxed) {
             return;
         }

@@ -229,6 +229,7 @@ pub fn sample_adapter_memory() -> Vec<(u64, AdapterKind, i64, i64)> {
 
 fn pdh_read_two(object: &str, instance: &str) -> Option<[Vec<(String, i64)>; 2]> {
     let mut query = PDH_HQUERY::default();
+    // SAFETY: query is a valid stack out-pointer; opened query is closed by PdhQueryGuard.
     if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
         return None;
     }
@@ -237,10 +238,12 @@ fn pdh_read_two(object: &str, instance: &str) -> Option<[Vec<(String, i64)>; 2]>
     for (slot, name) in counters.iter_mut().zip(["Dedicated Usage", "Shared Usage"]) {
         let path = format!(r"\{object}({instance})\{name}");
         let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: query is open, wide is NUL-terminated UTF-16, and slot is a valid out-pointer.
         if unsafe { PdhAddEnglishCounterW(query, PCWSTR(wide.as_ptr()), 0, slot) } != 0 {
             return None;
         }
     }
+    // SAFETY: query is a live PDH query handle with valid counters attached.
     if unsafe { PdhCollectQueryData(query) } != 0 {
         return None;
     }
@@ -250,6 +253,7 @@ fn pdh_read_two(object: &str, instance: &str) -> Option<[Vec<(String, i64)>; 2]>
 fn pdh_items(counter: PDH_HCOUNTER) -> Vec<(String, i64)> {
     let mut size = 0u32;
     let mut count = 0u32;
+    // SAFETY: counter belongs to the live query and passing None queries the required byte size.
     let rc = unsafe {
         PdhGetFormattedCounterArrayW(counter, PDH_FMT_LARGE, &mut size, &mut count, None)
     };
@@ -257,6 +261,7 @@ fn pdh_items(counter: PDH_HCOUNTER) -> Vec<(String, i64)> {
         return Vec::new();
     }
     let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+    // SAFETY: buf is 8-byte aligned for PDH_FMT_COUNTERVALUE_ITEM_W and at least size bytes long.
     let rc = unsafe {
         PdhGetFormattedCounterArrayW(
             counter,
@@ -269,6 +274,7 @@ fn pdh_items(counter: PDH_HCOUNTER) -> Vec<(String, i64)> {
     if rc != 0 {
         return Vec::new();
     }
+    // SAFETY: PdhGetFormattedCounterArrayW succeeded and initialized count items inside buf.
     let items = unsafe {
         std::slice::from_raw_parts(
             buf.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
@@ -280,10 +286,12 @@ fn pdh_items(counter: PDH_HCOUNTER) -> Vec<(String, i64)> {
         if item.szName.is_null() || item.FmtValue.CStatus > 1 {
             continue;
         }
+        // SAFETY: PDH_FMT_LARGE populates the largeValue union field when CStatus indicates valid data.
         let value = unsafe { item.FmtValue.Anonymous.largeValue };
         if value <= 0 {
             continue;
         }
+        // SAFETY: item.szName is non-null and points to a NUL-terminated UTF-16 string stored inside buf.
         let name = unsafe {
             let mut len = 0usize;
             while *item.szName.0.add(len) != 0 {
@@ -338,6 +346,7 @@ struct OwnedHandle(HANDLE);
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: OwnedHandle exclusively owns this valid Win32 handle and closes it once on drop.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -350,6 +359,7 @@ struct PdhQueryGuard(PDH_HQUERY);
 impl Drop for PdhQueryGuard {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: PdhQueryGuard exclusively owns this open PDH query handle and closes it once on drop.
             unsafe {
                 let _ = PdhCloseQuery(self.0);
             }
@@ -359,11 +369,13 @@ impl Drop for PdhQueryGuard {
 
 fn sample_mem_and_cpu(pid: u32) -> (i64, i64, f64) {
     let (handle, _owned) = if pid == std::process::id() {
+        // SAFETY: GetCurrentProcess returns a constant pseudo-handle that does not need closing.
         (unsafe { GetCurrentProcess() }, None)
     } else {
         if pid == 0 {
             return (0, 0, 0.0);
         }
+        // SAFETY: OpenProcess opens a limited-query handle immediately wrapped in OwnedHandle.
         let Ok(h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
             return (0, 0, 0.0);
         };
@@ -374,6 +386,7 @@ fn sample_mem_and_cpu(pid: u32) -> (i64, i64, f64) {
         cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
         ..Default::default()
     };
+    // SAFETY: handle is live and pmc is a valid PROCESS_MEMORY_COUNTERS_EX with cb matching its size.
     let (ws_mb, private_mb) = if unsafe {
         GetProcessMemoryInfo(
             handle,
@@ -395,6 +408,7 @@ fn sample_mem_and_cpu(pid: u32) -> (i64, i64, f64) {
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
+    // SAFETY: handle is live and all four FILETIME pointers reference valid stack variables.
     let cpu_ms = if unsafe {
         GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user)
     }
@@ -421,6 +435,7 @@ fn build_adapter_kind_map() -> HashMap<u64, AdapterKind> {
 }
 
 fn collect_dxcore_adapters(map: &mut HashMap<u64, AdapterKind>) {
+    // SAFETY: DXCoreCreateAdapterFactory creates a reference-counted COM factory managed by windows-rs.
     let Ok(factory) = (unsafe { DXCoreCreateAdapterFactory::<IDXCoreAdapterFactory>() }) else {
         return;
     };
@@ -429,16 +444,20 @@ fn collect_dxcore_adapters(map: &mut HashMap<u64, AdapterKind>) {
         DXCORE_ADAPTER_ATTRIBUTE_D3D12_CORE_COMPUTE,
         DXCORE_ADAPTER_ATTRIBUTE_D3D12_GRAPHICS,
     ] {
+        // SAFETY: factory is a valid COM interface and &[filter] is a valid 1-element GUID slice.
         let Ok(list) = (unsafe { factory.CreateAdapterList::<IDXCoreAdapterList>(&[filter]) })
         else {
             continue;
         };
+        // SAFETY: list is a valid IDXCoreAdapterList COM interface.
         let count = unsafe { list.GetAdapterCount() };
         for i in 0..count {
+            // SAFETY: i is strictly less than GetAdapterCount() on this valid adapter list.
             let Ok(adapter) = (unsafe { list.GetAdapter::<IDXCoreAdapter>(i) }) else {
                 continue;
             };
             let mut luid = LUID::default();
+            // SAFETY: adapter is valid and luid buffer size matches InstanceLuid (size_of::<LUID>()).
             if unsafe {
                 adapter.GetProperty(
                     InstanceLuid,
@@ -451,10 +470,13 @@ fn collect_dxcore_adapters(map: &mut HashMap<u64, AdapterKind>) {
                 continue;
             }
             let desc = dxcore_description(&adapter).unwrap_or_default();
+            // SAFETY: adapter is valid and the attribute GUID is a static constant.
             let has_graphics =
                 unsafe { adapter.IsAttributeSupported(&DXCORE_ADAPTER_ATTRIBUTE_D3D12_GRAPHICS) };
+            // SAFETY: adapter is valid and the attribute GUID is a static constant.
             let has_ml =
                 unsafe { adapter.IsAttributeSupported(&DXCORE_ADAPTER_ATTRIBUTE_D3D12_GENERIC_ML) };
+            // SAFETY: adapter is valid and the attribute GUID is a static constant.
             let has_compute = unsafe {
                 adapter.IsAttributeSupported(&DXCORE_ADAPTER_ATTRIBUTE_D3D12_CORE_COMPUTE)
             };
@@ -477,11 +499,13 @@ fn collect_dxcore_adapters(map: &mut HashMap<u64, AdapterKind>) {
 }
 
 fn dxcore_description(adapter: &IDXCoreAdapter) -> Option<String> {
+    // SAFETY: adapter is a valid IDXCoreAdapter COM interface.
     let size = unsafe { adapter.GetPropertySize(DriverDescription) }.ok()?;
     if size == 0 || size > 4096 {
         return None;
     }
     let mut buf = vec![0u8; size];
+    // SAFETY: buf is writable and sized to the exact byte length returned by GetPropertySize.
     unsafe {
         adapter
             .GetProperty(
@@ -498,12 +522,15 @@ fn dxcore_description(adapter: &IDXCoreAdapter) -> Option<String> {
 }
 
 fn collect_dxgi_adapters(map: &mut HashMap<u64, AdapterKind>) {
+    // SAFETY: CreateDXGIFactory1 creates a reference-counted COM factory managed by windows-rs.
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
         return;
     };
     let mut i = 0u32;
+    // SAFETY: factory is a valid IDXGIFactory1 COM interface; EnumAdapters1 returns Err past the last adapter.
     while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
         i += 1;
+        // SAFETY: adapter is a valid IDXGIAdapter1 returned by EnumAdapters1.
         let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
             continue;
         };
@@ -521,6 +548,7 @@ fn collect_dxgi_adapters(map: &mut HashMap<u64, AdapterKind>) {
 
 fn sample_gpu_npu_ms(pid: u32) -> (f64, f64) {
     let mut query = PDH_HQUERY::default();
+    // SAFETY: query is a valid stack out-pointer; opened query is closed by PdhQueryGuard.
     if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
         return (0.0, 0.0);
     }
@@ -529,15 +557,18 @@ fn sample_gpu_npu_ms(pid: u32) -> (f64, f64) {
     let path = format!(r"\GPU Engine(pid_{pid}_*)\Running Time");
     let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     let mut counter = PDH_HCOUNTER::default();
+    // SAFETY: query is open, wide is NUL-terminated UTF-16, and counter is a valid stack out-pointer.
     if unsafe { PdhAddEnglishCounterW(query, PCWSTR(wide.as_ptr()), 0, &mut counter) } != 0 {
         return (0.0, 0.0);
     }
+    // SAFETY: query is a live PDH query handle with the counter attached.
     if unsafe { PdhCollectQueryData(query) } != 0 {
         return (0.0, 0.0);
     }
 
     let mut size = 0u32;
     let mut count = 0u32;
+    // SAFETY: counter belongs to the live query and passing None queries the required byte size.
     let rc = unsafe {
         PdhGetFormattedCounterArrayW(counter, PDH_FMT_LARGE, &mut size, &mut count, None)
     };
@@ -546,6 +577,7 @@ fn sample_gpu_npu_ms(pid: u32) -> (f64, f64) {
     }
 
     let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+    // SAFETY: buf is 8-byte aligned for PDH_FMT_COUNTERVALUE_ITEM_W and at least size bytes long.
     let rc = unsafe {
         PdhGetFormattedCounterArrayW(
             counter,
@@ -559,6 +591,7 @@ fn sample_gpu_npu_ms(pid: u32) -> (f64, f64) {
         return (0.0, 0.0);
     }
 
+    // SAFETY: PdhGetFormattedCounterArrayW succeeded and initialized count items inside buf.
     let items = unsafe {
         std::slice::from_raw_parts(
             buf.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
@@ -573,11 +606,13 @@ fn sample_gpu_npu_ms(pid: u32) -> (f64, f64) {
         if item.szName.is_null() || item.FmtValue.CStatus > 1 {
             continue;
         }
+        // SAFETY: PDH_FMT_LARGE populates the largeValue union field when CStatus indicates valid data.
         let ticks = unsafe { item.FmtValue.Anonymous.largeValue };
         if ticks <= 0 {
             continue;
         }
         let ms = (ticks as f64) / 10_000.0;
+        // SAFETY: item.szName is non-null and points to a NUL-terminated UTF-16 string stored inside buf.
         let name = unsafe {
             let mut len = 0usize;
             while *item.szName.0.add(len) != 0 {

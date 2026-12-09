@@ -103,6 +103,7 @@ fn mcp_tools_weakened(old: &Settings, new: &Settings) -> bool {
     false
 }
 
+// PRIVACY: every weakening transition here requires confirm-presence and is recorded in privacy.log.
 pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     let mut out = Vec::new();
 
