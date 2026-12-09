@@ -47,7 +47,7 @@ use crate::hwcheck;
 use crate::log::log_line;
 use crate::install::{
     InstallOpts, ModelMode, ModelsResult, ModifyOpts, Outcome, UninstallOpts,
-    detect_existing_model_mode, effective_model_mode, install_with_progress, modify_with_progress,
+    effective_model_mode, install_with_progress, modify_with_progress, preselected_model_mode,
     full_only_to_remove_on_modify, resolve_models_dir, uninstall_with_progress,
 };
 use crate::payload::read_license_text;
@@ -195,7 +195,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
 
     let existing_model_mode = match args.action {
         Action::Modify => Some(effective_model_mode(&ctx, catalog.as_ref())),
-        Action::Install => detect_existing_model_mode(&ctx, catalog.as_ref()),
+        Action::Install => preselected_model_mode(&ctx, catalog.as_ref()),
         Action::Uninstall => None,
     };
     let probed = (args.action != Action::Uninstall).then(hwcheck::probe);

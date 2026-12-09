@@ -2983,6 +2983,33 @@ fn e2_mode_from_disk_only_without_stored_mode() {
 }
 
 #[test]
+fn setup_preselects_full_once_every_full_model_is_installed() {
+    use br_installer::{detect_existing_model_mode, preselected_model_mode};
+
+    let env = TestEnv::new("e2-stored-min");
+    let (raw_cat, files) = tiny_catalog_data();
+    let models_dir = resolve_models_dir(&env.ctx.home);
+    br_installer::registry::write_model_mode(&env.ctx, ModelMode::Minimal).unwrap();
+    assert_eq!(preselected_model_mode(&env.ctx, Some(&raw_cat)), Some(ModelMode::Minimal));
+    for (url_path, bytes) in &files {
+        let rel = url_path.trim_start_matches('/');
+        let dest = models_dir.join(rel.replace('/', "\\"));
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, bytes).unwrap();
+    }
+    assert_eq!(
+        preselected_model_mode(&env.ctx, Some(&raw_cat)),
+        Some(ModelMode::Full),
+        "the app switched to Full after a Minimal install: Setup preselects Full"
+    );
+    assert_eq!(
+        detect_existing_model_mode(&env.ctx, Some(&raw_cat)),
+        Some(ModelMode::Minimal),
+        "the stored mode still decides what Modify removes"
+    );
+}
+
+#[test]
 fn f4_uninstall_cancel_stops_before_removal() {
     use br_installer::{TestHookEvent, TestHookGuard};
     use windows::Win32::System::Threading::CreateEventW;

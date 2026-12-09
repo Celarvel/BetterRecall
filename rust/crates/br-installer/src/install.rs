@@ -325,6 +325,33 @@ pub fn detect_existing_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Optio
     None
 }
 
+pub fn preselected_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Option<ModelMode> {
+    let stored = detect_existing_model_mode(ctx, catalog);
+    if stored == Some(ModelMode::Full) {
+        return stored;
+    }
+    let owned_cat;
+    let cat = match catalog {
+        Some(c) => Some(c),
+        None => {
+            owned_cat = Catalog::embedded().ok();
+            owned_cat.as_ref()
+        }
+    };
+    if let Some(c) = cat {
+        let models_dir = resolve_models_dir(&ctx.home);
+        let full_only = c
+            .components_for(ModelSet::Full)
+            .into_iter()
+            .filter(|comp| !comp.sets.iter().any(|s| s == ModelSet::Minimal.as_str()))
+            .count();
+        if full_only > 0 && installed_full_only_components(&models_dir, c).len() == full_only {
+            return Some(ModelMode::Full);
+        }
+    }
+    stored
+}
+
 pub fn full_only_to_remove_on_modify<'a>(
     prev_mode: Option<ModelMode>,
     models_dir: &Path,
