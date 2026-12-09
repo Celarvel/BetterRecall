@@ -1526,8 +1526,8 @@ fn fetch_nsfw_models_when_missing() {
     let manifest_bytes = br#"{"id":"nsfw-filter"}"#.to_vec();
     let weights_bytes = b"nsfw-cnn-bytes".to_vec();
     let files: HashMap<String, Vec<u8>> = [
-        ("nsfw-filter/manifest.json".into(), manifest_bytes.clone()),
-        ("nsfw-filter/model.fp32.onnx".into(), weights_bytes.clone()),
+        ("/nsfw-filter/manifest.json".into(), manifest_bytes.clone()),
+        ("/nsfw-filter/model.fp32.onnx".into(), weights_bytes.clone()),
     ]
     .into_iter()
     .collect();
