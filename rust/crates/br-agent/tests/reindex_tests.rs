@@ -269,6 +269,8 @@ fn sample_hello(ocr_model: Option<&str>, image_embedding: Option<bool>) -> Worke
         image_embedding,
         ocr_model: ocr_model.map(String::from),
         text_revision: None,
+        nsfw_level: None,
+        nsfw_precision: None,
     }
 }
 

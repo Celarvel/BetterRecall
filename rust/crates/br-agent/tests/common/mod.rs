@@ -489,6 +489,8 @@ pub fn default_hello(rev: &str, dim: i32, device: &str) -> WorkerHello {
         image_embedding: None,
         ocr_model: None,
         text_revision: None,
+        nsfw_level: None,
+        nsfw_precision: None,
     }
 }
 

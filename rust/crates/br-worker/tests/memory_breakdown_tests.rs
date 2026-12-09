@@ -400,7 +400,7 @@ fn run_pass(
     record_step(rows, last_private, &format!("{phase}/hello+preload"));
 
     for (idx, screen) in screens.iter().enumerate() {
-        if let Err(e) = engine.embed_image(&screen.as_input(), None, 1, None) {
+        if let Err(e) = engine.embed_image(&screen.as_input(), None) {
             eprintln!("  [note] {phase}/embed_image[{idx}]: {e}");
         }
     }
@@ -435,15 +435,8 @@ fn run_pass(
     record_step(rows, last_private, &format!("{phase}/ner_3_texts"));
 
     let nsfw_thresh = s.privacy.nsfw_filter.then_some(s.privacy.nsfw_threshold);
-    let nsfw_det = (s.privacy.nsfw_filter && s.privacy.nsfw_detector)
-        .then_some(s.privacy.nsfw_detector_threshold);
-    if nsfw_thresh.is_some() || nsfw_det.is_some() {
-        if let Err(e) = engine.embed_image(
-            &screens[0].as_input(),
-            nsfw_thresh,
-            s.privacy.nsfw_grid,
-            nsfw_det,
-        ) {
+    if nsfw_thresh.is_some() {
+        if let Err(e) = engine.embed_image(&screens[0].as_input(), nsfw_thresh) {
             eprintln!("  [note] {phase}/nsfw: {e}");
         }
         record_step(rows, last_private, &format!("{phase}/nsfw"));
@@ -467,7 +460,7 @@ fn run_pass(
             .collect();
         for i in 1..=soak {
             let sc = &soak_screens[i % soak_screens.len()];
-            let _ = engine.embed_image(&sc.as_input(), None, 1, None);
+            let _ = engine.embed_image(&sc.as_input(), None);
             let _ = engine.ocr(&sc.as_input(), true);
             if i % 50 == 0 {
                 record_step(rows, last_private, &format!("{phase}/soak_{i}"));
@@ -601,8 +594,7 @@ fn discover_graphs(models_dir: &Path) -> Vec<GraphEntry> {
         ModelCatalog::SIGLIP,
         ModelCatalog::OCR,
         ModelCatalog::NER,
-        ModelCatalog::NSFW,
-        ModelCatalog::NSFW_DETECTOR,
+        ModelCatalog::NSFW_FILTER,
         ModelCatalog::VAD,
     ];
     let mut out = Vec::new();
@@ -690,26 +682,13 @@ fn representative_shapes(
                 shapes.insert(mask.to_string(), vec![1, max_tok]);
             }
         }
-        ModelCatalog::NSFW => {
-            if let Some(c) = manifest.and_then(|m| m.classifier.as_ref())
-                && !c.input.is_empty()
-                && c.height > 0
-                && c.width > 0
+        ModelCatalog::NSFW_FILTER => {
+            if let Some(f) = manifest.and_then(|m| m.filter.as_ref())
+                && !f.input.is_empty()
             {
                 shapes.insert(
-                    c.input.clone(),
-                    vec![1, 3, i64::from(c.height), i64::from(c.width)],
-                );
-            }
-        }
-        ModelCatalog::NSFW_DETECTOR => {
-            if let Some(d) = manifest.and_then(|m| m.detector.as_ref())
-                && !d.input.is_empty()
-                && d.size > 0
-            {
-                shapes.insert(
-                    d.input.clone(),
-                    vec![1, 3, i64::from(d.size), i64::from(d.size)],
+                    f.input.clone(),
+                    vec![1, 3, i64::from(f.pad[1]), i64::from(f.pad[0])],
                 );
             }
         }

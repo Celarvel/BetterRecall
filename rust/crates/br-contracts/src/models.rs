@@ -1233,6 +1233,12 @@ pub struct WorkerHello {
     /// Optional text-tower identity (`manifest.textRevision`) when only the vision tower changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_revision: Option<String>,
+    /// 0.4.6 X1e: effective NSFW filter level (`fast` | `balanced` | `strongest`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw_level: Option<String>,
+    /// 0.4.6 X1e: loaded CNN precision (`fp32` | `fp16` | `int8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw_precision: Option<String>,
 }
 
 /// Entity found by the NER model in an OCR line: UTF-16 Start and Length in the line text.
@@ -1405,20 +1411,11 @@ pub struct WorkerRequest {
     )]
     pub nsfw: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nsfw_grid: Option<i32>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "dotnet_float::ser_opt_f64"
-    )]
-    pub nsfw_detector: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entities: Option<bool>,
 }
 
-/// 0.4.6 P5: scores behind an NSFW drop (`dropped == "nsfw"`). The classifier stops at the first
-/// tile at or above its threshold, and the detector does not run after a classifier drop.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// 0.4.6 X1e: scores from the Celarvel NSFW Filter CNN and Embedding 1.1 head.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NsfwScores {
     #[serde(
@@ -1426,13 +1423,25 @@ pub struct NsfwScores {
         skip_serializing_if = "Option::is_none",
         serialize_with = "dotnet_float::ser_opt_f64"
     )]
-    pub classifier: Option<f64>,
+    pub head_yes: Option<f64>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         serialize_with = "dotnet_float::ser_opt_f64"
     )]
-    pub detector: Option<f64>,
+    pub head_border: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub filter_nsfw: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub filter_border: Option<f64>,
 }
 
 /// Response header for the worker pipe.

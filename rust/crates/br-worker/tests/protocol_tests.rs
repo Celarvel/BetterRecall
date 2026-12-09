@@ -14,7 +14,9 @@ use br_contracts::{
     BenchResult, BinaryFrame, DataPaths, NsfwScores, OcrLine, OcrResult, PipeNames, Settings,
     TranscribeResult, WorkerHello, WorkerRequest, WorkerResponse,
 };
-use br_worker::engine::{EngineFactory, FakeEngine, IWorkerEngine, ImageEmbedding, ImageInput, TextKind};
+use br_worker::engine::{
+    EngineFactory, FakeEngine, IWorkerEngine, ImageEmbedding, ImageInput, NsfwVerdict, TextKind,
+};
 use br_worker::hosting::WorkerSettings;
 use br_worker::protocol::{
     AgentPipe, LoopExit, RequestHandler, WorkerError, WorkerErrors, WorkerLoop,
@@ -264,10 +266,8 @@ fn embed_image_bgra8_and_errors() {
     assert_bad(
         &mut h,
         WorkerRequest {
-            op: "embed_image".into(),
+            op: "nsfw_check".into(),
             format: Some("png".into()),
-            nsfw: Some(0.8),
-            nsfw_detector: Some(0.0),
             ..Default::default()
         },
         &px,
@@ -275,10 +275,9 @@ fn embed_image_bgra8_and_errors() {
     assert_bad(
         &mut h,
         WorkerRequest {
-            op: "embed_image".into(),
+            op: "nsfw_check".into(),
             format: Some("png".into()),
-            nsfw: Some(0.8),
-            nsfw_detector: Some(-0.1),
+            nsfw: Some(0.0),
             ..Default::default()
         },
         &px,
@@ -286,10 +285,9 @@ fn embed_image_bgra8_and_errors() {
     assert_bad(
         &mut h,
         WorkerRequest {
-            op: "embed_image".into(),
+            op: "nsfw_check".into(),
             format: Some("png".into()),
-            nsfw: Some(0.8),
-            nsfw_detector: Some(1.01),
+            nsfw: Some(1.01),
             ..Default::default()
         },
         &px,
@@ -302,13 +300,55 @@ fn embed_image_bgra8_and_errors() {
             height: Some(4),
             stride: Some(32),
             nsfw: Some(0.8),
-            nsfw_detector: Some(1.0),
             ..Default::default()
         },
         &px,
     );
     assert!(ok_det.ok, "{:?}", ok_det.error);
     assert_eq!(768 * 4, p_det.len());
+}
+
+#[test]
+fn nsfw_check_op_and_legacy_fields() {
+    let mut h = PipeHarness::fake(768, Duration::from_secs(60));
+    let px = bgra(8, 4, 10, 20, 30);
+    let (ok, payload) = h.call(
+        WorkerRequest {
+            op: "nsfw_check".into(),
+            format: Some("bgra8".into()),
+            width: Some(8),
+            height: Some(4),
+            stride: Some(32),
+            nsfw: Some(0.8),
+            ..Default::default()
+        },
+        &px,
+    );
+    assert!(ok.ok, "{:?}", ok.error);
+    assert!(payload.is_empty());
+
+    // Old agent sending nsfwGrid/nsfwDetector still deserializes cleanly.
+    let legacy: WorkerRequest = serde_json::from_str(
+        r#"{"id":5,"op":"embed_image","format":"png","nsfw":0.8,"nsfwGrid":2,"nsfwDetector":0.4}"#,
+    )
+    .unwrap();
+    assert_eq!(5, legacy.id);
+    assert_eq!(Some(0.8), legacy.nsfw);
+
+    // Missing image payload fails as bad request.
+    assert_bad(
+        &mut h,
+        WorkerRequest {
+            op: "nsfw_check".into(),
+            format: Some("bgra8".into()),
+            width: Some(8),
+            height: Some(4),
+            stride: Some(32),
+            nsfw: Some(0.8),
+            ..Default::default()
+        },
+        &[],
+    );
 }
 
 #[test]
@@ -559,8 +599,6 @@ impl IWorkerEngine for ThrowingEngine {
         &self,
         _image: &ImageInput<'_>,
         _nsfw: Option<f64>,
-        _grid: i32,
-        _det: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
         let mut v = vec![0.0f32; 768];
         v[0] = f32::NAN;
@@ -569,6 +607,9 @@ impl IWorkerEngine for ThrowingEngine {
             dropped: None,
             nsfw_scores: None,
         })
+    }
+    fn nsfw_check(&self, _: &ImageInput<'_>, _: f64) -> Result<NsfwVerdict, WorkerError> {
+        Err(WorkerError::Internal("unused".into()))
     }
     fn embed_text(&self, _text: &str, _kind: TextKind) -> Result<Vec<f32>, WorkerError> {
         Err(WorkerError::Internal("boom".into()))
@@ -725,15 +766,18 @@ impl IWorkerEngine for OcrStubEngine {
             image_embedding: None,
             ocr_model: None,
             text_revision: None,
+            nsfw_level: None,
+            nsfw_precision: None,
         })
     }
     fn embed_image(
         &self,
         _: &ImageInput<'_>,
         _: Option<f64>,
-        _: i32,
-        _: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
+        Err(WorkerError::Internal("unused".into()))
+    }
+    fn nsfw_check(&self, _: &ImageInput<'_>, _: f64) -> Result<NsfwVerdict, WorkerError> {
         Err(WorkerError::Internal("unused".into()))
     }
     fn embed_text(&self, _: &str, _: TextKind) -> Result<Vec<f32>, WorkerError> {
@@ -882,10 +926,11 @@ impl IWorkerEngine for SlowEngine {
         &self,
         image: &ImageInput<'_>,
         t: Option<f64>,
-        grid: i32,
-        det: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
-        FakeEngine.embed_image(image, t, grid, det)
+        FakeEngine.embed_image(image, t)
+    }
+    fn nsfw_check(&self, image: &ImageInput<'_>, t: f64) -> Result<NsfwVerdict, WorkerError> {
+        FakeEngine.nsfw_check(image, t)
     }
     fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
         if self.delay_ms > 0 {
@@ -1266,16 +1311,26 @@ impl IWorkerEngine for NsfwDropEngine {
         &self,
         _image: &ImageInput<'_>,
         _t: Option<f64>,
-        _grid: i32,
-        _det: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
-        // Like the real gate when the classifier drops: the detector does not run.
         Ok(ImageEmbedding {
             vector: None,
             dropped: Some("nsfw".to_string()),
             nsfw_scores: Some(NsfwScores {
-                classifier: Some(0.75),
-                detector: None,
+                head_yes: None,
+                head_border: None,
+                filter_nsfw: Some(0.75),
+                filter_border: Some(0.25),
+            }),
+        })
+    }
+    fn nsfw_check(&self, _image: &ImageInput<'_>, _t: f64) -> Result<NsfwVerdict, WorkerError> {
+        Ok(NsfwVerdict {
+            dropped: true,
+            scores: Some(NsfwScores {
+                head_yes: None,
+                head_border: None,
+                filter_nsfw: Some(0.75),
+                filter_border: Some(0.25),
             }),
         })
     }
@@ -1294,7 +1349,7 @@ impl IWorkerEngine for NsfwDropEngine {
 }
 
 #[test]
-fn nsfw_drop_reply_carries_the_classifier_score_only() {
+fn nsfw_drop_reply_carries_the_filter_scores() {
     let dir = ScopedDir::new("nsfw-scores");
     let s = test_settings(dir.path(), |x| x.inference.fake = true);
     let h = RequestHandler::new(&NsfwDropEngine, move || s.clone());
@@ -1315,10 +1370,13 @@ fn nsfw_drop_reply_carries_the_classifier_score_only() {
     assert!(r.ok, "{:?}", r.error);
     assert_eq!(Some("nsfw".to_string()), r.dropped);
     let scores = r.nsfw_scores.expect("scores on a drop");
-    assert_eq!(Some(0.75), scores.classifier);
-    assert_eq!(None, scores.detector);
+    assert_eq!(Some(0.75), scores.filter_nsfw);
+    assert_eq!(Some(0.25), scores.filter_border);
     let json = serde_json::to_string(&r).unwrap();
-    assert!(json.contains("\"nsfwScores\":{\"classifier\":0.75}"), "{json}");
+    assert!(
+        json.contains("\"nsfwScores\":{\"filterNsfw\":0.75,\"filterBorder\":0.25}"),
+        "{json}"
+    );
 
     let plain = RequestHandler::new(&FakeEngine, {
         let s = test_settings(dir.path(), |x| x.inference.fake = true);
@@ -1355,10 +1413,11 @@ impl IWorkerEngine for LoadingEngine {
         &self,
         image: &ImageInput<'_>,
         t: Option<f64>,
-        grid: i32,
-        det: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
-        FakeEngine.embed_image(image, t, grid, det)
+        FakeEngine.embed_image(image, t)
+    }
+    fn nsfw_check(&self, image: &ImageInput<'_>, t: f64) -> Result<NsfwVerdict, WorkerError> {
+        FakeEngine.nsfw_check(image, t)
     }
     fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
         FakeEngine.embed_text(text, kind)
