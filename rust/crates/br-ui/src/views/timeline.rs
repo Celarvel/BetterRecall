@@ -376,10 +376,6 @@ impl TimelineView {
         .detach();
     }
 
-    pub fn viewer_set_fullscreen(&self) -> bool {
-        self.viewer.as_ref().is_some_and(|v| v.os_fullscreen_by_viewer)
-    }
-
     pub fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(v) = self.viewer.take() else {
             return;

@@ -47,6 +47,7 @@ pub enum Ctl {
     Checks(&'static [(&'static str, &'static str)]),
     /// Shows the current value; changed in Settings.
     Info(fn(&Settings) -> String),
+    SettingsLink(&'static str, &'static str),
 }
 
 #[derive(Clone, Copy)]
@@ -260,13 +261,7 @@ pub const PAGES: &[OnboardingPage] = &[
                 "Cloud describe and chat",
                 "Sends captures you approve to an AI provider.",
                 "Turning it on in Settings asks for the provider and key and shows exactly what is sent.",
-                Ctl::Info(|s| {
-                    if s.ai.enabled {
-                        tr("On").to_string()
-                    } else {
-                        tr("Off").to_string()
-                    }
-                }),
+                Ctl::SettingsLink("ai.enabled", "ai"),
             ),
         ],
     },
@@ -426,7 +421,7 @@ pub fn written_keys(c: &Card) -> Vec<&'static str> {
     match c.ctl {
         Ctl::Toggle(k) | Ctl::Chips(k, _) | Ctl::IntChips(k, _) => vec![k],
         Ctl::Checks(list) => list.iter().map(|(k, _)| *k).collect(),
-        Ctl::Info(_) => Vec::new(),
+        Ctl::Info(_) | Ctl::SettingsLink(..) => Vec::new(),
     }
 }
 
@@ -1027,6 +1022,28 @@ impl OnboardingView {
                 Ctl::Info(f) => value_box()
                     .child(body(f(s)).text_color(t.text_secondary).text_right())
                     .into_any_element(),
+                Ctl::SettingsLink(key, param) => {
+                    let on = s.get_bool(key).unwrap_or(false);
+                    h_flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            FluentToggleSwitch::new(("onb-toggle", idx), on)
+                                .accessible_name(tr(c.title))
+                                .disabled(true)
+                                .on_off_content(tr("On"), tr("Off")),
+                        )
+                        .child(
+                            FluentHyperlinkButton::new(("onb-settings-link", idx), tr("Set up in Settings"))
+                                .on_click(move |_, window, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.finish(Page::Settings, Some(param.to_string()), window, cx)
+                                    });
+                                }),
+                        )
+                        .into_any_element()
+                }
             }
         };
 
@@ -1636,15 +1653,19 @@ impl Render for OnboardingView {
                     .justify_between()
                     .border_t_1()
                     .border_color(t.card_stroke_default)
-                    .child(
+                    .child(if last && blocked.is_none() {
+                        div().into_any_element()
+                    } else {
                         FluentButton::new("onb-skip")
                             .label(tr("Skip"))
                             .accessible_name(tr("Skip the rest and keep the defaults"))
                             .disabled(self.finish_busy)
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.done(Page::Home, None, cx)),
-                            ),
-                    )
+                            )
+                            .into_any_element()
+                    })
+
                     .when(blocked.is_none(), |d| {
                         d.child(
                             h_flex()

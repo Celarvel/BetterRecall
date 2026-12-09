@@ -184,7 +184,11 @@ impl LaunchArgs {
             storage_paused: self.mock_storage,
             key_state: self.mock_key_state.clone(),
             os_integrity: self.mock_os_integrity.clone(),
-            onboarded: (self.mock_onboarding.as_deref() == Some("new")).then(|| "0.4.1".to_string()),
+            onboarded: match self.mock_onboarding.as_deref() {
+                Some("new") => Some("0.4.1".to_string()),
+                Some(_) => Some(String::new()),
+                None => None,
+            },
             edition: self.mock_edition.clone(),
             ocr: self.mock_ocr.clone(),
             reindex: self.mock_reindex,

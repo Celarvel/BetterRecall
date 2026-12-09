@@ -1095,6 +1095,7 @@
  "Set password and unlock": "Définir et déverrouiller",
  "Set the password below before choosing it.": "Définissez le mot de passe ci-dessous avant de le choisir.",
  "Set up BetterRecall again": "Reconfigurer BetterRecall",
+ "Set up in Settings": "Configurer dans Paramètres",
  "Set when you agree on the first-run page.": "Défini lorsque vous acceptez au premier lancement.",
  "SetClipboardData({0}): {1}": "SetClipboardData({0}): {1}",
  "SetCurrentMediaType({0}) failed (missing codec/decoder?): {1}": "SetCurrentMediaType({0}) failed (missing codec/decoder?): {1}",

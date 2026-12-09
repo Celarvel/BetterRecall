@@ -1095,6 +1095,7 @@
  "Set password and unlock": "Đặt mật khẩu & mở khóa",
  "Set the password below before choosing it.": "Đặt mật khẩu bên dưới trước khi chọn.",
  "Set up BetterRecall again": "Thiết lập lại BetterRecall",
+ "Set up in Settings": "Thiết lập trong Cài đặt",
  "Set when you agree on the first-run page.": "Được đặt khi bạn đồng ý ở trang chạy lần đầu.",
  "SetClipboardData({0}): {1}": "SetClipboardData({0}): {1}",
  "SetCurrentMediaType({0}) failed (missing codec/decoder?): {1}": "SetCurrentMediaType({0}) failed (missing codec/decoder?): {1}",

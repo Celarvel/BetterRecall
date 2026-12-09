@@ -472,7 +472,7 @@ impl MockAgent {
         // The donation prompt showed with the last onboarding (so a mock start shows none).
         settings.ui.donate_shown = settings.ui.onboarded.clone();
         // Matches MockAgent.cs line 83: demo shows cloud describe on
-        settings.ai.enabled = true;
+        settings.ai.enabled = !settings.ui.onboarded.is_empty();
 
         let locked = options.start_locked;
         let key_lost = matches!(options.key_state.as_deref(), Some("keylost" | "wrong-account"));

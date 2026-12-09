@@ -1095,6 +1095,7 @@
  "Set password and unlock": "パスワードを設定してロック解除",
  "Set the password below before choosing it.": "選択する前に下でパスワードを設定してください。",
  "Set up BetterRecall again": "BetterRecall を再設定",
+ "Set up in Settings": "設定でセットアップ",
  "Set when you agree on the first-run page.": "初回起動ページで同意したときに設定されます。",
  "SetClipboardData({0}): {1}": "SetClipboardData({0}): {1}",
  "SetCurrentMediaType({0}) failed (missing codec/decoder?): {1}": "SetCurrentMediaType({0}) failed (missing codec/decoder?): {1}",
