@@ -285,10 +285,11 @@ pub fn render_home_page(
                     let mut stats = stats.into_iter().peekable();
                     while stats.peek().is_some() {
                         let row: Vec<_> = stats.by_ref().take(cols).collect();
-                        rows = rows.child(h_flex().w_full().children(row.into_iter().map(
+                        rows = rows.child(h_flex().w_full().items_start().children(row.into_iter().map(
                             |(label, value)| {
                                 v_flex()
                                     .w(px(STAT_W))
+                                    .pr(px(STAT_GAP))
                                     .min_h(px(48.0))
                                     .gap(px(2.0))
                                     .child(
@@ -301,8 +302,8 @@ pub fn render_home_page(
                                     .child(
                                         body_strong(value)
                                             .text_color(t.text_primary)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap(),
+                                            .w_full()
+                                            .overflow_hidden(),
                                     )
                             },
                         )));
@@ -690,6 +691,7 @@ pub fn home_banners(
 }
 
 const STAT_W: f32 = 150.0;
+const STAT_GAP: f32 = 12.0;
 
 fn gpu_yield_text(g: &br_contracts::GpuYieldStatus) -> String {
     match g.programs.split_first() {
