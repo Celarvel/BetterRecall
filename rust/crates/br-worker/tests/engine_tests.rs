@@ -2326,3 +2326,27 @@ fn text_family_reports_image_embedding_false() {
     assert_eq!(Some(false), h.image_embedding);
     assert_eq!(Some("text"), h.embedding_model.as_deref());
 }
+
+#[test]
+fn missing_does_not_list_whisper_with_only_whisper_small() {
+    let dir = ScopedDir::new("m3-whisper-small");
+    let small = dir.path().join("models").join("whisper-small");
+    fs::create_dir_all(&small).unwrap();
+    for f in [
+        "openvino_encoder_model.xml",
+        "openvino_decoder_model.xml",
+        "openvino_tokenizer.xml",
+        "openvino_detokenizer.xml",
+    ] {
+        fs::write(small.join(f), b"<net/>").unwrap();
+    }
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::new(s, dir.path().to_path_buf()).unwrap();
+    let h = engine.hello(768).unwrap();
+    assert!(!h.missing.contains(&ModelCatalog::WHISPER.to_string()), "{:?}", h.missing);
+    assert!(!h.missing.contains(&ModelCatalog::WHISPER_SMALL.to_string()), "{:?}", h.missing);
+}

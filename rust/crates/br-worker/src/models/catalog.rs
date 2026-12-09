@@ -16,6 +16,8 @@ impl ModelCatalog {
     pub const EMBEDDING_GEMMA_LITE: &'static str = "embeddinggemma-2-lite";
     pub const SIGLIP: &'static str = "siglip2-base";
     pub const WHISPER: &'static str = "whisper-large-v3-turbo";
+    pub const WHISPER_SMALL: &'static str = "whisper-small";
+    pub const WHISPER_BASE: &'static str = "whisper-base";
     pub const VAD: &'static str = "silero-vad";
     pub const NSFW_FILTER: &'static str = br_contracts::nsfw::FILTER_COMPONENT;
     pub const OCR: &'static str = "ocr";
@@ -85,12 +87,19 @@ impl ModelCatalog {
     }
 
     /// OpenVINO GenAI Whisper folder: encoder, decoder, tokenizer and detokenizer IR.
-    pub fn whisper_present(model_dir: &Path) -> bool {
-        let d = Self::dir(model_dir, Self::WHISPER);
+    pub fn whisper_present_named(model_dir: &Path, name: &str) -> bool {
+        let d = Self::dir(model_dir, name);
         d.join("openvino_encoder_model.xml").is_file()
             && d.join("openvino_decoder_model.xml").is_file()
             && d.join("openvino_tokenizer.xml").is_file()
             && d.join("openvino_detokenizer.xml").is_file()
+    }
+
+    /// True when at least one supported Whisper model folder is installed.
+    pub fn whisper_present(model_dir: &Path) -> bool {
+        [Self::WHISPER, Self::WHISPER_SMALL, Self::WHISPER_BASE]
+            .into_iter()
+            .any(|name| Self::whisper_present_named(model_dir, name))
     }
 
     pub fn vad_path(model_dir: &Path) -> Option<PathBuf> {

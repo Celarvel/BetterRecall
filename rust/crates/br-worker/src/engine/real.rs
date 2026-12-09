@@ -14,7 +14,7 @@ use br_contracts::{
 use br_contracts::ocr_models::{OcrDeviceClass, OcrModel, OcrPrecision};
 use chrono::{SecondsFormat, Utc};
 
-use crate::audio::{SileroVad, WhisperGenAi};
+use crate::audio::{SileroVad, WhisperGenAi, WhisperModel};
 use crate::engine::{
     EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, NsfwVerdict, TextKind,
 };
@@ -149,6 +149,8 @@ struct RealState {
     whisper: Option<WhisperGenAi>,
     /// Device the loaded Whisper runs on, for run-failure failover (S5-4).
     whisper_device: Option<DeviceInfo>,
+    /// 0.4.6 M3: loaded Whisper variant (`large-v3-turbo`, `small`, `base`).
+    whisper_model: Option<WhisperModel>,
     /// When a background Whisper load last failed and why: requests in the next minute get that
     /// error instead of starting another load.
     whisper_failed: Option<(Instant, String)>,
@@ -597,6 +599,7 @@ impl RealState {
             vad: None,
             whisper: None,
             whisper_device: None,
+            whisper_model: None,
             whisper_failed: None,
             ocr: None,
             win_ocr: None,
@@ -679,6 +682,7 @@ impl RealState {
         {
             self.whisper = Some(w);
             self.whisper_device = o.whisper_device.take();
+            self.whisper_model = o.whisper_model.take();
         }
         self.paddle_npu_failed |= o.paddle_npu_failed;
         self.failed_replaces_main
@@ -2987,7 +2991,8 @@ impl RealState {
     }
 
     fn load_whisper_inner(&mut self) -> Result<(), WorkerError> {
-        if !ModelCatalog::whisper_present(&self.s.model_dir) {
+        let installed = WhisperModel::installed(&self.s.model_dir);
+        if installed.is_empty() {
             return Err(WorkerError::ModelNotInstalled(
                 ModelCatalog::WHISPER.to_string(),
             ));
@@ -3010,33 +3015,38 @@ impl RealState {
             )]
         };
         let devices = self.without_failed(&DevicePolicy::whisper_allowed(&self.s.device, &ov_devs));
-        let model_dir = ModelCatalog::dir(&self.s.model_dir, ModelCatalog::WHISPER);
-        let key = DeviceCacheKey {
-            runtime: main.name().to_string(),
-            runtime_version: main.version().to_string(),
-            npu_driver: main.npu_driver_version().to_string(),
-            model_hash: folder_hash(&model_dir),
-            setting: String::new(),
-            image_tokens: 0,
-        }
-        .compiled_id();
         let cache_root = DataPaths::compiled_cache(&self.home);
         // 0.4.4-beta.hotfix1: a real user's first Whisper compile on the NPU ran over 26 minutes
         // under EcoQoS and background priority; compiles run at full speed like the others.
         let _fast = FullSpeed::begin("whisper load");
         let mut last: Option<WorkerError> = None;
         for dev in devices {
-            let cache_dir = DeviceCache::compiled_dir(&cache_root, ModelCatalog::WHISPER, &key);
+            let Some(wm) = WhisperModel::pick(&self.s.whisper_model, dev.kind, &installed) else {
+                continue;
+            };
+            let comp = wm.component_id();
+            let model_dir = ModelCatalog::dir(&self.s.model_dir, comp);
+            let key = DeviceCacheKey {
+                runtime: main.name().to_string(),
+                runtime_version: main.version().to_string(),
+                npu_driver: main.npu_driver_version().to_string(),
+                model_hash: folder_hash(&model_dir),
+                setting: String::new(),
+                image_tokens: 0,
+            }
+            .compiled_id();
+            let cache_dir = DeviceCache::compiled_dir(&cache_root, comp, &key);
             match WhisperGenAi::new(&model_dir, &dev.id, Some(&cache_dir)) {
                 Ok(w) => {
-                    Log::info(&format!("whisper on {} ({})", dev.label(), dev.id));
+                    Log::info(&format!("whisper {comp} on {} ({})", dev.label(), dev.id));
                     self.whisper = Some(w);
                     self.whisper_device = Some(dev.clone());
+                    self.whisper_model = Some(wm);
                     return Ok(());
                 }
                 Err(e) => {
                     Log::warn(&format!(
-                        "whisper on {} ({}) failed: {}",
+                        "whisper {comp} on {} ({}) failed: {}",
                         dev.label(),
                         dev.id,
                         e.wire_message()
@@ -3092,6 +3102,7 @@ impl RealState {
                 "whisper" => {
                     self.whisper = None;
                     self.whisper_device = None;
+                    self.whisper_model = None;
                     crate::memory::log_step("drop_whisper");
                     crate::memory::trim_working_set("drop whisper");
                 }
@@ -3583,7 +3594,10 @@ impl IWorkerEngine for RealEngine {
             .whisper_device
             .as_ref()
             .map_or("CPU", DeviceInfo::label);
-        let res = run_usage("whisper", ModelCatalog::WHISPER, whisper_label, || {
+        let whisper_comp = st
+            .whisper_model
+            .map_or(ModelCatalog::WHISPER, WhisperModel::component_id);
+        let res = run_usage("whisper", whisper_comp, whisper_label, || {
             st.whisper
                 .as_ref()
                 .expect("whisper")

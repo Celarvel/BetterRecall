@@ -11,14 +11,16 @@ use br_conformance::agent_harness;
 use br_contracts::{ModelsList, UpdateStatus, VersionReply};
 
 /// Catalog component ids exposed to the UI (`br-agent` `host/models.rs`, updated for 0.4.6
-/// `nsfw-filter` replacing `nsfw-classifier` and `nsfw-detector`).
-const EXPECTED_CATALOG_IDS: [&str; 8] = [
+/// `nsfw-filter` and on-demand `whisper-small` / `whisper-base`).
+const EXPECTED_CATALOG_IDS: [&str; 10] = [
     "embeddinggemma-2",
     "nsfw-filter",
     "ocr",
     "ner",
     "siglip2-base",
     "whisper-large-v3-turbo",
+    "whisper-small",
+    "whisper-base",
     "silero-vad",
     "embeddinggemma-2-lite",
 ];

@@ -463,6 +463,9 @@ pub struct AudioSettings {
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub language: String,
     pub max_segment_s: i32,
+    /// 0.4.6 M3: `auto` | `large-v3-turbo` | `small` | `base`.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub whisper_model: String,
 }
 
 impl Default for AudioSettings {
@@ -472,9 +475,13 @@ impl Default for AudioSettings {
             mic: false,
             language: "auto".to_string(),
             max_segment_s: 30,
+            whisper_model: "auto".to_string(),
         }
     }
 }
+
+/// Allowed `audio.whisperModel` values (0.4.6 M3).
+pub const WHISPER_MODELS: [&str; 4] = ["auto", "large-v3-turbo", "small", "base"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -1103,7 +1110,7 @@ pub fn valid_runtime_pair(inf: &InferenceSettings) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 92] = [
+    let rules: [(&'static str, bool); 93] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1148,6 +1155,10 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ("retention.days", range_i32(s.retention.days, 1, 3650)),
         ("audio.language", WhisperLanguages::is_valid(&s.audio.language)),
         ("audio.maxSegmentS", range_i32(s.audio.max_segment_s, 5, 30)),
+        (
+            "audio.whisperModel",
+            WHISPER_MODELS.contains(&s.audio.whisper_model.as_str()),
+        ),
         (
             "privacy.denyProcesses",
             strings_ok(&s.privacy.deny_processes, |x| {

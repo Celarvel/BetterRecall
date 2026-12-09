@@ -78,6 +78,7 @@ fn worker_settings_keys_are_pinned() {
             "inference.cpuThreads",
             "index.dim",
             "audio.language",
+            "audio.whisperModel",
             "governance.ecoQos",
             "security.memoryIsolation",
             "log.level",

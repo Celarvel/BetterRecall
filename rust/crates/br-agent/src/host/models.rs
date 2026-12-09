@@ -21,7 +21,7 @@ use br_fetch::{
 use crate::util::AgentLog;
 
 /// Display titles and one-line descriptions for every model component in the pinned catalog.
-const COMPONENT_META: [(&str, &str, &str); 8] = [
+const COMPONENT_META: [(&str, &str, &str); 10] = [
     ("embeddinggemma-2", "BetterRecall Embedding 1.0", "Search"),
     (
         "embeddinggemma-2-lite",
@@ -33,6 +33,8 @@ const COMPONENT_META: [(&str, &str, &str); 8] = [
     ("ner", "BetterRecall NER 1.0", "Redaction of names, addresses and other personal data"),
     ("siglip2-base", "SigLIP 2", "NPU image search fallback"),
     ("whisper-large-v3-turbo", "Whisper", "Audio transcription"),
+    ("whisper-small", "Whisper small", "Audio transcription (smaller, CPU-friendly)"),
+    ("whisper-base", "Whisper base", "Audio transcription (smallest)"),
     ("silero-vad", "Silero VAD", "Speech detection for transcription"),
 ];
 

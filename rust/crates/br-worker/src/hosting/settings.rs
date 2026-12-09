@@ -26,6 +26,8 @@ pub struct WorkerSettings {
     pub idle_exit_s: i32,
     pub dim: i32,
     pub audio_language: String,
+    /// 0.4.6 M3: `audio.whisperModel` (`auto` | `large-v3-turbo` | `small` | `base`).
+    pub whisper_model: String,
     pub eco_qos: bool,
     pub memory_isolation: bool,
     pub log_level: String,
@@ -194,6 +196,12 @@ impl WorkerSettings {
         } else {
             lang_norm
         };
+        let wm_norm = s.audio.whisper_model.trim().to_ascii_lowercase();
+        let whisper_model = if br_contracts::settings::WHISPER_MODELS.contains(&wm_norm.as_str()) {
+            wm_norm
+        } else {
+            "auto".to_string()
+        };
 
         let pv = &s.privacy;
         let nsfw_level_norm = pv.nsfw_level.trim().to_ascii_lowercase();
@@ -276,6 +284,7 @@ impl WorkerSettings {
             idle_exit_s,
             dim,
             audio_language,
+            whisper_model,
             eco_qos: s.governance.eco_qos,
             memory_isolation: s.security.memory_isolation,
             log_level: s.log.level.to_ascii_lowercase(),
