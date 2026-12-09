@@ -1072,7 +1072,7 @@ impl AgentApi for MockAgent {
             reindex,
             gpu_yield: st.index_queue.then(mock_gpu_yield),
             capture_drops: st.index_queue.then(|| mock_capture_drops(now)),
-            replay_text: None,
+            replay_text: mock_replay_text(&st),
             index_queue: st.index_queue.then(mock_index_queue),
         }
     }
@@ -3115,11 +3115,23 @@ type MockOsiSample = (
 fn mock_ocr_warnings(st: &MockState) -> Vec<String> {
     let codes: &[&str] = match st.ocr_state.as_deref() {
         Some("failing") => &["ocr-failing-dropping", "replay-text-unchecked"],
-        Some("no-models") if !st.models_downloaded.contains("ocr") => &["replay-text-unchecked"],
+        Some("behind") => &["replay-text-behind"],
+        Some("starting") => &["replay-text-starting"],
         Some("ner") => &["ner-unavailable"],
         _ => &[],
     };
     codes.iter().map(|c| c.to_string()).collect()
+}
+
+fn mock_replay_text(st: &MockState) -> Option<br_contracts::ReplayTextStatus> {
+    use br_contracts::ReplayTextReason;
+    let (reason, unchecked_secs) = match st.ocr_state.as_deref() {
+        Some("failing") => (ReplayTextReason::Failing, 12),
+        Some("behind") => (ReplayTextReason::Behind, 75),
+        Some("starting") => (ReplayTextReason::Starting, 95),
+        _ => return None,
+    };
+    Some(br_contracts::ReplayTextStatus { reason, unchecked_secs, screens: 1 })
 }
 
 fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
@@ -3348,15 +3360,20 @@ mod tests {
         assert!(r.retried && r.models_missing.is_empty());
         assert!(!has(&failing, "ocr-failing-dropping") && !has(&failing, "replay-text-unchecked"));
 
-        // "Download later": Retry cannot help, the banner stays until the model is in.
         let no_models = MockAgent::new(MockOptions { ocr: Some("no-models".into()), ..Default::default() });
-        assert!(has(&no_models, "replay-text-unchecked"));
+        assert!(!has(&no_models, "replay-text-unchecked"));
         let r = no_models.ocr_retry().unwrap();
         assert!(!r.retried);
         assert_eq!(r.models_missing, vec!["ocr".to_string()]);
-        assert!(has(&no_models, "replay-text-unchecked"));
-        no_models.models_download("ocr").unwrap();
-        assert!(!has(&no_models, "replay-text-unchecked"));
+        assert!(no_models.status().replay_text.is_none());
+
+        for (opt, code) in [("behind", "replay-text-behind"), ("starting", "replay-text-starting")] {
+            let a = MockAgent::new(MockOptions { ocr: Some(opt.into()), ..Default::default() });
+            assert!(has(&a, code));
+            assert!(!has(&a, "replay-text-unchecked"));
+            assert!(a.status().replay_text.is_some_and(|r| r.screens == 1));
+        }
+
 
         let ner = MockAgent::new(MockOptions { ocr: Some("ner".into()), ..Default::default() });
         let r = ner.ocr_retry().unwrap();

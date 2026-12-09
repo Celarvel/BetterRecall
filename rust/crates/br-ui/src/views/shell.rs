@@ -1592,7 +1592,7 @@ impl Render for MainShell {
                     let code = w.code.clone();
                     let mut bar = FluentInfoBar::new(
                         ("main-warning-bar", idx),
-                        if w.error { InfoBarSeverity::Error } else { InfoBarSeverity::Warning },
+                        w.severity,
                         w.title,
                         w.message,
                     )
@@ -1638,6 +1638,14 @@ impl Render for MainShell {
                                     .detach();
                                 }),
                             );
+                    }
+                    if w.code == "replay-text-behind" {
+                        bar = bar.action(
+                            tr("Performance settings"),
+                            cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Settings, Some("governance".to_string()), window, cx);
+                            }),
+                        );
                     }
                     if w.code == "tpm-key-at-risk" {
                         bar = bar.action(
@@ -2169,6 +2177,10 @@ pub fn is_text_recognition_warning(code: &str) -> bool {
     )
 }
 
+pub fn is_informational_warning(code: &str) -> bool {
+    matches!(code, "replay-text-behind" | "replay-text-starting")
+}
+
 /// Result line after Retry on a text recognition banner.
 pub fn ocr_retry_message(r: &br_contracts::OcrRetry) -> (InfoBarSeverity, String) {
     let missing = |id: &str| r.models_missing.iter().any(|m| m == id);
@@ -2198,7 +2210,7 @@ pub struct WarningBanner {
     pub code: String,
     pub title: String,
     pub message: String,
-    pub error: bool,
+    pub severity: InfoBarSeverity,
     pub can_reset: bool,
     pub closable: bool,
 }
@@ -2363,8 +2375,20 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             ),
             "replay-text-unchecked" => (
                 tr("Replay cannot check screen text right now").to_string(),
-                tr("Text recognition is not working yet, so the replay cannot find what to hide. The foreground window is masked in the replay until text recognition works again.").to_string(),
+                tr("Text recognition is not working, so the replay cannot find what to hide. The window in front is hidden in the replay until it works again.").to_string(),
                 true,
+                false,
+            ),
+            "replay-text-behind" => (
+                tr("Replay is catching up on screen text").to_string(),
+                tr("Text recognition is behind because the PC is busy. Until it catches up, the window in front is hidden in the replay.").to_string(),
+                false,
+                false,
+            ),
+            "replay-text-starting" => (
+                tr("Text recognition is starting").to_string(),
+                tr("Until it is ready, the window in front is hidden in the replay.").to_string(),
+                false,
                 false,
             ),
             "privacy-tampered" => (
@@ -2405,7 +2429,14 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             ),
         };
         let closable = c != "ocr-failing-dropping";
-        out.push(WarningBanner { code: c.to_string(), title, message, error, can_reset, closable });
+        let severity = if is_informational_warning(c) {
+            InfoBarSeverity::Informational
+        } else if error {
+            InfoBarSeverity::Error
+        } else {
+            InfoBarSeverity::Warning
+        };
+        out.push(WarningBanner { code: c.to_string(), title, message, severity, can_reset, closable });
     }
     out
 }
@@ -2529,18 +2560,39 @@ mod warning_banner_tests {
         let b = warning_banners(&codes);
         assert_eq!(b.len(), 3);
         assert_eq!(b[0].title, "Text recognition is failing");
-        assert!(!b[0].error);
+        assert_eq!(InfoBarSeverity::Warning, b[0].severity);
         assert!(b[0].closable);
-        assert!(b[1].error && b[1].can_reset);
+        assert!(b[1].severity == InfoBarSeverity::Error && b[1].can_reset);
         assert!(b[1].message.contains("settings.json"));
         assert_eq!(b[2].message, "Warning code: new-thing. The log has details.");
 
         let drop_b = warning_banners(&["ocr-failing-dropping".to_string()]);
         assert_eq!(drop_b.len(), 1);
         assert_eq!(drop_b[0].title, "New screens are not being saved");
-        assert!(drop_b[0].error);
+        assert_eq!(InfoBarSeverity::Error, drop_b[0].severity);
         assert!(!drop_b[0].closable);
         assert!(drop_b[0].message.contains("dropped to protect your privacy"));
+    }
+
+    #[test]
+    fn replay_text_banners_have_reasoned_severity() {
+        let codes: Vec<String> = ["replay-text-behind", "replay-text-starting", "replay-text-unchecked"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let b = warning_banners(&codes);
+        assert_eq!(3, b.len());
+        assert_eq!("Replay is catching up on screen text", b[0].title);
+        assert_eq!("Text recognition is starting", b[1].title);
+        for w in &b[..2] {
+            assert_eq!(InfoBarSeverity::Informational, w.severity);
+            assert!(w.closable);
+            assert!(!is_text_recognition_warning(&w.code));
+        }
+        assert_eq!(InfoBarSeverity::Error, b[2].severity);
+        assert!(is_text_recognition_warning(&b[2].code));
+        assert!(b[2].message.starts_with("Text recognition is not working, so"));
+        assert!(!b[2].message.contains("yet"));
     }
 
     #[test]
@@ -2659,7 +2711,8 @@ mod warning_banner_tests {
 
         let b = warning_banners(&["files-damaged-dev-mode".to_string()]);
         assert_eq!(b.len(), 1);
-        assert!(b[0].error);
+        assert_eq!(InfoBarSeverity::Error, b[0].severity);
+
         assert_eq!(
             b[0].title,
             "Program files are damaged or changed (Developer Mode: not enforced)"
