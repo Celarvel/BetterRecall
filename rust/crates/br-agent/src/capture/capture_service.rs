@@ -1683,6 +1683,9 @@ impl CaptureService {
     }
 
     pub fn forget_recent(&self) {
+        for o in &self.outputs.lock().unwrap_or_else(|e| e.into_inner()).outputs {
+            o.discard_pending_keyframe();
+        }
         if let Some(eng) = self.engine() {
             eng.panic();
         }
