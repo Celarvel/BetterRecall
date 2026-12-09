@@ -1788,7 +1788,7 @@ mod tests {
             };
             assert!(pane >= ART_W && w - pane >= 360.0, "{w}: {pane}");
         }
-        assert!(ART_W * STACKED_ART_SCALE + 2.0 * PAGE_PAD_X <= 360.0);
+        const { assert!(ART_W * STACKED_ART_SCALE + 2.0 * PAGE_PAD_X <= 360.0) };
     }
 
     #[test]
