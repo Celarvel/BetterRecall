@@ -108,6 +108,17 @@ pub trait IWorkerEngine: Sync {
 
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError>;
 
+    fn ocr_with_limits(
+        &self,
+        image: &ImageInput<'_>,
+        entities: bool,
+        _retry_boxes: Option<u32>,
+        _max_explore: Option<u32>,
+        _recogniser_unload_s: Option<u64>,
+    ) -> Result<OcrResult, WorkerError> {
+        self.ocr(image, entities)
+    }
+
     fn embedder(&self) -> Option<EmbedderIdentity> {
         None
     }

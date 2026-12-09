@@ -681,6 +681,7 @@ struct TranscriptInner {
 /// Speech transcripts for one source (`"system"` or `"mic"`): 16 kHz mono, energy gate and segmenter.
 pub struct TranscriptSource {
     source: String,
+    settings: SettingsProvider,
     paused: BoolProvider,
     guard: GuardProvider,
     queue: Mutex<QueueInner>,
@@ -726,9 +727,10 @@ impl TranscriptSource {
         guard: GuardProvider,
         resampler: Option<Resampler>,
     ) -> Arc<Self> {
-        let settings_max = settings;
+        let settings_max = settings.clone();
         Arc::new(Self {
             source: source.to_string(),
+            settings,
             paused,
             guard,
             queue: Mutex::new(QueueInner {
@@ -1028,13 +1030,12 @@ impl TranscriptSource {
                 s.zeroize_samples();
                 return None;
             }
-            // 0.4.6 A1: bound by audio time, oldest first.
             let mut queued_ms: i64 = q.items.iter().map(|s| s.duration_ms.max(0) as i64).sum();
             let new_ms = seg.duration_ms.max(0) as i64;
             let mut ev = Vec::new();
+            let cap = (self.settings)().budget.transcribe_queue.max(1);
             while !q.items.is_empty()
-                && (queued_ms + new_ms > Self::QUEUE_MAX_AUDIO_MS
-                    || q.items.len() >= Self::QUEUE_MAX_SEGMENTS)
+                && (queued_ms + new_ms > Self::QUEUE_MAX_AUDIO_MS || q.items.len() >= cap)
             {
                 if let Some(old) = q.items.pop_front() {
                     queued_ms -= old.duration_ms.max(0) as i64;

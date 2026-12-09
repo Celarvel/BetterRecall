@@ -27,15 +27,17 @@ impl KeyframeEncoder {
     pub const INITIAL_ESTIMATE_MS: [f64; 4] = [130.0, 65.0, 15.0, 35.0];
 
     pub fn describe(format: &str, level: EncodeLevel) -> String {
+        let normal = ImageCodec::avif_speed();
+        let fast = (normal + 1).min(10);
+        let reduced = (normal + 2).min(10);
         match (format, level) {
             (_, EncodeLevel::WebP) => "WebP (CPU budget fallback)".to_string(),
-            ("avif", EncodeLevel::Normal) => format!("libaom speed {}", Self::NORMAL_SPEED),
+            ("avif", EncodeLevel::Normal) => format!("libaom speed {normal}"),
             ("avif", EncodeLevel::Fast) => {
-                format!("libaom speed {} (CPU budget)", Self::FAST_SPEED)
+                format!("libaom speed {fast} (CPU budget)")
             }
             ("avif", EncodeLevel::Reduced) => format!(
-                "libaom speed {}, {:.0}% size (CPU budget)",
-                Self::REDUCED_SPEED,
+                "libaom speed {reduced}, {:.0}% size (CPU budget)",
                 Self::REDUCED_SCALE * 100.0
             ),
             (_, EncodeLevel::Reduced) => {
@@ -63,11 +65,14 @@ impl KeyframeEncoder {
         } else {
             ImageCodec::resolve(&settings.keyframes.format)
         };
+        let normal = ImageCodec::avif_speed();
+        let fast = (normal + 1).min(10);
+        let reduced = (normal + 2).min(10);
         if level != EncodeLevel::Reduced {
             let speed = if level == EncodeLevel::Fast {
-                Self::FAST_SPEED
+                fast
             } else {
-                Self::NORMAL_SPEED
+                normal
             };
             let bytes = unsafe { encode_at(bgra, width, height, stride, format, quality, speed) }?;
             return Ok((bytes, format, width, height));
@@ -84,7 +89,7 @@ impl KeyframeEncoder {
                 w * 4,
                 format,
                 (quality - Self::REDUCED_QUALITY_DROP).max(30),
-                Self::REDUCED_SPEED,
+                reduced,
             )
         };
         small.zeroize();
@@ -120,7 +125,7 @@ unsafe fn encode_at(
                     stride,
                     quality: (quality - ImageCodec::AVIF_QUALITY_OFFSET).clamp(0, 100),
                     speed,
-                    threads: 1,
+                    threads: ImageCodec::avif_threads().max(1),
                     tune_content: KeyframeEncoder::TUNE_CONTENT,
                 },
             )

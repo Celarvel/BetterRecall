@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use br_contracts::{
     AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
-    HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PipeNames,
-    PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip, ReplayTextStatus, Settings,
-    StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
+    HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PerfMode,
+    PipeNames, PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip,
+    ReplayTextStatus, Settings, StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
 };
 use br_core::{
     AgentControl, AgentError, CancelSource, CancelToken, CoreHost, EncryptedStore,
@@ -342,6 +342,7 @@ pub struct AgentHost {
     stats_cache: Mutex<Option<(StoreStats, i64)>>,
     index_queue_long: AtomicBool,
     settings_snapshot: Mutex<Settings>,
+    stored_snapshot: Mutex<Settings>,
     status_listeners: Arc<Mutex<Vec<(u64, StatusListener)>>>,
     capture_listeners: Arc<Mutex<Vec<(u64, CaptureListener)>>>,
     panic_listeners: Arc<Mutex<Vec<(u64, PanicListener)>>>,
@@ -380,7 +381,11 @@ pub struct AgentHost {
     quit_requested_at: AtomicI64,
     loop_ended: AtomicBool,
     exit_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    last_perf_state: Mutex<PerfSnapshot>,
+    power_hold: Mutex<(bool, Option<(bool, Instant)>)>,
 }
+
+type PerfSnapshot = (PerfMode, bool, Vec<(String, String, String)>);
 
 impl AgentHost {
     /// Periodic check (15 s): shows a tray balloon on the rising edge of `ocr-failing-dropping`
@@ -467,7 +472,24 @@ impl AgentHost {
     pub const RING_SLACK_SECS: i64 = 60;
 
     pub fn new(core: Arc<CoreHost>, opt: AgentOptions) -> Arc<Self> {
-        let initial_settings = core.settings().effective();
+        let initial_stored = core.settings().current();
+        let ocr_dir = DataPaths::models_dir(&opt.home, &initial_stored).join("ocr");
+        let (installed_ocr, installed_ocr_precisions) = Self::scan_installed_ocr(&ocr_dir);
+        let mut initial_ctx = core.settings().perf_context();
+        initial_ctx.has_battery = HardwareProbe::probe_battery();
+        initial_ctx.on_battery = initial_ctx.has_battery && SystemProbe::on_battery();
+        initial_ctx.installed_ocr = installed_ocr;
+        initial_ctx.installed_ocr_precisions = installed_ocr_precisions;
+        core.settings().set_perf_context(initial_ctx.clone());
+        let initial_settings = core.settings().effective_of(&initial_stored);
+        let initial_perf_mode =
+            br_contracts::performance::active_mode(&initial_stored.performance, &initial_ctx);
+        let initial_on_bat = initial_ctx.has_battery && initial_ctx.on_battery;
+        let initial_perf_sources: Vec<(String, String, String)> =
+            br_contracts::performance::sources(&initial_stored, &initial_settings, &initial_ctx)
+                .into_iter()
+                .map(|(k, v, s)| (k, v, s.diag_label()))
+                .collect();
         let worker_exe = InstallLayout::full(&opt.install_dir, InstallLayout::WORKER_EXE);
         VcRuntime::set_worker_dir(worker_exe.parent().map(PathBuf::from));
 
@@ -481,7 +503,7 @@ impl AgentHost {
         let core_for_json = core.clone();
         let launcher = Arc::new(ProcessWorkerLauncher::new(
             worker_exe,
-            move || settings_for_eco.current().governance.eco_qos,
+            move || settings_for_eco.effective().budget.worker_eco_qos,
             Some(Arc::new(move || {
                 let bench = Self::cached_bench(&last_bench_for_json, &core_for_json);
                 Self::worker_json(
@@ -602,6 +624,7 @@ impl AgentHost {
             stats_cache: Mutex::new(None),
             index_queue_long: AtomicBool::new(false),
             settings_snapshot: Mutex::new(initial_settings),
+            stored_snapshot: Mutex::new(initial_stored),
             status_listeners: Arc::new(Mutex::new(Vec::new())),
             capture_listeners: Arc::new(Mutex::new(Vec::new())),
             panic_listeners: Arc::new(Mutex::new(Vec::new())),
@@ -637,6 +660,12 @@ impl AgentHost {
             quit_requested_at: AtomicI64::new(0),
             loop_ended: AtomicBool::new(false),
             exit_hook: Mutex::new(None),
+            last_perf_state: Mutex::new((
+                initial_perf_mode,
+                initial_on_bat,
+                initial_perf_sources,
+            )),
+            power_hold: Mutex::new((initial_on_bat, None)),
         });
         *host.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
         host
@@ -909,7 +938,7 @@ impl AgentHost {
         if s.security.memory_isolation {
             MemoryIsolation::apply_early(&self.opt.install_dir);
         }
-        if s.governance.eco_qos {
+        if self.settings().budget.agent_eco_qos {
             unsafe {
                 Governance::apply_eco_qos(GetCurrentProcess(), false);
             }
@@ -983,19 +1012,36 @@ impl AgentHost {
         }
         {
             let me = Arc::downgrade(self);
+            window.set_on_power_changed(Arc::new(move || {
+                if let Some(h) = me.upgrade() {
+                    h.power_mode_tick();
+                }
+            }));
+        }
+        {
+            let me = Arc::downgrade(self);
             window.set_menu_state(Arc::new(move || {
                 if let Some(h) = me.upgrade() {
                     let (reason, _) = h.pause.current();
+                    let stored = h.core.settings().current();
+                    let ctx = h.core.settings().perf_context();
+                    let active = br_contracts::performance::active_mode(&stored.performance, &ctx);
                     MenuStateSnapshot {
                         status: h.status_line(),
                         paused: matches!(reason.as_deref(), Some("user" | "ipc")),
                         replay_on: h.capture().is_some_and(|c| c.replay_active()),
+                        perf_mode: active.as_str().to_string(),
+                        on_battery: ctx.on_battery,
+                        has_battery: ctx.has_battery,
                     }
                 } else {
                     MenuStateSnapshot {
                         status: "BetterRecall".to_string(),
                         paused: false,
                         replay_on: false,
+                        perf_mode: "normal".to_string(),
+                        on_battery: false,
+                        has_battery: false,
                     }
                 }
             }));
@@ -1166,6 +1212,8 @@ impl AgentHost {
             None,
         );
         pipeline.set_sampler(Some(self.sampler.clone()));
+        pipeline.set_budget(&self.settings().budget);
+        pipeline.set_ocr_installed(self.ocr_manifest_present(&self.core.settings().current()));
         *self.keyframes.lock().unwrap_or_else(|e| e.into_inner()) = Some(pipeline.clone());
 
         let core_for_tr = self.core.clone();
@@ -2259,8 +2307,9 @@ impl AgentHost {
     // ---------------- events ----------------
 
     fn on_settings_changed(self: &Arc<Self>, s: Settings) {
-        // Modules run with the edition and OS floors applied; the stored values stay as they are.
-        let s = br_contracts::edition::effective_settings(&s, br_core::win32::windows_build());
+        let stored = s;
+        let ctx = self.core.settings().perf_context();
+        let s = self.core.settings().effective_of(&stored);
         let old = {
             let mut snap = self
                 .settings_snapshot
@@ -2268,10 +2317,46 @@ impl AgentHost {
                 .unwrap_or_else(|e| e.into_inner());
             std::mem::replace(&mut *snap, s.clone())
         };
+        let old_stored = {
+            let mut snap = self
+                .stored_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *snap, stored.clone())
+        };
         AgentLog::set_level(&s.log.level);
-        // 0.4.4 item 7: what changed, key by key.
         for l in crate::host::diag_log::config_changes(&old, &s) {
             AgentLog::info(&l);
+        }
+        let active_mode = br_contracts::performance::active_mode(&stored.performance, &ctx);
+        let on_bat = ctx.has_battery && ctx.on_battery;
+        let next_sources: Vec<(String, String, String)> =
+            br_contracts::performance::sources(&stored, &s, &ctx)
+                .into_iter()
+                .map(|(k, v, src)| (k, v, src.diag_label()))
+                .collect();
+        {
+            let mut prev = self
+                .last_perf_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if prev.0 != active_mode || prev.1 != on_bat {
+                AgentLog::info(&format!(
+                    "performance: mode {} ({}), {} custom keys",
+                    active_mode.as_str(),
+                    if on_bat { "on battery" } else { "plugged in" },
+                    stored.performance.custom.len()
+                ));
+            }
+            for entry in &next_sources {
+                if !prev.2.contains(entry) {
+                    AgentLog::info(&format!(
+                        "diag perf: {}={} ({})",
+                        entry.0, entry.1, entry.2
+                    ));
+                }
+            }
+            *prev = (active_mode, on_bat, next_sources);
         }
 
         if let Some(win) = self
@@ -2353,21 +2438,30 @@ impl AgentHost {
         {
             rx.on_space_changed();
         }
-        // 0.4.5-beta.part2: another OCR recogniser, precision, or NER device: keep the chosen
-        // files (the Models page downloads them) and remove the ones no longer chosen.
-        if old.ocr.model != s.ocr.model
-            || old.ocr.precision != s.ocr.precision
-            || old.ocr.device != s.ocr.device
-            || old.inference.device != s.inference.device
-            || old.inference.edition != s.inference.edition
-            || old.inference.embedding_precision != s.inference.embedding_precision
-            || old.inference.embedding_model != s.inference.embedding_model
-            || old.inference.ner_precision != s.inference.ner_precision
+        if s.budget.agent_eco_qos != old.budget.agent_eco_qos {
+            unsafe {
+                Governance::set_process_eco_qos(GetCurrentProcess(), s.budget.agent_eco_qos);
+            }
+        }
+        if let Some(kf) = self.keyframes() {
+            kf.set_budget(&s.budget);
+        }
+        if old_stored.ocr.model != stored.ocr.model
+            || old_stored.ocr.precision != stored.ocr.precision
+            || old_stored.ocr.device != stored.ocr.device
+            || old_stored.inference.device != stored.inference.device
+            || old_stored.inference.edition != stored.inference.edition
+            || old_stored.inference.embedding_precision != stored.inference.embedding_precision
+            || old_stored.inference.embedding_model != stored.inference.embedding_model
+            || old_stored.inference.ner_precision != stored.inference.ner_precision
         {
             let me = self.clone();
             let _ = thread::Builder::new()
                 .name("BetterRecall.OcrChoice".to_string())
                 .spawn(move || me.apply_ocr_choice());
+        }
+        if old.inference.model_dir != s.inference.model_dir {
+            self.refresh_ocr_installed();
         }
         if old.update.auto != s.update.auto {
             self.sync_auto_updater();
@@ -2659,6 +2753,24 @@ impl AgentHost {
             }
             TrayCommand::Quit => self.request_quit_with_source("tray"),
             TrayCommand::Status => {}
+            other => {
+                if let Some(mode) = other.perf_mode() {
+                    let ctx = self.core.settings().perf_context();
+                    let field = if ctx.has_battery && ctx.on_battery {
+                        "batteryMode"
+                    } else {
+                        "mode"
+                    };
+                    let patch = serde_json::json!({
+                        "performance": {
+                            field: mode.as_str(),
+                        }
+                    });
+                    if let Some(err) = self.core.settings().try_update(&patch) {
+                        AgentLog::warn(&format!("tray performance mode update failed: {err}"));
+                    }
+                }
+            }
         }
     }
 
@@ -2878,25 +2990,69 @@ impl AgentHost {
         }
     }
 
-    /// 0.4.4 laptop mode, every status tick: image embedding waits on battery, the keyframe
-    /// interval doubles, and in `igpuOnAcOnly` an AC/battery change restarts the worker.
+    pub fn power_mode_tick(self: &Arc<Self>) {
+        let has_battery = HardwareProbe::probe_battery();
+        let raw_on_battery = has_battery && SystemProbe::on_battery();
+        self.power_mode_tick_at(has_battery, raw_on_battery, Instant::now());
+    }
+
+    pub fn power_mode_tick_at(self: &Arc<Self>, has_battery: bool, raw_on_battery: bool, now: Instant) {
+        const POWER_SWITCH_HOLD: Duration = Duration::from_secs(30);
+        let applied_on_battery = {
+            let mut hold = self
+                .power_hold
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let cur = hold.0;
+            if raw_on_battery == cur {
+                hold.1 = None;
+                cur
+            } else {
+                match hold.1 {
+                    Some((pending, since)) if pending == raw_on_battery => {
+                        if now.duration_since(since) >= POWER_SWITCH_HOLD {
+                            hold.0 = raw_on_battery;
+                            hold.1 = None;
+                            raw_on_battery
+                        } else {
+                            cur
+                        }
+                    }
+                    _ => {
+                        hold.1 = Some((raw_on_battery, now));
+                        cur
+                    }
+                }
+            }
+        };
+        let mut ctx = self.core.settings().perf_context();
+        ctx.has_battery = has_battery;
+        ctx.on_battery = has_battery && applied_on_battery;
+        if self.core.settings().set_perf_context(ctx.clone()) {
+            let stored = self.core.settings().current();
+            let mode = br_contracts::performance::active_mode(&stored.performance, &ctx);
+            AgentLog::info(&format!(
+                "power: {} -> mode {}",
+                if ctx.has_battery && ctx.on_battery {
+                    "battery"
+                } else {
+                    "plugged in"
+                },
+                mode.as_str()
+            ));
+            self.on_settings_changed(stored);
+        }
+    }
+
     fn laptop_power_tick(&self, s: &Settings) {
-        let (plan, t) = self.laptop_power.tick(s);
+        let (_plan, t) = self.laptop_power.tick(s);
         if t.restart_worker {
             self.supervisor.request_restart("power");
-        }
-        if let Some(sc) = self.scheduler() {
-            sc.set_defer_images(plan.defer_image_embedding);
-        }
-        if let Some(rx) = self.reindex() {
-            rx.set_defer_images(plan.defer_image_embedding);
-        }
-        if let Some(c) = self.capture() {
-            c.set_keyframe_interval_factor(plan.keyframe_interval_factor);
         }
     }
 
     fn status_tick(self: &Arc<Self>) {
+        self.power_mode_tick();
         let s = self.settings();
         self.laptop_power_tick(&s);
         let n = SystemProbe::notification();
@@ -4398,6 +4554,65 @@ impl AgentHost {
     /// choices into `selection.json` and removes variant files no longer chosen. Serialized with
     /// `models_download` via `ocr_choice_gate` so a settings change right before or during
     /// `models download` never races `ModelsDirLock` or leaves the old variant behind.
+    fn ocr_manifest_present(&self, s: &Settings) -> bool {
+        DataPaths::models_dir(&self.opt.home, s)
+            .join("ocr")
+            .join("manifest.json")
+            .is_file()
+    }
+
+    fn scan_installed_ocr(ocr_dir: &std::path::Path) -> (Vec<String>, Vec<String>) {
+        let mut models = Vec::new();
+        let mut precisions = Vec::new();
+        for m in [
+            br_contracts::ocr_models::OcrModel::Lite,
+            br_contracts::ocr_models::OcrModel::Medium,
+            br_contracts::ocr_models::OcrModel::Original,
+        ] {
+            if m.precisions().iter().any(|&p| ocr_dir.join(m.file(p)).is_file()) {
+                models.push(m.as_str().to_string());
+            }
+        }
+        for p in [
+            br_contracts::ocr_models::OcrPrecision::Int8,
+            br_contracts::ocr_models::OcrPrecision::Fp16,
+            br_contracts::ocr_models::OcrPrecision::Fp32,
+        ] {
+            let has_p = [
+                br_contracts::ocr_models::OcrModel::Lite,
+                br_contracts::ocr_models::OcrModel::Medium,
+            ]
+            .iter()
+            .any(|m| ocr_dir.join(m.file(p)).is_file());
+            if has_p {
+                precisions.push(p.as_str().to_string());
+            }
+        }
+        (models, precisions)
+    }
+
+    fn refresh_ocr_installed(&self) {
+        let s = self.core.settings().current();
+        let ocr_dir = DataPaths::models_dir(&self.opt.home, &s).join("ocr");
+        let present = ocr_dir.join("manifest.json").is_file();
+        if let Some(kp) = self.keyframes() {
+            kp.set_ocr_installed(present);
+        }
+        let (installed_ocr, installed_ocr_precisions) = Self::scan_installed_ocr(&ocr_dir);
+        let mut ctx = self.core.settings().perf_context();
+        ctx.installed_ocr = installed_ocr;
+        ctx.installed_ocr_precisions = installed_ocr_precisions;
+        if self.core.settings().set_perf_context(ctx)
+            && let Some(me) = self
+                .weak_self
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .upgrade()
+        {
+            me.on_settings_changed(self.core.settings().current());
+        }
+    }
+
     pub fn apply_ocr_choice(&self) {
         let gate = self
             .ocr_choice_gate
@@ -4450,11 +4665,10 @@ impl AgentHost {
                 Err(e) => AgentLog::warn(&format!("models: chosen OCR files not fetched: {e}")),
             }
         }
-        // 0.4.6 S8: an edition switch (this runs on its own thread) fetches the edition's set,
-        // then prunes the other edition's models.
         if let Some(target) = self.edition_download_target() {
             self.download_edition_set(target);
         }
+        self.refresh_ocr_installed();
     }
 
     /// 0.4.5-beta.part3.hf1: writes the NER variant this PC uses into `selection.json` when
@@ -4657,7 +4871,10 @@ impl AgentHost {
             Ok(None) => return Err("the models folder is busy".to_string()),
             Err(e) => return Err(format!("models folder lock failed: {e}")),
         };
-        br_fetch::remove_components_from_catalog(models_dir, catalog, ids).map_err(|e| e.to_string())
+        let out = br_fetch::remove_components_from_catalog(models_dir, catalog, ids)
+            .map_err(|e| e.to_string());
+        self.refresh_ocr_installed();
+        out
     }
 
     fn effective_catalog(&self) -> Result<(br_fetch::Catalog, bool), AgentError> {
@@ -4914,6 +5131,15 @@ impl AgentControl for AgentHost {
         );
         out.push('\n');
         for l in diag_log::config_lines(&self.settings()) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        out.push_str("Performance:\n");
+        for l in diag_log::performance_lines(
+            &self.core.settings().current(),
+            &self.settings(),
+            &self.core.settings().perf_context(),
+        ) {
             out.push_str(&l);
             out.push('\n');
         }
@@ -5686,6 +5912,7 @@ impl AgentControl for AgentHost {
             emit(p);
         }
         res?;
+        self.refresh_ocr_installed();
         Ok(())
     }
 

@@ -4,7 +4,9 @@
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use br_contracts::WorkerPriority;
 
 use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
@@ -21,12 +23,12 @@ use windows::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_USER_DIRS, SetDefaultDllDirectories,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessMitigationPolicy, OpenProcessToken,
-    BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_MITIGATION_POLICY,
-    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
-    ProcessChildProcessPolicy, ProcessImageLoadPolicy, ProcessPowerThrottling,
-    ProcessStrictHandleCheckPolicy, SetPriorityClass, SetProcessInformation,
-    SetProcessMitigationPolicy,
+    BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetProcessMitigationPolicy,
+    IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcessToken, PROCESS_CREATION_FLAGS,
+    PROCESS_MITIGATION_POLICY, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_STATE, ProcessChildProcessPolicy, ProcessImageLoadPolicy,
+    ProcessPowerThrottling, ProcessStrictHandleCheckPolicy, SetPriorityClass,
+    SetProcessInformation, SetProcessMitigationPolicy,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
@@ -44,7 +46,11 @@ pub struct HardeningReport {
 pub struct ProcessHardening;
 
 impl ProcessHardening {
-    pub fn apply(memory_isolation: bool, eco_qos: bool) -> HardeningReport {
+    pub fn apply(
+        memory_isolation: bool,
+        eco_qos: bool,
+        priority: WorkerPriority,
+    ) -> HardeningReport {
         let mut r = HardeningReport::default();
         if memory_isolation {
             step(&mut r, "dll-search-app+system32", || unsafe {
@@ -55,17 +61,12 @@ impl ProcessHardening {
                 )
                 .map_err(win32_code_from_error)
             });
-            // No child processes.
             step(&mut r, "no-child-process", || {
                 set_policy(ProcessChildProcessPolicy, 0x1)
             });
-            // Strict handle checks: raise on invalid handle use, permanently.
             step(&mut r, "strict-handle-checks", || {
                 set_policy(ProcessStrictHandleCheckPolicy, 0x1 | 0x2)
             });
-            // Image loads: no remote (UNC) images, no low-integrity images. PreferSystem32Images stays off on purpose:
-            // System32 has its own onnxruntime.dll and DirectML.dll, which would shadow the bundled newer ones.
-            // Inherited policy cannot be set again (sweep 3 D19): holding both flags counts as applied.
             step(&mut r, "image-load-no-remote-no-low-il", || {
                 if has_policy(ProcessImageLoadPolicy, 0x1 | 0x2) {
                     Ok(())
@@ -85,13 +86,17 @@ impl ProcessHardening {
         }
         if eco_qos {
             step(&mut r, "ecoqos", || set_eco_qos(true));
-            // 0.4.5: below-normal priority instead of background mode. Background mode also
-            // lowers I/O and memory-page priority; on a busy PC that made OCR about 16 s a frame
-            // and image embedding 4x slower than the same model benched without it.
-            step(&mut r, "below-normal", || set_background_mode(true));
             ECO_APPLIED.store(r.applied.iter().any(|a| a == "ecoqos"), Ordering::Release);
+        }
+        TARGET_PRIORITY.store(priority_class_for(priority).0, Ordering::Release);
+        let p_label = priority.as_str();
+        if priority == WorkerPriority::Normal {
+            let _ = set_priority(NORMAL_PRIORITY_CLASS);
+            BACKGROUND_APPLIED.store(false, Ordering::Release);
+        } else {
+            step(&mut r, p_label, || set_background_mode(true));
             BACKGROUND_APPLIED.store(
-                r.applied.iter().any(|a| a == "below-normal"),
+                r.applied.iter().any(|a| a == p_label),
                 Ordering::Release,
             );
         }
@@ -140,11 +145,18 @@ fn has_policy(policy: PROCESS_MITIGATION_POLICY, flags: u32) -> bool {
     ok && (v & flags) == flags
 }
 
-/// EcoQoS and background mode, when [`ProcessHardening::apply`] set them on this process.
 static ECO_APPLIED: AtomicBool = AtomicBool::new(false);
 static BACKGROUND_APPLIED: AtomicBool = AtomicBool::new(false);
-/// Number of [`FullSpeed`] guards alive.
+static TARGET_PRIORITY: AtomicU32 = AtomicU32::new(BELOW_NORMAL_PRIORITY_CLASS.0);
 static FULL_SPEED_DEPTH: Mutex<usize> = Mutex::new(0);
+
+pub const fn priority_class_for(priority: WorkerPriority) -> PROCESS_CREATION_FLAGS {
+    match priority {
+        WorkerPriority::Idle => IDLE_PRIORITY_CLASS,
+        WorkerPriority::BelowNormal => BELOW_NORMAL_PRIORITY_CLASS,
+        WorkerPriority::Normal => NORMAL_PRIORITY_CLASS,
+    }
+}
 
 /// While alive, the worker runs at full speed: EcoQoS (`ControlMask` EXECUTION_SPEED with
 /// `StateMask` 0) and below-normal priority (0.4.5; was background mode) are lifted. Held around a
@@ -213,13 +225,17 @@ fn set_throttled(on: bool, why: &str) {
     }
 }
 
+fn set_priority(class: PROCESS_CREATION_FLAGS) -> Result<(), u32> {
+    unsafe { SetPriorityClass(GetCurrentProcess(), class).map_err(win32_code_from_error) }
+}
+
 fn set_background_mode(on: bool) -> Result<(), u32> {
     let mode = if on {
-        BELOW_NORMAL_PRIORITY_CLASS
+        PROCESS_CREATION_FLAGS(TARGET_PRIORITY.load(Ordering::Acquire))
     } else {
         NORMAL_PRIORITY_CLASS
     };
-    unsafe { SetPriorityClass(GetCurrentProcess(), mode).map_err(win32_code_from_error) }
+    set_priority(mode)
 }
 
 fn set_eco_qos(on: bool) -> Result<(), u32> {
@@ -352,5 +368,20 @@ fn win32_code_from_error(e: windows::core::Error) -> u32 {
         raw & 0xFFFF
     } else {
         raw
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hardening_priority_follows_setting() {
+        assert_eq!(IDLE_PRIORITY_CLASS, priority_class_for(WorkerPriority::Idle));
+        assert_eq!(
+            BELOW_NORMAL_PRIORITY_CLASS,
+            priority_class_for(WorkerPriority::BelowNormal)
+        );
+        assert_eq!(NORMAL_PRIORITY_CLASS, priority_class_for(WorkerPriority::Normal));
     }
 }

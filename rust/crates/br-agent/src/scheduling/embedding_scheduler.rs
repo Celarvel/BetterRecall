@@ -692,7 +692,7 @@ impl EmbeddingScheduler {
         }
 
         let inputs = (self.inner.probe)();
-        let decision = Governance::decide(inputs, &s.governance, &s.capture);
+        let decision = Governance::decide(inputs, &s.governance, &s.capture, &s.budget);
         self.set_decision(decision.reason);
         if !decision.run {
             return decision.next_check;

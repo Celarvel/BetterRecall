@@ -185,18 +185,4 @@ mod tests {
         s.inference.runtime = "openvino".into();
         assert!(!LaptopPower::any_auto_device(&s));
     }
-
-    #[test]
-    fn keyframe_interval_doubles_with_the_factor() {
-        use crate::capture::CaptureService;
-        assert_eq!(2000, CaptureService::keyframe_interval_ms(2000, 1));
-        assert_eq!(4000, CaptureService::keyframe_interval_ms(2000, 2));
-        assert_eq!(500, CaptureService::keyframe_interval_ms(100, 0));
-        assert_eq!(120_000, CaptureService::keyframe_interval_ms(90_000, 2));
-        let plan = PowerPlan::of(LaptopMode::NpuElseCpu, BATTERY);
-        assert_eq!(
-            4000,
-            CaptureService::keyframe_interval_ms(2000, plan.keyframe_interval_factor)
-        );
-    }
 }

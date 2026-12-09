@@ -2565,3 +2565,46 @@ fn wgc_borderless_unpackaged() {
         unsafe { RoUninitialize() };
     }
 }
+
+#[test]
+fn governor_set_limits_changes_budget() {
+    let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let clk = clock.clone();
+    let mut gov = EncodeGovernor::new(
+        move || clk.load(std::sync::atomic::Ordering::Acquire),
+        4,
+        |_x: &mut i32, _| 100.0,
+        |_, _| {},
+        [100.0, 50.0, 20.0, 20.0],
+    );
+    let init60 = gov.limit60_ms();
+    gov.set_limits(Some(2.0), Some(3.0), 4);
+    assert!((gov.limit60_ms() - init60 * 2.0).abs() < 1e-6);
+    assert!((gov.limit10_ms() - (3.0 / 100.0 * 4.0 * 10_000.0)).abs() < 1e-6);
+}
+
+#[test]
+fn governor_no_cap_never_drops_for_budget() {
+    let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let clk = clock.clone();
+    let encoded = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let enc_c = encoded.clone();
+    let mut gov = EncodeGovernor::new(
+        move || clk.load(std::sync::atomic::Ordering::Acquire),
+        4,
+        move |_x: &mut i32, lvl| {
+            assert_eq!(EncodeLevel::Normal, lvl);
+            enc_c.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            5_000.0
+        },
+        |_, _| panic!("must not drop under no cap"),
+        [5_000.0, 2_500.0, 500.0, 500.0],
+    );
+    gov.set_limits(None, None, 4);
+    for i in 0..20 {
+        gov.offer(i);
+    }
+    assert_eq!(20, encoded.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(0, gov.dropped);
+    assert_eq!(0, gov.webp_fallbacks);
+}

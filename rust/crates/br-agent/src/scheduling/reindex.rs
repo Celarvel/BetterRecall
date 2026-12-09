@@ -801,7 +801,7 @@ impl ReindexRunner {
         // Active: check governance / pause / laptop-mode deferral.
         let paused = (self.inner.paused)();
         let inputs = (self.inner.probe)();
-        let decision = Governance::decide(inputs, &s.governance, &s.capture);
+        let decision = Governance::decide(inputs, &s.governance, &s.capture, &s.budget);
         let defer_images = self.inner.defer_images.load(Ordering::Acquire);
         let is_embed_image_phase =
             ocr_phase_done && embeds_screen_images(&s, image_embedding);
@@ -829,7 +829,20 @@ impl ReindexRunner {
             };
         }
 
-        // Phase 1: Re-OCR.
+        if s.budget.reindex_idle_only && inputs.user_idle_ms < Governance::IDLE_DRAIN_MS {
+            let changed = {
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let c = st.state != Some("waiting");
+                st.state = Some("waiting");
+                st.rate.pause();
+                c
+            };
+            if changed {
+                (self.inner.on_progress)();
+            }
+            return Duration::from_secs(30);
+        }
+
         if !ocr_phase_done {
             return self.step_ocr(&store, &s, ocr_model.as_deref(), image_embedding, inputs, ct);
         }
@@ -952,8 +965,18 @@ impl ReindexRunner {
                 }
             };
 
-            let ocr_res =
-                reader.read_in(&bgra, w, h, w * 4, red.ner_wanted(), WorkerLane::Backlog, ct);
+            let ocr_res = reader.read_in_with_limits(
+                &bgra,
+                w,
+                h,
+                w * 4,
+                red.ner_wanted(),
+                WorkerLane::Backlog,
+                Some(s.budget.ocr_retry_boxes),
+                Some(s.budget.ocr_max_explore),
+                Some(s.budget.recogniser_unload_s.unwrap_or(0)),
+                ct,
+            );
             bgra.zeroize();
             match ocr_res {
                 Ok(res) => {
@@ -1016,9 +1039,9 @@ impl ReindexRunner {
                 }
             }
 
-            // Live capture OCR must win: when user is active, pause ~1 s between rows.
-            if !idle && idx + 1 < batch.len() {
-                self.wait_interruptible(Self::ACTIVE_PACE_DELAY, ct);
+            let pace_ms = (self.inner.settings)().budget.reindex_pace_ms;
+            if !idle && pace_ms > 0 && idx + 1 < batch.len() {
+                self.wait_interruptible(Duration::from_millis(pace_ms), ct);
             }
         }
 

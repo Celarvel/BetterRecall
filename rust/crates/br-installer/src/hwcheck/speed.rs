@@ -50,6 +50,26 @@ impl SpeedCheck {
             self.weak
         )
     }
+
+    pub fn to_verdict(&self) -> br_contracts::performance::HwCheckVerdict {
+        br_contracts::performance::HwCheckVerdict {
+            weak: self.weak,
+            share: self.share,
+            device: self.device.clone(),
+            model: self.model.clone(),
+            image_ms: self.image_ms,
+        }
+    }
+}
+
+pub fn save_verdict(home: &Path, check: &SpeedCheck) {
+    let path = br_contracts::DataPaths::hwcheck_cache(home);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_vec_pretty(&check.to_verdict()) {
+        let _ = std::fs::write(&path, json);
+    }
 }
 
 /// TFLOP per image for the image embedder `model` at `tokens` (dense layers, attention and the

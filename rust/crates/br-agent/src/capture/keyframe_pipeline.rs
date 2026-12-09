@@ -16,9 +16,7 @@ use br_contracts::{
 use br_core::{CancelSource, CancelToken, EncryptedStore, StoreError};
 use chrono::{DateTime, Utc};
 use windows::Win32::System::Threading::{
-    GetCurrentThread, SetThreadInformation, SetThreadPriority, THREAD_POWER_THROTTLING_CURRENT_VERSION,
-    THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
-    THREAD_PRIORITY_BELOW_NORMAL, ThreadPowerThrottling,
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
 };
 use zeroize::Zeroize;
 
@@ -48,7 +46,6 @@ pub trait KeyframeReader: Send + Sync {
         ct: &CancelToken,
     ) -> Result<OcrResult, WorkerError>;
 
-    /// 0.4.6 P2: [`Self::read`] in a worker priority lane. Fakes ignore the lane.
     #[allow(clippy::too_many_arguments)]
     fn read_in(
         &self,
@@ -61,6 +58,23 @@ pub trait KeyframeReader: Send + Sync {
         ct: &CancelToken,
     ) -> Result<OcrResult, WorkerError> {
         self.read(bgra, width, height, stride, entities, ct)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_in_with_limits(
+        &self,
+        bgra: &[u8],
+        width: i32,
+        height: i32,
+        stride: i32,
+        entities: bool,
+        lane: WorkerLane,
+        _retry_boxes: Option<u32>,
+        _max_explore: Option<u32>,
+        _recogniser_unload_s: Option<u64>,
+        ct: &CancelToken,
+    ) -> Result<OcrResult, WorkerError> {
+        self.read_in(bgra, width, height, stride, entities, lane, ct)
     }
 
     /// 0.4.6 P2: a keyframe request is waiting for the worker; backlog work holds off.
@@ -143,6 +157,33 @@ impl KeyframeReader for WorkerKeyframeReader {
     ) -> Result<OcrResult, WorkerError> {
         self.worker
             .ocr_in(bgra, width, height, stride, entities, lane, ct)
+    }
+
+    fn read_in_with_limits(
+        &self,
+        bgra: &[u8],
+        width: i32,
+        height: i32,
+        stride: i32,
+        entities: bool,
+        lane: WorkerLane,
+        retry_boxes: Option<u32>,
+        max_explore: Option<u32>,
+        recogniser_unload_s: Option<u64>,
+        ct: &CancelToken,
+    ) -> Result<OcrResult, WorkerError> {
+        self.worker.ocr_in_with_limits(
+            bgra,
+            width,
+            height,
+            stride,
+            entities,
+            lane,
+            retry_boxes,
+            max_explore,
+            recogniser_unload_s,
+            ct,
+        )
     }
 
     fn keyframe_waiting(&self) -> bool {
@@ -468,7 +509,8 @@ struct PipelineInner {
     hold_dropped_full: AtomicI64,
     hold_dropped_age: AtomicI64,
     hold_cleared: AtomicI64,
-    // Governor (locked for Offer/Pump/Budget/Clear)
+    ocr_installed: Arc<AtomicBool>,
+    agent_eco_qos: AtomicBool,
     governor: Mutex<Option<EncodeGovernor<PendingEncode>>>,
     budget_deferred: AtomicU64,
     budget_dropped: AtomicU64,
@@ -985,6 +1027,8 @@ impl KeyframePipeline {
             hold_dropped_full: AtomicI64::new(0),
             hold_dropped_age: AtomicI64::new(0),
             hold_cleared: AtomicI64::new(0),
+            ocr_installed: Arc::new(AtomicBool::new(false)),
+            agent_eco_qos: AtomicBool::new(true),
             governor: Mutex::new(None),
             budget_deferred: AtomicU64::new(0),
             budget_dropped: AtomicU64::new(0),
@@ -1043,14 +1087,34 @@ impl KeyframePipeline {
             .unwrap_or_else(|e| e.into_inner()) = cb;
     }
 
-    /// 0.4.6 P3: called with the wall time (ms) of each OCR attempt on a warm reader, including
-    /// the wait in the worker gate (a timeout counts as the full wait).
     pub fn set_ocr_time(&self, cb: Option<OcrTimeCallback>) {
         *self
             .inner
             .ocr_time
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = cb;
+    }
+
+    pub fn set_ocr_installed(&self, installed: bool) {
+        self.inner.ocr_installed.store(installed, Ordering::Release);
+    }
+
+    pub fn ocr_installed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.inner.ocr_installed)
+    }
+
+    pub fn set_budget(&self, budget: &br_contracts::PerfBudget) {
+        let procs = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        if let Some(ref mut gov) = *self.inner.governor.lock().unwrap_or_else(|e| e.into_inner()) {
+            gov.set_limits(budget.encode_avg_pct, budget.encode_peak_pct, procs);
+        }
+        ImageCodec::set_avif_speed(budget.avif_speed);
+        ImageCodec::set_avif_threads(budget.avif_threads);
+        self.inner
+            .agent_eco_qos
+            .store(budget.agent_eco_qos, Ordering::Release);
     }
 
     pub fn post(&self, mut grab: KeyframeGrab) {
@@ -1624,21 +1688,8 @@ impl Drop for KeyframePipeline {
     }
 }
 
-fn apply_thread_eco_qos() {
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-        let state = THREAD_POWER_THROTTLING_STATE {
-            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
-            ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
-            StateMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
-        };
-        let _ = SetThreadInformation(
-            GetCurrentThread(),
-            ThreadPowerThrottling,
-            (&raw const state).cast(),
-            std::mem::size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
-        );
-    }
+fn apply_thread_eco_qos(on: bool) {
+    crate::scheduling::Governance::set_thread_eco_qos(on);
 }
 
 fn add_f64_atomic(atom: &AtomicU64, delta: f64) {
@@ -1648,11 +1699,19 @@ fn add_f64_atomic(atom: &AtomicU64, delta: f64) {
 }
 
 fn run_pipeline(inner: Arc<PipelineInner>) {
-    apply_thread_eco_qos();
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+    let mut applied_eco: Option<bool> = None;
     let ct = inner.cts.token();
     let mut last_missing_log = -1i64;
 
     while !ct.is_cancelled() {
+        let want_eco = inner.agent_eco_qos.load(Ordering::Acquire);
+        if applied_eco != Some(want_eco) {
+            apply_thread_eco_qos(want_eco);
+            applied_eco = Some(want_eco);
+        }
         if inner.flush_flag.swap(false, Ordering::AcqRel) {
             flush_queued(&inner);
         }
@@ -2420,7 +2479,7 @@ fn read_ocr(
             inner.restart_unchecked_clock_locked(&mut ms);
         }
         if let Err(e) = ready_res {
-            return map_worker_err(e);
+            return map_worker_err(e, inner.ocr_installed.load(Ordering::Acquire));
         }
 
         let wait = Duration::from_millis(inner.ocr_wait_ms.load(Ordering::Acquire));
@@ -2438,8 +2497,20 @@ fn read_ocr(
             });
         let tok = cs.token();
         let sw = Instant::now();
+        let budget = (inner.settings)().budget;
         let lane = inner.ocr_lane(g.request.keyframe, g.monitor);
-        let read_res = reader.read_in(&copy, g.width, g.height, g.stride, entities, lane, &tok);
+        let read_res = reader.read_in_with_limits(
+            &copy,
+            g.width,
+            g.height,
+            g.stride,
+            entities,
+            lane,
+            Some(budget.ocr_retry_boxes),
+            Some(budget.ocr_max_explore),
+            Some(budget.recogniser_unload_s.unwrap_or(0)),
+            &tok,
+        );
         cs.cancel();
         if !matches!(read_res, Err(WorkerError::Cancelled)) {
             let loading = matches!(read_res, Err(ref e) if e.model_loading());
@@ -2487,16 +2558,16 @@ fn read_ocr(
                     why: format!("timeout after {:.0} s", wait.as_secs_f64()),
                 }
             }
-            Err(e) => map_worker_err(e),
+            Err(e) => map_worker_err(e, inner.ocr_installed.load(Ordering::Acquire)),
         }
     })();
     copy.zeroize();
     res
 }
 
-fn map_worker_err(e: WorkerError) -> OcrReadOutcome {
+fn map_worker_err(e: WorkerError, ocr_installed: bool) -> OcrReadOutcome {
     let msg = e.message().to_string();
-    let permanent = msg.starts_with("Model not installed");
+    let permanent = msg.starts_with("Model not installed") && !ocr_installed;
     OcrReadOutcome {
         result: None,
         permanent,
@@ -2524,6 +2595,12 @@ fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeL
     };
     let cpu = (current_thread_cpu_ms() - cpu0).max(0.0);
     let wall_ms = sw.elapsed().as_secs_f64() * 1000.0;
+    let threads = ImageCodec::avif_threads().max(1);
+    let gov_charge = if format == "avif" && threads > 1 {
+        cpu + wall_ms * f64::from(threads - 1)
+    } else {
+        cpu
+    };
     inner
         .last_encode_ms
         .store(wall_ms.to_bits(), Ordering::Relaxed);
@@ -2560,5 +2637,5 @@ fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeL
             AgentLog::warn_err("keyframe store", &e.to_string());
         }
     }
-    cpu
+    gov_charge
 }

@@ -184,7 +184,7 @@ impl WorkerLauncher for ProcessWorkerLauncher {
         }
         if (self.eco_qos)() {
             unsafe {
-                Governance::apply_eco_qos(raw_handle, true);
+                Governance::apply_eco_qos(raw_handle, false);
             }
         }
 

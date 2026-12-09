@@ -324,6 +324,10 @@ pub struct SettingsShellView {
     ai_key_error: Option<String>,
 
     dialog: Option<SettingsDialog>,
+    effective: Option<crate::mock::EffectiveSettingsReply>,
+    perf_estimate: Option<crate::mock::PerformanceEstimateReply>,
+    perf_error: Option<String>,
+    suppressing_input_sync: bool,
     focus_handle: FocusHandle,
     /// Language the input placeholders were set in; they are set again when it changes.
     last_lang: &'static str,
@@ -444,11 +448,16 @@ impl SettingsShellView {
             ai_key_error: None,
             dialog: None,
             agent_busy: false,
+            effective: None,
+            perf_estimate: None,
+            perf_error: None,
+            suppressing_input_sync: false,
             focus_handle,
             last_lang: crate::i18n::current(),
             _subscriptions: Vec::new(),
             bypass: crate::views::bypass::BypassFlow::new(window, cx),
         };
+        view.load_perf_state(window, cx);
         view.ensure_group_inputs(window, cx);
         // V29: Enter in the Remove password box submits, like the button.
         let enter = cx.subscribe_in(
@@ -651,9 +660,13 @@ impl SettingsShellView {
             self.models_view.update(cx, |v, cx| v.reload(cx));
         } else if self.active_group == "osIntegrity" {
             self.os_integrity_view.update(cx, |v, cx| v.reload(cx));
+        } else if self.active_group == "performance" {
+            self.rebase_on(self.agent.settings(), window, cx);
+            self.load_perf_state(window, cx);
         } else if crate::views::settings_schema::page_of_group(&self.active_group).is_none() {
             self.rebase_on(self.agent.settings(), window, cx);
             self.ensure_group_inputs(window, cx);
+            self.load_perf_state(window, cx);
         }
         cx.notify();
     }
@@ -672,6 +685,7 @@ impl SettingsShellView {
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fresh = self.agent.settings();
         self.rebase_on(fresh, window, cx);
+        self.load_perf_state(window, cx);
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
         cx.notify();
@@ -707,9 +721,9 @@ impl SettingsShellView {
 
     pub fn reload_from_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_gpu_adapters(cx);
-        // Rebase original from agent while preserving pending edits when any exist.
         let fresh = self.agent.settings();
         self.rebase_on(fresh, window, cx);
+        self.load_perf_state(window, cx);
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
         if self.agent.is_live() {
@@ -781,7 +795,9 @@ impl SettingsShellView {
                             .raw_inputs
                             .get(d.key)
                             .cloned()
-                            .unwrap_or_else(|| format_setting_for_input(&self.editor.working, d));
+                            .unwrap_or_else(|| {
+                                format_setting_for_input(self.displayed_settings(d.key), d)
+                            });
                         let placeholder = input_placeholder(d);
                         let ent = cx.new(|cx| {
                             let mut st = InputState::new(window, cx).placeholder(placeholder);
@@ -795,7 +811,7 @@ impl SettingsShellView {
                             &ent,
                             window,
                             move |this, state, ev: &InputEvent, _window, cx| {
-                                if matches!(ev, InputEvent::Change) {
+                                if matches!(ev, InputEvent::Change) && !this.suppressing_input_sync {
                                     let val = state.read(cx).value().to_string();
                                     this.editor.set_raw_text(key, val);
                                     cx.notify();
@@ -856,15 +872,93 @@ impl SettingsShellView {
     ) {
         let all: Vec<&'static str> = self.inputs.keys().copied().collect();
         let keys = crate::views::settings_schema::keys_to_sync(&all, skip, focused);
-
+        self.suppressing_input_sync = true;
         for key in keys {
             if let Some(d) = find_descriptor(key)
                 && let Some(ent) = self.inputs.get(key)
             {
-                let text = format_setting_for_input(&self.editor.working, d);
+                let text = format_setting_for_input(self.displayed_settings(key), d);
                 ent.update(cx, |inp, cx| inp.set_value(text, window, cx));
             }
         }
+        self.suppressing_input_sync = false;
+    }
+
+    fn sync_non_dirty_mode_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keys: Vec<&'static str> = self
+            .inputs
+            .keys()
+            .copied()
+            .filter(|k| {
+                br_contracts::performance::MODE_KEYS.contains(k)
+                    && !self.editor.raw_inputs.contains_key(k)
+                    && !self.editor.is_key_changed(k)
+            })
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        self.suppressing_input_sync = true;
+        for key in keys {
+            if let Some(d) = find_descriptor(key)
+                && let Some(ent) = self.inputs.get(key)
+            {
+                let text = format_setting_for_input(self.displayed_settings(key), d);
+                ent.update(cx, |inp, cx| inp.set_value(text, window, cx));
+            }
+        }
+        self.suppressing_input_sync = false;
+    }
+
+    fn displayed_settings(&self, key: &str) -> &crate::mock::Settings {
+        if br_contracts::performance::MODE_KEYS.contains(&key)
+            && !self.editor.is_key_changed(key)
+            && let Some(eff) = &self.effective
+            && eff.sources.get(key).is_some_and(|s| s.starts_with("mode:"))
+        {
+            return &eff.settings;
+        }
+        &self.editor.working
+    }
+
+    fn mode_source_caption(&self, key: &str) -> Option<String> {
+        if !br_contracts::performance::MODE_KEYS.contains(&key) {
+            return None;
+        }
+        if self.editor.is_key_changed(key) {
+            return Some(tr("Your value").to_string());
+        }
+        let src = self.effective.as_ref().and_then(|e| e.sources.get(key))?;
+        if let Some(mode_id) = src.strip_prefix("mode:") {
+            let m = br_contracts::performance::PerfMode::parse(mode_id);
+            Some(trf("Set by {0}", &[&crate::views::settings_schema::perf_mode_label(m)]))
+        } else {
+            Some(tr("Your value").to_string())
+        }
+    }
+
+    fn load_perf_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.agent.is_live() {
+            self.effective = self.agent.settings_effective().ok();
+            self.perf_estimate = self.agent.performance_estimate().ok();
+            self.sync_non_dirty_mode_inputs(window, cx);
+            return;
+        }
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let (eff, est) = cx
+                .background_spawn(async move {
+                    (agent.settings_effective().ok(), agent.performance_estimate().ok())
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.effective = eff;
+                this.perf_estimate = est;
+                this.sync_non_dirty_mode_inputs(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn bump_number(
@@ -875,9 +969,10 @@ impl SettingsShellView {
         cx: &mut Context<Self>,
     ) {
         let step = d.number_step() * direction;
+        let shown = self.displayed_settings(d.key);
         let next_str = match d.kind {
             SettingKind::Int => {
-                let cur = get_int(&self.editor.working, d.key) as f64;
+                let cur = get_int(shown, d.key) as f64;
                 let mut next = (cur + step).round();
                 if let Some(lo) = d.min {
                     next = next.max(lo);
@@ -888,7 +983,7 @@ impl SettingsShellView {
                 format!("{}", next as i64)
             }
             SettingKind::Double => {
-                let cur = get_double(&self.editor.working, d.key);
+                let cur = get_double(shown, d.key);
                 let mut next = ((cur + step) * 100.0).round() / 100.0;
                 if let Some(lo) = d.min {
                     next = next.max(lo);
@@ -1173,6 +1268,7 @@ impl SettingsShellView {
                 let new_theme = saved.ui.clone();
                 self.editor.load(saved);
                 self.sync_inputs_from_working(window, cx);
+                self.load_perf_state(window, cx);
                 self.ai_status = self.agent.ai_status();
                 self.pw_status = self.agent.password_status();
                 if theme_changed {
@@ -1289,7 +1385,7 @@ impl SettingsShellView {
                 && d.kind != SettingKind::Bool);
         let has_desc = d.description.is_some();
         let err_text = self.editor.errors.get(d.key).cloned();
-        // Only shown when the group has no banner saying the same.
+        let source_caption = self.mode_source_caption(d.key);
         let gate_reason = crate::views::edition::key_reason(d.key, &self.editor.working)
             .filter(|_| crate::views::edition::group_banner(d.group, &self.editor.working).is_none())
             .or(audio_reason);
@@ -1314,6 +1410,9 @@ impl SettingsShellView {
                     }))
                 },
             )
+            .when_some(source_caption, |col, src| {
+                col.child(caption(src).text_color(t.text_secondary))
+            })
             .when_some(gate_reason, |col, why| {
                 col.child(caption(why).text_color(t.text_secondary))
             })
@@ -1379,7 +1478,7 @@ impl SettingsShellView {
                     .into_any_element()
             }
             SettingKind::Bool => {
-                let checked = get_bool(&self.editor.working, d.key);
+                let checked = get_bool(self.displayed_settings(d.key), d.key);
                 let weak = cx.entity().downgrade();
                 let key = d.key;
                 FluentToggleSwitch::new(key_id("set-bool", key), checked)
@@ -1450,10 +1549,11 @@ impl SettingsShellView {
                         .collect();
                     (cur_label, choices)
                 } else {
+                    let shown = self.displayed_settings(d.key);
                     let cur_val = if d.kind == SettingKind::IntChoice {
-                        get_int(&self.editor.working, d.key).to_string()
+                        get_int(shown, d.key).to_string()
                     } else {
-                        get_string(&self.editor.working, d.key)
+                        get_string(shown, d.key)
                     };
                     let cur_val = shown_choice(d.key, &cur_val, self.pw_status.hello_available);
                     let cur_label = d
@@ -2890,6 +2990,358 @@ impl SettingsShellView {
         );
     }
 
+    fn apply_perf_mode(
+        &mut self,
+        battery: bool,
+        mode: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent_busy {
+            return;
+        }
+        self.perf_error = None;
+        let mut next = self.agent.settings();
+        if battery {
+            next.performance.battery_mode = mode.to_string();
+        } else {
+            next.performance.mode = mode.to_string();
+        }
+        self.apply_perf_settings(next, window, cx);
+    }
+
+    fn reset_perf_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_busy {
+            return;
+        }
+        self.perf_error = None;
+        let mut next = self.agent.settings();
+        next.performance.custom.clear();
+        self.apply_perf_settings(next, window, cx);
+    }
+
+    fn apply_perf_settings(
+        &mut self,
+        next: crate::mock::Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_agent_call(
+            move |agent| agent.apply_settings(next),
+            |this, res, window, cx| {
+                match res {
+                    Ok(saved) => {
+                        this.rebase_on(saved, window, cx);
+                        this.load_perf_state(window, cx);
+                        (this.on_settings_changed)(window, cx);
+                    }
+                    Err(e) => {
+                        this.perf_error = Some(friendly_error_text(e.kind, Some(&e.message)));
+                    }
+                }
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn render_perf_selector_bar(
+        &self,
+        id_prefix: &'static str,
+        selected_mode: &str,
+        battery: bool,
+        t: &FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use br_contracts::performance::PerfMode;
+        let selected = PerfMode::parse(selected_mode);
+        let hover_bg = t.subtle_fill_secondary;
+        let active_bg = t.subtle_fill_tertiary;
+        let items = PerfMode::ALL.into_iter().enumerate().map(|(ix, m)| {
+            let is_sel = m == selected;
+            let code = m.as_str();
+            let weak = cx.entity().downgrade();
+            div()
+                .id((id_prefix, ix))
+                .flex_1()
+                .min_w(px(88.0))
+                .relative()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .transitions(crate::motion::brushes)
+                .bg(if is_sel { active_bg } else { crate::motion::clear_of(hover_bg) })
+                .when(is_sel, |d| {
+                    d.border_1().border_color(t.control_stroke_default)
+                })
+                .when(!is_sel, |d| d.hover(move |s| s.bg(hover_bg)))
+                .on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.apply_perf_mode(battery, code, window, cx);
+                    });
+                })
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_center()
+                        .items_center()
+                        .child(if is_sel {
+                            body_strong(crate::views::settings_schema::perf_mode_label(m))
+                                .text_color(t.text_primary)
+                        } else {
+                            body(crate::views::settings_schema::perf_mode_label(m))
+                                .text_color(t.text_secondary)
+                        }),
+                )
+                .when(is_sel, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(0.0))
+                            .left(px(8.0))
+                            .right(px(8.0))
+                            .h(px(2.0))
+                            .rounded(px(1.0))
+                            .bg(t.accent_fill_default),
+                    )
+                })
+                .into_any_element()
+        });
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(2.0))
+            .p(px(3.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(t.control_stroke_default)
+            .bg(t.card_bg_default)
+            .children(items)
+            .into_any_element()
+    }
+
+    fn render_performance_page(
+        &self,
+        t: &FluentTheme,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use br_contracts::performance::PerfMode;
+        let perf = &self.editor.working.performance;
+        let has_battery = self.effective.as_ref().is_some_and(|e| e.has_battery);
+        let on_battery = self.effective.as_ref().is_some_and(|e| e.on_battery);
+        let active_str = self
+            .effective
+            .as_ref()
+            .map_or(perf.mode.as_str(), |e| e.active_mode.as_str());
+        let active = PerfMode::parse(active_str);
+
+        let mut cards: Vec<AnyElement> = Vec::new();
+        if let Some(err) = &self.perf_error {
+            cards.push(
+                FluentInfoBar::new("perf-err-bar", InfoBarSeverity::Error, "", err.clone())
+                    .closable(true)
+                    .on_close(cx.listener(|this, _, _, cx| {
+                        this.perf_error = None;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        if has_battery {
+            let ac_title = if !on_battery {
+                trf("{0} (now)", &[&tr("Plugged in")])
+            } else {
+                tr("Plugged in").to_string()
+            };
+            cards.push(
+                fluent_card(t)
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(8.0))
+                            .child(body(ac_title).text_color(t.text_primary))
+                            .child(self.render_perf_selector_bar(
+                                "perf-ac",
+                                &perf.mode,
+                                false,
+                                t,
+                                cx,
+                            )),
+                    )
+                    .into_any_element(),
+            );
+            let bat_title = if on_battery {
+                trf("{0} (now)", &[&tr("On battery")])
+            } else {
+                tr("On battery").to_string()
+            };
+            cards.push(
+                fluent_card(t)
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(8.0))
+                            .child(body(bat_title).text_color(t.text_primary))
+                            .child(self.render_perf_selector_bar(
+                                "perf-bat",
+                                &perf.battery_mode,
+                                true,
+                                t,
+                                cx,
+                            )),
+                    )
+                    .into_any_element(),
+            );
+        } else {
+            cards.push(
+                fluent_card(t)
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(8.0))
+                            .child(body(tr("Performance mode")).text_color(t.text_primary))
+                            .child(
+                                caption(tr("Choose how much processor, graphics, and storage BetterRecall uses"))
+                                    .text_color(t.text_secondary),
+                            )
+                            .child(self.render_perf_selector_bar(
+                                "perf-ac",
+                                &perf.mode,
+                                false,
+                                t,
+                                cx,
+                            )),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let est_bytes = self
+            .perf_estimate
+            .as_ref()
+            .filter(|e| e.hours >= 1.0)
+            .and_then(|e| e.per_mode.get(active.as_str()).copied());
+        let weak_pc = self
+            .perf_estimate
+            .as_ref()
+            .is_some_and(|e| e.hwcheck_weak || e.bench_duty.is_some_and(|d| d > 0.20));
+        let format_gb = |bytes: u64| format!("{:.1}", bytes as f64 / 1_073_741_824.0);
+
+        let notice = match active {
+            PerfMode::Throttled => Some((
+                InfoBarSeverity::Informational,
+                tr("Throttled: BetterRecall uses as little of this PC as it can. It captures less often and search takes longer to catch up.").to_string(),
+            )),
+            PerfMode::Low | PerfMode::Normal => None,
+            PerfMode::High | PerfMode::Highest => {
+                let mode_name = crate::views::settings_schema::perf_mode_label(active);
+                let mut msg = match est_bytes {
+                    Some(b) => trf(
+                        "{0} uses more processor, graphics and memory than Normal. Other apps may feel slower, and captures use more disk space (about {1} GB a day here).",
+                        &[&mode_name, &format_gb(b)],
+                    ),
+                    None => trf(
+                        "{0} uses more processor, graphics and memory than Normal. Other apps may feel slower, and captures use more disk space.",
+                        &[&mode_name],
+                    ),
+                };
+                if weak_pc {
+                    msg.push(' ');
+                    msg.push_str(tr("This PC may not keep up; captures can be delayed."));
+                }
+                Some((InfoBarSeverity::Warning, msg))
+            }
+            PerfMode::FullSteam => {
+                let mut msg = match est_bytes {
+                    Some(b) => trf(
+                        "Full Steam Ahead uses as much of this PC as BetterRecall can. Expect higher power use, heat and fan noise, and about {0} GB of captures a day. Privacy protection is unchanged.",
+                        &[&format_gb(b)],
+                    ),
+                    None => tr("Full Steam Ahead uses as much of this PC as BetterRecall can. Expect higher power use, heat and fan noise. Privacy protection is unchanged.").to_string(),
+                };
+                if on_battery {
+                    msg.push(' ');
+                    msg.push_str(tr("On battery, this drains the battery fast."));
+                }
+                if weak_pc {
+                    msg.push(' ');
+                    msg.push_str(tr("This PC may not keep up; captures can be delayed."));
+                }
+                Some((InfoBarSeverity::Error, msg))
+            }
+        };
+
+        if let Some((sev, msg)) = notice {
+            cards.push(
+                FluentInfoBar::new("perf-notice-bar", sev, "", msg)
+                    .closable(false)
+                    .into_any_element(),
+            );
+        }
+
+        let storage_text = match est_bytes {
+            Some(b) => trf("Estimated capture storage: about {0} GB a day", &[&format_gb(b)]),
+            None => tr("Not enough captures yet to estimate.").to_string(),
+        };
+        cards.push(
+            fluent_card(t)
+                .px(px(16.0))
+                .py(px(10.0))
+                .child(body(storage_text).text_color(t.text_secondary))
+                .into_any_element(),
+        );
+
+        if !perf.custom.is_empty() {
+            let active_label = crate::views::settings_schema::perf_mode_label(active);
+            cards.push(
+                fluent_card(t)
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(12.0))
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.0))
+                                    .child(
+                                        body(trf("{0} (custom)", &[&active_label]))
+                                            .text_color(t.text_primary),
+                                    )
+                                    .child(
+                                        caption(tr("You changed settings covered by this mode. Your values take precedence."))
+                                            .text_color(t.text_secondary),
+                                    ),
+                            )
+                            .child(
+                                FluentButton::new("perf-reset-custom")
+                                    .label(trf("Reset to {0}", &[&active_label]))
+                                    .disabled(self.agent_busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.reset_perf_custom(window, cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        self.render_page_scroll(cards, t, cx)
+    }
+
     fn render_settings_group(
         &self,
         t: &FluentTheme,
@@ -3638,6 +4090,7 @@ impl Render for SettingsShellView {
         let page_body: AnyElement = match self.route {
             SettingsRoute::Category(cat) => self.render_category_page(cat, &t, cx),
             _ => match self.active_group.as_str() {
+                "performance" => self.render_performance_page(&t, window, cx),
                 "models" => self.models_view.clone().into_any_element(),
                 "osIntegrity" => self.os_integrity_view.clone().into_any_element(),
                 g => match self.page_views.iter().find(|(id, _)| *id == g) {

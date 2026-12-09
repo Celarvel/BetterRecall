@@ -8,7 +8,7 @@ use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::OsStringExt;
 use std::time::Duration;
 
-use br_contracts::{CaptureSettings, GovernanceSettings};
+use br_contracts::{CaptureSettings, GovernanceSettings, PerfBudget};
 use windows::Win32::Foundation::{FILETIME, HANDLE};
 use windows::Win32::System::Performance::{
     PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
@@ -92,6 +92,7 @@ impl Governance {
         i: GovernanceInputs,
         g: &GovernanceSettings,
         c: &CaptureSettings,
+        b: &PerfBudget,
     ) -> GovernanceDecision {
         if g.pause_on_battery && i.on_battery {
             return GovernanceDecision::defer("battery", Duration::from_secs(30));
@@ -104,24 +105,28 @@ impl Governance {
         {
             return GovernanceDecision::defer("fullscreen", Duration::from_secs(15));
         }
-        if i.cpu_percent > g.defer_cpu_percent as f64 {
+        if !b.never_defer && i.cpu_percent > g.defer_cpu_percent as f64 {
             return GovernanceDecision::defer("cpu", Duration::from_secs(10));
         }
-        if let Some(gpu) = i.igpu_percent
+        if !b.never_defer
+            && let Some(gpu) = i.igpu_percent
             && gpu > g.defer_gpu_percent as f64
         {
             return GovernanceDecision::defer("gpu", Duration::from_secs(10));
         }
         let idle = i.user_idle_ms >= Self::IDLE_DRAIN_MS;
+        let (batch_size, next_ms) = if b.continuous {
+            (b.batch_idle.0, 0)
+        } else if idle {
+            b.batch_idle
+        } else {
+            b.batch_active
+        };
         GovernanceDecision {
             run: true,
             reason: if idle { "idle-drain" } else { "ok" },
-            batch_size: if idle { 32 } else { 4 },
-            next_check: if idle {
-                Duration::from_millis(500)
-            } else {
-                Duration::from_secs(3)
-            },
+            batch_size,
+            next_check: Duration::from_millis(next_ms),
         }
     }
 
@@ -140,25 +145,8 @@ impl Governance {
             )
     }
 
-    /// Applies EcoQoS (and optionally `IDLE_PRIORITY_CLASS`) to `process`.
-    ///
-    /// # Safety
-    /// `process` must be a valid Win32 process handle with `PROCESS_SET_INFORMATION`.
-    pub unsafe fn apply_eco_qos(process: HANDLE, idle_priority: bool) -> bool {
-        let state = PROCESS_POWER_THROTTLING_STATE {
-            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-            StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        };
-        let ok = unsafe {
-            SetProcessInformation(
-                process,
-                ProcessPowerThrottling,
-                (&raw const state).cast::<c_void>(),
-                std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
-            )
-        }
-        .is_ok();
+    pub(crate) unsafe fn apply_eco_qos(process: HANDLE, idle_priority: bool) -> bool {
+        let ok = unsafe { Self::set_process_eco_qos(process, true) };
         if idle_priority {
             unsafe {
                 let _ = SetPriorityClass(process, IDLE_PRIORITY_CLASS);
@@ -167,12 +155,36 @@ impl Governance {
         ok
     }
 
-    /// EcoQoS for the calling thread only (keyframe encoding).
-    pub fn apply_eco_qos_to_current_thread() -> bool {
+    pub(crate) unsafe fn set_process_eco_qos(process: HANDLE, on: bool) -> bool {
         let state = PROCESS_POWER_THROTTLING_STATE {
             Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
             ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-            StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: if on {
+                PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+            } else {
+                0
+            },
+        };
+        unsafe {
+            SetProcessInformation(
+                process,
+                ProcessPowerThrottling,
+                (&raw const state).cast::<c_void>(),
+                std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            )
+        }
+        .is_ok()
+    }
+
+    pub fn set_thread_eco_qos(on: bool) -> bool {
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: if on {
+                PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+            } else {
+                0
+            },
         };
         unsafe {
             SetThreadInformation(
@@ -183,6 +195,10 @@ impl Governance {
             )
         }
         .is_ok()
+    }
+
+    pub fn apply_eco_qos_to_current_thread() -> bool {
+        Self::set_thread_eco_qos(true)
     }
 }
 
@@ -361,5 +377,102 @@ impl Drop for SystemProbe {
             }
             self.pdh_query = PDH_HQUERY::default();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use br_contracts::{PerfMode, performance};
+
+    use super::*;
+
+    fn inputs(
+        cpu_percent: f64,
+        igpu_percent: Option<f64>,
+        on_battery: bool,
+        notification: UserNotificationState,
+        user_idle_ms: i64,
+    ) -> GovernanceInputs {
+        GovernanceInputs {
+            cpu_percent,
+            igpu_percent,
+            on_battery,
+            notification,
+            user_idle_ms,
+        }
+    }
+
+    #[test]
+    fn decide_uses_budget_batches() {
+        let g = GovernanceSettings::default();
+        let c = CaptureSettings::default();
+        let (_, b_low) = performance::table(PerfMode::Throttled);
+        let d_act = Governance::decide(
+            inputs(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0),
+            &g,
+            &c,
+            &b_low,
+        );
+        assert!(d_act.run);
+        assert_eq!(2, d_act.batch_size);
+        assert_eq!(Duration::from_millis(6_000), d_act.next_check);
+
+        let (_, b_high) = performance::table(PerfMode::High);
+        let d_hi = Governance::decide(
+            inputs(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0),
+            &g,
+            &c,
+            &b_high,
+        );
+        assert_eq!(8, d_hi.batch_size);
+        assert_eq!(Duration::from_millis(2_000), d_hi.next_check);
+
+        let (_, b_fsa) = performance::table(PerfMode::FullSteam);
+        let d_fsa = Governance::decide(
+            inputs(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0),
+            &g,
+            &c,
+            &b_fsa,
+        );
+        assert_eq!(Duration::ZERO, d_fsa.next_check);
+    }
+
+    #[test]
+    fn never_defer_skips_cpu_and_gpu_checks() {
+        let g = GovernanceSettings::default();
+        let c = CaptureSettings::default();
+        let (_, b_fsa) = performance::table(PerfMode::FullSteam);
+        let d = Governance::decide(
+            inputs(99.0, Some(99.0), false, UserNotificationState::AcceptsNotifications, 0),
+            &g,
+            &c,
+            &b_fsa,
+        );
+        assert!(d.run);
+        assert_eq!(Duration::ZERO, d.next_check);
+    }
+
+    #[test]
+    fn battery_and_fullscreen_still_pause_in_full_steam() {
+        let g = GovernanceSettings::default();
+        let c = CaptureSettings::default();
+        let (_, b_fsa) = performance::table(PerfMode::FullSteam);
+        let d_bat = Governance::decide(
+            inputs(5.0, Some(0.0), true, UserNotificationState::AcceptsNotifications, 0),
+            &g,
+            &c,
+            &b_fsa,
+        );
+        assert!(!d_bat.run);
+        assert_eq!("battery", d_bat.reason);
+
+        let d_fs = Governance::decide(
+            inputs(5.0, Some(0.0), false, UserNotificationState::FullscreenD3D, 0),
+            &g,
+            &c,
+            &b_fsa,
+        );
+        assert!(!d_fs.run);
+        assert_eq!("fullscreen", d_fs.reason);
     }
 }

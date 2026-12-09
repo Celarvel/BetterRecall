@@ -4384,3 +4384,27 @@ fn full_queue_eviction_increments_worker_busy() {
     reader.release();
     pipe.stop();
 }
+
+#[test]
+fn missing_recogniser_with_ocr_installed_drops_keyframe_when_redaction_on() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader =
+        SwitchReader::with_answer(|| Err(WorkerError::Reply("Model not installed: ocr.".to_string())));
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_ocr_installed(true);
+    pipe.post(white_grab(0, 64, 32, None, 0, None));
+    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
+    assert!(store.inner.lock().unwrap().screens.is_empty());
+    assert_eq!(0, pipe.ocr_unavailable());
+    pipe.stop();
+}

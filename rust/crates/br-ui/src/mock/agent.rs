@@ -1097,6 +1097,58 @@ impl AgentApi for MockAgent {
         self.state.lock().unwrap().settings.clone()
     }
 
+    fn settings_effective(&self) -> Result<EffectiveSettingsReply, AgentError> {
+        let st = self.state.lock().unwrap();
+        let stored_c = to_contract_settings(&st.settings).unwrap_or_default();
+        let ctx = br_contracts::performance::PerfContext::default();
+        let mut eff_c = br_contracts::edition::effective_settings(&stored_c, 26_100);
+        br_contracts::performance::apply(&mut eff_c, &ctx);
+        let active = br_contracts::performance::active_mode(&stored_c.performance, &ctx);
+        let mut sources = std::collections::HashMap::new();
+        for (k, _v, src) in br_contracts::performance::sources(&stored_c, &eff_c, &ctx) {
+            sources.insert(k, src.api_str());
+        }
+        let eff_ui = serde_json::to_value(&eff_c)
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_else(|| st.settings.clone());
+        Ok(EffectiveSettingsReply {
+            settings: eff_ui,
+            sources,
+            active_mode: active.as_str().to_string(),
+            on_battery: ctx.on_battery,
+            has_battery: ctx.has_battery,
+        })
+    }
+
+    fn performance_estimate(&self) -> Result<PerformanceEstimateReply, AgentError> {
+        let st = self.state.lock().unwrap();
+        let stored_c = to_contract_settings(&st.settings).unwrap_or_default();
+        let ctx = br_contracts::performance::PerfContext::default();
+        let mut eff_c = br_contracts::edition::effective_settings(&stored_c, 26_100);
+        br_contracts::performance::apply(&mut eff_c, &ctx);
+        let recent = br_contracts::performance::RecentUse {
+            captures: 1_200,
+            keyframe_bytes: 180_000_000,
+            hours_covered: 24.0,
+        };
+        let mut per_mode = std::collections::HashMap::new();
+        for mode in br_contracts::performance::PerfMode::ALL {
+            if let Some(bytes) =
+                br_contracts::performance::estimate_per_day(&recent, &eff_c, mode)
+            {
+                per_mode.insert(mode.as_str().to_string(), bytes);
+            }
+        }
+        Ok(PerformanceEstimateReply {
+            per_mode,
+            hours: recent.hours_covered,
+            captures: recent.captures,
+            hwcheck_weak: false,
+            bench_duty: None,
+        })
+    }
+
     fn apply_settings(&self, mut next: Settings) -> Result<Settings, AgentError> {
         let mut st = self.state.lock().unwrap();
         #[cfg(test)]
@@ -1131,7 +1183,12 @@ impl AgentApi for MockAgent {
         {
             return Err(AgentError::server("Invalid ipc.pipeName."));
         }
-        // Preserve read-only capture.consented
+        if !br_contracts::performance::PERF_MODES.contains(&next.performance.mode.as_str()) {
+            return Err(AgentError::server("Invalid performance.mode."));
+        }
+        if !br_contracts::performance::PERF_MODES.contains(&next.performance.battery_mode.as_str()) {
+            return Err(AgentError::server("Invalid performance.batteryMode."));
+        }
         next.capture.consented = st.settings.capture.consented;
         if let (Some(old_c), Some(new_c)) = (
             to_contract_settings(&st.settings),
@@ -1152,6 +1209,21 @@ impl AgentApi for MockAgent {
         if next.developer.mode {
             st.developer_mode_used = true;
             st.locked = false;
+        }
+        if next.performance.custom == st.settings.performance.custom
+            && let (Ok(ov), Ok(nv)) = (
+                serde_json::to_value(&st.settings),
+                serde_json::to_value(&next),
+            )
+        {
+            for &full_key in br_contracts::performance::MODE_KEYS {
+                if let Some((sec, field)) = full_key.split_once('.')
+                    && ov.get(sec).and_then(|o| o.get(field)) != nv.get(sec).and_then(|o| o.get(field))
+                    && !next.performance.custom.iter().any(|k| k == full_key)
+                {
+                    next.performance.custom.push(full_key.to_string());
+                }
+            }
         }
         st.settings = next.clone();
         Ok(next)

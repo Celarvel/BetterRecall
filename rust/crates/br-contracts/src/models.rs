@@ -1581,6 +1581,12 @@ pub struct WorkerRequest {
     pub nsfw: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entities: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_boxes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_explore: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recogniser_unload_s: Option<u64>,
 }
 
 /// 0.4.6 X1e: scores from the Celarvel NSFW Filter CNN and Embedding 1.1 head.

@@ -450,7 +450,7 @@ impl CommandProcessor {
     pub const USAGE_INFO: &'static str = "Usage: info <id>";
     pub const USAGE_TIMELINE: &'static str = "Usage: timeline <from> <to> [limit]";
     pub const USAGE_SETTINGS: &'static str =
-        "Usage: settings get | settings set <json> | settings reset";
+        "Usage: settings get | settings effective | settings set <json> | settings reset";
     pub const ERR_NOTHING_TO_RESET: &'static str =
         "settings.json loaded; there is nothing to reset.";
     pub const USAGE_REPLAY: &'static str =
@@ -572,7 +572,7 @@ impl CommandProcessor {
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 31] = [
+    const UI_ONLY_VERBS: [&'static str; 32] = [
         "unlock",
         "confirm-presence",
         "hello-owner",
@@ -580,6 +580,7 @@ impl CommandProcessor {
         "presence",
         "consent",
         "settings",
+        "performance",
         "timeline",
         "keyframe",
         "info",
@@ -1511,6 +1512,7 @@ impl CommandProcessor {
             }
             "bench" => self.bench(s, &args, ct),
             "settings" => self.settings_verb(s, rest),
+            "performance" => self.performance_verb(&args),
             "timeline" => self.timeline(s, &args),
             "pauses" => self.pauses(s, &args),
             "keyframe" => self.keyframe(s, &args),
@@ -4010,10 +4012,91 @@ impl CommandProcessor {
         (merged.audio.system && !current.audio.system) || (merged.audio.mic && !current.audio.mic)
     }
 
+    fn performance_verb(&self, args: &[&str]) -> Reply {
+        if args.first().copied() != Some("estimate") || args.len() != 1 {
+            return Reply::err("Usage: performance estimate");
+        }
+        let since_ms = (Utc::now() - ChronoDuration::hours(24)).timestamp_millis();
+        let recent = (self.d.store)()
+            .and_then(|st| st.recent_bytes(since_ms).ok())
+            .unwrap_or_default();
+        let stored = self.d.settings.current();
+        let eff = self.d.settings.effective_of(&stored);
+        let mut per_mode = serde_json::Map::new();
+        for mode in br_contracts::performance::PerfMode::ALL {
+            if let Some(bytes) = br_contracts::performance::estimate_per_day(&recent, &eff, mode) {
+                per_mode.insert(
+                    mode.as_str().to_string(),
+                    Value::Number(serde_json::Number::from(bytes)),
+                );
+            }
+        }
+        let hwcheck_weak = self
+            .d
+            .home
+            .as_ref()
+            .map(|h| DataPaths::hwcheck_cache(h))
+            .and_then(|p| fs::read(p).ok())
+            .and_then(|b| {
+                serde_json::from_slice::<br_contracts::performance::HwCheckVerdict>(&b).ok()
+            })
+            .is_some_and(|v| v.weak);
+        let bench_duty = self.load_report().and_then(|rep| {
+            let inf = rep.inference.as_ref()?;
+            let dev = inf
+                .devices
+                .iter()
+                .filter(|d| {
+                    d.ok && d.image_ms > 0.0
+                        && d.device == inf.chosen
+                        && (inf.chosen_adapter.is_none() || d.adapter == inf.chosen_adapter)
+                })
+                .find(|d| d.model.as_deref() == Some("embeddinggemma-2"))
+                .or_else(|| {
+                    inf.devices.iter().find(|d| {
+                        d.ok && d.image_ms > 0.0
+                            && d.device == inf.chosen
+                            && (inf.chosen_adapter.is_none() || d.adapter == inf.chosen_adapter)
+                    })
+                })?;
+            let kps = Recommender::expected_keyframes_per_second(
+                Recommender::captured_monitors(&rep.hardware, &eff),
+                eff.capture.interval_ms,
+            );
+            Some(Recommender::duty(dev.image_ms, kps))
+        });
+        let payload = serde_json::json!({
+            "perMode": per_mode,
+            "hours": recent.hours_covered,
+            "captures": recent.captures,
+            "hwcheckWeak": hwcheck_weak,
+            "benchDuty": bench_duty,
+        });
+        Reply::ok(CoreJson::to_string(&payload).unwrap())
+    }
+
     fn settings_verb(&self, session: &ClientSession, rest: &str) -> Reply {
         let (sub, json) = split_verb(rest);
         match sub.to_ascii_lowercase().as_str() {
             "get" if json.is_empty() => Reply::ok(CoreJson::to_string(&self.settings()).unwrap()),
+            "effective" if json.is_empty() => {
+                let stored = self.d.settings.current();
+                let ctx = self.d.settings.perf_context();
+                let eff = self.d.settings.effective_of(&stored);
+                let active = br_contracts::performance::active_mode(&stored.performance, &ctx);
+                let mut sources = serde_json::Map::new();
+                for (k, _v, src) in br_contracts::performance::sources(&stored, &eff, &ctx) {
+                    sources.insert(k, Value::String(src.api_str()));
+                }
+                let payload = serde_json::json!({
+                    "settings": eff,
+                    "sources": sources,
+                    "activeMode": active.as_str(),
+                    "onBattery": ctx.on_battery,
+                    "hasBattery": ctx.has_battery,
+                });
+                Reply::ok(CoreJson::to_string(&payload).unwrap())
+            }
             "reset" if json.is_empty() => {
                 if self.d.settings.load_error().is_none() {
                     return Reply::err(
@@ -4278,7 +4361,13 @@ impl CommandProcessor {
                     report.search = Some(search);
                 }
                 report.took_ms = report.took_ms.max(sw.elapsed().as_millis() as i64);
-                report.recommendations = Recommender::recommend(&report, &self.settings());
+                let eff_s = self.settings();
+                let rec_limits = crate::recommender::RecLimits {
+                    cpu_limit_pct: eff_s.budget.rec_cpu_limit_pct,
+                    realtime_share: eff_s.budget.rec_realtime_share,
+                };
+                report.recommendations =
+                    Recommender::recommend_with(&report, &eff_s, rec_limits);
                 self.save_report(&report);
                 Reply::ok(CoreJson::to_string(&report).unwrap())
             }

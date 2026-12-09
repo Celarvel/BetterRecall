@@ -352,6 +352,18 @@ pub trait AgentApi: Send + Sync {
     fn reset_settings(&self) -> Result<Settings, AgentError> {
         Ok(self.settings())
     }
+    fn settings_effective(&self) -> Result<EffectiveSettingsReply, AgentError> {
+        Ok(EffectiveSettingsReply {
+            settings: self.settings(),
+            sources: std::collections::HashMap::new(),
+            active_mode: "normal".to_string(),
+            on_battery: false,
+            has_battery: false,
+        })
+    }
+    fn performance_estimate(&self) -> Result<PerformanceEstimateReply, AgentError> {
+        Ok(PerformanceEstimateReply::default())
+    }
     fn refresh_password_status(&self) {}
     fn refresh_ai_status(&self) {}
     fn refresh_models_list(&self) {}

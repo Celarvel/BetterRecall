@@ -14,6 +14,21 @@ use br_contracts::{
 pub struct Recommender;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RecLimits {
+    pub cpu_limit_pct: Option<f64>,
+    pub realtime_share: f64,
+}
+
+impl Default for RecLimits {
+    fn default() -> Self {
+        Self {
+            cpu_limit_pct: Some(Recommender::CPU_LIMIT_PERCENT),
+            realtime_share: Recommender::REALTIME_SHARE,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EncoderProbe {
     pub p95: f64,
     pub cpu: f64,
@@ -54,11 +69,19 @@ impl Recommender {
         [("1440p", 1440), ("1080p", 1080), ("720p", 720)];
 
     pub fn recommend(report: &BenchReport, settings: &Settings) -> Vec<Recommendation> {
+        Self::recommend_with(report, settings, RecLimits::default())
+    }
+
+    pub fn recommend_with(
+        report: &BenchReport,
+        settings: &Settings,
+        limits: RecLimits,
+    ) -> Vec<Recommendation> {
         let mut list = Vec::new();
         let hw = &report.hardware;
 
         inference_rules(report, settings, &mut list);
-        let replay_supported = replay_rules(report, settings, &mut list);
+        let replay_supported = replay_rules(report, settings, limits, &mut list);
 
         if hw.ram_mb > 0
             && hw.ram_mb < Self::LOW_RAM_MB
@@ -607,7 +630,12 @@ fn scaled(native: (i32, i32), height: i32) -> (i32, i32) {
     }
 }
 
-fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) -> bool {
+fn replay_rules(
+    r: &BenchReport,
+    s: &Settings,
+    limits: RecLimits,
+    list: &mut Vec<Recommendation>,
+) -> bool {
     let rows = &r.encoders;
     if rows.is_empty() {
         add_bool(
@@ -646,7 +674,7 @@ fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) -
         if adapters.iter().any(|a| {
             Recommender::CODECS
                 .iter()
-                .any(|c| passes(a, c, layout, size, 15, Recommender::REALTIME_SHARE))
+                .any(|c| passes(a, c, layout, size, 15, limits.realtime_share))
         }) {
             any_720 = true;
             break;
@@ -686,7 +714,7 @@ fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) -
             let size = if res == "native" { nat } else { scaled(nat, h) };
             for adapter in &adapters {
                 if let Some(&codec) = Recommender::CODECS.iter().find(|&&c| {
-                    passes(adapter, c, layout, size, base_fps, Recommender::REALTIME_SHARE)
+                    passes(adapter, c, layout, size, base_fps, limits.realtime_share)
                 }) {
                     emit_replay(
                         list,
@@ -699,6 +727,7 @@ fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) -
                         size,
                         max_refresh,
                         r.hardware.threads,
+                        limits,
                     );
                     return true;
                 }
@@ -720,6 +749,7 @@ fn emit_replay(
     size: (i32, i32),
     max_refresh: i32,
     logical: i32,
+    limits: RecLimits,
 ) {
     let mut candidates: Vec<(i32, f64)> = Vec::new();
     if max_refresh >= 120 {
@@ -730,19 +760,18 @@ fn emit_replay(
             .max()
             .unwrap_or(0);
         if hi >= 120 {
-            candidates.push((hi, Recommender::HIGH_FPS_SHARE));
+            candidates.push((hi, Recommender::HIGH_FPS_SHARE.min(limits.realtime_share)));
         }
     }
     for f in Recommender::BASE_FPS {
         if f <= max_refresh {
-            candidates.push((f, Recommender::REALTIME_SHARE));
+            candidates.push((f, limits.realtime_share));
         }
     }
     if candidates.is_empty() {
-        candidates.push((15, Recommender::REALTIME_SHARE));
+        candidates.push((15, limits.realtime_share));
     }
 
-    // The bench measures CPU in % of one core; the budget is a share of the whole processor.
     let whole_cpu = |p: &EncoderProbe| p.cpu / f64::from(logical.max(1));
     let mut pick: Option<(i32, EncoderProbe)> = None;
     let mut current: Option<(i32, EncoderProbe)> = None;
@@ -758,7 +787,11 @@ fn emit_replay(
             current = Some((fps, p));
         }
         lowest = Some((fps, p));
-        if pick.is_none() && whole_cpu(&p) < Recommender::CPU_LIMIT_PERCENT {
+        if pick.is_none()
+            && limits
+                .cpu_limit_pct
+                .is_none_or(|cap| whole_cpu(&p) < cap)
+        {
             pick = Some((fps, p));
         }
     }

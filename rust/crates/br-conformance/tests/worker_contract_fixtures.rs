@@ -153,6 +153,9 @@ fn worker_contract_fixtures_match_contracts_json() {
                 language: Some("en".into()),
                 nsfw: Some(0.8),
                 entities: Some(true),
+                retry_boxes: None,
+                max_explore: None,
+                recogniser_unload_s: None,
             }),
         ),
         (

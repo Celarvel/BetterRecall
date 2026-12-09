@@ -1613,6 +1613,44 @@ pub struct DeveloperSettings {
     pub mode: bool,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PerformanceSettings {
+    pub mode: String,
+    pub battery_mode: String,
+    pub custom: Vec<String>,
+}
+
+impl Default for PerformanceSettings {
+    fn default() -> Self {
+        Self {
+            mode: "normal".to_string(),
+            battery_mode: "low".to_string(),
+            custom: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EffectiveSettingsReply {
+    pub settings: Settings,
+    pub sources: std::collections::HashMap<String, String>,
+    pub active_mode: String,
+    pub on_battery: bool,
+    pub has_battery: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PerformanceEstimateReply {
+    pub per_mode: std::collections::HashMap<String, u64>,
+    pub hours: f64,
+    pub captures: i64,
+    pub hwcheck_weak: bool,
+    pub bench_duty: Option<f64>,
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -1626,6 +1664,7 @@ pub struct Settings {
     pub privacy: PrivacySettings,
     pub inference: InferenceSettings,
     pub governance: GovernanceSettings,
+    pub performance: PerformanceSettings,
     pub security: SecuritySettings,
     pub hotkeys: HotkeySettings,
     pub ipc: IpcSettings,

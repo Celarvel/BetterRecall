@@ -96,6 +96,17 @@ impl<T> EncodeGovernor<T> {
         }
     }
 
+    pub fn set_limits(
+        &mut self,
+        avg_pct: Option<f64>,
+        peak_pct: Option<f64>,
+        logical_processors: usize,
+    ) {
+        let procs = logical_processors.max(1) as f64;
+        self.limit60_ms = avg_pct.map_or(f64::INFINITY, |p| p / 100.0 * procs * 60_000.0);
+        self.limit10_ms = peak_pct.map_or(f64::INFINITY, |p| p / 100.0 * procs * 10_000.0);
+    }
+
     pub fn limit10_ms(&self) -> f64 {
         self.limit10_ms
     }
