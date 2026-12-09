@@ -7,6 +7,7 @@ pub mod aac_encoder;
 pub mod audio_devices;
 pub mod audio_services;
 pub mod audio_timeline;
+pub mod session_meter;
 pub mod speech_segmenter;
 pub mod wasapi;
 
@@ -16,6 +17,7 @@ pub use audio_services::{
     LoopbackHub, QueueClosed, TranscribeBackend, Transcriber, TranscriptSource,
 };
 pub use audio_timeline::{AudioTimeline, TimelineStep};
+pub use session_meter::{SessionMeter, SoundTimeline};
 pub use speech_segmenter::{Pcm, Resampler, SpeechSegment, SpeechSegmenter};
 pub use wasapi::{
     CaptureStream, NO_AUDIO_DEVICE, PcmFormat, PcmHandler, WAVE_FORMAT_IEEE_FLOAT,

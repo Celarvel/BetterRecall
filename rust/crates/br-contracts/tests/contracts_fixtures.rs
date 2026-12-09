@@ -627,3 +627,13 @@ fn transcribe_result_without_speech_ms_deserialises() {
     let back = serde_json::to_value(&r).unwrap();
     assert_eq!(0, back["speechMs"]);
 }
+
+#[test]
+fn new_audio_capture_without_fg_app_deserialises() {
+    // 0.4.6 A7: agents before 0.4.6 send no fgApp.
+    let c: br_contracts::NewAudioCapture = serde_json::from_str(
+        r#"{"ts":"2026-12-09T01:00:00Z","source":"system","durationMs":4200,"text":"hi","language":"en","app":"teams"}"#,
+    )
+    .unwrap();
+    assert_eq!("", c.fg_app);
+}

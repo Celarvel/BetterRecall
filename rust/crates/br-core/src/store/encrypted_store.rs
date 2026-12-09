@@ -442,6 +442,10 @@ impl EncryptedStore {
         if !cols.contains("ocr_rev") {
             w.exec_batch("ALTER TABLE captures ADD COLUMN ocr_rev TEXT")?;
         }
+        // 0.4.6 A7: audio rows keep the app that was in front while the sound was heard.
+        if !cols.contains("fg_app") {
+            w.exec_batch("ALTER TABLE captures ADD COLUMN fg_app TEXT NOT NULL DEFAULT ''")?;
+        }
         Self::migrate_storage(w, &cols)?;
         w.exec_batch(
             "CREATE INDEX IF NOT EXISTS ix_captures_site ON captures(site, ts);
@@ -1247,6 +1251,9 @@ impl EncryptedStore {
         let mut st = self.wl.lock();
         st.check_open()?;
         throw_if_fenced(&mut st, c.ts, c.duration_ms.max(0), Some(&c.app), None)?;
+        if !c.fg_app.is_empty() && !c.fg_app.eq_ignore_ascii_case(&c.app) {
+            throw_if_fenced(&mut st, c.ts, c.duration_ms.max(0), Some(&c.fg_app), None)?;
+        }
         let id = Ids::new('a', c.ts);
         let ts = c.ts.timestamp_millis();
         let app_lc = c.app.to_lowercase();
@@ -1256,12 +1263,13 @@ impl EncryptedStore {
         let tx = Self::begin_write(w)?;
         let rid = w
             .query_scalar_i64(
-                "INSERT INTO captures(id, ts, kind, app, app_lc, exe, title, text, source, language, monitor, width, height, dhash, duration_ms, state, has_keyframe, keep_keyframe, kf_month)
-                 VALUES($id, $ts, 1, $app, $applc, '', '', $text, $src, $lang, -1, 0, 0, 0, $dur, 1, 0, 0, NULL) RETURNING rid",
+                "INSERT INTO captures(id, ts, kind, app, app_lc, exe, title, text, source, language, monitor, width, height, dhash, duration_ms, state, has_keyframe, keep_keyframe, kf_month, fg_app)
+                 VALUES($id, $ts, 1, $app, $applc, '', '', $text, $src, $lang, -1, 0, 0, 0, $dur, 1, 0, 0, NULL, $fgapp) RETURNING rid",
                 &[
                     ("$id", Value::Text(&id)),
                     ("$ts", Value::Int64(ts)),
                     ("$app", Value::Text(&c.app)),
+                    ("$fgapp", Value::Text(&c.fg_app)),
                     ("$applc", Value::Text(&app_lc)),
                     ("$text", Value::Text(&c.text)),
                     ("$src", Value::Text(&c.source)),
@@ -1729,8 +1737,11 @@ impl EncryptedStore {
                 } else {
                     format!("{app_lc}.exe")
                 };
-                let mut stmt =
-                    w.prepare("SELECT rid FROM captures WHERE (app_lc = $app OR app_lc = $app2)")?;
+                // 0.4.6 A7: purging an app also removes audio heard while it was in front.
+                let mut stmt = w.prepare(
+                    "SELECT rid FROM captures WHERE (app_lc = $app OR app_lc = $app2)
+                     OR (kind = 1 AND lower(fg_app) IN ($app, $app2))",
+                )?;
                 stmt.bind_all(&[
                     ("$app", Value::Text(&app_lc)),
                     ("$app2", Value::Text(&app2)),
@@ -2041,7 +2052,7 @@ impl EncryptedStore {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         let mut stmt = r.prepare(
-            "SELECT c.id, c.ts, c.kind, c.app, c.title, c.text, c.has_keyframe, c.duration_ms, c.site, r.replay_id, r.offset_ms
+            "SELECT c.id, c.ts, c.kind, c.app, c.title, c.text, c.has_keyframe, c.duration_ms, c.site, r.replay_id, r.offset_ms, c.fg_app
              FROM captures c LEFT JOIN replay_frames r ON r.rid = c.rid WHERE c.id=$id AND c.state=1",
         )?;
         stmt.bind_named("$id", Value::Text(id))?;
@@ -2077,6 +2088,14 @@ impl EncryptedStore {
             site: stmt.get_string(8)?,
             replay_id: stmt.get_opt_string(9)?,
             replay_offset_ms: stmt.get_opt_i32(10)?,
+            fg_app: {
+                let fg = stmt.get_string(11)?;
+                if audio && !fg.eq_ignore_ascii_case(&stmt.get_string(3)?) {
+                    fg
+                } else {
+                    String::new()
+                }
+            },
         }))
     }
 

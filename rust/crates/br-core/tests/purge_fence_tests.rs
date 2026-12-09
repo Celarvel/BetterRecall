@@ -354,3 +354,48 @@ fn audio_row_overlapping_a_purged_range_is_refused() {
             .is_ok()
     );
 }
+
+// 0.4.6 A7: audio rows keep the app in front (fg_app) next to the sound source (app).
+
+fn heard(ts: chrono::DateTime<Utc>, source_app: &str, fg_app: &str) -> br_contracts::NewAudioCapture {
+    br_contracts::NewAudioCapture {
+        fg_app: fg_app.to_string(),
+        ..audio(ts, "we ship on friday", source_app)
+    }
+}
+
+#[test]
+fn audio_capture_stores_fg_app() {
+    let t = TempStore::new();
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let id = t.store().add_audio_capture(&heard(ts, "teams", "brave")).expect("add");
+    let d = t.store().get(&id).expect("get").expect("row");
+    assert_eq!("teams", d.app);
+    assert_eq!("brave", d.fg_app);
+    // Same app in front as the sound source: not repeated.
+    let id = t.store().add_audio_capture(&heard(ts, "teams", "Teams")).expect("add");
+    assert_eq!("", t.store().get(&id).expect("get").expect("row").fg_app);
+}
+
+#[test]
+fn purge_app_removes_audio_heard_while_it_was_in_front() {
+    let t = TempStore::new();
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let in_front = t.store().add_audio_capture(&heard(ts, "teams", "brave")).expect("add");
+    let other = t.store().add_audio_capture(&heard(ts, "teams", "notepad")).expect("add");
+    t.store().purge(&PurgeScope::for_app("brave")).expect("purge");
+    assert!(t.store().get(&in_front).expect("get").is_none());
+    assert!(t.store().get(&other).expect("get").is_some());
+}
+
+#[test]
+fn fence_refuses_audio_whose_fg_app_was_purged() {
+    let t = TempStore::new();
+    let before = Utc::now() - ChronoDuration::seconds(25);
+    t.store().purge(&PurgeScope::for_app("brave")).expect("purge");
+    assert!(matches!(
+        t.store().add_audio_capture(&heard(before, "teams", "brave")),
+        Err(StoreError::PurgedWindow(_))
+    ));
+    assert!(t.store().add_audio_capture(&heard(before, "teams", "notepad")).is_ok());
+}

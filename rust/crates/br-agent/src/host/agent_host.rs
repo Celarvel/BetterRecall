@@ -31,7 +31,9 @@ use zeroize::Zeroize;
 use crate::audio::audio_devices::{
     DEVICE_LIST_UNAVAILABLE, DeviceSource, RenderDevices, device_log_due, render_devices,
 };
-use crate::audio::{AudioStore, LoopbackHub, NO_AUDIO_DEVICE, Transcriber, TranscriptSource};
+use crate::audio::{
+    AudioStore, LoopbackHub, NO_AUDIO_DEVICE, SessionMeter, Transcriber, TranscriptSource,
+};
 use crate::capture::{
     CaptureService, CaptureServiceOptions, ImageCodec, ImageCodecDecoder, KeyframePipeline,
     KeyframeStore, MonitorSelection, WorkerKeyframeReader,
@@ -1655,6 +1657,16 @@ impl AgentHost {
             let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             match res {
                 Ok(src) => {
+                    // 0.4.6 A7: label system audio by the app that made the sound.
+                    let me_p = Arc::downgrade(self);
+                    let own = crate::native::current_process_id();
+                    src.set_session_meter(SessionMeter::start(Arc::new(move |pid| {
+                        pid == own
+                            || me_p
+                                .upgrade()
+                                .and_then(|h| h.memory_report_worker_pid())
+                                == Some(pid)
+                    })));
                     start(&src, "BetterRecall.TranscribeSystem");
                     st.system_audio = Some(src);
                     st.system_retry.succeeded();

@@ -193,6 +193,7 @@ fn chat_share_gate_metadata_text_redactor_mix_and_stored_text() {
                 site: "example.com".into(),
                 replay_id: None,
                 replay_offset_ms: None,
+                fg_app: String::new(),
             })
         },
         thumb: &|id, w, _| {
@@ -236,6 +237,7 @@ fn chat_share_gate_metadata_text_redactor_mix_and_stored_text() {
                 site: "example.com".into(),
                 replay_id: None,
                 replay_offset_ms: None,
+                fg_app: String::new(),
             })
         },
         thumb: &|id, w, _| {

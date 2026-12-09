@@ -146,6 +146,7 @@ pub fn new_audio_capture(text: &str) -> NewAudioCapture {
         text: text.to_string(),
         language: "en".to_string(),
         app: String::new(),
+        fg_app: String::new(),
     }
 }
 

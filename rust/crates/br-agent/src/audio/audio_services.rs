@@ -13,6 +13,7 @@ use br_core::{CancelSource, CancelToken, EncryptedStore, StoreError};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
 use crate::audio::aac_encoder::AacEncoder;
+use crate::audio::session_meter::SessionMeter;
 use crate::audio::speech_segmenter::{Pcm, Resampler, SpeechSegment, SpeechSegmenter};
 use crate::audio::wasapi::{
     CaptureStream, PcmFormat, PcmHandler, WasapiCapture, wave_format_float32, wave_format_pcm16,
@@ -698,6 +699,8 @@ pub struct TranscriptSource {
     dropping: AtomicBool,
     /// 0.4.6 A4: "Model not installed" already logged (once until a transcript works again).
     model_missing_logged: AtomicBool,
+    /// 0.4.6 A7: system audio only: which app made the sound.
+    session_meter: Mutex<Option<Arc<SessionMeter>>>,
     disposed: AtomicBool,
 }
 
@@ -755,8 +758,32 @@ impl TranscriptSource {
             loss: Mutex::new(AudioLossWindow::new()),
             dropping: AtomicBool::new(false),
             model_missing_logged: AtomicBool::new(false),
+            session_meter: Mutex::new(None),
             disposed: AtomicBool::new(false),
         })
+    }
+
+    /// 0.4.6 A7: labels this source's speech by the loudest audio session (system audio).
+    /// The source owns the meter: it is stopped with the source.
+    pub fn set_session_meter(&self, meter: Arc<SessionMeter>) {
+        let old = self
+            .session_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(meter);
+        if let Some(m) = old {
+            m.stop();
+        }
+    }
+
+    /// 0.4.6 A7: the app that made the sound over `[start, end]`, when known.
+    pub fn sound_label(&self, start_qpc: i64, end_qpc: i64) -> Option<String> {
+        self.session_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|m| m.loudest_app(start_qpc, end_qpc))
+            .filter(|a| !a.is_empty())
     }
 
     pub fn new(
@@ -1153,6 +1180,14 @@ impl TranscriptSource {
         };
         old.cancel();
         self.wipe();
+        if let Some(m) = self
+            .session_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            m.clear();
+        }
     }
 
     fn wipe(&self) {
@@ -1174,6 +1209,14 @@ impl TranscriptSource {
     pub fn stop(&self) {
         if self.disposed.swap(true, Ordering::AcqRel) {
             return;
+        }
+        if let Some(m) = self
+            .session_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            m.stop();
         }
         if let (Some(hub), Some(id)) = (
             self.hub.as_ref(),
@@ -1260,6 +1303,8 @@ struct HeldTranscript {
     raw: String,
     language: String,
     app: String,
+    /// 0.4.6 A7: the app in front (the guard's label); `app` is the sound source.
+    fg_app: String,
     clear_gen: i32,
     end_qpc: i64,
     due_at: i64,
@@ -1891,7 +1936,11 @@ impl Transcriber {
             duration_ms,
             raw: res.text.trim().to_string(),
             language: res.language,
-            app: verdict.app,
+            // 0.4.6 A7: system audio is labelled by the app that made the sound.
+            app: src
+                .sound_label(start_qpc, end)
+                .unwrap_or_else(|| verdict.app.clone()),
+            fg_app: verdict.app,
             clear_gen,
             end_qpc: end,
             due_at: now_ms + self.hold_for_ms,
@@ -1993,6 +2042,7 @@ impl Transcriber {
             text,
             language: h.language,
             app: h.app,
+            fg_app: h.fg_app,
         };
         match store.add_audio_capture(&cap) {
             Ok(_) => (self.stored)(),

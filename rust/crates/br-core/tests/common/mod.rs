@@ -229,6 +229,7 @@ pub fn audio(ts: DateTime<Utc>, text: &str, app: &str) -> NewAudioCapture {
         text: text.to_string(),
         language: "en".to_string(),
         app: app.to_string(),
+        fg_app: String::new(),
     }
 }
 

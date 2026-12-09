@@ -163,7 +163,12 @@ pub struct NewAudioCapture {
     pub duration_ms: i32,
     pub text: String,
     pub language: String,
+    /// 0.4.6 A7: system audio: the app that made the sound (falls back to the foreground app);
+    /// microphone: the foreground app.
     pub app: String,
+    /// 0.4.6 A7: the app in front while it was heard (empty from agents before 0.4.6).
+    #[serde(default)]
+    pub fg_app: String,
 }
 
 /// Work the scheduler hands to the worker.
@@ -326,6 +331,10 @@ pub struct CaptureDetail {
     pub replay_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_offset_ms: Option<i32>,
+    /// 0.4.6 A7: audio rows: the app in front while the sound was heard (empty when it is the
+    /// same as `app` or unknown).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fg_app: String,
 }
 
 /// Bytes serialise as the JSON field `"base64"`.
