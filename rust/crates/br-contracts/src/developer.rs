@@ -32,6 +32,20 @@ pub fn with_machine_flag_override<T>(flag: bool, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+pub fn dev_build() -> bool {
+    matches!(option_env!("BR_DEV_BUILD"), Some("1"))
+}
+
+// PRIVACY: dev builds (build_installer.py --dev) count as the machine flag and turn on Developer
+// Mode, Debug logs and capture of BetterRecall's own windows at every agent start.
+pub fn apply_dev_build(s: &mut Settings) -> bool {
+    let before = s.clone();
+    s.developer.mode = true;
+    s.log.level = "debug".to_string();
+    s.security.exclude_own_windows = false;
+    *s != before
+}
+
 pub fn mode_on(s: &Settings) -> bool {
     s.developer.mode
 }
@@ -44,6 +58,9 @@ pub fn active_with(mode: bool, flag: bool) -> bool {
 pub fn machine_flag_present() -> bool {
     if let Some(v) = MACHINE_FLAG_OVERRIDE.with(Cell::get) {
         return v;
+    }
+    if dev_build() {
+        return true;
     }
     read_machine_flag_from_registry()
 }
@@ -453,5 +470,17 @@ mod tests {
         assert_eq!(lines, vec!["2026-12-05T10:00:00Z", "2026-12-05T11:00:00Z"]);
 
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn dev_build_turns_on_developer_mode_debug_logs_and_own_window_capture() {
+        let mut s = Settings::default();
+        assert!(apply_dev_build(&mut s));
+        assert!(s.developer.mode);
+        assert_eq!(s.log.level, "debug");
+        assert!(!s.security.exclude_own_windows);
+        assert!(validate_settings(&s).is_none());
+        assert!(!apply_dev_build(&mut s));
+        assert!(!dev_build(), "tests run on a normal build");
     }
 }

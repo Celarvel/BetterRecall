@@ -77,6 +77,16 @@ impl CoreHost {
         }
         ExportJournal::sweep(&opts.home);
         let settings = Arc::new(SettingsStore::load(&opts.home));
+        if br_contracts::developer::dev_build() {
+            let mut s = settings.current();
+            if br_contracts::developer::apply_dev_build(&mut s) {
+                match settings.replace(s) {
+                    Ok(None) => Log::info("dev build: Developer Mode on, log level debug, own windows captured"),
+                    Ok(Some(why)) => Log::warn(&format!("dev build settings not applied: {why}")),
+                    Err(e) => Log::warn_err("dev build settings not saved", &format!("{:?}", e.kind())),
+                }
+            }
+        }
         Log::set_level(Log::parse_level(Some(&settings.current().log.level)));
 
         let settings_for_vault = settings.clone();
