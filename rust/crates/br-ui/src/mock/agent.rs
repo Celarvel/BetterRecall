@@ -2839,6 +2839,7 @@ fn mock_bench_inference() -> BenchResult {
                 ms,
                 diff: None,
                 error: None,
+                chosen: *p == "fp16",
             })
             .collect(),
     }

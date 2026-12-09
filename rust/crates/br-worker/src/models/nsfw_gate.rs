@@ -116,6 +116,7 @@ impl NsfwGate {
                         ms: eval.ms,
                         diff: eval.diff,
                         error: eval.error.clone(),
+                        chosen: false,
                     });
                     if let Some(ref e) = eval.error {
                         last = Some(e.clone());
@@ -136,6 +137,7 @@ impl NsfwGate {
                         precision: winner.precision.clone(),
                         ms: winner.ms,
                     };
+                    mark_chosen(&mut rows, Some(&chosen), Some(&dev_label));
                     return Ok(NsfwGateLoad {
                         gate: Self {
                             device: c.device.clone(),
@@ -218,6 +220,7 @@ impl NsfwGate {
         let fp32_ref = Self::fp32_cpu_reference(cpu_cand, manifest, bench_img);
         let mut rows = Vec::new();
         let mut best: Option<(NsfwChosen, PrecisionEval, DeviceKind)> = None;
+        let mut best_label: Option<String> = None;
 
         for c in candidates {
             let label = NsfwDevicePlan::label(&c.device);
@@ -242,6 +245,7 @@ impl NsfwGate {
                     ms: eval.ms,
                     diff: eval.diff,
                     error: eval.error.clone(),
+                    chosen: false,
                 });
                 if eval.ok && best.is_none() {
                     // Pick per-device winner in candidate order, preferring pick_auto on the first passing device.
@@ -252,6 +256,7 @@ impl NsfwGate {
                         ms: eval.ms,
                     };
                     best = Some((chosen, eval, c.device.kind));
+                    best_label = Some(label.clone());
                 }
             }
             // Refine winner across precisions of the first passing device using pick_auto.
@@ -276,7 +281,9 @@ impl NsfwGate {
                 }
             }
         }
-        (rows, best.map(|(c, _, _)| c))
+        let best = best.map(|(c, _, _)| c);
+        mark_chosen(&mut rows, best.as_ref(), best_label.as_deref());
+        (rows, best)
     }
 
     fn try_load_one(
@@ -416,5 +423,14 @@ impl NsfwGate {
             WorkerError::DeviceFailed(detail) => WorkerErrors::clean(detail),
             other => format!("{} {other}", dev.label()),
         }
+    }
+}
+
+pub fn mark_chosen(rows: &mut [NsfwBenchRow], chosen: Option<&NsfwChosen>, label: Option<&str>) {
+    let (Some(c), Some(label)) = (chosen, label) else {
+        return;
+    };
+    for r in rows.iter_mut() {
+        r.chosen = r.device == label && r.ep == c.ep && r.precision == c.precision;
     }
 }

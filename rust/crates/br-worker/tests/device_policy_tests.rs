@@ -1524,3 +1524,29 @@ fn runtime_filters_devices() {
     let auto_npu = DevicePolicy::allowed_for_runtime("auto", "npu", &all, None, &[]);
     assert!(auto_npu.iter().any(|d| d.ep == "OpenVINO"));
 }
+
+#[test]
+fn nsfw_bench_rows_mark_the_cached_choice() {
+    use br_worker::models::nsfw_gate::mark_chosen;
+    let row = |device: &str, precision: &str| br_contracts::NsfwBenchRow {
+        device: device.to_string(),
+        ep: "OpenVINO".to_string(),
+        precision: precision.to_string(),
+        ok: true,
+        ms: 10.0,
+        diff: None,
+        error: None,
+        chosen: false,
+    };
+    let mut rows = vec![row("NPU", "fp16"), row("NPU", "int8"), row("CPU", "fp16")];
+    let chosen = NsfwChosen {
+        device_id: "npu0".to_string(),
+        ep: "OpenVINO".to_string(),
+        precision: "fp16".to_string(),
+        ms: 10.0,
+    };
+    mark_chosen(&mut rows, Some(&chosen), Some("NPU"));
+    assert_eq!(vec![true, false, false], rows.iter().map(|r| r.chosen).collect::<Vec<_>>());
+    mark_chosen(&mut rows, None, Some("NPU"));
+    assert!(rows[0].chosen);
+}

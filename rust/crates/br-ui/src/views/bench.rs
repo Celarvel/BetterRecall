@@ -873,7 +873,7 @@ impl Render for BenchView {
                         inf_rows.push(row.into_any_element());
                     }
                     if !inf.nsfw.is_empty() {
-                        let fastest = crate::views::engine_choice::fastest_nsfw_row(&inf.nsfw);
+                        let marked = crate::views::engine_choice::nsfw_marked_row(&inf.nsfw);
                         inf_rows.push(
                             caption(tr("Explicit image filter"))
                                 .mt(px(8.0))
@@ -881,8 +881,9 @@ impl Render for BenchView {
                                 .into_any_element(),
                         );
                         for (idx, r) in inf.nsfw.iter().enumerate() {
-                            let line = crate::views::engine_choice::nsfw_bench_line(r, fastest == Some(idx));
-                            let el = if fastest == Some(idx) { body_strong(line) } else { body(line) };
+                            let mark = marked.filter(|(i, _)| *i == idx).map(|(_, chosen)| chosen);
+                            let line = crate::views::engine_choice::nsfw_bench_line(r, mark);
+                            let el = if mark.is_some() { body_strong(line) } else { body(line) };
                             inf_rows.push(
                                 el.text_color(if r.ok { t.text_primary } else { t.system_critical })
                                     .into_any_element(),

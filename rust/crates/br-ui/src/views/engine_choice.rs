@@ -40,7 +40,14 @@ pub fn nsfw_loaded_line(precision: Option<&str>) -> Option<String> {
     (!p.is_empty()).then(|| trf("Loaded: {0}", &[&p.to_ascii_uppercase()]))
 }
 
-pub fn nsfw_bench_line(row: &br_contracts::NsfwBenchRow, fastest: bool) -> String {
+pub fn nsfw_marked_row(rows: &[br_contracts::NsfwBenchRow]) -> Option<(usize, bool)> {
+    match rows.iter().position(|r| r.chosen) {
+        Some(i) => Some((i, true)),
+        None => fastest_nsfw_row(rows).map(|i| (i, false)),
+    }
+}
+
+pub fn nsfw_bench_line(row: &br_contracts::NsfwBenchRow, mark: Option<bool>) -> String {
     let device = row.device.to_ascii_uppercase();
     let precision = row.precision.to_ascii_uppercase();
     let base = if row.ok {
@@ -48,10 +55,10 @@ pub fn nsfw_bench_line(row: &br_contracts::NsfwBenchRow, fastest: bool) -> Strin
     } else {
         trf("{0} {1}: failed", &[&device, &precision])
     };
-    if fastest {
-        trf("{0} (fastest)", &[&base])
-    } else {
-        base
+    match mark {
+        Some(true) => trf("{0} (benchmark pick)", &[&base]),
+        Some(false) => trf("{0} (fastest)", &[&base]),
+        None => base,
     }
 }
 
@@ -204,6 +211,7 @@ mod tests {
             ms,
             diff: None,
             error: None,
+            chosen: false,
         }
     }
 
@@ -225,12 +233,18 @@ mod tests {
     }
 
     #[test]
-    fn nsfw_bench_line_marks_the_fastest_build() {
-        let rows = vec![row("fp32", 30.0, true), row("int8", 12.34, true), row("fp16", 1.0, false)];
+    fn nsfw_bench_line_marks_the_cached_pick_else_the_fastest() {
+        let mut rows = vec![row("fp32", 30.0, true), row("int8", 12.34, true), row("fp16", 1.0, false)];
         assert_eq!(Some(1), fastest_nsfw_row(&rows));
-        assert_eq!("CPU INT8: 12.3 ms (fastest)", nsfw_bench_line(&rows[1], true));
-        assert_eq!("CPU FP16: failed", nsfw_bench_line(&rows[2], false));
-        assert_eq!(None, fastest_nsfw_row(&[]));
+        assert_eq!(Some((1, false)), nsfw_marked_row(&rows));
+        assert_eq!("CPU INT8: 12.3 ms (fastest)", nsfw_bench_line(&rows[1], Some(false)));
+        assert_eq!("CPU FP16: failed", nsfw_bench_line(&rows[2], None));
+        rows[0].chosen = true;
+        assert_eq!(Some((0, true)), nsfw_marked_row(&rows));
+        assert_eq!("CPU FP32: 30.0 ms (benchmark pick)", nsfw_bench_line(&rows[0], Some(true)));
+        assert_eq!(None, nsfw_marked_row(&[]));
+        assert_eq!(Some("Loaded: INT8".to_string()), nsfw_loaded_line(Some("int8")));
+        assert_eq!(None, nsfw_loaded_line(None));
     }
 
     #[test]

@@ -1630,6 +1630,7 @@
  "{0}  ·  {1}  ·  {2}": "{0}  ·  {1}  ·  {2}",
  "{0} % of the screen changed": "{0} % de l'écran modifié",
  "{0} (Recommended)": "{0} (recommandé)",
+ "{0} (benchmark pick)": "{0} (choix du test)",
  "{0} (fastest)": "{0} (le plus rapide)",
  "{0} ({1}): failed. {2}": "{0} ({1}) : échec. {2}",
  "{0} ({1}): image {2} ms, text {3} ms, match {4}": "{0} ({1}) : image {2} ms, texte {3} ms, score {4}",

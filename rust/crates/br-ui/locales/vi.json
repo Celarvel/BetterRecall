@@ -1630,6 +1630,7 @@
  "{0}  ·  {1}  ·  {2}": "{0}  ·  {1}  ·  {2}",
  "{0} % of the screen changed": "{0} % màn hình thay đổi",
  "{0} (Recommended)": "{0} (Khuyến nghị)",
+ "{0} (benchmark pick)": "{0} (lựa chọn của bài đo)",
  "{0} (fastest)": "{0} (nhanh nhất)",
  "{0} ({1}): failed. {2}": "{0} ({1}): lỗi. {2}",
  "{0} ({1}): image {2} ms, text {3} ms, match {4}": "{0} ({1}): ảnh {2} ms, chữ {3} ms, khớp {4}",
