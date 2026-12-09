@@ -92,6 +92,7 @@ pub struct ReplayPipeline {
     pub busy_count: i64,
 }
 
+// SAFETY: ReplayPipeline is owned and ticked exclusively by the single replay-engine thread, and all D3D11 context calls serialize on device gates.
 unsafe impl Send for ReplayPipeline {}
 
 impl ReplayPipeline {
@@ -188,6 +189,7 @@ impl ReplayPipeline {
                 MiscFlags: 0,
             };
             let mut mirror = None;
+            // SAFETY: enc_dev.gate is held, mirror_desc is a valid NV12 staging texture descriptor, and mirror is a valid out-pointer.
             unsafe {
                 enc_dev
                     .device
@@ -197,12 +199,14 @@ impl ReplayPipeline {
             let mirror = mirror.ok_or_else(|| "mirror null".to_string())?;
             let mirror_res: ID3D11Resource = mirror.cast().map_err(|e| e.to_string())?;
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            // SAFETY: enc_dev.gate is held, mirror_res is a CPU read-write STAGING texture on enc_dev, and mapped is a valid out-pointer.
             unsafe {
                 enc_dev
                     .context
                     .Map(&mirror_res, 0, D3D11_MAP_READ_WRITE, 0, Some(&mut mapped))
             }
             .map_err(|e| format!("Map mirror: {e}"))?;
+            // SAFETY: mirror_res is mapped read-write as an NV12 surf_w x surf_h buffer with RowPitch pitch and is unmapped before releasing enc_dev.gate.
             unsafe {
                 CanvasBlit::clear(
                     Nv12Mut {
@@ -234,6 +238,7 @@ impl ReplayPipeline {
                 let mut arr = Vec::with_capacity(4);
                 for _ in 0..4 {
                     let mut tex = None;
+                    // SAFETY: enc_dev.gate is held, pool_desc is a valid NV12 default-usage texture descriptor, and tex is a valid out-pointer.
                     unsafe {
                         enc_dev
                             .device
@@ -292,12 +297,14 @@ impl ReplayPipeline {
                 };
                 let mut st0 = None;
                 let mut st1 = None;
+                // SAFETY: src_dev.gate is held, st_desc is a valid NV12 staging texture descriptor, and st0 is a valid out-pointer.
                 unsafe {
                     src_dev
                         .device
                         .CreateTexture2D(&st_desc, None, Some(&mut st0))
                 }
                 .map_err(|e| format!("CreateTexture2D staging0: {e}"))?;
+                // SAFETY: src_dev.gate is held, st_desc is a valid NV12 staging texture descriptor, and st1 is a valid out-pointer.
                 unsafe {
                     src_dev
                         .device
@@ -346,6 +353,7 @@ impl ReplayPipeline {
         };
 
         let mut freq = 0i64;
+        // SAFETY: freq is a valid writable stack i64 out-pointer.
         unsafe {
             let _ = QueryPerformanceFrequency(&mut freq);
         }
@@ -478,6 +486,7 @@ impl ReplayPipeline {
                     }
                 }
                 if (wrote || mask_changed) && !slot.masks.is_empty() {
+                    // PRIVACY: Black out masked private or excluded window regions on the GPU replay canvas before encoding.
                     for &m in &slot.masks {
                         gpu.fill_black(m);
                     }
@@ -575,6 +584,7 @@ impl ReplayPipeline {
             {
                 let _g = self.enc_dev.gate.lock().unwrap_or_else(|e| e.into_inner());
                 let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                // SAFETY: enc_dev.gate is held, res is self.mirror (CPU read-write STAGING texture), and m is a valid out-pointer.
                 if unsafe {
                     self.enc_dev
                         .context
@@ -597,6 +607,7 @@ impl ReplayPipeline {
         if self.painter.has_patch() && (cursor_moved || any_pending) {
             ensure_mirror_mapped(&mut mirror_mapped, &mut mirror_ptr, &mut mirror_pitch);
             if mirror_mapped {
+                // SAFETY: self.mirror is mapped read-write as an NV12 surface of height surf_h with pitch mirror_pitch and stays mapped until tick ends.
                 unsafe {
                     self.painter.restore(Nv12Mut {
                         ptr: mirror_ptr,
@@ -620,6 +631,7 @@ impl ReplayPipeline {
                 let staging = &slot.stagings[slot.pending as usize];
                 if let Ok(st_res) = staging.cast::<ID3D11Resource>() {
                     let mut sm = D3D11_MAPPED_SUBRESOURCE::default();
+                    // SAFETY: src_dev.gate is held, st_res is a CPU-readable STAGING texture on src_dev, and sm is a valid out-pointer.
                     let map = unsafe {
                         src_dev.context.Map(
                             &st_res,
@@ -636,6 +648,7 @@ impl ReplayPipeline {
                     }
                     if map.is_ok() {
                         if mirror_mapped {
+                            // SAFETY: st_res and self.mirror are distinct mapped NV12 buffers; pending_rect lies within dest and maps inside mirror at slot.dest.
                             unsafe {
                                 CanvasBlit::copy_rect(
                                     Nv12Ref {
@@ -654,6 +667,7 @@ impl ReplayPipeline {
                                 );
                             }
                         }
+                        // SAFETY: src_dev.gate is held and st_res was mapped above in this scope.
                         unsafe {
                             src_dev.context.Unmap(&st_res, 0);
                         }
@@ -699,7 +713,9 @@ impl ReplayPipeline {
             if (slot_written[i] || mask_changed || restored) && !slot.masks.is_empty() {
                 ensure_mirror_mapped(&mut mirror_mapped, &mut mirror_ptr, &mut mirror_pitch);
                 if mirror_mapped {
+                    // PRIVACY: Black out masked private or excluded window regions on the CPU replay canvas before encoding.
                     for &mr in &slot.masks {
+                        // SAFETY: self.mirror is mapped read-write as an NV12 surface of height surf_h and mr is clipped within slot.dest.
                         unsafe {
                             CanvasBlit::fill_black(
                                 Nv12Mut {
@@ -723,6 +739,7 @@ impl ReplayPipeline {
         {
             ensure_mirror_mapped(&mut mirror_mapped, &mut mirror_ptr, &mut mirror_pitch);
             if mirror_mapped {
+                // SAFETY: self.mirror is mapped read-write as an NV12 surface of height surf_h and params.clip equals slot.dest within mirror.
                 unsafe {
                     self.painter.draw(
                         Nv12Mut {
@@ -743,6 +760,7 @@ impl ReplayPipeline {
             ensure_mirror_mapped(&mut mirror_mapped, &mut mirror_ptr, &mut mirror_pitch);
             if mirror_mapped {
                 self.motion_frame += 1;
+                // SAFETY: self.mirror is mapped read-write as an NV12 surface at least layout.width x layout.height in size.
                 unsafe {
                     CanvasBlit::paint_motion(
                         Nv12Mut {
@@ -785,6 +803,7 @@ impl ReplayPipeline {
                         slot.stagings[k].cast::<ID3D11Resource>(),
                         slot.scaler.output.cast::<ID3D11Resource>(),
                     ) {
+                        // SAFETY: src_dev.gate is held and st_res and out_res are matching dest_w x dest_h NV12 textures on src_dev.
                         unsafe {
                             src_dev.context.CopyResource(&st_res, &out_res);
                         }
@@ -814,6 +833,7 @@ impl ReplayPipeline {
             && let Some(ref res) = mirror_res
         {
             let _g = self.enc_dev.gate.lock().unwrap_or_else(|e| e.into_inner());
+            // SAFETY: enc_dev.gate is held and mirror_res was mapped earlier in this tick.
             unsafe {
                 self.enc_dev.context.Unmap(res, 0);
             }
@@ -848,6 +868,7 @@ impl ReplayPipeline {
                 if let (Ok(dst_res), Ok(src_res)) =
                     (tex.cast::<ID3D11Resource>(), self.mirror.cast::<ID3D11Resource>())
                 {
+                    // SAFETY: enc_dev.gate is held and dst_res and src_res are matching surf_w x surf_h NV12 textures on enc_dev.
                     unsafe {
                         self.enc_dev.context.CopyResource(&dst_res, &src_res);
                     }

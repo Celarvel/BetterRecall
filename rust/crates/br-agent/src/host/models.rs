@@ -587,6 +587,7 @@ pub fn resolve_download<'a>(
     resolved.ok_or_else(|| AgentError::InvalidOperation(CommandProcessor::USAGE_MODELS.to_string()))
 }
 
+// LOCK: Claim downloading_flag atomically before checking update flags so model downloads and app updates do not run concurrently.
 pub fn claim_download<'a>(ctx: &DownloadContext<'a>) -> Result<DownloadFlagGuard<'a>, AgentError> {
     if ctx
         .downloading_flag

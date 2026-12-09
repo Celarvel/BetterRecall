@@ -36,6 +36,7 @@ mod tests {
     fn buffer_is_16_byte_aligned_and_zeroed() {
         let b = AlignedBuf::<40>::new();
         assert_eq!(0, b.as_ptr() as usize % 16);
+        // SAFETY: b owns a zero-initialized 40-byte array, so b.as_ptr() is valid for 40 byte reads.
         assert!(unsafe { std::slice::from_raw_parts(b.as_ptr(), 40) }.iter().all(|&x| x == 0));
     }
 }

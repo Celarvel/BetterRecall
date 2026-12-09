@@ -45,6 +45,7 @@ impl MemoryIsolation {
     pub fn apply_early(_install_dir: &Path) {
         step("process-dacl", set_process_dacl);
         step("wer-exclusion", || {
+            // PRIVACY: Exclude BetterRecall executables from Windows Error Reporting so crash dumps with screen memory do not leave the PC.
             for exe in [
                 InstallLayout::AGENT_EXE,
                 InstallLayout::CLI_EXE,
@@ -57,6 +58,7 @@ impl MemoryIsolation {
                     .and_then(|n| n.to_str())
                     .unwrap_or(exe);
                 let w = to_wide_z(name);
+                // SAFETY: w is a NUL-terminated UTF-16 string alive for the call and Win32 does not retain the pointer.
                 if unsafe { WerAddExcludedApplication(PCWSTR(w.as_ptr()), false) }.is_err() {
                     return false;
                 }
@@ -65,6 +67,7 @@ impl MemoryIsolation {
         });
         step("strict-handles", || {
             let flags: u32 = 0x1 | 0x2;
+            // SAFETY: flags is a valid 4-byte PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY value matching the byte size passed.
             unsafe {
                 SetProcessMitigationPolicy(
                     ProcessStrictHandleCheckPolicy,
@@ -76,6 +79,7 @@ impl MemoryIsolation {
         });
         step("image-load", || {
             let flags: u32 = 0x1 | 0x2 | 0x4;
+            // SAFETY: flags is a valid 4-byte PROCESS_MITIGATION_IMAGE_LOAD_POLICY value matching the byte size passed.
             unsafe {
                 SetProcessMitigationPolicy(
                     ProcessImageLoadPolicy,
@@ -97,6 +101,7 @@ impl MemoryIsolation {
         }
         step("dynamic-code", || {
             let flags: u32 = 0x1;
+            // SAFETY: flags is a valid 4-byte PROCESS_MITIGATION_DYNAMIC_CODE_POLICY value matching the byte size passed.
             unsafe {
                 SetProcessMitigationPolicy(
                     ProcessDynamicCodePolicy,
@@ -109,10 +114,12 @@ impl MemoryIsolation {
     }
 
     pub fn reserve_working_set(locked_bytes: i64) -> bool {
+        // SAFETY: GetCurrentProcess returns the constant current-process pseudo-handle with no preconditions.
         let self_proc = unsafe { GetCurrentProcess() };
         let mut min: usize = 0;
         let mut max: usize = 0;
         let mut flags: u32 = 0;
+        // SAFETY: self_proc is the current-process pseudo-handle and min, max, and flags are valid writable stack locations.
         if !unsafe { GetProcessWorkingSetSizeEx(self_proc, &mut min, &mut max, &mut flags) }
             .as_bool()
         {
@@ -122,6 +129,7 @@ impl MemoryIsolation {
         let want_max = (max as i64).max(want_min as i64 + 512 * 1024 * 1024) as usize;
         const MIN_DISABLE: u32 = 0x2;
         const MAX_DISABLE: u32 = 0x8;
+        // SAFETY: self_proc is the current-process pseudo-handle and sizes and flags are valid plain values.
         let ok = unsafe {
             SetProcessWorkingSetSizeEx(
                 self_proc,
@@ -131,6 +139,7 @@ impl MemoryIsolation {
             )
         };
         if ok.is_err() {
+            // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
             let err = unsafe { GetLastError().0 };
             AgentLog::warn(&format!("SetProcessWorkingSetSizeEx failed ({err})"));
             false
@@ -140,10 +149,12 @@ impl MemoryIsolation {
     }
 
     pub fn set_working_set_floor(locked_bytes: i64) -> bool {
+        // SAFETY: GetCurrentProcess returns the constant current-process pseudo-handle with no preconditions.
         let self_proc = unsafe { GetCurrentProcess() };
         let mut min: usize = 0;
         let mut max: usize = 0;
         let mut flags: u32 = 0;
+        // SAFETY: self_proc is the current-process pseudo-handle and min, max, and flags are valid writable stack locations.
         if !unsafe { GetProcessWorkingSetSizeEx(self_proc, &mut min, &mut max, &mut flags) }
             .as_bool()
         {
@@ -152,6 +163,7 @@ impl MemoryIsolation {
         let (want_min, want_max) = Self::floor_sizes(locked_bytes);
         const MIN_DISABLE: u32 = 0x2;
         const MAX_DISABLE: u32 = 0x8;
+        // SAFETY: self_proc is the current-process pseudo-handle and sizes and flags are valid plain values.
         let ok = unsafe {
             SetProcessWorkingSetSizeEx(
                 self_proc,
@@ -161,6 +173,7 @@ impl MemoryIsolation {
             )
         };
         if ok.is_err() {
+            // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
             let err = unsafe { GetLastError().0 };
             AgentLog::warn(&format!("SetProcessWorkingSetSizeEx failed ({err})"));
             false
@@ -176,6 +189,7 @@ impl MemoryIsolation {
     }
 }
 
+// PRIVACY: Restrict the agent process DACL to SYSTEM and the current user so other processes cannot read keys or frames from RAM.
 fn set_process_dacl() -> bool {
     let Ok(sid) = PipeNames::user_sid() else {
         return false;
@@ -183,6 +197,7 @@ fn set_process_dacl() -> bool {
     let sddl = format!("D:P(A;;GA;;;SY)(A;;0x121401;;;{sid})(A;;RC;;;OW)");
     let sddl_w = to_wide_z(&sddl);
     let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: sddl_w is NUL-terminated UTF-16 alive for the call and sd is a valid out-pointer freed below via LocalFree.
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             PCWSTR(sddl_w.as_ptr()),
@@ -195,9 +210,11 @@ fn set_process_dacl() -> bool {
     {
         return false;
     }
+    // SAFETY: GetCurrentProcess returns the current-process pseudo-handle and sd is a valid security descriptor from the call above.
     let ok = unsafe {
         SetKernelObjectSecurity(GetCurrentProcess(), DACL_SECURITY_INFORMATION, sd).is_ok()
     };
+    // SAFETY: sd was allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW and is freed once here.
     unsafe {
         let _ = LocalFree(Some(HLOCAL(sd.0)));
     }
@@ -212,6 +229,7 @@ fn step(name: &str, action: impl FnOnce() -> bool) {
             .push(name.to_string());
         AgentLog::info(&format!("isolation {name} applied"));
     } else {
+        // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
         let err = unsafe { GetLastError().0 };
         SKIPPED
             .lock()

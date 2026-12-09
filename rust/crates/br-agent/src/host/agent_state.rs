@@ -92,10 +92,12 @@ impl ReadGate {
         }
     }
 
+    // PRIVACY: Expiry checks use mono_ms so setting the wall clock back cannot extend an unlock.
     fn ui_live(&self, st: &GateState) -> bool {
         st.ui_open && !st.user_locked && (st.ui_holds > 0 || (self.mono_ms)() < st.ui_until_mono)
     }
 
+    // PRIVACY: Explicit user_locked (lock hotkey or panic) fails closed even when require_unlock is false.
     pub fn is_ui_open(&self, require_unlock: bool) -> bool {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.user_locked {
@@ -169,6 +171,7 @@ impl ReadGate {
         false
     }
 
+    // PRIVACY: Pipe read gate also fails closed on user_locked and enforces expiry via mono_ms.
     pub fn is_open(&self, require_unlock: bool) -> bool {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.user_locked {
@@ -253,6 +256,7 @@ impl Drop for PauseHold<'_> {
 pub struct PauseController {
     now: WallClock,
     mono_ms: MonoClock,
+    // LOCK: Never hold state, changed_listeners, or expired_listeners across listener callbacks.
     state: Mutex<PauseState>,
     changed_listeners: Mutex<Vec<ChangedCallback>>,
     expired_listeners: Mutex<Vec<ExpiredCallback>>,
@@ -265,6 +269,7 @@ impl Default for PauseController {
 }
 
 impl PauseController {
+    // PRIVACY: Higher-priority privacy and key-lock reasons always surface above user or power pauses.
     const PRIORITY: &'static [&'static str] = &[
         "consent",
         "keylocked",
@@ -438,6 +443,7 @@ impl PauseController {
         any
     }
 
+    // LOCK: Clone and release changed_listeners before invoking callbacks so listeners can re-enter PauseController.
     fn raise_changed(&self) {
         let listeners = self
             .changed_listeners
@@ -449,6 +455,7 @@ impl PauseController {
         }
     }
 
+    // LOCK: Drain expired under state, drop state, then clone and drop expired_listeners before invoking callbacks.
     fn raise_expired(&self) {
         let list: Vec<String> = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());

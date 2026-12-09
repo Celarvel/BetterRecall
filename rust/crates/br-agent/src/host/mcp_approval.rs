@@ -42,6 +42,7 @@ const MAX_HASH_BYTES: u64 = 512 * 1024 * 1024;
 
 fn snapshot() -> HashMap<u32, (u32, String)> {
     let mut map = HashMap::new();
+    // SAFETY: CreateToolhelp32Snapshot takes only flags and PID 0; the returned snapshot handle is closed below.
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return map;
     };
@@ -49,6 +50,7 @@ fn snapshot() -> HashMap<u32, (u32, String)> {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
+    // SAFETY: snap is an owned toolhelp snapshot and entry has dwSize initialized to size_of::<PROCESSENTRY32W>().
     if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
         loop {
             let len = entry
@@ -58,11 +60,13 @@ fn snapshot() -> HashMap<u32, (u32, String)> {
                 .unwrap_or(entry.szExeFile.len());
             let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
             map.insert(entry.th32ProcessID, (entry.th32ParentProcessID, exe));
+            // SAFETY: snap is an owned toolhelp snapshot and entry is a valid writable PROCESSENTRY32W.
             if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
                 break;
             }
         }
     }
+    // SAFETY: snap was returned by CreateToolhelp32Snapshot and is closed once here.
     unsafe {
         let _ = CloseHandle(snap);
     }
@@ -85,6 +89,7 @@ impl ProcFact {
     }
 }
 
+// PRIVACY: Verify parent creation time is not newer than child creation time so PID reuse cannot spoof an approved MCP client.
 pub fn verified_parent_of(
     child: u32,
     child_created: u64,
@@ -231,6 +236,7 @@ fn describe(path: &Path, command_line: Option<&str>) -> McpClientInfo {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // PRIVACY: Scope script-host approvals to one specific script and never grant persistent approval keys to relay copies.
     if is_script_host(&file) {
         let script = command_line
             .map(split_command_line)
@@ -297,13 +303,16 @@ pub fn split_command_line(line: &str) -> Vec<String> {
     use windows::Win32::UI::Shell::CommandLineToArgvW;
     let w = wide(line);
     let mut n = 0i32;
+    // SAFETY: w is NUL-terminated UTF-16 alive for the call and n is a valid out-pointer; argv is freed via LocalFree below.
     let argv = unsafe { CommandLineToArgvW(PCWSTR(w.as_ptr()), &mut n) };
     if argv.is_null() {
         return Vec::new();
     }
+    // SAFETY: argv is a non-null array of n PWSTR entries allocated by CommandLineToArgvW and alive until LocalFree below.
     let args = (0..n.max(0) as usize)
         .map(|i| unsafe { (*argv.add(i)).to_string().unwrap_or_default() })
         .collect();
+    // SAFETY: argv was allocated by CommandLineToArgvW via LocalAlloc and is freed once here.
     unsafe {
         let _ = LocalFree(Some(HLOCAL(argv as *mut c_void)));
     }
@@ -437,6 +446,7 @@ fn process_command_line(pid: u32) -> Option<String> {
     type NtQueryInformationProcess =
         unsafe extern "system" fn(HANDLE, u32, *mut c_void, u32, *mut u32) -> i32;
     const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+    // SAFETY: NtQueryInformationProcess matches the ntdll ABI; buf is 8-byte-aligned with len bytes, UNICODE_STRING points into buf on NTSTATUS >= 0, and h is closed before return.
     unsafe {
         let ntdll = GetModuleHandleW(windows::core::w!("ntdll.dll")).ok()?;
         let proc = GetProcAddress(ntdll, windows::core::s!("NtQueryInformationProcess"))?;
@@ -542,6 +552,7 @@ unsafe extern "system" fn prompt_callback(
     _lparam: LPARAM,
     data: isize,
 ) -> HRESULT {
+    // SAFETY: Win32 passes a live task dialog HWND and lpCallbackData pointing to abandoned_ref on ask_task_dialog's stack frame, which stays alive until TaskDialogIndirect returns.
     unsafe {
         if msg == TDN_CREATED {
             let _ = SetWindowPos(
@@ -681,6 +692,7 @@ fn ask_fluent(
             return FluentOutcome::Unavailable;
         }
     };
+    // SAFETY: AllowSetForegroundWindow takes only a PID value with no pointer preconditions.
     unsafe {
         let _ = AllowSetForegroundWindow(child.id());
     }
@@ -725,6 +737,7 @@ fn ask_fluent(
                 );
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                // PRIVACY: Fail closed to Deny when the caller disconnects or the 60-second prompt timeout expires.
                 if abandoned() || started.elapsed() >= limit {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -780,6 +793,7 @@ type TaskDialogIndirectFn = unsafe extern "system" fn(
 ) -> HRESULT;
 
 fn task_dialog_indirect() -> Option<TaskDialogIndirectFn> {
+    // SAFETY: comctl32.dll stays loaded for the process lifetime and TaskDialogIndirect matches TaskDialogIndirectFn's stdcall ABI.
     unsafe {
         let module = LoadLibraryW(windows::core::w!("comctl32.dll")).ok()?;
         let proc = GetProcAddress(module, windows::core::s!("TaskDialogIndirect"))?;
@@ -791,6 +805,7 @@ fn task_dialog_indirect() -> Option<TaskDialogIndirectFn> {
 }
 
 pub struct McpPrompter {
+    // LOCK: Serialize approval dialogs so concurrent MCP calls cannot overlap prompts or steal focus.
     one_at_a_time: Mutex<()>,
 }
 
@@ -850,6 +865,7 @@ impl McpPrompter {
         let title = wide("BetterRecall");
         let body_w = wide(&prompt_content(&main, &body));
         let footer = wide(PROMPT_FOOTER);
+        // SAFETY: Passing integer resource ID 1 via without_provenance matches Win32 MAKEINTRESOURCEW(1) for the current module handle.
         let app_icon = unsafe {
             LoadIconW(
                 GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0)),
@@ -880,6 +896,7 @@ impl McpPrompter {
         }
         let mut pressed = 0i32;
         let hr = match task_dialog_indirect() {
+            // SAFETY: cfg, all referenced wide strings, buttons, and abandoned_ref live on this stack frame until synchronous TaskDialogIndirect returns; pressed is a valid out-pointer.
             Some(f) => unsafe {
                 f(
                     &cfg,
@@ -890,6 +907,7 @@ impl McpPrompter {
             },
             None => HRESULT(-1),
         };
+        // PRIVACY: Fail closed to Deny if TaskDialogIndirect fails or returns an unrecognized button ID.
         if hr.is_err() {
             AgentLog::warn(&format!("MCP approval prompt failed: {hr:?}"));
             return McpApprovalAnswer::Deny;

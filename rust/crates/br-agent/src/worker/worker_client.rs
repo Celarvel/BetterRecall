@@ -70,6 +70,7 @@ fn image_embed_result(reply: WorkerReply) -> ImageEmbedResult {
     }
 }
 
+// LOCK: Gate keeps OCR screen reads ahead of Whisper transcription by blocking transcribe while reads > 0.
 pub struct ScreenReadsFirst {
     reads: Mutex<usize>,
     cv: Condvar,
@@ -393,6 +394,7 @@ impl WorkerClient {
             ..Default::default()
         };
         let res = self.call(req, &bytes, ct, WorkerLane::Normal);
+        // PRIVACY: Zeroize raw PCM audio bytes immediately after the transcription request finishes.
         bytes.zeroize();
         let reply = res?;
         reply

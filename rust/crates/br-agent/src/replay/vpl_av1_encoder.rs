@@ -70,7 +70,9 @@ struct VplShared {
     latency: LatencyStats,
 }
 
+// SAFETY: VplShared is shared only between the submitter (serialized by submit_gate) and sync_loop, which joins before dispose closes session and loader.
 unsafe impl Send for VplShared {}
+// SAFETY: Mutable oneVPL handles and queues are guarded by mutexes or atomics and oneVPL allows SyncOperation concurrently with EncodeFrameAsync.
 unsafe impl Sync for VplShared {}
 
 pub struct VplAv1Encoder {
@@ -86,11 +88,14 @@ impl VplAv1Encoder {
         let Ok(api) = Vpl::api() else {
             return false;
         };
+        // SAFETY: api holds valid function pointers loaded from libvpl.dll.
         let loader = unsafe { open_loader(api) };
         if loader.is_null() {
             return false;
         }
+        // SAFETY: loader is a non-null MFXLoader returned by open_loader and alive until mfx_unload below.
         let (idx, _) = unsafe { Vpl::find_implementation(api, loader, luid) };
+        // SAFETY: loader is owned by this function and unloaded once here.
         unsafe {
             (api.mfx_unload)(loader);
         }
@@ -189,6 +194,7 @@ impl VideoEncoder for VplAv1Encoder {
         };
 
         let mut surf: *mut u8 = std::ptr::null_mut();
+        // SAFETY: submit_gate is held so session stays open; surf is a valid out-pointer released via FI_RELEASE below.
         let st = unsafe { (self.shared.api.mfx_memory_get_surface_for_encode)(session, &mut surf) };
         if st < 0 || surf.is_null() {
             self.shared
@@ -214,6 +220,7 @@ impl VideoEncoder for VplAv1Encoder {
             }
             slot.ctrl.fill(0);
             if force_key {
+                // SAFETY: slot.ctrl has length Vpl::CTRL_SIZE, which covers Vpl::CTRL_FRAME_TYPE (2 bytes).
                 unsafe {
                     Vpl::w16(
                         slot.ctrl.as_mut_ptr(),
@@ -223,6 +230,7 @@ impl VideoEncoder for VplAv1Encoder {
                 }
                 self.shared.forced_keyframes.fetch_add(1, Ordering::Relaxed);
             }
+            // SAFETY: slot.bs has length Vpl::BS_SIZE, which covers BS_DATA_LENGTH and BS_DATA_OFFSET (4 bytes each).
             unsafe {
                 Vpl::w32(slot.bs.as_mut_ptr(), Vpl::BS_DATA_LENGTH, 0);
                 Vpl::w32(slot.bs.as_mut_ptr(), Vpl::BS_DATA_OFFSET, 0);
@@ -238,6 +246,7 @@ impl VideoEncoder for VplAv1Encoder {
             } else {
                 std::ptr::null_mut()
             };
+            // SAFETY: session is open under submit_gate, surf is a valid encoder surface, and slot.ctrl/slot.bs/slot.data remain pinned on heap until sync_loop finishes.
             let st = unsafe {
                 (self.shared.api.mfx_video_encode_encode_frame_async)(
                     session,
@@ -288,6 +297,7 @@ impl VideoEncoder for VplAv1Encoder {
             true
         })();
 
+        // SAFETY: surf was returned by mfx_memory_get_surface_for_encode and is released once here.
         unsafe {
             let _ = Vpl::surface_call(surf, Vpl::FI_RELEASE);
         }
@@ -330,6 +340,7 @@ impl VideoEncoder for VplAv1Encoder {
                         break;
                     };
                     let mut sync: *mut c_void = std::ptr::null_mut();
+                    // SAFETY: session is open under submit_gate, null surface drains buffered frames, and slot.bs stays alive on heap until sync_loop completes.
                     let st = unsafe {
                         (self.shared.api.mfx_video_encode_encode_frame_async)(
                             session,
@@ -384,11 +395,13 @@ impl VideoEncoder for VplAv1Encoder {
             ptr
         };
         if !session.is_null() {
+            // SAFETY: sync_thread has joined and disposed swap ensures session encoder is closed at most once.
             unsafe {
                 let _ = (self.shared.api.mfx_video_encode_close)(session);
             }
         }
         {
+            // LOCK: Hold dev.gate while clearing cached D3D11 surface textures before closing the oneVPL session.
             let _dg = self.shared.dev.gate.lock().unwrap_or_else(|e| e.into_inner());
             self.shared
                 .surface_textures
@@ -397,6 +410,7 @@ impl VideoEncoder for VplAv1Encoder {
                 .clear();
         }
         if !session.is_null() {
+            // SAFETY: Encode is closed and cached surface textures are released; session is closed once here.
             unsafe {
                 let _ = (self.shared.api.mfx_close)(session);
             }
@@ -408,6 +422,7 @@ impl VideoEncoder for VplAv1Encoder {
             ptr
         };
         if !loader.is_null() {
+            // SAFETY: Session is closed and loader is unloaded once here.
             unsafe {
                 (self.shared.api.mfx_unload)(loader);
             }
@@ -419,6 +434,7 @@ impl VideoEncoder for VplAv1Encoder {
             .unwrap_or_else(|e| e.into_inner())
             .drain(..)
         {
+            // PRIVACY: Zeroize encoded bitstream slot buffers when disposing the encoder.
             s.data.zeroize();
         }
         AgentLog::debug(&format!(
@@ -435,6 +451,7 @@ impl Drop for VplAv1Encoder {
 }
 
 unsafe fn open_loader(api: &VplApi) -> *mut c_void {
+    // SAFETY: Caller guarantees api holds valid libvpl function pointers; null loader is checked before creating configs.
     unsafe {
         let loader = (api.mfx_load)();
         if loader.is_null() {
@@ -483,11 +500,13 @@ fn try_create(
         fps,
         kbps,
     } = params;
+    // SAFETY: api holds valid libvpl function pointers from Vpl::api().
     let loader = unsafe { open_loader(api) };
     if loader.is_null() {
         return Err(("MFXLoad failed".to_string(), false));
     }
     let mut session: *mut c_void = std::ptr::null_mut();
+    // SAFETY: cleanup is called at most once on error paths with owned loader and optional open session.
     let cleanup = |sess: *mut c_void| unsafe {
         if !sess.is_null() {
             let _ = (api.mfx_close)(sess);
@@ -495,16 +514,19 @@ fn try_create(
         (api.mfx_unload)(loader);
     };
 
+    // SAFETY: loader is a valid non-null MFXLoader returned by open_loader.
     let (idx, count) = unsafe { Vpl::find_implementation(api, loader, dev.luid) };
     if idx < 0 {
         cleanup(session);
         return Err((format!("no oneVPL AV1 implementation ({count} found)"), false));
     }
+    // SAFETY: loader is valid, idx is a non-negative implementation index, and session is a valid out-pointer.
     let st = unsafe { (api.mfx_create_session)(loader, idx as u32, &mut session) };
     if st < 0 {
         cleanup(session);
         return Err((format!("MFXCreateSession {st}"), false));
     }
+    // SAFETY: session is an open oneVPL session and dev.device is kept alive in VplShared until session closes.
     let st = unsafe {
         (api.mfx_video_core_set_handle)(session, Vpl::HANDLE_D3D11_DEVICE, dev.device.as_raw())
     };
@@ -516,6 +538,7 @@ fn try_create(
     let sw = align(w, 16);
     let sh = align(h, 16);
     let mut par = AlignedBuf::<{ Vpl::PAR_SIZE }>::new();
+    // SAFETY: par is a 16-byte-aligned zeroed buffer of Vpl::PAR_SIZE bytes covering all mfxVideoParam field offsets written below.
     unsafe {
         let p = par.as_mut_ptr();
         Vpl::w16(p, Vpl::P_ASYNC_DEPTH, 1);
@@ -550,11 +573,13 @@ fn try_create(
     }
 
     let mut q = par;
+    // SAFETY: session is open and par and q are valid 16-byte-aligned mfxVideoParam buffers of Vpl::PAR_SIZE bytes.
     let st = unsafe { (api.mfx_video_encode_query)(session, par.as_mut_ptr(), q.as_mut_ptr()) };
     if st < 0 {
         cleanup(session);
         return Err((format!("AV1 Query {st} at {w}x{h} (lowPower {low_power})"), false));
     }
+    // SAFETY: session is open and par is a valid 16-byte-aligned mfxVideoParam buffer of Vpl::PAR_SIZE bytes.
     let st = unsafe { (api.mfx_video_encode_init)(session, par.as_mut_ptr()) };
     if st < 0 {
         cleanup(session);
@@ -562,28 +587,35 @@ fn try_create(
     }
 
     q.fill(0);
+    // SAFETY: session has an initialized encoder and q is a valid writable mfxVideoParam buffer of Vpl::PAR_SIZE bytes.
     let st = unsafe { (api.mfx_video_encode_get_video_param)(session, q.as_mut_ptr()) };
     if st < 0 {
+        // SAFETY: Encoder was initialized above and is closed once before cleanup().
         unsafe {
             let _ = (api.mfx_video_encode_close)(session);
         }
         cleanup(session);
         return Err((format!("GetVideoParam {st}"), false));
     }
+    // SAFETY: q is an initialized mfxVideoParam buffer of Vpl::PAR_SIZE bytes covering P_CODEC_ID.
     let got_codec = unsafe { Vpl::r32(q.as_ptr(), Vpl::P_CODEC_ID) };
+    // SAFETY: q is an initialized mfxVideoParam buffer of Vpl::PAR_SIZE bytes covering P_CROP_W.
     let got_crop_w = unsafe { Vpl::r16(q.as_ptr(), Vpl::P_CROP_W) } as i32;
     if got_codec != Vpl::CODEC_AV1 || got_crop_w != w {
+        // SAFETY: Encoder was initialized above and is closed once before cleanup().
         unsafe {
             let _ = (api.mfx_video_encode_close)(session);
         }
         cleanup(session);
         return Err(("mfxVideoParam layout mismatch".to_string(), false));
     }
+    // SAFETY: q is an initialized mfxVideoParam buffer of Vpl::PAR_SIZE bytes covering P_BUFFER_SIZE_KB and P_BRC_MULTIPLIER.
     let buf_kb = unsafe { Vpl::r16(q.as_ptr(), Vpl::P_BUFFER_SIZE_KB) as usize }
         * unsafe { Vpl::r16(q.as_ptr(), Vpl::P_BRC_MULTIPLIER) as usize }.max(1);
     let max_length = (buf_kb * 1000).max((w as usize) * (h as usize));
 
     if video_memory && let Err(why) = probe_video_surface(api, session, sw, sh) {
+        // SAFETY: Encoder was initialized above and is closed once before cleanup().
         unsafe {
             let _ = (api.mfx_video_encode_close)(session);
         }
@@ -601,6 +633,7 @@ fn try_create(
         let mut bs = vec![0u8; Vpl::BS_SIZE].into_boxed_slice();
         let ctrl = vec![0u8; Vpl::CTRL_SIZE].into_boxed_slice();
         let mut data = vec![0u8; max_length].into_boxed_slice();
+        // SAFETY: bs has Vpl::BS_SIZE bytes covering BS_DATA and BS_MAX_LENGTH; data is heap-boxed in VplSlot so its address stays stable across moves.
         unsafe {
             std::ptr::write_unaligned(
                 bs.as_mut_ptr().add(Vpl::BS_DATA).cast::<*mut u8>(),
@@ -671,15 +704,18 @@ fn probe_video_surface(
     sh: i32,
 ) -> Result<(), String> {
     let mut surf: *mut u8 = std::ptr::null_mut();
+    // SAFETY: session is an open oneVPL encoder session and surf is a valid out-pointer released via FI_RELEASE below.
     let st = unsafe { (api.mfx_memory_get_surface_for_encode)(session, &mut surf) };
     if st < 0 || surf.is_null() {
         return Err(format!("GetSurfaceForEncode {st}"));
     }
     let res = (|| -> Result<(), String> {
         let raw = get_texture_ptr(surf)?;
+        // SAFETY: get_texture_ptr verified RESOURCE_DX11_TEXTURE and non-null raw, borrowed only while surf is alive.
         let tex = unsafe { ID3D11Texture2D::from_raw_borrowed(&raw) }
             .ok_or_else(|| "null texture".to_string())?;
         let mut d = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: tex is a valid borrowed ID3D11Texture2D and d is a valid writable descriptor out-pointer.
         unsafe { tex.GetDesc(&mut d) };
         if d.ArraySize != 1
             || (d.Width as i32) < sw
@@ -693,6 +729,7 @@ fn probe_video_surface(
         }
         Ok(())
     })();
+    // SAFETY: surf was returned by mfx_memory_get_surface_for_encode and is released once here.
     unsafe {
         let _ = Vpl::surface_call(surf, Vpl::FI_RELEASE);
     }
@@ -702,6 +739,7 @@ fn probe_video_surface(
 fn get_texture_ptr(surf: *mut u8) -> Result<*mut c_void, String> {
     let mut res: *mut c_void = std::ptr::null_mut();
     let mut ty = 0i32;
+    // SAFETY: surf is a valid live mfxFrameSurface1 pointer and res/ty are valid writable out-pointers.
     let st = unsafe { Vpl::surface_get_native_handle(surf, &mut res, &mut ty) };
     if st < 0 || res.is_null() || ty != Vpl::RESOURCE_DX11_TEXTURE {
         return Err(format!("GetNativeHandle {st} type {ty}"));
@@ -722,6 +760,7 @@ fn fill_surface(shared: &VplShared, surf: *mut u8, src: &ID3D11Texture2D) -> boo
             if let Some(t) = map.get(&(raw as usize)) {
                 t.clone()
             } else {
+                // SAFETY: get_texture_ptr verified RESOURCE_DX11_TEXTURE and non-null raw; cloned immediately into an owned COM ref.
                 let Some(borrowed) = (unsafe { ID3D11Texture2D::from_raw_borrowed(&raw) }) else {
                     return false;
                 };
@@ -745,6 +784,7 @@ fn fill_surface(shared: &VplShared, surf: *mut u8, src: &ID3D11Texture2D) -> boo
             back: 1,
         };
         let _g = shared.dev.gate.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: dev.gate is held; dst_res and src_res are NV12 textures on shared.dev covering surface_width x surface_height.
         unsafe {
             shared
                 .dev
@@ -754,12 +794,16 @@ fn fill_surface(shared: &VplShared, surf: *mut u8, src: &ID3D11Texture2D) -> boo
         return true;
     }
 
+    // SAFETY: surf is a valid live mfxFrameSurface1 mapped for writing and unmapped below before returning.
     if unsafe { Vpl::surface_call_map(surf, Vpl::MAP_WRITE) } < 0 {
         return false;
     }
     let ok = (|| -> bool {
+        // SAFETY: surf is mapped for writing, so its mfxFrameData Y pointer field at Vpl::S_Y is valid.
         let y = unsafe { *surf.add(Vpl::S_Y).cast::<*mut u8>() };
+        // SAFETY: surf is mapped for writing, so its mfxFrameData UV pointer field at Vpl::S_UV is valid.
         let uv = unsafe { *surf.add(Vpl::S_UV).cast::<*mut u8>() };
+        // SAFETY: surf is mapped for writing, so its mfxFrameData PitchLow and PitchHigh fields are valid.
         let pitch = (unsafe { Vpl::r16(surf, Vpl::S_PITCH_LOW) } as usize)
             | ((unsafe { Vpl::r16(surf, Vpl::S_PITCH_HIGH) } as usize) << 16);
         let Ok(src_res) = src.cast::<ID3D11Resource>() else {
@@ -767,6 +811,7 @@ fn fill_surface(shared: &VplShared, surf: *mut u8, src: &ID3D11Texture2D) -> boo
         };
         let _g = shared.dev.gate.lock().unwrap_or_else(|e| e.into_inner());
         let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: dev.gate is held, src_res is a CPU-readable staging mirror texture on shared.dev, and m is a valid out-pointer.
         if unsafe { shared.dev.context.Map(&src_res, 0, D3D11_MAP_READ, 0, Some(&mut m)) }.is_err()
         {
             return false;
@@ -775,6 +820,7 @@ fn fill_surface(shared: &VplShared, surf: *mut u8, src: &ID3D11Texture2D) -> boo
         let sp = m.RowPitch as usize;
         let sw = shared.surface_width as usize;
         let sh = shared.surface_height as usize;
+        // SAFETY: src_res and surf are distinct mapped NV12 buffers of at least sw x sh bytes with row pitches sp and pitch; src_res is unmapped before releasing dev.gate.
         unsafe {
             for r in 0..sh {
                 std::ptr::copy_nonoverlapping(s.add(r * sp), y.add(r * pitch), sw);
@@ -787,6 +833,7 @@ fn fill_surface(shared: &VplShared, surf: *mut u8, src: &ID3D11Texture2D) -> boo
         }
         true
     })();
+    // SAFETY: surf was mapped for writing above in this function and is unmapped once here.
     unsafe {
         let _ = Vpl::surface_call(surf, Vpl::FI_UNMAP);
     }
@@ -794,6 +841,7 @@ fn fill_surface(shared: &VplShared, surf: *mut u8, src: &ID3D11Texture2D) -> boo
 }
 
 fn sync_loop(shared: Arc<VplShared>) {
+    // SAFETY: GetCurrentThread returns the current-thread pseudo-handle and THREAD_PRIORITY_ABOVE_NORMAL is a valid priority constant.
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     }
@@ -822,6 +870,7 @@ fn sync_loop(shared: Arc<VplShared>) {
         }
         let mut st;
         loop {
+            // SAFETY: session stays open until dispose() joins sync_thread, and slot.sync is a valid sync point from EncodeFrameAsync.
             st = unsafe {
                 (shared.api.mfx_video_core_sync_operation)(session, slot.sync as *mut c_void, 1000)
             };
@@ -836,11 +885,14 @@ fn sync_loop(shared: Arc<VplShared>) {
             .unwrap_or_else(|e| e.into_inner())
             .pop_front()
             .unwrap_or((0, now));
+        // SAFETY: slot.bs has Vpl::BS_SIZE bytes and SyncOperation has completed writing DataOffset.
         let off = unsafe { Vpl::r32(slot.bs.as_ptr(), Vpl::BS_DATA_OFFSET) } as usize;
+        // SAFETY: slot.bs has Vpl::BS_SIZE bytes and SyncOperation has completed writing DataLength.
         let len = unsafe { Vpl::r32(slot.bs.as_ptr(), Vpl::BS_DATA_LENGTH) } as usize;
         if st >= 0 {
             if len > 0 && off + len <= slot.data.len() {
                 let data = &slot.data[off..off + len];
+                // SAFETY: slot.bs has Vpl::BS_SIZE bytes covering BS_FRAME_TYPE.
                 let ft = unsafe { Vpl::r16(slot.bs.as_ptr(), Vpl::BS_FRAME_TYPE) };
                 let mut key = (ft & (Vpl::FRAME_TYPE_I | Vpl::FRAME_TYPE_IDR)) != 0
                     && CodecBits::detect_key(VideoCodec::Av1, data);
@@ -863,7 +915,9 @@ fn sync_loop(shared: Arc<VplShared>) {
             AgentLog::warn(&format!("AV1 encode task failed: {st}"));
         }
         let wipe_len = slot.data.len().min(off.saturating_add(len));
+        // PRIVACY: Zeroize encoded packet bytes before returning the slot buffer to the free pool.
         slot.data[..wipe_len].zeroize();
+        // SAFETY: slot.bs has Vpl::BS_SIZE bytes covering BS_DATA_LENGTH and BS_DATA_OFFSET.
         unsafe {
             Vpl::w32(slot.bs.as_mut_ptr(), Vpl::BS_DATA_LENGTH, 0);
             Vpl::w32(slot.bs.as_mut_ptr(), Vpl::BS_DATA_OFFSET, 0);

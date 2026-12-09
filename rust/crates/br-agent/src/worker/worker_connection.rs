@@ -192,6 +192,7 @@ struct WriteJob {
 
 impl Drop for WriteJob {
     fn drop(&mut self) {
+        // PRIVACY: Zeroize queued image or audio payload bytes as soon as the write job is dropped or drained.
         self.payload.zeroize();
     }
 }
@@ -376,6 +377,7 @@ impl WriteGate {
                 return res;
             }
             if ct.is_cancelled() {
+                // LOCK: Drop waiter.outcome before locking WriteGate::state; exit() and close() lock state before outcome.
                 drop(g);
                 let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let q = &mut s.lanes[lane.index()];
@@ -433,6 +435,7 @@ struct ConnInner {
     stream: Arc<dyn WorkerStream>,
     write_gate: WriteGate,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    // LOCK: Lock order when acquiring both maps is abandoned before pending; never hold either across pipe I/O or closed_cb.
     pending: Mutex<HashMap<i64, Arc<PendingSlot>>>,
     started: Mutex<HashMap<i64, StartedOp>>,
     abandoned: Mutex<HashMap<i64, StartedOp>>,
@@ -925,6 +928,7 @@ fn write_loop(inner: Arc<ConnInner>) {
             }
         };
 
+        // LOCK: writer_queue is dropped before blocking on stream write_all; release write_gate immediately once the frame is sent.
         let write_res = write_binary_frame(inner.stream.as_ref(), &job.header, &job.payload);
         inner.write_gate.exit();
         match write_res {

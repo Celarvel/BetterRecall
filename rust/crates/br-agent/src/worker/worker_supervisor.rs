@@ -169,12 +169,15 @@ impl WorkerLauncher for ProcessWorkerLauncher {
         let pid = child.id();
         let raw_handle = HANDLE(child.as_raw_handle());
 
+        // SAFETY: child stays alive through this call, so raw_handle is valid and WORKER_JOB outlives the assignment.
         if let Some(ref job) = *WORKER_JOB
+            // SAFETY: raw_handle is the live process handle of child and WORKER_JOB stays open for the process lifetime.
             && !unsafe { job.assign(raw_handle) }
         {
             AgentLog::warn("worker not in the job object: it could outlive the agent");
         }
         if (self.eco_qos)() {
+            // SAFETY: raw_handle is a valid live process handle owned by child for the duration of the call.
             unsafe {
                 Governance::apply_eco_qos(raw_handle, false);
             }
@@ -509,6 +512,7 @@ impl WorkerSupervisor {
         self.inner.next_attempt_ticks.store(0, Ordering::Release);
     }
 
+    // LOCK: Release start_gate before waiting on SharedStart so concurrent callers can join in_flight without holding start_gate across pipe I/O.
     pub fn ensure(self: &Arc<Self>, ct: &CancelToken) -> Result<Arc<WorkerConnection>, WorkerError> {
         let shared = {
             let mut st = self
@@ -692,6 +696,7 @@ impl WorkerSupervisor {
             return Err(WorkerError::Transport("Worker start timed out.".to_string()));
         }
 
+        // PRIVACY: Reject any worker pipe client whose PID does not match the spawned worker process.
         if self.inner.opts.verify_client_pid && client_pid(&server) != pid {
             cleanup(&server, pid, &self.inner.launcher);
             return Err(WorkerError::Transport(
@@ -770,6 +775,7 @@ impl WorkerSupervisor {
         Ok(conn)
     }
 
+    // LOCK: Clone and drop hello_listeners before invoking callbacks so listeners cannot deadlock on supervisor locks.
     fn raise_hello(&self, hello: &WorkerHello) {
         let listeners: Vec<HelloCallback> = self
             .inner
@@ -947,6 +953,7 @@ impl WorkerSupervisor {
         }
         let grace = now_ms < self.inner.grace_until_ms.load(Ordering::Acquire);
 
+        // LOCK: Lock order is start_gate before restart_for; drop start_gate before spawning recycle or shutdown threads.
         let c = {
             let st = self
                 .inner
@@ -1059,6 +1066,7 @@ impl WorkerSupervisor {
         c.dispose();
     }
 
+    // LOCK: Increment holds before waiting for any in-flight start so ensure() refuses new starts while the hold is active.
     pub fn hold_stopped(&self) -> WorkerHold<'_> {
         self.inner.holds.fetch_add(1, Ordering::AcqRel);
         let hold = WorkerHold { inner: &self.inner };
@@ -1109,6 +1117,7 @@ impl WorkerSupervisor {
         }
     }
 
+    // LOCK: Take shutdown_gate before start_gate, then release start_gate before blocking pipe I/O or waiting for worker exit.
     pub fn shutdown(&self) {
         let _sd = self
             .inner
@@ -1196,9 +1205,11 @@ impl Drop for WorkerSupervisor {
 
 pub fn create_worker_pipe(name: &str) -> io::Result<PipeStream> {
     let sid = PipeNames::user_sid()?;
+    // PRIVACY: Restrict the worker named pipe DACL to the current user and deny network logons.
     let sddl = WorkerSupervisor::pipe_sddl(&sid);
     let sddl_w = to_wide_z(&sddl);
     let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: sddl_w is NUL-terminated UTF-16 alive for the call and sd is a valid out-pointer freed below via LocalFree.
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             PCWSTR(sddl_w.as_ptr()),
@@ -1219,6 +1230,7 @@ pub fn create_worker_pipe(name: &str) -> io::Result<PipeStream> {
     let full_w = to_wide_z(&full_name);
     let open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE;
     let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+    // SAFETY: full_w is NUL-terminated UTF-16 and sa points to the live security descriptor sd for the duration of the call.
     let handle = unsafe {
         CreateNamedPipeW(
             PCWSTR(full_w.as_ptr()),
@@ -1231,17 +1243,20 @@ pub fn create_worker_pipe(name: &str) -> io::Result<PipeStream> {
             Some(&sa),
         )
     };
+    // SAFETY: sd was allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW and is freed once here.
     unsafe {
         let _ = LocalFree(Some(HLOCAL(sd.0)));
     }
     if handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: handle is an owned valid named pipe handle returned by CreateNamedPipeW and transferred exclusively to PipeStream.
     unsafe { PipeStream::from_raw_handle(handle) }
 }
 
 fn client_pid(server: &PipeStream) -> u32 {
     let mut pid = 0u32;
+    // SAFETY: server.raw_handle() is a live connected pipe handle owned by server and pid is a valid writable u32.
     if unsafe { GetNamedPipeClientProcessId(server.raw_handle(), &mut pid) }.is_ok() {
         pid
     } else {

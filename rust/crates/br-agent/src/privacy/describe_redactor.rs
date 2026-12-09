@@ -68,6 +68,7 @@ impl AgentDescribeRedactor {
     pub fn scale_boxes(boxes: &[PixelBox], fw: i32, fh: i32, w: i32, h: i32) -> Vec<PixelBox> {
         let sx = w as f64 / fw as f64;
         let sy = h as f64 / fh as f64;
+        // PRIVACY: Expand scaled boxes outward by at least one source pixel so downscaling never exposes masked text edges.
         let gx = ((1.0 / sx).ceil() as i32).max(1);
         let gy = ((1.0 / sy).ceil() as i32).max(1);
         let mut out = Vec::with_capacity(boxes.len());
@@ -137,6 +138,7 @@ impl DescribeRedactor for AgentDescribeRedactor {
                 ..image
             });
         }
+        // PRIVACY: Mark redacted=false when OCR is disabled so the cloud share gate treats the image as unchecked.
         if !s.ocr.enabled {
             return Ok(OutgoingImage {
                 bytes: owned,
@@ -164,6 +166,7 @@ impl DescribeRedactor for AgentDescribeRedactor {
             .filter(|&aw| aw > self.min_wait)
             .unwrap_or(self.min_wait);
 
+        // PRIVACY: Fail closed on OCR timeout or failure and zeroize raw buffers so unchecked images are never sent to cloud.
         let ahead = match ready_with_timeout(&*self.reader, self.start_wait, ct) {
             Ok(a) => a,
             Err(ReadyErr::Cancelled) => {
@@ -262,6 +265,7 @@ impl DescribeRedactor for AgentDescribeRedactor {
             }
         };
 
+        // PRIVACY: Mark image unchecked if NER entities were requested but unavailable, or if full-res keyframe decode failed.
         let checked_all = !(red.entities() && ocr.entities_missing) && full_read;
         if !checked_all {
             AgentLog::warn(&format!(
@@ -292,9 +296,11 @@ impl DescribeRedactor for AgentDescribeRedactor {
         } else {
             r.boxes
         };
+        // SAFETY: pixels holds w*h*4 initialized BGRA bytes from decode_bgra with stride = w*4; boxes are clipped to (w, h).
         unsafe {
             RedactionMasks::fill(pixels.as_mut_ptr(), w, h, stride, &boxes);
         }
+        // SAFETY: pixels holds w*h*4 initialized BGRA bytes with stride = w*4, and encode_bgra does not retain the pointer.
         let encoded = unsafe { ImageCodec::encode_bgra(pixels.as_ptr(), w, h, stride, "webp", Self::QUALITY) };
         pixels.zeroize();
         if let Some(ref mut f) = full {

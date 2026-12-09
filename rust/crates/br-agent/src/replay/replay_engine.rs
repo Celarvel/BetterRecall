@@ -344,6 +344,7 @@ impl ReplayEngine {
         }
     }
 
+    // PRIVACY: Clear every replay ring immediately on panic and trigger pipeline rebuild to discard in-flight encoder state.
     pub fn panic(&self) {
         {
             let st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -426,6 +427,7 @@ impl Drop for ReplayEngine {
 
 fn qpc_frequency() -> i64 {
     let mut f = 0i64;
+    // SAFETY: f is a valid writable stack i64 out-pointer.
     unsafe {
         let _ = QueryPerformanceFrequency(&mut f);
     }
@@ -433,6 +435,7 @@ fn qpc_frequency() -> i64 {
 }
 
 fn run_engine(shared: Arc<EngineShared>) {
+    // SAFETY: GetCurrentThread returns the current-thread pseudo-handle and THREAD_PRIORITY_ABOVE_NORMAL is a valid priority constant.
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     }

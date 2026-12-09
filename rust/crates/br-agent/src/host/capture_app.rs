@@ -30,6 +30,7 @@ pub const ERR_NSFW_BLOCKED: &str = "Not sent: the explicit-image filter blocked 
 pub const ERR_NSFW_UNCHECKED: &str =
     "Not sent: the explicit-image filter could not check this window. Try again later.";
 
+// PRIVACY: Fail closed when the NSFW filter flags the window or cannot run; never return an unchecked capture over MCP.
 pub fn nsfw_gate(
     filter_on: bool,
     check: impl FnOnce() -> Result<bool, String>,
@@ -44,6 +45,7 @@ pub fn nsfw_gate(
     }
 }
 
+// PRIVACY: Refuse live MCP capture for BetterRecall windows, excluded apps, display-affinity-protected windows, and private or unchecked browsers.
 pub fn refusal(
     exe_path: &str,
     title: &str,
@@ -90,6 +92,7 @@ fn find_window(app: &str) -> Option<crate::guardrails::WindowInfo> {
         .into_iter()
         .filter(|&h| {
             let hw = HWND(h as *mut c_void);
+            // SAFETY: Win32 window queries tolerate any HWND value and return false if the window has closed.
             unsafe { IsWindowVisible(hw).as_bool() && !IsIconic(hw).as_bool() }
         })
         .filter_map(WindowInspector::describe)
@@ -100,6 +103,7 @@ pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, St
     let w = find_window(app).ok_or("No visible window of that app.")?;
     let hwnd = HWND(w.hwnd as *mut c_void);
     let mut affinity = 0u32;
+    // SAFETY: affinity is a valid writable stack u32 and GetWindowDisplayAffinity validates hwnd.
     let _ = unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) };
     let badge = || {
         BrowserBadgeDetector::new()
@@ -112,7 +116,9 @@ pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, St
     let (mut px, width, height) = grab(hwnd)?;
     let enc = if width > MAX_WIDTH {
         let webp =
+            // SAFETY: grab() returned width * height * 4 initialized BGRA bytes and encode_bgra does not retain the pointer.
             unsafe { ImageCodec::encode_bgra(px.as_ptr(), width, height, width * 4, "webp", 90) };
+        // PRIVACY: Zeroize raw captured window pixels immediately after encoding.
         px.zeroize();
         let mut webp = webp?;
         let out = ImageCodec::resize_to_webp(&webp, "image/webp", MAX_WIDTH, 85);
@@ -120,7 +126,9 @@ pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, St
         out?
     } else {
         let out =
+            // SAFETY: grab() returned width * height * 4 initialized BGRA bytes and encode_bgra does not retain the pointer.
             unsafe { ImageCodec::encode_bgra(px.as_ptr(), width, height, width * 4, "webp", 85) };
+        // PRIVACY: Zeroize raw captured window pixels immediately after encoding.
         px.zeroize();
         (out?, width, height)
     };
@@ -135,11 +143,13 @@ pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, St
 
 fn grab(hwnd: HWND) -> Result<(Vec<u8>, i32, i32), String> {
     let mut r = RECT::default();
+    // SAFETY: r is a valid writable stack RECT and GetWindowRect validates hwnd.
     unsafe { GetWindowRect(hwnd, &mut r) }.map_err(|e| e.to_string())?;
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     if w <= 0 || h <= 0 || w > 16_384 || h > 16_384 {
         return Err("The window has no usable size.".to_string());
     }
+    // SAFETY: w and h are positive and <= 16384 so CreateDIBSection allocates w*h*4 readable bytes at non-null bits; every GDI handle is restored and freed before return.
     unsafe {
         let screen = GetDC(None);
         let mem = CreateCompatibleDC(Some(screen));

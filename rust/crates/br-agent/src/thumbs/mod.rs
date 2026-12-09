@@ -85,9 +85,11 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).generation
     }
 
+    // LOCK: Generation bumped on every clear rejects stale in-flight decodes from before a purge or lock.
     pub fn put_if_generation(&self, key: K, mut value: ThumbData, generation: u64) -> bool {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.generation != generation {
+            // PRIVACY: Zeroize discarded thumbnail bytes so purged frame data cannot linger in RAM.
             value.bytes.zeroize();
             return false;
         }
@@ -139,6 +141,7 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
         idle_now
     }
 
+    // PRIVACY: Zeroizes every cached thumbnail buffer and advances generation so purged or locked frames leave RAM.
     pub fn clear_for_test(&self) -> Vec<(Vec<u8>, usize)> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::with_capacity(g.map.len());
@@ -257,6 +260,7 @@ impl Thumbnailer for AgentThumbnailer {
         let cap_mb = (self.settings)().keyframes.thumb_cache_mb.max(0) as usize;
         self.cache.resize(cap_mb * 1024 * 1024);
 
+        // LOCK: Snapshot generation before releasing the cache lock; never hold the cache lock across store I/O or decode.
         let generation = self.cache.generation();
         let key = (id.to_string(), width);
         if let Some(hit) = self.cache.try_get(&key) {
@@ -269,6 +273,7 @@ impl Thumbnailer for AgentThumbnailer {
         let _guard = SemGuard(&self.encode_slots);
         let mut kf = store.get_keyframe(id).ok()??;
         let resized = ImageCodec::resize_to_webp(&kf.bytes, &kf.mime, width, 70);
+        // PRIVACY: Zeroize decrypted full-size keyframe bytes immediately after thumbnail encoding.
         kf.bytes.zeroize();
         let (bytes, w, h) = resized.ok()?;
         let thumb = ThumbData {

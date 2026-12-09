@@ -49,6 +49,7 @@ impl MediaFoundationRuntime {
         static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
         STARTED
             .get_or_init(|| {
+                // SAFETY: MFStartup initializes the process-wide Media Foundation runtime once via OnceLock with valid version and flags.
                 unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) }
                     .map_err(|e| format!("MFStartup: {e}"))
             })
@@ -89,6 +90,7 @@ mod codec_api {
     pub const RATE_PEAK_VBR: u32 = 1;
 
     pub(super) unsafe fn set_value(codec_api: *mut c_void, key: &GUID, value: &VARIANT) -> HRESULT {
+        // SAFETY: Caller guarantees codec_api is a live ICodecAPI COM pointer whose vtable slot 9 is SetValue, and key/value are valid references.
         unsafe {
             let vtbl = *(codec_api as *const *const *const c_void);
             let fn_ptr: unsafe extern "system" fn(*mut c_void, *const GUID, *const VARIANT) -> HRESULT =
@@ -98,6 +100,7 @@ mod codec_api {
     }
 
     pub(super) unsafe fn query(unk: *mut c_void) -> *mut c_void {
+        // SAFETY: Caller guarantees unk is a valid live COM interface pointer whose vtable slot 0 is IUnknown::QueryInterface.
         unsafe {
             let vtbl = *(unk as *const *const *const c_void);
             let qi: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT =
@@ -112,6 +115,7 @@ mod codec_api {
         if ptr.is_null() {
             return;
         }
+        // SAFETY: Caller guarantees ptr is an owned non-null COM interface pointer released once here via IUnknown::Release (vtable slot 2).
         unsafe {
             let vtbl = *(ptr as *const *const *const c_void);
             let rel: unsafe extern "system" fn(*mut c_void) -> u32 =
@@ -144,7 +148,9 @@ struct MfShared {
     latency: LatencyStats,
 }
 
+// SAFETY: Async MF hardware encoder COM interfaces operate across MTA threads; event_loop stops and joins before dispose releases codec_api and activate.
 unsafe impl Send for MfShared {}
+// SAFETY: Async MF encoder calls are thread-safe per the MF async MFT contract and shared mutable fields use atomics or mutexes.
 unsafe impl Sync for MfShared {}
 
 pub struct MfVideoEncoder {
@@ -164,12 +170,15 @@ impl MfVideoEncoder {
 
     pub fn find(luid: i64, vendor_id: u32, codec: VideoCodec) -> Option<String> {
         let (act, name) = find_activate(luid, vendor_id, codec)?;
+        // SAFETY: act is a valid IMFActivate returned by MFTEnumEx and Media Foundation is started.
         let res = unsafe { act.ActivateObject::<IMFTransform>() };
         match res {
             Ok(mft) => {
                 if let Ok(unk) = mft.cast::<IUnknown>() {
+                    // SAFETY: unk is the live IUnknown of the activated MFT being torn down after probe.
                     let _ = unsafe { MFShutdownObject(&unk) };
                 }
+                // SAFETY: act is a valid IMFActivate whose activated object is being shut down.
                 let _ = unsafe { act.ShutdownObject() };
                 Some(name)
             }
@@ -179,6 +188,7 @@ impl MfVideoEncoder {
                 AgentLog::info(&format!(
                     "encoder MFT '{name}' enumerates but does not activate: {first_line}"
                 ));
+                // SAFETY: act is a valid IMFActivate being cleaned up after activation failure.
                 let _ = unsafe { act.ShutdownObject() };
                 None
             }
@@ -205,17 +215,22 @@ impl MfVideoEncoder {
         };
 
         let init_res = (|| -> Result<Self, String> {
+            // SAFETY: activate is a valid IMFActivate from find_activate and Media Foundation is started.
             let mft: IMFTransform = unsafe { activate.ActivateObject() }
                 .map_err(|e| format!("{codec} mf init (activate, '{name}'): {e}"))?;
 
+            // SAFETY: mft is a live activated IMFTransform COM object.
             let attrs = unsafe { mft.GetAttributes() }
                 .map_err(|e| format!("{codec} mf init (attributes, '{name}'): {e}"))?;
+            // SAFETY: attrs is a valid IMFAttributes returned by mft.GetAttributes().
             unsafe { attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) }
                 .map_err(|e| format!("{codec} mf init (attributes, '{name}'): {e}"))?;
+            // SAFETY: attrs is a valid IMFAttributes and MF_LOW_LATENCY is a standard boolean UINT32 attribute.
             let _ = unsafe { attrs.SetUINT32(&MF_LOW_LATENCY, 1) };
 
             let mut reset_token = 0u32;
             let mut dev_manager: Option<IMFDXGIDeviceManager> = None;
+            // SAFETY: Media Foundation is started and reset_token and dev_manager are valid writable out-pointers.
             unsafe { MFCreateDXGIDeviceManager(&mut reset_token, &mut dev_manager) }
                 .map_err(|e| format!("{codec} mf init (d3d manager, '{name}'): {e}"))?;
             let dev_manager = dev_manager
@@ -224,8 +239,10 @@ impl MfVideoEncoder {
                 .device
                 .cast()
                 .map_err(|e| format!("{codec} mf init (d3d manager, '{name}'): {e}"))?;
+            // SAFETY: dev_manager is live, dev_unk is a valid ID3D11Device IUnknown, and reset_token came from MFCreateDXGIDeviceManager.
             unsafe { dev_manager.ResetDevice(&dev_unk, reset_token) }
                 .map_err(|e| format!("{codec} mf init (d3d manager, '{name}'): {e}"))?;
+            // SAFETY: mft is live, dev_manager is kept alive in MfShared, and MFT_MESSAGE_SET_D3D_MANAGER takes its raw COM pointer.
             unsafe {
                 mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, dev_manager.as_raw() as usize)
             }
@@ -272,6 +289,7 @@ impl MfVideoEncoder {
                 thread: Mutex::new(Some(handle)),
                 disposed: AtomicBool::new(false),
             };
+            // SAFETY: mft is configured with input/output types and event_loop is running to handle async MFT events.
             unsafe {
                 mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
                     .and_then(|()| mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0))
@@ -286,6 +304,7 @@ impl MfVideoEncoder {
         })();
 
         if init_res.is_err() {
+            // SAFETY: activate is a valid IMFActivate being cleaned up on initialization failure.
             let _ = unsafe { activate.ShutdownObject() };
         }
         init_res
@@ -340,6 +359,7 @@ impl VideoEncoder for MfVideoEncoder {
         }
         if force_key && self.shared.codec_api != 0 {
             let v = VARIANT::from(1u32);
+            // SAFETY: codec_api is a live ICodecAPI pointer kept alive until dispose() joins and releases it, and v is a valid VARIANT.
             let hr = unsafe {
                 codec_api::set_value(
                     self.shared.codec_api as *mut c_void,
@@ -355,16 +375,19 @@ impl VideoEncoder for MfVideoEncoder {
             self.shared.frames_dropped.fetch_add(1, Ordering::Relaxed);
             return false;
         };
+        // SAFETY: unk is a valid ID3D11Texture2D IUnknown matching ID3D11Texture2D::IID and subresource 0 exists.
         let Ok(buffer) =
             (unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &unk, 0, false) })
         else {
             self.shared.frames_dropped.fetch_add(1, Ordering::Relaxed);
             return false;
         };
+        // SAFETY: Media Foundation is started; MFCreateSample allocates a new owned IMFSample.
         let Ok(sample) = (unsafe { MFCreateSample() }) else {
             self.shared.frames_dropped.fetch_add(1, Ordering::Relaxed);
             return false;
         };
+        // SAFETY: sample and buffer are live owned MF COM objects created above, valid for AddBuffer, SetSampleTime, and SetSampleDuration.
         if unsafe { sample.AddBuffer(&buffer) }.is_err()
             || unsafe { sample.SetSampleTime(pts_100ns) }.is_err()
             || unsafe { sample.SetSampleDuration(self.shared.frame_duration) }.is_err()
@@ -379,6 +402,7 @@ impl VideoEncoder for MfVideoEncoder {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(pts_100ns, qpc());
         }
+        // SAFETY: mft is a live started IMFTransform and sample holds a valid D3D11 NV12 surface buffer.
         match unsafe { self.shared.mft.ProcessInput(0, &sample, 0) } {
             Ok(()) => {
                 self.shared.need_input.fetch_sub(1, Ordering::AcqRel);
@@ -405,6 +429,7 @@ impl VideoEncoder for MfVideoEncoder {
             return;
         }
         let sw = Instant::now();
+        // SAFETY: mft is live and disposed atomic swap guarantees shutdown messages are sent at most once.
         unsafe {
             let _ = self
                 .shared
@@ -415,6 +440,7 @@ impl VideoEncoder for MfVideoEncoder {
         thread::sleep(std::time::Duration::from_millis(50));
         self.shared.stopping.store(true, Ordering::Release);
         if let Ok(unk) = self.shared.mft.cast::<IUnknown>() {
+            // SAFETY: unk is the live IUnknown of the MFT being shut down once in dispose().
             let _ = unsafe { MFShutdownObject(&unk) };
         }
         if let Some(h) = self
@@ -427,8 +453,10 @@ impl VideoEncoder for MfVideoEncoder {
             let _ = h.join();
         }
         if self.shared.codec_api != 0 {
+            // SAFETY: event_loop has joined and disposed swap ensures codec_api is released at most once.
             unsafe { codec_api::release(self.shared.codec_api as *mut c_void) };
         }
+        // SAFETY: activate is owned by MfShared and shut down once here after event_loop joins.
         let _ = unsafe { self.shared.activate.ShutdownObject() };
         AgentLog::debug(&format!(
             "encoder {} (mf) disposed in {} ms",
@@ -457,6 +485,7 @@ fn find_activate(luid: i64, vendor_id: u32, codec: VideoCodec) -> Option<(IMFAct
     let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
     let mut ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count = 0u32;
+    // SAFETY: Media Foundation is started, input/output are valid type infos, and ptr/count are valid out-pointers freed via CoTaskMemFree below.
     if unsafe {
         MFTEnumEx(
             MFT_CATEGORY_VIDEO_ENCODER,
@@ -472,6 +501,7 @@ fn find_activate(luid: i64, vendor_id: u32, codec: VideoCodec) -> Option<(IMFAct
         || count == 0
     {
         if !ptr.is_null() {
+            // SAFETY: ptr was allocated by MFTEnumEx via COM task memory and is freed once here.
             unsafe { CoTaskMemFree(Some(ptr.cast())) };
         }
         return None;
@@ -481,12 +511,14 @@ fn find_activate(luid: i64, vendor_id: u32, codec: VideoCodec) -> Option<(IMFAct
     let mut by_luid: Option<(IMFActivate, String)> = None;
     let mut by_vendor: Option<(IMFActivate, String)> = None;
 
+    // SAFETY: MFTEnumEx succeeded and returned a COM-allocated array of count Option<IMFActivate> entries at ptr.
     let slice = unsafe { std::slice::from_raw_parts_mut(ptr, count as usize) };
     for slot in slice.iter_mut() {
         let Some(act) = slot.take() else {
             continue;
         };
         let fn_name = get_mf_string(&act, &MFT_FRIENDLY_NAME_Attribute).unwrap_or_default();
+        // SAFETY: act is a live IMFActivate returned by MFTEnumEx.
         if let Ok(l) = unsafe { act.GetUINT64(&MFT_ENUM_ADAPTER_LUID) } {
             if l as i64 == luid && by_luid.is_none() {
                 by_luid = Some((act, fn_name));
@@ -503,14 +535,17 @@ fn find_activate(luid: i64, vendor_id: u32, codec: VideoCodec) -> Option<(IMFAct
             by_vendor = Some((act, fn_name));
         }
     }
+    // SAFETY: All IMFActivate elements have been taken out of slice and ptr is freed once via CoTaskMemFree.
     unsafe { CoTaskMemFree(Some(ptr.cast())) };
     by_luid.or(by_vendor)
 }
 
 fn get_mf_string(act: &IMFActivate, key: &GUID) -> Option<String> {
+    // SAFETY: act is a live IMFActivate and key is a valid attribute GUID.
     let len = unsafe { act.GetStringLength(key) }.ok()?;
     let mut buf = vec![0u16; len as usize + 1];
     let mut written = 0u32;
+    // SAFETY: buf has len + 1 UTF-16 code units (including NUL) and written is a valid out-pointer.
     unsafe { act.GetString(key, &mut buf, Some(&mut written)) }.ok()?;
     let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     Some(String::from_utf16_lossy(&buf[..n]))
@@ -529,7 +564,9 @@ fn configure_mft(
     let par = (1u64 << 32) | 1u64;
 
     let out_type: IMFMediaType =
+        // SAFETY: Media Foundation is started; MFCreateMediaType returns a new owned IMFMediaType.
         unsafe { MFCreateMediaType() }.map_err(|e| format!("MFCreateMediaType: {e}"))?;
+    // SAFETY: out_type and mft are live MF COM objects and all attribute keys match their value types.
     unsafe {
         out_type
             .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
@@ -570,8 +607,10 @@ fn configure_mft(
 
     let mut in_type: Option<IMFMediaType> = None;
     let mut i = 0u32;
+    // SAFETY: mft is a live IMFTransform whose output type is configured; index i enumerates input types until error.
     while let Ok(t) = unsafe { mft.GetInputAvailableType(0, i) } {
         i += 1;
+        // SAFETY: t is a live IMFMediaType returned by GetInputAvailableType.
         if let Ok(sub) = unsafe { t.GetGUID(&MF_MT_SUBTYPE) }
             && sub == MediaFoundationRuntime::MF_VIDEO_FORMAT_NV12
         {
@@ -581,8 +620,10 @@ fn configure_mft(
     }
     let in_type = match in_type {
         Some(t) => t,
+        // SAFETY: Media Foundation is started; MFCreateMediaType returns a new owned IMFMediaType.
         None => unsafe { MFCreateMediaType() }.map_err(|e| format!("MFCreateMediaType: {e}"))?,
     };
+    // SAFETY: in_type and mft are live MF COM objects and all attribute keys match their value types.
     unsafe {
         in_type
             .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
@@ -606,10 +647,12 @@ fn configure_mft(
             .map_err(|e| format!("SetInputType: {e}"))?;
     }
 
+    // SAFETY: mft.as_raw() is a live COM interface pointer implementing IUnknown.
     let api_ptr = unsafe { codec_api::query(mft.as_raw()) };
     if !api_ptr.is_null() {
         let bps = (kbps * 1000) as u32;
         let try_set = |key: &GUID, v: VARIANT| {
+            // SAFETY: api_ptr is a non-null live ICodecAPI pointer returned by codec_api::query above.
             let hr = unsafe { codec_api::set_value(api_ptr, key, &v) };
             if hr.is_err() {
                 AgentLog::debug(&format!("ICodecAPI {:?} -> 0x{:08X}", key, hr.0 as u32));
@@ -627,11 +670,13 @@ fn configure_mft(
 }
 
 fn event_loop(shared: Arc<MfShared>) {
+    // SAFETY: GetCurrentThread returns the current-thread pseudo-handle and THREAD_PRIORITY_ABOVE_NORMAL is a valid priority constant.
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     }
     while !shared.stopping.load(Ordering::Acquire) {
         let ev =
+            // SAFETY: shared.events is a live IMFMediaEventGenerator owned by MfShared for the lifetime of event_loop.
             match unsafe { shared.events.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)) } {
             Ok(ev) => ev,
             Err(e) => {
@@ -643,6 +688,7 @@ fn event_loop(shared: Arc<MfShared>) {
                 break;
             }
         };
+        // SAFETY: ev is a valid IMFMediaEvent returned by GetEvent above.
         let ev_type = unsafe { ev.GetType() }.unwrap_or(0) as i32;
         if ev_type == METransformNeedInput.0 {
             shared.need_input.fetch_add(1, Ordering::AcqRel);
@@ -651,6 +697,7 @@ fn event_loop(shared: Arc<MfShared>) {
         } else if ev_type == METransformDrainComplete.0 {
             break;
         } else {
+            // SAFETY: ev is a valid IMFMediaEvent returned by GetEvent above.
             let st = unsafe { ev.GetStatus() }.unwrap_or(E_FAIL);
             if st.is_err() {
                 let msg = format!("0x{:08X}", st.0 as u32);
@@ -671,8 +718,11 @@ fn drain_output(shared: &MfShared) {
             pEvents: std::mem::ManuallyDrop::new(None),
         }];
         let mut status = 0u32;
+        // SAFETY: shared.mft is live, odb is a valid 1-element output buffer array, and status is a valid out-pointer.
         let res = unsafe { shared.mft.ProcessOutput(0, &mut odb, &mut status) };
+        // SAFETY: pSample is taken once here and odb is dropped immediately after this loop iteration.
         let sample = unsafe { std::mem::ManuallyDrop::take(&mut odb[0].pSample) };
+        // SAFETY: pEvents is taken once here to ensure any COM interface returned by ProcessOutput is properly dropped.
         let _events = unsafe { std::mem::ManuallyDrop::take(&mut odb[0].pEvents) };
         if let Err(e) = res {
             if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
@@ -684,7 +734,9 @@ fn drain_output(shared: &MfShared) {
                     AgentLog::warn("encoder keeps reporting a stream change; output dropped");
                     return;
                 }
+                // SAFETY: shared.mft is live and requested a stream-change output renegotiation on stream 0.
                 if let Ok(t) = unsafe { shared.mft.GetOutputAvailableType(0, 0) } {
+                    // SAFETY: shared.mft and t are live MF COM objects for output stream 0.
                     let _ = unsafe { shared.mft.SetOutputType(0, &t, 0) };
                 }
                 continue;
@@ -701,7 +753,9 @@ fn drain_output(shared: &MfShared) {
 }
 
 fn write_packet(shared: &MfShared, sample: &IMFSample) {
+    // SAFETY: sample is a live IMFSample returned by ProcessOutput.
     let pts = unsafe { sample.GetSampleTime() }.unwrap_or(0);
+    // SAFETY: sample is a live IMFSample and MFSampleExtension_CleanPoint is a UINT32 attribute.
     let mut key = unsafe { sample.GetUINT32(&MFSampleExtension_CleanPoint) }
         .is_ok_and(|cp| cp != 0);
     let now = qpc();
@@ -717,15 +771,18 @@ fn write_packet(shared: &MfShared, sample: &IMFSample) {
             map.clear();
         }
     }
+    // SAFETY: sample is a live IMFSample returned by ProcessOutput.
     let Ok(buf) = (unsafe { sample.ConvertToContiguousBuffer() }) else {
         return;
     };
     let mut ptr: *mut u8 = std::ptr::null_mut();
     let mut cur_len = 0u32;
+    // SAFETY: buf is a live IMFMediaBuffer and ptr/cur_len are valid writable out-pointers; Unlock is called below.
     if unsafe { buf.Lock(&mut ptr, None, Some(&mut cur_len)) }.is_err() {
         return;
     }
     if !ptr.is_null() && cur_len > 0 {
+        // SAFETY: buf.Lock succeeded with non-null ptr and cur_len initialized bytes, kept locked until buf.Unlock() below.
         let data = unsafe { std::slice::from_raw_parts(ptr, cur_len as usize) };
         if !key {
             key = CodecBits::detect_key(shared.codec, data);
@@ -733,5 +790,6 @@ fn write_packet(shared: &MfShared, sample: &IMFSample) {
         (shared.sink)(data, pts, key);
         shared.packets_out.fetch_add(1, Ordering::Relaxed);
     }
+    // SAFETY: buf was successfully locked above in this function and data slice is no longer referenced.
     let _ = unsafe { buf.Unlock() };
 }

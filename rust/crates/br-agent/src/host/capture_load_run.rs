@@ -311,6 +311,7 @@ impl CaptureLoadRun {
             s.privacy.nsfw_device = "npu".to_string();
         }
         let tiny_px = vec![255u8; 16 * 16 * 4];
+        // SAFETY: tiny_px holds 16 * 16 * 4 initialized BGRA bytes matching the dimensions and stride passed, and encode_bgra does not retain the pointer.
         let tiny_webp = unsafe {
             ImageCodec::encode_bgra(tiny_px.as_ptr(), 16, 16, 16 * 4, "webp", 80)
         }

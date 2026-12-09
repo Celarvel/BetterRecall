@@ -83,6 +83,7 @@ impl WorkerSettingsDiff {
         Self::json_with_bench(s, None)
     }
 
+    // PRIVACY: Forward only the explicit KEY_NAMES allowlist to the worker so cloud keys and unrelated settings stay in the agent.
     pub fn json_with_bench(s: &Settings, bench: Option<&BenchReport>) -> String {
         let resolved = Self::resolved(s, bench);
         let full = serde_json::to_value(&resolved).unwrap_or(Value::Object(Map::new()));

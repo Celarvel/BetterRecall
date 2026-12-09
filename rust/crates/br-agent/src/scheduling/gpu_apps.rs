@@ -42,6 +42,7 @@ pub struct GpuApps {
     known: HashMap<(u32, u64), Known>,
 }
 
+// SAFETY: PDH query and counter handles are not thread-affine, and GpuApps is !Sync so all PDH calls require &mut self.
 unsafe impl Send for GpuApps {}
 
 impl GpuApps {
@@ -72,6 +73,7 @@ impl GpuApps {
             }
             return Vec::new();
         }
+        // SAFETY: self.query is a valid open PDH query owned by self.
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
             return Vec::new();
         }
@@ -163,18 +165,21 @@ impl GpuApps {
 
     fn open(&mut self) -> bool {
         let mut q = PDH_HQUERY::default();
+        // SAFETY: Null data source opens a real-time PDH query and q is a valid out-pointer.
         if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut q) } != 0 {
             return false;
         }
         let add = |path: &str| -> Option<PDH_HCOUNTER> {
             let mut c = PDH_HCOUNTER::default();
             let w = to_wide_z(path);
+            // SAFETY: q is an open PDH query, w is NUL-terminated UTF-16 alive for the call, and c is a valid out-pointer.
             (unsafe { PdhAddEnglishCounterW(q, PCWSTR(w.as_ptr()), 0, &mut c) } == 0).then_some(c)
         };
         let (Some(engines), Some(memory)) = (
             add(r"\GPU Engine(*)\Utilization Percentage"),
             add(r"\GPU Process Memory(*)\Dedicated Usage"),
         ) else {
+            // SAFETY: q was opened by PdhOpenQueryW above and is closed once on this error path.
             unsafe {
                 let _ = PdhCloseQuery(q);
             }
@@ -183,6 +188,7 @@ impl GpuApps {
         self.query = q;
         self.engines = engines;
         self.memory = memory;
+        // SAFETY: q is a valid open PDH query with attached counters.
         unsafe {
             let _ = PdhCollectQueryData(q);
         }
@@ -193,6 +199,7 @@ impl GpuApps {
 impl Drop for GpuApps {
     fn drop(&mut self) {
         if !self.query.is_invalid() {
+            // SAFETY: self.query is an owned open PDH query handle closed once on drop.
             unsafe {
                 let _ = PdhCloseQuery(self.query);
             }
@@ -203,6 +210,7 @@ impl Drop for GpuApps {
 fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     let mut size = 0u32;
     let mut count = 0u32;
+    // SAFETY: Passing None queries the required buffer byte size into size and item count into count for counter.
     let rc = unsafe {
         PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, None)
     };
@@ -210,6 +218,7 @@ fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
         return Vec::new();
     }
     let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+    // SAFETY: buf is 8-byte aligned (>= align_of::<PDH_FMT_COUNTERVALUE_ITEM_W>()) and at least size writable bytes long.
     let rc = unsafe {
         PdhGetFormattedCounterArrayW(
             counter,
@@ -222,6 +231,7 @@ fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     if rc != 0 {
         return Vec::new();
     }
+    // SAFETY: PdhGetFormattedCounterArrayW succeeded and initialized count PDH_FMT_COUNTERVALUE_ITEM_W entries at the start of 8-byte-aligned buf.
     let items = unsafe {
         std::slice::from_raw_parts(
             buf.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
@@ -233,10 +243,12 @@ fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
         if item.szName.is_null() || item.FmtValue.CStatus > 1 {
             continue;
         }
+        // SAFETY: PDH_FMT_DOUBLE was requested and CStatus <= 1 confirms doubleValue is the active union field.
         let val = unsafe { item.FmtValue.Anonymous.doubleValue };
         if !val.is_finite() {
             continue;
         }
+        // SAFETY: item.szName is non-null and points to a NUL-terminated UTF-16 string stored inside buf, which stays alive for this loop.
         let name = unsafe {
             let mut len = 0usize;
             while *item.szName.0.add(len) != 0 {
@@ -275,6 +287,7 @@ fn ai_runtime_of_process(pid: u32) -> Result<Option<&'static str>, ()> {
     let snap = retry_on_bad_length(
         TOOLHELP_BAD_LENGTH_TRIES,
         |e: &windows::core::Error| e.code() == bad_len,
+        // SAFETY: CreateToolhelp32Snapshot takes only flags and a PID and returns an owned snapshot handle closed below.
         || unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) },
     )
     .map_err(|_| ())?;
@@ -283,6 +296,7 @@ fn ai_runtime_of_process(pid: u32) -> Result<Option<&'static str>, ()> {
         dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32,
         ..Default::default()
     };
+    // SAFETY: snap is an owned toolhelp snapshot handle and entry has dwSize initialized to size_of::<MODULEENTRY32W>().
     if unsafe { Module32FirstW(snap, &mut entry) }.is_ok() {
         loop {
             let len = entry
@@ -295,11 +309,13 @@ fn ai_runtime_of_process(pid: u32) -> Result<Option<&'static str>, ()> {
                     .to_string_lossy()
                     .into_owned(),
             );
+            // SAFETY: snap is an owned toolhelp snapshot handle and entry is a valid writable MODULEENTRY32W.
             if unsafe { Module32NextW(snap, &mut entry) }.is_err() {
                 break;
             }
         }
     }
+    // SAFETY: snap was returned by CreateToolhelp32Snapshot and is closed once here.
     unsafe {
         let _ = CloseHandle(snap);
     }
