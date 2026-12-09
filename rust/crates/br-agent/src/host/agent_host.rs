@@ -3873,7 +3873,7 @@ impl AgentHost {
                     let was_revoked = h.release_key_revoked();
                     let _ = h.updater.auto_step(Utc::now(), idle_ms, busy, auto_on, &ct);
                     if h.release_key_revoked() != was_revoked {
-                        let _ = h.update_status();
+                        h.raise_status(true);
                     }
                     wait = AUTO_WAKE_INTERVAL;
                 }
@@ -5915,7 +5915,7 @@ impl AgentControl for AgentHost {
             .updater
             .check(self.core.settings().current().update.auto, ct);
         if self.release_key_revoked() != was_revoked {
-            let _ = self.update_status();
+            self.raise_status(true);
         }
         res
     }
