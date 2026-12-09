@@ -66,6 +66,9 @@ PACKAGES: tuple[Package, ...] = (
     Package("Microsoft.AI.DirectML", "1.15.4",
             "/edn9WkEq8kP1T9l2HKckYq39uPF4ezdR5kI/AK0U1zysIYPerKsubcx1suAm3LD1dTQKFP7j16gIqR7xE7yhQ==",
             (("bin/x64-win/DirectML.dll", "worker"),)),
+    Package("Microsoft.Windows.AI.MachineLearning", "2.6.93",
+            "8OfKwHKwTYiXhAY0I6QtIdb3xIbUpqtHObXch/FyZXIM0T31i/Ru19LA6v9O0Ipef7Z9WoiBwNInaZBxMzXUgA==",
+            (("runtimes/win-x64/native/Microsoft.Windows.AI.MachineLearning.dll", "worker"),)),
     # Intel OpenVINO runtime (Apache-2.0), loaded by br-worker. Only the IR and ONNX frontends ship.
     Package("OpenVINO.runtime.win", "2026.4.1",
             "efe6EaVQYBITOt4ATPUtY251fbml1uDlFVOnvV5iXv6LsxK3NOzlC1FmTe1uUQ9Zam9rMJpwm84uAoJbz5XQgg==",
