@@ -4318,3 +4318,42 @@ fn permanent_missing_ocr_sets_ocr_not_installed() {
     assert!(!pipe.ocr_not_installed());
     pipe.stop();
 }
+
+// ---------------- 0.4.6 P6: per-reason pipeline drop counters ----------------
+
+#[test]
+fn forced_timeout_increments_ocr_timeouts() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.ocr_timeouts() == 1, Duration::from_secs(5)));
+    assert_eq!(1, pipe.drop_counts().ocr_timeouts);
+    pipe.stop();
+}
+
+#[test]
+fn full_queue_eviction_increments_worker_busy() {
+    let reader = BlockedReader::new();
+    let pipe = blocked_pipeline(&reader);
+    pipe.post(white_grab(0, 16, 8, None, 0, None));
+    assert!(until(|| reader.calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+    for m in 1..=(KeyframePipeline::CHANNEL_CAPACITY as i32 + 1) {
+        pipe.post(white_grab(m, 16, 8, None, m as u64, None));
+    }
+    assert_eq!(1, pipe.dropped());
+    assert_eq!(1, pipe.drop_counts().worker_busy);
+    reader.release();
+    pipe.stop();
+}

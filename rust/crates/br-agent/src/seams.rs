@@ -23,11 +23,23 @@ pub trait CaptureSubsystem: Send + Sync {
     fn stop(&self);
 }
 
+/// 0.4.6 P6: per-reason counters exposed by [`KeyframeSubsystem::drop_counts`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeyframeDropCounts {
+    pub unchecked: i64,
+    pub ocr_timeouts: i64,
+    pub worker_busy: i64,
+    pub superseded: i64,
+    pub held_total: i64,
+    pub hold_recovered: i64,
+}
+
 /// Trait surface for `KeyframePipeline`.
 pub trait KeyframeSubsystem: Send + Sync {
     fn mark_all_unchecked(&self);
     fn clear_hold(&self, why: &str);
     fn ocr_not_installed(&self) -> bool;
+    fn drop_counts(&self) -> KeyframeDropCounts;
     fn ocr_failing(&self) -> bool;
     fn entities_missing(&self) -> bool;
     fn budget_status(&self) -> Option<String>;

@@ -3,7 +3,7 @@
 
 //! Composition root and `br_core::AgentControl` implementation (`AgentHost.cs`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -11,10 +11,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    AgentStatus, AudioState, BenchReport, BenchResult, CaptureMeta, DataPaths, HotkeySettings,
-    InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PipeNames, PrivacySettings,
-    PurgeNotice, PurgeScope, QueueState, ReplayClip, Settings, StorageSettings, StoreStats,
-    UpdateProgress, UpdateStatus,
+    AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
+    HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PipeNames,
+    PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip, Settings, StorageSettings,
+    StoreStats, UpdateProgress, UpdateStatus,
 };
 use br_core::{
     AgentControl, AgentError, CancelSource, CancelToken, CoreHost, EncryptedStore,
@@ -60,7 +60,7 @@ use crate::scheduling::{
     EmbeddingScheduler, EmbeddingStore, Governance, GovernanceInputs, ReindexRunner, ReindexStore,
     SystemProbe, UserNotificationState,
 };
-use crate::seams::{CaptureSubsystem, KeyframeSubsystem};
+use crate::seams::{CaptureSubsystem, KeyframeDropCounts, KeyframeSubsystem};
 use crate::security::MemoryIsolation;
 use crate::thumbs::{AgentThumbnailer, KeyframeBlobStore};
 use crate::util::{AgentLog, RetryBackoff};
@@ -208,6 +208,60 @@ struct ReindexPushState {
     last_push_ms: i64,
 }
 
+/// 0.4.6 P6: builds `AgentStatus.capture_drops` when any drop counter is positive. Pure.
+pub fn capture_drops_of(
+    counts: KeyframeDropCounts,
+    nsfw: i64,
+    since: DateTime<Utc>,
+) -> Option<CaptureDrops> {
+    if counts.unchecked <= 0
+        && counts.ocr_timeouts <= 0
+        && nsfw <= 0
+        && counts.worker_busy <= 0
+        && counts.superseded <= 0
+    {
+        return None;
+    }
+    Some(CaptureDrops {
+        unchecked: counts.unchecked,
+        ocr_timeouts: counts.ocr_timeouts,
+        nsfw,
+        worker_busy: counts.worker_busy,
+        superseded: counts.superseded,
+        guard: BTreeMap::new(),
+        since,
+    })
+}
+
+/// 0.4.6 P6: snapshot of cumulative drop counters for the 10-minute delta log line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DropLogSnapshot {
+    pub unchecked: i64,
+    pub ocr_timeouts: i64,
+    pub nsfw: i64,
+    pub worker_busy: i64,
+    pub superseded: i64,
+    pub held_total: i64,
+    pub hold_recovered: i64,
+}
+
+/// 0.4.6 P6: formats the 10-minute `capture drops` log line when any counter increased. Pure.
+pub fn capture_drops_log_line(prev: &DropLogSnapshot, cur: &DropLogSnapshot) -> Option<String> {
+    let a = cur.unchecked.saturating_sub(prev.unchecked);
+    let b = cur.ocr_timeouts.saturating_sub(prev.ocr_timeouts);
+    let c = cur.nsfw.saturating_sub(prev.nsfw);
+    let d = cur.worker_busy.saturating_sub(prev.worker_busy);
+    let e = cur.superseded.saturating_sub(prev.superseded);
+    let f = cur.held_total.saturating_sub(prev.held_total);
+    let g = cur.hold_recovered.saturating_sub(prev.hold_recovered);
+    if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 {
+        return None;
+    }
+    Some(format!(
+        "capture drops (10 min): unchecked {a}, ocr timeouts {b}, nsfw {c}, worker busy {d}, superseded {e}, held {f}/recovered {g}"
+    ))
+}
+
 /// Composition root and `AgentControl`: wires `CoreHost`, worker supervision, embedding scheduler,
 /// guardrails, tray/message window, hotkeys, read gate, pause controller, capture, replay, and audio.
 pub struct AgentHost {
@@ -300,6 +354,10 @@ pub struct AgentHost {
     purged_guard: Mutex<Option<ListenerGuard>>,
     dev_mode_active: AtomicBool,
     dev_guard_logged: AtomicBool,
+    /// 0.4.6 P6 (P-Q4): 24 h capped window `(since, base_counts, base_nsfw)` for `capture_drops`.
+    capture_drops_window: Mutex<(DateTime<Utc>, KeyframeDropCounts, i64)>,
+    /// 0.4.6 P6: `(last_logged_at, last_snapshot)` for the 10-minute `capture drops` log line.
+    last_drops_log: Mutex<(Instant, DropLogSnapshot)>,
 }
 
 impl AgentHost {
@@ -508,6 +566,8 @@ impl AgentHost {
             purged_guard: Mutex::new(None),
             dev_mode_active: AtomicBool::new(false),
             dev_guard_logged: AtomicBool::new(false),
+            capture_drops_window: Mutex::new((Utc::now(), KeyframeDropCounts::default(), 0)),
+            last_drops_log: Mutex::new((Instant::now(), DropLogSnapshot::default())),
         })
     }
 
@@ -1305,6 +1365,36 @@ impl AgentHost {
             AgentLog::warn(&l);
         }
         if let Some(l) = mem_line {
+            AgentLog::info(&l);
+        }
+        let drops_line = {
+            let counts = self
+                .keyframes()
+                .map(|k| k.drop_counts())
+                .unwrap_or_default();
+            let nsfw = self.scheduler().map_or(0, |sc| sc.dropped() as i64);
+            let cur = DropLogSnapshot {
+                unchecked: counts.unchecked,
+                ocr_timeouts: counts.ocr_timeouts,
+                nsfw,
+                worker_busy: counts.worker_busy,
+                superseded: counts.superseded,
+                held_total: counts.held_total,
+                hold_recovered: counts.hold_recovered,
+            };
+            let mut st = self
+                .last_drops_log
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if st.0.elapsed() >= Duration::from_secs(600) {
+                let line = capture_drops_log_line(&st.1, &cur);
+                *st = (Instant::now(), cur);
+                line
+            } else {
+                None
+            }
+        };
+        if let Some(l) = drops_line {
             AgentLog::info(&l);
         }
         if first {
@@ -3151,6 +3241,33 @@ impl AgentHost {
         st.system_audio.iter().chain(st.mic_audio.iter()).cloned().collect()
     }
 
+    /// 0.4.6 P6 (P-Q4): returns `(capture_drops, window_since)`, resetting the window if 24 h elapsed.
+    pub fn capture_drops_status(&self) -> (Option<CaptureDrops>, DateTime<Utc>) {
+        let counts = self
+            .keyframes()
+            .map(|k| k.drop_counts())
+            .unwrap_or_default();
+        let nsfw = self.scheduler().map_or(0, |sc| sc.dropped() as i64);
+        let now = Utc::now();
+        let mut w = self
+            .capture_drops_window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if now - w.0 >= ChronoDuration::hours(24) {
+            *w = (now, counts, nsfw);
+        }
+        let delta = KeyframeDropCounts {
+            unchecked: counts.unchecked.saturating_sub(w.1.unchecked),
+            ocr_timeouts: counts.ocr_timeouts.saturating_sub(w.1.ocr_timeouts),
+            worker_busy: counts.worker_busy.saturating_sub(w.1.worker_busy),
+            superseded: counts.superseded.saturating_sub(w.1.superseded),
+            held_total: counts.held_total.saturating_sub(w.1.held_total),
+            hold_recovered: counts.hold_recovered.saturating_sub(w.1.hold_recovered),
+        };
+        let delta_nsfw = nsfw.saturating_sub(w.2);
+        (capture_drops_of(delta, delta_nsfw, w.0), w.0)
+    }
+
     fn warnings(&self) -> Option<Vec<String>> {
         let mut list = Vec::new();
         if self.open_audio_sources().iter().any(|s| s.dropping()) {
@@ -4350,6 +4467,7 @@ impl AgentControl for AgentHost {
             gpu_yield: self.gpu_yield.status(&s),
             ocr_not_installed: s.ocr.enabled
                 && self.keyframes().is_some_and(|k| k.ocr_not_installed()),
+            capture_drops: self.capture_drops_status().0,
         }
     }
 

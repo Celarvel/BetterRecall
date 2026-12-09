@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -410,6 +411,23 @@ pub struct ReindexStatus {
     pub state: Option<String>,
 }
 
+/// 0.4.6 P6: per-reason capture drop counts since agent start (capped to 24 h).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureDrops {
+    /// Keyframes not saved because their text could not be checked (fail-closed).
+    pub unchecked: i64,
+    pub ocr_timeouts: i64,
+    pub nsfw: i64,
+    /// Grabs lost because the pipeline could not take them (queue full or closed).
+    pub worker_busy: i64,
+    pub superseded: i64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub guard: BTreeMap<String, i64>,
+    #[serde(with = "utc_timestamp")]
+    pub since: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStatus {
@@ -458,6 +476,9 @@ pub struct AgentStatus {
     /// 0.4.6 P1: OCR is enabled, and the worker reported that the OCR model is not installed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub ocr_not_installed: bool,
+    /// 0.4.6 P6: capture drop counts since `since` (present only when any count > 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_drops: Option<CaptureDrops>,
 }
 
 /// Stream event (`subscribe` and `subscribe captures`): captures left the store.

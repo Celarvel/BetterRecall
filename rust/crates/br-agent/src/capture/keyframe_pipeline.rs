@@ -31,7 +31,7 @@ use crate::capture::output_capture::KeyframeGrab;
 use crate::guardrails::GuardrailPolicy;
 use crate::native::{current_thread_cpu_ms, tick_count64};
 use crate::privacy::{PixelBox, RedactionMasks, RedactionOptions, Redactor};
-use crate::seams::KeyframeSubsystem;
+use crate::seams::{KeyframeDropCounts, KeyframeSubsystem};
 use crate::security::MemoryIsolation;
 use crate::util::AgentLog;
 use crate::worker::{WorkerClient, WorkerError, WorkerLane};
@@ -430,6 +430,8 @@ struct PipelineInner {
     ocr_read: AtomicI64,
     ocr_failed: AtomicI64,
     ocr_unavailable: AtomicI64,
+    /// 0.4.6 P6: every timed-out OCR read (keyframe, sample, or retry).
+    ocr_timeouts: AtomicI64,
     redact_dropped: AtomicI64,
     redacted_spans: AtomicI64,
     sample_ocr_reads: AtomicI64,
@@ -948,6 +950,7 @@ impl KeyframePipeline {
             ocr_read: AtomicI64::new(0),
             ocr_failed: AtomicI64::new(0),
             ocr_unavailable: AtomicI64::new(0),
+            ocr_timeouts: AtomicI64::new(0),
             redact_dropped: AtomicI64::new(0),
             redacted_spans: AtomicI64::new(0),
             sample_ocr_reads: AtomicI64::new(0),
@@ -1346,6 +1349,22 @@ impl KeyframePipeline {
         self.inner.ocr_unavailable.load(Ordering::Acquire)
     }
 
+    /// 0.4.6 P6: every timed-out OCR read (keyframe, sample, or retry).
+    pub fn ocr_timeouts(&self) -> i64 {
+        self.inner.ocr_timeouts.load(Ordering::Acquire)
+    }
+
+    pub fn drop_counts(&self) -> KeyframeDropCounts {
+        KeyframeDropCounts {
+            unchecked: self.redact_dropped(),
+            ocr_timeouts: self.ocr_timeouts(),
+            worker_busy: self.dropped(),
+            superseded: self.superseded(),
+            held_total: self.held_total(),
+            hold_recovered: self.hold_recovered(),
+        }
+    }
+
     pub fn redact_dropped(&self) -> i64 {
         self.inner.redact_dropped.load(Ordering::Acquire)
     }
@@ -1514,6 +1533,10 @@ impl KeyframeSubsystem for KeyframePipeline {
         KeyframePipeline::ocr_not_installed(self)
     }
 
+    fn drop_counts(&self) -> KeyframeDropCounts {
+        KeyframePipeline::drop_counts(self)
+    }
+
     fn ocr_failing(&self) -> bool {
         self.inner.ocr_health.failing()
     }
@@ -1542,7 +1565,7 @@ impl KeyframeSubsystem for KeyframePipeline {
         let ocr_total = f64::from_bits(self.inner.ocr_ms_total.load(Ordering::Relaxed));
         let avg_enc = if kept > 0 { enc_total / kept as f64 } else { 0.0 };
         Some(format!(
-            "keyframes: kept {kept}, skipped {}, dropped {}, superseded {}, failed {}, ocr read {}/failed {}/unavail {}, redact dropped {}, encoder '{}', encode avg {avg_enc:.1} ms (cpu {enc_cpu:.0} ms), ocr {ocr_total:.0} ms, budget 10s {p10:.2}% 60s {p60:.2}% waiting {waiting} level {level:?}\n",
+            "keyframes: kept {kept}, skipped {}, dropped {}, superseded {}, failed {}, ocr read {}/failed {}/unavail {}/timeouts {}, redact dropped {}, held {}/recovered {}/dropped full {}/dropped age {}/cleared {}, sample ocr skipped {}, encoder '{}', encode avg {avg_enc:.1} ms (cpu {enc_cpu:.0} ms), ocr {ocr_total:.0} ms, budget 10s {p10:.2}% 60s {p60:.2}% waiting {waiting} level {level:?}\n",
             self.skipped_similar(),
             self.dropped(),
             self.superseded(),
@@ -1550,7 +1573,14 @@ impl KeyframeSubsystem for KeyframePipeline {
             self.ocr_read(),
             self.ocr_failed(),
             self.ocr_unavailable(),
+            self.ocr_timeouts(),
             self.redact_dropped(),
+            self.held_total(),
+            self.hold_recovered(),
+            self.hold_dropped_full(),
+            self.hold_dropped_age(),
+            self.hold_cleared(),
+            self.sample_ocr_skipped(),
             self.encoder()
         ))
     }
@@ -2406,6 +2436,7 @@ fn read_ocr(
                 }
             }
             Err(WorkerError::Cancelled) if !ct.is_cancelled() => {
+                inner.ocr_timeouts.fetch_add(1, Ordering::AcqRel);
                 let next = KeyframePipeline::next_ocr_wait(inner.ocr_timeout, wait, wait, true);
                 inner
                     .ocr_wait_ms

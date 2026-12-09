@@ -1581,3 +1581,62 @@ fn no_output_device_reports_system_audio_off() {
     let c = AgentHost::audio_state_with_devices(true, true, true, false, false, false);
     assert_eq!(c, AgentHost::audio_state_of(true, true, true, false));
 }
+
+// 0.4.6 P6: `capture_drops_of` omits zero counts and `capture_drops_log_line` logs only deltas.
+#[test]
+fn capture_drops_of_none_when_all_zero() {
+    use br_agent::host::agent_host::{DropLogSnapshot, capture_drops_log_line, capture_drops_of};
+    use br_agent::seams::KeyframeDropCounts;
+
+    let now = Utc::now();
+    assert_eq!(
+        None,
+        capture_drops_of(KeyframeDropCounts::default(), 0, now)
+    );
+
+    let some = capture_drops_of(
+        KeyframeDropCounts {
+            unchecked: 2,
+            ocr_timeouts: 3,
+            worker_busy: 1,
+            superseded: 4,
+            held_total: 5,
+            hold_recovered: 4,
+        },
+        7,
+        now,
+    )
+    .expect("non-zero counts should return Some");
+    assert_eq!(2, some.unchecked);
+    assert_eq!(3, some.ocr_timeouts);
+    assert_eq!(7, some.nsfw);
+    assert_eq!(1, some.worker_busy);
+    assert_eq!(4, some.superseded);
+    assert_eq!(now, some.since);
+
+    let base = DropLogSnapshot {
+        unchecked: 1,
+        ocr_timeouts: 2,
+        nsfw: 0,
+        worker_busy: 0,
+        superseded: 3,
+        held_total: 1,
+        hold_recovered: 1,
+    };
+    assert_eq!(None, capture_drops_log_line(&base, &base));
+    let next = DropLogSnapshot {
+        unchecked: 3,
+        ocr_timeouts: 5,
+        nsfw: 1,
+        worker_busy: 0,
+        superseded: 4,
+        held_total: 2,
+        hold_recovered: 1,
+    };
+    let line = capture_drops_log_line(&base, &next).expect("delta line");
+    assert!(line.contains("unchecked 2"), "{line}");
+    assert!(line.contains("ocr timeouts 3"), "{line}");
+    assert!(line.contains("nsfw 1"), "{line}");
+    assert!(line.contains("superseded 1"), "{line}");
+    assert!(line.contains("held 1/recovered 0"), "{line}");
+}

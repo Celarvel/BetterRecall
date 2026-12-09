@@ -597,6 +597,34 @@ fn audio_state_no_device_flags_serde() {
     assert_eq!(st, back);
 }
 
+// 0.4.6 P6: `CaptureDrops` serde round trip and compatibility with older AgentStatus JSON.
+#[test]
+fn capture_drops_serde_round_trip_and_old_status_compat() {
+    let drops = br_contracts::CaptureDrops {
+        unchecked: 2,
+        ocr_timeouts: 3,
+        nsfw: 1,
+        worker_busy: 4,
+        superseded: 5,
+        guard: std::collections::BTreeMap::new(),
+        since: chrono::Utc::now(),
+    };
+    let j = to_json_string(&drops).expect("ser capture drops");
+    assert!(!j.contains("\"guard\""), "{j}");
+    let back: br_contracts::CaptureDrops = serde_json::from_str(&j).expect("de capture drops");
+    assert_eq!(drops.unchecked, back.unchecked);
+    assert_eq!(drops.ocr_timeouts, back.ocr_timeouts);
+    assert_eq!(drops.nsfw, back.nsfw);
+    assert_eq!(drops.worker_busy, back.worker_busy);
+    assert_eq!(drops.superseded, back.superseded);
+
+    let fixture_raw = fs::read_to_string(fixtures_dir().join("AgentStatus.json"))
+        .expect("read AgentStatus.json");
+    let st: AgentStatus = serde_json::from_str(&fixture_raw).expect("de AgentStatus without captureDrops");
+    assert!(!st.ocr_not_installed);
+    assert_eq!(None, st.capture_drops);
+}
+
 // 0.4.6 A3/A4: `dropping` and `modelsMissing` follow the same pattern (omitted when false).
 #[test]
 fn audio_state_dropping_and_models_missing_serde() {
@@ -614,4 +642,32 @@ fn audio_state_dropping_and_models_missing_serde() {
     assert!(j.contains("\"modelsMissing\":true"), "{j}");
     let back: br_contracts::AudioState = serde_json::from_str(&j).expect("de audio state");
     assert_eq!(st, back);
+}
+
+// 0.4.6 P6: `CaptureDrops` serde round trip and compatibility with older AgentStatus JSON.
+#[test]
+fn capture_drops_serde_round_trip_and_old_status_compat() {
+    let drops = br_contracts::CaptureDrops {
+        unchecked: 2,
+        ocr_timeouts: 3,
+        nsfw: 1,
+        worker_busy: 4,
+        superseded: 5,
+        guard: std::collections::BTreeMap::new(),
+        since: chrono::Utc::now(),
+    };
+    let j = to_json_string(&drops).expect("ser capture drops");
+    assert!(!j.contains("\"guard\""), "{j}");
+    let back: br_contracts::CaptureDrops = serde_json::from_str(&j).expect("de capture drops");
+    assert_eq!(drops.unchecked, back.unchecked);
+    assert_eq!(drops.ocr_timeouts, back.ocr_timeouts);
+    assert_eq!(drops.nsfw, back.nsfw);
+    assert_eq!(drops.worker_busy, back.worker_busy);
+    assert_eq!(drops.superseded, back.superseded);
+
+    let fixture_raw = fs::read_to_string(fixtures_dir().join("AgentStatus.json"))
+        .expect("read AgentStatus.json");
+    let st: AgentStatus = serde_json::from_str(&fixture_raw).expect("de AgentStatus without captureDrops");
+    assert!(!st.ocr_not_installed);
+    assert_eq!(None, st.capture_drops);
 }

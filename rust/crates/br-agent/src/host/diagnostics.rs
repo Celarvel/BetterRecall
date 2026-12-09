@@ -56,6 +56,13 @@ impl Diagnostics {
         if let Some(kf_diag) = host.keyframe_diagnostics() {
             sb.push_str(&kf_diag);
         }
+        let (drops, drops_since) = host.capture_drops_status();
+        let _ = writeln!(
+            sb,
+            "capture drops window: since {}, active {}",
+            drops_since.to_rfc3339(),
+            drops.is_some()
+        );
         if let Some(sc) = host.scheduler() {
             let _ = writeln!(
                 sb,

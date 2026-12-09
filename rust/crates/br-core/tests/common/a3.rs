@@ -380,6 +380,7 @@ impl FakeAgent {
                 reindex: None,
                 gpu_yield: None,
                 ocr_not_installed: false,
+                capture_drops: None,
             }),
             replays: Mutex::new(Vec::new()),
             full_report: Mutex::new(None),
