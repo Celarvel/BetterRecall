@@ -1770,6 +1770,8 @@ pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
 pub fn device_display_text(device: &str) -> &str {
     if device.is_empty() || device.eq_ignore_ascii_case("none") {
         tr("Not loaded")
+    } else if device.eq_ignore_ascii_case("starting") {
+        tr("Starting AI models")
     } else {
         device
     }
@@ -1952,6 +1954,13 @@ pub fn demo_image_filename_for_title(title: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_starting_shows_as_starting_ai_models() {
+        assert_eq!(device_display_text("starting"), "Starting AI models");
+        assert_eq!(device_display_text("none"), "Not loaded");
+        assert_eq!(device_display_text("GPU"), "GPU");
+    }
 
     #[test]
     fn audio_source_text_names_the_app_in_front_only_when_it_differs() {

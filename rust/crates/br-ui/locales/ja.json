@@ -1255,6 +1255,7 @@
  "Start BetterRecall to search your history.": "履歴を検索するには BetterRecall を起動してください。",
  "Start minimized": "最小化して起動",
  "Start thinning after (days)": "間引き開始までの日数 (日)",
+ "Starting AI models": "AI モデルを起動中",
  "Stats": "統計",
  "Status": "状態",
  "Step {0} of {1}": "ステップ {0}/{1}",

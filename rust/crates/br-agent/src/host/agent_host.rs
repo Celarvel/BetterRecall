@@ -4880,6 +4880,8 @@ impl AgentControl for AgentHost {
                 .hello()
                 .map(|h| h.device)
                 .unwrap_or_else(|| "none".to_string())
+        } else if self.supervisor.is_starting() {
+            "starting".to_string()
         } else {
             "none".to_string()
         };

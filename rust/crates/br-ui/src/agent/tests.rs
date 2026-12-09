@@ -193,6 +193,35 @@ fn update_status_is_read_only_and_retries_after_agent_restart_s8_13() {
 }
 
 #[test]
+fn a_slow_request_does_not_block_the_next_one_on_the_main_client() {
+    let server = FakeLineServer::new(|line| {
+        if line == "slow" {
+            std::thread::sleep(Duration::from_secs(6));
+        }
+        ok("{}")
+    });
+    let main = Arc::new(server.client());
+    assert!(main.send("hello", &none()).ok);
+    let slow = main.clone();
+    let t = std::thread::spawn(move || slow.send("slow", &none()).ok);
+    std::thread::sleep(Duration::from_millis(200));
+    let started = std::time::Instant::now();
+    assert!(main.send("bench cancel", &none()).ok);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(server.received().iter().any(|l| l == "bench cancel"));
+    assert!(t.join().unwrap());
+    assert!(server.connections() >= 2);
+}
+
+#[test]
+fn purge_lines_stay_on_the_main_connection() {
+    assert!(AgentClient::is_session_bound("purge confirm abc"));
+    assert!(AgentClient::is_session_bound("purge all"));
+    assert!(!AgentClient::is_session_bound("bench cancel"));
+    assert!(!AgentClient::is_session_bound("settings set {}"));
+}
+
+#[test]
 fn one_shot_falls_back_to_the_main_connection_when_the_pipe_is_busy() {
     let server = FakeLineServer::new(|_| ok(r#"{"count":0,"truncated":false,"tookMs":1,"results":[]}"#));
     let main = Arc::new(server.client());

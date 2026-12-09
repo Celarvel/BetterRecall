@@ -467,6 +467,15 @@ impl WorkerSupervisor {
             .cloned()
     }
 
+    pub fn is_starting(&self) -> bool {
+        let st = self
+            .inner
+            .start_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        st.in_flight.is_some() && st.conn.as_ref().is_none_or(|c| c.is_closed())
+    }
+
     pub fn pid(&self) -> u32 {
         self.inner.last_pid.load(Ordering::Acquire)
     }

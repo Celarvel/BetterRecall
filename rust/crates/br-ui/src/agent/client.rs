@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
-use std::time::Instant;
-use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use br_contracts as c;
 use br_contracts::{Envelope, InstallLayout, LineError, LineProtocol};
@@ -166,6 +166,8 @@ impl RawAgentResult {
     }
 }
 
+const MAIN_BUSY_WAIT: Duration = Duration::from_secs(2);
+
 pub struct AgentClient {
     pipe_name: String,
     trust: PipeTrust,
@@ -219,6 +221,25 @@ impl AgentClient {
         line.starts_with("chat get ")
     }
 
+    pub fn is_session_bound(line: &str) -> bool {
+        line.starts_with("purge ")
+    }
+
+    fn lock_unless_busy(&self, ct: &CancelToken) -> Option<MutexGuard<'_, Option<PipeClient>>> {
+        let start = Instant::now();
+        loop {
+            match self.conn.try_lock() {
+                Ok(g) => return Some(g),
+                Err(TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if start.elapsed() >= MAIN_BUSY_WAIT || ct.is_cancelled() {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     pub fn send(&self, line: &str, ct: &CancelToken) -> RawAgentResult {
         let result = self.send_unclassified(line, ct);
         if let Some(cb) = &self.on_classified {
@@ -235,7 +256,21 @@ impl AgentClient {
             );
         }
 
-        let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = match self.lock_unless_busy(ct) {
+            Some(g) => g,
+            None if Self::is_session_bound(line) => {
+                self.conn.lock().unwrap_or_else(|e| e.into_inner())
+            }
+            None => {
+                if ct.is_cancelled() {
+                    return RawAgentResult::fail(AgentErrorKind::NotRunning, None);
+                }
+                let mut side = None;
+                let result = self.send_once(&mut side, line, ct).0;
+                Self::drop_conn(&mut side);
+                return result;
+            }
+        };
         let reused = guard.is_some();
         let (result, retry) = self.send_once(&mut guard, line, ct);
         if !retry || !reused || ct.is_cancelled() {
