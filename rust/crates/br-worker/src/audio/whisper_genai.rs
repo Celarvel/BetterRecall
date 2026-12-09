@@ -242,8 +242,8 @@ impl WhisperGenAi {
         started: Instant,
     ) -> Result<TranscribeResult, WorkerError> {
         let mut cfg_ptr: *mut c_void = std::ptr::null_mut();
-        // SAFETY: self.pipe is a live Whisper pipeline and cfg_ptr is immediately wrapped in ConfigGuard.
         check(
+            // SAFETY: self.pipe is a live Whisper pipeline and cfg_ptr is immediately wrapped in ConfigGuard.
             unsafe { (self.api.get_generation_config)(self.pipe, &mut cfg_ptr) },
             "config",
         )?;
@@ -253,8 +253,8 @@ impl WhisperGenAi {
         };
 
         let c_task = CString::new("transcribe").expect("static");
-        // SAFETY: cfg.ptr is live and c_task is a NUL-terminated C string.
         check(
+            // SAFETY: cfg.ptr is live and c_task is a NUL-terminated C string.
             unsafe { (self.api.set_task)(cfg.ptr, c_task.as_ptr()) },
             "task",
         )?;
@@ -267,20 +267,20 @@ impl WhisperGenAi {
             )
         };
         let lang_ptr = c_lang.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
-        // SAFETY: cfg.ptr is live and lang_ptr is either null (auto) or a NUL-terminated C string in c_lang.
         check(
+            // SAFETY: cfg.ptr is live and lang_ptr is either null (auto) or a NUL-terminated C string in c_lang.
             unsafe { (self.api.set_language)(cfg.ptr, lang_ptr) },
             "language",
         )?;
-        // SAFETY: cfg.ptr is a live generation config handle.
         check(
+            // SAFETY: cfg.ptr is a live generation config handle.
             unsafe { (self.api.set_return_timestamps)(cfg.ptr, 1) },
             "timestamps",
         )?;
 
         let mut res_ptr: *mut c_void = std::ptr::null_mut();
-        // SAFETY: self.pipe and cfg.ptr are live, pcm points to pcm.len() valid f32 samples, and res_ptr is wrapped in ResultsGuard.
         check(
+            // SAFETY: self.pipe and cfg.ptr are live, pcm points to pcm.len() valid f32 samples, and res_ptr is wrapped in ResultsGuard.
             unsafe { (self.api.generate)(self.pipe, pcm.as_ptr(), pcm.len(), cfg.ptr, &mut res_ptr) },
             "generate",
         )?;

@@ -580,8 +580,8 @@ impl IInferenceBackend for OpenVinoBackend {
         let bin_w = bin_path.as_deref().map(wide_null);
 
         let mut model_ptr: *mut c_void = std::ptr::null_mut();
-        // SAFETY: self.core.ptr is live, model_w and optional bin_w are NUL-terminated UTF-16 paths, and model_ptr is wrapped in ModelGuard.
         api.check(
+            // SAFETY: self.core.ptr is live, model_w and optional bin_w are NUL-terminated UTF-16 paths, and model_ptr is wrapped in ModelGuard.
             unsafe {
                 (api.ov_core_read_model_unicode)(
                     self.core.ptr,
@@ -605,8 +605,8 @@ impl IInferenceBackend for OpenVinoBackend {
                     rank: OvDimension { min: 0, max: 0 },
                     dims: std::ptr::null_mut(),
                 };
-                // SAFETY: dims points to dims.len() valid i64 dimensions and ps is freed by ov_partial_shape_free below.
                 api.check(
+                    // SAFETY: dims points to dims.len() valid i64 dimensions and ps is freed by ov_partial_shape_free below.
                     unsafe {
                         (api.ov_partial_shape_create_static)(
                             dims.len() as i64,
@@ -731,8 +731,8 @@ impl IInferenceBackend for OpenVinoBackend {
         }
 
         let mut req_ptr: *mut c_void = std::ptr::null_mut();
-        // SAFETY: compiled_ptr is a valid compiled model handle and req_ptr is a valid stack out-pointer.
         if let Err(e) = api.check(
+            // SAFETY: compiled_ptr is a valid compiled model handle and req_ptr is a valid stack out-pointer.
             unsafe { (api.ov_compiled_model_create_infer_request)(compiled_ptr, &mut req_ptr) },
             "infer request",
         ) {
@@ -789,8 +789,8 @@ impl OpenVinoBackend {
         let inputs = compiled_ports(api, compiled_guard.ptr, true)?;
         let outputs = compiled_ports(api, compiled_guard.ptr, false)?;
         let mut req_ptr: *mut c_void = std::ptr::null_mut();
-        // SAFETY: compiled_guard.ptr is a live compiled model handle and req_ptr is a valid stack out-pointer.
         api.check(
+            // SAFETY: compiled_guard.ptr is a live compiled model handle and req_ptr is a valid stack out-pointer.
             unsafe {
                 (api.ov_compiled_model_create_infer_request)(compiled_guard.ptr, &mut req_ptr)
             },
@@ -1060,8 +1060,8 @@ impl IInferenceSession for OvSession {
         let mut result = HashMap::new();
         for (i, out_spec) in self.outputs.iter().enumerate() {
             let mut out_tensor: *mut c_void = std::ptr::null_mut();
-            // SAFETY: st.request is locked, i is a valid output port index, and out_tensor is wrapped in TensorGuard.
             api.check(
+                // SAFETY: st.request is locked, i is a valid output port index, and out_tensor is wrapped in TensorGuard.
                 unsafe { (api.ov_infer_request_get_output_tensor_by_index)(st.request, i, &mut out_tensor) },
                 "output",
             )
@@ -1102,8 +1102,8 @@ fn set_input(
         rank: 0,
         dims: std::ptr::null_mut(),
     };
-    // SAFETY: t.shape provides t.shape.len() valid i64 dimensions and shape is freed by ov_shape_free below.
     api.check(
+        // SAFETY: t.shape provides t.shape.len() valid i64 dimensions and shape is freed by ov_shape_free below.
         unsafe { (api.ov_shape_create)(t.shape.len() as i64, t.shape.as_ptr(), &mut shape) },
         "shape",
     )
@@ -1122,8 +1122,8 @@ fn set_input(
     });
 
     let mut data_ptr: *mut c_void = std::ptr::null_mut();
-    // SAFETY: tensor_ptr is a live OpenVINO tensor handle and data_ptr receives its backing buffer pointer.
     api.check(
+        // SAFETY: tensor_ptr is a live OpenVINO tensor handle and data_ptr receives its backing buffer pointer.
         unsafe { (api.ov_tensor_data)(tensor_ptr, &mut data_ptr) },
         "tensor data",
     )
@@ -1171,8 +1171,8 @@ fn set_input(
 
     let c_name = CString::new(t.name.as_str())
         .map_err(|_| WorkerError::DeviceFailed(format!("invalid input name {}", t.name)))?;
-    // SAFETY: request is exclusively locked, c_name is NUL-terminated, and tensor_ptr is kept alive in created.
     api.check(
+        // SAFETY: request is exclusively locked, c_name is NUL-terminated, and tensor_ptr is kept alive in created.
         unsafe { (api.ov_infer_request_set_tensor)(request, c_name.as_ptr(), tensor_ptr) },
         &format!("set input {}", t.name),
     )
@@ -1205,8 +1205,8 @@ fn read_float(api: &OvApi, name: &str, tensor: *mut c_void) -> Result<HostTensor
     unsafe { (api.ov_shape_free)(&mut shape) };
 
     let mut et: c_int = 0;
-    // SAFETY: tensor is a live OpenVINO output tensor handle and et is a valid stack out-pointer.
     api.check(
+        // SAFETY: tensor is a live OpenVINO output tensor handle and et is a valid stack out-pointer.
         unsafe { (api.ov_tensor_get_element_type)(tensor, &mut et) },
         "output type",
     )?;

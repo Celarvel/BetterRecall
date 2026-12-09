@@ -479,9 +479,9 @@ unsafe extern "system" fn syscheck_proc(
         }
         WM_COMMAND => {
             let id = loword(wparam.0);
-            // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
             if hiword(wparam.0) == BN_CLICKED as u16
                 && edition_from_radio(id).is_some()
+                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
                 && let Some(state) = (unsafe { page_state(hwnd) })
             {
                 state.model.pick_edition(id);
@@ -499,8 +499,8 @@ unsafe extern "system" fn syscheck_proc(
                 }
                 return 1;
             }
-            // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
             if code == PSN_KILLACTIVE
+                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
                 && let Some(state) = unsafe { page_state(hwnd) }
             {
                 if let Some(id) = [IDC_SYSCHECK_FULL, IDC_SYSCHECK_LITE]
@@ -541,8 +541,8 @@ unsafe extern "system" fn models_proc(
         WM_COMMAND => {
             let id = loword(wparam.0);
             let code = hiword(wparam.0);
-            // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
             if code == BN_CLICKED as u16
+                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
                 && let Some(state) = (unsafe { page_state(hwnd) })
                 && let Some(mode) = models_radio_mode(id, state)
             {
@@ -563,8 +563,8 @@ unsafe extern "system" fn models_proc(
                 }
                 return 1;
             }
-            // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
             if code == PSN_KILLACTIVE
+                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
                 && let Some(state) = unsafe { page_state(hwnd) }
             {
                 if let Some(mode) = [IDC_MODELS_FULL, IDC_MODELS_MINIMAL, IDC_MODELS_LATER]
@@ -695,8 +695,8 @@ unsafe extern "system" fn uninstall_confirm_proc(
         WM_COMMAND => {
             let id = loword(wparam.0);
             let code = hiword(wparam.0);
-            // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
             if code == BN_CLICKED as u16
+                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
                 && let Some(state) = (unsafe { page_state(hwnd) })
             {
                 match id {
@@ -836,8 +836,8 @@ unsafe extern "system" fn progress_proc(
             1
         }
         WM_APP_STEP => {
-            // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
             if let Some(step) = Step::from_u32(wparam.0 as u32)
+                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
                 && let Some(state) = (unsafe { page_state(hwnd) })
             {
                 state.model.on_step(step);

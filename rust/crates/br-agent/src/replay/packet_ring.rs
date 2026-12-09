@@ -267,8 +267,8 @@ impl PacketRing {
             return false;
         }
         // PRIVACY: Pin committed replay ring pages in RAM when lock_memory is enabled so encoded screen packets are not paged to disk.
-        // SAFETY: g.base.add(g.committed) for size bytes was just committed above and stays valid until Drop unlocks it.
         if self.lock_memory
+            // SAFETY: g.base.add(g.committed) for size bytes was just committed above and stays valid until Drop unlocks it.
             && unsafe { VirtualLock(g.base.add(g.committed).cast::<c_void>(), size) }.is_err()
             && !self.lock_failed.swap(true, Ordering::AcqRel)
         {

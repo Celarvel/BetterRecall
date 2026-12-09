@@ -766,6 +766,7 @@ fn walk_task_folder(
 
     // SAFETY: COM is initialized on this thread by the caller, and folder and tasks are valid Task Scheduler COM interfaces.
     if let Ok(tasks) = unsafe { folder.GetTasks(TASK_ENUM_HIDDEN.0) }
+        // SAFETY: same live objects and thread as the call above.
         && let Ok(count) = unsafe { tasks.Count() }
     {
         for idx in 1..=count {
@@ -839,6 +840,7 @@ fn walk_task_folder(
 
     // SAFETY: folder and subfolders are valid Task Scheduler COM interfaces on this COM-initialized thread.
     if let Ok(subfolders) = unsafe { folder.GetFolders(0) }
+        // SAFETY: same live objects and thread as the call above.
         && let Ok(count) = unsafe { subfolders.Count() }
     {
         for idx in 1..=count {
@@ -1573,7 +1575,7 @@ impl SystemProvider for WindowsProvider {
             };
             // SAFETY: entry is a valid IUpdateHistoryEntry COM interface.
             let op = unsafe { entry.Operation() }.ok();
-            // SAFETY: entry is a valid IUpdateHistoryEntry COM interface.
+            // SAFETY: same live objects and thread as the call above.
             let res = unsafe { entry.ResultCode() }.ok();
             if op != Some(uoInstallation) {
                 continue;

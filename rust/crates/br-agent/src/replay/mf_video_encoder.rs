@@ -389,7 +389,9 @@ impl VideoEncoder for MfVideoEncoder {
         };
         // SAFETY: sample and buffer are live owned MF COM objects created above, valid for AddBuffer, SetSampleTime, and SetSampleDuration.
         if unsafe { sample.AddBuffer(&buffer) }.is_err()
+            // SAFETY: same live objects and thread as the call above.
             || unsafe { sample.SetSampleTime(pts_100ns) }.is_err()
+            // SAFETY: same live objects and thread as the call above.
             || unsafe { sample.SetSampleDuration(self.shared.frame_duration) }.is_err()
         {
             self.shared.frames_dropped.fetch_add(1, Ordering::Relaxed);
