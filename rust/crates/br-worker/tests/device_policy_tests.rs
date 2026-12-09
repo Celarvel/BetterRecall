@@ -83,6 +83,17 @@ fn device_order_matches_setting_and_available_devices() {
 }
 
 #[test]
+fn cpu_first_moves_the_cpu_ahead_and_keeps_the_rest_in_order() {
+    let igpu = dev(DeviceKind::Gpu, "GPU.0", "Intel(R) HD Graphics 630", "OpenVINO", Some(true));
+    let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
+    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "CPU", None);
+    let mut order = vec![igpu.clone(), npu.clone(), cpu.clone()];
+    NsfwDevicePlan::cpu_first(&mut order);
+    let ids: Vec<&str> = order.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(ids, ["CPU", "GPU.0", "NPU"]);
+}
+
+#[test]
 fn device_order_skips_unknown_gpu_type_and_openvino_cpu() {
     let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
     let igpu = dev(
@@ -1176,6 +1187,36 @@ fn cpu_topology_probe_reads_this_pc() {
     assert!(t.logical >= 1);
     assert!(t.efficiency < t.logical);
     assert!(t.background_threads() >= 2);
+}
+
+#[test]
+fn lite_precision_takes_the_smaller_build_while_it_is_fast_enough() {
+    use br_worker::inference::device_selection::PrecisionCandidate;
+
+    let cand = |p: &str, ms: f64, mem: f64| PrecisionCandidate {
+        precision: p.into(),
+        ok: true,
+        total_ms: ms,
+        cosine: 0.99,
+        error: None,
+        mem_mb: Some(mem),
+    };
+    let cpu = vec![cand("fp16", 300.0, 560.0), cand("int8", 420.0, 300.0)];
+    let (c, _) = DevicePolicy::choose_precision_small_first("auto", &cpu, 600.0, 2000.0).unwrap();
+    assert_eq!("int8", c.precision);
+
+    let (c, _) = DevicePolicy::choose_precision_small_first("auto", &cpu, 600.0, 350.0).unwrap();
+    assert_eq!("fp16", c.precision);
+
+    let (c, _) = DevicePolicy::choose_precision_small_first("fp16", &cpu, 600.0, 2000.0).unwrap();
+    assert_eq!("fp16", c.precision);
+
+    let unknown = vec![
+        PrecisionCandidate { mem_mb: None, ..cand("fp16", 300.0, 0.0) },
+        PrecisionCandidate { mem_mb: None, ..cand("int8", 420.0, 0.0) },
+    ];
+    let (c, _) = DevicePolicy::choose_precision_small_first("auto", &unknown, 600.0, 2000.0).unwrap();
+    assert_eq!("int8", c.precision);
 }
 
 #[test]

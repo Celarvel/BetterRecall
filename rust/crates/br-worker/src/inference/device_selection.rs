@@ -25,7 +25,7 @@ pub struct DeviceCacheKey {
 }
 
 impl DeviceCacheKey {
-    pub const POLICY_VERSION: u32 = 2;
+    pub const POLICY_VERSION: u32 = 3;
 
     pub fn id(&self) -> String {
         sha256_hex_16(&format!(
@@ -441,6 +441,34 @@ impl DevicePolicy {
             })
         })?;
         Some((best, false))
+    }
+
+    pub fn choose_precision_small_first<'a>(
+        setting: &str,
+        candidates: &'a [PrecisionCandidate],
+        budget_mb: f64,
+        target_ms: f64,
+    ) -> Option<(&'a PrecisionCandidate, bool)> {
+        use br_contracts::model_pick::{over_budget, precision_rank};
+        let s = setting.trim();
+        if s == "fp16" || s == "int8" {
+            return Self::choose_precision_in_budget(setting, candidates, budget_mb);
+        }
+        let small_enough = candidates
+            .iter()
+            .filter(|c| c.ok && !over_budget(c.mem_mb, budget_mb) && c.total_ms <= target_ms)
+            .min_by(|a, b| {
+                Self::mem_or_max(a.mem_mb)
+                    .total_cmp(&Self::mem_or_max(b.mem_mb))
+                    .then_with(|| {
+                        precision_rank(Some(&a.precision)).cmp(&precision_rank(Some(&b.precision)))
+                    })
+                    .then_with(|| a.total_ms.total_cmp(&b.total_ms))
+            });
+        match small_enough {
+            Some(c) => Some((c, false)),
+            None => Self::choose_precision_in_budget(setting, candidates, budget_mb),
+        }
     }
 
     fn mem_or_max(mem_mb: Option<f64>) -> f64 {

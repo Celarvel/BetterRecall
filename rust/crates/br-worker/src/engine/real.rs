@@ -2291,11 +2291,20 @@ impl RealState {
                         mem_mb: o.mem_mb,
                     })
                     .collect();
-                let picked = DevicePolicy::choose_precision_in_budget(
-                    &pref,
-                    &candidates,
-                    br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
-                );
+                let budget_mb = br_contracts::model_pick::worker_share_mb(self.s.lite_edition);
+                let picked = if self.s.lite_edition {
+                    DevicePolicy::choose_precision_small_first(
+                        &pref,
+                        &candidates,
+                        budget_mb,
+                        br_contracts::model_pick::duty_target_ms(
+                            br_contracts::model_pick::EMBEDDER_DUTY,
+                            self.keyframes_per_second(),
+                        ),
+                    )
+                } else {
+                    DevicePolicy::choose_precision_in_budget(&pref, &candidates, budget_mb)
+                };
                 let winner = match picked {
                     Some((cand, fell_back)) => {
                         if fell_back {
@@ -3419,6 +3428,9 @@ impl RealState {
                 (!npu_only || d.kind == DeviceKind::Npu)
                     && (plan.igpu_allowed || d.kind != DeviceKind::Gpu)
             });
+            if tag == "ocr" && self.s.lite_edition {
+                NsfwDevicePlan::cpu_first(&mut order);
+            }
         }
         let ov_cache = if order.iter().any(|d| d.ep == "OpenVINO") {
             let main = self.main_backend()?;

@@ -14,6 +14,10 @@ pub enum NsfwSlot {
 }
 
 impl NsfwDevicePlan {
+    pub fn cpu_first(order: &mut [DeviceInfo]) {
+        order.sort_by_key(|d| d.kind != DeviceKind::Cpu);
+    }
+
     pub const VALUES: [&'static str; 5] = ["auto", "npu", "igpu", "gpu", "cpu"];
 
     pub fn slot_of(d: &DeviceInfo) -> Option<NsfwSlot> {
