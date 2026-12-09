@@ -15,6 +15,28 @@ pub const BENCH_CLIP_S: f64 = 10.0;
 pub const SHIPPED_PRECISION: &str = "ov";
 pub const MAX_WORD_ERROR: f64 = 0.35;
 
+pub const VAD_COMPONENT: &str = "silero-vad";
+
+pub fn component_id(model: &str) -> &'static str {
+    match model.trim() {
+        SMALL => "whisper-small",
+        BASE => "whisper-base",
+        _ => "whisper-large-v3-turbo",
+    }
+}
+
+pub fn audio_model(setting: &str, cap: WhisperRule, installed: &dyn Fn(&str) -> bool) -> &'static str {
+    let s = setting.trim().to_ascii_lowercase();
+    if let Some(m) = MODELS.iter().copied().find(|m| *m == s) {
+        return m;
+    }
+    MODELS
+        .iter()
+        .copied()
+        .find(|m| cap_allows(cap, m) && installed(component_id(m)))
+        .unwrap_or_else(|| largest_allowed(cap))
+}
+
 pub fn class_rank(model: &str) -> i32 {
     match model {
         LARGE => 3,
@@ -59,12 +81,20 @@ pub fn pick_candidate(r: &WhisperBenchRow, cap: WhisperRule) -> PickCandidate {
 }
 
 pub fn bench_pick(rows: &[WhisperBenchRow], cap: WhisperRule) -> Option<usize> {
+    bench_pick_in(rows, cap, f64::INFINITY)
+}
+
+pub fn bench_pick_in(rows: &[WhisperBenchRow], cap: WhisperRule, budget_mb: f64) -> Option<usize> {
     let cands: Vec<_> = rows.iter().map(|r| pick_candidate(r, cap)).collect();
-    model_pick::pick(&cands, model_pick::WHISPER_RTF)
+    model_pick::pick_in_budget(&cands, model_pick::WHISPER_RTF, budget_mb)
 }
 
 pub fn mark_pick(rows: &mut [WhisperBenchRow], cap: WhisperRule) -> Option<usize> {
-    let picked = bench_pick(rows, cap);
+    mark_pick_in(rows, cap, f64::INFINITY)
+}
+
+pub fn mark_pick_in(rows: &mut [WhisperBenchRow], cap: WhisperRule, budget_mb: f64) -> Option<usize> {
+    let picked = bench_pick_in(rows, cap, budget_mb);
     for (i, r) in rows.iter_mut().enumerate() {
         r.picked = Some(i) == picked;
         r.meets_target = r.ok && model_pick::meets_target(r.rtf, model_pick::WHISPER_RTF);

@@ -60,7 +60,7 @@ impl Residency {
 
     pub fn for_edition(lite: bool) -> Self {
         Self {
-            budget_mb: if lite { 600 } else { 2_200 },
+            budget_mb: br_contracts::model_pick::worker_share_mb(lite) as u32,
             entries: Vec::new(),
         }
     }

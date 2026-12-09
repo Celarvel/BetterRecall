@@ -100,8 +100,6 @@ impl SileroVad {
         segs.iter()
             .map(|&(s, e)| (e as i64 - s as i64).max(0))
             .sum::<i64>()
-            * 1000
-            / 16_000
     }
 
     pub fn whisper_needed(speech_ms: i64) -> bool {
@@ -188,8 +186,17 @@ mod a2_tests {
     #[test]
     fn speech_ms_sums_segments() {
         assert_eq!(0, SileroVad::speech_ms(&[]));
-        assert_eq!(1500, SileroVad::speech_ms(&[(0, 16_000), (32_000, 40_000)]));
+        assert_eq!(1500, SileroVad::speech_ms(&[(0, 1_000), (2_000, 2_500)]));
         assert_eq!(0, SileroVad::speech_ms(&[(10, 5)]));
+    }
+
+    #[test]
+    fn segments_in_ms_reach_whisper() {
+        let probs = vec![0.9_f32; 100];
+        let segs = SileroVad::segment_probs(&probs, 100 * SileroVad::WINDOW, 0.5, 250, 100, 30);
+        let ms = SileroVad::speech_ms(&segs);
+        assert!((3_100..=3_300).contains(&ms), "speech_ms {ms}");
+        assert!(SileroVad::whisper_needed(ms));
     }
 
     #[test]

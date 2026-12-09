@@ -103,6 +103,15 @@ impl OcrModel {
 }
 
 impl OcrPrecision {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "fp32" => Some(Self::Fp32),
+            "fp16" => Some(Self::Fp16),
+            "int8" => Some(Self::Int8),
+            _ => None,
+        }
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Fp32 => "fp32",
@@ -234,15 +243,23 @@ pub fn pick_candidate(r: &crate::OcrBenchRow) -> crate::model_pick::PickCandidat
 }
 
 pub fn bench_pick(rows: &[crate::OcrBenchRow], target_ms: f64) -> Option<usize> {
+    bench_pick_in(rows, target_ms, f64::INFINITY)
+}
+
+pub fn bench_pick_in(rows: &[crate::OcrBenchRow], target_ms: f64, budget_mb: f64) -> Option<usize> {
     let br: Vec<usize> = (0..rows.len())
         .filter(|&i| rows[i].engine == crate::OCR_BENCH_BR)
         .collect();
     let cands: Vec<_> = br.iter().map(|&i| pick_candidate(&rows[i])).collect();
-    crate::model_pick::pick(&cands, target_ms).map(|k| br[k])
+    crate::model_pick::pick_in_budget(&cands, target_ms, budget_mb).map(|k| br[k])
 }
 
 pub fn mark_pick(rows: &mut [crate::OcrBenchRow], target_ms: f64) -> Option<usize> {
-    let picked = bench_pick(rows, target_ms);
+    mark_pick_in(rows, target_ms, f64::INFINITY)
+}
+
+pub fn mark_pick_in(rows: &mut [crate::OcrBenchRow], target_ms: f64, budget_mb: f64) -> Option<usize> {
+    let picked = bench_pick_in(rows, target_ms, budget_mb);
     for (i, r) in rows.iter_mut().enumerate() {
         r.picked = Some(i) == picked;
         r.meets_target = r.ok
@@ -321,6 +338,23 @@ pub fn apply_pick(
         crate::model_pick::PickSource::User
     };
     (m, p, d, source)
+}
+
+pub fn pick_files(
+    model: &str,
+    precision: &str,
+    device: &str,
+    lite_edition: bool,
+    pick: &crate::model_pick::ModelPick,
+) -> Option<[&'static str; 2]> {
+    let (m, p, _, _) = apply_pick(model, precision, device, Some(pick));
+    let model = OcrModel::resolve(&m, lite_edition);
+    let prec = if model == OcrModel::Original {
+        OcrPrecision::Fp32
+    } else {
+        OcrPrecision::parse(&p)?
+    };
+    Some([model.file(prec), model.dict()])
 }
 
 pub fn choice_files() -> Vec<&'static str> {

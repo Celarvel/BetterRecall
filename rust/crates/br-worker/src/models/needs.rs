@@ -71,6 +71,14 @@ fn record_need(component: &str, files: &[&str]) {
     }
 }
 
+pub fn used_files(m: &ModelManifest) -> Option<Vec<String>> {
+    let home = home()?;
+    ModelFileList::load(&DataPaths::models_used(&home))
+        .components
+        .get(&component(m))
+        .map(|s| s.iter().cloned().collect())
+}
+
 pub fn used(m: &ModelManifest, files: &[&str]) {
     let Some(home) = home() else { return };
     if let Err(e) = ModelFileList::record_set(&DataPaths::models_used(&home), &component(m), files)

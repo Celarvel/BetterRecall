@@ -30,10 +30,34 @@ pub fn effective_level(level: &str, head_available: bool) -> &'static str {
     }
 }
 
+pub fn runs_filter(effective: &str) -> bool {
+    matches!(effective, "balanced" | "strongest")
+}
+
+pub fn filter_needed_after_load(pre_level: &str, level: &str) -> bool {
+    !runs_filter(pre_level) && runs_filter(level)
+}
+
 pub fn filter_file(precision: &str) -> String {
     precision_file("model.onnx", precision)
 }
 
 pub fn filter_choice_files() -> [&'static str; 3] {
     ["model.fp32.onnx", "model.fp16.onnx", "model.int8.onnx"]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_runs_when_the_loaded_embedder_has_no_head() {
+        let pre = effective_level("fast", true);
+        let now = effective_level("fast", false);
+        assert!(!runs_filter(pre));
+        assert!(filter_needed_after_load(pre, now));
+        assert!(!filter_needed_after_load(now, now));
+        assert!(!filter_needed_after_load(pre, pre));
+        assert!(!filter_needed_after_load("strongest", "balanced"));
+    }
 }

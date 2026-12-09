@@ -104,3 +104,55 @@ fn pick_cache_round_trip_and_key_invalidation() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn files_named_by_the_pick_caches() {
+    let key = PickKey::default();
+    let ocr = ModelPick::of("ocr", &c("medium", 2, "fp16", "igpu", 300.0), 1_000.0, key.clone(), "t".into());
+    assert_eq!(
+        Some(["rec-br.fp16.onnx", "dict-vi.txt"]),
+        br_contracts::ocr_models::pick_files("auto", "auto", "auto", false, &ocr)
+    );
+    assert_eq!(
+        Some(["rec-br.int8.onnx", "dict-vi.txt"]),
+        br_contracts::ocr_models::pick_files("auto", "int8", "auto", false, &ocr),
+        "explicit precision wins over the pick"
+    );
+    let ner = ModelPick::of("ner", &c("ner", 1, "fp32", "cpu", 90.0), 150.0, key.clone(), "t".into());
+    assert_eq!(Some("model.onnx"), br_contracts::ner_models::pick_file("auto", &ner));
+    assert_eq!(None, br_contracts::ner_models::pick_file("int8", &ner));
+    let ner8 = ModelPick::of("ner", &c("ner", 1, "int8", "cpu", 90.0), 150.0, key, "t".into());
+    assert_eq!(Some("model.int8.onnx"), br_contracts::ner_models::pick_file("auto", &ner8));
+    let dir = std::env::var_os("BR_TEST_TMP")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("br-pick-kind-{}", std::process::id()));
+    let path = dir.join("ner.json");
+    write_pick(&path, &ner8).unwrap();
+    assert_eq!(Some(ner8), br_contracts::model_pick::read_pick_of_kind(&path, "ner"));
+    assert_eq!(None, br_contracts::model_pick::read_pick_of_kind(&path, "ocr"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn memory_budget_limits_the_pick() {
+    use br_contracts::model_pick::{pick_in_budget, worker_share_mb};
+    let m = |mut x: PickCandidate, mb: f64| {
+        x.mem_mb = Some(mb);
+        x
+    };
+    let cands = vec![
+        m(c("medium", 2, "fp32", "igpu", 100.0), 2_500.0),
+        m(c("medium", 2, "int8", "cpu", 400.0), 900.0),
+        m(c("lite", 1, "int8", "cpu", 120.0), 300.0),
+    ];
+    assert_eq!(Some(1), pick_in_budget(&cands, 1_000.0, worker_share_mb(false)), "over-budget fastest not picked");
+    assert_eq!(Some(2), pick_in_budget(&cands, 1_000.0, worker_share_mb(true)), "Lite uses 0.6 GB");
+    let all_over = vec![
+        m(c("medium", 2, "fp32", "igpu", 100.0), 2_900.0),
+        m(c("lite", 1, "int8", "cpu", 120.0), 2_400.0),
+    ];
+    assert_eq!(Some(1), pick_in_budget(&all_over, 1_000.0, worker_share_mb(false)), "all over: smallest");
+    assert!(br_contracts::model_pick::over_budget(all_over[1].mem_mb, worker_share_mb(false)));
+    assert_eq!(Some(0), pick_in_budget(&cands, 1_000.0, f64::INFINITY));
+}
