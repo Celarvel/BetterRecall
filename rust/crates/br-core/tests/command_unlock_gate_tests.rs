@@ -52,6 +52,7 @@ fn read_gate_closes_all_data_verbs_and_store_not_open_vs_locked() {
         &format!("get {id}"),
         &format!("thumb {id}"),
         &format!("keyframe {id}"),
+        &format!("info {id}"),
         &format!(
             "timeline {} {}",
             (t - ChronoDuration::minutes(5)).to_rfc3339(),

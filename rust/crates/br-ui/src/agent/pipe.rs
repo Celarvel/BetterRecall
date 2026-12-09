@@ -1130,6 +1130,14 @@ impl AgentApi for PipeAgent {
         Ok(Some(t.bytes))
     }
 
+    fn capture_info(&self, id: &str) -> Result<Option<c::CaptureInfo>, AgentError> {
+        let line = format!("info {id}");
+        self.send_media_raw(&line).into_typed(|d| {
+            let info: c::CaptureInfo = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(Some(info))
+        })
+    }
+
     fn keyframe(&self, id: &str) -> Result<Option<Vec<u8>>, AgentError> {
         let line = format!("keyframe {id}");
         let t = self

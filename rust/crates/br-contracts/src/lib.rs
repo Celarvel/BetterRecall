@@ -45,7 +45,7 @@ pub use layout::{DataPaths, InstallLayout, PipeNames, full_path};
 pub use model_files::ModelFileList;
 pub use models::{
     AgentStatus, AiStatus, AiUsage, AudioState, AuditEntry, BenchDevice, BenchReport, BenchResult,
-    CaptureBench, CaptureDetail, CaptureKind, CaptureMeta, ChatApprovalItem, ChatDetail, ChatEvent,
+    CaptureBench, CaptureDetail, CaptureInfo, CaptureKind, CaptureMeta, ChatApprovalItem, ChatDetail, ChatEvent,
     ChatMessage, ChatRecord, ChatSource, ChatSummary, CoreHostOptions, DescribePreview,
     DescribeResult, EmbeddingInfo, EncoderBench, ExportRequest, ExportResult, FacetCount,
     FacetsReply, GpuInfo, HardwareInfo, HistoryEntry, ItemsReply, McpInputSchema,

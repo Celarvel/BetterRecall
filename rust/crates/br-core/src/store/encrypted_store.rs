@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    AuditEntry, CaptureDetail, CaptureKind, CaptureMeta, DataPaths, EmbeddingInfo, FacetCount,
+    AuditEntry, CaptureDetail, CaptureInfo, CaptureKind, CaptureMeta, DataPaths, EmbeddingInfo, FacetCount,
     FacetsReply, HistoryEntry, NewAudioCapture, NewReplayFrame, NewScreenCapture, PendingJob,
     PurgeNotice, PurgeScope, PurgedWindowError, SearchHit, SearchMode, SearchRequest,
     SearchResponse, Settings, StoreStats, ThumbData,
@@ -2080,6 +2080,32 @@ impl EncryptedStore {
         }))
     }
 
+    pub fn get_info(&self, id: &str) -> Result<Option<CaptureInfo>, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut stmt = r.prepare(
+            "SELECT c.id, c.exe, c.monitor, c.width, c.height, c.change_pct, c.is_switch, c.ocr_rev
+             FROM captures c WHERE c.id=$id AND c.state=1",
+        )?;
+        stmt.bind_named("$id", Value::Text(id))?;
+        if !stmt.step()? {
+            return Ok(None);
+        }
+        let exe = stmt.get_string(1)?;
+        Ok(Some(CaptureInfo {
+            id: stmt.get_string(0)?,
+            exe: exe_file_name(&exe),
+            monitor: stmt.get_i32(2)?,
+            width: stmt.get_i32(3)?,
+            height: stmt.get_i32(4)?,
+            change_pct: stmt.get_opt_f64(5)?,
+            is_switch: stmt.get_opt_i32(6)? == Some(1),
+            ocr_rev: stmt.get_opt_string(7)?.filter(|r| !r.is_empty()),
+            image_mime: String::new(),
+            image_bytes: 0,
+        }))
+    }
+
     pub fn get_keyframe(&self, id: &str) -> Result<Option<ThumbData>, StoreError> {
         let (rid, month) = {
             let rl = self.rl.lock().expect("rl");
@@ -3682,4 +3708,8 @@ fn is_unicode_mark(c: char) -> bool {
 #[allow(dead_code)]
 pub(crate) fn zeroize_bytes(bytes: &mut [u8]) {
     bytes.zeroize();
+}
+
+fn exe_file_name(path: &str) -> String {
+    path.rsplit(['\\', '/']).next().unwrap_or_default().trim().to_string()
 }

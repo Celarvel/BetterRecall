@@ -615,3 +615,31 @@ fn audio_state_dropping_and_models_missing_serde() {
     let back: br_contracts::AudioState = serde_json::from_str(&j).expect("de audio state");
     assert_eq!(st, back);
 }
+
+#[test]
+fn capture_info_round_trip_and_missing_optionals() {
+    let info = br_contracts::CaptureInfo {
+        id: "s_1".to_string(),
+        exe: "chrome.exe".to_string(),
+        monitor: 1,
+        width: 1280,
+        height: 720,
+        change_pct: Some(12.5),
+        is_switch: true,
+        ocr_rev: Some("ppocr-v5".to_string()),
+        image_mime: "image/webp".to_string(),
+        image_bytes: 4096,
+    };
+    let j = serde_json::to_string(&info).expect("ser info");
+    assert!(j.contains("\"changePct\":12.5") && j.contains("\"isSwitch\":true"), "{j}");
+    let back: br_contracts::CaptureInfo = serde_json::from_str(&j).expect("de info");
+    assert_eq!(info, back);
+    let min: br_contracts::CaptureInfo =
+        serde_json::from_str("{\"id\":\"s_2\",\"exe\":\"a.exe\",\"monitor\":0,\"width\":1,\"height\":1}")
+            .expect("de minimal info");
+    assert_eq!(None, min.change_pct);
+    assert!(!min.is_switch && min.ocr_rev.is_none() && min.image_mime.is_empty());
+    let none = br_contracts::CaptureInfo { id: "a".to_string(), ..Default::default() };
+    let j = serde_json::to_string(&none).expect("ser none");
+    assert!(!j.contains("changePct") && !j.contains("ocrRev"), "{j}");
+}

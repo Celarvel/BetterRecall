@@ -19,7 +19,7 @@ use crate::agent::convert;
 use crate::mock::{AgentError, AgentErrorKind, AgentErrors, types as ui};
 
 const READ_ONLY_VERBS: &[&str] = &[
-    "version", "status", "search", "get", "thumb", "keyframe", "timeline", "facets", "audit",
+    "version", "status", "search", "get", "thumb", "keyframe", "info", "timeline", "facets", "audit",
 ];
 
 const READ_ONLY_LINES: &[&str] = &[

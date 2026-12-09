@@ -328,6 +328,30 @@ pub struct CaptureDetail {
     pub replay_offset_ms: Option<i32>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureInfo {
+    pub id: String,
+    #[serde(default)]
+    pub exe: String,
+    #[serde(default)]
+    pub monitor: i32,
+    #[serde(default)]
+    pub width: i32,
+    #[serde(default)]
+    pub height: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_pct: Option<f64>,
+    #[serde(default)]
+    pub is_switch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_rev: Option<String>,
+    #[serde(default)]
+    pub image_mime: String,
+    #[serde(default)]
+    pub image_bytes: i64,
+}
+
 /// Bytes serialise as the JSON field `"base64"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -2191,3 +2191,25 @@ fn reembed_lite_text_only_with_matching_text_revision_requeues_nothing() {
     assert_eq!(0, t.store().count_stale_vectors().expect("stale"));
     assert_eq!(0, t.store().queue_stale_vectors().expect("queue"));
 }
+
+#[test]
+fn get_info_returns_stored_fields_and_hides_pending_rows() {
+    let t = TempStore::new();
+    let mut c = screen(Utc::now(), "app", "info test", true);
+    c.exe_path = r"C:\Users\x\app.exe".to_string();
+    c.monitor = 1;
+    c.change = Some(12.5);
+    c.switch = true;
+    let id = t.store().add_screen_capture(&c).unwrap();
+    assert_eq!(None, t.store().get_info(&id).unwrap());
+    let _ = t.store().take_pending_embeddings(10).unwrap();
+    t.store().set_embedding(&id, &vec_seeded(3), &vec_info()).unwrap();
+    let info = t.store().get_info(&id).unwrap().expect("ready row has info");
+    assert_eq!(id, info.id);
+    assert_eq!("app.exe", info.exe);
+    assert_eq!((1, 1280, 720), (info.monitor, info.width, info.height));
+    assert_eq!(Some(12.5), info.change_pct);
+    assert!(info.is_switch);
+    assert_eq!(None, info.ocr_rev);
+    assert_eq!(None, t.store().get_info("s_missing").unwrap());
+}

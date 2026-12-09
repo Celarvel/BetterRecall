@@ -829,6 +829,28 @@ fn advance_mock_reindex(st: &mut MockState, paused: bool) -> Option<ReindexStatu
     Some(rx)
 }
 
+pub fn mock_capture_info(m: &CaptureMeta) -> br_contracts::CaptureInfo {
+    let audio = m.kind == CaptureKind::Audio;
+    let lower = m.app.to_lowercase();
+    let exe = if lower.ends_with(".exe") {
+        lower
+    } else {
+        format!("{}.exe", lower.replace(' ', ""))
+    };
+    br_contracts::CaptureInfo {
+        id: m.id.clone(),
+        exe,
+        monitor: m.monitor,
+        width: if audio { 0 } else { 1280 },
+        height: if audio { 0 } else { 720 },
+        change_pct: (!audio).then_some(12.5),
+        is_switch: false,
+        ocr_rev: None,
+        image_mime: if audio { String::new() } else { "image/webp".to_string() },
+        image_bytes: if audio { 0 } else { 96_000 },
+    }
+}
+
 fn check_data_unlocked(st: &mut MockState, now: DateTime<Utc>) -> Result<(), AgentError> {
     expire_unlock(st, now);
     if st.locked && st.settings.security.require_unlock {
@@ -1587,6 +1609,16 @@ impl AgentApi for MockAgent {
             replay_id: m.replay_id.clone(),
             replay_offset_ms: m.replay_offset_ms,
         })
+    }
+
+    fn capture_info(&self, id: &str) -> Result<Option<br_contracts::CaptureInfo>, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        let Some(r) = st.rows.iter().find(|x| x.meta.id == id) else {
+            return Ok(None);
+        };
+        Ok(Some(mock_capture_info(&r.meta)))
     }
 
     fn timeline(
