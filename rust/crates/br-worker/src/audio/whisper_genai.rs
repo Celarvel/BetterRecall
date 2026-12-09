@@ -349,6 +349,7 @@ impl WhisperGenAi {
             },
             segments: segs,
             ms,
+            speech_ms: 0,
         })
     }
 }

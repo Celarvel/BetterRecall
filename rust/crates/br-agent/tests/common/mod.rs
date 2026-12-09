@@ -532,6 +532,7 @@ pub fn default_worker_reply(req: &WorkerRequest, payload: &[u8]) -> (WorkerRespo
                 language: "en".to_string(),
                 segments: Vec::new(),
                 ms: 3,
+                speech_ms: 0,
             });
             (r, Vec::new())
         }
@@ -957,6 +958,7 @@ impl WorkerLauncher for SlowWorkerLauncher {
                                 language: "en".to_string(),
                                 segments: Vec::new(),
                                 ms: 3,
+                                speech_ms: 0,
                             });
                         }
                         _ => {

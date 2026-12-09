@@ -3,6 +3,7 @@
 
 //! Background MTA guardrail scanner (`GuardrailService.cs`).
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -19,29 +20,41 @@ use crate::guardrails::window_inspector::{GuardSnapshot, WindowInspector};
 use crate::native::{MASK_EVERYTHING, Rect, current_process_id, tick_count64};
 use crate::util::AgentLog;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AudioGate {
+    #[default]
     Allowed,
     Blocked,
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AudioVerdict {
     pub gate: AudioGate,
     pub app: String,
     pub epoch: i64,
+    /// 0.4.6 A6: the foreground (root) window the verdict is about; 0 when unknown.
+    pub hwnd: isize,
 }
 
 impl AudioVerdict {
     pub fn allowed() -> Self {
-        Self {
-            gate: AudioGate::Allowed,
-            app: String::new(),
-            epoch: 0,
-        }
+        Self::default()
     }
 }
+
+/// 0.4.6 A6: the window that came to the front at a foreground event, with the verdict that
+/// can be given without the UI Automation scan (`Unknown` when only the scan can tell).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FgEvent {
+    pub epoch: i64,
+    pub hwnd: isize,
+    pub app: String,
+    pub gate: AudioGate,
+}
+
+/// Foreground events kept for `audio_now` (only the newest matters; a few for races).
+const FG_EVENTS_KEEP: usize = 64;
 
 pub type ForegroundCallback = Arc<dyn Fn(Option<&WindowInfo>) + Send + Sync>;
 
@@ -56,6 +69,7 @@ struct GuardInner {
     wake_cv: Condvar,
     snapshot: Mutex<Arc<GuardSnapshot>>,
     fg_epoch: AtomicI64,
+    fg_events: Mutex<VecDeque<FgEvent>>,
     last_scan_ms: AtomicU64,
     last_badge_ms: AtomicU64,
     last_password_ms: AtomicU64,
@@ -99,6 +113,7 @@ impl GuardrailService {
                 wake_cv: Condvar::new(),
                 snapshot: Mutex::new(Arc::new(GuardSnapshot::closed())),
                 fg_epoch: AtomicI64::new(0),
+                fg_events: Mutex::new(VecDeque::new()),
                 last_scan_ms: AtomicU64::new(0),
                 last_badge_ms: AtomicU64::new(0),
                 last_password_ms: AtomicU64::new(0),
@@ -216,28 +231,59 @@ impl GuardrailService {
 
     pub fn audio_now(&self) -> AudioVerdict {
         let s = self.current(2000);
-        Self::audio_now_pure(&s, self.inner.fg_epoch.load(Ordering::Acquire))
+        let epoch = self.inner.fg_epoch.load(Ordering::Acquire);
+        let ev = self
+            .inner
+            .fg_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .rev()
+            .find(|e| e.epoch == epoch)
+            .cloned();
+        Self::audio_now_with_event(&s, epoch, ev.as_ref())
     }
 
     pub fn audio_now_pure(s: &GuardSnapshot, fg_epoch_now: i64) -> AudioVerdict {
+        Self::audio_now_with_event(s, fg_epoch_now, None)
+    }
+
+    /// 0.4.6 A6: when the last scan is older than the newest foreground event, the event's
+    /// own verdict (deny lists, title patterns, lock) and label are used; `Unknown` (wait for
+    /// the scan) only when the event could not decide, e.g. a Chromium browser with private
+    /// badge detection on.
+    pub fn audio_now_with_event(
+        s: &GuardSnapshot,
+        fg_epoch_now: i64,
+        ev: Option<&FgEvent>,
+    ) -> AudioVerdict {
         if s.is_closed_sentinel {
             return AudioVerdict {
                 gate: AudioGate::Blocked,
                 app: String::new(),
                 epoch: fg_epoch_now,
+                hwnd: ev.map_or(0, |e| e.hwnd),
             };
         }
-        let app = app_name(
-            s.foreground
-                .as_ref()
-                .map(|w| w.exe_path.as_str())
-                .unwrap_or(""),
-        );
         if s.fg_epoch != fg_epoch_now {
+            if let Some(e) = ev.filter(|e| e.epoch == fg_epoch_now) {
+                return AudioVerdict {
+                    gate: e.gate,
+                    app: e.app.clone(),
+                    epoch: fg_epoch_now,
+                    hwnd: e.hwnd,
+                };
+            }
             return AudioVerdict {
                 gate: AudioGate::Unknown,
-                app,
+                app: app_name(
+                    s.foreground
+                        .as_ref()
+                        .map(|w| w.exe_path.as_str())
+                        .unwrap_or(""),
+                ),
                 epoch: fg_epoch_now,
+                hwnd: 0,
             };
         }
         AudioVerdict {
@@ -246,8 +292,43 @@ impl GuardrailService {
             } else {
                 AudioGate::Allowed
             },
-            app,
+            app: app_name(
+                s.foreground
+                    .as_ref()
+                    .map(|w| w.exe_path.as_str())
+                    .unwrap_or(""),
+            ),
             epoch: s.fg_epoch,
+            hwnd: s.foreground.as_ref().map_or(0, |w| w.hwnd),
+        }
+    }
+
+    /// 0.4.6 A6: the audio verdict for `fg` without the UI Automation scan: the policy with
+    /// "not a browser" for the badge, `Unknown` for a Chromium browser while private badge
+    /// detection is on (only the scan can tell).
+    pub fn static_audio_gate(
+        fg: Option<&WindowInfo>,
+        privacy: &br_contracts::PrivacySettings,
+        session_locked: bool,
+        any_affinity: bool,
+    ) -> AudioGate {
+        if let Some(w) = fg
+            && privacy.browser_badge_detection
+            && GuardrailPolicy::is_chromium_browser(w.process_name())
+        {
+            return AudioGate::Unknown;
+        }
+        let d = GuardrailPolicy::evaluate(
+            fg,
+            privacy,
+            session_locked,
+            any_affinity,
+            BadgeResult::NotBrowser,
+        );
+        if Self::blocks_audio(d.reason) {
+            AudioGate::Blocked
+        } else {
+            AudioGate::Allowed
         }
     }
 
@@ -278,8 +359,46 @@ impl GuardrailService {
     }
 
     pub fn on_foreground_event(&self) {
-        self.inner.fg_epoch.fetch_add(1, Ordering::AcqRel);
+        self.on_foreground_event_with(WindowInspector::foreground());
+    }
+
+    /// [`Self::on_foreground_event`] with the window that came to the front given (tests).
+    pub fn on_foreground_event_with(&self, fg: Option<WindowInfo>) {
+        let epoch = self.inner.fg_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        // 0.4.6 A6: note which window came to the front and what can be said about it now,
+        // so audio is labelled and gated by it before the scan runs.
+        let settings = (self.inner.settings)();
+        let any_affinity = self
+            .inner
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .any_affinity;
+        let gate = Self::static_audio_gate(
+            fg.as_ref(),
+            &settings.privacy,
+            (self.inner.session_locked)(),
+            any_affinity,
+        );
+        self.note_fg_event(FgEvent {
+            epoch,
+            hwnd: fg.as_ref().map_or(0, |w| w.hwnd),
+            app: app_name(fg.as_ref().map_or("", |w| w.exe_path.as_str())),
+            gate,
+        });
         self.wake();
+    }
+
+    fn note_fg_event(&self, ev: FgEvent) {
+        let mut q = self
+            .inner
+            .fg_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        q.push_back(ev);
+        while q.len() > FG_EVENTS_KEEP {
+            q.pop_front();
+        }
     }
 
     pub fn refresh(&self) {

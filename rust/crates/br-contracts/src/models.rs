@@ -1293,6 +1293,9 @@ pub struct TranscribeResult {
     pub language: String,
     pub segments: Vec<TranscriptSegment>,
     pub ms: i64,
+    /// 0.4.6 A2: speech the VAD found in the clip, in ms (0 from workers before 0.4.6).
+    #[serde(default)]
+    pub speech_ms: i64,
 }
 
 /// One device benchmark row.

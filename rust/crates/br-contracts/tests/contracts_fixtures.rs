@@ -615,3 +615,15 @@ fn audio_state_dropping_and_models_missing_serde() {
     let back: br_contracts::AudioState = serde_json::from_str(&j).expect("de audio state");
     assert_eq!(st, back);
 }
+
+#[test]
+fn transcribe_result_without_speech_ms_deserialises() {
+    // 0.4.6 A2: workers before 0.4.6 send no speechMs.
+    let r: br_contracts::models::TranscribeResult = serde_json::from_str(
+        r#"{"speech":true,"text":"hi","language":"en","segments":[],"ms":5}"#,
+    )
+    .unwrap();
+    assert_eq!(0, r.speech_ms);
+    let back = serde_json::to_value(&r).unwrap();
+    assert_eq!(0, back["speechMs"]);
+}

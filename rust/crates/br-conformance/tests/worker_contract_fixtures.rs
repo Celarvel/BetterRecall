@@ -196,6 +196,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 language: "en".into(),
                 segments: vec![segment()],
                 ms: 45,
+                speech_ms: 1720,
             }),
         ),
         ("BenchDevice", ser(&bench_gpu())),

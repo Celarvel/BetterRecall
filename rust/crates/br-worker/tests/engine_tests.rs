@@ -396,10 +396,12 @@ fn real_engine_on_cpu_end_to_end_over_the_pipe() {
         },
         &pcm_sine(0.2, 16000),
     );
-    assert_eq!(
-        Some("Model not installed: whisper-large-v3-turbo."),
-        speech.error.as_deref()
-    );
+    // 0.4.6 A2: Silero finds well under 1 s of speech in a sine tone, so Whisper is not
+    // needed (it used to fail here with "Model not installed").
+    assert!(speech.ok, "{:?}", speech.error);
+    let t = speech.transcript.unwrap();
+    assert!(!t.speech);
+    assert!(t.speech_ms < 1_000, "speech_ms {}", t.speech_ms);
 
     let bench = h
         .call(

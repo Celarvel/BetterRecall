@@ -421,6 +421,7 @@ impl AudioGuardTimeline {
                 gate: AudioGate::Blocked,
                 app: String::new(),
                 epoch: 0,
+                hwnd: 0,
             };
         }
         let mut i = 0usize;
@@ -439,6 +440,7 @@ impl AudioGuardTimeline {
                     gate: AudioGate::Blocked,
                     app: v.app,
                     epoch: 0,
+                    hwnd: 0,
                 };
             }
             if v.gate == AudioGate::Unknown {
@@ -465,6 +467,7 @@ impl AudioGuardTimeline {
             gate,
             app,
             epoch: 0,
+            hwnd: 0,
         }
     }
 
@@ -477,18 +480,99 @@ impl AudioGuardTimeline {
             if v.gate == AudioGate::Unknown {
                 continue;
             }
-            return if v.epoch == u.epoch {
-                v.clone()
+            // 0.4.6 A6: a later scan vouches for the Unknown span when it saw the same
+            // foreground event (epoch) or the same window (hwnd) under a later epoch.
+            return if v.epoch == u.epoch || (u.hwnd != 0 && v.hwnd == u.hwnd) {
+                AudioVerdict {
+                    epoch: u.epoch,
+                    ..v.clone()
+                }
             } else {
                 AudioVerdict {
                     gate: AudioGate::Blocked,
                     app: u.app.clone(),
                     epoch: u.epoch,
+                    hwnd: u.hwnd,
                 }
             };
         }
         u.clone()
     }
+
+    /// 0.4.6 A6: the verdicts over `[start, end]` as consecutive spans (neighbours with the same
+    /// gate and app merged). Audio before the first entry (minus the start slack) is one
+    /// Blocked span, as in [`Self::check`].
+    pub fn spans(&self, start: i64, end: i64) -> Vec<GuardSpan> {
+        let mut out: Vec<GuardSpan> = Vec::new();
+        if end <= start {
+            return out;
+        }
+        let mut push = |from: i64, to: i64, gate: AudioGate, app: String| {
+            if to <= from {
+                return;
+            }
+            if let Some(last) = out.last_mut()
+                && last.gate == gate
+                && last.app == app
+                && last.to >= from
+            {
+                last.to = last.to.max(to);
+                return;
+            }
+            out.push(GuardSpan {
+                from,
+                to,
+                gate,
+                app,
+            });
+        };
+        if self.entries.is_empty() {
+            push(start, end, AudioGate::Blocked, String::new());
+            return out;
+        }
+        let first_at = self.entries[0].0;
+        let mut cur = start;
+        if start < first_at - Self::START_SLACK_100NS {
+            let to = end.min(first_at);
+            push(start, to, AudioGate::Blocked, String::new());
+            cur = to;
+        }
+        let mut i = 0usize;
+        while i + 1 < self.entries.len() && self.entries[i + 1].0 <= cur {
+            i += 1;
+        }
+        while cur < end && i < self.entries.len() {
+            let to = if i + 1 < self.entries.len() {
+                end.min(self.entries[i + 1].0)
+            } else {
+                end
+            };
+            let v = self.resolve(i);
+            push(cur, to, v.gate, v.app);
+            cur = cur.max(to);
+            i += 1;
+        }
+        out
+    }
+}
+
+/// 0.4.6 A6: result of [`Transcriber::split_by_guard`].
+#[derive(Debug, Default)]
+pub struct GuardSplit {
+    /// Set when the whole segment is allowed under this one label (no pieces made).
+    pub whole: Option<String>,
+    pub pieces: Vec<SpeechSegment>,
+    pub blocked_spans: i64,
+    pub blocked_ms: i64,
+}
+
+/// 0.4.6 A6: one stretch of a segment with a single guard verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardSpan {
+    pub from: i64,
+    pub to: i64,
+    pub gate: AudioGate,
+    pub app: String,
 }
 
 type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
@@ -829,6 +913,15 @@ impl TranscriptSource {
             .unwrap_or_else(|e| e.into_inner())
             .guard_timeline
             .note(qpc_100ns, v);
+    }
+
+    /// 0.4.6 A6: guard spans over the segment (no padding; the Transcriber pads Blocked spans).
+    pub fn guard_spans_for(&self, s: &SpeechSegment) -> Vec<GuardSpan> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.guard_timeline.spans(
+            s.start_qpc_100ns,
+            s.start_qpc_100ns + (s.duration_ms as i64) * 10_000,
+        )
     }
 
     pub fn guard_for(&self, s: &SpeechSegment) -> AudioVerdict {
@@ -1229,6 +1322,8 @@ pub struct Transcriber {
     retried: AtomicI64,
     gave_up: AtomicI64,
     blocked: AtomicI64,
+    blocked_spans: AtomicI64,
+    blocked_ms: AtomicI64,
     filler: AtomicI64,
     short: AtomicI64,
 }
@@ -1297,6 +1392,8 @@ impl Transcriber {
             retried: AtomicI64::new(0),
             gave_up: AtomicI64::new(0),
             blocked: AtomicI64::new(0),
+            blocked_spans: AtomicI64::new(0),
+            blocked_ms: AtomicI64::new(0),
             filler: AtomicI64::new(0),
             short: AtomicI64::new(0),
         }
@@ -1320,6 +1417,107 @@ impl Transcriber {
 
     pub fn gave_up(&self) -> i64 {
         self.gave_up.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 A6: blocked stretches cut out of segments that were otherwise kept.
+    pub fn blocked_spans(&self) -> i64 {
+        self.blocked_spans.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 A6: audio cut out by blocked stretches, in ms.
+    pub fn blocked_ms(&self) -> i64 {
+        self.blocked_ms.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 A6: splits `seg` by guard verdict. Blocked and still-Unknown stretches, padded by
+    /// [`TranscriptSource::GUARD_PAD_100NS`] on both sides, are zeroed in `seg` itself; every
+    /// allowed stretch with one app label becomes its own piece (exact-size copy, `app` set to
+    /// the label). When the whole segment is allowed under one label, `whole` is that label and
+    /// no copy is made.
+    pub fn split_by_guard(seg: &mut SpeechSegment, spans: &[GuardSpan]) -> GuardSplit {
+        let start = seg.start_qpc_100ns;
+        let n = seg.samples.len();
+        let idx = |t: i64| -> usize {
+            (((t - start).max(0) as i128 * 16_000 / 10_000_000) as usize).min(n)
+        };
+        let end = start + (n as i64) * 10_000_000 / 16_000;
+        // Blocked ranges (Unknown counts as Blocked), padded, clipped and merged.
+        let mut blocked: Vec<(i64, i64)> = Vec::new();
+        for s in spans.iter().filter(|s| s.gate != AudioGate::Allowed) {
+            let a = (s.from - TranscriptSource::GUARD_PAD_100NS).max(start);
+            let b = (s.to + TranscriptSource::GUARD_PAD_100NS).min(end);
+            if b <= a {
+                continue;
+            }
+            match blocked.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => blocked.push((a, b)),
+            }
+        }
+        if blocked.is_empty() {
+            let mut apps = spans.iter().map(|s| s.app.as_str());
+            let first = apps.next().unwrap_or("");
+            if apps.all(|a| a == first) {
+                return GuardSplit {
+                    whole: Some(first.to_string()),
+                    ..GuardSplit::default()
+                };
+            }
+        }
+        let mut out = GuardSplit::default();
+        for &(a, b) in &blocked {
+            let (ia, ib) = (idx(a), idx(b));
+            seg.samples[ia..ib].fill(0.0);
+            out.blocked_spans += 1;
+            out.blocked_ms += (ib - ia) as i64 * 1000 / 16_000;
+        }
+        // Allowed stretches: allowed spans minus the padded blocked ranges.
+        for s in spans.iter().filter(|s| s.gate == AudioGate::Allowed) {
+            let mut cur = s.from.max(start);
+            let to = s.to.min(end);
+            for &(a, b) in blocked.iter().chain(std::iter::once(&(i64::MAX, i64::MAX))) {
+                if cur >= to {
+                    break;
+                }
+                if b <= cur {
+                    continue;
+                }
+                let piece_end = a.min(to);
+                if piece_end > cur {
+                    let (ia, ib) = (idx(cur), idx(piece_end));
+                    if ib > ia {
+                        let mut samples = Vec::with_capacity(ib - ia);
+                        samples.extend_from_slice(&seg.samples[ia..ib]);
+                        out.pieces.push(SpeechSegment {
+                            samples,
+                            start_qpc_100ns: start + (ia as i64) * 10_000_000 / 16_000,
+                            duration_ms: ((ib - ia) as i64 * 1000 / 16_000) as i32,
+                            app: s.app.clone(),
+                        });
+                    }
+                }
+                cur = cur.max(b);
+            }
+        }
+        out
+    }
+
+    /// 0.4.6 A6: guard spans for `seg`, waiting up to `guard_wait` while any is Unknown.
+    fn wait_guard_spans(
+        &self,
+        src: &TranscriptSource,
+        seg: &SpeechSegment,
+        ct: &CancelToken,
+    ) -> Vec<GuardSpan> {
+        let mut spans = src.guard_spans_for(seg);
+        let until = tick_count64() + self.guard_wait.as_millis() as i64;
+        while spans.iter().any(|s| s.gate == AudioGate::Unknown) && tick_count64() < until {
+            if ct.wait_timeout(Duration::from_millis(100)) {
+                break;
+            }
+            spans = src.guard_spans_for(seg);
+        }
+        spans
     }
 
     pub fn blocked(&self) -> i64 {
@@ -1504,13 +1702,15 @@ impl Transcriber {
 
         let mut pieces: Vec<(SpeechSegment, Option<AudioVerdict>)> =
             Vec::with_capacity(batch.len());
+        // 0.4.6 A6: segments split into pieces; their (partly zeroed) PCM is wiped at the end.
+        let mut spent: Vec<SpeechSegment> = Vec::new();
         let mut cancelled = false;
-        for seg in batch {
+        for mut seg in batch {
             if cancelled {
                 pieces.push((seg, None));
                 continue;
             }
-            let verdict = self.wait_guard(src, &seg, &tok);
+            let spans = self.wait_guard_spans(src, &seg, &tok);
             if tok.is_cancelled() {
                 if cleared.is_cancelled() && !ct.is_cancelled() {
                     AgentLog::debug(&format!(
@@ -1522,17 +1722,43 @@ impl Transcriber {
                 pieces.push((seg, None));
                 continue;
             }
-            if verdict.gate != AudioGate::Allowed {
+            let split = Self::split_by_guard(&mut seg, &spans);
+            if let Some(app) = split.whole {
+                let verdict = AudioVerdict {
+                    gate: AudioGate::Allowed,
+                    app,
+                    ..AudioVerdict::default()
+                };
+                pieces.push((seg, Some(verdict)));
+                continue;
+            }
+            if split.pieces.is_empty() {
                 self.blocked.fetch_add(1, Ordering::AcqRel);
                 AgentLog::debug(&format!(
-                    "transcribe {}: segment spoken while the guard kept audio out ({:?}), dropped",
-                    src.source(),
-                    verdict.gate
+                    "transcribe {}: segment spoken while the guard kept audio out, dropped",
+                    src.source()
                 ));
                 pieces.push((seg, None));
                 continue;
             }
-            pieces.push((seg, Some(verdict)));
+            self.blocked_spans
+                .fetch_add(split.blocked_spans, Ordering::AcqRel);
+            self.blocked_ms.fetch_add(split.blocked_ms, Ordering::AcqRel);
+            AgentLog::debug(&format!(
+                "transcribe {}: {} ms kept out of a segment by the guard, {} piece(s) kept",
+                src.source(),
+                split.blocked_ms,
+                split.pieces.len()
+            ));
+            for mut piece in split.pieces {
+                let verdict = AudioVerdict {
+                    gate: AudioGate::Allowed,
+                    app: std::mem::take(&mut piece.app),
+                    ..AudioVerdict::default()
+                };
+                pieces.push((piece, Some(verdict)));
+            }
+            spent.push(seg);
         }
 
         let mut i = 0;
@@ -1549,7 +1775,11 @@ impl Transcriber {
             let last = &pieces[j - 1].0;
             let end = last.start_qpc_100ns + (last.duration_ms as i64) * 10_000;
             let duration_ms = ((end - start) / 10_000).clamp(0, i32::MAX as i64) as i32;
-            if Self::too_short_to_send(duration_ms) {
+            let sent_ms: i64 = pieces[i..j]
+                .iter()
+                .map(|p| p.0.samples.len() as i64 * 1000 / 16_000)
+                .sum();
+            if Self::too_short_to_send(sent_ms.clamp(0, i32::MAX as i64) as i32) {
                 self.short.fetch_add(1, Ordering::AcqRel);
                 AgentLog::debug(&format!(
                     "transcribe {}: segment under {} ms, not sent",
@@ -1596,6 +1826,9 @@ impl Transcriber {
         for (mut seg, _) in pieces {
             seg.zeroize_samples();
         }
+        for mut seg in spent {
+            seg.zeroize_samples();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1640,9 +1873,10 @@ impl Transcriber {
         if !res.speech || res.text.trim().is_empty() {
             return;
         }
-        // 0.4.6 A2: the worker does not report VAD speech length yet (TranscribeResult has
-        // no speech_ms), so only the clip length decides "short" here.
-        if Self::is_filler(&res.text, duration_ms, i64::MAX) {
+        // 0.4.6 A2: VAD speech length from the worker; 0 means a worker before 0.4.6 (unknown),
+        // then only the clip length decides "short".
+        let speech_ms = if res.speech_ms > 0 { res.speech_ms } else { i64::MAX };
+        if Self::is_filler(&res.text, duration_ms, speech_ms) {
             self.filler.fetch_add(1, Ordering::AcqRel);
             AgentLog::debug(&format!(
                 "transcribe {}: filler output on a short clip, dropped",
@@ -1674,23 +1908,6 @@ impl Transcriber {
             self.store_held(src, held);
         }
         slot.put(cur);
-    }
-
-    fn wait_guard(
-        &self,
-        src: &TranscriptSource,
-        seg: &SpeechSegment,
-        ct: &CancelToken,
-    ) -> AudioVerdict {
-        let mut v = src.guard_for(seg);
-        let until = tick_count64() + self.guard_wait.as_millis() as i64;
-        while v.gate == AudioGate::Unknown && tick_count64() < until {
-            if ct.wait_timeout(Duration::from_millis(100)) {
-                break;
-            }
-            v = src.guard_for(seg);
-        }
-        v
     }
 
     fn transcribe_with_retry(

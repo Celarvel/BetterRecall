@@ -336,7 +336,8 @@ fn audio_verdict_follows_the_guard_snapshot() {
         AudioVerdict {
             gate: AudioGate::Blocked,
             app: "mstsc".to_string(),
-            epoch: 3
+            epoch: 3,
+            hwnd: 42,
         },
         GuardrailService::audio_now_pure(
             &snap(GuardDecision::deny(GuardReason::DenyProcess), 3),
@@ -367,7 +368,8 @@ fn audio_verdict_follows_the_guard_snapshot() {
         AudioVerdict {
             gate: AudioGate::Allowed,
             app: "mstsc".to_string(),
-            epoch: 3
+            epoch: 3,
+            hwnd: 42,
         },
         GuardrailService::audio_now_pure(&snap(GuardDecision::ALLOWED, 3), 3)
     );
@@ -383,7 +385,8 @@ fn audio_verdict_follows_the_guard_snapshot() {
         AudioVerdict {
             gate: AudioGate::Unknown,
             app: "mstsc".to_string(),
-            epoch: 4
+            epoch: 4,
+            hwnd: 0,
         },
         GuardrailService::audio_now_pure(&snap(GuardDecision::ALLOWED, 3), 4)
     );
@@ -391,7 +394,8 @@ fn audio_verdict_follows_the_guard_snapshot() {
         AudioVerdict {
             gate: AudioGate::Unknown,
             app: "mstsc".to_string(),
-            epoch: 5
+            epoch: 5,
+            hwnd: 0,
         },
         GuardrailService::audio_now_pure(&snap(GuardDecision::ALLOWED, 3), 5)
     );
@@ -663,4 +667,66 @@ fn popup_inherits_check_failed_and_not_checked_from_owner() {
     );
     assert_eq!(None, BrowserBadgeDetector::owner_hides_popup(BadgeResult::NoBadge));
     assert_eq!(None, BrowserBadgeDetector::owner_hides_popup(BadgeResult::NotBrowser));
+}
+
+// =========================================================================
+// 0.4.6 A6: verdicts at the foreground event, before the scan
+// =========================================================================
+
+#[test]
+fn static_gate_blocks_a_denied_process_without_a_scan() {
+    let p = Settings::default().privacy;
+    let keepass = win(r"C:\Apps\KeePass.exe", "Database");
+    assert_eq!(
+        AudioGate::Blocked,
+        GuardrailService::static_audio_gate(Some(&keepass), &p, false, false)
+    );
+    let notepad = win(r"C:\Windows\notepad.exe", "notes.txt");
+    assert_eq!(
+        AudioGate::Allowed,
+        GuardrailService::static_audio_gate(Some(&notepad), &p, false, false)
+    );
+}
+
+#[test]
+fn static_gate_is_unknown_for_chromium_with_badge_detection() {
+    let mut p = Settings::default().privacy;
+    p.browser_badge_detection = true;
+    let chrome = browser_win("chrome.exe", "News - Google Chrome");
+    assert_eq!(
+        AudioGate::Unknown,
+        GuardrailService::static_audio_gate(Some(&chrome), &p, false, false)
+    );
+    p.browser_badge_detection = false;
+    assert_eq!(
+        AudioGate::Allowed,
+        GuardrailService::static_audio_gate(Some(&chrome), &p, false, false)
+    );
+}
+
+#[test]
+fn audio_now_uses_the_event_window_label_not_the_old_snapshot() {
+    let old = GuardSnapshot {
+        foreground: Some(win(r"C:\Apps\teams.exe", "Call")),
+        fg_epoch: 3,
+        decision: GuardDecision::ALLOWED,
+        ..freshness_snap(1, 3)
+    };
+    let ev = br_agent::guardrails::FgEvent {
+        epoch: 4,
+        hwnd: 77,
+        app: "KeePass".to_string(),
+        gate: AudioGate::Blocked,
+    };
+    let v = GuardrailService::audio_now_with_event(&old, 4, Some(&ev));
+    assert_eq!(AudioGate::Blocked, v.gate);
+    assert_eq!("KeePass", v.app);
+    assert_eq!(77, v.hwnd);
+    // An event for an older epoch does not count: wait for the scan.
+    let v = GuardrailService::audio_now_with_event(&old, 5, Some(&ev));
+    assert_eq!(AudioGate::Unknown, v.gate);
+    // The scan caught up: the snapshot decides, labelled by its own window.
+    let v = GuardrailService::audio_now_with_event(&old, 3, Some(&ev));
+    assert_eq!(AudioGate::Allowed, v.gate);
+    assert_eq!("teams", v.app);
 }

@@ -3146,7 +3146,9 @@ impl IWorkerEngine for RealEngine {
         let segs = run_usage("vad", ModelCatalog::VAD, "CPU", || {
             st.vad.as_ref().expect("vad").segments(pcm_16k_mono)
         })?;
-        if segs.is_empty() {
+        // 0.4.6 A2: under a second of VAD speech is not worth a Whisper run.
+        let speech_ms = SileroVad::speech_ms(&segs);
+        if !SileroVad::whisper_needed(speech_ms) {
             return Ok(TranscribeResult {
                 speech: false,
                 text: String::new(),
@@ -3157,6 +3159,7 @@ impl IWorkerEngine for RealEngine {
                 },
                 segments: Vec::new(),
                 ms: started.elapsed().as_millis() as i64,
+                speech_ms,
             });
         }
         if st.whisper.is_none() && self.background {
@@ -3194,8 +3197,9 @@ impl IWorkerEngine for RealEngine {
         // S5-4: count runtime device failures like the other components, so a failing NPU/GPU
         // Whisper is unloaded and the next request picks another device.
         match res {
-            Ok(r) => {
+            Ok(mut r) => {
                 st.run_failures.remove("whisper");
+                r.speech_ms = speech_ms;
                 Ok(r)
             }
             Err(e) => {
