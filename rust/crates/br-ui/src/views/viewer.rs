@@ -229,6 +229,12 @@ pub fn viewer_rows(
     rows
 }
 
+pub const VIEWER_COMPACT_BAR_W: f32 = 680.0;
+
+pub fn viewer_bar_compact(card_w: f32) -> bool {
+    card_w < VIEWER_COMPACT_BAR_W
+}
+
 pub type ViewerAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub struct ViewerCallbacks {
@@ -319,14 +325,15 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
     let full_glyph = if st.full_window { BACK_TO_WINDOW } else { FULL_SCREEN };
     let full_name = if st.full_window { tr("Back to window") } else { tr("Full window") };
     let details_name = if st.details_open { tr("Hide details") } else { tr("Details") };
+    let compact = viewer_bar_compact(layout.card_w);
     let top_right = h_flex()
         .flex_none()
         .items_center()
         .gap(px(2.0))
-        .child(position)
+        .when(!compact, |d| d.child(position))
         .child(icon_button("viewer-prev", CHEVRON_LEFT, tr("Previous"), at_first, t, cb.on_prev.clone()))
         .child(icon_button("viewer-next", CHEVRON_RIGHT, tr("Next"), at_last, t, cb.on_next.clone()))
-        .when(!is_audio, |d| {
+        .when(!is_audio && !compact, |d| {
             let label = if st.actual_size { tr("Fit") } else { tr("Actual size") };
             let action = cb.on_toggle_actual.clone();
             d.child(
@@ -798,6 +805,13 @@ mod tests {
         let DetailsPlace::Below(h) = l.details else { unreachable!() };
         assert!(h <= VIEWER_DETAILS_BELOW_MAX_H);
         assert_eq!(l.card_h - VIEWER_TOP_BAR_H - h, l.image_h);
+    }
+
+    #[test]
+    fn top_bar_goes_compact_at_the_minimum_window_width() {
+        let l = viewer_layout(500.0, 600.0, false, false);
+        assert!(viewer_bar_compact(l.card_w));
+        assert!(!viewer_bar_compact(viewer_layout(1200.0, 800.0, false, false).card_w));
     }
 
     #[test]
