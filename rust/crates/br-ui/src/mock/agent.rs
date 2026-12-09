@@ -35,6 +35,7 @@ pub struct MockOptions {
     pub ocr: Option<String>,
     /// `--mock-reindex`: starts with an "Update older captures" offer (0.4.5).
     pub reindex: bool,
+    pub index_queue: bool,
 }
 
 impl Default for MockOptions {
@@ -53,6 +54,7 @@ impl Default for MockOptions {
             edition: None,
             ocr: None,
             reindex: false,
+            index_queue: false,
         }
     }
 }
@@ -182,7 +184,9 @@ struct MockState {
     ai_key_set: bool,
     last_unlock: Option<DateTime<Utc>>,
     last_presence: Option<DateTime<Utc>>,
+    #[cfg(test)]
     presence_calls: usize,
+    #[cfg(test)]
     apply_calls: usize,
     mcp_approvals: Vec<McpStandingApproval>,
     purge_tokens: HashMap<String, (PurgeScope, DateTime<Utc>)>,
@@ -202,6 +206,7 @@ struct MockState {
     reindex: Option<ReindexStatus>,
     reindex_ocr_target: i64,
     reindex_started_at: Option<Instant>,
+    index_queue: bool,
     developer_mode_used: bool,
     dev_machine_flag: bool,
 }
@@ -430,6 +435,7 @@ impl MockState {
 }
 
 impl MockAgent {
+    #[cfg(test)]
     pub fn call_counts(&self) -> (usize, usize) {
         let st = self.state.lock().unwrap();
         (st.presence_calls, st.apply_calls)
@@ -469,7 +475,7 @@ impl MockAgent {
         // The donation prompt showed with the last onboarding (so a mock start shows none).
         settings.ui.donate_shown = settings.ui.onboarded.clone();
         // Matches MockAgent.cs line 83: demo shows cloud describe on
-        settings.ai.enabled = true;
+        settings.ai.enabled = !settings.ui.onboarded.is_empty();
 
         let locked = options.start_locked;
         let key_lost = matches!(options.key_state.as_deref(), Some("keylost" | "wrong-account"));
@@ -734,7 +740,9 @@ impl MockAgent {
                 ai_key_set: true,
                 last_unlock: None,
             last_presence: None,
+            #[cfg(test)]
             presence_calls: 0,
+            #[cfg(test)]
             apply_calls: 0,
                 purge_tokens: HashMap::new(),
                 describe_tokens: HashMap::new(),
@@ -765,6 +773,7 @@ impl MockAgent {
                     state: None,
                 }),
                 reindex_ocr_target: if options.reindex { 12_345 } else { 0 },
+                index_queue: options.index_queue,
                 reindex_started_at: None,
                 developer_mode_used: false,
                 dev_machine_flag: false,
@@ -794,7 +803,39 @@ fn expire_unlock(st: &mut MockState, now: DateTime<Utc>) {
     }
 }
 
+fn mock_index_queue() -> br_contracts::IndexQueueStatus {
+    br_contracts::IndexQueueStatus {
+        waiting_new: 1_840,
+        backlog: 0,
+        jobs_per_min: Some(92.0),
+        wait_secs: Some(1_200),
+        long: true,
+    }
+}
+
+fn mock_gpu_yield() -> br_contracts::GpuYieldStatus {
+    br_contracts::GpuYieldStatus {
+        mode: "cpu".to_string(),
+        programs: vec![br_contracts::GpuProgram {
+            pid: 4_312,
+            name: "blender.exe".to_string(),
+            vram_mb: 3_100,
+            runtime: "CUDA".to_string(),
+        }],
+        requested_until: None,
+    }
+}
+
+fn mock_capture_drops(now: DateTime<Utc>) -> br_contracts::CaptureDrops {
+    br_contracts::CaptureDrops {
+        unchecked: 3,
+        since: now - chrono::Duration::hours(2),
+        ..Default::default()
+    }
+}
+
 fn advance_mock_reindex(st: &mut MockState, paused: bool) -> Option<ReindexStatus> {
+
     let mut rx = st.reindex.clone()?;
     if !rx.active {
         return Some(rx);
@@ -822,6 +863,28 @@ fn advance_mock_reindex(st: &mut MockState, paused: bool) -> Option<ReindexStatu
     rx.eta_secs = Some(((rx.total - done) / rate).max(1));
     st.reindex = Some(rx.clone());
     Some(rx)
+}
+
+pub fn mock_capture_info(m: &CaptureMeta) -> br_contracts::CaptureInfo {
+    let audio = m.kind == CaptureKind::Audio;
+    let lower = m.app.to_lowercase();
+    let exe = if lower.ends_with(".exe") {
+        lower
+    } else {
+        format!("{}.exe", lower.replace(' ', ""))
+    };
+    br_contracts::CaptureInfo {
+        id: m.id.clone(),
+        exe,
+        monitor: m.monitor,
+        width: if audio { 0 } else { 1280 },
+        height: if audio { 0 } else { 720 },
+        change_pct: (!audio).then_some(12.5),
+        is_switch: false,
+        ocr_rev: None,
+        image_mime: if audio { String::new() } else { "image/webp".to_string() },
+        image_bytes: if audio { 0 } else { 96_000 },
+    }
 }
 
 fn check_data_unlocked(st: &mut MockState, now: DateTime<Utc>) -> Result<(), AgentError> {
@@ -1007,7 +1070,10 @@ impl AgentApi for MockAgent {
                 && st.key_state.as_deref() == Some("wrong-account"),
             developer_mode_used: st.developer_mode_used,
             reindex,
-            gpu_yield: None,
+            gpu_yield: st.index_queue.then(mock_gpu_yield),
+            capture_drops: st.index_queue.then(|| mock_capture_drops(now)),
+            replay_text: mock_replay_text(&st),
+            index_queue: st.index_queue.then(mock_index_queue),
         }
     }
 
@@ -1017,7 +1083,10 @@ impl AgentApi for MockAgent {
 
     fn apply_settings(&self, mut next: Settings) -> Result<Settings, AgentError> {
         let mut st = self.state.lock().unwrap();
-        st.apply_calls += 1;
+        #[cfg(test)]
+        {
+            st.apply_calls += 1;
+        }
         // Server-side validation matching MockAgent.cs / Core:
         if next.security.unlock_method == "password" && !st.password_set {
             return Err(AgentError::server(
@@ -1404,7 +1473,10 @@ impl AgentApi for MockAgent {
         let mut st = self.state.lock().unwrap();
         let now = st.now();
         st.last_presence = Some(now);
-        st.presence_calls += 1;
+        #[cfg(test)]
+        {
+            st.presence_calls += 1;
+        }
         Ok(())
     }
 
@@ -1575,7 +1647,23 @@ impl AgentApi for MockAgent {
             site: m.site.clone(),
             replay_id: m.replay_id.clone(),
             replay_offset_ms: m.replay_offset_ms,
+            fg_app: if m.kind == CaptureKind::Audio && m.app == "chrome.exe" {
+                "Code.exe".to_string()
+            } else {
+                String::new()
+            },
         })
+    }
+
+    fn capture_info(
+&self, id: &str) -> Result<Option<br_contracts::CaptureInfo>, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        let Some(r) = st.rows.iter().find(|x| x.meta.id == id) else {
+            return Ok(None);
+        };
+        Ok(Some(mock_capture_info(&r.meta)))
     }
 
     fn timeline(
@@ -3033,11 +3121,23 @@ type MockOsiSample = (
 fn mock_ocr_warnings(st: &MockState) -> Vec<String> {
     let codes: &[&str] = match st.ocr_state.as_deref() {
         Some("failing") => &["ocr-failing-dropping", "replay-text-unchecked"],
-        Some("no-models") if !st.models_downloaded.contains("ocr") => &["replay-text-unchecked"],
+        Some("behind") => &["replay-text-behind"],
+        Some("starting") => &["replay-text-starting"],
         Some("ner") => &["ner-unavailable"],
         _ => &[],
     };
     codes.iter().map(|c| c.to_string()).collect()
+}
+
+fn mock_replay_text(st: &MockState) -> Option<br_contracts::ReplayTextStatus> {
+    use br_contracts::ReplayTextReason;
+    let (reason, unchecked_secs) = match st.ocr_state.as_deref() {
+        Some("failing") => (ReplayTextReason::Failing, 12),
+        Some("behind") => (ReplayTextReason::Behind, 75),
+        Some("starting") => (ReplayTextReason::Starting, 95),
+        _ => return None,
+    };
+    Some(br_contracts::ReplayTextStatus { reason, unchecked_secs, screens: 1 })
 }
 
 fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
@@ -3266,15 +3366,20 @@ mod tests {
         assert!(r.retried && r.models_missing.is_empty());
         assert!(!has(&failing, "ocr-failing-dropping") && !has(&failing, "replay-text-unchecked"));
 
-        // "Download later": Retry cannot help, the banner stays until the model is in.
         let no_models = MockAgent::new(MockOptions { ocr: Some("no-models".into()), ..Default::default() });
-        assert!(has(&no_models, "replay-text-unchecked"));
+        assert!(!has(&no_models, "replay-text-unchecked"));
         let r = no_models.ocr_retry().unwrap();
         assert!(!r.retried);
         assert_eq!(r.models_missing, vec!["ocr".to_string()]);
-        assert!(has(&no_models, "replay-text-unchecked"));
-        no_models.models_download("ocr").unwrap();
-        assert!(!has(&no_models, "replay-text-unchecked"));
+        assert!(no_models.status().replay_text.is_none());
+
+        for (opt, code) in [("behind", "replay-text-behind"), ("starting", "replay-text-starting")] {
+            let a = MockAgent::new(MockOptions { ocr: Some(opt.into()), ..Default::default() });
+            assert!(has(&a, code));
+            assert!(!has(&a, "replay-text-unchecked"));
+            assert!(a.status().replay_text.is_some_and(|r| r.screens == 1));
+        }
+
 
         let ner = MockAgent::new(MockOptions { ocr: Some("ner".into()), ..Default::default() });
         let r = ner.ocr_retry().unwrap();

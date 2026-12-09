@@ -30,7 +30,7 @@ pub enum Art {
 pub const ART_W: f32 = 240.0;
 pub const ART_H: f32 = 168.0;
 
-const LOOP: Duration = Duration::from_millis(4000);
+pub const LOOP: Duration = Duration::from_millis(1800);
 
 pub fn breathe(p: f32) -> f32 {
     (1.0 - (p * std::f32::consts::TAU).cos()) / 2.0
@@ -323,6 +323,11 @@ pub fn render_art(art: Art, t: &FluentTheme, scale: f32, animate: bool) -> AnyEl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loop_is_under_two_seconds() {
+        assert!(LOOP < Duration::from_secs(2));
+    }
 
     #[test]
     fn breathe_starts_and_ends_at_rest() {

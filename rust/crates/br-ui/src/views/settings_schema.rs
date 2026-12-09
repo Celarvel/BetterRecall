@@ -244,6 +244,7 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
 
 /// Stored keys that no page shows. `ui.settingsCollapsed` is retired in 0.4.6 (kept in the
 /// contract for one release so old settings.json files load).
+#[cfg(test)]
 pub const HIDDEN_KEYS: &[&str] = &[
     "ui.onboarded",
     "ui.donateShown",
@@ -410,6 +411,18 @@ pub fn parse_page_route(route: &str) -> Option<(crate::args::Page, Option<String
 }
 
 /// "Settings > Category > Sub" in the UI language, for strings built at run time.
+pub fn keys_to_sync(
+    all: &[&'static str],
+    pending: &[&'static str],
+    focused: Option<&'static str>,
+) -> Vec<&'static str> {
+    all.iter()
+        .copied()
+        .filter(|k| !pending.contains(k) && focused != Some(*k))
+        .collect()
+}
+
+#[cfg(test)]
 pub fn settings_path(route: SettingsRoute) -> String {
     std::iter::once(tr("Settings"))
         .chain(route.crumbs().into_iter().map(|(_, l)| l))
@@ -542,7 +555,7 @@ fn search_settings_in(
         }
     }
     // Stable: ties keep table order.
-    hits.sort_by(|a, b| b.score.cmp(&a.score));
+    hits.sort_by_key(|h| std::cmp::Reverse(h.score));
     hits.truncate(max);
     hits
 }
@@ -2909,7 +2922,28 @@ mod tests {
     }
 
     #[test]
+    fn keys_to_sync_skips_pending_and_focused() {
+        let all = ["ai.model", "ai.endpoint", "ipc.pipeName", "audio.language"];
+        assert_eq!(
+            vec!["ipc.pipeName"],
+            keys_to_sync(&all, &["ai.endpoint", "audio.language"], Some("ai.model"))
+        );
+        assert_eq!(
+            vec!["ai.model", "ipc.pipeName", "audio.language"],
+            keys_to_sync(&all, &["ai.endpoint"], Some("ai.endpoint"))
+        );
+    }
+
+    #[test]
+    fn keys_to_sync_all_when_none_focused() {
+        let all = ["ai.model", "ai.endpoint"];
+        assert_eq!(all.to_vec(), keys_to_sync(&all, &[], None));
+        assert!(keys_to_sync(&[], &["ai.model"], Some("ai.model")).is_empty());
+    }
+
+    #[test]
     fn mock_page_routes_reach_every_settings_page() {
+
         use crate::args::Page;
         assert_eq!(Some((Page::Settings, None)), parse_page_route("settings"));
         assert_eq!(Some((Page::Home, None)), parse_page_route("home"));

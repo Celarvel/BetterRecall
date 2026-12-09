@@ -1330,3 +1330,36 @@ fn new_passphrase_without_hello_wraps_the_key_and_unlocks() {
     assert!(ok);
     assert_eq!("password", status.unwrap()["unlockNeeds"]);
 }
+
+#[test]
+fn info_is_ui_only_audited_and_reads_stored_facts() {
+    let f = CmdFixture::new();
+    let mut ui_s = CmdFixture::ui_sess();
+    let mut pub_s = CmdFixture::pub_sess();
+    let mut mcp_s = CmdFixture::mcp_sess();
+    let id = f
+        .store
+        .add_screen_capture(&screen(Utc::now(), "chrome.exe", "info verb", true))
+        .unwrap();
+    let _ = f.store.take_pending_embeddings(10).unwrap();
+    f.store.set_embedding(&id, &vec_seeded(2), &vec_info()).unwrap();
+
+    for s in [&mut pub_s, &mut mcp_s] {
+        let err = f.err(s, &format!("info {id}")).unwrap();
+        assert!(err.starts_with("Unknown command"), "{err}");
+    }
+    assert_eq!(Some(CommandProcessor::USAGE_INFO.to_string()), f.err(&mut ui_s, "info"));
+    assert_eq!(
+        Some(CommandProcessor::ERR_NOT_FOUND.to_string()),
+        f.err(&mut ui_s, "info s_missing")
+    );
+
+    let before = f.store.read_audit(50).unwrap().iter().filter(|a| a.verb == "info").count();
+    let (ok, d, _) = f.call(&mut ui_s, &format!("info {id}"));
+    assert!(ok);
+    let info: br_contracts::CaptureInfo = serde_json::from_value(d.unwrap()).unwrap();
+    assert_eq!("chrome.exe", info.exe);
+    assert_eq!((1280, 720), (info.width, info.height));
+    let after = f.store.read_audit(50).unwrap().iter().filter(|a| a.verb == "info").count();
+    assert_eq!(before + 1, after);
+}

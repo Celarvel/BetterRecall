@@ -50,6 +50,10 @@ use crate::views::templates::{
     spawn_live_image_fetch, wire_image_to_png,
 };
 use crate::views::unlock::UnlockPanelView;
+use crate::views::viewer::{
+    ViewerCallbacks, ViewerInput, ViewerKey, ViewerState, next_after_removal, opens_viewer,
+    render_capture_viewer, viewer_key, viewer_step,
+};
 
 pub type ShowMainCallback = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
 pub type VisibilityChangedCb = Rc<dyn Fn(bool, &mut App)>;
@@ -167,6 +171,7 @@ pub struct LauncherView {
     last_viewport_h: f32,
     /// Language the placeholder was set in; it is set again when it changes.
     last_lang: &'static str,
+    viewer: Option<ViewerState>,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -374,6 +379,7 @@ impl LauncherView {
             last_viewport_w: 1204.0,
             last_viewport_h: 732.0,
             last_lang: crate::i18n::current(),
+            viewer: None,
             _subscriptions: subscriptions,
         };
 
@@ -389,6 +395,270 @@ impl LauncherView {
             || self.card_menu.is_some()
             || self.modal_dialog.is_some()
             || self.save_picker_open
+            || self.viewer.is_some()
+    }
+
+    fn open_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer.is_some()
+            || self.ask_mode
+            || self.agent.status().locked
+            || matches!(
+                self.agent.connection_state(),
+                AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
+            )
+        {
+            return;
+        }
+        let Some(idx) = self.selected_index.filter(|&i| i < self.flat_results.len()) else {
+            return;
+        };
+        self.card_menu = None;
+        self.active_dropdown = None;
+        let mut state = ViewerState::new(cx.focus_handle().tab_stop(true));
+        state.last_index = idx;
+        window.focus(&state.focus, cx);
+        self.viewer = Some(state);
+        self.pin_viewer_keyframes(cx);
+        self.fetch_viewer_info(cx);
+        cx.notify();
+    }
+
+    fn pin_viewer_keyframes(&mut self, cx: &mut Context<Self>) {
+        let mut keep = std::collections::HashSet::new();
+        if let Some(item) = self.detail.item.as_ref() {
+            keep.insert(ThumbnailCache::keyframe_key(&item.id));
+        }
+        if let Some(id) = self.viewer.as_ref().and_then(|v| v.prefetched.as_ref()) {
+            keep.insert(ThumbnailCache::keyframe_key(id));
+        }
+        if self.thumbs.release_keyframes_outside(&keep) {
+            flush_retired_images_later(cx);
+        }
+        self.thumbs.set_pinned(keep);
+    }
+
+    fn fetch_viewer_info(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.detail.item.as_ref().map(|i| i.id.clone()) else {
+            return;
+        };
+        let Some(v) = self.viewer.as_mut() else {
+            return;
+        };
+        v.info_seq = v.info_seq.wrapping_add(1);
+        v.info = None;
+        let seq = v.info_seq;
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.capture_info(&id) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(v) = this.viewer.as_mut()
+                    && v.info_seq == seq
+                {
+                    v.info = res.ok().flatten();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer.take().is_none() {
+            return;
+        }
+        let keep: std::collections::HashSet<String> = self
+            .detail
+            .item
+            .iter()
+            .map(|i| ThumbnailCache::keyframe_key(&i.id))
+            .collect();
+        if self.thumbs.release_keyframes_outside(&keep) {
+            flush_retired_images_later(cx);
+        }
+        self.thumbs.set_pinned(std::collections::HashSet::new());
+        self.focus_region = FocusRegion::Results;
+        window.focus(&self.results_focus, cx);
+        cx.notify();
+    }
+
+    fn viewer_go(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.flat_results.len();
+        let Some(cur) = self.selected_index else {
+            return;
+        };
+        let Some(next) = viewer_step(cur, len, key) else {
+            return;
+        };
+        self.set_selected_index(Some(next), cx);
+        let ahead = match key {
+            "left" | "end" => next.checked_sub(1),
+            _ => (next + 1 < len).then_some(next + 1),
+        };
+        let prefetch = ahead
+            .and_then(|i| self.flat_results.get(i))
+            .filter(|i| i.has_image())
+            .map(|i| i.id.clone());
+        if let Some(ref id) = prefetch {
+            self.schedule_keyframe_fetch(id.clone(), cx);
+        }
+        if let Some(v) = self.viewer.as_mut() {
+            v.prefetched = prefetch;
+            v.last_index = next;
+            v.result = None;
+            window.focus(&v.focus, cx);
+        }
+        self.pin_viewer_keyframes(cx);
+        self.fetch_viewer_info(cx);
+        cx.notify();
+    }
+
+    fn viewer_item(&self) -> Option<CaptureItem> {
+        self.selected_index.and_then(|i| self.flat_results.get(i).cloned())
+    }
+
+    fn mirror_to_viewer(&mut self) {
+        let msg = self.message_text.clone();
+        if let Some(v) = self.viewer.as_mut()
+            && !msg.is_empty()
+        {
+            v.result = Some((InfoBarSeverity::Informational, msg));
+        }
+    }
+
+    fn viewer_key_action(&mut self, k: ViewerKey, window: &mut Window, cx: &mut Context<Self>) {
+        match k {
+            ViewerKey::Escape => self.close_viewer(window, cx),
+            ViewerKey::Step(key) => self.viewer_go(key, window, cx),
+            ViewerKey::ToggleFull => {
+                if let Some(v) = self.viewer.as_mut() {
+                    let on = !v.full_window;
+                    v.set_full_window(on);
+                    cx.notify();
+                }
+            }
+            ViewerKey::ToggleDetails => {
+                if let Some(v) = self.viewer.as_mut() {
+                    v.details_open = !v.details_open;
+                    cx.notify();
+                }
+            }
+            ViewerKey::CopyImage => {
+                if let Some(item) = self.viewer_item() {
+                    self.copy_item(&item, cx);
+                }
+            }
+            ViewerKey::CopyText => {
+                let text = self.detail.detail_text.clone();
+                if !text.trim().is_empty() {
+                    self.message_text = match platform::clipboard::copy_text_excluded(&text) {
+                        Ok(()) => tr("Copied. It stays out of clipboard history.").to_string(),
+                        Err(e) => trf("Copy failed: {0}", &[&e]),
+                    };
+                    self.mirror_to_viewer();
+                    cx.notify();
+                }
+            }
+            ViewerKey::Save => {
+                if let Some(item) = self.viewer_item() {
+                    self.save_as_item(&item, cx);
+                }
+            }
+            ViewerKey::Delete => {
+                if let Some(item) = self.viewer_item() {
+                    self.request_delete(item, DeleteScope::One, cx);
+                }
+            }
+            ViewerKey::OsFullscreen | ViewerKey::Swallow => {}
+        }
+    }
+
+    fn render_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let state = self.viewer.as_ref()?;
+        let t = FluentTheme::of(cx);
+        let is_live = self.agent.is_live();
+        let image = self
+            .detail
+            .item
+            .as_ref()
+            .filter(|i| i.has_image())
+            .and_then(|i| {
+                self.thumbs.resolve_keyframe_nonblocking(
+                    is_live,
+                    self.assets_dir.as_deref(),
+                    &i.id,
+                    &i.app,
+                    &i.title,
+                )
+            });
+        let pos = (
+            self.selected_index.map(|i| i + 1).unwrap_or(0),
+            self.flat_results.len(),
+        );
+        let weak = cx.entity().downgrade();
+        let act = |f: fn(&mut Self, &mut Window, &mut Context<Self>)| -> crate::views::viewer::ViewerAction {
+            let weak = weak.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |this, cx| f(this, window, cx));
+            })
+        };
+        let show_main = self.show_main_cb.clone();
+        let weak_replay = weak.clone();
+        let weak_desc = weak.clone();
+        let weak_close_desc = weak.clone();
+        let cb = ViewerCallbacks {
+            on_close: act(|this, window, cx| this.close_viewer(window, cx)),
+            on_prev: act(|this, window, cx| this.viewer_go("left", window, cx)),
+            on_next: act(|this, window, cx| this.viewer_go("right", window, cx)),
+            on_toggle_full: act(|this, window, cx| this.viewer_key_action(ViewerKey::ToggleFull, window, cx)),
+            on_toggle_details: act(|this, window, cx| {
+                this.viewer_key_action(ViewerKey::ToggleDetails, window, cx)
+            }),
+            on_toggle_actual: act(|this, _window, cx| {
+                if let Some(v) = this.viewer.as_mut() {
+                    v.actual_size = !v.actual_size;
+                    cx.notify();
+                }
+            }),
+            on_copy_image: act(|this, window, cx| this.viewer_key_action(ViewerKey::CopyImage, window, cx)),
+            on_copy_text: act(|this, window, cx| this.viewer_key_action(ViewerKey::CopyText, window, cx)),
+            on_save: act(|this, window, cx| this.viewer_key_action(ViewerKey::Save, window, cx)),
+            on_delete: act(|this, window, cx| this.viewer_key_action(ViewerKey::Delete, window, cx)),
+            on_close_result: act(|this, _window, cx| {
+                if let Some(v) = this.viewer.as_mut() {
+                    v.result = None;
+                    cx.notify();
+                }
+            }),
+            detail: DetailCallbacks {
+                on_open_replay: Rc::new(move |replay_id, offset_ms, window, cx| {
+                    let _ = weak_replay.update(cx, |this, cx| this.close_viewer(window, cx));
+                    show_main(Page::Replays, Some(format!("{replay_id}@{offset_ms}")), window, cx);
+                    let _ = weak_replay.update(cx, |this, cx| this.hide_launcher(window, cx));
+                }),
+                on_describe: Rc::new(move |capture_id, _window, cx| {
+                    let _ = weak_desc.update(cx, |this, cx| this.request_describe(capture_id, cx));
+                }),
+                on_close_describe: Rc::new(move |_, _window, cx| {
+                    let _ = weak_close_desc.update(cx, |this, cx| {
+                        this.detail.describe_banner = None;
+                        cx.notify();
+                    });
+                }),
+            },
+        };
+        let input = ViewerInput {
+            state,
+            detail: &self.detail,
+            image,
+            pos,
+            ai_enabled: self.agent.settings().ai.enabled,
+            viewport: (self.last_viewport_w, self.last_viewport_h),
+            scale: window.scale_factor(),
+            can_save: true,
+        };
+        Some(render_capture_viewer(input, &t, cb))
     }
 
     pub fn set_main_visible_probe(&mut self, probe: Rc<std::cell::Cell<bool>>) {
@@ -460,6 +730,7 @@ impl LauncherView {
         });
         // WinUI LauncherWindow.OnRemoved: too many to list runs the search again.
         if ev.truncated {
+            self.viewer = None;
             self.detail.clear();
             if !self.query_text.trim().is_empty() {
                 self.run_search(cx);
@@ -482,8 +753,28 @@ impl LauncherView {
             .as_ref()
             .is_some_and(|d| !self.flat_results.iter().any(|r| r.id == d.id));
         if detail_removed {
-            let next_sel = (!self.flat_results.is_empty()).then_some(0);
+            let len = self.flat_results.len();
+            let next_sel = match self.viewer.as_ref() {
+                Some(v) => next_after_removal(v.last_index, len),
+                None => (len > 0).then_some(0),
+            };
             self.set_selected_index(next_sel, cx);
+            if self.viewer.is_some() {
+                match next_sel {
+                    Some(i) => {
+                        if let Some(v) = self.viewer.as_mut() {
+                            v.last_index = i;
+                        }
+                        self.pin_viewer_keyframes(cx);
+                        self.fetch_viewer_info(cx);
+                    }
+                    None => {
+                        self.viewer = None;
+                        self.thumbs.set_pinned(std::collections::HashSet::new());
+                    }
+                }
+            }
+
         }
         cx.notify();
     }
@@ -655,6 +946,7 @@ impl LauncherView {
     }
 
     pub fn drop_data(&mut self) {
+        self.viewer = None;
         self.ask_mode = false;
         self.active_dropdown = None;
         self.card_menu = None;
@@ -914,7 +1206,9 @@ impl LauncherView {
                 match res {
                     Ok(d) => {
                         this.detail.detail_text = d.text;
+                        this.detail.fg_app = d.fg_app;
                         this.detail.error_message = None;
+
                     }
                     Err(e) => {
                         this.detail.detail_text.clear();
@@ -1134,6 +1428,7 @@ impl LauncherView {
                 // converted writes nothing to the clipboard.
                 if this.agent.status().locked || this.search_seq != copy_seq {
                     this.message_text = tr("BetterRecall locked before it was done, so nothing was written.").to_string();
+                    this.mirror_to_viewer();
                     cx.notify();
                     return;
                 }
@@ -1148,6 +1443,7 @@ impl LauncherView {
                     Ok(()) => tr("Copied. It stays out of clipboard history.").to_string(),
                     Err(e) => trf("Copy failed: {0}", &[&e]),
                 };
+                this.mirror_to_viewer();
                 cx.notify();
             });
         })
@@ -1216,6 +1512,7 @@ impl LauncherView {
                     Err(e) if is_live => e,
                     Err(_) => tr("Something went wrong in the agent.").to_string(),
                 };
+                this.mirror_to_viewer();
                 cx.notify();
             });
         })
@@ -1291,6 +1588,7 @@ impl LauncherView {
                     Ok(()) => trf("Saved {0}. The file is not encrypted.", &[&shown_name]),
                     Err(e) => e,
                 };
+                this.mirror_to_viewer();
                 cx.notify();
             });
         })
@@ -1615,6 +1913,14 @@ impl LauncherView {
             return;
         }
 
+        if self.viewer.is_some() {
+            if let Some(k) = viewer_key(key, ctrl, shift, alt) {
+                self.viewer_key_action(k, window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+
         // 2. Card context menu keyboard handling
         if let Some(ref mut menu) = self.card_menu {
             let count = Self::menu_item_count(&menu.item);
@@ -1767,6 +2073,7 @@ impl LauncherView {
                 }
                 "enter" => {
                     self.commit_history(cx);
+                    self.open_viewer(window, cx);
                     cx.notify();
                     cx.stop_propagation();
                 }
@@ -2246,11 +2553,14 @@ impl LauncherView {
                         thumb,
                         selected,
                         t,
-                        cx.listener(move |this, _, window, cx| {
+                        cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                             this.set_selected_index(Some(flat_idx), cx);
                             this.commit_history(cx);
                             this.focus_region = FocusRegion::Results;
                             window.focus(&this.results_focus, cx);
+                            if opens_viewer(ev.click_count(), ev.is_right_click()) {
+                                this.open_viewer(window, cx);
+                            }
                             cx.notify();
                         }),
                         cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
@@ -2798,6 +3108,12 @@ impl Render for LauncherView {
         let locked = self.agent.status().locked;
         let conn = self.agent.connection_state();
         let is_offline = matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted);
+        let index_queue_text = {
+            let st = self.agent.status();
+            (!is_offline && crate::mock::types::index_queue_banner_visible(&st))
+                .then(|| crate::mock::types::index_queue_banner_text(&st))
+        };
+
         let ai_enabled = self.agent.settings().ai.enabled;
         let detail_w = if self.last_viewport_w < 900.0 {
             280.0
@@ -2933,6 +3249,7 @@ impl Render for LauncherView {
         let footer_bar = (!locked).then(|| self.render_footer_bar(&t, cx));
         let dropdown_overlay = self.render_dropdown_overlay(&t, cx);
         let menu_overlay = self.render_card_menu_overlay(&t, cx);
+        let viewer_overlay = if locked { None } else { self.render_viewer(window, cx) };
         let modal_overlay = self.render_modal_overlay(&t, cx);
 
         let bar_avail_w = (self.last_viewport_w - 32.0).max(240.0);
@@ -3027,6 +3344,36 @@ impl Render for LauncherView {
                     )
                 },
             )
+            .when_some(index_queue_text, |d, msg| {
+                let show_capture = self.show_main_cb.clone();
+                let show_perf = self.show_main_cb.clone();
+                d.child(
+                    div().px(px(16.0)).pb(px(6.0)).child(
+                        FluentInfoBar::new(
+                            "launcher-index-queue-bar",
+                            InfoBarSeverity::Warning,
+                            tr("Long index queue"),
+                            msg,
+                        )
+                        .closable(false)
+                        .available_width(bar_avail_w)
+                        .action(
+                            tr("Capture settings"),
+                            cx.listener(move |this, _, window, cx| {
+                                show_capture(Page::Settings, Some("capture".to_string()), window, cx);
+                                this.hide_launcher(window, cx);
+                            }),
+                        )
+                        .secondary_action(
+                            tr("Power and load"),
+                            cx.listener(move |this, _, window, cx| {
+                                show_perf(Page::Settings, Some("governance".to_string()), window, cx);
+                                this.hide_launcher(window, cx);
+                            }),
+                        ),
+                    ),
+                )
+            })
             .child(
                 // A flex column, so body_section's own flex_1 still fills the height (as before the offline dim).
                 v_flex()
@@ -3039,7 +3386,9 @@ impl Render for LauncherView {
             .when_some(footer_bar, |d, bar| d.child(bar))
             .when_some(dropdown_overlay, |d, ov| d.child(ov))
             .when_some(menu_overlay, |d, ov| d.child(ov))
+            .when_some(viewer_overlay, |d, ov| d.child(ov))
             .when_some(modal_overlay, |d, ov| d.child(ov))
+
     }
 }
 

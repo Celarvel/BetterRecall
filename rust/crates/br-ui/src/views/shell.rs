@@ -131,6 +131,7 @@ pub struct MainShell {
     /// Whether a recovery code exists, asked once each time the keylost bar appears.
     recovery_set: Option<bool>,
     player_full_window: bool,
+    timeline_full_window: bool,
     /// B5: a Pause/Resume/Lock/feature call is running off the GPUI thread; its buttons stay disabled.
     agent_call_busy: bool,
     on_show_launcher: ShowLauncherCallback,
@@ -233,8 +234,20 @@ impl MainShell {
         });
 
         let nav_tl = make_nav_cb(cx);
-        let timeline_view =
-            cx.new(|cx| TimelineView::new(agent.clone(), assets_dir.clone(), nav_tl, cx));
+        let weak_for_timeline = cx.entity().downgrade();
+        let timeline_view = cx.new(|cx| {
+            let mut v = TimelineView::new(agent.clone(), assets_dir.clone(), nav_tl, cx);
+            v.set_on_full_window(Rc::new(move |full, _window, cx| {
+                let weak = weak_for_timeline.clone();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.timeline_full_window = full;
+                        cx.notify();
+                    });
+                });
+            }));
+            v
+        });
 
         let nav_chat = make_nav_cb(cx);
         let chat_view =
@@ -494,6 +507,7 @@ impl MainShell {
             recovery_error: None,
             recovery_set: None,
             player_full_window: false,
+            timeline_full_window: false,
             agent_call_busy: false,
             on_show_launcher,
             // N2: the shell's own handlers run inside its update; keep the external hook here.
@@ -570,7 +584,13 @@ impl MainShell {
                 });
                 self.player_full_window = false;
             }
-            Page::Timeline => self.timeline_view.update(cx, |v, cx| v.on_leave(cx)),
+            Page::Timeline => {
+                self.timeline_view.update(cx, |v, cx| {
+                    v.close_viewer(window, cx);
+                    v.on_leave(cx);
+                });
+                self.timeline_full_window = false;
+            }
             Page::Replays => self.replays_view.update(cx, |r, cx| r.on_leave(cx)),
             Page::Chat => self.chat_view.update(cx, |c, cx| c.on_leave(window, cx)),
             Page::Bench => self.bench_view.update(cx, |b, cx| b.on_leave(cx)),
@@ -648,7 +668,11 @@ impl MainShell {
             self.player_full_window = false;
         }
         self.replays_view.update(cx, |r, cx| r.on_lock(window, cx));
-        self.timeline_view.update(cx, |v, cx| v.on_lock(cx));
+        self.timeline_view.update(cx, |v, cx| {
+            v.close_viewer(window, cx);
+            v.on_lock(cx);
+        });
+        self.timeline_full_window = false;
         self.chat_view.update(cx, |c, cx| c.on_lock(window, cx));
         flush_retired_images_later(cx);
     }
@@ -998,7 +1022,11 @@ impl MainShell {
             self.player_full_window = false;
         } else if prev == Page::Timeline && page != Page::Timeline {
             // WinUI TimelinePage.Unloaded: the day's items and the detail leave memory.
-            self.timeline_view.update(cx, |v, cx| v.on_leave(cx));
+            self.timeline_view.update(cx, |v, cx| {
+                v.close_viewer(window, cx);
+                v.on_leave(cx);
+            });
+            self.timeline_full_window = false;
         } else if prev == Page::Replays && page != Page::Replays {
             self.replays_view.update(cx, |r, cx| r.on_leave(cx));
         } else if prev == Page::Chat && page != Page::Chat {
@@ -1280,7 +1308,9 @@ impl Render for MainShell {
             };
         }
 
-        let full_window = self.active_page == Page::Player && self.player_full_window;
+        let full_window = (self.active_page == Page::Player && self.player_full_window)
+            || (self.active_page == Page::Timeline && self.timeline_full_window);
+
         let pane_visible =
             !self.show_intro_wizard && self.active_page != Page::Consent && !full_window;
         let show_status_bar = !self.show_intro_wizard
@@ -1562,7 +1592,7 @@ impl Render for MainShell {
                     let code = w.code.clone();
                     let mut bar = FluentInfoBar::new(
                         ("main-warning-bar", idx),
-                        if w.error { InfoBarSeverity::Error } else { InfoBarSeverity::Warning },
+                        w.severity,
                         w.title,
                         w.message,
                     )
@@ -1608,6 +1638,14 @@ impl Render for MainShell {
                                     .detach();
                                 }),
                             );
+                    }
+                    if w.code == "replay-text-behind" {
+                        bar = bar.action(
+                            tr("Performance settings"),
+                            cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Settings, Some("governance".to_string()), window, cx);
+                            }),
+                        );
                     }
                     if w.code == "tpm-key-at-risk" {
                         bar = bar.action(
@@ -2139,6 +2177,10 @@ pub fn is_text_recognition_warning(code: &str) -> bool {
     )
 }
 
+pub fn is_informational_warning(code: &str) -> bool {
+    matches!(code, "replay-text-behind" | "replay-text-starting")
+}
+
 /// Result line after Retry on a text recognition banner.
 pub fn ocr_retry_message(r: &br_contracts::OcrRetry) -> (InfoBarSeverity, String) {
     let missing = |id: &str| r.models_missing.iter().any(|m| m == id);
@@ -2168,7 +2210,7 @@ pub struct WarningBanner {
     pub code: String,
     pub title: String,
     pub message: String,
-    pub error: bool,
+    pub severity: InfoBarSeverity,
     pub can_reset: bool,
     pub closable: bool,
 }
@@ -2333,8 +2375,20 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             ),
             "replay-text-unchecked" => (
                 tr("Replay cannot check screen text right now").to_string(),
-                tr("Text recognition is not working yet, so the replay cannot find what to hide. The foreground window is masked in the replay until text recognition works again.").to_string(),
+                tr("Text recognition is not working, so the replay cannot find what to hide. The window in front is hidden in the replay until it works again.").to_string(),
                 true,
+                false,
+            ),
+            "replay-text-behind" => (
+                tr("Replay is catching up on screen text").to_string(),
+                tr("Text recognition is behind because the PC is busy. Until it catches up, the window in front is hidden in the replay.").to_string(),
+                false,
+                false,
+            ),
+            "replay-text-starting" => (
+                tr("Text recognition is starting").to_string(),
+                tr("Until it is ready, the window in front is hidden in the replay.").to_string(),
+                false,
                 false,
             ),
             "privacy-tampered" => (
@@ -2375,7 +2429,14 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             ),
         };
         let closable = c != "ocr-failing-dropping";
-        out.push(WarningBanner { code: c.to_string(), title, message, error, can_reset, closable });
+        let severity = if is_informational_warning(c) {
+            InfoBarSeverity::Informational
+        } else if error {
+            InfoBarSeverity::Error
+        } else {
+            InfoBarSeverity::Warning
+        };
+        out.push(WarningBanner { code: c.to_string(), title, message, severity, can_reset, closable });
     }
     out
 }
@@ -2499,18 +2560,39 @@ mod warning_banner_tests {
         let b = warning_banners(&codes);
         assert_eq!(b.len(), 3);
         assert_eq!(b[0].title, "Text recognition is failing");
-        assert!(!b[0].error);
+        assert_eq!(InfoBarSeverity::Warning, b[0].severity);
         assert!(b[0].closable);
-        assert!(b[1].error && b[1].can_reset);
+        assert!(b[1].severity == InfoBarSeverity::Error && b[1].can_reset);
         assert!(b[1].message.contains("settings.json"));
         assert_eq!(b[2].message, "Warning code: new-thing. The log has details.");
 
         let drop_b = warning_banners(&["ocr-failing-dropping".to_string()]);
         assert_eq!(drop_b.len(), 1);
         assert_eq!(drop_b[0].title, "New screens are not being saved");
-        assert!(drop_b[0].error);
+        assert_eq!(InfoBarSeverity::Error, drop_b[0].severity);
         assert!(!drop_b[0].closable);
         assert!(drop_b[0].message.contains("dropped to protect your privacy"));
+    }
+
+    #[test]
+    fn replay_text_banners_have_reasoned_severity() {
+        let codes: Vec<String> = ["replay-text-behind", "replay-text-starting", "replay-text-unchecked"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let b = warning_banners(&codes);
+        assert_eq!(3, b.len());
+        assert_eq!("Replay is catching up on screen text", b[0].title);
+        assert_eq!("Text recognition is starting", b[1].title);
+        for w in &b[..2] {
+            assert_eq!(InfoBarSeverity::Informational, w.severity);
+            assert!(w.closable);
+            assert!(!is_text_recognition_warning(&w.code));
+        }
+        assert_eq!(InfoBarSeverity::Error, b[2].severity);
+        assert!(is_text_recognition_warning(&b[2].code));
+        assert!(b[2].message.starts_with("Text recognition is not working, so"));
+        assert!(!b[2].message.contains("yet"));
     }
 
     #[test]
@@ -2629,7 +2711,8 @@ mod warning_banner_tests {
 
         let b = warning_banners(&["files-damaged-dev-mode".to_string()]);
         assert_eq!(b.len(), 1);
-        assert!(b[0].error);
+        assert_eq!(InfoBarSeverity::Error, b[0].severity);
+
         assert_eq!(
             b[0].title,
             "Program files are damaged or changed (Developer Mode: not enforced)"

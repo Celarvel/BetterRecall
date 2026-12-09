@@ -63,6 +63,7 @@ pub struct DiagnosticsState {
     pub capture: String,
     pub instant_replay: bool,
     pub warnings: Vec<String>,
+    pub replay_text: Option<br_contracts::ReplayTextStatus>,
 }
 
 /// Format a short, safe diagnostics block with no secrets, no paths, and no window titles.
@@ -92,6 +93,18 @@ pub fn format_diagnostics(
         out.push_str("Warnings: none\n");
     } else {
         let _ = writeln!(out, "Warnings: {}", state.warnings.join(", "));
+    }
+    if let Some(rt) = &state.replay_text {
+        let reason = match rt.reason {
+            br_contracts::ReplayTextReason::Failing => "failing",
+            br_contracts::ReplayTextReason::Starting => "starting",
+            br_contracts::ReplayTextReason::Behind => "behind",
+        };
+        let _ = writeln!(
+            out,
+            "Replay text: {reason}, unchecked {} s, {} screen(s)",
+            rt.unchecked_secs, rt.screens
+        );
     }
     out
 }
@@ -126,6 +139,11 @@ mod tests {
             capture: "Paused: by you".to_string(),
             instant_replay: false,
             warnings: vec!["ocr-failing".to_string()],
+            replay_text: Some(br_contracts::ReplayTextStatus {
+                reason: br_contracts::ReplayTextReason::Behind,
+                unchecked_secs: 75,
+                screens: 1,
+            }),
         };
         let text = format_diagnostics("0.4.0-dev", "10.0.26100.2314", "Dark", "System", &state);
         assert!(!text.contains('\\'), "diagnostics must not contain backslashes");
@@ -138,6 +156,8 @@ mod tests {
         assert!(text.contains("Worker device: CPU"));
         assert!(text.contains("Capture: Paused: by you"));
         assert!(text.contains("Instant replay: Off"));
+        assert!(text.contains("Replay text: behind, unchecked 75 s, 1 screen(s)"), "{text}");
+
         assert!(text.contains("Warnings: ocr-failing"));
         let off = format_diagnostics("v", "w", "t", "m", &DiagnosticsState::default());
         assert!(off.contains("Agent: not connected") && !off.contains("Capture:"));

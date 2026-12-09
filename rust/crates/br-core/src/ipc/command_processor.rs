@@ -447,6 +447,7 @@ impl CommandProcessor {
     pub const USAGE_SUBSCRIBE: &'static str = "Usage: subscribe [captures]";
     pub const USAGE_THUMB: &'static str = "Usage: thumb <id> [width]";
     pub const USAGE_KEYFRAME: &'static str = "Usage: keyframe <id>";
+    pub const USAGE_INFO: &'static str = "Usage: info <id>";
     pub const USAGE_TIMELINE: &'static str = "Usage: timeline <from> <to> [limit]";
     pub const USAGE_SETTINGS: &'static str =
         "Usage: settings get | settings set <json> | settings reset";
@@ -581,6 +582,7 @@ impl CommandProcessor {
         "settings",
         "timeline",
         "keyframe",
+        "info",
         "panic",
         "audit",
         "bench",
@@ -1512,6 +1514,7 @@ impl CommandProcessor {
             "timeline" => self.timeline(s, &args),
             "pauses" => self.pauses(s, &args),
             "keyframe" => self.keyframe(s, &args),
+            "info" => self.capture_info(s, &args),
             "replay" => self.replay(s, rest, ct),
             "audit" => self.audit_verb(s, &args),
             "facets" => self.facets(s, &args),
@@ -2091,6 +2094,27 @@ impl CommandProcessor {
             return Reply::err(Self::ERR_NOT_FOUND);
         };
         Reply::ok(CoreJson::to_string(&thumb).unwrap())
+    }
+
+    fn capture_info(&self, s: &ClientSession, args: &[&str]) -> Reply {
+        if args.len() != 1 {
+            return Reply::err(Self::USAGE_INFO);
+        }
+        if let Some(locked) = self.lock_error(s.kind) {
+            return Reply::err(locked);
+        }
+        let Some(store) = (self.d.store)() else {
+            return Reply::err(self.not_open_error());
+        };
+        let info = match store.get_info(args[0]) {
+            Ok(v) => v,
+            Err(_) => return Reply::err(Self::ERR_INTERNAL),
+        };
+        self.audit(s, "info", i32::from(info.is_some()), "");
+        let Some(info) = info else {
+            return Reply::err(Self::ERR_NOT_FOUND);
+        };
+        Reply::ok(CoreJson::to_string(&info).unwrap())
     }
 
     fn keyframe(&self, s: &ClientSession, args: &[&str]) -> Reply {

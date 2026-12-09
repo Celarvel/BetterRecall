@@ -396,7 +396,11 @@ impl Default for CachedState {
                 developer_mode_used: false,
                 reindex: None,
                 gpu_yield: None,
+                capture_drops: None,
+                replay_text: None,
+                index_queue: None,
             },
+
             has_status: false,
             settings: ui::Settings::default(),
             settings_loaded: false,
@@ -1128,6 +1132,14 @@ impl AgentApi for PipeAgent {
             .send_media_raw(&line)
             .into_typed(convert::parse_thumb_data)?;
         Ok(Some(t.bytes))
+    }
+
+    fn capture_info(&self, id: &str) -> Result<Option<c::CaptureInfo>, AgentError> {
+        let line = format!("info {id}");
+        self.send_media_raw(&line).into_typed(|d| {
+            let info: c::CaptureInfo = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(Some(info))
+        })
     }
 
     fn keyframe(&self, id: &str) -> Result<Option<Vec<u8>>, AgentError> {

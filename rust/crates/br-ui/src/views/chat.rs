@@ -413,11 +413,12 @@ impl ChatPageView {
         };
         let item = CaptureItem::from_meta(&meta, now);
         if !self.agent.is_live() {
-            let (text, err) = match self.agent.get_capture(&item.id) {
-                Ok(d) => (d.text, None),
-                Err(e) => (String::new(), Some(e.message)),
+            let (text, fg_app, err) = match self.agent.get_capture(&item.id) {
+                Ok(d) => (d.text, d.fg_app, None),
+                Err(e) => (String::new(), String::new(), Some(e.message)),
             };
             self.detail.set_item(Some(item), text, err);
+            self.detail.fg_app = fg_app;
             self.detail_open = true;
             cx.notify();
             return;
@@ -434,11 +435,13 @@ impl ChatPageView {
                 let Some(shown) = this.detail.item.clone().filter(|i| i.id == id) else {
                     return;
                 };
-                let (text, err) = match res {
-                    Ok(d) => (d.text, None),
-                    Err(e) => (String::new(), Some(e.message)),
+                let (text, fg_app, err) = match res {
+                    Ok(d) => (d.text, d.fg_app, None),
+                    Err(e) => (String::new(), String::new(), Some(e.message)),
                 };
                 this.detail.set_item(Some(shown), text, err);
+                this.detail.fg_app = fg_app;
+
                 cx.notify();
             });
         })

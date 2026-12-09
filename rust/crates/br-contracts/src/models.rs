@@ -338,6 +338,30 @@ pub struct CaptureDetail {
     pub fg_app: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureInfo {
+    pub id: String,
+    #[serde(default)]
+    pub exe: String,
+    #[serde(default)]
+    pub monitor: i32,
+    #[serde(default)]
+    pub width: i32,
+    #[serde(default)]
+    pub height: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_pct: Option<f64>,
+    #[serde(default)]
+    pub is_switch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_rev: Option<String>,
+    #[serde(default)]
+    pub image_mime: String,
+    #[serde(default)]
+    pub image_bytes: i64,
+}
+
 /// Bytes serialise as the JSON field `"base64"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -467,7 +491,34 @@ pub struct CaptureDrops {
     pub since: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexQueueStatus {
+    pub waiting_new: i64,
+    pub backlog: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs_per_min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_secs: Option<i64>,
+    pub long: bool,
+}
+
+pub const INDEX_QUEUE_LONG_SECS: i64 = 600;
+pub const INDEX_QUEUE_CLEAR_SECS: i64 = 300;
+pub const INDEX_QUEUE_LONG_COUNT: i64 = 500;
+
+pub fn index_queue_long(waiting_new: i64, wait_secs: Option<i64>, was_long: bool) -> bool {
+    if wait_secs.is_some_and(|s| s > INDEX_QUEUE_LONG_SECS) || waiting_new > INDEX_QUEUE_LONG_COUNT {
+        return true;
+    }
+    if !was_long {
+        return false;
+    }
+    let time_clear = wait_secs.is_none_or(|s| s < INDEX_QUEUE_CLEAR_SECS);
+    !(time_clear && waiting_new < INDEX_QUEUE_LONG_COUNT / 2)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStatus {
     pub capturing: bool,
@@ -524,7 +575,10 @@ pub struct AgentStatus {
     /// 0.4.6 C3.B5: WGC screenshot-border state when an output wants or uses WGC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wgc_border: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_queue: Option<IndexQueueStatus>,
 }
+
 
 /// Stream event (`subscribe` and `subscribe captures`): captures left the store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

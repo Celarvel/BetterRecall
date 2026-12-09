@@ -668,6 +668,34 @@ fn audio_state_dropping_and_models_missing_serde() {
 }
 
 #[test]
+fn capture_info_round_trip_and_missing_optionals() {
+    let info = br_contracts::CaptureInfo {
+        id: "s_1".to_string(),
+        exe: "chrome.exe".to_string(),
+        monitor: 1,
+        width: 1280,
+        height: 720,
+        change_pct: Some(12.5),
+        is_switch: true,
+        ocr_rev: Some("ppocr-v5".to_string()),
+        image_mime: "image/webp".to_string(),
+        image_bytes: 4096,
+    };
+    let j = serde_json::to_string(&info).expect("ser info");
+    assert!(j.contains("\"changePct\":12.5") && j.contains("\"isSwitch\":true"), "{j}");
+    let back: br_contracts::CaptureInfo = serde_json::from_str(&j).expect("de info");
+    assert_eq!(info, back);
+    let min: br_contracts::CaptureInfo =
+        serde_json::from_str("{\"id\":\"s_2\",\"exe\":\"a.exe\",\"monitor\":0,\"width\":1,\"height\":1}")
+            .expect("de minimal info");
+    assert_eq!(None, min.change_pct);
+    assert!(!min.is_switch && min.ocr_rev.is_none() && min.image_mime.is_empty());
+    let none = br_contracts::CaptureInfo { id: "a".to_string(), ..Default::default() };
+    let j = serde_json::to_string(&none).expect("ser none");
+    assert!(!j.contains("changePct") && !j.contains("ocrRev"), "{j}");
+}
+
+#[test]
 fn transcribe_result_without_speech_ms_deserialises() {
     // 0.4.6 A2: workers before 0.4.6 send no speechMs.
     let r: br_contracts::models::TranscribeResult = serde_json::from_str(
@@ -710,4 +738,24 @@ fn capture_recheck_and_wgc_border_serde() {
     assert!(sj.contains(r#""wgcBorder":"off-user""#), "{sj}");
     let st_back: AgentStatus = serde_json::from_str(&sj).unwrap();
     assert_eq!(Some("off-user"), st_back.wgc_border.as_deref());
+}
+
+#[test]
+fn index_queue_long_rule() {
+    use br_contracts::index_queue_long as f;
+    assert!(f(10, Some(601), false));
+    assert!(!f(10, Some(600), false));
+    assert!(f(10, Some(400), true));
+    assert!(!f(10, Some(299), true));
+    assert!(!f(10, None, true));
+    assert!(!f(10, None, false));
+    assert!(f(501, None, false));
+    assert!(!f(500, None, false));
+    assert!(f(300, Some(10), true));
+    assert!(!f(249, Some(10), true));
+    let q = br_contracts::IndexQueueStatus { waiting_new: 7, backlog: 2, jobs_per_min: None, wait_secs: None, long: false };
+    let j = serde_json::to_string(&q).unwrap();
+    assert_eq!(r#"{"waitingNew":7,"backlog":2,"long":false}"#, j);
+    let back: br_contracts::IndexQueueStatus = serde_json::from_str(&j).unwrap();
+    assert_eq!(q, back);
 }

@@ -52,6 +52,19 @@ pub struct CaptureDetail {
     pub site: String,
     pub replay_id: Option<String>,
     pub replay_offset_ms: Option<i32>,
+    pub fg_app: String,
+}
+
+pub fn audio_source_text(app: &str, fg_app: &str) -> String {
+    let src = app_name(app.trim());
+    let fg = app_name(fg_app.trim());
+    if src.is_empty() {
+        return String::new();
+    }
+    if fg.is_empty() || fg.eq_ignore_ascii_case(src) {
+        return trf("Sound from {0}", &[&src]);
+    }
+    trf("Sound from {0} while {1} was in front", &[&src, &fg])
 }
 
 #[derive(Debug, Clone)]
@@ -579,7 +592,56 @@ pub struct AgentStatus {
     pub reindex: Option<ReindexStatus>,
     /// 0.4.5: BetterRecall gives the GPU to these programs (`governance.gpuYield`).
     pub gpu_yield: Option<br_contracts::GpuYieldStatus>,
+    pub capture_drops: Option<br_contracts::CaptureDrops>,
+    pub replay_text: Option<br_contracts::ReplayTextStatus>,
+    pub index_queue: Option<br_contracts::IndexQueueStatus>,
 }
+
+pub fn unchecked_drops_line(st: &AgentStatus) -> Option<String> {
+    let n = st.capture_drops.as_ref().map_or(0, |d| d.unchecked);
+    (n > 0).then(|| {
+        crate::i18n::trn(
+            n,
+            "1 screen was not saved because text could not be checked in time",
+            "{0} screens were not saved because text could not be checked in time",
+        )
+    })
+}
+
+pub fn index_queue_banner_visible(st: &AgentStatus) -> bool {
+    !st.locked && st.index_queue.as_ref().is_some_and(|q| q.long)
+}
+
+pub fn index_queue_banner_text(st: &AgentStatus) -> String {
+    let Some(q) = st.index_queue.as_ref() else {
+        return String::new();
+    };
+    let n = format_int_commas(q.waiting_new);
+    let mut parts = vec![match q.wait_secs.filter(|_| q.jobs_per_min.is_some_and(|r| r > 0.0)) {
+        Some(wait) => trf(
+            "About {0} captures are waiting to be indexed, so new captures take longer to show up in Timeline and Search (about {1}). To catch up faster, lower the performance setting, capture less often, or raise the screen change threshold.",
+            &[&n, &crate::views::reindex::format_eta(wait)],
+        ),
+        None => trf(
+            "About {0} captures are waiting to be indexed, so new captures take longer to show up in Timeline and Search. To catch up faster, lower the performance setting, capture less often, or raise the screen change threshold.",
+            &[&n],
+        ),
+    }];
+    if let Some(first) = st.gpu_yield.as_ref().and_then(|g| g.programs.first()) {
+        let more = st.gpu_yield.as_ref().map_or(0, |g| g.programs.len() - 1);
+        parts.push(if more == 0 {
+            trf("GPU left to {0}.", &[&first.name])
+        } else {
+            trf("GPU left to {0} and {1} more.", &[&first.name, &more])
+        });
+    }
+    if let Some(mut line) = unchecked_drops_line(st) {
+        line.push('.');
+        parts.push(line);
+    }
+    parts.join(" ")
+}
+
 
 /// Recovery code state (`recovery` verb).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1915,6 +1977,62 @@ pub fn demo_image_filename_for_title(title: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_source_text_names_the_app_in_front_only_when_it_differs() {
+        assert_eq!("Sound from ms-teams", audio_source_text("ms-teams.exe", ""));
+        assert_eq!("Sound from chrome", audio_source_text("chrome.exe", "Chrome.exe"));
+        assert_eq!(
+            "Sound from chrome while Code was in front",
+            audio_source_text("chrome.exe", "Code.exe")
+        );
+        assert_eq!("", audio_source_text("", "Code.exe"));
+    }
+
+
+    #[test]
+    fn index_queue_banner_text_variants() {
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let plain = MockAgent::new(MockOptions::default()).status();
+        assert!(!index_queue_banner_visible(&plain));
+        assert_eq!("", index_queue_banner_text(&plain));
+
+        let full = MockAgent::new(MockOptions { index_queue: true, ..Default::default() }).status();
+        assert!(index_queue_banner_visible(&full));
+        let text = index_queue_banner_text(&full);
+        assert!(text.starts_with("About 1,840 captures are waiting to be indexed"));
+        assert!(text.contains("(about 20 min)"));
+        assert!(text.contains("GPU left to blender.exe."));
+        assert!(text.ends_with("3 screens were not saved because text could not be checked in time."));
+
+        let mut st = full.clone();
+        st.gpu_yield = None;
+        st.capture_drops = None;
+        if let Some(q) = st.index_queue.as_mut() {
+            q.jobs_per_min = None;
+        }
+        assert_eq!(
+            "About 1,840 captures are waiting to be indexed, so new captures take longer to show up in Timeline and Search. To catch up faster, lower the performance setting, capture less often, or raise the screen change threshold.",
+            index_queue_banner_text(&st)
+        );
+
+        let mut two = full.clone();
+        if let Some(g) = two.gpu_yield.as_mut() {
+            let extra = g.programs[0].clone();
+            g.programs.push(extra);
+        }
+        assert!(index_queue_banner_text(&two).contains("GPU left to blender.exe and 1 more."));
+
+        let mut short = full.clone();
+        if let Some(q) = short.index_queue.as_mut() {
+            q.long = false;
+        }
+        assert!(!index_queue_banner_visible(&short));
+        let mut locked = full;
+        locked.locked = true;
+        assert!(!index_queue_banner_visible(&locked));
+    }
+
 
     #[test]
     fn hour_label_and_replay_link_parsing() {

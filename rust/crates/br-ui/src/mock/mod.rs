@@ -383,6 +383,9 @@ pub trait AgentApi: Send + Sync {
     fn keyframe(&self, _id: &str) -> Result<Option<Vec<u8>>, AgentError> {
         Ok(None)
     }
+    fn capture_info(&self, _id: &str) -> Result<Option<br_contracts::CaptureInfo>, AgentError> {
+        Ok(None)
+    }
     fn timeline(
         &self,
         from: DateTime<Utc>,
