@@ -527,7 +527,7 @@
  "For the whole canvas in Composited layout, or for each monitor in Per monitor layout. Higher uses more memory.": "「合成」では全体、「モニターごと」では各モニターに適用されます。高いほど多くのメモリを使用します。",
  "Forgot passphrase? Wipe all data": "パスフレーズをお忘れですか？全データを消去",
  "Forgot password?": "パスワードをお忘れですか？",
- "Forward 10 seconds": "10 秒進む",
+ "Forward 30 seconds": "30 秒進む",
  "Found ": "検索結果: ",
  "Frame rate": "フレーム レート",
  "Frames from a replay": "リプレイのフレーム",

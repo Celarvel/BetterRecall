@@ -10,10 +10,10 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::InputState;
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
@@ -27,6 +27,7 @@ use crate::i18n::tr;
 use crate::mock::{
     AgentApi, EffectiveUnlockMode, effective_unlock_mode, friendly_error_text,
 };
+use crate::views::presence::{HelloPresenceOutcome, classify_hello_presence};
 use crate::views::settings::SettingsNavigateCb;
 
 pub type ConsentHideCb = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -46,6 +47,7 @@ pub struct ConsentView {
     error: Option<String>,
     pw_dialog: Option<Option<String>>,
     pw_input: Option<Entity<InputState>>,
+    _pw_enter: Option<Subscription>,
     focus_handle: FocusHandle,
     agree_focus_handle: FocusHandle,
 }
@@ -68,6 +70,7 @@ impl ConsentView {
             error: None,
             pw_dialog: None,
             pw_input: None,
+            _pw_enter: None,
             focus_handle,
             agree_focus_handle,
         }
@@ -93,14 +96,42 @@ impl ConsentView {
                 .masked(true)
                 .placeholder(tr("Unlock password"))
         });
+        self._pw_enter = Some(cx.subscribe_in(&inp, window, |this, _, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) && this.pw_dialog.is_some() {
+                this.submit_password(window, cx);
+            }
+        }));
         self.pw_input = Some(inp.clone());
         inp
+    }
+
+    fn open_pw_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let inp = self.ensure_pw_input(window, cx);
+        inp.update(cx, |i, cx| {
+            i.set_value(String::new(), window, cx);
+            i.focus(window, cx);
+        });
+        self.pw_dialog = Some(None);
+        cx.notify();
+    }
+
+    fn submit_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inp) = self.pw_input.clone() else {
+            return;
+        };
+        let pass = inp.read(cx).value().to_string();
+        if pass.is_empty() || self.agree_busy {
+            return;
+        }
+        inp.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.run_consent_call(Some(pass), true, window, cx);
     }
 
     fn run_consent_call(
         &mut self,
         secret: Option<String>,
         confirm_first: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.agree_busy {
@@ -109,7 +140,8 @@ impl ConsentView {
         self.agree_busy = true;
         cx.notify();
         let agent = self.agent.clone();
-        cx.spawn(async move |weak, cx| {
+        let hello_confirm = confirm_first && secret.is_none();
+        cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
                     if confirm_first {
@@ -118,9 +150,19 @@ impl ConsentView {
                     agent.consent()
                 })
                 .await;
-            let _ = weak.update(cx, |this, cx| {
+            let _ = weak.update_in(cx, |this, window, cx| {
                 this.agree_busy = false;
                 match res {
+                    Err(e)
+                        if hello_confirm
+                            && this.pw_dialog.is_none()
+                            && matches!(
+                                classify_hello_presence(Err(e.clone()), this.agent.password_status().set),
+                                HelloPresenceOutcome::FallbackToPassword
+                            ) =>
+                    {
+                        this.open_pw_dialog(window, cx);
+                    }
                     Ok(()) => {
                         this.error = None;
                         this.pw_dialog = None;
@@ -334,19 +376,13 @@ impl Render for ConsentView {
                                             }
                                             let pw = this.agent.password_status();
                                             if !pw.hello_available && !pw.set {
-                                                this.run_consent_call(None, false, cx);
+                                                this.run_consent_call(None, false, window, cx);
                                             } else if effective_unlock_mode(this.agent.as_ref())
                                                 == EffectiveUnlockMode::Password
                                             {
-                                                let inp = this.ensure_pw_input(window, cx);
-                                                inp.update(cx, |i, cx| {
-                                                    i.set_value(String::new(), window, cx);
-                                                    i.focus(window, cx);
-                                                });
-                                                this.pw_dialog = Some(None);
-                                                cx.notify();
+                                                this.open_pw_dialog(window, cx);
                                             } else {
-                                                this.run_consent_call(None, true, cx);
+                                                this.run_consent_call(None, true, window, cx);
                                             }
                                         })),
                                 ),
@@ -383,17 +419,7 @@ impl Render for ConsentView {
                         true,
                         false,
                         &t,
-                        cx.listener(|this, _, window, cx| {
-                            let Some(ref inp) = this.pw_input else {
-                                return;
-                            };
-                            let pass = inp.read(cx).value().to_string();
-                            if pass.is_empty() || this.agree_busy {
-                                return;
-                            }
-                            inp.update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                            this.run_consent_call(Some(pass), true, cx);
-                        }),
+                        cx.listener(|this, _, window, cx| this.submit_password(window, cx)),
                         cx.listener(|this, _, window, cx| {
                             if let Some(ref inp) = this.pw_input {
                                 inp.update(cx, |i, cx| i.set_value(String::new(), window, cx));

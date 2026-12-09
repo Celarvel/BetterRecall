@@ -623,7 +623,7 @@ impl Render for PlayerView {
                             )
                             .child(
                                 FluentButton::new("player-skip-forward")
-                .accessible_name(tr("Forward 10 seconds"))
+                .accessible_name(tr("Forward 30 seconds"))
                                     .subtle()
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
