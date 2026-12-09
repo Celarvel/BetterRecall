@@ -185,11 +185,13 @@ pub fn write_bench(home: &Path, bench: &CpuThreadsBench) -> std::io::Result<()> 
 
 fn efficiency_classes() -> Vec<u8> {
     let mut len = 0u32;
+    // SAFETY: passing None with length 0 queries the required byte size into len.
     let _ = unsafe { GetSystemCpuSetInformation(None, 0, &mut len, None, None) };
     if len == 0 {
         return Vec::new();
     }
     let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    // SAFETY: buf is 8-byte aligned and at least len bytes long for GetSystemCpuSetInformation.
     let ok = unsafe {
         GetSystemCpuSetInformation(
             Some(buf.as_mut_ptr().cast::<SYSTEM_CPU_SET_INFORMATION>()),
@@ -207,17 +209,21 @@ fn efficiency_classes() -> Vec<u8> {
     let mut out = Vec::new();
     let mut offset = 0usize;
     while offset + 8 <= bytes {
+        // SAFETY: offset + 8 <= bytes <= buf byte length, so reading the leading u32 size is in bounds.
         let size = unsafe { base.add(offset).cast::<u32>().read_unaligned() } as usize;
+        // SAFETY: offset + 8 <= bytes <= buf byte length, so reading the u32 type at offset + 4 is in bounds.
         let kind = unsafe { base.add(offset + 4).cast::<u32>().read_unaligned() };
         if size == 0 || offset + size > bytes {
             break;
         }
         if kind == 0 && size >= std::mem::size_of::<SYSTEM_CPU_SET_INFORMATION>() {
+            // SAFETY: offset + size <= bytes and size covers SYSTEM_CPU_SET_INFORMATION, read unaligned.
             let rec = unsafe {
                 base.add(offset)
                     .cast::<SYSTEM_CPU_SET_INFORMATION>()
                     .read_unaligned()
             };
+            // SAFETY: kind == 0 identifies CpuSetInformation, so the CpuSet union variant is active.
             out.push(unsafe { rec.Anonymous.CpuSet.EfficiencyClass });
         }
         offset += size;

@@ -215,6 +215,7 @@ impl PipeManager {
     }
 
     pub fn stop(&self) {
+        // LOCK: detach servers under gate, then drop gate before calling blocking PipeServer::stop().
         let servers = {
             let mut st = self.inner.gate.lock().unwrap_or_else(|e| e.into_inner());
             st.settings_guard = None;
@@ -260,6 +261,7 @@ fn image_allowed_inner(inner: &ManagerInner, kind: PipeKind, image: Option<&str>
     }
 }
 
+// PRIVACY: UI and MCP pipes require both an exact install path match and a verified signed manifest hash.
 fn install_image_allowed(install_dir: &Path, rel: &str, image: Option<&str>) -> bool {
     let expected = InstallLayout::full(install_dir, rel);
     ProcessInfo::same_path(image, Some(&expected.to_string_lossy()))
@@ -336,6 +338,7 @@ fn apply_settings(inner: &Arc<ManagerInner>) {
             st.ui = try_create(inner, PipeKind::Ui, &s);
         }
 
+        // PRIVACY: revoking an IPC permission or removing a client from allowClients immediately closes its live connections.
         if let (Some(pub_srv), Some(prev_ipc)) = (&st.public, &st.public_ipc) {
             let revoked = PipeManager::revoked(prev_ipc, &s.ipc);
             let dropped = pub_srv.drop_where(|peer| {
@@ -382,6 +385,7 @@ fn apply_settings(inner: &Arc<ManagerInner>) {
             st.mcp = try_create(inner, PipeKind::Mcp, &s);
         }
     }
+    // LOCK: stop retired pipe servers after releasing gate so blocking accept-loop joins cannot deadlock callbacks.
     for s in to_stop {
         s.stop();
     }

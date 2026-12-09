@@ -101,6 +101,7 @@ impl CaptureExporter {
         if dir.is_none_or(|d| d.as_os_str().is_empty() || !d.is_dir()) {
             return Err(StoreError::DirectoryNotFound);
         }
+        // PRIVACY: refuse to export while history is locked.
         if is_locked.as_mut().is_some_and(|f| f()) {
             return Err(StoreError::ExportLocked);
         }
@@ -190,6 +191,7 @@ impl CaptureExporter {
                         let write_res = zip
                             .start_file(&name, opts)
                             .and_then(|()| zip.write_all(&img.bytes).map_err(Into::into));
+                        // PRIVACY: zeroize decrypted keyframe image bytes immediately after writing them into the ZIP.
                         img.bytes.zeroize();
                         write_res.map_err(|e| StoreError::Zip(e.to_string()))?;
                         file_name = Some(name);
@@ -229,6 +231,7 @@ impl CaptureExporter {
             win32::move_replace(&partial, &target)?;
             ExportJournal::remove(home, &partial);
 
+            // PRIVACY: if a user purge or lock raced with the final rename, delete the exported ZIP so purged or locked history cannot escape.
             let locked_after = is_locked.as_mut().is_some_and(|f| f());
             if purged.load(Ordering::Acquire) || locked_after {
                 if let Err(e) = fs::remove_file(&target) {

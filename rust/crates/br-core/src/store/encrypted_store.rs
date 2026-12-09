@@ -1869,12 +1869,14 @@ impl EncryptedStore {
     }
 
     pub fn purge(&self, scope: &PurgeScope) -> Result<usize, StoreError> {
+        // LOCK: drop write lock before calling self.raise(notice) so purge listeners cannot deadlock on wl.
         let (res, notice) = {
             let mut st = self.enter_write_priority();
             st.check_open()?;
             let rids = Self::select_scope(st.w()?, scope)?;
             let res = (|| -> Result<usize, StoreError> {
                 let n = self.delete_rows_locked(&mut st, &rids)?;
+                // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans before releasing the lock.
                 fence_locked(&mut st, scope);
                 if matches!(scope.kind.as_str(), "last" | "range")
                     && let (Some(from), Some(to)) = (scope.from, scope.to)
@@ -3355,6 +3357,7 @@ impl EncryptedStore {
     }
 
     pub fn close_for_purge_all(&self) {
+        // PRIVACY: notify all RAM caches and exporters of a full purge before closing and deleting store files.
         self.raise(Some(PurgeNotice {
             reason: "all".to_string(),
             ids: Vec::new(),
@@ -3363,6 +3366,7 @@ impl EncryptedStore {
             newest: None,
             scope: None,
         }));
+        // LOCK: always acquire wl before rl; never acquire rl before wl.
         let mut st = self.wl.lock();
         let mut rl = self.rl.lock().expect("rl");
         self.close_locked(&mut st, &mut rl);
@@ -3388,6 +3392,7 @@ impl EncryptedStore {
     }
 
     pub fn close(&self) {
+        // LOCK: always acquire wl before rl; never acquire rl before wl.
         let mut st = self.wl.lock();
         let mut rl = self.rl.lock().expect("rl");
         self.close_locked(&mut st, &mut rl);

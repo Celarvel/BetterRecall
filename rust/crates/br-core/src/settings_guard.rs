@@ -89,6 +89,7 @@ impl SettingsGuard {
         }
     }
 
+    // PRIVACY: compare the file and encrypted-DB copies by highest verified seq and restore any weakened privacy keys.
     pub fn check_and_reconcile(
         home: &Path,
         keys: &KeyVault,
@@ -149,6 +150,7 @@ impl SettingsGuard {
 
         let current = settings_store.current();
 
+        // PRIVACY: if neither copy has a valid HMAC, do not silently trust tampered settings; wait for a presence-confirmed save.
         let (auth, rewrite_file, promote_meta): (GuardFile, Option<String>, Option<String>) =
             match (file_cand, meta_cand) {
                 (Candidate::Valid(f, f_raw), Candidate::Valid(m, m_raw)) => {
@@ -286,6 +288,7 @@ fn write_with_seq(
     Ok(())
 }
 
+// PRIVACY: verify the HMAC-SHA256 in constant time over canonical seq:values so forged or rolled-back guards are rejected.
 fn verify_guard_json(raw: &str, subkey: &[u8]) -> Result<GuardFile, &'static str> {
     let stripped = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
     let gf: GuardFile = serde_json::from_str(stripped).map_err(|_| "invalid JSON")?;

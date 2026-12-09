@@ -54,6 +54,7 @@ impl ApiKeyStore {
         if !Self::valid(Some(key)) {
             return Err("Invalid API key.".to_string());
         }
+        // PRIVACY: bind the API key to provider+endpoint and zeroize the plaintext buffer immediately after DPAPI protection.
         let mut plain = format!("{}\n{key}", Self::binding(bound_to)).into_bytes();
         let res = Self::protect(&plain);
         plain.zeroize();
@@ -79,6 +80,7 @@ impl ApiKeyStore {
         if !self.file.exists() {
             return Ok(());
         }
+        // PRIVACY: overwrite the stored API key file with random bytes and sync before unlinking it.
         let len = fs::metadata(&self.file).map(|m| m.len() as usize).unwrap_or(16);
         let mut noise = vec![0u8; len.max(16)];
         win32::fill_random(&mut noise);
@@ -132,6 +134,7 @@ impl ApiKeyStore {
                         Log::info("API key predates provider binding and does not look like a key for this provider: enter it again");
                         None
                     }
+                // PRIVACY: refuse to hand an API key to a different provider or custom endpoint than the one it was bound to.
                 } else if let Some((bound, key)) = text.split_once('\n') {
                     if bound == Self::binding(a) {
                         Some(key.to_string())
@@ -146,6 +149,7 @@ impl ApiKeyStore {
             }
             Err(_) => None,
         };
+        // PRIVACY: zeroize decrypted API key bytes before returning.
         plain.zeroize();
         result
     }

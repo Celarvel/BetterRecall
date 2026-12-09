@@ -49,7 +49,9 @@ impl ProcessHardening {
         priority: WorkerPriority,
     ) -> HardeningReport {
         let mut r = HardeningReport::default();
+        // PRIVACY: restrict DLL search paths, block child processes, lock down the process DACL, and opt out of WER crash dumps.
         if memory_isolation {
+            // SAFETY: SetDefaultDllDirectories takes constant search-order flags with no pointer arguments.
             step(&mut r, "dll-search-app+system32", || unsafe {
                 SetDefaultDllDirectories(
                     LOAD_LIBRARY_SEARCH_APPLICATION_DIR
@@ -77,6 +79,7 @@ impl ProcessHardening {
                     .map(|p| p.as_os_str().to_os_string())
                     .unwrap_or_else(|_| OsString::from("BetterRecall.Worker.exe"));
                 let wide: Vec<u16> = exe.encode_wide().chain(Some(0)).collect();
+                // SAFETY: wide is NUL-terminated UTF-16 valid for the duration of WerAddExcludedApplication.
                 unsafe { WerAddExcludedApplication(PCWSTR(wide.as_ptr()), false) }
                     .map_err(win32_code_from_error)
             });
@@ -118,6 +121,7 @@ where
 
 fn set_policy(policy: PROCESS_MITIGATION_POLICY, flags: u32) -> Result<(), u32> {
     let v = flags;
+    // SAFETY: v is a valid stack u32 matching the 4-byte mitigation policy structs used by callers.
     unsafe {
         SetProcessMitigationPolicy(
             policy,
@@ -130,6 +134,7 @@ fn set_policy(policy: PROCESS_MITIGATION_POLICY, flags: u32) -> Result<(), u32> 
 
 fn has_policy(policy: PROCESS_MITIGATION_POLICY, flags: u32) -> bool {
     let mut v = 0u32;
+    // SAFETY: GetCurrentProcess returns a valid pseudo-handle and v is a valid 4-byte writable buffer.
     let ok = unsafe {
         GetProcessMitigationPolicy(
             GetCurrentProcess(),
@@ -161,6 +166,7 @@ pub struct FullSpeed {
 
 impl FullSpeed {
     pub fn begin(why: &str) -> Self {
+        // LOCK: hold FULL_SPEED_DEPTH across the depth transition and throttle toggle so enter/exit cannot interleave.
         let mut depth = FULL_SPEED_DEPTH.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(throttle) = Self::transition(*depth, true) {
             set_throttled(throttle, why);
@@ -214,6 +220,7 @@ fn set_throttled(on: bool, why: &str) {
 }
 
 fn set_priority(class: PROCESS_CREATION_FLAGS) -> Result<(), u32> {
+    // SAFETY: GetCurrentProcess returns a valid pseudo-handle and class is a valid Win32 priority class.
     unsafe { SetPriorityClass(GetCurrentProcess(), class).map_err(win32_code_from_error) }
 }
 
@@ -236,6 +243,7 @@ fn set_eco_qos(on: bool) -> Result<(), u32> {
             0
         },
     };
+    // SAFETY: GetCurrentProcess returns a valid pseudo-handle and state is a valid stack PROCESS_POWER_THROTTLING_STATE matching the byte size.
     unsafe {
         SetProcessInformation(
             GetCurrentProcess(),
@@ -251,6 +259,7 @@ struct OwnedHandle(HANDLE);
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: OwnedHandle exclusively owns self.0 and closes it once on drop.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -262,6 +271,7 @@ struct LocalMem(*mut c_void);
 impl Drop for LocalMem {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: LocalMem exclusively owns this LocalAlloc buffer and frees it once on drop.
             unsafe {
                 let _ = LocalFree(Some(HLOCAL(self.0)));
             }
@@ -270,6 +280,7 @@ impl Drop for LocalMem {
 }
 
 fn current_user_sid() -> Result<String, u32> {
+    // SAFETY: token and SID buffers are freed by OwnedHandle/LocalMem; buf is 8-byte aligned for TOKEN_USER and sid_pwstr is NUL-terminated UTF-16.
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
@@ -308,6 +319,7 @@ fn apply_process_dacl() -> Result<(), u32> {
     let sid = current_user_sid()?;
     let sddl = format!("D:P(A;;GA;;;SY)(A;;0x00121401;;;{sid})(A;;0x00121401;;;OW)");
     let sddl_w: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: sddl_w is NUL-terminated UTF-16, sd is freed by _sd_guard after SetSecurityInfo copies the DACL, and GetCurrentProcess is a valid pseudo-handle.
     unsafe {
         let mut sd = PSECURITY_DESCRIPTOR::default();
         ConvertStringSecurityDescriptorToSecurityDescriptorW(

@@ -27,6 +27,7 @@ pub fn generate(private: &Path, public: &Path, passphrase: Option<&str>) -> Resu
             return Err(format!("refusing to overwrite existing ML-DSA key '{}'", p.display()));
         }
     }
+    // PRIVACY: ML-DSA-65 private seed is wrapped in Zeroizing so key material is wiped on drop.
     let mut seed = Zeroizing::new([0u8; 32]);
     OsRng.fill_bytes(seed.as_mut());
     let pem = encode_private(&seed, passphrase)?;
@@ -63,6 +64,7 @@ pub fn read_seed(private: &Path, passphrase: Option<&str>) -> Result<Option<Zero
     if !p.exists() {
         return Ok(None);
     }
+    // PRIVACY: decrypted private key DER and extracted seed stay in Zeroizing buffers until drop.
     let text = Zeroizing::new(
         fs::read_to_string(&p).map_err(|e| format!("reading '{}': {e}", p.display()))?,
     );
@@ -92,6 +94,7 @@ pub fn read_seed(private: &Path, passphrase: Option<&str>) -> Result<Option<Zero
     if k.len() != 34 || k[..2] != SEED_TAG {
         return Err(format!("'{}' does not hold an ML-DSA-65 seed", p.display()));
     }
+    // PRIVACY: ML-DSA-65 private seed is wrapped in Zeroizing so key material is wiped on drop.
     let mut seed = Zeroizing::new([0u8; 32]);
     seed.copy_from_slice(&k[2..]);
     Ok(Some(seed))

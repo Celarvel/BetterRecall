@@ -39,6 +39,7 @@ pub fn full_path(path: &Path) -> io::Result<PathBuf> {
     }
     let mut buf = vec![0u16; 1024];
     loop {
+        // SAFETY: wide is NUL-terminated UTF-16 and buf is a valid writable u16 slice.
         let len = unsafe { GetFullPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf), None) };
         if len == 0 {
             return Err(io::Error::last_os_error());
@@ -60,6 +61,7 @@ pub(crate) fn is_path_fully_qualified(p: &str) -> bool {
 }
 
 fn local_app_data() -> PathBuf {
+    // SAFETY: SHGetKnownFolderPath returns a CoTaskMem-allocated NUL-terminated UTF-16 string freed before returning.
     unsafe {
         if let Ok(pwstr) = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None) {
             let mut len = 0usize;
@@ -81,6 +83,7 @@ struct OwnedHandle(HANDLE);
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: OwnedHandle exclusively owns this valid Win32 handle and closes it once on drop.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -92,6 +95,7 @@ struct LocalMem(*mut c_void);
 impl Drop for LocalMem {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: LocalMem exclusively owns this LocalAlloc buffer and frees it once on drop.
             unsafe {
                 let _ = LocalFree(Some(HLOCAL(self.0)));
             }
@@ -177,6 +181,7 @@ impl InstallLayout {
         full
     }
 
+    // PRIVACY: dev builds refuse to access the user's real default data home unless explicitly allowed.
     pub fn refuses_home(install_dir: &Path, home: &Path, allow_default_home: bool) -> bool {
         if allow_default_home
             || !DataPaths::is_default_home(home)
@@ -190,6 +195,7 @@ impl InstallLayout {
 
 fn final_path(path: &Path) -> Option<PathBuf> {
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: wide is NUL-terminated UTF-16; returned handle is immediately wrapped in OwnedHandle.
     let h = unsafe {
         CreateFileW(
             PCWSTR(wide.as_ptr()),
@@ -204,12 +210,14 @@ fn final_path(path: &Path) -> Option<PathBuf> {
     .ok()?;
     let _guard = OwnedHandle(h);
     let mut buf = vec![0u16; 1024];
+    // SAFETY: h is a live file handle guarded by _guard and buf is a valid writable u16 slice.
     let mut n = unsafe { GetFinalPathNameByHandleW(h, &mut buf, FILE_NAME_NORMALIZED) };
     if n == 0 {
         return None;
     }
     if n as usize >= buf.len() {
         buf.resize(n as usize + 1, 0);
+        // SAFETY: h is still alive and buf has been resized to hold the required path length.
         n = unsafe { GetFinalPathNameByHandleW(h, &mut buf, FILE_NAME_NORMALIZED) };
         if n == 0 || n as usize >= buf.len() {
             return None;
@@ -424,6 +432,7 @@ impl PipeNames {
     pub const UI_QUIT_EVENT: &'static str = r"Local\BetterRecall.UI.Quit";
 
     pub fn user_sid() -> io::Result<String> {
+        // SAFETY: token and SID buffer lifetimes are guarded by OwnedHandle/LocalMem; buf holds TOKEN_USER returned by GetTokenInformation and sid_pwstr is NUL-terminated UTF-16.
         unsafe {
             let mut token = HANDLE::default();
             OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
@@ -496,6 +505,7 @@ impl PipeNames {
 
     pub fn new_worker() -> String {
         let mut bytes = [0u8; 16];
+        // SAFETY: bytes is a valid 16-byte writable buffer for the system RNG.
         let status = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
         assert!(status.is_ok(), "BCryptGenRandom failed");
         let mut s = String::with_capacity("BetterRecall.worker.".len() + 32);

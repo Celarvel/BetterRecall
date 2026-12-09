@@ -273,6 +273,7 @@ pub fn ocr_bench_image_px(font_px: i32) -> Option<RgbImage> {
 
     impl Drop for Gdi {
         fn drop(&mut self) {
+            // SAFETY: Gdi exclusively owns hdc, hbmp, and hfont and restores previous selections before deleting them on the same thread.
             unsafe {
                 if !self.old_font.is_invalid() {
                     SelectObject(self.hdc, self.old_font);
@@ -295,6 +296,7 @@ pub fn ocr_bench_image_px(font_px: i32) -> Option<RgbImage> {
 
     const W: i32 = 1280;
     const H: i32 = 720;
+    // SAFETY: GDI DC, 32-bpp DIB section (W * H * 4 bytes), and font are created on this thread, guarded by _gdi, and flushed before reading bits.
     unsafe {
         let hdc = CreateCompatibleDC(None);
         if hdc.is_invalid() {

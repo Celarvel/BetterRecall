@@ -99,6 +99,7 @@ impl UnlockPassword {
         (Self::MIN_LENGTH..=Self::MAX_LENGTH).contains(&len) && !password.trim().is_empty()
     }
 
+    // PRIVACY: Enforces persistent exponential backoff after failed password guesses and compares Argon2id digests in constant time.
     pub fn verify(&self, password: Option<&str>) -> PasswordCheck {
         let _g = self.gate.lock().expect("unlock password gate");
         let Some(r) = self.read() else {
@@ -139,6 +140,8 @@ impl UnlockPassword {
         PasswordCheck::Wrong
     }
 
+    // PRIVACY: Stores only a salted Argon2id hash (never the plaintext password) and zeroizes intermediate digest buffers.
+    // LOCK: Runs Argon2id hashing outside gate so expensive KDF work does not stall concurrent password status checks.
     pub fn set(&self, password: &str) -> Result<(), CryptoError> {
         if !Self::valid_new(password) {
             return Err(CryptoError::InvalidArgument(
@@ -186,6 +189,7 @@ impl UnlockPassword {
         Ok(())
     }
 
+    // PRIVACY: Caps stored lockout timestamps to MAX_WAIT_SECONDS ahead of now so clock skew cannot permanently lock the user out.
     fn capped(&self, mut r: Record) -> Record {
         let cap = ((self.now)() + Duration::seconds(Self::MAX_WAIT_SECONDS as i64))
             .timestamp_millis();

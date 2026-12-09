@@ -33,6 +33,7 @@ use zeroize::Zeroize;
 pub fn move_durable(source: &Path, target: &Path) -> io::Result<()> {
     let src_w: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
     let dst_w: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: src_w and dst_w are NUL-terminated UTF-16 paths valid for the duration of MoveFileExW.
     unsafe {
         MoveFileExW(
             PCWSTR(src_w.as_ptr()),
@@ -41,6 +42,7 @@ pub fn move_durable(source: &Path, target: &Path) -> io::Result<()> {
         )
     }
     .map_err(|_| {
+        // SAFETY: GetLastError has no preconditions and reads this thread's last-error slot.
         let code = unsafe { GetLastError().0 };
         io::Error::new(
             io::Error::from_raw_os_error(code as i32).kind(),
@@ -52,6 +54,7 @@ pub fn move_durable(source: &Path, target: &Path) -> io::Result<()> {
 pub fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
     let src_w: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
     let dst_w: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: src_w and dst_w are NUL-terminated UTF-16 paths valid for the duration of ReplaceFileW.
     unsafe {
         ReplaceFileW(
             PCWSTR(dst_w.as_ptr()),
@@ -68,6 +71,7 @@ pub fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
 pub fn move_replace(source: &Path, target: &Path) -> io::Result<()> {
     let src_w: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
     let dst_w: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: src_w and dst_w are NUL-terminated UTF-16 paths valid for the duration of MoveFileExW.
     unsafe {
         MoveFileExW(
             PCWSTR(src_w.as_ptr()),
@@ -82,6 +86,7 @@ pub fn fill_random(buf: &mut [u8]) {
     if buf.is_empty() {
         return;
     }
+    // SAFETY: buf is a valid writable byte slice for the system RNG.
     let status = unsafe { BCryptGenRandom(None, buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
     assert!(status.is_ok(), "BCryptGenRandom failed");
 }
@@ -150,6 +155,7 @@ fn sha1_rfc3174(data: &[u8], out: &mut [u8; 20]) {
 }
 
 pub unsafe fn alloc_page(size: usize) -> *mut u8 {
+    // SAFETY: VirtualAlloc reserves and commits zeroed read-write pages; non-null is asserted before returning.
     let ptr = unsafe { VirtualAlloc(None, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
     assert!(!ptr.is_null(), "VirtualAlloc failed");
     ptr.cast::<u8>()
@@ -157,25 +163,32 @@ pub unsafe fn alloc_page(size: usize) -> *mut u8 {
 
 pub unsafe fn free_page(ptr: *mut u8) {
     if !ptr.is_null() {
+        // SAFETY: caller guarantees ptr was returned by alloc_page and is no longer referenced.
         let _ = unsafe { VirtualFree(ptr.cast::<c_void>(), 0, MEM_RELEASE) };
     }
 }
 
 pub unsafe fn virtual_lock(ptr: *const u8, size: usize) -> Result<(), u32> {
+    // SAFETY: caller guarantees [ptr, ptr + size) is a live committed allocation; GetLastError reads thread-local error state.
     unsafe { VirtualLock(ptr.cast::<c_void>(), size) }.map_err(|_| unsafe { GetLastError().0 })
 }
 
 pub unsafe fn virtual_unlock(ptr: *const u8, size: usize) {
+    // SAFETY: caller guarantees [ptr, ptr + size) is a live committed allocation previously locked.
     let _ = unsafe { VirtualUnlock(ptr.cast::<c_void>(), size) };
 }
 
 pub unsafe fn crypt_protect_memory(ptr: *mut u8, size: u32) -> Result<(), u32> {
+    // SAFETY: caller guarantees [ptr, ptr + size) is a valid writable buffer with size a multiple of CRYPTPROTECTMEMORY_BLOCK_SIZE.
     unsafe { CryptProtectMemory(ptr.cast::<c_void>(), size, CRYPTPROTECTMEMORY_SAME_PROCESS) }
+        // SAFETY: GetLastError has no preconditions and reads this thread's last-error slot.
         .map_err(|_| unsafe { GetLastError().0 })
 }
 
 pub unsafe fn crypt_unprotect_memory(ptr: *mut u8, size: u32) -> Result<(), u32> {
+    // SAFETY: caller guarantees [ptr, ptr + size) is a valid writable buffer previously encrypted by CryptProtectMemory.
     unsafe { CryptUnprotectMemory(ptr.cast::<c_void>(), size, CRYPTPROTECTMEMORY_SAME_PROCESS) }
+        // SAFETY: GetLastError has no preconditions and reads this thread's last-error slot.
         .map_err(|_| unsafe { GetLastError().0 })
 }
 
@@ -186,6 +199,7 @@ pub fn dpapi_protect(data: &[u8], description: &str) -> Result<Vec<u8>, u32> {
         pbData: data.as_ptr().cast_mut(),
     };
     let mut output = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: input borrows data without mutation, desc_w is NUL-terminated UTF-16, and output receives a LocalAlloc buffer.
     unsafe {
         CryptProtectData(
             &input,
@@ -197,7 +211,9 @@ pub fn dpapi_protect(data: &[u8], description: &str) -> Result<Vec<u8>, u32> {
             &mut output,
         )
     }
+    // SAFETY: GetLastError has no preconditions and reads this thread's last-error slot.
     .map_err(|_| unsafe { GetLastError().0 })?;
+    // SAFETY: CryptProtectData succeeded and allocated output.pbData of length output.cbData bytes, freed here via LocalFree.
     let bytes = unsafe {
         let slice = std::slice::from_raw_parts(output.pbData, output.cbData as usize);
         let v = slice.to_vec();
@@ -213,6 +229,7 @@ pub fn dpapi_unprotect(blob: &[u8]) -> Result<Vec<u8>, u32> {
         pbData: blob.as_ptr().cast_mut(),
     };
     let mut output = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: input borrows blob without mutation and output receives a LocalAlloc plaintext buffer.
     unsafe {
         CryptUnprotectData(
             &input,
@@ -224,7 +241,10 @@ pub fn dpapi_unprotect(blob: &[u8]) -> Result<Vec<u8>, u32> {
             &mut output,
         )
     }
+    // SAFETY: GetLastError has no preconditions and reads this thread's last-error slot.
     .map_err(|_| unsafe { GetLastError().0 })?;
+    // PRIVACY: zeroize the DPAPI plaintext buffer before releasing it back to the heap.
+    // SAFETY: CryptUnprotectData succeeded and allocated writable output.pbData of length output.cbData bytes, freed here via LocalFree.
     let bytes = unsafe {
         let slice = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
         let v = slice.to_vec();
@@ -308,6 +328,7 @@ struct OwnedProv(NCRYPT_PROV_HANDLE);
 impl Drop for OwnedProv {
     fn drop(&mut self) {
         if self.0.0 != 0 {
+            // SAFETY: OwnedProv exclusively owns this NCrypt provider handle and frees it once on drop.
             unsafe {
                 let _ = NCryptFreeObject(self.0.into());
             }
@@ -322,6 +343,7 @@ struct OwnedKey {
 impl Drop for OwnedKey {
     fn drop(&mut self) {
         if !self.freed && self.handle.0 != 0 {
+            // SAFETY: OwnedKey exclusively owns this NCrypt key handle and frees it once unless NCryptDeleteKey already freed it.
             unsafe {
                 let _ = NCryptFreeObject(self.handle.into());
             }
@@ -331,6 +353,7 @@ impl Drop for OwnedKey {
 
 fn open_tpm_provider() -> Result<OwnedProv, i32> {
     let mut prov = NCRYPT_PROV_HANDLE::default();
+    // SAFETY: prov is a valid stack out-pointer and MS_PLATFORM_CRYPTO_PROVIDER is a static wide constant.
     unsafe { NCryptOpenStorageProvider(&mut prov, MS_PLATFORM_CRYPTO_PROVIDER, 0) }
         .map_err(|e| e.code().0)?;
     Ok(OwnedProv(prov))
@@ -339,6 +362,7 @@ fn open_tpm_provider() -> Result<OwnedProv, i32> {
 fn open_tpm_key(prov: NCRYPT_PROV_HANDLE, name: &str) -> Result<OwnedKey, i32> {
     let name_w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let mut key = NCRYPT_KEY_HANDLE::default();
+    // SAFETY: prov is an open provider handle, name_w is NUL-terminated UTF-16, and key is wrapped in OwnedKey.
     unsafe {
         NCryptOpenKey(
             prov,
@@ -358,6 +382,7 @@ fn open_tpm_key(prov: NCRYPT_PROV_HANDLE, name: &str) -> Result<OwnedKey, i32> {
 fn create_tpm_rsa2048_key(prov: NCRYPT_PROV_HANDLE, name: &str) -> Result<OwnedKey, i32> {
     let name_w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let mut key = NCRYPT_KEY_HANDLE::default();
+    // SAFETY: prov is an open provider handle, name_w is NUL-terminated UTF-16, and key is wrapped in OwnedKey.
     unsafe {
         NCryptCreatePersistedKey(
             prov,
@@ -375,6 +400,7 @@ fn create_tpm_rsa2048_key(prov: NCRYPT_PROV_HANDLE, name: &str) -> Result<OwnedK
     };
 
     let len_bytes = 2048u32.to_le_bytes();
+    // SAFETY: owned.handle is an unfinalized NCrypt key handle and len_bytes is a valid 4-byte DWORD property value.
     unsafe {
         NCryptSetProperty(
             owned.handle.into(),
@@ -386,6 +412,7 @@ fn create_tpm_rsa2048_key(prov: NCRYPT_PROV_HANDLE, name: &str) -> Result<OwnedK
     .map_err(|e| e.code().0)?;
 
     let usage_bytes = NCRYPT_ALLOW_DECRYPT_FLAG.to_le_bytes();
+    // SAFETY: owned.handle is an unfinalized NCrypt key handle and usage_bytes is a valid 4-byte DWORD property value.
     unsafe {
         NCryptSetProperty(
             owned.handle.into(),
@@ -396,7 +423,9 @@ fn create_tpm_rsa2048_key(prov: NCRYPT_PROV_HANDLE, name: &str) -> Result<OwnedK
     }
     .map_err(|e| e.code().0)?;
 
+    // PRIVACY: mark the TPM key non-exportable (export policy 0) so the private key never leaves the TPM.
     let export_bytes = 0u32.to_le_bytes();
+    // SAFETY: owned.handle is an unfinalized NCrypt key handle and export_bytes is a valid 4-byte DWORD property value.
     unsafe {
         NCryptSetProperty(
             owned.handle.into(),
@@ -407,6 +436,7 @@ fn create_tpm_rsa2048_key(prov: NCRYPT_PROV_HANDLE, name: &str) -> Result<OwnedK
     }
     .map_err(|e| e.code().0)?;
 
+    // SAFETY: owned.handle is a valid unfinalized NCrypt key handle with all properties set.
     unsafe { NCryptFinalizeKey(owned.handle, NCRYPT_FLAGS(0)) }.map_err(|e| e.code().0)?;
     Ok(owned)
 }
@@ -455,6 +485,7 @@ pub fn tpm_encrypt_oaep_sha1(name: &str, plain: &[u8]) -> Result<Vec<u8>, i32> {
         pbLabel: std::ptr::null_mut(),
         cbLabel: 0,
     };
+    // SAFETY: key.handle is a live TPM key, padding is a valid BCRYPT_OAEP_PADDING_INFO, and plain/out slices are valid for the call.
     ncrypt_two_call(|out, len| unsafe {
         NCryptEncrypt(
             key.handle,
@@ -475,6 +506,7 @@ pub fn tpm_decrypt_oaep_sha1(name: &str, wrapped: &[u8]) -> Result<Vec<u8>, i32>
         pbLabel: std::ptr::null_mut(),
         cbLabel: 0,
     };
+    // SAFETY: key.handle is a live TPM key, padding is a valid BCRYPT_OAEP_PADDING_INFO, and wrapped/out slices are valid for the call.
     ncrypt_two_call(|out, len| unsafe {
         NCryptDecrypt(
             key.handle,
@@ -494,6 +526,7 @@ pub fn tpm_delete_key(name: &str) -> Result<(), i32> {
         Err(hr) if hr == NTE_BAD_KEYSET => return Ok(()),
         Err(hr) => return Err(hr),
     };
+    // SAFETY: key.handle is owned by key and key.freed is set immediately after deletion succeeds so Drop will not double-free.
     unsafe { NCryptDeleteKey(key.handle, 0) }.map_err(|e| e.code().0)?;
     key.freed = true;
     Ok(())
@@ -506,10 +539,12 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
 pub const SECURITY_MANDATORY_MEDIUM_RID: i32 = 0x2000;
 
 pub fn tick_count64() -> i64 {
+    // SAFETY: GetTickCount64 has no preconditions and returns monotonic milliseconds.
     unsafe { windows::Win32::System::SystemInformation::GetTickCount64() as i64 }
 }
 
 pub fn current_process_id() -> u32 {
+    // SAFETY: GetCurrentProcessId has no preconditions and returns a plain u32 PID.
     unsafe { windows::Win32::System::Threading::GetCurrentProcessId() }
 }
 
@@ -519,6 +554,7 @@ pub fn process_id_to_session_id(pid: u32) -> Option<u32> {
         fn ProcessIdToSessionId(dwProcessId: u32, pSessionId: *mut u32) -> i32;
     }
     let mut session = 0u32;
+    // SAFETY: session is a valid writable stack u32 out-pointer.
     let ok = unsafe { ProcessIdToSessionId(pid, &mut session) };
     if ok != 0 { Some(session) } else { None }
 }
@@ -530,8 +566,10 @@ pub fn mutex_exists(name: &str) -> bool {
     const SYNCHRONIZE_ACCESS: SYNCHRONIZATION_ACCESS_RIGHTS =
         SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000);
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: wide is NUL-terminated UTF-16; any returned mutex handle is closed immediately below.
     match unsafe { OpenMutexW(SYNCHRONIZE_ACCESS, false, PCWSTR(wide.as_ptr())) } {
         Ok(h) => {
+            // SAFETY: h was opened by OpenMutexW above and is closed once here.
             unsafe {
                 let _ = CloseHandle(h);
             }
@@ -565,6 +603,7 @@ pub unsafe fn read_kernel_sddl(handle: windows::Win32::Foundation::HANDLE) -> Op
 
     let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
     let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: caller guarantees handle is a valid kernel handle; sd receives a LocalAlloc security descriptor freed below.
     let status = unsafe {
         GetSecurityInfo(
             handle,
@@ -581,6 +620,7 @@ pub unsafe fn read_kernel_sddl(handle: windows::Win32::Foundation::HANDLE) -> Op
         return None;
     }
     let mut out_str = PWSTR::null();
+    // SAFETY: sd is a valid security descriptor from GetSecurityInfo and out_str receives a LocalAlloc wide string.
     let ok = unsafe {
         ConvertSecurityDescriptorToStringSecurityDescriptorW(
             sd,
@@ -590,12 +630,14 @@ pub unsafe fn read_kernel_sddl(handle: windows::Win32::Foundation::HANDLE) -> Op
             None,
         )
     };
+    // SAFETY: sd was allocated by GetSecurityInfo and is freed once here.
     unsafe {
         let _ = LocalFree(Some(HLOCAL(sd.0)));
     }
     if ok.is_err() || out_str.0.is_null() {
         return None;
     }
+    // SAFETY: out_str is a non-null LocalAlloc NUL-terminated UTF-16 string from ConvertSecurityDescriptorToStringSecurityDescriptorW, freed here.
     let result = unsafe {
         let mut len = 0usize;
         while *out_str.0.add(len) != 0 {
@@ -624,6 +666,7 @@ pub fn windows_build() -> u32 {
                 as u32,
             ..Default::default()
         };
+        // SAFETY: info is a valid stack OSVERSIONINFOW with dwOSVersionInfoSize initialized to its exact size.
         if unsafe { RtlGetVersion(&mut info) } == 0 {
             info.dwBuildNumber
         } else {

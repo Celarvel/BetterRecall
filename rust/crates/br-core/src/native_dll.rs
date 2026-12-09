@@ -30,6 +30,7 @@ pub fn find_native_dll(
         return Some(local);
     }
 
+    // PRIVACY: release builds only load native DLLs from the verified executable directory.
     #[cfg(not(debug_assertions))]
     {
         None
@@ -92,6 +93,7 @@ pub fn find_native_dll(
 
 pub fn load_native_library(path: &Path) -> Result<Library, libloading::Error> {
     let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR.0 | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS.0;
+    // SAFETY: path is a validated bundled native DLL loaded with restricted search flags; callers verify exported symbols.
     let win_lib = unsafe { WinLibrary::load_with_flags(path, flags) }?;
     Ok(win_lib.into())
 }

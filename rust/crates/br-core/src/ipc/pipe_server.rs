@@ -155,11 +155,13 @@ impl PipeServer {
             .push(Arc::new(cb));
     }
 
+    // PRIVACY: SDDL grants access only to the current user SID at medium integrity or above and denies network logon.
     pub fn sddl(sid: &str) -> String {
         format!("O:{sid}D:P(D;;GA;;;NU)(A;;GRGW;;;{sid})S:(ML;;NWNR;;;ME)")
     }
 
     pub unsafe fn read_sddl(handle: HANDLE) -> Option<String> {
+        // SAFETY: caller guarantees handle is a valid live Win32 kernel handle.
         unsafe { win32::read_kernel_sddl(handle) }
     }
 
@@ -204,6 +206,7 @@ impl PipeServer {
 
     pub fn stop(&self) {
         self.inner.cts.cancel();
+        // LOCK: snapshot live streams and release gate before closing handles or joining accept threads.
         let live: Vec<PipeStream> = {
             let st = self.inner.gate.lock().unwrap_or_else(|e| e.into_inner());
             st.live.values().cloned().collect()
@@ -239,6 +242,7 @@ fn create_pipe_instance(name: &str, max_instances: u32, first: bool) -> io::Resu
     let sddl = PipeServer::sddl(sid);
     let sddl_w: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
     let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: sddl_w is NUL-terminated UTF-16 and sd receives a LocalAlloc descriptor freed by SdGuard.
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             PCWSTR(sddl_w.as_ptr()),
@@ -253,6 +257,7 @@ fn create_pipe_instance(name: &str, max_instances: u32, first: bool) -> io::Resu
     impl Drop for SdGuard {
         fn drop(&mut self) {
             if !self.0.0.is_null() {
+                // SAFETY: SdGuard exclusively owns this LocalAlloc security descriptor and frees it once on drop.
                 unsafe {
                     let _ = LocalFree(Some(HLOCAL(self.0.0)));
                 }
@@ -277,6 +282,7 @@ fn create_pipe_instance(name: &str, max_instances: u32, first: bool) -> io::Resu
     let full_name = format!(r"\\.\pipe\{name}");
     let name_w: Vec<u16> = full_name.encode_utf16().chain(Some(0)).collect();
 
+    // SAFETY: name_w is NUL-terminated UTF-16 and sa points to the live security descriptor guarded by _sd_guard.
     let h = unsafe {
         CreateNamedPipeW(
             PCWSTR(name_w.as_ptr()),
@@ -299,6 +305,7 @@ fn create_pipe_instance(name: &str, max_instances: u32, first: bool) -> io::Resu
             ),
         ));
     }
+    // SAFETY: h is a valid overlapped named pipe handle returned by CreateNamedPipeW and uniquely owned here.
     unsafe { PipeStream::from_raw_handle(h) }
 }
 
@@ -361,6 +368,7 @@ fn serve_connection(
 ) {
     let mut pid = 0u32;
     let mut session = 0u32;
+    // SAFETY: stream.raw_handle() is an open connected pipe handle and pid/session are valid stack out-pointers.
     unsafe {
         let _ = GetNamedPipeClientProcessId(stream.raw_handle(), &mut pid);
         let _ = GetNamedPipeClientSessionId(stream.raw_handle(), &mut session);
@@ -432,6 +440,7 @@ fn raise_connected(inner: &ServerInner, n: i32) {
     }
 }
 
+// PRIVACY: reject any peer that fails PID-reuse, session, user SID, medium integrity, AppContainer, or allowed-image checks.
 fn check_peer(
     image_allowed: &ImageAllowedFn,
     p: &PeerInfo,

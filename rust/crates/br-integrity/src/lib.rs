@@ -245,6 +245,7 @@ pub enum EnforceAction {
     Exit(i32),
 }
 
+// PRIVACY: developer mode cannot bypass a revoked signing key; only non-revoked integrity failures are relaxed.
 pub fn enforce_decision(outcome: &CheckOutcome, dev_mode: bool) -> EnforceAction {
     match outcome {
         CheckOutcome::Skipped | CheckOutcome::Ok(_) => EnforceAction::Allow,
@@ -1282,6 +1283,7 @@ fn append_driver_dump_removed_log(home: &Path, root: &Path, path: &Path) {
 }
 
 fn utc_now() -> String {
+    // SAFETY: GetSystemTime has no preconditions and returns a plain SYSTEMTIME value.
     let st = unsafe { GetSystemTime() };
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
@@ -1295,6 +1297,7 @@ fn show_error_dialog(msg: &str) {
         .chain(Some(0))
         .collect();
     let body: Vec<u16> = OsString::from(msg).encode_wide().chain(Some(0)).collect();
+    // SAFETY: body and title are NUL-terminated UTF-16 strings that outlive the modal MessageBoxW call.
     unsafe {
         let _ = MessageBoxW(
             Some(HWND::default()),

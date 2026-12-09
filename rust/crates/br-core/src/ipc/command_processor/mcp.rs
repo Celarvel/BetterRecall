@@ -142,6 +142,7 @@ impl CommandProcessor {
             client: client.clone(),
             detail,
         };
+        // LOCK: capture pipe_lock_epoch before blocking on user approval; re-check after so a lock during the prompt cancels the grant.
         let epoch = self.pipe_lock_epoch.load(Ordering::SeqCst);
         let locked_since = || {
             self.pipe_lock_epoch.load(Ordering::SeqCst) != epoch
@@ -376,6 +377,7 @@ impl CommandProcessor {
         self.mcp_redact(id, raw, ct)
     }
 
+    // PRIVACY: fail closed and return None unless the redactor succeeds and marks out.redacted == true; unredacted images never leave via MCP.
     fn mcp_redact(&self, id: &str, raw: ThumbData, ct: &CancelToken) -> Option<ThumbData> {
         if raw.bytes.is_empty() {
             return None;

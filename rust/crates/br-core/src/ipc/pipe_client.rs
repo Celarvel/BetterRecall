@@ -72,6 +72,7 @@ impl PipeClient {
             if ct.is_cancelled() {
                 return (PipeConnectResult::NotRunning, None);
             }
+            // SAFETY: wide is NUL-terminated UTF-16 and flags restrict pipe impersonation to SECURITY_ANONYMOUS.
             match unsafe {
                 CreateFileW(
                     PCWSTR(wide.as_ptr()),
@@ -96,6 +97,7 @@ impl PipeClient {
                         let rem_ms = (deadline - now)
                             .as_millis()
                             .clamp(1, (u32::MAX - 1) as u128) as u32;
+                        // SAFETY: wide is a valid NUL-terminated UTF-16 named pipe path.
                         let _ = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), rem_ms) };
                     } else if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
                         std::thread::sleep(Duration::from_millis(20).min(deadline - now));
@@ -106,6 +108,7 @@ impl PipeClient {
             }
         };
 
+        // SAFETY: handle is a valid overlapped named pipe handle returned by CreateFileW and uniquely owned here.
         let Ok(stream) = (unsafe { PipeStream::from_raw_handle(handle) }) else {
             return (PipeConnectResult::NotRunning, None);
         };
@@ -113,10 +116,12 @@ impl PipeClient {
 
         let mut pid = 0u32;
         let mut session = 0u32;
+        // SAFETY: stream.raw_handle() is an open pipe handle and pid/session are valid stack out-pointers.
         let ok_ids = unsafe {
             GetNamedPipeServerProcessId(stream.raw_handle(), &mut pid).is_ok()
                 && GetNamedPipeServerSessionId(stream.raw_handle(), &mut session).is_ok()
         };
+        // PRIVACY: refuse the pipe unless the server is in our session and its executable matches the expected image.
         if !ok_ids
             || session != ProcessInfo::current_session()
             || ProcessInfo::session_of(pid as i32) != ProcessInfo::current_session()
@@ -152,6 +157,7 @@ impl PipeClient {
         );
         let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
         loop {
+            // SAFETY: wide is NUL-terminated UTF-16 and flags restrict pipe impersonation to SECURITY_ANONYMOUS.
             match unsafe {
                 CreateFileW(
                     PCWSTR(wide.as_ptr()),
@@ -163,6 +169,7 @@ impl PipeClient {
                     None,
                 )
             } {
+                // SAFETY: h is a valid overlapped named pipe handle returned by CreateFileW and uniquely owned here.
                 Ok(h) => return unsafe { PipeStream::from_raw_handle(h) },
                 Err(e) => {
                     let now = Instant::now();
@@ -173,6 +180,7 @@ impl PipeClient {
                         let rem_ms = (deadline - now)
                             .as_millis()
                             .clamp(1, (u32::MAX - 1) as u128) as u32;
+                        // SAFETY: wide is a valid NUL-terminated UTF-16 named pipe path.
                         let _ = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), rem_ms) };
                     } else if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
                         std::thread::sleep(Duration::from_millis(20).min(deadline - now));
@@ -188,6 +196,7 @@ impl PipeClient {
         use zeroize::Zeroize;
         let mut clean = line.replace(['\r', '\n'], " ");
         let res = self.stream.write_line(&clean, None, ct);
+        // PRIVACY: zeroize the outbound command buffer because requests can contain unlock passphrases or API keys.
         clean.zeroize();
         res.map_err(LineError::Io)
     }

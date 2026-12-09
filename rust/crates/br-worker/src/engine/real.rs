@@ -4567,6 +4567,7 @@ impl IWorkerEngine for RealEngine {
             return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
         }
         let head_avail = can_embed && st.head_available();
+        // PRIVACY: fail closed when strongest NSFW checking is configured and the vision head is missing rather than letting frames pass unchecked.
         if can_embed
             && st.s.nsfw_level == "strongest"
             && st.is_betterrecall_vision()
@@ -4906,6 +4907,7 @@ impl IWorkerEngine for RealEngine {
                         st.paddle_deferred = false;
                         st.preload.set(PreloadStep::Ocr, true);
                         Log::info("ocr: PaddleOCR wanted again: loading it in the background");
+                        // LOCK: release self.state before spawning background preload to avoid holding the engine lock across thread setup.
                         drop(st);
                         self.spawn_preload(vec![PreloadStep::Ocr]);
                         st = self.state.lock().expect("real engine lock");

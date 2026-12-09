@@ -137,6 +137,8 @@ impl zeroize::Zeroize for HostTensor {
     }
 }
 
+// PRIVACY: HostTensor buffers hold user screen pixels, token IDs, and embeddings;
+//  zeroize on drop so sensitive screen-derived data does not linger in freed heap memory.
 impl Drop for HostTensor {
     fn drop(&mut self) {
         use zeroize::Zeroize;
@@ -286,11 +288,15 @@ pub fn load_native_library(path: &Path) -> Result<libloading::Library, libloadin
         use windows::Win32::System::LibraryLoader::SetDllDirectoryW;
         use windows::core::PCWSTR;
         let wide: Vec<u16> = dll_dir.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: wide is a NUL-terminated UTF-16 buffer valid for the duration of the call;
+        //  SetDllDirectoryW copies the path internally (debug-only dev helper).
         unsafe {
             let _ = SetDllDirectoryW(PCWSTR(wide.as_ptr()));
         }
     }
     let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR.0 | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS.0;
+    // SAFETY: path points to a trusted bundled native DLL; LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+    //  and DEFAULT_DIRS restrict dependency resolution to the DLL directory and system dirs.
     let win_lib = unsafe { WinLibrary::load_with_flags(path, flags) }?;
     Ok(win_lib.into())
 }

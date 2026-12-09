@@ -51,6 +51,8 @@ pub fn within_tolerance(
 
 pub const EXPERIMENTAL_FP32_TOLERANCE: f64 = 0.01;
 
+// PRIVACY: Experimental providers must fail closed when no FP32 CPU reference is available;
+//  accepting unverified scores could silently disable NSFW filtering on explicit captures.
 pub fn within_tolerance_for(
     experimental: bool,
     precision: &str,

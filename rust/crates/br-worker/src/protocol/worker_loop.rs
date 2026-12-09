@@ -158,6 +158,7 @@ impl WorkerLoop {
                     handler.handle(&req_header, &req_payload)
                 };
 
+                // PRIVACY: wrap serialized replies in ZeroOnDrop so OCR and transcript text is wiped after writing to the pipe.
                 let mut resp_header = ZeroOnDrop::new(
                     serde_json::to_vec(&reply.header).expect("serialize worker response"),
                 );
@@ -257,6 +258,7 @@ fn keepalive_thread(
                 break;
             }
 
+            // LOCK: take write_lock before ka_state, re-check active/req_gen under both, and drop ka_state before blocking pipe.write_frame.
             let write_ok = {
                 let _w = write_lock.lock().expect("write lock");
                 let still_active = {

@@ -151,17 +151,21 @@ struct OvApi {
     _lib: Library,
 }
 
+// SAFETY: OvApi stores only immutable OpenVINO C function pointers and the loaded Library handle.
 unsafe impl Send for OvApi {}
+// SAFETY: OvApi function pointers are immutable and thread-safe to invoke across threads.
 unsafe impl Sync for OvApi {}
 
 macro_rules! load_sym {
     ($lib:expr, $name:literal) => {
+        // SAFETY: $lib stays alive inside OvApi for as long as the resolved OpenVINO C API function pointer is used.
         *unsafe { $lib.get($name)? }
     };
 }
 
 macro_rules! load_opt {
     ($lib:expr, $name:literal) => {
+        // SAFETY: $lib stays alive inside OvApi for as long as the optional OpenVINO C API function pointer is used.
         unsafe { $lib.get($name).ok().map(|s| *s) }
     };
 }
@@ -228,10 +232,12 @@ impl OvApi {
     }
 
     fn last_error(&self, status: c_int) -> String {
+        // SAFETY: ov_get_last_err_msg returns a thread-local NUL-terminated C string or null.
         let p = unsafe { (self.ov_get_last_err_msg)() };
         let raw = if p.is_null() {
             String::new()
         } else {
+            // SAFETY: p is non-null and points to a NUL-terminated error message returned by OpenVINO.
             unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
         };
         let msg = raw.trim();
@@ -258,7 +264,9 @@ impl OvApi {
         if p.is_null() {
             return String::new();
         }
+        // SAFETY: caller guarantees p is a NUL-terminated C string allocated by OpenVINO.
         let s = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+        // SAFETY: p was allocated by OpenVINO and is freed once here.
         unsafe { (self.ov_free)(p) };
         s
     }
@@ -278,12 +286,15 @@ struct OvCore {
     api: Arc<OvApi>,
 }
 
+// SAFETY: OpenVINO ov_core_t is safe to transfer across threads and is freed once on Drop.
 unsafe impl Send for OvCore {}
+// SAFETY: OpenVINO ov_core_t supports concurrent read/compile calls after creation and stays alive behind Arc.
 unsafe impl Sync for OvCore {}
 
 impl Drop for OvCore {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
+            // SAFETY: OvCore exclusively owns self.ptr and frees it once when the last Arc drops.
             unsafe { (self.api.ov_core_free)(self.ptr) };
             self.ptr = std::ptr::null_mut();
         }
@@ -314,6 +325,7 @@ impl OpenVinoBackend {
             build_number: std::ptr::null(),
             description: std::ptr::null(),
         };
+        // SAFETY: ver is a valid stack OvVersion populated by OpenVINO and freed via ov_version_free below.
         if let Err(e) = api.check(unsafe { (api.ov_get_openvino_version)(&mut ver) }, "version") {
             Log::info(&format!("OpenVINO unavailable: {e}"));
             return None;
@@ -321,13 +333,16 @@ impl OpenVinoBackend {
         let version = if ver.build_number.is_null() {
             "unknown".to_string()
         } else {
+            // SAFETY: ov_get_openvino_version succeeded and build_number is a non-null NUL-terminated C string.
             unsafe { CStr::from_ptr(ver.build_number) }
                 .to_string_lossy()
                 .into_owned()
         };
+        // SAFETY: ver was populated by ov_get_openvino_version above and is freed once here.
         unsafe { (api.ov_version_free)(&mut ver) };
 
         let mut core_ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: core_ptr is a valid stack out-pointer immediately wrapped in OvCore on success.
         if let Err(e) = api.check(unsafe { (api.ov_core_create)(&mut core_ptr) }, "core") {
             Log::info(&format!("OpenVINO unavailable: {e}"));
             return None;
@@ -340,6 +355,7 @@ impl OpenVinoBackend {
         if let Some(set_prop) = api.ov_core_set_property
             && let (Ok(k), Ok(v)) = (CString::new("ENABLE_MMAP"), CString::new("YES"))
         {
+            // SAFETY: core.ptr is live and the device, key, and value arguments are NUL-terminated C strings.
             let st = unsafe { set_prop(core.ptr, c"".as_ptr(), k.as_ptr(), v.as_ptr()) };
             if st != OV_OK {
                 Log::debug(&format!(
@@ -354,13 +370,17 @@ impl OpenVinoBackend {
             devices: std::ptr::null(),
             size: 0,
         };
+        // SAFETY: core.ptr is live and devs is a valid out-struct freed by ov_available_devices_free below.
         if unsafe { (api.ov_core_get_available_devices)(core.ptr, &mut devs) } == OV_OK {
             for i in 0..devs.size {
+                // SAFETY: ov_core_get_available_devices initialized devs.size pointers in devs.devices.
                 let p = unsafe { *devs.devices.add(i) };
                 if !p.is_null() {
+                    // SAFETY: p is a non-null NUL-terminated device name string owned by devs until freed below.
                     names.push(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
                 }
             }
+            // SAFETY: devs was populated by ov_core_get_available_devices and is freed once here.
             unsafe { (api.ov_available_devices_free)(&mut devs) };
         }
 
@@ -560,6 +580,7 @@ impl IInferenceBackend for OpenVinoBackend {
         let bin_w = bin_path.as_deref().map(wide_null);
 
         let mut model_ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: self.core.ptr is live, model_w and optional bin_w are NUL-terminated UTF-16 paths, and model_ptr is wrapped in ModelGuard.
         api.check(
             unsafe {
                 (api.ov_core_read_model_unicode)(
@@ -584,6 +605,7 @@ impl IInferenceBackend for OpenVinoBackend {
                     rank: OvDimension { min: 0, max: 0 },
                     dims: std::ptr::null_mut(),
                 };
+                // SAFETY: dims points to dims.len() valid i64 dimensions and ps is freed by ov_partial_shape_free below.
                 api.check(
                     unsafe {
                         (api.ov_partial_shape_create_static)(
@@ -598,8 +620,10 @@ impl IInferenceBackend for OpenVinoBackend {
                 let c_name = CString::new(name.as_str()).map_err(|_| {
                     WorkerError::DeviceFailed(format!("{} invalid tensor name", device.label()))
                 })?;
+                // SAFETY: model_ptr is live, c_name is NUL-terminated, and ps is a valid partial shape.
                 let res =
                     unsafe { (api.ov_model_reshape_input_by_name)(model_ptr, c_name.as_ptr(), ps) };
+                // SAFETY: ps was created by ov_partial_shape_create_static above and is freed once here.
                 unsafe { (api.ov_partial_shape_free)(&mut ps) };
                 api.check(res, &format!("reshape {name}"))
                     .map_err(|e| WorkerError::DeviceFailed(format!("{} {e}", device.label())))?;
@@ -653,6 +677,7 @@ impl IInferenceBackend for OpenVinoBackend {
         let st = {
             let _full_speed = CompileCache::full_speed(marker.is_some(), marker_existed)
                 .then(|| FullSpeed::begin(&format!("first compile of {graph} on {}", device.id)));
+            // SAFETY: self.core.ptr and model_ptr are live, dev_c and all CStrings in props outlive native_props, and compiled_ptr is a valid out-pointer.
             unsafe {
                 (api.ov_core_compile_model_props)(
                     self.core.ptr,
@@ -706,10 +731,12 @@ impl IInferenceBackend for OpenVinoBackend {
         }
 
         let mut req_ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: compiled_ptr is a valid compiled model handle and req_ptr is a valid stack out-pointer.
         if let Err(e) = api.check(
             unsafe { (api.ov_compiled_model_create_infer_request)(compiled_ptr, &mut req_ptr) },
             "infer request",
         ) {
+            // SAFETY: compiled_ptr is owned here and not yet transferred to OvSessionState, so freeing it on error avoids a leak.
             unsafe { (api.ov_compiled_model_free)(compiled_ptr) };
             return Err(WorkerError::DeviceFailed(format!("{} {e}", device.label())));
         }
@@ -743,6 +770,7 @@ impl OpenVinoBackend {
         let started = Instant::now();
         let mapped = MappedBlob::open(blob_path)?;
         let mut compiled_ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: self.core.ptr is live, mapped provides a readable memory view of mapped.len() bytes kept alive in OvSessionState, and dev_c is NUL-terminated.
         let st = unsafe {
             import_fn(
                 self.core.ptr,
@@ -761,6 +789,7 @@ impl OpenVinoBackend {
         let inputs = compiled_ports(api, compiled_guard.ptr, true)?;
         let outputs = compiled_ports(api, compiled_guard.ptr, false)?;
         let mut req_ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: compiled_guard.ptr is a live compiled model handle and req_ptr is a valid stack out-pointer.
         api.check(
             unsafe {
                 (api.ov_compiled_model_create_infer_request)(compiled_guard.ptr, &mut req_ptr)
@@ -797,6 +826,7 @@ fn export_blob(api: &OvApi, compiled_ptr: *mut c_void, blob_path: &Path) -> Resu
         .to_str()
         .ok_or_else(|| "non-utf8 blob path".to_string())?;
     let c_path = CString::new(utf8).map_err(|_| "interior nul in blob path".to_string())?;
+    // SAFETY: compiled_ptr is a live compiled model handle owned by caller and c_path is NUL-terminated UTF-8.
     let res = api.check(unsafe { export_fn(compiled_ptr, c_path.as_ptr()) }, "export model");
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -818,6 +848,7 @@ struct MappedBlob {
 impl MappedBlob {
     fn open(path: &Path) -> Result<Self, String> {
         let wide = wide_null(path);
+        // SAFETY: wide is NUL-terminated UTF-16; returned file handle is closed on error or MappedBlob::drop.
         let file = unsafe {
             CreateFileW(
                 PCWSTR(wide.as_ptr()),
@@ -831,29 +862,36 @@ impl MappedBlob {
         }
         .map_err(|e| format!("CreateFileW: {e}"))?;
         let mut size = 0i64;
+        // SAFETY: file is an open handle and size is a valid stack out-pointer.
         if unsafe { GetFileSizeEx(file, &mut size) }.is_err() || size <= 0 {
+            // SAFETY: file is owned here and closed once on error before returning.
             unsafe {
                 let _ = CloseHandle(file);
             }
             return Err("empty or unreadable blob".to_string());
         }
         let Ok(len) = usize::try_from(size) else {
+            // SAFETY: file is owned here and closed once on error before returning.
             unsafe {
                 let _ = CloseHandle(file);
             }
             return Err("blob too large".to_string());
         };
+        // SAFETY: file is an open read-only file handle; returned mapping handle is owned and closed on error or drop.
         let mapping = match unsafe { CreateFileMappingW(file, None, PAGE_READONLY, 0, 0, None) } {
             Ok(h) => h,
             Err(e) => {
+                // SAFETY: file is owned here and closed once on error before returning.
                 unsafe {
                     let _ = CloseHandle(file);
                 }
                 return Err(format!("CreateFileMappingW: {e}"));
             }
         };
+        // SAFETY: mapping is a live read-only file mapping handle; returned view is unmapped on drop.
         let view = unsafe { MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0) };
         if view.Value.is_null() {
+            // SAFETY: mapping and file are owned here and closed once on error before returning.
             unsafe {
                 let _ = CloseHandle(mapping);
                 let _ = CloseHandle(file);
@@ -883,13 +921,16 @@ impl MappedBlob {
 impl Drop for MappedBlob {
     fn drop(&mut self) {
         if !self.view.Value.is_null() {
+            // SAFETY: view was mapped by MapViewOfFile and is unmapped once before closing mapping/file handles.
             let _ = unsafe { UnmapViewOfFile(self.view) };
             self.view.Value = std::ptr::null_mut();
         }
         if !self.mapping.is_invalid() {
+            // SAFETY: mapping was created by CreateFileMappingW and is closed once on drop.
             let _ = unsafe { CloseHandle(self.mapping) };
         }
         if !self.file.is_invalid() {
+            // SAFETY: file was opened by CreateFileW and is closed once on drop.
             let _ = unsafe { CloseHandle(self.file) };
         }
     }
@@ -911,6 +952,7 @@ impl CompiledModelGuard {
 impl Drop for CompiledModelGuard {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
+            // SAFETY: CompiledModelGuard exclusively owns self.ptr unless disarmed and frees it once on drop.
             unsafe { (self.api.ov_compiled_model_free)(self.ptr) };
         }
     }
@@ -924,6 +966,7 @@ struct ModelGuard {
 impl Drop for ModelGuard {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
+            // SAFETY: ModelGuard exclusively owns self.ptr and frees it once on drop.
             unsafe { (self.api.ov_model_free)(self.ptr) };
         }
     }
@@ -937,6 +980,7 @@ struct TensorGuard {
 impl Drop for TensorGuard {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
+            // SAFETY: TensorGuard exclusively owns self.ptr and frees it once on drop.
             unsafe { (self.api.ov_tensor_free)(self.ptr) };
         }
     }
@@ -949,16 +993,19 @@ struct OvSessionState {
     _blob: Option<MappedBlob>,
 }
 
+// SAFETY: OvSessionState exclusively owns its OpenVINO infer request, compiled model, and mapped blob, and is only accessed behind OvSession::state Mutex.
 unsafe impl Send for OvSessionState {}
 
 impl Drop for OvSessionState {
     fn drop(&mut self) {
         let api = &self.core.api;
         if !self.request.is_null() {
+            // SAFETY: request is freed before compiled and _blob so the infer request never outlives its parent model.
             unsafe { (api.ov_infer_request_free)(self.request) };
             self.request = std::ptr::null_mut();
         }
         if !self.compiled.is_null() {
+            // SAFETY: compiled is exclusively owned by self and freed after request and before _blob drops.
             unsafe { (api.ov_compiled_model_free)(self.compiled) };
             self.compiled = std::ptr::null_mut();
         }
@@ -986,6 +1033,7 @@ impl IInferenceSession for OvSession {
     }
 
     fn run(&self, feed: &[HostTensor]) -> Result<HashMap<String, HostTensor>, WorkerError> {
+        // LOCK: OvSession::state serializes input binding, inference, and output reads on the single ov_infer_request_t.
         let st = self.state.lock().expect("ov session lock");
         let api = &st.core.api;
         let mut created: Vec<TensorGuard> = Vec::with_capacity(feed.len());
@@ -999,6 +1047,7 @@ impl IInferenceSession for OvSession {
             set_input(api, &self.device, st.request, t, spec, &mut created)?;
         }
 
+        // SAFETY: st.request is exclusively locked and all input tensors in created remain alive until after inference returns.
         let infer_st = unsafe { (api.ov_infer_request_infer)(st.request) };
         if infer_st != OV_OK {
             return Err(WorkerError::DeviceFailed(format!(
@@ -1011,6 +1060,7 @@ impl IInferenceSession for OvSession {
         let mut result = HashMap::new();
         for (i, out_spec) in self.outputs.iter().enumerate() {
             let mut out_tensor: *mut c_void = std::ptr::null_mut();
+            // SAFETY: st.request is locked, i is a valid output port index, and out_tensor is wrapped in TensorGuard.
             api.check(
                 unsafe { (api.ov_infer_request_get_output_tensor_by_index)(st.request, i, &mut out_tensor) },
                 "output",
@@ -1052,6 +1102,7 @@ fn set_input(
         rank: 0,
         dims: std::ptr::null_mut(),
     };
+    // SAFETY: t.shape provides t.shape.len() valid i64 dimensions and shape is freed by ov_shape_free below.
     api.check(
         unsafe { (api.ov_shape_create)(t.shape.len() as i64, t.shape.as_ptr(), &mut shape) },
         "shape",
@@ -1059,7 +1110,9 @@ fn set_input(
     .map_err(|e| WorkerError::DeviceFailed(format!("{} {e}", device.label())))?;
 
     let mut tensor_ptr: *mut c_void = std::ptr::null_mut();
+    // SAFETY: shape was initialized by ov_shape_create and tensor_ptr is wrapped in TensorGuard on success.
     let cr = unsafe { (api.ov_tensor_create)(et, shape, &mut tensor_ptr) };
+    // SAFETY: shape was created by ov_shape_create above and is freed once here.
     unsafe { (api.ov_shape_free)(&mut shape) };
     api.check(cr, "tensor")
         .map_err(|e| WorkerError::DeviceFailed(format!("{} {e}", device.label())))?;
@@ -1069,6 +1122,7 @@ fn set_input(
     });
 
     let mut data_ptr: *mut c_void = std::ptr::null_mut();
+    // SAFETY: tensor_ptr is a live OpenVINO tensor handle and data_ptr receives its backing buffer pointer.
     api.check(
         unsafe { (api.ov_tensor_data)(tensor_ptr, &mut data_ptr) },
         "tensor data",
@@ -1084,11 +1138,13 @@ fn set_input(
     match spec.ty {
         TensorType::Float32 => {
             let src = need_slice(t.floats.as_deref(), n, &t.name)?;
+            // SAFETY: tensor_ptr was allocated for n ET_F32 elements, so data_ptr is writable and aligned for n f32s.
             let dst = unsafe { ov_slice_mut(data_ptr.cast::<f32>(), n) };
             dst.copy_from_slice(src);
         }
         TensorType::Float16 => {
             let src = need_slice(t.floats.as_deref(), n, &t.name)?;
+            // SAFETY: tensor_ptr was allocated for n ET_F16 elements, so data_ptr is writable and aligned for n u16s.
             let dst = unsafe { ov_slice_mut(data_ptr.cast::<u16>(), n) };
             for (d, &s) in dst.iter_mut().zip(src.iter()) {
                 *d = f16::from_f32(s).to_bits();
@@ -1096,11 +1152,13 @@ fn set_input(
         }
         TensorType::Int64 => {
             let src = need_slice(t.longs.as_deref(), n, &t.name)?;
+            // SAFETY: tensor_ptr was allocated for n ET_I64 elements, so data_ptr is writable and aligned for n i64s.
             let dst = unsafe { ov_slice_mut(data_ptr.cast::<i64>(), n) };
             dst.copy_from_slice(src);
         }
         TensorType::Int32 => {
             let src = need_slice(t.longs.as_deref(), n, &t.name)?;
+            // SAFETY: tensor_ptr was allocated for n ET_I32 elements, so data_ptr is writable and aligned for n i32s.
             let dst = unsafe { ov_slice_mut(data_ptr.cast::<i32>(), n) };
             for (d, &s) in dst.iter_mut().zip(src.iter()) {
                 *d = i32::try_from(s).map_err(|_| {
@@ -1113,6 +1171,7 @@ fn set_input(
 
     let c_name = CString::new(t.name.as_str())
         .map_err(|_| WorkerError::DeviceFailed(format!("invalid input name {}", t.name)))?;
+    // SAFETY: request is exclusively locked, c_name is NUL-terminated, and tensor_ptr is kept alive in created.
     api.check(
         unsafe { (api.ov_infer_request_set_tensor)(request, c_name.as_ptr(), tensor_ptr) },
         &format!("set input {}", t.name),
@@ -1138,33 +1197,42 @@ fn read_float(api: &OvApi, name: &str, tensor: *mut c_void) -> Result<HostTensor
         rank: 0,
         dims: std::ptr::null_mut(),
     };
+    // SAFETY: tensor is a live OpenVINO output tensor handle and shape is freed by ov_shape_free below.
     api.check(unsafe { (api.ov_tensor_get_shape)(tensor, &mut shape) }, "output shape")?;
+    // SAFETY: ov_tensor_get_shape succeeded and populated shape.dims with shape.rank (non-negative) i64 values.
     let dims = unsafe { ov_slice(shape.dims, shape.rank as usize) }.to_vec();
+    // SAFETY: shape was populated by ov_tensor_get_shape above and is freed once here.
     unsafe { (api.ov_shape_free)(&mut shape) };
 
     let mut et: c_int = 0;
+    // SAFETY: tensor is a live OpenVINO output tensor handle and et is a valid stack out-pointer.
     api.check(
         unsafe { (api.ov_tensor_get_element_type)(tensor, &mut et) },
         "output type",
     )?;
     let mut size: usize = 0;
+    // SAFETY: tensor is a live OpenVINO output tensor handle and size is a valid stack out-pointer.
     api.check(unsafe { (api.ov_tensor_get_size)(tensor, &mut size) }, "output size")?;
     let mut data_ptr: *mut c_void = std::ptr::null_mut();
+    // SAFETY: tensor is a live OpenVINO output tensor handle and data_ptr receives its backing buffer pointer.
     api.check(unsafe { (api.ov_tensor_data)(tensor, &mut data_ptr) }, "output data")?;
 
     let mut floats = vec![0.0f32; size];
     match et {
         ET_F32 => {
+            // SAFETY: tensor element type is ET_F32 and size matches its element count, so data_ptr holds size valid f32s.
             let src = unsafe { ov_slice(data_ptr.cast::<f32>(), size) };
             floats.copy_from_slice(src);
         }
         ET_F16 => {
+            // SAFETY: tensor element type is ET_F16 and size matches its element count, so data_ptr holds size valid u16s.
             let src = unsafe { ov_slice(data_ptr.cast::<u16>(), size) };
             for (d, &s) in floats.iter_mut().zip(src.iter()) {
                 *d = f16::from_bits(s).to_f32();
             }
         }
         ET_BF16 => {
+            // SAFETY: tensor element type is ET_BF16 and size matches its element count, so data_ptr holds size valid u16s.
             let src = unsafe { ov_slice(data_ptr.cast::<u16>(), size) };
             for (d, &s) in floats.iter_mut().zip(src.iter()) {
                 *d = f32::from_bits((s as u32) << 16);
@@ -1215,30 +1283,39 @@ fn read_ports_with(
     input: bool,
 ) -> Result<Vec<TensorSpec>, String> {
     let mut n: usize = 0;
+    // SAFETY: obj is a live OpenVINO model or compiled model handle and n is a valid stack out-pointer.
     api.check(unsafe { size_fn(obj, &mut n) }, "ports")?;
     let mut list = Vec::with_capacity(n);
     for i in 0..n {
         let mut port: *mut c_void = std::ptr::null_mut();
+        // SAFETY: obj is live, i < n, and port is freed by ov_output_const_port_free below.
         api.check(unsafe { by_index_fn(obj, i, &mut port) }, "port")?;
         let mut name_ptr: *mut c_char = std::ptr::null_mut();
+        // SAFETY: port is a live OpenVINO port handle and name_ptr receives an OpenVINO-allocated C string.
         let name = if unsafe { (api.ov_port_get_any_name)(port, &mut name_ptr) } == OV_OK {
+            // SAFETY: ov_port_get_any_name succeeded and allocated name_ptr via OpenVINO.
             unsafe { api.take_string(name_ptr) }
         } else {
             format!("{}{i}", if input { "in" } else { "out" })
         };
         let mut et: c_int = 0;
+        // SAFETY: port is a live OpenVINO port handle and et is a valid stack out-pointer.
         unsafe { (api.ov_port_get_element_type)(port, &mut et) };
         let mut shape = OvShape {
             rank: 0,
             dims: std::ptr::null_mut(),
         };
+        // SAFETY: port is a live OpenVINO port handle and shape is freed by ov_shape_free if populated.
         let dims = if unsafe { (api.ov_const_port_get_shape)(port, &mut shape) } == OV_OK {
+            // SAFETY: ov_const_port_get_shape succeeded and populated shape.dims with shape.rank (non-negative) i64 values.
             let d = unsafe { ov_slice(shape.dims, shape.rank as usize) }.to_vec();
+            // SAFETY: shape was populated by ov_const_port_get_shape above and is freed once here.
             unsafe { (api.ov_shape_free)(&mut shape) };
             d
         } else {
             vec![-1]
         };
+        // SAFETY: port was returned by by_index_fn above and is freed once here.
         unsafe { (api.ov_output_const_port_free)(port) };
         list.push(TensorSpec {
             name,
@@ -1263,9 +1340,11 @@ fn get_prop(api: &OvApi, core: *mut c_void, device: &str, key: &str) -> Option<S
     let dev_c = CString::new(device).ok()?;
     let key_c = CString::new(key).ok()?;
     let mut val_ptr: *mut c_char = std::ptr::null_mut();
+    // SAFETY: core is a live ov_core_t handle, dev_c and key_c are NUL-terminated, and val_ptr is freed via take_string.
     if unsafe { (api.ov_core_get_property)(core, dev_c.as_ptr(), key_c.as_ptr(), &mut val_ptr) }
         == OV_OK
     {
+        // SAFETY: ov_core_get_property succeeded and allocated val_ptr via OpenVINO.
         Some(unsafe { api.take_string(val_ptr) })
     } else {
         None
@@ -1280,6 +1359,7 @@ unsafe fn ov_slice<'a, T>(p: *const T, n: usize) -> &'a [T] {
     if p.is_null() || n == 0 {
         &[]
     } else {
+        // SAFETY: caller guarantees p is non-null, properly aligned for T, and valid for n initialized elements for 'a.
         unsafe { std::slice::from_raw_parts(p, n) }
     }
 }
@@ -1288,6 +1368,7 @@ unsafe fn ov_slice_mut<'a, T>(p: *mut T, n: usize) -> &'a mut [T] {
     if p.is_null() || n == 0 {
         &mut []
     } else {
+        // SAFETY: caller guarantees p is non-null, properly aligned for T, and exclusively writable for n elements for 'a.
         unsafe { std::slice::from_raw_parts_mut(p, n) }
     }
 }

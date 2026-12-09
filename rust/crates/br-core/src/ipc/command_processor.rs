@@ -1565,6 +1565,8 @@ impl CommandProcessor {
         }
     }
 
+    // PRIVACY: locking cancels in-flight pipe reads, invalidates all cloud describe tickets, and clears temporary MCP image grants.
+    // LOCK: bump pipe_lock_epoch and describe_epoch so any concurrent check-then-use across unlock/approval fails closed.
     fn lock_now(&self) {
         self.d.agent.lock();
         self.unlocked_with_passphrase
@@ -1602,6 +1604,7 @@ impl CommandProcessor {
         let Ok(mut key) = self.d.keys.derive("betterrecall-audit-query") else {
             return String::new();
         };
+        // PRIVACY: hash search queries with a keyed HMAC derived from the data key and zeroize the derived key immediately.
         let mac = win32::hmac_sha256(&key, q.as_bytes());
         key.zeroize();
         hex_lower(&mac)
@@ -3735,6 +3738,7 @@ impl CommandProcessor {
             && self.now().signed_duration_since(latest) <= ChronoDuration::seconds(60)
     }
 
+    // PRIVACY: confirm-presence is accepted only over the trusted UI pipe and gates weakening privacy settings for 60 seconds.
     fn confirm_presence_verb(
         &self,
         s: &ClientSession,

@@ -45,6 +45,7 @@ pub type SqliteExecCallback = Option<
 
 #[inline]
 pub fn sqlite_transient() -> SqliteDestructor {
+    // SAFETY: SQLite defines SQLITE_TRANSIENT as the sentinel pointer value -1 cast to the destructor fn pointer type.
     unsafe { std::mem::transmute::<isize, SqliteDestructor>(-1isize) }
 }
 
@@ -138,7 +139,9 @@ pub struct SqliteApi {
     pub get_autocommit: FnGetAutocommit,
 }
 
+// SAFETY: SqliteApi holds only the loaded library handle and immutable C function pointers safe to transfer across threads.
 unsafe impl Send for SqliteApi {}
+// SAFETY: SqliteApi function pointers are immutable and safe to invoke concurrently across threads.
 unsafe impl Sync for SqliteApi {}
 
 static API: OnceLock<Result<SqliteApi, String>> = OnceLock::new();
@@ -162,6 +165,7 @@ pub fn find_sqlite3mc_dll() -> Option<PathBuf> {
 }
 
 fn resolve<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {
+    // SAFETY: lib is kept alive inside SqliteApi for the static lifetime of the resolved C function pointers, whose signatures match sqlite3mc.dll exports.
     unsafe {
         lib.get::<T>(name)
             .map(|s| *s)

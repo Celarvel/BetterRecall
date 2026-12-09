@@ -36,6 +36,7 @@ pub fn mode_on(s: &Settings) -> bool {
     s.developer.mode
 }
 
+// PRIVACY: developer mode requires both the user setting and the admin-written HKLM flag.
 pub fn active_with(mode: bool, flag: bool) -> bool {
     mode && flag
 }
@@ -66,6 +67,7 @@ fn read_machine_flag_from_registry() -> bool {
         .collect();
 
     let mut hkey = HKEY::default();
+    // SAFETY: subkey_w is NUL-terminated UTF-16 and hkey is a valid stack out-pointer.
     let open_err = unsafe {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
@@ -82,6 +84,7 @@ fn read_machine_flag_from_registry() -> bool {
     let mut val_type = REG_VALUE_TYPE::default();
     let mut data = [0u8; 4];
     let mut len = data.len() as u32;
+    // SAFETY: hkey is an open registry handle, value_w is NUL-terminated UTF-16, and data/len match the 4-byte buffer.
     let query_err = unsafe {
         RegQueryValueExW(
             hkey,
@@ -92,6 +95,7 @@ fn read_machine_flag_from_registry() -> bool {
             Some(&mut len),
         )
     };
+    // SAFETY: hkey was opened by RegOpenKeyExW above and is closed exactly once here.
     let _ = unsafe { RegCloseKey(hkey) };
 
     query_err == ERROR_SUCCESS
@@ -115,6 +119,7 @@ pub fn delete_machine_flag() -> std::io::Result<()> {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
+    // SAFETY: subkey_w is a NUL-terminated UTF-16 subkey name under HKEY_LOCAL_MACHINE.
     let err = unsafe { RegDeleteKeyW(HKEY_LOCAL_MACHINE, PCWSTR(subkey_w.as_ptr())) };
     if err == ERROR_SUCCESS || err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
         Ok(())
@@ -192,6 +197,7 @@ pub fn effective_fake_inference(s: &Settings, release_build: bool) -> bool {
     effective_fake_inference_with(s, release_build, machine_flag_present())
 }
 
+// PRIVACY: release builds ignore inference.fake unless developer mode is active.
 pub fn effective_fake_inference_with(s: &Settings, release_build: bool, flag: bool) -> bool {
     if release_build {
         active_with(mode_on(s), flag) && s.inference.fake
@@ -226,6 +232,7 @@ pub fn taint_file_exists(home: &Path) -> bool {
     DataPaths::developer_mode_used_file(home).is_file()
 }
 
+// PRIVACY: enabling developer mode writes a persistent taint marker to the data folder.
 pub fn record_taint(home: &Path, utc_line: &str) -> std::io::Result<()> {
     fs::create_dir_all(home)?;
     let path = DataPaths::developer_mode_used_file(home);

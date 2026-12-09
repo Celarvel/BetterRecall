@@ -582,6 +582,7 @@ pub fn verify_next(
     Ok(next)
 }
 
+// PRIVACY: always anchor trust verification at the embedded v1 root and validate every signed rotation step in sequence.
 pub fn verify_chain(
     embedded_v1_bytes: &[u8],
     embedded_v1_sig: &SigFile,

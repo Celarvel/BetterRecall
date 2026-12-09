@@ -510,6 +510,7 @@ fn unknown_op_and_bad_json() {
 
 #[derive(Clone, Copy)]
 struct SendHandle(HANDLE);
+// SAFETY: Win32 pipe handles are process-wide kernel handles valid to pass to the test writer thread while PipeHarness keeps the pipe open.
 unsafe impl Send for SendHandle {}
 
 #[test]
@@ -1249,6 +1250,7 @@ fn worker_exe_rejects_non_agent_pipe_server_and_bad_pipe_name() {
         .expect("spawn br-worker");
     connect_or_fail(server_raw, ev, &mut child, Duration::from_secs(30));
     let status = wait_with_timeout(&mut child, Duration::from_secs(30));
+    // SAFETY: server_raw was created by create_overlapped_pipe_server and is closed once here after the child exits.
     unsafe {
         let _ = CloseHandle(server_raw);
     }
@@ -1275,6 +1277,7 @@ fn connect_or_fail(server: HANDLE, ev: HANDLE, child: &mut std::process::Child, 
     use windows::Win32::System::Threading::WaitForSingleObject;
     let start = std::time::Instant::now();
     loop {
+        // SAFETY: ev is a live Win32 event handle returned by create_overlapped_pipe_server.
         if unsafe { WaitForSingleObject(ev, 100) } == WAIT_OBJECT_0 {
             finish_connect(server, ev);
             return;

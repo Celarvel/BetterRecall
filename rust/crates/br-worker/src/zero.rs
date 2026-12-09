@@ -16,6 +16,7 @@ impl<T: Zeroize> ZeroOnDrop<T> {
     }
 }
 
+// PRIVACY: ZeroOnDrop wipes sensitive frame, audio, and tensor buffers on every exit path, including errors and panics.
 impl<T: Zeroize> Drop for ZeroOnDrop<T> {
     fn drop(&mut self) {
         self.0.zeroize();

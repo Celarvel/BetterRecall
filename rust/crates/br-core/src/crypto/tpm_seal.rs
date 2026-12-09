@@ -17,6 +17,7 @@ const TPM_RS_PW: u32 = 0x4000_0009;
 const TPM_ALG_KEYEDHASH: u16 = 0x0008;
 const TPM_ALG_SHA256: u16 = 0x000B;
 const TPM_ALG_NULL: u16 = 0x0010;
+// PRIVACY: Sets fixedTPM, fixedParent, sensitiveDataOrigin=0, and userWithAuth so the sealed key stays bound to this TPM.
 pub const SEALED_ATTRIBUTES: u32 = 0x0000_0002 | 0x0000_0010 | 0x0000_0040 | 0x0000_0400;
 pub const MAX_BLOB: usize = 1024;
 pub const E_UNEXPECTED: i32 = 0x8000_FFFF_u32 as i32;
@@ -182,6 +183,7 @@ pub mod tbs {
 
     impl Drop for Context {
         fn drop(&mut self) {
+            // SAFETY: self.0 is an owned TBS context handle returned by Tbsi_Context_Create and closed once on drop.
             unsafe {
                 Tbsip_Context_Close(self.0);
             }
@@ -192,6 +194,8 @@ pub mod tbs {
         let mut p = TBS_CONTEXT_PARAMS2 { version: TBS_CONTEXT_VERSION_TWO, ..Default::default() };
         p.Anonymous.Anonymous._bitfield = 1 << 2;
         let mut h: *mut core::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: TBS_CONTEXT_PARAMS2 shares the version-prefixed layout expected for TBS_CONTEXT_VERSION_TWO,
+        //  and &mut h is a valid out-pointer.
         let r = unsafe {
             Tbsi_Context_Create(&p as *const TBS_CONTEXT_PARAMS2 as *const TBS_CONTEXT_PARAMS, &mut h)
         };
@@ -204,6 +208,7 @@ pub mod tbs {
     fn submit(ctx: &Context, cmd: &[u8]) -> Result<Vec<u8>, i32> {
         let mut out = vec![0u8; 4096];
         let mut n = out.len() as u32;
+        // SAFETY: ctx.0 is a live TBS handle, cmd is a valid byte slice, and out has length n (4096) matching the buffer size parameter.
         let r = unsafe {
             Tbsip_Submit_Command(
                 ctx.0,
@@ -228,6 +233,7 @@ pub mod tbs {
         matches!(submit(&ctx, &cmd_read_public(SRK_HANDLE)).map(|r| response_rc(&r)), Ok(Ok(0)))
     }
 
+    // PRIVACY: Zeroizes the TPM_CC_Create command buffer immediately after submission so the raw data key is wiped from RAM.
     pub fn seal(secret: &[u8]) -> Result<Vec<u8>, i32> {
         let ctx = open()?;
         let mut cmd = cmd_create_sealed(SRK_HANDLE, secret);
@@ -236,6 +242,7 @@ pub mod tbs {
         parse_create(&resp?)
     }
 
+    // PRIVACY: Validates the sealed blob before loading, zeroizes the unseal response buffer, and flushes the transient TPM handle.
     pub fn unseal(blob: &[u8]) -> Result<Vec<u8>, i32> {
         if !blob_valid(blob) {
             return Err(E_UNEXPECTED);

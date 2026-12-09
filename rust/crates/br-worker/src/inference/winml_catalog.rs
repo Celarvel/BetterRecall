@@ -163,6 +163,7 @@ fn text(p: *const c_char) -> String {
     if p.is_null() {
         String::new()
     } else {
+        // SAFETY: caller passes a non-null NUL-terminated C string from WinML RawInfo valid during the enum callback.
         unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
     }
 }
@@ -171,7 +172,9 @@ unsafe extern "system" fn collect(_ep: *mut c_void, info: *const RawInfo, ctx: *
     if info.is_null() || ctx.is_null() {
         return 1;
     }
+    // SAFETY: enumerate passes a valid &mut Vec<CatalogProvider> as ctx and WinML invokes collect synchronously on the same thread.
     let out = unsafe { &mut *(ctx as *mut Vec<CatalogProvider>) };
+    // SAFETY: info is non-null and points to a valid RawInfo struct provided by WinMLEpCatalogEnumProviders.
     let i = unsafe { &*info };
     out.push(CatalogProvider {
         name: text(i.name),
@@ -201,11 +204,14 @@ struct Catalog {
 
 impl Catalog {
     fn open(lib: &libloading::Library) -> Result<Self, String> {
+        // SAFETY: WinMLEpCatalogCreate is an exported stdcall function in the verified Windows ML DLL matching CreateFn.
         let create: libloading::Symbol<'_, CreateFn> =
             unsafe { lib.get(b"WinMLEpCatalogCreate") }.map_err(|e| e.to_string())?;
+        // SAFETY: WinMLEpCatalogRelease is an exported stdcall function in the static Windows ML DLL matching ReleaseFn.
         let release: libloading::Symbol<'_, ReleaseFn> =
             unsafe { lib.get(b"WinMLEpCatalogRelease") }.map_err(|e| e.to_string())?;
         let mut handle: *mut c_void = std::ptr::null_mut();
+        // SAFETY: handle is a valid stack out-pointer and any non-null handle is freed by Catalog::drop.
         let hr = unsafe { create(&mut handle) };
         if hr < 0 || handle.is_null() {
             return Err(format!("WinMLEpCatalogCreate 0x{:08X}", hr as u32));
@@ -219,6 +225,7 @@ impl Catalog {
 
 impl Drop for Catalog {
     fn drop(&mut self) {
+        // SAFETY: Catalog exclusively owns self.handle and self.release lives in the static LIB OnceLock.
         unsafe { (self.release)(self.handle) };
     }
 }
@@ -226,9 +233,11 @@ impl Drop for Catalog {
 pub fn windows_build() -> u32 {
     use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
     type RtlGetVersion = unsafe extern "system" fn(*mut OSVERSIONINFOW) -> i32;
+    // SAFETY: ntdll.dll is always loaded in every Windows process.
     let Ok(ntdll) = (unsafe { libloading::Library::new("ntdll.dll") }) else {
         return 0;
     };
+    // SAFETY: RtlGetVersion is a standard ntdll.dll export matching the RtlGetVersion signature.
     let Ok(get) = (unsafe { ntdll.get::<RtlGetVersion>(b"RtlGetVersion") }) else {
         return 0;
     };
@@ -236,6 +245,7 @@ pub fn windows_build() -> u32 {
         dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
     };
+    // SAFETY: info is a valid stack OSVERSIONINFOW with dwOSVersionInfoSize initialized to its exact size.
     if unsafe { get(&mut info) } < 0 {
         return 0;
     }
@@ -249,9 +259,11 @@ pub fn enumerate() -> Result<Vec<CatalogProvider>, String> {
     }
     let lib = library()?;
     let catalog = Catalog::open(lib)?;
+    // SAFETY: WinMLEpCatalogEnumProviders is exported by the Windows ML DLL with signature EnumFn.
     let enum_fn: libloading::Symbol<'_, EnumFn> =
         unsafe { lib.get(b"WinMLEpCatalogEnumProviders") }.map_err(|e| e.to_string())?;
     let mut out: Vec<CatalogProvider> = Vec::new();
+    // SAFETY: catalog.handle is live and out stays pinned on the stack for the synchronous enumeration callback.
     let hr = unsafe { enum_fn(catalog.handle, collect, &mut out as *mut _ as *mut c_void) };
     if hr < 0 {
         return Err(format!("WinMLEpCatalogEnumProviders 0x{:08X}", hr as u32));
@@ -295,8 +307,10 @@ fn result_providers(result: Result<Vec<CatalogProvider>, String>) -> Vec<Catalog
 fn ensure_ready(name: &str, package_family_name: &str) -> Result<(), String> {
     let lib = library()?;
     let catalog = Catalog::open(lib)?;
+    // SAFETY: WinMLEpCatalogFindProvider is exported by the Windows ML DLL with signature FindFn.
     let find: libloading::Symbol<'_, FindFn> =
         unsafe { lib.get(b"WinMLEpCatalogFindProvider") }.map_err(|e| e.to_string())?;
+    // SAFETY: WinMLEpEnsureReady is exported by the Windows ML DLL with signature EnsureReadyFn.
     let ensure: libloading::Symbol<'_, EnsureReadyFn> =
         unsafe { lib.get(b"WinMLEpEnsureReady") }.map_err(|e| e.to_string())?;
     let c_name = CString::new(name).map_err(|e| e.to_string())?;
@@ -307,10 +321,12 @@ fn ensure_ready(name: &str, package_family_name: &str) -> Result<(), String> {
         c_pfn.as_ptr()
     };
     let mut ep: *mut c_void = std::ptr::null_mut();
+    // SAFETY: catalog.handle is live, c_name is NUL-terminated, pfn_ptr is null or NUL-terminated, and ep is a valid out-pointer.
     let hr = unsafe { find(catalog.handle, c_name.as_ptr(), pfn_ptr, &mut ep) };
     if hr < 0 || ep.is_null() {
         return Err(format!("WinMLEpCatalogFindProvider 0x{:08X}", hr as u32));
     }
+    // SAFETY: ep is a non-null provider handle returned by WinMLEpCatalogFindProvider while catalog is still alive.
     let hr = unsafe { ensure(ep) };
     if hr < 0 {
         return Err(format!("WinMLEpEnsureReady 0x{:08X}", hr as u32));
@@ -318,6 +334,7 @@ fn ensure_ready(name: &str, package_family_name: &str) -> Result<(), String> {
     Ok(())
 }
 
+// PRIVACY: only invoked when inference.amdExperimental is on, because WinMLEpEnsureReady may fetch provider packages from Windows Store.
 pub fn ensure_ready_in_background(providers: &[CatalogProvider]) {
     static STARTED: AtomicBool = AtomicBool::new(false);
     let todo: Vec<(String, String)> = providers

@@ -177,6 +177,7 @@ impl IndexState {
         };
         seg.alive[slot] = false;
         let start = slot * seg.words;
+        // PRIVACY: overwrite removed vector bits and timestamp with zeros so purged entries leave no embedding data in RAM.
         seg.bits[start..start + seg.words].fill(0);
         seg.ts[slot] = 0;
         let app_id = seg.app[slot];

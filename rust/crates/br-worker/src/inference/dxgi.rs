@@ -58,6 +58,8 @@ impl DxgiAdapters {
 
     pub fn enumerate() -> Vec<DxgiAdapter> {
         let mut list = Vec::new();
+        // SAFETY: CreateDXGIFactory1 is a Win32 DXGI entry point with no preconditions;
+        //  the returned IDXGIFactory1 COM pointer is managed by the windows crate wrapper.
         let factory: IDXGIFactory1 = match unsafe { CreateDXGIFactory1() } {
             Ok(f) => f,
             Err(e) => {
@@ -66,9 +68,13 @@ impl DxgiAdapters {
             }
         };
         for i in 0..64u32 {
+            // SAFETY: factory is a valid IDXGIFactory1 COM interface; EnumAdapters1 returns
+            //  DXGI_ERROR_NOT_FOUND once i reaches the end of the adapter list.
             let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else {
                 break;
             };
+            // SAFETY: adapter is a valid IDXGIAdapter1 returned by EnumAdapters1; GetDesc1
+            //  writes into a stack-allocated DXGI_ADAPTER_DESC1.
             let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
                 continue;
             };
