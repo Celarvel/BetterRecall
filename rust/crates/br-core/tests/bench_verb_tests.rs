@@ -14,6 +14,7 @@ use std::time::Duration;
 use br_contracts::{BenchReport, DataPaths, Envelope};
 use br_core::{
     BlobCipher, CancelToken, CommandDeps, CommandProcessor, PipeClient, PipeKind, PipeServer,
+    RecLimits, Recommender,
 };
 
 use common::a3::{FakeAgent, FakeEmbedder, FakeThumbs, VerbFixture, profile_this_pc, test_pipe_name};
@@ -45,6 +46,36 @@ fn bench_full_returns_report_with_search_and_recommendations() {
     let idx = reply.line.find("\"ts\":\"").unwrap() + 6;
     let end = reply.line[idx..].find('"').unwrap() + idx;
     assert!(reply.line[idx..end].ends_with('Z'));
+}
+
+#[test]
+fn bench_full_recommends_from_live_settings() {
+    let f = VerbFixture::new();
+    let mut stored = f.settings.current();
+    stored.performance.mode = "throttled".to_string();
+    stored.performance.battery_mode = "throttled".to_string();
+    stored.performance.custom.clear();
+    stored.replay.fps = 60;
+    assert_eq!(None, f.settings.replace(stored).unwrap());
+    let live = f.settings.effective();
+    let saved = f.settings.current();
+    assert_ne!(live.replay.fps, saved.replay.fps);
+    assert_ne!(live.budget.rec_cpu_limit_pct, saved.budget.rec_cpu_limit_pct);
+
+    let mut ui = VerbFixture::ui();
+    let (ok, data, error) = f.call(&mut ui, "bench full");
+    assert!(ok, "{error:?}");
+    let report: BenchReport = serde_json::from_value(data.unwrap()).unwrap();
+    let mut bare = report.clone();
+    bare.recommendations.clear();
+    let limits = |s: &br_contracts::Settings| RecLimits {
+        cpu_limit_pct: s.budget.rec_cpu_limit_pct,
+        realtime_share: s.budget.rec_realtime_share,
+    };
+    let from_live = Recommender::recommend_with(&bare, &live, limits(&live));
+    let from_saved = Recommender::recommend_with(&bare, &saved, limits(&saved));
+    assert_ne!(from_live, from_saved);
+    assert_eq!(from_live, report.recommendations);
 }
 
 #[test]
