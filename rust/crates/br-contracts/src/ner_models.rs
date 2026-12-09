@@ -13,6 +13,7 @@ pub const BENCH_TEXT: &str =
     "Please call Maria Gonzalez at maria.gonzalez@example.com about the March invoice.";
 pub const BENCH_SPANS: [&str; 2] = ["Maria Gonzalez", "maria.gonzalez@example.com"];
 pub const NER_BENCH_DEVICES: [&str; 3] = ["cpu", "igpu", "gpu"];
+pub const NER_PICK_DEVICES: [&str; 4] = ["cpu", "igpu", "gpu", "npu"];
 
 pub fn bench_precision(file_is_cpu: bool) -> &'static str {
     if file_is_cpu { "int8" } else { "full" }
@@ -74,7 +75,7 @@ pub fn apply_pick(
     }
     let cpu_only = matches!(inference_device.trim(), "cpu" | "npu") || ocr_device.trim() == "cpu";
     match pick {
-        Some(k) if NER_BENCH_DEVICES.contains(&k.device.as_str()) && !(cpu_only && k.device != "cpu") => (
+        Some(k) if NER_PICK_DEVICES.contains(&k.device.as_str()) && !(cpu_only && k.device != "cpu") => (
             k.device.clone(),
             k.precision.as_deref() == Some("int8"),
             PickSource::Auto,
@@ -84,7 +85,7 @@ pub fn apply_pick(
 }
 
 pub fn pick_file(precision: &str, pick: &crate::model_pick::ModelPick) -> Option<&'static str> {
-    if precision.trim() != "auto" || !NER_BENCH_DEVICES.contains(&pick.device.as_str()) {
+    if precision.trim() != "auto" || !NER_PICK_DEVICES.contains(&pick.device.as_str()) {
         return None;
     }
     Some(if pick.precision.as_deref() == Some("int8") {
@@ -206,6 +207,28 @@ mod tests {
         assert_eq!(("igpu".to_string(), false, PickSource::Auto), apply_pick("auto", "auto", "auto", Some(&pick)));
         assert_eq!(("cpu".to_string(), true, PickSource::Auto), apply_pick("auto", "auto", "auto", None));
         assert_eq!(("cpu".to_string(), true, PickSource::User), apply_pick("int8", "igpu", "auto", Some(&pick)));
+    }
+
+    #[test]
+    fn amd_npu_pick_is_applied_and_selects_the_full_file() {
+        let npu = crate::model_pick::ModelPick::of(
+            crate::model_pick::KIND_NER,
+            &pick_candidate(&crate::NerBenchRow {
+                precision: "full".to_string(),
+                device: "npu".to_string(),
+                ms: 20.0,
+                ok: true,
+                ..Default::default()
+            }),
+            crate::model_pick::NER_MS,
+            Default::default(),
+            String::new(),
+        );
+        assert_eq!("npu", apply_pick("auto", "auto", "auto", Some(&npu)).0);
+        assert_eq!("cpu", apply_pick("auto", "cpu", "auto", Some(&npu)).0);
+        assert_eq!("cpu", apply_pick("auto", "auto", "npu", Some(&npu)).0);
+        assert_eq!(Some(FULL_FILE), pick_file("auto", &npu));
+        assert!(!NER_BENCH_DEVICES.contains(&"npu"));
     }
 
     #[test]
