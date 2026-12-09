@@ -2520,8 +2520,8 @@ impl Render for TimelineView {
                         .action(tr("Capture settings"), move |_, window, cx| {
                             on_capture(Page::Settings, Some("capture".to_string()), window, cx)
                         })
-                        .secondary_action(tr("Power and load"), move |_, window, cx| {
-                            on_perf(Page::Settings, Some("governance".to_string()), window, cx)
+                        .secondary_action(tr("Performance mode"), move |_, window, cx| {
+                            on_perf(Page::Settings, Some("performance".to_string()), window, cx)
                         }),
                     ),
                 )

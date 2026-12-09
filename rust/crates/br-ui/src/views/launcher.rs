@@ -3364,9 +3364,9 @@ impl Render for LauncherView {
                             }),
                         )
                         .secondary_action(
-                            tr("Power and load"),
+                            tr("Performance mode"),
                             cx.listener(move |this, _, window, cx| {
-                                show_perf(Page::Settings, Some("governance".to_string()), window, cx);
+                                show_perf(Page::Settings, Some("performance".to_string()), window, cx);
                                 this.hide_launcher(window, cx);
                             }),
                         ),

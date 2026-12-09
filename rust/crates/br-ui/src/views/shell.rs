@@ -1643,7 +1643,7 @@ impl Render for MainShell {
                         bar = bar.action(
                             tr("Performance settings"),
                             cx.listener(|this, _, window, cx| {
-                                this.navigate(Page::Settings, Some("governance".to_string()), window, cx);
+                                this.navigate(Page::Settings, Some("performance".to_string()), window, cx);
                             }),
                         );
                     }
