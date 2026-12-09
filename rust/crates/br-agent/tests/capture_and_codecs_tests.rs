@@ -1852,3 +1852,129 @@ fn capture_service_stops_stuck_outputs_in_parallel() {
         "sequential stop would exceed 6s; took {elapsed:?}"
     );
 }
+
+// ---------------- 0.4.6 C4: RDP rescan, geometry drift, zero outputs ----------------
+
+#[test]
+fn rescan_due_after_three_gone_tries() {
+    use br_agent::capture::DownReason;
+    assert!(!OutputCapture::rescan_due(DownReason::OutputGone, 2));
+    assert!(OutputCapture::rescan_due(DownReason::OutputGone, 3));
+    assert!(!OutputCapture::rescan_due(DownReason::AdapterGone, 2));
+    assert!(OutputCapture::rescan_due(DownReason::AdapterGone, 3));
+}
+
+#[test]
+fn rescan_not_due_for_unsupported_or_hr() {
+    use br_agent::capture::DownReason;
+    assert!(!OutputCapture::rescan_due(DownReason::Unsupported, 10));
+    assert!(!OutputCapture::rescan_due(DownReason::Hr, 10));
+    assert!(!OutputCapture::rescan_due(DownReason::AccessDenied, 10));
+}
+
+#[test]
+fn geometry_drift_detects_new_desktop_size() {
+    assert!(OutputCapture::geometry_drift((1920, 1080), (1280, 1024)));
+    assert!(OutputCapture::geometry_drift((1920, 1080), (1920, 1200)));
+}
+
+#[test]
+fn geometry_drift_ignores_rotation_equal_sizes() {
+    assert!(!OutputCapture::geometry_drift((1080, 1920), (1080, 1920)));
+    assert!(!OutputCapture::geometry_drift((1920, 1080), (1920, 1080)));
+}
+
+#[test]
+fn nothing_to_capture_after_stall_ms_with_zero_outputs() {
+    use br_agent::capture::CaptureService;
+    assert!(!CaptureService::nothing_to_capture(0, false, 10_000, 30_000));
+    assert!(!CaptureService::nothing_to_capture(1, true, 10_000, 30_000));
+    assert!(!CaptureService::nothing_to_capture(
+        0,
+        true,
+        10_000,
+        10_000 + OutputCapture::DOWN_STALL_MS - 1
+    ));
+    assert!(CaptureService::nothing_to_capture(
+        0,
+        true,
+        10_000,
+        10_000 + OutputCapture::DOWN_STALL_MS
+    ));
+}
+
+#[test]
+fn rescan_backoff_limits_rebuilds_and_resets_when_outputs_are_up() {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+
+    let devices = Arc::new(GpuDeviceCache::new());
+    let out = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        devices,
+        Arc::new(|_| {}),
+    ));
+    let guard = GuardrailService::new(
+        Settings::default,
+        || false,
+        Vec::new,
+        std::path::Path::new(r"C:\nowhere\"),
+    );
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    let rebuilds = Arc::new(AtomicUsize::new(0));
+    let rebuilds_cb = rebuilds.clone();
+    cs.set_rebuild_hook_for_test(Some(Arc::new(move || {
+        rebuilds_cb.fetch_add(1, Ordering::AcqRel);
+    })));
+    cs.set_outputs_for_test(vec![out.clone()], false);
+
+    out.set_needs_rescan_for_test(true);
+    cs.tick_rescan_at(10_000);
+    assert!(common::until(
+        || rebuilds.load(Ordering::Acquire) == 1,
+        std::time::Duration::from_secs(5)
+    ));
+
+    // Inside the 5 s backoff window, another rescan flag does not rebuild yet.
+    out.set_needs_rescan_for_test(true);
+    cs.tick_rescan_at(14_999);
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    assert_eq!(1, rebuilds.load(Ordering::Acquire));
+
+    // At 5 s elapsed, the pending rescan fires.
+    cs.tick_rescan_at(15_000);
+    assert!(common::until(
+        || rebuilds.load(Ordering::Acquire) == 2,
+        std::time::Duration::from_secs(5)
+    ));
+
+    // Backoff resets once outputs are up (down_reason == None && !stalled); next rescan runs immediately.
+    cs.tick_rescan_at(15_100);
+    out.set_needs_rescan_for_test(true);
+    cs.tick_rescan_at(15_200);
+    assert!(common::until(
+        || rebuilds.load(Ordering::Acquire) == 3,
+        std::time::Duration::from_secs(5)
+    ));
+    cs.stop();
+}

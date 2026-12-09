@@ -181,6 +181,12 @@ pub struct CaptureService {
     rebuild_wake: Arc<(Mutex<(Option<&'static str>, bool)>, Condvar)>,
     rebuild_thread: Mutex<Option<JoinHandle<()>>>,
     rebuild_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// 0.4.6 C4: backoff for rescanning after repeated `OutputGone`/`AdapterGone` or 0 outputs.
+    rescan_backoff: Mutex<RetryBackoff>,
+    /// 0.4.6 C4: set once `rebuild` or `set_outputs_for_test` has populated outputs at least once.
+    started_outputs: AtomicBool,
+    /// 0.4.6 C4: tick ms when outputs became empty (0 while non-empty or not started).
+    zero_outputs_since: AtomicI64,
 }
 
 /// Optional configuration for [`CaptureService::with_options`].
@@ -290,6 +296,9 @@ impl CaptureService {
             rebuild_wake: Arc::new((Mutex::new((None, false)), Condvar::new())),
             rebuild_thread: Mutex::new(None),
             rebuild_hook: Mutex::new(None),
+            rescan_backoff: Mutex::new(RetryBackoff::new(5_000, 60_000)),
+            started_outputs: AtomicBool::new(false),
+            zero_outputs_since: AtomicI64::new(0),
         });
         *cs.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&cs);
         let weak_out = Arc::downgrade(&cs);
@@ -496,6 +505,9 @@ impl CaptureService {
     /// [`Self::capture_stalled`]).
     pub fn current_stall_code(&self) -> &'static str {
         let outs = self.outputs();
+        if outs.is_empty() {
+            return Self::stall_code(&[DownReason::NoOutputs], false, false);
+        }
         let hardware = self
             .adapters
             .lock()
@@ -510,10 +522,30 @@ impl CaptureService {
         Self::stall_code(&reasons, hybrid, false)
     }
 
+    /// 0.4.6 C4: capture runs with zero outputs for at least `DOWN_STALL_MS`. Pure.
+    pub const fn nothing_to_capture(
+        outputs: usize,
+        started: bool,
+        zero_since: i64,
+        now: i64,
+    ) -> bool {
+        started
+            && outputs == 0
+            && zero_since > 0
+            && now - zero_since >= OutputCapture::DOWN_STALL_MS
+    }
+
     /// Capture runs but no output delivers frames, so nothing new is stored.
     pub fn capture_stalled(&self) -> bool {
-        let flags: Vec<bool> = self.outputs().iter().map(|o| o.stalled()).collect();
+        let outs = self.outputs();
+        let flags: Vec<bool> = outs.iter().map(|o| o.stalled()).collect();
         Self::all_stalled(&flags)
+            || Self::nothing_to_capture(
+                outs.len(),
+                self.started_outputs.load(Ordering::Acquire),
+                self.zero_outputs_since.load(Ordering::Acquire),
+                tick_count64(),
+            )
     }
 
     /// After a session unlock: try new duplications now instead of waiting out the back-off.
@@ -525,10 +557,23 @@ impl CaptureService {
 
     /// Test helper: installs synthetic [`OutputCapture`]s and bumps layout generation.
     pub fn set_outputs_for_test(&self, list: Vec<Arc<OutputCapture>>, bump_gen: bool) {
+        let empty = list.is_empty();
         let mut st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
         st.outputs = list;
         if bump_gen {
             st.layout_gen = st.layout_gen.wrapping_add(1);
+        }
+        drop(st);
+        self.started_outputs.store(true, Ordering::Release);
+        if empty {
+            let _ = self.zero_outputs_since.compare_exchange(
+                0,
+                tick_count64().max(1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        } else {
+            self.zero_outputs_since.store(0, Ordering::Release);
         }
     }
 
@@ -720,6 +765,17 @@ impl CaptureService {
             let mut st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
             st.outputs = list.clone();
             st.layout_gen = st.layout_gen.wrapping_add(1);
+        }
+        self.started_outputs.store(true, Ordering::Release);
+        if list.is_empty() {
+            let _ = self.zero_outputs_since.compare_exchange(
+                0,
+                tick_count64().max(1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        } else {
+            self.zero_outputs_since.store(0, Ordering::Release);
         }
         if let Some(ref p) = self.pipeline {
             p.track_monitors(&indices);
@@ -1177,7 +1233,63 @@ impl CaptureService {
         self.bench_hold.store(on, Ordering::Release);
     }
 
+    /// 0.4.6 C4: checks for outputs requesting a rescan (`OutputGone`/`AdapterGone`/geometry
+    /// drift) or zero outputs, gated by `rescan_backoff` (5 s to 60 s).
+    pub fn tick_rescan(&self) {
+        self.tick_rescan_at(tick_count64());
+    }
+
+    /// Testable clock seam for [`Self::tick_rescan`].
+    pub fn tick_rescan_at(&self, now: i64) {
+        let outs = self.outputs();
+        if outs.is_empty() {
+            if self.started_outputs.load(Ordering::Acquire) {
+                let _ = self.zero_outputs_since.compare_exchange(
+                    0,
+                    now.max(1),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                let mut bo = self
+                    .rescan_backoff
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if bo.due(now) {
+                    bo.failed(now);
+                    drop(bo);
+                    self.request_rebuild("no outputs");
+                }
+            }
+            return;
+        }
+        self.zero_outputs_since.store(0, Ordering::Release);
+        let all_up = outs
+            .iter()
+            .all(|o| !o.stalled() && o.down_reason() == DownReason::None);
+        if all_up {
+            self.rescan_backoff
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .succeeded();
+        }
+        if outs.iter().any(|o| o.needs_rescan()) {
+            let mut bo = self
+                .rescan_backoff
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if bo.due(now) {
+                for o in &outs {
+                    let _ = o.take_needs_rescan();
+                }
+                bo.failed(now);
+                drop(bo);
+                self.request_rebuild("output gone");
+            }
+        }
+    }
+
     fn tick(&self) {
+        self.tick_rescan();
         if self.bench_hold.load(Ordering::Acquire) {
             return;
         }

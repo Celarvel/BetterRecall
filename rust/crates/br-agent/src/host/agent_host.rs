@@ -354,6 +354,8 @@ pub struct AgentHost {
     ocr_choice_gate: Mutex<()>,
     /// `(was_failing, last_shown)` for the `ocr-failing-dropping` tray balloon.
     ocr_drop_balloon: Mutex<(bool, Option<Instant>)>,
+    /// 0.4.6 C4: `(was_shown, stalled_since)` for the capture-stalled tray balloon (60 s).
+    capture_stall_balloon: Mutex<(bool, Option<Instant>)>,
     /// True when the last tray balloon should open Home instead of Replays on click.
     balloon_click_home: AtomicBool,
     ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
@@ -412,6 +414,47 @@ impl AgentHost {
                 win2.notify(
                     "BetterRecall is not saving new screens",
                     "Text recognition keeps failing, so new screens are dropped to protect your privacy. Open BetterRecall to retry.",
+                );
+            });
+        }
+        self.check_capture_stall_balloon();
+    }
+
+    /// 0.4.6 C4 (C-Q3): shows a tray balloon once per episode after capture has been stalled for 60 s.
+    fn check_capture_stall_balloon(&self) {
+        let s = self.settings();
+        let paused = self.pause.current().0.is_some();
+        let stalled_now = Self::capture_state(
+            self.capture_started.load(Ordering::Acquire),
+            paused,
+            s.capture.enabled,
+            self.capture().is_some_and(|c| c.capture_stalled()),
+        )
+        .1;
+        let quiet = is_balloon_quiet_state(SystemProbe::notification());
+        let show = {
+            let mut st = self
+                .capture_stall_balloon
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let d = capture_stall_balloon_step(Instant::now(), st.1, st.0, stalled_now, quiet);
+            *st = (d.next_was_shown, d.next_stalled_since);
+            d.show
+        };
+        if show
+            && let Some(win) = self
+                .window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        {
+            self.balloon_click_home.store(true, Ordering::Release);
+            AgentLog::info("capture-stalled tray balloon shown");
+            let win2 = win.clone();
+            win.invoke(move || {
+                win2.notify(
+                    "Screen capture stopped",
+                    "Screen capture stopped: Windows gives BetterRecall no images. Open BetterRecall for details.",
                 );
             });
         }
@@ -572,6 +615,7 @@ impl AgentHost {
             models_downloading,
             ocr_choice_gate: Mutex::new(()),
             ocr_drop_balloon: Mutex::new((false, None)),
+            capture_stall_balloon: Mutex::new((false, None)),
             balloon_click_home: AtomicBool::new(false),
             ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
             update_downloading,
@@ -2595,7 +2639,11 @@ impl AgentHost {
                 self.session_locked.store(false, Ordering::Release);
                 self.pause.clear("lock");
                 if let Some(c) = self.capture() {
-                    c.retry_duplication_now();
+                    if code == WTS_SESSION_UNLOCK {
+                        c.retry_duplication_now();
+                    } else {
+                        c.request_rebuild("session connect");
+                    }
                 }
                 // Fix 5: Hello can differ per session (remote desktop has no camera or reader).
                 let keys = self.core.keys().clone();
@@ -2879,6 +2927,16 @@ impl AgentHost {
             }
             if !VcRuntime::present() {
                 return "Capturing (search off: install the Microsoft Visual C++ 2015-2022 Redistributable, x64)".to_string();
+            }
+            if Self::capture_state(
+                true,
+                false,
+                s.capture.enabled,
+                self.capture().is_some_and(|c| c.capture_stalled()),
+            )
+            .1
+            {
+                return "Not capturing: no images from the screen".to_string();
             }
             if s.ocr.enabled && self.keyframes().is_some_and(|k| k.ocr_failing()) {
                 return if ocr_failure_drops_keyframes(&s) {
@@ -5687,6 +5745,46 @@ pub fn ocr_drop_balloon_step(
             show: false,
             next_was_failing: was_failing,
             next_last_shown: last_shown,
+        }
+    }
+}
+
+/// 0.4.6 C4: decision returned by [`capture_stall_balloon_step`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureStallBalloonDecision {
+    pub show: bool,
+    pub next_was_shown: bool,
+    pub next_stalled_since: Option<Instant>,
+}
+
+/// 0.4.6 C4 (C-Q3): shows a tray balloon once per stall episode after 60 s of no images. Pure.
+pub fn capture_stall_balloon_step(
+    now: Instant,
+    stalled_since: Option<Instant>,
+    was_shown: bool,
+    currently_stalled: bool,
+    quiet: bool,
+) -> CaptureStallBalloonDecision {
+    if !currently_stalled {
+        return CaptureStallBalloonDecision {
+            show: false,
+            next_was_shown: false,
+            next_stalled_since: None,
+        };
+    }
+    let since = stalled_since.unwrap_or(now);
+    let due = now.saturating_duration_since(since) >= Duration::from_secs(60);
+    if due && !was_shown && !quiet {
+        CaptureStallBalloonDecision {
+            show: true,
+            next_was_shown: true,
+            next_stalled_since: Some(since),
+        }
+    } else {
+        CaptureStallBalloonDecision {
+            show: false,
+            next_was_shown: was_shown,
+            next_stalled_since: Some(since),
         }
     }
 }

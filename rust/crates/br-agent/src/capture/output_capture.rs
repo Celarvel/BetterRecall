@@ -278,6 +278,8 @@ struct SharedCapture {
     effective_luid: AtomicI64,
     /// 0.4.6 C1: adapter that drives the monitor (`QueryDisplayConfig`); 0 unknown.
     display_luid: AtomicI64,
+    /// 0.4.6 C4: output/adapter gone or geometry drift requests an async capture rebuild.
+    needs_rescan: AtomicBool,
 }
 
 /// 0.4.6 C1: why an output's capture is down.
@@ -453,6 +455,7 @@ impl OutputCapture {
                 backend: AtomicU8::new(0),
                 effective_luid: AtomicI64::new(info.adapter_luid),
                 display_luid: AtomicI64::new(0),
+                needs_rescan: AtomicBool::new(false),
                 info,
             }),
             thread: Mutex::new(None),
@@ -767,6 +770,33 @@ impl OutputCapture {
         }
     }
 
+    /// 0.4.6 C4: consecutive `OutputGone`/`AdapterGone` tries before requesting a rescan.
+    pub const RESCAN_AFTER_TRIES: i32 = 3;
+
+    /// 0.4.6 C4: true once `gone_streak` reaches [`Self::RESCAN_AFTER_TRIES`] on a gone error. Pure.
+    pub const fn rescan_due(reason: DownReason, gone_streak: i32) -> bool {
+        matches!(reason, DownReason::OutputGone | DownReason::AdapterGone)
+            && gone_streak >= Self::RESCAN_AFTER_TRIES
+    }
+
+    /// 0.4.6 C4: true when the live desktop size of a duplication differs from stored `OutputInfo`. Pure.
+    pub const fn geometry_drift(info: (i32, i32), desk: (i32, i32)) -> bool {
+        info.0 != desk.0 || info.1 != desk.1
+    }
+
+    pub fn needs_rescan(&self) -> bool {
+        self.shared.needs_rescan.load(Ordering::Acquire)
+    }
+
+    pub fn take_needs_rescan(&self) -> bool {
+        self.shared.needs_rescan.swap(false, Ordering::AcqRel)
+    }
+
+    /// Test helper (0.4.6 C4): flags this output as needing a capture rescan.
+    pub fn set_needs_rescan_for_test(&self, v: bool) {
+        self.shared.needs_rescan.store(v, Ordering::Release);
+    }
+
     /// 0.4.6 C1: why the output is down; [`DownReason::None`] while it is up.
     pub fn down_reason(&self) -> DownReason {
         if self.shared.down_since.load(Ordering::Acquire) == 0 {
@@ -915,6 +945,8 @@ struct CaptureWorker {
     down_tries_since_log: u64,
     /// 0.4.6 C1: the driving adapter was looked up for this output.
     display_checked: bool,
+    /// 0.4.6 C4: consecutive `OutputGone` / `AdapterGone` tries.
+    gone_streak: i32,
 }
 
 impl CaptureWorker {
@@ -957,6 +989,7 @@ impl CaptureWorker {
             down_error_reason: DownReason::None,
             down_tries_since_log: 0,
             display_checked: false,
+            gone_streak: 0,
         }
     }
 
@@ -981,6 +1014,14 @@ impl CaptureWorker {
         }
         self.shared.last_reason.store(f.reason as u8, Ordering::Release);
         self.shared.last_hr.store(f.hr, Ordering::Release);
+        if matches!(f.reason, DownReason::OutputGone | DownReason::AdapterGone) {
+            self.gone_streak += 1;
+            if OutputCapture::rescan_due(f.reason, self.gone_streak) {
+                self.shared.needs_rescan.store(true, Ordering::Release);
+            }
+        } else {
+            self.gone_streak = 0;
+        }
         self.shared.fail_count.fetch_add(1, Ordering::AcqRel);
         self.down_tries_since_log += 1;
         let i = self.shared.info.index;
@@ -1234,12 +1275,27 @@ impl CaptureWorker {
             let (desk_w, desk_h) = OutputRotation::desktop_size(tex_w, tex_h, rotation);
             self.setup_frames(&dev, tex_w, tex_h, desk_w, desk_h, rotation)
                 .map_err(|e| CaptureFailure::new(DownReason::Setup, e))?;
+            if OutputCapture::geometry_drift(
+                (self.shared.info.width, self.shared.info.height),
+                (desk_w, desk_h),
+            ) {
+                self.shared.needs_rescan.store(true, Ordering::Release);
+                AgentLog::info(&format!(
+                    "output {}: desktop size changed {}x{} -> {}x{}; rescan requested",
+                    self.shared.info.index,
+                    self.shared.info.width,
+                    self.shared.info.height,
+                    desk_w,
+                    desk_h
+                ));
+            }
             Ok(dup)
         })();
 
         match res {
             Ok(dup) => {
                 self.dup = Some(dup);
+                self.gone_streak = 0;
                 let was_down = self.shared.down_since.swap(0, Ordering::AcqRel);
                 self.shared.backend.store(1, Ordering::Release);
                 if was_down > 0 {

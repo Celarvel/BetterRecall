@@ -1791,3 +1791,84 @@ fn display_change_does_not_block_message_thread() {
     agent.shutdown();
     core.shutdown();
 }
+
+// ---------------- 0.4.6 C4: session connect rebuild and stall tray balloon ----------------
+
+#[test]
+fn session_connect_requests_capture_rebuild() {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+    use br_agent::native::WTS_CONSOLE_CONNECT;
+
+    let dir = TempDir::new("c4-sess");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+    let guard = GuardrailService::new(Settings::default, || false, Vec::new, dir.path());
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    let rebuilds = Arc::new(AtomicI32::new(0));
+    let rebuilds_cb = rebuilds.clone();
+    cs.set_rebuild_hook_for_test(Some(Arc::new(move || {
+        rebuilds_cb.fetch_add(1, Ordering::AcqRel);
+    })));
+    agent.set_capture_for_test(cs.clone());
+
+    agent.on_session_changed(WTS_CONSOLE_CONNECT);
+    assert!(common::until(
+        || rebuilds.load(Ordering::Acquire) == 1,
+        Duration::from_secs(5)
+    ));
+
+    cs.stop();
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
+fn capture_stall_balloon_once_per_episode() {
+    use br_agent::host::agent_host::capture_stall_balloon_step;
+
+    let t0 = Instant::now();
+    // Rising stall records start, no balloon before 60 s.
+    let s1 = capture_stall_balloon_step(t0, None, false, true, false);
+    assert!(!s1.show);
+    assert_eq!(Some(t0), s1.next_stalled_since);
+
+    let s2 = capture_stall_balloon_step(t0 + Duration::from_secs(59), s1.next_stalled_since, s1.next_was_shown, true, false);
+    assert!(!s2.show);
+
+    // At 60 s: shows once.
+    let s3 = capture_stall_balloon_step(t0 + Duration::from_secs(60), s2.next_stalled_since, s2.next_was_shown, true, false);
+    assert!(s3.show);
+    assert!(s3.next_was_shown);
+
+    // Still stalled: does not repeat in the same episode.
+    let s4 = capture_stall_balloon_step(t0 + Duration::from_secs(120), s3.next_stalled_since, s3.next_was_shown, true, false);
+    assert!(!s4.show);
+
+    // Recovery resets the episode; a new stall can show again after 60 s.
+    let s5 = capture_stall_balloon_step(t0 + Duration::from_secs(130), s4.next_stalled_since, s4.next_was_shown, false, false);
+    assert!(!s5.show);
+    assert!(!s5.next_was_shown);
+    assert_eq!(None, s5.next_stalled_since);
+}
