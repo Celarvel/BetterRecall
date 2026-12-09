@@ -71,6 +71,10 @@ pub trait VectorIndex: Send + Sync {
     fn site_id(&self, _site: &str) -> i32 {
         -2
     }
+    /// 0.4.6 N5: approximate heap bytes held by this index.
+    fn memory_bytes(&self) -> usize {
+        0
+    }
 }
 
 struct Segment {
@@ -235,6 +239,27 @@ impl BinaryVectorIndex {
         Self {
             lock: RwLock::new(IndexState::default()),
         }
+    }
+
+    /// 0.4.6 N5: approximate heap bytes owned by index segments, intern tables, and maps.
+    pub fn memory_bytes(&self) -> usize {
+        let st = self.lock.read().expect("vector index read lock");
+        let segs: usize = st
+            .segments
+            .values()
+            .map(|s| {
+                s.bits.capacity() * std::mem::size_of::<u64>()
+                    + s.ts.capacity() * std::mem::size_of::<i64>()
+                    + s.rid.capacity() * std::mem::size_of::<i64>()
+                    + s.kind.capacity()
+                    + s.app.capacity() * std::mem::size_of::<i32>()
+                    + s.site.capacity() * std::mem::size_of::<i32>()
+                    + s.alive.capacity() * std::mem::size_of::<bool>()
+            })
+            .sum();
+        let names: usize = st.apps.iter().chain(st.sites.iter()).map(String::capacity).sum();
+        let map_bytes = st.where_map.capacity() * std::mem::size_of::<(i64, usize, usize)>();
+        segs + names + map_bytes
     }
 
     /// Tests: app and site names currently held.
@@ -411,6 +436,10 @@ impl VectorIndex for BinaryVectorIndex {
         st.next_site = 0;
     }
 
+    fn memory_bytes(&self) -> usize {
+        Self::memory_bytes(self)
+    }
+
     fn scan(&self, query: &[f32], filter: VectorFilter, top_n: usize) -> Vec<VectorCandidate> {
         if top_n == 0 || query.is_empty() || filter.app_id == -2 || filter.site_id == -2 {
             return Vec::new();
@@ -520,4 +549,21 @@ fn hamming(a: &[u64], b: &[u64], words: usize) -> i32 {
         j += 1;
     }
     d as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_bytes_grows_with_rows() {
+        let idx = BinaryVectorIndex::new();
+        let empty = idx.memory_bytes();
+        let v = vec![1.0f32; 768];
+        for i in 1..=2000 {
+            idx.upsert(i, &v, i * 1000, 0, "app.exe", "example.com");
+        }
+        let after = idx.memory_bytes();
+        assert!(after > empty, "expected {after} > {empty}");
+    }
 }

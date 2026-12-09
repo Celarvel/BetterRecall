@@ -129,6 +129,8 @@ impl EmbeddingScheduler {
     /// 0.4.6 P0: jobs taken from the store per call. Small, so a new capture does not wait
     /// behind a long in-memory batch of backlog jobs.
     pub const TAKE_BATCH: usize = 8;
+    /// 0.4.6 N5: explicit upper bound on pending jobs held in RAM by the scheduler queue.
+    pub const MAX_QUEUED: usize = 32;
     /// 0.4.6 P2: wait before the next step while a keyframe waits for the worker.
     pub const KEYFRAME_FIRST_RETRY: Duration = Duration::from_millis(300);
 
@@ -239,6 +241,20 @@ impl EmbeddingScheduler {
             .unwrap_or_else(|e| e.into_inner())
             .queue
             .len()
+    }
+
+    /// 0.4.6 N5: bytes held by queued jobs (decoded/compressed keyframe images + text).
+    pub fn queued_bytes(&self) -> usize {
+        self.inner
+            .qstate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .iter()
+            .map(|j| {
+                j.image.as_ref().map_or(0, Vec::len) + j.text.as_ref().map_or(0, String::len)
+            })
+            .sum()
     }
 
     pub fn attempts(&self, id: &str) -> i32 {
@@ -601,7 +617,7 @@ impl EmbeddingScheduler {
                 .fresh,
         );
         if !have_work {
-            let jobs = match store.take_pending_embeddings(Self::TAKE_BATCH) {
+            let jobs = match store.take_pending_embeddings(Self::TAKE_BATCH.min(Self::MAX_QUEUED)) {
                 Ok(j) => j,
                 Err(e) => {
                     AgentLog::warn_err("TakePendingEmbeddings", &e);
@@ -617,9 +633,13 @@ impl EmbeddingScheduler {
         } else if fresh_signal && !self.queue_has_fresh() {
             // A new capture arrived while backlog jobs are queued: take it now and put it in
             // front. The store skips leased rows, so nothing queued is handed out twice.
-            match store.take_pending_embeddings(Self::TAKE_BATCH) {
-                Ok(jobs) => self.enqueue_fresh_first(jobs),
-                Err(e) => AgentLog::warn_err("TakePendingEmbeddings", &e),
+            let room = Self::MAX_QUEUED.saturating_sub(self.queued());
+            let take = Self::TAKE_BATCH.min(room);
+            if take > 0 {
+                match store.take_pending_embeddings(take) {
+                    Ok(jobs) => self.enqueue_fresh_first(jobs),
+                    Err(e) => AgentLog::warn_err("TakePendingEmbeddings", &e),
+                }
             }
         }
 
@@ -865,6 +885,7 @@ impl EmbeddingScheduler {
             q.in_flight = None;
         }
         q.queue.push_front(job);
+        debug_assert!(q.queue.len() <= Self::MAX_QUEUED + 1);
         true
     }
 

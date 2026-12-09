@@ -1760,3 +1760,75 @@ fn scheduler_holds_stale_jobs_while_keyframe_waits() {
     sched.stop();
     sup.dispose();
 }
+
+#[test]
+fn queue_never_exceeds_max_queued() {
+    let store = FakeStore::new();
+    for i in 0..500 {
+        let mut cap = new_screen_capture(vec![1, 2, (i & 0xFF) as u8]);
+        cap.text = Some(format!("capture {i}"));
+        store.add_screen(cap);
+    }
+    let calls = AtomicUsize::new(0);
+    let launcher = FakeWorker::new();
+    launcher.set_handler(move |req, _| {
+        if req.op == "embed_image" {
+            let n = calls.fetch_add(1, Ordering::AcqRel);
+            if n % 2 == 0 {
+                return Some((resp_err(req.id, "Device failed: transient"), Vec::new()));
+            }
+        }
+        None
+    });
+    let sup = WorkerSupervisor::new(launcher, PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(Settings::default),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+    for _ in 0..20 {
+        sched.signal_fresh();
+        sched.step(&CancelToken::none());
+        assert!(
+            sched.queued() <= EmbeddingScheduler::MAX_QUEUED + 1,
+            "queued {} exceeded cap",
+            sched.queued()
+        );
+    }
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn queued_bytes_counts_images_and_text() {
+    let store = FakeStore::new();
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher, PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(Settings::default),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+    assert_eq!(0, sched.queued_bytes());
+    sched.enqueue_for_test([br_contracts::PendingJob {
+        id: "j1".to_string(),
+        kind: br_contracts::CaptureKind::Screen,
+        text: Some("hello".to_string()),
+        image: Some(vec![0u8; 100]),
+        image_mime: Some("image/webp".to_string()),
+        fresh: true,
+    }]);
+    assert_eq!(105, sched.queued_bytes());
+    sched.clear();
+    assert_eq!(0, sched.queued_bytes());
+    sched.stop();
+    sup.dispose();
+}

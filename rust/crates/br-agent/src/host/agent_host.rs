@@ -1257,6 +1257,7 @@ impl AgentHost {
             return;
         }
         let cur = br_contracts::usage::sample_process(std::process::id());
+        let private_mb = cur.private_mb;
         let mut prev = self.usage_prev.lock().unwrap_or_else(|e| e.into_inner());
         AgentLog::debug(&br_contracts::usage::format_process_usage(
             "agent",
@@ -1264,6 +1265,24 @@ impl AgentHost {
             prev.as_ref(),
         ));
         *prev = Some(cur);
+        drop(prev);
+
+        // 0.4.6 N5: per-part memory breakdown at Debug level (60 s) so any agent private rise
+        // can be attributed directly.
+        let thumbs_bytes = self.thumbs.cache().bytes();
+        let thumbs_cap_mb = self.core.settings().current().keyframes.thumb_cache_mb;
+        let (index_rows, index_bytes) = self
+            .store()
+            .map_or((0, 0), |s| (s.index().count(), s.index().memory_bytes()));
+        let (sched_q, sched_bytes) = self
+            .scheduler()
+            .map_or((0, 0), |sc| (sc.queued(), sc.queued_bytes()));
+        let cap_ref = self.capture.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let ring_committed = cap_ref.as_ref().map_or(0, |c| c.replay_ring_bytes());
+        let audio_ring = cap_ref.as_ref().map_or(0, |c| c.audio_ring_bytes());
+        AgentLog::debug(&format!(
+            "agent mem parts: thumbs={thumbs_bytes} (cap {thumbs_cap_mb}) index_rows={index_rows} index_bytes={index_bytes} sched_queue={sched_q}/{sched_bytes} ring_committed={ring_committed} audio_ring={audio_ring} heap_private={private_mb}"
+        ));
     }
 
     /// Worker pid for memory sampling, only while the worker runs (`pid()` keeps the last one).
