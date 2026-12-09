@@ -476,7 +476,7 @@ impl Render for AboutView {
             .is_some_and(|e| countdown.is_disabled(e))
             || self.dev_dialog_busy;
 
-        if self.dev_dialog_opened_at.is_some()
+        if dev_dialog_owns_keys(self.dev_dialog_opened_at.is_some(), self.presence_dialog.is_some())
             && !self.dialog_buttons.0.is_focused(window)
             && !self.dialog_buttons.1.is_focused(window)
         {
@@ -529,7 +529,17 @@ impl Render for AboutView {
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
-                if this.dev_dialog_opened_at.is_some() {
+                if this.presence_dialog.is_some() {
+                    if ev.keystroke.key == "escape" {
+                        this.presence_input.update(cx, |i, cx| {
+                            i.set_value(String::new(), window, cx);
+                        });
+                        this.presence_dialog = None;
+                        this.dev_dialog_error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                } else if this.dev_dialog_opened_at.is_some() {
                     let cancel_focused = this.dialog_buttons.1.is_focused(window);
                     if dev_mode_dialog_key_action(
                         &ev.keystroke.key,
@@ -557,6 +567,9 @@ impl Render for AboutView {
                     let Some(opened) = this.dev_dialog_opened_at else {
                         return false;
                     };
+                    if !dev_dialog_owns_keys(true, this.presence_dialog.is_some()) {
+                        return false;
+                    }
                     let (primary, close) = this.dialog_buttons.clone();
                     let disabled =
                         DevModeCountdown::new().is_disabled(opened.elapsed()) || this.dev_dialog_busy;
@@ -913,8 +926,19 @@ impl Render for AboutView {
     }
 }
 
+fn dev_dialog_owns_keys(dev_dialog_open: bool, presence_dialog_open: bool) -> bool {
+    dev_dialog_open && !presence_dialog_open
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn presence_dialog_takes_keys_and_focus_from_the_dev_dialog() {
+        assert!(super::dev_dialog_owns_keys(true, false));
+        assert!(!super::dev_dialog_owns_keys(true, true));
+        assert!(!super::dev_dialog_owns_keys(false, false));
+    }
+
     use super::*;
 
     #[test]
