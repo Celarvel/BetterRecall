@@ -690,6 +690,24 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         })
     }
 
+    pub fn settings_effective(
+        &self,
+        ct: &CancelToken,
+    ) -> Result<ui::EffectiveSettingsReply, AgentError> {
+        self.client.send("settings effective", ct).into_typed(|d| {
+            serde_json::from_value(d.clone()).map_err(|_| ())
+        })
+    }
+
+    pub fn performance_estimate(
+        &self,
+        ct: &CancelToken,
+    ) -> Result<ui::PerformanceEstimateReply, AgentError> {
+        self.client
+            .send("performance estimate", ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     pub fn replay_save(&self, ct: &CancelToken) -> Result<ui::ReplayClip, AgentError> {
         self.client.send("replay save", ct).into_typed(|d| {
             let clip: c::ReplayClip = serde_json::from_value(d.clone()).map_err(|_| ())?;

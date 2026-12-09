@@ -368,6 +368,10 @@ impl DataPaths {
         home.join("cache").join("bench.json")
     }
 
+    pub fn hwcheck_cache(home: &Path) -> PathBuf {
+        home.join("cache").join("hwcheck.json")
+    }
+
     pub fn updates_dir(home: &Path) -> PathBuf {
         home.join("cache").join("updates")
     }

@@ -571,7 +571,7 @@ impl CommandProcessor {
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 29] = [
+    const UI_ONLY_VERBS: [&'static str; 30] = [
         "unlock",
         "confirm-presence",
         "hello-owner",
@@ -579,6 +579,7 @@ impl CommandProcessor {
         "presence",
         "consent",
         "settings",
+        "performance",
         "timeline",
         "keyframe",
         "panic",
@@ -1508,6 +1509,7 @@ impl CommandProcessor {
             }
             "bench" => self.bench(s, &args, ct),
             "settings" => self.settings_verb(s, rest),
+            "performance" => self.performance_verb(&args),
             "timeline" => self.timeline(s, &args),
             "pauses" => self.pauses(s, &args),
             "keyframe" => self.keyframe(s, &args),
@@ -3964,6 +3966,67 @@ impl CommandProcessor {
     /// is never blocked.
     fn turns_audio_on(current: &br_contracts::Settings, merged: &br_contracts::Settings) -> bool {
         (merged.audio.system && !current.audio.system) || (merged.audio.mic && !current.audio.mic)
+    }
+
+    fn performance_verb(&self, args: &[String]) -> Reply {
+        if args.first().map(String::as_str) != Some("estimate") || args.len() != 1 {
+            return Reply::err("Usage: performance estimate");
+        }
+        let since_ms = (Utc::now() - ChronoDuration::hours(24)).timestamp_millis();
+        let recent = (self.d.store)().recent_bytes(since_ms).unwrap_or_default();
+        let stored = self.d.settings.current();
+        let eff = self.d.settings.effective_of(&stored);
+        let mut per_mode = serde_json::Map::new();
+        for mode in br_contracts::performance::PerfMode::ALL {
+            if let Some(bytes) = br_contracts::performance::estimate_per_day(&recent, &eff, mode) {
+                per_mode.insert(
+                    mode.as_str().to_string(),
+                    Value::Number(serde_json::Number::from(bytes)),
+                );
+            }
+        }
+        let hwcheck_weak = self
+            .d
+            .home
+            .as_ref()
+            .map(|h| DataPaths::hwcheck_cache(h))
+            .and_then(|p| fs::read(p).ok())
+            .and_then(|b| {
+                serde_json::from_slice::<br_contracts::performance::HwCheckVerdict>(&b).ok()
+            })
+            .is_some_and(|v| v.weak);
+        let bench_duty = self.load_report().and_then(|rep| {
+            let inf = rep.inference.as_ref()?;
+            let dev = inf
+                .devices
+                .iter()
+                .filter(|d| {
+                    d.ok && d.image_ms > 0.0
+                        && d.device == inf.chosen
+                        && (inf.chosen_adapter.is_none() || d.adapter == inf.chosen_adapter)
+                })
+                .find(|d| d.model.as_deref() == Some("embeddinggemma-2"))
+                .or_else(|| {
+                    inf.devices.iter().find(|d| {
+                        d.ok && d.image_ms > 0.0
+                            && d.device == inf.chosen
+                            && (inf.chosen_adapter.is_none() || d.adapter == inf.chosen_adapter)
+                    })
+                })?;
+            let kps = Recommender::expected_keyframes_per_second(
+                Recommender::captured_monitors(&rep.hardware, &eff),
+                eff.capture.interval_ms,
+            );
+            Some(Recommender::duty(dev.image_ms, kps))
+        });
+        let payload = serde_json::json!({
+            "perMode": per_mode,
+            "hours": recent.hours_covered,
+            "captures": recent.captures,
+            "hwcheckWeak": hwcheck_weak,
+            "benchDuty": bench_duty,
+        });
+        Reply::ok(CoreJson::to_string(&payload).unwrap())
     }
 
     fn settings_verb(&self, session: &ClientSession, rest: &str) -> Reply {

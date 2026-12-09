@@ -1013,16 +1013,25 @@ impl AgentHost {
             window.set_menu_state(Arc::new(move || {
                 if let Some(h) = me.upgrade() {
                     let (reason, _) = h.pause.current();
+                    let stored = h.core.settings().current();
+                    let ctx = h.core.settings().perf_context();
+                    let active = br_contracts::performance::active_mode(&stored.performance, &ctx);
                     MenuStateSnapshot {
                         status: h.status_line(),
                         paused: matches!(reason.as_deref(), Some("user" | "ipc")),
                         replay_on: h.capture().is_some_and(|c| c.replay_active()),
+                        perf_mode: active.as_str().to_string(),
+                        on_battery: ctx.on_battery,
+                        has_battery: ctx.has_battery,
                     }
                 } else {
                     MenuStateSnapshot {
                         status: "BetterRecall".to_string(),
                         paused: false,
                         replay_on: false,
+                        perf_mode: "normal".to_string(),
+                        on_battery: false,
+                        has_battery: false,
                     }
                 }
             }));
@@ -2714,6 +2723,24 @@ impl AgentHost {
             }
             TrayCommand::Quit => self.request_quit_with_source("tray"),
             TrayCommand::Status => {}
+            other => {
+                if let Some(mode) = other.perf_mode() {
+                    let ctx = self.core.settings().perf_context();
+                    let field = if ctx.has_battery && ctx.on_battery {
+                        "batteryMode"
+                    } else {
+                        "mode"
+                    };
+                    let patch = serde_json::json!({
+                        "performance": {
+                            field: mode.as_str(),
+                        }
+                    });
+                    if let Some(err) = self.core.settings().try_update(&patch) {
+                        AgentLog::warn(&format!("tray performance mode update failed: {err}"));
+                    }
+                }
+            }
         }
     }
 

@@ -57,7 +57,15 @@ pub struct BenchView {
     /// 0.4.5-beta.part3.hf1: the last report is older than [`RECS_MAX_AGE`], so its
     /// recommendations are dropped (the PC or the settings may have changed since).
     recs_stale: bool,
+    active_mode: String,
+    custom_keys: Vec<String>,
     focus_handle: FocusHandle,
+}
+
+pub(crate) fn rec_locked_by_mode(key: &str, active_mode: &str, custom: &[String]) -> bool {
+    active_mode != "normal"
+        && br_contracts::performance::MODE_KEYS.contains(&key)
+        && !custom.iter().any(|c| c == key)
 }
 
 /// 0.4.5-beta.part3.hf1: recommendations of a benchmark older than this are not offered.
@@ -87,6 +95,8 @@ impl BenchView {
             run_started: None,
             run_gen: 0,
             recs_stale: false,
+            active_mode: "normal".to_string(),
+            custom_keys: Vec::new(),
             focus_handle,
         };
         view.reload(cx);
@@ -104,9 +114,21 @@ impl BenchView {
         }
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
-            let res = cx.background_spawn(async move { agent.bench_last() }).await;
+            let res = cx
+                .background_spawn(async move {
+                    let rep = agent.bench_last();
+                    let eff = agent.settings_effective().ok();
+                    let s = agent.settings();
+                    (rep, eff, s.performance.custom)
+                })
+                .await;
             let _ = weak.update(cx, |this, cx| {
-                match res {
+                this.active_mode = res
+                    .1
+                    .as_ref()
+                    .map_or_else(|| "normal".to_string(), |e| e.active_mode.clone());
+                this.custom_keys = res.2;
+                match res.0 {
                     Ok(Some(rep)) => this.set_report(rep, false),
                     Ok(None) => {
                         this.report = None;
@@ -244,16 +266,21 @@ impl BenchView {
 
     fn set_report(&mut self, rep: BenchReport, clear_bar: bool) {
         self.recs_stale = recs_too_old(rep.ts, chrono::Utc::now());
+        let mode = self.active_mode.clone();
+        let custom = self.custom_keys.clone();
         self.recs = if self.recs_stale {
             Vec::new()
         } else {
             rep.recommendations
                 .iter()
                 .cloned()
-                .map(|rec| RecRow {
-                    rec,
-                    selected: true,
-                    error: None,
+                .map(|rec| {
+                    let locked = rec_locked_by_mode(&rec.key, &mode, &custom);
+                    RecRow {
+                        rec,
+                        selected: !locked,
+                        error: None,
+                    }
                 })
                 .collect()
         };
@@ -273,7 +300,9 @@ impl BenchView {
         let patch: Vec<(String, String)> = self
             .recs
             .iter()
-            .filter(|r| r.selected)
+            .filter(|r| {
+                r.selected && !rec_locked_by_mode(&r.rec.key, &self.active_mode, &self.custom_keys)
+            })
             .map(|r| (r.rec.key.clone(), r.rec.value.clone()))
             .collect();
         if patch.is_empty() {
@@ -311,7 +340,8 @@ impl BenchView {
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 match res {
-                    Ok(_saved) => {
+                    Ok(saved) => {
+                        this.custom_keys = saved.performance.custom;
                         this.recs.retain(|r| !applied_keys.contains(&r.rec.key));
                         this.result_bar = Some((
                             InfoBarSeverity::Success,
@@ -346,7 +376,9 @@ impl BenchView {
             .recs
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.selected)
+            .filter(|(_, r)| {
+                r.selected && !rec_locked_by_mode(&r.rec.key, &self.active_mode, &self.custom_keys)
+            })
             .map(|(i, _)| i)
             .collect();
         if selected_indices.is_empty() {
@@ -667,6 +699,10 @@ impl Render for BenchView {
                     let cur = display_rec_value(&row.rec.key, &row.rec.current);
                     let prop = display_rec_value(&row.rec.key, &row.rec.value);
                     let reason = format_reason(&row.rec.reason, &row.rec.args);
+                    let locked = rec_locked_by_mode(&row.rec.key, &self.active_mode, &self.custom_keys);
+                    let mode_label = crate::views::settings_schema::perf_mode_label(
+                        br_contracts::performance::PerfMode::parse(&self.active_mode),
+                    );
                     let weak = cx.entity().downgrade();
 
                     h_flex()
@@ -678,16 +714,22 @@ impl Render for BenchView {
                         .border_color(t.card_stroke_default)
                         .child(
                             div().w(px(40.0)).flex_shrink_0().child(
-                                FluentCheckBox::new(("bench-rec-chk", i), row.selected).on_toggle(
-                                    move |next, _, cx| {
+                                FluentCheckBox::new(("bench-rec-chk", i), row.selected && !locked)
+                                    .disabled(locked)
+                                    .on_toggle(move |next, _, cx| {
                                         let _ = weak.update(cx, |this, cx| {
-                                            if let Some(r) = this.recs.get_mut(i) {
+                                            if let Some(r) = this.recs.get_mut(i)
+                                                && !rec_locked_by_mode(
+                                                    &r.rec.key,
+                                                    &this.active_mode,
+                                                    &this.custom_keys,
+                                                )
+                                            {
                                                 r.selected = next;
                                                 cx.notify();
                                             }
                                         });
-                                    },
-                                ),
+                                    }),
                             ),
                         )
                         .child(
@@ -703,6 +745,12 @@ impl Render for BenchView {
                                         .gap(px(2.0))
                                         .child(body_strong(setting_label).text_color(t.text_primary))
                                         .child(caption(reason).text_color(t.text_secondary))
+                                        .when(locked, |c| {
+                                            c.child(
+                                                caption(trf("Set by {0}", &[&mode_label]))
+                                                    .text_color(t.text_secondary),
+                                            )
+                                        })
                                         .when_some(row.error.clone(), |c, err| {
                                             c.child(caption(err).text_color(t.system_critical))
                                         }),
@@ -1090,6 +1138,17 @@ impl Render for BenchView {
                 page_column()
                     .gap(px(12.0))
                     .child(
+                        body(trf(
+                            "Performance mode: {0}",
+                            &[&crate::views::settings_schema::perf_mode_label(
+                                br_contracts::performance::PerfMode::parse(&self.active_mode),
+                            )],
+                        ))
+                        .w_full()
+                        .min_w_0()
+                        .text_color(t.text_primary),
+                    )
+                    .child(
                         body(tr("Measures this PC's graphics adapters, AI devices and capture, then proposes settings. Nothing changes until you apply."))
                             .w_full()
                             .min_w_0()
@@ -1170,5 +1229,17 @@ mod hotfix1_tests {
         assert!(!recs_too_old(now - Duration::hours(1), now));
         assert!(recs_too_old(now - Duration::minutes(61), now));
         assert!(recs_too_old(now - Duration::days(1), now));
+    }
+
+    #[test]
+    fn mode_keys_not_selectable_outside_custom() {
+        assert!(!super::rec_locked_by_mode("capture.intervalMs", "normal", &[]));
+        assert!(super::rec_locked_by_mode("capture.intervalMs", "high", &[]));
+        assert!(!super::rec_locked_by_mode(
+            "capture.intervalMs",
+            "high",
+            &["capture.intervalMs".to_string()],
+        ));
+        assert!(!super::rec_locked_by_mode("inference.device", "fullSteam", &[]));
     }
 }

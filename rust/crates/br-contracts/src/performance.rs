@@ -48,6 +48,66 @@ pub enum PerfMode {
     FullSteam,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HwCheckVerdict {
+    pub weak: bool,
+    pub share: f64,
+    pub device: String,
+    pub model: String,
+    pub image_ms: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentUse {
+    pub captures: i64,
+    pub keyframe_bytes: i64,
+    pub hours_covered: f64,
+}
+
+pub const QUALITY_FACTOR: &[(i32, f64)] = &[
+    (10, 0.15),
+    (50, 0.45),
+    (65, 0.70),
+    (75, 1.00),
+    (80, 1.25),
+    (85, 1.65),
+    (90, 2.30),
+    (100, 3.50),
+];
+
+pub fn quality_factor(quality: i32) -> f64 {
+    let q = quality.clamp(10, 100);
+    for w in QUALITY_FACTOR.windows(2) {
+        let (q0, f0) = w[0];
+        let (q1, f1) = w[1];
+        if q <= q1 {
+            let t = f64::from(q - q0) / f64::from((q1 - q0).max(1));
+            return f0 + t * (f1 - f0);
+        }
+    }
+    QUALITY_FACTOR.last().map_or(1.0, |p| p.1)
+}
+
+pub fn estimate_per_day(recent: &RecentUse, current: &Settings, target: PerfMode) -> Option<u64> {
+    if recent.hours_covered < 1.0 || recent.captures <= 0 || recent.keyframe_bytes < 0 {
+        return None;
+    }
+    let (tv, _) = table(target);
+    let w_c = f64::from(current.capture.max_width.max(1));
+    let w_t = f64::from(tv.capture_max_width.max(1));
+    let size_ratio = (w_t / w_c).powi(2) * (quality_factor(tv.keyframes_quality) / quality_factor(current.keyframes.quality).max(0.01));
+    let int_c = f64::from(current.capture.interval_ms.max(1));
+    let int_t = f64::from(tv.capture_interval_ms.max(1));
+    let timer_share = if current.capture.event_triggers { 0.65 } else { 1.0 };
+    let interval_ratio = (1.0 - timer_share) + timer_share * (int_c / int_t);
+    let bytes_per_capture = recent.keyframe_bytes as f64 / recent.captures as f64;
+    let captures_per_day = recent.captures as f64 * (24.0 / recent.hours_covered);
+    let est = bytes_per_capture * size_ratio * captures_per_day * interval_ratio;
+    Some(est.max(0.0).round() as u64)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Notice {
     None,
@@ -1145,5 +1205,47 @@ mod tests {
         apply(&mut s, &ctx);
         assert_eq!(PerfMode::Low, active_mode(&s.performance, &ctx));
         assert_eq!(4_000, s.capture.interval_ms);
+    }
+
+    #[test]
+    fn estimate_needs_one_hour() {
+        let cur = Settings::default();
+        let short = RecentUse {
+            captures: 100,
+            keyframe_bytes: 10_000_000,
+            hours_covered: 0.9,
+        };
+        assert_eq!(None, estimate_per_day(&short, &cur, PerfMode::High));
+        let empty = RecentUse {
+            captures: 0,
+            keyframe_bytes: 0,
+            hours_covered: 12.0,
+        };
+        assert_eq!(None, estimate_per_day(&empty, &cur, PerfMode::High));
+        let ok = RecentUse {
+            captures: 100,
+            keyframe_bytes: 10_000_000,
+            hours_covered: 1.0,
+        };
+        assert!(estimate_per_day(&ok, &cur, PerfMode::Normal).is_some());
+    }
+
+    #[test]
+    fn estimate_per_day_scales_with_interval_and_width() {
+        let mut cur = Settings::default();
+        cur.capture.event_triggers = false;
+        let recent = RecentUse {
+            captures: 1_000,
+            keyframe_bytes: 100_000_000,
+            hours_covered: 12.0,
+        };
+        let norm = estimate_per_day(&recent, &cur, PerfMode::Normal).unwrap();
+        assert_eq!(200_000_000, norm);
+        let low = estimate_per_day(&recent, &cur, PerfMode::Low).unwrap();
+        let high = estimate_per_day(&recent, &cur, PerfMode::High).unwrap();
+        let highest = estimate_per_day(&recent, &cur, PerfMode::Highest).unwrap();
+        assert!(low < norm, "low={low} < norm={norm}");
+        assert!(high > norm, "high={high} > norm={norm}");
+        assert!(highest > high, "highest={highest} > high={high}");
     }
 }

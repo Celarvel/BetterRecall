@@ -717,3 +717,38 @@ fn replace_file_and_move_replace_preserve_io_error_kind_s3_18() {
         "move_replace must preserve Win32 ErrorKind (got {err_move:?})"
     );
 }
+
+#[test]
+fn recent_bytes_sums_last_24h_across_months() {
+    let t = TempStore::new();
+    let t1 = DateTime::parse_from_rfc3339("2026-01-31T22:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let t2 = DateTime::parse_from_rfc3339("2026-01-31T23:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let t3 = DateTime::parse_from_rfc3339("2026-02-01T00:30:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let t4 = DateTime::parse_from_rfc3339("2026-02-01T02:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let old = DateTime::parse_from_rfc3339("2026-01-30T20:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let b1 = vec![1u8; 10_000];
+    let b2 = vec![2u8; 15_000];
+    let b3 = vec![3u8; 20_000];
+    let b4 = vec![4u8; 25_000];
+    let b_old = vec![5u8; 99_000];
+    add_scored(t.store(), old, Some(1.0), false, Some(b_old));
+    add_scored(t.store(), t1, Some(1.0), false, Some(b1));
+    add_scored(t.store(), t2, Some(1.0), false, Some(b2));
+    add_scored(t.store(), t3, Some(1.0), false, Some(b3));
+    add_scored(t.store(), t4, Some(1.0), false, Some(b4));
+    let recent = t.store().recent_bytes(t1.timestamp_millis()).expect("recent");
+    assert_eq!(4, recent.captures);
+    let vec_bytes = 4 * (768 * 4 + 768 / 8);
+    assert_eq!(70_000 + vec_bytes, recent.keyframe_bytes);
+    assert!((recent.hours_covered - 4.0).abs() < 0.01, "{}", recent.hours_covered);
+}

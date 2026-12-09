@@ -51,6 +51,7 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "ocr", label: "Text recognition", glyph: FONT_SIZE },
     SettingsNavGroup { id: "index", label: "Search and index", glyph: SEARCH },
     // Inference & Performance
+    SettingsNavGroup { id: "performance", label: "Performance mode", glyph: SPEED_HIGH },
     SettingsNavGroup { id: "inference", label: "Processor and graphics", glyph: LIGHTNING },
     SettingsNavGroup { id: "governance", label: "Power and load", glyph: STOPWATCH },
     SettingsNavGroup { id: "models", label: "Models", glyph: DOWNLOAD },
@@ -96,7 +97,7 @@ pub const SETTINGS_CATEGORIES: &[SettingsCategory] = &[
         id: "inferencePerformance",
         label: "Inference & Performance",
         glyph: SPEED_HIGH,
-        subs: &["inference", "governance", "models", "ai"],
+        subs: &["performance", "inference", "governance", "models", "ai"],
     },
     SettingsCategory {
         id: "diagnosticFeedback",
@@ -181,6 +182,10 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
     },
     SubCategory {
         related: &[("bench", "Benchmark"), ("governance", "Power and load")],
+        ..sub("performance", "Speed, power, and resource budget", SubTarget::View)
+    },
+    SubCategory {
+        related: &[("bench", "Benchmark"), ("governance", "Power and load")],
         ..sub("inference", "AI device, graphics adapter, processor threads", SubTarget::Schema)
     },
     sub("governance", "Battery, background priority, giving the GPU to other programs", SubTarget::Schema),
@@ -225,8 +230,21 @@ pub fn category_label(id: &str) -> &'static str {
     tr(category(id).map(|c| c.label).unwrap_or("Settings"))
 }
 
+pub fn perf_mode_label(mode: br_contracts::performance::PerfMode) -> &'static str {
+    use br_contracts::performance::PerfMode;
+    match mode {
+        PerfMode::Throttled => tr("Throttled"),
+        PerfMode::Low => tr("Low"),
+        PerfMode::Normal => tr("Normal"),
+        PerfMode::High => tr("High"),
+        PerfMode::Highest => tr("Highest"),
+        PerfMode::FullSteam => tr("Full Steam Ahead"),
+    }
+}
+
 /// Keys shown by a view or page, not by descriptor rows. Prefix entries end in '.'.
 pub const PAGE_KEYS: &[(&str, &str)] = &[
+    ("performance.", "performance"),
     ("hotkeys.", "shortcuts"),
     ("update.auto", "about"),
     ("developer.mode", "about"),
@@ -1997,6 +2015,8 @@ pub fn get_string(s: &Settings, key: &str) -> String {
         "inference.edition" => s.inference.edition.clone(),
         "inference.laptopMode" => s.inference.laptop_mode.clone(),
         "governance.gpuYield" => s.governance.gpu_yield.clone(),
+        "performance.mode" => s.performance.mode.clone(),
+        "performance.batteryMode" => s.performance.battery_mode.clone(),
         "security.keyProtection" => s.security.key_protection.clone(),
         "security.unlockMethod" => s.security.unlock_method.clone(),
         "ipc.pipeName" => s.ipc.pipe_name.clone(),
@@ -2035,6 +2055,8 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "inference.edition" => s.inference.edition = v,
         "inference.laptopMode" => s.inference.laptop_mode = v,
         "governance.gpuYield" => s.governance.gpu_yield = v,
+        "performance.mode" => s.performance.mode = v,
+        "performance.batteryMode" => s.performance.battery_mode = v,
         "security.keyProtection" => s.security.key_protection = v,
         "security.unlockMethod" => s.security.unlock_method = v,
         "ipc.pipeName" => s.ipc.pipe_name = v,
@@ -2538,6 +2560,10 @@ impl SettingsEditor {
             }
         }
         out
+    }
+
+    pub fn is_key_changed(&self, key: &str) -> bool {
+        self.changed_keys().contains(&key)
     }
 
     pub fn validate_all_changed(&mut self) -> bool {
@@ -3178,5 +3204,24 @@ mod tests {
                 .iter()
                 .all(|d| d.key != "inference.fake" && !d.label.contains("Fake inference"))
         );
+    }
+
+    #[test]
+    fn performance_group_first_in_section() {
+        let cat = category("inferencePerformance").expect("inferencePerformance category");
+        assert_eq!(Some(&"performance"), cat.subs.first());
+        let first_nav = SETTINGS_NAV_GROUPS
+            .iter()
+            .position(|g| g.id == "performance")
+            .unwrap();
+        let inf_nav = SETTINGS_NAV_GROUPS
+            .iter()
+            .position(|g| g.id == "inference")
+            .unwrap();
+        assert!(first_nav < inf_nav);
+        assert_eq!(SubTarget::View, sub_category("performance").unwrap().target);
+        assert_eq!(Some("performance"), sub_of_key("performance.mode"));
+        assert_eq!(Some("performance"), sub_of_key("performance.batteryMode"));
+        assert_eq!(Some("performance"), sub_of_key("performance.custom"));
     }
 }

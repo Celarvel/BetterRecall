@@ -928,6 +928,16 @@ impl AgentApi for PipeAgent {
         self.send_single_setting(key, Value::Number(value.into()))
     }
 
+    fn settings_effective(&self) -> Result<ui::EffectiveSettingsReply, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).settings_effective(&ct)
+    }
+
+    fn performance_estimate(&self) -> Result<ui::PerformanceEstimateReply, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).performance_estimate(&ct)
+    }
+
     fn refresh_status(&self) {
         let r = self.send_main_raw("status").into_typed(|d| {
             let st: c::AgentStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;

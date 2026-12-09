@@ -552,6 +552,62 @@ impl EncryptedStore {
         })
     }
 
+    pub fn recent_bytes(&self, since_ms: i64) -> Result<br_contracts::performance::RecentUse, StoreError> {
+        let mut st = self.wl.lock();
+        st.check_open()?;
+        let mut by_month: std::collections::HashMap<String, Vec<i64>> = std::collections::HashMap::new();
+        let mut captures = 0i64;
+        let mut min_ts: Option<i64> = None;
+        let mut max_ts: Option<i64> = None;
+        let dim = st
+            .w()?
+            .query_scalar_i64("SELECT dim FROM vectors ORDER BY rid DESC LIMIT 1", &[])?
+            .unwrap_or(768)
+            .max(1);
+        {
+            let mut stmt = st.w()?.prepare(
+                "SELECT rid, COALESCE(kf_month, ''), ts FROM captures WHERE ts >= $since AND has_keyframe = 1 ORDER BY ts ASC",
+            )?;
+            stmt.bind_named("$since", Value::Int64(since_ms))?;
+            while stmt.step()? {
+                let rid = stmt.get_i64(0)?;
+                let month = stmt.get_string(1)?;
+                let ts = stmt.get_i64(2)?;
+                captures += 1;
+                min_ts = Some(min_ts.map_or(ts, |m| m.min(ts)));
+                max_ts = Some(max_ts.map_or(ts, |m| m.max(ts)));
+                if !month.is_empty() {
+                    by_month.entry(month).or_default().push(rid);
+                }
+            }
+        }
+        let mut kf_bytes = 0i64;
+        for (month, rids) in by_month {
+            let Some(conn) = self.kf_conn(&mut st, &month, false)? else {
+                continue;
+            };
+            for chunk in rids.chunks(500) {
+                let list = chunk
+                    .iter()
+                    .map(|r| r.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!("SELECT COALESCE(SUM(length(data)), 0) FROM kf WHERE rid IN ({list})");
+                kf_bytes += conn.query_scalar_i64(&sql, &[])?.unwrap_or(0);
+            }
+        }
+        let vector_bytes = captures * (dim * 4 + dim / 8);
+        let hours_covered = match (min_ts, max_ts) {
+            (Some(lo), Some(hi)) if hi > lo => ((hi - lo) as f64) / 3_600_000.0,
+            _ => 0.0,
+        };
+        Ok(br_contracts::performance::RecentUse {
+            captures,
+            keyframe_bytes: kf_bytes + vector_bytes,
+            hours_covered,
+        })
+    }
+
     /// Tests: change score and switch flag as stored (`None` when unknown).
     pub fn stored_score(&self, id: &str) -> Result<(Option<f64>, Option<bool>), StoreError> {
         let st = self.wl.lock();

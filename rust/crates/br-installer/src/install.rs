@@ -1639,6 +1639,7 @@ fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> 
         Ok(bench) => {
             match speed::evaluate_speed(&bench, tokens, whisper) {
                 Some(check) => {
+                    speed::save_verdict(&ctx.home, &check);
                     log_line(&ctx.home, &check.log_line());
                     progress.speed_checked(&check);
                 }

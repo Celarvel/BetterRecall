@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetCursorPos, GetMessageW,
     GetSystemMetrics, HICON, IDI_APPLICATION, IMAGE_ICON, LR_LOADFROMFILE, LoadIconW, LoadImageW,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
     WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP,
@@ -65,6 +65,12 @@ pub enum TrayCommand {
     Settings = 8,
     Quit = 9,
     Status = 10,
+    ModeThrottled = 11,
+    ModeLow = 12,
+    ModeNormal = 13,
+    ModeHigh = 14,
+    ModeHighest = 15,
+    ModeFullSteam = 16,
 }
 
 impl TrayCommand {
@@ -80,8 +86,39 @@ impl TrayCommand {
             8 => Self::Settings,
             9 => Self::Quit,
             10 => Self::Status,
+            11 => Self::ModeThrottled,
+            12 => Self::ModeLow,
+            13 => Self::ModeNormal,
+            14 => Self::ModeHigh,
+            15 => Self::ModeHighest,
+            16 => Self::ModeFullSteam,
             _ => return None,
         })
+    }
+
+    pub const fn perf_mode(self) -> Option<br_contracts::performance::PerfMode> {
+        use br_contracts::performance::PerfMode;
+        Some(match self {
+            Self::ModeThrottled => PerfMode::Throttled,
+            Self::ModeLow => PerfMode::Low,
+            Self::ModeNormal => PerfMode::Normal,
+            Self::ModeHigh => PerfMode::High,
+            Self::ModeHighest => PerfMode::Highest,
+            Self::ModeFullSteam => PerfMode::FullSteam,
+            _ => return None,
+        })
+    }
+
+    const fn from_perf_mode(m: br_contracts::performance::PerfMode) -> Self {
+        use br_contracts::performance::PerfMode;
+        match m {
+            PerfMode::Throttled => Self::ModeThrottled,
+            PerfMode::Low => Self::ModeLow,
+            PerfMode::Normal => Self::ModeNormal,
+            PerfMode::High => Self::ModeHigh,
+            PerfMode::Highest => Self::ModeHighest,
+            PerfMode::FullSteam => Self::ModeFullSteam,
+        }
     }
 }
 
@@ -89,6 +126,9 @@ pub struct MenuStateSnapshot {
     pub status: String,
     pub paused: bool,
     pub replay_on: bool,
+    pub perf_mode: String,
+    pub on_battery: bool,
+    pub has_battery: bool,
 }
 
 type InvokeFn = Box<dyn FnOnce() + Send + 'static>;
@@ -609,6 +649,9 @@ fn show_menu(inner: &WindowInner) {
                 status: "BetterRecall".to_string(),
                 paused: false,
                 replay_on: false,
+                perf_mode: "normal".to_string(),
+                on_battery: false,
+                has_battery: false,
             })
     };
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
@@ -637,6 +680,39 @@ fn show_menu(inner: &WindowInner) {
     };
     append(replay_flags, TrayCommand::SaveReplay as usize, Some("Save replay"));
     append(MF_STRING, TrayCommand::Panic as usize, Some("Panic: flush memory now"));
+    if let Ok(sub) = unsafe { CreatePopupMenu() } {
+        let active_mode = br_contracts::performance::PerfMode::parse(&state.perf_mode);
+        for mode in br_contracts::performance::PerfMode::ALL {
+            let flags = if mode == active_mode {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING | MF_UNCHECKED
+            };
+            let wide = to_wide_z(mode.label());
+            unsafe {
+                let _ = AppendMenuW(
+                    sub,
+                    flags,
+                    TrayCommand::from_perf_mode(mode) as usize,
+                    PCWSTR(wide.as_ptr()),
+                );
+            }
+        }
+        let sub_title = if state.has_battery && state.on_battery {
+            "Performance mode (on battery)"
+        } else {
+            "Performance mode"
+        };
+        let wide_title = to_wide_z(sub_title);
+        unsafe {
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP | MF_STRING,
+                sub.0 as usize,
+                PCWSTR(wide_title.as_ptr()),
+            );
+        }
+    }
     append(MF_SEPARATOR, 0, None);
     append(MF_STRING, TrayCommand::Settings as usize, Some("Settings"));
     append(MF_STRING, TrayCommand::Quit as usize, Some("Quit BetterRecall"));
