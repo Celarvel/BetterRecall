@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,9 @@ pub struct ModelManifest {
     /// space key: that stays (`id`, `revision`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
+    /// Release tag of the same embedding space, e.g. `"1.1"`. Not part of the embedding space key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
     pub licence: String,
     pub source: String,
     pub dim: i32,
@@ -44,9 +47,9 @@ pub struct ModelManifest {
     pub text: Vec<TextGraph>,
     pub vision: Vec<VisionGraph>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub classifier: Option<ClassifierSpec>,
+    pub filter: Option<NsfwFilterSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub detector: Option<DetectorSpec>,
+    pub nsfw_head: Option<NsfwHeadSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ocr: Option<OcrSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -522,58 +525,107 @@ impl Default for ImagePreprocessSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
-pub struct ClassifierSpec {
-    pub file: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub accelerator_file: Option<String>,
-    pub input: String,
-    pub output: String,
-    pub height: i32,
-    pub width: i32,
-    pub preprocess: ImagePreprocessSpec,
-    pub labels: Vec<String>,
-    pub block_labels: Vec<String>,
+pub struct FilterThresholds {
+    pub nsfw: f64,
+    pub border: f64,
 }
 
-impl Default for ClassifierSpec {
+impl Default for FilterThresholds {
     fn default() -> Self {
         Self {
-            file: String::new(),
-            accelerator_file: None,
-            input: "pixel_values".to_string(),
-            output: "logits".to_string(),
-            height: 224,
-            width: 224,
-            preprocess: ImagePreprocessSpec {
-                resample: "bilinear".to_string(),
-                ..ImagePreprocessSpec::default()
-            },
-            labels: Vec::new(),
-            block_labels: Vec::new(),
+            nsfw: 0.7,
+            border: 0.8,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
-pub struct DetectorSpec {
+pub struct NsfwFilterSpec {
     pub file: String,
     pub input: String,
-    pub output: String,
-    pub size: i32,
-    pub labels: Vec<String>,
-    pub block_labels: Vec<String>,
+    pub cells_output: String,
+    pub frame_output: String,
+    pub fit: [i32; 2],
+    pub pad: [i32; 2],
+    pub stride: i32,
+    pub resample: String,
+    pub rescale: f32,
+    pub classes: Vec<String>,
+    pub block_borderline: bool,
+    pub thresholds: BTreeMap<String, FilterThresholds>,
 }
 
-impl Default for DetectorSpec {
+impl Default for NsfwFilterSpec {
     fn default() -> Self {
         Self {
-            file: String::new(),
-            input: "images".to_string(),
-            output: "output0".to_string(),
-            size: 640,
-            labels: Vec::new(),
-            block_labels: Vec::new(),
+            file: "model.onnx".to_string(),
+            input: "image".to_string(),
+            cells_output: "cells".to_string(),
+            frame_output: "frame".to_string(),
+            fit: [1280, 720],
+            pad: [1280, 736],
+            stride: 32,
+            resample: "bilinear".to_string(),
+            rescale: 1.0 / 255.0,
+            classes: vec![
+                "safe".to_string(),
+                "borderline".to_string(),
+                "nsfw".to_string(),
+            ],
+            block_borderline: true,
+            thresholds: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Platt {
+    pub t: f64,
+    pub a: f64,
+}
+
+impl Default for Platt {
+    fn default() -> Self {
+        Self { t: 0.0, a: 1.0 }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HeadCalibration {
+    pub yes: Platt,
+    pub border: Platt,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HeadBuild {
+    pub file: String,
+    pub calibration: BTreeMap<String, HeadCalibration>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NsfwHeadSpec {
+    pub version: String,
+    pub input: String,
+    pub output: String,
+    pub tokens: Vec<i32>,
+    pub block_borderline: bool,
+    pub builds: BTreeMap<String, HeadBuild>,
+}
+
+impl Default for NsfwHeadSpec {
+    fn default() -> Self {
+        Self {
+            version: String::new(),
+            input: "vector".to_string(),
+            output: "scores".to_string(),
+            tokens: Vec::new(),
+            block_borderline: true,
+            builds: BTreeMap::new(),
         }
     }
 }
@@ -758,5 +810,76 @@ mod tests {
         assert_eq!(m.file_for_precision("text.xml", None, true), "text.onnx");
         assert!(m.files_present().is_ok());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nsfw_filter_and_embedding_head_manifests_parse() {
+        let filter_json = r#"{
+            "name": "nsfw-filter",
+            "id": "Celarvel/Celarvel-NSFW-Filter-1.0",
+            "revision": "rev1",
+            "licence": "Apache-2.0",
+            "precisions": ["fp32", "fp16", "int8"],
+            "filter": {
+                "file": "model.onnx",
+                "input": "image",
+                "cellsOutput": "cells",
+                "frameOutput": "frame",
+                "fit": [1280, 720],
+                "pad": [1280, 736],
+                "stride": 32,
+                "resample": "bilinear",
+                "rescale": 0.003921569,
+                "classes": ["safe", "borderline", "nsfw"],
+                "blockBorderline": true,
+                "thresholds": {
+                    "fp32": {"nsfw": 0.7, "border": 0.8},
+                    "fp16": {"nsfw": 0.7, "border": 0.8},
+                    "int8": {"nsfw": 0.45, "border": 0.65}
+                }
+            }
+        }"#;
+        let fm: ModelManifest = serde_json::from_str(filter_json).expect("parse nsfw-filter");
+        let f = fm.filter.as_ref().expect("filter");
+        assert_eq!([1280, 720], f.fit);
+        assert_eq!([1280, 736], f.pad);
+        assert!((f.thresholds["int8"].nsfw - 0.45).abs() < 1e-9);
+        assert!((f.thresholds["int8"].border - 0.65).abs() < 1e-9);
+
+        let emb_json = r#"{
+            "name": "embeddinggemma-2",
+            "id": "Celarvel/BetterRecall-Embedding-1.0",
+            "revision": "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3",
+            "textRevision": "f9972ac22e696a105c482202646979e33e4b5a1e",
+            "release": "1.1",
+            "dim": 768,
+            "nsfwHead": {
+                "version": "1.1",
+                "input": "vector",
+                "output": "scores",
+                "tokens": [70, 140, 280],
+                "blockBorderline": true,
+                "builds": {
+                    "fp16": {
+                        "file": "nsfw_head.fp32.onnx",
+                        "calibration": {
+                            "70": {"yes": {"t": 0.1, "a": 2.0}, "border": {"t": -0.2, "a": 1.5}}
+                        }
+                    },
+                    "int8": {
+                        "file": "nsfw_head.int8.onnx",
+                        "calibration": {
+                            "70": {"yes": {"t": 0.15, "a": 1.8}, "border": {"t": -0.1, "a": 1.4}}
+                        }
+                    }
+                }
+            }
+        }"#;
+        let em: ModelManifest = serde_json::from_str(emb_json).expect("parse emb 1.1");
+        assert_eq!(Some("1.1"), em.release.as_deref());
+        let h = em.nsfw_head.as_ref().expect("nsfw_head");
+        assert_eq!("nsfw_head.fp32.onnx", h.builds["fp16"].file);
+        assert_eq!("nsfw_head.int8.onnx", h.builds["int8"].file);
+        assert!((h.builds["fp16"].calibration["70"].yes.t - 0.1).abs() < 1e-9);
     }
 }

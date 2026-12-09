@@ -357,20 +357,21 @@ fn catalog_file(path: &str, data: &[u8]) -> CatalogFile {
     }
 }
 
-// 1. Embedded catalog parses and validates; minimal=5, full=8; bad catalogs rejected.
+// 1. Embedded catalog parses and validates; minimal=4, full=7; bad catalogs rejected.
 #[test]
 fn catalog_embedded_validates_and_bad_catalogs_rejected() {
     let cat = Catalog::embedded().expect("embedded catalog must parse");
-    assert_eq!(cat.components_for(ModelSet::Minimal).len(), 5);
-    assert_eq!(cat.components_for(ModelSet::Full).len(), 8);
-    // Lite: OCR now; the int8 embedder joins once it is on Hugging Face. Never a Full-only model.
+    assert_eq!(cat.components_for(ModelSet::Minimal).len(), 4);
+    assert_eq!(cat.components_for(ModelSet::Full).len(), 7);
+    // Lite: OCR and nsfw-filter; the int8 embedder joins once it is on Hugging Face. Never a Full-only model.
     let lite: Vec<&str> = cat
         .components_for(ModelSet::Lite)
         .iter()
         .map(|c| c.id.as_str())
         .collect();
     assert!(lite.contains(&"ocr"));
-    assert!(lite.iter().all(|id| ["ocr", br_fetch::LITE_EMBEDDER].contains(id)));
+    assert!(lite.contains(&"nsfw-filter"));
+    assert!(lite.iter().all(|id| ["ocr", "nsfw-filter", br_fetch::LITE_EMBEDDER].contains(id)));
 
     let minimal_ids: Vec<&str> = cat
         .components_for(ModelSet::Minimal)
@@ -381,12 +382,13 @@ fn catalog_embedded_validates_and_bad_catalogs_rejected() {
         minimal_ids,
         vec![
             "embeddinggemma-2",
-            "nsfw-classifier",
-            "nsfw-detector",
+            "nsfw-filter",
             "ocr",
             "ner"
         ]
     );
+    assert!(cat.component("nsfw-classifier").is_none());
+    assert!(cat.component("nsfw-detector").is_none());
 
     let full_ids: Vec<&str> = cat
         .components_for(ModelSet::Full)
@@ -1577,7 +1579,7 @@ fn embedded_catalog_tags_both_backends_of_twin_models() {
     for id in [
         "embeddinggemma-2",
         "embeddinggemma-2-lite",
-        "nsfw-classifier",
+        "nsfw-filter",
         "ocr",
         "whisper-large-v3-turbo",
     ] {

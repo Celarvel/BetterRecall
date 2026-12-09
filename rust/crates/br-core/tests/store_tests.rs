@@ -2191,3 +2191,37 @@ fn reembed_lite_text_only_with_matching_text_revision_requeues_nothing() {
     assert_eq!(0, t.store().count_stale_vectors().expect("stale"));
     assert_eq!(0, t.store().queue_stale_vectors().expect("queue"));
 }
+
+#[test]
+fn same_id_revision_with_head_keeps_vectors() {
+    let t = TempStore::new();
+    let v10 = EmbeddingInfo {
+        model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
+        revision: "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3".to_string(),
+        dim: 768,
+        text_revision: Some("f9972ac22e696a105c482202646979e33e4b5a1e".to_string()),
+        text_only: false,
+    };
+    t.store().ensure_embedding_space(&v10).expect("1.0");
+    let t0 = Utc::now() - ChronoDuration::minutes(10);
+    let id = t
+        .store()
+        .add_screen_capture(&screen(t0, "app.exe", "hello", true))
+        .expect("screen");
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    t.store()
+        .set_embedding(&id, &vec_seeded(1), &v10)
+        .expect("set");
+
+    // 1.1 rollout keeps the same (id, revision, text_revision) space key.
+    let v11 = EmbeddingInfo {
+        model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
+        revision: "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3".to_string(),
+        dim: 768,
+        text_revision: Some("f9972ac22e696a105c482202646979e33e4b5a1e".to_string()),
+        text_only: false,
+    };
+    t.store().ensure_embedding_space(&v11).expect("1.1");
+    assert_eq!(0, t.store().count_stale_vectors().expect("stale"));
+    assert_eq!(0, t.store().queue_stale_vectors().expect("queue"));
+}

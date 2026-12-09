@@ -17,8 +17,7 @@ impl ModelCatalog {
     pub const SIGLIP: &'static str = "siglip2-base";
     pub const WHISPER: &'static str = "whisper-large-v3-turbo";
     pub const VAD: &'static str = "silero-vad";
-    pub const NSFW: &'static str = "nsfw-classifier";
-    pub const NSFW_DETECTOR: &'static str = "nsfw-detector";
+    pub const NSFW_FILTER: &'static str = br_contracts::nsfw::FILTER_COMPONENT;
     pub const OCR: &'static str = "ocr";
     pub const NER: &'static str = "ner";
     /// Name in `Model not installed` when `ocr.engine` is `windows` and no Windows OCR language is installed.

@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::FetchError;
 
+// TODO(user): rerun `python Scripts/models/model_catalog.py <revision>` once `nsfw-filter`
+// and the Embedding 1.1 `nsfw_head.*.onnx` / `manifest.json` files are uploaded to
+// `Celarvel/BetterRecall-models` to replace the placeholder hashes, sizes, and catalog revision.
 const EMBEDDED_CATALOG_JSON: &str = include_str!("../models-catalog.json");
 
 /// Which predefined set of models to install.

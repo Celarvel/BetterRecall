@@ -442,6 +442,45 @@ fn hello_before_the_store_opens_is_applied_once_it_opens() {
 }
 
 #[test]
+fn hello_from_1_1_manifest_keeps_same_space() {
+    let store = FakeStore::new();
+    let info_10 = EmbeddingInfo {
+        model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
+        revision: "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3".to_string(),
+        dim: 768,
+        text_revision: Some("f9972ac22e696a105c482202646979e33e4b5a1e".to_string()),
+        text_only: false,
+    };
+    store.ensure_embedding_space(&info_10).unwrap();
+
+    // 1.1 manifest preserves (id, revision, textRevision); WorkerHello sends those same fields.
+    let hello = br_contracts::WorkerHello {
+        protocol: 1,
+        device: "NPU".to_string(),
+        ep: "OpenVINO".to_string(),
+        model: info_10.model_id.clone(),
+        revision: info_10.revision.clone(),
+        dim: 768,
+        asr: false,
+        vad: true,
+        missing: Vec::new(),
+        nsfw_device: None,
+        ocr_device: None,
+        image_embedding: None,
+        ocr_model: None,
+        text_revision: info_10.text_revision.clone(),
+    };
+    let info_11 = EmbeddingInfo {
+        model_id: hello.model,
+        revision: hello.revision,
+        dim: hello.dim,
+        text_revision: hello.text_revision,
+        text_only: hello.image_embedding == Some(false),
+    };
+    assert_eq!(info_10, info_11);
+}
+
+#[test]
 fn device_failures_are_retried_and_settled_only_after_the_attempt_limit() {
     let store = FakeStore::new();
     store.add_screen(new_screen_capture(vec![1, 2, 3]));

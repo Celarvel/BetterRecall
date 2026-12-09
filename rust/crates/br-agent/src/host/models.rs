@@ -66,7 +66,8 @@ pub fn component_meta(id: &str) -> (&str, &str) {
 }
 
 /// Returns `(title, description)` for `id`, keeping `"EmbeddingGemma 2"` / `"EmbeddingGemma 2 Lite"`
-/// when an older install's `manifest.json` on disk has id `"google/embeddinggemma-2"`.
+/// when an older install's `manifest.json` on disk has id `"google/embeddinggemma-2"` and reading
+/// `release` (e.g. `"1.1"`).
 pub fn component_meta_in<'a>(models_dir: &Path, id: &'a str) -> (&'a str, &'a str) {
     let (title, desc) = component_meta(id);
     if id == br_contracts::embedding_models::COMPONENT_FULL
@@ -77,9 +78,10 @@ pub fn component_meta_in<'a>(models_dir: &Path, id: &'a str) -> (&'a str, &'a st
             && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
             && let Some(model_id) = val.get("id").and_then(|v| v.as_str())
         {
+            let release = val.get("release").and_then(|v| v.as_str());
             let lite = id == br_contracts::embedding_models::COMPONENT_LITE;
             return (
-                br_contracts::embedding_models::display_name(model_id, lite),
+                br_contracts::embedding_models::display_name_for_release(model_id, release, lite),
                 desc,
             );
         }

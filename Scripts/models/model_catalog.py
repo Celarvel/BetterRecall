@@ -21,9 +21,9 @@ OUT = Path(__file__).resolve().parents[2] / "rust" / "crates" / "br-fetch" / "mo
 UA = {"User-Agent": "br-catalog/1"}
 
 # Which components each install mode downloads (docs/rust-port.md, R6; Lite: plan 0.4.2 item 9).
-MINIMAL = ["embeddinggemma-2", "nsfw-classifier", "nsfw-detector", "ocr", "ner"]
+MINIMAL = ["embeddinggemma-2", "nsfw-filter", "ocr", "ner"]
 FULL_ONLY = ["siglip2-base", "whisper-large-v3-turbo", "silero-vad"]
-LITE = ["embeddinggemma-2-lite", "ocr"]
+LITE = ["embeddinggemma-2-lite", "nsfw-filter", "ocr"]
 LITE_ONLY = ["embeddinggemma-2-lite"]
 # Components shipped as OpenVINO IR plus an ONNX twin of every graph (0.4.3): each file is tagged
 # with its backend, so Setup and the agent download only the graphs the PC's backends load.
