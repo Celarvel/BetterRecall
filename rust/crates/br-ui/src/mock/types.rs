@@ -869,6 +869,7 @@ pub struct ModelComponent {
     pub sets: Vec<String>,
     pub bytes: i64,
     pub state: String,
+    pub update_pending: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2118,6 +2119,7 @@ mod models_missing_tests {
                     sets: Vec::new(),
                     bytes: 0,
                     state: state.to_string(),
+                    update_pending: false,
                 })
                 .collect(),
             full_bytes: 0,

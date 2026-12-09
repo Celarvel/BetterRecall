@@ -1834,3 +1834,78 @@ fn queued_bytes_counts_images_and_text() {
     sched.stop();
     sup.dispose();
 }
+
+#[test]
+fn index_queue_rule_table_through_agent_status() {
+    use br_agent::scheduling::index_queue_status as q;
+    let rows: [(i64, Option<f64>, bool, bool); 10] = [
+        (10, Some(0.5), false, true),
+        (10, Some(1.0), false, false),
+        (10, Some(1.5), true, true),
+        (10, Some(2.01), true, false),
+        (10, None, true, false),
+        (10, None, false, false),
+        (501, None, false, true),
+        (500, None, false, false),
+        (300, Some(1_800.0), true, true),
+        (249, Some(1_800.0), true, false),
+    ];
+    for (waiting_new, rate, was, want) in rows {
+        let (st, long) = q(waiting_new + 3, waiting_new, rate, was);
+        let st = st.expect("status while captures wait");
+        assert_eq!(want, long, "{waiting_new} {rate:?} {was}");
+        assert_eq!(want, st.long);
+        assert_eq!(waiting_new, st.waiting_new);
+        assert_eq!(3, st.backlog);
+    }
+    assert_eq!((None, false), q(40, 0, Some(10.0), true));
+}
+
+#[test]
+fn long_index_queue_banner_turns_on_and_off_with_hysteresis() {
+    use br_agent::scheduling::index_queue_status as q;
+    let mut long = false;
+    let mut step = |pending: i64, waiting_new: i64, rate: Option<f64>| {
+        let (st, l) = q(pending, waiting_new, rate, long);
+        long = l;
+        st.map(|s| (s.long, s.wait_secs))
+    };
+    assert_eq!(Some((false, Some(240))), step(200, 200, Some(50.0)));
+    assert_eq!(Some((true, Some(720))), step(600, 600, Some(50.0)));
+    assert_eq!(Some((true, Some(480))), step(400, 400, Some(50.0)));
+    assert_eq!(Some((true, Some(312))), step(260, 260, Some(50.0)));
+    assert_eq!(Some((false, Some(288))), step(240, 240, Some(50.0)));
+    assert_eq!(Some((false, Some(480))), step(400, 400, Some(50.0)));
+    assert_eq!(None, step(50, 0, Some(50.0)));
+    assert_eq!(Some((true, None)), step(800, 800, None));
+    assert_eq!(None, step(0, 0, None));
+    assert_eq!(Some((false, Some(1))), step(1, 1, Some(60.0)));
+}
+
+#[test]
+fn scheduler_rate_counts_finished_jobs_and_pauses_while_deferred() {
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let sched = EmbeddingScheduler::new(
+        Arc::new(|| None),
+        Arc::new(Settings::default),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+    assert_eq!(None, sched.jobs_per_min());
+    sched.record_jobs_done_at(0, 1);
+    sched.record_jobs_done_at(10_000, 5);
+    sched.record_jobs_done_at(30_000, 6);
+    let first = sched.jobs_per_min().expect("rate after one window");
+    assert!((first - 24.0).abs() < 1e-9, "{first}");
+    sched.record_jobs_done_at(40_000, 3);
+    sched.step(&CancelToken::none());
+    assert_eq!("no-store", sched.last_decision());
+    sched.record_jobs_done_at(100_000, 1);
+    sched.record_jobs_done_at(130_000, 12);
+    let second = sched.jobs_per_min().unwrap();
+    assert!(second > first, "idle time diluted the rate: {second}");
+    sup.dispose();
+}

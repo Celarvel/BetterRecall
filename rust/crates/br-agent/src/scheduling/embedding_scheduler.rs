@@ -9,12 +9,15 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use br_contracts::{CaptureKind, EmbeddingInfo, NsfwScores, PendingJob, Settings, WorkerHello};
+use br_contracts::{
+    CaptureKind, EmbeddingInfo, IndexQueueStatus, NsfwScores, PendingJob, Settings, WorkerHello,
+};
 use br_core::{CancelSource, CancelToken, EncryptedStore};
 use zeroize::Zeroize;
 
 use crate::native::tick_count64;
 use crate::scheduling::governance::{Governance, GovernanceInputs};
+use crate::scheduling::reindex::RateTracker;
 use crate::seams::{ImageDecoder, UnavailableImageDecoder, commonly_decodable};
 use crate::util::AgentLog;
 use crate::worker::{WorkerClient, WorkerError, WorkerLane};
@@ -122,6 +125,7 @@ struct SchedulerInner {
     defer_images: AtomicBool,
     /// 0.4.5: notified after `ensure_embedding_space` succeeds for a store.
     on_space_ensured: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    rate: Mutex<RateTracker>,
 }
 
 pub struct EmbeddingScheduler {
@@ -206,6 +210,7 @@ impl EmbeddingScheduler {
             image_embedding: AtomicBool::new(true),
             defer_images: AtomicBool::new(false),
             on_space_ensured: Mutex::new(None),
+            rate: Mutex::new(RateTracker::default()),
         });
 
         let sched = Arc::new(Self {
@@ -236,6 +241,24 @@ impl EmbeddingScheduler {
 
     pub fn processed(&self) -> usize {
         self.inner.processed.load(Ordering::Acquire)
+    }
+
+    pub fn jobs_per_min(&self) -> Option<f64> {
+        self.inner
+            .rate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rate()
+            .map(|r| r * 60.0)
+    }
+
+    #[doc(hidden)]
+    pub fn record_jobs_done_at(&self, now_ms: i64, n: i64) {
+        self.inner
+            .rate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .on_running_tick(now_ms, n);
     }
 
     pub fn dropped(&self) -> usize {
@@ -421,6 +444,9 @@ impl EmbeddingScheduler {
     }
 
     fn set_decision(&self, d: &str) {
+        if !matches!(d, "ok" | "idle-drain" | "keyframe-first") {
+            self.inner.rate.lock().unwrap_or_else(|e| e.into_inner()).pause();
+        }
         *self
             .inner
             .last_decision
@@ -536,6 +562,7 @@ impl EmbeddingScheduler {
     }
 
     fn settled(&self, id: &str) {
+        self.record_jobs_done_at(tick_count64(), 1);
         self.inner
             .attempts
             .lock()
@@ -1094,6 +1121,29 @@ impl Drop for EmbeddingScheduler {
 /// 0.4.6 P5 / X1f: log line for a capture the NSFW filter dropped. Numbers only: no app,
 /// title, id or text. A score the worker did not send (an older worker, or a stage that did not
 /// run) reads "not run".
+pub fn index_queue_status(
+    pending_embeddings: i64,
+    waiting_new: i64,
+    jobs_per_min: Option<f64>,
+    was_long: bool,
+) -> (Option<IndexQueueStatus>, bool) {
+    let waiting_new = waiting_new.max(0);
+    if waiting_new == 0 {
+        return (None, false);
+    }
+    let jobs_per_min = jobs_per_min.filter(|r| r.is_finite() && *r > 0.0);
+    let wait_secs = jobs_per_min.map(|r| (waiting_new as f64 * 60.0 / r).ceil() as i64);
+    let long = br_contracts::index_queue_long(waiting_new, wait_secs, was_long);
+    let status = IndexQueueStatus {
+        waiting_new,
+        backlog: (pending_embeddings - waiting_new).max(0),
+        jobs_per_min,
+        wait_secs,
+        long,
+    };
+    (Some(status), long)
+}
+
 pub fn nsfw_drop_line(scores: Option<&NsfwScores>, s: &Settings) -> String {
     fn score(v: Option<f64>) -> String {
         v.map_or_else(|| "not run".to_string(), |x| format!("{x:.3}"))

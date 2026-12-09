@@ -340,6 +340,7 @@ pub struct AgentHost {
     last_status_key: Mutex<String>,
     last_reindex_push: Mutex<ReindexPushState>,
     stats_cache: Mutex<Option<(StoreStats, i64)>>,
+    index_queue_long: AtomicBool,
     settings_snapshot: Mutex<Settings>,
     status_listeners: Arc<Mutex<Vec<(u64, StatusListener)>>>,
     capture_listeners: Arc<Mutex<Vec<(u64, CaptureListener)>>>,
@@ -599,6 +600,7 @@ impl AgentHost {
             last_status_key: Mutex::new(String::new()),
             last_reindex_push: Mutex::new(ReindexPushState::default()),
             stats_cache: Mutex::new(None),
+            index_queue_long: AtomicBool::new(false),
             settings_snapshot: Mutex::new(initial_settings),
             status_listeners: Arc::new(Mutex::new(Vec::new())),
             capture_listeners: Arc::new(Mutex::new(Vec::new())),
@@ -3578,6 +3580,19 @@ impl AgentHost {
         st
     }
 
+    fn index_queue(&self, stats: &StoreStats) -> Option<br_contracts::IndexQueueStatus> {
+        let rate = self.scheduler().and_then(|s| s.jobs_per_min());
+        let was = self.index_queue_long.load(Ordering::Acquire);
+        let (status, long) = crate::scheduling::index_queue_status(
+            i64::from(stats.pending_embeddings),
+            stats.pending_new,
+            rate,
+            was,
+        );
+        self.index_queue_long.store(long, Ordering::Release);
+        status
+    }
+
     /// The user resumes everything; a script resumes script and MCP pauses; an MCP client
     /// resumes only MCP pauses (it never lifts a pause the user chose).
     pub fn clear_for_resume(pause: &PauseController, reason: &str) {
@@ -4718,6 +4733,7 @@ impl AgentControl for AgentHost {
         let mcp_paused = reason.as_deref() == Some("mcp");
         let s = self.settings();
         let stats = self.store_stats();
+        let index_queue = self.index_queue(&stats);
         let device = if self.supervisor.is_running() {
             self.supervisor
                 .hello()
@@ -4787,7 +4803,7 @@ impl AgentControl for AgentHost {
             wgc_border: self
                 .capture()
                 .and_then(|c| c.wgc_border_status().map(str::to_string)),
-            index_queue: None,
+            index_queue,
             nsfw_engine: self
                 .supervisor()
                 .hello()

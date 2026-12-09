@@ -1722,6 +1722,8 @@ pub struct ModelComponent {
     pub sets: Vec<String>,
     pub bytes: u64,
     pub state: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub update_pending: bool,
 }
 
 /// Reply to the UI-pipe `models list` verb.

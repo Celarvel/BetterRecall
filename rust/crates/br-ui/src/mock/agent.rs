@@ -2644,6 +2644,7 @@ fn build_models_list(st: &MockState) -> ModelsList {
                 sets: vec!["minimal".to_string(), "full".to_string()],
                 bytes: 420_000_000,
                 state: state_of("embedder"),
+                update_pending: false,
             },
             ModelComponent {
                 id: "ocr".to_string(),
@@ -2652,6 +2653,7 @@ fn build_models_list(st: &MockState) -> ModelsList {
                 sets: vec!["minimal".to_string(), "full".to_string()],
                 bytes: 95_000_000,
                 state: state_of("ocr"),
+                update_pending: false,
             },
             ModelComponent {
                 id: "ner".to_string(),
@@ -2660,6 +2662,7 @@ fn build_models_list(st: &MockState) -> ModelsList {
                 sets: vec!["minimal".to_string(), "full".to_string()],
                 bytes: 132_300_000,
                 state: state_of("ner"),
+                update_pending: false,
             },
             ModelComponent {
                 id: "whisper".to_string(),
@@ -2669,6 +2672,7 @@ fn build_models_list(st: &MockState) -> ModelsList {
                 sets: vec!["full".to_string()],
                 bytes: 480_000_000,
                 state: state_of("whisper"),
+                update_pending: false,
             },
         ],
         full_bytes: 1_127_300_000,

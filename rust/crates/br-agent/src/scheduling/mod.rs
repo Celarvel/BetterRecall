@@ -6,7 +6,7 @@ pub mod gpu_apps;
 pub mod governance;
 pub mod reindex;
 
-pub use embedding_scheduler::{EmbeddingScheduler, EmbeddingStore};
+pub use embedding_scheduler::{EmbeddingScheduler, EmbeddingStore, index_queue_status};
 pub use gpu_apps::GpuApps;
 pub use governance::{
     Governance, GovernanceDecision, GovernanceInputs, SystemProbe, UserNotificationState,
