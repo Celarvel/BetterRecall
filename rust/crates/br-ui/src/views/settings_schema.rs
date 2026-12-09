@@ -1394,6 +1394,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: CHOICES_LAPTOP_MODE, warning: None, enabled_when: None,
     },
     SettingDescriptor {
+        key: AMD_EXPERIMENTAL_KEY, group: "inference", kind: SettingKind::Bool,
+        label: "AMD NPU and GPU (Experimental)",
+        description: Some("Runs AI models on an AMD NPU or GPU through Windows ML on Windows 11 24H2 or later. Not yet tested on AMD hardware."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
         key: "inference.modelDir", group: "inference", kind: SettingKind::Path,
         label: "Model folder",
         description: Some("Empty uses the BetterRecall data folder."),
@@ -1746,6 +1752,17 @@ pub fn descriptors_in_group(group: &str) -> impl Iterator<Item = &'static Settin
     ALL_SETTINGS.iter().filter(move |d| d.group == group)
 }
 
+pub const AMD_EXPERIMENTAL_KEY: &str = "inference.amdExperimental";
+
+pub fn has_amd_gpu(gpus: &[GpuInfo]) -> bool {
+    gpus.iter()
+        .any(|g| g.vendor.trim().eq_ignore_ascii_case("AMD"))
+}
+
+pub fn amd_setting_shown(amd_hardware: Option<bool>, on: bool) -> bool {
+    on || amd_hardware != Some(false)
+}
+
 pub fn adapter_choices(gpus: &[GpuInfo]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -1805,6 +1822,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "privacy.redactAddresses" => s.privacy.redact_addresses = v,
         "ocr.enabled" => s.ocr.enabled = v,
         "inference.fake" => s.inference.fake = v,
+        "inference.amdExperimental" => s.inference.amd_experimental = v,
         "governance.ecoQos" => s.governance.eco_qos = v,
         "governance.pauseOnBattery" => s.governance.pause_on_battery = v,
         "security.excludeOwnWindows" => s.security.exclude_own_windows = v,
@@ -2713,6 +2731,33 @@ pub fn download_size_for(list: &ModelsList, target: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amd_toggle_is_off_by_default_and_shown_only_where_relevant() {
+        let d = find_descriptor(AMD_EXPERIMENTAL_KEY).unwrap();
+        assert_eq!("inference", d.group);
+        assert_eq!(SettingKind::Bool, d.kind);
+        assert_eq!("AMD NPU and GPU (Experimental)", d.label);
+        let mut s = Settings::default();
+        assert!(!get_bool(&s, AMD_EXPERIMENTAL_KEY));
+        set_bool(&mut s, AMD_EXPERIMENTAL_KEY, true);
+        assert!(s.inference.amd_experimental);
+        let gpu = |vendor: &str| GpuInfo {
+            name: "Adapter".to_string(),
+            vendor: vendor.to_string(),
+            integrated: true,
+            vram_mb: 512,
+            luid: String::new(),
+            driver: String::new(),
+            codecs: Vec::new(),
+        };
+        assert!(has_amd_gpu(&[gpu("Intel"), gpu("AMD")]));
+        assert!(!has_amd_gpu(&[gpu("Intel"), gpu("NVIDIA")]));
+        assert!(amd_setting_shown(Some(true), false));
+        assert!(amd_setting_shown(None, false));
+        assert!(!amd_setting_shown(Some(false), false));
+        assert!(amd_setting_shown(Some(false), true));
+    }
 
     #[test]
     fn laptop_mode_is_a_choice_card_in_inference() {

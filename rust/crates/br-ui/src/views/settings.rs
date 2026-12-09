@@ -1866,7 +1866,7 @@ impl SettingsShellView {
                     )
                     .when_some(self.bench_result.as_ref(), |col, res| match res {
                         Ok(r) => {
-                            let chosen = &r.chosen;
+                            let chosen = crate::views::engine_choice::chosen_device_name(&r.chosen, &r.devices);
                             col.child(
                                 v_flex()
                                     .gap(px(4.0))
@@ -1875,13 +1875,13 @@ impl SettingsShellView {
                                             .text_color(t.text_primary),
                                     )
                                     .children(r.devices.iter().map(|dev| {
-                                        let name = &dev.device;
+                                        let name = crate::views::engine_choice::device_name(&dev.device, &dev.ep);
                                         let line = if dev.ok {
                                             trf(
                                                 "{0} ({1}): image {2} ms, text {3} ms, match {4}",
                                                 &[
                                                     &name,
-                                                    &dev.ep,
+                                                    &crate::views::engine_choice::ep_label(&dev.ep),
                                                     &format!("{:.1}", dev.image_ms),
                                                     &format!("{:.1}", dev.text_ms),
                                                     &format!("{:.4}", dev.cosine),
@@ -1890,7 +1890,7 @@ impl SettingsShellView {
                                         } else {
                                             trf(
                                                 "{0} ({1}): failed. {2}",
-                                                &[&name, &dev.ep, &dev.error.as_deref().unwrap_or("")],
+                                                &[&name, &crate::views::engine_choice::ep_label(&dev.ep), &dev.error.as_deref().unwrap_or("")],
                                             )
                                         };
                                         body(line).text_color(t.text_primary)
@@ -3380,6 +3380,14 @@ impl SettingsShellView {
 
         let head_available = self.offer_ctx().head_available;
         for d in descriptors_in_group(group) {
+            if d.key == crate::views::settings_schema::AMD_EXPERIMENTAL_KEY
+                && !crate::views::settings_schema::amd_setting_shown(
+                    self.bench_hints.amd,
+                    get_bool(&self.editor.working, d.key),
+                )
+            {
+                continue;
+            }
             let warning = if d.key == "privacy.nsfwLevel" && !head_available {
                 Some(crate::views::engine_choice::NSFW_LEVEL_NO_HEAD)
             } else {
@@ -4603,6 +4611,7 @@ struct BenchHints {
     recommended: Vec<(String, String)>,
     whisper_slow: bool,
     picks: Vec<(&'static str, String)>,
+    amd: Option<bool>,
 }
 
 fn bench_hints(r: &crate::mock::BenchReport) -> BenchHints {
@@ -4621,6 +4630,7 @@ fn bench_hints(r: &crate::mock::BenchReport) -> BenchHints {
             .as_ref()
             .is_some_and(|i| br_contracts::whisper_models::cannot_keep_up(&i.whisper)),
         picks: crate::views::engine_choice::bench_picks(r),
+        amd: Some(crate::views::settings_schema::has_amd_gpu(&r.hardware.gpus)),
     }
 }
 

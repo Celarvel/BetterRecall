@@ -47,8 +47,46 @@ pub fn nsfw_marked_row(rows: &[br_contracts::NsfwBenchRow]) -> Option<(usize, bo
     }
 }
 
+pub const EXPERIMENTAL: &str = "(Experimental)";
+pub const PLUGIN_EP_PREFIX: &str = "Plugin:";
+
+pub fn is_experimental_ep(ep: &str) -> bool {
+    ep.starts_with(PLUGIN_EP_PREFIX)
+}
+
+pub fn ep_label(ep: &str) -> &str {
+    ep.strip_prefix(PLUGIN_EP_PREFIX).unwrap_or(ep)
+}
+
+pub fn device_name(name: &str, ep: &str) -> String {
+    let t = name.trim_end();
+    if !is_experimental_ep(ep) {
+        return t.to_string();
+    }
+    let suffix = tr(EXPERIMENTAL);
+    if t.ends_with(EXPERIMENTAL) || t.ends_with(suffix) {
+        t.to_string()
+    } else {
+        format!("{t} {suffix}")
+    }
+}
+
+pub fn chosen_device_name(chosen: &str, devices: &[crate::mock::BenchDevice]) -> String {
+    match devices
+        .iter()
+        .find(|d| d.ok && d.device.eq_ignore_ascii_case(chosen) && is_experimental_ep(&d.ep))
+    {
+        Some(d) => device_name(chosen, &d.ep),
+        None => chosen.to_string(),
+    }
+}
+
 pub fn nsfw_bench_line(row: &br_contracts::NsfwBenchRow, mark: Option<bool>) -> String {
-    let device = row.device.to_ascii_uppercase();
+    let device = if is_experimental_ep(&row.ep) {
+        device_name(&row.device, &row.ep)
+    } else {
+        row.device.to_ascii_uppercase()
+    };
     let precision = row.precision.to_ascii_uppercase();
     let base = if row.ok {
         trf("{0} {1}: {2} ms", &[&device, &precision, &format!("{:.1}", row.ms)])
@@ -368,6 +406,41 @@ pub fn ocr_bench_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amd_devices_keep_the_experimental_suffix() {
+        let ep = "Plugin:VitisAIExecutionProvider";
+        assert_eq!("AMD NPU (Experimental)", device_name("AMD NPU (Experimental)", ep));
+        assert_eq!("NPU (Experimental)", device_name("NPU", ep));
+        assert_eq!("NPU", device_name("NPU", "OpenVINO"));
+        assert_eq!("VitisAIExecutionProvider", ep_label(ep));
+        assert_eq!("DirectML", ep_label("DirectML"));
+        let row = br_contracts::NsfwBenchRow {
+            device: "AMD NPU (Experimental)".to_string(),
+            ep: ep.to_string(),
+            precision: "int8".to_string(),
+            ok: true,
+            ms: 4.0,
+            diff: None,
+            error: None,
+            chosen: false,
+        };
+        assert!(nsfw_bench_line(&row, None).starts_with("AMD NPU (Experimental) INT8"));
+        let dev = |device: &str, ep: &str| crate::mock::BenchDevice {
+            device: device.to_string(),
+            ep: ep.to_string(),
+            ok: true,
+            image_ms: 1.0,
+            text_ms: 1.0,
+            cosine: 1.0,
+            error: None,
+            model: None,
+            compile_ms: None,
+            adapter: None,
+        };
+        assert_eq!("NPU (Experimental)", chosen_device_name("NPU", &[dev("CPU", "CPU"), dev("NPU", ep)]));
+        assert_eq!("GPU", chosen_device_name("GPU", &[dev("GPU", "DirectML")]));
+    }
 
     #[test]
     fn bench_picks_caption_auto_settings_only() {

@@ -932,8 +932,16 @@ impl Render for BenchView {
                                 .unwrap_or_else(|| "—".to_string())
                         };
                         let label = match &dev.adapter {
-                            Some(a) if !a.is_empty() => format!("{a} ({})", dev.ep),
-                            _ => format!("{} ({})", dev.device, dev.ep),
+                            Some(a) if !a.is_empty() => format!(
+                                "{} ({})",
+                                crate::views::engine_choice::device_name(a, &dev.ep),
+                                crate::views::engine_choice::ep_label(&dev.ep)
+                            ),
+                            _ => format!(
+                                "{} ({})",
+                                crate::views::engine_choice::device_name(&dev.device, &dev.ep),
+                                crate::views::engine_choice::ep_label(&dev.ep)
+                            ),
                         };
                         let is_chosen = dev.device.eq_ignore_ascii_case(&inf.chosen);
                         let name_el = if is_chosen {
