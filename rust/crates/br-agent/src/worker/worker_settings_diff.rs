@@ -13,6 +13,7 @@ impl WorkerSettingsDiff {
     /// Pinned list of keys handed to the worker over `--settings-stdin` and watched for restarts.
     pub const KEY_NAMES: &'static [&'static str] = &[
         "inference.device",
+        "inference.runtime",
         "inference.gpuAdapter",
         "inference.modelDir",
         "inference.imageTokens",
@@ -103,6 +104,7 @@ impl WorkerSettingsDiff {
 fn get_key(s: &Settings, key: &str) -> String {
     match key {
         "inference.device" => s.inference.device.clone(),
+        "inference.runtime" => s.inference.runtime.clone(),
         "inference.gpuAdapter" => s.inference.gpu_adapter.clone(),
         "inference.modelDir" => s.inference.model_dir.clone(),
         "inference.imageTokens" => s.inference.image_tokens.to_string(),

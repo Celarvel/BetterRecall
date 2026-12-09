@@ -67,6 +67,7 @@ fn worker_settings_keys_are_pinned() {
     assert_eq!(
         &[
             "inference.device",
+            "inference.runtime",
             "inference.gpuAdapter",
             "inference.modelDir",
             "inference.imageTokens",

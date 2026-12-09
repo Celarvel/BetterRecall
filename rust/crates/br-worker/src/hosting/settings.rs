@@ -17,6 +17,8 @@ use crate::hosting::Log;
 pub struct WorkerSettings {
     pub fake: bool,
     pub device: String,
+    /// 0.4.6 X3b: `inference.runtime` (`auto` | `openvino` | `ort` | `directml`).
+    pub runtime: String,
     pub model_dir: PathBuf,
     pub image_tokens: i32,
     /// True when the input had `inference.imageTokens == 0` (Automatic) before fallback to 140.
@@ -165,6 +167,12 @@ impl WorkerSettings {
         } else {
             "auto".to_string()
         };
+        let rt_norm = inf.runtime.trim().to_ascii_lowercase();
+        let runtime = if br_contracts::settings::INFERENCE_RUNTIMES.contains(&rt_norm.as_str()) {
+            rt_norm
+        } else {
+            "auto".to_string()
+        };
         let image_tokens_auto = inf.image_tokens == 0;
         let image_tokens = if Self::TOKEN_BUDGETS.contains(&inf.image_tokens) {
             inf.image_tokens
@@ -261,6 +269,7 @@ impl WorkerSettings {
         Self {
             fake,
             device,
+            runtime,
             model_dir,
             image_tokens,
             image_tokens_auto,

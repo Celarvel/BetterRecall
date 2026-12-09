@@ -1405,3 +1405,37 @@ fn explicit_siglip_is_primary() {
     assert_eq!(Some("siglip2"), h.embedding_model.as_deref());
     assert!(h.model.contains("siglip2"), "{}", h.model);
 }
+
+#[test]
+fn runtime_filters_devices() {
+    let npu = dev(DeviceKind::Npu, "NPU", "Intel NPU", "OpenVINO", None);
+    let igpu = dev(DeviceKind::Gpu, "GPU.0", "Intel iGPU", "OpenVINO", Some(true));
+    let ov_cpu = dev(DeviceKind::Cpu, "CPU", "Intel CPU", "OpenVINO", None);
+    let ort_cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "CPU", None);
+    let dml = dev(DeviceKind::Gpu, "DML:1", "RTX 3050", "DirectML", None);
+    let all = [npu, igpu, ov_cpu, ort_cpu, dml.clone()];
+
+    let ov_npu = DevicePolicy::allowed_for_runtime("openvino", "npu", &all, None);
+    assert_eq!(
+        vec![("NPU", "OpenVINO"), ("CPU", "OpenVINO")],
+        ov_npu
+            .iter()
+            .map(|d| (d.id.as_str(), d.ep.as_str()))
+            .collect::<Vec<_>>()
+    );
+
+    let ort = DevicePolicy::allowed_for_runtime("ort", "cpu", &all, None);
+    assert_eq!(vec![("CPU", "CPU")], ort.iter().map(|d| (d.id.as_str(), d.ep.as_str())).collect::<Vec<_>>());
+
+    let dml_list = DevicePolicy::allowed_for_runtime("directml", "gpu", &all, Some(&dml));
+    assert_eq!(
+        vec![("DML:1", "DirectML")],
+        dml_list
+            .iter()
+            .map(|d| (d.id.as_str(), d.ep.as_str()))
+            .collect::<Vec<_>>()
+    );
+
+    let auto_npu = DevicePolicy::allowed_for_runtime("auto", "npu", &all, None);
+    assert!(auto_npu.iter().any(|d| d.ep == "OpenVINO"));
+}

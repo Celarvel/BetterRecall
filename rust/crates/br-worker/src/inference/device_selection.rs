@@ -70,6 +70,17 @@ impl DeviceCacheKey {
         embedding_precision: &str,
         embedding_model: &str,
     ) -> String {
+        Self::setting_of_full(device, gpu_adapter, embedding_precision, embedding_model, "auto")
+    }
+
+    /// 0.4.6 X3b: setting part of the key including non-auto precision, family and runtime.
+    pub fn setting_of_full(
+        device: &str,
+        gpu_adapter: &str,
+        embedding_precision: &str,
+        embedding_model: &str,
+        runtime: &str,
+    ) -> String {
         let mut out = Self::setting_of(device, gpu_adapter);
         let p = embedding_precision.trim();
         if !p.is_empty() && p != "auto" {
@@ -78,6 +89,10 @@ impl DeviceCacheKey {
         let m = embedding_model.trim();
         if !m.is_empty() && m != "auto" {
             out.push_str(&format!("|m={m}"));
+        }
+        let rt = runtime.trim();
+        if !rt.is_empty() && rt != "auto" {
+            out.push_str(&format!("|rt={rt}"));
         }
         out
     }
@@ -306,6 +321,42 @@ impl DevicePolicy {
         }
         list.extend(cpu);
         list
+    }
+
+    /// 0.4.6 X3b: [`Self::allowed`] filtered by `inference.runtime` (`auto`, `openvino`, `ort`,
+    /// `directml`).
+    pub fn allowed_for_runtime(
+        runtime: &str,
+        setting: &str,
+        available: &[DeviceInfo],
+        gpu_choice: Option<&DeviceInfo>,
+    ) -> Vec<DeviceInfo> {
+        let rt = runtime.trim().to_ascii_lowercase();
+        let filtered: Vec<DeviceInfo> = match rt.as_str() {
+            "openvino" => available
+                .iter()
+                .filter(|d| d.ep == "OpenVINO")
+                .cloned()
+                .collect(),
+            "ort" => available
+                .iter()
+                .filter(|d| d.ep == "CPU" && d.kind == DeviceKind::Cpu)
+                .cloned()
+                .collect(),
+            "directml" => available
+                .iter()
+                .filter(|d| d.ep == "DirectML")
+                .cloned()
+                .collect(),
+            _ => available.to_vec(),
+        };
+        let eff_gpu = gpu_choice.filter(|g| match rt.as_str() {
+            "openvino" => g.ep == "OpenVINO",
+            "directml" => g.ep == "DirectML",
+            "ort" => false,
+            _ => true,
+        });
+        Self::allowed(setting, &filtered, eff_gpu)
     }
 
     pub fn whisper_allowed(setting: &str, available: &[DeviceInfo]) -> Vec<DeviceInfo> {

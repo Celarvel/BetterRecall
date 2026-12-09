@@ -96,9 +96,12 @@ impl LaptopPower {
         }
     }
 
-    /// `inference.device`, `privacy.nsfwDevice` or `ocr.device` is `auto`.
+    /// `inference.device` (with `inference.runtime` auto), `privacy.nsfwDevice` or `ocr.device`
+    /// is `auto`.
     pub fn any_auto_device(s: &Settings) -> bool {
-        s.inference.device == "auto" || s.privacy.nsfw_device == "auto" || s.ocr.device == "auto"
+        (s.inference.device == "auto" && s.inference.runtime == "auto")
+            || s.privacy.nsfw_device == "auto"
+            || s.ocr.device == "auto"
     }
 
     /// The plan for `s` now, with what this tick has to do.
@@ -169,6 +172,18 @@ mod tests {
         assert!(!LaptopPower::any_auto_device(&s));
         s.ocr.device = "auto".into();
         assert!(LaptopPower::any_auto_device(&s));
+    }
+
+    #[test]
+    fn explicit_runtime_disables_laptop_device_plan() {
+        let mut s = Settings::default();
+        s.privacy.nsfw_device = "cpu".into();
+        s.ocr.device = "cpu".into();
+        s.inference.device = "auto".into();
+        s.inference.runtime = "auto".into();
+        assert!(LaptopPower::any_auto_device(&s));
+        s.inference.runtime = "openvino".into();
+        assert!(!LaptopPower::any_auto_device(&s));
     }
 
     #[test]

@@ -577,6 +577,9 @@ impl Default for PrivacySettings {
 pub struct InferenceSettings {
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub device: String,
+    /// 0.4.6 X3b: inference runtime (`auto` | `openvino` | `ort` | `directml`).
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub runtime: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub gpu_adapter: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
@@ -614,6 +617,7 @@ impl Default for InferenceSettings {
     fn default() -> Self {
         Self {
             device: "auto".to_string(),
+            runtime: "auto".to_string(),
             gpu_adapter: "auto".to_string(),
             model_dir: String::new(),
             image_tokens: 0,
@@ -1083,9 +1087,23 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
     a.len() <= 1024 && a.iter().all(|x| each(x))
 }
 
+/// Allowed `inference.runtime` values (0.4.6 X3b).
+pub const INFERENCE_RUNTIMES: [&str; 4] = ["auto", "openvino", "ort", "directml"];
+
+/// 0.4.6 X3b: valid `(inference.runtime, inference.device)` pairs.
+pub fn valid_runtime_pair(inf: &InferenceSettings) -> bool {
+    match (inf.runtime.as_str(), inf.device.as_str()) {
+        ("auto", _) => true,
+        ("openvino", "npu" | "gpu" | "cpu") => true,
+        ("ort", "cpu") => true,
+        ("directml", "gpu") => true,
+        _ => false,
+    }
+}
+
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 91] = [
+    let rules: [(&'static str, bool); 92] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1172,6 +1190,7 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "inference.device",
             ["auto", "npu", "gpu", "cpu"].contains(&s.inference.device.as_str()),
         ),
+        ("inference.runtime", valid_runtime_pair(&s.inference)),
         ("inference.gpuAdapter", non_empty_trimmed_len_128(&s.inference.gpu_adapter)),
         ("inference.modelDir", abs_or_empty(&s.inference.model_dir)),
         ("inference.imageTokens", matches!(s.inference.image_tokens, 0 | 70 | 140 | 280)),
@@ -1405,6 +1424,33 @@ mod tests {
                 Some("privacy.nsfwPrecision"),
                 "invalid={invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn runtime_pairs_validate() {
+        for (runtime, device, ok) in [
+            ("auto", "auto", true),
+            ("auto", "npu", true),
+            ("openvino", "npu", true),
+            ("openvino", "gpu", true),
+            ("openvino", "cpu", true),
+            ("openvino", "auto", false),
+            ("ort", "cpu", true),
+            ("ort", "npu", false),
+            ("directml", "gpu", true),
+            ("directml", "npu", false),
+            ("DirectML", "gpu", false),
+        ] {
+            let mut s = Settings::default();
+            s.inference.runtime = runtime.to_string();
+            s.inference.device = device.to_string();
+            let got = validate_settings(&s);
+            if ok {
+                assert_eq!(None, got, "{runtime}+{device}");
+            } else {
+                assert_eq!(Some("inference.runtime"), got, "{runtime}+{device}");
+            }
         }
     }
 }

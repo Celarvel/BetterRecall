@@ -54,12 +54,13 @@ const NSFW_LOADING: &str = "nsfw gate";
 pub const BENCH_TEXT: &str =
     "BetterRecall benchmark: quarterly sales spreadsheet, Tabelle mit Umsatzzahlen, bảng doanh thu.";
 
-type OutcomeKey = (String, String, Option<String>, Option<String>);
+type OutcomeKey = (String, String, String, Option<String>, Option<String>);
 
 fn outcome_key(o: &BenchOutcome) -> OutcomeKey {
     (
         o.model.clone(),
         o.device.id.clone(),
+        o.device.ep.clone(),
         o.text_device.as_ref().map(|d| d.id.clone()),
         o.precision.clone(),
     )
@@ -835,8 +836,11 @@ impl RealState {
             .unwrap_or(false)
     }
 
-    /// `inference.device` after the laptop mode (an explicit choice wins).
+    /// `inference.device` after the laptop mode (an explicit device or runtime wins).
     fn embedder_setting(&mut self) -> String {
+        if self.s.runtime != "auto" {
+            return self.s.device.clone();
+        }
         let plan = self.power.plan();
         let npu = self.has_npu();
         plan.embedder_device(&self.s.device, npu).to_string()
@@ -909,6 +913,9 @@ impl RealState {
     }
 
     fn backend_for(&mut self, d: &DeviceInfo) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
+        if d.ep == "CPU" {
+            return self.cpu_ort_backend();
+        }
         let main = self.main_backend()?;
         if d.ep == "DirectML" && !main.is_onnx_backend() {
             if let Some(ref b) = self.gpu_ort {
@@ -1038,16 +1045,26 @@ impl RealState {
         gpu
     }
 
-    fn find_device(&mut self, id: &str) -> Option<DeviceInfo> {
+    fn find_device_ep(&mut self, id: &str, ep: Option<&str>) -> Option<DeviceInfo> {
+        if ep == Some("CPU")
+            && let Ok(ort) = self.cpu_ort_backend()
+            && let Some(d) = ort.devices().iter().find(|d| d.id == id)
+        {
+            return Some(d.clone());
+        }
+        if id.starts_with("DML:") || ep == Some("DirectML") {
+            return self.gpus().into_iter().find(|d| d.id == id);
+        }
         if let Ok(main) = self.main_backend()
             && let Some(d) = main.devices().iter().find(|d| d.id == id)
         {
             return Some(d.clone());
         }
-        if id.starts_with("DML:") {
-            return self.gpus().into_iter().find(|d| d.id == id);
-        }
         None
+    }
+
+    fn find_device(&mut self, id: &str) -> Option<DeviceInfo> {
+        self.find_device_ep(id, None)
     }
 
     fn missing(&self) -> Vec<String> {
@@ -1145,11 +1162,12 @@ impl RealState {
             runtime_version: b.version().to_string(),
             npu_driver: b.npu_driver_version().to_string(),
             model_hash,
-            setting: DeviceCacheKey::setting_of_with_precision_and_model(
+            setting: DeviceCacheKey::setting_of_full(
                 &self.embedder_setting(),
                 &self.s.gpu_adapter,
                 &self.s.embedding_precision,
                 eff_family,
+                &self.s.runtime,
             ),
             image_tokens: self.s.image_tokens,
         };
@@ -1448,7 +1466,7 @@ impl RealState {
                 if text_only {
                     lite_devices.iter().find(|d| d.id == id).cloned()
                 } else {
-                    st.find_device(id)
+                    st.find_device_ep(id, Some(&cc.ep))
                 }
             };
             let mut dev = find(self, &cc.device_id);
@@ -1527,16 +1545,53 @@ impl RealState {
 
         let main = self.main_backend()?;
         let main_devices = main.devices().to_vec();
+        let main_is_ov = main.is_openvino_backend();
         let all_gpus = self.gpus();
+        let ort_cpu = if main_is_ov {
+            self.cpu_ort_backend()
+                .ok()
+                .and_then(|b| b.devices().iter().find(|d| d.kind == DeviceKind::Cpu).cloned())
+        } else {
+            None
+        };
         let mut outcomes: Vec<BenchOutcome> = Vec::new();
         let mut keep: HashMap<OutcomeKey, Embedder> = HashMap::new();
         let mut tokens: Option<Vec<TokenRow>> = if force { Some(Vec::new()) } else { None };
         let base_allowed = if text_only {
             self.text_only_devices(gpu.as_ref())?
         } else {
-            // 0.4.4: `auto` on a power-limited laptop may become `npu` (NPU, then the CPU).
+            // 0.4.6 X3b: explicit runtime narrows the device pool before DevicePolicy runs;
+            // unavailable pair logs a warning and falls back to Auto.
+            let mut pool = main_devices.clone();
+            if matches!(self.s.runtime.as_str(), "directml" | "ort") {
+                for g in &all_gpus {
+                    if !pool.iter().any(|d| d.id == g.id && d.ep == g.ep) {
+                        pool.push(g.clone());
+                    }
+                }
+                if let Some(ref oc) = ort_cpu
+                    && !pool.iter().any(|d| d.id == oc.id && d.ep == oc.ep)
+                {
+                    pool.push(oc.clone());
+                }
+            }
             let setting = self.embedder_setting();
-            DevicePolicy::allowed(&setting, &main_devices, gpu.as_ref())
+            let picked =
+                DevicePolicy::allowed_for_runtime(&self.s.runtime, &setting, &pool, gpu.as_ref());
+            if picked.is_empty() && self.s.runtime != "auto" {
+                Log::warn(&format!(
+                    "runtime {} + device {} unavailable on this PC; falling back to auto",
+                    self.s.runtime, self.s.device
+                ));
+                let auto_setting = {
+                    let plan = self.power.plan();
+                    let npu = self.has_npu();
+                    plan.embedder_device("auto", npu).to_string()
+                };
+                DevicePolicy::allowed_for_runtime("auto", &auto_setting, &main_devices, gpu.as_ref())
+            } else {
+                picked
+            }
         };
         let mut allowed = if force {
             base_allowed
@@ -1555,15 +1610,25 @@ impl RealState {
                 })
                 .collect();
         }
-        let allowed_ids: HashSet<String> = allowed.iter().map(|d| d.id.clone()).collect();
+        let allowed_keys: HashSet<(String, String)> =
+            allowed.iter().map(|d| (d.id.clone(), d.ep.clone())).collect();
         // hf2: keep no compiled candidate during the bench (one device x precision at a time);
         // the winner is loaded once after the choice. Keeping all of them peaked at 6.8 GB.
         let keep_none: HashSet<String> = HashSet::new();
-        let measured = if force && !text_only {
+        let mut measured = if force && !text_only {
             DevicePolicy::bench_devices(&allowed, &all_gpus)
         } else {
             allowed.clone()
         };
+        // 0.4.6 X3b: on OpenVINO PCs, bench includes an ONNX Runtime CPU row for the picker.
+        if force
+            && !text_only
+            && main_is_ov
+            && let Some(ref oc) = ort_cpu
+            && !measured.iter().any(|d| d.id == oc.id && d.ep == oc.ep)
+        {
+            measured.push(oc.clone());
+        }
 
         let mut fp16_cpu_ref: Option<PrecisionRef> = primary
             .as_ref()
@@ -1584,9 +1649,11 @@ impl RealState {
             .iter()
             .any(|o| o.model == primary_name && o.device.kind == DeviceKind::Npu && !o.ok);
         let primary_all_failed = primary.is_none()
-            || !outcomes
-                .iter()
-                .any(|o| o.model == primary_name && o.ok && allowed_ids.contains(&o.device.id));
+            || !outcomes.iter().any(|o| {
+                o.model == primary_name
+                    && o.ok
+                    && allowed_keys.contains(&(o.device.id.clone(), o.device.ep.clone()))
+            });
         // 0.4.3: SigLIP 2 is only downloaded where EmbeddingGemma 2 fails on an Intel NPU (auto family).
         if fallback.is_none()
             && self.s.embedding_model == "auto"
@@ -1623,7 +1690,7 @@ impl RealState {
 
         let mut candidates: Vec<BenchOutcome> = outcomes
             .iter()
-            .filter(|o| allowed_ids.contains(&o.device.id))
+            .filter(|o| allowed_keys.contains(&(o.device.id.clone(), o.device.ep.clone())))
             .cloned()
             .collect();
         // A replan after a run-time failure keeps the model it unloaded when that model passes somewhere (A-M3).
