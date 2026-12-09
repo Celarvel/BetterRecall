@@ -39,8 +39,55 @@ const COMPONENT_META: [(&str, &str, &str); 10] = [
 
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
 
-pub fn audio_components(_settings: &br_contracts::Settings) -> Vec<&'static str> {
-    vec!["silero-vad", "whisper-large-v3-turbo"]
+pub fn audio_components(
+    settings: &br_contracts::Settings,
+    installed: &dyn Fn(&str) -> bool,
+) -> Vec<&'static str> {
+    use br_contracts::whisper_models as wm;
+    let model = wm::audio_model(&settings.audio.whisper_model, settings.budget.whisper_rule, installed);
+    vec![wm::VAD_COMPONENT, wm::component_id(model)]
+}
+
+pub fn settings_needs(models_dir: &Path, catalog: &Catalog, s: &br_contracts::Settings) -> ModelFileList {
+    let mut out = ModelFileList::default();
+    let absent = |id: &str| {
+        catalog.component(id).is_some() && !models_dir.join(id).join("manifest.json").is_file()
+    };
+    if Edition::parse(&s.inference.edition) != Edition::Lite {
+        let w = s.audio.whisper_model.trim().to_ascii_lowercase();
+        if (s.audio.system || s.audio.mic) && br_contracts::whisper_models::MODELS.contains(&w.as_str()) {
+            for id in [
+                br_contracts::whisper_models::VAD_COMPONENT,
+                br_contracts::whisper_models::component_id(&w),
+            ] {
+                if absent(id) {
+                    out.add(id, &[]);
+                }
+            }
+        }
+        let emb = match s.inference.embedding_model.trim() {
+            "siglip2" => Some(br_fetch::selection::SIGLIP),
+            "betterrecall" => Some(br_contracts::embedding_models::COMPONENT_FULL),
+            _ => None,
+        };
+        if let Some(id) = emb
+            && absent(id)
+        {
+            out.add(id, &[]);
+        }
+    }
+    let p = s.privacy.nsfw_precision.trim();
+    if s.privacy.nsfw_filter && matches!(p, "fp32" | "fp16" | "int8") {
+        let id = br_contracts::nsfw::FILTER_COMPONENT;
+        let f = br_contracts::nsfw::filter_file(p);
+        let listed = catalog
+            .component(id)
+            .is_some_and(|c| c.files.iter().any(|x| x.path == f));
+        if listed && !models_dir.join(id).join(&f).is_file() {
+            out.add(id, &[f.as_str()]);
+        }
+    }
+    out
 }
 
 pub fn audio_models_ready_in(states: &[(String, ComponentState)], needed: &[&str]) -> bool {
@@ -251,15 +298,19 @@ pub fn needed_models(
         .collect()
 }
 
-fn resolve_target<'a>(catalog: &'a Catalog, target: &str) -> Option<Vec<&'a Component>> {
+fn resolve_target<'a>(
+    catalog: &'a Catalog,
+    target: &str,
+    audio: &[&str],
+) -> Option<Vec<&'a Component>> {
     for set in [ModelSet::Full, ModelSet::Minimal, ModelSet::Lite] {
         if target.eq_ignore_ascii_case(set.as_str()) {
             return Some(catalog.components_for(set));
         }
     }
     if target.eq_ignore_ascii_case("audio") {
-        let comps: Vec<&Component> = audio_components(&br_contracts::Settings::default())
-            .into_iter()
+        let comps: Vec<&Component> = audio
+            .iter()
             .filter_map(|id| catalog.component(id))
             .collect();
         return (!comps.is_empty()).then_some(comps);
@@ -461,6 +512,7 @@ pub struct DownloadContext<'a> {
     pub update_downloading_flag: Option<&'a AtomicBool>,
     pub update_applying: Option<&'a dyn Fn() -> bool>,
     pub needed: Option<&'a [String]>,
+    pub audio: &'a [&'a str],
 }
 
 pub fn download_models(
@@ -476,7 +528,7 @@ pub fn download_models(
                 .filter_map(|id| ctx.catalog.component(id))
                 .collect::<Vec<_>>(),
         ),
-        _ => resolve_target(ctx.catalog, target),
+        _ => resolve_target(ctx.catalog, target, ctx.audio),
     };
     let Some(components) = resolved else {
         return Err(AgentError::InvalidOperation(
@@ -618,7 +670,7 @@ pub fn download_models(
 mod tests {
     #[test]
     fn audio_models_ready_needs_vad_and_whisper_complete() {
-        let needed = audio_components(&br_contracts::Settings::default());
+        let needed = audio_components(&br_contracts::Settings::default(), &|_| false);
         let st = |w: ComponentState, v: Option<ComponentState>| {
             let mut out = vec![("whisper-large-v3-turbo".to_string(), w)];
             if let Some(v) = v {
@@ -635,15 +687,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolve_target_audio_lists_vad_and_whisper() {
+    fn audio_components_follow_the_chosen_or_installed_whisper() {
+        let mut s = br_contracts::Settings::default();
+        let none = |_: &str| false;
+        assert_eq!(vec!["silero-vad", "whisper-large-v3-turbo"], audio_components(&s, &none));
+        let small_only = |id: &str| id == "whisper-small";
+        assert_eq!(vec!["silero-vad", "whisper-small"], audio_components(&s, &small_only));
+        s.audio.whisper_model = "base".to_string();
+        assert_eq!(vec!["silero-vad", "whisper-base"], audio_components(&s, &small_only));
+        s.audio.whisper_model = "auto".to_string();
+        s.budget.whisper_rule = br_contracts::performance::WhisperRule::Base;
+        assert_eq!(vec!["silero-vad", "whisper-base"], audio_components(&s, &small_only));
+    }
+
+    #[test]
+    fn settings_needs_lists_a_chosen_model_that_is_not_installed() {
+        let base = std::env::var_os("BR_TEST_TMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("models-settings-needs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
         let mut cat = test_catalog(false);
-        assert!(resolve_target(&cat, "audio").is_none());
-        for id in ["silero-vad", "whisper-large-v3-turbo"] {
+        for id in ["silero-vad", "whisper-small", "siglip2-base"] {
             let mut c = cat.components[0].clone();
             c.id = id.to_string();
             cat.components.push(c);
         }
-        let ids: Vec<&str> = resolve_target(&cat, "audio")
+        let mut s = br_contracts::Settings::default();
+        assert!(settings_needs(&base, &cat, &s).components.is_empty());
+        s.audio.whisper_model = "small".to_string();
+        s.audio.system = false;
+        s.audio.mic = false;
+        assert!(
+            settings_needs(&base, &cat, &s).components.is_empty(),
+            "no speech model is needed while audio is off"
+        );
+        s.audio.mic = true;
+        s.inference.embedding_model = "siglip2".to_string();
+        let n = settings_needs(&base, &cat, &s);
+        let ids: Vec<&str> = n.components.keys().map(String::as_str).collect();
+        assert_eq!(vec!["siglip2-base", "silero-vad", "whisper-small"], ids);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_target_audio_lists_vad_and_whisper() {
+        let mut cat = test_catalog(false);
+        let audio = ["silero-vad", "whisper-large-v3-turbo"];
+        assert!(resolve_target(&cat, "audio", &audio).is_none());
+        for id in audio {
+            let mut c = cat.components[0].clone();
+            c.id = id.to_string();
+            cat.components.push(c);
+        }
+        let ids: Vec<&str> = resolve_target(&cat, "audio", &audio)
             .expect("audio target")
             .iter()
             .map(|c| c.id.as_str())

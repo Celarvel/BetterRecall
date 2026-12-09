@@ -345,6 +345,7 @@ struct MaskState {
     tracked: bool,
     unchecked_at: HashMap<i32, i64>,
     read_ok_at: HashMap<i32, i64>,
+    checked_stamp: HashMap<i32, i64>,
 }
 
 impl MaskState {
@@ -686,6 +687,7 @@ impl PipelineInner {
         }
         let next = match ms.by_monitor.get(&monitor).copied() {
             Some(v) if v != MASK_CHECKED => v.max(grab_stamp),
+            Some(_) if ms.checked_stamp.get(&monitor).is_some_and(|&c| c > grab_stamp) => return,
             _ => grab_stamp,
         };
         ms.by_monitor.insert(monitor, next);
@@ -707,10 +709,16 @@ impl PipelineInner {
             .get(&monitor)
             .copied()
             .unwrap_or(ms.all_unchecked_since);
-        let accepted = since == MASK_CHECKED || grab_stamp >= since;
+        let newest = ms.checked_stamp.get(&monitor).copied().unwrap_or(i64::MIN);
+        let accepted = if since == MASK_CHECKED {
+            grab_stamp >= newest
+        } else {
+            grab_stamp >= since
+        };
         if accepted {
             ms.by_monitor.insert(monitor, MASK_CHECKED);
             ms.read_ok_at.insert(monitor, tick_count64());
+            ms.checked_stamp.insert(monitor, grab_stamp.max(newest));
         }
         self.recompute_masks_locked(&mut ms);
         accepted
@@ -873,8 +881,17 @@ impl KeyframePipeline {
             .map(|(i, _)| i)
     }
 
+    fn carries_keyframe(g: &KeyframeGrab) -> bool {
+        let r = &g.request;
+        !r.mask_only && (r.keyframe || r.trigger || r.force)
+    }
+
     fn merge_superseded(next: &mut KeyframeGrab, old: &KeyframeGrab) {
         let (n, o) = (&mut next.request, &old.request);
+        if n.mask_only {
+            n.replay_sample |= o.replay_sample;
+            return;
+        }
         n.keyframe |= o.keyframe;
         n.replay_sample |= o.replay_sample;
         n.trigger |= o.trigger;
@@ -927,6 +944,7 @@ impl KeyframePipeline {
                 tracked: false,
                 unchecked_at: HashMap::new(),
                 read_ok_at: HashMap::new(),
+                checked_stamp: HashMap::new(),
             }),
             any_unchecked: AtomicBool::new(true),
             any_unchecked_at_ms: AtomicI64::new(tick_count64()),
@@ -1072,12 +1090,20 @@ impl KeyframePipeline {
                 Some(monitor)
             } else {
                 let mut lost = None;
-                if let Some(pos) = ch.slots.iter().position(|g| g.monitor == monitor) {
+                let mask_only = grab.request.mask_only;
+                let mut replaced = false;
+                while let Some(pos) = ch
+                    .slots
+                    .iter()
+                    .position(|g| g.monitor == monitor && (!mask_only || !Self::carries_keyframe(g)))
+                {
                     let old = ch.slots.remove(pos);
                     Self::merge_superseded(&mut grab, &old);
                     self.inner.superseded.fetch_add(1, Ordering::AcqRel);
+                    replaced = true;
                     drop(old);
-                } else if ch.slots.len() >= Self::CHANNEL_CAPACITY {
+                }
+                if !replaced && ch.slots.len() >= Self::CHANNEL_CAPACITY {
                     let old = ch.slots.remove(0);
                     ms.queued.remove(&old.monitor);
                     self.inner
@@ -1086,7 +1112,8 @@ impl KeyframePipeline {
                     drop(old);
                 }
                 ch.slots.push(grab);
-                ms.queued.insert(monitor, (1, grab_ticks));
+                let count = ch.slots.iter().filter(|g| g.monitor == monitor).count();
+                ms.queued.insert(monitor, (count, grab_ticks));
                 if ms.worker_starting {
                     self.inner.mark_unchecked_locked(&mut ms, monitor, grab_ticks);
                 }
@@ -1629,7 +1656,15 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
                 None
             } else if let Some(i) = KeyframePipeline::pick_next(&ch.slots) {
                 let g = ch.slots.remove(i);
-                ms.queued.remove(&g.monitor);
+                match ch.slots.iter().filter(|s| s.monitor == g.monitor).map(|s| s.grab_ticks).max() {
+                    Some(ticks) => {
+                        let left = ch.slots.iter().filter(|s| s.monitor == g.monitor).count();
+                        ms.queued.insert(g.monitor, (left, ticks));
+                    }
+                    None => {
+                        ms.queued.remove(&g.monitor);
+                    }
+                }
                 Some((g, gen_now))
             } else {
                 None
@@ -1922,6 +1957,7 @@ fn process_grab(
         && s.ocr.enabled
         && let Some(ref reader) = inner.reader
     {
+        let hold_gen = inner.hold_gen.load(Ordering::Acquire);
         let outcome = run_ocr_for_grab(inner, &**reader, &p.grab, red.ner_wanted(), ct);
         if ct.is_cancelled() {
             if let Some(ref mut m) = p.map {
@@ -1958,6 +1994,7 @@ fn process_grab(
                 if outcome.timed_out
                     && p.keep
                     && !inner.flushed_since(p.flush_gen)
+                    && inner.hold_gen.load(Ordering::Acquire) == hold_gen
                     && inner.monitor_tracked(p.grab.monitor)
                 {
                     inner.push_hold(p, &s);
@@ -2266,10 +2303,14 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         return;
     }
 
-    if let Some(cm) = map {
-        let mut dmap = inner.dedup.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(d) = dmap.get_mut(&grab.monitor) {
-            d.accept(hash, req.context.clone(), cm);
+    if let Some(mut cm) = map {
+        if mask_fresh {
+            let mut dmap = inner.dedup.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(d) = dmap.get_mut(&grab.monitor) {
+                d.accept(hash, req.context.clone(), cm);
+            }
+        } else {
+            cm.clear();
         }
     }
 

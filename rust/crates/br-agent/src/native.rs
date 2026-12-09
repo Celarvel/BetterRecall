@@ -26,9 +26,14 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
+    GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW,
+    SM_CMONITORS,
 };
 use windows::core::PWSTR;
+
+pub fn monitor_count() -> i32 {
+    unsafe { GetSystemMetrics(SM_CMONITORS) }.max(1)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rect {

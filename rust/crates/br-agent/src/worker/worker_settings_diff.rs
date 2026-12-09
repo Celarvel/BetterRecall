@@ -129,9 +129,18 @@ impl WorkerSettingsDiff {
             "whisperCap".to_string(),
             Value::String(resolved.budget.whisper_rule.as_str().to_string()),
         );
+        let attached: Vec<i32> = match bench {
+            Some(b) if !b.hardware.monitors.is_empty() => {
+                b.hardware.monitors.iter().map(|m| m.index).collect()
+            }
+            _ => (0..crate::native::monitor_count()).collect(),
+        };
         perf.insert(
             "captureMonitors".to_string(),
-            Value::from(resolved.capture.monitors.len().max(1)),
+            Value::from(br_contracts::model_pick::captured_monitors(
+                &attached,
+                &resolved.capture.monitors,
+            )),
         );
         perf.insert(
             "captureIntervalMs".to_string(),

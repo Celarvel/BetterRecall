@@ -26,7 +26,7 @@ use crate::fluent::icons::{CHECKMARK_GLYPH, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf};
-use crate::mock::{AgentApi, AgentErrorKind, Settings};
+use crate::mock::{AgentApi, AgentErrorKind, ModelComponent, Settings};
 use crate::views::onboarding_art::{ART_H, ART_W, Art, render_art};
 use crate::views::presence::{
     HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
@@ -90,7 +90,21 @@ pub struct OnboardingPage {
     pub cards: &'static [Card],
 }
 
-const SPEECH: Option<(&str, &str)> = Some(("whisper", "speech"));
+const SPEECH: Option<(&str, &str)> = Some((SPEECH_MODELS, "speech"));
+
+const SPEECH_MODELS: &str = "whisper";
+
+pub(crate) fn model_ready(components: &[ModelComponent], id: &str) -> bool {
+    let complete = |want: &dyn Fn(&str) -> bool| {
+        components
+            .iter()
+            .any(|m| want(m.id.as_str()) && m.state == "complete")
+    };
+    if id == SPEECH_MODELS {
+        return complete(&|c| c.starts_with("whisper-"));
+    }
+    complete(&|c| c == id)
+}
 
 const THEMES: &[(&str, &str)] = &[
     ("system", "System"),
@@ -670,12 +684,7 @@ impl OnboardingView {
 
     fn audio_ready(&self) -> bool {
         crate::views::edition::is_on(br_contracts::edition::Feature::Audio, &self.settings)
-            && self
-                .agent
-                .models_list()
-                .components
-                .iter()
-                .any(|m| m.id == "whisper" && m.state == "complete")
+            && model_ready(&self.agent.models_list().components, SPEECH_MODELS)
     }
 
     fn steps(&self) -> Vec<Step> {
@@ -762,6 +771,43 @@ impl OnboardingView {
             self.save_draft(cx);
             return;
         }
+        self.finish_busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        let touched = self.touched.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    let next = finish_settings(&agent.settings(), &touched);
+                    agent.apply_settings(next)
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.finish_busy = false;
+                match res {
+                    Ok(saved) => this.finish_saved(saved, cx),
+                    Err(e) if crate::mock::AgentErrors::is_presence_required(&e.message) => {
+                        this.confirm_presence_then_save(window, cx)
+                    }
+                    Err(e) => {
+                        this.error = Some(e.message);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn finish_saved(&mut self, saved: Settings, cx: &mut Context<Self>) {
+        let (to, param) = self.finish_to.clone();
+        self.settings = saved;
+        self.touched.clear();
+        cx.emit(OnboardingEvent::Done(to, param));
+        cx.notify();
+    }
+
+    fn confirm_presence_then_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match decide_presence_start(self.agent.as_ref()) {
             PresenceStart::NeedsPassword => self.open_presence_dialog(None, window, cx),
             PresenceStart::RunHello => {
@@ -912,14 +958,9 @@ impl OnboardingView {
         let s = &self.settings;
         let blocked = self.blocked().is_some();
         let weak = cx.entity().downgrade();
-        let missing_model = c.needs_model.filter(|(id, _)| {
-            !self
-                .agent
-                .models_list()
-                .components
-                .iter()
-                .any(|m| m.id == *id && m.state == "complete")
-        });
+        let missing_model = c
+            .needs_model
+            .filter(|(id, _)| !model_ready(&self.agent.models_list().components, id));
         let hello_available = self.agent.password_status().hello_available;
         let lite = crate::views::edition::edition(s) == br_contracts::edition::Edition::Lite;
         let hello_missing =
@@ -1711,6 +1752,24 @@ impl Render for OnboardingView {
 mod tests {
     use super::*;
     use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn speech_step_sees_real_whisper_component_ids() {
+        let comp = |id: &str, state: &str| ModelComponent {
+            id: id.to_string(),
+            title: String::new(),
+            description: String::new(),
+            sets: Vec::new(),
+            bytes: 0,
+            state: state.to_string(),
+            update_pending: false,
+        };
+        assert!(model_ready(&[comp("whisper-large-v3-turbo", "complete")], SPEECH_MODELS));
+        assert!(model_ready(&[comp("whisper-small", "complete")], SPEECH_MODELS));
+        assert!(!model_ready(&[comp("whisper-small", "partial")], SPEECH_MODELS));
+        assert!(!model_ready(&[comp("silero-vad", "complete")], SPEECH_MODELS));
+        assert!(model_ready(&[comp("ocr", "complete")], "ocr"));
+    }
 
     fn all_cards() -> impl Iterator<Item = &'static Card> {
         PAGES

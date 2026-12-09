@@ -121,6 +121,10 @@ impl ThumbnailCache {
         self.pinned = keys;
     }
 
+    pub fn unpin_keyframes_outside(&mut self, keep: &HashSet<String>) {
+        self.pinned.retain(|k| !k.starts_with("k:") || keep.contains(k));
+    }
+
     pub fn thumb_key(id: &str) -> String {
         format!("t:{id}")
     }
@@ -972,6 +976,24 @@ mod tests {
         assert!(!cache.has_live("k:d"));
         assert_eq!(cache.live_bytes(), 300);
         assert!(!cache.release_keyframes_outside(&keep));
+    }
+
+    #[test]
+    fn unpinning_before_release_drops_the_previous_viewer_keyframe() {
+        let mut cache = ThumbnailCache::default();
+        for id in ["a", "b"] {
+            fetch_keyframe(&mut cache, id, 100);
+        }
+        cache.set_pinned(HashSet::from([
+            ThumbnailCache::keyframe_key("a"),
+            ThumbnailCache::keyframe_key("b"),
+            ThumbnailCache::thumb_key("a"),
+        ]));
+        let keep = HashSet::from([ThumbnailCache::keyframe_key("a")]);
+        cache.unpin_keyframes_outside(&keep);
+        assert!(cache.release_keyframes_outside(&keep));
+        assert!(cache.has_live("k:a") && !cache.has_live("k:b"));
+        assert!(cache.pinned.contains("t:a"));
     }
 
     #[test]

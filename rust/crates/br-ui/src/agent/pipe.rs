@@ -1450,6 +1450,11 @@ impl AgentApi for PipeAgent {
         res
     }
 
+    fn bench_cancel(&self) {
+        let ct = self.ct();
+        let _ = WireAgentApi::new(&*self.main_client).bench_cancel(&ct);
+    }
+
     fn chats(&self) -> Result<Vec<ui::ChatSummary>, AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).chat_list(&ct)

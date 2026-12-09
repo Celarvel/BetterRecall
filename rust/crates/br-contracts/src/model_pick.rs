@@ -20,6 +20,9 @@ pub const OCR_DUTY: f64 = 0.20;
 pub const WHISPER_RTF: f64 = 0.5;
 pub const NER_MS: f64 = 150.0;
 
+pub const WORKER_SHARE_FULL_MB: f64 = 2_200.0;
+pub const WORKER_SHARE_LITE_MB: f64 = 600.0;
+
 pub const HEADROOM_MIN_MB: f64 = 1536.0;
 pub const HEADROOM_SHARE: f64 = 0.15;
 pub const MAX_CHAR_ERROR: f64 = 0.10;
@@ -71,6 +74,41 @@ pub fn pick(cands: &[PickCandidate], target: f64) -> Option<usize> {
     })
 }
 
+pub fn worker_share_mb(lite_edition: bool) -> f64 {
+    if lite_edition {
+        WORKER_SHARE_LITE_MB
+    } else {
+        WORKER_SHARE_FULL_MB
+    }
+}
+
+pub fn over_budget(mem_mb: Option<f64>, budget_mb: f64) -> bool {
+    mem_mb.is_some_and(|m| m > budget_mb)
+}
+
+pub fn pick_in_budget(cands: &[PickCandidate], target: f64, budget_mb: f64) -> Option<usize> {
+    let fits: Vec<PickCandidate> = cands
+        .iter()
+        .map(|c| PickCandidate {
+            headroom_ok: c.headroom_ok && !over_budget(c.mem_mb, budget_mb),
+            ..c.clone()
+        })
+        .collect();
+    pick(&fits, target).or_else(|| {
+        cands
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.runnable())
+            .min_by(|a, b| {
+                let m = |c: &PickCandidate| c.mem_mb.unwrap_or(f64::MAX);
+                m(a.1)
+                    .total_cmp(&m(b.1))
+                    .then_with(|| a.1.cost.total_cmp(&b.1.cost))
+            })
+            .map(|(i, _)| i)
+    })
+}
+
 pub fn meets_target(cost: f64, target: f64) -> bool {
     cost > 0.0 && cost <= target
 }
@@ -80,6 +118,22 @@ pub fn headroom_ok(available_mb: f64, total_mb: f64) -> bool {
         return true;
     }
     available_mb >= HEADROOM_MIN_MB.max(total_mb * HEADROOM_SHARE)
+}
+
+pub fn captured_monitors(attached: &[i32], chosen: &[i32]) -> i32 {
+    let all = (attached.len() as i32).max(1);
+    if chosen.is_empty() {
+        return all;
+    }
+    let mut distinct: Vec<i32> = chosen.to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    let n = if attached.is_empty() {
+        distinct.len()
+    } else {
+        distinct.iter().filter(|i| attached.contains(i)).count()
+    };
+    (n as i32).max(1)
 }
 
 pub fn keyframes_per_second(monitors: i32, interval_ms: i32) -> f64 {
@@ -198,6 +252,12 @@ pub fn read_pick(path: &Path, kind: &str, key: &PickKey) -> Option<ModelPick> {
     let bytes = std::fs::read(path).ok()?;
     let p: ModelPick = serde_json::from_slice(&bytes).ok()?;
     (p.kind == kind && p.key == *key).then_some(p)
+}
+
+pub fn read_pick_of_kind(path: &Path, kind: &str) -> Option<ModelPick> {
+    let bytes = std::fs::read(path).ok()?;
+    let p: ModelPick = serde_json::from_slice(&bytes).ok()?;
+    (p.kind == kind).then_some(p)
 }
 
 pub fn write_pick(path: &Path, p: &ModelPick) -> std::io::Result<()> {

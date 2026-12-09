@@ -417,7 +417,7 @@ impl CommandProcessor {
     pub const USAGE_REPLAY: &'static str =
         "Usage: replay save | replay list | replay export <id> <path> | replay delete <id>";
     pub const USAGE_AUDIT: &'static str = "Usage: audit [limit]";
-    pub const USAGE_BENCH: &'static str = "Usage: bench | bench full | bench last";
+    pub const USAGE_BENCH: &'static str = "Usage: bench | bench full | bench last | bench cancel";
     pub const USAGE_EXPORT: &'static str = "Usage: export <json>";
     pub const USAGE_LOGS_EXPORT: &'static str = "Usage: logs-export <json>";
     pub const ERR_LOCKED: &'static str = "Store is locked.";
@@ -4198,7 +4198,7 @@ impl CommandProcessor {
                     report.search = Some(search);
                 }
                 report.took_ms = report.took_ms.max(sw.elapsed().as_millis() as i64);
-                let eff_s = self.settings();
+                let eff_s = self.live();
                 let rec_limits = crate::recommender::RecLimits {
                     cpu_limit_pct: eff_s.budget.rec_cpu_limit_pct,
                     realtime_share: eff_s.budget.rec_realtime_share,
@@ -4212,6 +4212,10 @@ impl CommandProcessor {
                 Some(r) => Reply::ok(CoreJson::to_string(&r).unwrap()),
                 None => Reply::err(Self::ERR_NOT_FOUND),
             },
+            "cancel" => {
+                self.d.agent.bench_cancel();
+                Reply::ok("null".to_string())
+            }
             _ => Reply::err(Self::USAGE_BENCH),
         }
     }

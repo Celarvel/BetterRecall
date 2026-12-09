@@ -137,6 +137,7 @@ struct RealState {
     whisper_device: Option<DeviceInfo>,
     whisper_model: Option<WhisperModel>,
     pending_picks: Vec<(PathBuf, br_contracts::model_pick::ModelPick)>,
+    deferred_writes: Option<Vec<Box<dyn FnOnce() + Send>>>,
     whisper_failed: Option<(Instant, String)>,
     ocr: Option<PaddleOcr>,
     win_ocr: Option<WindowsOcr>,
@@ -575,6 +576,7 @@ impl RealState {
             whisper_device: None,
             whisper_model: None,
             pending_picks: Vec::new(),
+            deferred_writes: None,
             whisper_failed: None,
             ocr: None,
             win_ocr: None,
@@ -1132,7 +1134,10 @@ impl RealState {
 
     fn missing(&self) -> Vec<String> {
         let mut m = Vec::new();
-        if ModelCatalog::text_only_for(&self.s.model_dir, self.s.lite_edition) {
+        if self.s.lite_edition || ModelCatalog::text_only_for(&self.s.model_dir, self.s.lite_edition) {
+            if self.s.lite_edition && ModelCatalog::load_embedder_for(&self.s.model_dir, true).is_none() {
+                m.push(ModelCatalog::EMBEDDING_GEMMA_LITE.to_string());
+            }
             if ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR).is_none() {
                 m.push(ModelCatalog::OCR.to_string());
             }
@@ -1325,6 +1330,13 @@ impl RealState {
         }
     }
 
+    fn write_or_defer(&mut self, write: Box<dyn FnOnce() + Send>) {
+        match self.deferred_writes.as_mut() {
+            Some(list) => list.push(write),
+            None => write(),
+        }
+    }
+
     fn note_residency_load(&mut self, slot: Slot, priv_before: i64) {
         if !self.s.residency_enabled {
             return;
@@ -1377,13 +1389,24 @@ impl RealState {
             let (_, p0) = crate::memory::process_memory_mb();
             self.make_room_for(Slot::TextTower);
             self.select_device(false)?;
-            self.note_residency_load(Slot::TextTower, p0);
-            if self.embedder.as_ref().is_some_and(Embedder::has_vision) {
-                self.residency.loaded(
-                    Slot::VisionTower,
-                    Residency::estimate_mb(Slot::VisionTower),
-                    Instant::now(),
-                );
+            if self.s.residency_enabled {
+                let (_, p1) = crate::memory::process_memory_mb();
+                let delta = (p1 - p0).max(0) as u32;
+                let vision = if self.embedder.as_ref().is_some_and(Embedder::has_vision) {
+                    Residency::estimate_mb(Slot::VisionTower)
+                } else {
+                    0
+                };
+                let text = if delta > 0 {
+                    delta.saturating_sub(vision).max(1)
+                } else {
+                    Residency::estimate_mb(Slot::TextTower)
+                };
+                let now = Instant::now();
+                self.residency.loaded(Slot::TextTower, text, now);
+                if vision > 0 {
+                    self.residency.loaded(Slot::VisionTower, vision, now);
+                }
             }
         }
         self.ensure_nsfw_head();
@@ -1558,8 +1581,9 @@ impl RealState {
             bench.logical, bench.recommended
         ));
         if self.s.cpu_threads == 0 {
-            let (n, source) =
+            let (auto_n, source) =
                 cpu.resolve_threads(self.s.cpu_threads, Some(bench.recommended as usize));
+            let n = br_contracts::performance::threads(self.s.cpu_threads_rule, auto_n, cpu.logical);
             CpuTopology::set_session_threads(n);
             Log::info(&CpuTopology::threads_log_line(n, source));
         }
@@ -1970,9 +1994,12 @@ impl RealState {
                 pick,
                 written_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
             };
-            if let Err(e) = DeviceCache::write(&cache_path, &file) {
-                Log::warn(&format!("device cache write failed: {e}"));
-            }
+            let path = cache_path.clone();
+            self.write_or_defer(Box::new(move || {
+                if let Err(e) = DeviceCache::write(&path, &file) {
+                    Log::warn(&format!("device cache write failed: {e}"));
+                }
+            }));
         }
         if model_switched {
             self.replan_model = Some(new_choice.model.clone());
@@ -2792,7 +2819,10 @@ impl RealState {
                 rows.push(nb::measure(precision, setting, &mut target, &input));
             }
         }
-        let picked = br_contracts::ner_models::mark_pick(&mut rows);
+        let picked = br_contracts::ner_models::mark_pick_in(
+            &mut rows,
+            br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
+        );
         for r in &rows {
             Log::info(&format!(
                 "bench ner {} {}: {} ms, +{} MB{}{}",
@@ -2886,7 +2916,11 @@ impl RealState {
                 rows.push(row);
             }
         }
-        let picked = br_contracts::whisper_models::mark_pick(&mut rows, self.s.whisper_cap);
+        let picked = br_contracts::whisper_models::mark_pick_in(
+            &mut rows,
+            self.s.whisper_cap,
+            br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
+        );
         for r in &rows {
             Log::info(&format!(
                 "bench whisper {} {}: {} ms, rtf {}, +{} MB{}{}",
@@ -2899,7 +2933,11 @@ impl RealState {
                 r.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default()
             ));
         }
-        let uncapped = br_contracts::whisper_models::bench_pick(&rows, br_contracts::WhisperRule::Uncapped);
+        let uncapped = br_contracts::whisper_models::bench_pick_in(
+            &rows,
+            br_contracts::WhisperRule::Uncapped,
+            br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
+        );
         let hash = self.whisper_models_hash(&installed);
         if let Some(i) = uncapped.or(picked)
             && let Some(key) = self.pick_key(&hash)
@@ -2946,7 +2984,9 @@ impl RealState {
                     });
                 }
                 let dev = self.st.ocr.as_ref().map(|o| o.device.id.clone()).unwrap_or_default();
-                let wrong_model = self.st.ocr_loaded_model != Some(self.cand.model);
+                let fell_back_to_cpu = self.cand.device != "cpu"
+                    && self.st.ocr.as_ref().is_some_and(|o| o.device.kind == DeviceKind::Cpu);
+                let wrong_model = fell_back_to_cpu || self.st.ocr_loaded_model != Some(self.cand.model);
                 let key = (
                     dev,
                     self.cand.model.as_str().to_string(),
@@ -3009,6 +3049,7 @@ impl RealState {
         };
         let had_win = self.win_ocr.is_some();
         let manifest = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR);
+        let used_before = manifest.as_ref().and_then(crate::models::needs::used_files);
         let cands = manifest
             .as_ref()
             .map(|m| ob::candidates(|f| m.has_file(f)))
@@ -3047,7 +3088,39 @@ impl RealState {
             br_contracts::model_pick::OCR_DUTY,
             br_contracts::model_pick::keyframes_per_second(self.s.capture_monitors, self.s.capture_interval_ms),
         );
-        let picked = br_contracts::ocr_models::mark_pick(&mut rows, target_ms);
+        let picked = br_contracts::ocr_models::mark_pick_in(
+            &mut rows,
+            target_ms,
+            br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
+        );
+        if let Some(m) = manifest.clone() {
+            let pick_files = picked.and_then(|i| {
+                let p = br_contracts::model_pick::ModelPick::of(
+                    br_contracts::model_pick::KIND_OCR,
+                    &br_contracts::ocr_models::pick_candidate(&rows[i]),
+                    target_ms,
+                    br_contracts::model_pick::PickKey::default(),
+                    String::new(),
+                );
+                br_contracts::ocr_models::pick_files(
+                    &self.s.ocr_model,
+                    &self.s.ocr_precision,
+                    &self.s.ocr_device,
+                    self.s.lite_edition,
+                    &p,
+                )
+            });
+            let mut files = used_before.unwrap_or_default();
+            if let Some(pf) = pick_files {
+                let choice = br_contracts::ocr_models::choice_files();
+                files.retain(|f| !choice.contains(&f.as_str()));
+                files.extend(pf.iter().map(|f| (*f).to_string()));
+            }
+            self.write_or_defer(Box::new(move || {
+                let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+                crate::models::needs::used(&m, &refs);
+            }));
+        }
         for r in &rows {
             Log::info(&format!(
                 "bench ocr {} {} {} {}: {} ms, +{} MB{}{}",
@@ -3090,9 +3163,12 @@ impl RealState {
                 pick,
                 written_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
             };
-            if let Err(e) = NsfwCache::write(&DataPaths::nsfw_cache(&self.home), &f) {
-                Log::warn(&format!("nsfw cache write failed: {e}"));
-            }
+            let path = DataPaths::nsfw_cache(&self.home);
+            self.write_or_defer(Box::new(move || {
+                if let Err(e) = NsfwCache::write(&path, &f) {
+                    Log::warn(&format!("nsfw cache write failed: {e}"));
+                }
+            }));
         }
         Some(rows)
     }
@@ -3833,11 +3909,24 @@ impl RealState {
         }
         let main = self.main_backend()?;
         let ov_devs = whisper_ov_devices(main.as_ref());
-        let devices = self.without_failed(&DevicePolicy::whisper_allowed(&self.s.device, &ov_devs));
+        let mut devices = self.without_failed(&DevicePolicy::whisper_allowed(&self.s.device, &ov_devs));
         let pick = self.whisper_pick(&installed);
         let (model, pick_dev, source) =
             br_contracts::whisper_models::apply_pick(&self.s.whisper_model, self.s.whisper_cap, pick.as_ref());
-        let setting = model.unwrap_or_else(|| self.s.whisper_model.clone());
+        if self.s.device.trim() == "auto"
+            && let Some(id) = pick_dev.as_deref()
+            && !devices.iter().any(|d| d.id == id)
+            && let Some(d) = self.without_failed(&ov_devs).into_iter().find(|d| d.id == id)
+        {
+            devices.insert(0, d);
+        }
+        let pick_dev_usable = pick_dev
+            .as_deref()
+            .is_some_and(|id| devices.iter().any(|d| d.id == id));
+        let setting = match model {
+            Some(m) if source != br_contracts::model_pick::PickSource::Auto || pick_dev_usable => m,
+            _ => self.s.whisper_model.clone(),
+        };
         let capped: Vec<WhisperModel> = installed
             .iter()
             .copied()
@@ -3945,6 +4034,8 @@ impl RealState {
         }
         self.embedder = None;
         self.choice = None;
+        self.residency.unloaded(Slot::TextTower);
+        self.residency.unloaded(Slot::VisionTower);
         if self.nsfw_head.take().is_some() {
             crate::memory::log_step("drop_nsfw_head");
         }
@@ -4185,6 +4276,18 @@ impl IWorkerEngine for RealEngine {
                 ModelCatalog::EMBEDDING_GEMMA.to_string(),
             ));
         }
+        if nsfw_threshold.is_some() {
+            let head_avail = st.head_available();
+            let level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
+            if st.cnn_gate_after_fallback(pre_level, level, &rgb, &mut scores)? {
+                log_nsfw_drop(&scores, level, 0, st.nsfw_precision());
+                return Ok(ImageEmbedding {
+                    vector: None,
+                    dropped: Some("nsfw".to_string()),
+                    nsfw_scores: Some(scores),
+                });
+            }
+        }
         if st.s.residency_enabled && !st.residency.has(Slot::VisionTower) {
             st.make_room_for(Slot::VisionTower);
             st.residency.loaded(
@@ -4285,6 +4388,13 @@ impl IWorkerEngine for RealEngine {
             }
             let head_avail = st.head_available();
             let level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
+            if st.cnn_gate_after_fallback(pre_level, level, &rgb, &mut scores)? {
+                log_nsfw_drop(&scores, level, 0, st.nsfw_precision());
+                return Ok(NsfwVerdict {
+                    dropped: true,
+                    scores: Some(scores),
+                });
+            }
             if matches!(level, "fast" | "strongest") {
                 if st.s.residency_enabled && !st.residency.has(Slot::VisionTower) {
                     st.make_room_for(Slot::VisionTower);
@@ -4474,13 +4584,23 @@ impl IWorkerEngine for RealEngine {
         st.embedder = None;
         st.choice = None;
         crate::memory::log_step("drop_embedder_for_bench");
+        st.residency.unloaded(Slot::TextTower);
+        st.residency.unloaded(Slot::VisionTower);
         st.replan_model = None;
         st.pending_picks.clear();
-        let mut res = st.select_device_with_options(true, setup, &mut |r| {
+        st.deferred_writes = Some(Vec::new());
+        let res = st.select_device_with_options(true, setup, &mut |r| {
             if let Some(cb) = on_partial.as_deref_mut() {
                 cb(r);
             }
-        })?;
+        });
+        let mut res = match res {
+            Ok(r) => r,
+            Err(e) => {
+                st.deferred_writes = None;
+                return Err(e);
+            }
+        };
         if res.nsfw.is_none() {
             res.nsfw = st.bench_nsfw();
         }
@@ -4493,10 +4613,16 @@ impl IWorkerEngine for RealEngine {
         if res.ner.is_none() {
             res.ner = st.bench_ner();
         }
+        for write in st.deferred_writes.take().unwrap_or_default() {
+            write();
+        }
         for (path, pick) in std::mem::take(&mut st.pending_picks) {
             if let Err(e) = br_contracts::model_pick::write_pick(&path, &pick) {
                 Log::warn(&format!("{} pick write failed: {e}", pick.kind));
             }
+        }
+        for slot in [Slot::Ocr, Slot::Nsfw, Slot::Whisper, Slot::Ner] {
+            st.unload(slot);
         }
         Ok(res)
     }
@@ -4927,6 +5053,22 @@ impl RealState {
         self.nsfw
             .as_ref()
             .map_or("none", |g| g.filter.precision.as_str())
+    }
+
+    fn cnn_gate_after_fallback(
+        &mut self,
+        pre_level: &str,
+        level: &str,
+        rgb: &RgbImage,
+        scores: &mut NsfwScores,
+    ) -> Result<bool, WorkerError> {
+        if !br_contracts::nsfw::filter_needed_after_load(pre_level, level) {
+            return Ok(false);
+        }
+        if self.preload.nsfw {
+            return Err(WorkerError::Loading(NSFW_LOADING.to_string()));
+        }
+        self.run_cnn_gate(rgb, scores)
     }
 
     fn run_cnn_gate(&mut self, rgb: &RgbImage, scores: &mut NsfwScores) -> Result<bool, WorkerError> {

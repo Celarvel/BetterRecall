@@ -1199,14 +1199,14 @@ fn start_capture_reserve_skips_ring_when_replay_off() {
     s.replay.enabled = false;
     s.audio.system = false;
     s.audio.mic = false;
-    assert_eq!(0, ReplayEngine::reserve_bytes(&s, 3));
+    assert_eq!(0, ReplayEngine::reserve_bytes(&s, 3, &Default::default()));
     s.audio.system = true;
-    assert_eq!(br_agent::replay::replay_engine::AUDIO_RING_BYTES, ReplayEngine::reserve_bytes(&s, 3));
+    assert_eq!(br_agent::replay::replay_engine::AUDIO_RING_BYTES, ReplayEngine::reserve_bytes(&s, 3, &Default::default()));
     s.replay.enabled = true;
     s.replay.bitrate_kbps = 6000;
     s.replay.seconds = 120;
     s.replay.layout = "composited".to_string();
-    assert_eq!(ReplayEngine::locked_bytes(6000, 120, 1), ReplayEngine::reserve_bytes(&s, 3));
+    assert_eq!(ReplayEngine::locked_bytes(6000, 120, 1), ReplayEngine::reserve_bytes(&s, 3, &Default::default()));
 }
 
 #[test]
@@ -1216,9 +1216,9 @@ fn start_capture_reserve_counts_monitors_only_per_monitor() {
     s.replay.bitrate_kbps = 2000;
     s.replay.seconds = 60;
     s.replay.layout = "perMonitor".to_string();
-    assert_eq!(ReplayEngine::locked_bytes(2000, 60, 3), ReplayEngine::reserve_bytes(&s, 3));
+    assert_eq!(ReplayEngine::locked_bytes(2000, 60, 3), ReplayEngine::reserve_bytes(&s, 3, &Default::default()));
     s.replay.layout = "composited".to_string();
-    assert_eq!(ReplayEngine::locked_bytes(2000, 60, 1), ReplayEngine::reserve_bytes(&s, 3));
+    assert_eq!(ReplayEngine::locked_bytes(2000, 60, 1), ReplayEngine::reserve_bytes(&s, 3, &Default::default()));
 }
 
 #[test]
@@ -1229,7 +1229,7 @@ fn lite_builds_no_ring_and_reserves_nothing() {
     let e = br_contracts::edition::effective_settings(&stored, 26100);
     assert!(!e.replay.enabled);
     assert!(!e.audio.system && !e.audio.mic);
-    assert_eq!(0, ReplayEngine::reserve_bytes(&e, 4));
+    assert_eq!(0, ReplayEngine::reserve_bytes(&e, 4, &Default::default()));
 }
 
 #[test]
@@ -1266,7 +1266,24 @@ fn reserve_bytes_follow_the_ring_budget() {
     s.replay.seconds = 120;
     s.replay.layout = "perMonitor".to_string();
     let k = ReplayEngine::budget_kbps(35_000, 120, 3, ReplayEngine::ring_budget_bytes(false));
-    assert_eq!(ReplayEngine::locked_bytes(k, 120, 3), ReplayEngine::reserve_bytes(&s, 3));
+    assert_eq!(ReplayEngine::locked_bytes(k, 120, 3), ReplayEngine::reserve_bytes(&s, 3, &Default::default()));
+    s.performance.mode = "fullSteam".to_string();
+    assert!(ReplayEngine::mode_uncapped(&s, &Default::default()));
+    assert_eq!(ReplayEngine::locked_bytes(35_000, 120, 3), ReplayEngine::reserve_bytes(&s, 3, &Default::default()), "no ring cap above Normal");
+    s.performance.mode = "normal".to_string();
+    assert!(!ReplayEngine::mode_uncapped(&s, &Default::default()));
+    s.performance.mode = "fullSteam".to_string();
+    s.performance.battery_mode = "normal".to_string();
+    let on_battery = br_contracts::performance::PerfContext {
+        has_battery: true,
+        on_battery: true,
+        ..Default::default()
+    };
+    assert!(!ReplayEngine::mode_uncapped(&s, &on_battery), "on battery the battery mode decides");
+    assert_eq!(
+        ReplayEngine::locked_bytes(k, 120, 3),
+        ReplayEngine::reserve_bytes(&s, 3, &on_battery)
+    );
 }
 
 fn n3_video_ring(window: Duration, capacity: usize, seconds: i64) -> PacketRing {
@@ -2288,6 +2305,7 @@ fn replay_disable_clears_streams_and_refuses_save() {
         resolution: "source".to_string(),
         scale_percent: 100,
         lock_memory: false,
+        uncapped: false,
     });
     let mut out = Vec::new();
     let res = eng.save(&mut out, None, 30);

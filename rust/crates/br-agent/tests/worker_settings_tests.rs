@@ -180,6 +180,25 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
         Some("inference.device"),
         WorkerSettingsDiff::changed_with_bench(&s, &cpu, Some(&fast))
     );
+
+    let mut three = fast.clone();
+    three.hardware.monitors = (0..3)
+        .map(|index| br_contracts::MonitorInfo {
+            index,
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+            adapter: String::new(),
+        })
+        .collect();
+    let root3: serde_json::Value =
+        serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&s, Some(&three))).unwrap();
+    assert_eq!(3, root3["perf"]["captureMonitors"].as_i64().unwrap(), "empty list = all monitors");
+    let mut one = s.clone();
+    one.capture.monitors = vec![1];
+    let root1: serde_json::Value =
+        serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&one, Some(&three))).unwrap();
+    assert_eq!(1, root1["perf"]["captureMonitors"].as_i64().unwrap());
 }
 
 #[test]

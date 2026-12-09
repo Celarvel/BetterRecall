@@ -39,6 +39,7 @@ pub struct ReplayEngineConfig {
     pub resolution: String,
     pub scale_percent: i32,
     pub lock_memory: bool,
+    pub uncapped: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -305,7 +306,23 @@ impl ReplayEngine {
         if fit < kbps as i64 { fit as i32 } else { kbps }
     }
 
-    pub fn reserve_bytes(s: &br_contracts::Settings, outputs: i32) -> i64 {
+    pub fn mode_uncapped(
+        s: &br_contracts::Settings,
+        ctx: &br_contracts::performance::PerfContext,
+    ) -> bool {
+        matches!(
+            br_contracts::performance::active_mode(&s.performance, ctx),
+            br_contracts::performance::PerfMode::High
+                | br_contracts::performance::PerfMode::Highest
+                | br_contracts::performance::PerfMode::FullSteam
+        )
+    }
+
+    pub fn reserve_bytes(
+        s: &br_contracts::Settings,
+        outputs: i32,
+        ctx: &br_contracts::performance::PerfContext,
+    ) -> i64 {
         if s.replay.enabled {
             let streams = if s.replay.layout.eq_ignore_ascii_case("perMonitor") {
                 outputs.max(1)
@@ -317,7 +334,7 @@ impl ReplayEngine {
                 kbps,
                 s.replay.seconds,
                 streams,
-                Self::ring_budget_bytes(false),
+                Self::ring_budget_bytes(Self::mode_uncapped(s, ctx)),
             );
             Self::locked_bytes(kbps, s.replay.seconds, streams)
         } else if s.audio.system || s.audio.mic {
@@ -375,6 +392,7 @@ impl ReplayEngine {
             resolution: "source".to_string(),
             scale_percent: 100,
             lock_memory: false,
+            uncapped: false,
         });
         cfg.enabled = enabled;
     }
@@ -745,7 +763,7 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
         cfg.kbps,
         cfg.seconds,
         streams,
-        ReplayEngine::ring_budget_bytes(false),
+        ReplayEngine::ring_budget_bytes(cfg.uncapped),
     );
     if kbps != cfg.kbps {
         if LAST_BUDGET_LOG.swap(kbps, Ordering::AcqRel) != kbps {

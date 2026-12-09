@@ -397,12 +397,11 @@ fn real_engine_on_cpu_end_to_end_over_the_pipe() {
         },
         &pcm_sine(0.2, 16000),
     );
-    
-    
-    assert!(speech.ok, "{:?}", speech.error);
-    let t = speech.transcript.unwrap();
-    assert!(!t.speech);
-    assert!(t.speech_ms < 1_000, "speech_ms {}", t.speech_ms);
+    assert!(!speech.ok, "a second of speech goes to Whisper, which is not installed here");
+    assert_eq!(
+        Some("Model not installed: whisper-large-v3-turbo."),
+        speech.error.as_deref()
+    );
 
     let bench = h
         .call(
@@ -2327,6 +2326,23 @@ fn text_family_reports_image_embedding_false() {
     let h = engine.hello(768).unwrap();
     assert_eq!(Some(false), h.image_embedding);
     assert_eq!(Some("text"), h.embedding_model.as_deref());
+}
+
+#[test]
+fn lite_without_models_reports_only_lite_components() {
+    let dir = ScopedDir::new("a13-lite-missing");
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.inference.edition = "lite".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::new(s, dir.path().to_path_buf());
+    let h = engine.hello(768).unwrap();
+    assert!(h.missing.contains(&ModelCatalog::EMBEDDING_GEMMA_LITE.to_string()), "{:?}", h.missing);
+    assert!(h.missing.contains(&ModelCatalog::OCR.to_string()), "{:?}", h.missing);
+    for full in [ModelCatalog::EMBEDDING_GEMMA, ModelCatalog::SIGLIP, ModelCatalog::WHISPER, ModelCatalog::VAD, ModelCatalog::NER] {
+        assert!(!h.missing.contains(&full.to_string()), "{:?}", h.missing);
+    }
 }
 
 #[test]

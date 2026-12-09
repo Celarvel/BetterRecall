@@ -44,8 +44,12 @@ pub fn pick_candidate(r: &crate::NerBenchRow) -> crate::model_pick::PickCandidat
 }
 
 pub fn mark_pick(rows: &mut [crate::NerBenchRow]) -> Option<usize> {
+    mark_pick_in(rows, f64::INFINITY)
+}
+
+pub fn mark_pick_in(rows: &mut [crate::NerBenchRow], budget_mb: f64) -> Option<usize> {
     let cands: Vec<_> = rows.iter().map(pick_candidate).collect();
-    let picked = crate::model_pick::pick(&cands, crate::model_pick::NER_MS);
+    let picked = crate::model_pick::pick_in_budget(&cands, crate::model_pick::NER_MS, budget_mb);
     for (i, r) in rows.iter_mut().enumerate() {
         r.picked = Some(i) == picked;
         r.meets_target = r.ok && crate::model_pick::meets_target(r.ms, crate::model_pick::NER_MS);
@@ -68,14 +72,26 @@ pub fn apply_pick(
             PickSource::User,
         );
     }
+    let cpu_only = matches!(inference_device.trim(), "cpu" | "npu") || ocr_device.trim() == "cpu";
     match pick {
-        Some(k) if NER_BENCH_DEVICES.contains(&k.device.as_str()) => (
+        Some(k) if NER_BENCH_DEVICES.contains(&k.device.as_str()) && !(cpu_only && k.device != "cpu") => (
             k.device.clone(),
             k.precision.as_deref() == Some("int8"),
             PickSource::Auto,
         ),
         _ => (device_setting_for(ocr_device, inference_device, p).to_string(), true, PickSource::Auto),
     }
+}
+
+pub fn pick_file(precision: &str, pick: &crate::model_pick::ModelPick) -> Option<&'static str> {
+    if precision.trim() != "auto" || !NER_BENCH_DEVICES.contains(&pick.device.as_str()) {
+        return None;
+    }
+    Some(if pick.precision.as_deref() == Some("int8") {
+        CPU_FILE
+    } else {
+        FULL_FILE
+    })
 }
 
 pub fn device_setting_for(ocr_device: &str, inference_device: &str, precision: &str) -> &'static str {
@@ -148,6 +164,27 @@ mod tests {
         let mail = BENCH_TEXT.find("maria.").unwrap() as i32;
         assert!(spans_found(BENCH_TEXT, &BENCH_SPANS, &[(name, 5), (mail + 3, 4)]));
         assert!(!spans_found(BENCH_TEXT, &BENCH_SPANS, &[(name, 5)]));
+    }
+
+    #[test]
+    fn gpu_pick_gives_way_to_cpu_device_settings() {
+        let gpu = crate::model_pick::ModelPick::of(
+            crate::model_pick::KIND_NER,
+            &pick_candidate(&crate::NerBenchRow {
+                precision: "full".to_string(),
+                device: "gpu".to_string(),
+                ms: 30.0,
+                ok: true,
+                ..Default::default()
+            }),
+            crate::model_pick::NER_MS,
+            crate::model_pick::PickKey::default(),
+            String::new(),
+        );
+        assert_eq!("gpu", apply_pick("auto", "auto", "auto", Some(&gpu)).0);
+        assert_eq!("cpu", apply_pick("auto", "npu", "npu", Some(&gpu)).0, "GPU yield");
+        assert_eq!("cpu", apply_pick("auto", "cpu", "cpu", Some(&gpu)).0);
+        assert_eq!("cpu", apply_pick("auto", "cpu", "auto", Some(&gpu)).0);
     }
 
     #[test]

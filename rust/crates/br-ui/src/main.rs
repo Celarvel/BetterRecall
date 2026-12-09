@@ -550,9 +550,9 @@ fn main() {
                                 }
                                 if let Some(handle) = main_window {
                                     let s_opt = ms_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
+                                    let _ = cx.update_window(handle.into(), |_, w, cx| {
                                         if let Some(s) = s_opt {
-                                            s.update(cx, |s, cx| s.on_status_changed(cx));
+                                            s.update(cx, |s, cx| s.on_status_changed(w, cx));
                                         }
                                     });
                                 }

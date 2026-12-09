@@ -91,6 +91,7 @@ impl DevSelfTest {
             resolution: "native".to_string(),
             scale_percent: 100,
             lock_memory: false,
+            uncapped: false,
         });
         for c in &captures {
             c.start();
@@ -226,6 +227,7 @@ impl DevSelfTest {
             resolution: res.unwrap_or("native").to_string(),
             scale_percent: 100,
             lock_memory: false,
+            uncapped: false,
         };
         let cfg_seconds = cfg.seconds;
         engine.configure(cfg);

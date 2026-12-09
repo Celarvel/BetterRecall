@@ -358,9 +358,28 @@ impl WorkerSettings {
             worker_memory_low: s.budget.worker_memory_low,
             cpu_threads_rule: s.budget.cpu_threads_rule,
             ocr_precision_best: s.budget.ocr_precision_best,
-            capture_monitors: i32::try_from(s.capture.monitors.len()).unwrap_or(1).max(1),
+            capture_monitors: br_contracts::model_pick::captured_monitors(
+                &(0..display_count()).collect::<Vec<i32>>(),
+                &s.capture.monitors,
+            ),
             capture_interval_ms: s.capture.interval_ms,
             whisper_cap: s.budget.whisper_rule,
         }
     }
+}
+
+fn display_count() -> i32 {
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    unsafe extern "system" fn count(_: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> windows::core::BOOL {
+        unsafe {
+            *(data.0 as *mut i32) += 1;
+        }
+        windows::core::BOOL(1)
+    }
+    let mut n = 0i32;
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(count), LPARAM(&mut n as *mut i32 as isize));
+    }
+    n.max(1)
 }

@@ -391,6 +391,7 @@ impl DownReason {
             7 => Self::Setup,
             8 => Self::WgcFailed,
             9 => Self::NoOutputs,
+            10 => Self::BorderRequired,
             _ => Self::None,
         }
     }

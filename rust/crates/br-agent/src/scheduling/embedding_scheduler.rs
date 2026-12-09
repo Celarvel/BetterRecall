@@ -655,7 +655,7 @@ impl EmbeddingScheduler {
             let room = Self::MAX_QUEUED.saturating_sub(self.queued());
             let n = Self::TAKE_BATCH.min(room);
             if n > 0 {
-                match take(n) {
+                match store.take_new_embeddings(n) {
                     Ok(jobs) => self.enqueue_fresh_first(jobs),
                     Err(e) => AgentLog::warn_err("TakePendingEmbeddings", &e),
                 }

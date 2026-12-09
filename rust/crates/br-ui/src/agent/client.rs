@@ -902,6 +902,10 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         })
     }
 
+    pub fn bench_cancel(&self, ct: &CancelToken) -> Result<(), AgentError> {
+        self.client.send("bench cancel", ct).into_unit()
+    }
+
     pub fn bench_full(&self, ct: &CancelToken) -> Result<ui::BenchReport, AgentError> {
         self.client.send("bench full", ct).into_typed(|d| {
             let rep: c::BenchReport = serde_json::from_value(d.clone()).map_err(|_| ())?;
