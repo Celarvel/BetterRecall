@@ -412,10 +412,10 @@ impl LauncherView {
         if let Some(id) = self.viewer.as_ref().and_then(|v| v.prefetched.as_ref()) {
             keep.insert(ThumbnailCache::keyframe_key(id));
         }
+        self.thumbs.set_pinned(keep.clone());
         if self.thumbs.release_keyframes_outside(&keep) {
             flush_retired_images_later(cx);
         }
-        self.thumbs.set_pinned(keep);
     }
 
     fn fetch_viewer_info(&mut self, cx: &mut Context<Self>) {
@@ -455,10 +455,10 @@ impl LauncherView {
             .iter()
             .map(|i| ThumbnailCache::keyframe_key(&i.id))
             .collect();
+        self.thumbs.set_pinned(std::collections::HashSet::new());
         if self.thumbs.release_keyframes_outside(&keep) {
             flush_retired_images_later(cx);
         }
-        self.thumbs.set_pinned(std::collections::HashSet::new());
         self.focus_region = FocusRegion::Results;
         window.focus(&self.results_focus, cx);
         cx.notify();

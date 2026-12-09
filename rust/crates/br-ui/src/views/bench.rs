@@ -147,11 +147,6 @@ impl BenchView {
         .detach();
     }
 
-    #[allow(dead_code)]
-    pub fn on_leave(&mut self, cx: &mut Context<Self>) {
-        self.cancel_run(cx);
-    }
-
     pub fn is_running(&self) -> bool {
         self.running
     }
@@ -227,11 +222,19 @@ impl BenchView {
         let agent = self.agent.clone();
         let ct_bg = ct.clone();
         cx.spawn(async move |weak, cx| {
-            let res = cx.background_spawn(async move { agent.bench_run_ct(&ct_bg) }).await;
+            let (res, eff, custom) = cx
+                .background_spawn(async move {
+                    let res = agent.bench_run_ct(&ct_bg);
+                    let eff = agent.settings_effective().ok();
+                    (res, eff, agent.settings().performance.custom)
+                })
+                .await;
             let _ = weak.update(cx, |this, cx| {
                 this.running = false;
                 this.run_cancel = None;
                 this.run_started = None;
+                this.active_mode = eff.map_or_else(|| "normal".to_string(), |e| e.active_mode);
+                this.custom_keys = custom;
                 match res {
                     Ok(rep) => {
                         let empty_recs = rep.recommendations.is_empty();
@@ -975,6 +978,7 @@ impl Render for BenchView {
                         };
                         inf_rows.push(row.into_any_element());
                     }
+                    let lite = self.agent.settings().inference.edition.trim() == "lite";
                     if !inf.nsfw.is_empty() {
                         let marked = crate::views::engine_choice::nsfw_marked_row(&inf.nsfw);
                         inf_rows.push(
@@ -1006,7 +1010,8 @@ impl Render for BenchView {
                             &s.ocr.device,
                             &recs,
                         );
-                        let monitors = i32::try_from(s.capture.monitors.len()).unwrap_or(1).max(1);
+                        let attached: Vec<i32> = rep.hardware.monitors.iter().map(|m| m.index).collect();
+                        let monitors = br_contracts::model_pick::captured_monitors(&attached, &s.capture.monitors);
                         let kpm = br_core::Recommender::expected_keyframes_per_second(
                             monitors,
                             s.capture.interval_ms,
@@ -1025,6 +1030,9 @@ impl Render for BenchView {
                                 el.text_color(if r.ok { t.text_primary } else { t.system_critical })
                                     .into_any_element(),
                             );
+                            if let Some(note) = crate::views::engine_choice::over_budget_note(r.picked, r.mem_mb, lite) {
+                                inf_rows.push(caption(note).text_color(t.system_caution).into_any_element());
+                            }
                         }
                     }
                     if !inf.ner.is_empty() {
@@ -1041,6 +1049,9 @@ impl Render for BenchView {
                                 el.text_color(if r.ok { t.text_primary } else { t.system_critical })
                                     .into_any_element(),
                             );
+                            if let Some(note) = crate::views::engine_choice::over_budget_note(r.picked, r.mem_mb, lite) {
+                                inf_rows.push(caption(note).text_color(t.system_caution).into_any_element());
+                            }
                         }
                     }
                     if !inf.whisper.is_empty() {
@@ -1057,6 +1068,9 @@ impl Render for BenchView {
                                 el.text_color(if r.ok { t.text_primary } else { t.system_critical })
                                     .into_any_element(),
                             );
+                            if let Some(note) = crate::views::engine_choice::over_budget_note(r.picked, r.mem_mb, lite) {
+                                inf_rows.push(caption(note).text_color(t.system_caution).into_any_element());
+                            }
                         }
                     }
                 }

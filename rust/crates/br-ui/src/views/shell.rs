@@ -561,7 +561,6 @@ impl MainShell {
             }
             Page::Replays => self.replays_view.update(cx, |r, cx| r.on_leave(cx)),
             Page::Chat => self.chat_view.update(cx, |c, cx| c.on_leave(window, cx)),
-            Page::Bench => self.bench_view.update(cx, |b, cx| b.on_leave(cx)),
             Page::Danger => self.danger_view.update(cx, |d, cx| d.on_leave(cx)),
             _ => {}
         }
@@ -570,7 +569,8 @@ impl MainShell {
         cx.notify();
     }
 
-    pub fn on_status_changed(&mut self, cx: &mut Context<Self>) {
+    pub fn on_status_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_bench_changed(window, cx);
         cx.notify();
     }
 
@@ -600,6 +600,7 @@ impl MainShell {
                 self.about_view.update(cx, |v, cx| v.reload(cx));
             }
         }
+        self.check_bench_offer(cx);
         cx.notify();
     }
 
@@ -619,6 +620,7 @@ impl MainShell {
             self.explicit_unlock_overlay = false;
             self.reload_active_data_page(window, cx);
             self.maybe_show_deferred_donate(window, cx);
+            self.check_bench_offer(cx);
         }
         cx.notify();
     }
@@ -2187,7 +2189,15 @@ pub fn is_text_recognition_warning(code: &str) -> bool {
 }
 
 pub fn is_informational_warning(code: &str) -> bool {
-    matches!(code, "replay-text-behind" | "replay-text-starting")
+    matches!(code, "replay-text-behind" | "replay-text-starting" | "capture-wgc")
+}
+
+fn border_switch(code: &str) -> Option<&'static str> {
+    match code.strip_prefix("capture-border-off:")? {
+        "device" => Some("Screenshot border settings access (an administrator can change it)"),
+        "apps" => Some("Let apps turn off the screenshot border"),
+        _ => Some("Let desktop apps turn off the screenshot border"),
+    }
 }
 
 pub fn ocr_retry_message(r: &br_contracts::OcrRetry) -> (InfoBarSeverity, String) {
@@ -2338,6 +2348,27 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             "capture-output-stalled" => (
                 tr("A screen gets no images").to_string(),
                 tr("Windows keeps refusing one of your screens to BetterRecall, so nothing new is stored from it. BetterRecall keeps trying. The log names the screen.").to_string(),
+                false,
+                false,
+            ),
+            "capture-wgc" => (
+                tr("Windows screen capture in use").to_string(),
+                tr("This laptop's screen is captured through Windows screen capture because BetterRecall runs on the other graphics card.").to_string(),
+                false,
+                false,
+            ),
+            "capture-border-policy" => (
+                tr("Screen capture is blocked by a policy").to_string(),
+                tr("Your organization's policy keeps the screenshot border on, so BetterRecall does not capture this laptop's screen through Windows screen capture. Set BetterRecall.Agent.exe to Power saving in Windows Settings > System > Display > Graphics and restart BetterRecall, or ask your administrator.").to_string(),
+                false,
+                false,
+            ),
+            other if border_switch(other).is_some() => (
+                tr("Screen capture needs a Windows setting").to_string(),
+                trf(
+                    "On this laptop BetterRecall can capture the screen only through Windows screen capture. Windows would draw a yellow border around the screen, so BetterRecall does not capture until you turn on {0} in Windows Settings > Privacy & security > Screenshot borders. Or set BetterRecall.Agent.exe to Power saving in Windows Settings > System > Display > Graphics and restart BetterRecall.",
+                    &[&tr(border_switch(other).unwrap_or_default())],
+                ),
                 false,
                 false,
             ),
@@ -2590,6 +2621,34 @@ mod warning_banner_tests {
         assert!(is_text_recognition_warning(&b[2].code));
         assert!(b[2].message.starts_with("Text recognition is not working, so"));
         assert!(!b[2].message.contains("yet"));
+    }
+
+    #[test]
+    fn wgc_and_border_banners_have_their_own_copy() {
+        let codes: Vec<String> = [
+            "capture-wgc",
+            "capture-border-off:device",
+            "capture-border-off:apps",
+            "capture-border-off:desktop",
+            "capture-border-off:unknown",
+            "capture-border-policy",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let b = warning_banners(&codes);
+        assert_eq!(6, b.len());
+        assert!(b.iter().all(|w| w.title != "BetterRecall reported a problem"));
+        assert_eq!(InfoBarSeverity::Informational, b[0].severity);
+        assert!(b[1].message.contains("an administrator can change it"));
+        assert!(b[2].message.contains("Let apps turn off the screenshot border"));
+        assert!(b[3].message.contains("Let desktop apps turn off the screenshot border"));
+        assert!(b[4].message.contains("Let desktop apps turn off the screenshot border"));
+        for w in &b[1..] {
+            assert_eq!(InfoBarSeverity::Warning, w.severity);
+            assert!(w.closable);
+        }
+        assert_eq!("Screen capture is blocked by a policy", b[5].title);
     }
 
     #[test]

@@ -821,6 +821,13 @@ impl SettingsShellView {
         self.suppressing_input_sync = false;
     }
 
+    fn dev_mode_active(&self) -> bool {
+        br_contracts::developer::active_with(
+            self.agent.settings().developer.mode,
+            br_contracts::developer::machine_flag_present(),
+        )
+    }
+
     fn displayed_settings(&self, key: &str) -> &crate::mock::Settings {
         if br_contracts::performance::MODE_KEYS.contains(&key)
             && !self.editor.is_key_changed(key)
@@ -1279,7 +1286,12 @@ impl SettingsShellView {
             &self.editor.working,
             d.key.starts_with("audio.") && self.agent.status().audio.models_missing,
         );
-        let enabled = d.is_enabled(&self.editor.working) && audio_reason.is_none();
+        let dev_locked = dev_mode_locks(d.key, self.dev_mode_active());
+        let enabled = d.is_enabled(&self.editor.working) && audio_reason.is_none() && !dev_locked;
+        let dev_caption = (dev_locked
+            && d.key == "security.requireUnlock"
+            && get_bool(&self.editor.working, d.key))
+        .then(|| tr("Off while Developer Mode is on (saved: On)"));
         let wide = d.is_wide()
             || (stack_controls(f32::from(window.viewport_size().width))
                 && d.kind != SettingKind::Bool);
@@ -1314,6 +1326,9 @@ impl SettingsShellView {
                 col.child(caption(src).text_color(t.text_secondary))
             })
             .when_some(gate_reason, |col, why| {
+                col.child(caption(why).text_color(t.text_secondary))
+            })
+            .when_some(dev_caption, |col, why| {
                 col.child(caption(why).text_color(t.text_secondary))
             })
             .when_some(
@@ -1393,7 +1408,8 @@ impl SettingsShellView {
                     .into_any_element()
             }
             SettingKind::Bool => {
-                let checked = get_bool(self.displayed_settings(d.key), d.key);
+                let checked = get_bool(self.displayed_settings(d.key), d.key)
+                    && !dev_mode_locks(d.key, self.dev_mode_active());
                 let weak = cx.entity().downgrade();
                 let key = d.key;
                 FluentToggleSwitch::new(key_id("set-bool", key), checked)
@@ -4742,9 +4758,21 @@ fn password_dialog_text(hello_available: bool) -> &'static str {
     }
 }
 
+fn dev_mode_locks(key: &str, dev_active: bool) -> bool {
+    dev_active && matches!(key, "security.requireUnlock" | "security.unlockMethod")
+}
+
 #[cfg(test)]
 mod password_text_tests {
     use super::password_dialog_text;
+
+    #[test]
+    fn developer_mode_locks_only_the_unlock_settings() {
+        assert!(super::dev_mode_locks("security.requireUnlock", true));
+        assert!(super::dev_mode_locks("security.unlockMethod", true));
+        assert!(!super::dev_mode_locks("security.requireUnlock", false));
+        assert!(!super::dev_mode_locks("privacy.denyProcesses", true));
+    }
 
     #[test]
     fn slow_whisper_bench_flags_the_audio_setting() {

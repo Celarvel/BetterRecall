@@ -2005,9 +2005,7 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "inference.runtime" => {
             let (runtime, device) = engine_choice::split_runtime_pair(&v);
             s.inference.runtime = runtime;
-            if let Some(d) = device {
-                s.inference.device = d;
-            }
+            s.inference.device = device.unwrap_or_else(|| "auto".to_string());
         }
         "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter = v,
         "ocr.engine" => s.ocr.engine = v,
@@ -2015,7 +2013,17 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "ocr.device" => s.ocr.device = v,
         "ocr.model" => s.ocr.model = v,
         "ocr.precision" => s.ocr.precision = v,
-        "inference.device" => s.inference.device = v,
+        "inference.device" => {
+            s.inference.device = v;
+            let pair = br_contracts::InferenceSettings {
+                runtime: s.inference.runtime.clone(),
+                device: s.inference.device.clone(),
+                ..Default::default()
+            };
+            if !br_contracts::settings::valid_runtime_pair(&pair) {
+                s.inference.runtime = "auto".to_string();
+            }
+        }
         "inference.embeddingPrecision" => s.inference.embedding_precision = v,
         "inference.gpuAdapter" => s.inference.gpu_adapter = v,
         "inference.modelDir" => s.inference.model_dir = v,
@@ -2329,6 +2337,7 @@ pub struct SettingsEditor {
     pub working: Settings,
     pub raw_inputs: HashMap<&'static str, String>,
     pub errors: HashMap<&'static str, String>,
+    pub pinned: Vec<&'static str>,
 }
 
 impl SettingsEditor {
@@ -2338,6 +2347,7 @@ impl SettingsEditor {
             working: settings,
             raw_inputs: HashMap::new(),
             errors: HashMap::new(),
+            pinned: Vec::new(),
         }
     }
 
@@ -2346,12 +2356,26 @@ impl SettingsEditor {
         self.working = settings;
         self.raw_inputs.clear();
         self.errors.clear();
+        self.pinned.clear();
     }
 
     pub fn discard(&mut self) {
         self.working = self.original.clone();
         self.raw_inputs.clear();
         self.errors.clear();
+        self.pinned.clear();
+    }
+
+    fn pin_mode_key(&mut self, key: &'static str) {
+        if !br_contracts::performance::MODE_KEYS.contains(&key) {
+            return;
+        }
+        if !self.pinned.contains(&key) {
+            self.pinned.push(key);
+        }
+        if !self.working.performance.custom.iter().any(|c| c == key) {
+            self.working.performance.custom.push(key.to_string());
+        }
     }
 
     pub fn refresh(&mut self, fresh: Settings) -> Vec<&'static str> {
@@ -2368,6 +2392,10 @@ impl SettingsEditor {
             self.working.ocr.model = old_working.ocr.model;
         }
         self.errors.retain(|k, _| pending.contains(k));
+        let pinned = std::mem::take(&mut self.pinned);
+        for key in pinned.into_iter().filter(|k| pending.contains(k)) {
+            self.pin_mode_key(key);
+        }
         pending
     }
 
@@ -2380,10 +2408,12 @@ impl SettingsEditor {
 
     pub fn set_bool(&mut self, key: &'static str, v: bool) {
         set_bool(&mut self.working, key, v);
+        self.pin_mode_key(key);
         self.revalidate_key(key);
     }
 
     pub fn set_choice(&mut self, key: &'static str, v: String) {
+        self.pin_mode_key(key);
         if let Some(d) = find_descriptor(key) {
             if d.kind == SettingKind::IntChoice {
                 if let Ok(n) = v.parse::<i64>() {
@@ -2409,6 +2439,7 @@ impl SettingsEditor {
             return;
         };
         let trimmed = text.trim();
+        self.pin_mode_key(d.key);
         match d.kind {
             SettingKind::Int => {
                 if let Ok(n) = trimmed.parse::<i64>() {
@@ -2459,6 +2490,7 @@ impl SettingsEditor {
 
     pub fn set_string_list(&mut self, key: &'static str, items: Vec<String>) {
         set_string_list(&mut self.working, key, items);
+        self.pin_mode_key(key);
         self.revalidate_key(key);
     }
 
@@ -2508,7 +2540,7 @@ impl SettingsEditor {
                 }
                 SettingKind::ReadOnlyBool => true,
             };
-            if !same {
+            if !same || self.pinned.contains(&d.key) {
                 out.push(d.key);
             }
         }
@@ -2748,6 +2780,25 @@ mod tests {
     }
 
     #[test]
+    fn mode_key_set_back_to_its_stored_value_is_pinned_custom() {
+        let mut s = Settings::default();
+        s.performance.mode = "high".to_string();
+        let stored = s.capture.interval_ms;
+        let mut ed = SettingsEditor::new(s);
+        ed.set_raw_text("capture.intervalMs", stored.to_string());
+        assert!(ed.is_key_changed("capture.intervalMs"));
+        assert!(ed.working.performance.custom.iter().any(|k| k == "capture.intervalMs"));
+        assert_eq!(stored, ed.working.capture.interval_ms);
+        ed.set_bool("governance.ecoQos", ed.original.governance.eco_qos);
+        assert!(ed.working.performance.custom.iter().any(|k| k == "governance.ecoQos"));
+        ed.set_bool("ui.trayIcon", true);
+        assert!(!ed.working.performance.custom.iter().any(|k| k == "ui.trayIcon"));
+        ed.discard();
+        assert!(ed.changed_keys().is_empty());
+        assert!(ed.working.performance.custom.is_empty());
+    }
+
+    #[test]
     fn cpu_threads_is_an_auto_plus_numbers_card_in_inference() {
         let d = find_descriptor("inference.cpuThreads").unwrap();
         assert_eq!("inference", d.group);
@@ -2876,7 +2927,13 @@ mod tests {
         assert_eq!(("ort", "cpu"), (s.inference.runtime.as_str(), s.inference.device.as_str()));
         assert_eq!("ort:cpu", get_string(&s, "inference.runtime"));
         set_string(&mut s, "inference.runtime", "auto".to_string());
-        assert_eq!(("auto", "cpu"), (s.inference.runtime.as_str(), s.inference.device.as_str()));
+        assert_eq!(("auto", "auto"), (s.inference.runtime.as_str(), s.inference.device.as_str()));
+        set_string(&mut s, "inference.runtime", "ort:cpu".to_string());
+        set_string(&mut s, "inference.device", "npu".to_string());
+        assert_eq!(("auto", "npu"), (s.inference.runtime.as_str(), s.inference.device.as_str()));
+        set_string(&mut s, "inference.runtime", "openvino:gpu".to_string());
+        set_string(&mut s, "inference.device", "cpu".to_string());
+        assert_eq!(("openvino", "cpu"), (s.inference.runtime.as_str(), s.inference.device.as_str()));
         assert_eq!(Some("index"), sub_of_key("inference.embeddingModel"));
         let lite = Settings { inference: crate::mock::InferenceSettings { edition: "lite".into(), ..Default::default() }, ..Default::default() };
         assert!(!find_descriptor("inference.embeddingModel").unwrap().is_enabled(&lite));

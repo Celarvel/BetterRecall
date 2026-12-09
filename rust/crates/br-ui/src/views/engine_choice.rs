@@ -293,6 +293,11 @@ pub fn pick_caption(key: &str, current: &str, picks: &[(&'static str, String)]) 
     Some(trf("Chosen by the benchmark: {0}", &[&label]))
 }
 
+pub fn over_budget_note(picked: bool, mem_mb: Option<f64>, lite_edition: bool) -> Option<&'static str> {
+    let share = br_contracts::model_pick::worker_share_mb(lite_edition);
+    (picked && br_contracts::model_pick::over_budget(mem_mb, share)).then(|| tr("Over the memory budget"))
+}
+
 pub fn ner_bench_line(row: &br_contracts::NerBenchRow) -> String {
     let name = trf("Name detector {0}", &[&row.precision.to_ascii_uppercase()]);
     let device = ocr_device_label(&row.device);
@@ -348,9 +353,14 @@ pub fn ocr_bench_line(
         trf("{0} on {1}: failed", &[&engine, &device])
     } else {
         let base = trf("{0} on {1}: {2} ms", &[&engine, &device, &format!("{:.0}", row.ms)]);
-        match per_min {
+        let base = match per_min {
             Some(n) => trf("{0}, about {1} screens a minute", &[&base, &n.to_string()]),
             None => base,
+        };
+        if row.error.is_some() {
+            trf("{0}, too slow, runs skipped", &[&base])
+        } else {
+            base
         }
     };
     if row.picked {
@@ -368,6 +378,30 @@ pub fn ocr_bench_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capped_ocr_row_says_its_runs_were_skipped() {
+        let row = br_contracts::OcrBenchRow {
+            engine: "betterrecall".into(),
+            device: "cpu".into(),
+            ok: true,
+            ms: 25_000.0,
+            error: Some("too slow, runs skipped".into()),
+            ..Default::default()
+        };
+        assert!(ocr_bench_line(&row, None, false, false).ends_with(": 25000 ms, too slow, runs skipped"));
+        let fine = br_contracts::OcrBenchRow { error: None, ..row };
+        assert!(!ocr_bench_line(&fine, None, false, false).contains("skipped"));
+    }
+
+    #[test]
+    fn over_budget_note_only_on_a_picked_row_above_the_share() {
+        assert_eq!(Some("Over the memory budget"), over_budget_note(true, Some(2_500.0), false));
+        assert_eq!(None, over_budget_note(false, Some(2_500.0), false));
+        assert_eq!(None, over_budget_note(true, Some(900.0), false));
+        assert_eq!(Some("Over the memory budget"), over_budget_note(true, Some(900.0), true));
+        assert_eq!(None, over_budget_note(true, None, true));
+    }
 
     #[test]
     fn bench_picks_caption_auto_settings_only() {

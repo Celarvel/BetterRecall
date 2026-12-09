@@ -356,6 +356,7 @@ impl TimelineView {
             .iter()
             .map(|id| ThumbnailCache::keyframe_key(id.as_str()))
             .collect();
+        self.thumbs.unpin_keyframes_outside(&keep);
         if self.thumbs.release_keyframes_outside(&keep) {
             flush_retired_images_later(cx);
         }
@@ -394,6 +395,7 @@ impl TimelineView {
         if let Some(id) = prefetch.as_ref() {
             keep.insert(ThumbnailCache::keyframe_key(id));
         }
+        self.thumbs.unpin_keyframes_outside(&keep);
         if self.thumbs.release_keyframes_outside(&keep) {
             flush_retired_images_later(cx);
         }
@@ -413,6 +415,12 @@ impl TimelineView {
         };
         let on = !v.full_window;
         v.set_full_window(on);
+        if !on && v.os_fullscreen_by_viewer {
+            v.os_fullscreen_by_viewer = false;
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+        }
         self.report_full_window(on, window, cx);
         cx.notify();
     }
@@ -2048,7 +2056,11 @@ impl Render for TimelineView {
         let models_missing = self.agent.models_list().search_models_missing();
         let index_queue_text = {
             let st = self.agent.status();
-            crate::mock::types::index_queue_banner_visible(&st)
+            let offline = matches!(
+                self.agent.connection_state(),
+                AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
+            );
+            (!offline && crate::mock::types::index_queue_banner_visible(&st))
                 .then(|| crate::mock::types::index_queue_banner_text(&st))
         };
 

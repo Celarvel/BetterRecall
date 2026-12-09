@@ -2605,19 +2605,31 @@ impl AgentApi for MockAgent {
             "full" => {
                 st.models_downloaded.insert("embedder".to_string());
                 st.models_downloaded.insert("ocr".to_string());
-                st.models_downloaded.insert("whisper".to_string());
+                st.models_downloaded.insert("whisper-large-v3-turbo".to_string());
+                st.models_downloaded.insert("silero-vad".to_string());
             }
             "lite" => {
                 st.models_downloaded.insert("ocr".to_string());
-                st.models_downloaded.remove("whisper");
+                st.models_downloaded.remove("whisper-large-v3-turbo");
+                st.models_downloaded.remove("silero-vad");
                 st.models_downloaded.remove("embedder");
             }
             "needed" => {
-                let whisper = st.settings.audio.whisper_model.clone();
-                if whisper != "auto" {
-                    st.models_downloaded.insert(format!("whisper-{whisper}"));
+                let lite = st.settings.inference.edition.trim() == "lite";
+                let whisper = st.settings.audio.whisper_model.trim().to_ascii_lowercase();
+                if !lite && br_contracts::whisper_models::MODELS.contains(&whisper.as_str()) {
+                    for id in [
+                        br_contracts::whisper_models::VAD_COMPONENT,
+                        br_contracts::whisper_models::component_id(&whisper),
+                    ] {
+                        st.models_downloaded.insert(id.to_string());
+                    }
                 }
-                if st.settings.privacy.nsfw_filter {
+                if !lite && st.settings.inference.embedding_model.trim() == "siglip2" {
+                    st.models_downloaded.insert("siglip2-base".to_string());
+                }
+                let p = st.settings.privacy.nsfw_precision.trim().to_string();
+                if st.settings.privacy.nsfw_filter && matches!(p.as_str(), "fp32" | "fp16" | "int8") {
                     st.models_downloaded.insert(br_contracts::nsfw::FILTER_COMPONENT.to_string());
                 }
             }
@@ -2716,13 +2728,13 @@ fn build_models_list(st: &MockState) -> ModelsList {
                 update_pending: false,
             },
             ModelComponent {
-                id: "whisper".to_string(),
+                id: "whisper-large-v3-turbo".to_string(),
                 title: "Speech transcription (Whisper)".to_string(),
                 description: "Optional local transcription of system audio and microphone."
                     .to_string(),
                 sets: vec!["full".to_string()],
                 bytes: 480_000_000,
-                state: state_of("whisper"),
+                state: state_of("whisper-large-v3-turbo"),
                 update_pending: false,
             },
         ],
