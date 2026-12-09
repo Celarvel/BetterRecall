@@ -78,6 +78,11 @@ fn worker_settings_keys_are_pinned() {
             "inference.edition",
             "inference.embeddingPrecision",
             "inference.nerPrecision",
+            "perf.workerEcoQos",
+            "perf.workerPriority",
+            "perf.workerMemoryLow",
+            "perf.cpuThreadsRule",
+            "perf.ocrPrecisionBest",
         ],
         WorkerSettingsDiff::KEY_NAMES
     );

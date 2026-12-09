@@ -3212,7 +3212,8 @@ fn ocr_falls_back_to_other_br_model_when_chosen_absent() {
     let models = dir.path().join("models");
     let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
     let dict = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA";
-    let medium_mf = write_stub_file(&ocr_dir, "rec-br.onnx", b"stub-medium");
+    let mut medium_mf = write_stub_file(&ocr_dir, "rec-br.onnx", b"stub-medium");
+    medium_mf.sha256 = "abcdef0123456789".to_string();
     let medium_sha = medium_mf.sha256.clone();
     let lite_mf = write_stub_file(&ocr_dir, "rec-br-lite.int8.onnx", b"stub-lite");
     fs::remove_file(ocr_dir.join("rec-br-lite.int8.onnx")).unwrap();
@@ -3276,6 +3277,9 @@ fn ocr_falls_back_to_other_br_model_when_chosen_absent() {
     let b = recording_backend(Arc::clone(&loaded));
     let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
     let h = RequestHandler::new(&engine, || s.clone());
+    let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+    assert!(resp.ok, "{:?}", resp.error);
+    assert_eq!(vec!["rec-br.onnx".to_string()], *loaded.lock().unwrap());
     let hello = send_req(
         &h,
         &WorkerRequest {
@@ -3290,9 +3294,6 @@ fn ocr_falls_back_to_other_br_model_when_chosen_absent() {
         Some(format!("rec-br.onnx@{}", &medium_sha[..12])),
         hello.ocr_model
     );
-    let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
-    assert!(resp.ok, "{:?}", resp.error);
-    assert_eq!(vec!["rec-br.onnx".to_string()], *loaded.lock().unwrap());
     let needed =
         br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_needed(dir.path()));
     let need: Vec<String> = needed
@@ -3320,6 +3321,7 @@ fn ocr_request_limits_override_consts() {
         name: ModelCatalog::OCR.to_string(),
         id: "synthetic/ocr".to_string(),
         revision: "syn-limits".to_string(),
+        dir: ocr_dir.clone(),
         ocr: Some(OcrSpec {
             det: OcrDetSpec {
                 file: "det.onnx".to_string(),
