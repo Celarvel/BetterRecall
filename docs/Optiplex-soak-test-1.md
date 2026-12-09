@@ -1,7 +1,7 @@
-# BetterRecall on the low-end PC (Optiplex): test plan and results
+# BetterRecall on the low-end PC (Optiplex): soak test 1, plan and results
 
 Written 2026-12-05. Plan for the extended test pass that `v0.4.2-plan.md` section 9 and step 1 (L1) of `v0.4.6-plan.md` section 6 ask for. It also covers the "not checked" items of 0.4.5-beta.part2 that need this PC.
-Status: the 4-day run (T9) started 2026-12-05 19:49 on 0.4.5-beta.part2 Full with two workarounds for bugs found during install (B1, B2 in section 7). Lite from 2026-12-07 20:00; check-up 2026-12-09.
+Status: the 4-day run (T9) ran from 2026-12-05 19:49 (0.4.5-beta.part2 Full, then part3 and part3.hf2) to 2026-12-09 14:27 (hf2 Lite), 91.6 h, and was ended early at the Main session's request. No BetterRecall crash in the run after B3. Summary in section 5 ("T9 summary"), budget numbers in section 6, new findings F13 to F15 in section 7. Next: the 0.4.6 performance-mode and Lite vs Full memory runs, set up in section 8.
 
 ## Contents
 1. Machine
@@ -11,6 +11,7 @@ Status: the 4-day run (T9) started 2026-12-05 19:49 on 0.4.5-beta.part2 Full wit
 5. Results
 6. Comparison with the RAM budget
 7. Findings for code fixes
+8. Next: 0.4.6 runs
 
 ## 1. Machine
 
@@ -55,6 +56,12 @@ Baseline quirks seen on the first look (BetterRecall not installed):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\perf\br_soak.ps1 -IntervalMs 500 -Label 4day -Build 0.4.5-beta.part2 -OutDir C:\perf\soak
+```
+
+Graphs: `Scripts\perf\soak_graph.py` (Python, matplotlib and numpy) reads the CSVs and writes one PNG per run (working set and private bytes per process, CPU %, GPU engine use and GPU/NPU memory, system memory), a `compare.png` across runs, and `summary.md` with median / p95 / peak per process, PID changes and logging gaps. A run is one label + build pair, or a `--window NAME=START..END` time slice (used for T9, whose `build` column says part2 on every row because the logger started before the upgrades). 648k rows take 12 s.
+
+```powershell
+python Scripts\perf\soak_graph.py J:\Agent\projects\optiplex-perf\soak-4day --out graphs --window "lite-hf2=2026-12-07 20:06:02.."
 ```
 
 ### Run setup on the Optiplex (2026-12-05)
@@ -154,6 +161,7 @@ None yet. Each result gets: date, build, edition, test id, numbers, and a link t
 | 2026-12-05 19:41 | 0.4.5-beta.part2 | Full | T4 | **Fail:** BetterRecall OCR (default) fails on every capture: `ocr br: dictionary gives 18799 classes, manifest 18798`; fallback `rec-main.onnx` not installed. See finding B2 |
 | 2026-12-05 19:47 | 0.4.5-beta.part2 | Full | T4 | Windows OCR (workaround engine): 124–278 ms per 1280×720 keyframe, all ok |
 | 2026-12-05 19:48 | 0.4.5-beta.part2 | Full | T5 | Image embedding on HD 630 (OpenVINO GPU, 140 tokens) while YouTube plays: 4.08–4.31 s per keyframe (Setup measured 2.8 s on an idle iGPU). Agent logs "keyframe dropped by the CPU budget (queue full)" every few seconds |
+| 2026-12-09 14:27 | 0.4.5-beta.part3.hf2 | Lite | T9 | Soak ended (Main session request): BR-Soak stopped and disabled after 91.6 h, 648k rows at 500 ms; no BR crash in the run. hf2 medians, Full vs Lite: worker private 7.7 GB vs 4.1 GB, agent private 403 MB vs 146 MB, worker CPU 21 % vs 34.5 % of all cores (Lite OCR on CPU, flat all day), agent GPU 3D 29 % vs 0.5 %. Lite still loads the vision model. Summary and graphs: J:\Agent\projects\optiplex-perf\soak-4day (SOAK-SUMMARY.md, graphs\), made with Scripts\perf\soak_graph.py |
 | 2026-12-09 04:06 | 0.4.5-beta.part3.hf2 | Lite | T9 | Desktop duplication lost access once ("access lost after 115198719 ms, 499706 frames", 0x80070005) and was back 1 s later on the same 1920x1080 iGPU output, with no agent restart. Cause: the main PC was installing updates and rebooting (03:59 to 04:34), so its SSH sessions to the Optiplex dropped and the headless virtual display lost access briefly. The Optiplex has no physical display and did not reboot. The 04:43 check-in was missed for the same reason. Also checked 05:37: worker still PID 5364 (up since 12-07 22:38), BR 4.33 GB private, PC 6.9 GB free, no crash. Agent CPU went over its 25 % diag limit for 1 min at 12-08 15:14 (103 %) and 23:29 (38 %), back under each time. Test rig: from 12-08 20:43 the hidden PowerShell tasks showed Windows Terminal windows over YouTube; fixed 20:45 by setting the default terminal to conhost |
 | 2026-12-07 22:38 | 0.4.5-beta.part3.hf2 | Lite | T9 | Worker restarted by the agent, not a crash: "worker restart: models changed" at 22:38:34, then "worker up pid=5364 … in 9421 ms" and the embedder back on the GPU at 22:39:16. No download, prune or install line was logged since 20:10, so what changed in the models is unknown. No crash event and no ERR/WRN. Memory the same before and after (worker about 4.1 GB private). Checked through 2026-12-08 02:43: PID 5364 stable, 0 ERR/WRN, 8.3 GB free |
 | 2026-12-07 20:04 | 0.4.5-beta.part3.hf2 | Full → Lite | T2, T9 | **Full phase end** (worker PID 4052, 12-06 23:10 → 12-07 20:03, no restart, no crash, no ERR): worker private min/avg/max 3 / 7,756 / 8,754 MB, working set avg 5,486 MB, CPU avg 22 %; agent private avg 409 MB; system available min 3,465 MB. Logs since 23:09: 177 WRN (126 audio drops, F9; 49 replay-text unchecked), 33,582 audio segments dropped in total. Stats in `K:\scratch\optiplex\results\full-phase-stats.txt`. **Switch** (UI locked, so through the file): quit event 20:03:54, agent stopped in 4.3 s; `inference.edition` full → lite in settings.json (backup `C:\perf\settings-full-20261207.json`; `ocr.engine` onnx and `log.level` debug kept); agent started 20:05:54 (first start at 20:04 failed on my side, quoting). **The edition took:** `diag config inference … edition=lite`; history kept (vector index 2,705 rows loaded; reindex queued 7,964 embeds). **Lite OCR:** at start the agent deleted `ocr/rec-br.onnx` ("removed what this PC does not use"), so OCR was unavailable 20:06:05–20:07:39 ("keyframes stored without text; text redaction off", F10); it then downloaded `rec-br-lite.int8.onnx` on its own (6.3 MB, 20:07:35–38). Lite OCR runs on CPU only (no iGPU file), 4.1–5.5 s per frame, and 9 keyframes were dropped by the CPU budget in the first 2 min (F12). **Not as planned:** the worker still compiled the image model (`embeddinggemma-2/vision.fp16.onnx`) and sits at 4.1 GB private, and no Full-only model was deleted: whisper 784 MB, nsfw 339 MB and the vision model stay on disk (F11). Capture continues (1 output, 1920x1080); audio transcription stopped; `kernel.errors.txt` not rewritten (still 12-06 22:32) |
@@ -184,18 +192,50 @@ None yet. Each result gets: date, build, edition, test id, numbers, and a link t
 | 2026-12-05 20:43 | 0.4.5-beta.part2 | Full | T9 | Check-in 1: all running, YouTube playing, console, 1 display, 178 GB free. Worker restarted once at 19:49:44 ("worker restart: models changed", planned). Since run start only 5 "keyframe dropped by the CPU budget" warnings. Agent 244 WS / 386 private MB, worker 2,233 WS / 4,004 private MB (working set trimmed, private flat). A worker crash before the run start was found in the event log: B3 |
 | 2026-12-05 19:49 | 0.4.5-beta.part2 | Full | T9 | Run start. Deviations from a plain install, all logged in `C:\perf\phases.txt`: ACL deny create-file on `install\worker` (B1), `ocr.engine=windows` (B2), `log.level=debug`, no unlock password, audio devices off, Windows update reboot pending |
 
+### T9 summary (2026-12-09)
+
+Logger 2026-12-05 18:52 to 2026-12-09 14:27: 91.6 h, 648,257 rows at 500 ms, stopped with `Stop-ScheduledTask` (at most the last 10 s of buffered rows lost). Raw CSVs and `phases.txt`: `C:\perf\soak` on the Optiplex and `J:\Agent\projects\optiplex-perf\soak-4day`; graphs and full tables in `graphs\` there (`all.png`, one PNG per phase, `compare.png`, `summary.md`).
+
+| Phase | Window | Hours |
+|---|---|---|
+| Full part2 | 12-05 19:49 to 12-06 09:37 | 13.8 |
+| Full part3 | 12-06 10:15 to 14:02 | 3.8 |
+| Full hf2 | 12-06 14:19 to 12-07 20:04 | 29.8 |
+| Lite hf2 | 12-07 20:06 to 12-09 14:27 | 42.4 |
+
+hf2, Full vs Lite (MB; CPU in % of all four cores; GPU in % of one engine):
+
+| | Full median | Full peak | Lite median | Lite peak |
+|---|---|---|---|---|
+| Agent working set | 375 | 460 | 107 | 172 |
+| Agent private bytes | 403 | 473 | 146 | 183 |
+| Worker working set | 5,456 | 7,555 | 2,591 | 4,129 |
+| Worker private bytes | 7,728 | 8,754 | 4,110 | 4,394 |
+| Agent CPU, mean / p95 | 4.5 / 14.0 | 46.9 | 3.5 / 18.4 | 47.8 |
+| Worker CPU, mean / p95 | 21.0 / 48.8 | 407.5 (bench) | 34.5 / 43.6 | 70.0 |
+| System CPU, mean | 44.2 | | 57.9 | |
+| PC available memory | 5,606 | min 3,465 | 7,360 | min 6,472 |
+| Agent GPU 3D, mean | 29.4 | 67.8 | 0.5 | 0.8 |
+| Worker GPU 3D, mean | 37.5 | 91.5 | 8.9 | 87.7 |
+
+- Lite: worker PID 5364 for 39.8 h (one restart at 12-07 22:38, F15). Worker private bytes flat at 4.1 to 4.2 GB, agent private 146 to 152 MB: no leak in either. The worker working set rose in steps (1.2, 1.7, 2.3, 2.7 GB) over the first 16 h with private bytes flat: pages coming back, not new allocations.
+- Full part2 (Windows OCR, B2 workaround): worker 3.6 GB working set / 4.0 GB private, CPU 1.7 %. Full part3: worker up to 10.4 GB private after the reindex started; the 12-06 12:30 to 13:05 peak (PC commit 25 GB, 127 MB available) is from the full memory dumps, not BR.
+- Agent CPU went over the 25 % diag limit for about 1 min at 12-08 15:14 (103 % of one core) and 23:29 (38 %), and once on 12-09 between 04:43 and 06:43; back under each time.
+- Logging gaps of 35, 20, 10 and 25 min: the physical-bump freeze (12-05 22:33), the move (12-06 21:58) and the RAM reseat (12-06 22:19 to 23:10). Not BR. The PID changes on 12-05 and 12-06 are installs, setting changes and Developer Mode toggles.
+- Check-ins every 2 h from 12-07 to 12-09 14:27 (`K:\scratch\optiplex\results\checkins.log`, a screenshot each): all passed, YouTube playing, 1 display, console session, no crash event. One missed (12-09 04:43) while the main PC installed updates.
+
 ## 6. Comparison with the RAM budget
 
 Budget from `v0.4.6-plan.md` section 5 (steady capture, UI closed):
 
 | Part | Target | Optiplex Lite | Optiplex Full (Minimal) |
 |---|---|---|---|
-| Agent | ≤ 250 MB working set | – | – |
-| Worker | ≤ 600 MB | – | – |
-| UI | 0 closed / ~90 open | – | – |
-| Total | < 1 GB | – | – |
+| Agent | ≤ 250 MB working set | 107 / 146 MB | 375 / 403 MB |
+| Worker | ≤ 600 MB | **2,591 / 4,110 MB** | **5,456 / 7,728 MB** |
+| UI | 0 closed / ~90 open | 0 (closed) | 0 closed; 20 / 98 MB open |
+| Total | < 1 GB | **2,698 / 4,256 MB** | **5,831 / 8,131 MB** |
 
-Filled from T9. Both working set and private bytes are given, since the metric is still open (`v0.4.6-plan.md` section 7).
+Filled from T9 on 0.4.5-beta.part3.hf2: medians, working set / private bytes. Lite is 4.3x the budget, Full (Minimal) 8.1x, both from the worker. Both working set and private bytes are given, since the metric is still open (`v0.4.6-plan.md` section 7).
 
 First reading, 2026-12-05 19:49 (0.4.5-beta.part2 Full, Minimal models, Windows OCR, image embedder on OpenVINO GPU, UI closed, 3 min after the worker started):
 
@@ -226,9 +266,20 @@ Format: symptom, evidence, suspected area.
 - **F11 (medium, hf2):** Lite still loads the image half of the model and keeps the Full-only models. After the switch the worker compiled `embeddinggemma-2/vision.fp16.onnx` on the iGPU (20:06:21) and held 4.1 GB private at 20:09 (Full average 7.76 GB). Whisper (784 MB), the NSFW models (339 MB) and the vision model all stayed in `models` after the start-time prune. The 0.4.2 plan section 9 says Lite is text-embedding only and that Full → Lite deletes the full models. The Settings switch (UI locked here, not tested) may do the delete. The settings.json path, and probably Setup `/edition=lite` over Full, does not. Suspected area: the worker model set and the prune list do not follow `inference.edition` for the embedder's vision part or the audio/NSFW components.
 - **F12 (low, hf2):** on this PC Lite OCR is slower than Full OCR. `ocr: lite int8 has no file for iGPU; next device` → OCR on CPU, 4.1–5.5 s per 1920x1080 frame, while Full `rec-br.onnx` ran on the iGPU. With the CPU budget, 9 keyframes were dropped ("queue full") in the first 2 minutes of Lite. Suggest: ship an fp16 Lite recogniser for the iGPU, or let Lite on an iGPU PC pick the fp16 file.
 - **Status on hf2 (2026-12-06 14:23):** F6 fixed: with Developer Mode on (14:21:42) the worker keeps real inference (image embeds about 3.5 s on the GPU, as before). B4 not reproduced: RDP → console at 14:23:03 logged "access lost" → 14:23:05 "replay rebuild: outputs changed" → "duplication up on output 0 (1920x1080)", capture back in 2 s.
+- **F13 (medium, hf2, Lite):** the Lite worker uses more CPU than Full: 34.5 % of all four cores on average (about 1.4 cores), flat for 42 h with no idle dips, against 21 % in Full on the same YouTube load; system CPU 58 % vs 44 %. Lite OCR runs on the CPU (F12), but a flat line that long looks like constant work, not bursts per capture. Evidence: T9 summary, `graphs\lite-hf2.png`. Suspected area: the Lite OCR/index queue never drains (check the queue lag and captures kept per minute in the 0.4.6 runs), or CPU OCR re-runs on frames that changed little.
+- **F14 (low, hf2, Lite, to check):** in Lite the agent's GPU use almost stops: 3D engine 29 % to 0.5 %, video engine 7 % to 0.1 %, on the same capture load and display. Either capture preprocessing (scaling, keyframe compare) moves to the CPU in Lite, or far fewer frames are captured. Evidence: `graphs\all.png`, GPU panel at 12-07 20:06. Suspected area: the agent's capture path per edition; check captures kept per minute.
+- **F15 (low, hf2, Lite):** the worker restarted at 12-07 22:38:34 with "worker restart: models changed" ("worker up pid=5364 ... in 9421 ms", embedder back on the GPU at 22:39:16), 2.5 h into Lite, with no download, prune or install line logged since 20:10. Suspected area: the models-changed watcher (a late file write from the 20:06 Lite model switch, or a timestamp-only change).
 - **F3 (low, installer):** on "Measuring how fast this PC runs the AI models…" and "Installation Complete" the header shows a white box where the title should be. Evidence: `results\T1-bench-glitch.png`. Suspected area: wizard header repaint during the long bench step.
 - **F4 (low, onboarding):** with Hello unavailable, the Security step shows the greyed "Windows Hello" radio as selected and "Password" unselected. Evidence: `results\onboard-4-security.png`. Suspected area: onboarding unlock-method default when `unlockMethod` = hello is unavailable.
 - **F5 (info, Setup log):** `setup.log` ends with `wizard: Finish button found=false`. Purpose unknown; noted only.
 
 - **F1 (nit, installer):** the "BetterRecall Setup" header (icon and title) sits about 38 px further right on System Check, Choose Models and Ready to Install than on Licence Agreement and Installing. Evidence: screenshots 2026-12-05 19:18–19:22 (icon at x 625 vs 662 on a 1920 px screen). Suspected area: `br-installer` wizard page header layout.
 - **F2 (low, installer copy):** Minimal is "about 2.3 GB" on Choose Models but "about 3.6 GB" on Ready to Install; the real download was 2.33 GB. Evidence: `results\T1-ready.png`. Suspected area: the Ready page size sum in `br-installer` (perhaps it adds an unpacked or Full-only component).
+
+## 8. Next: 0.4.6 runs
+
+Asked by the Main session on 2026-12-09; start when the 0.4.6 build with performance modes (F1 to F5) is on the Optiplex (update through About > Version). Same load as T9: YouTube live in Chrome, console session, 1 display, UI closed.
+
+- **Per run:** `sh K:\scratch\optiplex\perfrun.sh LABEL BUILD MINUTES` registers and starts task `BR-PerfRun` (same principal as `BR-Soak`): `C:\perf\br_soak.ps1` (the repo version, with GPU compute and GPU/NPU memory columns, copied 2026-12-09) at 500 ms for the given minutes into `C:\perf\runs`, and a line in `phases.txt`. Copy the CSVs to `J:\Agent\projects\optiplex-perf\runs` and graph them with `soak_graph.py`. Smoke-tested 2026-12-09 14:41.
+- **P1. Performance modes:** throttled, low, normal, high, highest, fullSteam, 20 min each (`br settings set {"performance":{"mode":"<mode>"}}` or Settings > Inference & Performance). Per mode: the `diag perf:` lines at the start, memory and CPU graphs, captures kept per minute, OCR/index queue lag, dropped/unchecked counters from diagnostics, the storage estimate line in Settings.
+- **P2. Memory, Lite vs Full:** 20 min each edition, soak graphs; agent and worker dumps after warm-up and at the end (`dumpbr.ps1` / `dumppss.ps1`, kept on the Optiplex or `J:\Agent\scratch`); private bytes, working set and commit per process; the model residency (worker memory line in diagnostics) and whether idle unload / trim happen; compared with the T9 numbers in section 6.
