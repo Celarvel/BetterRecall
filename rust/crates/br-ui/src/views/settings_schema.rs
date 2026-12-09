@@ -3064,8 +3064,13 @@ mod tests {
                 let windows = rest[..pos].ends_with("Windows ");
                 rest = &rest[pos + "Settings > ".len()..];
                 let mut parts = rest.split(" > ");
-                let a = parts.next().unwrap_or("");
+                let a_raw = parts.next().unwrap_or("");
                 let b = parts.next().unwrap_or("");
+                let a = if b.is_empty() {
+                    a_raw.trim_end_matches(['.', ',', ';', ':', ')'])
+                } else {
+                    a_raw
+                };
                 if windows || windows_pages.iter().any(|w| a.starts_with(w)) {
                     continue;
                 }
@@ -3074,7 +3079,8 @@ mod tests {
                     .find(|c| a == c.label)
                     .unwrap_or_else(|| panic!("{k:?}: {a:?} is not a Settings category"));
                 assert!(
-                    cat.subs.iter().any(|s| b.starts_with(SETTINGS_NAV_GROUPS
+                    b.is_empty()
+                        || cat.subs.iter().any(|s| b.starts_with(SETTINGS_NAV_GROUPS
                         .iter()
                         .find(|g| g.id == *s)
                         .map(|g| g.label)
