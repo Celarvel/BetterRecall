@@ -526,6 +526,21 @@ fn manual_clear_is_not_an_expiry() {
 }
 
 #[test]
+fn guard_probes_stay_on_while_audio_is_captured() {
+    let p = PauseController::new();
+    let mut s = Settings::default();
+    s.capture.enabled = false;
+    s.replay.enabled = false;
+    s.audio.system = false;
+    s.audio.mic = false;
+    assert!(AgentHost::guard_probes_paused(&s, &p, true));
+    s.audio.mic = true;
+    assert!(!AgentHost::guard_probes_paused(&s, &p, true));
+    p.set("user", None);
+    assert!(AgentHost::guard_probes_paused(&s, &p, true));
+}
+
+#[test]
 fn resume_clears_ipc_and_optionally_user_pause() {
     let cases: &[(&str, bool, Option<&str>)] = &[
         ("ipc", true, Some("user")),

@@ -1721,18 +1721,7 @@ impl AgentHost {
             let me_pg = Arc::downgrade(self);
             guard.set_probes_paused(move || {
                 me_pg.upgrade().is_none_or(|h| {
-                    let st = h.settings();
-                    let screens_off = h.pause.keyframes_paused()
-                        || !st.capture.enabled
-                        || !st.capture.consented;
-                    let replay_off = !st.replay.enabled
-                        || Self::should_pause_replay(
-                            &h.pause,
-                            st.replay.during_fullscreen,
-                            h.store().is_some(),
-                            st.capture.consented,
-                        );
-                    screens_off && replay_off
+                    Self::guard_probes_paused(&h.settings(), &h.pause, h.store().is_some())
                 })
             });
             let me_s = Arc::downgrade(self);
@@ -2132,6 +2121,20 @@ impl AgentHost {
             sc.signal();
         }
         AgentLog::info(&format!("replay {id}: {n} frames queued for search"));
+    }
+
+    pub fn guard_probes_paused(st: &Settings, pause: &PauseController, store_open: bool) -> bool {
+        let screens_off =
+            pause.keyframes_paused() || !st.capture.enabled || !st.capture.consented;
+        let replay_off = !st.replay.enabled
+            || Self::should_pause_replay(
+                pause,
+                st.replay.during_fullscreen,
+                store_open,
+                st.capture.consented,
+            );
+        let audio_on = (st.audio.system || st.audio.mic) && !pause.continuous_paused(true);
+        screens_off && replay_off && !audio_on
     }
 
     pub fn should_pause_replay(
