@@ -536,6 +536,7 @@ fn reindex_status_and_worker_hello_ocr_model_serde_roundtrip() {
         text_revision: None,
         nsfw_level: None,
         nsfw_precision: None,
+        embedding_model: None,
     };
     let j_absent = to_json_string(&hello).expect("ser hello absent");
     assert!(!j_absent.contains("ocrModel"));

@@ -724,6 +724,75 @@ impl RealState {
     /// Model id, revision, optional textRevision and execution provider the embedder will have,
     /// while it still loads: the cached device choice, else the only installed embedder. `None`
     /// when that is not known (no device cache and both embedders installed, or none).
+    fn effective_text_only(&self) -> bool {
+        self.s.lite_edition
+            || self.image_models_off()
+            || (self.s.embedding_model == "text"
+                && ModelCatalog::load_embedder_for(&self.s.model_dir, true).is_some())
+    }
+
+    /// 0.4.6 X3a: resolves `(primary, fallback, fell_back_to_auto)` from `inference.embeddingModel`.
+    fn resolve_models(&self) -> (Option<ModelManifest>, Option<ModelManifest>, bool) {
+        let auto_pair = |dir: &Path, lite: bool| {
+            let primary = ModelCatalog::load_embedder_for(dir, lite);
+            // A text-only primary (Lite) never falls back to SigLIP 2: that would be another space.
+            let fallback = if primary.as_ref().is_some_and(ModelManifest::is_text_only) {
+                None
+            } else {
+                ModelCatalog::load(dir, ModelCatalog::SIGLIP)
+            };
+            (primary, fallback)
+        };
+        if self.s.lite_edition {
+            let (p, f) = auto_pair(&self.s.model_dir, true);
+            return (p, f, false);
+        }
+        match self.s.embedding_model.as_str() {
+            "betterrecall" => {
+                if let Some(m) = ModelCatalog::load(&self.s.model_dir, ModelCatalog::EMBEDDING_GEMMA)
+                {
+                    (Some(m), None, false)
+                } else {
+                    let (p, f) = auto_pair(&self.s.model_dir, false);
+                    (p, f, true)
+                }
+            }
+            "siglip2" => {
+                if let Some(m) = ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP) {
+                    (Some(m), None, false)
+                } else {
+                    let (p, f) = auto_pair(&self.s.model_dir, false);
+                    (p, f, true)
+                }
+            }
+            "text" => {
+                if let Some(m) = ModelCatalog::load_embedder_for(&self.s.model_dir, true) {
+                    (Some(m), None, false)
+                } else {
+                    let (p, f) = auto_pair(&self.s.model_dir, false);
+                    (p, f, true)
+                }
+            }
+            _ => {
+                let (p, f) = auto_pair(&self.s.model_dir, false);
+                (p, f, false)
+            }
+        }
+    }
+
+    fn expected_family(&self) -> Option<String> {
+        let (primary, fallback, _) = self.resolve_models();
+        let m = match (primary, fallback) {
+            (Some(m), None) | (None, Some(m)) => m,
+            _ => return None,
+        };
+        if m.is_text_only() {
+            Some("text".to_string())
+        } else {
+            br_contracts::embedding_models::family_of_component(&m.name).map(str::to_string)
+        }
+    }
+
     fn expected_embedder(&mut self) -> Option<(String, String, Option<String>, Option<String>)> {
         let (primary, fallback, key) = self.models().ok()?;
         if let Some(cached) = DeviceCache::read(&DataPaths::device_cache(&self.home), &key)
@@ -1016,24 +1085,55 @@ impl RealState {
         if ModelCatalog::load(&self.s.model_dir, ModelCatalog::NER).is_none() {
             m.push(ModelCatalog::NER.to_string());
         }
+        // 0.4.6 X3a: an explicit embedding family not installed still allows fallback, and is
+        // surfaced in `hello.missing`.
+        let req_missing = match self.s.embedding_model.as_str() {
+            "betterrecall"
+                if ModelCatalog::load(&self.s.model_dir, ModelCatalog::EMBEDDING_GEMMA).is_none() =>
+            {
+                Some(ModelCatalog::EMBEDDING_GEMMA)
+            }
+            "siglip2" if ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP).is_none() => {
+                Some(ModelCatalog::SIGLIP)
+            }
+            "text" if ModelCatalog::load_embedder_for(&self.s.model_dir, true).is_none() => {
+                Some(ModelCatalog::EMBEDDING_GEMMA_LITE)
+            }
+            _ => None,
+        };
+        if let Some(comp) = req_missing
+            && !m.iter().any(|x| x == comp)
+        {
+            m.push(comp.to_string());
+        }
         m
     }
 
     fn models(
         &mut self,
     ) -> Result<(Option<ModelManifest>, Option<ModelManifest>, DeviceCacheKey), WorkerError> {
-        let primary = ModelCatalog::load_embedder_for(&self.s.model_dir, self.s.lite_edition);
-        // A text-only primary (Lite) never falls back to SigLIP 2: that would be another embedding space.
-        let fallback = if primary.as_ref().is_some_and(ModelManifest::is_text_only) {
-            None
-        } else {
-            ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP)
-        };
+        let (primary, fallback, fell_back) = self.resolve_models();
         if primary.is_none() && fallback.is_none() {
             return Err(WorkerError::ModelNotInstalled(
                 ModelCatalog::EMBEDDING_GEMMA.to_string(),
             ));
         }
+        if fell_back && self.s.embedding_model != "auto" {
+            let actual = primary
+                .as_ref()
+                .or(fallback.as_ref())
+                .map(|m| m.name.as_str())
+                .unwrap_or("none");
+            Log::warn(&format!(
+                "embedding model {} not installed; using {actual}",
+                self.s.embedding_model
+            ));
+        }
+        let eff_family = if fell_back {
+            "auto"
+        } else {
+            self.s.embedding_model.as_str()
+        };
         let b = self.main_backend()?;
         let model_hash = format!(
             "{}+{}",
@@ -1045,10 +1145,11 @@ impl RealState {
             runtime_version: b.version().to_string(),
             npu_driver: b.npu_driver_version().to_string(),
             model_hash,
-            setting: DeviceCacheKey::setting_of_with_precision(
+            setting: DeviceCacheKey::setting_of_with_precision_and_model(
                 &self.embedder_setting(),
                 &self.s.gpu_adapter,
                 &self.s.embedding_precision,
+                eff_family,
             ),
             image_tokens: self.s.image_tokens,
         };
@@ -1129,22 +1230,32 @@ impl RealState {
     }
 
     fn head_available(&self) -> bool {
-        if self.s.lite_edition || self.image_models_off() {
+        if self.effective_text_only() {
             return false;
         }
         if let Some(ref e) = self.embedder {
             return e.has_vision() && e.manifest.nsfw_head.is_some();
+        }
+        if self.s.embedding_model == "siglip2"
+            && ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP).is_some()
+        {
+            return false;
         }
         ModelCatalog::load_embedder_for(&self.s.model_dir, false)
             .is_some_and(|m| !m.is_text_only() && m.nsfw_head.is_some())
     }
 
     fn is_betterrecall_vision(&self) -> bool {
-        if self.s.lite_edition || self.image_models_off() {
+        if self.effective_text_only() {
             return false;
         }
         if let Some(ref e) = self.embedder {
             return e.has_vision() && e.manifest.name != ModelCatalog::SIGLIP;
+        }
+        if self.s.embedding_model == "siglip2"
+            && ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP).is_some()
+        {
+            return false;
         }
         ModelCatalog::load_embedder_for(&self.s.model_dir, false)
             .is_some_and(|m| !m.is_text_only() && m.name != ModelCatalog::SIGLIP)
@@ -1476,8 +1587,9 @@ impl RealState {
             || !outcomes
                 .iter()
                 .any(|o| o.model == primary_name && o.ok && allowed_ids.contains(&o.device.id));
-        // 0.4.3: SigLIP 2 is only downloaded where EmbeddingGemma 2 fails on an Intel NPU.
+        // 0.4.3: SigLIP 2 is only downloaded where EmbeddingGemma 2 fails on an Intel NPU (auto family).
         if fallback.is_none()
+            && self.s.embedding_model == "auto"
             && npu_primary_failed
             && primary.as_ref().is_some_and(|p| !p.is_text_only())
         {
@@ -2999,12 +3111,19 @@ impl IWorkerEngine for RealEngine {
         let mut model = br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string();
         let mut rev = String::new();
         let mut text_revision: Option<String> = None;
+        let mut embedding_model: Option<String> = None;
         if let (Some(c), Some(e)) = (&st.choice, &st.embedder) {
             device = c.device.clone();
             ep = c.ep.clone();
             model = e.manifest.id.clone();
             rev = e.manifest.revision.clone();
             text_revision = e.manifest.text_revision.clone();
+            embedding_model = if !e.has_vision() {
+                Some("text".to_string())
+            } else {
+                br_contracts::embedding_models::family_of_component(&e.manifest.name)
+                    .map(str::to_string)
+            };
         } else if st.preload.embedder {
             // Still loading: no device is claimed ("none" shows as "Not loaded"); the first reply
             // after the load names it. Model and revision are said when they are already certain,
@@ -3018,6 +3137,7 @@ impl IWorkerEngine for RealEngine {
                     ep = e;
                 }
             }
+            embedding_model = st.expected_family();
         }
         let nsfw_device = st.nsfw.as_ref().map(|g| g.device_label.clone());
         let nsfw_level = st.s.nsfw_filter.then(|| {
@@ -3036,8 +3156,10 @@ impl IWorkerEngine for RealEngine {
                 .map(|o| format!("onnx {}", NsfwDevicePlan::label(&o.device)))
         };
         // 0.4.4: `npuElseWindowsOcr` without an NPU: the agent embeds screens by their text.
-        // 0.4.6 S8: Lite runs no image model even with the full embedder on disk.
-        let image_embedding = (st.image_models_off() || st.s.lite_edition).then_some(false);
+        // 0.4.6 S8 / X3a: Lite or `embeddingModel: "text"` runs no image model.
+        let image_embedding = (st.effective_text_only()
+            || st.embedder.as_ref().is_some_and(|e| !e.has_vision()))
+        .then_some(false);
         // 0.4.5: primary ONNX OCR recogniser identity; absent when OCR is off, Windows OCR is
         // active, or OCR models are missing.
         let ocr_model = if !st.s.ocr_enabled
@@ -3074,6 +3196,7 @@ impl IWorkerEngine for RealEngine {
             text_revision,
             nsfw_level,
             nsfw_precision,
+            embedding_model,
         })
     }
 
@@ -3092,10 +3215,10 @@ impl IWorkerEngine for RealEngine {
     ) -> Result<ImageEmbedding, WorkerError> {
         let _req = self.idle.begin_request();
         let mut st = self.state.lock().expect("real engine lock");
-        // Lite has no image model: refuse before the NSFW gate loads.
+        // Lite or `embeddingModel: "text"` has no image model: refuse before the NSFW gate loads.
         let text_only = match st.embedder.as_ref() {
             Some(e) => !e.has_vision(),
-            None => ModelCatalog::text_only_for(&st.s.model_dir, st.s.lite_edition),
+            None => st.effective_text_only(),
         };
         if text_only {
             return Err(Embedder::no_image_model());

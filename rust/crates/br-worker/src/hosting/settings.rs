@@ -49,6 +49,8 @@ pub struct WorkerSettings {
     pub lite_edition: bool,
     /// `inference.embeddingPrecision` (`auto` | `fp16` | `int8`).
     pub embedding_precision: String,
+    /// 0.4.6 X3a: `inference.embeddingModel` (`auto` | `betterrecall` | `siglip2` | `text`).
+    pub embedding_model: String,
     /// 0.4.5-beta.part3.hf1 `inference.nerPrecision` (`auto` | `full` | `int8`).
     pub ner_precision: String,
 }
@@ -295,6 +297,13 @@ impl WorkerSettings {
                 .contains(&inf.embedding_precision.trim())
             {
                 inf.embedding_precision.trim().to_string()
+            } else {
+                "auto".to_string()
+            },
+            embedding_model: if br_contracts::embedding_models::EMBEDDING_MODELS
+                .contains(&inf.embedding_model.trim())
+            {
+                inf.embedding_model.trim().to_string()
             } else {
                 "auto".to_string()
             },

@@ -253,6 +253,9 @@ pub fn effective_settings(stored: &crate::settings::Settings, build: u32) -> cra
     if !on(Feature::NsfwFilter) {
         s.privacy.nsfw_filter = false;
     }
+    if !on(Feature::ImageSearch) {
+        s.inference.embedding_model = "text".to_string();
+    }
     if !on(Feature::NameRedaction) {
         s.privacy.redact_names = false;
         s.privacy.redact_addresses = false;

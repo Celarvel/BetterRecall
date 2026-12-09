@@ -271,6 +271,7 @@ fn sample_hello(ocr_model: Option<&str>, image_embedding: Option<bool>) -> Worke
         text_revision: None,
         nsfw_level: None,
         nsfw_precision: None,
+        embedding_model: None,
     }
 }
 

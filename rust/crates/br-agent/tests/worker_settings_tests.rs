@@ -33,6 +33,13 @@ fn worker_side_settings_are_detected() {
     let mut g = Settings::default();
     g.privacy.nsfw_precision = "int8".to_string();
     assert_eq!(Some("privacy.nsfwPrecision"), WorkerSettingsDiff::changed(&a, &g));
+
+    let mut h = Settings::default();
+    h.inference.embedding_model = "siglip2".to_string();
+    assert_eq!(
+        Some("inference.embeddingModel"),
+        WorkerSettingsDiff::changed(&a, &h)
+    );
 }
 
 #[test]
@@ -86,6 +93,7 @@ fn worker_settings_keys_are_pinned() {
             "ocr.precision",
             "inference.edition",
             "inference.embeddingPrecision",
+            "inference.embeddingModel",
             "inference.nerPrecision",
         ],
         WorkerSettingsDiff::KEY_NAMES

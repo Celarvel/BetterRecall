@@ -59,13 +59,27 @@ impl DeviceCacheKey {
         gpu_adapter: &str,
         embedding_precision: &str,
     ) -> String {
-        let base = Self::setting_of(device, gpu_adapter);
+        Self::setting_of_with_precision_and_model(device, gpu_adapter, embedding_precision, "auto")
+    }
+
+    /// 0.4.6 X3a: setting part of the key including `inference.embeddingPrecision` and
+    /// `inference.embeddingModel` when non-auto.
+    pub fn setting_of_with_precision_and_model(
+        device: &str,
+        gpu_adapter: &str,
+        embedding_precision: &str,
+        embedding_model: &str,
+    ) -> String {
+        let mut out = Self::setting_of(device, gpu_adapter);
         let p = embedding_precision.trim();
-        if p.is_empty() || p == "auto" {
-            base
-        } else {
-            format!("{base}|p={p}")
+        if !p.is_empty() && p != "auto" {
+            out.push_str(&format!("|p={p}"));
         }
+        let m = embedding_model.trim();
+        if !m.is_empty() && m != "auto" {
+            out.push_str(&format!("|m={m}"));
+        }
+        out
     }
 }
 

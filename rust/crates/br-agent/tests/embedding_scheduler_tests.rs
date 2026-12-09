@@ -535,6 +535,7 @@ fn hello_from_1_1_manifest_keeps_same_space() {
         text_revision: info_10.text_revision.clone(),
         nsfw_level: None,
         nsfw_precision: None,
+        embedding_model: None,
     };
     let info_11 = EmbeddingInfo {
         model_id: hello.model,

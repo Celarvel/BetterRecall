@@ -7,6 +7,19 @@
 /// `inference.embeddingPrecision` values, in Settings order.
 pub const EMBEDDING_PRECISIONS: [&str; 3] = ["auto", "fp16", "int8"];
 
+/// `inference.embeddingModel` values, in Settings order (0.4.6 X3a).
+pub const EMBEDDING_MODELS: [&str; 4] = ["auto", "betterrecall", "siglip2", "text"];
+
+/// Maps a worker model folder name to its user-facing embedding family (`X3a`).
+pub fn family_of_component(component: &str) -> Option<&'static str> {
+    match component.trim() {
+        COMPONENT_FULL => Some("betterrecall"),
+        COMPONENT_LITE => Some("text"),
+        "siglip2-base" => Some("siglip2"),
+        _ => None,
+    }
+}
+
 /// Model id of BetterRecall Embedding 1.0 (fine-tuned EmbeddingGemma 2).
 pub const MODEL_ID_BETTERRECALL_1_0: &str = "Celarvel/BetterRecall-Embedding-1.0";
 /// Model id of stock EmbeddingGemma 2 (kept for older installs).

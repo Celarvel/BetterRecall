@@ -145,6 +145,14 @@ pub trait AgentControl: Send + Sync {
         Err(AgentError::NotSupported)
     }
 
+    /// 0.4.6 X3a: captures and estimated duration to switch to `family` (`betterrecall`, `siglip2`, `text`, `auto`).
+    fn embedding_switch_estimate(
+        &self,
+        _family: &str,
+    ) -> Result<br_contracts::EmbeddingSwitchEstimate, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
     fn update_status(&self) -> Result<UpdateStatus, AgentError> {
         Err(AgentError::NotSupported)
     }

@@ -2088,6 +2088,7 @@ impl AgentHost {
             || old.inference.device != s.inference.device
             || old.inference.edition != s.inference.edition
             || old.inference.embedding_precision != s.inference.embedding_precision
+            || old.inference.embedding_model != s.inference.embedding_model
             || old.inference.ner_precision != s.inference.ner_precision
         {
             let me = self.clone();
@@ -4091,6 +4092,9 @@ impl AgentHost {
                     files,
                 );
             }
+            if s.inference.embedding_model.trim() == "siglip2" {
+                sel.include(&catalog, br_fetch::selection::SIGLIP, None);
+            }
         }) {
             AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
             return;
@@ -4211,7 +4215,8 @@ impl AgentHost {
                     files,
                 );
             }
-            if let Some(model) = chosen
+            if cur.inference.embedding_model.trim() != "siglip2"
+                && let Some(model) = chosen
                 && !model.is_empty()
                 && model != br_fetch::selection::SIGLIP
                 && models_dir.join(br_fetch::selection::SIGLIP).is_dir()
@@ -4738,6 +4743,47 @@ impl AgentControl for AgentHost {
         let st = rx.stop_reindex().map_err(AgentError::InvalidOperation)?;
         self.raise_status(true);
         Ok(st)
+    }
+
+    fn embedding_switch_estimate(
+        &self,
+        family: &str,
+    ) -> Result<br_contracts::EmbeddingSwitchEstimate, AgentError> {
+        let norm = family.trim();
+        if !br_contracts::embedding_models::EMBEDDING_MODELS.contains(&norm) {
+            return Err(AgentError::InvalidOperation(
+                "Unknown embedding model family.".to_string(),
+            ));
+        }
+        let Some(store) = self.store() else {
+            return Ok(br_contracts::EmbeddingSwitchEstimate {
+                captures: 0,
+                eta_s: 0,
+            });
+        };
+        let to_siglip = norm == "siglip2";
+        let (images, text) = store
+            .count_switch_captures(to_siglip)
+            .map_err(|e| AgentError::InvalidOperation(e.to_string()))?;
+        let (img_ms, txt_ms) = Self::cached_bench(&self.last_bench, &self.core)
+            .and_then(|r| r.inference)
+            .and_then(|inf| {
+                let row = inf
+                    .devices
+                    .iter()
+                    .find(|d| d.ok && d.device == inf.chosen)
+                    .or_else(|| inf.devices.iter().find(|d| d.ok))?;
+                Some((row.image_ms.max(0.0), row.text_ms.max(0.0)))
+            })
+            .unwrap_or((150.0, 20.0));
+        let captures = images + text;
+        let total_ms = if norm == "text" {
+            captures as f64 * txt_ms
+        } else {
+            images as f64 * img_ms + text as f64 * txt_ms
+        };
+        let eta_s = (total_ms / 1000.0).ceil() as i64;
+        Ok(br_contracts::EmbeddingSwitchEstimate { captures, eta_s })
     }
 
     fn mcp_client(&self, server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {

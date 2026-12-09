@@ -2289,3 +2289,40 @@ fn head_receives_768d_vector_when_index_dim_is_256() {
     assert_eq!(Some(768), *b.last_head_len.lock().unwrap());
     assert!(resp.nsfw_scores.is_some());
 }
+
+#[test]
+fn missing_family_falls_back_to_auto() {
+    let dir = ScopedDir::new("x3a-missing-fam");
+    let models = dir.path().join("models");
+    install_embedding_gemma(&models, None);
+    // siglip2 asked, only embeddinggemma-2 installed.
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.inference.embedding_model = "siglip2".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::new(s, dir.path().to_path_buf()).unwrap();
+    let _ = engine.bench().expect("falls back cleanly to auto");
+    let h = engine.hello(768).unwrap();
+    assert!(h.missing.contains(&"siglip2-base".to_string()), "{:?}", h.missing);
+    assert_eq!(Some("betterrecall"), h.embedding_model.as_deref());
+}
+
+#[test]
+fn text_family_reports_image_embedding_false() {
+    let dir = ScopedDir::new("x3a-text-fam");
+    let models = dir.path().join("models");
+    install_embedding_gemma(&models, None);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.inference.embedding_model = "text".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::new(s, dir.path().to_path_buf()).unwrap();
+    let _ = engine.bench().expect("text-only bench");
+    let h = engine.hello(768).unwrap();
+    assert_eq!(Some(false), h.image_embedding);
+    assert_eq!(Some("text"), h.embedding_model.as_deref());
+}

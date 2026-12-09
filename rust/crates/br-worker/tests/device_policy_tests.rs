@@ -1307,3 +1307,101 @@ fn openvino_onnx_path_uses_null_weights_and_per_budget_compile_cache_markers() {
     }
     assert_eq!(3, markers.len());
 }
+
+struct NpuFailForGemmaBackend {
+    cpu: OnnxBackend,
+    devices: Vec<DeviceInfo>,
+}
+
+impl NpuFailForGemmaBackend {
+    fn new() -> Self {
+        Self {
+            cpu: OnnxBackend::new(true).expect("OnnxBackend"),
+            devices: vec![
+                dev(DeviceKind::Npu, "NPU", "Fake NPU", "OpenVINO", None),
+                dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None),
+            ],
+        }
+    }
+}
+
+impl IInferenceBackend for NpuFailForGemmaBackend {
+    fn name(&self) -> &str {
+        "FakeOV"
+    }
+    fn version(&self) -> &str {
+        "1"
+    }
+    fn npu_driver_version(&self) -> &str {
+        "1"
+    }
+    fn devices(&self) -> &[DeviceInfo] {
+        &self.devices
+    }
+    fn load(
+        &self,
+        model_path: &Path,
+        device: &DeviceInfo,
+        _cache_dir: Option<&Path>,
+        static_shapes: Option<&std::collections::HashMap<String, Vec<i64>>>,
+    ) -> Result<Box<dyn br_worker::inference::IInferenceSession>, WorkerError> {
+        let s = model_path.to_string_lossy();
+        if device.kind == DeviceKind::Npu && s.contains("embeddinggemma-2") {
+            return Err(WorkerError::DeviceFailed("gemma fails on NPU".into()));
+        }
+        let cpu_dev = self.cpu.devices().last().unwrap();
+        self.cpu.load(model_path, cpu_dev, None, static_shapes)
+    }
+}
+
+#[test]
+fn explicit_betterrecall_never_takes_siglip() {
+    let dir = ScopedDir::new("x3a-betterrecall");
+    let models = dir.path().join("models");
+    common::install_embedding_gemma(&models, None);
+    common::install_siglip(&models);
+
+    let s = common::test_settings(dir.path(), |x| {
+        x.inference.embedding_model = "betterrecall".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::with_backends(
+        s,
+        dir.path().to_path_buf(),
+        std::sync::Arc::new(NpuFailForGemmaBackend::new()),
+        std::sync::Arc::new(OnnxBackend::new(true).unwrap()),
+    );
+    let r = engine.bench().expect("bench");
+    assert!(!r.devices.iter().any(|d| d.model.as_deref() == Some("siglip2-base")));
+    assert_eq!("CPU", r.chosen);
+    let h = engine.hello(768).unwrap();
+    assert_eq!(Some("betterrecall"), h.embedding_model.as_deref());
+    assert!(h.model.contains("BetterRecall") || h.model.contains("embeddinggemma"), "{}", h.model);
+}
+
+#[test]
+fn explicit_siglip_is_primary() {
+    let dir = ScopedDir::new("x3a-siglip");
+    let models = dir.path().join("models");
+    common::install_embedding_gemma(&models, None);
+    common::install_siglip(&models);
+
+    let s = common::test_settings(dir.path(), |x| {
+        x.inference.embedding_model = "siglip2".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::with_backends(
+        s,
+        dir.path().to_path_buf(),
+        std::sync::Arc::new(NpuFailForGemmaBackend::new()),
+        std::sync::Arc::new(OnnxBackend::new(true).unwrap()),
+    );
+    let r = engine.bench().expect("bench");
+    assert_eq!("NPU", r.chosen);
+    assert!(!r.devices.iter().any(|d| d.model.as_deref() == Some("embeddinggemma-2")));
+    let h = engine.hello(768).unwrap();
+    assert_eq!(Some("siglip2"), h.embedding_model.as_deref());
+    assert!(h.model.contains("siglip2"), "{}", h.model);
+}

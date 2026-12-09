@@ -1606,3 +1606,51 @@ fn prune_after_bench_keeps_used_nsfw_precision() {
     assert!(!models.join("nsfw-filter").join("model.fp32.onnx").exists());
     host.shutdown();
 }
+
+#[test]
+fn siglip_not_pruned_when_chosen() {
+    let dir = TempDir::new("siglip-keep-x3a");
+    let host = make_test_host(&dir);
+    let home = dir.path().join("home");
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let file = |p: &str| catalog_file(p, p.as_bytes());
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            Component {
+                id: "embeddinggemma-2".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 1,
+                files: vec![file("manifest.json")],
+            },
+            Component {
+                id: "siglip2-base".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 1,
+                files: vec![file("manifest.json"), file("text.onnx")],
+            },
+        ],
+    );
+    host.set_catalog_for_test(Some(catalog.clone()));
+    for c in &catalog.components {
+        fs::create_dir_all(models.join(&c.id)).unwrap();
+        for f in &c.files {
+            fs::write(models.join(&c.id).join(&f.path), f.path.as_bytes()).unwrap();
+        }
+    }
+    fs::create_dir_all(home.join("cache")).unwrap();
+    fs::write(
+        DataPaths::device_cache(&home),
+        r#"{"chosen":{"device":"CPU","deviceId":"CPU","ep":"CPU","model":"embeddinggemma-2"}}"#,
+    )
+    .unwrap();
+
+    let mut s = host.settings();
+    s.inference.embedding_model = "siglip2".to_string();
+    host.apply_settings(s).unwrap();
+    host.prune_stale_models();
+
+    assert!(models.join("siglip2-base").is_dir());
+    assert!(models.join("siglip2-base").join("text.onnx").is_file());
+    host.shutdown();
+}

@@ -48,7 +48,7 @@ pub use models::{
     AgentStatus, AiStatus, AiUsage, AudioState, AuditEntry, BenchDevice, BenchReport, BenchResult,
     CaptureBench, CaptureDetail, CaptureKind, CaptureMeta, ChatApprovalItem, ChatDetail, ChatEvent,
     ChatMessage, ChatRecord, ChatSource, ChatSummary, CoreHostOptions, DescribePreview,
-    DescribeResult, EmbeddingInfo, EncoderBench, ExportRequest, ExportResult, FacetCount,
+    DescribeResult, EmbeddingInfo, EmbeddingSwitchEstimate, EncoderBench, ExportRequest, ExportResult, FacetCount,
     FacetsReply, GpuInfo, HardwareInfo, HistoryEntry, ItemsReply, McpInputSchema,
     McpOutputProperties, McpOutputProperty, McpOutputSchema, McpSchemaItems, McpSchemaProperties,
     McpSchemaProperty, McpTool, McpToolAnnotations, McpToolList, ModelComponent, ModelsList,

@@ -1239,6 +1239,17 @@ pub struct WorkerHello {
     /// 0.4.6 X1e: loaded CNN precision (`fp32` | `fp16` | `int8`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nsfw_precision: Option<String>,
+    /// 0.4.6 X3a: active embedding model family (`betterrecall` | `siglip2` | `text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_model: Option<String>,
+}
+
+/// 0.4.6 X3a: work estimate returned by `embedding_switch_estimate(family)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingSwitchEstimate {
+    pub captures: i64,
+    pub eta_s: i64,
 }
 
 /// Entity found by the NER model in an OCR line: UTF-16 Start and Length in the line text.

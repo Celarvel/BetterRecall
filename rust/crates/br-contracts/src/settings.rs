@@ -600,6 +600,10 @@ pub struct InferenceSettings {
     /// (fastest passing precision on this device), `fp16`, or `int8`.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub embedding_precision: String,
+    /// 0.4.6 X3a: embedding model family (`crate::embedding_models::EMBEDDING_MODELS`):
+    /// `auto`, `betterrecall`, `siglip2`, or `text`.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub embedding_model: String,
     /// 0.4.5-beta.part3.hf1: NER model precision (`crate::ner_models::NER_PRECISIONS`):
     /// `auto` (INT8 on the CPU, Full on an iGPU/GPU), `full`, or `int8` (runs on the CPU).
     #[serde(deserialize_with = "deser_string_default_on_null")]
@@ -619,6 +623,7 @@ impl Default for InferenceSettings {
             laptop_mode: "npuElseCpu".to_string(),
             cpu_threads: 0,
             embedding_precision: "auto".to_string(),
+            embedding_model: "auto".to_string(),
             ner_precision: "auto".to_string(),
         }
     }
@@ -1080,7 +1085,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 90] = [
+    let rules: [(&'static str, bool); 91] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1157,6 +1162,10 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             ["auto", "npu", "igpu", "gpu", "cpu"].contains(&s.privacy.nsfw_device.as_str()),
         ),
         ("privacy.nsfwGpuAdapter", non_empty_trimmed_len_128(&s.privacy.nsfw_gpu_adapter)),
+        (
+            "inference.embeddingModel",
+            crate::embedding_models::EMBEDDING_MODELS.contains(&s.inference.embedding_model.as_str()),
+        ),
         ("privacy.panicPurgeMinutes", range_i32(s.privacy.panic_purge_minutes, 0, 1440)),
         ("privacy.searchHistoryMax", range_i32(s.privacy.search_history_max, 10, 1000)),
         (
