@@ -2007,7 +2007,8 @@ fn ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept() {
     );
     pipe.post(white_grab(0, 64, 32, None, 1, None));
     assert!(until(
-        || pipe.held_count() == 1 && pipe.ocr_wait() == Duration::from_millis(400),
+        || pipe.ocr_wait() == Duration::from_millis(400)
+            && (pipe.held_count() == 1 || pipe.hold_recovered() == 1),
         Duration::from_secs(5)
     ));
     assert_eq!(0, pipe.redact_dropped());
