@@ -5716,6 +5716,18 @@ impl AgentControl for AgentHost {
             });
             return Ok(());
         }
+        let ctx = crate::host::models::DownloadContext {
+            models_dir: &models_dir,
+            catalog: &catalog,
+            fast_retries: is_test,
+            downloading_flag: &self.models_downloading,
+            update_downloading_flag: Some(&self.update_downloading),
+            update_applying: Some(&|| self.updater.is_applying()),
+            needed: Some(&needed_ids),
+            audio: &audio_ids,
+        };
+        let components = crate::host::models::resolve_download(&ctx, target)?;
+        let claim = crate::host::models::claim_download(&ctx)?;
         br_fetch::Selection::update(&models_dir, |sel| {
             if target.eq_ignore_ascii_case("needed") {
                 for id in &needed_ids {
@@ -5762,29 +5774,14 @@ impl AgentControl for AgentHost {
         {
             let used_path = DataPaths::models_used(&self.opt.home);
             let mut used = br_contracts::ModelFileList::load(&used_path);
-            let taken: Vec<&str> = if target.eq_ignore_ascii_case("needed") {
-                needed_ids.iter().map(String::as_str).collect()
-            } else {
-                vec![target]
-            };
             let mut changed = false;
-            for id in taken {
+            for id in components.iter().map(|c| c.id.as_str()) {
                 changed |= used.components.remove(id).is_some();
             }
             if changed && let Err(e) = used.save(&used_path) {
                 AgentLog::warn(&format!("models-used.json: {e}"));
             }
         }
-        let ctx = crate::host::models::DownloadContext {
-            models_dir: &models_dir,
-            catalog: &catalog,
-            fast_retries: is_test,
-            downloading_flag: &self.models_downloading,
-            update_downloading_flag: Some(&self.update_downloading),
-            update_applying: Some(&|| self.updater.is_applying()),
-            needed: Some(&needed_ids),
-            audio: &audio_ids,
-        };
         let mut held_done: Option<ModelsProgress> = None;
         let res = {
             let mut relay = |p: ModelsProgress| {
@@ -5794,7 +5791,7 @@ impl AgentControl for AgentHost {
                     emit(p);
                 }
             };
-            crate::host::models::download_models(&ctx, target, &mut relay, ct, || {
+            crate::host::models::download_claimed(&ctx, target, &components, claim, &mut relay, ct, || {
                 if let Some(ref hook) = *self
                     .on_worker_restart_for_test
                     .lock()

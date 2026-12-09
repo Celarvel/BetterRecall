@@ -243,6 +243,10 @@ fn models_download_rejects_concurrent_download_with_busy_error() {
     );
     assert!(host.is_busy_for_auto_update());
 
+    let used_path = DataPaths::models_used(&dir.path().join("home"));
+    let mut used = br_contracts::ModelFileList::default();
+    used.add("silero-vad", &["silero_vad.onnx"]);
+    used.save(&used_path).unwrap();
     let err = host
         .models_download("silero-vad", &mut |_| {}, &CancelToken::none())
         .expect_err("concurrent models_download must fail");
@@ -250,6 +254,12 @@ fn models_download_rejects_concurrent_download_with_busy_error() {
         AgentError::InvalidOperation(msg) => assert_eq!(msg, CommandProcessor::ERR_MODELS_BUSY),
         other => panic!("expected InvalidOperation ERR_MODELS_BUSY, got {other:?}"),
     }
+    assert!(
+        br_contracts::ModelFileList::load(&used_path)
+            .components
+            .contains_key("silero-vad"),
+        "a refused download must not touch models-used.json"
+    );
 
     cts.cancel();
     let (res, events) = first.join().unwrap();

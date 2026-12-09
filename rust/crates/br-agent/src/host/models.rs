@@ -443,7 +443,7 @@ pub fn edition_set_pending(models_dir: &Path, catalog: &Catalog, edition: Editio
     }
 }
 
-struct DownloadFlagGuard<'a> {
+pub struct DownloadFlagGuard<'a> {
     flag: &'a AtomicBool,
 }
 
@@ -572,13 +572,10 @@ pub struct DownloadContext<'a> {
     pub audio: &'a [&'a str],
 }
 
-pub fn download_models(
-    ctx: &DownloadContext<'_>,
+pub fn resolve_download<'a>(
+    ctx: &DownloadContext<'a>,
     target: &str,
-    emit: &mut dyn FnMut(ModelsProgress),
-    ct: &CancelToken,
-    on_fetched: impl FnOnce(),
-) -> Result<(), AgentError> {
+) -> Result<Vec<&'a Component>, AgentError> {
     let resolved = match ctx.needed {
         Some(ids) if target.eq_ignore_ascii_case("needed") => Some(
             ids.iter()
@@ -587,12 +584,10 @@ pub fn download_models(
         ),
         _ => resolve_target(ctx.catalog, target, ctx.audio),
     };
-    let Some(components) = resolved else {
-        return Err(AgentError::InvalidOperation(
-            CommandProcessor::USAGE_MODELS.to_string(),
-        ));
-    };
+    resolved.ok_or_else(|| AgentError::InvalidOperation(CommandProcessor::USAGE_MODELS.to_string()))
+}
 
+pub fn claim_download<'a>(ctx: &DownloadContext<'a>) -> Result<DownloadFlagGuard<'a>, AgentError> {
     if ctx
         .downloading_flag
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -602,10 +597,9 @@ pub fn download_models(
             CommandProcessor::ERR_MODELS_BUSY.to_string(),
         ));
     }
-    let _guard = DownloadFlagGuard {
+    let guard = DownloadFlagGuard {
         flag: ctx.downloading_flag,
     };
-
     if let Some(update_flag) = ctx.update_downloading_flag
         && update_flag.load(Ordering::Acquire)
     {
@@ -618,7 +612,30 @@ pub fn download_models(
             CommandProcessor::ERR_UPDATE_APPLYING_FOR_MODELS.to_string(),
         ));
     }
+    Ok(guard)
+}
 
+pub fn download_models(
+    ctx: &DownloadContext<'_>,
+    target: &str,
+    emit: &mut dyn FnMut(ModelsProgress),
+    ct: &CancelToken,
+    on_fetched: impl FnOnce(),
+) -> Result<(), AgentError> {
+    let components = resolve_download(ctx, target)?;
+    let guard = claim_download(ctx)?;
+    download_claimed(ctx, target, &components, guard, emit, ct, on_fetched)
+}
+
+pub fn download_claimed(
+    ctx: &DownloadContext<'_>,
+    target: &str,
+    components: &[&Component],
+    _guard: DownloadFlagGuard<'_>,
+    emit: &mut dyn FnMut(ModelsProgress),
+    ct: &CancelToken,
+    on_fetched: impl FnOnce(),
+) -> Result<(), AgentError> {
     AgentLog::info(&format!("models download start: target={target}"));
 
     let sink = ThrottledSink::new(emit);
@@ -650,7 +667,7 @@ pub fn download_models(
     };
 
     let cancel = || ct.is_cancelled();
-    let result = install_components(ctx.models_dir, &components, &opts, &sink, &cancel);
+    let result = install_components(ctx.models_dir, components, &opts, &sink, &cancel);
     for c in components.iter() {
         if before.get(&c.id).copied() != Some(ComponentState::Complete) {
             remove_empty_dir_tree(&ctx.models_dir.join(&c.id));
