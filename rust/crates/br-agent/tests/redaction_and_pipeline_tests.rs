@@ -358,7 +358,7 @@ fn entity_labels_follow_their_own_switch_only() {
         ("card", "Pay 4111 1111 1111 1111", 4, 19, 3, "Pay"),
         ("iban", "Acct NL91ABNA0417164300", 5, 18, 4, "Acct"),
         ("id", "Ref AB123456", 4, 8, 4, "Ref"),
-        ("birthDate", "Event 12/03/1990", 6, 10, 5, "Event"),
+        ("birthDate", "Born 12/03/1990", 5, 10, 5, "Born"),
         ("email", "Contact user@local", 8, 10, 6, "Contact"),
         ("phone", "Dial 1234567890", 5, 10, 7, "Dial"),
     ];
@@ -537,7 +537,7 @@ fn entity_deterministic_gates() {
         }]),
     );
     assert_eq!(
-        "note in Hanoi",
+        "note 12/03/1990 in Hanoi",
         Redactor::apply(&[bday_unlabeled], &[], bday, "").text
     );
 
@@ -4370,3 +4370,48 @@ fn missing_recogniser_with_ocr_installed_drops_keyframe_when_redaction_on() {
     assert_eq!(0, pipe.ocr_unavailable());
     pipe.stop();
 }
+
+#[test]
+fn password_label_needs_an_assignment_or_its_own_line() {
+    let mut pw = RedactionOptions::NONE;
+    pw.passwords = true;
+    let prose = "Black out password boxes in the active window";
+    assert_eq!(prose, Redactor::apply(&[ocr_line(prose, 0, 0, 20, None)], &[], pw, "").text);
+    let quoted = "text after labels such as \"Password:\"…";
+    let below = "and the line under it";
+    let lines = [ocr_line(quoted, 0, 0, 20, None), ocr_line(below, 0, 30, 20, None)];
+    let res = Redactor::apply(&lines, &[], pw, "");
+    assert!(res.text.contains(below), "{}", res.text);
+    assert_eq!(
+        "Password:",
+        Redactor::apply(&[ocr_line("Password: hunter2", 0, 0, 20, None)], &[], pw, "").text
+    );
+    let label = [ocr_line("Password", 0, 0, 20, None), ocr_line("hunter2", 0, 30, 20, None)];
+    assert!(!Redactor::apply(&label, &[], pw, "").text.contains("hunter2"));
+    let form = [ocr_line("Enter your password:", 0, 0, 20, None), ocr_line("hunter2", 0, 30, 20, None)];
+    assert!(!Redactor::apply(&form, &[], pw, "").text.contains("hunter2"));
+}
+
+#[test]
+fn ner_birth_date_needs_a_birth_label_nearby() {
+    let mut bday = RedactionOptions::NONE;
+    bday.birth_dates = true;
+    let date = |y: i32| {
+        ocr_line(
+            "09/12/2026",
+            0,
+            y,
+            20,
+            Some(vec![OcrEntity {
+                start: 0,
+                length: 10,
+                label: "birthDate".to_string(),
+                score: 0.95,
+            }]),
+        )
+    };
+    assert_eq!("09/12/2026", Redactor::apply(&[date(0)], &[], bday, "").text);
+    let labelled = [ocr_line("Date of birth", 0, 0, 20, None), date(30)];
+    assert!(!Redactor::apply(&labelled, &[], bday, "").text.contains("09/12/2026"));
+}
+

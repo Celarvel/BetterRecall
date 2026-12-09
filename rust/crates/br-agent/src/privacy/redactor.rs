@@ -148,6 +148,7 @@ impl Redactor {
         let ordered = Self::reading_order(lines);
         let mut spans: Vec<Vec<(usize, usize)>> = vec![Vec::new(); ordered.len()];
         let pat = patterns();
+        let birth_near = Self::birth_label_near(&ordered, pat, o);
 
         for i in 0..ordered.len() {
             let l = &ordered[i];
@@ -162,6 +163,14 @@ impl Redactor {
                     let s = skip_separators(t, &c2b, byte_to_char(&c2b, m.end()));
                     let rest = &t[c2b[s]..];
                     let only_punct = pat.only_punct.is_match(rest.trim()).unwrap_or(false);
+                    let assigned = t[m.end()..]
+                        .trim_start()
+                        .starts_with([':', '=', '\u{FF1A}']);
+                    let starts_line = pat.only_punct.is_match(t[..m.start()].trim()).unwrap_or(false);
+                    let ends_line = rest.trim().is_empty();
+                    if (!only_punct && !assigned) || (only_punct && !starts_line && !(assigned && ends_line)) {
+                        continue;
+                    }
                     if !only_punct {
                         spans[i].push((s, char_len));
                     } else if !rest.contains('?')
@@ -227,6 +236,9 @@ impl Redactor {
             {
                 let chars: Vec<char> = t.chars().collect();
                 for e in ents {
+                    if e.label == "birthDate" && !birth_near[i] {
+                        continue;
+                    }
                     let u16_start = e.start.max(0) as usize;
                     let u16_end = (e.start.saturating_add(e.length)).max(0) as usize;
                     let s_char = utf16_offset_to_char_index(&chars, u16_start).min(char_len);
@@ -437,6 +449,22 @@ impl Redactor {
             out.extend(row);
         }
         out
+    }
+
+    fn birth_label_near(ordered: &[OcrLine], pat: &Patterns, o: RedactionOptions) -> Vec<bool> {
+        let mut near = vec![false; ordered.len()];
+        if !o.birth_dates {
+            return near;
+        }
+        for (i, l) in ordered.iter().enumerate() {
+            if matches!(pat.birth_label.find(&l.text), Ok(Some(_))) {
+                near[i] = true;
+                if let Some(j) = Self::following(ordered, i) {
+                    near[j] = true;
+                }
+            }
+        }
+        near
     }
 
     pub fn following(lines: &[OcrLine], i: usize) -> Option<usize> {
