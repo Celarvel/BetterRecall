@@ -133,7 +133,7 @@ pub struct ChatShareGate;
 
 impl ChatShareGate {
     pub const SNIPPET_CHARS: usize = 400;
-    pub const MAX_HITS: i32 = 40;
+    pub const MAX_HITS: i32 = 20;
     pub const IMAGE_WIDTH: i32 = 768;
     pub const IMAGES_UNAVAILABLE_NOTE: &'static str = "Some images were not shared: images are sent only after on-screen text reading has checked them, and it is off, not installed or failed. Only text was sent for those captures. Turn on on-screen text reading (Settings > OCR) to share images.";
 

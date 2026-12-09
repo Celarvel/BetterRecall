@@ -150,7 +150,7 @@ impl ChatHarness {
 }
 
 #[test]
-fn chat_share_gate_caps_period_tools_at_40() {
+fn chat_share_gate_caps_period_tools_at_20() {
     let hits: Vec<_> = (0..45)
         .map(|i| sample_hit(&format!("s_{i}"), CaptureKind::Screen))
         .collect();
@@ -169,8 +169,8 @@ fn chat_share_gate_caps_period_tools_at_40() {
         .hits
         .len()
     };
-    assert_eq!(40, build(ChatShareGate::MAX_HITS));
-    assert_eq!(40, build(100));
+    assert_eq!(20, build(ChatShareGate::MAX_HITS));
+    assert_eq!(20, build(100));
     assert_eq!(8, build(8));
 }
 
