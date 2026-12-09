@@ -1155,7 +1155,7 @@ impl CaptureService {
                     applies,
                     starting: p.worker_starting(),
                     reads_working: p.reads_working(),
-                    ocr_failing: p.ocr_failing(),
+                    ocr_failing: crate::seams::KeyframeSubsystem::ocr_failing(p.as_ref()),
                 },
                 screens,
                 (unchecked_ms / 1000).max(0),
