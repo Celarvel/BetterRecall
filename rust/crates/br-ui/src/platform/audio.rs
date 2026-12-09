@@ -637,6 +637,9 @@ fn run_wasapi_thread(
         *guard = None;
     }
     drop(event);
+    drop(clock);
+    drop(render);
+    drop(client);
     if com_ok {
         unsafe { CoUninitialize() };
     }
