@@ -48,6 +48,7 @@ impl WorkerSettingsDiff {
         "perf.workerMemoryLow",
         "perf.cpuThreadsRule",
         "perf.ocrPrecisionBest",
+        "perf.whisperCap",
     ];
 
     pub fn resolved(s: &Settings, bench: Option<&BenchReport>) -> Settings {
@@ -124,6 +125,10 @@ impl WorkerSettingsDiff {
             Value::Bool(resolved.budget.ocr_precision_best),
         );
         perf.insert(
+            "whisperCap".to_string(),
+            Value::String(resolved.budget.whisper_rule.as_str().to_string()),
+        );
+        perf.insert(
             "captureMonitors".to_string(),
             Value::from(resolved.capture.monitors.len().max(1)),
         );
@@ -175,6 +180,7 @@ fn get_key(s: &Settings, key: &str) -> String {
         "perf.workerMemoryLow" => s.budget.worker_memory_low.to_string(),
         "perf.cpuThreadsRule" => s.budget.cpu_threads_rule.as_str().to_string(),
         "perf.ocrPrecisionBest" => s.budget.ocr_precision_best.to_string(),
+        "perf.whisperCap" => s.budget.whisper_rule.as_str().to_string(),
         _ => String::new(),
     }
 }

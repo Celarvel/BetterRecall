@@ -2921,6 +2921,29 @@ fn mock_bench_inference() -> BenchResult {
                 ..Default::default()
             },
         ],
+        whisper: vec![
+            br_contracts::WhisperBenchRow {
+                model: "large-v3-turbo".to_string(),
+                device: "CPU".to_string(),
+                rtf: 7.4,
+                ms: 74_000.0,
+                mem_mb: Some(1_900.0),
+                ok: true,
+                checked: true,
+                ..Default::default()
+            },
+            br_contracts::WhisperBenchRow {
+                model: "small".to_string(),
+                device: "CPU".to_string(),
+                rtf: 1.3,
+                ms: 13_000.0,
+                mem_mb: Some(620.0),
+                ok: true,
+                checked: true,
+                picked: true,
+                ..Default::default()
+            },
+        ],
     }
 }
 

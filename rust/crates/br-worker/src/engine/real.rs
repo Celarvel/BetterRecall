@@ -1608,6 +1608,7 @@ impl RealState {
                             chosen_adapter: None,
                             nsfw: None,
                             ocr: None,
+                            whisper: None,
                         }));
                     }
                     Err(ex) => {
@@ -1969,6 +1970,7 @@ impl RealState {
             }),
             nsfw: None,
             ocr: None,
+            whisper: None,
         };
         (chosen, result)
     }
@@ -2509,6 +2511,137 @@ impl RealState {
             br_contracts::model_pick::KIND_OCR,
             &key,
         )
+    }
+
+    fn whisper_cache_dir(&self, main: &dyn IInferenceBackend, comp: &str, model_dir: &Path) -> PathBuf {
+        let key = DeviceCacheKey {
+            runtime: main.name().to_string(),
+            runtime_version: main.version().to_string(),
+            npu_driver: main.npu_driver_version().to_string(),
+            model_hash: folder_hash(model_dir),
+            setting: String::new(),
+            image_tokens: 0,
+            policy: 0,
+        }
+        .compiled_id();
+        DeviceCache::compiled_dir(&DataPaths::compiled_cache(&self.home), comp, &key)
+    }
+
+    fn whisper_models_hash(&self, installed: &[WhisperModel]) -> String {
+        installed
+            .iter()
+            .map(|m| folder_hash(&ModelCatalog::dir(&self.s.model_dir, m.component_id())))
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+
+    fn whisper_pick(&mut self, installed: &[WhisperModel]) -> Option<br_contracts::model_pick::ModelPick> {
+        let hash = self.whisper_models_hash(installed);
+        let key = self.pick_key(&hash)?;
+        br_contracts::model_pick::read_pick(
+            &DataPaths::whisper_cache(&self.home),
+            br_contracts::model_pick::KIND_WHISPER,
+            &key,
+        )
+    }
+
+    fn bench_whisper(&mut self) -> Option<Vec<br_contracts::WhisperBenchRow>> {
+        use crate::audio::whisper_bench::{self as wb, WhisperBenchInput, WhisperBenchTarget};
+
+        struct Target<'a> {
+            model_dir: PathBuf,
+            device: String,
+            cache_dir: PathBuf,
+            loaded: Option<WhisperGenAi>,
+            language: &'a str,
+        }
+        impl WhisperBenchTarget for Target<'_> {
+            fn load(&mut self) -> Result<(), String> {
+                let w = WhisperGenAi::new(&self.model_dir, &self.device, Some(&self.cache_dir))
+                    .map_err(|e| e.wire_message())?;
+                self.loaded = Some(w);
+                Ok(())
+            }
+            fn transcribe(&mut self, pcm: &[f32]) -> Result<String, String> {
+                self.loaded
+                    .as_ref()
+                    .ok_or_else(|| "Whisper not loaded".to_string())?
+                    .transcribe(pcm, self.language, Instant::now())
+                    .map(|r| r.text)
+                    .map_err(|e| e.wire_message())
+            }
+        }
+
+        if !WhisperGenAi::runtime_present() {
+            return None;
+        }
+        let installed = WhisperModel::installed(&self.s.model_dir);
+        if installed.is_empty() {
+            return Some(Vec::new());
+        }
+        let main = self.main_backend().ok()?;
+        let devices = self.without_failed(&whisper_ov_devices(main.as_ref()));
+        if self.whisper.is_some() {
+            self.unload(Slot::Whisper);
+        }
+        let (pcm, expected) = crate::audio::bench_clip::bench_clip();
+        let mem = || crate::memory::process_memory_mb().1;
+        let headroom = crate::memory::headroom_ok_now;
+        let input = WhisperBenchInput {
+            pcm: &pcm,
+            expected,
+            private_mb: &mem,
+            headroom_ok: &headroom,
+        };
+        let _fast = FullSpeed::begin("whisper bench");
+        let mut rows = Vec::new();
+        for wm in &installed {
+            let comp = wm.component_id();
+            let model_dir = ModelCatalog::dir(&self.s.model_dir, comp);
+            let cache_dir = self.whisper_cache_dir(main.as_ref(), comp, &model_dir);
+            for dev in &devices {
+                let mut target = Target {
+                    model_dir: model_dir.clone(),
+                    device: dev.id.clone(),
+                    cache_dir: cache_dir.clone(),
+                    loaded: None,
+                    language: "en",
+                };
+                let row = wb::measure(wm.setting_name(), &dev.id, &mut target, &input);
+                drop(target);
+                rows.push(row);
+            }
+        }
+        let picked = br_contracts::whisper_models::mark_pick(&mut rows, self.s.whisper_cap);
+        for r in &rows {
+            Log::info(&format!(
+                "bench whisper {} {}: {} ms, rtf {}, +{} MB{}{}",
+                r.model,
+                r.device,
+                r.ms,
+                r.rtf,
+                r.mem_mb.map_or("?".to_string(), |m| m.to_string()),
+                if r.picked { " picked" } else { "" },
+                r.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default()
+            ));
+        }
+        let uncapped = br_contracts::whisper_models::bench_pick(&rows, br_contracts::WhisperRule::Uncapped);
+        let hash = self.whisper_models_hash(&installed);
+        if let Some(i) = uncapped.or(picked)
+            && let Some(key) = self.pick_key(&hash)
+        {
+            let pick = br_contracts::model_pick::ModelPick::of(
+                br_contracts::model_pick::KIND_WHISPER,
+                &br_contracts::whisper_models::pick_candidate(&rows[i], br_contracts::WhisperRule::Uncapped),
+                br_contracts::model_pick::WHISPER_RTF,
+                key,
+                Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+            );
+            if let Err(e) = br_contracts::model_pick::write_pick(&DataPaths::whisper_cache(&self.home), &pick) {
+                Log::warn(&format!("whisper pick write failed: {e}"));
+            }
+        }
+        Some(rows)
     }
 
     fn bench_ocr(&mut self) -> Option<Vec<br_contracts::OcrBenchRow>> {
@@ -3396,41 +3529,58 @@ impl RealState {
             ));
         }
         let main = self.main_backend()?;
-        let ov_devs = if main.is_openvino_backend() {
-            main.devices().to_vec()
-        } else {
-            vec![DeviceInfo::new(
-                DeviceKind::Cpu,
-                "CPU",
-                "CPU",
-                "OpenVINO",
-                None,
-            )]
-        };
+        let ov_devs = whisper_ov_devices(main.as_ref());
         let devices = self.without_failed(&DevicePolicy::whisper_allowed(&self.s.device, &ov_devs));
-        let cache_root = DataPaths::compiled_cache(&self.home);
+        let pick = self.whisper_pick(&installed);
+        let (model, pick_dev, source) =
+            br_contracts::whisper_models::apply_pick(&self.s.whisper_model, self.s.whisper_cap, pick.as_ref());
+        let setting = model.unwrap_or_else(|| self.s.whisper_model.clone());
+        let capped: Vec<WhisperModel> = installed
+            .iter()
+            .copied()
+            .filter(|m| {
+                source == br_contracts::model_pick::PickSource::User
+                    || br_contracts::whisper_models::cap_allows(self.s.whisper_cap, m.setting_name())
+            })
+            .collect();
+        let usable = if capped.is_empty() { installed.clone() } else { capped };
+        let mut attempts: Vec<(DeviceInfo, WhisperModel)> = Vec::new();
+        if let Some(id) = pick_dev.as_deref()
+            && let Some(dev) = devices.iter().find(|d| d.id == id)
+            && let Some(wm) = WhisperModel::from_setting(&setting).filter(|m| usable.contains(m))
+        {
+            attempts.push((dev.clone(), wm));
+        }
+        for dev in &devices {
+            if let Some(wm) = WhisperModel::pick(&setting, dev.kind, &usable)
+                && !attempts.iter().any(|(d, m)| d.id == dev.id && *m == wm)
+            {
+                attempts.push((dev.clone(), wm));
+            }
+        }
         let _fast = FullSpeed::begin("whisper load");
         let mut last: Option<WorkerError> = None;
-        for dev in devices {
-            let Some(wm) = WhisperModel::pick(&self.s.whisper_model, dev.kind, &installed) else {
-                continue;
-            };
+        for (dev, wm) in attempts {
             let comp = wm.component_id();
             let model_dir = ModelCatalog::dir(&self.s.model_dir, comp);
-            let key = DeviceCacheKey {
-                runtime: main.name().to_string(),
-                runtime_version: main.version().to_string(),
-                npu_driver: main.npu_driver_version().to_string(),
-                model_hash: folder_hash(&model_dir),
-                setting: String::new(),
-                image_tokens: 0,
-                policy: 0,
-            }
-            .compiled_id();
-            let cache_dir = DeviceCache::compiled_dir(&cache_root, comp, &key);
+            let cache_dir = self.whisper_cache_dir(main.as_ref(), comp, &model_dir);
             match WhisperGenAi::new(&model_dir, &dev.id, Some(&cache_dir)) {
                 Ok(w) => {
                     Log::info(&format!("whisper {comp} on {} ({})", dev.label(), dev.id));
+                    match pick.as_ref().filter(|p| {
+                        source == br_contracts::model_pick::PickSource::Auto
+                            && p.class == wm.setting_name()
+                            && p.device == dev.id
+                    }) {
+                        Some(p) => Log::info(&p.diag_line(source)),
+                        None => Log::info(&format!(
+                            "diag pick whisper: {} {} {} - - ({})",
+                            wm.setting_name(),
+                            br_contracts::whisper_models::SHIPPED_PRECISION,
+                            dev.id,
+                            source.as_str()
+                        )),
+                    }
                     self.whisper = Some(w);
                     self.whisper_device = Some(dev.clone());
                     self.whisper_model = Some(wm);
@@ -4033,6 +4183,9 @@ impl IWorkerEngine for RealEngine {
         if res.ocr.is_none() {
             res.ocr = st.bench_ocr();
         }
+        if res.whisper.is_none() {
+            res.whisper = st.bench_whisper();
+        }
         Ok(res)
     }
 
@@ -4380,6 +4533,14 @@ struct BackendCandidate {
     device: DeviceInfo,
     backend: Arc<dyn IInferenceBackend>,
     cache_dir: Option<PathBuf>,
+}
+
+fn whisper_ov_devices(main: &dyn IInferenceBackend) -> Vec<DeviceInfo> {
+    if main.is_openvino_backend() {
+        main.devices().to_vec()
+    } else {
+        vec![DeviceInfo::new(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None)]
+    }
 }
 
 fn folder_hash(dir: &Path) -> String {

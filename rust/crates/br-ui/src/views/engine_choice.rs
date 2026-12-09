@@ -252,6 +252,23 @@ pub fn ocr_marked_rows(
         .collect()
 }
 
+pub fn whisper_bench_line(row: &br_contracts::WhisperBenchRow) -> String {
+    let name = trf("Whisper {0}", &[&row.model]);
+    let line = if row.ok {
+        trf(
+            "{0} on {1}: {2} s for 10 s of audio",
+            &[&name, &row.device, &format!("{:.1}", row.rtf * br_contracts::whisper_models::BENCH_CLIP_S)],
+        )
+    } else {
+        trf("{0} on {1}: failed", &[&name, &row.device])
+    };
+    if row.picked {
+        trf("{0} (benchmark pick)", &[&line])
+    } else {
+        line
+    }
+}
+
 pub fn ocr_bench_line(
     row: &br_contracts::OcrBenchRow,
     per_min: Option<i64>,
@@ -295,6 +312,24 @@ pub fn ocr_bench_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whisper_rows_render_seconds_per_clip_and_the_pick() {
+        let row = br_contracts::WhisperBenchRow {
+            model: "small".to_string(),
+            device: "CPU".to_string(),
+            rtf: 1.3,
+            ok: true,
+            picked: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            "Whisper small on CPU: 13.0 s for 10 s of audio (benchmark pick)",
+            whisper_bench_line(&row)
+        );
+        let failed = br_contracts::WhisperBenchRow { ok: false, picked: false, ..row };
+        assert_eq!("Whisper small on CPU: failed", whisper_bench_line(&failed));
+    }
 
     fn dev(device: &str, ep: &str) -> crate::mock::BenchDevice {
         crate::mock::BenchDevice {

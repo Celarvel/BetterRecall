@@ -239,11 +239,12 @@ fn agent_settings_input_wins_over_settings_json_and_fails_closed() {
     assert_eq!(0, t("\"x\""));
     assert!(WorkerSettings::try_from_json("[1,2]", dir.path()).is_err());
     let rate = WorkerSettings::try_from_json(
-        r#"{"perf":{"captureMonitors":3,"captureIntervalMs":4000}}"#,
+        r#"{"perf":{"captureMonitors":3,"captureIntervalMs":4000,"whisperCap":"small"}}"#,
         dir.path(),
     )
     .expect("perf capture rate");
     assert_eq!((3, 4000), (rate.capture_monitors, rate.capture_interval_ms));
+    assert_eq!(br_contracts::WhisperRule::Small, rate.whisper_cap);
 
     let read = |b: &[u8]| -> Result<String, String> {
         let mut cur = Cursor::new(b);

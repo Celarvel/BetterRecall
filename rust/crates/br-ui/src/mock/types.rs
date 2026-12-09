@@ -782,6 +782,7 @@ pub struct BenchResult {
     pub tokens: Vec<TokenBench>,
     pub nsfw: Vec<br_contracts::NsfwBenchRow>,
     pub ocr: Vec<br_contracts::OcrBenchRow>,
+    pub whisper: Vec<br_contracts::WhisperBenchRow>,
 }
 
 #[derive(Debug, Clone)]

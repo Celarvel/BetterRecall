@@ -242,6 +242,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 chosen_adapter: Some("Intel(R) Arc(TM) Graphics".into()),
                 nsfw: None,
                 ocr: None,
+                whisper: None,
             }),
         ),
         ("OcrEntity", ser(&entity())),

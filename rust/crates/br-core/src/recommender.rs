@@ -55,6 +55,8 @@ impl Recommender {
     pub const R_OCR_ONNX: &'static str = "R_ocr_onnx";
     pub const R_OCR_ONNX_LANG: &'static str = "R_ocr_onnx_languages";
     pub const R_OCR_DEVICE: &'static str = "R_ocr_device";
+    pub const R_WHISPER_DOWNLOAD: &'static str = "R_whisper_download";
+    pub const R_WHISPER_FASTER: &'static str = "R_whisper_faster";
 
     pub const DUTY_LIMIT: f64 = 0.5;
     pub const REALTIME_SHARE: f64 = 0.5;
@@ -83,6 +85,7 @@ impl Recommender {
 
         inference_rules(report, settings, &mut list);
         ocr_rules(report, settings, &mut list);
+        whisper_rules(report, settings, &mut list);
         let replay_supported = replay_rules(report, settings, limits, &mut list);
 
         if hw.ram_mb > 0
@@ -367,6 +370,37 @@ fn ocr_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
             Recommender::R_OCR_DEVICE,
             &[best.device.to_ascii_uppercase(), ms(best.ms)],
         );
+    }
+}
+
+fn whisper_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
+    use br_contracts::whisper_models as wm;
+    if !(s.audio.system || s.audio.mic) {
+        return;
+    }
+    let Some(rows) = r.inference.as_ref().and_then(|i| i.whisper.as_ref()) else {
+        return;
+    };
+    let Some((model, slow)) = wm::download_offer(rows, s.budget.whisper_rule) else {
+        return;
+    };
+    let mb = wm::download_mb(model).to_string();
+    let (reason, args) = match slow {
+        None => (Recommender::R_WHISPER_DOWNLOAD, vec![model.to_string(), mb]),
+        Some(row) => (
+            Recommender::R_WHISPER_FASTER,
+            vec![
+                row.model.clone(),
+                format!("{:.1}", row.rtf * wm::BENCH_CLIP_S),
+                model.to_string(),
+                mb,
+            ],
+        ),
+    };
+    let before = list.len();
+    add_str(list, "audio.whisperModel", model, &s.audio.whisper_model, reason, &args);
+    if let Some(rec) = list.get_mut(before) {
+        rec.needs_confirm = true;
     }
 }
 

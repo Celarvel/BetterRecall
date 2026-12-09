@@ -80,6 +80,7 @@ impl Default for FakeBenchTarget {
                     chosen_adapter: None,
                     nsfw: None,
                     ocr: None,
+                    whisper: None,
                 }))
             }),
             on_encoder_options: Box::new(|| {

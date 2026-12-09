@@ -331,6 +331,13 @@ impl BenchView {
                 match res {
                     Ok(saved) => {
                         this.custom_keys = saved.performance.custom;
+                        if applied_keys.iter().any(|k| k == "audio.whisperModel") {
+                            let agent = this.agent.clone();
+                            cx.background_spawn(async move {
+                                let _ = agent.models_download("needed");
+                            })
+                            .detach();
+                        }
                         if start_reindex {
                             let agent = this.agent.clone();
                             cx.background_spawn(async move {
@@ -636,6 +643,8 @@ fn format_reason(reason: &str, args: &[String]) -> String {
             "Windows OCR has no language pack for one of your languages; BetterRecall OCR reads a screen in {1} ms."
         }
         "R_ocr_device" => "{0} reads text fastest here: {1} ms per screen.",
+        "R_whisper_download" => "Whisper {0} is not installed. Download it (about {1} MB) to transcribe audio.",
+        "R_whisper_faster" => "Whisper {0} needs {1} s for 10 s of audio here. Whisper {2} is faster; download it (about {3} MB).",
         other => other,
     };
     let mut out = tr(tmpl).to_string();
@@ -1008,6 +1017,22 @@ impl Render for BenchView {
                             let per_min = crate::views::engine_choice::ocr_screens_per_min(r.ms, kpm);
                             let line = crate::views::engine_choice::ocr_bench_line(r, per_min, in_use, recommended);
                             let el = if in_use || recommended { body_strong(line) } else { body(line) };
+                            inf_rows.push(
+                                el.text_color(if r.ok { t.text_primary } else { t.system_critical })
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                    if !inf.whisper.is_empty() {
+                        inf_rows.push(
+                            caption(tr("Speech to text"))
+                                .mt(px(8.0))
+                                .text_color(t.text_secondary)
+                                .into_any_element(),
+                        );
+                        for r in &inf.whisper {
+                            let line = crate::views::engine_choice::whisper_bench_line(r);
+                            let el = if r.picked { body_strong(line) } else { body(line) };
                             inf_rows.push(
                                 el.text_color(if r.ok { t.text_primary } else { t.system_critical })
                                     .into_any_element(),

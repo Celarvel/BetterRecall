@@ -186,6 +186,7 @@ fn this_pc() -> BenchReport {
             chosen_adapter: None,
             nsfw: None,
             ocr: None,
+            whisper: None,
         }),
         vec![
             enc(INTEL_IGPU, "av1", "composited", 6400, 1440, 30, 9.0, 0.6, true),
@@ -226,6 +227,7 @@ fn multi_gpu() -> BenchReport {
         chosen_adapter: None,
         nsfw: None,
         ocr: None,
+        whisper: None,
     });
     r
 }
@@ -282,6 +284,7 @@ fn nvidia_desktop() -> BenchReport {
             chosen_adapter: None,
             nsfw: None,
             ocr: None,
+            whisper: None,
         }),
         vec![
             enc("NVIDIA GeForce RTX 4070", "av1", "composited", 3840, 2160, 30, 3.0, 0.4, true),
@@ -336,6 +339,7 @@ fn amd_laptop() -> BenchReport {
             chosen_adapter: None,
             nsfw: None,
             ocr: None,
+            whisper: None,
         }),
         vec![
             enc("AMD Radeon 780M Graphics", "av1", "composited", 2880, 1800, 30, 12.0, 0.8, true),
@@ -396,6 +400,7 @@ fn old_intel() -> BenchReport {
             chosen_adapter: None,
             nsfw: None,
             ocr: None,
+            whisper: None,
         }),
         vec![
             enc("Intel(R) UHD Graphics 630", "hevc", "composited", 3840, 1080, 30, 18.0, 1.5, true),
@@ -440,6 +445,7 @@ fn no_encoder() -> BenchReport {
             chosen_adapter: None,
             nsfw: None,
             ocr: None,
+            whisper: None,
         }),
         Vec::new(),
     )
@@ -1045,6 +1051,53 @@ fn ocr_row(engine: &str, model: &str, precision: &str, device: &str, ms: f64, ok
         languages_covered: covered,
         ..Default::default()
     }
+}
+
+fn whisper_row(model: &str, rtf: f64) -> br_contracts::WhisperBenchRow {
+    br_contracts::WhisperBenchRow {
+        model: model.to_string(),
+        device: "CPU".to_string(),
+        rtf,
+        ms: rtf * 10_000.0,
+        ok: true,
+        ..Default::default()
+    }
+}
+
+fn with_whisper(rows: Vec<br_contracts::WhisperBenchRow>) -> BenchReport {
+    let mut rep = this_pc();
+    if let Some(ref mut inf) = rep.inference {
+        inf.whisper = Some(rows);
+    }
+    rep
+}
+
+#[test]
+fn whisper_download_offer_table() {
+    let mut audio = Settings::default();
+    audio.audio.system = true;
+
+    let r = run(&with_whisper(vec![whisper_row("large-v3-turbo", 7.5)]), Some(&audio));
+    let rec = &r["audio.whisperModel"];
+    assert_eq!("\"small\"", rec.value);
+    assert_eq!(Recommender::R_WHISPER_FASTER, rec.reason);
+    assert_eq!(vec!["large-v3-turbo", "75.0", "small", "250"], rec.args);
+    assert!(rec.needs_confirm, "a download is never preselected");
+
+    let r = run(&with_whisper(vec![]), Some(&audio));
+    assert_eq!(Recommender::R_WHISPER_DOWNLOAD, r["audio.whisperModel"].reason);
+    assert_eq!(vec!["small", "250"], r["audio.whisperModel"].args);
+
+    let r = run(&with_whisper(vec![whisper_row("small", 0.3)]), Some(&audio));
+    assert!(!r.contains_key("audio.whisperModel"), "fast enough: no offer");
+
+    let r = run(&with_whisper(vec![]), None);
+    assert!(!r.contains_key("audio.whisperModel"), "audio off: no offer");
+
+    let mut throttled = audio.clone();
+    throttled.budget.whisper_rule = br_contracts::WhisperRule::Base;
+    let r = run(&with_whisper(vec![]), Some(&throttled));
+    assert_eq!("\"base\"", r["audio.whisperModel"].value);
 }
 
 fn with_ocr(rows: Vec<br_contracts::OcrBenchRow>) -> BenchReport {

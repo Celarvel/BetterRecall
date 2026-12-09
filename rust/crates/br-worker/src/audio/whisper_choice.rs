@@ -24,6 +24,14 @@ impl WhisperModel {
         }
     }
 
+    pub const fn setting_name(self) -> &'static str {
+        match self {
+            Self::LargeV3Turbo => br_contracts::whisper_models::LARGE,
+            Self::Small => br_contracts::whisper_models::SMALL,
+            Self::Base => br_contracts::whisper_models::BASE,
+        }
+    }
+
     pub fn from_setting(setting: &str) -> Option<Self> {
         match setting.trim().to_ascii_lowercase().as_str() {
             "large-v3-turbo" => Some(Self::LargeV3Turbo),

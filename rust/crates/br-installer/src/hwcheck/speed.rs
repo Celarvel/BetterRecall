@@ -223,6 +223,7 @@ mod tests {
             chosen_adapter: None,
             nsfw: None,
             ocr: None,
+            whisper: None,
         }
     }
 
