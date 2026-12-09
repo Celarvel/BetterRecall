@@ -53,6 +53,7 @@ impl Drop for SignTestEnv {
     fn drop(&mut self) {
         let _ = delete_key_tree(&self.reg_prefix);
         let parent: Vec<u16> = "Software\\BetterRecallTests\0".encode_utf16().collect();
+        // SAFETY: parent is a NUL-terminated UTF-16 subkey path alive across the call.
         unsafe {
             let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(parent.as_ptr()));
         }

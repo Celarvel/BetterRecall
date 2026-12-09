@@ -27,6 +27,7 @@ pub fn windows_build() -> u32 {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
     };
+    // SAFETY: info is a valid stack OSVERSIONINFOW with dwOSVersionInfoSize initialized to its byte size.
     if unsafe { RtlGetVersion(&mut info) } != 0 {
         return 0;
     }

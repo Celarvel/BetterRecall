@@ -17,6 +17,7 @@ unsafe extern "system" {
 
 pub fn open_url(url: &str) -> Result<(), String> {
     let wide: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: wide is NUL-terminated UTF-16 alive across the call and verb is a static UTF-16 literal.
     let h = unsafe {
         ShellExecuteW(
             None,
@@ -40,6 +41,7 @@ pub fn windows_build_string() -> String {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
     };
+    // SAFETY: info.dwOSVersionInfoSize matches sizeof(OSVERSIONINFOW) and info is a valid stack out-pointer.
     let status = unsafe { RtlGetVersion(&mut info) };
     if status != 0 {
         return "unknown".to_string();
@@ -47,6 +49,7 @@ pub fn windows_build_string() -> String {
 
     let mut ubr: u32 = 0;
     let mut ubr_size = size_of::<u32>() as u32;
+    // SAFETY: key and value names are static UTF-16 literals and ubr holds ubr_size writable bytes for a DWORD.
     let err = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,

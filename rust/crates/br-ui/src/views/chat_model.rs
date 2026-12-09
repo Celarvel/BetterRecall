@@ -77,6 +77,7 @@ impl ChatModel {
         self.messages.iter_mut().rev().find(|m| m.role == "assistant")
     }
 
+    // LOCK: generation fence drops stale streaming chat events from superseded or cancelled turns.
     pub fn handle_at(&mut self, generation: u64, e: &ChatEvent) -> bool {
         if generation != self.generation {
             return false;

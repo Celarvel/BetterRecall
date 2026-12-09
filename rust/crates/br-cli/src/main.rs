@@ -27,6 +27,7 @@ unsafe extern "system" fn ctrl_handler(_ctrl_type: u32) -> BOOL {
 
 fn install_ctrl_c_handler() -> br_core::CancelToken {
     let src = CTRL_C_SOURCE.get_or_init(CancelSource::new);
+    // SAFETY: ctrl_handler has the Win32 PHANDLER_ROUTINE signature, lives for the process lifetime, and only reads OnceLock.
     let _ = unsafe { SetConsoleCtrlHandler(Some(ctrl_handler), true) };
     src.token()
 }
@@ -36,6 +37,7 @@ fn main() {
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."));
+    // PRIVACY: refuse to run if the install integrity manifest check fails, so a tampered CLI cannot talk to the agent.
     enforce_or_exit(&exe_dir, ProgramKind::Headless);
 
     let args: Vec<String> = std::env::args().skip(1).collect();

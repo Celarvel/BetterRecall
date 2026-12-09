@@ -202,6 +202,7 @@ impl MediaPlayer {
     }
 
     pub fn take_due_frame(&self) -> Option<DecodedFrame> {
+        // LOCK: read and release snapshot before locking frames, and release frames before updating snapshot; decode_loop nests frames -> snapshot, never snapshot -> frames.
         let (clock_ms, is_eof) = self
             .shared
             .snapshot
@@ -263,10 +264,13 @@ fn run_decode_thread(
         return;
     }
 
+    // SAFETY: initializes COM in MTA mode on this dedicated decode thread, balanced by CoUninitialize below.
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    // SAFETY: initializes Media Foundation for this thread, balanced by MFShutdown below.
     if let Err(e) = unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) } {
         set_error(&shared, format!("MFStartup failed: {e}"));
         if com_ok {
+            // SAFETY: com_ok is true only when CoInitializeEx succeeded above, balancing the refcount once.
             unsafe { CoUninitialize() };
         }
         return;
@@ -277,6 +281,7 @@ fn run_decode_thread(
         set_error(&shared, e);
     }
 
+    // SAFETY: all Media Foundation COM objects were dropped when decode_loop returned; balances MFStartup and CoInitializeEx.
     unsafe {
         let _ = MFShutdown();
         if com_ok {
@@ -287,9 +292,11 @@ fn run_decode_thread(
 
 fn create_source_reader(path: &Path, video_processing: bool) -> Result<IMFSourceReader, String> {
     let mut attrs = None;
+    // SAFETY: MF is initialized on this thread and attrs is a valid out-pointer for IMFAttributes.
     unsafe { MFCreateAttributes(&mut attrs, 2) }
         .map_err(|e| format!("MFCreateAttributes: {e}"))?;
     let attrs = attrs.ok_or_else(|| "MFCreateAttributes returned None".to_string())?;
+    // SAFETY: attrs is a valid IMFAttributes COM interface on this MF-initialized thread.
     unsafe {
         if video_processing {
             attrs
@@ -307,6 +314,7 @@ fn create_source_reader(path: &Path, video_processing: bool) -> Result<IMFSource
         .chain(Some(0))
         .collect();
 
+    // SAFETY: wide is NUL-terminated UTF-16 alive across the call and attrs is a valid IMFAttributes interface.
     unsafe { MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), &attrs) }
         .map_err(|e| format!("MFCreateSourceReaderFromURL({}): {e}", path.display()))
 }
@@ -324,11 +332,13 @@ struct VideoFormat {
 }
 
 fn read_video_format(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat, String> {
+    // SAFETY: reader is a valid IMFSourceReader COM interface on this MF-initialized thread.
     let current = unsafe {
         reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)
     }
     .map_err(|e| format!("GetCurrentMediaType(video): {e}"))?;
 
+    // SAFETY: current is a valid IMFMediaType COM interface on this thread.
     let frame_size = unsafe { current.GetUINT64(&MF_MT_FRAME_SIZE) }
         .map_err(|e| format!("GetUINT64(MF_MT_FRAME_SIZE): {e}"))?;
     let width = (frame_size >> 32) as u32;
@@ -337,6 +347,7 @@ fn read_video_format(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat
         return Err(crate::i18n::tr("Video stream reported 0x0 frame size").into());
     }
 
+    // SAFETY: current is a valid IMFMediaType COM interface on this thread.
     let stride = unsafe { current.GetUINT32(&MF_MT_DEFAULT_STRIDE) }
         .map(|v| v as i32)
         .unwrap_or(if nv12 { width as i32 } else { (width * 4) as i32 });
@@ -344,6 +355,7 @@ fn read_video_format(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat
     let (mut crop_x, mut crop_y, mut crop_w, mut crop_h) = (0u32, 0u32, width, height);
     let mut area_bytes = [0u8; std::mem::size_of::<MFVideoArea>()];
     let mut blob_len = 0u32;
+    // SAFETY: current is valid, area_bytes is a writable byte buffer sized for MFVideoArea, and blob_len is a valid out-pointer.
     if unsafe {
         current.GetBlob(
             &MF_MT_MINIMUM_DISPLAY_APERTURE,
@@ -354,6 +366,7 @@ fn read_video_format(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat
     .is_ok()
         && blob_len as usize >= std::mem::size_of::<MFVideoArea>()
     {
+        // SAFETY: MFVideoArea is plain data and GetBlob wrote at least sizeof(MFVideoArea) initialized bytes into area_bytes.
         let area: MFVideoArea =
             unsafe { std::ptr::read_unaligned(area_bytes.as_ptr().cast::<MFVideoArea>()) };
         let ox = area.OffsetX.value.max(0) as u32;
@@ -381,9 +394,11 @@ fn read_video_format(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat
 }
 
 fn configure_video_stream(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat, String> {
+    // SAFETY: MF is initialized on this thread; MFCreateMediaType returns an owned IMFMediaType.
     let out_type: IMFMediaType =
         unsafe { MFCreateMediaType() }.map_err(|e| format!("MFCreateMediaType(video): {e}"))?;
     let subtype = if nv12 { &MFVideoFormat_NV12 } else { &MFVideoFormat_RGB32 };
+    // SAFETY: out_type and reader are valid COM interfaces on this MF-initialized thread.
     unsafe {
         out_type
             .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
@@ -452,6 +467,7 @@ fn log_release(reason: &str) {
 }
 
 fn deselect_audio_stream(reader: &IMFSourceReader) {
+    // SAFETY: reader is a valid IMFSourceReader COM interface on this MF-initialized thread.
     unsafe {
         let _ = reader.SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, false);
     }
@@ -461,6 +477,7 @@ fn configure_audio_stream(reader: &IMFSourceReader) -> Option<WasapiPlayer> {
     let wasapi = WasapiPlayer::open().ok()?;
     let fmt = wasapi.format;
 
+    // SAFETY: MF is initialized on this thread; MFCreateMediaType returns an owned IMFMediaType.
     let out_type: IMFMediaType = unsafe { MFCreateMediaType() }.ok()?;
     let subtype = if fmt.is_float {
         &MFAudioFormat_Float
@@ -469,6 +486,7 @@ fn configure_audio_stream(reader: &IMFSourceReader) -> Option<WasapiPlayer> {
     };
     let avg_bytes = fmt.sample_rate.saturating_mul(u32::from(fmt.block_align));
 
+    // SAFETY: out_type and reader are valid COM interfaces on this MF-initialized thread.
     let ok = unsafe {
         out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).is_ok()
             && out_type.SetGUID(&MF_MT_SUBTYPE, subtype).is_ok()
@@ -500,6 +518,7 @@ fn configure_audio_stream(reader: &IMFSourceReader) -> Option<WasapiPlayer> {
 }
 
 fn read_duration_ms(reader: &IMFSourceReader) -> i64 {
+    // SAFETY: reader is a valid IMFSourceReader COM interface on this thread; returned PROPVARIANT is cleared below.
     let Ok(mut prop) = (unsafe {
         reader.GetPresentationAttribute(
             MF_SOURCE_READER_MEDIASOURCE.0 as u32,
@@ -508,6 +527,7 @@ fn read_duration_ms(reader: &IMFSourceReader) -> i64 {
     }) else {
         return 0;
     };
+    // SAFETY: inner.vt is checked before reading the matching uhVal or hVal union field, and PropVariantClear frees prop once.
     let val_100ns = unsafe {
         let inner = &prop.Anonymous.Anonymous;
         let v = if inner.vt == VT_UI8 {
@@ -544,6 +564,7 @@ fn seek_reader(reader: &IMFSourceReader, target_ms: i64) -> Result<(), String> {
             }),
         },
     };
+    // SAFETY: reader is a valid IMFSourceReader and prop is a plain VT_I8 PROPVARIANT requiring no heap cleanup.
     unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &prop) }
         .map_err(|e| format!("SetCurrentPosition({target_ms}ms): {e}"))
 }
@@ -876,6 +897,7 @@ fn decode_loop(
         let mut ts_100ns = 0i64;
         let mut sample = None;
 
+        // SAFETY: rd is a valid IMFSourceReader on this MF-initialized thread and all out-pointers are valid stack locals.
         let read_res = unsafe {
             rd.ReadSample(
                 stream,
@@ -931,14 +953,17 @@ fn decode_loop(
             continue;
         };
 
+        // SAFETY: sample is a valid IMFSample COM interface returned by ReadSample above.
         let Ok(buffer) = (unsafe { sample.ConvertToContiguousBuffer() }) else {
             continue;
         };
         let mut ptr = std::ptr::null_mut();
         let mut cur_len = 0u32;
+        // SAFETY: buffer is a valid IMFMediaBuffer; Lock pins ptr for cur_len readable bytes until Unlock below.
         if unsafe { buffer.Lock(&mut ptr, None, Some(&mut cur_len)) }.is_err() {
             continue;
         }
+        // SAFETY: buffer.Lock succeeded, guaranteeing ptr is readable for cur_len bytes until buffer.Unlock is called.
         let bytes = unsafe { std::slice::from_raw_parts(ptr, cur_len as usize) };
 
         if is_video {
@@ -956,6 +981,7 @@ fn decode_loop(
 
             let now_ms = current_clock_ms(audio.as_ref(), mono_base_ms, mono_start, playing);
             if pts_ms + 50 < now_ms {
+                // SAFETY: pairs with buffer.Lock above; bytes is no longer used after this unlock.
                 unsafe {
                     let _ = buffer.Unlock();
                 }
@@ -970,12 +996,14 @@ fn decode_loop(
             } else {
                 rgb32_to_render_image(bytes, video_fmt)
             };
+            // SAFETY: pairs with buffer.Lock above; bytes is no longer used after conversion finishes.
             unsafe {
                 let _ = buffer.Unlock();
             }
 
             if let Some(image) = rendered {
                 consecutive_convert_errors = 0;
+                // LOCK: lock order is frames before snapshot (never take frames while holding snapshot).
                 if let Ok(mut q) = shared.frames.lock() {
                     while q.len() >= MAX_QUEUED_FRAMES {
                         q.pop_front();
@@ -1002,6 +1030,7 @@ fn decode_loop(
             if let Some(ref a) = audio {
                 a.push_bytes(bytes);
             }
+            // SAFETY: pairs with buffer.Lock above; bytes is no longer used after push_bytes copies it.
             unsafe {
                 let _ = buffer.Unlock();
             }

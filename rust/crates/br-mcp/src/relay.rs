@@ -144,6 +144,7 @@ pub fn read_registry_install_path() -> Option<PathBuf> {
         .chain(Some(0))
         .collect();
     let mut hkey = HKEY::default();
+    // SAFETY: subkey is a NUL-terminated UTF-16 buffer alive across the call and hkey is a valid out-pointer.
     let err = unsafe {
         RegOpenKeyExW(
             HKEY_CURRENT_USER,
@@ -160,6 +161,7 @@ pub fn read_registry_install_path() -> Option<PathBuf> {
     impl Drop for KeyGuard {
         fn drop(&mut self) {
             if !self.0.is_invalid() {
+                // SAFETY: self.0 is an open registry key handle owned by KeyGuard and verified valid above.
                 unsafe {
                     let _ = RegCloseKey(self.0);
                 }
@@ -174,6 +176,7 @@ pub fn read_registry_install_path() -> Option<PathBuf> {
         .collect();
     let mut ty = REG_VALUE_TYPE(0);
     let mut byte_len = 0u32;
+    // SAFETY: hkey is open, name is NUL-terminated UTF-16, and ty and byte_len are valid out-pointers.
     let err = unsafe {
         RegQueryValueExW(
             hkey,
@@ -190,6 +193,7 @@ pub fn read_registry_install_path() -> Option<PathBuf> {
     let u16_len = (byte_len as usize).div_ceil(2);
     let mut buf = vec![0u16; u16_len];
     let mut actual = (buf.len() * 2) as u32;
+    // SAFETY: hkey is open, name is NUL-terminated UTF-16, and buf holds at least actual bytes.
     let err = unsafe {
         RegQueryValueExW(
             hkey,
@@ -247,6 +251,7 @@ pub fn start_real_server(install_dir: &Path, args: &[String]) -> Result<ChildHan
     for path in br_integrity::remove_known_driver_dumps(install_dir) {
         br_integrity::log_driver_dump_removed_in(&home, install_dir, &path);
     }
+    // PRIVACY: verify the install directory integrity before launching the MCP server child.
     verify_install_outcome(install_dir, &home, check_install(install_dir))?;
     let mut child = Command::new(&mcp_exe)
         .args(args)
@@ -318,6 +323,7 @@ where
             if is_init && let Some(params) = initialize_params(&line) {
                 *init_in.lock().unwrap_or_else(|e| e.into_inner()) = Some(params);
             }
+            // LOCK: acquire gate before pending_gate here and on restart so stdin forwarding and replay never deadlock.
             let mut st = gate_in.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((key, raw_id)) = id {
                 pending_in
@@ -424,6 +430,7 @@ where
 
         let mut reinit_pending = false;
         {
+            // LOCK: hold gate while replaying protocol_version, client_init, and pending_gate so client input cannot interleave.
             let mut st = gate.lock().unwrap_or_else(|e| e.into_inner());
             if !first
                 && let Some(ver) = protocol_version
@@ -646,6 +653,7 @@ fn write_client<W: Write>(out_gate: &Mutex<W>, line: &[u8]) {
 }
 
 fn fail_pending<W: Write>(pending_gate: &Mutex<Vec<Pending>>, out_gate: &Mutex<W>, message: &str) {
+    // LOCK: drain pending_gate and release its lock before acquiring out_gate for client writes.
     let left: Vec<Pending> = {
         let mut guard = pending_gate.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *guard)

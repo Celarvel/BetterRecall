@@ -112,8 +112,10 @@ impl StageLock {
             .encode_utf16()
             .chain(Some(0))
             .collect();
+        // SAFETY: name is a NUL-terminated UTF-16 mutex name alive for the duration of the call.
         let h = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
             .expect("create staging mutex");
+        // SAFETY: h is a valid mutex handle returned by CreateMutexW above.
         unsafe { WaitForSingleObject(h, INFINITE) };
         Self(h)
     }
@@ -121,6 +123,7 @@ impl StageLock {
 
 impl Drop for StageLock {
     fn drop(&mut self) {
+        // SAFETY: self.0 is the mutex handle owned and held by StageLock, released and closed once on drop.
         unsafe {
             let _ = ReleaseMutex(self.0);
             let _ = CloseHandle(self.0);

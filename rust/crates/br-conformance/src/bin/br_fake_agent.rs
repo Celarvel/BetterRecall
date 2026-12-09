@@ -352,6 +352,7 @@ fn memory_mb(h: HANDLE) -> (f64, f64, f64) {
         cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
         ..Default::default()
     };
+    // SAFETY: h is the live child process handle, c.cb matches sizeof(PROCESS_MEMORY_COUNTERS_EX), and its prefix layout matches PROCESS_MEMORY_COUNTERS.
     let ok = unsafe {
         GetProcessMemoryInfo(
             h,
@@ -377,6 +378,7 @@ fn cpu_seconds(h: HANDLE) -> f64 {
         FILETIME::default(),
         FILETIME::default(),
     );
+    // SAFETY: h is the live child process handle and all four FILETIME out-pointers are valid stack locals.
     if unsafe { GetProcessTimes(h, &mut create, &mut exit, &mut kernel, &mut user) }.is_err() {
         return 0.0;
     }

@@ -44,6 +44,7 @@ pub struct TourPlayer {
 
 fn animations_off() -> bool {
     let mut on = BOOL(1);
+    // SAFETY: &mut on is a valid aligned BOOL pointer matching SPI_GETCLIENTAREAANIMATION.
     let ok = unsafe {
         SystemParametersInfoW(
             SPI_GETCLIENTAREAANIMATION,
@@ -71,7 +72,9 @@ impl TourPlayer {
 
     pub fn show(&mut self, page: HWND, visible: bool) {
         for id in CONTROLS {
+            // SAFETY: page is a live dialog HWND passed from the UI thread.
             if let Ok(h) = unsafe { GetDlgItem(Some(page), i32::from(id)) } {
+                // SAFETY: h is a valid child control HWND returned by GetDlgItem.
                 let _ = unsafe { ShowWindow(h, if visible { SW_SHOW } else { SW_HIDE }) };
             }
         }
@@ -113,12 +116,14 @@ impl TourPlayer {
 
     fn free_frames(&mut self) {
         for b in self.frames.drain(..) {
+            // SAFETY: Each drained HBITMAP is owned by self.frames and not selected into any DC.
             let _ = unsafe { DeleteObject(HGDIOBJ(b.0)) };
         }
     }
 
     pub fn draw(&self, dis: &DRAWITEMSTRUCT) {
         let rc = dis.rcItem;
+        // SAFETY: dis.hDC is the valid WM_DRAWITEM DC and bg is a cached or system brush.
         unsafe {
             let bg = crate::wizard::dark::background_brush()
                 .unwrap_or_else(|| GetSysColorBrush(COLOR_WINDOW));
@@ -144,6 +149,7 @@ impl Drop for TourPlayer {
 }
 
 fn blit(dc: HDC, bmp: HBITMAP, x: i32, y: i32, w: i32, h: i32) {
+    // SAFETY: dc is a valid WM_DRAWITEM DC and bmp is owned by self.frames; old is restored before DeleteDC.
     unsafe {
         let mem = CreateCompatibleDC(Some(dc));
         let old = SelectObject(mem, HGDIOBJ(bmp.0));
@@ -155,6 +161,7 @@ fn blit(dc: HDC, bmp: HBITMAP, x: i32, y: i32, w: i32, h: i32) {
 
 fn set_text(page: HWND, id: u16, text: &str) {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: page is a live dialog HWND and wide is a NUL-terminated UTF-16 buffer alive for the call.
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::SetDlgItemTextW(
             page,
@@ -165,14 +172,18 @@ fn set_text(page: HWND, id: u16, text: &str) {
 }
 
 fn invalidate(page: HWND, id: u16) {
+    // SAFETY: page is a live dialog HWND on the UI thread.
     if let Ok(h) = unsafe { GetDlgItem(Some(page), i32::from(id)) } {
+        // SAFETY: h is a valid child control HWND returned by GetDlgItem.
         let _ = unsafe { InvalidateRect(Some(h), None, false) };
     }
 }
 
 fn control_size(page: HWND, id: u16) -> (u32, u32) {
     let mut rc = RECT::default();
+    // SAFETY: page is a live dialog HWND on the UI thread.
     if let Ok(h) = unsafe { GetDlgItem(Some(page), i32::from(id)) } {
+        // SAFETY: h is a valid child HWND from GetDlgItem and &mut rc is a stack RECT.
         let _ = unsafe { GetClientRect(h, &mut rc) };
     }
     (
@@ -197,6 +208,7 @@ fn decode_gif(
     h: u32,
     max: u32,
 ) -> windows::core::Result<(Vec<HBITMAP>, (i32, i32))> {
+    // SAFETY: Runs on the STA UI thread; bytes outlives the WIC stream and px has size stride * th.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let factory: IWICImagingFactory =
@@ -253,11 +265,14 @@ fn dib_from(px: &[u8], w: i32, h: i32) -> Option<HBITMAP> {
         ..Default::default()
     };
     let mut bits: *mut c_void = std::ptr::null_mut();
+    // SAFETY: info has valid BITMAPINFOHEADER size/dimensions and &mut bits receives the pixel buffer.
     let bmp = unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
     if bits.is_null() {
+        // SAFETY: bmp is an owned HBITMAP from CreateDIBSection not selected into any DC.
         let _ = unsafe { DeleteObject(HGDIOBJ(bmp.0)) };
         return None;
     }
+    // SAFETY: bits is non-null GDI memory of w * h * 4 bytes (== px.len()), disjoint from px.
     unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), bits.cast::<u8>(), px.len()) };
     Some(bmp)
 }

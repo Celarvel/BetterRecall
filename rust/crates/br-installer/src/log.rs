@@ -28,6 +28,7 @@ pub fn log_line(home: &Path, message: &str) {
 }
 
 pub(crate) fn utc_now() -> String {
+    // SAFETY: GetSystemTime populates a stack SYSTEMTIME via the windows wrapper with no caller pointers.
     let st = unsafe { GetSystemTime() };
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",

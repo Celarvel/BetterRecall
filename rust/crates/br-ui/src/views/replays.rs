@@ -154,6 +154,7 @@ impl ReplaysView {
         self.cancel_export();
     }
 
+    // PRIVACY: stop active video playback, cancel exports, and drop replay metadata as soon as history locks.
     pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.in_app_player
             .update(cx, |p, cx| p.stop_and_clear(window, cx));

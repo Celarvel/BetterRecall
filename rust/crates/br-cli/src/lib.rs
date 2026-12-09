@@ -159,6 +159,7 @@ where
         let _ = writeln!(env.stdout, "{msg}");
         return exit;
     }
+    // PRIVACY: refuse to send any command unless the pipe server passed executable trust verification.
     let Some(mut client) = client else {
         let _ = writeln!(env.stdout, "{ERR_NOT_TRUSTED}");
         return 2;

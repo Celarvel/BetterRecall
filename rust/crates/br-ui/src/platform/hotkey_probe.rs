@@ -100,6 +100,7 @@ pub fn hotkey_free(combo: &str) -> bool {
 fn probe(mods: u32, vk: u32) -> bool {
     const PROBE_ID: i32 = 0xBF00;
     const MOD_NOREPEAT: u32 = 0x4000;
+    // SAFETY: null HWND registers the temporary probe hotkey on the calling thread and immediately unregisters it on success.
     unsafe {
         if RegisterHotKey(core::ptr::null_mut(), PROBE_ID, mods | MOD_NOREPEAT, vk) == 0 {
             return false;

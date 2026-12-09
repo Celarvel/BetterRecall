@@ -65,6 +65,7 @@ impl McpPipe {
     }
 
     pub fn call(&self, line: &str) -> PipeAnswer {
+        // LOCK: setup mutex gate stops new pipe calls during an install or upgrade so the relay can restart cleanly.
         if self.is_stale() {
             self.stale.store(true, Ordering::Release);
             return PipeAnswer::err(Self::UPDATED);
@@ -79,6 +80,7 @@ impl McpPipe {
             }
             return PipeAnswer::err(Self::NOT_RUNNING);
         }
+        // PRIVACY: refuse to forward MCP requests if the agent pipe fails executable trust verification.
         let Some(mut client) = client else {
             if self.is_stale() {
                 self.stale.store(true, Ordering::Release);
@@ -223,6 +225,7 @@ impl McpHost {
                         return InstallLayout::MCP_RESTART_EXIT_CODE;
                     }
 
+                    // LOCK: busy flag coordinates the stdin reader thread so client EOF only exits early while a handler is stuck.
                     busy.store(true, Ordering::Release);
                     let reply = match catch_unwind(AssertUnwindSafe(|| server.handle(line))) {
                         Ok(r) => r,

@@ -67,6 +67,7 @@ impl PipeTrust {
         };
         let expected_str = expected.to_string_lossy();
         let timeout_ms = if agent_recently_absent() { 0 } else { timeout_ms };
+        // PRIVACY: refuse any UI pipe connection whose server executable does not match the installed agent.
         let (res, client) = PipeClient::connect(pipe_name, &expected_str, timeout_ms, ct);
         match (res, client) {
             (PipeConnectResult::Ok, Some(c)) => {
@@ -256,6 +257,7 @@ impl AgentClient {
             );
         }
 
+        // LOCK: one request/reply at a time per pipe handle; a line that waits 2 s for it goes over its own connection, except purge lines (their token is per session).
         let mut guard = match self.lock_unless_busy(ct) {
             Some(g) => g,
             None if Self::is_session_bound(line) => {

@@ -123,6 +123,7 @@ impl ConsentView {
         if pass.is_empty() || self.agree_busy {
             return;
         }
+        // PRIVACY: Wipe the password field before spawning presence confirmation so the secret is not left in UI state.
         inp.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.run_consent_call(Some(pass), true, window, cx);
     }
@@ -144,6 +145,7 @@ impl ConsentView {
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
+                    // PRIVACY: Confirm user presence before recording consent so capture cannot start unattended.
                     if confirm_first {
                         agent.confirm_presence(secret.as_deref())?;
                     }
@@ -374,6 +376,7 @@ impl Render for ConsentView {
                                             if this.agree_busy {
                                                 return;
                                             }
+                                            // PRIVACY: Require presence confirmation before enabling capture whenever Hello or a password is set.
                                             let pw = this.agent.password_status();
                                             if !pw.hello_available && !pw.set {
                                                 this.run_consent_call(None, false, window, cx);

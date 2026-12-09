@@ -276,6 +276,7 @@ pub fn run_main() -> i32 {
         }
     };
 
+    // PRIVACY: Refuse to modify an install that fails integrity verification before showing UI.
     if args.action == Action::Modify
         && let Some(v1) = br_integrity::embedded_trust_root()
     {
@@ -579,6 +580,7 @@ pub(crate) fn show_message(text: &str, style: MESSAGEBOX_STYLE) {
         .chain(Some(0))
         .collect();
     let body: Vec<u16> = OsString::from(text).encode_wide().chain(Some(0)).collect();
+    // SAFETY: body and title are NUL-terminated UTF-16 buffers alive across the synchronous MessageBoxW call.
     unsafe {
         let _ = MessageBoxW(
             Some(HWND::default()),

@@ -644,6 +644,7 @@ impl MainShell {
         cx: &mut Context<Self>,
     ) {
         if locked {
+            // PRIVACY: drop all cached history, thumbnails, replays, and active playback immediately when the store locks.
             self.drop_data_pages(window, cx);
             if is_data_page(self.active_page) && !self.danger_wipe_mode {
                 self.unlock_view

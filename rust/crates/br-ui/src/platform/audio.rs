@@ -154,6 +154,7 @@ impl EventHandle {
 impl Drop for EventHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: self.0 is an owned event handle from CreateEventW, cleared from SharedAudio::wake_event before drop.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -175,9 +176,11 @@ struct SharedAudio {
 
 impl SharedAudio {
     fn wake(&self) {
+        // LOCK: hold wake_event across SetEvent so the WASAPI thread cannot close the handle concurrently during shutdown.
         if let Ok(guard) = self.wake_event.lock()
             && let Some(h) = *guard
         {
+            // SAFETY: wake_event holds the open event handle until the WASAPI thread clears it under this lock before closing.
             unsafe {
                 let _ = SetEvent(h.as_handle());
             }
@@ -271,6 +274,7 @@ impl WasapiPlayer {
     }
 
     pub fn flush(&self, new_base_ms: i64) {
+        // LOCK: release pcm_queue before locking clock so queue and clock locks are never held together.
         if let Ok(mut q) = self.shared.pcm_queue.lock() {
             q.clear();
         }
@@ -300,8 +304,10 @@ impl Drop for WasapiPlayer {
 }
 
 fn parse_mix_format(fmt_ptr: *const WAVEFORMATEX) -> AudioMixFormat {
+    // SAFETY: fmt_ptr is a non-null aligned WAVEFORMATEX allocated by IAudioClient::GetMixFormat, freed after this call.
     let wf = unsafe { *fmt_ptr };
     let is_float = if u32::from(wf.wFormatTag) == WAVE_FORMAT_EXTENSIBLE {
+        // SAFETY: wFormatTag == WAVE_FORMAT_EXTENSIBLE guarantees fmt_ptr points to a full WAVEFORMATEXTENSIBLE struct.
         let ext = unsafe { *(fmt_ptr.cast::<WAVEFORMATEXTENSIBLE>()) };
         let sub = ext.SubFormat;
         sub == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
@@ -365,21 +371,27 @@ fn run_wasapi_thread(
     cmd_rx: mpsc::Receiver<AudioCmd>,
     shared_slot: Arc<Mutex<Option<Arc<SharedAudio>>>>,
 ) {
+    // SAFETY: initializes COM in MTA mode on this dedicated WASAPI worker thread, balanced by CoUninitialize before exit.
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
 
     let setup = (|| -> Result<WasapiSetup, String> {
+        // SAFETY: COM is initialized on this thread and MMDeviceEnumerator is a standard system COM class.
         let enumerator: IMMDeviceEnumerator =
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
                 .map_err(|e| format!("CoCreateInstance(MMDeviceEnumerator): {e}"))?;
+        // SAFETY: enumerator is a valid IMMDeviceEnumerator COM interface on this thread.
         let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
             .map_err(|e| format!("GetDefaultAudioEndpoint: {e}"))?;
+        // SAFETY: device is a valid IMMDevice COM interface activating IAudioClient.
         let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
             .map_err(|e| format!("IMMDevice::Activate(IAudioClient): {e}"))?;
 
+        // SAFETY: client is a valid IAudioClient; GetMixFormat returns a CoTaskMem-allocated WAVEFORMATEX freed below.
         let mix_ptr = unsafe { client.GetMixFormat() }
             .map_err(|e| format!("IAudioClient::GetMixFormat: {e}"))?;
         let format = parse_mix_format(mix_ptr);
 
+        // SAFETY: client is uninitialized and mix_ptr is the valid format returned by GetMixFormat above.
         let init_res = unsafe {
             client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
@@ -390,19 +402,25 @@ fn run_wasapi_thread(
                 None,
             )
         };
+        // SAFETY: mix_ptr was allocated by GetMixFormat via CoTaskMem and is not dereferenced again.
         unsafe { CoTaskMemFree(Some(mix_ptr.cast())) };
         init_res.map_err(|e| format!("IAudioClient::Initialize: {e}"))?;
 
+        // SAFETY: unnamed auto-reset event with default security attributes, owned by EventHandle.
         let raw_event = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
             .map_err(|e| format!("CreateEventW(wasapi): {e}"))?;
         let event = EventHandle(raw_event);
+        // SAFETY: client was initialized with AUDCLNT_STREAMFLAGS_EVENTCALLBACK and event stays alive past client.Stop.
         unsafe { client.SetEventHandle(event.raw()) }
             .map_err(|e| format!("IAudioClient::SetEventHandle: {e}"))?;
 
+        // SAFETY: client is initialized on this COM thread.
         let buffer_frames = unsafe { client.GetBufferSize() }
             .map_err(|e| format!("IAudioClient::GetBufferSize: {e}"))?;
+        // SAFETY: client is initialized on this COM thread and supports IAudioRenderClient.
         let render: IAudioRenderClient = unsafe { client.GetService() }
             .map_err(|e| format!("IAudioClient::GetService(IAudioRenderClient): {e}"))?;
+        // SAFETY: client is initialized on this COM thread and optionally provides IAudioClock.
         let clock: Option<IAudioClock> = unsafe { client.GetService() }.ok();
 
         Ok((client, render, clock, format, buffer_frames, event))
@@ -413,6 +431,7 @@ fn run_wasapi_thread(
         Err(e) => {
             let _ = init_tx.send(Err(e));
             if com_ok {
+                // SAFETY: com_ok is true only when CoInitializeEx succeeded on this thread, balancing the refcount once.
                 unsafe { CoUninitialize() };
             }
             return;
@@ -437,6 +456,7 @@ fn run_wasapi_thread(
     }
     let _ = init_tx.send(Ok(format));
 
+    // SAFETY: c is a valid IAudioClock COM interface bound to this thread's initialized IAudioClient.
     let clock_freq = clock
         .as_ref()
         .and_then(|c| unsafe { c.GetFrequency() }.ok())
@@ -450,10 +470,12 @@ fn run_wasapi_thread(
             match cmd {
                 AudioCmd::Play => {
                     if !started {
+                        // SAFETY: client is initialized and currently stopped on this WASAPI thread.
                         match unsafe { client.Start() } {
                             Ok(()) => {
                                 started = true;
                                 consecutive_errors = 0;
+                                // SAFETY: event is owned by this thread and remains open until shutdown below.
                                 unsafe {
                                     let _ = SetEvent(event.raw());
                                 }
@@ -469,6 +491,7 @@ fn run_wasapi_thread(
                 }
                 AudioCmd::Pause => {
                     if started {
+                        // SAFETY: client is initialized and running on this WASAPI thread.
                         let _ = unsafe { client.Stop() };
                         started = false;
                     }
@@ -476,13 +499,16 @@ fn run_wasapi_thread(
                 AudioCmd::Flush { seq, base_ms } => {
                     let was_started = started;
                     if started {
+                        // SAFETY: client is stopped before Reset on this WASAPI thread.
                         let _ = unsafe { client.Stop() };
                         started = false;
                     }
+                    // SAFETY: client is stopped on this WASAPI thread, satisfying IAudioClient::Reset preconditions.
                     let _ = unsafe { client.Reset() };
                     clock_offset_pos = 0;
                     if let Some(ref c) = clock {
                         let mut pos = 0u64;
+                        // SAFETY: c is a valid IAudioClock interface and pos is a valid stack out-pointer.
                         if unsafe { c.GetPosition(&mut pos, None) }.is_ok() {
                             clock_offset_pos = pos;
                         }
@@ -491,6 +517,7 @@ fn run_wasapi_thread(
                         clk.complete_flush(seq, base_ms);
                     }
                     if was_started {
+                        // SAFETY: client is reset and ready to resume on this WASAPI thread.
                         match unsafe { client.Start() } {
                             Ok(()) => started = true,
                             Err(e) => {
@@ -512,11 +539,13 @@ fn run_wasapi_thread(
         }
 
         let wait_ms = if started { 25 } else { 40 };
+        // SAFETY: event is owned by this thread and remains open for the entire loop.
         let wait_res = unsafe { WaitForSingleObject(event.raw(), wait_ms) };
         if !started {
             continue;
         }
 
+        // LOCK: flush_seq/applied_flush_seq fence skips rendering until the queued Flush command resets the WASAPI stream.
         if shared
             .clock
             .lock()
@@ -527,10 +556,12 @@ fn run_wasapi_thread(
 
         if wait_res == WAIT_OBJECT_0 || started {
             let mut loop_had_error = false;
+            // SAFETY: client is initialized and running on this WASAPI thread.
             match unsafe { client.GetCurrentPadding() } {
                 Ok(padding) => {
                     let avail = buffer_frames.saturating_sub(padding);
                     if avail > 0 {
+                        // SAFETY: render is valid and avail <= buffer_frames - padding frames are available in the render buffer.
                         match unsafe { render.GetBuffer(avail) } {
                             Ok(buf_ptr) => {
                                 let block_align = format.block_align.max(1) as usize;
@@ -540,6 +571,7 @@ fn run_wasapi_thread(
                                     let take = byte_count.min(q.len());
                                     let aligned = take - (take % block_align);
                                     if aligned > 0 {
+                                        // SAFETY: GetBuffer(avail) returned buf_ptr writable for byte_count >= aligned bytes until ReleaseBuffer.
                                         let dst = unsafe {
                                             std::slice::from_raw_parts_mut(buf_ptr, aligned)
                                         };
@@ -559,6 +591,7 @@ fn run_wasapi_thread(
                                     }
                                 }
                                 if filled < byte_count {
+                                    // SAFETY: buf_ptr has byte_count writable bytes from GetBuffer(avail) and filled < byte_count.
                                     unsafe {
                                         ptr::write_bytes(
                                             buf_ptr.add(filled),
@@ -567,6 +600,7 @@ fn run_wasapi_thread(
                                         );
                                     }
                                 }
+                                // SAFETY: pairs with the successful GetBuffer(avail) call above after all writes to buf_ptr complete.
                                 if let Err(e) = unsafe { render.ReleaseBuffer(avail, 0) } {
                                     loop_had_error = true;
                                     if record_wasapi_error(&e, &mut consecutive_errors) {
@@ -603,6 +637,7 @@ fn run_wasapi_thread(
 
             if let (Some(c), Some(freq)) = (&clock, clock_freq) {
                 let mut pos = 0u64;
+                // SAFETY: c is a valid IAudioClock interface and pos is a valid stack out-pointer.
                 match unsafe { c.GetPosition(&mut pos, None) } {
                     Ok(()) => {
                         let rel = pos.saturating_sub(clock_offset_pos);
@@ -631,8 +666,10 @@ fn run_wasapi_thread(
     }
 
     if started {
+        // SAFETY: stops the active WASAPI client before releasing the event handle and COM interfaces.
         let _ = unsafe { client.Stop() };
     }
+    // LOCK: clear wake_event under lock before dropping event so other threads cannot call SetEvent on a closed handle.
     if let Ok(mut guard) = shared.wake_event.lock() {
         *guard = None;
     }
@@ -641,6 +678,7 @@ fn run_wasapi_thread(
     drop(render);
     drop(client);
     if com_ok {
+        // SAFETY: all COM interfaces were dropped above and com_ok matches the CoInitializeEx call at thread start.
         unsafe { CoUninitialize() };
     }
 }

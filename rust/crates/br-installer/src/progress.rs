@@ -62,6 +62,7 @@ pub enum Press {
     Ignored,
 }
 
+// LOCK: phase transitions once under SeqCst from OPEN to COMMITTED or CANCELLED; commit is the point of no return.
 #[derive(Debug, Default)]
 pub struct CancelGate {
     phase: std::sync::atomic::AtomicU8,

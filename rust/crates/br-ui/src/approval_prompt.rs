@@ -84,6 +84,7 @@ pub fn parse_spec(json: &str) -> Result<PromptSpec, String> {
         }
         seen.push(&a.id);
     }
+    // PRIVACY: reject any approval prompt request that omits an explicit deny choice.
     if !seen.contains(&"deny") {
         return Err("bad request: no deny answer".into());
     }
@@ -234,6 +235,7 @@ impl Render for PromptView {
 
 pub fn run() -> ! {
     let mut input = String::new();
+    // PRIVACY: cap stdin size and exit non-zero without printing approval on malformed input.
     let read = std::io::stdin().lock().take(MAX_INPUT).read_to_string(&mut input);
     let spec = match read.map_err(|e| e.to_string()).and_then(|_| parse_spec(&input)) {
         Ok(s) => s,
@@ -292,6 +294,7 @@ pub fn run() -> ! {
                 eprintln!("br-ui: approval prompt: window did not open");
                 std::process::exit(3);
             }
+            // PRIVACY: fail closed by answering deny when the approval timeout expires.
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(timeout).await;
                 cx.update(|cx| answer("deny", cx));

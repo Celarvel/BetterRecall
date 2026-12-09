@@ -37,6 +37,7 @@ pub fn hwnd_from_window(window: &Window) -> Option<HWND> {
 
 pub fn display_for_cursor(cx: &App) -> Option<DisplayId> {
     let mut pt = POINT::default();
+    // SAFETY: pt is a valid stack out-pointer for GetCursorPos.
     if unsafe { GetCursorPos(&mut pt) }.is_err() {
         return None;
     }
@@ -46,6 +47,7 @@ pub fn display_for_cursor(cx: &App) -> Option<DisplayId> {
         return None;
     }
 
+    // SAFETY: MonitorFromPoint takes a plain POINT by value and returns an HMONITOR handle.
     let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
     if !hmon.is_invalid() {
         let target_id = hmon.0 as u64;
@@ -58,6 +60,7 @@ pub fn display_for_cursor(cx: &App) -> Option<DisplayId> {
 }
 
 pub fn configure_launcher_hwnd(hwnd: HWND) {
+    // SAFETY: hwnd is a live GPUI window handle on the UI thread, and pref has size sizeof(u32) for DwmSetWindowAttribute.
     unsafe {
         let mut frame_changed = false;
 
@@ -99,6 +102,7 @@ pub fn configure_launcher_hwnd(hwnd: HWND) {
 }
 
 pub fn set_launcher_topmost(hwnd: HWND, topmost: bool) {
+    // SAFETY: hwnd is a live window handle and SetWindowPos only updates its Z-order flag.
     unsafe {
         let _ = SetWindowPos(
             hwnd,
@@ -118,6 +122,7 @@ pub fn center_launcher_on_cursor_monitor(
     client_height_dip: f32,
     scale: f32,
 ) {
+    // SAFETY: hwnd is a live window handle on the UI thread, mi.cbSize matches sizeof(MONITORINFO), and all out-pointers are valid stack locals.
     unsafe {
         let mut pt = POINT::default();
         if GetCursorPos(&mut pt).is_err() {
@@ -208,15 +213,18 @@ fn wanted(hwnd: HWND) -> bool {
     w.iter().find(|(h, _)| *h == hwnd.0 as isize).is_some_and(|e| e.1)
 }
 
+// PRIVACY: apply WDA_EXCLUDEFROMCAPTURE when not capturable so BetterRecall windows stay out of screen captures.
 fn set_affinity(hwnd: HWND, capturable: bool, tag: &str) {
     let affinity = if capturable {
         windows::Win32::UI::WindowsAndMessaging::WINDOW_DISPLAY_AFFINITY(0)
     } else {
         WDA_EXCLUDEFROMCAPTURE
     };
+    // SAFETY: hwnd is a live window owned by this process and affinity is a valid WINDOW_DISPLAY_AFFINITY value.
     let r = unsafe { SetWindowDisplayAffinity(hwnd, affinity) };
     if let Ok(path) = std::env::var("BR_UI_AFFINITY_LOG") {
         use std::io::Write;
+        // SAFETY: hwnd is a window handle owned by this process; IsWindowVisible safely handles any HWND.
         let vis = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() };
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
             let _ = writeln!(f, "{} {tag} hwnd={:?} capturable={capturable} visible={vis} ok={}",
@@ -229,6 +237,7 @@ fn set_affinity(hwnd: HWND, capturable: bool, tag: &str) {
 pub fn apply_display_affinity(hwnd: HWND, capturable: bool) {
     use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
     set_wanted(hwnd, capturable);
+    // SAFETY: hwnd is a live window handle owned by this process.
     let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
     set_affinity(hwnd, capturable && visible, "apply");
 }
@@ -248,9 +257,11 @@ fn bump_show_generation(key: isize) {
     }
 }
 
+// PRIVACY: exclude the window from capture before and after hiding so a hidden window never becomes capturable.
 pub fn exclude_before_hide(hwnd: HWND) {
     set_affinity(hwnd, false, "before_hide");
     let raw = hwnd.0 as isize;
+    // LOCK: per-window show generation cancels this hide watcher if the window is shown again before it hides.
     let generation = show_generation(raw);
     std::thread::spawn(move || {
         use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
@@ -260,6 +271,7 @@ pub fn exclude_before_hide(hwnd: HWND) {
             if show_generation(raw) != generation {
                 return;
             }
+            // SAFETY: IsWindowVisible is safe on any HWND and returns false if the window is hidden or destroyed.
             if !unsafe { IsWindowVisible(hwnd).as_bool() } {
                 set_affinity(hwnd, false, "after_hide");
                 return;
@@ -280,6 +292,7 @@ pub fn show_hwnd(hwnd: HWND) {
     if wanted(hwnd) {
         set_affinity(hwnd, true, "show");
     }
+    // SAFETY: hwnd is a live window handle owned by this UI thread.
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(hwnd);
@@ -289,6 +302,7 @@ pub fn show_hwnd(hwnd: HWND) {
 fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
+    // SAFETY: id is a valid KNOWNFOLDERID GUID; SHGetKnownFolderPath returns a NUL-terminated UTF-16 buffer freed via CoTaskMemFree below.
     unsafe {
         let pwstr = SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None).ok()?;
         let path = pwstr.to_string().ok();
@@ -325,6 +339,7 @@ where
 
 pub fn set_window_transitions(hwnd: HWND, enabled: bool) {
     let disabled: i32 = if enabled { 0 } else { 1 };
+    // SAFETY: hwnd is a live window handle and disabled has size sizeof(i32) matching DWMWA_TRANSITIONS_FORCEDISABLED.
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -337,6 +352,7 @@ pub fn set_window_transitions(hwnd: HWND, enabled: bool) {
 
 pub fn set_dark_frame(hwnd: HWND, dark: bool) {
     let value: i32 = i32::from(dark);
+    // SAFETY: hwnd is a live window handle and value has size sizeof(i32) matching DWMWA_USE_IMMERSIVE_DARK_MODE.
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -352,6 +368,7 @@ pub fn set_dark_frame_all(dark: bool) {
         set_dark_frame(hwnd, lparam.0 != 0);
         true.into()
     }
+    // SAFETY: EnumThreadWindows invokes each synchronously on this UI thread with a plain bool in lparam.
     unsafe {
         let _ = EnumThreadWindows(GetCurrentThreadId(), Some(each), LPARAM(isize::from(dark)));
     }
@@ -362,12 +379,14 @@ pub fn own_window_shown() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
         if shown_on_screen(hwnd) {
+            // SAFETY: lparam points to the live stack-allocated `found` bool in own_window_shown for this synchronous call.
             unsafe { *(lparam.0 as *mut bool) = true };
             return false.into();
         }
         true.into()
     }
     fn shown_on_screen(hwnd: HWND) -> bool {
+        // SAFETY: hwnd is a live thread window from EnumThreadWindows; cloaked and r are valid stack out-pointers.
         unsafe {
             if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
                 return false;
@@ -389,6 +408,7 @@ pub fn own_window_shown() -> bool {
         }
     }
     let mut found = false;
+    // SAFETY: EnumThreadWindows invokes each synchronously on this thread while found remains alive on the stack.
     unsafe {
         let _ = EnumThreadWindows(
             GetCurrentThreadId(),
@@ -409,10 +429,14 @@ pub fn lower_own_topmost() -> TopmostLowered {
     use windows::core::BOOL;
 
     unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: lparam points to the stack-allocated acc tuple in lower_own_topmost, live for this synchronous EnumWindows call.
         let out = unsafe { &mut *(lparam.0 as *mut (u32, Vec<isize>)) };
         let mut pid = 0u32;
+        // SAFETY: hwnd is a window handle from EnumWindows and pid is a valid stack out-pointer.
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        // SAFETY: hwnd is a window handle from EnumWindows.
         if pid == out.0 && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            // SAFETY: hwnd is a visible window owned by this process; GWL_EXSTYLE reads its extended style bits.
             let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
             if ex & WS_EX_TOPMOST.0 != 0 {
                 out.1.push(hwnd.0 as isize);
@@ -421,7 +445,9 @@ pub fn lower_own_topmost() -> TopmostLowered {
         BOOL(1)
     }
 
+    // SAFETY: GetCurrentProcessId takes no arguments and returns this process's ID.
     let mut acc: (u32, Vec<isize>) = (unsafe { GetCurrentProcessId() }, Vec::new());
+    // SAFETY: EnumWindows invokes collect synchronously on this thread while acc remains alive on the stack.
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(&mut acc as *mut _ as isize));
     }
@@ -442,6 +468,7 @@ impl Drop for TopmostLowered {
 pub fn own_foreground_window() -> Option<isize> {
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    // SAFETY: GetForegroundWindow and GetCurrentProcessId take no pointers and pid is a valid stack out-pointer.
     unsafe {
         let fg = GetForegroundWindow();
         if fg.is_invalid() {
@@ -456,6 +483,7 @@ pub fn own_foreground_window() -> Option<isize> {
 pub fn foreground_is_own_process() -> bool {
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    // SAFETY: GetForegroundWindow and GetCurrentProcessId take no pointers and pid is a valid stack out-pointer.
     unsafe {
         let fg = GetForegroundWindow();
         if fg.is_invalid() {
@@ -469,6 +497,7 @@ pub fn foreground_is_own_process() -> bool {
 
 fn pointer_over(hwnd: HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, IsWindowVisible, WindowFromPoint};
+    // SAFETY: hwnd is a live window handle and pt is a valid stack out-pointer for GetCursorPos.
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() {
             return false;
@@ -520,6 +549,7 @@ pub fn schedule_hover_check(window: &Window, cx: &mut App) {
 
 pub fn client_area_animation_enabled() -> bool {
     let mut enabled: i32 = 1;
+    // SAFETY: enabled is a valid stack i32 out-pointer matching SPI_GETCLIENTAREAANIMATION.
     let ok = unsafe {
         SystemParametersInfoW(
             SPI_GETCLIENTAREAANIMATION,
@@ -537,6 +567,7 @@ pub fn working_set_mb() -> f64 {
         cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
         ..Default::default()
     };
+    // SAFETY: GetCurrentProcess returns the valid pseudo-handle and pmc.cb matches sizeof(PROCESS_MEMORY_COUNTERS).
     let ok = unsafe {
         GetProcessMemoryInfo(
             GetCurrentProcess(),

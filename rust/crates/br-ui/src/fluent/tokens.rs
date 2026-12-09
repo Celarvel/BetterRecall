@@ -111,6 +111,8 @@ impl AccentPalette {
 
         let mut buf = [0u8; 32];
         let mut size = buf.len() as u32;
+        // SAFETY: HKEY_CURRENT_USER and wide string literals are valid Win32 inputs; buf is a
+        //  writable 32-byte stack array and size carries its exact byte capacity.
         let status = unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -182,6 +184,7 @@ impl HighContrastColors {
         };
 
         let sys = |index: SYS_COLOR_INDEX| -> Hsla {
+            // SAFETY: GetSysColor is a read-only GDI lookup valid for any SYS_COLOR_INDEX constant.
             let colorref = unsafe { GetSysColor(index) };
             let r = (colorref & 0xFF) as u8;
             let g = ((colorref >> 8) & 0xFF) as u8;
