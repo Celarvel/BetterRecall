@@ -3312,3 +3312,86 @@ fn ocr_request_limits_override_consts() {
     let _ = ocr.read_with_limits(&img, Some(0), Some(0)).unwrap();
     assert_eq!(0, ar_calls.load(std::sync::atomic::Ordering::Acquire));
 }
+
+#[test]
+fn bench_candidate_loads_do_not_write_models_used_until_the_picks() {
+    struct WatchUsed {
+        inner: Arc<dyn IInferenceBackend>,
+        ort: Arc<dyn IInferenceBackend>,
+        used_path: PathBuf,
+        rec_loads: Arc<AtomicUsize>,
+        seen_mid_bench: Arc<AtomicBool>,
+    }
+    impl IInferenceBackend for WatchUsed {
+        fn name(&self) -> &str {
+            self.ort.name()
+        }
+        fn version(&self) -> &str {
+            self.ort.version()
+        }
+        fn npu_driver_version(&self) -> &str {
+            ""
+        }
+        fn devices(&self) -> &[DeviceInfo] {
+            self.ort.devices()
+        }
+        fn is_openvino_backend(&self) -> bool {
+            false
+        }
+        fn load(
+            &self,
+            model_path: &Path,
+            device: &DeviceInfo,
+            cache_dir: Option<&Path>,
+            static_shapes: Option<&HashMap<String, Vec<i64>>>,
+        ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
+            let folder = model_path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            if folder != ModelCatalog::OCR {
+                return self.ort.load(model_path, device, cache_dir, static_shapes);
+            }
+            let file = model_path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if file.starts_with("rec") {
+                let used = br_contracts::ModelFileList::load(&self.used_path);
+                if self.rec_loads.fetch_add(1, Ordering::AcqRel) > 0
+                    && used.components.contains_key(ModelCatalog::OCR)
+                {
+                    self.seen_mid_bench.store(true, Ordering::Release);
+                }
+            }
+            self.inner.load(model_path, device, cache_dir, static_shapes)
+        }
+    }
+
+    let dir = ScopedDir::new("bench-used-deferred");
+    let models = dir.path().join("models");
+    common::install_embedding_gemma(&models, None);
+    install_br_ocr(&models, &["rec-br.onnx", "rec-br.fp16.onnx", "rec-br.int8.onnx"]);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.languages = "en-US".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let rec_loads = Arc::new(AtomicUsize::new(0));
+    let seen_mid_bench = Arc::new(AtomicBool::new(false));
+    let used_path = br_contracts::DataPaths::models_used(dir.path());
+    let b: Arc<dyn IInferenceBackend> = Arc::new(WatchUsed {
+        inner: recording_backend(Arc::new(std::sync::Mutex::new(Vec::new()))),
+        ort: Arc::new(br_worker::inference::onnx::OnnxBackend::new(true).unwrap()),
+        used_path: used_path.clone(),
+        rec_loads: Arc::clone(&rec_loads),
+        seen_mid_bench: Arc::clone(&seen_mid_bench),
+    });
+    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), Arc::clone(&b), b);
+    let res = engine.bench().expect("bench");
+    assert!(res.ocr.as_ref().is_some_and(|rows| rows.len() > 1), "{:?}", res.ocr);
+    assert!(rec_loads.load(Ordering::Acquire) > 1);
+    assert!(!seen_mid_bench.load(Ordering::Acquire));
+    let used = br_contracts::ModelFileList::load(&used_path);
+    assert!(used.components.contains_key(ModelCatalog::OCR));
+}

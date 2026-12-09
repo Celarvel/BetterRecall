@@ -1337,6 +1337,15 @@ impl RealState {
         }
     }
 
+    fn record_used(&mut self, m: &ModelManifest, files: &[&str]) {
+        let m = m.clone();
+        let files: Vec<String> = files.iter().map(|f| (*f).to_string()).collect();
+        self.write_or_defer(Box::new(move || {
+            let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+            crate::models::needs::used(&m, &refs);
+        }));
+    }
+
     fn note_residency_load(&mut self, slot: Slot, priv_before: i64) {
         if !self.s.residency_enabled {
             return;
@@ -2602,7 +2611,7 @@ impl RealState {
                 Log::warn(&format!("nsfw cache write failed: {e}"));
             }
         }
-        crate::models::needs::used(&m, &[&loaded.gate.filter.file]);
+        self.record_used(&m, &[&loaded.gate.filter.file]);
         self.nsfw = Some(loaded.gate);
         Ok(())
     }
@@ -3500,7 +3509,9 @@ impl RealState {
             }
         }
         match self.try_build_ocr(&m, spec, &recs, &cands, chosen, active_model) {
-            Ok((o, npu_failed)) => {
+            Ok((o, npu_failed, used)) => {
+                let used: Vec<&str> = used.iter().map(String::as_str).collect();
+                self.record_used(&m, &used);
                 if let Some(fb) = fallback_from {
                     if self.ocr_fallback_logged != Some((chosen, fb)) {
                         Log::info(&format!(
@@ -3529,9 +3540,11 @@ impl RealState {
                     if !fallback.is_empty() {
                         let failed_name = recs[0].name.clone();
                         let fallback_name = fallback[0].name.clone();
-                        if let Ok((o, fb_npu_failed)) =
+                        if let Ok((o, fb_npu_failed, used)) =
                             self.try_build_ocr(&m, spec, &fallback, &cands, chosen, active_model)
                         {
+                            let used: Vec<&str> = used.iter().map(String::as_str).collect();
+                            self.record_used(&m, &used);
                             if self
                                 .failed_replaces_main
                                 .insert((m.hash.clone(), failed_name.clone()))
@@ -3577,7 +3590,7 @@ impl RealState {
         cands: &[BackendCandidate],
         chosen: OcrModel,
         active_model: OcrModel,
-    ) -> Result<(PaddleOcr, bool), (WorkerError, bool)> {
+    ) -> Result<(PaddleOcr, bool, Vec<String>), (WorkerError, bool)> {
         let lite = self.s.lite_edition;
         let cpu = cands
             .iter()
@@ -3668,9 +3681,7 @@ impl RealState {
                         NsfwDevicePlan::label(o.script_device()),
                         started.elapsed().as_millis()
                     ));
-                    let used: Vec<&str> = used.iter().map(String::as_str).collect();
-                    crate::models::needs::used(m, &used);
-                    return Ok((o, npu_failed));
+                    return Ok((o, npu_failed, used));
                 }
                 Err(WorkerError::DeviceFailed(detail)) => {
                     let msg = WorkerErrors::clean(&detail);
@@ -3826,9 +3837,9 @@ impl RealState {
                         )),
                     }
                     if spec.tokenizer.is_empty() {
-                        crate::models::needs::used(&m, &[file]);
+                        self.record_used(&m, &[file]);
                     } else {
-                        crate::models::needs::used(&m, &[file, spec.tokenizer.as_str()]);
+                        self.record_used(&m, &[file, spec.tokenizer.as_str()]);
                     }
                     self.ner = Some(n);
                     return Ok(());
