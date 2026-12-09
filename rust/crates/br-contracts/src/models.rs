@@ -1401,6 +1401,12 @@ pub struct BenchDevice {
     pub adapter: Option<String>,
     #[serde(default)]
     pub adapter_auto: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub mem_mb: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1431,6 +1437,12 @@ pub struct NsfwBenchRow {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub chosen: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub mem_mb: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -539,6 +539,7 @@ pub fn to_ui_bench_result(b: c::BenchResult) -> ui::BenchResult {
                 model: d.model,
                 compile_ms: d.compile_ms,
                 adapter: d.adapter,
+                mem_mb: d.mem_mb,
             })
             .collect(),
         tokens: b

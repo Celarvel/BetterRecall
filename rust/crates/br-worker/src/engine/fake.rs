@@ -214,6 +214,7 @@ impl IWorkerEngine for FakeEngine {
                 compile_ms: None,
                 adapter: None,
                 adapter_auto: false,
+                mem_mb: None,
             }],
             tokens: None,
             chosen_adapter: None,

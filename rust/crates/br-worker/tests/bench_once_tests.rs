@@ -78,6 +78,7 @@ fn bench_once_writes_partial_after_each_device() {
                 compile_ms: None,
                 adapter: None,
                 adapter_auto: false,
+                mem_mb: None,
             };
             let first = BenchResult {
                 chosen: "CPU".to_string(),

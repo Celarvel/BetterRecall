@@ -212,6 +212,7 @@ fn nsfw_cache_key_changes_with_manifest_hash_and_precision() {
             ep: "OpenVINO".into(),
             precision: "fp16".into(),
             ms: 25.0,
+            mem_mb: None,
         }),
         rows: Vec::new(),
         written_utc: "2026-12-09T00:00:00Z".into(),
@@ -277,6 +278,7 @@ fn outcome(
         text_device: text_dev.cloned(),
         compile_cached: false,
         precision: None,
+        mem_mb: None,
     }
 }
 
@@ -518,6 +520,7 @@ fn roundtrip_and_invalidation() {
                 compile_ms: None,
                 adapter: None,
                 adapter_auto: false,
+                mem_mb: None,
             }],
             tokens: None,
             chosen_adapter: None,
@@ -1190,6 +1193,7 @@ fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
             total_ms: 40.0,
             cosine: 1.0,
             error: None,
+            mem_mb: None,
         },
         PrecisionCandidate {
             precision: "int8".into(),
@@ -1197,6 +1201,7 @@ fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
             total_ms: 25.0,
             cosine: 0.985,
             error: None,
+            mem_mb: None,
         },
     ];
     let (chosen, fell_back) = DevicePolicy::choose_precision("auto", &both_pass).unwrap();
@@ -1210,6 +1215,7 @@ fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
             total_ms: 40.0,
             cosine: 1.0,
             error: None,
+            mem_mb: None,
         },
         PrecisionCandidate {
             precision: "int8".into(),
@@ -1217,6 +1223,7 @@ fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
             total_ms: 15.0,
             cosine: 0.91,
             error: Some("cosine 0.9100 below 0.95".into()),
+            mem_mb: None,
         },
     ];
     let (chosen, fell_back) = DevicePolicy::choose_precision("auto", &int8_bad).unwrap();
@@ -1235,6 +1242,7 @@ fn precision_resolve_forced_falls_back_when_failing() {
             total_ms: 0.0,
             cosine: f64::NAN,
             error: Some("output contains NaN".into()),
+            mem_mb: None,
         },
         PrecisionCandidate {
             precision: "fp16".into(),
@@ -1242,6 +1250,7 @@ fn precision_resolve_forced_falls_back_when_failing() {
             total_ms: 35.0,
             cosine: 0.999,
             error: None,
+            mem_mb: None,
         },
     ];
     let (chosen, fell_back) = DevicePolicy::choose_precision("int8", &cands).unwrap();
@@ -1515,6 +1524,7 @@ fn nsfw_bench_rows_mark_the_cached_choice() {
         diff: None,
         error: None,
         chosen: false,
+        mem_mb: None,
     };
     let mut rows = vec![row("NPU", "fp16"), row("NPU", "int8"), row("CPU", "fp16")];
     let chosen = NsfwChosen {
@@ -1522,9 +1532,56 @@ fn nsfw_bench_rows_mark_the_cached_choice() {
         ep: "OpenVINO".to_string(),
         precision: "fp16".to_string(),
         ms: 10.0,
+        mem_mb: None,
     };
     mark_chosen(&mut rows, Some(&chosen), Some("NPU"));
     assert_eq!(vec![true, false, false], rows.iter().map(|r| r.chosen).collect::<Vec<_>>());
     mark_chosen(&mut rows, None, Some("NPU"));
     assert!(rows[0].chosen);
+}
+
+#[test]
+fn embedder_choice_applies_the_memory_budget() {
+    let gpu = dev(DeviceKind::Gpu, "GPU.0", "Intel(R) Graphics", "OpenVINO", None);
+    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
+    let with_mem = |d: &DeviceInfo, model: &str, ms: f64, mem: f64| BenchOutcome {
+        mem_mb: Some(mem),
+        ..outcome(d, model, true, ms, 10.0, 1.0, None, None)
+    };
+    let o = vec![
+        with_mem(&cpu, "embeddinggemma-2", 900.0, 1_200.0),
+        with_mem(&gpu, "embeddinggemma-2", 300.0, 4_200.0),
+    ];
+    let full = br_contracts::model_pick::worker_share_mb(false);
+    let lite = br_contracts::model_pick::worker_share_mb(true);
+    let pick = |budget: f64| {
+        DevicePolicy::choose_in_budget(&o, "embeddinggemma-2", "siglip2-base", budget)
+            .unwrap()
+            .device
+            .id
+            .clone()
+    };
+    assert_eq!("CPU", pick(full));
+    assert_eq!("GPU.0", pick(f64::INFINITY));
+    assert_eq!("CPU", pick(lite), "every row over: the smallest one is picked");
+    assert_eq!(
+        "GPU.0",
+        DevicePolicy::choose(&o, "embeddinggemma-2", "siglip2-base").unwrap().device.id
+    );
+
+    let prec = |p: &str, ms: f64, mem: f64| br_worker::inference::device_selection::PrecisionCandidate {
+        precision: p.into(),
+        ok: true,
+        total_ms: ms,
+        cosine: 1.0,
+        error: None,
+        mem_mb: Some(mem),
+    };
+    let cands = vec![prec("fp16", 40.0, 2_600.0), prec("int8", 60.0, 900.0)];
+    let (c, _) = DevicePolicy::choose_precision_in_budget("auto", &cands, full).unwrap();
+    assert_eq!("int8", c.precision);
+    let (c, _) = DevicePolicy::choose_precision_in_budget("auto", &cands, 500.0).unwrap();
+    assert_eq!("int8", c.precision);
+    let (c, _) = DevicePolicy::choose_precision_in_budget("auto", &cands, f64::INFINITY).unwrap();
+    assert_eq!("fp16", c.precision);
 }

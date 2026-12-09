@@ -545,6 +545,7 @@ impl RealEngine {
                 None
             },
             adapter_auto: named && auto_gpu.is_some_and(|a| a.id == o.device.id),
+            mem_mb: o.mem_mb,
         }
     }
 }
@@ -1629,6 +1630,7 @@ impl RealState {
                 m.name.clone()
             });
         let cache_path = DataPaths::device_cache(&self.home);
+        let budget_mb = br_contracts::model_pick::worker_share_mb(self.s.lite_edition);
         let gpu = if self.s.device == "gpu" {
             self.resolve_gpu()
         } else {
@@ -1835,6 +1837,7 @@ impl RealState {
                         &main_devices,
                         &all_gpus,
                         None,
+                        budget_mb,
                     );
                     on_partial(&partial);
                 },
@@ -1888,6 +1891,7 @@ impl RealState {
                         &main_devices,
                         &all_gpus,
                         None,
+                        budget_mb,
                     );
                     on_partial(&partial);
                 },
@@ -1907,6 +1911,7 @@ impl RealState {
             &main_devices,
             &all_gpus,
             None,
+            budget_mb,
         );
 
         let mut chosen_embedder = chosen.as_ref().and_then(|c| keep.remove(&outcome_key(c)));
@@ -2041,6 +2046,7 @@ impl RealState {
         main_devices: &[DeviceInfo],
         all_gpus: &[DeviceInfo],
         tokens: Option<Vec<TokenRow>>,
+        budget_mb: f64,
     ) -> (Option<BenchOutcome>, BenchResult) {
         let mut candidates: Vec<BenchOutcome> = outcomes
             .iter()
@@ -2052,7 +2058,9 @@ impl RealState {
         {
             candidates.retain(|o| o.model == km);
         }
-        let chosen = DevicePolicy::choose(&candidates, primary_name, ModelCatalog::SIGLIP).cloned();
+        let chosen =
+            DevicePolicy::choose_in_budget(&candidates, primary_name, ModelCatalog::SIGLIP, budget_mb)
+                .cloned();
         let token_rows: Option<Vec<TokenBench>> = tokens.map(|rows| {
             rows.into_iter()
                 .filter(|t| chosen.as_ref().is_some_and(|c| c.model == t.model))
@@ -2230,9 +2238,14 @@ impl RealState {
                         total_ms: o.image_ms + o.text_ms,
                         cosine: o.cosine,
                         error: o.error.clone(),
+                        mem_mb: o.mem_mb,
                     })
                     .collect();
-                let picked = DevicePolicy::choose_precision(&pref, &candidates);
+                let picked = DevicePolicy::choose_precision_in_budget(
+                    &pref,
+                    &candidates,
+                    br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
+                );
                 let winner = match picked {
                     Some((cand, fell_back)) => {
                         if fell_back {
@@ -2369,6 +2382,7 @@ impl RealState {
         let is_multi_prec = precision.is_some();
         let attempt = (|| -> Result<(Embedder, BenchOutcome), WorkerError> {
             let started = Instant::now();
+            let mem_before = crate::memory::process_memory_mb().1;
             let backend = self.embedder_backend(dev, text_only, precision)?;
             let is_ov = backend.is_openvino_backend();
             let target_tokens = if computing_fp16_ref {
@@ -2386,6 +2400,9 @@ impl RealState {
                 precision.map(str::to_string),
             )?;
             e.load_all(true, true)?;
+            let mem_after = crate::memory::process_memory_mb().1;
+            let mem_mb = (mem_before > 0 && mem_after > 0)
+                .then(|| (mem_after - mem_before).max(0) as f64);
             let compile_ms = started.elapsed().as_secs_f64() * 1000.0;
             let cached = is_ov && count_files(&dir) == blobs_before;
             let runs = if dev.kind == DeviceKind::Cpu || computing_fp16_ref {
@@ -2476,6 +2493,7 @@ impl RealState {
                 text_device: Some(text_dev.clone()),
                 compile_cached: cached,
                 precision: precision.map(str::to_string),
+                mem_mb,
             };
             let dropped = if e.dropped_lengths.is_empty() {
                 String::new()
@@ -2517,6 +2535,7 @@ impl RealState {
                     text_device: Some(text_dev.clone()),
                     compile_cached: false,
                     precision: precision.map(str::to_string),
+                    mem_mb: None,
                 }
             }
         }
@@ -2639,7 +2658,7 @@ impl RealState {
             device: choice.device_id.clone(),
             class_rank: 1,
             cost: row.image_ms,
-            mem_mb: None,
+            mem_mb: row.mem_mb,
             ok: true,
             headroom_ok: true,
             capped: false,
@@ -2667,7 +2686,7 @@ impl RealState {
             device: chosen.device_id.clone(),
             class_rank: 1,
             cost: chosen.ms,
-            mem_mb: None,
+            mem_mb: chosen.mem_mb,
             ok: true,
             headroom_ok: true,
             capped: false,
@@ -3162,7 +3181,13 @@ impl RealState {
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_FILTER)?;
         let key = self.nsfw_cache_key(&m.hash).ok()?;
         let nsfw_cands = self.nsfw_candidates(&m.hash).ok()?;
-        let (rows, chosen) = NsfwGate::bench_all(&nsfw_cands, &m, &RealEngine::bench_image(), 5);
+        let (rows, chosen) = NsfwGate::bench_all(
+            &nsfw_cands,
+            &m,
+            &RealEngine::bench_image(),
+            5,
+            br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
+        );
         if let Some(c) = chosen {
             let pick = self.nsfw_pick(&c, &m.hash);
             let f = NsfwCacheFile {

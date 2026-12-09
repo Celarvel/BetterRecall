@@ -75,6 +75,7 @@ pub struct PrecisionEval {
     pub ms: f64,
     pub diff: Option<f64>,
     pub error: Option<String>,
+    pub mem_mb: Option<f64>,
 }
 
 fn accuracy_rank(precision: &str) -> u8 {
@@ -124,6 +125,41 @@ pub fn pick_auto(candidates: &[PrecisionEval], kind: DeviceKind) -> Option<&Prec
     })
 }
 
+pub fn pick_device_in_budget(
+    per_device: &[(DeviceKind, Vec<PrecisionEval>)],
+    budget_mb: f64,
+) -> Option<(usize, usize)> {
+    use br_contracts::model_pick::over_budget;
+    for (i, (kind, evals)) in per_device.iter().enumerate() {
+        let fits: Vec<usize> = evals
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.ok && !over_budget(e.mem_mb, budget_mb))
+            .map(|(j, _)| j)
+            .collect();
+        let Some(&first) = fits.first() else {
+            continue;
+        };
+        let subset: Vec<PrecisionEval> = fits.iter().map(|&j| evals[j].clone()).collect();
+        let j = pick_auto(&subset, *kind)
+            .and_then(|w| fits.iter().copied().find(|&j| evals[j].precision == w.precision))
+            .unwrap_or(first);
+        return Some((i, j));
+    }
+    per_device
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (_, evals))| evals.iter().enumerate().map(move |(j, e)| (i, j, e)))
+        .filter(|(_, _, e)| e.ok)
+        .min_by(|a, b| {
+            a.2.mem_mb
+                .unwrap_or(f64::MAX)
+                .total_cmp(&b.2.mem_mb.unwrap_or(f64::MAX))
+                .then_with(|| a.2.ms.total_cmp(&b.2.ms))
+        })
+        .map(|(i, j, _)| (i, j))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NsfwCacheKey {
@@ -147,6 +183,8 @@ pub struct NsfwChosen {
     pub ep: String,
     pub precision: String,
     pub ms: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_mb: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,7 +236,43 @@ mod tests {
             ms,
             diff: Some(0.0),
             error: None,
+            mem_mb: None,
         }
+    }
+
+    fn with_mem(p: &str, ms: f64, mem: f64) -> PrecisionEval {
+        PrecisionEval {
+            mem_mb: Some(mem),
+            ..eval(p, true, ms)
+        }
+    }
+
+    #[test]
+    fn memory_budget_skips_a_device_whose_rows_are_all_over() {
+        let per_device = vec![
+            (DeviceKind::Npu, vec![with_mem("fp16", 20.0, 900.0), with_mem("int8", 10.0, 800.0)]),
+            (DeviceKind::Cpu, vec![with_mem("fp32", 50.0, 300.0), with_mem("int8", 30.0, 200.0)]),
+        ];
+        assert_eq!(Some((1, 0)), pick_device_in_budget(&per_device, 600.0));
+        assert_eq!(Some((0, 0)), pick_device_in_budget(&per_device, 2_200.0));
+    }
+
+    #[test]
+    fn memory_budget_picks_the_smallest_row_when_every_row_is_over() {
+        let per_device = vec![
+            (DeviceKind::Gpu, vec![with_mem("fp16", 20.0, 900.0)]),
+            (DeviceKind::Cpu, vec![with_mem("fp32", 50.0, 800.0), with_mem("int8", 30.0, 700.0)]),
+        ];
+        assert_eq!(Some((1, 1)), pick_device_in_budget(&per_device, 600.0));
+    }
+
+    #[test]
+    fn memory_budget_within_a_device_drops_the_rows_over_it() {
+        let per_device = vec![(
+            DeviceKind::Npu,
+            vec![with_mem("fp16", 20.0, 700.0), with_mem("fp32", 30.0, 900.0), with_mem("int8", 10.0, 400.0)],
+        )];
+        assert_eq!(Some((0, 2)), pick_device_in_budget(&per_device, 600.0));
     }
 
     #[test]

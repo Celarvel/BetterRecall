@@ -766,6 +766,7 @@ pub struct BenchDevice {
     pub model: Option<String>,
     pub compile_ms: Option<f64>,
     pub adapter: Option<String>,
+    pub mem_mb: Option<f64>,
 }
 
 #[derive(Debug, Clone)]

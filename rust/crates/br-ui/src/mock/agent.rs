@@ -2857,6 +2857,7 @@ fn mock_bench_inference() -> BenchResult {
                 model: Some("embeddinggemma-2".to_string()),
                 compile_ms: Some(41_200.0),
                 adapter: None,
+                mem_mb: None,
             },
             BenchDevice {
                 device: "GPU".to_string(),
@@ -2869,6 +2870,7 @@ fn mock_bench_inference() -> BenchResult {
                 model: Some("embeddinggemma-2".to_string()),
                 compile_ms: Some(18_900.0),
                 adapter: None,
+                mem_mb: None,
             },
             BenchDevice {
                 device: "CPU".to_string(),
@@ -2881,6 +2883,7 @@ fn mock_bench_inference() -> BenchResult {
                 model: Some("embeddinggemma-2".to_string()),
                 compile_ms: None,
                 adapter: None,
+                mem_mb: None,
             },
         ],
         tokens: vec![
@@ -2906,6 +2909,7 @@ fn mock_bench_inference() -> BenchResult {
                 diff: None,
                 error: None,
                 chosen: *p == "fp16",
+                mem_mb: None,
             })
             .collect(),
         ocr: vec![

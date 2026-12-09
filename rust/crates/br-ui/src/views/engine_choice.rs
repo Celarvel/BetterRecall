@@ -434,6 +434,7 @@ mod tests {
             diff: None,
             error: None,
             chosen: false,
+            mem_mb: None,
         };
         assert!(nsfw_bench_line(&row, None).starts_with("AMD NPU (Experimental) INT8"));
         let dev = |device: &str, ep: &str| crate::mock::BenchDevice {
@@ -447,6 +448,7 @@ mod tests {
             model: None,
             compile_ms: None,
             adapter: None,
+            mem_mb: None,
         };
         assert_eq!("NPU (Experimental)", chosen_device_name("NPU", &[dev("CPU", "CPU"), dev("NPU", ep)]));
         assert_eq!("GPU", chosen_device_name("GPU", &[dev("GPU", "DirectML")]));
@@ -536,6 +538,7 @@ mod tests {
             model: None,
             compile_ms: None,
             adapter: None,
+            mem_mb: None,
         }
     }
 
@@ -549,6 +552,7 @@ mod tests {
             diff: None,
             error: None,
             chosen: false,
+            mem_mb: None,
         }
     }
 

@@ -99,7 +99,7 @@ fn bench_gpu() -> BenchDevice {
         text_device: Some("CPU".into()),
         compile_ms: Some(420.0),
         adapter: Some("Intel(R) Arc(TM) Graphics".into()),
-        adapter_auto: true,
+        adapter_auto: true, mem_mb: None 
     }
 }
 
@@ -230,7 +230,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                         text_device: None,
                         compile_ms: None,
                         adapter: None,
-                        adapter_auto: false,
+                        adapter_auto: false, mem_mb: None 
                     },
                 ],
                 tokens: Some(vec![TokenBench {

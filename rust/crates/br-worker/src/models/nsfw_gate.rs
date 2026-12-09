@@ -109,6 +109,7 @@ impl NsfwGate {
                         diff: eval.diff,
                         error: eval.error.clone(),
                         chosen: false,
+                        mem_mb: None,
                     });
                     if let Some(ref e) = eval.error {
                         last = Some(e.clone());
@@ -128,6 +129,7 @@ impl NsfwGate {
                         ep: c.device.ep.clone(),
                         precision: winner.precision.clone(),
                         ms: winner.ms,
+                        mem_mb: None,
                     };
                     mark_chosen(&mut rows, Some(&chosen), Some(&dev_label));
                     return Ok(NsfwGateLoad {
@@ -204,15 +206,16 @@ impl NsfwGate {
         manifest: &ModelManifest,
         bench_img: &RgbImage,
         runs: usize,
+        budget_mb: f64,
     ) -> (Vec<NsfwBenchRow>, Option<NsfwChosen>) {
         let cpu_cand = candidates.iter().find(|c| c.device.kind == DeviceKind::Cpu);
         let fp32_ref = Self::fp32_cpu_reference(cpu_cand, manifest, bench_img);
         let mut rows = Vec::new();
-        let mut best: Option<(NsfwChosen, PrecisionEval, DeviceKind)> = None;
-        let mut best_label: Option<String> = None;
+        let mut per_device: Vec<(DeviceKind, Vec<PrecisionEval>)> = Vec::new();
 
         for c in candidates {
             let label = NsfwDevicePlan::label(&c.device);
+            let mut evals = Vec::new();
             for &prec in &nsfw_precision::order("auto", c.device.kind) {
                 let file = manifest.file_for_precision(
                     &manifest
@@ -235,42 +238,32 @@ impl NsfwGate {
                     diff: eval.diff,
                     error: eval.error.clone(),
                     chosen: false,
+                    mem_mb: eval.mem_mb,
                 });
-                if eval.ok && best.is_none() {
-                    let chosen = NsfwChosen {
-                        device_id: c.device.id.clone(),
-                        ep: c.device.ep.clone(),
-                        precision: prec.to_string(),
-                        ms: eval.ms,
-                    };
-                    best = Some((chosen, eval, c.device.kind));
-                    best_label = Some(label.clone());
-                }
+                evals.push(eval);
             }
-            if let Some((ref mut best_chosen, _, dev_kind)) = best
-                && best_chosen.device_id == c.device.id
-            {
-                let dev_evals: Vec<PrecisionEval> = rows
-                    .iter()
-                    .rev()
-                    .take_while(|r| r.device == label && r.ep == c.device.ep)
-                    .map(|r| PrecisionEval {
-                        precision: r.precision.clone(),
-                        ok: r.ok,
-                        ms: r.ms,
-                        diff: r.diff,
-                        error: r.error.clone(),
-                    })
-                    .collect();
-                if let Some(winner) = nsfw_precision::pick_auto(&dev_evals, dev_kind) {
-                    best_chosen.precision = winner.precision.clone();
-                    best_chosen.ms = winner.ms;
-                }
-            }
+            per_device.push((c.device.kind, evals));
         }
-        let best = best.map(|(c, _, _)| c);
-        mark_chosen(&mut rows, best.as_ref(), best_label.as_deref());
-        (rows, best)
+        let best = nsfw_precision::pick_device_in_budget(&per_device, budget_mb).map(|(i, j)| {
+            let c = &candidates[i];
+            let e = &per_device[i].1[j];
+            (
+                NsfwChosen {
+                    device_id: c.device.id.clone(),
+                    ep: c.device.ep.clone(),
+                    precision: e.precision.clone(),
+                    ms: e.ms,
+                    mem_mb: e.mem_mb,
+                },
+                NsfwDevicePlan::label(&c.device),
+            )
+        });
+        mark_chosen(
+            &mut rows,
+            best.as_ref().map(|(c, _)| c),
+            best.as_ref().map(|(_, l)| l.as_str()),
+        );
+        (rows, best.map(|(c, _)| c))
     }
 
     fn try_load_one(
@@ -306,6 +299,7 @@ impl NsfwGate {
                     ms: 0.0,
                     diff: None,
                     error: Some(Self::fmt_err(&c.device, &e)),
+                    mem_mb: None,
                 };
             }
         };
@@ -319,6 +313,7 @@ impl NsfwGate {
             ms,
             diff,
             error,
+            mem_mb: None,
         }
     }
 
@@ -330,6 +325,7 @@ impl NsfwGate {
         fp32_cpu_ref: Option<(f64, f64)>,
         runs: usize,
     ) -> PrecisionEval {
+        let before = crate::memory::process_memory_mb().1;
         let mut filter = match Self::try_load_one(c, manifest, precision) {
             Ok(f) => f,
             Err(e) => {
@@ -339,9 +335,12 @@ impl NsfwGate {
                     ms: 0.0,
                     diff: None,
                     error: Some(Self::fmt_err(&c.device, &e)),
+                    mem_mb: None,
                 };
             }
         };
+        let after = crate::memory::process_memory_mb().1;
+        let mem_mb = (before > 0 && after > 0).then(|| (after - before).max(0) as f64);
         let (ok, ms, diff, error) =
             Self::time_runs(&mut filter, precision, bench_img, fp32_cpu_ref, runs.max(1));
         PrecisionEval {
@@ -350,6 +349,7 @@ impl NsfwGate {
             ms,
             diff,
             error,
+            mem_mb,
         }
     }
 

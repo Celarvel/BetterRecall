@@ -924,6 +924,7 @@ impl Render for BenchView {
                             .child(caption(tr("Match")).w(px(80.0)).truncate().text_color(t.text_secondary))
                             .into_any_element(),
                     );
+                    let lite_budget = self.agent.settings().inference.edition.trim() == "lite";
                     for dev in &inf.devices {
                         let tok_ms = |tok: i32| -> String {
                             inf.tokens
@@ -985,8 +986,11 @@ impl Render for BenchView {
                                 )
                         };
                         inf_rows.push(row.into_any_element());
+                        if let Some(note) = crate::views::engine_choice::over_budget_note(is_chosen, dev.mem_mb, lite_budget) {
+                            inf_rows.push(caption(note).text_color(t.system_caution).into_any_element());
+                        }
                     }
-                    let lite = self.agent.settings().inference.edition.trim() == "lite";
+                    let lite = lite_budget;
                     if !inf.nsfw.is_empty() {
                         let marked = crate::views::engine_choice::nsfw_marked_row(&inf.nsfw);
                         inf_rows.push(
@@ -1003,6 +1007,9 @@ impl Render for BenchView {
                                 el.text_color(if r.ok { t.text_primary } else { t.system_critical })
                                     .into_any_element(),
                             );
+                            if let Some(note) = crate::views::engine_choice::over_budget_note(r.chosen, r.mem_mb, lite) {
+                                inf_rows.push(caption(note).text_color(t.system_caution).into_any_element());
+                            }
                         }
                     }
                     if !inf.ocr.is_empty() {

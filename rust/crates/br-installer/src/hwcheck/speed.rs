@@ -212,6 +212,7 @@ mod tests {
             compile_ms: None,
             adapter: None,
             adapter_auto: false,
+            mem_mb: None,
         }
     }
 

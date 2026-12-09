@@ -248,6 +248,7 @@ pub struct BenchOutcome {
     pub text_device: Option<DeviceInfo>,
     pub compile_cached: bool,
     pub precision: Option<String>,
+    pub mem_mb: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -257,6 +258,7 @@ pub struct PrecisionCandidate {
     pub total_ms: f64,
     pub cosine: f64,
     pub error: Option<String>,
+    pub mem_mb: Option<f64>,
 }
 
 impl BenchOutcome {
@@ -407,6 +409,15 @@ impl DevicePolicy {
         setting: &str,
         candidates: &'a [PrecisionCandidate],
     ) -> Option<(&'a PrecisionCandidate, bool)> {
+        Self::choose_precision_in_budget(setting, candidates, f64::INFINITY)
+    }
+
+    pub fn choose_precision_in_budget<'a>(
+        setting: &str,
+        candidates: &'a [PrecisionCandidate],
+        budget_mb: f64,
+    ) -> Option<(&'a PrecisionCandidate, bool)> {
+        use br_contracts::model_pick::over_budget;
         let s = setting.trim();
         if s == "fp16" || s == "int8" {
             if let Some(forced) = candidates.iter().find(|c| c.precision == s && c.ok) {
@@ -418,15 +429,57 @@ impl DevicePolicy {
                 .min_by(|a, b| a.total_ms.total_cmp(&b.total_ms))?;
             return Some((fallback, true));
         }
-        let best = candidates
+        let in_budget = candidates
             .iter()
-            .filter(|c| c.ok)
-            .min_by(|a, b| a.total_ms.total_cmp(&b.total_ms))?;
+            .filter(|c| c.ok && !over_budget(c.mem_mb, budget_mb))
+            .min_by(|a, b| a.total_ms.total_cmp(&b.total_ms));
+        let best = in_budget.or_else(|| {
+            candidates.iter().filter(|c| c.ok).min_by(|a, b| {
+                Self::mem_or_max(a.mem_mb)
+                    .total_cmp(&Self::mem_or_max(b.mem_mb))
+                    .then_with(|| a.total_ms.total_cmp(&b.total_ms))
+            })
+        })?;
         Some((best, false))
+    }
+
+    fn mem_or_max(mem_mb: Option<f64>) -> f64 {
+        mem_mb.unwrap_or(f64::MAX)
     }
 
     pub fn choose<'a>(
         outcomes: &'a [BenchOutcome],
+        primary: &str,
+        fallback: &str,
+    ) -> Option<&'a BenchOutcome> {
+        Self::choose_in_budget(outcomes, primary, fallback, f64::INFINITY)
+    }
+
+    pub fn choose_in_budget<'a>(
+        outcomes: &'a [BenchOutcome],
+        primary: &str,
+        fallback: &str,
+        budget_mb: f64,
+    ) -> Option<&'a BenchOutcome> {
+        use br_contracts::model_pick::over_budget;
+        let fits: Vec<&BenchOutcome> = outcomes
+            .iter()
+            .filter(|o| !over_budget(o.mem_mb, budget_mb))
+            .collect();
+        Self::choose_among(&fits, primary, fallback).or_else(|| {
+            outcomes
+                .iter()
+                .filter(|o| o.ok && (o.model == primary || o.model == fallback))
+                .min_by(|a, b| {
+                    Self::mem_or_max(a.mem_mb)
+                        .total_cmp(&Self::mem_or_max(b.mem_mb))
+                        .then_with(|| (a.image_ms + a.text_ms).total_cmp(&(b.image_ms + b.text_ms)))
+                })
+        })
+    }
+
+    fn choose_among<'a>(
+        outcomes: &[&'a BenchOutcome],
         primary: &str,
         fallback: &str,
     ) -> Option<&'a BenchOutcome> {
@@ -443,8 +496,8 @@ impl DevicePolicy {
         {
             return Some(fb_npu);
         }
-        Self::best(outcomes.iter().filter(|o| o.model == primary && o.ok))
-            .or_else(|| Self::best(outcomes.iter().filter(|o| o.model == fallback && o.ok)))
+        Self::best(outcomes.iter().copied().filter(|o| o.model == primary && o.ok))
+            .or_else(|| Self::best(outcomes.iter().copied().filter(|o| o.model == fallback && o.ok)))
     }
 
     fn best<'a>(passing: impl Iterator<Item = &'a BenchOutcome>) -> Option<&'a BenchOutcome> {
