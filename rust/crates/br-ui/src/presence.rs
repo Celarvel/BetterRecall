@@ -114,6 +114,7 @@ pub fn window_active(slot: Slot, active: bool, cx: &mut App) {
     next[slot as usize] = active;
     let any = next.iter().any(|a| *a);
     let reported = p.reported_front;
+    // LOCK: generation counter cancels pending background-relock timers whenever window activation changes.
     let generation = p.generation + 1;
     {
         let p = cx.global_mut::<Presence>();
@@ -151,6 +152,7 @@ pub fn window_active(slot: Slot, active: bool, cx: &mut App) {
                     BackgroundStep::Stop => true,
                     BackgroundStep::Wait => false,
                     BackgroundStep::Report => {
+                        // PRIVACY: report background only after every BetterRecall window is hidden or minimized, driving the agent's background relock timer.
                         cx.global_mut::<Presence>().reported_front = Some(false);
                         send(cx, "background");
                         true

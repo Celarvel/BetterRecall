@@ -76,11 +76,15 @@ pub fn init(build: u32) {
     let _ = DARK.set(dark);
     if dark {
         if let Some(f) = uxtheme_ordinal(135) {
+            // SAFETY: uxtheme ordinal 135 (SetPreferredAppMode) on build >= 18362 has signature fn(i32) -> i32.
             let set: unsafe extern "system" fn(i32) -> i32 = unsafe { std::mem::transmute(f) };
+            // SAFETY: set is the resolved SetPreferredAppMode entry point and 1 selects AllowDark.
             unsafe { set(1) };
         }
         if let Some(f) = uxtheme_ordinal(136) {
+            // SAFETY: uxtheme ordinal 136 (FlushMenuThemes) on build >= 18362 has signature fn().
             let flush: unsafe extern "system" fn() = unsafe { std::mem::transmute(f) };
+            // SAFETY: flush is the resolved FlushMenuThemes entry point and takes no arguments.
             unsafe { flush() };
         }
     }
@@ -89,6 +93,7 @@ pub fn init(build: u32) {
 fn apps_use_light_theme() -> Option<u32> {
     let mut v = 0u32;
     let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: subkey and value are static NUL-terminated UTF-16 literals and v holds size writable bytes for a DWORD.
     let r = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -108,6 +113,7 @@ fn high_contrast_on() -> bool {
         cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()
     };
+    // SAFETY: hc.cbSize matches sizeof(HIGHCONTRASTW) and hc is a valid stack out-pointer.
     let ok = unsafe {
         SystemParametersInfoW(
             SPI_GETHIGHCONTRAST,
@@ -120,13 +126,17 @@ fn high_contrast_on() -> bool {
 }
 
 fn uxtheme_ordinal(n: u16) -> Option<unsafe extern "system" fn() -> isize> {
+    // SAFETY: static NUL-terminated system DLL name loaded exclusively from System32.
     let module = unsafe { LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()?;
+    // SAFETY: module is a loaded uxtheme.dll HMODULE and n is passed as a Win32 ordinal via MAKEINTRESOURCE.
     unsafe { GetProcAddress(module, PCSTR(n as usize as *const u8)) }
 }
 
 fn allow_dark_for(hwnd: HWND) {
     if let Some(f) = uxtheme_ordinal(133) {
+        // SAFETY: uxtheme ordinal 133 (AllowDarkModeForWindow) on build >= 18362 has signature fn(HWND, BOOL) -> BOOL.
         let allow: unsafe extern "system" fn(HWND, BOOL) -> BOOL = unsafe { std::mem::transmute(f) };
+        // SAFETY: allow is the resolved AllowDarkModeForWindow entry point and hwnd is a live dialog/control window.
         let _ = unsafe { allow(hwnd, BOOL(1)) };
     }
 }
@@ -135,17 +145,20 @@ pub fn background_brush() -> Option<HBRUSH> {
     if !is_dark() {
         return None;
     }
+    // SAFETY: CreateSolidBrush takes a plain COLORREF and returns a process-lifetime GDI brush cached in OnceLock.
     let h = *BRUSH.get_or_init(|| unsafe { CreateSolidBrush(BG) }.0 as isize);
     Some(HBRUSH(h as *mut c_void))
 }
 
 fn class_name(hwnd: HWND) -> String {
     let mut buf = [0u16; 64];
+    // SAFETY: hwnd is a valid window handle and buf is a writable UTF-16 slice.
     let n = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
     String::from_utf16_lossy(&buf[..n])
 }
 
 fn button_kind(hwnd: HWND) -> u32 {
+    // SAFETY: hwnd is a valid window handle and GWL_STYLE reads its style flags.
     (unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32) & 0x0F
 }
 
@@ -160,6 +173,7 @@ fn is_radio(kind: u32) -> bool {
 unsafe extern "system" fn theme_child(child: HWND, _: LPARAM) -> BOOL {
     let class = class_name(child);
     allow_dark_for(child);
+    // SAFETY: child is a live child HWND enumerated on the UI thread, and theme strings are static NUL-terminated literals.
     unsafe {
         if class.eq_ignore_ascii_case("Button") && is_back_button(child) {
             let _ = SetWindowSubclass(child, Some(back_proc), 3, 0);
@@ -184,6 +198,7 @@ pub fn page_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Opt
         }
         WM_NOTIFY => {
             let r = custom_draw(lparam)?;
+            // SAFETY: hwnd is the live dialog page handling WM_NOTIFY on the UI thread and DWLP_MSGRESULT stores the return code.
             unsafe { SetWindowLongPtrW(hwnd, WINDOW_LONG_PTR_INDEX(DWLP_MSGRESULT as i32), r) };
             Some(1)
         }
@@ -196,13 +211,16 @@ pub fn page_init(page: HWND) {
         return;
     }
     allow_dark_for(page);
+    // SAFETY: page is a live dialog HWND on the UI thread and theme_child has the WNDENUMPROC signature.
     unsafe {
         let _ = EnumChildWindows(Some(page), Some(theme_child), LPARAM(0));
     }
+    // SAFETY: page is a live dialog HWND on the UI thread.
     let root = unsafe { GetAncestor(page, GA_ROOT) };
     if root.is_invalid() || root == page {
         return;
     }
+    // SAFETY: root is a live ancestor HWND verified non-invalid above.
     unsafe {
         let _ = EnumChildWindows(Some(root), Some(theme_child), LPARAM(0));
     }
@@ -211,6 +229,7 @@ pub fn page_init(page: HWND) {
     }
     allow_dark_for(root);
     let on = BOOL(1);
+    // SAFETY: root is the live property-sheet HWND on the UI thread, on has size sizeof(BOOL), and found stays alive across the synchronous EnumChildWindows call.
     unsafe {
         let _ = DwmSetWindowAttribute(
             root,
@@ -235,10 +254,12 @@ pub fn repaint_frame(any_child: HWND) {
     if !is_dark() {
         return;
     }
+    // SAFETY: any_child is a live wizard dialog HWND on the UI thread.
     let root = unsafe { GetAncestor(any_child, GA_ROOT) };
     if root.0.is_null() {
         return;
     }
+    // SAFETY: root is a non-null live window handle returned by GetAncestor.
     unsafe {
         let _ = RedrawWindow(Some(root), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
     }
@@ -246,6 +267,7 @@ pub fn repaint_frame(any_child: HWND) {
 
 unsafe extern "system" fn subclass_frame_child(child: HWND, lparam: LPARAM) -> BOOL {
     let class = class_name(child);
+    // SAFETY: child is a live child HWND on the UI thread and lparam points to the live stack counter in page_init.
     unsafe {
         if class == "DirectUIHWND" {
             let _ = SetWindowSubclass(child, Some(frame_proc), 1, 0);
@@ -270,11 +292,13 @@ unsafe extern "system" fn host_proc(
             return LRESULT(color_dc(HDC(wparam.0 as *mut c_void)));
         }
         WM_NOTIFY => {
+            // SAFETY: Win32 passes a valid pointer to NMHDR in lparam for WM_NOTIFY.
             let hdr = unsafe { &*(lparam.0 as *const NMHDR) };
             if hdr.code == NM_CUSTOMDRAW
                 && class_name(hdr.hwndFrom).eq_ignore_ascii_case("Button")
                 && matches!(button_kind(hdr.hwndFrom), 0 | 1)
             {
+                // SAFETY: for NM_CUSTOMDRAW from a Button control, lparam points to a valid NMCUSTOMDRAW whose first field is NMHDR.
                 let cd = unsafe { &*(lparam.0 as *const NMCUSTOMDRAW) };
                 if cd.dwDrawStage == CDDS_PREPAINT {
                     draw_push_button(hdr.hwndFrom, cd);
@@ -284,6 +308,7 @@ unsafe extern "system" fn host_proc(
             }
         }
         WM_DRAWITEM => {
+            // SAFETY: Win32 passes a valid pointer to DRAWITEMSTRUCT in lparam for WM_DRAWITEM.
             let dis = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
             if is_back_button(dis.hwndItem) {
                 paint_back(dis.hwndItem, dis.hDC, dis.rcItem);
@@ -303,11 +328,13 @@ unsafe extern "system" fn host_proc(
                 return LRESULT(1);
             }
         }
+        // SAFETY: hwnd is being destroyed and removes the subclass installed under ID 2.
         WM_NCDESTROY => unsafe {
             let _ = RemoveWindowSubclass(hwnd, Some(host_proc), 2);
         },
         _ => {}
     }
+    // SAFETY: forwards unhandled subclass messages on the UI thread with the original Win32 arguments.
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
@@ -319,16 +346,19 @@ fn is_back_button(hwnd: HWND) -> bool {
     if !class_name(hwnd).eq_ignore_ascii_case("Button") {
         return false;
     }
+    // SAFETY: hwnd is a valid button HWND on the UI thread.
     let Ok(parent) = (unsafe { GetParent(hwnd) }) else {
         return false;
     };
     if class_name(parent) == "#32770" {
         return false;
     }
+    // SAFETY: hwnd is a valid child control HWND on the UI thread.
     if unsafe { GetDlgCtrlID(hwnd) } == ID_BACK {
         return true;
     }
     let mut rc = RECT::default();
+    // SAFETY: hwnd is a valid window handle and rc is a valid stack out-pointer.
     let _ = unsafe { GetClientRect(hwnd, &mut rc) };
     let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
     w > 0 && h > 0 && w * 2 <= h * 3
@@ -366,6 +396,7 @@ unsafe extern "system" fn back_proc(
     const WM_MOUSELEAVE: u32 = 0x02A3;
     match msg {
         WM_ERASEBKGND => return LRESULT(1),
+        // SAFETY: hwnd is a live subclassed back-button HWND during WM_PAINT; BeginPaint and EndPaint are paired.
         WM_PAINT => unsafe {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -375,12 +406,14 @@ unsafe extern "system" fn back_proc(
             let _ = EndPaint(hwnd, &ps);
             return LRESULT(0);
         },
+        // SAFETY: hwnd is live and Win32 passes a valid target HDC in wparam for WM_PRINTCLIENT.
         WM_PRINTCLIENT => unsafe {
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             paint_back(hwnd, HDC(wparam.0 as *mut c_void), rc);
             return LRESULT(0);
         },
+        // SAFETY: hwnd is live and TRACKMOUSEEVENT has cbSize set to sizeof(TRACKMOUSEEVENT).
         WM_MOUSEMOVE => unsafe {
             if !BACK_HOT.swap(true, Ordering::AcqRel) {
                 let mut t = TRACKMOUSEEVENT {
@@ -393,21 +426,25 @@ unsafe extern "system" fn back_proc(
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
         },
+        // SAFETY: hwnd is a live subclassed button HWND on the UI thread.
         WM_MOUSELEAVE => unsafe {
             BACK_HOT.store(false, Ordering::Release);
             let _ = InvalidateRect(Some(hwnd), None, false);
         },
+        // SAFETY: hwnd is being destroyed and removes the subclass installed under ID 3.
         WM_NCDESTROY => unsafe {
             BACK_HOT.store(false, Ordering::Release);
             let _ = RemoveWindowSubclass(hwnd, Some(back_proc), 3);
         },
         _ => {}
     }
+    // SAFETY: forwards unhandled subclass messages on the UI thread with the original Win32 arguments.
     let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
     if matches!(
         msg,
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE | BM_SETSTATE
     ) {
+        // SAFETY: hwnd is a live button HWND on the UI thread.
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
@@ -420,11 +457,15 @@ fn paint_back(hwnd: HWND, hdc: HDC, rc: RECT) {
         CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, FW_NORMAL,
         OUT_DEFAULT_PRECIS,
     };
+    // SAFETY: hwnd is a valid live button HWND on the UI thread.
     let enabled = unsafe { IsWindowEnabled(hwnd) }.as_bool();
+    // SAFETY: hwnd is a valid Button control HWND responding to BM_GETSTATE.
     let state = unsafe { SendMessageW(hwnd, BM_GETSTATE, None, None) }.0 as u32;
     let hot = BACK_HOT.load(Ordering::Acquire) || state & BST_HOT != 0;
     let pressed = state & BST_PUSHED != 0;
+    // SAFETY: GetFocus takes no arguments and returns the focused HWND on this UI thread.
     let focused = unsafe { GetFocus() } == hwnd;
+    // SAFETY: hdc and hwnd are valid during painting; every created GDI brush, pen, and font is deselected and deleted before returning.
     unsafe {
         if let Some(b) = background_brush() {
             FillRect(hdc, &rc, b);
@@ -487,14 +528,18 @@ fn paint_back(hwnd: HWND, hdc: HDC, rc: RECT) {
 fn draw_push_button(hwnd: HWND, cd: &NMCUSTOMDRAW) {
     let hdc = cd.hdc;
     let rc = cd.rc;
+    // SAFETY: hwnd is a valid Button HWND passed by Win32 custom/owner draw.
     let enabled = unsafe { IsWindowEnabled(hwnd) }.as_bool();
+    // SAFETY: hwnd is a valid Button HWND responding to BM_GETSTATE.
     let state = unsafe { SendMessageW(hwnd, BM_GETSTATE, None, None) }.0 as u32;
     let hot = cd.uItemState.contains(CDIS_HOT)
         || cd.uItemState.contains(CDIS_SELECTED)
         || state & (BST_HOT | BST_PUSHED) != 0;
+    // SAFETY: GetFocus takes no arguments and returns the focused HWND on this UI thread.
     let focused = cd.uItemState.contains(CDIS_FOCUS)
         || state & BST_FOCUS != 0
         || unsafe { GetFocus() } == hwnd;
+    // SAFETY: hdc and hwnd are valid during drawing; created GDI brush and pen are deselected and deleted and the original font is restored.
     unsafe {
         if let Some(b) = background_brush() {
             FillRect(hdc, &rc, b);
@@ -544,6 +589,7 @@ fn draw_push_button(hwnd: HWND, cd: &NMCUSTOMDRAW) {
 }
 
 fn color_dc(hdc: HDC) -> isize {
+    // SAFETY: hdc is the valid control DC passed in wparam of WM_CTLCOLOR* on the UI thread.
     unsafe {
         SetTextColor(hdc, TEXT);
         SetBkColor(hdc, BG);
@@ -552,6 +598,7 @@ fn color_dc(hdc: HDC) -> isize {
 }
 
 fn custom_draw(lparam: LPARAM) -> Option<isize> {
+    // SAFETY: Win32 passes a valid pointer to NMHDR in lparam for WM_NOTIFY.
     let hdr = unsafe { &*(lparam.0 as *const NMHDR) };
     if hdr.code != NM_CUSTOMDRAW || class_name(hdr.hwndFrom) != "Button" {
         return None;
@@ -560,6 +607,7 @@ fn custom_draw(lparam: LPARAM) -> Option<isize> {
     if !is_check_or_radio(kind) {
         return None;
     }
+    // SAFETY: for NM_CUSTOMDRAW from a Button control, lparam points to a valid NMCUSTOMDRAW.
     let cd = unsafe { &*(lparam.0 as *const NMCUSTOMDRAW) };
     if cd.dwDrawStage != CDDS_PREPAINT {
         return Some(CDRF_DODEFAULT as isize);
@@ -589,7 +637,9 @@ pub fn glyph_state(check: usize, enabled: bool, pressed: bool, hot: bool) -> i32
 fn draw_check(hwnd: HWND, cd: &NMCUSTOMDRAW, kind: u32) {
     let hdc = cd.hdc;
     let rc = cd.rc;
+    // SAFETY: hwnd is a valid check/radio Button HWND during custom draw.
     let enabled = unsafe { IsWindowEnabled(hwnd) }.as_bool();
+    // SAFETY: hwnd is a valid Button HWND responding to BM_GETCHECK.
     let check = unsafe { SendMessageW(hwnd, BM_GETCHECK, None, None) }.0 as usize;
     let state = glyph_state(
         check,
@@ -598,6 +648,7 @@ fn draw_check(hwnd: HWND, cd: &NMCUSTOMDRAW, kind: u32) {
         cd.uItemState.contains(CDIS_HOT),
     );
     let part = if is_radio(kind) { 2 } else { 3 };
+    // SAFETY: hdc and hwnd are valid during custom draw; any opened HTHEME is closed and any selected font is restored before returning.
     unsafe {
         if let Some(b) = background_brush() {
             FillRect(hdc, &rc, b);
@@ -777,6 +828,7 @@ unsafe extern "system" fn frame_proc(
         WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             return LRESULT(color_dc(HDC(wparam.0 as *mut c_void)));
         }
+        // SAFETY: hwnd is a live subclassed frame HWND during WM_PAINT and rgn is created and deleted in this block.
         WM_PAINT => unsafe {
             let rgn = CreateRectRgn(0, 0, 0, 0);
             let kind = GetUpdateRgn(hwnd, rgn, false);
@@ -787,15 +839,18 @@ unsafe extern "system" fn frame_proc(
             let _ = DeleteObject(HGDIOBJ(rgn.0));
             return r;
         },
+        // SAFETY: hwnd is being destroyed and removes the subclass installed under ID 1.
         WM_NCDESTROY => unsafe {
             let _ = RemoveWindowSubclass(hwnd, Some(frame_proc), 1);
         },
         _ => {}
     }
+    // SAFETY: forwards unhandled subclass messages on the UI thread with the original Win32 arguments.
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
 fn darken_region(hwnd: HWND, rgn: HRGN) {
+    // SAFETY: hwnd and rgn are valid during WM_PAINT; CreateDIBSection allocates w*h*4 writable BGRA bytes at bits, and every GDI handle (DIB, mem DC, window DC) is released before returning.
     unsafe {
         let mut rc = RECT::default();
         if GetRgnBox(rgn, &mut rc) == RGN_ERROR {

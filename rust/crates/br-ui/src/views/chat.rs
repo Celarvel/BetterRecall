@@ -170,6 +170,7 @@ impl ChatPageView {
         flush_retired_images_later(cx);
     }
 
+    // PRIVACY: clear saved chats and thumbnails on lock so locked history cannot stay visible.
     pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.on_leave(window, cx);
         self.saved = Vec::new();
@@ -179,6 +180,7 @@ impl ChatPageView {
     }
 
     fn close_dialog(&mut self) {
+        // PRIVACY: cancel the pending cloud describe ticket when closing the confirmation dialog so no preview stays shareable.
         if let Some(ChatDialog::DescribeConfirm { preview, .. }) = self.dialog.take() {
             self.agent.describe_cancel(&preview.token);
         }

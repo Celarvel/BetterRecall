@@ -675,11 +675,13 @@ impl TimelineView {
         self.drop_data(cx);
     }
 
+    // PRIVACY: drop cached timeline items, detail, and thumbnails on lock so locked history cannot remain visible.
     pub fn on_lock(&mut self, cx: &mut Context<Self>) {
         self.drop_data(cx);
         self.locked = true;
     }
 
+    // PRIVACY: evict purged captures and cached thumbnails from memory as soon as the agent reports a removal.
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
         if ev.truncated {
             if let Some(v) = self.viewer.as_mut() {

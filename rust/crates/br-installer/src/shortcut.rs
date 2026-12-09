@@ -43,9 +43,11 @@ pub fn create_shortcut(ctx: &Ctx) -> Result<PathBuf, InstallError> {
     let lnk_w = to_wide_nul(&lnk_path);
 
     let _com = ComGuard::init()?;
+    // SAFETY: COM is initialized on this thread by _com and ShellLink is an in-proc COM class.
     let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
         .map_err(|e| InstallError::Other(format!("CoCreateInstance(ShellLink) failed: {e}")))?;
 
+    // SAFETY: link is a valid IShellLinkW interface and all wide string buffers are NUL-terminated and alive across the calls.
     unsafe {
         link.SetPath(PCWSTR(target_w.as_ptr()))
             .map_err(|e| InstallError::Other(format!("IShellLinkW::SetPath failed: {e}")))?;
@@ -64,6 +66,7 @@ pub fn create_shortcut(ctx: &Ctx) -> Result<PathBuf, InstallError> {
     let persist: IPersistFile = link
         .cast()
         .map_err(|e| InstallError::Other(format!("QueryInterface(IPersistFile) failed: {e}")))?;
+    // SAFETY: persist is a valid IPersistFile interface and lnk_w is NUL-terminated UTF-16 alive across the call.
     unsafe {
         persist
             .Save(PCWSTR(lnk_w.as_ptr()), true)
@@ -88,17 +91,20 @@ pub fn remove_shortcut(ctx: &Ctx) -> Result<(), InstallError> {
 pub fn read_shortcut_target(lnk_path: &Path) -> Result<PathBuf, InstallError> {
     let lnk_w = to_wide_nul(lnk_path);
     let _com = ComGuard::init()?;
+    // SAFETY: COM is initialized on this thread by _com and ShellLink is an in-proc COM class.
     let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
         .map_err(|e| InstallError::Other(format!("CoCreateInstance(ShellLink) failed: {e}")))?;
     let persist: IPersistFile = link
         .cast()
         .map_err(|e| InstallError::Other(format!("QueryInterface(IPersistFile) failed: {e}")))?;
+    // SAFETY: persist is a valid IPersistFile interface and lnk_w is NUL-terminated UTF-16 alive across the call.
     unsafe {
         persist
             .Load(PCWSTR(lnk_w.as_ptr()), STGM_READ)
             .map_err(|e| InstallError::Other(format!("IPersistFile::Load failed: {e}")))?;
     }
     let mut buf = vec![0u16; MAX_PATH as usize * 2];
+    // SAFETY: link is loaded, buf is a writable UTF-16 slice, and the optional WIN32_FIND_DATAW pointer is null.
     unsafe {
         link.GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
             .map_err(|e| InstallError::Other(format!("IShellLinkW::GetPath failed: {e}")))?;
@@ -117,6 +123,7 @@ struct ComGuard {
 
 impl ComGuard {
     fn init() -> Result<Self, InstallError> {
+        // SAFETY: CoInitializeEx takes no pointers and initializes COM in STA mode on this thread.
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         if hr == S_OK || hr == S_FALSE {
             Ok(Self { should_uninit: true })
@@ -135,6 +142,7 @@ impl ComGuard {
 impl Drop for ComGuard {
     fn drop(&mut self) {
         if self.should_uninit {
+            // SAFETY: should_uninit is true only when CoInitializeEx succeeded on this thread, balancing the refcount once.
             unsafe { CoUninitialize() };
         }
     }

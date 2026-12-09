@@ -554,6 +554,7 @@ where
     };
 
     let agent_started = {
+        // LOCK: hold setup mutex across agent stop, folder swap, and registration so the agent and MCP relay wait for the swap to finish.
         let _mutex = acquire_setup_mutex(&ctx.home)?;
 
         progress.step(Step::Closing);
@@ -564,6 +565,7 @@ where
             op: "install",
         };
 
+        // LOCK: point of no return via CancelGate; once committed, later cancel clicks cannot abort the swap.
         if !progress.commit() {
             let _ = fs::remove_dir_all(&staged.dir);
             log_line(&ctx.home, "install cancelled before swap");
@@ -748,6 +750,7 @@ fn uninstall_with_progress_inner(
         return Err(InstallError::Cancelled);
     }
 
+    // LOCK: hold setup mutex while stopping the agent and removing install files so no concurrent start races with uninstall.
     let _mutex = acquire_setup_mutex(&ctx.home)?;
 
     progress.step(Step::Closing);
@@ -849,6 +852,7 @@ fn uninstall_with_progress_inner(
         models_kept =
             read_custom_models_dir(&ctx.home).filter(|m| !m.starts_with(&ctx.home) && m.exists());
     }
+    // PRIVACY: delete-data uninstall removes stored history, keys, and the TPM-sealed key only when the user explicitly opted in.
     if opts.delete_data {
         progress.step(Step::DeletingData);
         models_kept = delete_home_data(&ctx.home, opts.keep_models)?;
@@ -1766,6 +1770,7 @@ fn trim_trailing_seps(path: &Path) -> String {
 }
 
 fn known_folder(id: &GUID) -> Option<PathBuf> {
+    // SAFETY: id is a valid KNOWNFOLDERID GUID; SHGetKnownFolderPath returns a NUL-terminated UTF-16 buffer freed by CoTaskMemFree below.
     unsafe {
         let pwstr = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let mut len = 0usize;
@@ -2005,6 +2010,7 @@ fn schedule_delete_on_reboot(ctx: &Ctx, path: &Path) -> bool {
         return false;
     }
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: wide is a NUL-terminated UTF-16 path alive across the call and destination is null for delete-on-reboot.
     let res = unsafe { MoveFileExW(PCWSTR(wide.as_ptr()), PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
     if let Err(e) = res {
         log_line(
@@ -2020,17 +2026,21 @@ fn schedule_delete_on_reboot(ctx: &Ctx, path: &Path) -> bool {
     }
 }
 
+// LOCK: single-instance SetupLock prevents two installers from modifying the same data folder at once.
 fn acquire_setup_lock(home: &Path) -> Result<OwnedMutex, InstallError> {
     let name = PipeNames::setup_lock_for(home);
     let wide: Vec<u16> = OsString::from(&name).encode_wide().chain(Some(0)).collect();
+    // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
     let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.map_err(|e| {
         InstallError::io(
             format!("creating setup lock '{name}'"),
             io::Error::from_raw_os_error(e.code().0),
         )
     })?;
+    // SAFETY: GetLastError reads thread-local Win32 error state set by CreateMutexW immediately above.
     let last = unsafe { GetLastError() };
     if last == ERROR_ALREADY_EXISTS {
+        // SAFETY: handle is an owned mutex handle from CreateMutexW above and is not used after closing.
         unsafe {
             let _ = CloseHandle(handle);
         }
@@ -2046,14 +2056,17 @@ fn acquire_setup_lock(home: &Path) -> Result<OwnedMutex, InstallError> {
 fn acquire_setup_mutex(home: &Path) -> Result<OwnedMutex, InstallError> {
     let name = PipeNames::setup_mutex_for(home);
     let wide: Vec<u16> = OsString::from(&name).encode_wide().chain(Some(0)).collect();
+    // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
     let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.map_err(|e| {
         InstallError::io(
             format!("creating setup mutex '{name}'"),
             io::Error::from_raw_os_error(e.code().0),
         )
     })?;
+    // SAFETY: GetLastError reads thread-local Win32 error state set by CreateMutexW immediately above.
     let last = unsafe { GetLastError() };
     if last == ERROR_ALREADY_EXISTS {
+        // SAFETY: handle is an owned mutex handle from CreateMutexW above and is not used after closing.
         unsafe {
             let _ = CloseHandle(handle);
         }
@@ -2108,6 +2121,7 @@ struct OwnedMutex {
 impl Drop for OwnedMutex {
     fn drop(&mut self) {
         if !self.handle.is_invalid() {
+            // SAFETY: self.handle is an owned mutex handle from CreateMutexW, checked non-invalid above and closed once on drop.
             unsafe {
                 let _ = CloseHandle(self.handle);
             }

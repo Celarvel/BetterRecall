@@ -67,6 +67,7 @@ impl PipeTrust {
         };
         let expected_str = expected.to_string_lossy();
         let timeout_ms = if agent_recently_absent() { 0 } else { timeout_ms };
+        // PRIVACY: refuse any UI pipe connection whose server executable does not match the installed agent.
         let (res, client) = PipeClient::connect(pipe_name, &expected_str, timeout_ms, ct);
         match (res, client) {
             (PipeConnectResult::Ok, Some(c)) => {
@@ -235,6 +236,7 @@ impl AgentClient {
             );
         }
 
+        // LOCK: serialize request/reply framing on this pipe handle; reconnect once on a stale connection before releasing conn.
         let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let reused = guard.is_some();
         let (result, retry) = self.send_once(&mut guard, line, ct);

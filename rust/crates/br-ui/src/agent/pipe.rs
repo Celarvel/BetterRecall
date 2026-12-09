@@ -140,6 +140,7 @@ impl AgentExitWatch {
         if pid <= 0 {
             return;
         }
+        // LOCK: take handles and release state before signaling and joining old_thread so watch never deadlocks with raise().
         let (old_stop, old_thread, old_proc) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.disposed || pid == st.pid {
@@ -156,6 +157,7 @@ impl AgentExitWatch {
         };
 
         if let Some(stop) = old_stop {
+            // SAFETY: old_stop is an owned event handle taken from WatchState and kept open until old_thread joins below.
             unsafe {
                 let _ = SetEvent(stop.as_handle());
             }
@@ -164,16 +166,19 @@ impl AgentExitWatch {
             let _ = t.join();
         }
         if let Some(stop) = old_stop {
+            // SAFETY: old_thread has joined so no waiters remain on old_stop; close it once here.
             unsafe {
                 let _ = CloseHandle(stop.as_handle());
             }
         }
         if let Some(proc_h) = old_proc {
+            // SAFETY: old_thread has joined so old_proc is closed once here.
             unsafe {
                 let _ = CloseHandle(proc_h.as_handle());
             }
         }
 
+        // SAFETY: OpenProcess takes plain integer flags and a positive pid, returning a new owned handle on success.
         let proc_h = match unsafe {
             OpenProcess(
                 PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -192,8 +197,10 @@ impl AgentExitWatch {
             }
         };
 
+        // SAFETY: proc_h is a valid owned process handle opened with PROCESS_SYNCHRONIZE above.
         let wait0 = unsafe { WaitForSingleObject(proc_h, 0) };
         if wait0 == WAIT_OBJECT_0 {
+            // SAFETY: proc_h is owned by this function and closed once on the early-exit path.
             unsafe {
                 let _ = CloseHandle(proc_h);
             }
@@ -201,6 +208,7 @@ impl AgentExitWatch {
             return;
         }
         if wait0 != WAIT_TIMEOUT {
+            // SAFETY: proc_h is owned by this function and closed once on error.
             unsafe {
                 let _ = CloseHandle(proc_h);
             }
@@ -208,7 +216,9 @@ impl AgentExitWatch {
             return;
         }
 
+        // SAFETY: unnamed manual-reset stop event with default security attributes.
         let Ok(stop_ev) = (unsafe { CreateEventW(None, true, false, PCWSTR::null()) }) else {
+            // SAFETY: proc_h is owned by this function and closed once because stop_ev creation failed.
             unsafe {
                 let _ = CloseHandle(proc_h);
             }
@@ -221,6 +231,7 @@ impl AgentExitWatch {
         let weak = Arc::downgrade(self);
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.disposed || st.pid != pid {
+            // SAFETY: handles were never published to WatchState or the watcher thread and are closed once here.
             unsafe {
                 let _ = CloseHandle(proc_h);
                 let _ = CloseHandle(stop_ev);
@@ -233,6 +244,7 @@ impl AgentExitWatch {
             .name("br-ui-agent-watch".into())
             .spawn(move || {
                 let handles = [proc_s.as_handle(), stop_s.as_handle()];
+                // SAFETY: proc_s and stop_s stay open in WatchState until watch() or dispose() joins this thread.
                 let res = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
                 if res == WAIT_OBJECT_0
                     && let Some(this) = weak.upgrade()
@@ -263,6 +275,7 @@ impl AgentExitWatch {
                 None => return false,
             }
         };
+        // SAFETY: proc_h was opened with PROCESS_SYNCHRONIZE; callers must not race with watch() or dispose() closing it.
         let wait = unsafe { WaitForSingleObject(proc_h.as_handle(), 0) };
         if wait == WAIT_TIMEOUT {
             return true;
@@ -272,6 +285,7 @@ impl AgentExitWatch {
     }
 
     fn raise(&self, pid: i32) {
+        // LOCK: release state before locking on_exit and running the callback so callbacks cannot deadlock with AgentExitWatch.
         let should_fire = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.disposed || st.pid != pid || st.raised == pid {
@@ -293,6 +307,7 @@ impl AgentExitWatch {
     }
 
     pub fn dispose(&self) {
+        // LOCK: take handles and release state before joining the watcher thread so raise() can finish cleanly.
         let (stop, thread, proc_h) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.disposed = true;
@@ -303,6 +318,7 @@ impl AgentExitWatch {
             )
         };
         if let Some(s) = stop {
+            // SAFETY: s is an owned event handle taken from WatchState and kept open until thread joins below.
             unsafe {
                 let _ = SetEvent(s.as_handle());
             }
@@ -311,11 +327,13 @@ impl AgentExitWatch {
             let _ = t.join();
         }
         if let Some(s) = stop {
+            // SAFETY: watcher thread has joined so no waiters remain on s; close it once here.
             unsafe {
                 let _ = CloseHandle(s.as_handle());
             }
         }
         if let Some(p) = proc_h {
+            // SAFETY: watcher thread has joined so p is closed once here.
             unsafe {
                 let _ = CloseHandle(p.as_handle());
             }
@@ -584,6 +602,7 @@ impl PipeAgent {
 
     fn before_hello(&self) -> crate::platform::TopmostLowered {
         let pid = self.main_client.server_pid();
+        // SAFETY: AllowSetForegroundWindow takes plain integer process IDs and grants foreground focus to the Windows Hello prompt.
         unsafe {
             if pid > 0 {
                 let _ = AllowSetForegroundWindow(pid as u32);

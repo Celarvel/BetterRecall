@@ -34,6 +34,7 @@ pub struct Npus {
 }
 
 pub fn probe_npus() -> Npus {
+    // SAFETY: COMPUTE_ACCELERATOR_CLASS is a valid static GUID and optional parameters are null.
     let set = unsafe {
         SetupDiGetClassDevsW(
             Some(&COMPUTE_ACCELERATOR_CLASS),
@@ -52,6 +53,7 @@ pub fn probe_npus() -> Npus {
             cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
             ..Default::default()
         };
+        // SAFETY: set is a valid HDEVINFO from SetupDiGetClassDevsW and data.cbSize matches sizeof(SP_DEVINFO_DATA).
         if unsafe { SetupDiEnumDeviceInfo(set, i, &mut data) }.is_err() {
             break;
         }
@@ -67,6 +69,7 @@ pub fn probe_npus() -> Npus {
             found.amd = Some(format!("{}{EXPERIMENTAL}", name("AMD NPU")));
         }
     }
+    // SAFETY: set is owned by probe_npus and destroyed once after enumeration finishes.
     let _ = unsafe { SetupDiDestroyDeviceInfoList(set) };
     found
 }
@@ -78,6 +81,7 @@ fn property(
 ) -> Option<String> {
     let mut buf = vec![0u8; 2048];
     let mut needed = 0u32;
+    // SAFETY: set and data are valid from SetupDiEnumDeviceInfo, buf is writable, and needed is a valid out-pointer.
     unsafe {
         SetupDiGetDeviceRegistryPropertyW(set, data, prop, None, Some(&mut buf), Some(&mut needed))
     }

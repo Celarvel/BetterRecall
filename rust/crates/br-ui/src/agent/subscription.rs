@@ -106,6 +106,7 @@ impl StatusSubscription {
     }
 
     pub fn stop(&self) {
+        // LOCK: cancel and wake the backoff condvar before taking the thread handle and joining outside the lock.
         if let Some(cs) = self
             .cancel
             .lock()

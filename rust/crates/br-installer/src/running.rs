@@ -116,6 +116,7 @@ pub fn close_running(ctx: &Ctx) -> Result<bool, InstallError> {
 
 pub fn close_running_report(ctx: &Ctx) -> Result<Closed, InstallError> {
     let agent_pid = read_agent_pid(&ctx.home);
+    // SAFETY: GetCurrentProcessId takes no arguments and returns the calling process ID.
     let my_pid = unsafe { GetCurrentProcessId() };
     let my_session = process_session_id(my_pid).unwrap_or(0);
 
@@ -124,6 +125,7 @@ pub fn close_running_report(ctx: &Ctx) -> Result<Closed, InstallError> {
         .filter(|&pid| pid != my_pid)
         .collect();
     let ui_visible = ui_pids.iter().any(|&pid| has_visible_window(pid));
+    // SAFETY: OpenProcess takes plain integer flags and a pid, returning an owned handle wrapped in OwnedHandle.
     let ui_handles: Vec<OwnedHandle> = ui_pids
         .iter()
         .filter_map(|&pid| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok())
@@ -182,6 +184,7 @@ fn wait_all_exited(handles: &[OwnedHandle], timeout: Duration) -> bool {
     for h in handles {
         let left = deadline.saturating_duration_since(Instant::now());
         let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: h.0 is a valid owned process handle opened with PROCESS_SYNCHRONIZE.
         if unsafe { WaitForSingleObject(h.0, ms) } == WAIT_TIMEOUT {
             return false;
         }
@@ -195,11 +198,14 @@ fn has_visible_window(pid: u32) -> bool {
         found: bool,
     }
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: lparam points to the stack-allocated Search in has_visible_window, live and exclusively accessed for the synchronous EnumWindows call.
         let search = unsafe { &mut *(lparam.0 as *mut Search) };
         let mut owner = 0u32;
+        // SAFETY: hwnd is a top-level window handle passed by EnumWindows and owner is a valid out-pointer.
         unsafe {
             GetWindowThreadProcessId(hwnd, Some(&mut owner));
         }
+        // SAFETY: hwnd is a valid window handle passed by EnumWindows.
         if owner == search.pid && unsafe { IsWindowVisible(hwnd) }.as_bool() {
             search.found = true;
             return BOOL(0);
@@ -207,6 +213,7 @@ fn has_visible_window(pid: u32) -> bool {
         BOOL(1)
     }
     let mut search = Search { pid, found: false };
+    // SAFETY: EnumWindows invokes each synchronously on this thread while search stays alive on the stack.
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize));
     }
@@ -253,16 +260,19 @@ fn read_agent_pid(home: &Path) -> Option<u32> {
 
 fn signal_named_event(name: &str) -> bool {
     let wide = to_wide_nul(name);
+    // SAFETY: wide is a NUL-terminated UTF-16 event name alive across the call.
     let Ok(handle) = (unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide.as_ptr())) })
     else {
         return false;
     };
     let _guard = OwnedHandle(handle);
+    // SAFETY: handle is an open event handle with EVENT_MODIFY_STATE, kept alive by _guard.
     unsafe { SetEvent(handle) }.is_ok()
 }
 
 fn named_event_exists(name: &str) -> bool {
     let wide = to_wide_nul(name);
+    // SAFETY: wide is a NUL-terminated UTF-16 event name alive across the call.
     let Ok(handle) =
         (unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())) })
     else {
@@ -274,6 +284,7 @@ fn named_event_exists(name: &str) -> bool {
 
 fn named_mutex_exists(name: &str) -> bool {
     let wide = to_wide_nul(name);
+    // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
     let Ok(handle) =
         (unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())) })
     else {
@@ -295,12 +306,14 @@ fn wait_until_gone<F: Fn() -> bool>(timeout: Duration, still_present: F) {
 
 fn process_session_id(pid: u32) -> Option<u32> {
     let mut session = 0u32;
+    // SAFETY: session is a valid stack out-pointer for ProcessIdToSessionId.
     unsafe { ProcessIdToSessionId(pid, &mut session) }
         .ok()
         .map(|()| session)
 }
 
 fn snapshot_processes() -> Vec<ProcInfo> {
+    // SAFETY: TH32CS_SNAPPROCESS with pid 0 takes no pointers and returns an owned snapshot handle.
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return Vec::new();
     };
@@ -311,6 +324,7 @@ fn snapshot_processes() -> Vec<ProcInfo> {
         ..Default::default()
     };
     let mut out = Vec::new();
+    // SAFETY: snap is an open snapshot handle under _guard and entry.dwSize matches sizeof(PROCESSENTRY32W).
     if unsafe { Process32FirstW(snap, &mut entry) }.is_err() {
         return out;
     }
@@ -326,6 +340,7 @@ fn snapshot_processes() -> Vec<ProcInfo> {
                 image,
             });
         }
+        // SAFETY: snap is an open snapshot handle under _guard and entry is initialized with dwSize.
         if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
             break;
         }
@@ -334,10 +349,12 @@ fn snapshot_processes() -> Vec<ProcInfo> {
 }
 
 fn query_process_image(pid: u32) -> Option<PathBuf> {
+    // SAFETY: OpenProcess takes plain integer flags and a pid, returning an owned handle closed by _guard.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let _guard = OwnedHandle(handle);
     let mut buf = vec![0u16; 1024];
     let mut len = buf.len() as u32;
+    // SAFETY: handle is open with PROCESS_QUERY_LIMITED_INFORMATION and buf has len writable UTF-16 units.
     unsafe {
         QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
     }
@@ -346,6 +363,7 @@ fn query_process_image(pid: u32) -> Option<PathBuf> {
 }
 
 fn terminate_pid(pid: u32, home: &Path) {
+    // SAFETY: OpenProcess takes plain integer flags and a pid, returning an owned handle closed by _guard.
     let Ok(handle) =
         (unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) })
     else {
@@ -353,7 +371,9 @@ fn terminate_pid(pid: u32, home: &Path) {
     };
     let _guard = OwnedHandle(handle);
     log_line(home, &format!("terminating remaining process pid={pid}"));
+    // SAFETY: handle is an open process handle with PROCESS_TERMINATE under _guard.
     if unsafe { TerminateProcess(handle, 1) }.is_ok() {
+        // SAFETY: handle was also opened with PROCESS_SYNCHRONIZE and remains alive under _guard.
         unsafe {
             let _ = WaitForSingleObject(handle, TERMINATE_WAIT_MS);
         }
@@ -369,6 +389,7 @@ struct OwnedHandle(HANDLE);
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: self.0 is an owned Win32 handle checked non-invalid above and closed once on drop.
             unsafe {
                 let _ = CloseHandle(self.0);
             }

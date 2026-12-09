@@ -687,6 +687,7 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) {
         if locked {
+            // PRIVACY: clear search results, query text, and thumbnails on lock and hide the launcher window.
             self.drop_data();
             self.clear_query(window, cx);
             flush_retired_images_later(cx);
@@ -703,6 +704,7 @@ impl LauncherView {
         cx.notify();
     }
 
+    // PRIVACY: evict purged captures from search results, detail pane, and thumbnails as soon as removal arrives.
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
         self.chat_view.update(cx, |v, cx| {
             v.apply_removed(ev, cx);

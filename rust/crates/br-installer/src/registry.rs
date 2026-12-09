@@ -127,6 +127,7 @@ pub fn delete_key_if_empty(subkey: &str) -> Result<(), InstallError> {
     };
     let mut subkeys = 0u32;
     let mut values = 0u32;
+    // SAFETY: hkey.0 is an open registry key handle and subkeys and values are valid out-pointers.
     let err = unsafe {
         RegQueryInfoKeyW(
             hkey.0,
@@ -146,6 +147,7 @@ pub fn delete_key_if_empty(subkey: &str) -> Result<(), InstallError> {
     drop(hkey);
     if err.is_ok() && subkeys == 0 && values == 0 {
         let wide = to_wide_nul(subkey);
+        // SAFETY: wide is a NUL-terminated UTF-16 subkey path alive across the call.
         let del_err = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr())) };
         if del_err.is_err() && del_err != ERROR_FILE_NOT_FOUND && del_err != ERROR_PATH_NOT_FOUND {
             return Err(reg_err(format!("deleting empty registry key HKCU\\{subkey}"), del_err));
@@ -179,6 +181,7 @@ pub fn unregister(ctx: &Ctx) -> Result<(), InstallError> {
     Ok(())
 }
 
+// PRIVACY: uninstall clears Windows shell, AppCompat, and NotifyIcon registry traces pointing at BetterRecall binaries.
 pub fn remove_shell_traces(ctx: &Ctx, local_app_data: &Path) -> usize {
     let mut removed = 0;
     for sub in TRACE_VALUE_SUBKEYS {
@@ -238,6 +241,7 @@ fn enum_value_names(hkey: HKEY) -> Vec<String> {
     let mut buf = vec![0u16; 32768];
     for index in 0.. {
         let mut len = buf.len() as u32;
+        // SAFETY: hkey is an open registry key handle and buf has len writable UTF-16 code units.
         let err = unsafe {
             RegEnumValueW(
                 hkey,
@@ -263,6 +267,7 @@ fn enum_subkey_names(hkey: HKEY) -> Vec<String> {
     let mut buf = vec![0u16; 256];
     for index in 0.. {
         let mut len = buf.len() as u32;
+        // SAFETY: hkey is an open registry key handle and buf has len writable UTF-16 code units.
         let err = unsafe {
             RegEnumKeyExW(
                 hkey,
@@ -285,6 +290,7 @@ fn enum_subkey_names(hkey: HKEY) -> Vec<String> {
 
 pub fn delete_key_tree(subkey: &str) -> Result<(), InstallError> {
     let wide = to_wide_nul(subkey);
+    // SAFETY: wide is a NUL-terminated UTF-16 subkey path alive across the call.
     let err = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr())) };
     if err.is_ok() || err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
         Ok(())
@@ -308,6 +314,7 @@ pub fn read_reg_dword(subkey: &str, name: &str) -> Result<Option<u32>, InstallEr
     let mut ty = REG_VALUE_TYPE(0);
     let mut val = 0u32;
     let mut len = std::mem::size_of::<u32>() as u32;
+    // SAFETY: hkey.0 is open, wide_name is NUL-terminated UTF-16, and val has len writable bytes for a u32.
     let err = unsafe {
         RegQueryValueExW(
             hkey.0,
@@ -382,6 +389,7 @@ fn dir_size_bytes(dir: &Path) -> u64 {
 fn create_key(subkey: &str) -> Result<OwnedKey, InstallError> {
     let wide = to_wide_nul(subkey);
     let mut hkey = HKEY::default();
+    // SAFETY: wide is a NUL-terminated UTF-16 subkey path alive across the call and hkey is a valid out-pointer.
     let err = unsafe {
         RegCreateKeyExW(
             HKEY_CURRENT_USER,
@@ -410,6 +418,7 @@ fn open_key_opt(
 ) -> Result<Option<OwnedKey>, InstallError> {
     let wide = to_wide_nul(subkey);
     let mut hkey = HKEY::default();
+    // SAFETY: wide is a NUL-terminated UTF-16 subkey path alive across the call and hkey is a valid out-pointer.
     let err = unsafe {
         RegOpenKeyExW(
             HKEY_CURRENT_USER,
@@ -434,9 +443,11 @@ fn open_key_opt(
 fn set_reg_sz(hkey: HKEY, name: &str, value: &str) -> Result<(), InstallError> {
     let wide_name = to_wide_nul(name);
     let wide_val = to_wide_nul(value);
+    // SAFETY: wide_val is an initialized contiguous Vec<u16> of wide_val.len() * 2 bytes, read-only for the slice lifetime.
     let bytes = unsafe {
         std::slice::from_raw_parts(wide_val.as_ptr().cast::<u8>(), wide_val.len() * 2)
     };
+    // SAFETY: hkey is open with write access, wide_name is NUL-terminated UTF-16, and bytes is the NUL-terminated UTF-16 value.
     let err = unsafe {
         RegSetValueExW(
             hkey,
@@ -455,6 +466,7 @@ fn set_reg_sz(hkey: HKEY, name: &str, value: &str) -> Result<(), InstallError> {
 fn set_reg_dword(hkey: HKEY, name: &str, value: u32) -> Result<(), InstallError> {
     let wide_name = to_wide_nul(name);
     let bytes = value.to_le_bytes();
+    // SAFETY: hkey is open with write access, wide_name is NUL-terminated UTF-16, and bytes holds the 4-byte DWORD.
     let err = unsafe {
         RegSetValueExW(
             hkey,
@@ -474,6 +486,7 @@ fn query_reg_sz_opt(hkey: HKEY, name: &str) -> Result<Option<String>, InstallErr
     let wide_name = to_wide_nul(name);
     let mut ty = REG_VALUE_TYPE(0);
     let mut byte_len = 0u32;
+    // SAFETY: hkey is open, wide_name is NUL-terminated UTF-16, and ty and byte_len are valid out-pointers.
     let err = unsafe {
         RegQueryValueExW(
             hkey,
@@ -496,6 +509,7 @@ fn query_reg_sz_opt(hkey: HKEY, name: &str) -> Result<Option<String>, InstallErr
     let u16_len = (byte_len as usize).div_ceil(2);
     let mut buf = vec![0u16; u16_len];
     let mut actual = (buf.len() * 2) as u32;
+    // SAFETY: hkey is open, wide_name is NUL-terminated UTF-16, and buf has actual writable bytes.
     let err = unsafe {
         RegQueryValueExW(
             hkey,
@@ -521,6 +535,7 @@ fn query_reg_sz_opt(hkey: HKEY, name: &str) -> Result<Option<String>, InstallErr
 
 fn delete_value_opt(hkey: HKEY, name: &str) -> Result<(), InstallError> {
     let wide_name = to_wide_nul(name);
+    // SAFETY: hkey is open with KEY_SET_VALUE and wide_name is NUL-terminated UTF-16 alive across the call.
     let err = unsafe { RegDeleteValueW(hkey, PCWSTR(wide_name.as_ptr())) };
     if err.is_ok() || err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
         Ok(())
@@ -542,6 +557,7 @@ struct OwnedKey(HKEY);
 impl Drop for OwnedKey {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: self.0 is an owned open registry key handle, verified non-invalid above and closed once on drop.
             unsafe {
                 let _ = RegCloseKey(self.0);
             }

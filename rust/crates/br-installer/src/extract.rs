@@ -82,8 +82,10 @@ fn volume_key(path: &Path) -> String {
     let existing = nearest_existing(path);
     let wide: Vec<u16> = existing.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut mount_buf = vec![0u16; 1024];
+    // SAFETY: wide is a NUL-terminated UTF-16 path and mount_buf is a valid writable UTF-16 buffer.
     if unsafe { GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut mount_buf) }.is_ok() {
         let mut vol_buf = vec![0u16; 128];
+        // SAFETY: mount_buf is NUL-terminated by GetVolumePathNameW and vol_buf is a valid writable UTF-16 buffer.
         if unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(mount_buf.as_ptr()), &mut vol_buf) }
             .is_ok()
         {
@@ -129,6 +131,7 @@ pub fn available_disk_space(path: &Path) -> Result<u64, InstallError> {
     let existing = nearest_existing(path);
     let wide: Vec<u16> = existing.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut free_available = 0u64;
+    // SAFETY: wide is a NUL-terminated UTF-16 path alive across the call and free_available is a valid out-pointer.
     unsafe {
         GetDiskFreeSpaceExW(
             PCWSTR(wide.as_ptr()),
@@ -448,11 +451,14 @@ fn is_process_alive(pid: u32) -> bool {
     if pid == 0 {
         return true;
     }
+    // SAFETY: OpenProcess takes plain integer flags and a pid and returns a new owned handle on success.
     let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
         return false;
     };
     let mut exit_code = 0u32;
+    // SAFETY: handle is an open process handle with PROCESS_QUERY_LIMITED_INFORMATION and exit_code is a valid out-pointer.
     let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) }.is_ok();
+    // SAFETY: handle is owned by this function and closed once before returning.
     unsafe {
         let _ = CloseHandle(handle);
     }

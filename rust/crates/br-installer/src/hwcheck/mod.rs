@@ -129,6 +129,7 @@ pub fn evaluate(hw: &HwInfo) -> HwVerdict {
 pub fn intel_cpu() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
+        // SAFETY: x86_64 CPUs always support CPUID leaf 0 to query the vendor string.
         let r = unsafe { std::arch::x86_64::__cpuid(0) };
         let mut v = [0u8; 12];
         v[0..4].copy_from_slice(&r.ebx.to_le_bytes());
@@ -166,11 +167,13 @@ pub fn probe() -> HwInfo {
 
 fn probe_cores() -> u32 {
     let mut len = 0u32;
+    // SAFETY: passing None buffer queries the required byte length into len.
     let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut len) };
     if len == 0 {
         return 0;
     }
     let mut buf = vec![0u8; len as usize];
+    // SAFETY: buf holds len writable bytes and len is a valid in/out length pointer.
     let ok = unsafe {
         GetLogicalProcessorInformationEx(
             RelationProcessorCore,
@@ -202,6 +205,7 @@ fn probe_cores() -> u32 {
 
 fn probe_ram_mb() -> u64 {
     let mut kb = 0u64;
+    // SAFETY: kb is a valid stack out-pointer for GetPhysicallyInstalledSystemMemory.
     if unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) }.is_ok() && kb > 0 {
         return kb / 1024;
     }
@@ -209,6 +213,7 @@ fn probe_ram_mb() -> u64 {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
+    // SAFETY: mem.dwLength matches sizeof(MEMORYSTATUSEX) and mem is a valid stack out-pointer.
     if unsafe { GlobalMemoryStatusEx(&mut mem) }.is_ok() {
         mem.ullTotalPhys / (1024 * 1024)
     } else {
@@ -218,13 +223,16 @@ fn probe_ram_mb() -> u64 {
 
 fn probe_gpus() -> Vec<GpuInfo> {
     let mut list = Vec::new();
+    // SAFETY: CreateDXGIFactory1 takes no pointers and returns an owned IDXGIFactory1 COM interface.
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
         return list;
     };
     for i in 0..64u32 {
+        // SAFETY: factory is a valid IDXGIFactory1 COM interface and i is an adapter index.
         let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else {
             break;
         };
+        // SAFETY: adapter is a valid IDXGIAdapter1 COM interface returned by EnumAdapters1.
         let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
             continue;
         };

@@ -92,6 +92,7 @@ impl Drop for TestEnv {
     fn drop(&mut self) {
         let _ = delete_key_tree(&self.reg_prefix);
         let parent: Vec<u16> = "Software\\BetterRecallTests\0".encode_utf16().collect();
+        // SAFETY: parent is a NUL-terminated UTF-16 subkey path alive across the call.
         unsafe {
             let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(parent.as_ptr()));
         }
@@ -360,6 +361,7 @@ fn n2_refused_upgrade_restarts_the_running_agent() {
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: name is a NUL-terminated UTF-16 event name alive across the call.
     let ev = unsafe { CreateEventW(None, true, false, PCWSTR(name.as_ptr())) }.expect("quit event");
 
     let agent_path = env.ctx.install_dir.join(InstallLayout::AGENT_EXE);
@@ -373,6 +375,7 @@ fn n2_refused_upgrade_restarts_the_running_agent() {
     );
     let err = install(&env.ctx, &v2, &InstallOpts::default()).expect_err("in use");
     drop(lock);
+    // SAFETY: ev is an owned event handle from CreateEventW above and is not used after closing.
     unsafe {
         let _ = windows::Win32::Foundation::CloseHandle(ev);
     }
@@ -2127,12 +2130,15 @@ fn b1_modify_does_not_hold_setup_mutex_during_download() {
 
                 let mutex_name = PipeNames::setup_mutex_for(self.home);
                 let wide_m: Vec<u16> = mutex_name.encode_utf16().chain(Some(0)).collect();
+                // SAFETY: wide_m is a NUL-terminated UTF-16 mutex name alive across the call.
                 let handle_m = unsafe { CreateMutexW(None, false, PCWSTR(wide_m.as_ptr())) };
+                // SAFETY: GetLastError reads thread-local Win32 error state set by CreateMutexW above.
                 let last_m = unsafe { GetLastError() };
                 if last_m != ERROR_ALREADY_EXISTS {
                     self.setup_mutex_free.store(true, AtomicOrdering::SeqCst);
                 }
                 if let Ok(h) = handle_m {
+                    // SAFETY: h is an owned mutex handle from CreateMutexW above and is not used again.
                     unsafe {
                         let _ = CloseHandle(h);
                     }
@@ -2140,12 +2146,15 @@ fn b1_modify_does_not_hold_setup_mutex_during_download() {
 
                 let lock_name = PipeNames::setup_lock_for(self.home);
                 let wide_l: Vec<u16> = lock_name.encode_utf16().chain(Some(0)).collect();
+                // SAFETY: wide_l is a NUL-terminated UTF-16 mutex name alive across the call.
                 let handle_l = unsafe { CreateMutexW(None, false, PCWSTR(wide_l.as_ptr())) };
+                // SAFETY: GetLastError reads thread-local Win32 error state set by CreateMutexW above.
                 let last_l = unsafe { GetLastError() };
                 if last_l == ERROR_ALREADY_EXISTS {
                     self.setup_lock_held.store(true, AtomicOrdering::SeqCst);
                 }
                 if let Ok(h) = handle_l {
+                    // SAFETY: h is an owned mutex handle from CreateMutexW above and is not used again.
                     unsafe {
                         let _ = CloseHandle(h);
                     }
@@ -2217,6 +2226,7 @@ fn c3_uninstall_in_use_leaves_registry_and_shortcut_and_attempts_restart() {
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: name is a NUL-terminated UTF-16 event name alive across the call.
     let ev = unsafe { windows::Win32::System::Threading::CreateEventW(None, true, false, PCWSTR(name.as_ptr())) }
         .expect("quit event");
 
@@ -2228,6 +2238,7 @@ fn c3_uninstall_in_use_leaves_registry_and_shortcut_and_attempts_restart() {
         .expect("lock sibling file");
 
     let res = uninstall_with_progress(&env.ctx, &UninstallOpts::default(), &br_installer::NoProgress);
+    // SAFETY: ev is an owned event handle from CreateEventW above and is not used after closing.
     unsafe {
         let _ = CloseHandle(ev);
     }
@@ -2593,6 +2604,7 @@ fn n4_already_running_logs_setup_already_running() {
 
     let lock_name = PipeNames::setup_lock_for(&env.ctx.home);
     let wide: Vec<u16> = lock_name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
     let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.expect("create lock mutex");
 
     let res = install(&env.ctx, &exe, &InstallOpts::default());
@@ -2602,6 +2614,7 @@ fn n4_already_running_logs_setup_already_running() {
     };
     assert!(matches!(err, InstallError::AlreadyRunning));
 
+    // SAFETY: handle is an owned mutex handle from CreateMutexW above and is not used again.
     unsafe {
         let _ = CloseHandle(handle);
     }
@@ -2712,13 +2725,16 @@ fn c1_install_downloads_models_after_start_with_mutex_released() {
             if step == Step::DownloadingModels {
                 let name = PipeNames::setup_mutex_for(self.home);
                 let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+                // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
                 let h = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) };
+                // SAFETY: GetLastError reads thread-local Win32 error state set by CreateMutexW above.
                 let last = unsafe { GetLastError() };
                 if last != ERROR_ALREADY_EXISTS {
                     self.mutex_free_during_download
                         .store(true, AtomicOrdering::SeqCst);
                 }
                 if let Ok(handle) = h {
+                    // SAFETY: handle is an owned mutex handle from CreateMutexW above and is not used again.
                     unsafe {
                         let _ = CloseHandle(handle);
                     }
@@ -3008,6 +3024,7 @@ fn f4_uninstall_cancel_stops_before_removal() {
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: ev_name is a NUL-terminated UTF-16 event name alive across the call.
     let ev =
         unsafe { CreateEventW(None, true, false, PCWSTR(ev_name.as_ptr())) }.expect("quit event");
     let guard = TestHookGuard::install(true);
@@ -3023,6 +3040,7 @@ fn f4_uninstall_cancel_stops_before_removal() {
         },
     )
     .expect_err("must cancel after close");
+    // SAFETY: ev is an owned event handle from CreateEventW above and is not used after closing.
     unsafe {
         let _ = CloseHandle(ev);
     }
@@ -3141,6 +3159,7 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: agent_mutex_name is a NUL-terminated UTF-16 mutex name alive across the call.
     let agent_mutex = unsafe { CreateMutexW(None, false, PCWSTR(agent_mutex_name.as_ptr())) }
         .expect("agent mutex");
 
@@ -3155,6 +3174,7 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
         &br_installer::NoProgress,
     )
     .expect("modify minimal noop");
+    // SAFETY: agent_mutex is an owned mutex handle from CreateMutexW above and is not used again.
     unsafe {
         let _ = CloseHandle(agent_mutex);
     }
@@ -3183,6 +3203,7 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: ev_name is a NUL-terminated UTF-16 event name alive across the call.
     let ev =
         unsafe { CreateEventW(None, true, false, PCWSTR(ev_name.as_ptr())) }.expect("quit event");
 
@@ -3199,6 +3220,7 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
         &br_installer::NoProgress,
     )
     .expect("modify minimal with removal and download");
+    // SAFETY: ev is an owned event handle from CreateEventW above and is not used after closing.
     unsafe {
         let _ = CloseHandle(ev);
     }
@@ -3523,6 +3545,7 @@ fn s7_11_modify_norun_download_only_does_not_close_agent() {
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: agent_mutex_name is a NUL-terminated UTF-16 mutex name alive across the call.
     let agent_mutex = unsafe { CreateMutexW(None, false, PCWSTR(agent_mutex_name.as_ptr())) }
         .expect("agent mutex");
 
@@ -3539,6 +3562,7 @@ fn s7_11_modify_norun_download_only_does_not_close_agent() {
         &br_installer::NoProgress,
     )
     .expect("modify norun");
+    // SAFETY: agent_mutex is an owned mutex handle from CreateMutexW above and is not used again.
     unsafe {
         let _ = CloseHandle(agent_mutex);
     }
@@ -3784,10 +3808,12 @@ fn already_running_does_not_overwrite_last_install_s7_14() {
 
     let lock_name = PipeNames::setup_lock_for(&env.ctx.home);
     let wide: Vec<u16> = lock_name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
     let handle =
         unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.expect("create lock mutex");
 
     let err = install(&env.ctx, &exe, &InstallOpts::default()).expect_err("must fail AlreadyRunning");
+    // SAFETY: handle is an owned mutex handle from CreateMutexW above and is not used again.
     unsafe {
         let _ = CloseHandle(handle);
     }
@@ -3947,6 +3973,7 @@ fn delete_reg_value(subkey: &str, name: &str) {
     let key: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
     let val: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let mut hkey = HKEY::default();
+    // SAFETY: key and val are NUL-terminated UTF-16 buffers alive across the calls, and hkey is closed before returning.
     unsafe {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
