@@ -194,7 +194,7 @@ impl LaunchArgs {
     }
 }
 
-pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:group]|player|mcp|about|help] \
+pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:category|group|key]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
     [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner] [--mock-onboarding 1-8|new] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
@@ -471,6 +471,11 @@ mod tests {
         assert_eq!(up.replay_link.as_deref(), Some("20261129T110628323Z@5000"));
         let sg_up = parse_slice(&["--page", "Settings:Storage"]).unwrap();
         assert_eq!(sg_up.settings_group.as_deref(), Some("storage"));
+
+        // 0.4.6 Y1.2: a setting key keeps its dot and is lower-cased (`resolve_route` matches any case).
+        let sk = parse_slice(&["--page", "settings:privacy.nsfwFilter"]).unwrap();
+        assert_eq!(sk.page, Page::Settings);
+        assert_eq!(sk.settings_group.as_deref(), Some("privacy.nsfwfilter"));
 
         let su = parse_slice(&["--page", "settings:update"]).unwrap();
         assert_eq!(su.page, Page::About);

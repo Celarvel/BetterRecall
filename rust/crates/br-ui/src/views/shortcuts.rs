@@ -23,7 +23,7 @@ use crate::fluent::controls::{
 use crate::fluent::icons::{DELETE, WARNING, glyph_icon};
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, caption, title};
+use crate::fluent::typography::{body, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, Settings, friendly_error_text};
 use crate::platform::hotkey_probe;
@@ -420,12 +420,6 @@ impl Render for ShortcutsView {
                     .child(
                         page_column()
                             .gap(px(12.0))
-                            .child(
-                                title(tr("Shortcuts"))
-                                    .text_color(t.text_primary)
-                                    .min_h(px(38.0))
-                                    .mb(px(12.0)),
-                            )
                             .child(
                                 body(
                                     tr("Global shortcuts work in any app while BetterRecall runs. A shortcut needs Ctrl, Alt or Win."),

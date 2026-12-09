@@ -98,7 +98,7 @@ pub fn reindex_progress_line(rx: &ReindexStatus) -> String {
     }
 }
 
-/// Shared card rendered on Home (when active) and in Settings > Search and index (always).
+/// Shared card rendered on Home (when active) and in Settings > Capture & Search > Search and index (always).
 #[allow(clippy::too_many_arguments)]
 pub fn render_reindex_card(
     id_prefix: &'static str,

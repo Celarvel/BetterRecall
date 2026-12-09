@@ -587,7 +587,7 @@ impl Render for UnlockPanelView {
                                 .when(show_less_secure && pw_status.hello_available, |p| {
                                     p.child(
                                         caption(
-                                            tr("Unlocking with a password is less secure than Windows Hello: anyone who learns it can open your history on this PC. You can switch back in Settings > Security."),
+                                            tr("Unlocking with a password is less secure than Windows Hello: anyone who learns it can open your history on this PC. You can switch back in Settings > Privacy & Security > Security."),
                                         )
                                         .text_color(t.text_secondary),
                                     )

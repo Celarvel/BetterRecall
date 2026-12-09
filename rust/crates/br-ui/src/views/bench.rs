@@ -22,7 +22,7 @@ use crate::fluent::controls::{
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::fluent::typography::{body, body_strong, caption};
 use crate::mock::{
     AgentApi, BenchReport, Recommendation, Settings, format_date_time_g, format_int_commas,
     friendly_error_text, friendly_server_error,
@@ -1090,16 +1090,9 @@ impl Render for BenchView {
                 page_column()
                     .gap(px(12.0))
                     .child(
-                        title(tr("Benchmark"))
-                            .text_color(t.text_primary)
-                            .min_h(px(38.0))
-                            .mb(px(12.0)),
-                    )
-                    .child(
                         body(tr("Measures this PC's graphics adapters, AI devices and capture, then proposes settings. Nothing changes until you apply."))
                             .w_full()
                             .min_w_0()
-                            .mt(px(-8.0))
                             .text_color(t.text_secondary),
                     )
                     .child(

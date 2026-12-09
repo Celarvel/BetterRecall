@@ -855,7 +855,7 @@ impl ModelsList {
 
 /// Banner text for `ModelsList::search_models_missing` (Timeline and Search).
 pub const SEARCH_MODELS_MISSING_TITLE: &str = "Search models are not installed";
-pub const SEARCH_MODELS_MISSING_TEXT: &str = "Captures are not indexed, so the timeline and search stay empty. Download the models in Settings > Models.";
+pub const SEARCH_MODELS_MISSING_TEXT: &str = "Captures are not indexed, so the timeline and search stay empty. Download the models in Settings > Inference & Performance > Models.";
 
 #[derive(Debug, Clone)]
 pub struct UpdateStatus {

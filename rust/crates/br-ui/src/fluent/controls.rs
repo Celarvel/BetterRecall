@@ -113,6 +113,131 @@ pub fn fluent_card(t: &FluentTheme) -> Div {
         .p(px(16.0))
 }
 
+// ---------------- SettingsCard ----------------
+
+/// 0.4.6 Y1.4: Windows Community Toolkit `SettingsCard`, clickable variant, as Windows 11
+/// Settings shows a sub-category: icon, header, description (or a note when the feature is
+/// off on this PC), and a chevron at the right. The whole card is one tab stop.
+#[derive(IntoElement)]
+pub struct FluentSettingsCard {
+    id: ElementId,
+    glyph: &'static str,
+    header: SharedString,
+    description: Option<SharedString>,
+    action_glyph: Option<&'static str>,
+    disabled_note: Option<SharedString>,
+    on_click: Option<ClickHandler>,
+}
+
+impl FluentSettingsCard {
+    pub fn new(id: impl Into<ElementId>, glyph: &'static str, header: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            glyph,
+            header: header.into(),
+            description: None,
+            action_glyph: Some(CHEVRON_RIGHT),
+            disabled_note: None,
+            on_click: None,
+        }
+    }
+
+    pub fn description(mut self, text: impl Into<SharedString>) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+
+    /// The glyph at the right edge (`CHEVRON_RIGHT` by default; `OPEN_IN_NEW` for a page
+    /// outside Settings).
+    pub fn action_glyph(mut self, glyph: &'static str) -> Self {
+        self.action_glyph = Some(glyph);
+        self
+    }
+
+    /// Shown instead of the description, like Windows' "Off" or "Unavailable" line.
+    pub fn disabled_note(mut self, note: Option<SharedString>) -> Self {
+        self.disabled_note = note;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+/// `SettingsCard` metrics (Toolkit defaults).
+pub const SETTINGS_CARD_MIN_H: f32 = 68.0;
+
+impl RenderOnce for FluentSettingsCard {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus = keyed_focus_handle(window, cx, &self.id, "fluent-settings-card-focus");
+        let shadows = focus_visual_shadows(&t);
+        let hover_bg = t.control_fill_secondary;
+        let active_bg = t.control_fill_tertiary;
+        let line = self.disabled_note.clone().or(self.description.clone());
+        let on_click_mouse = self.on_click.clone();
+        let on_click_key = self.on_click;
+        div()
+            .id(self.id)
+            .role(Role::Button)
+            .aria_label(self.header.clone())
+            .when_some(line.clone(), |d, l| d.aria_description(l))
+            .w_full()
+            .min_w_0()
+            .min_h(px(SETTINGS_CARD_MIN_H))
+            .flex()
+            .items_center()
+            .gap(px(16.0))
+            .px(px(16.0))
+            .py(px(12.0))
+            .bg(t.card_bg_default)
+            .border_1()
+            .border_color(t.card_stroke_default)
+            .rounded(px(8.0))
+            .cursor_pointer()
+            .track_focus(&focus)
+            .focus_visible(move |s| s.shadow(shadows.clone()))
+            .transitions(motion::brushes)
+            .hover(move |s| s.bg(hover_bg))
+            .active(move |s| s.bg(active_bg))
+            .when_some(on_click_mouse, |d, cb| {
+                d.on_click(move |ev, window, cx| {
+                    if !ev.is_keyboard() {
+                        cb(ev, window, cx);
+                    }
+                })
+            })
+            .when_some(on_click_key, |d, cb| {
+                d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                    if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                        cb(&ClickEvent::default(), window, cx);
+                        cx.stop_propagation();
+                    }
+                })
+            })
+            .child(
+                glyph_icon(self.glyph, 20.0)
+                    .flex_none()
+                    .text_color(t.text_primary),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.0))
+                    .child(body(self.header).text_color(t.text_primary))
+                    .when_some(line, |d, l| d.child(caption(l).text_color(t.text_secondary))),
+            )
+            .when_some(self.action_glyph, |d, g| {
+                d.child(glyph_icon(g, 13.0).flex_none().text_color(t.text_secondary))
+            })
+    }
+}
+
 // ---------------- Keycap ----------------
 
 /// WinUI 3 `KeyChipStyle` from `App.xaml`:

@@ -114,7 +114,7 @@ pub struct MainShell {
     reindex_dismissed: bool,
     /// Retry on a text recognition banner is running (0.4.3).
     ocr_retry_busy: bool,
-    /// The last Retry found the OCR or NER model missing: the banners offer Settings > Models.
+    /// The last Retry found the OCR or NER model missing: the banners offer Settings > Inference & Performance > Models.
     ocr_models_missing: bool,
     last_warning_codes: Vec<String>,
     action_bar: Option<(InfoBarSeverity, String)>,
@@ -450,7 +450,7 @@ impl MainShell {
 
         let initial_pane_open = !in_settings(initial_page);
         if let Some(g) = crate::views::settings_schema::group_of_page(initial_page) {
-            settings_view.update(cx, |v, cx| v.show_page_group(g, cx));
+            settings_view.update(cx, |v, cx| v.show_page_group(g, true, cx));
         }
 
         let mock_onboarding_page = args
@@ -974,16 +974,19 @@ impl MainShell {
         } else {
             page
         };
-        // A Settings link to a page group (`--page settings` with group bench, or renamed `update` -> `about`) opens that page.
-        let (page, param) = match param
-            .as_deref()
-            .map(|g| crate::views::settings_schema::renamed_group(g).unwrap_or(g))
-            .and_then(crate::views::settings_schema::page_of_group)
-        {
-            Some(p) if page == Page::Settings => (p, None),
-            _ => (page, param),
+        // 0.4.6 Y1.2: a Settings param is a category, a sub-category (old ids too) or a setting
+        // key; none reopens the last route of this session. A route shown by a shell page
+        // (Benchmark, Shortcuts, ...) opens that page; MCP tools opens the MCP page.
+        let settings_route = (page == Page::Settings).then(|| match param.as_deref() {
+            Some(p) => crate::views::settings_schema::resolve_route(Some(p)),
+            None => self.settings_view.read(cx).route(),
+        });
+        let (page, param) = match settings_route.and_then(crate::views::settings_schema::page_of_route) {
+            Some(p) => (p, None),
+            None => (page, param),
         };
         let prev = self.active_page;
+        let settings_from_outside = !in_settings(prev);
         if prev == Page::Player && page != Page::Player {
             self.player_view.update(cx, |p, cx| {
                 p.exit_full_window(window, cx);
@@ -1004,7 +1007,7 @@ impl MainShell {
         self.active_page = page;
         if let Some(g) = crate::views::settings_schema::group_of_page(page) {
             self.settings_view
-                .update(cx, |v, cx| v.show_page_group(g, cx));
+                .update(cx, |v, cx| v.show_page_group(g, settings_from_outside, cx));
         }
         self.explicit_unlock_overlay = false;
         self.danger_wipe_mode =
@@ -1074,12 +1077,11 @@ impl MainShell {
                 window.focus(&h, cx);
             }
             Page::Settings => {
-                let grp = param.clone();
+                let route = settings_route
+                    .unwrap_or_else(|| crate::views::settings_schema::resolve_route(param.as_deref()));
                 self.settings_view.update(cx, |v, cx| {
                     v.reload_from_agent(window, cx);
-                    if grp.is_some() {
-                        v.show_group(grp.as_deref(), window, cx);
-                    }
+                    v.arrive(route, settings_from_outside, window, cx);
                 });
                 let h = self.settings_view.read(cx).focus_handle();
                 window.focus(&h, cx);
@@ -2140,13 +2142,13 @@ pub fn ocr_retry_message(r: &br_contracts::OcrRetry) -> (InfoBarSeverity, String
     if !r.retried || missing("ocr") {
         return (
             InfoBarSeverity::Warning,
-            tr("Text recognition cannot run: its model (OCR) is not installed. Download it in Settings > Models.").to_string(),
+            tr("Text recognition cannot run: its model (OCR) is not installed. Download it in Settings > Inference & Performance > Models.").to_string(),
         );
     }
     if missing("ner") {
         return (
             InfoBarSeverity::Warning,
-            tr("Text recognition is tried again, but the personal data detector (BetterRecall NER 1.0) is not installed. Download it in Settings > Models.").to_string(),
+            tr("Text recognition is tried again, but the personal data detector (BetterRecall NER 1.0) is not installed. Download it in Settings > Inference & Performance > Models.").to_string(),
         );
     }
     (
@@ -2237,7 +2239,7 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             ),
             "ner-unavailable" => (
                 tr("Names and addresses are not redacted").to_string(),
-                tr("Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy.").to_string(),
+                tr("Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy & Security > Redaction.").to_string(),
                 true,
                 false,
             ),
@@ -2322,7 +2324,7 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             ),
             "key-protection-dpapi" => (
                 tr("No TPM: no security guarantee").to_string(),
-                tr("The TPM could not be used, so Windows (DPAPI) protects the key: anyone signed in to your Windows account could open the history. A passphrase (Settings > Security) closes that gap. The key cannot be opened on another PC or after Windows is reinstalled; a passphrase or a recovery code can.").to_string(),
+                tr("The TPM could not be used, so Windows (DPAPI) protects the key: anyone signed in to your Windows account could open the history. A passphrase (Settings > Privacy & Security > Security) closes that gap. The key cannot be opened on another PC or after Windows is reinstalled; a passphrase or a recovery code can.").to_string(),
                 false,
                 false,
             ),
@@ -2456,6 +2458,18 @@ mod warning_banner_tests {
     }
 
     #[test]
+    fn mcp_tools_card_leaves_settings() {
+        use crate::views::settings_schema::{SettingsRoute, page_of_route, resolve_route};
+        assert_eq!(Some(Page::Mcp), page_of_route(resolve_route(Some("mcptools"))));
+        assert_eq!(Some(Page::Mcp), page_of_route(resolve_route(Some("mcp.tools"))));
+        assert!(!in_settings(Page::Mcp));
+        assert_eq!(Some(Page::Bench), page_of_route(SettingsRoute::Sub("bench")));
+        assert_eq!(None, page_of_route(SettingsRoute::Category("captureSearch")));
+        assert_eq!(None, page_of_route(SettingsRoute::Sub("models")));
+        assert_eq!(None, page_of_route(resolve_route(Some("privacy.redactCards"))));
+    }
+
+    #[test]
     fn text_recognition_codes_get_retry_and_retry_results_read_right() {
         for c in ["replay-text-unchecked", "ocr-failing", "ocr-failing-dropping", "ner-unavailable"] {
             assert!(is_text_recognition_warning(c), "{c}");
@@ -2468,7 +2482,7 @@ mod warning_banner_tests {
         let no_ocr = br_contracts::OcrRetry { retried: false, models_missing: vec!["ocr".into()] };
         let (sev, msg) = ocr_retry_message(&no_ocr);
         assert_eq!(InfoBarSeverity::Warning, sev);
-        assert!(msg.contains("Settings > Models") && msg.contains("OCR"));
+        assert!(msg.contains("Settings > Inference & Performance > Models") && msg.contains("OCR"));
         let no_ner = br_contracts::OcrRetry { retried: true, models_missing: vec!["ner".into()] };
         assert!(ocr_retry_message(&no_ner).1.contains("NER"));
     }

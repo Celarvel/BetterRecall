@@ -56,7 +56,7 @@ const FEATURES: [(&str, &str, &str, &str); 8] = [
     ("audio.mic", MICROPHONE, "Transcribe microphone", "audio"),
     ("privacy.nsfwFilter", SHIELD, "Filter explicit images", "nsfw"),
     ("ipc.enabled", CODE_PROMPT, "Allow scripts (IPC)", "ipc"),
-    // U2: the MCP row's chevron opens the MCP page (tools, approvals), not Settings > IPC.
+    // U2: the MCP row's chevron opens the MCP page (tools, approvals), not Settings > Privacy & Security > IPC and MCP.
     ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", MCP_TARGET),
 ];
 
@@ -685,7 +685,7 @@ pub fn home_banners(
                 "home-needed-bar",
                 InfoBarSeverity::Informational,
                 tr(NEEDED_MODELS_TITLE),
-                trf("{0}. Download them in Settings > Models.", &[&text]),
+                trf("{0}. Download them in Settings > Inference & Performance > Models.", &[&text]),
             )
             .closable(false)
             .available_width(bar_w)
