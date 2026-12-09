@@ -47,6 +47,7 @@ pub struct HwInfo {
     pub ram_mb: u64,
     pub gpus: Vec<GpuInfo>,
     pub npu: Option<String>,
+    pub amd_npu: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,10 +79,11 @@ impl HwVerdict {
             None => "none".to_string(),
         };
         format!(
-            "hwcheck: cores={} ramMb={} npu={} dGPU={gpu} weak={} issues={:?}",
+            "hwcheck: cores={} ramMb={} npu={} amdNpu={} dGPU={gpu} weak={} issues={:?}",
             hw.cores,
             hw.ram_mb,
             hw.npu.as_deref().unwrap_or("none"),
+            hw.amd_npu.as_deref().unwrap_or("none"),
             self.is_weak(),
             self.issues
         )
@@ -152,11 +154,13 @@ pub fn hardware_profile(hw: &HwInfo, intel_cpu: bool) -> br_fetch::HardwareProfi
 }
 
 pub fn probe() -> HwInfo {
+    let npus = npu::probe_npus();
     HwInfo {
         cores: probe_cores(),
         ram_mb: probe_ram_mb(),
         gpus: probe_gpus(),
-        npu: npu::probe_npu(),
+        npu: npus.intel,
+        amd_npu: npus.amd,
     }
 }
 
@@ -267,6 +271,7 @@ mod tests {
             ram_mb: ram_gb * 1024,
             gpus,
             npu: None,
+            amd_npu: None,
         }
     }
 
@@ -374,6 +379,15 @@ mod tests {
     fn unknown_cores_and_ram_are_not_issues() {
         let v = evaluate(&hw(0, 0, vec![gpu("NVIDIA GeForce RTX 3060", 12)]));
         assert!(!v.is_weak());
+    }
+
+    #[test]
+    fn amd_npu_is_not_the_accelerator_and_not_intel() {
+        let mut h = hw(8, 16, vec![]);
+        h.amd_npu = Some("NPU Compute Accelerator Device (Experimental)".into());
+        assert_eq!(evaluate(&h).issues, vec![HwIssue::NoAccelerator]);
+        assert!(!hardware_profile(&h, false).intel_npu);
+        assert!(evaluate(&h).log_line(&h).contains("amdNpu=NPU Compute Accelerator Device (Experimental)"));
     }
 
     #[test]
