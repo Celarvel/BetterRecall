@@ -1425,6 +1425,191 @@ fn starting_ocr_worker_gets_a_grace_period_before_the_text_warning() {
     assert!(CaptureService::text_warning_due(30_000, false, true), "a screen never read still warns");
 }
 
+// ---------------- 0.4.6 P9: replay_text_step hysteresis and reason transitions ----------------
+
+#[test]
+fn replay_text_behind_waits_60s() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let mut i = ReplayTextInput {
+        unchecked_ms: 59_999,
+        applies: true,
+        starting: false,
+        reads_working: true,
+        ocr_failing: false,
+    };
+    let l1 = CaptureService::replay_text_step(ReplayTextLatch::default(), i, 100_000);
+    assert_eq!(None, l1.shown);
+    i.unchecked_ms = CaptureService::WARN_AFTER_BEHIND_MS;
+    let l2 = CaptureService::replay_text_step(l1, i, 100_001);
+    assert_eq!(Some(ReplayTextReason::Behind), l2.shown);
+}
+
+#[test]
+fn replay_text_failing_after_5s() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let mut i = ReplayTextInput {
+        unchecked_ms: 4_999,
+        applies: true,
+        starting: false,
+        reads_working: false,
+        ocr_failing: false,
+    };
+    let l1 = CaptureService::replay_text_step(ReplayTextLatch::default(), i, 10_000);
+    assert_eq!(None, l1.shown);
+    i.unchecked_ms = CaptureService::WARN_AFTER_MS;
+    let l2 = CaptureService::replay_text_step(l1, i, 10_001);
+    assert_eq!(Some(ReplayTextReason::Failing), l2.shown);
+}
+
+#[test]
+fn replay_text_starting_after_90s() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let mut i = ReplayTextInput {
+        unchecked_ms: 89_999,
+        applies: true,
+        starting: true,
+        reads_working: false,
+        ocr_failing: false,
+    };
+    let l1 = CaptureService::replay_text_step(ReplayTextLatch::default(), i, 10_000);
+    assert_eq!(None, l1.shown);
+    i.unchecked_ms = CaptureService::WARN_AFTER_STARTING_MS;
+    let l2 = CaptureService::replay_text_step(l1, i, 10_001);
+    assert_eq!(Some(ReplayTextReason::Starting), l2.shown);
+}
+
+#[test]
+fn replay_text_behind_escalates_to_failing_when_reads_stop() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let behind = CaptureService::replay_text_step(
+        ReplayTextLatch::default(),
+        ReplayTextInput {
+            unchecked_ms: CaptureService::WARN_AFTER_BEHIND_MS,
+            applies: true,
+            starting: false,
+            reads_working: true,
+            ocr_failing: false,
+        },
+        10_000,
+    );
+    assert_eq!(Some(ReplayTextReason::Behind), behind.shown);
+
+    let escalated = CaptureService::replay_text_step(
+        behind,
+        ReplayTextInput {
+            unchecked_ms: CaptureService::WARN_AFTER_MS,
+            applies: true,
+            starting: false,
+            reads_working: false,
+            ocr_failing: true,
+        },
+        20_000,
+    );
+    assert_eq!(Some(ReplayTextReason::Failing), escalated.shown);
+}
+
+#[test]
+fn replay_text_failing_turns_behind_when_reads_resume_while_unchecked() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let failing = ReplayTextLatch {
+        shown: Some(ReplayTextReason::Failing),
+        ok_since_ms: None,
+    };
+    let next = CaptureService::replay_text_step(
+        failing,
+        ReplayTextInput {
+            unchecked_ms: 10_000,
+            applies: true,
+            starting: false,
+            reads_working: true,
+            ocr_failing: false,
+        },
+        20_000,
+    );
+    assert_eq!(Some(ReplayTextReason::Behind), next.shown);
+}
+
+#[test]
+fn replay_text_behind_clears_after_10s_ok() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let behind = ReplayTextLatch {
+        shown: Some(ReplayTextReason::Behind),
+        ok_since_ms: None,
+    };
+    let ok = ReplayTextInput {
+        unchecked_ms: 0,
+        applies: true,
+        starting: false,
+        reads_working: true,
+        ocr_failing: false,
+    };
+    let t0 = 50_000;
+    let l1 = CaptureService::replay_text_step(behind, ok, t0);
+    assert_eq!(Some(ReplayTextReason::Behind), l1.shown);
+    let l2 = CaptureService::replay_text_step(l1, ok, t0 + CaptureService::CLEAR_AFTER_OK_MS - 1);
+    assert_eq!(Some(ReplayTextReason::Behind), l2.shown);
+    let l3 = CaptureService::replay_text_step(l2, ok, t0 + CaptureService::CLEAR_AFTER_OK_MS);
+    assert_eq!(None, l3.shown);
+}
+
+#[test]
+fn replay_text_failing_clears_at_first_ok() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let failing = ReplayTextLatch {
+        shown: Some(ReplayTextReason::Failing),
+        ok_since_ms: None,
+    };
+    let ok = ReplayTextInput {
+        unchecked_ms: 0,
+        applies: true,
+        starting: false,
+        reads_working: true,
+        ocr_failing: false,
+    };
+    let cleared = CaptureService::replay_text_step(failing, ok, 50_000);
+    assert_eq!(None, cleared.shown);
+}
+
+#[test]
+fn replay_text_not_applicable_is_none() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+
+    let l = CaptureService::replay_text_step(
+        ReplayTextLatch::default(),
+        ReplayTextInput {
+            unchecked_ms: 120_000,
+            applies: false,
+            starting: false,
+            reads_working: false,
+            ocr_failing: true,
+        },
+        10_000,
+    );
+    assert_eq!(None, l.shown);
+}
+
 // 0.4.6 C1: capture failures log one error per down episode, then debug at most once a minute.
 #[test]
 fn down_log_errors_once_per_episode_then_debug_per_minute() {
@@ -1505,7 +1690,7 @@ fn stall_code_hybrid_only_when_display_adapter_differs() {
     assert!(!CaptureService::hybrid(0, 0x22, 1), "unknown display adapter alone is not hybrid");
     assert!(CaptureService::hybrid(0, 0x22, 2), "two hardware adapters");
     assert_eq!(
-        CaptureService::stall_code(&unsupported, CaptureService::hybrid(0x11, 0x22, 1), false),
+        CaptureService::stall_code(&unsupported, CaptureService::hybrid(0x11, 0x22, 1), true),
         "capture-stalled-hybrid"
     );
     assert_eq!(
@@ -1564,5 +1749,819 @@ fn display_adapter_luid_matches_dxgi_output_adapter() {
             shown.map_or_else(|| "unknown".to_string(), name)
         );
         assert!(shown.is_some(), "output {} not in the display config", o.index);
+    }
+}
+
+// ---------------- 0.4.6 C5: bounded capture stop ----------------
+
+#[test]
+fn stop_returns_within_limit_when_capture_loop_never_returns() {
+    let devices = Arc::new(GpuDeviceCache::new());
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_bg = done.clone();
+    let info = OutputInfo {
+        index: 0,
+        device_name: r"\\.\DISPLAY1".to_string(),
+        adapter_luid: 1,
+        vendor_id: 0x8086,
+        adapter_name: "gpu".to_string(),
+        left: 0,
+        top: 0,
+        width: 1920,
+        height: 1080,
+        monitor: 0,
+        refresh_hz: 60,
+    };
+    let cap = OutputCapture::new_with_loop_for_test(
+        info,
+        devices,
+        Arc::new(|_| {}),
+        Box::new(move |_stop| {
+            while !done_bg.load(Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }),
+    );
+    cap.start();
+    let t0 = std::time::Instant::now();
+    let clean = cap.stop_within(std::time::Duration::from_millis(300));
+    let elapsed = t0.elapsed();
+    done.store(true, Ordering::Release);
+    assert!(!clean);
+    assert!(elapsed < std::time::Duration::from_secs(1), "took {elapsed:?}");
+}
+
+#[test]
+fn capture_service_stops_stuck_outputs_in_parallel() {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let devices = Arc::new(GpuDeviceCache::new());
+    let mut outs = Vec::new();
+    for idx in 0..2 {
+        let rel_bg = release.clone();
+        let o = Arc::new(OutputCapture::new_with_loop_for_test(
+            OutputInfo {
+                index: idx,
+                device_name: format!(r"\\.\DISPLAY{}", idx + 1),
+                adapter_luid: 1,
+                vendor_id: 0x8086,
+                adapter_name: "gpu".to_string(),
+                left: idx * 1920,
+                top: 0,
+                width: 1920,
+                height: 1080,
+                monitor: 0,
+                refresh_hz: 60,
+            },
+            devices.clone(),
+            Arc::new(|_| {}),
+            Box::new(move |_stop| {
+                while !rel_bg.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }),
+        ));
+        o.start();
+        outs.push(o);
+    }
+    let guard = GuardrailService::new(
+        Settings::default,
+        || false,
+        Vec::new,
+        std::path::Path::new(r"C:\nowhere\"),
+    );
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    cs.set_outputs_for_test(outs, false);
+
+    let t0 = std::time::Instant::now();
+    cs.stop();
+    let elapsed = t0.elapsed();
+    release.store(true, Ordering::Release);
+    assert!(
+        elapsed < std::time::Duration::from_millis(OutputCapture::STOP_WAIT_MS + 1000),
+        "sequential stop would exceed 6s; took {elapsed:?}"
+    );
+}
+
+// ---------------- 0.4.6 C4: RDP rescan, geometry drift, zero outputs ----------------
+
+#[test]
+fn rescan_due_after_three_gone_tries() {
+    use br_agent::capture::DownReason;
+    assert!(!OutputCapture::rescan_due(DownReason::OutputGone, 2));
+    assert!(OutputCapture::rescan_due(DownReason::OutputGone, 3));
+    assert!(!OutputCapture::rescan_due(DownReason::AdapterGone, 2));
+    assert!(OutputCapture::rescan_due(DownReason::AdapterGone, 3));
+}
+
+#[test]
+fn rescan_not_due_for_unsupported_or_hr() {
+    use br_agent::capture::DownReason;
+    assert!(!OutputCapture::rescan_due(DownReason::Unsupported, 10));
+    assert!(!OutputCapture::rescan_due(DownReason::Hr, 10));
+    assert!(!OutputCapture::rescan_due(DownReason::AccessDenied, 10));
+}
+
+#[test]
+fn geometry_drift_detects_new_desktop_size() {
+    assert!(OutputCapture::geometry_drift((1920, 1080), (1280, 1024)));
+    assert!(OutputCapture::geometry_drift((1920, 1080), (1920, 1200)));
+}
+
+#[test]
+fn geometry_drift_ignores_rotation_equal_sizes() {
+    assert!(!OutputCapture::geometry_drift((1080, 1920), (1080, 1920)));
+    assert!(!OutputCapture::geometry_drift((1920, 1080), (1920, 1080)));
+}
+
+#[test]
+fn nothing_to_capture_after_stall_ms_with_zero_outputs() {
+    use br_agent::capture::CaptureService;
+    assert!(!CaptureService::nothing_to_capture(0, false, 10_000, 30_000));
+    assert!(!CaptureService::nothing_to_capture(1, true, 10_000, 30_000));
+    assert!(!CaptureService::nothing_to_capture(
+        0,
+        true,
+        10_000,
+        10_000 + OutputCapture::DOWN_STALL_MS - 1
+    ));
+    assert!(CaptureService::nothing_to_capture(
+        0,
+        true,
+        10_000,
+        10_000 + OutputCapture::DOWN_STALL_MS
+    ));
+}
+
+#[test]
+fn rescan_backoff_limits_rebuilds_and_resets_when_outputs_are_up() {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+
+    let devices = Arc::new(GpuDeviceCache::new());
+    let out = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        devices,
+        Arc::new(|_| {}),
+    ));
+    let guard = GuardrailService::new(
+        Settings::default,
+        || false,
+        Vec::new,
+        std::path::Path::new(r"C:\nowhere\"),
+    );
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    let rebuilds = Arc::new(AtomicUsize::new(0));
+    let rebuilds_cb = rebuilds.clone();
+    cs.set_rebuild_hook_for_test(Some(Arc::new(move || {
+        rebuilds_cb.fetch_add(1, Ordering::AcqRel);
+    })));
+    cs.set_outputs_for_test(vec![out.clone()], false);
+
+    out.set_needs_rescan_for_test(true);
+    cs.tick_rescan_at(10_000);
+    assert!(common::until(
+        || rebuilds.load(Ordering::Acquire) == 1,
+        std::time::Duration::from_secs(5)
+    ));
+
+    // Inside the 5 s backoff window, another rescan flag does not rebuild yet.
+    out.set_needs_rescan_for_test(true);
+    cs.tick_rescan_at(14_999);
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    assert_eq!(1, rebuilds.load(Ordering::Acquire));
+
+    // At 5 s elapsed, the pending rescan fires.
+    cs.tick_rescan_at(15_000);
+    assert!(common::until(
+        || rebuilds.load(Ordering::Acquire) == 2,
+        std::time::Duration::from_secs(5)
+    ));
+
+    // Backoff resets once outputs are up (down_reason == None && !stalled); next rescan runs immediately.
+    cs.tick_rescan_at(15_100);
+    out.set_needs_rescan_for_test(true);
+    cs.tick_rescan_at(15_200);
+    assert!(common::until(
+        || rebuilds.load(Ordering::Acquire) == 3,
+        std::time::Duration::from_secs(5)
+    ));
+    cs.stop();
+}
+
+// 0.4.6 C2 (H1) hardware harness: lists adapters/outputs and tries DuplicateOutput on each pair.
+#[test]
+#[ignore = "hardware harness: tests DuplicateOutput on all (adapter, output) pairs"]
+fn h1_duplicate_all_adapter_output_pairs() {
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput1, IDXGIOutput5,
+    };
+    use windows::core::Interface;
+
+    let devices = GpuDeviceCache::new();
+    let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.expect("CreateDXGIFactory1");
+    for out in GpuDevices::outputs() {
+        println!(
+            "output {} {} (listed 0x{:016X} '{}')",
+            out.index, out.device_name, out.adapter_luid, out.adapter_name
+        );
+        let cands = GpuDevices::adapter_candidates(&out);
+        for (cand, dx_out) in cands {
+            if cand.software {
+                continue;
+            }
+            let dev = devices.get(cand.luid);
+            let res_str = match (dev, dx_out) {
+                (Ok(d), Some(o)) => {
+                    let r = if let Ok(o5) = o.cast::<IDXGIOutput5>() {
+                        unsafe {
+                            o5.DuplicateOutput1(&d.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])
+                        }
+                    } else {
+                        o.cast::<IDXGIOutput1>()
+                            .and_then(|o1| unsafe { o1.DuplicateOutput(&d.device) })
+                    };
+                    match r {
+                        Ok(_) => "Ok".to_string(),
+                        Err(e) => format!("Err(0x{:08X})", e.code().0 as u32),
+                    }
+                }
+                (Err(e), _) => format!("DeviceErr({e})"),
+                (_, None) => {
+                    // Also test finding adapter's output handle directly via find_adapter
+                    let _ = factory.clone();
+                    "NoOutputOnAdapter".to_string()
+                }
+            };
+            println!(
+                "  candidate 0x{:016X} '{}' lists={} drives={} -> {}",
+                cand.luid, cand.name, cand.lists_output, cand.drives_output, res_str
+            );
+        }
+    }
+}
+
+// ---------------- 0.4.6 C6: per-reason guard skip counters in diagnostics ----------------
+
+fn make_c6_test_capture_service() -> (
+    std::sync::Arc<br_agent::capture::CaptureService>,
+    std::sync::Arc<OutputCapture>,
+) {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+
+    let devices = Arc::new(GpuDeviceCache::new());
+    let out = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        devices,
+        Arc::new(|_| {}),
+    ));
+    let guard = GuardrailService::new(
+        Settings::default,
+        || false,
+        Vec::new,
+        std::path::Path::new(r"C:\nowhere\"),
+    );
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    cs.set_outputs_for_test(vec![out.clone()], false);
+    (cs, out)
+}
+
+#[test]
+fn request_keyframes_counts_guard_skips_by_reason() {
+    use br_agent::guardrails::{GuardDecision, GuardReason, GuardSnapshot, MonitorTop};
+    use std::collections::HashMap;
+
+    let (cs, _) = make_c6_test_capture_service();
+
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::deny(GuardReason::DenyProcess),
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::deny(GuardReason::DenyProcess),
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+    // Allowed globally, missing per_monitor entry -> no-monitor-entry.
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::ALLOWED,
+            is_closed_sentinel: false,
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+    // Allowed globally, denied window visible on monitor 0 -> denied-visible.
+    let mut per_monitor = HashMap::new();
+    per_monitor.insert(
+        0,
+        MonitorTop {
+            monitor: 0,
+            window: None,
+            denied_visible: true,
+        },
+    );
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::ALLOWED,
+            per_monitor,
+            is_closed_sentinel: false,
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+
+    assert_eq!(2, cs.guard_skip_count(GuardReason::DenyProcess));
+    assert_eq!(0, cs.guard_skip_count(GuardReason::SessionLocked));
+    assert_eq!(1, cs.skip_no_monitor_entry());
+    assert_eq!(1, cs.skip_denied_visible());
+    assert_eq!(4, cs.skipped_by_guard());
+    cs.stop();
+}
+
+#[test]
+fn skipped_by_guard_equals_sum_of_reasons() {
+    use br_agent::guardrails::{GuardDecision, GuardReason, GuardSnapshot, MonitorTop};
+    use std::collections::HashMap;
+
+    let (cs, _) = make_c6_test_capture_service();
+    for reason in [
+        GuardReason::SessionLocked,
+        GuardReason::KeyLocked,
+        GuardReason::DenyTitle,
+        GuardReason::ForegroundChanged,
+    ] {
+        cs.request_keyframes_with_snap(
+            GuardSnapshot {
+                decision: GuardDecision::deny(reason),
+                ..GuardSnapshot::closed()
+            },
+            false,
+            true,
+            false,
+            false,
+        );
+    }
+    let mut per_monitor = HashMap::new();
+    per_monitor.insert(
+        0,
+        MonitorTop {
+            monitor: 0,
+            window: None,
+            denied_visible: true,
+        },
+    );
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::ALLOWED,
+            per_monitor,
+            is_closed_sentinel: false,
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+
+    let reason_sum: u64 = GuardReason::ALL
+        .iter()
+        .map(|r| cs.guard_skip_count(*r))
+        .sum::<u64>()
+        + cs.skip_no_monitor_entry()
+        + cs.skip_denied_visible();
+    assert_eq!(cs.skipped_by_guard() as u64, reason_sum);
+    cs.stop();
+}
+
+#[test]
+fn diagnostics_lists_only_nonzero_reasons() {
+    use br_agent::guardrails::{GuardDecision, GuardReason, GuardSnapshot};
+    use br_agent::seams::CaptureSubsystem;
+
+    let (cs, _) = make_c6_test_capture_service();
+    let empty_diag = cs.diagnostics().expect("diagnostics");
+    assert!(empty_diag.contains("skipped_by_guard 0, bench-held 0"));
+    assert!(!empty_diag.contains("deny-process"));
+    assert!(!empty_diag.contains("session-locked"));
+
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::deny(GuardReason::DenyProcess),
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+    let diag = cs.diagnostics().expect("diagnostics");
+    assert!(diag.contains("skipped_by_guard 1 (deny-process 1), bench-held 0"));
+    assert!(!diag.contains("session-locked"));
+    assert!(!diag.contains("no-monitor-entry"));
+    assert!(!diag.contains("denied-visible"));
+    assert!(diag.contains("dropped: panic 0, device-changed 0, map-failed 0, rotation 0, bench-orphan 0"));
+    cs.stop();
+}
+
+// ---------------- 0.4.6 C3 + Y2 (C3.B1-B8): WGC backend & borderless switch ----------------
+
+fn c3_switch_input() -> br_agent::capture::SwitchInput {
+    use br_agent::capture::{BackendKind, Borderless, SwitchInput};
+    SwitchInput {
+        kind: BackendKind::Duplication,
+        unsupported_streak: 0,
+        h1_exhausted: false,
+        dup_up: false,
+        up_ms: 0,
+        frames_since_up: 0,
+        wgc_supported: true,
+        wgc_failed: false,
+        borderless: Borderless::Allowed,
+    }
+}
+
+#[test]
+fn next_backend_switches_after_three_unsupported_with_h1_exhausted() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_UNSUPPORTED, next_backend};
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED - 1;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+    assert_eq!(BackendKind::Wgc, next_backend(&i));
+}
+
+#[test]
+fn next_backend_stays_on_duplication_while_h1_has_candidates() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_UNSUPPORTED, next_backend};
+    let mut i = c3_switch_input();
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED + 5;
+    i.h1_exhausted = false;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn next_backend_switches_when_up_ten_seconds_without_first_frame() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_NO_FIRST_FRAME_MS, next_backend};
+    let mut i = c3_switch_input();
+    i.dup_up = true;
+    i.frames_since_up = 0;
+    i.up_ms = WGC_AFTER_NO_FIRST_FRAME_MS - 1;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+    i.up_ms = WGC_AFTER_NO_FIRST_FRAME_MS;
+    assert_eq!(BackendKind::Wgc, next_backend(&i));
+}
+
+#[test]
+fn next_backend_ignores_still_screen_after_first_frame() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_NO_FIRST_FRAME_MS, next_backend};
+    let mut i = c3_switch_input();
+    i.dup_up = true;
+    i.frames_since_up = 1;
+    i.up_ms = WGC_AFTER_NO_FIRST_FRAME_MS * 10;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn next_backend_never_on_output_gone() {
+    use br_agent::capture::{BackendKind, next_backend};
+    // `OutputGone` resets `unsupported_streak` to 0 and keeps `dup_up = false`.
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = 0;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn next_backend_stays_duplication_when_wgc_failed_or_unsupported() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_UNSUPPORTED, next_backend};
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+    i.wgc_failed = true;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+
+    i.wgc_failed = false;
+    i.wgc_supported = false;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn wgc_stays_until_new_output_capture() {
+    use br_agent::capture::{BackendKind, next_backend};
+    let mut i = c3_switch_input();
+    i.kind = BackendKind::Wgc;
+    i.unsupported_streak = 0;
+    i.dup_up = false;
+    assert_eq!(BackendKind::Wgc, next_backend(&i));
+}
+
+#[test]
+fn next_backend_needs_borderless_allowed() {
+    use br_agent::capture::{BackendKind, Borderless, WGC_AFTER_UNSUPPORTED, next_backend};
+    for b in [
+        Borderless::OffDevice,
+        Borderless::OffUser,
+        Borderless::OffDesktopApps,
+        Borderless::OffPolicy,
+        Borderless::NoApi,
+        Borderless::Unknown,
+    ] {
+        let mut i = c3_switch_input();
+        i.h1_exhausted = true;
+        i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+        i.borderless = b;
+        assert_eq!(BackendKind::Duplication, next_backend(&i), "borderless={b:?}");
+    }
+}
+
+#[test]
+fn next_backend_marks_blocked_reason_when_wgc_wanted_but_border_off() {
+    use br_agent::capture::{
+        BackendKind, Borderless, BorderlessGateOps, BorderlessState, WGC_AFTER_UNSUPPORTED,
+        apply_switch_decision,
+    };
+
+    struct StubGate {
+        state: Borderless,
+        evals: AtomicUsize,
+        watches: AtomicUsize,
+    }
+    impl BorderlessState for StubGate {
+        fn state(&self) -> Borderless {
+            self.state
+        }
+    }
+    impl BorderlessGateOps for StubGate {
+        fn as_state(&self) -> &dyn BorderlessState {
+            self
+        }
+        fn evaluate(&self) -> Borderless {
+            self.evals.fetch_add(1, Ordering::AcqRel);
+            self.state
+        }
+        fn ensure_watching(&self) {
+            self.watches.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    let gate = StubGate {
+        state: Borderless::OffUser,
+        evals: AtomicUsize::new(0),
+        watches: AtomicUsize::new(0),
+    };
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+    let mut requested = false;
+    let (next, blocked) = apply_switch_decision(&mut i, Some(&gate), &mut requested);
+    assert_eq!(BackendKind::Duplication, next);
+    assert_eq!(Borderless::OffUser.as_blocked_u8(), blocked);
+    assert_eq!(Some("capture-border-off:apps"), Borderless::from_blocked_u8(blocked).and_then(Borderless::warning_code));
+    assert!(requested);
+    assert_eq!(1, gate.evals.load(Ordering::Acquire));
+    assert_eq!(1, gate.watches.load(Ordering::Acquire));
+}
+
+#[test]
+fn wgc_must_stop_when_borderless_revoked() {
+    use br_agent::capture::{BackendKind, Borderless, wgc_must_stop};
+    assert!(!wgc_must_stop(BackendKind::Wgc, Borderless::Allowed));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::OffUser));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::OffDevice));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::OffDesktopApps));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::OffPolicy));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::Unknown));
+    assert!(!wgc_must_stop(BackendKind::Duplication, Borderless::OffUser));
+}
+
+#[test]
+fn no_request_on_pc_where_duplication_works() {
+    use br_agent::capture::{
+        BackendKind, Borderless, BorderlessGateOps, BorderlessState, apply_switch_decision,
+    };
+
+    struct CountingGate {
+        evals: AtomicUsize,
+    }
+    impl BorderlessState for CountingGate {
+        fn state(&self) -> Borderless {
+            Borderless::Allowed
+        }
+    }
+    impl BorderlessGateOps for CountingGate {
+        fn as_state(&self) -> &dyn BorderlessState {
+            self
+        }
+        fn evaluate(&self) -> Borderless {
+            self.evals.fetch_add(1, Ordering::AcqRel);
+            Borderless::Allowed
+        }
+        fn ensure_watching(&self) {}
+    }
+
+    let gate = CountingGate {
+        evals: AtomicUsize::new(0),
+    };
+    let mut requested = false;
+    let mut i = c3_switch_input();
+    i.dup_up = true;
+    i.frames_since_up = 1;
+    i.up_ms = 60_000;
+    let (next, blocked) = apply_switch_decision(&mut i, Some(&gate), &mut requested);
+    assert_eq!(BackendKind::Duplication, next);
+    assert_eq!(0, blocked);
+    assert!(!requested);
+    assert_eq!(0, gate.evals.load(Ordering::Acquire));
+}
+
+#[test]
+fn next_backend_never_wgc_without_api() {
+    use br_agent::capture::{
+        BackendKind, Borderless, WGC_AFTER_UNSUPPORTED, apply_switch_decision, next_backend,
+    };
+    use br_agent::capture::{BorderlessGateOps, BorderlessState};
+
+    struct NoApiGate;
+    impl BorderlessState for NoApiGate {
+        fn state(&self) -> Borderless {
+            Borderless::NoApi
+        }
+    }
+    impl BorderlessGateOps for NoApiGate {
+        fn as_state(&self) -> &dyn BorderlessState {
+            self
+        }
+        fn evaluate(&self) -> Borderless {
+            Borderless::NoApi
+        }
+        fn ensure_watching(&self) {}
+    }
+
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+    i.borderless = Borderless::NoApi;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+    let mut requested = false;
+    let (next, blocked) = apply_switch_decision(&mut i, Some(&NoApiGate), &mut requested);
+    assert_eq!(BackendKind::Duplication, next);
+    assert_eq!(0, blocked, "NoApi must keep wgc_blocked=0 so capture-stalled-hybrid shows");
+}
+
+// 0.4.6 C3 hardware harness: tests borderless WGC capture on every monitor.
+#[test]
+#[ignore = "hardware harness: requires GPU and Windows screenshot borders consent"]
+fn wgc_captures_each_monitor() {
+    use br_agent::capture::{Borderless, BorderlessGate, WgcCapture};
+    use windows::Win32::Graphics::Gdi::HMONITOR;
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+
+    let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    let gate = BorderlessGate::new(Arc::new(|| {}));
+    let state = gate.evaluate();
+    println!("borderless gate evaluated: {state:?}");
+    if state == Borderless::Allowed {
+        let devices = GpuDeviceCache::new();
+        for out in GpuDevices::outputs() {
+            let dev = devices.get(out.adapter_luid).expect("gpu device");
+            let mut wgc = WgcCapture::start(
+                &dev,
+                HMONITOR(out.monitor as *mut std::ffi::c_void),
+                0,
+                gate.as_ref(),
+            )
+            .expect("WgcCapture::start");
+            println!(
+                "output {} ({}x{}) dirty_supported={}",
+                out.index, out.width, out.height, wgc.dirty_supported
+            );
+            let mut frames = 0;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while frames < 5 && std::time::Instant::now() < deadline {
+                if let Some(f) = wgc.next_frame().expect("next_frame") {
+                    assert_eq!((out.width, out.height), f.content);
+                    frames += 1;
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            assert!(frames >= 1, "expected frames on output {}", out.index);
+        }
+    }
+    gate.stop();
+    if ro {
+        unsafe { RoUninitialize() };
+    }
+}
+
+// 0.4.6 C3.B8 hardware harness: verifies unpackaged borderless behavior and consent signals.
+#[test]
+#[ignore = "hardware harness: interactive unpackaged borderless toggle verification"]
+fn wgc_borderless_unpackaged() {
+    use br_agent::capture::wgc_borderless::{api_present, read_consent_regs};
+    use br_agent::capture::{Borderless, BorderlessGate, WgcCapture};
+    use windows::Security::Authorization::AppCapabilityAccess::AppCapability;
+    use windows::Win32::Graphics::Gdi::HMONITOR;
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+    use windows::core::HSTRING;
+
+    let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    println!("api_present={}", api_present());
+    println!("regs={:?}", read_consent_regs());
+    if let Ok(cap) = AppCapability::Create(&HSTRING::from("graphicsCaptureWithoutBorder")) {
+        println!("AppCapability::CheckAccess={:?}", cap.CheckAccess());
+    }
+    let gate = BorderlessGate::new(Arc::new(|| println!("gate wake fired")));
+    let b = gate.evaluate();
+    println!("BorderlessGate::evaluate={b:?}");
+    if b == Borderless::Allowed
+        && let Some(out) = GpuDevices::outputs().into_iter().next()
+    {
+        let devices = GpuDeviceCache::new();
+        let dev = devices.get(out.adapter_luid).expect("gpu device");
+        let _wgc = WgcCapture::start(
+            &dev,
+            HMONITOR(out.monitor as *mut std::ffi::c_void),
+            0,
+            gate.as_ref(),
+        )
+        .expect("WgcCapture::start");
+        println!("started borderless session for 5 s; confirm no yellow border");
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+    gate.stop();
+    if ro {
+        unsafe { RoUninitialize() };
     }
 }

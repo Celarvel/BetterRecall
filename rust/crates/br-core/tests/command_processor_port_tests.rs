@@ -417,6 +417,7 @@ fn fit_detail_cuts_multibyte_utf8_to_budget() {
         site: String::new(),
         replay_id: None,
         replay_offset_ms: None,
+        fg_app: String::new(),
     };
     let fitted = CommandProcessor::fit_detail(&d, 4096);
     assert!(

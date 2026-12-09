@@ -367,6 +367,7 @@ fn get_returns_text_and_fit_detail_cuts_to_budget() {
         site: String::new(),
         replay_id: None,
         replay_offset_ms: None,
+        fg_app: String::new(),
     };
     let fitted = CommandProcessor::fit_detail(&big, 4096);
     assert!(fitted.len() <= 4096);

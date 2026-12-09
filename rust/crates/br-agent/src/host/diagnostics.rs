@@ -56,6 +56,14 @@ impl Diagnostics {
         if let Some(kf_diag) = host.keyframe_diagnostics() {
             sb.push_str(&kf_diag);
         }
+        let (drops, drops_since) = host.capture_drops_status();
+        let _ = writeln!(
+            sb,
+            "capture drops window: since {}, active {}, replay_text_behind {} s",
+            drops_since.to_rfc3339(),
+            drops.is_some(),
+            host.replay_text_behind_secs()
+        );
         if let Some(sc) = host.scheduler() {
             let _ = writeln!(
                 sb,
@@ -121,7 +129,7 @@ impl Diagnostics {
         {
             let _ = fs::write(path, report);
         }
-        host.request_quit();
+        host.request_quit_with_source("diagnostics");
     }
 }
 

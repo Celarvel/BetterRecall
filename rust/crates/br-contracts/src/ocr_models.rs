@@ -10,6 +10,12 @@
 //! recognisers are shared. Pure rules: Setup and the agent use them to decide which file to
 //! download, the worker to decide which file to load on the device it runs on.
 
+/// 0.4.6 S2: engine name the fake worker reports for OCR.
+pub const FAKE_OCR_ENGINE: &str = "fake";
+/// 0.4.6 S2: `ocr_rev` stored for text read by the fake engine; never a real model's
+/// revision, so every re-OCR with a real model picks these rows up.
+pub const FAKE_OCR_REV: &str = "fake";
+
 /// `ocr.model` values, in Settings order.
 pub const OCR_MODELS: [&str; 4] = ["auto", "medium", "lite", "original"];
 /// `ocr.precision` values, in Settings order.

@@ -4,8 +4,8 @@
 //! Keyframe processing pipeline: dedup, OCR, redaction, replay sample hook, CPU-governed encode,
 //! and encrypted store persistence (`Capture\KeyframePipeline.cs`).
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -31,7 +31,8 @@ use crate::capture::output_capture::KeyframeGrab;
 use crate::guardrails::GuardrailPolicy;
 use crate::native::{current_thread_cpu_ms, tick_count64};
 use crate::privacy::{PixelBox, RedactionMasks, RedactionOptions, Redactor};
-use crate::seams::KeyframeSubsystem;
+use crate::seams::{KeyframeDropCounts, KeyframeSubsystem};
+use crate::security::MemoryIsolation;
 use crate::util::AgentLog;
 use crate::worker::{WorkerClient, WorkerError, WorkerLane};
 
@@ -79,6 +80,16 @@ pub trait KeyframeReader: Send + Sync {
 
     /// 0.4.5: stable id of the primary OCR text recogniser reported in `WorkerHello.ocr_model`.
     fn ocr_model(&self) -> Option<String> {
+        None
+    }
+
+    /// 0.4.6 P1: true when the worker is up with no queued, in-flight, or abandoned op.
+    fn worker_free(&self) -> bool {
+        true
+    }
+
+    /// 0.4.6 P9: summary of worker write-gate / call lanes waiting, for log lines.
+    fn waiting_lanes_summary(&self) -> Option<String> {
         None
     }
 }
@@ -152,6 +163,28 @@ impl KeyframeReader for WorkerKeyframeReader {
             .supervisor()
             .hello()
             .and_then(|h| h.ocr_model)
+    }
+
+    fn worker_free(&self) -> bool {
+        let Some(conn) = self.worker.supervisor().connection() else {
+            return false;
+        };
+        conn.pending() == 0 && !conn.write_gate_state().held && conn.oldest().is_none()
+    }
+
+    fn waiting_lanes_summary(&self) -> Option<String> {
+        let parts: Vec<String> = WorkerLane::ALL
+            .iter()
+            .filter_map(|&l| {
+                let n = self.worker.lane_waiting(l);
+                (n > 0).then(|| format!("{l:?}={n}"))
+            })
+            .collect();
+        if parts.is_empty() {
+            Some("none".to_string())
+        } else {
+            Some(parts.join(", "))
+        }
     }
 }
 
@@ -354,11 +387,32 @@ struct PendingEncode {
     ocr_rev: Option<String>,
 }
 
+/// 0.4.6 P1: grab after dedup/mask_only preparation, before OCR + redaction + encode.
+struct Prepared {
+    grab: KeyframeGrab,
+    map: Option<ChangeMap>,
+    hash: u64,
+    change: ChangeResult,
+    reason: KeepReason,
+    keep: bool,
+    sample: bool,
+    mask_only: bool,
+    flush_gen: u64,
+}
+
+/// 0.4.6 P1: keyframe whose OCR timed out, kept in RAM until a retry read succeeds or expires.
+struct HeldFrame {
+    p: Prepared,
+    held_at_ms: i64,
+    tries: u8,
+}
+
 type StoreProvider = Arc<dyn Fn() -> Option<Arc<dyn KeyframeStore>> + Send + Sync>;
 type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
 type StoredCallback = Arc<dyn Fn(CaptureMeta) + Send + Sync>;
 type OcrDroppedCallback = Arc<dyn Fn(i32) + Send + Sync>;
 type OcrTimeCallback = Arc<dyn Fn(f64) + Send + Sync>;
+type ClockFn = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 struct PipelineInner {
     store: StoreProvider,
@@ -396,11 +450,25 @@ struct PipelineInner {
     ocr_read: AtomicI64,
     ocr_failed: AtomicI64,
     ocr_unavailable: AtomicI64,
+    /// 0.4.6 P6: every timed-out OCR read (keyframe, sample, or retry).
+    ocr_timeouts: AtomicI64,
     redact_dropped: AtomicI64,
     redacted_spans: AtomicI64,
     sample_ocr_reads: AtomicI64,
     /// 0.4.6 P3: sample-only grabs stored without their own text read.
     sample_ocr_skipped: AtomicI64,
+    /// 0.4.6 P1: keyframes held in RAM per monitor after an OCR timeout.
+    hold: Mutex<HashMap<i32, VecDeque<HeldFrame>>>,
+    hold_gen: AtomicU64,
+    hold_retry_after_ms: AtomicI64,
+    hold_per_monitor: AtomicUsize,
+    hold_max_age_ms: AtomicI64,
+    now_ms: Mutex<ClockFn>,
+    held_total: AtomicI64,
+    hold_recovered: AtomicI64,
+    hold_dropped_full: AtomicI64,
+    hold_dropped_age: AtomicI64,
+    hold_cleared: AtomicI64,
     // Governor (locked for Offer/Pump/Budget/Clear)
     governor: Mutex<Option<EncodeGovernor<PendingEncode>>>,
     budget_deferred: AtomicU64,
@@ -432,6 +500,169 @@ struct StoreKeyframeArgs<'a> {
 }
 
 impl PipelineInner {
+    fn now(&self) -> i64 {
+        let f = self.now_ms.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        f()
+    }
+
+    fn notify_ocr_dropped(&self, monitor: i32) {
+        if let Some(cb) = self
+            .ocr_dropped
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            cb(monitor);
+        }
+    }
+
+    fn hold_non_empty(&self) -> bool {
+        self.hold
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|q| !q.is_empty())
+    }
+
+    fn clear_hold_inner(&self, why: &str) {
+        self.hold_gen.fetch_add(1, Ordering::AcqRel);
+        self.hold_retry_after_ms.store(0, Ordering::Release);
+        let drained: Vec<HeldFrame> = {
+            let mut h = self.hold.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::new();
+            for (_, mut q) in h.drain() {
+                out.extend(q.drain(..));
+            }
+            out
+        };
+        let n = drained.len();
+        for mut f in drained {
+            if let Some(ref mut m) = f.p.map {
+                m.clear();
+            }
+        }
+        if n > 0 {
+            self.hold_cleared.fetch_add(n as i64, Ordering::AcqRel);
+            AgentLog::debug(&format!("keyframe hold cleared ({n} frames: {why})"));
+        }
+    }
+
+    fn push_hold(&self, mut p: Prepared, s: &Settings) {
+        if s.security.memory_isolation && !p.grab.lock_pixels() {
+            let existing: usize = self
+                .hold
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .flat_map(|q| q.iter())
+                .map(|f| f.p.grab.pixels().len())
+                .sum();
+            let total = existing + p.grab.pixels().len();
+            MemoryIsolation::reserve_working_set(total as i64);
+            let _ = p.grab.lock_pixels();
+        }
+        let monitor = p.grab.monitor;
+        let now = self.now();
+        let limit = self.hold_per_monitor.load(Ordering::Acquire).max(1);
+        let (evicted, count) = {
+            let mut h = self.hold.lock().unwrap_or_else(|e| e.into_inner());
+            let q = h.entry(monitor).or_default();
+            let evicted = if q.len() >= limit {
+                q.pop_front()
+            } else {
+                None
+            };
+            q.push_back(HeldFrame {
+                p,
+                held_at_ms: now,
+                tries: 0,
+            });
+            (evicted, q.len())
+        };
+        self.held_total.fetch_add(1, Ordering::AcqRel);
+        if let Some(mut old) = evicted {
+            if let Some(ref mut m) = old.p.map {
+                m.clear();
+            }
+            drop(old);
+            self.hold_dropped_full.fetch_add(1, Ordering::AcqRel);
+            self.redact_dropped.fetch_add(1, Ordering::AcqRel);
+            self.notify_ocr_dropped(monitor);
+        }
+        AgentLog::debug(&format!(
+            "keyframe held: text check timed out, {count} held on monitor {monitor}"
+        ));
+    }
+
+    fn expire_held(&self) {
+        let now = self.now();
+        let max_age = self.hold_max_age_ms.load(Ordering::Acquire);
+        let mut dropped_monitors = Vec::new();
+        let mut expired = Vec::new();
+        {
+            let mut h = self.hold.lock().unwrap_or_else(|e| e.into_inner());
+            for (&monitor, q) in h.iter_mut() {
+                let mut any = false;
+                while q.front().is_some_and(|f| now - f.held_at_ms >= max_age) {
+                    if let Some(f) = q.pop_front() {
+                        expired.push(f);
+                        any = true;
+                    }
+                }
+                if any {
+                    dropped_monitors.push(monitor);
+                }
+            }
+            h.retain(|_, q| !q.is_empty());
+        }
+        let n = expired.len();
+        for mut f in expired {
+            if let Some(ref mut m) = f.p.map {
+                m.clear();
+            }
+        }
+        if n > 0 {
+            self.hold_dropped_age.fetch_add(n as i64, Ordering::AcqRel);
+            self.redact_dropped.fetch_add(n as i64, Ordering::AcqRel);
+            for m in dropped_monitors {
+                self.notify_ocr_dropped(m);
+            }
+        }
+    }
+
+    fn pop_oldest_held(&self) -> Option<HeldFrame> {
+        let mut h = self.hold.lock().unwrap_or_else(|e| e.into_inner());
+        let oldest_mon = h
+            .iter()
+            .filter_map(|(&m, q)| q.front().map(|f| (m, f.held_at_ms)))
+            .min_by_key(|&(_, t)| t)
+            .map(|(m, _)| m)?;
+        let frame = h.get_mut(&oldest_mon).and_then(|q| q.pop_front());
+        h.retain(|_, q| !q.is_empty());
+        frame
+    }
+
+    fn push_hold_front(&self, frame: HeldFrame) {
+        let monitor = frame.p.grab.monitor;
+        let limit = self.hold_per_monitor.load(Ordering::Acquire).max(1);
+        let evicted = {
+            let mut h = self.hold.lock().unwrap_or_else(|e| e.into_inner());
+            let q = h.entry(monitor).or_default();
+            let ev = if q.len() >= limit { q.pop_back() } else { None };
+            q.push_front(frame);
+            ev
+        };
+        if let Some(mut old) = evicted {
+            if let Some(ref mut m) = old.p.map {
+                m.clear();
+            }
+            drop(old);
+            self.hold_dropped_full.fetch_add(1, Ordering::AcqRel);
+            self.redact_dropped.fetch_add(1, Ordering::AcqRel);
+            self.notify_ocr_dropped(monitor);
+        }
+    }
+
     /// True when `flush` ran after the grab with this generation was taken off the queue (S1-3).
     fn flushed_since(&self, flush_gen: u64) -> bool {
         self.flush_gen.load(Ordering::Acquire) != flush_gen
@@ -633,6 +864,12 @@ impl KeyframePipeline {
     pub const READS_WORKING_MS: i64 = 60_000;
     pub const MAX_OCR_TIMEOUT_FACTOR: u32 = 4;
     pub const CHANNEL_CAPACITY: usize = 6;
+    /// 0.4.6 P1 (P-Q1): max held keyframes per monitor while OCR times out.
+    pub const HOLD_PER_MONITOR: usize = 3;
+    /// 0.4.6 P1: max time a timed-out keyframe stays held in RAM before fail-closed drop.
+    pub const HOLD_MAX_AGE_MS: i64 = 180_000;
+    /// 0.4.6 P1: backoff before retrying a held frame after a failed retry read.
+    pub const HOLD_RETRY_WAIT_MS: i64 = 5_000;
 
     pub fn next_stamp() -> i64 {
         STAMP_SEQ.fetch_add(1, Ordering::AcqRel) + 1
@@ -733,10 +970,22 @@ impl KeyframePipeline {
             ocr_read: AtomicI64::new(0),
             ocr_failed: AtomicI64::new(0),
             ocr_unavailable: AtomicI64::new(0),
+            ocr_timeouts: AtomicI64::new(0),
             redact_dropped: AtomicI64::new(0),
             redacted_spans: AtomicI64::new(0),
             sample_ocr_reads: AtomicI64::new(0),
             sample_ocr_skipped: AtomicI64::new(0),
+            hold: Mutex::new(HashMap::new()),
+            hold_gen: AtomicU64::new(0),
+            hold_retry_after_ms: AtomicI64::new(0),
+            hold_per_monitor: AtomicUsize::new(Self::HOLD_PER_MONITOR),
+            hold_max_age_ms: AtomicI64::new(Self::HOLD_MAX_AGE_MS),
+            now_ms: Mutex::new(Arc::new(tick_count64)),
+            held_total: AtomicI64::new(0),
+            hold_recovered: AtomicI64::new(0),
+            hold_dropped_full: AtomicI64::new(0),
+            hold_dropped_age: AtomicI64::new(0),
+            hold_cleared: AtomicI64::new(0),
             governor: Mutex::new(None),
             budget_deferred: AtomicU64::new(0),
             budget_dropped: AtomicU64::new(0),
@@ -1065,6 +1314,7 @@ impl KeyframePipeline {
             self.inner.flush_flag.store(true, Ordering::Release);
             n
         };
+        self.inner.clear_hold_inner("flush");
         AgentLog::info(&format!("keyframes flushed ({n} queued grabs)"));
         self.inner.channel_cv.notify_one();
     }
@@ -1119,6 +1369,22 @@ impl KeyframePipeline {
         self.inner.ocr_unavailable.load(Ordering::Acquire)
     }
 
+    /// 0.4.6 P6: every timed-out OCR read (keyframe, sample, or retry).
+    pub fn ocr_timeouts(&self) -> i64 {
+        self.inner.ocr_timeouts.load(Ordering::Acquire)
+    }
+
+    pub fn drop_counts(&self) -> KeyframeDropCounts {
+        KeyframeDropCounts {
+            unchecked: self.redact_dropped(),
+            ocr_timeouts: self.ocr_timeouts(),
+            worker_busy: self.dropped(),
+            superseded: self.superseded(),
+            held_total: self.held_total(),
+            hold_recovered: self.hold_recovered(),
+        }
+    }
+
     pub fn redact_dropped(&self) -> i64 {
         self.inner.redact_dropped.load(Ordering::Acquire)
     }
@@ -1134,6 +1400,74 @@ impl KeyframePipeline {
     /// 0.4.6 P3: sample-only grabs stored without their own text read.
     pub fn sample_ocr_skipped(&self) -> i64 {
         self.inner.sample_ocr_skipped.load(Ordering::Acquire)
+    }
+
+    pub fn held_total(&self) -> i64 {
+        self.inner.held_total.load(Ordering::Acquire)
+    }
+
+    pub fn hold_recovered(&self) -> i64 {
+        self.inner.hold_recovered.load(Ordering::Acquire)
+    }
+
+    pub fn hold_dropped_full(&self) -> i64 {
+        self.inner.hold_dropped_full.load(Ordering::Acquire)
+    }
+
+    pub fn hold_dropped_age(&self) -> i64 {
+        self.inner.hold_dropped_age.load(Ordering::Acquire)
+    }
+
+    pub fn hold_cleared(&self) -> i64 {
+        self.inner.hold_cleared.load(Ordering::Acquire)
+    }
+
+    pub fn held_count(&self) -> usize {
+        self.inner
+            .hold
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .map(|q| q.len())
+            .sum()
+    }
+
+    /// 0.4.6 P1: drops any held timed-out keyframes (pause, lock, store closed, stop).
+    pub fn clear_hold(&self, why: &str) {
+        self.inner.clear_hold_inner(why);
+    }
+
+    /// 0.4.6 P1: true while the worker reported OCR is not installed (`no_text_masks`).
+    pub fn ocr_not_installed(&self) -> bool {
+        self.inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .no_text_masks
+    }
+
+    /// 0.4.6 P9: summary of worker lanes currently waiting, for `replay text behind` logs.
+    pub fn waiting_lanes_summary(&self) -> String {
+        self.inner
+            .reader
+            .as_ref()
+            .and_then(|r| r.waiting_lanes_summary())
+            .unwrap_or_else(|| "none".to_string())
+    }
+
+    /// Test helper (0.4.6 P1): overrides hold limits for bounded/expiry tests.
+    pub fn set_hold_limits_for_test(&self, per_monitor: usize, max_age_ms: i64) {
+        self.inner
+            .hold_per_monitor
+            .store(per_monitor.max(1), Ordering::Release);
+        self.inner
+            .hold_max_age_ms
+            .store(max_age_ms.max(1), Ordering::Release);
+    }
+
+    /// Test helper (0.4.6 P1): injects a monotonic ms clock for hold expiry tests.
+    pub fn set_clock_for_test(&self, now_ms: Arc<dyn Fn() -> i64 + Send + Sync>) {
+        *self.inner.now_ms.lock().unwrap_or_else(|e| e.into_inner()) = now_ms;
     }
 
     /// Test helper (0.4.6 P3): backdate `monitor`'s last successful text read to tick `ms`.
@@ -1203,6 +1537,7 @@ impl KeyframePipeline {
                 .unwrap_or_else(|e| e.into_inner());
             ms.queued.clear();
         }
+        self.clear_hold("stop");
         if let Some(ref mut gov) = *self
             .inner
             .governor
@@ -1217,6 +1552,18 @@ impl KeyframePipeline {
 impl KeyframeSubsystem for KeyframePipeline {
     fn mark_all_unchecked(&self) {
         KeyframePipeline::mark_all_unchecked(self);
+    }
+
+    fn clear_hold(&self, why: &str) {
+        KeyframePipeline::clear_hold(self, why);
+    }
+
+    fn ocr_not_installed(&self) -> bool {
+        KeyframePipeline::ocr_not_installed(self)
+    }
+
+    fn drop_counts(&self) -> KeyframeDropCounts {
+        KeyframePipeline::drop_counts(self)
     }
 
     fn ocr_failing(&self) -> bool {
@@ -1247,7 +1594,7 @@ impl KeyframeSubsystem for KeyframePipeline {
         let ocr_total = f64::from_bits(self.inner.ocr_ms_total.load(Ordering::Relaxed));
         let avg_enc = if kept > 0 { enc_total / kept as f64 } else { 0.0 };
         Some(format!(
-            "keyframes: kept {kept}, skipped {}, dropped {}, superseded {}, failed {}, ocr read {}/failed {}/unavail {}, redact dropped {}, encoder '{}', encode avg {avg_enc:.1} ms (cpu {enc_cpu:.0} ms), ocr {ocr_total:.0} ms, budget 10s {p10:.2}% 60s {p60:.2}% waiting {waiting} level {level:?}\n",
+            "keyframes: kept {kept}, skipped {}, queue-evicted {}, superseded {}, failed {}, ocr read {}/failed {}/unavail {}/timeouts {}, redact dropped {}, held {}/recovered {}/dropped full {}/dropped age {}/cleared {}, sample ocr skipped {}, encoder '{}', encode avg {avg_enc:.1} ms (cpu {enc_cpu:.0} ms), ocr {ocr_total:.0} ms, budget 10s {p10:.2}% 60s {p60:.2}% waiting {waiting} level {level:?}\n",
             self.skipped_similar(),
             self.dropped(),
             self.superseded(),
@@ -1255,7 +1602,14 @@ impl KeyframeSubsystem for KeyframePipeline {
             self.ocr_read(),
             self.ocr_failed(),
             self.ocr_unavailable(),
+            self.ocr_timeouts(),
             self.redact_dropped(),
+            self.held_total(),
+            self.hold_recovered(),
+            self.hold_dropped_full(),
+            self.hold_dropped_age(),
+            self.hold_cleared(),
+            self.sample_ocr_skipped(),
             self.encoder()
         ))
     }
@@ -1303,6 +1657,7 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
         if inner.flush_flag.swap(false, Ordering::AcqRel) {
             flush_queued(&inner);
         }
+        inner.expire_held();
 
         let maybe_grab = {
             let mut ch = inner.channel.lock().unwrap_or_else(|e| e.into_inner());
@@ -1325,6 +1680,21 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
             continue;
         }
 
+        let retry_due = inner.hold_non_empty()
+            && inner.now() >= inner.hold_retry_after_ms.load(Ordering::Acquire)
+            && inner.reader.as_ref().is_some_and(|r| r.worker_free());
+        if retry_due {
+            if (inner.store)().is_none() {
+                inner.clear_hold_inner("store closed");
+                continue;
+            }
+            let retry_hold_gen = inner.hold_gen.load(Ordering::Acquire);
+            if let Some(held) = inner.pop_oldest_held() {
+                retry_held_frame(&inner, held, retry_hold_gen, &ct, &mut last_missing_log);
+                continue;
+            }
+        }
+
         let waiting = {
             let mut g = inner.governor.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ref mut gov) = *g {
@@ -1342,6 +1712,7 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
             }
         };
 
+        let has_hold = inner.hold_non_empty();
         let mut ch = inner.channel.lock().unwrap_or_else(|e| e.into_inner());
         if !ch.slots.is_empty() || inner.flush_flag.load(Ordering::Acquire) {
             continue;
@@ -1349,7 +1720,7 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
         if ch.closed || ct.is_cancelled() {
             break;
         }
-        if waiting > 0 {
+        if waiting > 0 || has_hold {
             let (next, _) = inner
                 .channel_cv
                 .wait_timeout(ch, Duration::from_millis(500))
@@ -1374,38 +1745,27 @@ fn flush_queued(inner: &PipelineInner) {
     }
 }
 
-fn process_grab(
+struct FinishGrabArgs<'a> {
+    p: Prepared,
+    ocr: Option<OcrResult>,
+    mask_fresh: bool,
+    s: &'a Settings,
+    store: &'a dyn KeyframeStore,
+    sampler: Option<Arc<dyn ReplaySampleSink>>,
+    reused_masks: Option<(Vec<PixelBox>, i64)>,
+    text_masks: bool,
+    secrets: &'a [PixelBox],
+    red: RedactionOptions,
+}
+
+fn prepare_grab(
     inner: &PipelineInner,
-    mut g: KeyframeGrab,
+    g: KeyframeGrab,
     flush_gen: u64,
-    ct: &CancelToken,
-    last_missing_log: &mut i64,
-) {
-    // D4: defense in depth — never store a bench request.
-    if g.request.bench {
-        return;
-    }
-    let s = (inner.settings)();
-    let Some(store) = (inner.store)() else {
-        // Sweep 13 N21: the store is closed (purge all, key change). A still screen sends no
-        // other grab, so its text read is asked for again with the next request.
-        inner.mark_unchecked(g.monitor, g.grab_ticks);
-        if let Some(cb) = inner
-            .ocr_dropped
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
-            cb(g.monitor);
-        }
-        return;
-    };
-    let req = g.request.clone();
-    let sampler = inner
-        .sampler
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    s: &Settings,
+    sampler: &Option<Arc<dyn ReplaySampleSink>>,
+) -> Option<Prepared> {
+    let req = &g.request;
     let sample = req.replay_sample && !req.mask_only && sampler.is_some() && s.replay.searchable;
     let mut keep = req.keyframe && !req.mask_only;
 
@@ -1421,7 +1781,7 @@ fn process_grab(
             Err(e) => {
                 inner.failed.fetch_add(1, Ordering::AcqRel);
                 AgentLog::warn_err("keyframe dhash", &e);
-                return;
+                return None;
             }
         };
         let mut cm = match ChangeMap::compute(g.pixels(), g.width, g.height, g.stride) {
@@ -1429,7 +1789,7 @@ fn process_grab(
             Err(e) => {
                 inner.failed.fetch_add(1, Ordering::AcqRel);
                 AgentLog::warn_err("keyframe changemap", &e);
-                return;
+                return None;
             }
         };
         hash = h;
@@ -1439,7 +1799,7 @@ fn process_grab(
             d.decide(
                 &cm,
                 hash,
-                &req,
+                req,
                 s.capture.dhash_threshold,
                 s.capture.dirty_min_percent.clamp(0.0, 100.0),
             )
@@ -1462,12 +1822,25 @@ fn process_grab(
             || req.mask_only
             || (inner.monitor_unchecked(g.monitor) && s.ocr.enabled && inner.reader.is_some()));
     if !keep && !sample && !mask_only {
-        return;
+        return None;
     }
 
-    let red = RedactionOptions::from_privacy(&s.privacy);
+    Some(Prepared {
+        grab: g,
+        map,
+        hash,
+        change,
+        reason,
+        keep,
+        sample,
+        mask_only,
+        flush_gen,
+    })
+}
+
+fn secret_boxes(req: &crate::capture::output_capture::KeyframeRequest, g: &KeyframeGrab, red: RedactionOptions) -> Vec<PixelBox> {
     let has_bounds = req.bounds.width() > 0 && req.bounds.height() > 0;
-    let secrets = if red.passwords && has_bounds {
+    if red.passwords && has_bounds {
         req.secrets
             .as_deref()
             .filter(|sr| !sr.is_empty())
@@ -1475,7 +1848,93 @@ fn process_grab(
             .unwrap_or_default()
     } else {
         Vec::new()
+    }
+}
+
+fn log_ocr_unavailable(last_missing_log: &mut i64, now: i64, why: &str) {
+    if *last_missing_log < 0 || now - *last_missing_log > 600_000 {
+        *last_missing_log = now;
+        AgentLog::warn(&format!(
+            "ocr unavailable ({why}): keyframes stored without text; text redaction off until it is installed"
+        ));
+    }
+}
+
+fn log_ocr_failing_if_due(inner: &PipelineInner, why: &str, any_text: bool) {
+    // Sweep 11 U10: the worker held for a model prune is not text recognition failing.
+    // 0.4.4: nor is an OCR model the worker still loads after hello.
+    let held = why.contains(crate::worker::worker_supervisor::MODELS_REMOVED_PAUSE)
+        || why.starts_with(crate::worker::worker_connection::MODEL_LOADING);
+    if !held && inner.ocr_health.failed() {
+        AgentLog::warn(&format!(
+            "text recognition failing ({}+ reads in a row, last: {why}): {}",
+            OcrHealth::FAILING_AFTER,
+            if any_text {
+                "keyframes are dropped while it fails"
+            } else {
+                "keyframes are stored without text"
+            }
+        ));
+    }
+}
+
+fn run_ocr_for_grab(
+    inner: &PipelineInner,
+    reader: &dyn KeyframeReader,
+    g: &KeyframeGrab,
+    ner_wanted: bool,
+    ct: &CancelToken,
+) -> OcrReadOutcome {
+    let cpu0 = current_thread_cpu_ms();
+    let warm = reader.is_ready();
+    let ocr_sw = Instant::now();
+    let outcome = read_ocr(inner, reader, g, ner_wanted, ct);
+    let ocr_ms = ocr_sw.elapsed().as_secs_f64() * 1000.0;
+    inner.last_ocr_ms.store(ocr_ms.to_bits(), Ordering::Relaxed);
+    // 0.4.6 P3: a worker start or a missing OCR model is not the read speed.
+    if warm && !outcome.permanent && !ct.is_cancelled() {
+        inner.note_ocr_time(ocr_ms);
+    }
+    add_f64_atomic(&inner.ocr_ms_total, ocr_ms);
+    add_f64_atomic(
+        &inner.ocr_cpu_ms_total,
+        (current_thread_cpu_ms() - cpu0).max(0.0),
+    );
+    outcome
+}
+
+fn process_grab(
+    inner: &PipelineInner,
+    g: KeyframeGrab,
+    flush_gen: u64,
+    ct: &CancelToken,
+    last_missing_log: &mut i64,
+) {
+    // D4: defense in depth — never store a bench request.
+    if g.request.bench {
+        return;
+    }
+    let s = (inner.settings)();
+    let Some(store) = (inner.store)() else {
+        // Sweep 13 N21: the store is closed (purge all, key change). A still screen sends no
+        // other grab, so its text read is asked for again with the next request.
+        inner.clear_hold_inner("store closed");
+        inner.mark_unchecked(g.monitor, g.grab_ticks);
+        inner.notify_ocr_dropped(g.monitor);
+        return;
     };
+    let sampler = inner
+        .sampler
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(mut p) = prepare_grab(inner, g, flush_gen, &s, &sampler) else {
+        return;
+    };
+
+    let red = RedactionOptions::from_privacy(&s.privacy);
+    let has_bounds = p.grab.request.bounds.width() > 0 && p.grab.request.bounds.height() > 0;
+    let secrets = secret_boxes(&p.grab.request, &p.grab, red);
 
     // 0.4.6 P3: a sample-only grab skips its own text read when no text redaction is on (the
     // sample keeps no text), or when the monitor was read less than `sampleSeconds` ago: then
@@ -1483,18 +1942,22 @@ fn process_grab(
     let text_masks = s.ocr.enabled && inner.reader.is_some() && red.any_text();
     let mut reused_masks: Option<(Vec<PixelBox>, i64)> = None;
     let mut skip_ocr = false;
-    if !keep && sample && s.ocr.enabled && inner.reader.is_some() {
+    if !p.keep && p.sample && s.ocr.enabled && inner.reader.is_some() {
         if !red.any_text() {
             skip_ocr = true;
         } else if has_bounds
             && let Some(ref masks) = inner.masks
             && let Some(age) = inner.fresh_masks_age(
-                g.monitor,
+                p.grab.monitor,
                 i64::from(s.replay.sample_seconds.clamp(2, 60)) * 1000,
             )
         {
-            let boxes =
-                RedactionMasks::to_keyframe(&masks.get(g.monitor), req.bounds, g.width, g.height);
+            let boxes = RedactionMasks::to_keyframe(
+                &masks.get(p.grab.monitor),
+                p.grab.request.bounds,
+                p.grab.width,
+                p.grab.height,
+            );
             reused_masks = Some((boxes, age));
             skip_ocr = true;
         }
@@ -1509,33 +1972,19 @@ fn process_grab(
         && s.ocr.enabled
         && let Some(ref reader) = inner.reader
     {
-        let cpu0 = current_thread_cpu_ms();
-        let warm = reader.is_ready();
-        let ocr_sw = Instant::now();
-        let (result, permanent, why) = read_ocr(inner, &**reader, &g, red.ner_wanted(), ct);
-        let ocr_ms = ocr_sw.elapsed().as_secs_f64() * 1000.0;
-        inner.last_ocr_ms.store(ocr_ms.to_bits(), Ordering::Relaxed);
-        // 0.4.6 P3: a worker start or a missing OCR model is not the read speed.
-        if warm && !permanent && !ct.is_cancelled() {
-            inner.note_ocr_time(ocr_ms);
-        }
-        add_f64_atomic(&inner.ocr_ms_total, ocr_ms);
-        add_f64_atomic(
-            &inner.ocr_cpu_ms_total,
-            (current_thread_cpu_ms() - cpu0).max(0.0),
-        );
+        let outcome = run_ocr_for_grab(inner, &**reader, &p.grab, red.ner_wanted(), ct);
         if ct.is_cancelled() {
-            if let Some(ref mut m) = map {
+            if let Some(ref mut m) = p.map {
                 m.clear();
             }
             return;
         }
-        if let Some(res) = result {
+        if let Some(res) = outcome.result {
             inner.set_no_text_masks(false);
-            mask_fresh = inner.mark_checked(g.monitor, g.grab_ticks);
+            mask_fresh = inner.mark_checked(p.grab.monitor, p.grab.grab_ticks);
             inner.ocr_read.fetch_add(1, Ordering::AcqRel);
             inner.last_read_ok_ms.store(tick_count64(), Ordering::Release);
-            if !req.keyframe {
+            if !p.grab.request.keyframe {
                 inner.sample_ocr_reads.fetch_add(1, Ordering::AcqRel);
             }
             if inner.ocr_health.read(red.entities(), res.entities_missing) {
@@ -1544,56 +1993,202 @@ fn process_grab(
                 );
             }
             ocr = Some(res);
-        } else if permanent {
+        } else if outcome.permanent {
             inner.ocr_health.reset();
             inner.set_no_text_masks(true);
             inner.ocr_unavailable.fetch_add(1, Ordering::AcqRel);
-            let now = tick_count64();
-            if *last_missing_log < 0 || now - *last_missing_log > 600_000 {
-                *last_missing_log = now;
-                AgentLog::warn(&format!(
-                    "ocr unavailable ({why}): keyframes stored without text; text redaction off until it is installed"
-                ));
-            }
+            log_ocr_unavailable(last_missing_log, tick_count64(), &outcome.why);
         } else {
             inner.set_no_text_masks(false);
             if red.any_text() {
-                inner.mark_unchecked(g.monitor, g.grab_ticks);
+                inner.mark_unchecked(p.grab.monitor, p.grab.grab_ticks);
             }
-            // Sweep 11 U10: the worker held for a model prune is not text recognition failing.
-            // 0.4.4: nor is an OCR model the worker still loads after hello.
-            let held = why.contains(crate::worker::worker_supervisor::MODELS_REMOVED_PAUSE)
-                || why.starts_with(crate::worker::worker_connection::MODEL_LOADING);
-            if !held && inner.ocr_health.failed() {
-                AgentLog::warn(&format!(
-                    "text recognition failing ({}+ reads in a row, last: {why}): {}",
-                    OcrHealth::FAILING_AFTER,
-                    if red.any_text() {
-                        "keyframes are dropped while it fails"
-                    } else {
-                        "keyframes are stored without text"
-                    }
-                ));
-            }
+            log_ocr_failing_if_due(inner, &outcome.why, red.any_text());
             if red.any_text() {
-                if let Some(ref mut m) = map {
+                if outcome.timed_out
+                    && p.keep
+                    && !inner.flushed_since(p.flush_gen)
+                    && inner.monitor_tracked(p.grab.monitor)
+                {
+                    inner.push_hold(p, &s);
+                    return;
+                }
+                if let Some(ref mut m) = p.map {
                     m.clear();
                 }
                 inner.redact_dropped.fetch_add(1, Ordering::AcqRel);
-                AgentLog::debug(&format!("keyframe dropped: ocr failed ({why})"));
-                if let Some(cb) = inner
-                    .ocr_dropped
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-                {
-                    cb(g.monitor);
+                AgentLog::debug(&format!("keyframe dropped: ocr failed ({})", outcome.why));
+                inner.notify_ocr_dropped(p.grab.monitor);
+                return;
+            }
+            inner.ocr_failed.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    finish_grab(
+        inner,
+        FinishGrabArgs {
+            p,
+            ocr,
+            mask_fresh,
+            s: &s,
+            store: &*store,
+            sampler,
+            reused_masks,
+            text_masks,
+            secrets: &secrets,
+            red,
+        },
+    );
+}
+
+fn retry_held_frame(
+    inner: &PipelineInner,
+    mut held: HeldFrame,
+    retry_hold_gen: u64,
+    ct: &CancelToken,
+    last_missing_log: &mut i64,
+) {
+    if ct.is_cancelled() || inner.flushed_since(held.p.flush_gen) {
+        if let Some(ref mut m) = held.p.map {
+            m.clear();
+        }
+        return;
+    }
+    if inner.hold_gen.load(Ordering::Acquire) != retry_hold_gen {
+        if let Some(ref mut m) = held.p.map {
+            m.clear();
+        }
+        inner.hold_cleared.fetch_add(1, Ordering::AcqRel);
+        return;
+    }
+    let s = (inner.settings)();
+    let Some(store) = (inner.store)() else {
+        if let Some(ref mut m) = held.p.map {
+            m.clear();
+        }
+        inner.clear_hold_inner("store closed");
+        return;
+    };
+    let sampler = inner
+        .sampler
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let red = RedactionOptions::from_privacy(&s.privacy);
+    let secrets = secret_boxes(&held.p.grab.request, &held.p.grab, red);
+    let text_masks = s.ocr.enabled && inner.reader.is_some() && red.any_text();
+
+    let mut ocr: Option<OcrResult> = None;
+    let mut mask_fresh = true;
+    if s.ocr.enabled
+        && let Some(ref reader) = inner.reader
+    {
+        let outcome = run_ocr_for_grab(inner, &**reader, &held.p.grab, red.ner_wanted(), ct);
+        if ct.is_cancelled() || inner.flushed_since(held.p.flush_gen) {
+            if let Some(ref mut m) = held.p.map {
+                m.clear();
+            }
+            return;
+        }
+        if inner.hold_gen.load(Ordering::Acquire) != retry_hold_gen {
+            if let Some(ref mut m) = held.p.map {
+                m.clear();
+            }
+            inner.hold_cleared.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
+        if let Some(res) = outcome.result {
+            inner.set_no_text_masks(false);
+            mask_fresh = inner.mark_checked(held.p.grab.monitor, held.p.grab.grab_ticks);
+            inner.ocr_read.fetch_add(1, Ordering::AcqRel);
+            inner.last_read_ok_ms.store(tick_count64(), Ordering::Release);
+            if inner.ocr_health.read(red.entities(), res.entities_missing) {
+                AgentLog::warn(
+                    "name and address detector unavailable (model not installed or failed to load): names and addresses are not redacted (pattern redaction still runs)",
+                );
+            }
+            inner.hold_recovered.fetch_add(1, Ordering::AcqRel);
+            ocr = Some(res);
+        } else if outcome.permanent {
+            inner.ocr_health.reset();
+            inner.set_no_text_masks(true);
+            inner.ocr_unavailable.fetch_add(1, Ordering::AcqRel);
+            log_ocr_unavailable(last_missing_log, tick_count64(), &outcome.why);
+        } else {
+            inner.set_no_text_masks(false);
+            if red.any_text() {
+                inner.mark_unchecked(held.p.grab.monitor, held.p.grab.grab_ticks);
+            }
+            log_ocr_failing_if_due(inner, &outcome.why, red.any_text());
+            if red.any_text() {
+                let now = inner.now();
+                let max_age = inner.hold_max_age_ms.load(Ordering::Acquire);
+                if now - held.held_at_ms < max_age {
+                    held.tries = held.tries.saturating_add(1);
+                    inner.push_hold_front(held);
+                    inner
+                        .hold_retry_after_ms
+                        .store(now + KeyframePipeline::HOLD_RETRY_WAIT_MS, Ordering::Release);
+                } else {
+                    let monitor = held.p.grab.monitor;
+                    if let Some(ref mut m) = held.p.map {
+                        m.clear();
+                    }
+                    drop(held);
+                    inner.hold_dropped_age.fetch_add(1, Ordering::AcqRel);
+                    inner.redact_dropped.fetch_add(1, Ordering::AcqRel);
+                    inner.notify_ocr_dropped(monitor);
                 }
                 return;
             }
             inner.ocr_failed.fetch_add(1, Ordering::AcqRel);
         }
     }
+
+    finish_grab(
+        inner,
+        FinishGrabArgs {
+            p: held.p,
+            ocr,
+            mask_fresh,
+            s: &s,
+            store: &*store,
+            sampler,
+            reused_masks: None,
+            text_masks,
+            secrets: &secrets,
+            red,
+        },
+    );
+}
+
+fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
+    let FinishGrabArgs {
+        p,
+        ocr,
+        mask_fresh,
+        s,
+        store,
+        sampler,
+        reused_masks,
+        text_masks,
+        secrets,
+        red,
+    } = args;
+    let Prepared {
+        mut grab,
+        map,
+        hash,
+        change,
+        reason,
+        keep,
+        sample,
+        mask_only: _,
+        flush_gen,
+    } = p;
+    let req = grab.request.clone();
+    let has_bounds = req.bounds.width() > 0 && req.bounds.height() > 0;
 
     let title = GuardrailPolicy::filter_title(&req.title, &s.privacy);
     let eff_red = if ocr.is_none() {
@@ -1606,31 +2201,31 @@ fn process_grab(
         red
     };
     let lines = ocr.as_ref().map(|o| o.lines.as_slice()).unwrap_or(&[]);
-    let r = Redactor::apply(lines, &secrets, eff_red, &title);
+    let r = Redactor::apply(lines, secrets, eff_red, &title);
     if !r.boxes.is_empty() {
-        let w = g.width;
-        let h = g.height;
-        let st = g.stride;
+        let w = grab.width;
+        let h = grab.height;
+        let st = grab.stride;
         unsafe {
-            RedactionMasks::fill(g.pixels_mut().as_mut_ptr(), w, h, st, &r.boxes);
+            RedactionMasks::fill(grab.pixels_mut().as_mut_ptr(), w, h, st, &r.boxes);
         }
     }
     if let Some((ref boxes, _)) = reused_masks
         && !boxes.is_empty()
     {
-        let w = g.width;
-        let h = g.height;
-        let st = g.stride;
+        let w = grab.width;
+        let h = grab.height;
+        let st = grab.stride;
         unsafe {
-            RedactionMasks::fill(g.pixels_mut().as_mut_ptr(), w, h, st, boxes);
+            RedactionMasks::fill(grab.pixels_mut().as_mut_ptr(), w, h, st, boxes);
         }
     }
     // Sweep 13 N20: boxes of a monitor removed since the grab would land on another one.
     // 0.4.6 P3: a sample built from reused masks leaves the monitor's masks as they are.
-    if has_bounds && mask_fresh && reused_masks.is_none() && inner.monitor_tracked(g.monitor) && let Some(ref masks) = inner.masks {
+    if has_bounds && mask_fresh && reused_masks.is_none() && inner.monitor_tracked(grab.monitor) && let Some(ref masks) = inner.masks {
         masks.set(
-            g.monitor,
-            RedactionMasks::to_desktop(&r.boxes, g.width, g.height, req.bounds),
+            grab.monitor,
+            RedactionMasks::to_desktop(&r.boxes, grab.width, grab.height, req.bounds),
         );
     }
     inner
@@ -1639,6 +2234,12 @@ fn process_grab(
     let text = if ocr.is_some() { Some(r.text) } else { None };
     let ocr_rev = if ocr.as_ref().is_some_and(|o| o.engine == "onnx") {
         inner.reader.as_ref().and_then(|rd| rd.ocr_model())
+    } else if ocr
+        .as_ref()
+        .is_some_and(|o| o.engine == br_contracts::ocr_models::FAKE_OCR_ENGINE)
+    {
+        // 0.4.6 S2: fake OCR text is tagged, so a re-OCR with a real model redoes it.
+        Some(br_contracts::ocr_models::FAKE_OCR_REV.to_string())
     } else {
         None
     };
@@ -1665,10 +2266,10 @@ fn process_grab(
         let quality = s.keyframes.quality.clamp(30, 95);
         match unsafe {
             ImageCodec::encode_bgra(
-                g.pixels().as_ptr(),
-                g.width,
-                g.height,
-                g.stride,
+                grab.pixels().as_ptr(),
+                grab.width,
+                grab.height,
+                grab.stride,
                 sample_format,
                 quality,
             )
@@ -1688,12 +2289,12 @@ fn process_grab(
                 sink.add(
                     ReplaySample {
                         ts: req.ts,
-                        monitor: g.monitor,
+                        monitor: grab.monitor,
                         app: req.app.clone(),
                         title: r.title.clone(),
                         site: req.site.clone(),
-                        width: g.width,
-                        height: g.height,
+                        width: grab.width,
+                        height: grab.height,
                         bytes: bytes.clone(),
                         mime: ImageCodec::mime(sample_format).to_string(),
                         masks_age_ms: if text_masks {
@@ -1722,7 +2323,7 @@ fn process_grab(
 
     if let Some(cm) = map {
         let mut dmap = inner.dedup.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(d) = dmap.get_mut(&g.monitor) {
+        if let Some(d) = dmap.get_mut(&grab.monitor) {
             d.accept(hash, req.context.clone(), cm);
         }
     }
@@ -1732,9 +2333,9 @@ fn process_grab(
             let copy = sb.clone();
             sb.zeroize();
             match inner.store_keyframe(StoreKeyframeArgs {
-                store: &*store,
-                s: &s,
-                g: &g,
+                store,
+                s,
+                g: &grab,
                 hash,
                 change,
                 reason,
@@ -1743,8 +2344,8 @@ fn process_grab(
                 ocr_rev,
                 bytes: copy,
                 format: sample_format,
-                w: g.width,
-                h: g.height,
+                w: grab.width,
+                h: grab.height,
             }) {
                 Ok(()) => {}
                 Err(KeyframeStoreError::PurgedWindow) => {
@@ -1761,7 +2362,7 @@ fn process_grab(
     }
 
     let pending = PendingEncode {
-        grab: g,
+        grab,
         hash,
         change,
         reason,
@@ -1782,15 +2383,22 @@ fn process_grab(
     }
 }
 
+struct OcrReadOutcome {
+    result: Option<OcrResult>,
+    permanent: bool,
+    timed_out: bool,
+    why: String,
+}
+
 fn read_ocr(
     inner: &PipelineInner,
     reader: &dyn KeyframeReader,
     g: &KeyframeGrab,
     entities: bool,
     ct: &CancelToken,
-) -> (Option<OcrResult>, bool, String) {
+) -> OcrReadOutcome {
     let mut copy = g.pixels().to_vec();
-    let res = (|| -> (Option<OcrResult>, bool, String) {
+    let res = (|| -> OcrReadOutcome {
         let needs_start = !reader.is_ready();
         if needs_start {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1855,9 +2463,15 @@ fn read_ocr(
                 inner
                     .ocr_wait_ms
                     .store(next.as_millis() as u64, Ordering::Release);
-                (Some(r), false, String::new())
+                OcrReadOutcome {
+                    result: Some(r),
+                    permanent: false,
+                    timed_out: false,
+                    why: String::new(),
+                }
             }
             Err(WorkerError::Cancelled) if !ct.is_cancelled() => {
+                inner.ocr_timeouts.fetch_add(1, Ordering::AcqRel);
                 let next = KeyframePipeline::next_ocr_wait(inner.ocr_timeout, wait, wait, true);
                 inner
                     .ocr_wait_ms
@@ -1869,11 +2483,12 @@ fn read_ocr(
                         next.as_secs_f64()
                     ));
                 }
-                (
-                    None,
-                    false,
-                    format!("timeout after {:.0} s", wait.as_secs_f64()),
-                )
+                OcrReadOutcome {
+                    result: None,
+                    permanent: false,
+                    timed_out: true,
+                    why: format!("timeout after {:.0} s", wait.as_secs_f64()),
+                }
             }
             Err(e) => map_worker_err(e),
         }
@@ -1882,10 +2497,15 @@ fn read_ocr(
     res
 }
 
-fn map_worker_err(e: WorkerError) -> (Option<OcrResult>, bool, String) {
+fn map_worker_err(e: WorkerError) -> OcrReadOutcome {
     let msg = e.message().to_string();
     let permanent = msg.starts_with("Model not installed");
-    (None, permanent, msg)
+    OcrReadOutcome {
+        result: None,
+        permanent,
+        timed_out: false,
+        why: msg,
+    }
 }
 
 fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeLevel) -> f64 {

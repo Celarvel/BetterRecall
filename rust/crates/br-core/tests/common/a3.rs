@@ -16,8 +16,9 @@ use std::time::Duration;
 
 use br_contracts::{
     AgentStatus, AudioState, BenchDevice, BenchReport, BenchResult, CaptureBench, CaptureMeta,
-    EncoderBench, Envelope, GpuInfo, HardwareInfo, ModelsList, ModelsProgress, MonitorInfo,
-    NpuInfo, OcrRetry, QueueState, ReplayClip, StoreStats, ThumbData, UpdateProgress, UpdateStatus,
+    CaptureRecheck, EncoderBench, Envelope, GpuInfo, HardwareInfo, ModelsList, ModelsProgress,
+    MonitorInfo, NpuInfo, OcrRetry, QueueState, ReplayClip, StoreStats, ThumbData, UpdateProgress,
+    UpdateStatus,
 };
 use br_core::{
     AgentControl, AgentError, BlobCipher, CancelToken, ClientSession, CommandDeps,
@@ -315,6 +316,8 @@ pub struct FakeAgent {
     pub models_list_reply: Mutex<Option<ModelsList>>,
     /// `ocr retry` answer (`None` = Not supported).
     pub ocr_retry_reply: Mutex<Option<OcrRetry>>,
+    /// `capture recheck` answer (`None` = Not supported).
+    pub capture_recheck_reply: Mutex<Option<CaptureRecheck>>,
     pub on_models_download: Mutex<Option<Arc<dyn Fn(&str, &mut dyn FnMut(ModelsProgress), &CancelToken) -> Result<(), AgentError> + Send + Sync>>>,
     pub update_status_reply: Mutex<Option<UpdateStatus>>,
     pub on_update_check: Mutex<Option<Arc<dyn Fn(&CancelToken) -> Result<UpdateStatus, AgentError> + Send + Sync>>>,
@@ -379,6 +382,10 @@ impl FakeAgent {
                 developer_mode_used: false,
                 reindex: None,
                 gpu_yield: None,
+                ocr_not_installed: false,
+                capture_drops: None,
+                replay_text: None,
+                wgc_border: None,
             }),
             replays: Mutex::new(Vec::new()),
             full_report: Mutex::new(None),
@@ -394,6 +401,7 @@ impl FakeAgent {
             on_export_replay: Mutex::new(None),
             models_list_reply: Mutex::new(None),
             ocr_retry_reply: Mutex::new(None),
+            capture_recheck_reply: Mutex::new(None),
             on_models_download: Mutex::new(None),
             update_status_reply: Mutex::new(None),
             on_update_check: Mutex::new(None),
@@ -552,6 +560,18 @@ impl AgentControl for FakeAgent {
     fn ocr_retry(&self) -> Result<OcrRetry, AgentError> {
         self.calls.lock().unwrap().push("ocr_retry".to_string());
         self.ocr_retry_reply
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(AgentError::NotSupported)
+    }
+
+    fn capture_recheck(&self) -> Result<CaptureRecheck, AgentError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push("capture_recheck".to_string());
+        self.capture_recheck_reply
             .lock()
             .unwrap()
             .clone()

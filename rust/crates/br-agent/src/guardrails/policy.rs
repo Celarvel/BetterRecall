@@ -52,6 +52,55 @@ pub enum GuardReason {
     ForegroundChanged,
 }
 
+impl GuardReason {
+    pub const COUNT: usize = 11;
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::None,
+        Self::SessionLocked,
+        Self::KeyLocked,
+        Self::NoForeground,
+        Self::DenyProcess,
+        Self::DenyPath,
+        Self::DenyTitle,
+        Self::DisplayAffinity,
+        Self::PrivateBadge,
+        Self::BadgeCheckFailed,
+        Self::ForegroundChanged,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::SessionLocked => 1,
+            Self::KeyLocked => 2,
+            Self::NoForeground => 3,
+            Self::DenyProcess => 4,
+            Self::DenyPath => 5,
+            Self::DenyTitle => 6,
+            Self::DisplayAffinity => 7,
+            Self::PrivateBadge => 8,
+            Self::BadgeCheckFailed => 9,
+            Self::ForegroundChanged => 10,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::SessionLocked => "session-locked",
+            Self::KeyLocked => "key-locked",
+            Self::NoForeground => "no-foreground",
+            Self::DenyProcess => "deny-process",
+            Self::DenyPath => "deny-path",
+            Self::DenyTitle => "deny-title",
+            Self::DisplayAffinity => "display-affinity",
+            Self::PrivateBadge => "private-badge",
+            Self::BadgeCheckFailed => "badge-check-failed",
+            Self::ForegroundChanged => "foreground-changed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GuardDecision {
     pub allow: bool,

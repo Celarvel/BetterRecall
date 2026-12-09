@@ -162,6 +162,7 @@ impl IWorkerEngine for FakeEngine {
                 language: lang,
                 segments: Vec::new(),
                 ms: sw.elapsed().as_millis() as i64,
+                speech_ms: 0,
             });
         }
         let mut hasher = Sha256::new();
@@ -184,6 +185,7 @@ impl IWorkerEngine for FakeEngine {
                 text,
             }],
             ms: sw.elapsed().as_millis() as i64,
+            speech_ms: ms as i64,
         })
     }
 

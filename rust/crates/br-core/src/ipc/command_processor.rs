@@ -521,6 +521,7 @@ impl CommandProcessor {
     pub const USAGE_RECOVERY: &'static str =
         "Usage: recovery | recovery create | recovery remove | recovery unlock <json>";
     pub const USAGE_NOTICE: &'static str = "Usage: notice dismiss <code>";
+    pub const USAGE_CAPTURE: &'static str = "Usage: capture recheck";
     pub const USAGE_OCR: &'static str = "Usage: ocr retry";
     pub const USAGE_REINDEX: &'static str = "Usage: reindex start|stop";
     pub const USAGE_OS_INTEGRITY: &'static str = "Usage: os-integrity | os-integrity run | os-integrity ignore <check> <fingerprint> | os-integrity unignore <check> <fingerprint> | os-integrity ignore-all";
@@ -591,6 +592,7 @@ impl CommandProcessor {
         "passphrase",
         "recovery",
         "notice",
+        "capture",
         "ocr",
         "reindex",
         "ai",
@@ -1520,6 +1522,7 @@ impl CommandProcessor {
             "passphrase" => self.passphrase_verb(s, raw_rest(line)),
             "recovery" => self.recovery_verb(s, raw_rest(line)),
             "notice" => self.notice_verb(&args),
+            "capture" => self.capture_verb(&args),
             "ocr" => self.ocr_verb(&args),
             "reindex" => self.reindex_verb(&args),
             "ai" => self.ai_verb(s, raw_rest(line)),
@@ -3493,6 +3496,26 @@ impl CommandProcessor {
             self.d.agent.on_warnings_changed();
         }
         Reply::ok("null".to_string())
+    }
+
+    /// `capture recheck` (0.4.6 C3.B2): re-evaluates Windows screenshot border consent.
+    /// Not gated on unlock: it reads no data.
+    fn capture_verb(&self, args: &[&str]) -> Reply {
+        if args.len() != 1 || !args[0].eq_ignore_ascii_case("recheck") {
+            return Reply::err(Self::USAGE_CAPTURE);
+        }
+        match self.d.agent.capture_recheck() {
+            Ok(r) => {
+                self.d.agent.on_warnings_changed();
+                Reply::ok(CoreJson::to_string(&r).unwrap())
+            }
+            Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+            Err(AgentError::NotSupported) => Reply::err("Not supported."),
+            Err(e) => {
+                Log::error_err("capture recheck failed", &e.to_string());
+                Reply::err(Self::ERR_INTERNAL)
+            }
+        }
     }
 
     /// `ocr retry` (0.4.3): the warning banners' Retry. Not gated on unlock: it reads no data.

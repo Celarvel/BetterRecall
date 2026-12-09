@@ -98,6 +98,23 @@ impl SileroVad {
         Ok(probs)
     }
 
+    /// 0.4.6 A2: below this much VAD speech the clip is not sent to Whisper.
+    pub const WHISPER_MIN_SPEECH_MS: i64 = 1_000;
+
+    /// 0.4.6 A2: total speech in ms of `segments` (16 kHz sample ranges).
+    pub fn speech_ms(segs: &[(i32, i32)]) -> i64 {
+        segs.iter()
+            .map(|&(s, e)| (e as i64 - s as i64).max(0))
+            .sum::<i64>()
+            * 1000
+            / 16_000
+    }
+
+    /// 0.4.6 A2: whether a clip with `speech_ms` of VAD speech goes to Whisper.
+    pub fn whisper_needed(speech_ms: i64) -> bool {
+        speech_ms >= Self::WHISPER_MIN_SPEECH_MS
+    }
+
     pub fn segments(&self, pcm: &[f32]) -> Result<Vec<(i32, i32)>, WorkerError> {
         let probs = self.probabilities(pcm)?;
         Ok(self.segment(&probs, pcm.len()))
@@ -170,5 +187,24 @@ impl SileroVad {
                 (s_ms, e_ms)
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod a2_tests {
+    use super::SileroVad;
+
+    #[test]
+    fn speech_ms_sums_segments() {
+        assert_eq!(0, SileroVad::speech_ms(&[]));
+        assert_eq!(1500, SileroVad::speech_ms(&[(0, 16_000), (32_000, 40_000)]));
+        assert_eq!(0, SileroVad::speech_ms(&[(10, 5)]));
+    }
+
+    #[test]
+    fn whisper_needs_a_second_of_speech() {
+        assert!(!SileroVad::whisper_needed(0));
+        assert!(!SileroVad::whisper_needed(999));
+        assert!(SileroVad::whisper_needed(1_000));
     }
 }

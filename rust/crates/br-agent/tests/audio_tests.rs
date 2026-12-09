@@ -391,6 +391,7 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
 
@@ -427,6 +428,7 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
             gate: AudioGate::Allowed,
             app: "teams".to_string(),
             epoch: 0,
+            hwnd: 0,
         },
     );
     let now_qpc = || OutputCapture::qpc_100ns(qpc());
@@ -499,6 +501,7 @@ fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
         gate: AudioGate::Allowed,
         app: "powershell".to_string(),
         epoch: 0,
+        hwnd: 0,
     };
     t.note(1_000, ps.clone());
     t.note(
@@ -507,6 +510,7 @@ fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
             gate: AudioGate::Unknown,
             app: "powershell".to_string(),
             epoch: 1,
+            hwnd: 0,
         },
     );
     t.note(
@@ -515,6 +519,7 @@ fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
             gate: AudioGate::Blocked,
             app: "mstsc".to_string(),
             epoch: 1,
+            hwnd: 0,
         },
     );
     t.note(
@@ -523,6 +528,7 @@ fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
             gate: AudioGate::Unknown,
             app: "mstsc".to_string(),
             epoch: 2,
+            hwnd: 0,
         },
     );
     t.note(
@@ -531,6 +537,7 @@ fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
             gate: AudioGate::Allowed,
             app: "notepad".to_string(),
             epoch: 2,
+            hwnd: 0,
         },
     );
 
@@ -549,6 +556,7 @@ fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
             gate: AudioGate::Unknown,
             app: "powershell".to_string(),
             epoch: 1,
+            hwnd: 0,
         },
     );
     assert_eq!(AudioGate::Unknown, open.check(50, 200).gate);
@@ -563,6 +571,7 @@ fn ah2_m1_an_unscanned_window_is_not_vouched_for_by_the_next_window() {
             gate: AudioGate::Allowed,
             app: "a".to_string(),
             epoch: 1,
+            hwnd: 0,
         },
     );
     t.note(
@@ -571,6 +580,7 @@ fn ah2_m1_an_unscanned_window_is_not_vouched_for_by_the_next_window() {
             gate: AudioGate::Unknown,
             app: "a".to_string(),
             epoch: 2,
+            hwnd: 0,
         },
     );
     t.note(
@@ -579,6 +589,7 @@ fn ah2_m1_an_unscanned_window_is_not_vouched_for_by_the_next_window() {
             gate: AudioGate::Unknown,
             app: "a".to_string(),
             epoch: 3,
+            hwnd: 0,
         },
     );
     t.note(
@@ -587,6 +598,7 @@ fn ah2_m1_an_unscanned_window_is_not_vouched_for_by_the_next_window() {
             gate: AudioGate::Allowed,
             app: "b".to_string(),
             epoch: 3,
+            hwnd: 0,
         },
     );
     assert_eq!(AudioGate::Blocked, t.check(1_100, 1_900).gate);
@@ -610,6 +622,7 @@ fn ah2_s6_segment_span_is_padded_against_the_segmenter_clock() {
             gate: AudioGate::Allowed,
             app: "a".to_string(),
             epoch: 0,
+            hwnd: 0,
         },
     );
     src.note_guard(
@@ -618,6 +631,7 @@ fn ah2_s6_segment_span_is_padded_against_the_segmenter_clock() {
             gate: AudioGate::Blocked,
             app: "d".to_string(),
             epoch: 0,
+            hwnd: 0,
         },
     );
     src.note_guard(
@@ -626,6 +640,7 @@ fn ah2_s6_segment_span_is_padded_against_the_segmenter_clock() {
             gate: AudioGate::Allowed,
             app: "a".to_string(),
             epoch: 0,
+            hwnd: 0,
         },
     );
     assert_eq!(
@@ -708,8 +723,35 @@ fn ah2_s8_replay_audio_mute_follows_the_guard() {
     assert!(cs.replay_audio_muted());
     set_snap(GuardDecision::ALLOWED);
     assert!(!cs.replay_audio_muted());
-    guard.on_foreground_event();
+    // 0.4.6 A6: a foreground switch is judged at the event, before the scan.
+    let keepass = WindowInfo {
+        hwnd: 43,
+        exe_path: r"C:\Apps\KeePass.exe".to_string(),
+        title: "Database".to_string(),
+        ..fg.clone()
+    };
+    guard.on_foreground_event_with(Some(keepass));
     assert!(cs.replay_audio_muted());
+    let notepad = WindowInfo {
+        hwnd: 44,
+        exe_path: r"C:\Windows\notepad.exe".to_string(),
+        title: "notes.txt".to_string(),
+        ..fg.clone()
+    };
+    guard.on_foreground_event_with(Some(notepad));
+    assert!(!cs.replay_audio_muted());
+    // Only the scan can tell for a Chromium browser with badge detection on.
+    let chrome = WindowInfo {
+        hwnd: 45,
+        exe_path: r"C:\Apps\chrome.exe".to_string(),
+        title: "News".to_string(),
+        ..fg.clone()
+    };
+    guard.on_foreground_event_with(Some(chrome));
+    assert_eq!(
+        Settings::default().privacy.browser_badge_detection,
+        cs.replay_audio_muted()
+    );
 }
 
 #[test]
@@ -725,6 +767,7 @@ fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let mut spk = Speaker::new();
@@ -732,6 +775,7 @@ fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_
         gate: AudioGate::Blocked,
         app: "powershell".to_string(),
         epoch: 0,
+        hwnd: 0,
     }));
     let v_cb = verdict.clone();
     let src = TranscriptSource::new(
@@ -767,6 +811,7 @@ fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_
         gate: AudioGate::Allowed,
         app: "notepad".to_string(),
         epoch: 0,
+        hwnd: 0,
     };
     spk.play(false, 2200);
     assert!(until(|| tr.blocked() == 1, Duration::from_secs(5)));
@@ -776,12 +821,14 @@ fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_
         gate: AudioGate::Allowed,
         app: "powershell".to_string(),
         epoch: 0,
+        hwnd: 0,
     };
     spk.play(true, 1500);
     *verdict.lock().unwrap() = AudioVerdict {
         gate: AudioGate::Allowed,
         app: "notepad".to_string(),
         epoch: 0,
+        hwnd: 0,
     };
     spk.play(false, 2200);
     assert!(until(
@@ -812,6 +859,7 @@ fn am5_segment_survives_a_worker_crash_and_the_restart_backoff() {
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let mut spk = Speaker::new();
@@ -967,6 +1015,7 @@ fn am7_split_card_number_is_stored_redacted() {
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let mut spk = Speaker::new();
@@ -1038,6 +1087,7 @@ fn m3_held_transcript_is_stored_on_cancel_and_on_flush() {
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let mut spk = Speaker::new();
@@ -1122,6 +1172,7 @@ fn s4_panic_ends_a_retry_wait_at_once() {
             gate: AudioGate::Allowed,
             app: "a".to_string(),
             epoch: 0,
+            hwnd: 0,
         },
     );
     let st_cb = store.clone();
@@ -1176,6 +1227,7 @@ fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resu
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let st_cb = store.clone();
@@ -1197,6 +1249,7 @@ fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resu
         gate: AudioGate::Allowed,
         app: "notepad".to_string(),
         epoch: 1,
+        hwnd: 0,
     }));
     let mut spk = Speaker::new();
     let p_cb = paused.clone();
@@ -1217,10 +1270,12 @@ fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resu
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
     spk.play(true, 800);
+    // 0.4.6 A6: pieces are labelled per span, so keep one app to send one 1.6 s clip.
     *verdict.lock().unwrap() = AudioVerdict {
         gate: AudioGate::Allowed,
-        app: "edge".to_string(),
+        app: "notepad".to_string(),
         epoch: 2,
+        hwnd: 0,
     };
     spk.play(true, 800);
     assert!(src.segmenter_active());
@@ -1241,6 +1296,7 @@ fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resu
         gate: AudioGate::Allowed,
         app: "powershell".to_string(),
         epoch: 3,
+        hwnd: 0,
     };
     spk.play(true, 1500);
     spk.play(false, 2200);
@@ -1265,6 +1321,7 @@ fn a4_on_pcm_while_paused_flushes_active_speech_and_wipes_pcm() {
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let st_cb = store.clone();
@@ -1286,6 +1343,7 @@ fn a4_on_pcm_while_paused_flushes_active_speech_and_wipes_pcm() {
         gate: AudioGate::Allowed,
         app: "notepad".to_string(),
         epoch: 1,
+        hwnd: 0,
     }));
     let mut spk = Speaker::new();
     let p_cb = paused.clone();
@@ -1312,6 +1370,7 @@ fn a4_on_pcm_while_paused_flushes_active_speech_and_wipes_pcm() {
         gate: AudioGate::Blocked,
         app: "lockapp".to_string(),
         epoch: 2,
+        hwnd: 0,
     };
     spk.play(false, 20);
     assert!(!src.has_buffered_pcm());
@@ -1363,6 +1422,7 @@ fn a4_agent_host_pause_and_session_lock_flush_transcript_sources() {
             gate: AudioGate::Allowed,
             app: "notepad".to_string(),
             epoch: 1,
+            hwnd: 0,
         }),
     )
     .unwrap();
@@ -1702,6 +1762,7 @@ fn filler_on_short_clip_is_dropped() {
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let mut spk = Speaker::new();
@@ -1714,6 +1775,7 @@ fn filler_on_short_clip_is_dropped() {
             gate: AudioGate::Allowed,
             app: "notepad".to_string(),
             epoch: 0,
+            hwnd: 0,
         }),
     )
     .unwrap();
@@ -1886,6 +1948,7 @@ fn run_join_case(segs: Vec<SpeechSegment>, rows: usize) -> (Vec<usize>, Vec<br_c
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
@@ -1903,6 +1966,7 @@ fn run_join_case(segs: Vec<SpeechSegment>, rows: usize) -> (Vec<usize>, Vec<br_c
             gate: AudioGate::Allowed,
             app: "teams".to_string(),
             epoch: 0,
+            hwnd: 0,
         },
     );
     let st_cb = store.clone();
@@ -2102,4 +2166,257 @@ fn model_missing_is_logged_once_per_source() {
     .unwrap();
     assert!(src.note_model_missing());
     assert!(!src.note_model_missing());
+}
+
+// =========================================================================
+// 0.4.6 A6: audio guard per span
+// =========================================================================
+
+fn verdict(gate: AudioGate, app: &str, epoch: i64, hwnd: isize) -> AudioVerdict {
+    AudioVerdict {
+        gate,
+        app: app.to_string(),
+        epoch,
+        hwnd,
+    }
+}
+
+const SEC: i64 = 10_000_000;
+
+#[test]
+fn unknown_is_resolved_by_a_later_scan_of_the_same_window() {
+    let mut t = AudioGuardTimeline::new();
+    t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
+    t.note(SEC, verdict(AudioGate::Unknown, "chrome", 2, 20));
+    // Another foreground event happened (epoch 3), but the scan saw the same window.
+    t.note(2 * SEC, verdict(AudioGate::Allowed, "chrome", 3, 20));
+    let spans = t.spans(SEC, 2 * SEC);
+    assert_eq!(1, spans.len());
+    assert_eq!(AudioGate::Allowed, spans[0].gate);
+    assert_eq!("chrome", spans[0].app);
+
+    // A different window under the later epoch does not vouch for it.
+    let mut t = AudioGuardTimeline::new();
+    t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
+    t.note(SEC, verdict(AudioGate::Unknown, "chrome", 2, 20));
+    t.note(2 * SEC, verdict(AudioGate::Allowed, "notepad", 3, 10));
+    assert_eq!(AudioGate::Blocked, t.spans(SEC, 2 * SEC)[0].gate);
+}
+
+#[test]
+fn spans_split_a_segment_at_verdict_changes() {
+    let mut t = AudioGuardTimeline::new();
+    t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
+    t.note(2 * SEC, verdict(AudioGate::Blocked, "KeePass", 2, 30));
+    t.note(4 * SEC, verdict(AudioGate::Allowed, "notepad", 3, 10));
+    let spans = t.spans(SEC, 6 * SEC);
+    let gates: Vec<(AudioGate, i64, i64)> =
+        spans.iter().map(|s| (s.gate, s.from, s.to)).collect();
+    assert_eq!(
+        vec![
+            (AudioGate::Allowed, SEC, 2 * SEC),
+            (AudioGate::Blocked, 2 * SEC, 4 * SEC),
+            (AudioGate::Allowed, 4 * SEC, 6 * SEC),
+        ],
+        gates
+    );
+}
+
+fn tone_segment(start: i64, secs: usize) -> SpeechSegment {
+    SpeechSegment {
+        samples: (0..secs * 16_000)
+            .map(|i| 0.1 + (i % 100) as f32 * 0.001)
+            .collect(),
+        start_qpc_100ns: start,
+        duration_ms: (secs * 1000) as i32,
+        app: String::new(),
+    }
+}
+
+#[test]
+fn blocked_part_is_zeroed_and_only_allowed_parts_reach_the_worker() {
+    let mut t = AudioGuardTimeline::new();
+    t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
+    t.note(4 * SEC, verdict(AudioGate::Blocked, "KeePass", 2, 30));
+    t.note(6 * SEC, verdict(AudioGate::Allowed, "notepad", 3, 10));
+    let mut seg = tone_segment(SEC, 9); // 1 s .. 10 s
+    let spans = t.spans(SEC, 10 * SEC);
+    let split = Transcriber::split_by_guard(&mut seg, &spans);
+    assert!(split.whole.is_none());
+    assert_eq!(1, split.blocked_spans);
+    // Blocked 4-6 s, padded 0.25 s each side: 2.5 s cut.
+    assert_eq!(2_500, split.blocked_ms);
+    let lens: Vec<usize> = split.pieces.iter().map(|p| p.samples.len()).collect();
+    assert_eq!(vec![44_000, 60_000], lens); // 1-3.75 s and 6.25-10 s
+    assert!(split.pieces.iter().all(|p| p.app == "notepad"));
+    assert_eq!(SEC + (6 * SEC + SEC / 4 - SEC), split.pieces[1].start_qpc_100ns);
+    // The cut stretch is zero in the segment buffer; pieces hold no zero from it.
+    let cut = &seg.samples[(3 * 16_000 - 4_000)..(5 * 16_000 + 4_000)];
+    assert!(cut.iter().all(|&x| x == 0.0));
+    assert!(split.pieces.iter().all(|p| p.samples.iter().all(|&x| x != 0.0)));
+}
+
+#[test]
+fn short_allowed_piece_next_to_a_block_is_dropped() {
+    let mut t = AudioGuardTimeline::new();
+    t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
+    t.note(2 * SEC, verdict(AudioGate::Blocked, "KeePass", 2, 30));
+    let mut seg = tone_segment(SEC, 5); // 1 s .. 6 s; allowed only 1-1.75 s after padding
+    let spans = t.spans(SEC, 6 * SEC);
+    let split = Transcriber::split_by_guard(&mut seg, &spans);
+    assert_eq!(1, split.pieces.len());
+    assert_eq!(750, split.pieces[0].duration_ms);
+    assert!(Transcriber::too_short_to_send(split.pieces[0].duration_ms));
+}
+
+#[test]
+fn whole_allowed_segment_is_not_copied() {
+    let mut t = AudioGuardTimeline::new();
+    t.note(0, verdict(AudioGate::Allowed, "teams", 1, 10));
+    let mut seg = tone_segment(SEC, 3);
+    let spans = t.spans(SEC, 4 * SEC);
+    let split = Transcriber::split_by_guard(&mut seg, &spans);
+    assert_eq!(Some("teams".to_string()), split.whole);
+    assert!(split.pieces.is_empty());
+    assert!(seg.samples.iter().all(|&x| x != 0.0));
+}
+
+// =========================================================================
+// 0.4.6 A7: label system audio by the app that made the sound
+// =========================================================================
+
+fn run_label_case(meter: Option<Arc<br_agent::audio::SessionMeter>>) -> br_contracts::NewAudioCapture {
+    let store = FakeStore::new();
+    let backend = FakeBackend::new(|_, _, _, _| {
+        Ok(TranscribeResult {
+            speech: true,
+            text: "the quarterly numbers look fine".to_string(),
+            language: "en".to_string(),
+            segments: Vec::new(),
+            ms: 3,
+            speech_ms: 4_000,
+        })
+    });
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    let base = OutputCapture::qpc_100ns(qpc()) - 600_000_000;
+    src.note_guard(
+        base - 10_000_000,
+        AudioVerdict {
+            gate: AudioGate::Allowed,
+            app: "brave".to_string(),
+            epoch: 0,
+            hwnd: 7,
+        },
+    );
+    if let Some(m) = meter {
+        src.set_session_meter(m);
+    }
+    let st_cb = store.clone();
+    let tr = Arc::new(
+        Transcriber::new(
+            backend,
+            Arc::new(move || Some(st_cb.clone() as Arc<dyn AudioStore>)),
+            Arc::new(Settings::default),
+            Arc::new(|| {}),
+        )
+        .with_timing(
+            Arc::new(|_| Duration::from_millis(200)),
+            Duration::from_millis(300),
+            100,
+        ),
+    );
+    src.enqueue_segment(five_s_segment(base));
+    let cts = CancelSource::new();
+    let (tr_bg, src_bg, tok) = (tr.clone(), src.clone(), cts.token());
+    let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
+    assert!(until(
+        || store.inner.lock().unwrap().audio.len() == 1,
+        Duration::from_secs(10)
+    ));
+    cts.cancel();
+    handle.join().unwrap();
+    store.inner.lock().unwrap().audio.values().next().unwrap().clone()
+}
+
+#[test]
+fn system_audio_is_labelled_by_the_loudest_session_not_the_window_in_front() {
+    let meter = br_agent::audio::SessionMeter::for_test();
+    let base = OutputCapture::qpc_100ns(qpc()) - 600_000_000;
+    meter.note(base - 10_000_000, Some("teams"));
+    let row = run_label_case(Some(meter));
+    assert_eq!("teams", row.app);
+    assert_eq!("brave", row.fg_app);
+}
+
+#[test]
+fn label_falls_back_to_foreground_without_meter() {
+    let row = run_label_case(None);
+    assert_eq!("brave", row.app);
+    assert_eq!("brave", row.fg_app);
+}
+
+#[test]
+fn fake_transcript_is_not_stored() {
+    // 0.4.6 S2: with fake inference on, transcripts never reach the store.
+    let store = FakeStore::new();
+    let calls = Arc::new(AtomicI32::new(0));
+    let c_cb = calls.clone();
+    let backend = FakeBackend::new(move |_, _, _, _| {
+        c_cb.fetch_add(1, Ordering::AcqRel);
+        Ok(TranscribeResult {
+            speech: true,
+            text: "fake transcript system 5000 ms".to_string(),
+            language: "en".to_string(),
+            segments: Vec::new(),
+            ms: 1,
+            speech_ms: 5_000,
+        })
+    });
+    let fake_settings = || {
+        let mut s = Settings::default();
+        s.inference.fake = true;
+        s
+    };
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(fake_settings),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    let base = OutputCapture::qpc_100ns(qpc()) - 600_000_000;
+    src.note_guard(base - 10_000_000, AudioVerdict::allowed());
+    let st_cb = store.clone();
+    let tr = Arc::new(
+        Transcriber::new(
+            backend,
+            Arc::new(move || Some(st_cb.clone() as Arc<dyn AudioStore>)),
+            Arc::new(fake_settings),
+            Arc::new(|| {}),
+        )
+        .with_timing(
+            Arc::new(|_| Duration::from_millis(200)),
+            Duration::from_millis(300),
+            50,
+        ),
+    );
+    src.enqueue_segment(five_s_segment(base));
+    let cts = CancelSource::new();
+    let (tr_bg, src_bg, tok) = (tr.clone(), src.clone(), cts.token());
+    let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
+    assert!(until(|| calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+    thread::sleep(Duration::from_millis(400));
+    cts.cancel();
+    handle.join().unwrap();
+    assert!(store.inner.lock().unwrap().audio.is_empty());
 }

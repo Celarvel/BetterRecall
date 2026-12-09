@@ -24,6 +24,10 @@ pub trait EmbeddingStore: Send + Sync {
     fn store_identity(&self) -> usize;
     fn ensure_embedding_space(&self, info: &EmbeddingInfo) -> Result<(), String>;
     fn take_pending_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String>;
+    /// 0.4.6 S2: only captures without a vector yet (fake inference on).
+    fn take_new_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String> {
+        self.take_pending_embeddings(max)
+    }
     fn set_embedding(&self, id: &str, vector: &[f32], space: &EmbeddingInfo) -> Result<(), String>;
     fn fail_embedding(&self, id: &str, reason: &str) -> Result<(), String>;
     /// Keeps a screen with nothing to embed, with no vector (sweep 10 M2).
@@ -42,6 +46,10 @@ impl EmbeddingStore for EncryptedStore {
 
     fn take_pending_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String> {
         self.take_pending_embeddings(max).map_err(|e| e.to_string())
+    }
+
+    fn take_new_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String> {
+        self.take_new_embeddings(max).map_err(|e| e.to_string())
     }
 
     fn set_embedding(&self, id: &str, vector: &[f32], space: &EmbeddingInfo) -> Result<(), String> {
@@ -600,8 +608,21 @@ impl EmbeddingScheduler {
                 .unwrap_or_else(|e| e.into_inner())
                 .fresh,
         );
+        // 0.4.6 S2: while fake inference is on, embed only new captures; a re-embed backlog
+        // waits, so real vectors are never replaced by fake ones.
+        let fake = br_contracts::developer::effective_fake_inference(
+            &s,
+            br_integrity::is_release_build(),
+        );
+        let take = |n: usize| {
+            if fake {
+                store.take_new_embeddings(n)
+            } else {
+                store.take_pending_embeddings(n)
+            }
+        };
         if !have_work {
-            let jobs = match store.take_pending_embeddings(Self::TAKE_BATCH) {
+            let jobs = match take(Self::TAKE_BATCH) {
                 Ok(j) => j,
                 Err(e) => {
                     AgentLog::warn_err("TakePendingEmbeddings", &e);
@@ -617,7 +638,7 @@ impl EmbeddingScheduler {
         } else if fresh_signal && !self.queue_has_fresh() {
             // A new capture arrived while backlog jobs are queued: take it now and put it in
             // front. The store skips leased rows, so nothing queued is handed out twice.
-            match store.take_pending_embeddings(Self::TAKE_BATCH) {
+            match take(Self::TAKE_BATCH) {
                 Ok(jobs) => self.enqueue_fresh_first(jobs),
                 Err(e) => AgentLog::warn_err("TakePendingEmbeddings", &e),
             }

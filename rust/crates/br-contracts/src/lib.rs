@@ -45,7 +45,7 @@ pub use layout::{DataPaths, InstallLayout, PipeNames, full_path};
 pub use model_files::ModelFileList;
 pub use models::{
     AgentStatus, AiStatus, AiUsage, AudioState, AuditEntry, BenchDevice, BenchReport, BenchResult,
-    CaptureBench, CaptureDetail, CaptureInfo, CaptureKind, CaptureMeta, ChatApprovalItem, ChatDetail, ChatEvent,
+    CaptureBench, CaptureDetail, CaptureDrops, CaptureInfo, CaptureKind, CaptureMeta, CaptureRecheck, ChatApprovalItem, ChatDetail, ChatEvent,
     ChatMessage, ChatRecord, ChatSource, ChatSummary, CoreHostOptions, DescribePreview,
     DescribeResult, EmbeddingInfo, EncoderBench, ExportRequest, ExportResult, FacetCount,
     FacetsReply, GpuInfo, HardwareInfo, HistoryEntry, ItemsReply, McpInputSchema,
@@ -55,7 +55,8 @@ pub use models::{
     NpuInfo, NsfwScores, OcrEntity, OcrLine, OcrResult, OcrRetry, OsIntegrityFinding, OsIntegrityRow,
     OsIntegrityState, PasswordStatus, PauseSpan, PendingJob, PurgeConfirmReply, PurgeNotice,
     PurgeResult, PurgeScope, PurgedWindowError, QueueState, Recommendation, RecoveryCodeReply,
-    RecoveryStatus, ReindexStatus, RemovedEvent, ReplayClip, SearchBench, SearchHit, SearchMode, SearchRequest,
+    RecoveryStatus, ReindexStatus, RemovedEvent, ReplayClip, ReplayTextReason, ReplayTextStatus,
+    SearchBench, SearchHit, SearchMode, SearchRequest,
     SearchResponse, StorageUse, StoreStats, ThumbData, TokenBench, TranscribeResult,
     TranscriptSegment, UnlockReply, UpdateProgress, UpdateStatus, VersionReply, WorkerHello,
     WorkerRequest, WorkerResponse,

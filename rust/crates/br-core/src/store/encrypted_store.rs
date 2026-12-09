@@ -442,6 +442,10 @@ impl EncryptedStore {
         if !cols.contains("ocr_rev") {
             w.exec_batch("ALTER TABLE captures ADD COLUMN ocr_rev TEXT")?;
         }
+        // 0.4.6 A7: audio rows keep the app that was in front while the sound was heard.
+        if !cols.contains("fg_app") {
+            w.exec_batch("ALTER TABLE captures ADD COLUMN fg_app TEXT NOT NULL DEFAULT ''")?;
+        }
         Self::migrate_storage(w, &cols)?;
         w.exec_batch(
             "CREATE INDEX IF NOT EXISTS ix_captures_site ON captures(site, ts);
@@ -1247,6 +1251,9 @@ impl EncryptedStore {
         let mut st = self.wl.lock();
         st.check_open()?;
         throw_if_fenced(&mut st, c.ts, c.duration_ms.max(0), Some(&c.app), None)?;
+        if !c.fg_app.is_empty() && !c.fg_app.eq_ignore_ascii_case(&c.app) {
+            throw_if_fenced(&mut st, c.ts, c.duration_ms.max(0), Some(&c.fg_app), None)?;
+        }
         let id = Ids::new('a', c.ts);
         let ts = c.ts.timestamp_millis();
         let app_lc = c.app.to_lowercase();
@@ -1256,12 +1263,13 @@ impl EncryptedStore {
         let tx = Self::begin_write(w)?;
         let rid = w
             .query_scalar_i64(
-                "INSERT INTO captures(id, ts, kind, app, app_lc, exe, title, text, source, language, monitor, width, height, dhash, duration_ms, state, has_keyframe, keep_keyframe, kf_month)
-                 VALUES($id, $ts, 1, $app, $applc, '', '', $text, $src, $lang, -1, 0, 0, 0, $dur, 1, 0, 0, NULL) RETURNING rid",
+                "INSERT INTO captures(id, ts, kind, app, app_lc, exe, title, text, source, language, monitor, width, height, dhash, duration_ms, state, has_keyframe, keep_keyframe, kf_month, fg_app)
+                 VALUES($id, $ts, 1, $app, $applc, '', '', $text, $src, $lang, -1, 0, 0, 0, $dur, 1, 0, 0, NULL, $fgapp) RETURNING rid",
                 &[
                     ("$id", Value::Text(&id)),
                     ("$ts", Value::Int64(ts)),
                     ("$app", Value::Text(&c.app)),
+                    ("$fgapp", Value::Text(&c.fg_app)),
                     ("$applc", Value::Text(&app_lc)),
                     ("$text", Value::Text(&c.text)),
                     ("$src", Value::Text(&c.source)),
@@ -1296,6 +1304,16 @@ impl EncryptedStore {
     }
 
     pub fn take_pending_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, StoreError> {
+        self.take_embeddings(max, false)
+    }
+
+    /// 0.4.6 S2: only new captures (state 0); no re-embed of captures that already have a
+    /// vector. Used while fake inference is on, so real vectors are never replaced by fakes.
+    pub fn take_new_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, StoreError> {
+        self.take_embeddings(max, true)
+    }
+
+    fn take_embeddings(&self, max: usize, new_only: bool) -> Result<Vec<PendingJob>, StoreError> {
         if max == 0 {
             return Ok(Vec::new());
         }
@@ -1315,7 +1333,7 @@ impl EncryptedStore {
             .iter()
             .filter(|r| !self.is_leased(&st, r.0, lease_now))
             .count();
-        if usable < max {
+        if usable < max && !new_only {
             Self::read_job_rows(st.w()?, TAKE_BACKLOG_SQL, limit, &mut rows)?;
         }
 
@@ -1397,6 +1415,106 @@ impl EncryptedStore {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         Ok(r.query_scalar_i64(PENDING_NEW_COUNT_SQL, &[])?.unwrap_or(0))
+    }
+
+    /// 0.4.6 P8: seeds `count` settled (state=1) screen captures with a small keyframe and job row
+    /// for `--selftest-capture-load`. Refuses unless `expected_home` matches this store's folder.
+    #[doc(hidden)]
+    pub fn seed_backlog_for_selftest(
+        &self,
+        count: usize,
+        expected_home: &Path,
+        image: &[u8],
+        image_mime: &str,
+    ) -> Result<usize, StoreError> {
+        if self.home != expected_home {
+            return Err(StoreError::InvalidArgument(
+                "seed_backlog_for_selftest: store dir mismatch".to_string(),
+            ));
+        }
+        if count == 0 {
+            return Ok(0);
+        }
+        let mut st = self.wl.lock();
+        st.check_open()?;
+        let base_ts = Utc::now() - chrono::Duration::days(1);
+        let ts_ms = base_ts.timestamp_millis();
+        let month = Self::month_str(ts_ms);
+        let now = Utc::now().timestamp_millis();
+        let mut rids = Vec::with_capacity(count);
+        {
+            let w = st.w()?;
+            let tx = Self::begin_write(w)?;
+            let mut ins_cap = w.prepare(
+                "INSERT INTO captures(id, ts, kind, app, app_lc, exe, title, text, monitor, width, height, dhash, duration_ms, state, has_keyframe, keep_keyframe, kf_month, site)
+                 VALUES($id, $ts, 0, 'seed', 'seed', '', 'seed', 'backlog seed', 0, 16, 16, 0, 0, 1, 1, 1, $month, '') RETURNING rid",
+            )?;
+            let mut ins_job =
+                w.prepare("INSERT INTO jobs(rid, created) VALUES($rid, $now)")?;
+            for i in 0..count {
+                let row_ts = ts_ms - i as i64;
+                let id = format!("s_seed_{ts_ms}_{i:06}");
+                ins_cap.reset()?;
+                ins_cap.bind_all(&[
+                    ("$id", Value::Text(&id)),
+                    ("$ts", Value::Int64(row_ts)),
+                    ("$month", Value::Text(&month)),
+                ])?;
+                if !ins_cap.step()? {
+                    return Err(StoreError::InvalidArgument(
+                        "seed INSERT RETURNING rid failed".to_string(),
+                    ));
+                }
+                let rid = ins_cap.get_i64(0)?;
+                ins_job.reset()?;
+                ins_job.bind_all(&[("$rid", Value::Int64(rid)), ("$now", Value::Int64(now))])?;
+                ins_job.step()?;
+                rids.push(rid);
+            }
+            drop(ins_job);
+            drop(ins_cap);
+            tx.commit()?;
+        }
+        let mime = if image_mime.is_empty() {
+            "image/webp"
+        } else {
+            image_mime
+        };
+        let kc = self
+            .kf_conn(&mut st, &month, true)?
+            .ok_or_else(|| StoreError::InvalidArgument("keyframe db missing".to_string()))?;
+        let tx_kf = Self::begin_write(kc)?;
+        {
+            let mut ins_kf = kc.prepare(
+                "INSERT OR REPLACE INTO kf(rid, mime, width, height, data) VALUES($rid, $mime, 16, 16, $data)",
+            )?;
+            for rid in rids {
+                ins_kf.reset()?;
+                ins_kf.bind_all(&[
+                    ("$rid", Value::Int64(rid)),
+                    ("$mime", Value::Text(mime)),
+                    ("$data", Value::Blob(image)),
+                ])?;
+                ins_kf.step()?;
+            }
+        }
+        tx_kf.commit()?;
+        Ok(count)
+    }
+
+    /// 0.4.6 P8: counts settled screen captures stored at or after `since` with `text IS NULL`.
+    #[doc(hidden)]
+    pub fn count_screens_without_text_since_for_selftest(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Result<i64, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        Ok(r.query_scalar_i64(
+            "SELECT count(*) FROM captures WHERE kind=0 AND state=1 AND ts >= $ts AND text IS NULL",
+            &[("$ts", Value::Int64(since.timestamp_millis()))],
+        )?
+        .unwrap_or(0))
     }
 
     pub fn set_embedding(
@@ -1729,8 +1847,11 @@ impl EncryptedStore {
                 } else {
                     format!("{app_lc}.exe")
                 };
-                let mut stmt =
-                    w.prepare("SELECT rid FROM captures WHERE (app_lc = $app OR app_lc = $app2)")?;
+                // 0.4.6 A7: purging an app also removes audio heard while it was in front.
+                let mut stmt = w.prepare(
+                    "SELECT rid FROM captures WHERE (app_lc = $app OR app_lc = $app2)
+                     OR (kind = 1 AND lower(fg_app) IN ($app, $app2))",
+                )?;
                 stmt.bind_all(&[
                     ("$app", Value::Text(&app_lc)),
                     ("$app2", Value::Text(&app2)),
@@ -2041,7 +2162,7 @@ impl EncryptedStore {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         let mut stmt = r.prepare(
-            "SELECT c.id, c.ts, c.kind, c.app, c.title, c.text, c.has_keyframe, c.duration_ms, c.site, r.replay_id, r.offset_ms
+            "SELECT c.id, c.ts, c.kind, c.app, c.title, c.text, c.has_keyframe, c.duration_ms, c.site, r.replay_id, r.offset_ms, c.fg_app
              FROM captures c LEFT JOIN replay_frames r ON r.rid = c.rid WHERE c.id=$id AND c.state=1",
         )?;
         stmt.bind_named("$id", Value::Text(id))?;
@@ -2077,6 +2198,14 @@ impl EncryptedStore {
             site: stmt.get_string(8)?,
             replay_id: stmt.get_opt_string(9)?,
             replay_offset_ms: stmt.get_opt_i32(10)?,
+            fg_app: {
+                let fg = stmt.get_string(11)?;
+                if audio && !fg.eq_ignore_ascii_case(&stmt.get_string(3)?) {
+                    fg
+                } else {
+                    String::new()
+                }
+            },
         }))
     }
 

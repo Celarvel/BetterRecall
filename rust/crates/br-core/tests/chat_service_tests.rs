@@ -262,6 +262,7 @@ fn caps_hits_and_images_and_tool_text_for_empty_and_declined() {
                 site: String::new(),
                 replay_id: None,
                 replay_offset_ms: None,
+                fg_app: String::new(),
             })
         },
         thumb: &thumb,

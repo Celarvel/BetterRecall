@@ -146,6 +146,7 @@ pub fn new_audio_capture(text: &str) -> NewAudioCapture {
         text: text.to_string(),
         language: "en".to_string(),
         app: String::new(),
+        fg_app: String::new(),
     }
 }
 
@@ -532,6 +533,7 @@ pub fn default_worker_reply(req: &WorkerRequest, payload: &[u8]) -> (WorkerRespo
                 language: "en".to_string(),
                 segments: Vec::new(),
                 ms: 3,
+                speech_ms: 0,
             });
             (r, Vec::new())
         }
@@ -957,6 +959,7 @@ impl WorkerLauncher for SlowWorkerLauncher {
                                 language: "en".to_string(),
                                 segments: Vec::new(),
                                 ms: 3,
+                                speech_ms: 0,
                             });
                         }
                         _ => {
@@ -1222,6 +1225,7 @@ pub struct SwitchReader {
     answer: Mutex<AnswerFn>,
     ready_fn: Mutex<Option<ReadyFn>>,
     is_ready_flag: AtomicBool,
+    worker_free_flag: AtomicBool,
     delay_ms: AtomicU64,
     pub calls: AtomicUsize,
     pub last_w: Mutex<i32>,
@@ -1242,6 +1246,7 @@ impl SwitchReader {
             })),
             ready_fn: Mutex::new(None),
             is_ready_flag: AtomicBool::new(true),
+            worker_free_flag: AtomicBool::new(true),
             delay_ms: AtomicU64::new(0),
             calls: AtomicUsize::new(0),
             last_w: Mutex::new(0),
@@ -1280,6 +1285,10 @@ impl SwitchReader {
 
     pub fn set_delay(&self, d: Duration) {
         self.delay_ms.store(d.as_millis() as u64, Ordering::Release);
+    }
+
+    pub fn set_worker_free(&self, free: bool) {
+        self.worker_free_flag.store(free, Ordering::Release);
     }
 }
 
@@ -1322,6 +1331,10 @@ impl KeyframeReader for SwitchReader {
             Some(cb) => cb(ct),
             None => Ok(0),
         }
+    }
+
+    fn worker_free(&self) -> bool {
+        self.worker_free_flag.load(Ordering::Acquire)
     }
 }
 
