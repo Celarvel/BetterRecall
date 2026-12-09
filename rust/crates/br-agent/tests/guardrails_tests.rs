@@ -664,3 +664,37 @@ fn popup_inherits_check_failed_and_not_checked_from_owner() {
     assert_eq!(None, BrowserBadgeDetector::owner_hides_popup(BadgeResult::NoBadge));
     assert_eq!(None, BrowserBadgeDetector::owner_hides_popup(BadgeResult::NotBrowser));
 }
+
+// ---------------- 0.4.6 C6: GuardReason indices and kebab names ----------------
+
+#[test]
+fn guard_reason_index_is_unique_and_below_count() {
+    use std::collections::HashSet;
+    let mut seen = HashSet::new();
+    for r in GuardReason::ALL {
+        let idx = r.index();
+        assert!(idx < GuardReason::COUNT, "{r:?} index {idx} >= {}", GuardReason::COUNT);
+        assert!(seen.insert(idx), "duplicate index {idx} for {r:?}");
+    }
+    assert_eq!(seen.len(), GuardReason::COUNT);
+}
+
+#[test]
+fn guard_reason_names_are_kebab_and_unique() {
+    use std::collections::HashSet;
+    let mut seen = HashSet::new();
+    for r in GuardReason::ALL {
+        let name = r.as_str();
+        assert!(!name.is_empty());
+        assert!(
+            name.bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'-')
+                && !name.starts_with('-')
+                && !name.ends_with('-')
+                && !name.contains("--"),
+            "not kebab-case: {name}"
+        );
+        assert!(seen.insert(name), "duplicate name {name}");
+    }
+    assert_eq!(seen.len(), GuardReason::COUNT);
+}

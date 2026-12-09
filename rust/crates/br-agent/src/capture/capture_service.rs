@@ -75,6 +75,11 @@ pub struct CaptureService {
     pending_trigger_at: AtomicI64,
     replay_paused_cached: AtomicBool,
     skipped_by_guard: AtomicI64,
+    /// 0.4.6 C6: per-reason guard skip counters (`GuardReason`, missing per-monitor entry, denied visible).
+    guard_skips: [AtomicU64; GuardReason::COUNT],
+    skip_no_monitor_entry: AtomicU64,
+    skip_denied_visible: AtomicU64,
+    ticks_bench_held: AtomicU64,
     /// 0.4.6 P9 (V-Q10): wait this long while OCR reads succeed before showing `Behind`.
     pub const WARN_AFTER_BEHIND_MS: i64 = 60_000;
     /// 0.4.6 P9 (V-Q10): keep `Behind`/`Starting` shown for this long after masks clear.
@@ -283,6 +288,10 @@ impl CaptureService {
             pending_trigger_at: AtomicI64::new(0),
             replay_paused_cached: AtomicBool::new(false),
             skipped_by_guard: AtomicI64::new(0),
+            guard_skips: std::array::from_fn(|_| AtomicU64::new(0)),
+            skip_no_monitor_entry: AtomicU64::new(0),
+            skip_denied_visible: AtomicU64::new(0),
+            ticks_bench_held: AtomicU64::new(0),
             ocr_ms_estimate: AtomicU64::new(0),
             replay_text_latch: Mutex::new((ReplayTextLatch::default(), None)),
             replay_text_behind_ms: AtomicI64::new(0),
@@ -598,6 +607,52 @@ impl CaptureService {
 
     pub fn skipped_by_guard(&self) -> i64 {
         self.skipped_by_guard.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C6: guard skips recorded for `reason`.
+    pub fn guard_skip_count(&self, reason: GuardReason) -> u64 {
+        self.guard_skips[reason.index()].load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C6: skips recorded when a monitor has no entry in `GuardSnapshot::per_monitor`.
+    pub fn skip_no_monitor_entry(&self) -> u64 {
+        self.skip_no_monitor_entry.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C6: skips recorded when a denied window is visible on the monitor.
+    pub fn skip_denied_visible(&self) -> u64 {
+        self.skip_denied_visible.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C6: capture timer ticks held while the encoder benchmark is active.
+    pub fn ticks_bench_held(&self) -> u64 {
+        self.ticks_bench_held.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C6: formats nonzero skip reason counts for `CaptureSubsystem::diagnostics`.
+    fn format_guard_skip_reasons(
+        by_reason: &[u64; GuardReason::COUNT],
+        no_monitor_entry: u64,
+        denied_visible: u64,
+    ) -> String {
+        let mut parts: Vec<String> = GuardReason::ALL
+            .iter()
+            .filter_map(|r| {
+                let c = by_reason[r.index()];
+                (c > 0).then(|| format!("{} {c}", r.as_str()))
+            })
+            .collect();
+        if no_monitor_entry > 0 {
+            parts.push(format!("no-monitor-entry {no_monitor_entry}"));
+        }
+        if denied_visible > 0 {
+            parts.push(format!("denied-visible {denied_visible}"));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", parts.join(", "))
+        }
     }
 
     pub fn last_guard_reason(&self) -> GuardReason {
@@ -1296,6 +1351,7 @@ impl CaptureService {
     fn tick(&self) {
         self.tick_rescan();
         if self.bench_hold.load(Ordering::Acquire) {
+            self.ticks_bench_held.fetch_add(1, Ordering::Relaxed);
             return;
         }
         let s = (self.settings)();
@@ -1405,11 +1461,24 @@ impl CaptureService {
 
     /// Applies guardrails and posts a [`KeyframeRequest`] to each allowed output.
     pub fn request_keyframes(&self, force: bool, keyframe: bool, sample: bool, trigger: bool) {
-        let s = (self.settings)();
         let snap = self.guard.current_for_keyframe(2000);
+        self.request_keyframes_with_snap(snap, force, keyframe, sample, trigger);
+    }
+
+    /// Test seam and shared path for [`Self::request_keyframes`] given a guardrail snapshot.
+    pub fn request_keyframes_with_snap(
+        &self,
+        snap: GuardSnapshot,
+        force: bool,
+        keyframe: bool,
+        sample: bool,
+        trigger: bool,
+    ) {
+        let s = (self.settings)();
         self.update_guard_held(&snap);
         if !snap.decision.allow {
             self.skipped_by_guard.fetch_add(1, Ordering::Relaxed);
+            self.guard_skips[snap.decision.reason.index()].fetch_add(1, Ordering::Relaxed);
             *self
                 .last_guard_reason
                 .lock()
@@ -1429,10 +1498,12 @@ impl CaptureService {
             let key = Self::guard_key(st.layout_gen, o.info().index);
             let Some(mt) = snap.per_monitor.get(&key) else {
                 self.skipped_by_guard.fetch_add(1, Ordering::Relaxed);
+                self.skip_no_monitor_entry.fetch_add(1, Ordering::Relaxed);
                 continue;
             };
             if mt.denied_visible {
                 self.skipped_by_guard.fetch_add(1, Ordering::Relaxed);
+                self.skip_denied_visible.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
             let w: Option<&WindowInfo> = mt.window.as_ref().or_else(|| {
@@ -1838,10 +1909,18 @@ impl CaptureSubsystem for CaptureService {
 
     fn diagnostics(&self) -> Option<String> {
         let outs = self.outputs();
+        let by_reason: [u64; GuardReason::COUNT] =
+            std::array::from_fn(|i| self.guard_skips[i].load(Ordering::Acquire));
+        let reasons_part = Self::format_guard_skip_reasons(
+            &by_reason,
+            self.skip_no_monitor_entry(),
+            self.skip_denied_visible(),
+        );
         let mut s = format!(
-            "capture: {} output(s), skipped_by_guard {}\n",
+            "capture: {} output(s), skipped_by_guard {}{reasons_part}, bench-held {}\n",
             outs.len(),
-            self.skipped_by_guard()
+            self.skipped_by_guard(),
+            self.ticks_bench_held()
         );
         let adapters = self
             .adapters
@@ -1863,7 +1942,7 @@ impl CaptureSubsystem for CaptureService {
                 l => name_of(l).map_or_else(|| "unknown".to_string(), |(n, _)| n),
             };
             s.push_str(&format!(
-                "  output {} ({}x{}): state {}, backend {}, adapter '{}' (0x{:04X}), display adapter '{}', last error {} 0x{:08X} x{}, frames {}, grabs {}, skipped_no_change {}, access_lost {}\n",
+                "  output {} ({}x{}): state {}, backend {}, adapter '{}' (0x{:04X}), display adapter '{}', last error {} 0x{:08X} x{}, frames {}, grabs {}, skipped_no_change {}, access_lost {}, dropped: panic {}, device-changed {}, map-failed {}, rotation {}, bench-orphan {}\n",
                 i.index,
                 i.width,
                 i.height,
@@ -1878,7 +1957,12 @@ impl CaptureSubsystem for CaptureService {
                 o.frame_count(),
                 o.grab_count(),
                 o.skipped_no_change(),
-                o.access_lost()
+                o.access_lost(),
+                o.drop_panic(),
+                o.drop_device_changed(),
+                o.drop_map_failed(),
+                o.drop_rotation_blocked(),
+                o.drop_bench_orphan()
             ));
         }
         Some(s)

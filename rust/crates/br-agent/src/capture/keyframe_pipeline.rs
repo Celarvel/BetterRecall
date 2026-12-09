@@ -1594,7 +1594,7 @@ impl KeyframeSubsystem for KeyframePipeline {
         let ocr_total = f64::from_bits(self.inner.ocr_ms_total.load(Ordering::Relaxed));
         let avg_enc = if kept > 0 { enc_total / kept as f64 } else { 0.0 };
         Some(format!(
-            "keyframes: kept {kept}, skipped {}, dropped {}, superseded {}, failed {}, ocr read {}/failed {}/unavail {}/timeouts {}, redact dropped {}, held {}/recovered {}/dropped full {}/dropped age {}/cleared {}, sample ocr skipped {}, encoder '{}', encode avg {avg_enc:.1} ms (cpu {enc_cpu:.0} ms), ocr {ocr_total:.0} ms, budget 10s {p10:.2}% 60s {p60:.2}% waiting {waiting} level {level:?}\n",
+            "keyframes: kept {kept}, skipped {}, queue-evicted {}, superseded {}, failed {}, ocr read {}/failed {}/unavail {}/timeouts {}, redact dropped {}, held {}/recovered {}/dropped full {}/dropped age {}/cleared {}, sample ocr skipped {}, encoder '{}', encode avg {avg_enc:.1} ms (cpu {enc_cpu:.0} ms), ocr {ocr_total:.0} ms, budget 10s {p10:.2}% 60s {p60:.2}% waiting {waiting} level {level:?}\n",
             self.skipped_similar(),
             self.dropped(),
             self.superseded(),

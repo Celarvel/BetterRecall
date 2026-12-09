@@ -2031,3 +2031,204 @@ fn h1_duplicate_all_adapter_output_pairs() {
         }
     }
 }
+
+// ---------------- 0.4.6 C6: per-reason guard skip counters in diagnostics ----------------
+
+fn make_c6_test_capture_service() -> (
+    std::sync::Arc<br_agent::capture::CaptureService>,
+    std::sync::Arc<OutputCapture>,
+) {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+
+    let devices = Arc::new(GpuDeviceCache::new());
+    let out = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        devices,
+        Arc::new(|_| {}),
+    ));
+    let guard = GuardrailService::new(
+        Settings::default,
+        || false,
+        Vec::new,
+        std::path::Path::new(r"C:\nowhere\"),
+    );
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    cs.set_outputs_for_test(vec![out.clone()], false);
+    (cs, out)
+}
+
+#[test]
+fn request_keyframes_counts_guard_skips_by_reason() {
+    use br_agent::guardrails::{GuardDecision, GuardReason, GuardSnapshot, MonitorTop};
+    use std::collections::HashMap;
+
+    let (cs, _) = make_c6_test_capture_service();
+
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::deny(GuardReason::DenyProcess),
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::deny(GuardReason::DenyProcess),
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+    // Allowed globally, missing per_monitor entry -> no-monitor-entry.
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::ALLOWED,
+            is_closed_sentinel: false,
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+    // Allowed globally, denied window visible on monitor 0 -> denied-visible.
+    let mut per_monitor = HashMap::new();
+    per_monitor.insert(
+        0,
+        MonitorTop {
+            monitor: 0,
+            window: None,
+            denied_visible: true,
+        },
+    );
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::ALLOWED,
+            per_monitor,
+            is_closed_sentinel: false,
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+
+    assert_eq!(2, cs.guard_skip_count(GuardReason::DenyProcess));
+    assert_eq!(0, cs.guard_skip_count(GuardReason::SessionLocked));
+    assert_eq!(1, cs.skip_no_monitor_entry());
+    assert_eq!(1, cs.skip_denied_visible());
+    assert_eq!(4, cs.skipped_by_guard());
+    cs.stop();
+}
+
+#[test]
+fn skipped_by_guard_equals_sum_of_reasons() {
+    use br_agent::guardrails::{GuardDecision, GuardReason, GuardSnapshot, MonitorTop};
+    use std::collections::HashMap;
+
+    let (cs, _) = make_c6_test_capture_service();
+    for reason in [
+        GuardReason::SessionLocked,
+        GuardReason::KeyLocked,
+        GuardReason::DenyTitle,
+        GuardReason::ForegroundChanged,
+    ] {
+        cs.request_keyframes_with_snap(
+            GuardSnapshot {
+                decision: GuardDecision::deny(reason),
+                ..GuardSnapshot::closed()
+            },
+            false,
+            true,
+            false,
+            false,
+        );
+    }
+    let mut per_monitor = HashMap::new();
+    per_monitor.insert(
+        0,
+        MonitorTop {
+            monitor: 0,
+            window: None,
+            denied_visible: true,
+        },
+    );
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::ALLOWED,
+            per_monitor,
+            is_closed_sentinel: false,
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+
+    let reason_sum: u64 = GuardReason::ALL
+        .iter()
+        .map(|r| cs.guard_skip_count(*r))
+        .sum::<u64>()
+        + cs.skip_no_monitor_entry()
+        + cs.skip_denied_visible();
+    assert_eq!(cs.skipped_by_guard() as u64, reason_sum);
+    cs.stop();
+}
+
+#[test]
+fn diagnostics_lists_only_nonzero_reasons() {
+    use br_agent::guardrails::{GuardDecision, GuardReason, GuardSnapshot};
+    use br_agent::seams::CaptureSubsystem;
+
+    let (cs, _) = make_c6_test_capture_service();
+    let empty_diag = cs.diagnostics().expect("diagnostics");
+    assert!(empty_diag.contains("skipped_by_guard 0, bench-held 0"));
+    assert!(!empty_diag.contains("deny-process"));
+    assert!(!empty_diag.contains("session-locked"));
+
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::deny(GuardReason::DenyProcess),
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+    let diag = cs.diagnostics().expect("diagnostics");
+    assert!(diag.contains("skipped_by_guard 1 (deny-process 1), bench-held 0"));
+    assert!(!diag.contains("session-locked"));
+    assert!(!diag.contains("no-monitor-entry"));
+    assert!(!diag.contains("denied-visible"));
+    assert!(diag.contains("dropped: panic 0, device-changed 0, map-failed 0, rotation 0, bench-orphan 0"));
+    cs.stop();
+}

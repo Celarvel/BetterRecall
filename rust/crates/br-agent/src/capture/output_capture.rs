@@ -287,6 +287,12 @@ struct SharedCapture {
     needs_rescan: AtomicBool,
     /// 0.4.6 C2 (H1): session-wide working adapter LUID per monitor stable_id.
     adapter_memo: Arc<Mutex<HashMap<String, i64>>>,
+    /// 0.4.6 C6: per-reason frame drops in `grab` / `finish_grab`.
+    drop_panic: AtomicU64,
+    drop_device_changed: AtomicU64,
+    drop_map_failed: AtomicU64,
+    drop_rotation_blocked: AtomicU64,
+    drop_bench_orphan: AtomicU64,
 }
 
 /// 0.4.6 C1: why an output's capture is down.
@@ -481,6 +487,11 @@ impl OutputCapture {
                 display_luid: AtomicI64::new(0),
                 needs_rescan: AtomicBool::new(false),
                 adapter_memo,
+                drop_panic: AtomicU64::new(0),
+                drop_device_changed: AtomicU64::new(0),
+                drop_map_failed: AtomicU64::new(0),
+                drop_rotation_blocked: AtomicU64::new(0),
+                drop_bench_orphan: AtomicU64::new(0),
                 info,
             }),
             thread: Mutex::new(None),
@@ -640,6 +651,31 @@ impl OutputCapture {
 
     pub fn skipped_no_change(&self) -> u64 {
         self.shared.skipped_no_change.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C6: grabs dropped in `finish_grab` because the panic epoch advanced.
+    pub fn drop_panic(&self) -> u64 {
+        self.shared.drop_panic.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C6: grabs dropped in `finish_grab` because the D3D device or scaler changed.
+    pub fn drop_device_changed(&self) -> u64 {
+        self.shared.drop_device_changed.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C6: grabs dropped in `finish_grab` because staging `Map` failed.
+    pub fn drop_map_failed(&self) -> u64 {
+        self.shared.drop_map_failed.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C6: grabs dropped in `grab` because output rotation exceeded GPU cap.
+    pub fn drop_rotation_blocked(&self) -> u64 {
+        self.shared.drop_rotation_blocked.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C6: bench grabs dropped because the override cleared before `finish_grab`.
+    pub fn drop_bench_orphan(&self) -> u64 {
+        self.shared.drop_bench_orphan.load(Ordering::Acquire)
     }
 
     pub fn source_width(&self) -> i32 {
@@ -1856,6 +1892,9 @@ impl CaptureWorker {
             return Ok(());
         };
         if self.rotation_blocked {
+            self.shared
+                .drop_rotation_blocked
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(());
         }
         if self.pending_grab.is_some() {
@@ -1938,9 +1977,13 @@ impl CaptureWorker {
             return;
         };
         if pg.epoch != self.shared.panic_epoch.load(Ordering::Acquire) {
+            self.shared.drop_panic.fetch_add(1, Ordering::Relaxed);
             return;
         }
         let Some(ref dev) = self.dev else {
+            self.shared
+                .drop_device_changed
+                .fetch_add(1, Ordering::Relaxed);
             return;
         };
         if self
@@ -1948,9 +1991,15 @@ impl CaptureWorker {
             .as_ref()
             .is_none_or(|d| !Arc::ptr_eq(d, dev))
         {
+            self.shared
+                .drop_device_changed
+                .fetch_add(1, Ordering::Relaxed);
             return;
         }
         let Some(staging) = self.kf_scaler.as_ref().and_then(|s| s.staging.clone()) else {
+            self.shared
+                .drop_device_changed
+                .fetch_add(1, Ordering::Relaxed);
             return;
         };
         let t0 = qpc();
@@ -1958,10 +2007,12 @@ impl CaptureWorker {
         let mapped_ok = {
             let _g = dev.gate.lock().unwrap_or_else(|e| e.into_inner());
             let Ok(st_res) = staging.cast::<ID3D11Resource>() else {
+                self.shared.drop_map_failed.fetch_add(1, Ordering::Relaxed);
                 return;
             };
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             if unsafe { dev.context.Map(&st_res, 0, D3D11_MAP_READ, 0, Some(&mut m)) }.is_err() {
+                self.shared.drop_map_failed.fetch_add(1, Ordering::Relaxed);
                 return;
             }
             let src_ptr = m.pData as *const u8;
@@ -2002,6 +2053,9 @@ impl CaptureWorker {
             cb(grab);
         } else {
             // D4: bench requests bypass guardrails/secrets; never deliver to the real store path.
+            self.shared
+                .drop_bench_orphan
+                .fetch_add(1, Ordering::Relaxed);
             AgentLog::warn("capture: dropped orphaned bench keyframe grab");
         }
     }
@@ -2067,5 +2121,83 @@ fn clear_texture_black(dev: &GpuDevice, tex: &ID3D11Texture2D) {
                     .ClearRenderTargetView(&rtv, &[0.0, 0.0, 0.0, 1.0]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_output_info() -> OutputInfo {
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        }
+    }
+
+    fn test_request() -> KeyframeRequest {
+        KeyframeRequest {
+            ts: Utc::now(),
+            app: String::new(),
+            exe_path: String::new(),
+            title: String::new(),
+            context: String::new(),
+            force: false,
+            max_width: 1280,
+            dirty_min_percent: 0.5,
+            site: String::new(),
+            keyframe: true,
+            replay_sample: false,
+            trigger: false,
+            secrets: None,
+            bounds: Rect::new(0, 0, 1920, 1080),
+            mask_only: false,
+            bench: false,
+            foreground: true,
+        }
+    }
+
+    #[test]
+    fn discard_pending_keyframe_counts_panic_drop() {
+        let delivered = Arc::new(AtomicU64::new(0));
+        let delivered_cb = delivered.clone();
+        let out = OutputCapture::new(
+            test_output_info(),
+            Arc::new(GpuDeviceCache::new()),
+            Arc::new(move |_| {
+                delivered_cb.fetch_add(1, Ordering::AcqRel);
+            }),
+        );
+        let override_delivered = Arc::new(AtomicU64::new(0));
+        let override_cb = override_delivered.clone();
+        out.set_grab_override(Some(Arc::new(move |_| {
+            override_cb.fetch_add(1, Ordering::AcqRel);
+        })));
+
+        let mut worker = CaptureWorker::new(out.shared.clone());
+        let epoch = out.shared.panic_epoch.load(Ordering::Acquire);
+        worker.pending_grab = Some(PendingGrab {
+            req: test_request(),
+            epoch,
+            w: 64,
+            h: 64,
+            stamp: 1,
+        });
+
+        out.discard_pending_keyframe();
+        worker.finish_grab();
+
+        assert_eq!(1, out.drop_panic());
+        assert_eq!(0, delivered.load(Ordering::Acquire));
+        assert_eq!(0, override_delivered.load(Ordering::Acquire));
     }
 }
