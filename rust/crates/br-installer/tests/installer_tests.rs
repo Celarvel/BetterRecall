@@ -727,6 +727,22 @@ fn close_running_on_idle_test_home_returns_quickly() {
 }
 
 #[test]
+fn installed_setup_copy_without_payload_opens_modify() {
+    use br_installer::cli::{Action, installed_copy_modifies};
+    let dir = std::env::temp_dir().join(format!("br-inst-copy-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("BetterRecall-Setup.exe");
+    fs::write(&exe, b"MZ no payload here").unwrap();
+    let a = installed_copy_modifies(parse_args(Vec::<String>::new()).unwrap(), Some(&exe));
+    assert_eq!(a.action, Action::Modify);
+    let u = installed_copy_modifies(parse_args(["/uninstall"]).unwrap(), Some(&exe));
+    assert_eq!(u.action, Action::Uninstall);
+    let unknown = installed_copy_modifies(parse_args(Vec::<String>::new()).unwrap(), None);
+    assert_eq!(unknown.action, Action::Install);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_parse_args_handles_flags_and_errors() {
     let a = parse_args(["/S", "/norun", "/AllowDowngrade"]).expect("parse slash");
     assert!(a.silent);

@@ -242,10 +242,20 @@ fn strip_flag_prefix(arg: &str) -> Option<&str> {
         .or_else(|| arg.strip_prefix('-'))
 }
 
+pub fn installed_copy_modifies(mut args: CliArgs, exe: Option<&std::path::Path>) -> CliArgs {
+    if args.action == Action::Install
+        && args.edition.is_none()
+        && exe.is_some_and(|p| crate::read_trailer(p).is_err())
+    {
+        args.action = Action::Modify;
+    }
+    args
+}
+
 pub fn run_main() -> i32 {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let args = match parse_args(&raw_args) {
-        Ok(a) => a,
+        Ok(a) => installed_copy_modifies(a, std::env::current_exe().ok().as_deref()),
         Err(e) => {
             if !raw_args.iter().any(|a| {
                 strip_flag_prefix(a).is_some_and(|f| f.eq_ignore_ascii_case("s"))
