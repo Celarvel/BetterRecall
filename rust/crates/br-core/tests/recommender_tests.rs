@@ -185,6 +185,9 @@ fn this_pc() -> BenchReport {
             ]),
             chosen_adapter: None,
             nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         vec![
             enc(INTEL_IGPU, "av1", "composited", 6400, 1440, 30, 9.0, 0.6, true),
@@ -224,6 +227,9 @@ fn multi_gpu() -> BenchReport {
         ]),
         chosen_adapter: None,
         nsfw: None,
+        ocr: None,
+        whisper: None,
+        ner: None,
     });
     r
 }
@@ -279,6 +285,9 @@ fn nvidia_desktop() -> BenchReport {
             ]),
             chosen_adapter: None,
             nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         vec![
             enc("NVIDIA GeForce RTX 4070", "av1", "composited", 3840, 2160, 30, 3.0, 0.4, true),
@@ -332,6 +341,9 @@ fn amd_laptop() -> BenchReport {
             ]),
             chosen_adapter: None,
             nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         vec![
             enc("AMD Radeon 780M Graphics", "av1", "composited", 2880, 1800, 30, 12.0, 0.8, true),
@@ -391,6 +403,9 @@ fn old_intel() -> BenchReport {
             ]),
             chosen_adapter: None,
             nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         vec![
             enc("Intel(R) UHD Graphics 630", "hevc", "composited", 3840, 1080, 30, 18.0, 1.5, true),
@@ -434,6 +449,9 @@ fn no_encoder() -> BenchReport {
             tokens: Some(vec![tok("CPU", 140, 700.0)]),
             chosen_adapter: None,
             nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         Vec::new(),
     )
@@ -1027,3 +1045,145 @@ fn recommend_with_limits_matches_recommend_at_normal() {
         Recommender::recommend_with(&r, &s, RecLimits::default())
     );
 }
+
+fn ocr_row(engine: &str, model: &str, precision: &str, device: &str, ms: f64, ok: bool, covered: bool) -> br_contracts::OcrBenchRow {
+    br_contracts::OcrBenchRow {
+        engine: engine.to_string(),
+        model: Some(model.to_string()),
+        precision: Some(precision.to_string()),
+        device: device.to_string(),
+        ms,
+        ok,
+        languages_covered: covered,
+        ..Default::default()
+    }
+}
+
+fn whisper_row(model: &str, rtf: f64) -> br_contracts::WhisperBenchRow {
+    br_contracts::WhisperBenchRow {
+        model: model.to_string(),
+        device: "CPU".to_string(),
+        rtf,
+        ms: rtf * 10_000.0,
+        ok: true,
+        ..Default::default()
+    }
+}
+
+fn with_whisper(rows: Vec<br_contracts::WhisperBenchRow>) -> BenchReport {
+    let mut rep = this_pc();
+    if let Some(ref mut inf) = rep.inference {
+        inf.whisper = Some(rows);
+    }
+    rep
+}
+
+#[test]
+fn whisper_download_offer_table() {
+    let mut audio = Settings::default();
+    audio.audio.system = true;
+
+    let r = run(&with_whisper(vec![whisper_row("large-v3-turbo", 7.5)]), Some(&audio));
+    let rec = &r["audio.whisperModel"];
+    assert_eq!("\"small\"", rec.value);
+    assert_eq!(Recommender::R_WHISPER_FASTER, rec.reason);
+    assert_eq!(vec!["large-v3-turbo", "75.0", "small", "250"], rec.args);
+    assert!(rec.needs_confirm, "a download is never preselected");
+
+    let r = run(&with_whisper(vec![]), Some(&audio));
+    assert_eq!(Recommender::R_WHISPER_DOWNLOAD, r["audio.whisperModel"].reason);
+    assert_eq!(vec!["small", "250"], r["audio.whisperModel"].args);
+
+    let r = run(&with_whisper(vec![whisper_row("small", 0.3)]), Some(&audio));
+    assert!(!r.contains_key("audio.whisperModel"), "fast enough: no offer");
+
+    let r = run(&with_whisper(vec![]), None);
+    assert!(!r.contains_key("audio.whisperModel"), "audio off: no offer");
+
+    let mut throttled = audio.clone();
+    throttled.budget.whisper_rule = br_contracts::WhisperRule::Base;
+    let r = run(&with_whisper(vec![]), Some(&throttled));
+    assert_eq!("\"base\"", r["audio.whisperModel"].value);
+}
+
+fn with_ocr(rows: Vec<br_contracts::OcrBenchRow>) -> BenchReport {
+    let mut rep = this_pc();
+    if let Some(ref mut inf) = rep.inference {
+        inf.ocr = Some(rows);
+    }
+    rep
+}
+
+#[test]
+fn ocr_recommendation_table() {
+    let slow_br = || ocr_row("br", "medium", "fp32", "igpu", 13_100.0, true, true);
+    let win = |covered: bool| ocr_row("windows", "en-US", "", "cpu", 186.0, true, covered);
+
+    let r = run(&with_ocr(vec![slow_br(), win(true)]), None);
+    assert_eq!("\"windows\"", r["ocr.engine"].value);
+    assert_eq!(Recommender::R_OCR_WINDOWS, r["ocr.engine"].reason);
+    assert_eq!(vec!["186".to_string(), "13100".to_string()], r["ocr.engine"].args);
+    assert!(!r["ocr.engine"].needs_confirm);
+
+    let r = run(&with_ocr(vec![slow_br(), win(false)]), None);
+    assert!(!r.contains_key("ocr.engine"), "uncovered languages: no Windows OCR");
+
+    let mut on_windows = Settings::default();
+    on_windows.ocr.engine = "windows".to_string();
+    let fast = ocr_row("br", "lite", "int8", "cpu", 90.0, true, true);
+    let r = run(&with_ocr(vec![fast.clone(), win(true)]), Some(&on_windows));
+    assert_eq!("\"onnx\"", r["ocr.engine"].value);
+    assert_eq!(Recommender::R_OCR_ONNX, r["ocr.engine"].reason);
+    let r = run(&with_ocr(vec![slow_br(), win(false)]), Some(&on_windows));
+    assert_eq!(Recommender::R_OCR_ONNX_LANG, r["ocr.engine"].reason);
+
+    let r = run(&with_ocr(vec![slow_br(), ocr_row("windows", "en-US", "", "cpu", 0.0, false, true)]), None);
+    assert!(!r.contains_key("ocr.engine"), "one row failed: none");
+    let r = run(&with_ocr(vec![ocr_row("br", "medium", "fp32", "igpu", 0.0, false, true), win(true)]), None);
+    assert!(!r.contains_key("ocr.engine"));
+
+    let mut on_igpu = Settings::default();
+    on_igpu.ocr.device = "igpu".to_string();
+    let cpu = ocr_row("br", "lite", "int8", "cpu", 600.0, true, true);
+    let igpu = ocr_row("br", "medium", "fp32", "igpu", 1_300.0, true, true);
+    let r = run(&with_ocr(vec![cpu.clone(), igpu.clone()]), Some(&on_igpu));
+    assert_eq!("\"cpu\"", r["ocr.device"].value);
+    assert_eq!(Recommender::R_OCR_DEVICE, r["ocr.device"].reason);
+    let near = ocr_row("br", "medium", "fp32", "igpu", 800.0, true, true);
+    assert!(!run(&with_ocr(vec![cpu.clone(), near]), Some(&on_igpu)).contains_key("ocr.device"));
+    assert!(!run(&with_ocr(vec![cpu, igpu]), None).contains_key("ocr.device"), "auto follows the pick");
+}
+
+#[test]
+fn ocr_pick_full_fp32_cpu_only_when_measured_fast() {
+    use br_contracts::ocr_models::bench_pick;
+    let fast_full = vec![
+        ocr_row("br", "lite", "int8", "cpu", 900.0, true, true),
+        ocr_row("br", "medium", "fp32", "cpu", 400.0, true, true),
+        ocr_row("br", "medium", "fp16", "igpu", 1_800.0, true, true),
+    ];
+    assert_eq!(Some(1), bench_pick(&fast_full, 1_333.0), "Full fp32 on the CPU is fastest here: picked");
+    let slow_full = vec![
+        ocr_row("br", "lite", "int8", "cpu", 300.0, true, true),
+        ocr_row("br", "medium", "fp32", "cpu", 9_000.0, true, true),
+        ocr_row("br", "medium", "int8", "cpu", 2_000.0, true, true),
+    ];
+    assert_eq!(Some(0), bench_pick(&slow_full, 1_333.0), "Full fp32 on the CPU is slowest here: not picked");
+}
+
+#[test]
+fn ocr_pick_prefers_accuracy_within_the_target() {
+    use br_contracts::ocr_models::{bench_pick, mark_pick};
+    let mut rows = vec![
+        ocr_row("br", "lite", "int8", "cpu", 600.0, true, true),
+        ocr_row("br", "medium", "int8", "cpu", 1_100.0, true, true),
+        ocr_row("br", "medium", "fp32", "igpu", 13_000.0, true, true),
+        ocr_row("windows", "en-US", "", "cpu", 180.0, true, true),
+    ];
+    assert_eq!(Some(1), bench_pick(&rows, 1_333.0));
+    assert_eq!(Some(0), bench_pick(&rows, 500.0));
+    assert_eq!(Some(1), mark_pick(&mut rows, 1_333.0));
+    assert!(rows[1].picked && rows[1].meets_target && rows[0].meets_target);
+    assert!(!rows[2].meets_target && !rows[3].picked);
+}
+

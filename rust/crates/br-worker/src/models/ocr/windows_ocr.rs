@@ -51,7 +51,7 @@ pub fn init_winrt_for_worker() {
     let _ = user_profile_languages();
 }
 
-fn ensure_winrt_mta() {
+pub(crate) fn ensure_winrt_mta() {
     keep_process_mta_alive();
     thread_local! {
         static INIT: bool = unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() };

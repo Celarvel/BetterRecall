@@ -85,6 +85,9 @@ fn bench_once_writes_partial_after_each_device() {
                 tokens: None,
                 chosen_adapter: None,
                 nsfw: None,
+                ocr: None,
+                whisper: None,
+                ner: None,
             };
             if let Some(cb) = on_partial.as_deref_mut() {
                 cb(&first);
@@ -101,6 +104,9 @@ fn bench_once_writes_partial_after_each_device() {
                 tokens: None,
                 chosen_adapter: None,
                 nsfw: None,
+                ocr: None,
+                whisper: None,
+                ner: None,
             };
             if let Some(cb) = on_partial.as_mut() {
                 cb(&second);

@@ -900,7 +900,7 @@ mod tests {
         let none = std::path::Path::new("K:/__br_no_such_dir__");
         crate::install::apply_ocr_selection(&mut planned, none, none, &intel, false);
         let ocr_out = planned.exclude_files.get("ocr").cloned().unwrap_or_default();
-        assert!(ocr_out.contains("rec-br.onnx") && ocr_out.contains("rec-br-lite.int8.onnx"));
+        assert!(ocr_out.contains("rec-br.onnx") && !ocr_out.contains("rec-br-lite.int8.onnx"));
         assert!(!ocr_out.contains("rec-br.int8.onnx") && ocr_out.contains("rec-main.onnx"));
         let full = crate::install::set_download_bytes(&cat, br_fetch::ModelSet::Full, Some(&planned));
         assert!(
@@ -1046,10 +1046,9 @@ mod tests {
         };
         let chosen = ex(plans.for_edition(m.edition));
         assert!(!chosen.contains("rec-br-lite.int8.onnx"), "{chosen:?}");
-        assert!(chosen.contains("rec-br.int8.onnx"), "{chosen:?}");
+        assert!(!chosen.contains("rec-br.int8.onnx"), "{chosen:?}");
         let installed = ex(plans.for_edition(Edition::Full));
-        assert!(installed.contains("rec-br-lite.int8.onnx"), "{installed:?}");
-        assert!(!installed.contains("rec-br.int8.onnx"), "{installed:?}");
+        assert_eq!(chosen, installed, "both editions keep both recogniser families");
     }
 
     #[test]
@@ -1068,74 +1067,38 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            vec!["rec-br.onnx", "dict-vi.txt"],
+            vec!["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", "rec-br-lite.onnx", "dict-vi.txt"],
             br_contracts::ocr_models::wanted_files("auto", "auto", "auto", false, false, true)
         );
         let planned_igpu = crate::install::planned_selection(none, &igpu, none, false, Some(&cat));
         let ex_igpu = planned_igpu.exclude_files.get("ocr").cloned().unwrap_or_default();
         assert_eq!(
             ex_igpu,
-            set(&[
-                "rec-br.fp16.onnx",
-                "rec-br.int8.onnx",
-                "rec-br-lite.onnx",
-                "rec-br-lite.fp16.onnx",
-                "rec-br-lite.int8.onnx",
-                "rec-main.onnx",
-                "dict-main.txt",
-            ])
+            set(&["rec-br.fp16.onnx", "rec-br-lite.fp16.onnx", "rec-main.onnx", "dict-main.txt"])
         );
-        assert!(!ex_igpu.contains("rec-br.onnx") && !ex_igpu.contains("dict-vi.txt"));
 
         let cpu = br_fetch::HardwareProfile::default();
         assert_eq!(
-            vec!["rec-br.int8.onnx", "dict-vi.txt"],
+            vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", "dict-vi.txt"],
             br_contracts::ocr_models::wanted_files("auto", "auto", "auto", false, false, false)
         );
         let planned_cpu = crate::install::planned_selection(none, &cpu, none, false, Some(&cat));
         let ex_cpu = planned_cpu.exclude_files.get("ocr").cloned().unwrap_or_default();
-        assert_eq!(
-            ex_cpu,
-            set(&[
-                "rec-br.onnx",
-                "rec-br.fp16.onnx",
-                "rec-br-lite.onnx",
-                "rec-br-lite.fp16.onnx",
-                "rec-br-lite.int8.onnx",
-                "rec-main.onnx",
-                "dict-main.txt",
-            ])
-        );
-        assert!(!ex_cpu.contains("rec-br.int8.onnx") && !ex_cpu.contains("dict-vi.txt"));
+        let cpu_out = set(&[
+            "rec-br.onnx",
+            "rec-br.fp16.onnx",
+            "rec-br-lite.onnx",
+            "rec-br-lite.fp16.onnx",
+            "rec-main.onnx",
+            "dict-main.txt",
+        ]);
+        assert_eq!(ex_cpu, cpu_out);
 
-        for profile in [&igpu, &cpu] {
-            assert_eq!(
-                vec!["rec-br-lite.int8.onnx", "dict-vi.txt"],
-                br_contracts::ocr_models::wanted_files(
-                    "auto",
-                    "auto",
-                    "auto",
-                    true,
-                    profile.intel_npu,
-                    profile.intel_gpu,
-                )
-            );
+        for (profile, full_out) in [(&igpu, &ex_igpu), (&cpu, &ex_cpu)] {
             let planned_lite =
                 crate::install::planned_selection(none, profile, none, true, Some(&cat));
             let ex_lite = planned_lite.exclude_files.get("ocr").cloned().unwrap_or_default();
-            assert_eq!(
-                ex_lite,
-                set(&[
-                    "rec-br.onnx",
-                    "rec-br.fp16.onnx",
-                    "rec-br.int8.onnx",
-                    "rec-br-lite.onnx",
-                    "rec-br-lite.fp16.onnx",
-                    "rec-main.onnx",
-                    "dict-main.txt",
-                ])
-            );
-            assert!(!ex_lite.contains("rec-br-lite.int8.onnx") && !ex_lite.contains("dict-vi.txt"));
+            assert_eq!(&ex_lite, full_out, "Lite keeps both recogniser families too");
         }
     }
 

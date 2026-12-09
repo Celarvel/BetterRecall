@@ -781,6 +781,9 @@ pub struct BenchResult {
     pub devices: Vec<BenchDevice>,
     pub tokens: Vec<TokenBench>,
     pub nsfw: Vec<br_contracts::NsfwBenchRow>,
+    pub ocr: Vec<br_contracts::OcrBenchRow>,
+    pub whisper: Vec<br_contracts::WhisperBenchRow>,
+    pub ner: Vec<br_contracts::NerBenchRow>,
 }
 
 #[derive(Debug, Clone)]
@@ -1746,6 +1749,7 @@ pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
         "consent" => tr("waiting for your consent"),
         "denylist" => tr("private window"),
         "fullscreen" => tr("full-screen app"),
+        "bench" => tr("testing this PC"),
         "ipc" => tr("by a script"),
         "mcp" => tr("by an AI app"),
         "keylocked" => tr("waiting for passphrase"),

@@ -1316,6 +1316,22 @@ impl SettingsShellView {
             .when_some(gate_reason, |col, why| {
                 col.child(caption(why).text_color(t.text_secondary))
             })
+            .when_some(
+                crate::views::engine_choice::pick_caption(
+                    d.key,
+                    &crate::views::settings_schema::get_string(&self.editor.working, d.key),
+                    &self.bench_hints.picks,
+                ),
+                |col, text| col.child(caption(text).text_color(t.text_secondary)),
+            )
+            .when(d.key == "audio.whisperModel" && self.bench_hints.whisper_slow, |col| {
+                col.child(
+                    caption(tr(
+                        "Transcription cannot keep up on this PC. Turn off system audio and keep only the microphone.",
+                    ))
+                    .text_color(t.text_secondary),
+                )
+            })
             .when_some(err_text, |col, err| {
                 col.child(caption(err).text_color(t.system_critical))
             });
@@ -4585,6 +4601,8 @@ struct OfferCtx<'a> {
 struct BenchHints {
     runtime_pairs: Option<Vec<String>>,
     recommended: Vec<(String, String)>,
+    whisper_slow: bool,
+    picks: Vec<(&'static str, String)>,
 }
 
 fn bench_hints(r: &crate::mock::BenchReport) -> BenchHints {
@@ -4598,6 +4616,11 @@ fn bench_hints(r: &crate::mock::BenchReport) -> BenchHints {
             .iter()
             .map(|x| (x.key.clone(), crate::views::engine_choice::recommended_value(&x.value)))
             .collect(),
+        whisper_slow: r
+            .inference
+            .as_ref()
+            .is_some_and(|i| br_contracts::whisper_models::cannot_keep_up(&i.whisper)),
+        picks: crate::views::engine_choice::bench_picks(r),
     }
 }
 
@@ -4722,6 +4745,18 @@ fn password_dialog_text(hello_available: bool) -> &'static str {
 #[cfg(test)]
 mod password_text_tests {
     use super::password_dialog_text;
+
+    #[test]
+    fn slow_whisper_bench_flags_the_audio_setting() {
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let agent = MockAgent::new(MockOptions::default());
+        let mut rep = agent.bench_run().unwrap();
+        assert!(super::bench_hints(&rep).whisper_slow);
+        if let Some(inf) = rep.inference.as_mut() {
+            inf.whisper[1].rtf = 0.4;
+        }
+        assert!(!super::bench_hints(&rep).whisper_slow);
+    }
 
     #[test]
     fn cpu_thread_counts_stop_at_the_logical_processors() {

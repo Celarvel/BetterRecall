@@ -51,6 +51,9 @@ pub struct WorkerSettings {
     pub worker_memory_low: bool,
     pub cpu_threads_rule: br_contracts::ThreadsRule,
     pub ocr_precision_best: bool,
+    pub capture_monitors: i32,
+    pub capture_interval_ms: i32,
+    pub whisper_cap: br_contracts::WhisperRule,
 }
 
 impl WorkerSettings {
@@ -128,6 +131,15 @@ impl WorkerSettings {
             }
             if let Some(v) = perf.get("ocrPrecisionBest").and_then(Value::as_bool) {
                 out.ocr_precision_best = v;
+            }
+            if let Some(v) = perf.get("whisperCap").and_then(Value::as_str) {
+                out.whisper_cap = br_contracts::WhisperRule::parse(v);
+            }
+            if let Some(v) = perf.get("captureMonitors").and_then(Value::as_i64) {
+                out.capture_monitors = i32::try_from(v).unwrap_or(1).max(1);
+            }
+            if let Some(v) = perf.get("captureIntervalMs").and_then(Value::as_i64) {
+                out.capture_interval_ms = i32::try_from(v).unwrap_or(out.capture_interval_ms);
             }
         }
         Ok(out)
@@ -344,6 +356,9 @@ impl WorkerSettings {
             worker_memory_low: s.budget.worker_memory_low,
             cpu_threads_rule: s.budget.cpu_threads_rule,
             ocr_precision_best: s.budget.ocr_precision_best,
+            capture_monitors: i32::try_from(s.capture.monitors.len()).unwrap_or(1).max(1),
+            capture_interval_ms: s.capture.interval_ms,
+            whisper_cap: s.budget.whisper_rule,
         }
     }
 }

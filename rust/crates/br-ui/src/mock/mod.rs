@@ -443,6 +443,7 @@ pub trait AgentApi: Send + Sync {
         self.bench_run()
     }
     fn bench_inference(&self) -> Result<BenchResult, AgentError>;
+    fn bench_cancel(&self) {}
 
     fn chats(&self) -> Result<Vec<ChatSummary>, AgentError>;
     fn chat_detail(&self, id: &str) -> Result<ChatDetail, AgentError>;

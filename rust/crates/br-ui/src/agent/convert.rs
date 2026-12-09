@@ -552,6 +552,9 @@ pub fn to_ui_bench_result(b: c::BenchResult) -> ui::BenchResult {
             })
             .collect(),
         nsfw: b.nsfw.unwrap_or_default(),
+        ocr: b.ocr.unwrap_or_default(),
+        whisper: b.whisper.unwrap_or_default(),
+        ner: b.ner.unwrap_or_default(),
     }
 }
 

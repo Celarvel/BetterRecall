@@ -3043,6 +3043,7 @@ impl AgentHost {
             "lock" => "Paused: session locked".to_string(),
             "panic" => "Paused after panic: unlock to resume".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
+            "bench" => "Paused: testing this PC".to_string(),
             "storage" => "Paused: storage limit".to_string(),
             "mcp" => {
                 let by = self
@@ -4290,11 +4291,20 @@ impl AgentHost {
         let used = br_contracts::ModelFileList::load(&DataPaths::models_used(&self.opt.home));
         let loaded = used.components.get("ocr");
         let model = br_contracts::ocr_models::OcrModel::resolve(&s.ocr.model, lite);
-        br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| {
+        let any_wanted_loaded = |l: &std::collections::BTreeSet<String>| {
+            l.is_empty() || wanted.iter().any(|w| *w != model.dict() && l.contains(*w))
+        };
+        let mut keep = br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| {
             let rec_wanted = wanted.contains(&f) && f != model.dict();
-            dir.join(f).is_file()
-                && (!rec_wanted || loaded.is_some_and(|l| l.is_empty() || l.contains(f)))
-        })
+            dir.join(f).is_file() && (!rec_wanted || loaded.is_some_and(any_wanted_loaded))
+        });
+        for f in br_contracts::ocr_models::choice_files() {
+            let in_use = loaded.is_some_and(|l| l.contains(f));
+            if in_use && dir.join(f).is_file() && !keep.contains(&f) {
+                keep.push(f);
+            }
+        }
+        keep
     }
 
     fn ner_keep(
@@ -5361,6 +5371,7 @@ impl AgentControl for AgentHost {
     }
 
     fn bench(&self, ct: &CancelToken) -> Result<BenchResult, AgentError> {
+        let _paused = self.pause.hold("bench");
         let res = self.worker.bench(ct).map_err(|e| match e {
             WorkerError::Cancelled => AgentError::Cancelled,
             other => AgentError::Other(other.message().to_string()),
@@ -5392,6 +5403,7 @@ impl AgentControl for AgentHost {
                 "A benchmark is already running.".to_string(),
             ));
         };
+        let _paused = self.pause.hold("bench");
         let worker = self.worker.clone();
         let threads_worker = self.worker.clone();
         let settings_store = self.core.settings().clone();

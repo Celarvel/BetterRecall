@@ -103,6 +103,7 @@ fn worker_settings_keys_are_pinned() {
             "perf.workerMemoryLow",
             "perf.cpuThreadsRule",
             "perf.ocrPrecisionBest",
+            "perf.whisperCap",
         ],
         WorkerSettingsDiff::KEY_NAMES
     );
@@ -155,6 +156,9 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
             ]),
             chosen_adapter: None,
             nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         encoders: Vec::new(),
         capture: None,

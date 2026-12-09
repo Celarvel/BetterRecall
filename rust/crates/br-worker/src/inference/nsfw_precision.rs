@@ -139,6 +139,8 @@ pub struct NsfwCacheFile {
     pub chosen: Option<NsfwChosen>,
     #[serde(default)]
     pub rows: Vec<NsfwBenchRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<br_contracts::model_pick::ModelPick>,
     #[serde(default)]
     pub written_utc: String,
 }

@@ -16,6 +16,7 @@ pub mod layout;
 pub mod logfiles;
 pub mod mcp_tools;
 pub mod model_files;
+pub mod model_pick;
 pub mod models;
 pub mod ner_models;
 pub mod nsfw;
@@ -26,6 +27,7 @@ pub mod settings;
 pub mod text;
 pub mod usage;
 pub mod whisper_languages;
+pub mod whisper_models;
 
 pub use cpu_threads::{CPU_THREADS_MAX, CpuThreadsBench, CpuThreadsRun};
 pub use edition::{Availability, Edition, Feature, InstallChoice};
@@ -54,7 +56,7 @@ pub use models::{
     McpOutputProperties, McpOutputProperty, McpOutputSchema, McpSchemaItems, McpSchemaProperties,
     McpSchemaProperty, McpTool, McpToolAnnotations, McpToolList, ModelComponent, ModelsList,
     ModelsProgress, MonitorInfo, NeededModel, NewAudioCapture, NewReplayFrame, NewScreenCapture,
-    NpuInfo, NsfwBenchRow, NsfwEngineStatus, NsfwScores, OcrEntity, OcrLine, OcrResult, OcrRetry, OsIntegrityFinding, OsIntegrityRow,
+    NpuInfo, NsfwBenchRow, NsfwEngineStatus, OCR_BENCH_BR, OCR_BENCH_WINDOWS, OcrBenchRow, NerBenchRow, WhisperBenchRow, NsfwScores, OcrEntity, OcrLine, OcrResult, OcrRetry, OsIntegrityFinding, OsIntegrityRow,
     OsIntegrityState, PasswordStatus, PauseSpan, PendingJob, PurgeConfirmReply, PurgeNotice,
     PurgeResult, PurgeScope, PurgedWindowError, QueueState, Recommendation, RecoveryCodeReply,
     RecoveryStatus, ReindexStatus, RemovedEvent, ReplayClip, ReplayTextReason, ReplayTextStatus,

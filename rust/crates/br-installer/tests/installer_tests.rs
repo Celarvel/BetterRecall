@@ -4010,8 +4010,8 @@ fn lite_install_downloads_only_the_lite_set() {
     let log_path = env.ctx.home.join("logs").join("setup.log");
     let log = fs::read_to_string(log_path).unwrap_or_default();
     assert!(
-        log.contains("hwcheck stage 2 skipped: the Lite set has no image model"),
-        "{log}"
+        !log.contains("hwcheck stage 2"),
+        "Setup runs no model bench by default: {log}"
     );
 }
 

@@ -140,8 +140,7 @@ pub enum WhisperRule {
     Base,
     Small,
     #[default]
-    AutoLargeOnAccelElseSmall,
-    Large,
+    Uncapped,
 }
 
 impl PerfMode {
@@ -245,8 +244,15 @@ impl WhisperRule {
         match self {
             Self::Base => "base",
             Self::Small => "small",
-            Self::AutoLargeOnAccelElseSmall => "auto",
-            Self::Large => "large",
+            Self::Uncapped => "none",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim() {
+            "base" => Self::Base,
+            "small" => Self::Small,
+            _ => Self::Uncapped,
         }
     }
 }
@@ -482,7 +488,7 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 reindex_pace_ms: 1_000,
                 reindex_idle_only: false,
                 transcribe_queue: 8,
-                whisper_rule: WhisperRule::AutoLargeOnAccelElseSmall,
+                whisper_rule: WhisperRule::Uncapped,
             },
         ),
         PerfMode::High => (
@@ -531,7 +537,7 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 reindex_pace_ms: 500,
                 reindex_idle_only: false,
                 transcribe_queue: 16,
-                whisper_rule: WhisperRule::Large,
+                whisper_rule: WhisperRule::Uncapped,
             },
         ),
         PerfMode::Highest => (
@@ -580,7 +586,7 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 reindex_pace_ms: 250,
                 reindex_idle_only: false,
                 transcribe_queue: 32,
-                whisper_rule: WhisperRule::Large,
+                whisper_rule: WhisperRule::Uncapped,
             },
         ),
         PerfMode::FullSteam => (
@@ -629,7 +635,7 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 reindex_pace_ms: 0,
                 reindex_idle_only: false,
                 transcribe_queue: 64,
-                whisper_rule: WhisperRule::Large,
+                whisper_rule: WhisperRule::Uncapped,
             },
         ),
     }
@@ -1044,10 +1050,10 @@ mod tests {
         let whisper = [
             WhisperRule::Base,
             WhisperRule::Small,
-            WhisperRule::AutoLargeOnAccelElseSmall,
-            WhisperRule::Large,
-            WhisperRule::Large,
-            WhisperRule::Large,
+            WhisperRule::Uncapped,
+            WhisperRule::Uncapped,
+            WhisperRule::Uncapped,
+            WhisperRule::Uncapped,
         ];
         for (i, m) in PerfMode::ALL.iter().enumerate() {
             let b = &s_all[i].budget;

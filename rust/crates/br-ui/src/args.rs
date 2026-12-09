@@ -84,6 +84,7 @@ pub struct LaunchArgs {
     pub mock_storage: bool,
     pub mock_reindex: bool,
     pub mock_index_queue: bool,
+    pub mock_bench_running: bool,
     pub mock_key_state: Option<String>,
     pub mock_os_integrity: Option<String>,
     pub mock_ocr: Option<String>,
@@ -125,6 +126,7 @@ impl Default for LaunchArgs {
             mock_storage: false,
             mock_reindex: false,
             mock_index_queue: false,
+            mock_bench_running: false,
             mock_key_state: None,
             mock_os_integrity: None,
             mock_ocr: None,
@@ -176,15 +178,16 @@ impl LaunchArgs {
             ocr: self.mock_ocr.clone(),
             reindex: self.mock_reindex,
             index_queue: self.mock_index_queue,
+            bench_running: self.mock_bench_running,
         }
     }
 }
 
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:category|group|key]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] 
+    [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] 
 [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner|behind|starting]
- [--mock-onboarding 1-7|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+ [--mock-onboarding 1-8|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>] [--mock-lang <code>]";
 
@@ -261,6 +264,10 @@ impl LaunchArgs {
                 "--mock-index-queue" => {
                     args.mock = true;
                     args.mock_index_queue = true;
+                }
+                "--mock-bench-running" => {
+                    args.mock = true;
+                    args.mock_bench_running = true;
                 }
                 "--mock-onboarding" => {
                     args.mock = true;
@@ -480,8 +487,10 @@ mod tests {
         let mb = parse_slice(&["--mock-page", "settings/diagnostic-feedback/bench"]).unwrap();
         assert_eq!((mb.page, mb.settings_group), (Page::Bench, None));
         assert!(parse_slice(&["--mock-page", "settings/nowhere"]).is_err());
-        assert!(parse_slice(&["--mock-onboarding", "7"]).is_ok());
-        assert!(parse_slice(&["--mock-onboarding", "8"]).is_err());
+        assert!(parse_slice(&["--mock-onboarding", "8"]).is_ok());
+        assert!(parse_slice(&["--mock-onboarding", "9"]).is_err());
+        let br = parse_slice(&["--mock-bench-running"]).unwrap();
+        assert!(br.mock && br.mock_options().bench_running);
 
         let su = parse_slice(&["--page", "settings:update"]).unwrap();
         assert_eq!(su.page, Page::About);

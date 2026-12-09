@@ -51,6 +51,12 @@ impl Recommender {
     pub const R_RUNTIME: &'static str = "R_runtime_fastest";
     pub const R_FAMILY_SIGLIP: &'static str = "R_family_siglip";
     pub const R_FAMILY_AUTO: &'static str = "R_family_auto";
+    pub const R_OCR_WINDOWS: &'static str = "R_ocr_windows";
+    pub const R_OCR_ONNX: &'static str = "R_ocr_onnx";
+    pub const R_OCR_ONNX_LANG: &'static str = "R_ocr_onnx_languages";
+    pub const R_OCR_DEVICE: &'static str = "R_ocr_device";
+    pub const R_WHISPER_DOWNLOAD: &'static str = "R_whisper_download";
+    pub const R_WHISPER_FASTER: &'static str = "R_whisper_faster";
 
     pub const DUTY_LIMIT: f64 = 0.5;
     pub const REALTIME_SHARE: f64 = 0.5;
@@ -78,6 +84,8 @@ impl Recommender {
         let hw = &report.hardware;
 
         inference_rules(report, settings, &mut list);
+        ocr_rules(report, settings, &mut list);
+        whisper_rules(report, settings, &mut list);
         let replay_supported = replay_rules(report, settings, limits, &mut list);
 
         if hw.ram_mb > 0
@@ -182,7 +190,7 @@ impl Recommender {
     }
 
     pub fn expected_keyframes_per_second(monitors: i32, interval_ms: i32) -> f64 {
-        f64::from(monitors.max(1)) * 0.3 / (f64::from(interval_ms) / 1000.0)
+        br_contracts::model_pick::keyframes_per_second(monitors, interval_ms)
     }
 
     pub fn duty(image_ms: f64, keyframes_per_second: f64) -> f64 {
@@ -316,6 +324,83 @@ impl Recommender {
             mb.cmp(&ma).then_with(|| ib.cmp(&ia)).then_with(|| a.cmp(b))
         });
         names
+    }
+}
+
+fn ocr_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
+    use br_contracts::ocr_models::{device_choice, engine_choice};
+    let Some(rows) = r.inference.as_ref().and_then(|i| i.ocr.as_ref()) else {
+        return;
+    };
+    let kps = Recommender::expected_keyframes_per_second(
+        Recommender::captured_monitors(&r.hardware, s),
+        s.capture.interval_ms,
+    );
+    let ms = |v: f64| format!("{v:.0}");
+    let engine = engine_choice(rows, kps, &s.ocr.engine);
+    if let Some((value, br_ms, win_ms)) = engine {
+        let covered = rows
+            .iter()
+            .any(|w| w.engine == br_contracts::OCR_BENCH_WINDOWS && w.languages_covered);
+        let reason = match value {
+            "windows" => Recommender::R_OCR_WINDOWS,
+            _ if !covered => Recommender::R_OCR_ONNX_LANG,
+            _ => Recommender::R_OCR_ONNX,
+        };
+        add_str(
+            list,
+            "ocr.engine",
+            value,
+            &s.ocr.engine,
+            reason,
+            &[win_ms.map_or_else(String::new, ms), ms(br_ms)],
+        );
+    }
+    let windows_next = engine.is_some_and(|(v, _, _)| v == "windows")
+        || (s.ocr.engine == "windows" && engine.is_none());
+    if !windows_next
+        && s.ocr.device != "auto"
+        && let Some(best) = device_choice(rows, &s.ocr.device)
+    {
+        add_str(
+            list,
+            "ocr.device",
+            &best.device,
+            &s.ocr.device,
+            Recommender::R_OCR_DEVICE,
+            &[best.device.to_ascii_uppercase(), ms(best.ms)],
+        );
+    }
+}
+
+fn whisper_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
+    use br_contracts::whisper_models as wm;
+    if !(s.audio.system || s.audio.mic) {
+        return;
+    }
+    let Some(rows) = r.inference.as_ref().and_then(|i| i.whisper.as_ref()) else {
+        return;
+    };
+    let Some((model, slow)) = wm::download_offer(rows, s.budget.whisper_rule) else {
+        return;
+    };
+    let mb = wm::download_mb(model).to_string();
+    let (reason, args) = match slow {
+        None => (Recommender::R_WHISPER_DOWNLOAD, vec![model.to_string(), mb]),
+        Some(row) => (
+            Recommender::R_WHISPER_FASTER,
+            vec![
+                row.model.clone(),
+                format!("{:.1}", row.rtf * wm::BENCH_CLIP_S),
+                model.to_string(),
+                mb,
+            ],
+        ),
+    };
+    let before = list.len();
+    add_str(list, "audio.whisperModel", model, &s.audio.whisper_model, reason, &args);
+    if let Some(rec) = list.get_mut(before) {
+        rec.needs_confirm = true;
     }
 }
 

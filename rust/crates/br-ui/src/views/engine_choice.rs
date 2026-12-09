@@ -201,9 +201,221 @@ pub fn recommended_value(raw: &str) -> String {
     serde_json::from_str::<String>(t).unwrap_or_else(|_| t.to_string())
 }
 
+pub fn ocr_device_label(device: &str) -> &'static str {
+    crate::views::settings_schema::find_descriptor("ocr.device")
+        .and_then(|d| d.choices.iter().find(|c| c.value.eq_ignore_ascii_case(device)))
+        .map_or("CPU", |c| tr(c.label))
+}
+
+pub fn ocr_screens_per_min(ms: f64, keyframes_per_min: f64) -> Option<i64> {
+    (ms > 0.0).then(|| (60_000.0 / ms).min(keyframes_per_min.max(0.0)).round() as i64)
+}
+
+pub fn ocr_marked_rows(
+    rows: &[br_contracts::OcrBenchRow],
+    engine: &str,
+    device: &str,
+    recs: &[(String, String)],
+) -> Vec<(bool, bool)> {
+    let rec = |key: &str| {
+        recs.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| recommended_value(v))
+    };
+    let rec_engine = rec("ocr.engine");
+    let rec_device = rec("ocr.device");
+    let fastest_br = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.ok && r.engine == br_contracts::OCR_BENCH_BR)
+        .min_by(|a, b| a.1.ms.total_cmp(&b.1.ms))
+        .map(|(i, _)| i);
+    rows.iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let windows = r.engine == br_contracts::OCR_BENCH_WINDOWS;
+            let in_use = if windows {
+                engine == "windows"
+            } else {
+                engine == "onnx" && r.device.eq_ignore_ascii_case(device)
+            };
+            let recommended = r.ok
+                && if windows {
+                    rec_engine.as_deref() == Some("windows")
+                } else if let Some(d) = rec_device.as_deref() {
+                    r.device.eq_ignore_ascii_case(d)
+                } else {
+                    rec_engine.as_deref() == Some("onnx") && fastest_br == Some(i)
+                };
+            (in_use, recommended)
+        })
+        .collect()
+}
+
+pub fn bench_picks(r: &crate::mock::BenchReport) -> Vec<(&'static str, String)> {
+    let Some(inf) = r.inference.as_ref() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(o) = inf
+        .ocr
+        .iter()
+        .find(|o| o.picked && o.engine == br_contracts::OCR_BENCH_BR)
+    {
+        if let Some(m) = &o.model {
+            out.push(("ocr.model", m.clone()));
+        }
+        if let Some(p) = &o.precision {
+            out.push(("ocr.precision", p.clone()));
+        }
+        out.push(("ocr.device", o.device.clone()));
+    }
+    if let Some(w) = inf.whisper.iter().find(|w| w.picked) {
+        out.push(("audio.whisperModel", w.model.clone()));
+    }
+    if let Some(n) = inf.ner.iter().find(|n| n.picked) {
+        out.push(("inference.nerPrecision", n.precision.clone()));
+    }
+    if let Some(n) = inf.nsfw.iter().find(|n| n.chosen) {
+        out.push(("privacy.nsfwPrecision", n.precision.clone()));
+    }
+    out
+}
+
+pub fn pick_caption(key: &str, current: &str, picks: &[(&'static str, String)]) -> Option<String> {
+    if current != "auto" {
+        return None;
+    }
+    let (_, value) = picks.iter().find(|(k, _)| *k == key)?;
+    let label = crate::views::settings_schema::find_descriptor(key)
+        .and_then(|d| d.choices.iter().find(|c| c.value == value.as_str()))
+        .map_or_else(|| value.clone(), |c| tr(c.label).to_string());
+    Some(trf("Chosen by the benchmark: {0}", &[&label]))
+}
+
+pub fn ner_bench_line(row: &br_contracts::NerBenchRow) -> String {
+    let name = trf("Name detector {0}", &[&row.precision.to_ascii_uppercase()]);
+    let device = ocr_device_label(&row.device);
+    let line = if row.ok {
+        trf("{0} on {1}: {2} ms", &[&name, &device, &format!("{:.0}", row.ms)])
+    } else {
+        trf("{0} on {1}: failed", &[&name, &device])
+    };
+    if row.picked {
+        trf("{0} (benchmark pick)", &[&line])
+    } else {
+        line
+    }
+}
+
+pub fn whisper_bench_line(row: &br_contracts::WhisperBenchRow) -> String {
+    let name = trf("Whisper {0}", &[&row.model]);
+    let line = if row.ok {
+        trf(
+            "{0} on {1}: {2} s for 10 s of audio",
+            &[&name, &row.device, &format!("{:.1}", row.rtf * br_contracts::whisper_models::BENCH_CLIP_S)],
+        )
+    } else {
+        trf("{0} on {1}: failed", &[&name, &row.device])
+    };
+    if row.picked {
+        trf("{0} (benchmark pick)", &[&line])
+    } else {
+        line
+    }
+}
+
+pub fn ocr_bench_line(
+    row: &br_contracts::OcrBenchRow,
+    per_min: Option<i64>,
+    in_use: bool,
+    recommended: bool,
+) -> String {
+    let engine = if row.engine == br_contracts::OCR_BENCH_WINDOWS {
+        tr("Windows OCR").to_string()
+    } else {
+        let name = match row.model.as_deref() {
+            Some("lite") => tr("BetterRecall OCR Lite"),
+            _ => tr("BetterRecall OCR"),
+        };
+        match row.precision.as_deref() {
+            Some(p) => format!("{name} {}", p.to_ascii_uppercase()),
+            None => name.to_string(),
+        }
+    };
+    let device = ocr_device_label(&row.device);
+    let mut line = if !row.ok {
+        trf("{0} on {1}: failed", &[&engine, &device])
+    } else {
+        let base = trf("{0} on {1}: {2} ms", &[&engine, &device, &format!("{:.0}", row.ms)]);
+        match per_min {
+            Some(n) => trf("{0}, about {1} screens a minute", &[&base, &n.to_string()]),
+            None => base,
+        }
+    };
+    if row.picked {
+        line = trf("{0} (benchmark pick)", &[&line]);
+    }
+    if in_use {
+        line = trf("{0} (in use)", &[&line]);
+    }
+    if recommended {
+        line = recommended_suffix(&line, true);
+    }
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bench_picks_caption_auto_settings_only() {
+        use crate::mock::AgentApi;
+        let agent = crate::mock::MockAgent::new(crate::mock::MockOptions::default());
+        let rep = agent.bench_run().unwrap();
+        let picks = bench_picks(&rep);
+        assert!(picks.iter().any(|(k, v)| *k == "audio.whisperModel" && v == "small"), "{picks:?}");
+        assert!(picks.iter().any(|(k, v)| *k == "inference.nerPrecision" && v == "full"), "{picks:?}");
+        assert!(picks.iter().any(|(k, v)| *k == "ocr.precision" && v == "int8"), "{picks:?}");
+        let cap = pick_caption("audio.whisperModel", "auto", &picks).expect("caption");
+        assert!(cap.starts_with("Chosen by the benchmark: "), "{cap}");
+        assert_eq!(None, pick_caption("audio.whisperModel", "base", &picks));
+        assert_eq!(None, pick_caption("ocr.engine", "auto", &picks));
+    }
+
+    #[test]
+    fn ner_rows_render_precision_device_and_pick() {
+        let row = br_contracts::NerBenchRow {
+            precision: "full".to_string(),
+            device: "cpu".to_string(),
+            ms: 96.4,
+            ok: true,
+            picked: true,
+            ..Default::default()
+        };
+        let line = ner_bench_line(&row);
+        assert!(line.starts_with("Name detector FULL on "), "{line}");
+        assert!(line.ends_with(": 96 ms (benchmark pick)"), "{line}");
+    }
+
+    #[test]
+    fn whisper_rows_render_seconds_per_clip_and_the_pick() {
+        let row = br_contracts::WhisperBenchRow {
+            model: "small".to_string(),
+            device: "CPU".to_string(),
+            rtf: 1.3,
+            ok: true,
+            picked: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            "Whisper small on CPU: 13.0 s for 10 s of audio (benchmark pick)",
+            whisper_bench_line(&row)
+        );
+        let failed = br_contracts::WhisperBenchRow { ok: false, picked: false, ..row };
+        assert_eq!("Whisper small on CPU: failed", whisper_bench_line(&failed));
+    }
 
     fn dev(device: &str, ep: &str) -> crate::mock::BenchDevice {
         crate::mock::BenchDevice {
@@ -320,5 +532,47 @@ mod tests {
         assert_eq!("SigLIP 2 (Recommended)", recommended_suffix("SigLIP 2", true));
         assert_eq!("siglip2", recommended_value("\"siglip2\""));
         assert_eq!("auto", recommended_value("auto"));
+    }
+
+    fn ocr_row(engine: &str, device: &str, ms: f64, ok: bool) -> br_contracts::OcrBenchRow {
+        br_contracts::OcrBenchRow {
+            engine: engine.into(),
+            model: None,
+            device: device.into(),
+            ms,
+            mem_mb: None,
+            ok,
+            error: None,
+            languages_covered: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ocr_bench_rows_render_with_in_use_and_recommended_marks() {
+        let rows = vec![
+            ocr_row("br", "cpu", 6_020.0, true),
+            ocr_row("br", "igpu", 13_100.0, true),
+            ocr_row("windows", "CPU", 186.0, true),
+            ocr_row("br", "npu", 0.0, false),
+        ];
+        let recs = vec![("ocr.engine".to_string(), "\"windows\"".to_string())];
+        let marks = ocr_marked_rows(&rows, "onnx", "igpu", &recs);
+        assert_eq!(vec![(false, false), (true, false), (false, true), (false, false)], marks);
+        assert_eq!(
+            "BetterRecall OCR on Integrated GPU: 13100 ms, about 5 screens a minute (in use)",
+            ocr_bench_line(&rows[1], ocr_screens_per_min(13_100.0, 18.0), marks[1].0, marks[1].1)
+        );
+        assert_eq!(
+            "Windows OCR on CPU: 186 ms, about 18 screens a minute (Recommended)",
+            ocr_bench_line(&rows[2], ocr_screens_per_min(186.0, 18.0), marks[2].0, marks[2].1)
+        );
+        assert_eq!("BetterRecall OCR on NPU: failed", ocr_bench_line(&rows[3], None, false, false));
+        let dev = vec![("ocr.device".to_string(), "\"cpu\"".to_string())];
+        assert_eq!((false, true), ocr_marked_rows(&rows, "onnx", "igpu", &dev)[0]);
+        let back = vec![("ocr.engine".to_string(), "\"onnx\"".to_string())];
+        let m = ocr_marked_rows(&rows, "windows", "auto", &back);
+        assert_eq!(vec![(false, true), (false, false), (true, false), (false, false)], m);
+        assert_eq!(None, ocr_screens_per_min(0.0, 18.0));
     }
 }

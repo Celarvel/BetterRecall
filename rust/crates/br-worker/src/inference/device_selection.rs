@@ -139,6 +139,8 @@ pub struct DeviceCacheFile {
     pub bench: Option<BenchResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fp16_cpu_ref: Option<PrecisionRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<br_contracts::model_pick::ModelPick>,
     #[serde(default)]
     pub written_utc: String,
 }

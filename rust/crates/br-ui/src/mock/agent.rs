@@ -30,6 +30,7 @@ pub struct MockOptions {
     pub ocr: Option<String>,
     pub reindex: bool,
     pub index_queue: bool,
+    pub bench_running: bool,
 }
 
 impl Default for MockOptions {
@@ -49,6 +50,7 @@ impl Default for MockOptions {
             ocr: None,
             reindex: false,
             index_queue: false,
+            bench_running: false,
         }
     }
 }
@@ -458,7 +460,9 @@ impl MockAgent {
 
         let locked = options.start_locked;
         let key_lost = matches!(options.key_state.as_deref(), Some("keylost" | "wrong-account"));
-        let (paused, pause_reason) = if options.storage_paused {
+        let (paused, pause_reason) = if options.bench_running {
+            (true, Some("bench".to_string()))
+        } else if options.storage_paused {
             (true, Some("storage".to_string()))
         } else if key_lost {
             (true, Some("keylost".to_string()))
@@ -2123,6 +2127,14 @@ impl AgentApi for MockAgent {
         Ok(st.audit.iter().take(limit.max(1)).cloned().collect())
     }
 
+    fn bench_cancel(&self) {
+        let mut st = self.state.lock().unwrap();
+        if st.pause_reason.as_deref() == Some("bench") {
+            st.paused = false;
+            st.pause_reason = None;
+        }
+    }
+
     fn bench_last(&self) -> Result<Option<BenchReport>, AgentError> {
         Ok(self.state.lock().unwrap().last_bench.clone())
     }
@@ -2883,6 +2895,88 @@ fn mock_bench_inference() -> BenchResult {
                 chosen: *p == "fp16",
             })
             .collect(),
+        ocr: vec![
+            br_contracts::OcrBenchRow {
+                engine: "br".to_string(),
+                model: Some("lite".to_string()),
+                precision: Some("int8".to_string()),
+                device: "cpu".to_string(),
+                ms: 6_020.0,
+                picked: true,
+                mem_mb: Some(310.0),
+                ok: true,
+                error: None,
+                languages_covered: true,
+                ..Default::default()
+            },
+            br_contracts::OcrBenchRow {
+                engine: "br".to_string(),
+                model: Some("lite".to_string()),
+                precision: Some("fp32".to_string()),
+                device: "igpu".to_string(),
+                ms: 13_100.0,
+                mem_mb: Some(1_450.0),
+                ok: true,
+                error: None,
+                languages_covered: true,
+                ..Default::default()
+            },
+            br_contracts::OcrBenchRow {
+                engine: "windows".to_string(),
+                model: Some("en-US".to_string()),
+                device: "CPU".to_string(),
+                ms: 186.0,
+                mem_mb: Some(42.0),
+                ok: true,
+                error: None,
+                languages_covered: true,
+                ..Default::default()
+            },
+        ],
+        whisper: vec![
+            br_contracts::WhisperBenchRow {
+                model: "large-v3-turbo".to_string(),
+                device: "CPU".to_string(),
+                rtf: 7.4,
+                ms: 74_000.0,
+                mem_mb: Some(1_900.0),
+                ok: true,
+                checked: true,
+                ..Default::default()
+            },
+            br_contracts::WhisperBenchRow {
+                model: "small".to_string(),
+                device: "CPU".to_string(),
+                rtf: 1.3,
+                ms: 13_000.0,
+                mem_mb: Some(620.0),
+                ok: true,
+                checked: true,
+                picked: true,
+                ..Default::default()
+            },
+        ],
+        ner: vec![
+            br_contracts::NerBenchRow {
+                precision: "int8".to_string(),
+                device: "cpu".to_string(),
+                ms: 38.0,
+                mem_mb: Some(140.0),
+                ok: true,
+                meets_target: true,
+                ..Default::default()
+            },
+            br_contracts::NerBenchRow {
+                precision: "full".to_string(),
+                device: "cpu".to_string(),
+                ms: 96.0,
+                mem_mb: Some(410.0),
+                ok: true,
+                meets_target: true,
+                picked: true,
+                ..Default::default()
+            },
+        ],
     }
 }
 

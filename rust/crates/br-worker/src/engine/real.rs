@@ -136,6 +136,7 @@ struct RealState {
     whisper: Option<WhisperGenAi>,
     whisper_device: Option<DeviceInfo>,
     whisper_model: Option<WhisperModel>,
+    pending_picks: Vec<(PathBuf, br_contracts::model_pick::ModelPick)>,
     whisper_failed: Option<(Instant, String)>,
     ocr: Option<PaddleOcr>,
     win_ocr: Option<WindowsOcr>,
@@ -581,6 +582,7 @@ impl RealState {
             whisper: None,
             whisper_device: None,
             whisper_model: None,
+            pending_picks: Vec::new(),
             whisper_failed: None,
             ocr: None,
             win_ocr: None,
@@ -1535,6 +1537,9 @@ impl RealState {
             && let Some(cached) = DeviceCache::read(&cache_path, &key)
             && let Some(cc) = cached.chosen
         {
+            if let Some(p) = &cached.pick {
+                Log::info(&p.diag_line(br_contracts::model_pick::PickSource::Auto));
+            }
             let lite_devices = if text_only {
                 self.text_only_devices(gpu.as_ref())?
             } else {
@@ -1607,6 +1612,9 @@ impl RealState {
                             tokens: None,
                             chosen_adapter: None,
                             nsfw: None,
+                            ocr: None,
+                            whisper: None,
+                            ner: None,
                         }));
                     }
                     Err(ex) => {
@@ -1881,11 +1889,16 @@ impl RealState {
             ));
         }
         if force || self.failed_devices.is_empty() || model_switched {
+            let pick = self.embedder_pick(&new_choice, &result, &key.model_hash);
+            if let Some(p) = &pick {
+                Log::info(&p.diag_line(br_contracts::model_pick::PickSource::Auto));
+            }
             let file = DeviceCacheFile {
                 key: Some(key),
                 chosen: Some(new_choice.clone()),
                 bench: Some(result.clone()),
                 fp16_cpu_ref,
+                pick,
                 written_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
             };
             if let Err(e) = DeviceCache::write(&cache_path, &file) {
@@ -1967,6 +1980,9 @@ impl RealState {
                 }
             }),
             nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         };
         (chosen, result)
     }
@@ -2469,10 +2485,12 @@ impl RealState {
             fp32_ref,
         )?;
         if let Some((chosen, rows)) = loaded.probed {
+            let pick = self.nsfw_pick(&chosen, &m.hash);
             let f = NsfwCacheFile {
                 key: Some(key),
                 chosen: Some(chosen),
                 rows,
+                pick,
                 written_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
             };
             if let Err(e) = NsfwCache::write(&cache_path, &f) {
@@ -2484,16 +2502,514 @@ impl RealState {
         Ok(())
     }
 
+    fn keyframes_per_second(&self) -> f64 {
+        br_contracts::model_pick::keyframes_per_second(self.s.capture_monitors, self.s.capture_interval_ms)
+    }
+
+    fn embedder_pick(
+        &mut self,
+        choice: &DeviceChoice,
+        result: &BenchResult,
+        model_hash: &str,
+    ) -> Option<br_contracts::model_pick::ModelPick> {
+        use br_contracts::model_pick as mp;
+        let row = result
+            .devices
+            .iter()
+            .filter(|d| d.ok && d.ep == choice.ep && d.model.as_deref().is_none_or(|m| m == choice.model))
+            .find(|d| d.device == choice.device)?;
+        let target = mp::duty_target_ms(mp::EMBEDDER_DUTY, self.keyframes_per_second());
+        let cand = mp::PickCandidate {
+            class: choice.model.clone(),
+            precision: choice.precision.clone(),
+            device: choice.device_id.clone(),
+            class_rank: 1,
+            cost: row.image_ms,
+            mem_mb: None,
+            ok: true,
+            headroom_ok: true,
+            capped: false,
+        };
+        let key = self.pick_key(model_hash)?;
+        Some(mp::ModelPick::of(
+            mp::KIND_EMBEDDER,
+            &cand,
+            target,
+            key,
+            Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+        ))
+    }
+
+    fn nsfw_pick(
+        &mut self,
+        chosen: &crate::inference::nsfw_precision::NsfwChosen,
+        model_hash: &str,
+    ) -> Option<br_contracts::model_pick::ModelPick> {
+        use br_contracts::model_pick as mp;
+        let target = mp::duty_target_ms(mp::NSFW_DUTY, self.keyframes_per_second());
+        let cand = mp::PickCandidate {
+            class: self.s.nsfw_level.clone(),
+            precision: Some(chosen.precision.clone()),
+            device: chosen.device_id.clone(),
+            class_rank: 1,
+            cost: chosen.ms,
+            mem_mb: None,
+            ok: true,
+            headroom_ok: true,
+            capped: false,
+        };
+        let key = self.pick_key(model_hash)?;
+        let pick = mp::ModelPick::of(
+            mp::KIND_NSFW,
+            &cand,
+            target,
+            key,
+            Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+        );
+        Log::info(&pick.diag_line(mp::PickSource::Auto));
+        Some(pick)
+    }
+
+    fn pick_key(&mut self, model_hash: &str) -> Option<br_contracts::model_pick::PickKey> {
+        let main = self.main_backend().ok()?;
+        let mut ids: Vec<String> = main.devices().iter().map(|d| format!("{}:{}", d.id, d.ep)).collect();
+        ids.sort();
+        let (_, total) = crate::memory::system_memory_mb();
+        Some(br_contracts::model_pick::PickKey {
+            runtime: main.name().to_string(),
+            runtime_version: main.version().to_string(),
+            npu_driver: main.npu_driver_version().to_string(),
+            model_hash: model_hash.to_string(),
+            devices: ids.join(","),
+            ram_mb: (total / 1024.0).round() as i64 * 1024,
+        })
+    }
+
+    fn ocr_pick(&mut self) -> Option<br_contracts::model_pick::ModelPick> {
+        let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR)?;
+        let key = self.pick_key(&m.hash)?;
+        br_contracts::model_pick::read_pick(
+            &DataPaths::ocr_cache(&self.home),
+            br_contracts::model_pick::KIND_OCR,
+            &key,
+        )
+    }
+
+    fn whisper_cache_dir(&self, main: &dyn IInferenceBackend, comp: &str, model_dir: &Path) -> PathBuf {
+        let key = DeviceCacheKey {
+            runtime: main.name().to_string(),
+            runtime_version: main.version().to_string(),
+            npu_driver: main.npu_driver_version().to_string(),
+            model_hash: folder_hash(model_dir),
+            setting: String::new(),
+            image_tokens: 0,
+            policy: 0,
+        }
+        .compiled_id();
+        DeviceCache::compiled_dir(&DataPaths::compiled_cache(&self.home), comp, &key)
+    }
+
+    fn whisper_models_hash(&self, installed: &[WhisperModel]) -> String {
+        installed
+            .iter()
+            .map(|m| folder_hash(&ModelCatalog::dir(&self.s.model_dir, m.component_id())))
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+
+    fn whisper_pick(&mut self, installed: &[WhisperModel]) -> Option<br_contracts::model_pick::ModelPick> {
+        let hash = self.whisper_models_hash(installed);
+        let key = self.pick_key(&hash)?;
+        br_contracts::model_pick::read_pick(
+            &DataPaths::whisper_cache(&self.home),
+            br_contracts::model_pick::KIND_WHISPER,
+            &key,
+        )
+    }
+
+    fn bench_ner(&mut self) -> Option<Vec<br_contracts::NerBenchRow>> {
+        use crate::models::ner::bench::{self as nb, NerBenchInput, NerBenchTarget};
+
+        struct Target<'a> {
+            backend: Arc<dyn IInferenceBackend>,
+            device: DeviceInfo,
+            manifest: &'a ModelManifest,
+            file: String,
+            cache_dir: Option<PathBuf>,
+            loaded: Option<PiiNer>,
+        }
+        impl NerBenchTarget for Target<'_> {
+            fn load(&mut self) -> Result<(), String> {
+                let n = PiiNer::new_with_file(
+                    self.backend.as_ref(),
+                    &self.device,
+                    self.manifest,
+                    &self.file,
+                    self.cache_dir.as_deref(),
+                )
+                .map_err(|e| e.wire_message())?;
+                self.loaded = Some(n);
+                Ok(())
+            }
+            fn find(&mut self, text: &str) -> Result<Vec<(i32, i32)>, String> {
+                let found = self
+                    .loaded
+                    .as_ref()
+                    .ok_or_else(|| "NER not loaded".to_string())?
+                    .find(&[text.to_string()])
+                    .map_err(|e| e.wire_message())?;
+                Ok(found
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| (e.start, e.length))
+                    .collect())
+            }
+        }
+
+        let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NER)?;
+        let spec = m.ner.clone()?;
+        if !spec.tokenizer.is_empty() && m.is_absent(&spec.tokenizer) {
+            return None;
+        }
+        if self.ner.is_some() {
+            self.unload(Slot::Ner);
+        }
+        let mem = || crate::memory::process_memory_mb().1;
+        let headroom = crate::memory::headroom_ok_now;
+        let input = NerBenchInput {
+            private_mb: &mem,
+            headroom_ok: &headroom,
+        };
+        let gpu_adapter = self.s.gpu_adapter.clone();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut rows = Vec::new();
+        for setting in br_contracts::ner_models::NER_BENCH_DEVICES {
+            let Ok(cands) = self.candidates(setting, &gpu_adapter, "ner", &m.hash, false, false) else {
+                continue;
+            };
+            let Some(c) = cands
+                .into_iter()
+                .find(|c| (c.device.kind == DeviceKind::Cpu) == (setting == "cpu"))
+            else {
+                continue;
+            };
+            if !seen.insert(c.device.id.clone()) {
+                continue;
+            }
+            let mut files = vec![spec.file.clone()];
+            if setting == "cpu" && !spec.cpu_file.is_empty() {
+                files.insert(0, spec.cpu_file.clone());
+            }
+            for file in files.into_iter().filter(|f| m.has_file(f)) {
+                let mut target = Target {
+                    backend: Arc::clone(&c.backend),
+                    device: c.device.clone(),
+                    manifest: &m,
+                    file: file.clone(),
+                    cache_dir: c.cache_dir.clone(),
+                    loaded: None,
+                };
+                let precision = br_contracts::ner_models::bench_precision(file == spec.cpu_file);
+                rows.push(nb::measure(precision, setting, &mut target, &input));
+            }
+        }
+        let picked = br_contracts::ner_models::mark_pick(&mut rows);
+        for r in &rows {
+            Log::info(&format!(
+                "bench ner {} {}: {} ms, +{} MB{}{}",
+                r.precision,
+                r.device,
+                r.ms,
+                r.mem_mb.map_or("?".to_string(), |m| m.to_string()),
+                if r.picked { " picked" } else { "" },
+                r.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default()
+            ));
+        }
+        if let Some(i) = picked
+            && let Some(key) = self.pick_key(&m.hash)
+        {
+            let pick = br_contracts::model_pick::ModelPick::of(
+                br_contracts::model_pick::KIND_NER,
+                &br_contracts::ner_models::pick_candidate(&rows[i]),
+                br_contracts::model_pick::NER_MS,
+                key,
+                Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+            );
+            self.pending_picks.push((DataPaths::ner_cache(&self.home), pick));
+        }
+        (!rows.is_empty()).then_some(rows)
+    }
+
+    fn bench_whisper(&mut self) -> Option<Vec<br_contracts::WhisperBenchRow>> {
+        use crate::audio::whisper_bench::{self as wb, WhisperBenchInput, WhisperBenchTarget};
+
+        struct Target<'a> {
+            model_dir: PathBuf,
+            device: String,
+            cache_dir: PathBuf,
+            loaded: Option<WhisperGenAi>,
+            language: &'a str,
+        }
+        impl WhisperBenchTarget for Target<'_> {
+            fn load(&mut self) -> Result<(), String> {
+                let w = WhisperGenAi::new(&self.model_dir, &self.device, Some(&self.cache_dir))
+                    .map_err(|e| e.wire_message())?;
+                self.loaded = Some(w);
+                Ok(())
+            }
+            fn transcribe(&mut self, pcm: &[f32]) -> Result<String, String> {
+                self.loaded
+                    .as_ref()
+                    .ok_or_else(|| "Whisper not loaded".to_string())?
+                    .transcribe(pcm, self.language, Instant::now())
+                    .map(|r| r.text)
+                    .map_err(|e| e.wire_message())
+            }
+        }
+
+        if !WhisperGenAi::runtime_present() {
+            return None;
+        }
+        let installed = WhisperModel::installed(&self.s.model_dir);
+        if installed.is_empty() {
+            return Some(Vec::new());
+        }
+        let main = self.main_backend().ok()?;
+        let devices = self.without_failed(&whisper_ov_devices(main.as_ref()));
+        if self.whisper.is_some() {
+            self.unload(Slot::Whisper);
+        }
+        let (pcm, expected) = crate::audio::bench_clip::bench_clip();
+        let mem = || crate::memory::process_memory_mb().1;
+        let headroom = crate::memory::headroom_ok_now;
+        let input = WhisperBenchInput {
+            pcm: &pcm,
+            expected,
+            private_mb: &mem,
+            headroom_ok: &headroom,
+        };
+        let _fast = FullSpeed::begin("whisper bench");
+        let mut rows = Vec::new();
+        for wm in &installed {
+            let comp = wm.component_id();
+            let model_dir = ModelCatalog::dir(&self.s.model_dir, comp);
+            let cache_dir = self.whisper_cache_dir(main.as_ref(), comp, &model_dir);
+            for dev in &devices {
+                let mut target = Target {
+                    model_dir: model_dir.clone(),
+                    device: dev.id.clone(),
+                    cache_dir: cache_dir.clone(),
+                    loaded: None,
+                    language: "en",
+                };
+                let row = wb::measure(wm.setting_name(), &dev.id, &mut target, &input);
+                drop(target);
+                rows.push(row);
+            }
+        }
+        let picked = br_contracts::whisper_models::mark_pick(&mut rows, self.s.whisper_cap);
+        for r in &rows {
+            Log::info(&format!(
+                "bench whisper {} {}: {} ms, rtf {}, +{} MB{}{}",
+                r.model,
+                r.device,
+                r.ms,
+                r.rtf,
+                r.mem_mb.map_or("?".to_string(), |m| m.to_string()),
+                if r.picked { " picked" } else { "" },
+                r.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default()
+            ));
+        }
+        let uncapped = br_contracts::whisper_models::bench_pick(&rows, br_contracts::WhisperRule::Uncapped);
+        let hash = self.whisper_models_hash(&installed);
+        if let Some(i) = uncapped.or(picked)
+            && let Some(key) = self.pick_key(&hash)
+        {
+            let pick = br_contracts::model_pick::ModelPick::of(
+                br_contracts::model_pick::KIND_WHISPER,
+                &br_contracts::whisper_models::pick_candidate(&rows[i], br_contracts::WhisperRule::Uncapped),
+                br_contracts::model_pick::WHISPER_RTF,
+                key,
+                Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+            );
+            self.pending_picks.push((DataPaths::whisper_cache(&self.home), pick));
+        }
+        Some(rows)
+    }
+
+    fn bench_ocr(&mut self) -> Option<Vec<br_contracts::OcrBenchRow>> {
+        use crate::models::ocr::bench::{
+            self as ob, OcrBenchId, OcrBenchInput, OcrBenchLoad, OcrBenchTarget, OcrCandidate,
+        };
+
+        fn joined(lines: Vec<br_contracts::OcrLine>) -> String {
+            lines.into_iter().map(|l| l.text).collect::<Vec<_>>().join(" ")
+        }
+
+        struct BrOcr<'a> {
+            st: &'a mut RealState,
+            cand: OcrCandidate,
+            seen: &'a mut HashSet<(String, String, String)>,
+        }
+        impl OcrBenchTarget for BrOcr<'_> {
+            fn load(&mut self) -> Result<OcrBenchId, OcrBenchLoad> {
+                if self.st.ocr.is_some() {
+                    self.st.unload(Slot::Ocr);
+                }
+                self.st.s.ocr_device = self.cand.device.to_string();
+                self.st.s.ocr_model = self.cand.model.as_str().to_string();
+                self.st.s.ocr_precision = self.cand.precision.as_str().to_string();
+                if let Err(e) = self.st.ensure_ocr() {
+                    return Err(if self.cand.device == "cpu" {
+                        OcrBenchLoad::Failed(e.wire_message())
+                    } else {
+                        OcrBenchLoad::Absent
+                    });
+                }
+                let dev = self.st.ocr.as_ref().map(|o| o.device.id.clone()).unwrap_or_default();
+                let wrong_model = self.st.ocr_loaded_model != Some(self.cand.model);
+                let key = (
+                    dev,
+                    self.cand.model.as_str().to_string(),
+                    self.cand.precision.as_str().to_string(),
+                );
+                if wrong_model || !self.seen.insert(key) {
+                    self.st.unload(Slot::Ocr);
+                    return Err(OcrBenchLoad::Absent);
+                }
+                Ok(OcrBenchId {
+                    model: Some(self.cand.model.as_str().to_string()),
+                    precision: Some(self.cand.precision.as_str().to_string()),
+                    device: self.cand.device.to_string(),
+                })
+            }
+            fn read(&mut self, img: &RgbImage) -> Result<String, String> {
+                self.st
+                    .ocr_onnx_with_limits(img, None, None, None)
+                    .map(joined)
+                    .map_err(|e| e.wire_message())
+            }
+        }
+
+        struct WinOcr<'a>(&'a mut RealState);
+        impl OcrBenchTarget for WinOcr<'_> {
+            fn load(&mut self) -> Result<OcrBenchId, OcrBenchLoad> {
+                self.0.win_ocr = None;
+                self.0.ensure_windows_ocr().map_err(|_| OcrBenchLoad::Absent)?;
+                Ok(OcrBenchId {
+                    model: self.0.win_ocr.as_ref().map(|w| w.language.clone()),
+                    precision: None,
+                    device: "cpu".to_string(),
+                })
+            }
+            fn read(&mut self, img: &RgbImage) -> Result<String, String> {
+                self.0
+                    .win_ocr
+                    .as_ref()
+                    .ok_or_else(|| "Windows OCR not loaded".to_string())?
+                    .read(img)
+                    .map(joined)
+                    .map_err(|e| e.wire_message())
+            }
+        }
+
+        let rendered = ob::ocr_bench_samples();
+        let expected = rendered.as_ref().map(|_| ob::expected_text());
+        let samples = rendered.unwrap_or_else(|| vec![RealEngine::bench_image()]);
+        let best = std::cell::Cell::new(None);
+        let codes = self.ocr_language_codes();
+        let covered = ob::languages_covered(&codes, WindowsOcr::supports);
+        let mem = || crate::memory::process_memory_mb().1;
+        let headroom = crate::memory::headroom_ok_now;
+        let input = OcrBenchInput {
+            samples: &samples,
+            expected: expected.as_deref(),
+            private_mb: &mem,
+            headroom_ok: &headroom,
+            best_ms: &best,
+        };
+        let had_win = self.win_ocr.is_some();
+        let manifest = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR);
+        let cands = manifest
+            .as_ref()
+            .map(|m| ob::candidates(|f| m.has_file(f)))
+            .unwrap_or_default();
+        let saved = (
+            self.s.ocr_device.clone(),
+            self.s.ocr_model.clone(),
+            self.s.ocr_precision.clone(),
+            self.s.ocr_precision_best,
+        );
+        self.s.ocr_precision_best = false;
+        let mut seen = HashSet::new();
+        let mut rows = Vec::new();
+        for cand in cands {
+            let mut target = BrOcr {
+                st: self,
+                cand,
+                seen: &mut seen,
+            };
+            rows.extend(ob::measure(br_contracts::OCR_BENCH_BR, true, &mut target, &input));
+        }
+        (
+            self.s.ocr_device,
+            self.s.ocr_model,
+            self.s.ocr_precision,
+            self.s.ocr_precision_best,
+        ) = saved;
+        if self.ocr.is_some() {
+            self.unload(Slot::Ocr);
+        }
+        rows.extend(ob::measure(br_contracts::OCR_BENCH_WINDOWS, covered, &mut WinOcr(self), &input));
+        if !had_win {
+            self.win_ocr = None;
+        }
+        let target_ms = br_contracts::model_pick::duty_target_ms(
+            br_contracts::model_pick::OCR_DUTY,
+            br_contracts::model_pick::keyframes_per_second(self.s.capture_monitors, self.s.capture_interval_ms),
+        );
+        let picked = br_contracts::ocr_models::mark_pick(&mut rows, target_ms);
+        for r in &rows {
+            Log::info(&format!(
+                "bench ocr {} {} {} {}: {} ms, +{} MB{}{}",
+                r.engine,
+                r.model.as_deref().unwrap_or("-"),
+                r.precision.as_deref().unwrap_or("-"),
+                r.device,
+                r.ms,
+                r.mem_mb.map_or("?".to_string(), |m| m.to_string()),
+                if r.picked { " picked" } else { "" },
+                r.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default()
+            ));
+        }
+        if let (Some(m), Some(i)) = (manifest.as_ref(), picked)
+            && let Some(key) = self.pick_key(&m.hash)
+        {
+            let pick = br_contracts::model_pick::ModelPick::of(
+                br_contracts::model_pick::KIND_OCR,
+                &br_contracts::ocr_models::pick_candidate(&rows[i]),
+                target_ms,
+                key,
+                Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+            );
+            self.pending_picks.push((DataPaths::ocr_cache(&self.home), pick));
+        }
+        (!rows.is_empty()).then_some(rows)
+    }
+
     fn bench_nsfw(&mut self) -> Option<Vec<br_contracts::NsfwBenchRow>> {
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_FILTER)?;
         let key = self.nsfw_cache_key(&m.hash).ok()?;
         let nsfw_cands = self.nsfw_candidates(&m.hash).ok()?;
         let (rows, chosen) = NsfwGate::bench_all(&nsfw_cands, &m, &RealEngine::bench_image(), 5);
         if let Some(c) = chosen {
+            let pick = self.nsfw_pick(&c, &m.hash);
             let f = NsfwCacheFile {
                 key: Some(key),
                 chosen: Some(c),
                 rows: rows.clone(),
+                pick,
                 written_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
             };
             if let Err(e) = NsfwCache::write(&DataPaths::nsfw_cache(&self.home), &f) {
@@ -2657,7 +3173,32 @@ impl RealState {
         }
         let (_, p0) = crate::memory::process_memory_mb();
         self.make_room_for(Slot::Ocr);
+        let saved = (
+            self.s.ocr_model.clone(),
+            self.s.ocr_precision.clone(),
+            self.s.ocr_device.clone(),
+        );
+        let auto = saved.0 == "auto" || saved.1 == "auto" || saved.2 == "auto";
+        let pick = if auto { self.ocr_pick() } else { None };
+        let (m, p, d, used) =
+            br_contracts::ocr_models::apply_pick(&saved.0, &saved.1, &saved.2, pick.as_ref());
+        self.s.ocr_model = m;
+        self.s.ocr_precision = p;
+        self.s.ocr_device = d;
         let res = self.ensure_ocr_inner();
+        if res.is_ok() {
+            match pick.as_ref().filter(|_| used == br_contracts::model_pick::PickSource::Auto) {
+                Some(p) => Log::info(&p.diag_line(used)),
+                None => Log::info(&format!(
+                    "diag pick ocr: {} {} {} - - ({})",
+                    self.ocr_loaded_model.map_or("-", |m| m.as_str()),
+                    self.s.ocr_precision,
+                    self.s.ocr_device,
+                    used.as_str()
+                )),
+            }
+        }
+        (self.s.ocr_model, self.s.ocr_precision, self.s.ocr_device) = saved;
         match &res {
             Ok(()) => {
                 self.last_ocr_err = None;
@@ -3048,14 +3589,25 @@ impl RealState {
             crate::models::needs::need(&m, &[spec.tokenizer.as_str()]);
             return Err(WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()));
         }
-        let setting = br_contracts::ner_models::device_setting_for(
+        let ner_pick = if self.s.ner_precision.trim() == "auto" {
+            self.pick_key(&m.hash).and_then(|key| {
+                br_contracts::model_pick::read_pick(
+                    &DataPaths::ner_cache(&self.home),
+                    br_contracts::model_pick::KIND_NER,
+                    &key,
+                )
+            })
+        } else {
+            None
+        };
+        let (setting, cpu_file_allowed, source) = br_contracts::ner_models::apply_pick(
+            &self.s.ner_precision,
             &self.s.ocr_device,
             &self.s.device,
-            &self.s.ner_precision,
+            ner_pick.as_ref(),
         );
-        let cpu_file_allowed = self.s.ner_precision.trim() != "full";
         let gpu_adapter = self.s.gpu_adapter.clone();
-        let cands = self.candidates(setting, &gpu_adapter, "ner", &m.hash, false, false)?;
+        let cands = self.candidates(&setting, &gpu_adapter, "ner", &m.hash, false, false)?;
         let had_cands = !cands.is_empty();
         let mut any_file = false;
         let mut last: Option<String> = None;
@@ -3101,6 +3653,17 @@ impl RealState {
                         c.device.id,
                         started.elapsed().as_millis()
                     ));
+                    let precision = br_contracts::ner_models::bench_precision(file == spec.cpu_file);
+                    match ner_pick.as_ref().filter(|p| {
+                        p.device == setting
+                            && (p.precision.as_deref() == Some("int8")) == (precision == "int8")
+                    }) {
+                        Some(p) => Log::info(&p.diag_line(source)),
+                        None => Log::info(&format!(
+                            "diag pick ner: ner {precision} {setting} - - ({})",
+                            source.as_str()
+                        )),
+                    }
                     if spec.tokenizer.is_empty() {
                         crate::models::needs::used(&m, &[file]);
                     } else {
@@ -3184,41 +3747,58 @@ impl RealState {
             ));
         }
         let main = self.main_backend()?;
-        let ov_devs = if main.is_openvino_backend() {
-            main.devices().to_vec()
-        } else {
-            vec![DeviceInfo::new(
-                DeviceKind::Cpu,
-                "CPU",
-                "CPU",
-                "OpenVINO",
-                None,
-            )]
-        };
+        let ov_devs = whisper_ov_devices(main.as_ref());
         let devices = self.without_failed(&DevicePolicy::whisper_allowed(&self.s.device, &ov_devs));
-        let cache_root = DataPaths::compiled_cache(&self.home);
+        let pick = self.whisper_pick(&installed);
+        let (model, pick_dev, source) =
+            br_contracts::whisper_models::apply_pick(&self.s.whisper_model, self.s.whisper_cap, pick.as_ref());
+        let setting = model.unwrap_or_else(|| self.s.whisper_model.clone());
+        let capped: Vec<WhisperModel> = installed
+            .iter()
+            .copied()
+            .filter(|m| {
+                source == br_contracts::model_pick::PickSource::User
+                    || br_contracts::whisper_models::cap_allows(self.s.whisper_cap, m.setting_name())
+            })
+            .collect();
+        let usable = if capped.is_empty() { installed.clone() } else { capped };
+        let mut attempts: Vec<(DeviceInfo, WhisperModel)> = Vec::new();
+        if let Some(id) = pick_dev.as_deref()
+            && let Some(dev) = devices.iter().find(|d| d.id == id)
+            && let Some(wm) = WhisperModel::from_setting(&setting).filter(|m| usable.contains(m))
+        {
+            attempts.push((dev.clone(), wm));
+        }
+        for dev in &devices {
+            if let Some(wm) = WhisperModel::pick(&setting, dev.kind, &usable)
+                && !attempts.iter().any(|(d, m)| d.id == dev.id && *m == wm)
+            {
+                attempts.push((dev.clone(), wm));
+            }
+        }
         let _fast = FullSpeed::begin("whisper load");
         let mut last: Option<WorkerError> = None;
-        for dev in devices {
-            let Some(wm) = WhisperModel::pick(&self.s.whisper_model, dev.kind, &installed) else {
-                continue;
-            };
+        for (dev, wm) in attempts {
             let comp = wm.component_id();
             let model_dir = ModelCatalog::dir(&self.s.model_dir, comp);
-            let key = DeviceCacheKey {
-                runtime: main.name().to_string(),
-                runtime_version: main.version().to_string(),
-                npu_driver: main.npu_driver_version().to_string(),
-                model_hash: folder_hash(&model_dir),
-                setting: String::new(),
-                image_tokens: 0,
-                policy: 0,
-            }
-            .compiled_id();
-            let cache_dir = DeviceCache::compiled_dir(&cache_root, comp, &key);
+            let cache_dir = self.whisper_cache_dir(main.as_ref(), comp, &model_dir);
             match WhisperGenAi::new(&model_dir, &dev.id, Some(&cache_dir)) {
                 Ok(w) => {
                     Log::info(&format!("whisper {comp} on {} ({})", dev.label(), dev.id));
+                    match pick.as_ref().filter(|p| {
+                        source == br_contracts::model_pick::PickSource::Auto
+                            && p.class == wm.setting_name()
+                            && p.device == dev.id
+                    }) {
+                        Some(p) => Log::info(&p.diag_line(source)),
+                        None => Log::info(&format!(
+                            "diag pick whisper: {} {} {} - - ({})",
+                            wm.setting_name(),
+                            br_contracts::whisper_models::SHIPPED_PRECISION,
+                            dev.id,
+                            source.as_str()
+                        )),
+                    }
                     self.whisper = Some(w);
                     self.whisper_device = Some(dev.clone());
                     self.whisper_model = Some(wm);
@@ -3810,6 +4390,7 @@ impl IWorkerEngine for RealEngine {
         st.choice = None;
         crate::memory::log_step("drop_embedder_for_bench");
         st.replan_model = None;
+        st.pending_picks.clear();
         let mut res = st.select_device_with_options(true, setup, &mut |r| {
             if let Some(cb) = on_partial.as_deref_mut() {
                 cb(r);
@@ -3817,6 +4398,20 @@ impl IWorkerEngine for RealEngine {
         })?;
         if res.nsfw.is_none() {
             res.nsfw = st.bench_nsfw();
+        }
+        if res.ocr.is_none() {
+            res.ocr = st.bench_ocr();
+        }
+        if res.whisper.is_none() {
+            res.whisper = st.bench_whisper();
+        }
+        if res.ner.is_none() {
+            res.ner = st.bench_ner();
+        }
+        for (path, pick) in std::mem::take(&mut st.pending_picks) {
+            if let Err(e) = br_contracts::model_pick::write_pick(&path, &pick) {
+                Log::warn(&format!("{} pick write failed: {e}", pick.kind));
+            }
         }
         Ok(res)
     }
@@ -4165,6 +4760,14 @@ struct BackendCandidate {
     device: DeviceInfo,
     backend: Arc<dyn IInferenceBackend>,
     cache_dir: Option<PathBuf>,
+}
+
+fn whisper_ov_devices(main: &dyn IInferenceBackend) -> Vec<DeviceInfo> {
+    if main.is_openvino_backend() {
+        main.devices().to_vec()
+    } else {
+        vec![DeviceInfo::new(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None)]
+    }
 }
 
 fn folder_hash(dir: &Path) -> String {
