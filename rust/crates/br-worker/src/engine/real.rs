@@ -2255,7 +2255,19 @@ impl RealState {
                 try_precisions = m.precisions.clone();
             }
 
+            let lite_target_ms = br_contracts::model_pick::duty_target_ms(
+                br_contracts::model_pick::EMBEDDER_DUTY,
+                self.keyframes_per_second(),
+            );
+            let mut lite_cpu_enough = false;
             for dev in order {
+                if lite_cpu_enough {
+                    Log::info(&format!(
+                        "{}: Lite, CPU meets the speed target; {} not probed",
+                        m.name, dev.id
+                    ));
+                    continue;
+                }
                 let should_keep = keep_ids.contains(&dev.id);
                 let mut dev_outcomes: Vec<BenchOutcome> = Vec::new();
                 for prec in &try_precisions {
@@ -2327,6 +2339,10 @@ impl RealState {
                             .iter()
                             .any(|v| v.fusion.as_ref().is_some_and(|f| f.inputs_embeds.is_some()));
                     let split_prec = o.precision.clone();
+                    lite_cpu_enough = self.s.lite_edition
+                        && dev.kind == DeviceKind::Cpu
+                        && o.ok
+                        && o.image_ms + o.text_ms <= lite_target_ms;
                     outcomes.push(o);
                     if try_split && let Some(ref c) = cpu {
                         let same_backend = match (self.backend_for(&dev), self.backend_for(c)) {
