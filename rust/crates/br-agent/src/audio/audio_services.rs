@@ -1369,6 +1369,8 @@ pub struct Transcriber {
     blocked: AtomicI64,
     blocked_spans: AtomicI64,
     blocked_ms: AtomicI64,
+    /// 0.4.6 S2: "transcripts not stored" logged once per run.
+    fake_logged: AtomicBool,
     filler: AtomicI64,
     short: AtomicI64,
 }
@@ -1439,6 +1441,7 @@ impl Transcriber {
             blocked: AtomicI64::new(0),
             blocked_spans: AtomicI64::new(0),
             blocked_ms: AtomicI64::new(0),
+            fake_logged: AtomicBool::new(false),
             filler: AtomicI64::new(0),
             short: AtomicI64::new(0),
         }
@@ -2025,6 +2028,16 @@ impl Transcriber {
     fn store_held(&self, src: &TranscriptSource, h: HeldTranscript) {
         if src.clear_gen() != h.clear_gen {
             AgentLog::debug(&format!("transcribe {}: held transcript cleared", src.source()));
+            return;
+        }
+        // 0.4.6 S2: fake transcripts are never stored as if a real model heard them.
+        if br_contracts::developer::effective_fake_inference(
+            &(self.settings)(),
+            br_integrity::is_release_build(),
+        ) {
+            if !self.fake_logged.swap(true, Ordering::AcqRel) {
+                AgentLog::info("fake inference: transcripts not stored");
+            }
             return;
         }
         let Some(store) = (self.store)() else {

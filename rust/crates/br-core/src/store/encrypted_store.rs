@@ -1304,6 +1304,16 @@ impl EncryptedStore {
     }
 
     pub fn take_pending_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, StoreError> {
+        self.take_embeddings(max, false)
+    }
+
+    /// 0.4.6 S2: only new captures (state 0); no re-embed of captures that already have a
+    /// vector. Used while fake inference is on, so real vectors are never replaced by fakes.
+    pub fn take_new_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, StoreError> {
+        self.take_embeddings(max, true)
+    }
+
+    fn take_embeddings(&self, max: usize, new_only: bool) -> Result<Vec<PendingJob>, StoreError> {
         if max == 0 {
             return Ok(Vec::new());
         }
@@ -1323,7 +1333,7 @@ impl EncryptedStore {
             .iter()
             .filter(|r| !self.is_leased(&st, r.0, lease_now))
             .count();
-        if usable < max {
+        if usable < max && !new_only {
             Self::read_job_rows(st.w()?, TAKE_BACKLOG_SQL, limit, &mut rows)?;
         }
 

@@ -1639,6 +1639,12 @@ fn process_grab(
     let text = if ocr.is_some() { Some(r.text) } else { None };
     let ocr_rev = if ocr.as_ref().is_some_and(|o| o.engine == "onnx") {
         inner.reader.as_ref().and_then(|rd| rd.ocr_model())
+    } else if ocr
+        .as_ref()
+        .is_some_and(|o| o.engine == br_contracts::ocr_models::FAKE_OCR_ENGINE)
+    {
+        // 0.4.6 S2: fake OCR text is tagged, so a re-OCR with a real model redoes it.
+        Some(br_contracts::ocr_models::FAKE_OCR_REV.to_string())
     } else {
         None
     };

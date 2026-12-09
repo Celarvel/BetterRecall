@@ -2191,3 +2191,27 @@ fn reembed_lite_text_only_with_matching_text_revision_requeues_nothing() {
     assert_eq!(0, t.store().count_stale_vectors().expect("stale"));
     assert_eq!(0, t.store().queue_stale_vectors().expect("queue"));
 }
+
+#[test]
+fn take_pending_new_only_skips_captures_with_vectors() {
+    // 0.4.6 S2: while fake inference is on, only new captures (state 0) are handed out.
+    let t = TempStore::new();
+    let now = Utc::now();
+    let old = t
+        .store()
+        .add_screen_capture(&screen(now - ChronoDuration::minutes(5), "notepad.exe", "old", true))
+        .expect("add old");
+    t.store().set_embedding(&old, &vec_seeded(1), &vec_info()).expect("embed old");
+    // Re-embed backlog: the space changes, the old row's vector is now stale.
+    let mut other = vec_info();
+    other.model_id = "other/model".to_string();
+    t.store().ensure_embedding_space(&other).expect("space");
+    t.store().queue_stale_vectors().expect("queue stale");
+    let fresh = t
+        .store()
+        .add_screen_capture(&screen(now, "notepad.exe", "new", true))
+        .expect("add new");
+    let jobs = t.store().take_new_embeddings(10).expect("take new");
+    let ids: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
+    assert_eq!(vec![fresh.as_str()], ids);
+}

@@ -2362,3 +2362,61 @@ fn label_falls_back_to_foreground_without_meter() {
     assert_eq!("brave", row.app);
     assert_eq!("brave", row.fg_app);
 }
+
+#[test]
+fn fake_transcript_is_not_stored() {
+    // 0.4.6 S2: with fake inference on, transcripts never reach the store.
+    let store = FakeStore::new();
+    let calls = Arc::new(AtomicI32::new(0));
+    let c_cb = calls.clone();
+    let backend = FakeBackend::new(move |_, _, _, _| {
+        c_cb.fetch_add(1, Ordering::AcqRel);
+        Ok(TranscribeResult {
+            speech: true,
+            text: "fake transcript system 5000 ms".to_string(),
+            language: "en".to_string(),
+            segments: Vec::new(),
+            ms: 1,
+            speech_ms: 5_000,
+        })
+    });
+    let fake_settings = || {
+        let mut s = Settings::default();
+        s.inference.fake = true;
+        s
+    };
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(fake_settings),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    let base = OutputCapture::qpc_100ns(qpc()) - 600_000_000;
+    src.note_guard(base - 10_000_000, AudioVerdict::allowed());
+    let st_cb = store.clone();
+    let tr = Arc::new(
+        Transcriber::new(
+            backend,
+            Arc::new(move || Some(st_cb.clone() as Arc<dyn AudioStore>)),
+            Arc::new(fake_settings),
+            Arc::new(|| {}),
+        )
+        .with_timing(
+            Arc::new(|_| Duration::from_millis(200)),
+            Duration::from_millis(300),
+            50,
+        ),
+    );
+    src.enqueue_segment(five_s_segment(base));
+    let cts = CancelSource::new();
+    let (tr_bg, src_bg, tok) = (tr.clone(), src.clone(), cts.token());
+    let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
+    assert!(until(|| calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+    thread::sleep(Duration::from_millis(400));
+    cts.cancel();
+    handle.join().unwrap();
+    assert!(store.inner.lock().unwrap().audio.is_empty());
+}
