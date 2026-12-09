@@ -290,7 +290,11 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         developer_mode_used: s.developer_mode_used,
         reindex: s.reindex,
         gpu_yield: s.gpu_yield,
+        capture_drops: s.capture_drops,
+        replay_text: s.replay_text,
+        index_queue: s.index_queue,
     }
+
 }
 
 pub fn to_ui_capture_meta(m: c::CaptureMeta) -> ui::CaptureMeta {

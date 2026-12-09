@@ -396,7 +396,11 @@ impl Default for CachedState {
                 developer_mode_used: false,
                 reindex: None,
                 gpu_yield: None,
+                capture_drops: None,
+                replay_text: None,
+                index_queue: None,
             },
+
             has_status: false,
             settings: ui::Settings::default(),
             settings_loaded: false,

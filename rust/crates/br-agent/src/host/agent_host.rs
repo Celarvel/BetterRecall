@@ -4657,8 +4657,10 @@ impl AgentControl for AgentHost {
             wgc_border: self
                 .capture()
                 .and_then(|c| c.wgc_border_status().map(str::to_string)),
+            index_queue: None,
         }
     }
+
 
     fn gpu_request(&self, seconds: Option<u64>, by: &str) {
         self.request_gpu(seconds, by);

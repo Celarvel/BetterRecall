@@ -2118,6 +2118,11 @@ impl Render for TimelineView {
 
         let ai_enabled = self.agent.settings().ai.enabled;
         let models_missing = self.agent.models_list().search_models_missing();
+        let index_queue_text = {
+            let st = self.agent.status();
+            crate::mock::types::index_queue_banner_visible(&st)
+                .then(|| crate::mock::types::index_queue_banner_text(&st))
+        };
 
         // Estimate available page content width (from viewport minus expanded/compact nav pane).
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
@@ -2498,10 +2503,33 @@ impl Render for TimelineView {
                     ),
                 )
             })
+            .when_some(index_queue_text, |d, msg| {
+                let on_capture = self.on_navigate.clone();
+                let on_perf = self.on_navigate.clone();
+                d.child(
+                    div().pr(px(24.0)).child(
+                        FluentInfoBar::new(
+                            "timeline-index-queue-bar",
+                            InfoBarSeverity::Warning,
+                            tr("Long index queue"),
+                            msg,
+                        )
+                        .closable(false)
+                        .available_width((left_w - 24.0).max(200.0))
+                        .action(tr("Capture settings"), move |_, window, cx| {
+                            on_capture(Page::Settings, Some("capture".to_string()), window, cx)
+                        })
+                        .secondary_action(tr("Power and load"), move |_, window, cx| {
+                            on_perf(Page::Settings, Some("governance".to_string()), window, cx)
+                        }),
+                    ),
+                )
+            })
             .when_some(self.save_result.clone(), |d, (sev, msg)| {
                 d.child(
                     div().pr(px(24.0)).child(
                         FluentInfoBar::new("timeline-save-bar", sev, "", msg)
+
                             .closable(true)
                             .available_width((left_w - 24.0).max(200.0))
                             .on_close(cx.listener(|this, _, _, cx| {

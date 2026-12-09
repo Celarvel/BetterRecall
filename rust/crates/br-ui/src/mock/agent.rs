@@ -35,6 +35,7 @@ pub struct MockOptions {
     pub ocr: Option<String>,
     /// `--mock-reindex`: starts with an "Update older captures" offer (0.4.5).
     pub reindex: bool,
+    pub index_queue: bool,
 }
 
 impl Default for MockOptions {
@@ -53,6 +54,7 @@ impl Default for MockOptions {
             edition: None,
             ocr: None,
             reindex: false,
+            index_queue: false,
         }
     }
 }
@@ -204,6 +206,7 @@ struct MockState {
     reindex: Option<ReindexStatus>,
     reindex_ocr_target: i64,
     reindex_started_at: Option<Instant>,
+    index_queue: bool,
     developer_mode_used: bool,
     dev_machine_flag: bool,
 }
@@ -770,6 +773,7 @@ impl MockAgent {
                     state: None,
                 }),
                 reindex_ocr_target: if options.reindex { 12_345 } else { 0 },
+                index_queue: options.index_queue,
                 reindex_started_at: None,
                 developer_mode_used: false,
                 dev_machine_flag: false,
@@ -799,7 +803,39 @@ fn expire_unlock(st: &mut MockState, now: DateTime<Utc>) {
     }
 }
 
+fn mock_index_queue() -> br_contracts::IndexQueueStatus {
+    br_contracts::IndexQueueStatus {
+        waiting_new: 1_840,
+        backlog: 0,
+        jobs_per_min: Some(92.0),
+        wait_secs: Some(1_200),
+        long: true,
+    }
+}
+
+fn mock_gpu_yield() -> br_contracts::GpuYieldStatus {
+    br_contracts::GpuYieldStatus {
+        mode: "cpu".to_string(),
+        programs: vec![br_contracts::GpuProgram {
+            pid: 4_312,
+            name: "blender.exe".to_string(),
+            vram_mb: 3_100,
+            runtime: "CUDA".to_string(),
+        }],
+        requested_until: None,
+    }
+}
+
+fn mock_capture_drops(now: DateTime<Utc>) -> br_contracts::CaptureDrops {
+    br_contracts::CaptureDrops {
+        unchecked: 3,
+        since: now - chrono::Duration::hours(2),
+        ..Default::default()
+    }
+}
+
 fn advance_mock_reindex(st: &mut MockState, paused: bool) -> Option<ReindexStatus> {
+
     let mut rx = st.reindex.clone()?;
     if !rx.active {
         return Some(rx);
@@ -1034,7 +1070,10 @@ impl AgentApi for MockAgent {
                 && st.key_state.as_deref() == Some("wrong-account"),
             developer_mode_used: st.developer_mode_used,
             reindex,
-            gpu_yield: None,
+            gpu_yield: st.index_queue.then(mock_gpu_yield),
+            capture_drops: st.index_queue.then(|| mock_capture_drops(now)),
+            replay_text: None,
+            index_queue: st.index_queue.then(mock_index_queue),
         }
     }
 

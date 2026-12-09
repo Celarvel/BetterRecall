@@ -734,3 +734,23 @@ fn capture_recheck_and_wgc_border_serde() {
     let st_back: AgentStatus = serde_json::from_str(&sj).unwrap();
     assert_eq!(Some("off-user"), st_back.wgc_border.as_deref());
 }
+
+#[test]
+fn index_queue_long_rule() {
+    use br_contracts::index_queue_long as f;
+    assert!(f(10, Some(601), false));
+    assert!(!f(10, Some(600), false));
+    assert!(f(10, Some(400), true));
+    assert!(!f(10, Some(299), true));
+    assert!(!f(10, None, true));
+    assert!(!f(10, None, false));
+    assert!(f(501, None, false));
+    assert!(!f(500, None, false));
+    assert!(f(300, Some(10), true));
+    assert!(!f(249, Some(10), true));
+    let q = br_contracts::IndexQueueStatus { waiting_new: 7, backlog: 2, jobs_per_min: None, wait_secs: None, long: false };
+    let j = serde_json::to_string(&q).unwrap();
+    assert_eq!(r#"{"waitingNew":7,"backlog":2,"long":false}"#, j);
+    let back: br_contracts::IndexQueueStatus = serde_json::from_str(&j).unwrap();
+    assert_eq!(q, back);
+}

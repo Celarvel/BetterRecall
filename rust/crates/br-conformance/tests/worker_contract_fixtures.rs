@@ -301,7 +301,9 @@ fn worker_contract_fixtures_match_contracts_json() {
                 capture_drops: None,
                 replay_text: None,
                 wgc_border: None,
+                index_queue: None,
             }),
+
         ),
         (
             "SearchResponse",

@@ -3106,6 +3106,12 @@ impl Render for LauncherView {
         let locked = self.agent.status().locked;
         let conn = self.agent.connection_state();
         let is_offline = matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted);
+        let index_queue_text = {
+            let st = self.agent.status();
+            (!is_offline && crate::mock::types::index_queue_banner_visible(&st))
+                .then(|| crate::mock::types::index_queue_banner_text(&st))
+        };
+
         let ai_enabled = self.agent.settings().ai.enabled;
         let detail_w = if self.last_viewport_w < 900.0 {
             280.0
@@ -3336,6 +3342,36 @@ impl Render for LauncherView {
                     )
                 },
             )
+            .when_some(index_queue_text, |d, msg| {
+                let show_capture = self.show_main_cb.clone();
+                let show_perf = self.show_main_cb.clone();
+                d.child(
+                    div().px(px(16.0)).pb(px(6.0)).child(
+                        FluentInfoBar::new(
+                            "launcher-index-queue-bar",
+                            InfoBarSeverity::Warning,
+                            tr("Long index queue"),
+                            msg,
+                        )
+                        .closable(false)
+                        .available_width(bar_avail_w)
+                        .action(
+                            tr("Capture settings"),
+                            cx.listener(move |this, _, window, cx| {
+                                show_capture(Page::Settings, Some("capture".to_string()), window, cx);
+                                this.hide_launcher(window, cx);
+                            }),
+                        )
+                        .secondary_action(
+                            tr("Power and load"),
+                            cx.listener(move |this, _, window, cx| {
+                                show_perf(Page::Settings, Some("governance".to_string()), window, cx);
+                                this.hide_launcher(window, cx);
+                            }),
+                        ),
+                    ),
+                )
+            })
             .child(
                 // A flex column, so body_section's own flex_1 still fills the height (as before the offline dim).
                 v_flex()
