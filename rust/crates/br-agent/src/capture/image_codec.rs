@@ -124,6 +124,7 @@ impl ImageCodec {
         quality: i32,
     ) -> Result<Vec<u8>, String> {
         match format {
+            // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
             "avif" => unsafe {
                 Avif::encode(
                     bgra,
@@ -138,10 +139,13 @@ impl ImageCodec {
                     },
                 )
             },
+            // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
             "jxl" => unsafe {
                 Jxl::encode(bgra, width, height, stride, quality, Self::jxl_effort())
             },
+            // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
             "jpeg" => unsafe { Skia::encode_jpeg(bgra, width, height, stride, quality) },
+            // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
             _ => unsafe { Skia::encode_webp(bgra, width, height, stride, quality) },
         }
     }
@@ -165,18 +169,24 @@ impl ImageCodec {
         let h = ((h0 as f64) * (w as f64) / (w0 as f64)).round().max(1.0) as i32;
         
         if w != w0 {
+            // SAFETY: `px` was decoded to `w0 * h0 * 4` tightly packed BGRA bytes.
             let mut scaled = unsafe { Skia::scale_bgra(px.as_ptr(), w0, h0, w0 * 4, w, h, true) };
+            // PRIVACY: zeroize decoded screen pixels as soon as scaling finishes.
             px.zeroize();
             match scaled {
                 Ok(ref mut s_px) => {
+                    // SAFETY: `s_px` was produced by `scale_bgra` with `w * h * 4` tightly packed BGRA bytes.
                     let enc = unsafe { Skia::encode_webp(s_px.as_ptr(), w, h, w * 4, quality) };
+                    // PRIVACY: zeroize scaled screen pixels before returning.
                     s_px.zeroize();
                     enc.map(|b| (b, w, h))
                 }
                 Err(e) => Err(e),
             }
         } else {
+            // SAFETY: `px` was decoded to `w0 * h0 * 4` tightly packed BGRA bytes.
             let enc = unsafe { Skia::encode_webp(px.as_ptr(), w0, h0, w0 * 4, quality) };
+            // PRIVACY: zeroize decoded screen pixels before returning.
             px.zeroize();
             enc.map(|b| (b, w0, h0))
         }
@@ -189,7 +199,9 @@ impl ImageCodec {
         quality: i32,
     ) -> Result<(Vec<u8>, &'static str, i32, i32), String> {
         let (mut px, w, h) = Self::decode_bgra(encoded, mime)?;
+        // SAFETY: `px` was decoded to `w * h * 4` tightly packed BGRA bytes.
         let enc = unsafe { Self::encode_bgra(px.as_ptr(), w, h, w * 4, to_format, quality) };
+        // PRIVACY: zeroize decoded screen pixels after transcoding.
         px.zeroize();
         enc.map(|bytes| (bytes, Self::mime(to_format), w, h))
     }

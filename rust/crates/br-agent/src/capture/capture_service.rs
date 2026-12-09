@@ -726,6 +726,7 @@ impl CaptureService {
             hook();
             return;
         }
+        // LOCK: take old outputs and drop `self.outputs` before stopping their threads so capture callbacks cannot deadlock on `self.outputs`.
         let old: Vec<Arc<OutputCapture>> = {
             let mut st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut st.outputs)
@@ -980,6 +981,7 @@ impl CaptureService {
         if !unchecked || !Self::text_masks_needed(&s) {
             return masks;
         }
+        // PRIVACY: when text masks are unchecked, fail closed by blacking out the whole desktop if foreground bounds are unavailable, or the foreground window on unchecked monitors.
         let fg = WindowInspector::foreground_root();
         if fg == 0 {
             masks.push(Self::MASK_EVERYTHING);
@@ -1194,6 +1196,7 @@ impl CaptureService {
         redactions: &[Rect],
         unscanned_foreground: Option<Rect>,
     ) -> Vec<Rect> {
+        // PRIVACY: fail closed when the guardrail returned a closed sentinel by masking the entire screen.
         if snap.is_closed_sentinel {
             return vec![Self::MASK_EVERYTHING];
         }
@@ -1284,6 +1287,7 @@ impl CaptureService {
 
     fn tick(&self) {
         self.tick_rescan();
+        // LOCK: `bench_hold` gates capture ticks while a benchmark owns the pipeline/worker.
         if self.bench_hold.load(Ordering::Acquire) {
             self.ticks_bench_held.fetch_add(1, Ordering::Relaxed);
             return;
@@ -1405,6 +1409,7 @@ impl CaptureService {
     ) {
         let s = (self.settings)();
         self.update_guard_held(&snap);
+        // PRIVACY: refuse keyframe capture when the guardrail snapshot denies capture, or on any monitor missing a guard entry or showing a denied window.
         if !snap.decision.allow {
             self.skipped_by_guard.fetch_add(1, Ordering::Relaxed);
             self.guard_skips[snap.decision.reason.index()].fetch_add(1, Ordering::Relaxed);
@@ -1667,6 +1672,7 @@ impl CaptureService {
     }
 
     pub fn forget_recent(&self) {
+        // PRIVACY: invalidate pending grabs, wipe replay and audio rings, and flush the keyframe pipeline so recent unredacted frames cannot survive a clear.
         for o in &self.outputs.lock().unwrap_or_else(|e| e.into_inner()).outputs {
             o.discard_pending_keyframe();
         }
@@ -1683,6 +1689,7 @@ impl CaptureService {
     }
 
     pub fn panic(&self) {
+        // PRIVACY: panic clear discards staged grabs, wipes replay and audio rings, resets dedup, and flushes queued/held keyframes.
         for o in &self.outputs.lock().unwrap_or_else(|e| e.into_inner()).outputs {
             o.discard_pending_keyframe();
         }
@@ -1752,6 +1759,7 @@ impl CaptureService {
         if let Some(eng) = self.engine.lock().unwrap_or_else(|e| e.into_inner()).take() {
             eng.stop();
         }
+        // LOCK: drain and drop `self.outputs` before joining capture threads on shutdown.
         let old: Vec<Arc<OutputCapture>> = {
             let mut st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut st.outputs)

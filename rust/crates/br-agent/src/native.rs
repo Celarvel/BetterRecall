@@ -32,6 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PWSTR;
 
 pub fn monitor_count() -> i32 {
+    // SAFETY: GetSystemMetrics takes a plain integer index and has no pointer preconditions.
     unsafe { GetSystemMetrics(SM_CMONITORS) }.max(1)
 }
 
@@ -87,11 +88,13 @@ pub const WTS_SESSION_LOCK: i32 = 7;
 pub const WTS_SESSION_UNLOCK: i32 = 8;
 
 pub fn tick_count64() -> i64 {
+    // SAFETY: GetTickCount64 takes no arguments and has no preconditions.
     unsafe { GetTickCount64() as i64 }
 }
 
 pub fn liveness_now_ms() -> i64 {
     let mut t = 0u64;
+    // SAFETY: `t` is a valid stack out-pointer for QueryUnbiasedInterruptTime.
     unsafe {
         let _ = QueryUnbiasedInterruptTime(&mut t);
     }
@@ -99,11 +102,13 @@ pub fn liveness_now_ms() -> i64 {
 }
 
 pub fn current_process_id() -> u32 {
+    // SAFETY: GetCurrentProcessId takes no arguments and has no preconditions.
     unsafe { GetCurrentProcessId() }
 }
 
 pub fn qpc() -> i64 {
     let mut v = 0i64;
+    // SAFETY: `v` is a valid stack out-pointer for QueryPerformanceCounter.
     unsafe {
         let _ = QueryPerformanceCounter(&mut v);
     }
@@ -112,6 +117,7 @@ pub fn qpc() -> i64 {
 
 pub fn qpc_frequency() -> i64 {
     let mut f = 0i64;
+    // SAFETY: `f` is a valid stack out-pointer for QueryPerformanceFrequency.
     unsafe {
         let _ = QueryPerformanceFrequency(&mut f);
     }
@@ -127,6 +133,7 @@ pub fn process_cpu_ms() -> f64 {
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
+    // SAFETY: GetCurrentProcess() returns a valid pseudo-handle and all four FILETIME out-pointers are valid on the stack.
     let ok = unsafe {
         GetProcessTimes(
             GetCurrentProcess(),
@@ -147,12 +154,15 @@ pub fn process_cpu_ms_by_pid(pid: u32) -> Option<f64> {
     if pid == 0 {
         return None;
     }
+    // SAFETY: OpenProcess takes plain scalar arguments and returns an owned process handle on Ok.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut creation = FILETIME::default();
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
+    // SAFETY: `handle` is an open process handle with PROCESS_QUERY_LIMITED_INFORMATION and all out-pointers are valid on the stack.
     let ok = unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) };
+    // SAFETY: `handle` is owned by this function and closed once here.
     unsafe {
         let _ = CloseHandle(handle);
     }
@@ -168,6 +178,7 @@ pub fn process_memory_mb() -> (i64, i64) {
         cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
         ..Default::default()
     };
+    // SAFETY: `PROCESS_MEMORY_COUNTERS_EX` is a layout-compatible extension of `PROCESS_MEMORY_COUNTERS` with `cb` set to its full size.
     let ok = unsafe {
         GetProcessMemoryInfo(
             GetCurrentProcess(),
@@ -186,6 +197,7 @@ pub fn process_memory_mb() -> (i64, i64) {
 }
 
 pub fn foreground_window() -> isize {
+    // SAFETY: GetForegroundWindow takes no arguments and has no preconditions.
     unsafe { GetForegroundWindow().0 as isize }
 }
 
@@ -196,12 +208,14 @@ pub fn logical_processor_count() -> usize {
 }
 
 pub fn set_current_thread_below_normal() {
+    // SAFETY: GetCurrentThread() returns the valid pseudo-handle for the calling thread.
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }
 
 pub fn set_current_thread_lowest() {
+    // SAFETY: GetCurrentThread() returns the valid pseudo-handle for the calling thread.
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
     }
@@ -212,6 +226,7 @@ pub fn current_thread_cpu_ms() -> f64 {
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
+    // SAFETY: GetCurrentThread() returns a valid pseudo-handle and all four FILETIME out-pointers are valid on the stack.
     let ok = unsafe {
         GetThreadTimes(
             GetCurrentThread(),
@@ -233,7 +248,9 @@ pub fn last_input_and_idle_ms() -> Option<(u32, u32)> {
         cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,
     };
+    // SAFETY: `info.cbSize` is initialized to `size_of::<LASTINPUTINFO>()`.
     if unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+        // SAFETY: GetTickCount takes no arguments and has no preconditions.
         let now = unsafe { GetTickCount() };
         Some((info.dwTime, now.wrapping_sub(info.dwTime)))
     } else {
@@ -248,6 +265,7 @@ pub fn idle_milliseconds() -> i64 {
 pub fn session_locked_now() -> Option<bool> {
     let mut buf = PWSTR::null();
     let mut bytes = 0u32;
+    // SAFETY: `buf` and `bytes` are valid stack out-pointers; WTS allocates `buf` on success.
     let ok = unsafe {
         WTSQuerySessionInformationW(
             Some(WTS_CURRENT_SERVER_HANDLE),
@@ -260,6 +278,7 @@ pub fn session_locked_now() -> Option<bool> {
     if ok.is_err() || buf.0.is_null() {
         return None;
     }
+    // SAFETY: `buf.0` is a non-null WTS-allocated buffer of `bytes` bytes (at least 8-byte aligned); `bytes >= 20` covers `WTSINFOEXW` Level (0), SessionState (12), and SessionFlags (16).
     let result = unsafe {
         let ptr = buf.0.cast::<u8>();
         if (bytes as usize) < 20 || *(ptr.cast::<i32>()) != 1 {
@@ -270,6 +289,7 @@ pub fn session_locked_now() -> Option<bool> {
             session_locked(state, flags)
         }
     };
+    // SAFETY: `buf.0` was allocated by WTSQuerySessionInformationW and is freed once here.
     unsafe {
         WTSFreeMemory(buf.0.cast::<c_void>());
     }
@@ -289,12 +309,14 @@ pub fn session_locked(state: i32, flags: i32) -> Option<bool> {
 
 pub fn get_window_text(hwnd: isize) -> String {
     let h = HWND(hwnd as *mut c_void);
+    // SAFETY: GetWindowTextLengthW validates `h` internally.
     let len = unsafe { GetWindowTextLengthW(h) };
     if len <= 0 {
         return String::new();
     }
     let len = (len as usize).min(1024);
     let mut buf = vec![0u16; len + 1];
+    // SAFETY: `buf` is a writable UTF-16 slice sized for `len + 1` code units.
     let n = unsafe { GetWindowTextW(h, &mut buf) };
     if n <= 0 {
         String::new()
@@ -308,6 +330,7 @@ pub fn get_window_text(hwnd: isize) -> String {
 pub fn get_class_name(hwnd: isize) -> String {
     let h = HWND(hwnd as *mut c_void);
     let mut buf = [0u16; 256];
+    // SAFETY: `buf` is a writable 256-element UTF-16 slice and GetClassNameW validates `h`.
     let n = unsafe { GetClassNameW(h, &mut buf) };
     if n <= 0 {
         String::new()
@@ -322,11 +345,13 @@ pub fn get_process_image_path_and_creation(pid: u32) -> Option<(String, Option<u
     if pid == 0 {
         return None;
     }
+    // SAFETY: OpenProcess takes plain scalar arguments and returns an owned handle on Ok.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut creation = FILETIME::default();
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
+    // SAFETY: `h` is an open process handle with PROCESS_QUERY_LIMITED_INFORMATION and all out-pointers are valid on the stack.
     let creation_time = if unsafe {
         GetProcessTimes(h, &mut creation, &mut exit, &mut kernel, &mut user)
     }
@@ -338,9 +363,11 @@ pub fn get_process_image_path_and_creation(pid: u32) -> Option<(String, Option<u
     };
     let mut buf = vec![0u16; 1024];
     let mut size = buf.len() as u32;
+    // SAFETY: `h` is open and `buf` is writable for `size` UTF-16 code units.
     let ok = unsafe {
         QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size)
     };
+    // SAFETY: `h` is owned by this function and closed once here.
     unsafe {
         let _ = CloseHandle(h);
     }
@@ -360,12 +387,15 @@ pub fn get_process_creation_time(pid: u32) -> Option<u64> {
     if pid == 0 {
         return None;
     }
+    // SAFETY: OpenProcess takes plain scalar arguments and returns an owned handle on Ok.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut creation = FILETIME::default();
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
+    // SAFETY: `h` is an open process handle with PROCESS_QUERY_LIMITED_INFORMATION and all out-pointers are valid on the stack.
     let ok = unsafe { GetProcessTimes(h, &mut creation, &mut exit, &mut kernel, &mut user) };
+    // SAFETY: `h` is owned by this function and closed once here.
     unsafe {
         let _ = CloseHandle(h);
     }
@@ -379,6 +409,7 @@ pub fn get_process_image_path(pid: u32) -> Option<String> {
 pub fn is_cloaked(hwnd: isize) -> bool {
     let h = HWND(hwnd as *mut c_void);
     let mut cloaked: i32 = 0;
+    // SAFETY: `cloaked` is a valid stack `i32` matching `size_of::<i32>()` for DWMWA_CLOAKED.
     let hr = unsafe {
         DwmGetWindowAttribute(
             h,
@@ -391,6 +422,7 @@ pub fn is_cloaked(hwnd: isize) -> bool {
 }
 
 pub fn list_processes() -> Vec<(u32, String)> {
+    // SAFETY: TH32CS_SNAPPROCESS takes a valid process snapshot with pid 0 ignored.
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return Vec::new();
     };
@@ -399,6 +431,7 @@ pub fn list_processes() -> Vec<(u32, String)> {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
+    // SAFETY: `snap` is an owned snapshot handle and `entry.dwSize` is initialized to `size_of::<PROCESSENTRY32W>()`.
     if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
         loop {
             let len = entry
@@ -410,11 +443,13 @@ pub fn list_processes() -> Vec<(u32, String)> {
                 .to_string_lossy()
                 .into_owned();
             out.push((entry.th32ProcessID, name));
+            // SAFETY: `snap` is live and `entry` was initialized by Process32FirstW/Process32NextW.
             if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
                 break;
             }
         }
     }
+    // SAFETY: `snap` is owned by this function and closed once here.
     unsafe {
         let _ = CloseHandle(snap);
     }

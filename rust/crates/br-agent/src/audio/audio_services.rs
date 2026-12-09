@@ -125,6 +125,7 @@ impl LoopbackHub {
                 Ok(id)
             }
         };
+        // LOCK: drop `state` before stopping a dead capture stream because `stop()` joins the WASAPI thread that locks `state` in `dispatch()`.
         if let Some(d) = dead {
             d.stop();
         }
@@ -166,6 +167,7 @@ impl LoopbackHub {
         {
             g.restart.succeeded();
         }
+        // LOCK: drop `state` before stopping the old capture stream to avoid deadlocking with `dispatch()`.
         drop(g);
         if let Some(d) = dead {
             d.stop();
@@ -183,12 +185,14 @@ impl LoopbackHub {
                 None
             }
         };
+        // LOCK: drop `state` before calling `stop()` because the capture thread acquires `state` inside `dispatch()`.
         if let Some(c) = stop {
             c.stop();
         }
     }
 
     fn dispatch(&self, data: &[u8], frames: usize, qpc: i64, silent: bool) {
+        // LOCK: clone subscriber handles and drop `state` before invoking callbacks so subscribers can safely re-enter `LoopbackHub`.
         let subs: Vec<PcmHandler> = self
             .state
             .lock()
@@ -407,6 +411,7 @@ impl AudioGuardTimeline {
     }
 
     pub fn check(&self, start: i64, end: i64) -> AudioVerdict {
+        // PRIVACY: fail closed as Blocked when the guard timeline has no coverage for the start of the audio span.
         if self.entries.is_empty() || start < self.entries[0].0 - Self::START_SLACK_100NS {
             return AudioVerdict {
                 gate: AudioGate::Blocked,
@@ -471,6 +476,7 @@ impl AudioGuardTimeline {
             if v.gate == AudioGate::Unknown {
                 continue;
             }
+            // PRIVACY: an Unknown verdict may only resolve from a later verdict for the same window or epoch; otherwise fail closed as Blocked.
             return if v.epoch == u.epoch || (u.hwnd != 0 && v.hwnd == u.hwnd) {
                 AudioVerdict {
                     epoch: u.epoch,
@@ -512,6 +518,7 @@ impl AudioGuardTimeline {
                 app,
             });
         };
+        // PRIVACY: empty or pre-coverage intervals fail closed as Blocked so unguarded audio is never transcribed.
         if self.entries.is_empty() {
             push(start, end, AudioGate::Blocked, String::new());
             return out;
@@ -904,6 +911,7 @@ impl TranscriptSource {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.guard_timeline.spans(start, end)
         };
+        // PRIVACY: overlay denied-app audio sessions as Blocked even when the denied app is not in the foreground.
         let denied = self
             .session_meter
             .lock()
@@ -965,6 +973,7 @@ impl TranscriptSource {
                 Pcm::wipe(&mut inner_ref.buf);
             }
         }
+        // LOCK: release `inner` before calling `enqueue_segment()` (which takes `queue` then `inner`) to preserve lock order (`inner` before `queue`).
         for seg in produced {
             self.enqueue_segment(seg);
         }
@@ -988,6 +997,7 @@ impl TranscriptSource {
         let evicted = {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             if q.closed {
+                // PRIVACY: zeroize rejected PCM samples when the queue is closed so audio does not linger in heap memory.
                 let mut s = seg;
                 s.zeroize_samples();
                 return None;
@@ -1020,6 +1030,7 @@ impl TranscriptSource {
         let mut first: Option<(SpeechSegment, usize)> = None;
         for mut old in evicted {
             let orig_len = old.samples.len();
+            // PRIVACY: zeroize evicted PCM samples before dropping them when the transcribe queue overflows.
             old.zeroize_samples();
             if first.is_none() {
                 first = Some((old, orig_len));
@@ -1108,6 +1119,7 @@ impl TranscriptSource {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             self.flush_locked(&mut g, &mut produced);
         }
+        // LOCK: release `inner` before calling `enqueue_segment()` (which takes `queue` then `inner`) to preserve lock order (`inner` before `queue`).
         for seg in produced {
             self.enqueue_segment(seg);
         }
@@ -1130,6 +1142,7 @@ impl TranscriptSource {
     }
 
     pub fn clear(&self) {
+        // LOCK: bump `clear_gen` and rotate `clear_cts` under `inner` so in-flight transcribes observe cancellation, then cancel outside the lock.
         let old = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             self.clear_gen.fetch_add(1, Ordering::AcqRel);
@@ -1148,6 +1161,7 @@ impl TranscriptSource {
     }
 
     fn wipe(&self) {
+        // LOCK: acquire `inner` before `queue`; never hold `queue` when acquiring `inner`.
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.segmenter.clear();
         Pcm::wipe(&mut g.buf);
@@ -1156,6 +1170,7 @@ impl TranscriptSource {
         }
         {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            // PRIVACY: zeroize every queued PCM segment during clear, panic, purge, or shutdown.
             while let Some(mut s) = q.items.pop_front() {
                 s.zeroize_samples();
             }
@@ -1422,6 +1437,7 @@ impl Transcriber {
             (((t - start).max(0) as i128 * 16_000 / 10_000_000) as usize).min(n)
         };
         let end = start + (n as i64) * 10_000_000 / 16_000;
+        // PRIVACY: treat both Blocked and unresolved Unknown guard spans (padded by GUARD_PAD_100NS) as blocked so guarded audio fails closed.
         let mut raw: Vec<(i64, i64)> = spans
             .iter()
             .filter(|s| s.gate != AudioGate::Allowed)
@@ -1457,6 +1473,7 @@ impl Transcriber {
         let mut out = GuardSplit::default();
         for &(a, b) in &blocked {
             let (ia, ib) = (idx(a), idx(b));
+            // PRIVACY: zero blocked PCM intervals in place before extracting any allowed pieces.
             seg.samples[ia..ib].fill(0.0);
             out.blocked_spans += 1;
             out.blocked_ms += (ib - ia) as i64 * 1000 / 16_000;
@@ -1579,6 +1596,7 @@ impl Transcriber {
     }
 
     pub fn flush_held(&self) {
+        // LOCK: snapshot `slots` and drop the map lock before taking each slot and writing to the store.
         let pairs: Vec<(Arc<TranscriptSource>, Arc<HeldSlot>)> = self
             .slots
             .lock()
@@ -1802,6 +1820,7 @@ impl Transcriber {
             }
             i = j;
         }
+        // PRIVACY: zeroize all PCM buffers once transcription finishes or is cancelled so audio does not linger in RAM.
         for (mut seg, _) in pieces {
             seg.zeroize_samples();
         }
@@ -1879,6 +1898,7 @@ impl Transcriber {
         };
         if let Some(mut held) = slot.take() {
             if held.clear_gen == clear_gen && start_qpc - held.end_qpc <= Self::JOIN_GAP_100NS {
+                // PRIVACY: scan across adjacent segment boundaries so sensitive tokens split between two clips are still redacted before either is stored.
                 let opts = RedactionOptions::from_privacy(&(self.settings)().privacy);
                 let (a, b) = Self::boundary_spans(&held.raw, &cur.raw, opts);
                 held.forced.extend(a);
@@ -1952,6 +1972,7 @@ impl Transcriber {
     }
 
     fn store_held(&self, src: &TranscriptSource, h: HeldTranscript) {
+        // PRIVACY: drop held transcripts if `clear_gen` advanced during a panic or purge while the clip waited.
         if src.clear_gen() != h.clear_gen {
             AgentLog::debug(&format!("transcribe {}: held transcript cleared", src.source()));
             return;
@@ -1968,6 +1989,7 @@ impl Transcriber {
         let Some(store) = (self.store)() else {
             return;
         };
+        // PRIVACY: redact the transcript (including cross-boundary spans) before writing to the store.
         let opts = RedactionOptions::from_privacy(&(self.settings)().privacy);
         let text = Self::redact(&h.raw, opts, Some(&h.forced));
         if text.is_empty() {
@@ -1984,6 +2006,7 @@ impl Transcriber {
         };
         match store.add_audio_capture(&cap) {
             Ok(_) => (self.stored)(),
+            // PRIVACY: honor the store purge fence by dropping segments whose timestamp falls inside a purged window.
             Err(AudioStoreError::PurgedWindow) => {
                 AgentLog::debug(&format!(
                     "transcribe {}: segment inside a purged window dropped",

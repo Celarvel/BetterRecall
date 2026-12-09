@@ -14,9 +14,11 @@ pub struct Pcm;
 
 impl Pcm {
     pub fn wipe(v: &mut Vec<f32>) {
+        // PRIVACY: zeroize the full Vec capacity, not just len, so spoken audio cannot linger in spare heap memory.
         v.zeroize();
         let cap = v.capacity();
         if cap > 0 {
+            // SAFETY: `v` owns an aligned allocation of `cap` `f32` elements; zero bytes are a valid `f32`.
             unsafe {
                 std::ptr::write_bytes(v.as_mut_ptr(), 0, cap);
             }
@@ -33,6 +35,8 @@ impl Pcm {
         v.drain(..n);
         let now = v.len();
         if old > now {
+            // PRIVACY: zeroize the vacated tail slots after draining so consumed PCM does not remain in heap memory.
+            // SAFETY: `old <= v.capacity()` and `now < old`, so `as_mut_ptr().add(now)` is in bounds for `old - now` `f32` elements.
             unsafe {
                 std::ptr::write_bytes(v.as_mut_ptr().add(now), 0, old - now);
             }
@@ -44,6 +48,7 @@ impl Pcm {
             let new_cap = (v.capacity() * 2).max(v.len() + data.len());
             let mut next = Vec::with_capacity(new_cap);
             next.extend_from_slice(v);
+            // PRIVACY: wipe the old backing buffer before dropping it on reallocation so PCM does not linger on the heap.
             Self::wipe(v);
             *v = next;
         }
@@ -240,6 +245,7 @@ impl SpeechSegmenter {
             self.stream_pos += Self::FRAME_SAMPLES as i64;
         }
         Pcm::remove_head(&mut self.pending, offset);
+        // PRIVACY: wipe the stack frame buffer before returning so spoken PCM does not linger on the stack.
         frame.zeroize();
     }
 
@@ -380,6 +386,7 @@ impl SpeechSegmenter {
         if cap == 0 {
             return true;
         }
+        // SAFETY: `self.clear()` just wiped all `cap` elements with zero bytes, so the allocation is non-null, aligned, and initialized for `cap` `f32` values.
         unsafe { std::slice::from_raw_parts(self.pending.as_ptr(), cap) }
             .iter()
             .all(|&x| x == 0.0)

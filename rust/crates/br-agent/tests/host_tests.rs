@@ -1496,6 +1496,7 @@ fn message_window_disposes_on_creator_thread_when_run_exits_s2_15() {
     let win = MessageWindow::new().expect("create MessageWindow");
     let raw = win.handle();
     assert_ne!(0, raw);
+    // SAFETY: GetWindowThreadProcessId validates the HWND internally and returns 0 if invalid.
     let tid_before = unsafe { GetWindowThreadProcessId(HWND(raw as *mut c_void), None) };
     assert_ne!(0, tid_before, "window must exist before run exits");
 
@@ -1503,6 +1504,7 @@ fn message_window_disposes_on_creator_thread_when_run_exits_s2_15() {
     win.run();
 
     assert_eq!(0, win.handle(), "run exit must dispose MessageWindow");
+    // SAFETY: GetWindowThreadProcessId validates the destroyed HWND internally and returns 0.
     let tid_after = unsafe { GetWindowThreadProcessId(HWND(raw as *mut c_void), None) };
     assert_eq!(
         0, tid_after,

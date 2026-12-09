@@ -544,6 +544,7 @@ impl PipelineInner {
     }
 
     fn push_hold(&self, mut p: Prepared, s: &Settings) {
+        // PRIVACY: pin held unredacted frames in RAM when memory isolation is on so Windows cannot page them to disk while waiting for OCR.
         if s.security.memory_isolation && !p.grab.lock_pixels() {
             let existing: usize = self
                 .hold
@@ -827,6 +828,7 @@ impl PipelineInner {
         };
         let mut cap = cap;
         let res = store.add_screen_capture(&cap);
+        // PRIVACY: zeroize encoded screenshot bytes after writing to the encrypted store.
         cap.image.zeroize();
         let id = res?;
         self.kept.fetch_add(1, Ordering::AcqRel);
@@ -1079,6 +1081,7 @@ impl KeyframePipeline {
         let monitor = grab.monitor;
         let grab_ticks = grab.grab_ticks;
         let queued = {
+            // LOCK: acquire `channel` before `mask_state`; never take `channel` while holding `mask_state`.
             let mut ch = self.inner.channel.lock().unwrap_or_else(|e| e.into_inner());
             let mut ms = self
                 .inner
@@ -1308,6 +1311,7 @@ impl KeyframePipeline {
     }
 
     pub fn flush(&self) {
+        // LOCK: take `channel` before `mask_state` and bump `flush_gen` while clearing queued grabs so in-flight OCR/encode jobs drop stale frames.
         let n = {
             let mut ch = self.inner.channel.lock().unwrap_or_else(|e| e.into_inner());
             let mut ms = self.inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1631,6 +1635,7 @@ fn add_f64_atomic(atom: &AtomicU64, delta: f64) {
 }
 
 fn run_pipeline(inner: Arc<PipelineInner>) {
+    // SAFETY: GetCurrentThread() returns the valid pseudo-handle for this pipeline thread.
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
@@ -1650,6 +1655,7 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
         inner.expire_held();
 
         let maybe_grab = {
+            // LOCK: acquire `channel` before `mask_state`, matching `post()` and `flush()`.
             let mut ch = inner.channel.lock().unwrap_or_else(|e| e.into_inner());
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
             let gen_now = inner.flush_gen.load(Ordering::Acquire);
@@ -1976,6 +1982,7 @@ fn process_grab(
                 inner.mark_unchecked(p.grab.monitor, p.grab.grab_ticks);
             }
             log_ocr_failing_if_due(inner, &outcome.why, red.any_text());
+            // PRIVACY: OCR failed while text redaction is enabled, so fail closed: hold only eligible timeouts for retry and drop everything else so nothing unredacted is stored.
             if red.any_text() {
                 if outcome.timed_out
                     && p.keep
@@ -2094,6 +2101,7 @@ fn retry_held_frame(
                 inner.mark_unchecked(held.p.grab.monitor, held.p.grab.grab_ticks);
             }
             log_ocr_failing_if_due(inner, &outcome.why, red.any_text());
+            // PRIVACY: if retry OCR fails while text redaction is required, re-hold only within `max_age` and otherwise drop the frame rather than storing it unredacted.
             if red.any_text() {
                 let now = inner.now();
                 let max_age = inner.hold_max_age_ms.load(Ordering::Acquire);
@@ -2174,10 +2182,12 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
     };
     let lines = ocr.as_ref().map(|o| o.lines.as_slice()).unwrap_or(&[]);
     let r = Redactor::apply(lines, secrets, eff_red, &title);
+    // PRIVACY: paint all redacted text and password regions black in the pixel buffer before any replay sample or keyframe is encoded.
     if !r.boxes.is_empty() {
         let w = grab.width;
         let h = grab.height;
         let st = grab.stride;
+        // SAFETY: `grab.pixels_mut()` owns `h * st` writable BGRA bytes matching `w`, `h`, and `st`.
         unsafe {
             RedactionMasks::fill(grab.pixels_mut().as_mut_ptr(), w, h, st, &r.boxes);
         }
@@ -2188,6 +2198,7 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         let w = grab.width;
         let h = grab.height;
         let st = grab.stride;
+        // SAFETY: `grab.pixels_mut()` owns `h * st` writable BGRA bytes matching `w`, `h`, and `st`.
         unsafe {
             RedactionMasks::fill(grab.pixels_mut().as_mut_ptr(), w, h, st, boxes);
         }
@@ -2233,6 +2244,7 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
     {
         let c0 = current_thread_cpu_ms();
         let quality = s.keyframes.quality.clamp(30, 95);
+        // SAFETY: `grab.pixels()` owns `grab.height * grab.stride` readable BGRA bytes matching the passed dimensions.
         match unsafe {
             ImageCodec::encode_bgra(
                 grab.pixels().as_ptr(),
@@ -2243,6 +2255,7 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
                 quality,
             )
         } {
+            // PRIVACY: if a flush/panic raced with sample encoding, zeroize and drop the encoded image.
             Ok(mut bytes) if inner.flushed_since(flush_gen) => {
                 bytes.zeroize();
                 return;
@@ -2354,6 +2367,7 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
 }
 
 fn drain_governor(inner: &PipelineInner, ticket: Option<u64>) -> usize {
+    // LOCK: pop one job under `governor`, release the lock across blocking encode/store I/O, then re-lock to record cost.
     loop {
         let (mut item, level) = {
             let mut g = inner.governor.lock().unwrap_or_else(|e| e.into_inner());
@@ -2507,6 +2521,7 @@ fn map_worker_err(e: WorkerError, ocr_installed: bool) -> OcrReadOutcome {
 }
 
 fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeLevel) -> f64 {
+    // PRIVACY: drop pending encodes invalidated by a panic or purge flush before touching disk or CPU.
     if inner.flushed_since(p.flush_gen) {
         return 0.0;
     }
@@ -2517,6 +2532,7 @@ fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeL
     let g = &p.grab;
     let cpu0 = current_thread_cpu_ms();
     let sw = Instant::now();
+    // SAFETY: `g.pixels()` owns `g.height * g.stride` readable BGRA bytes matching `g.width`, `g.height`, and `g.stride`.
     let enc = unsafe { KeyframeEncoder::encode(g.pixels().as_ptr(), g.width, g.height, g.stride, &s, level) };
     let (mut bytes, format, w, h) = match enc {
         Ok(v) => v,
@@ -2546,6 +2562,7 @@ fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeL
             .unwrap_or_else(|e| e.into_inner());
         KeyframeEncoder::log_change(&mut last, &KeyframeEncoder::describe(format, level));
     }
+    // PRIVACY: re-check `flush_gen` after encoding so frames raced by a panic or purge are zeroized and never written to the store.
     if inner.flushed_since(p.flush_gen) {
         bytes.zeroize();
         return gov_charge;

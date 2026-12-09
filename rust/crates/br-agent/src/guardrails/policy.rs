@@ -209,6 +209,7 @@ impl GuardrailPolicy {
     }
 
     pub fn badge_hides(r: BadgeResult) -> bool {
+        // PRIVACY: fail closed by treating CheckFailed and NotChecked the same as Private so unverified browser windows stay masked.
         matches!(
             r,
             BadgeResult::Private | BadgeResult::CheckFailed | BadgeResult::NotChecked
@@ -266,6 +267,7 @@ impl GuardrailPolicy {
             if badge == BadgeResult::Private {
                 return GuardDecision::deny(GuardReason::PrivateBadge);
             }
+            // PRIVACY: fail closed when Chromium private-mode detection failed or has not run yet.
             if matches!(badge, BadgeResult::CheckFailed | BadgeResult::NotChecked) {
                 return GuardDecision::deny(GuardReason::BadgeCheckFailed);
             }
@@ -352,6 +354,7 @@ impl GuardrailPolicy {
     }
 
     pub fn filter_title(title: &str, p: &PrivacySettings) -> String {
+        // PRIVACY: strip window titles matching deny_title_patterns before storing metadata.
         if Self::title_matches(title, &p.deny_title_patterns) {
             String::new()
         } else {

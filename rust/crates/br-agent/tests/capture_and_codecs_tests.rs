@@ -235,9 +235,11 @@ fn video_processor_rotation_matches_the_mapping() {
         MiscFlags: 0,
     };
     let mut src = None;
+    // SAFETY: `dev.device` is a live D3D11 device, `desc` is a valid texture descriptor, and `src` is a valid out-pointer.
     unsafe { dev.device.CreateTexture2D(&desc, None, Some(&mut src)) }.unwrap();
     let src = src.unwrap();
     let src_res: ID3D11Resource = src.cast().unwrap();
+    // SAFETY: `px` owns `w * h` u32 BGRA pixels matching `src_res` dimensions and row pitch `w * 4`.
     unsafe {
         dev.context
             .UpdateSubresource(&src_res, 0, None, px.as_ptr().cast(), (w * 4) as u32, 0);
@@ -264,6 +266,7 @@ fn video_processor_rotation_matches_the_mapping() {
         scaler.run(&src, true).unwrap();
         let st_res: ID3D11Resource = scaler.staging.as_ref().unwrap().cast().unwrap();
         let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: `st_res` is a CPU-readable staging texture on `dev` and `m` is a valid stack out-pointer.
         unsafe { dev.context.Map(&st_res, 0, D3D11_MAP_READ, 0, Some(&mut m)) }.unwrap();
         for (tx, ty) in [
             (w / 4, h / 4),
@@ -272,6 +275,7 @@ fn video_processor_rotation_matches_the_mapping() {
             (3 * w / 4, 3 * h / 4),
         ] {
             let (dx, dy) = OutputRotation::texture_pixel_to_desktop(tx, ty, w, h, deg);
+            // SAFETY: `m.pData` is mapped for `dh` rows of `m.RowPitch >= dw * 4` bytes and `(dx, dy)` lies inside `(dw, dh)`.
             let got = unsafe {
                 *(m.pData
                     .cast::<u8>()
@@ -284,6 +288,7 @@ fn video_processor_rotation_matches_the_mapping() {
                 assert!(diff <= 24, "deg={deg} diff={diff}");
             }
         }
+        // SAFETY: matches the preceding successful `Map(&st_res, 0, ...)` call.
         unsafe { dev.context.Unmap(&st_res, 0) };
     }
 }
@@ -836,6 +841,7 @@ fn round_trip_keeps_size_and_pixels_close() {
         ("jpeg", "image/jpeg"),
     ] {
         assert_eq!(format, ImageCodec::resolve(format));
+        // SAFETY: `px` is tightly packed BGRA of length `w * h * 4` matching stride `w * 4`.
         let enc = unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, format, 75) }.unwrap();
         assert_eq!(mime, ImageCodec::mime(format));
         let (dec, dw, dh) = ImageCodec::decode_bgra(&enc, mime).unwrap();
@@ -850,6 +856,7 @@ fn transcode_makes_avif_and_jxl_readable_and_resize_works() {
     let (w, h) = (640, 360);
     let px = screen_ui(w, h);
     for format in ["avif", "jxl"] {
+        // SAFETY: `px` is tightly packed BGRA of length `w * h * 4` matching stride `w * 4`.
         let enc = unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, format, 75) }.unwrap();
         let (bytes, mime, tw, th) =
             ImageCodec::transcode(&enc, ImageCodec::mime(format), "webp", 90).unwrap();
@@ -872,7 +879,9 @@ fn thumbnailer_transcodes_avif_for_the_ui_and_jpeg_for_export() {
     let store = FakeStore::new();
     let (w, h) = (640, 360);
     let px = screen_ui(w, h);
+    // SAFETY: `px` is tightly packed BGRA of length `w * h * 4` matching stride `w * 4`.
     let avif = unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, "avif", 75) }.unwrap();
+    // SAFETY: `px` is tightly packed BGRA of length `w * h * 4` matching stride `w * 4`.
     let webp = unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, "webp", 75) }.unwrap();
     let s_for_t = store.clone();
     let thumbs = AgentThumbnailer::new(
@@ -1133,6 +1142,7 @@ fn clear_zeroes_cached_bytes() {
     assert_eq!(3, *orig_len);
     assert!(buf.is_empty());
     assert!(buf.capacity() >= *orig_len);
+    // SAFETY: `buf` has capacity >= `*orig_len` and `clear_for_test()` zeroed all `*orig_len` bytes before `clear()`.
     unsafe {
         assert_eq!(
             &[0u8, 0u8, 0u8],
@@ -1155,6 +1165,7 @@ fn thumbnailer_resizes_to_webp_and_caches_in_ram() {
         chunk[2] = 160;
         chunk[3] = 255;
     }
+    // SAFETY: `px` holds `640 * 360 * 4` tightly packed BGRA bytes matching stride `640 * 4`.
     let webp =
         unsafe { ImageCodec::encode_bgra(px.as_ptr(), 640, 360, 640 * 4, "webp", 75) }.unwrap();
     let id = store.add_screen(NewScreenCapture {
@@ -1865,6 +1876,7 @@ fn h1_duplicate_all_adapter_output_pairs() {
     use windows::core::Interface;
 
     let devices = GpuDeviceCache::new();
+    // SAFETY: CreateDXGIFactory1 has no pointer preconditions.
     let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.expect("CreateDXGIFactory1");
     for out in GpuDevices::outputs() {
         println!(
@@ -1880,11 +1892,13 @@ fn h1_duplicate_all_adapter_output_pairs() {
             let res_str = match (dev, dx_out) {
                 (Ok(d), Some(o)) => {
                     let r = if let Ok(o5) = o.cast::<IDXGIOutput5>() {
+                        // SAFETY: `o5` and `d.device` are live DXGI/D3D11 interfaces and the format slice is valid.
                         unsafe {
                             o5.DuplicateOutput1(&d.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])
                         }
                     } else {
                         o.cast::<IDXGIOutput1>()
+                            // SAFETY: `o1` and `d.device` are live DXGI/D3D11 interfaces.
                             .and_then(|o1| unsafe { o1.DuplicateOutput(&d.device) })
                     };
                     match r {
@@ -2353,6 +2367,7 @@ fn wgc_captures_each_monitor() {
     use windows::Win32::Graphics::Gdi::HMONITOR;
     use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 
+    // SAFETY: initializes WinRT MTA on this test thread; paired with RoUninitialize below when `ro` is true.
     let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
     let gate = BorderlessGate::new(Arc::new(|| {}));
     let state = gate.evaluate();
@@ -2387,6 +2402,7 @@ fn wgc_captures_each_monitor() {
     }
     gate.stop();
     if ro {
+        // SAFETY: paired with the successful RoInitialize call in `wgc_captures_each_monitor`.
         unsafe { RoUninitialize() };
     }
 }
@@ -2401,6 +2417,7 @@ fn wgc_borderless_unpackaged() {
     use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
     use windows::core::HSTRING;
 
+    // SAFETY: initializes WinRT MTA on this test thread; paired with RoUninitialize below when `ro` is true.
     let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
     println!("api_present={}", api_present());
     println!("regs={:?}", read_consent_regs());
@@ -2427,6 +2444,7 @@ fn wgc_borderless_unpackaged() {
     }
     gate.stop();
     if ro {
+        // SAFETY: paired with the successful RoInitialize call in `wgc_borderless_unpackaged`.
         unsafe { RoUninitialize() };
     }
 }

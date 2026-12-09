@@ -833,6 +833,7 @@ fn add_copies_bytes_and_clear_zeroes() {
     assert_eq!(2, *orig_len);
     assert!(buf.is_empty());
     assert!(buf.capacity() >= *orig_len);
+    // SAFETY: `buf` has capacity >= `*orig_len` and `clear_for_test()` zeroed all `*orig_len` bytes before `clear()`.
     unsafe {
         assert_eq!(&[0u8, 0u8], std::slice::from_raw_parts(buf.as_ptr(), *orig_len));
     }
@@ -953,6 +954,7 @@ fn dirty_region_update() {
     let (src_pitch, src_plane_h) = (16usize, 8usize);
     let source = vec![0x55u8; src_pitch * 12];
 
+    // SAFETY: `source` (16x12) and `canvas` (64x48) are distinct NV12 buffers large enough for their pitches and plane heights (3/2 * plane_height).
     unsafe {
         CanvasBlit::copy_rect(
             Nv12Ref {
@@ -993,6 +995,7 @@ fn dirty_region_update() {
 fn fill_black_updates_rect_and_empty_rect_does_nothing() {
     let (pitch, plane_h) = (64usize, 32usize);
     let mut canvas = vec![0xAAu8; pitch * 48];
+    // SAFETY: `canvas` owns `pitch * plane_h * 3 / 2` writable NV12 bytes and the rect is in bounds.
     unsafe {
         CanvasBlit::fill_black(
             Nv12Mut {
@@ -1020,6 +1023,7 @@ fn fill_black_updates_rect_and_empty_rect_does_nothing() {
         }
     }
     let before = canvas.clone();
+    // SAFETY: `canvas` owns `pitch * plane_h * 3 / 2` writable NV12 bytes; empty/inverted rects are no-ops.
     unsafe {
         for r in [
             Rect::new(0, 0, 0, 0),
@@ -1043,6 +1047,7 @@ fn fill_black_updates_rect_and_empty_rect_does_nothing() {
 fn clear_sets_all_y_to_16_and_all_uv_to_128() {
     let (pitch, plane_h, width) = (64usize, 32usize, 64usize);
     let mut canvas = vec![0u8; pitch * 48];
+    // SAFETY: `canvas` owns `pitch * plane_h * 3 / 2` writable NV12 bytes with `width <= pitch`.
     unsafe {
         CanvasBlit::clear(
             Nv12Mut {
@@ -1114,6 +1119,7 @@ fn draw_then_restore_gives_back_the_canvas() {
     let mut c = random_canvas(pitch, h);
     let before = c.clone();
     let mut p = CursorPainter::new();
+    // SAFETY: `c` owns `pitch * h * 3 / 2` writable NV12 bytes matching `clip` and `Nv12Mut`.
     unsafe {
         p.draw(
             Nv12Mut {
@@ -1150,6 +1156,7 @@ fn draw_is_clipped_to_the_monitor() {
     let mut c = random_canvas(pitch, h);
     let before = c.clone();
     let mut p = CursorPainter::new();
+    // SAFETY: `c` owns `pitch * h * 3 / 2` writable NV12 bytes matching `Nv12Mut` and `clip` bounds.
     unsafe {
         p.draw(
             Nv12Mut {

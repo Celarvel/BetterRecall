@@ -362,6 +362,7 @@ pub fn connect_named_pipe(pipe_name: &str, timeout: Duration) -> io::Result<Pipe
     let full_w = to_wide_z(&full);
     let deadline = Instant::now() + timeout;
     loop {
+        // SAFETY: `full_w` is a NUL-terminated UTF-16 pipe path and all other arguments are valid scalars/None.
         let res = unsafe {
             CreateFileW(
                 PCWSTR(full_w.as_ptr()),
@@ -374,11 +375,13 @@ pub fn connect_named_pipe(pipe_name: &str, timeout: Duration) -> io::Result<Pipe
             )
         };
         match res {
+            // SAFETY: `h` is a freshly opened overlapped named-pipe handle owned exclusively by this caller.
             Ok(h) => return unsafe { PipeStream::from_raw_handle(h) },
             Err(e) if e.code() == ERROR_PIPE_BUSY.to_hresult() => {
                 if Instant::now() >= deadline {
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "pipe busy timeout"));
                 }
+                // SAFETY: `full_w` is a NUL-terminated UTF-16 pipe name.
                 let _ = unsafe { WaitNamedPipeW(PCWSTR(full_w.as_ptr()), 50) };
             }
             Err(_) if Instant::now() < deadline => {
@@ -1446,6 +1449,7 @@ pub fn mean_abs_diff(a: &[u8], b: &[u8]) -> f64 {
 
 pub fn white_webp(w: i32, h: i32) -> Vec<u8> {
     let px = screen_flat(w, h, 255);
+    // SAFETY: `px` is tightly packed BGRA with length `w * h * 4` matching stride `w * 4`.
     unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, "webp", 100) }.expect("encode webp")
 }
 

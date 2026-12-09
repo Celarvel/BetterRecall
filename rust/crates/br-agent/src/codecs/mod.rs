@@ -43,6 +43,7 @@ pub fn find_skia_dll() -> Option<PathBuf> {
 pub(crate) use br_core::native_dll::load_native_library;
 
 pub(crate) fn resolve_sym<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {
+    // SAFETY: `lib` is kept alive in a static OnceLock for the process lifetime, `name` is NUL-terminated, and callers match `T` to the DLL export ABI.
     unsafe {
         lib.get::<T>(name)
             .map(|s| *s)

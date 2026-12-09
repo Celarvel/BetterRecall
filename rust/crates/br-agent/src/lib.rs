@@ -63,13 +63,16 @@ struct OwnedMutex(HANDLE);
 
 struct MtaCookie(#[allow(dead_code)] CO_MTA_USAGE_COOKIE);
 
+// SAFETY: `CO_MTA_USAGE_COOKIE` is an opaque process-wide COM MTA token kept in a static OnceLock and never dereferenced or released.
 unsafe impl Send for MtaCookie {}
+// SAFETY: `MtaCookie` is immutable and never accessed after initialization.
 unsafe impl Sync for MtaCookie {}
 
 static AGENT_MTA_COOKIE: OnceLock<Option<MtaCookie>> = OnceLock::new();
 
 pub fn keep_process_mta_alive() -> bool {
     AGENT_MTA_COOKIE
+        // SAFETY: CoIncrementMTAUsage has no pointer preconditions and keeps the process MTA alive for WinRT/COM callers.
         .get_or_init(|| match unsafe { CoIncrementMTAUsage() } {
             Ok(cookie) => Some(MtaCookie(cookie)),
             Err(e) => {
@@ -85,6 +88,7 @@ pub fn keep_process_mta_alive() -> bool {
 impl Drop for OwnedMutex {
     fn drop(&mut self) {
         if !self.0.is_invalid() && !self.0.0.is_null() {
+            // SAFETY: `self.0` is a valid Win32 mutex handle owned exclusively by this `OwnedMutex`.
             unsafe {
                 let _ = ReleaseMutex(self.0);
                 let _ = CloseHandle(self.0);
@@ -97,8 +101,10 @@ pub const SETUP_WAIT_MAX: Duration = Duration::from_secs(7 * 60);
 
 pub fn setup_running(home: &Path) -> bool {
     let name = to_wide_z(&PipeNames::setup_mutex_for(home));
+    // SAFETY: `name` is a NUL-terminated UTF-16 mutex name.
     match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) } {
         Ok(h) => {
+            // SAFETY: `h` is an owned handle just returned by OpenMutexW.
             unsafe {
                 let _ = CloseHandle(h);
             }
@@ -251,12 +257,15 @@ pub fn run_with_args(args: &[String]) -> i32 {
 
     let mutex_name = PipeNames::agent_mutex_for(&home);
     let mutex_w = to_wide_z(&mutex_name);
+    // SAFETY: `mutex_w` is a NUL-terminated UTF-16 mutex name with default security attributes.
     let handle = match unsafe { CreateMutexW(None, true, PCWSTR(mutex_w.as_ptr())) } {
         Ok(h) => h,
         Err(_) => return 1,
     };
+    // SAFETY: GetLastError reads thread-local error state set immediately by the preceding CreateMutexW call.
     let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     if already {
+        // SAFETY: `handle` is an owned Win32 handle not wrapped in `OwnedMutex`.
         unsafe {
             let _ = CloseHandle(handle);
         }

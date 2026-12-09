@@ -295,6 +295,7 @@ fn pipe_security_denies_network_and_is_protected() {
 
     let pipe = create_worker_pipe(&PipeNames::new_worker()).expect("create_worker_pipe");
     let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `pipe.raw_handle()` is an open kernel handle and `sd` is a valid stack out-pointer.
     let err = unsafe {
         GetSecurityInfo(
             pipe.raw_handle(),
@@ -309,6 +310,7 @@ fn pipe_security_denies_network_and_is_protected() {
     };
     assert!(err.is_ok(), "GetSecurityInfo failed: {err:?}");
     let mut sddl_ptr = PWSTR::null();
+    // SAFETY: `sd` was populated by GetSecurityInfo and `sddl_ptr` is a valid stack out-pointer.
     let conv = unsafe {
         ConvertSecurityDescriptorToStringSecurityDescriptorW(
             sd,
@@ -319,10 +321,12 @@ fn pipe_security_denies_network_and_is_protected() {
         )
     };
     let actual_dacl = if conv.is_ok() {
+        // SAFETY: `ConvertSecurityDescriptorToStringSecurityDescriptorW` succeeded and set `sddl_ptr` to a NUL-terminated UTF-16 string.
         unsafe { sddl_ptr.to_string().unwrap_or_default() }
     } else {
         String::new()
     };
+    // SAFETY: both `sddl_ptr` and `sd` were allocated by Win32 security APIs using LocalAlloc and are freed once here.
     unsafe {
         if !sddl_ptr.is_null() {
             let _ = LocalFree(Some(HLOCAL(sddl_ptr.0.cast())));
@@ -513,6 +517,7 @@ fn closing_the_job_kills_its_processes() {
         .spawn()
         .expect("spawn cmd.exe");
 
+    // SAFETY: `child` is a live spawned process whose raw handle stays open for the duration of `job.assign`.
     let assigned = unsafe { job.assign(HANDLE(child.as_raw_handle())) };
     assert!(assigned);
     assert!(child.try_wait().unwrap().is_none());

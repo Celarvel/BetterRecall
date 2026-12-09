@@ -103,7 +103,9 @@ struct JxlApi {
     runner_fn: *const c_void,
 }
 
+// SAFETY: `JxlApi` holds immutable C function pointers and `Library` handles loaded once into a static OnceLock.
 unsafe impl Send for JxlApi {}
+// SAFETY: libjxl entry points are thread-safe when called on independent encoder/decoder/runner instances.
 unsafe impl Sync for JxlApi {}
 
 static API: OnceLock<Result<JxlApi, String>> = OnceLock::new();
@@ -117,6 +119,7 @@ fn load_jxl() -> Result<JxlApi, String> {
         .map_err(|e| format!("failed to load {}: {e}", jxl_path.display()))?;
     let thr = load_native_library(&thr_path)
         .map_err(|e| format!("failed to load {}: {e}", thr_path.display()))?;
+    // SAFETY: `thr` is kept alive in `JxlApi::_thr` for the process lifetime and `JxlThreadParallelRunner` is an exported C function symbol.
     let runner_fn: *const c_void = unsafe {
         thr.get::<unsafe extern "C" fn()>(b"JxlThreadParallelRunner\0")
             .map(|s| (*s) as *const c_void)
@@ -165,6 +168,7 @@ struct EncGuard<'a>(&'a JxlApi, *mut c_void);
 impl Drop for EncGuard<'_> {
     fn drop(&mut self) {
         if !self.1.is_null() {
+            // SAFETY: `self.1` is an owned non-null `JxlEncoder*` from `JxlEncoderCreate`.
             unsafe { (self.0.encoder_destroy)(self.1) };
         }
     }
@@ -174,6 +178,7 @@ struct DecGuard<'a>(&'a JxlApi, *mut c_void);
 impl Drop for DecGuard<'_> {
     fn drop(&mut self) {
         if !self.1.is_null() {
+            // SAFETY: `self.1` is an owned non-null `JxlDecoder*` from `JxlDecoderCreate`.
             unsafe { (self.0.decoder_destroy)(self.1) };
         }
     }
@@ -183,6 +188,7 @@ struct RunnerGuard<'a>(&'a JxlApi, *mut c_void);
 impl Drop for RunnerGuard<'_> {
     fn drop(&mut self) {
         if !self.1.is_null() {
+            // SAFETY: `self.1` is an owned non-null runner from `JxlThreadParallelRunnerCreate`, dropped after `DecGuard`.
             unsafe { (self.0.runner_destroy)(self.1) };
         }
     }
@@ -227,9 +233,11 @@ impl Jxl {
             .ok_or_else(|| "JPEG XL size overflow.".to_string())?;
         let mut rgb = vec![0u8; rgb_len];
         for y in 0..h {
+            // SAFETY: caller upholds `bgra` is valid for `h * stride` readable bytes and `y < h`.
             let s = unsafe { bgra.add(y * stride as usize) };
             let d = &mut rgb[y * w * 3..(y + 1) * w * 3];
             for x in 0..w {
+                // SAFETY: `x < w` and `stride >= w * 4`, so `s.add(x * 4 + 0..=2)` is within row `y`.
                 unsafe {
                     d[x * 3] = *s.add(x * 4 + 2);
                     d[x * 3 + 1] = *s.add(x * 4 + 1);
@@ -239,11 +247,13 @@ impl Jxl {
         }
 
         let res = (|| -> Result<Vec<u8>, String> {
+            // SAFETY: null memory manager selects libjxl's default allocator.
             let enc = EncGuard(a, unsafe { (a.encoder_create)(std::ptr::null()) });
             if enc.1.is_null() {
                 return Err("JxlEncoderCreate failed.".to_string());
             }
             let mut basic = AlignedBuf::<BASIC_INFO_SIZE>::new();
+            // SAFETY: `basic` is a 16-byte aligned 512-byte buffer larger than `JxlBasicInfo` and offsets match libjxl 0.12 ABI.
             unsafe {
                 (a.encoder_init_basic_info)(basic.as_mut_ptr());
                 *basic.as_mut_ptr().add(BI_XSIZE).cast::<c_uint>() = width as c_uint;
@@ -254,21 +264,28 @@ impl Jxl {
                 *basic.as_mut_ptr().add(BI_ALPHA_BITS).cast::<c_uint>() = 0;
             }
             check(
+                // SAFETY: `enc.1` is a live `JxlEncoder*` and `basic` is initialized by `JxlEncoderInitBasicInfo`.
                 unsafe { (a.encoder_set_basic_info)(enc.1, basic.as_ptr()) },
                 "basic info",
             )?;
 
             let mut color = AlignedBuf::<COLOR_ENCODING_SIZE>::new();
+            // SAFETY: `color` is a 16-byte aligned 512-byte buffer larger than `JxlColorEncoding`.
             unsafe { (a.color_encoding_set_to_srgb)(color.as_mut_ptr(), 0) };
             check(
+                // SAFETY: `enc.1` is live and `color` was initialized by `JxlColorEncodingSetToSRGB`.
                 unsafe { (a.encoder_set_color_encoding)(enc.1, color.as_ptr()) },
                 "color",
             )?;
 
+            // SAFETY: `enc.1` is live and null options uses default frame settings owned by `enc.1`.
             let settings = unsafe { (a.frame_settings_create)(enc.1, std::ptr::null()) };
+            // SAFETY: `distance_from_quality` is a pure libjxl math function.
             let dist = unsafe { (a.distance_from_quality)(quality as c_float) };
+            // SAFETY: `settings` is a valid `JxlEncoderFrameSettings*` owned by `enc.1`.
             check(unsafe { (a.set_frame_distance)(settings, dist) }, "distance")?;
             check(
+                // SAFETY: `settings` is a valid `JxlEncoderFrameSettings*` owned by `enc.1`.
                 unsafe {
                     (a.frame_settings_set_option)(
                         settings,
@@ -286,16 +303,20 @@ impl Jxl {
                 align: 0,
             };
             check(
+                // SAFETY: `settings` is live, `fmt` matches `rgb`'s 3-channel u8 layout, and `rgb` is readable for `rgb.len()` bytes.
                 unsafe { (a.add_image_frame)(settings, &fmt, rgb.as_ptr().cast(), rgb.len()) },
                 "frame",
             )?;
+            // SAFETY: `enc.1` is a live `JxlEncoder*`.
             unsafe { (a.close_input)(enc.1) };
 
             let mut output = vec![0u8; (64 * 1024).max(rgb_len / 8)];
             let mut used = 0usize;
             loop {
+                // SAFETY: `used <= output.len()`, so `output.as_mut_ptr().add(used)` is in bounds or one past the end.
                 let mut next = unsafe { output.as_mut_ptr().add(used) };
                 let mut avail = output.len() - used;
+                // SAFETY: `enc.1` is live and `next` is writable for `avail` bytes inside `output`.
                 let status = unsafe { (a.process_output)(enc.1, &mut next, &mut avail) };
                 used = (next as usize) - (output.as_ptr() as usize);
                 if status == ENC_SUCCESS {
@@ -314,6 +335,7 @@ impl Jxl {
             output.zeroize();
             Ok(result)
         })();
+        // PRIVACY: zeroize the temporary RGB pixel copy before returning from JPEG XL encoding.
         rgb.zeroize();
         res
     }
@@ -325,22 +347,28 @@ impl Jxl {
             .unwrap_or(2)
             / 2)
             .clamp(1, 4);
+        // SAFETY: null memory manager selects libjxl's default allocator; `runner` outlives `dec`.
         let runner = RunnerGuard(a, unsafe { (a.runner_create)(std::ptr::null(), threads) });
+        // SAFETY: null memory manager selects libjxl's default allocator.
         let dec = DecGuard(a, unsafe { (a.decoder_create)(std::ptr::null()) });
         if dec.1.is_null() {
             return Err("JxlDecoderCreate failed.".to_string());
         }
         if !runner.1.is_null() {
+            // SAFETY: `dec.1` and `runner.1` are live and `a.runner_fn` is `JxlThreadParallelRunner`; `runner` drops after `dec`.
             unsafe {
                 (a.decoder_set_parallel_runner)(dec.1, a.runner_fn, runner.1);
             }
         }
+        // SAFETY: `dec.1` is a live `JxlDecoder*`.
         if unsafe { (a.subscribe_events)(dec.1, DEC_BASIC_INFO | DEC_FULL_IMAGE) } != DEC_SUCCESS {
             return Err("JPEG XL decoder setup failed.".to_string());
         }
+        // SAFETY: `dec.1` is live and `data` remains borrowed and immutable for the entire decode call.
         if unsafe { (a.set_input)(dec.1, data.as_ptr(), data.len()) } != DEC_SUCCESS {
             return Err("JPEG XL input rejected.".to_string());
         }
+        // SAFETY: `dec.1` is a live `JxlDecoder*`.
         unsafe { (a.decoder_close_input)(dec.1) };
 
         let fmt = PixelFormat {
@@ -356,16 +384,20 @@ impl Jxl {
 
         let res = (|| -> Result<(Vec<u8>, i32, i32), String> {
             loop {
+                // SAFETY: `dec.1` is live, `data` is still valid, and any registered output buffer stays pinned in `pixels`.
                 let st = unsafe { (a.process_input)(dec.1) };
                 if st == DEC_ERROR || st == DEC_NEED_MORE_INPUT {
                     return Err("JPEG XL decode failed.".to_string());
                 }
                 if st == DEC_BASIC_INFO {
                     basic.fill(0);
+                    // SAFETY: `dec.1` is live and `basic` is a 16-byte aligned 512-byte buffer larger than `JxlBasicInfo`.
                     if unsafe { (a.get_basic_info)(dec.1, basic.as_mut_ptr()) } != DEC_SUCCESS {
                         return Err("JPEG XL header unreadable.".to_string());
                     }
+                    // SAFETY: `basic` was populated by `JxlDecoderGetBasicInfo`; `BI_XSIZE` matches libjxl 0.12 `JxlBasicInfo::xsize`.
                     width = unsafe { *basic.as_ptr().add(BI_XSIZE).cast::<c_uint>() } as i32;
+                    // SAFETY: `basic` was populated by `JxlDecoderGetBasicInfo`; `BI_YSIZE` matches libjxl 0.12 `JxlBasicInfo::ysize`.
                     height = unsafe { *basic.as_ptr().add(BI_YSIZE).cast::<c_uint>() } as i32;
                     if width <= 0
                         || height <= 0
@@ -375,6 +407,7 @@ impl Jxl {
                     }
                 } else if st == DEC_NEED_IMAGE_OUT_BUFFER {
                     let mut size = 0usize;
+                    // SAFETY: `dec.1` is live and `fmt`/`size` are valid stack pointers.
                     if unsafe { (a.image_out_buffer_size)(dec.1, &fmt, &mut size) } != DEC_SUCCESS {
                         return Err("JPEG XL buffer size.".to_string());
                     }
@@ -382,6 +415,7 @@ impl Jxl {
                         return Err("JPEG XL buffer size.".to_string());
                     }
                     let mut buf = vec![0u8; size];
+                    // SAFETY: `buf` owns `size` writable bytes and is moved into `pixels` without reallocating while `dec.1` writes to it.
                     if unsafe {
                         (a.set_image_out_buffer)(dec.1, &fmt, buf.as_mut_ptr().cast(), size)
                     } != DEC_SUCCESS
@@ -401,6 +435,7 @@ impl Jxl {
                 }
             }
         })();
+        // PRIVACY: zeroize partially decoded pixels if decoding fails before returning.
         if let Some(mut px) = pixels {
             px.zeroize();
         }

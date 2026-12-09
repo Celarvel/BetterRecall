@@ -282,6 +282,7 @@ fn a16_segments_evicted_by_drop_oldest_are_zeroed() {
     assert_eq!(240_000, orig_len);
     assert!(old.samples.is_empty());
     assert!(old.samples.capacity() >= orig_len);
+    // SAFETY: `old.samples` has capacity >= `orig_len` and `zeroize_samples()` initialized all `orig_len` `f32` slots to `0.0` before clearing.
     unsafe {
         let raw = std::slice::from_raw_parts(old.samples.as_ptr(), orig_len);
         assert!(raw.iter().all(|&x| x == 0.0), "evicted PCM was not zeroed");
@@ -297,6 +298,7 @@ fn ca_s2_pcm_list_helpers_zero_the_backing_array() {
     l.extend_from_slice(&[1.0f32, 2.0, 3.0, 4.0]);
     Pcm::remove_head(&mut l, 2);
     assert_eq!(vec![3.0f32, 4.0], l);
+    // SAFETY: `l` has capacity >= 4 and `Pcm::remove_head` zeroed slots 2..4 while keeping slots 0..2 valid `f32` values.
     unsafe {
         let tail = std::slice::from_raw_parts(l.as_ptr(), 4);
         assert_eq!(&[3.0f32, 4.0, 0.0, 0.0], tail);
@@ -305,6 +307,7 @@ fn ca_s2_pcm_list_helpers_zero_the_backing_array() {
     assert_eq!(22, l.len());
     Pcm::wipe(&mut l);
     assert!(l.is_empty());
+    // SAFETY: `Pcm::wipe` zero-filled all `cap` `f32` elements of `l`'s live allocation before `clear()`.
     unsafe {
         let cap = l.capacity();
         let raw = std::slice::from_raw_parts(l.as_ptr(), cap);
@@ -1861,6 +1864,7 @@ fn join_pieces_has_exact_capacity_and_300_ms_gaps() {
     let cap = joined.capacity();
     Pcm::wipe(&mut joined);
     assert!(joined.is_empty());
+    // SAFETY: `Pcm::wipe` wrote zero bytes across all `cap` `f32` elements of `joined`'s live allocation before `clear()`.
     unsafe {
         let raw = std::slice::from_raw_parts(joined.as_ptr(), cap);
         assert!(raw.iter().all(|&x| x == 0.0), "joined PCM was not zeroed");
@@ -2003,6 +2007,7 @@ fn joined_buffer_is_exact_size_and_wiped() {
         .all(|&x| x == 0.0));
     Pcm::wipe(&mut joined);
     assert!(joined.is_empty());
+    // SAFETY: `Pcm::wipe` zeroed all `n` `f32` elements of `joined`'s live allocation (capacity == `n`) before `clear()`.
     let raw = unsafe { std::slice::from_raw_parts(joined.as_ptr(), n) };
     assert!(raw.iter().all(|&x| x == 0.0), "joined PCM was not wiped");
 }

@@ -112,6 +112,8 @@ impl KeyframeGrab {
         if self.locked || self.pixels.is_empty() {
             return self.locked;
         }
+        // PRIVACY: pin raw unredacted screen pixels in RAM so Windows cannot page them to disk.
+        // SAFETY: `self.pixels` is a live, non-empty heap allocation valid for `self.pixels.len()` bytes.
         let ok = unsafe {
             VirtualLock(
                 self.pixels.as_ptr().cast::<c_void>(),
@@ -138,8 +140,10 @@ impl Drop for KeyframeGrab {
     fn drop(&mut self) {
         let ptr = self.pixels.as_ptr();
         let len = self.pixels.len();
+        // PRIVACY: zeroize raw screen pixels before unlocking and freeing the buffer.
         self.pixels.zeroize();
         if self.locked && len > 0 {
+            // SAFETY: `ptr` and `len` match the preceding `VirtualLock` call and the backing buffer is still live during `drop`.
             unsafe {
                 let _ = VirtualUnlock(ptr.cast::<c_void>(), len);
             }
@@ -446,7 +450,9 @@ pub enum DownLog {
     Silent,
 }
 
+// SAFETY: all COM pointers in `SharedCapture` (`dev_shared`, `latest_shared`) live behind Mutexes on a multithread-protected D3D11 device.
 unsafe impl Send for SharedCapture {}
+// SAFETY: every mutable field in `SharedCapture` is synchronized by atomics or Mutexes, and D3D11 access uses `GpuDevice::gate`.
 unsafe impl Sync for SharedCapture {}
 
 pub struct OutputCapture {
@@ -611,6 +617,7 @@ impl OutputCapture {
     }
 
     pub fn discard_pending_keyframe(&self) {
+        // PRIVACY: bump `panic_epoch` and drop any queued request so frames grabbed before a panic cannot be delivered.
         self.shared.panic_epoch.fetch_add(1, Ordering::AcqRel);
         *self
             .shared
@@ -771,6 +778,7 @@ impl OutputCapture {
     pub fn stop_within(&self, limit: Duration) -> bool {
         self.shared.stop.store(true, Ordering::Release);
         let mut clean = true;
+        // LOCK: take the JoinHandle and release `self.thread` before waiting on `exited` and joining.
         if let Some(h) = self
             .thread
             .lock()
@@ -1005,6 +1013,7 @@ impl Drop for OutputCapture {
 
 fn qpc_frequency() -> i64 {
     let mut f = 0i64;
+    // SAFETY: `f` is a valid stack out-pointer for QueryPerformanceFrequency.
     unsafe {
         let _ = QueryPerformanceFrequency(&mut f);
     }
@@ -1304,6 +1313,7 @@ impl CaptureWorker {
     }
 
     fn run(&mut self) {
+        // SAFETY: GetCurrentThread() returns the valid pseudo-handle for this capture thread.
         unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
         }
@@ -1394,11 +1404,14 @@ impl CaptureWorker {
     }
 
     fn find_dxgi_output(&self, luid: i64) -> Option<IDXGIOutput> {
+        // SAFETY: CreateDXGIFactory1 has no pointer preconditions.
         let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok()?;
         let adapter = GpuDevices::find_adapter(&factory, luid)?;
         let mut i = 0u32;
+        // SAFETY: `adapter` is a live IDXGIAdapter1 returned by `find_adapter`.
         while let Ok(o) = unsafe { adapter.EnumOutputs(i) } {
             i += 1;
+            // SAFETY: `o` is a live IDXGIOutput returned by EnumOutputs.
             if let Ok(od) = unsafe { o.GetDesc() } {
                 let len = od
                     .DeviceName
@@ -1433,14 +1446,17 @@ impl CaptureWorker {
         let output = match pre_output {
             Some(o) => o,
             None => {
+                // SAFETY: CreateDXGIFactory1 has no pointer preconditions.
                 let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }
                     .map_err(|e| CaptureFailure::from_error(&e))?;
                 let adapter = GpuDevices::find_adapter(&factory, luid)
                     .ok_or_else(|| CaptureFailure::new(DownReason::AdapterGone, "adapter gone"))?;
                 let mut found: Option<IDXGIOutput> = None;
                 let mut i = 0u32;
+                // SAFETY: `adapter` is a live IDXGIAdapter1 returned by `find_adapter`.
                 while let Ok(o) = unsafe { adapter.EnumOutputs(i) } {
                     i += 1;
+                    // SAFETY: `o` is a live IDXGIOutput returned by EnumOutputs.
                     if let Ok(od) = unsafe { o.GetDesc() } {
                         let len = od
                             .DeviceName
@@ -1458,16 +1474,20 @@ impl CaptureWorker {
             }
         };
         let dup = if let Ok(o5) = output.cast::<IDXGIOutput5>() {
+            // SAFETY: `o5` and `dev.device` are live DXGI/D3D11 interfaces and the format slice is valid.
             unsafe { o5.DuplicateOutput1(&dev.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM]) }
         } else {
             let o1: IDXGIOutput1 = output
                 .cast()
                 .map_err(|e| CaptureFailure::from_error(&e))?;
+            // SAFETY: `o1` and `dev.device` are live DXGI/D3D11 interfaces.
             unsafe { o1.DuplicateOutput(&dev.device) }
         }
         .map_err(|e| CaptureFailure::from_error(&e))?;
 
+        // SAFETY: `dup` is a live IDXGIOutputDuplication just created above.
         let desc = unsafe { dup.GetDesc() };
+        // SAFETY: `output` is a live IDXGIOutput.
         let desk = unsafe { output.GetDesc() }
             .map_err(|e| CaptureFailure::from_error(&e))?
             .DesktopCoordinates;
@@ -1702,6 +1722,7 @@ impl CaptureWorker {
     fn resolve_hmonitor(&self) -> HMONITOR {
         let cx = self.shared.info.left + self.shared.info.width / 2;
         let cy = self.shared.info.top + self.shared.info.height / 2;
+        // SAFETY: MonitorFromPoint takes plain value arguments and returns a handle or null.
         let hmon = unsafe { MonitorFromPoint(POINT { x: cx, y: cy }, MONITOR_DEFAULTTONULL) };
         if !hmon.is_invalid() && !hmon.0.is_null() {
             hmon
@@ -1817,6 +1838,7 @@ impl CaptureWorker {
         desk_h: i32,
         rotation: i32,
     ) -> Result<(), String> {
+        // LOCK: take `dev.gate` before `latest_shared` / `feed_dirty` / `dev_shared` whenever mutating shared GPU textures.
         let _gate = dev.gate.lock().unwrap_or_else(|e| e.into_inner());
         if OutputCapture::same_frames(
             self.latest.is_some(),
@@ -1857,6 +1879,7 @@ impl CaptureWorker {
             MiscFlags: 0,
         };
         let mut latest = None;
+        // SAFETY: `dev.device` is live, `desc` is a valid texture descriptor, and `latest` is a valid out-pointer.
         unsafe { dev.device.CreateTexture2D(&desc, None, Some(&mut latest)) }
             .map_err(|e| format!("CreateTexture2D latest: {e}"))?;
         let latest = latest.ok_or_else(|| "latest texture null".to_string())?;
@@ -1881,6 +1904,7 @@ impl CaptureWorker {
                         ..desc
                     };
                     let mut raw = None;
+                    // SAFETY: `dev.device` is live, `raw_desc` is a valid texture descriptor, and `raw` is a valid out-pointer.
                     unsafe { dev.device.CreateTexture2D(&raw_desc, None, Some(&mut raw)) }
                         .map_err(|e| format!("CreateTexture2D raw: {e}"))?;
                     self.rotator = Some(rotator);
@@ -2014,6 +2038,7 @@ impl CaptureWorker {
         };
         if let Some(ref mut rotator) = self.rotator {
             let mut td = D3D11_TEXTURE2D_DESC::default();
+            // SAFETY: `tex` is a live ID3D11Texture2D and `td` is a valid stack out-pointer.
             unsafe { tex.GetDesc(&mut td) };
             if td.Width != self.tex_w as u32 || td.Height != self.tex_h as u32 {
                 self.rotation_blocked = true;
@@ -2027,11 +2052,13 @@ impl CaptureWorker {
             if let Some(ref raw) = self.raw {
                 let raw_res: ID3D11Resource = raw.cast().map_err(|e| e.to_string())?;
                 let tex_res: ID3D11Resource = tex.cast().map_err(|e| e.to_string())?;
+                // SAFETY: `raw_res` and `tex_res` are matching-size textures on `dev`, serialized by `dev.gate`.
                 unsafe { dev.context.CopyResource(&raw_res, &tex_res) };
                 rotator.run(raw, false)?;
                 let latest_res: ID3D11Resource = latest.cast().map_err(|e| e.to_string())?;
                 let out_res: ID3D11Resource =
                     rotator.output.cast().map_err(|e| e.to_string())?;
+                // SAFETY: `latest_res` and `out_res` are matching-size textures on `dev`, serialized by `dev.gate`.
                 unsafe { dev.context.CopyResource(&latest_res, &out_res) };
             }
         } else if let Some((w, h)) = extent {
@@ -2048,6 +2075,7 @@ impl CaptureWorker {
                 bottom: h,
                 back: 1,
             };
+            // SAFETY: `bx` is clamped to `tex` dimensions via `WgcCapture::copy_extent` and both resources live on `dev` under `dev.gate`.
             unsafe {
                 dev.context
                     .CopySubresourceRegion(&latest_res, 0, 0, 0, 0, &tex_res, 0, Some(&bx));
@@ -2055,6 +2083,7 @@ impl CaptureWorker {
         } else {
             let latest_res: ID3D11Resource = latest.cast().map_err(|e| e.to_string())?;
             let tex_res: ID3D11Resource = tex.cast().map_err(|e| e.to_string())?;
+            // SAFETY: `latest_res` and `tex_res` are matching-size BGRA textures on `dev`, serialized by `dev.gate`.
             unsafe { dev.context.CopyResource(&latest_res, &tex_res) };
         }
 
@@ -2081,6 +2110,7 @@ impl CaptureWorker {
                 self.shared.acquire_count.fetch_add(1, Ordering::Relaxed);
                 let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
                 let mut resource = None;
+                // SAFETY: `dup` is a live IDXGIOutputDuplication and `info`/`resource` are valid stack out-pointers.
                 let r = unsafe { dup.AcquireNextFrame(timeout_ms, &mut info, &mut resource) };
                 if let Err(e) = r {
                     if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
@@ -2110,6 +2140,7 @@ impl CaptureWorker {
                     self.ingest(&tex, None, dirty)
                 })();
 
+                // SAFETY: matches the preceding successful `AcquireNextFrame` after `resource` and `tex` are dropped.
                 let _ = unsafe { dup.ReleaseFrame() };
                 self.backend = Some(Backend::Duplication(dup));
                 process_res
@@ -2155,6 +2186,7 @@ impl CaptureWorker {
                             return Ok(());
                         }
                         let mut td = D3D11_TEXTURE2D_DESC::default();
+                        // SAFETY: `frame.tex` is a live ID3D11Texture2D and `td` is a valid stack out-pointer.
                         unsafe { frame.tex.GetDesc(&mut td) };
                         let extent = WgcCapture::copy_extent(content, (td.Width, td.Height));
                         let dirty = match frame.dirty.as_deref() {
@@ -2184,6 +2216,7 @@ impl CaptureWorker {
             self.dirty_buf.resize(next, RECT::default());
         }
         let mut dirty_req = 0u32;
+        // SAFETY: `dup` holds an acquired frame and `self.dirty_buf` has capacity for `self.dirty_buf.len() * rect_sz` bytes.
         if unsafe {
             dup.GetFrameDirtyRects(
                 (self.dirty_buf.len() * rect_sz) as u32,
@@ -2203,6 +2236,7 @@ impl CaptureWorker {
             self.move_buf.resize(next, DXGI_OUTDUPL_MOVE_RECT::default());
         }
         let mut move_req = 0u32;
+        // SAFETY: `dup` holds an acquired frame and `self.move_buf` has capacity for `self.move_buf.len() * move_sz` bytes.
         if unsafe {
             dup.GetFrameMoveRects(
                 (self.move_buf.len() * move_sz) as u32,
@@ -2322,6 +2356,7 @@ impl CaptureWorker {
         let Some(pg) = self.pending_grab.take() else {
             return;
         };
+        // PRIVACY: drop any staged frame grabbed before a panic bumped `panic_epoch`.
         if pg.epoch != self.shared.panic_epoch.load(Ordering::Acquire) {
             self.shared.drop_panic.fetch_add(1, Ordering::Relaxed);
             return;
@@ -2357,6 +2392,7 @@ impl CaptureWorker {
                 return;
             };
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            // SAFETY: `st_res` is a D3D11_USAGE_STAGING texture with CPU_ACCESS_READ on `dev`, serialized by `dev.gate`.
             if unsafe { dev.context.Map(&st_res, 0, D3D11_MAP_READ, 0, Some(&mut m)) }.is_err() {
                 self.shared.drop_map_failed.fetch_add(1, Ordering::Relaxed);
                 return;
@@ -2367,6 +2403,7 @@ impl CaptureWorker {
             let dst_stride = grab.stride as usize;
             let dst = grab.pixels_mut();
             for y in 0..(pg.h as usize) {
+                // SAFETY: `m.pData` is mapped for `pg.h` rows of `row_pitch >= row_bytes`, `dst` owns `pg.h * dst_stride` bytes, and regions do not overlap.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         src_ptr.add(y * row_pitch),
@@ -2375,6 +2412,7 @@ impl CaptureWorker {
                     );
                 }
             }
+            // SAFETY: matches the preceding successful `Map(&st_res, 0, ...)` under `dev.gate`.
             unsafe { dev.context.Unmap(&st_res, 0) };
             true
         };
@@ -2410,6 +2448,7 @@ fn attach_input_desktop() {
         SetThreadDesktop,
     };
     const GENERIC_ALL: u32 = 0x1000_0000;
+    // SAFETY: OpenInputDesktop returns an owned HDESK; SetThreadDesktop attaches it to this capture thread and CloseDesktop releases the handle.
     unsafe {
         if let Ok(desk) = OpenInputDesktop(
             DESKTOP_CONTROL_FLAGS(0),
@@ -2439,6 +2478,7 @@ struct RoCaptureGuard(bool);
 impl Drop for RoCaptureGuard {
     fn drop(&mut self) {
         if self.0 {
+            // SAFETY: paired with the successful `RoInitialize` on this capture thread after `CaptureWorker` drops all WinRT objects.
             unsafe { RoUninitialize() };
         }
     }
@@ -2457,6 +2497,7 @@ fn run_capture(shared: Arc<SharedCapture>) {
         f(shared.stop.clone());
         return;
     }
+    // SAFETY: initializes WinRT MTA on this capture thread; `RoCaptureGuard` calls `RoUninitialize` on drop only if this succeeds.
     let _ro = RoCaptureGuard(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok());
     let mut worker = CaptureWorker::new(shared);
     worker.run();
@@ -2465,9 +2506,11 @@ fn run_capture(shared: Arc<SharedCapture>) {
 fn clear_texture_black(dev: &GpuDevice, tex: &ID3D11Texture2D) {
     if let Ok(res) = tex.cast::<ID3D11Resource>() {
         let mut rtv = None;
+        // SAFETY: `res` is a render-target texture on `dev` and `rtv` is a valid out-pointer.
         if unsafe { dev.device.CreateRenderTargetView(&res, None, Some(&mut rtv)) }.is_ok()
             && let Some(rtv) = rtv
         {
+            // SAFETY: `rtv` belongs to `dev` and callers hold `dev.gate`.
             unsafe {
                 dev.context
                     .ClearRenderTargetView(&rtv, &[0.0, 0.0, 0.0, 1.0]);

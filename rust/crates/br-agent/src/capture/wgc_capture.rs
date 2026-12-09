@@ -111,6 +111,7 @@ impl WgcCapture {
         }
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
             .map_err(|e| CaptureFailure::new(DownReason::WgcFailed, format!("interop: {e}")))?;
+        // SAFETY: `interop` is a valid WinRT activation factory and `hmon` is a monitor handle resolved by the caller.
         let item: GraphicsCaptureItem =
             unsafe { interop.CreateForMonitor(hmon) }.map_err(|e| {
                 CaptureFailure::new(DownReason::WgcFailed, format!("CreateForMonitor: {e}"))
@@ -128,6 +129,7 @@ impl WgcCapture {
             .device
             .cast()
             .map_err(|e| CaptureFailure::new(DownReason::WgcFailed, format!("IDXGIDevice: {e}")))?;
+        // SAFETY: `dxgi` is a live IDXGIDevice queried from the multithread-protected D3D11 device.
         let insp = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }.map_err(|e| {
             CaptureFailure::new(
                 DownReason::WgcFailed,
@@ -234,6 +236,7 @@ impl WgcCapture {
         let access: IDirect3DDxgiInterfaceAccess = surface
             .cast()
             .map_err(|e| CaptureFailure::new(DownReason::WgcFailed, format!("DxgiAccess: {e}")))?;
+        // SAFETY: `access` is a valid IDirect3DDxgiInterfaceAccess backed by a D3D11 texture2D surface.
         let tex: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(|e| {
             CaptureFailure::new(DownReason::WgcFailed, format!("GetInterface: {e}"))
         })?;

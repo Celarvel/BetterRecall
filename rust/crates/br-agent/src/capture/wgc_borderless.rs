@@ -169,6 +169,7 @@ struct RoMtaGuard(bool);
 
 impl RoMtaGuard {
     fn enter() -> Self {
+        // SAFETY: initializes WinRT MTA on the calling thread; `RoUninitialize` is paired in `Drop` only when this returns `Ok(())`.
         match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
             Ok(()) => Self(true),
             Err(e) if e.code() == RPC_E_CHANGED_MODE => Self(false),
@@ -180,6 +181,7 @@ impl RoMtaGuard {
 impl Drop for RoMtaGuard {
     fn drop(&mut self) {
         if self.0 {
+            // SAFETY: matches the preceding successful `RoInitialize` on this thread.
             unsafe { RoUninitialize() };
         }
     }
@@ -203,6 +205,7 @@ fn read_reg_allow(root: HKEY, subkey: &str) -> Option<bool> {
     let val_w = to_wide_z("Value");
     let mut buf = [0u16; 32];
     let mut cb = (buf.len() * std::mem::size_of::<u16>()) as u32;
+    // SAFETY: `subkey_w`/`val_w` are NUL-terminated UTF-16, `buf` is writable for `cb` bytes, and `root` is a valid predefined HKEY.
     let err = unsafe {
         RegGetValueW(
             root,
@@ -234,6 +237,7 @@ fn read_reg_dword(root: HKEY, subkey: &str, name: &str) -> Option<u32> {
     let name_w = to_wide_z(name);
     let mut data: u32 = 0;
     let mut cb = std::mem::size_of::<u32>() as u32;
+    // SAFETY: `subkey_w`/`name_w` are NUL-terminated UTF-16, `data` is a writable u32 matching `cb`, and `root` is a valid predefined HKEY.
     let err = unsafe {
         RegGetValueW(
             root,
@@ -290,6 +294,7 @@ fn open_nearest_key(root: HKEY, subkey: &str) -> Option<HKEY> {
     loop {
         let wide = to_wide_z(current);
         let mut hkey = HKEY::default();
+        // SAFETY: `wide` is NUL-terminated UTF-16, `root` is a valid predefined HKEY, and `hkey` is a valid out-pointer.
         let err = unsafe {
             RegOpenKeyExW(
                 root,
@@ -313,11 +318,13 @@ struct OwnedEvent(isize);
 
 impl OwnedEvent {
     fn new_manual_reset(initial: bool) -> Option<Self> {
+        // SAFETY: CreateEventW with default security attributes and unnamed event has no pointer preconditions.
         let h = unsafe { CreateEventW(None, true, initial, None) }.ok()?;
         Some(Self(h.0 as isize))
     }
 
     fn new_auto_reset() -> Option<Self> {
+        // SAFETY: CreateEventW with default security attributes and unnamed event has no pointer preconditions.
         let h = unsafe { CreateEventW(None, false, false, None) }.ok()?;
         Some(Self(h.0 as isize))
     }
@@ -327,6 +334,7 @@ impl OwnedEvent {
     }
 
     fn signal(&self) {
+        // SAFETY: `self.0` holds a live event handle owned by this `OwnedEvent`.
         unsafe {
             let _ = SetEvent(self.handle());
         }
@@ -336,6 +344,7 @@ impl OwnedEvent {
 impl Drop for OwnedEvent {
     fn drop(&mut self) {
         if self.0 != 0 {
+            // SAFETY: `self.0` is an owned Win32 event handle closed only here on Drop.
             unsafe {
                 let _ = CloseHandle(self.handle());
             }
@@ -482,6 +491,7 @@ impl BorderlessGate {
             ev.signal();
         }
         let mut clean = true;
+        // LOCK: take the JoinHandle and release `watcher` before waiting on `exited` and joining so stop cannot deadlock.
         if let Some(h) = self.watcher.lock().unwrap_or_else(|e| e.into_inner()).take()
             && h.thread().id() != thread::current().id()
         {
@@ -551,6 +561,7 @@ impl BorderlessGateOps for BorderlessGate {
 }
 
 fn arm_notify(key: HKEY, event: HANDLE) {
+    // SAFETY: `key` is an open registry key with KEY_NOTIFY and `event` is a live auto-reset event handle.
     unsafe {
         let _ = RegNotifyChangeKeyValue(
             key,
@@ -599,6 +610,7 @@ fn run_watcher(
         if gate.stop_flag.load(Ordering::Acquire) {
             break;
         }
+        // SAFETY: every handle in `handles` is a live event handle (`events` owned locally, `stop_handle` kept alive by `gate` Arc).
         let wait = unsafe { WaitForMultipleObjects(&handles, false, 30_000) };
         if gate.stop_flag.load(Ordering::Acquire) || wait.0 == WAIT_OBJECT_0.0 + stop_idx as u32 {
             break;
@@ -626,6 +638,7 @@ fn run_watcher(
     }
 
     for k in keys {
+        // SAFETY: each `k` is an owned HKEY opened by `open_nearest_key` and closed once here after waiting ends.
         unsafe {
             let _ = RegCloseKey(k);
         }
