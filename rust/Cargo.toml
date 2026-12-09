@@ -40,3 +40,6 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.ghash]
 opt-level = 3
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"

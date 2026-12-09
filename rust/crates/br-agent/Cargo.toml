@@ -93,3 +93,6 @@ features = [
 br-trust = { path = "../br-trust", features = ["testkit"] }
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pem", "sha256", "std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+
+[lints]
+workspace = true
