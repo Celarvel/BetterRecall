@@ -50,11 +50,14 @@ struct GenAiApi {
     _ov_preload: Option<Library>,
 }
 
+// SAFETY: GenAiApi holds only immutable C function pointers and loaded Library handles safe to transfer across threads.
 unsafe impl Send for GenAiApi {}
+// SAFETY: GenAiApi function pointers are immutable and thread-safe to invoke across threads.
 unsafe impl Sync for GenAiApi {}
 
 macro_rules! load_sym {
     ($lib:expr, $name:literal) => {
+        // SAFETY: $lib is kept alive in the static GenAiApi for the lifetime of the resolved OpenVINO GenAI symbol.
         *unsafe { $lib.get($name) }.map_err(|_| GenAiLoadError::TooOld)?
     };
 }
@@ -111,6 +114,7 @@ struct ConfigGuard<'a> {
 impl Drop for ConfigGuard<'_> {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
+            // SAFETY: ConfigGuard exclusively owns self.ptr and frees it once on drop.
             unsafe { (self.api.generation_config_free)(self.ptr) };
         }
     }
@@ -124,6 +128,7 @@ struct ResultsGuard<'a> {
 impl Drop for ResultsGuard<'_> {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
+            // SAFETY: ResultsGuard exclusively owns self.ptr and frees it once on drop.
             unsafe { (self.api.decoded_results_free)(self.ptr) };
         }
     }
@@ -137,6 +142,7 @@ struct ChunkGuard<'a> {
 impl Drop for ChunkGuard<'_> {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
+            // SAFETY: ChunkGuard exclusively owns self.ptr and frees it once on drop.
             unsafe { (self.api.chunk_free)(self.ptr) };
         }
     }
@@ -148,7 +154,9 @@ pub struct WhisperGenAi {
     pub device_id: String,
 }
 
+// SAFETY: WhisperGenAi exclusively owns its OpenVINO GenAI pipeline handle and static API reference.
 unsafe impl Send for WhisperGenAi {}
+// SAFETY: callers serialize transcribe() through the engine's Whisper mutex; see results audit note on Sync.
 unsafe impl Sync for WhisperGenAi {}
 
 impl WhisperGenAi {
@@ -200,6 +208,7 @@ impl WhisperGenAi {
             (props[i].0.as_ptr(), props[i].1.as_ptr())
         };
         let (m, d) = (c_model.as_ptr(), c_dev.as_ptr());
+        // SAFETY: c_model, c_dev, and all key/value CStrings in props are NUL-terminated and live across the variadic create call, matching the passed pair count.
         let st = unsafe {
             match props.len() {
                 0 => (api.create)(m, d, 0, &mut pipe),
@@ -233,6 +242,7 @@ impl WhisperGenAi {
         started: Instant,
     ) -> Result<TranscribeResult, WorkerError> {
         let mut cfg_ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: self.pipe is a live Whisper pipeline and cfg_ptr is immediately wrapped in ConfigGuard.
         check(
             unsafe { (self.api.get_generation_config)(self.pipe, &mut cfg_ptr) },
             "config",
@@ -243,6 +253,7 @@ impl WhisperGenAi {
         };
 
         let c_task = CString::new("transcribe").expect("static");
+        // SAFETY: cfg.ptr is live and c_task is a NUL-terminated C string.
         check(
             unsafe { (self.api.set_task)(cfg.ptr, c_task.as_ptr()) },
             "task",
@@ -256,16 +267,19 @@ impl WhisperGenAi {
             )
         };
         let lang_ptr = c_lang.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        // SAFETY: cfg.ptr is live and lang_ptr is either null (auto) or a NUL-terminated C string in c_lang.
         check(
             unsafe { (self.api.set_language)(cfg.ptr, lang_ptr) },
             "language",
         )?;
+        // SAFETY: cfg.ptr is a live generation config handle.
         check(
             unsafe { (self.api.set_return_timestamps)(cfg.ptr, 1) },
             "timestamps",
         )?;
 
         let mut res_ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: self.pipe and cfg.ptr are live, pcm points to pcm.len() valid f32 samples, and res_ptr is wrapped in ResultsGuard.
         check(
             unsafe { (self.api.generate)(self.pipe, pcm.as_ptr(), pcm.len(), cfg.ptr, &mut res_ptr) },
             "generate",
@@ -275,6 +289,7 @@ impl WhisperGenAi {
             ptr: res_ptr,
         };
 
+        // SAFETY: res.ptr is live and read_genai_string passes either null to query size or a buffer of size bytes.
         let text = read_genai_string(|buf, sz| unsafe {
             (self.api.decoded_results_get_string)(res.ptr, buf, sz)
         })
@@ -284,12 +299,15 @@ impl WhisperGenAi {
         let mut segs = Vec::new();
         let mut has = 0u8;
         let mut count = 0usize;
+        // SAFETY: res.ptr is live and has is a valid stack out-pointer.
         if unsafe { (self.api.decoded_results_has_chunks)(res.ptr, &mut has) } == 0
             && has != 0
+            // SAFETY: res.ptr is live and count is a valid stack out-pointer.
             && unsafe { (self.api.decoded_results_get_chunks_count)(res.ptr, &mut count) } == 0
         {
             for i in 0..count {
                 let mut ch_ptr: *mut c_void = std::ptr::null_mut();
+                // SAFETY: res.ptr is live, i < count, and ch_ptr is immediately wrapped in ChunkGuard on success.
                 if unsafe { (self.api.decoded_results_get_chunk_at)(res.ptr, i, &mut ch_ptr) } != 0
                     || ch_ptr.is_null()
                 {
@@ -301,10 +319,12 @@ impl WhisperGenAi {
                 };
                 let mut s0 = 0.0f32;
                 let mut s1 = 0.0f32;
+                // SAFETY: ch.ptr is live and s0/s1 are valid stack out-pointers.
                 unsafe {
                     (self.api.chunk_get_start_ts)(ch.ptr, &mut s0);
                     (self.api.chunk_get_end_ts)(ch.ptr, &mut s1);
                 }
+                // SAFETY: ch.ptr is live and read_genai_string passes either null to query size or a buffer of size bytes.
                 let t = read_genai_string(|buf, sz| unsafe {
                     (self.api.chunk_get_text)(ch.ptr, buf, sz)
                 })
@@ -350,6 +370,7 @@ impl WhisperGenAi {
 impl Drop for WhisperGenAi {
     fn drop(&mut self) {
         if !self.pipe.is_null() {
+            // SAFETY: WhisperGenAi exclusively owns self.pipe and frees it once on drop.
             unsafe { (self.api.pipeline_free)(self.pipe) };
             self.pipe = std::ptr::null_mut();
         }

@@ -492,6 +492,7 @@ impl IInferenceBackend for MockBackend {
 pub fn create_overlapped_pipe_server(name: &str, out_buf: u32, in_buf: u32) -> (HANDLE, HANDLE) {
     let full_name = format!(r"\\.\pipe\{name}");
     let wide: Vec<u16> = full_name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: wide is NUL-terminated UTF-16; returned server pipe handle is closed by the test harness.
     let server = unsafe {
         CreateNamedPipeW(
             PCWSTR(wide.as_ptr()),
@@ -505,11 +506,13 @@ pub fn create_overlapped_pipe_server(name: &str, out_buf: u32, in_buf: u32) -> (
         )
     };
     assert!(!server.is_invalid(), "CreateNamedPipeW failed");
+    // SAFETY: CreateEventW creates a manual-reset event closed in finish_connect.
     let ev = unsafe { CreateEventW(None, true, false, None) }.expect("CreateEventW");
     let mut ov = OVERLAPPED {
         hEvent: ev,
         ..Default::default()
     };
+    // SAFETY: server is an open overlapped pipe handle and ov references ev; note stack ov outlives return on ERROR_IO_PENDING (flagged in audit).
     let res = unsafe { ConnectNamedPipe(server, Some(&mut ov)) };
     if let Err(e) = res {
         assert_eq!(
@@ -527,7 +530,9 @@ pub fn finish_connect(server: HANDLE, ev: HANDLE) {
         ..Default::default()
     };
     let mut dummy = 0u32;
+    // SAFETY: server and ev are open handles from create_overlapped_pipe_server; note ov is a fresh copy rather than the original OVERLAPPED (flagged in audit).
     unsafe { GetOverlappedResult(server, &ov, &mut dummy, true) }.expect("wait ConnectNamedPipe");
+    // SAFETY: ev was created by CreateEventW and is closed once here after connect completes.
     unsafe {
         let _ = CloseHandle(ev);
     }
@@ -535,19 +540,23 @@ pub fn finish_connect(server: HANDLE, ev: HANDLE) {
 
 pub fn write_raw_overlapped(handle: HANDLE, mut data: &[u8]) {
     while !data.is_empty() {
+        // SAFETY: CreateEventW creates a manual-reset event closed at the end of this loop iteration.
         let ev = unsafe { CreateEventW(None, true, false, None) }.expect("CreateEventW");
         let mut ov = OVERLAPPED {
             hEvent: ev,
             ..Default::default()
         };
+        // SAFETY: handle is an open overlapped pipe handle, and data, ov, and ev remain alive until GetOverlappedResult finishes below.
         let res = unsafe { WriteFile(handle, Some(data), None, Some(&mut ov)) };
         if let Err(e) = res {
             assert_eq!(e.code(), ERROR_IO_PENDING.to_hresult(), "WriteFile: {e}");
         }
         let mut n = 0u32;
+        // SAFETY: WriteFile initiated overlapped I/O using ov on handle; waiting here finishes kernel access to data and ov.
         unsafe { GetOverlappedResult(handle, &ov, &mut n, true) }
             .map_err(win32_to_io)
             .expect("GetOverlappedResult write");
+        // SAFETY: ev was created in this iteration and is closed once here after I/O completes.
         unsafe {
             let _ = CloseHandle(ev);
         }

@@ -1140,6 +1140,7 @@ impl KeyVault {
         res
     }
 
+    // PRIVACY: shred key files and delete the TPM key immediately; if datakey.bin is busy, mark doomed so future operations retry shredding.
     pub fn destroy_key(&self) -> Result<(), CryptoError> {
         let mut st = self.gate.lock().expect("vault gate");
         let file_result = self.shred_key_file();

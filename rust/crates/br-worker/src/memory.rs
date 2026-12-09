@@ -32,6 +32,7 @@ pub fn set_memory_priority(low: bool) {
     let info = MEMORY_PRIORITY_INFORMATION {
         MemoryPriority: prio,
     };
+    // SAFETY: GetCurrentProcess returns a valid pseudo-handle and info is a valid stack MEMORY_PRIORITY_INFORMATION matching the byte size.
     let res = unsafe {
         SetProcessInformation(
             GetCurrentProcess(),
@@ -53,6 +54,7 @@ pub fn set_low_memory_priority() {
 
 pub fn trim_working_set(reason: &str) {
     let (before_ws, _) = process_memory_mb();
+    // SAFETY: GetCurrentProcess returns a valid pseudo-handle with no extra preconditions for K32EmptyWorkingSet.
     let ok = unsafe { K32EmptyWorkingSet(GetCurrentProcess()) }.as_bool();
     let (after_ws, priv_mb) = process_memory_mb();
     let dev = device_memory_tail();
@@ -73,6 +75,7 @@ pub fn system_memory_mb() -> (f64, f64) {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
+    // SAFETY: st is a valid stack MEMORYSTATUSEX with dwLength initialized to its exact size.
     if unsafe { GlobalMemoryStatusEx(&mut st) }.is_err() {
         return (0.0, 0.0);
     }
@@ -108,6 +111,7 @@ mod tests {
     fn memory_priority_can_set_normal_and_read_back() {
         set_memory_priority(false);
         let mut info = MEMORY_PRIORITY_INFORMATION::default();
+        // SAFETY: GetCurrentProcess returns a valid pseudo-handle and info is a valid stack MEMORY_PRIORITY_INFORMATION matching the byte size.
         let res = unsafe {
             GetProcessInformation(
                 GetCurrentProcess(),

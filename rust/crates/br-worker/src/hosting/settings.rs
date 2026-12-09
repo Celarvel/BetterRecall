@@ -372,12 +372,14 @@ fn display_count() -> i32 {
     use windows::Win32::Foundation::{LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
     unsafe extern "system" fn count(_: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: EnumDisplayMonitors passes the valid stack &mut i32 from display_count and invokes count synchronously on this thread.
         unsafe {
             *(data.0 as *mut i32) += 1;
         }
         windows::core::BOOL(1)
     }
     let mut n = 0i32;
+    // SAFETY: n stays alive on the stack for the synchronous EnumDisplayMonitors enumeration.
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(count), LPARAM(&mut n as *mut i32 as isize));
     }

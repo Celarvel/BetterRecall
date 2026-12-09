@@ -396,6 +396,7 @@ impl NsfwGate {
             last_score,
             fp32_cpu_ref,
         );
+        // PRIVACY: reject any device/precision whose NSFW score drifts beyond tolerance against the FP32 CPU reference.
         if !within {
             let why = match diff {
                 Some(d) => format!("nsfw {precision} drift {d} exceeds tolerance"),

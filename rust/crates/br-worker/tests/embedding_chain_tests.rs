@@ -176,6 +176,7 @@ fn render_screen(
 
     impl Drop for GdiCleanup {
         fn drop(&mut self) {
+            // SAFETY: GdiCleanup exclusively owns hdc, hbmp, and hfont and restores prior selections before deleting them on this thread.
             unsafe {
                 if !self.old_font.is_invalid() {
                     SelectObject(self.hdc, self.old_font);
@@ -196,6 +197,7 @@ fn render_screen(
         }
     }
 
+    // SAFETY: GDI DC, 32-bpp DIB section, and font are created on this thread, guarded by GdiCleanup, and flushed before reading bits.
     unsafe {
         let hdc = CreateCompatibleDC(None);
         assert!(!hdc.is_invalid(), "CreateCompatibleDC failed");

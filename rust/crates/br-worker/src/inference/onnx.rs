@@ -37,9 +37,11 @@ fn global_ort() -> Result<&'static OrtRuntime, String> {
             .ok_or_else(|| "onnxruntime.dll not found".to_string())?;
         let preload = load_native_library(&dll)
             .map_err(|e| format!("failed to load onnxruntime.dll: {e}"))?;
+        // SAFETY: OrtGetApiBase is a standard C export of onnxruntime.dll matching this signature; preload stays alive in OrtRuntime.
         let base_getter: libloading::Symbol<'_, unsafe extern "C" fn() -> *const ort::sys::OrtApiBase> =
             unsafe { preload.get(b"OrtGetApiBase") }
                 .map_err(|e| format!("OrtGetApiBase missing: {e}"))?;
+        // SAFETY: OrtGetApiBase returns a static non-null table whose GetVersionString returns a static NUL-terminated C string.
         let version = unsafe {
             let base = base_getter();
             CStr::from_ptr(((*base).GetVersionString)())
@@ -69,8 +71,10 @@ fn query_available_providers() -> ort::Result<Vec<String>> {
     let api = ort::api();
     let mut ptr: *mut *mut core::ffi::c_char = core::ptr::null_mut();
     let mut count: core::ffi::c_int = 0;
+    // SAFETY: api is initialized and ptr/count are valid stack out-pointers freed via ReleaseAvailableProviders below.
     let status = unsafe { (api.GetAvailableProviders)(&mut ptr, &mut count) };
     if !status.0.is_null() {
+        // SAFETY: status.0 is a non-null OrtStatus allocated by GetAvailableProviders and released once here.
         unsafe {
             (api.ReleaseStatus)(status.0);
         }
@@ -79,13 +83,17 @@ fn query_available_providers() -> ort::Result<Vec<String>> {
     let mut out = Vec::new();
     if !ptr.is_null() && count > 0 {
         for i in 0..count as isize {
+            // SAFETY: GetAvailableProviders succeeded and populated count C string pointers starting at ptr.
             let p = unsafe { *ptr.offset(i) };
             if !p.is_null() {
+                // SAFETY: p is a non-null NUL-terminated provider name string valid until ReleaseAvailableProviders.
                 out.push(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
             }
         }
+        // SAFETY: ptr and count match the array returned by GetAvailableProviders and are released once here.
         let rel = unsafe { (api.ReleaseAvailableProviders)(ptr, count) };
         if !rel.0.is_null() {
+            // SAFETY: rel.0 is a non-null OrtStatus allocated by ReleaseAvailableProviders and released once here.
             unsafe {
                 (api.ReleaseStatus)(rel.0);
             }
@@ -219,6 +227,7 @@ fn register_amd(env: &Environment) -> AmdState {
     state
 }
 
+// PRIVACY: Windows ML AMD provider discovery and Store downloads run only when inference.amdExperimental is enabled.
 pub fn amd_state() -> Option<&'static AmdState> {
     if !amd_experimental() {
         return None;

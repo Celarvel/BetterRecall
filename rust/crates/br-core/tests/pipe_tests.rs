@@ -225,6 +225,7 @@ fn security_descriptor_has_deny_network_user_only_and_medium_label() {
         None,
     );
     let inst = probe.create_instance(true).expect("create instance");
+    // SAFETY: inst holds an open named pipe handle owned for the duration of read_sddl.
     let sddl = unsafe { PipeServer::read_sddl(inst.raw_handle()) }.expect("read_sddl");
     let sid = PipeNames::user_sid().unwrap();
     assert!(sddl.contains(&format!("O:{sid}")), "sddl={sddl}");
@@ -734,6 +735,7 @@ fn peer_gone_turns_true_when_the_client_end_closes_sweep11_c4() {
     use windows::core::HSTRING;
 
     let name = HSTRING::from(format!(r"\\.\pipe\{}", test_pipe_name("peergone")));
+    // SAFETY: name is a valid NUL-terminated UTF-16 pipe path; server handle is wrapped in PipeStream below.
     let server = unsafe {
         CreateNamedPipeW(
             &name,
@@ -747,7 +749,9 @@ fn peer_gone_turns_true_when_the_client_end_closes_sweep11_c4() {
         )
     };
     assert!(!server.is_invalid(), "CreateNamedPipeW failed: {}", std::io::Error::last_os_error());
+    // SAFETY: server was just created by CreateNamedPipeW with FILE_FLAG_OVERLAPPED and is uniquely owned here.
     let stream = unsafe { br_core::PipeStream::from_raw_handle(server) }.expect("wrap server");
+    // SAFETY: name is a valid NUL-terminated UTF-16 pipe path; returned client handle is closed below.
     let client = unsafe {
         CreateFileW(
             &name,
@@ -761,6 +765,7 @@ fn peer_gone_turns_true_when_the_client_end_closes_sweep11_c4() {
     }
     .expect("client connect");
     assert!(!stream.peer_gone(), "connected client must not count as gone");
+    // SAFETY: client was opened by CreateFileW above and is closed exactly once here.
     unsafe { CloseHandle(client) }.expect("close client");
     assert!(stream.peer_gone(), "closed client must count as gone");
 }

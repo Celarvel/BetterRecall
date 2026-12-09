@@ -20,7 +20,9 @@ use crate::protocol::WorkerError;
 
 struct MtaCookie(#[allow(dead_code)] CO_MTA_USAGE_COOKIE);
 
+// SAFETY: CO_MTA_USAGE_COOKIE is an opaque process-wide handle stored in a static OnceLock and never mutated or freed.
 unsafe impl Send for MtaCookie {}
+// SAFETY: CO_MTA_USAGE_COOKIE is never dereferenced after creation and only keeps the process MTA alive.
 unsafe impl Sync for MtaCookie {}
 
 static MTA_COOKIE: OnceLock<Option<MtaCookie>> = OnceLock::new();
@@ -30,6 +32,7 @@ static PROFILE_LANGUAGES: OnceLock<Result<Vec<String>, String>> = OnceLock::new(
 pub fn keep_process_mta_alive() -> bool {
     MTA_INIT_CALLED.store(true, Ordering::Release);
     MTA_COOKIE
+        // SAFETY: CoIncrementMTAUsage has no preconditions and returns an opaque cookie kept alive for process lifetime.
         .get_or_init(|| match unsafe { CoIncrementMTAUsage() } {
             Ok(cookie) => Some(MtaCookie(cookie)),
             Err(e) => {
@@ -54,6 +57,7 @@ pub fn init_winrt_for_worker() {
 pub(crate) fn ensure_winrt_mta() {
     keep_process_mta_alive();
     thread_local! {
+        // SAFETY: RoInitialize(RO_INIT_MULTITHREADED) is called once per thread with no pointer arguments.
         static INIT: bool = unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() };
     }
     INIT.with(|_| {});
@@ -134,6 +138,7 @@ impl WindowsOcr {
         }
 
         let n = (img.width * img.height) as usize;
+        // PRIVACY: zeroize the BGRA pixel buffer immediately after copying it into the WinRT DataWriter.
         let mut bgra = crate::ZeroOnDrop::new(vec![0u8; n * 4]);
         for i in 0..n {
             bgra[i * 4] = img.rgb[i * 3 + 2];

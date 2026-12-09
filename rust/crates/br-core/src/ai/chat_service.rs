@@ -308,7 +308,9 @@ impl ChatService {
             .unwrap_or(0) as i32
     }
 
+    // PRIVACY: clear in-RAM chat history, pending turns, and share approvals on lock or purge, then cancel in-flight requests outside gate.
     pub fn clear(&self) {
+        // LOCK: release gate before calling stop_all() so cancelling in-flight requests cannot deadlock on gate.
         {
             let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
             st.approved.clear();
@@ -1510,6 +1512,7 @@ impl Drop for BusyGuard<'_> {
     }
 }
 
+// PRIVACY: standing chat share approval only applies when the target endpoint and share level do not exceed what the user approved.
 fn approved_locked(st: &ServiceState, chat_id: &str, rank: i32, endpoint: &str) -> bool {
     st.approved
         .get(chat_id)

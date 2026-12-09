@@ -42,6 +42,7 @@ struct OwnedHandle(HANDLE);
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: OwnedHandle exclusively owns self.0 and closes it once on drop.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -89,6 +90,7 @@ impl ProcessInfo {
         if pid <= 0 {
             return None;
         }
+        // SAFETY: OpenProcess returns a handle immediately wrapped in OwnedHandle.
         let h = unsafe {
             OpenProcess(
                 PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
@@ -100,6 +102,7 @@ impl ProcessInfo {
         let _guard = OwnedHandle(h);
         let mut module = HMODULE::default();
         let mut needed = 0u32;
+        // SAFETY: h is an open process handle and module/needed are valid stack out-pointers sized to one HMODULE.
         let ok = unsafe {
             K32EnumProcessModules(
                 h,
@@ -112,6 +115,7 @@ impl ProcessInfo {
             return None;
         }
         let mut buf = vec![0u16; 32_768];
+        // SAFETY: h is open, module is a valid module handle from K32EnumProcessModules, and buf is a valid writable u16 slice.
         let n = unsafe { K32GetMappedFileNameW(h, module.0 as *const c_void, &mut buf) } as usize;
         if n == 0 {
             return None;
@@ -127,6 +131,7 @@ impl ProcessInfo {
         if pid < 0 {
             return None;
         }
+        // SAFETY: OpenProcess returns a limited-query handle immediately wrapped in OwnedHandle.
         let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) }.ok()?;
         let _guard = OwnedHandle(h);
         image_path_handle(h)
@@ -135,6 +140,7 @@ impl ProcessInfo {
     fn system_started() -> Option<DateTime<Utc>> {
         static SYS_STARTED: OnceLock<Option<DateTime<Utc>>> = OnceLock::new();
         *SYS_STARTED.get_or_init(|| {
+            // SAFETY: OpenProcess on System PID 4 returns a handle immediately wrapped in OwnedHandle if permitted.
             let pid4 = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, 4) }
                 .ok()
                 .and_then(|h| {
@@ -184,6 +190,7 @@ impl ProcessInfo {
         if pid < 0 {
             return None;
         }
+        // SAFETY: OpenProcess returns a limited-query handle immediately wrapped in OwnedHandle.
         let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) }.ok()?;
         let _guard = OwnedHandle(h);
         let created = created_utc_handle(h)?;
@@ -197,6 +204,7 @@ impl ProcessInfo {
         if pid <= 0 {
             return None;
         }
+        // SAFETY: OpenProcess returns a limited-query handle immediately wrapped in OwnedHandle.
         let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) }.ok()?;
         let _guard = OwnedHandle(h);
         if !still_connected() {
@@ -217,6 +225,7 @@ impl ProcessInfo {
                 created_utc: None,
             };
         }
+        // SAFETY: OpenProcess returns a limited-query handle immediately wrapped in OwnedHandle.
         let Ok(h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) })
         else {
             return PeerInfo {
@@ -231,6 +240,7 @@ impl ProcessInfo {
         };
         let _proc_guard = OwnedHandle(h);
         let image = image_path_handle(h);
+        // PRIVACY: if a peer's executable was moved or replaced after startup, drop its image path so peer trust fails closed.
         let image = match image {
             Some(path) if ProcessInfo::image_still_at_path(pid, &path) == Some(false) => {
                 Log::warn(&format!(
@@ -247,11 +257,13 @@ impl ProcessInfo {
         let mut app_container = true;
 
         let mut token = HANDLE::default();
+        // SAFETY: h is an open process handle and token is immediately wrapped in OwnedHandle on success.
         if unsafe { OpenProcessToken(h, TOKEN_QUERY, &mut token) }.is_ok() {
             let _tok_guard = OwnedHandle(token);
             let mut buf = vec![0u8; 1024];
             let mut ret = 0u32;
 
+            // SAFETY: token is open with TOKEN_QUERY and buf is a 1024-byte writable output buffer.
             if unsafe {
                 GetTokenInformation(
                     token,
@@ -263,11 +275,14 @@ impl ProcessInfo {
             }
             .is_ok()
             {
+                // SAFETY: GetTokenInformation succeeded and initialized TOKEN_USER at the start of buf (1024-byte heap allocation is pointer-aligned on Windows).
                 let user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
                 let mut pwstr = PWSTR::null();
+                // SAFETY: user.User.Sid points into buf while buf is alive; pwstr receives a LocalAlloc string freed below.
                 if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut pwstr) }.is_ok()
                     && !pwstr.0.is_null()
                 {
+                    // SAFETY: pwstr is a non-null LocalAlloc NUL-terminated UTF-16 string freed once via LocalFree here.
                     unsafe {
                         let mut len = 0usize;
                         while *pwstr.0.add(len) != 0 {
@@ -280,6 +295,7 @@ impl ProcessInfo {
                 }
             }
 
+            // SAFETY: token is open with TOKEN_QUERY and buf is a 1024-byte writable output buffer.
             if unsafe {
                 GetTokenInformation(
                     token,
@@ -291,9 +307,11 @@ impl ProcessInfo {
             }
             .is_ok()
             {
+                // SAFETY: GetTokenInformation succeeded and initialized TOKEN_MANDATORY_LABEL at the start of buf (1024-byte heap allocation is pointer-aligned on Windows).
                 let label = unsafe { &*(buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()) };
                 let psid = label.Label.Sid;
                 if !psid.0.is_null() {
+                    // SAFETY: psid is a valid SID stored inside buf; sub-authority count and last index are bounds-checked before dereferencing.
                     unsafe {
                         let count_ptr = GetSidSubAuthorityCount(psid);
                         if !count_ptr.is_null() && *count_ptr > 0 {
@@ -307,6 +325,7 @@ impl ProcessInfo {
             }
 
             let mut is_ac: u32 = 1;
+            // SAFETY: token is open with TOKEN_QUERY and is_ac is a valid stack u32 matching TokenIsAppContainer size.
             if unsafe {
                 GetTokenInformation(
                     token,
@@ -356,6 +375,7 @@ fn file_identity(path: &std::ffi::OsStr) -> Option<(u64, [u8; 16])> {
         GetFileInformationByHandleEx, OPEN_EXISTING,
     };
     let wide: Vec<u16> = path.encode_wide().chain(std::iter::once(0)).collect();
+    // SAFETY: wide is NUL-terminated UTF-16; returned handle is immediately wrapped in OwnedHandle.
     let file = unsafe {
         CreateFileW(
             windows::core::PCWSTR(wide.as_ptr()),
@@ -370,6 +390,7 @@ fn file_identity(path: &std::ffi::OsStr) -> Option<(u64, [u8; 16])> {
     .ok()?;
     let _guard = OwnedHandle(file);
     let mut info = FILE_ID_INFO::default();
+    // SAFETY: file is open and info is a valid stack FILE_ID_INFO sized to match FileIdInfo.
     unsafe {
         GetFileInformationByHandleEx(
             file,
@@ -385,6 +406,7 @@ fn file_identity(path: &std::ffi::OsStr) -> Option<(u64, [u8; 16])> {
 fn image_path_handle(h: HANDLE) -> Option<String> {
     let mut buf = vec![0u16; 32_768];
     let mut size = buf.len() as u32;
+    // SAFETY: h is an open process handle and buf/size describe a valid writable UTF-16 buffer.
     unsafe {
         QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size)
     }
@@ -401,6 +423,7 @@ fn created_utc_handle(h: HANDLE) -> Option<DateTime<Utc>> {
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
+    // SAFETY: h is an open process handle and all four FILETIME pointers reference valid stack variables.
     unsafe { GetProcessTimes(h, &mut created, &mut exit, &mut kernel, &mut user) }.ok()?;
     let ticks = ((created.dwHighDateTime as u64) << 32) | (created.dwLowDateTime as u64);
     if ticks == 0 {
@@ -468,6 +491,7 @@ impl StepClock {
                 _ => wall_now_utc,
             }
         };
+        // LOCK: release StepClock gate before invoking the logging callback.
         if let (Some(s), Some(cb)) = (step, &self.on_step) {
             cb(s);
         }

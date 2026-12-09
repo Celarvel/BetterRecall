@@ -148,6 +148,7 @@ impl McpGate {
         }
     }
 
+    // PRIVACY: unidentified clients and AskEveryCall tools never get standing approval; every call must be confirmed.
     pub fn granted(&self, client: &McpClientInfo, tool: &McpToolDef) -> bool {
         let Some(key) = &client.key else {
             return false;
@@ -220,6 +221,7 @@ impl McpGate {
     }
 
     pub fn remove(&self, client: &str) -> bool {
+        // LOCK: lock stored before image_grants; never acquire them in reverse order.
         let mut st = self.stored.lock().unwrap_or_else(|e| e.into_inner());
         let removed = st.clients.remove(client).is_some();
         if removed {
@@ -239,6 +241,7 @@ impl McpGate {
             .clear();
     }
 
+    // PRIVACY: cap outbound MCP images per client in a 60-second sliding window under one lock.
     pub fn take_images(&self, client: &McpClientInfo, n: usize) -> bool {
         let key = client.key.clone().unwrap_or_else(|| client.display.clone());
         let now = Instant::now();

@@ -136,6 +136,7 @@ impl CloudDescriber {
             status
         ));
         if !success {
+            // PRIVACY: scrub the API key from provider error bodies before returning or logging them.
             let mut err = Self::error_text(status, &body, api_key);
             if let Some(k) = api_key
                 && !k.is_empty()
@@ -325,6 +326,7 @@ impl CloudDescriber {
                 }
             }
         }
+        // PRIVACY: never echo the user's API key back in error messages parsed from provider JSON.
         if let Some(ref mut m) = message
             && let Some(k) = api_key
             && !k.is_empty()

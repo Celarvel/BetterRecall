@@ -104,6 +104,7 @@ impl PowerWatch {
 
 fn power_status() -> Option<SYSTEM_POWER_STATUS> {
     let mut s = SYSTEM_POWER_STATUS::default();
+    // SAFETY: s is a valid stack SYSTEM_POWER_STATUS out-pointer.
     unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
     Some(s)
 }

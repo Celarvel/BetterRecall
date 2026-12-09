@@ -144,6 +144,7 @@ impl ChatShareGate {
             .find(|&a| AiShare::rank(Some(a)) == rank)
             .unwrap_or(AiShare::METADATA);
         let want_images = rank >= 2 && input.max_images > 0;
+        // PRIVACY: never send an image to cloud AI unless the image redactor is enabled and confirms redacted == true; failures fail closed to text-only.
         let can_images =
             want_images && input.image_redactor.is_some_and(|r| r.redacts_images());
         let mut list = Vec::new();
@@ -232,6 +233,7 @@ impl ChatShareGate {
             let secs = total_s % 60;
             sb.push_str(&format!(" | replay at {mins}:{secs:02}"));
         }
+        // PRIVACY: redact window titles and captured text before including them in outbound cloud AI payloads.
         if rank >= 1 {
             let title = r.redact(&clean(&h.title));
             if !title.is_empty() {

@@ -61,6 +61,7 @@ pub fn append_to_path(
     event: &str,
     keys: &[&str],
 ) -> std::io::Result<String> {
+    // LOCK: WRITE_GATE serializes reading the previous line, hashing it, and appending so concurrent writes cannot fork the hash chain.
     let _g = WRITE_GATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -92,6 +93,7 @@ pub fn append_to_path(
     Ok(line)
 }
 
+// PRIVACY: every entry commits to the SHA-256 of the prior line so any edit or deletion breaks verification.
 pub fn verify_chain(content: &str) -> Result<usize, PrivacyLogError> {
     let mut expected_prev = GENESIS_PREV.to_string();
     let mut count = 0usize;
