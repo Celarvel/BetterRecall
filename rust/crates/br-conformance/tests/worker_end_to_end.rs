@@ -136,8 +136,13 @@ fn worker_exe_fake_mode_end_to_end_with_hardening() {
     assert_eq!("exit=0", lines[6]);
 
     let files = worker_logs(&home);
-    assert_eq!(14, files.len(), "{files:#?}");
+    assert!(files.len() <= 2, "{files:#?}");
     assert!(!oldest.expect("oldest log").exists());
+    for i in 1..=16 {
+        let old_date = before + TimeDelta::days(-30 + i);
+        let old = logs_dir.join(format!("worker-{}.log", old_date.format("%Y%m%d")));
+        assert!(!old.exists(), "log older than 3 days kept: {}", old.display());
+    }
     let active = if Local::now().date_naive() == before.date_naive() {
         let prefix = format!("worker-{today}-");
         let rotated: Vec<&PathBuf> = files
@@ -169,7 +174,7 @@ fn worker_exe_fake_mode_end_to_end_with_hardening() {
         s.security.memory_isolation = false;
     });
     let agent_keys =
-        r#"{"inference":{"fake":true},"index":{"dim":512},"security":{"memoryIsolation":false}}"#;
+        r#"{"inference":{"fake":true},"index":{"dim":512},"security":{"memoryIsolation":false},"log":{"level":"info"}}"#;
     let space = run_agent(
         &install,
         &space_home,
@@ -255,6 +260,8 @@ fn worker_exe_real_mode_loads_runtimes_under_hardening() {
         s.inference.fake = false;
         s.security.memory_isolation = true;
         s.index.dim = 768;
+        s.log.level = "info".into();
+        s.privacy.nsfw_level = "balanced".into();
     });
     let models = home.join("models");
     install_embedding_gemma(&models);

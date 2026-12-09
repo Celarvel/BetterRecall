@@ -86,7 +86,17 @@ impl Session<'_> {
         self.id += 1;
         r.id = self.id;
         let sw = Instant::now();
-        let (resp, p) = self.server.send(&r, payload)?;
+        let (resp, p) = loop {
+            let (resp, p) = self.server.send(&r, payload)?;
+            let loading = resp
+                .error
+                .as_deref()
+                .is_some_and(|e| e.starts_with("Model loading:"));
+            if !loading || sw.elapsed() > Duration::from_secs(120) {
+                break (resp, p);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
         let ms = sw.elapsed().as_millis();
         let head = to_json_string(&resp).map_err(io::Error::other)?;
         self.lines.push(if self.timed {
