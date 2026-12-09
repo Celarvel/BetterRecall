@@ -8,8 +8,8 @@ use std::sync::OnceLock;
 
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessInformation, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW,
-    MEMORY_PRIORITY_NORMAL, ProcessMemoryPriority, SetProcessInformation,
+    GetCurrentProcess, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW, MEMORY_PRIORITY_NORMAL,
+    ProcessMemoryPriority, SetProcessInformation,
 };
 
 use crate::hosting::Log;
@@ -94,6 +94,7 @@ fn device_memory_tail() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::System::Threading::GetProcessInformation;
 
     #[test]
     fn memory_priority_can_set_normal_and_read_back() {

@@ -3755,8 +3755,8 @@ impl AgentHost {
             let wanted: Vec<&str> = comp
                 .files
                 .iter()
+                .filter(|f| sel.wants_file("embeddinggemma-2", f))
                 .map(|f| f.path.as_str())
-                .filter(|p| sel.wants_file("embeddinggemma-2", p))
                 .filter(|p| !comp_dir.join(p).is_file())
                 .collect();
             let only_head_or_manifest = !wanted.is_empty()
@@ -4245,12 +4245,11 @@ impl AgentHost {
             // 0.4.5 (user decision D1) / 0.4.6 X1g: every OCR recogniser stays installed; only the
             // unused `nsfw-filter` CNN precision (`model.*.onnx`) is pruned once fetched.
             let nsfw_want = cur.privacy.nsfw_precision.trim();
-            let nsfw_pending = br_contracts::nsfw::filter_file(nsfw_want).is_some_and(|f| {
-                !models_dir
+            let nsfw_pending = matches!(nsfw_want, "fp32" | "fp16" | "int8")
+                && !models_dir
                     .join(br_contracts::nsfw::FILTER_COMPONENT)
-                    .join(f)
-                    .is_file()
-            });
+                    .join(br_contracts::nsfw::filter_file(nsfw_want))
+                    .is_file();
             if !nsfw_pending {
                 for id in [br_contracts::nsfw::FILTER_COMPONENT] {
                     let (Some(files), Some(comp)) = (used.components.get(id), catalog.component(id))

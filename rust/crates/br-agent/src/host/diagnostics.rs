@@ -91,6 +91,7 @@ impl Diagnostics {
                 g.password_probe_failures()
             );
         }
+        let sup = host.supervisor();
         let hello = sup.hello();
         let nsfw_dev = hello
             .as_ref()

@@ -257,7 +257,12 @@ impl BinaryVectorIndex {
                     + s.alive.capacity() * std::mem::size_of::<bool>()
             })
             .sum();
-        let names: usize = st.apps.iter().chain(st.sites.iter()).map(String::capacity).sum();
+        let names: usize = st
+            .apps
+            .keys()
+            .chain(st.sites.keys())
+            .map(String::capacity)
+            .sum();
         let map_bytes = st.where_map.capacity() * std::mem::size_of::<(i64, usize, usize)>();
         segs + names + map_bytes
     }

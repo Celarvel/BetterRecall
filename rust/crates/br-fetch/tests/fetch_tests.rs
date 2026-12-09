@@ -1554,7 +1554,7 @@ fn remove_old_models_keeps_an_old_model_until_its_new_manifest_is_in() {
 
 #[test]
 fn remove_old_models_deletes_retired_nsfw_folders() {
-    let dir = TempDir::new("retired-nsfw");
+    let dir = TestDir::new("retired-nsfw");
     let models = dir.path().join("models");
     for old in ["nsfw-classifier", "nsfw-detector"] {
         let d = models.join(old);

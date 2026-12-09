@@ -627,6 +627,7 @@ impl RealState {
         cpu_ort: Option<Arc<dyn IInferenceBackend>>,
         probe_dml: bool,
     ) -> Self {
+        let lite_edition = s.lite_edition;
         Self {
             s,
             home,
@@ -663,7 +664,7 @@ impl RealState {
             paddle_npu_failed: false,
             failed_replaces_main: HashSet::new(),
             residency: {
-                let mut r = Residency::for_edition(s.lite_edition);
+                let mut r = Residency::for_edition(lite_edition);
                 if let Ok(secs_s) = std::env::var("BR_MEM_IDLE_S")
                     && let Ok(secs) = secs_s.trim().parse::<u64>()
                 {
@@ -771,7 +772,7 @@ impl RealState {
     /// `windows_reads`: Windows OCR reads for power now, so PaddleOCR is not loaded yet;
     /// `image_models_off`: the laptop mode keeps the NSFW gate off this PC (no NPU).
     fn preload_plan(
-        &self,
+        &mut self,
         missing: &[String],
         windows_reads: bool,
         _image_models_off: bool,
@@ -792,7 +793,8 @@ impl RealState {
         {
             steps.push(PreloadStep::Embedder);
         }
-        let eff_level = br_contracts::nsfw::effective_level(&self.s.nsfw_level, self.head_available());
+        let head_avail = self.head_available();
+        let eff_level = br_contracts::nsfw::effective_level(&self.s.nsfw_level, head_avail);
         if self.s.nsfw_filter
             && matches!(eff_level, "balanced" | "strongest")
             && self.nsfw.is_none()
@@ -806,7 +808,7 @@ impl RealState {
     /// Model id, revision, optional textRevision and execution provider the embedder will have,
     /// while it still loads: the cached device choice, else the only installed embedder. `None`
     /// when that is not known (no device cache and both embedders installed, or none).
-    fn effective_text_only(&self) -> bool {
+    fn effective_text_only(&mut self) -> bool {
         self.s.lite_edition
             || self.image_models_off()
             || (self.s.embedding_model == "text"
@@ -1228,10 +1230,11 @@ impl RealState {
             ));
         }
         let eff_family = if fell_back {
-            "auto"
+            "auto".to_string()
         } else {
-            self.s.embedding_model.as_str()
+            self.s.embedding_model.clone()
         };
+        let embedder_setting = self.embedder_setting();
         let b = self.main_backend()?;
         let model_hash = format!(
             "{}+{}",
@@ -1244,10 +1247,10 @@ impl RealState {
             npu_driver: b.npu_driver_version().to_string(),
             model_hash,
             setting: DeviceCacheKey::setting_of_full(
-                &self.embedder_setting(),
+                &embedder_setting,
                 &self.s.gpu_adapter,
                 &self.s.embedding_precision,
-                eff_family,
+                &eff_family,
                 &self.s.runtime,
             ),
             image_tokens: self.s.image_tokens,
@@ -1406,7 +1409,7 @@ impl RealState {
         Ok(())
     }
 
-    fn head_available(&self) -> bool {
+    fn head_available(&mut self) -> bool {
         if self.effective_text_only() {
             return false;
         }
@@ -1422,7 +1425,7 @@ impl RealState {
             .is_some_and(|m| !m.is_text_only() && m.nsfw_head.is_some())
     }
 
-    fn is_betterrecall_vision(&self) -> bool {
+    fn is_betterrecall_vision(&mut self) -> bool {
         if self.effective_text_only() {
             return false;
         }
@@ -3381,9 +3384,12 @@ impl IWorkerEngine for RealEngine {
             embedding_model = st.expected_family();
         }
         let nsfw_device = st.nsfw.as_ref().map(|g| g.device_label.clone());
-        let nsfw_level = st.s.nsfw_filter.then(|| {
-            br_contracts::nsfw::effective_level(&st.s.nsfw_level, st.head_available()).to_string()
-        });
+        let nsfw_level = if st.s.nsfw_filter {
+            let head_avail = st.head_available();
+            Some(br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail).to_string())
+        } else {
+            None
+        };
         let nsfw_precision = st.nsfw.as_ref().map(|g| g.filter.precision.clone());
         let vad = ModelCatalog::vad_path(&st.s.model_dir).is_some();
         let asr = ModelCatalog::whisper_present(&st.s.model_dir) && WhisperGenAi::runtime_present();
@@ -3475,8 +3481,8 @@ impl IWorkerEngine for RealEngine {
         if st.preload.embedder {
             return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
         }
-        let pre_level =
-            br_contracts::nsfw::effective_level(&st.s.nsfw_level, st.head_available());
+        let pre_head = st.head_available();
+        let pre_level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, pre_head);
         if st.preload.nsfw
             && nsfw_threshold.is_some()
             && matches!(pre_level, "balanced" | "strongest")
@@ -3542,8 +3548,8 @@ impl IWorkerEngine for RealEngine {
             Err(e) => return Err(st.record_failure("embedder", e, &devs)),
         };
         if let Some(t) = nsfw_threshold {
-            let level =
-                br_contracts::nsfw::effective_level(&st.s.nsfw_level, st.head_available());
+            let head_avail = st.head_available();
+            let level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
             if matches!(level, "fast" | "strongest")
                 && st.run_head_gate(&vec_guard, tokens, t, &mut scores)?
             {
@@ -3611,8 +3617,8 @@ impl IWorkerEngine for RealEngine {
                     ModelCatalog::EMBEDDING_GEMMA.to_string(),
                 ));
             }
-            let level =
-                br_contracts::nsfw::effective_level(&st.s.nsfw_level, st.head_available());
+            let head_avail = st.head_available();
+            let level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
             if matches!(level, "fast" | "strongest") {
                 if st.s.residency_enabled && !st.residency.has(Slot::VisionTower) {
                     st.make_room_for(Slot::VisionTower);
