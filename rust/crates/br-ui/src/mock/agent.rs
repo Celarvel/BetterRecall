@@ -28,6 +28,7 @@ pub struct MockOptions {
     pub onboarded: Option<String>,
     pub edition: Option<String>,
     pub ocr: Option<String>,
+    pub capture_border: Option<String>,
     pub reindex: bool,
     pub index_queue: bool,
     pub bench_running: bool,
@@ -48,6 +49,7 @@ impl Default for MockOptions {
             onboarded: None,
             edition: None,
             ocr: None,
+            capture_border: None,
             reindex: false,
             index_queue: false,
             bench_running: false,
@@ -191,6 +193,7 @@ struct MockState {
     osi_ran: bool,
     osi_ignored: HashSet<(String, String)>,
     ocr_state: Option<String>,
+    capture_border: Option<String>,
     reindex: Option<ReindexStatus>,
     reindex_ocr_target: i64,
     reindex_started_at: Option<Instant>,
@@ -742,6 +745,7 @@ impl MockAgent {
                 osi_ran: options.os_integrity.is_some(),
                 osi_ignored: HashSet::new(),
                 ocr_state: options.ocr.clone(),
+                capture_border: options.capture_border.clone(),
                 reindex: options.reindex.then_some(ReindexStatus {
                     offer_ocr: 12_345,
                     offer_embed: 45_678,
@@ -1042,6 +1046,7 @@ impl AgentApi for MockAgent {
                     w.push("os-integrity".to_string());
                 }
                 w.extend(mock_ocr_warnings(&st));
+                w.extend(mock_border_warning(&st));
                 w
             },
             user_paused: st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc")),
@@ -2478,6 +2483,12 @@ impl AgentApi for MockAgent {
         Ok(mock_os_integrity(&st))
     }
 
+    fn capture_recheck(&self) -> Result<br_contracts::CaptureRecheck, AgentError> {
+        let st = self.state.lock().unwrap();
+        let borderless = st.capture_border.clone().unwrap_or_else(|| "unknown".to_string());
+        Ok(br_contracts::CaptureRecheck { borderless })
+    }
+
     fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
         let mut st = self.state.lock().unwrap();
         let mut models_missing = Vec::new();
@@ -3315,6 +3326,18 @@ type MockOsiSample = (
     &'static str,
     &'static str,
 );
+
+fn mock_border_warning(st: &MockState) -> Option<String> {
+    let code = match st.capture_border.as_deref()? {
+        "allowed" => "capture-wgc",
+        "off-device" => "capture-border-off:device",
+        "off-user" => "capture-border-off:apps",
+        "off-desktop" => "capture-border-off:desktop",
+        "off-policy" => "capture-border-policy",
+        _ => return None,
+    };
+    Some(code.to_string())
+}
 
 fn mock_ocr_warnings(st: &MockState) -> Vec<String> {
     let codes: &[&str] = match st.ocr_state.as_deref() {

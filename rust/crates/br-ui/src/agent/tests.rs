@@ -243,6 +243,17 @@ fn status_reply_parses_into_the_ui_status() {
 }
 
 #[test]
+fn capture_recheck_sends_the_verb_and_parses_the_reply() {
+    let server = FakeLineServer::new(|line| {
+        (line == "capture recheck").then(|| Envelope::ok_raw(r#"{"borderless":"off-desktop"}"#))
+    });
+    let c = server.client();
+    let r = WireAgentApi::new(&c).capture_recheck(&none()).expect("capture recheck");
+    assert_eq!("off-desktop", r.borderless);
+    assert_eq!(server.received(), vec!["capture recheck".to_string()]);
+}
+
+#[test]
 fn ocr_retry_sends_the_verb_and_parses_the_reply() {
     let server = FakeLineServer::new(|line| {
         (line == "ocr retry").then(|| Envelope::ok_raw(r#"{"retried":false,"modelsMissing":["ocr"]}"#))

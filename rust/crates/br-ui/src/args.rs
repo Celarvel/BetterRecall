@@ -88,6 +88,7 @@ pub struct LaunchArgs {
     pub mock_key_state: Option<String>,
     pub mock_os_integrity: Option<String>,
     pub mock_ocr: Option<String>,
+    pub mock_capture_border: Option<String>,
     pub mock_onboarding: Option<String>,
     pub mock_edition: Option<String>,
     pub mock_build: Option<u32>,
@@ -130,6 +131,7 @@ impl Default for LaunchArgs {
             mock_key_state: None,
             mock_os_integrity: None,
             mock_ocr: None,
+            mock_capture_border: None,
             mock_onboarding: None,
             mock_edition: None,
             mock_build: None,
@@ -176,6 +178,7 @@ impl LaunchArgs {
             },
             edition: self.mock_edition.clone(),
             ocr: self.mock_ocr.clone(),
+            capture_border: self.mock_capture_border.clone(),
             reindex: self.mock_reindex,
             index_queue: self.mock_index_queue,
             bench_running: self.mock_bench_running,
@@ -186,7 +189,7 @@ impl LaunchArgs {
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:category|group|key]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
     [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] 
-[--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner|behind|starting]
+[--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner|behind|starting] [--mock-capture-border allowed|off-device|off-user|off-desktop|off-policy]
  [--mock-onboarding 1-8|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>] [--mock-lang <code>]";
@@ -316,6 +319,19 @@ impl LaunchArgs {
                         ));
                     }
                     args.mock_ocr = Some(val);
+                }
+                "--mock-capture-border" => {
+                    args.mock = true;
+                    let val = next_value("--mock-capture-border", &mut it)?;
+                    if !matches!(
+                        val.as_str(),
+                        "allowed" | "off-device" | "off-user" | "off-desktop" | "off-policy"
+                    ) {
+                        return Err(format!(
+                            "--mock-capture-border expects allowed, off-device, off-user, off-desktop or off-policy (got '{val}')"
+                        ));
+                    }
+                    args.mock_capture_border = Some(val);
                 }
                 "--mock-key-state" => {
                     args.mock = true;
@@ -526,6 +542,11 @@ mod tests {
         assert_eq!(o.mock_options().ocr.as_deref(), Some("no-models"));
         assert!(parse_slice(&["--mock-ocr", "broken"]).is_err());
         assert!(parse_slice(&["--mock-ocr"]).is_err());
+
+        let b = parse_slice(&["--mock-capture-border", "off-desktop"]).unwrap();
+        assert!(b.mock);
+        assert_eq!(b.mock_options().capture_border.as_deref(), Some("off-desktop"));
+        assert!(parse_slice(&["--mock-capture-border", "on"]).is_err());
 
         let f = parse_slice(&["--mock-query", "invoice", "--mock-menu"]).unwrap();
         assert!(f.mock && f.mock_menu);

@@ -1051,6 +1051,12 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_unit()
     }
 
+    pub fn capture_recheck(&self, ct: &CancelToken) -> Result<c::CaptureRecheck, AgentError> {
+        self.client
+            .send("capture recheck", ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     pub fn ocr_retry(&self, ct: &CancelToken) -> Result<c::OcrRetry, AgentError> {
         self.client
             .send("ocr retry", ct)

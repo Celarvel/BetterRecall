@@ -518,6 +518,9 @@ pub trait AgentApi: Send + Sync {
         Err(AgentError::server("Not supported."))
     }
     fn notice_dismiss(&self, _code: &str) {}
+    fn capture_recheck(&self) -> Result<br_contracts::CaptureRecheck, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
         Err(AgentError::server("Not supported."))
     }

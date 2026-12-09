@@ -104,6 +104,9 @@ pub struct MainShell {
     home_error: Option<String>,
     start_busy: bool,
     reset_confirm_open: bool,
+    border_dialog: Option<WarningBanner>,
+    border_dialog_checked: bool,
+    border_recheck_busy: bool,
     modal_exit: Rc<std::cell::Cell<(bool, Option<std::time::Instant>)>>,
     recovery_open: bool,
     recovery_input: Entity<InputState>,
@@ -403,7 +406,12 @@ impl MainShell {
                 AboutEvent::ShowDonate => this.open_donate(false, window, cx),
             },
         ));
-        subscriptions.push(cx.observe_window_activation(window, |_this, _window, cx| {
+        subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active()
+                && this.agent.status().warnings.iter().any(|c| border_switch(c).is_some())
+            {
+                this.recheck_capture_border(false, cx);
+            }
             cx.notify();
         }));
 
@@ -467,6 +475,9 @@ impl MainShell {
             home_error: None,
             start_busy: false,
             reset_confirm_open: false,
+            border_dialog: None,
+            border_dialog_checked: false,
+            border_recheck_busy: false,
             modal_exit: Rc::new(std::cell::Cell::new((false, None))),
             recovery_open: false,
             recovery_input: cx.new(|cx| {
@@ -668,6 +679,45 @@ impl MainShell {
         .detach();
     }
 
+    fn open_windows_settings(&mut self, uri: &str, cx: &mut Context<Self>) {
+        if let Err(e) = crate::links::open_url(uri, self.no_shell) {
+            self.action_bar = Some((
+                InfoBarSeverity::Error,
+                trf("Could not open Windows Settings: {0}", &[&e]),
+            ));
+            cx.notify();
+        }
+    }
+
+    fn recheck_capture_border(&mut self, report: bool, cx: &mut Context<Self>) {
+        if self.border_recheck_busy {
+            return;
+        }
+        self.border_recheck_busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.capture_recheck() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.border_recheck_busy = false;
+                if report {
+                    this.action_bar = Some(match res {
+                        Ok(r) => border_recheck_message(&r),
+                        Err(e) => (InfoBarSeverity::Warning, e.message),
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn close_border_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.border_dialog = None;
+        self.maybe_show_deferred_donate(window, cx);
+        cx.notify();
+    }
+
     fn retry_text_recognition(&mut self, cx: &mut Context<Self>) {
         if self.ocr_retry_busy {
             return;
@@ -812,6 +862,7 @@ impl MainShell {
             unlock_shown: show_unlock,
             recovery_open: self.recovery_open,
             reset_confirm_open: self.reset_confirm_open,
+            border_dialog_open: self.border_dialog.is_some(),
             bench_running: self.bench_running(cx),
         };
         if !donate_prompt_allowed(gate) {
@@ -902,7 +953,7 @@ impl MainShell {
     }
 
     pub fn open_donate(&mut self, auto: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.show_intro_wizard || self.recovery_open || self.reset_confirm_open {
+        if self.show_intro_wizard || self.recovery_open || self.reset_confirm_open || self.border_dialog.is_some() {
             return;
         }
         if !auto {
@@ -1365,6 +1416,7 @@ impl Render for MainShell {
             self.storage_bar_closed = false;
         }
         let show_banners = !self.show_intro_wizard && self.active_page != Page::Consent;
+        let win_build = crate::views::edition::build();
         let show_storage_bar = storage_paused && !self.storage_bar_closed && show_banners;
         let store_reason = st
             .pause_reason
@@ -1404,7 +1456,7 @@ impl Render for MainShell {
             }
         }
         let warnings: Vec<WarningBanner> = if show_banners && !is_offline {
-            warning_banners(&st.warnings)
+            warning_banners(&st.warnings, win_build)
                 .into_iter()
                 .filter(|w| !self.closed_warnings.iter().any(|(c, _)| *c == w.code))
                 .collect()
@@ -1414,9 +1466,32 @@ impl Render for MainShell {
         let action_bar = self.action_bar.clone();
         let ocr_retry_busy = self.ocr_retry_busy;
         let ocr_models_missing = self.ocr_models_missing;
+        let border_recheck_busy = self.border_recheck_busy;
         let dim_data_page = is_offline && is_data_page(self.active_page);
 
         let show_unlock = self.is_show_unlock(st.locked);
+        if !self.border_dialog_checked
+            && show_banners
+            && !is_offline
+            && !show_unlock
+            && !self.recovery_open
+            && !self.reset_confirm_open
+            && !self.donate_open
+            && st.warnings.iter().any(|c| border_switch(c).is_some())
+        {
+            self.border_dialog_checked = true;
+            let hidden = self.agent.settings().ui.notices_hidden;
+            if let Some(value) = border_dialog_notice(&st.warnings, &hidden) {
+                self.border_dialog = warning_banners(&st.warnings, win_build)
+                    .into_iter()
+                    .find(|w| border_switch(&w.code).is_some());
+                let agent = self.agent.clone();
+                cx.background_spawn(async move {
+                    let _ = agent.set_string_setting("ui.noticesHidden", value);
+                })
+                .detach();
+            }
+        }
 
         let page_body: gpui::AnyElement = if self.show_intro_wizard {
             self.onboarding_view.clone().into_any_element()
@@ -1640,6 +1715,20 @@ impl Render for MainShell {
                                 }),
                             );
                     }
+                    let border = border_actions(&w.code, win_build);
+                    if border.check_again {
+                        let check_label = if border_recheck_busy { tr("Checking…") } else { tr("Check again") };
+                        let check = cx.listener(|this, _, _window, cx| this.recheck_capture_border(true, cx));
+                        bar = match border.open_settings {
+                            Some(uri) => bar
+                                .action(
+                                    tr("Open Windows settings"),
+                                    cx.listener(move |this, _, _window, cx| this.open_windows_settings(uri, cx)),
+                                )
+                                .secondary_action(check_label, check),
+                            None => bar.action(check_label, check),
+                        };
+                    }
                     if w.code == "replay-text-behind" {
                         bar = bar.action(
                             tr("Performance settings"),
@@ -1834,7 +1923,8 @@ impl Render for MainShell {
             && !self.show_intro_wizard
             && !show_unlock
             && !self.recovery_open
-            && !self.reset_confirm_open;
+            && !self.reset_confirm_open
+            && self.border_dialog.is_none();
         let shell_settings = self.agent.settings();
         let dev_mode_active = br_contracts::developer::active_with(
             shell_settings.developer.mode,
@@ -1967,6 +2057,9 @@ impl Render for MainShell {
             .when(self.recovery_open, |d| {
                 d.child(self.render_recovery_dialog(&t, window, cx))
             })
+            .when_some(self.border_dialog.clone(), |d, b| {
+                d.child(self.render_border_dialog(&t, b, win_build, cx))
+            })
             .when(self.reset_confirm_open, |d| {
                 d.child(crate::motion::fade_in(
                     div()
@@ -2045,6 +2138,55 @@ impl Render for MainShell {
 }
 
 impl MainShell {
+    fn render_border_dialog(
+        &self,
+        t: &FluentTheme,
+        b: WarningBanner,
+        build: u32,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let open = border_actions(&b.code, build).open_settings;
+        let mut buttons = h_flex().w_full().justify_end().gap(px(8.0)).child(
+            FluentButton::new("border-not-now-btn")
+                .label(tr("Not now"))
+                .on_click(cx.listener(|this, _, window, cx| this.close_border_dialog(window, cx))),
+        );
+        if let Some(uri) = open {
+            buttons = buttons.child(
+                FluentButton::new("border-open-settings-btn")
+                    .accent()
+                    .label(tr("Open Windows settings"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_windows_settings(uri, cx);
+                        this.close_border_dialog(window, cx);
+                    })),
+            );
+        }
+        crate::motion::fade_in(
+            div()
+                .id("shell-border-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(t.smoke_fill_default)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    fluent_card(t).w(px(480.0)).p(px(20.0)).child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(12.0))
+                            .child(subtitle(b.title).text_color(t.text_primary))
+                            .child(body(b.message).text_color(t.text_secondary))
+                            .child(buttons),
+                    ),
+                ),
+            "shell-border-enter",
+            crate::motion::FAST,
+        )
+        .into_any_element()
+    }
+
     fn render_recovery_dialog(
         &self,
         t: &FluentTheme,
@@ -2200,6 +2342,57 @@ fn border_switch(code: &str) -> Option<&'static str> {
     }
 }
 
+pub const SCREENSHOT_BORDERS_URI: &str = "ms-settings:privacy-graphicscapturewithoutborder";
+pub const SCREENSHOT_BORDERS_MIN_BUILD: u32 = 22621;
+pub const NOTICE_CAPTURE_BORDER: &str = "captureBorder";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BorderActions {
+    pub open_settings: Option<&'static str>,
+    pub check_again: bool,
+}
+
+pub fn border_actions(code: &str, build: u32) -> BorderActions {
+    if border_switch(code).is_none() {
+        return BorderActions::default();
+    }
+    BorderActions {
+        open_settings: (build >= SCREENSHOT_BORDERS_MIN_BUILD).then_some(SCREENSHOT_BORDERS_URI),
+        check_again: true,
+    }
+}
+
+pub fn border_dialog_notice(codes: &[String], notices_hidden: &str) -> Option<String> {
+    if !codes.iter().any(|c| border_switch(c).is_some())
+        || notices_hidden.split(',').any(|x| x.trim() == NOTICE_CAPTURE_BORDER)
+    {
+        return None;
+    }
+    let mut value = notices_hidden.trim().to_string();
+    if !value.is_empty() {
+        value.push(',');
+    }
+    value.push_str(NOTICE_CAPTURE_BORDER);
+    Some(value)
+}
+
+pub fn border_recheck_message(r: &br_contracts::CaptureRecheck) -> (InfoBarSeverity, String) {
+    match r.borderless.as_str() {
+        "allowed" => (
+            InfoBarSeverity::Success,
+            tr("Windows now lets BetterRecall capture without the border. Capture starts again in a few seconds.").to_string(),
+        ),
+        "off-policy" => (
+            InfoBarSeverity::Warning,
+            tr("Your organization's policy still keeps the screenshot border on.").to_string(),
+        ),
+        _ => (
+            InfoBarSeverity::Warning,
+            tr("The screenshot border setting is still off in Windows Settings.").to_string(),
+        ),
+    }
+}
+
 pub fn ocr_retry_message(r: &br_contracts::OcrRetry) -> (InfoBarSeverity, String) {
     let missing = |id: &str| r.models_missing.iter().any(|m| m == id);
     if !r.retried || missing("ocr") {
@@ -2273,7 +2466,7 @@ pub fn fake_inference_banner_visible(
     br_contracts::developer::effective_fake_inference_with(&s, release_build, dev_mode_active)
 }
 
-pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
+pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
     let mut seen: Vec<&str> = Vec::new();
     let mut out = Vec::new();
     for c in codes.iter().map(String::as_str) {
@@ -2360,6 +2553,12 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             "capture-border-policy" => (
                 tr("Screen capture is blocked by a policy").to_string(),
                 tr("Your organization's policy keeps the screenshot border on, so BetterRecall does not capture this laptop's screen through Windows screen capture. Set BetterRecall.Agent.exe to Power saving in Windows Settings > System > Display > Graphics and restart BetterRecall, or ask your administrator.").to_string(),
+                false,
+                false,
+            ),
+            other if border_switch(other).is_some() && build < SCREENSHOT_BORDERS_MIN_BUILD => (
+                tr("Screen capture needs a Windows setting").to_string(),
+                tr("On this laptop BetterRecall can capture the screen only through Windows screen capture, which would draw a yellow border around the screen. Set BetterRecall.Agent.exe to Power saving in Windows Settings > System > Display > Graphics and restart BetterRecall.").to_string(),
                 false,
                 false,
             ),
@@ -2477,6 +2676,7 @@ struct DonateGate {
     unlock_shown: bool,
     recovery_open: bool,
     reset_confirm_open: bool,
+    border_dialog_open: bool,
     bench_running: bool,
 }
 
@@ -2487,6 +2687,12 @@ fn donate_prompt_allowed(g: DonateGate) -> bool {
 #[cfg(test)]
 mod warning_banner_tests {
     use super::*;
+
+    const BUILD_24H2: u32 = 26100;
+
+    fn banners(codes: &[String]) -> Vec<WarningBanner> {
+        warning_banners(codes, BUILD_24H2)
+    }
 
     #[test]
     fn settings_rail_item_covers_every_settings_page_v36() {
@@ -2585,7 +2791,7 @@ mod warning_banner_tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let b = warning_banners(&codes);
+        let b = banners(&codes);
         assert_eq!(b.len(), 3);
         assert_eq!(b[0].title, "Text recognition is failing");
         assert_eq!(InfoBarSeverity::Warning, b[0].severity);
@@ -2594,7 +2800,7 @@ mod warning_banner_tests {
         assert!(b[1].message.contains("settings.json"));
         assert_eq!(b[2].message, "Warning code: new-thing. The log has details.");
 
-        let drop_b = warning_banners(&["ocr-failing-dropping".to_string()]);
+        let drop_b = banners(&["ocr-failing-dropping".to_string()]);
         assert_eq!(drop_b.len(), 1);
         assert_eq!(drop_b[0].title, "New screens are not being saved");
         assert_eq!(InfoBarSeverity::Error, drop_b[0].severity);
@@ -2608,7 +2814,7 @@ mod warning_banner_tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let b = warning_banners(&codes);
+        let b = banners(&codes);
         assert_eq!(3, b.len());
         assert_eq!("Replay is catching up on screen text", b[0].title);
         assert_eq!("Text recognition is starting", b[1].title);
@@ -2636,7 +2842,7 @@ mod warning_banner_tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let b = warning_banners(&codes);
+        let b = banners(&codes);
         assert_eq!(6, b.len());
         assert!(b.iter().all(|w| w.title != "BetterRecall reported a problem"));
         assert_eq!(InfoBarSeverity::Informational, b[0].severity);
@@ -2652,8 +2858,92 @@ mod warning_banner_tests {
     }
 
     #[test]
+    fn border_banner_names_the_switch_per_code() {
+        for (code, switch) in [
+            ("capture-border-off:device", "Screenshot border settings access (an administrator can change it)"),
+            ("capture-border-off:apps", "Let apps turn off the screenshot border"),
+            ("capture-border-off:desktop", "Let desktop apps turn off the screenshot border"),
+            ("capture-border-off:unknown", "Let desktop apps turn off the screenshot border"),
+        ] {
+            let b = banners(&[code.to_string()]);
+            assert_eq!(1, b.len());
+            assert!(b[0].message.contains(switch), "{code}");
+            assert!(b[0].message.contains("Privacy & security > Screenshot borders"), "{code}");
+            let older = warning_banners(&[code.to_string()], SCREENSHOT_BORDERS_MIN_BUILD - 1);
+            assert!(!older[0].message.contains(switch), "{code}");
+            assert!(older[0].message.contains("Power saving"), "{code}");
+        }
+    }
+
+    #[test]
+    fn border_banner_opens_screenshot_borders_page() {
+        let a = border_actions("capture-border-off:desktop", BUILD_24H2);
+        assert_eq!(Some("ms-settings:privacy-graphicscapturewithoutborder"), a.open_settings);
+        assert!(a.check_again);
+        assert!(crate::links::open_url(a.open_settings.unwrap(), true).is_ok());
+        let old = border_actions("capture-border-off:apps", SCREENSHOT_BORDERS_MIN_BUILD - 1);
+        assert_eq!(None, old.open_settings);
+        assert!(old.check_again);
+        assert_eq!(
+            Some(SCREENSHOT_BORDERS_URI),
+            border_actions("capture-border-off:apps", SCREENSHOT_BORDERS_MIN_BUILD).open_settings
+        );
+    }
+
+    #[test]
+    fn border_banner_replaces_stalled_hybrid_actions() {
+        for code in ["capture-stalled-hybrid", "capture-wgc", "capture-stalled", "os-integrity"] {
+            assert_eq!(BorderActions::default(), border_actions(code, BUILD_24H2), "{code}");
+        }
+    }
+
+    #[test]
+    fn policy_banner_has_no_settings_button() {
+        let a = border_actions("capture-border-policy", BUILD_24H2);
+        assert_eq!(None, a.open_settings);
+        assert!(!a.check_again);
+        let b = banners(&["capture-border-policy".to_string()]);
+        assert!(b[0].message.contains("ask your administrator"));
+    }
+
+    #[test]
+    fn border_dialog_shown_once() {
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let agent = MockAgent::new(MockOptions {
+            capture_border: Some("off-desktop".into()),
+            ..Default::default()
+        });
+        let codes = agent.status().warnings;
+        assert!(codes.contains(&"capture-border-off:desktop".to_string()), "{codes:?}");
+        assert_eq!(None, border_dialog_notice(&["capture-border-policy".to_string()], ""));
+        let hidden = agent.settings().ui.notices_hidden;
+        let value = border_dialog_notice(&codes, &hidden).expect("first time");
+        assert!(value.split(',').any(|x| x == NOTICE_CAPTURE_BORDER));
+        agent.set_string_setting("ui.noticesHidden", value).unwrap();
+        assert_eq!(None, border_dialog_notice(&codes, &agent.settings().ui.notices_hidden));
+        assert_eq!(
+            Some("embPrecision,captureBorder".to_string()),
+            border_dialog_notice(&codes, "embPrecision")
+        );
+    }
+
+    #[test]
+    fn border_recheck_reports_the_new_state() {
+        let msg = |s: &str| border_recheck_message(&br_contracts::CaptureRecheck { borderless: s.to_string() });
+        assert_eq!(InfoBarSeverity::Success, msg("allowed").0);
+        assert_eq!(InfoBarSeverity::Warning, msg("off-desktop").0);
+        assert!(msg("off-policy").1.contains("policy"));
+        let agent = crate::mock::MockAgent::new(crate::mock::MockOptions {
+            capture_border: Some("off-user".into()),
+            ..Default::default()
+        });
+        use crate::mock::AgentApi;
+        assert_eq!("off-user", agent.capture_recheck().unwrap().borderless);
+    }
+
+    #[test]
     fn capture_stalled_hybrid_banner_names_the_graphics_setting() {
-        let b = warning_banners(&["capture-stalled-hybrid".to_string()]);
+        let b = banners(&["capture-stalled-hybrid".to_string()]);
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].title, "Screen capture cannot start on this laptop");
         assert!(b[0].message.contains("System > Display > Graphics"));
@@ -2664,7 +2954,7 @@ mod warning_banner_tests {
 
     #[test]
     fn audio_dropping_banner_has_its_own_copy_and_closes() {
-        let b = warning_banners(&["audio-dropping".to_string()]);
+        let b = banners(&["audio-dropping".to_string()]);
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].title, "Most of your audio is being dropped");
         assert!(b[0].message.contains("transcribes too slowly"));
@@ -2684,7 +2974,7 @@ mod warning_banner_tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let b = warning_banners(&codes);
+        let b = banners(&codes);
         assert_eq!(b.len(), 5);
         assert_eq!(b[0].title, "Screen capture gets no images");
         assert!(b[0].message.contains("Windows keeps refusing the screen"));
@@ -2702,12 +2992,13 @@ mod warning_banner_tests {
     fn donate_prompt_waits_for_unlock_and_shell_dialogs() {
         let clear = DonateGate::default();
         assert!(donate_prompt_allowed(clear));
-        let each: [fn(&mut DonateGate); 6] = [
+        let each: [fn(&mut DonateGate); 7] = [
             |g| g.onboarding = true,
             |g| g.locked = true,
             |g| g.unlock_shown = true,
             |g| g.recovery_open = true,
             |g| g.reset_confirm_open = true,
+            |g| g.border_dialog_open = true,
             |g| g.bench_running = true,
         ];
         for set in each {
@@ -2775,7 +3066,7 @@ mod warning_banner_tests {
             DevModeBanner::None
         );
 
-        let b = warning_banners(&["files-damaged-dev-mode".to_string()]);
+        let b = banners(&["files-damaged-dev-mode".to_string()]);
         assert_eq!(b.len(), 1);
         assert_eq!(InfoBarSeverity::Error, b[0].severity);
 
