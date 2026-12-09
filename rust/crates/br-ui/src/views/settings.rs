@@ -4332,7 +4332,7 @@ impl SettingsShellView {
             head_available: crate::views::engine_choice::embedding_head_available(
                 s.inference.edition.eq_ignore_ascii_case("lite"),
                 &s.inference.embedding_model,
-            ),
+            ) && self.agent.status().nsfw_engine.and_then(|e| e.head).unwrap_or(true),
             runtime_pairs: self.bench_hints.runtime_pairs.as_deref(),
         }
     }

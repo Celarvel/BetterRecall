@@ -688,6 +688,7 @@
  "Lite": "Lite",
  "Lite and PCs that index screens by text use Balanced.": "Lite와 텍스트로 화면을 인덱싱하는 PC는 균형을 사용합니다.",
  "Lite set": "Lite 세트",
+ "Loaded: {0}": "로드됨: {0}",
  "Local OCR, speech, and embedding weights": "로컬 OCR, 음성 및 임베딩 모델",
  "Local scripts and AI assistants": "로컬 스크립트 및 AI 어시스턴트",
  "Lock": "잠금",

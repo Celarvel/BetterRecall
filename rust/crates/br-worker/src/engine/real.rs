@@ -3474,6 +3474,7 @@ impl IWorkerEngine for RealEngine {
             None
         };
         let nsfw_precision = st.nsfw.as_ref().map(|g| g.filter.precision.clone());
+        let nsfw_head = Some(st.head_available());
         let vad = ModelCatalog::vad_path(&st.s.model_dir).is_some();
         let asr = ModelCatalog::whisper_present(&st.s.model_dir) && WhisperGenAi::runtime_present();
         let ocr_device = if !st.s.ocr_enabled {
@@ -3527,6 +3528,7 @@ impl IWorkerEngine for RealEngine {
             nsfw_level,
             nsfw_precision,
             embedding_model,
+            nsfw_head,
         })
     }
 

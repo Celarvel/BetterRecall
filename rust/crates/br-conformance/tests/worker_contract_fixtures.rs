@@ -186,6 +186,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 nsfw_level: None,
                 nsfw_precision: None,
                 embedding_model: None,
+                nsfw_head: None,
             }),
         ),
         ("TranscriptSegment", ser(&segment())),
@@ -304,6 +305,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 replay_text: None,
                 wgc_border: None,
                 index_queue: None,
+                nsfw_engine: None,
             }),
         ),
         (

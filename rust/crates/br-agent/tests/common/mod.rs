@@ -493,6 +493,7 @@ pub fn default_hello(rev: &str, dim: i32, device: &str) -> WorkerHello {
         nsfw_level: None,
         nsfw_precision: None,
         embedding_model: None,
+        nsfw_head: None,
     }
 }
 

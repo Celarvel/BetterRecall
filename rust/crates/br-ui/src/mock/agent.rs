@@ -803,6 +803,22 @@ fn expire_unlock(st: &mut MockState, now: DateTime<Utc>) {
     }
 }
 
+fn mock_nsfw_engine(s: &Settings) -> br_contracts::NsfwEngineStatus {
+    let lite = s.inference.edition.eq_ignore_ascii_case("lite");
+    let head = !lite && !matches!(s.inference.embedding_model.as_str(), "siglip2" | "text");
+    br_contracts::NsfwEngineStatus {
+        level: s.privacy.nsfw_filter.then(|| {
+            br_contracts::nsfw::effective_level(&s.privacy.nsfw_level, head).to_string()
+        }),
+        precision: s.privacy.nsfw_filter.then(|| match s.privacy.nsfw_precision.as_str() {
+            "auto" => "fp16".to_string(),
+            p => p.to_string(),
+        }),
+        device: s.privacy.nsfw_filter.then(|| "CPU".to_string()),
+        head: Some(head),
+    }
+}
+
 fn mock_index_queue() -> br_contracts::IndexQueueStatus {
     br_contracts::IndexQueueStatus {
         waiting_new: 1_840,
@@ -1073,6 +1089,7 @@ impl AgentApi for MockAgent {
             capture_drops: st.index_queue.then(|| mock_capture_drops(now)),
             replay_text: mock_replay_text(&st),
             index_queue: st.index_queue.then(mock_index_queue),
+            nsfw_engine: Some(mock_nsfw_engine(&st.settings)),
         }
     }
 

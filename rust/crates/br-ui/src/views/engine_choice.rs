@@ -35,6 +35,11 @@ pub fn nsfw_level_offered(value: &str, current: &str, head_available: bool) -> b
     head_available || value == "balanced" || value == current
 }
 
+pub fn nsfw_loaded_line(precision: Option<&str>) -> Option<String> {
+    let p = precision?.trim();
+    (!p.is_empty()).then(|| trf("Loaded: {0}", &[&p.to_ascii_uppercase()]))
+}
+
 pub fn nsfw_bench_line(row: &br_contracts::NsfwBenchRow, fastest: bool) -> String {
     let device = row.device.to_ascii_uppercase();
     let precision = row.precision.to_ascii_uppercase();

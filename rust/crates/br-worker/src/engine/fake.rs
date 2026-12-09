@@ -90,6 +90,7 @@ impl IWorkerEngine for FakeEngine {
             nsfw_level: None,
             nsfw_precision: None,
             embedding_model: Some("betterrecall".to_string()),
+            nsfw_head: None,
         })
     }
 

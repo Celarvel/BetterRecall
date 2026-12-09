@@ -1384,6 +1384,14 @@ impl Render for ModelsView {
                 let choices = choices
                     .map(|(id, label, body_el)| self.render_choices_expander(&t, id, label, body_el, cx));
                 let chosen = chosen_in(&c.id).zip(self.on_open_setting.clone());
+                let loaded = if c.id == br_contracts::nsfw::FILTER_COMPONENT {
+                    let st = self.agent.status();
+                    crate::views::engine_choice::nsfw_loaded_line(
+                        st.nsfw_engine.as_ref().and_then(|e| e.precision.as_deref()),
+                    )
+                } else {
+                    None
+                };
                 let ocr_error = if c.id == "ocr" { self.ocr_error.clone() } else { None };
                 let cid = c.id.clone();
                 let ctitle = c.title.clone();
@@ -1416,7 +1424,10 @@ impl Render for ModelsView {
                                         caption(meta)
                                             .text_color(t.text_secondary)
                                             .mt(px(4.0)),
-                                    ),
+                                    )
+                                    .when_some(loaded, |d, line| {
+                                        d.child(caption(line).text_color(t.text_secondary))
+                                    }),
                             )
                             .when(show_dl, |d| {
                                 d.child(

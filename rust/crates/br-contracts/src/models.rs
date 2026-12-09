@@ -577,6 +577,33 @@ pub struct AgentStatus {
     pub wgc_border: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index_queue: Option<IndexQueueStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw_engine: Option<NsfwEngineStatus>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NsfwEngineStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<bool>,
+}
+
+impl NsfwEngineStatus {
+    pub fn from_hello(h: &WorkerHello) -> Option<Self> {
+        let s = Self {
+            level: h.nsfw_level.clone(),
+            precision: h.nsfw_precision.clone(),
+            device: h.nsfw_device.clone(),
+            head: h.nsfw_head,
+        };
+        (s != Self::default()).then_some(s)
+    }
 }
 
 /// Stream event (`subscribe` and `subscribe captures`): captures left the store.
@@ -1364,6 +1391,8 @@ pub struct WorkerHello {
     /// 0.4.6 X3a: active embedding model family (`betterrecall` | `siglip2` | `text`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw_head: Option<bool>,
 }
 
 /// 0.4.6 X3a: work estimate returned by `embedding_switch_estimate(family)`.

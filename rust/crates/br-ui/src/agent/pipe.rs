@@ -399,6 +399,7 @@ impl Default for CachedState {
                 capture_drops: None,
                 replay_text: None,
                 index_queue: None,
+                nsfw_engine: None,
             },
 
             has_status: false,

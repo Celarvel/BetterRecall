@@ -4788,6 +4788,11 @@ impl AgentControl for AgentHost {
                 .capture()
                 .and_then(|c| c.wgc_border_status().map(str::to_string)),
             index_queue: None,
+            nsfw_engine: self
+                .supervisor()
+                .hello()
+                .as_ref()
+                .and_then(br_contracts::NsfwEngineStatus::from_hello),
         }
     }
 

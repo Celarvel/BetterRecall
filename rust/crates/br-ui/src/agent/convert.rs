@@ -293,6 +293,7 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         capture_drops: s.capture_drops,
         replay_text: s.replay_text,
         index_queue: s.index_queue,
+        nsfw_engine: s.nsfw_engine,
     }
 }
 
