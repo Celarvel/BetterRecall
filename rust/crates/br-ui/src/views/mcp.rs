@@ -13,7 +13,8 @@ use br_mcp_clients::{
 };
 use gpui::{
     AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    px,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -21,6 +22,7 @@ use crate::fluent::controls::{FluentButton, FluentToggleSwitch, fluent_card};
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, ROBOT, glyph_icon};
 use crate::mock::{AgentApi, McpStandingApproval};
 use crate::views::bypass::{self, BypassFlow};
+use crate::views::presence::PresencePrompt;
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
@@ -502,6 +504,8 @@ pub struct McpView {
     refresh_gen: u64,
     tip_visible: bool,
     focus_handle: FocusHandle,
+    presence: PresencePrompt,
+    _presence_enter: Subscription,
 }
 
 impl McpView {
@@ -530,6 +534,14 @@ impl McpView {
         } else {
             agent.mcp_approvals().unwrap_or_default()
         };
+        let presence = PresencePrompt::new(window, cx);
+        let presence_enter = presence.subscribe_enter(
+            |v: &mut Self| &mut v.presence,
+            agent.clone(),
+            Self::presence_done,
+            window,
+            cx,
+        );
         Self {
             bypass: BypassFlow::new(window, cx),
             agent,
@@ -546,7 +558,19 @@ impl McpView {
             refresh_gen: 0,
             tip_visible: show_tip,
             focus_handle,
+            presence,
+            _presence_enter: presence_enter,
         }
+    }
+
+    fn presence_done(
+        &mut self,
+        res: Result<(), String>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_msg = res.err().map(|e| (true, e));
+        cx.notify();
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -664,17 +688,15 @@ impl McpView {
             cx.notify();
             return;
         }
-        let agent = self.agent.clone();
-        cx.spawn_in(window, async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.set_bool_setting(&key, on) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.settings_msg = res.err().map(|e| (true, e.message));
-                cx.notify();
-            });
-        })
-        .detach();
+        PresencePrompt::set_bool_with_presence(
+            |v: &mut Self| &mut v.presence,
+            self.agent.clone(),
+            key,
+            on,
+            Self::presence_done,
+            window,
+            cx,
+        );
     }
 
     fn confirm_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -866,6 +888,16 @@ impl Render for McpView {
                 this.bypass.close(window, cx);
                 cx.notify();
             }),
+        );
+        let presence_dialog = self.presence.render(
+            "mcp-presence-dlg",
+            "mcp-presence-box",
+            |v: &mut Self| &mut v.presence,
+            self.agent.clone(),
+            Self::presence_done,
+            &t,
+            window,
+            cx,
         );
 
         let server_row = |label: &'static str, value: String| {
@@ -1087,6 +1119,7 @@ impl Render for McpView {
             .size_full()
             .child(bypass::page_frame(&t, bypass_on, page))
             .children(dialog)
+            .children(presence_dialog)
     }
 }
 

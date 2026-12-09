@@ -4,18 +4,23 @@
 //! Shared `confirm-presence` (Windows Hello / unlock password) retry helper used by Settings
 //! and About pages so privacy-weakening saves follow one flow without duplicating UI or logic.
 
+use std::sync::Arc;
+
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, IntoElement, ParentElement as _, Styled as _, Window,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, ClickEvent, Context, Entity, IntoElement, ParentElement as _, Styled as _,
+    Subscription, Window, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{input::InputState, v_flex};
+use gpui_component::{
+    input::{InputEvent, InputState},
+    v_flex,
+};
 
 use crate::fluent::controls::{render_content_dialog_async, render_fluent_text_box};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption};
 use crate::i18n::tr;
 use crate::mock::{
-    AgentApi, AgentError, AgentErrors, EffectiveUnlockMode, effective_unlock_mode,
+    AgentApi, AgentError, AgentErrors, EffectiveUnlockMode, effective_unlock_mode, friendly_error_text,
 };
 use crate::views::bypass::error_is_one_of;
 
@@ -100,6 +105,230 @@ pub fn render_presence_password_dialog<V: 'static>(
         on_confirm,
         on_cancel,
     )
+}
+
+pub type PresenceDone<V> = fn(&mut V, Result<(), String>, &mut Window, &mut Context<V>);
+
+pub struct PresencePrompt {
+    input: Entity<InputState>,
+    dialog: Option<Option<String>>,
+    busy: bool,
+    pending: Option<(String, bool)>,
+}
+
+impl PresencePrompt {
+    pub fn new<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> Self {
+        let input =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Unlock password")));
+        Self {
+            input,
+            dialog: None,
+            busy: false,
+            pending: None,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    pub fn subscribe_enter<V: 'static>(
+        &self,
+        get: fn(&mut V) -> &mut PresencePrompt,
+        agent: Arc<dyn AgentApi>,
+        done: PresenceDone<V>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) -> Subscription {
+        cx.subscribe_in(&self.input, window, move |this, _state, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) && get(this).is_open() {
+                Self::submit(get, agent.clone(), done, window, cx, this);
+            }
+        })
+    }
+
+    fn open_dialog<V: 'static>(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<V>) {
+        self.input.update(cx, |i, cx| {
+            i.set_value(String::new(), window, cx);
+            i.focus(window, cx);
+        });
+        self.dialog = Some(error);
+    }
+
+    pub fn set_bool_with_presence<V: 'static>(
+        get: fn(&mut V) -> &mut PresencePrompt,
+        agent: Arc<dyn AgentApi>,
+        key: String,
+        value: bool,
+        done: PresenceDone<V>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn({
+                    let agent = agent.clone();
+                    let key = key.clone();
+                    async move { agent.set_bool_setting(&key, value) }
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| match res {
+                Ok(_) => done(this, Ok(()), window, cx),
+                Err(e) if AgentErrors::is_presence_required(&e.message) => {
+                    get(this).pending = Some((key, value));
+                    Self::confirm(get, agent, done, this, window, cx);
+                }
+                Err(e) => done(this, Err(e.message), window, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn confirm<V: 'static>(
+        get: fn(&mut V) -> &mut PresencePrompt,
+        agent: Arc<dyn AgentApi>,
+        done: PresenceDone<V>,
+        view: &mut V,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        if decide_presence_start(agent.as_ref()) == PresenceStart::NeedsPassword {
+            get(view).open_dialog(None, window, cx);
+            cx.notify();
+            return;
+        }
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn({
+                    let agent = agent.clone();
+                    async move { agent.confirm_presence(None) }
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match classify_hello_presence(res, agent.password_status().set) {
+                    HelloPresenceOutcome::Confirmed => Self::retry(get, agent, done, window, cx),
+                    HelloPresenceOutcome::FallbackToPassword => {
+                        get(this).open_dialog(None, window, cx);
+                        cx.notify();
+                    }
+                    HelloPresenceOutcome::Cancelled => {
+                        get(this).pending = None;
+                        done(this, Err(tr(PRESENCE_CANCEL_TEXT).to_string()), window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn retry<V: 'static>(
+        get: fn(&mut V) -> &mut PresencePrompt,
+        agent: Arc<dyn AgentApi>,
+        done: PresenceDone<V>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        cx.spawn_in(window, async move |weak, cx| {
+            let pending = weak
+                .update(cx, |this, _| get(this).pending.take())
+                .ok()
+                .flatten();
+            let Some((key, value)) = pending else {
+                return;
+            };
+            let res = cx
+                .background_spawn(async move { agent.set_bool_setting(&key, value) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                done(this, res.map(|_| ()).map_err(|e| e.message), window, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn submit<V: 'static>(
+        get: fn(&mut V) -> &mut PresencePrompt,
+        agent: Arc<dyn AgentApi>,
+        done: PresenceDone<V>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        view: &mut V,
+    ) {
+        let p = get(view);
+        let pass = p.input.read(cx).value().to_string();
+        if pass.is_empty() || p.busy {
+            return;
+        }
+        p.busy = true;
+        p.input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        cx.notify();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn({
+                    let agent = agent.clone();
+                    async move { agent.confirm_presence(Some(&pass)) }
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                let p = get(this);
+                p.busy = false;
+                match res {
+                    Ok(()) => {
+                        p.dialog = None;
+                        Self::retry(get, agent, done, window, cx);
+                    }
+                    Err(e) => p.dialog = Some(Some(friendly_error_text(e.kind, Some(&e.message)))),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn cancel<V: 'static>(
+        get: fn(&mut V) -> &mut PresencePrompt,
+        done: PresenceDone<V>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        view: &mut V,
+    ) {
+        let p = get(view);
+        p.input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        p.dialog = None;
+        p.pending = None;
+        done(view, Err(tr(PRESENCE_CANCEL_TEXT).to_string()), window, cx);
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render<V: 'static>(
+        &self,
+        id: &'static str,
+        input_id: &'static str,
+        get: fn(&mut V) -> &mut PresencePrompt,
+        agent: Arc<dyn AgentApi>,
+        done: PresenceDone<V>,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<V>,
+    ) -> Option<AnyElement> {
+        let error = self.dialog.clone()?;
+        Some(render_presence_password_dialog(
+            id,
+            input_id,
+            &self.input,
+            error,
+            t,
+            cx.listener(move |this, _, window, cx| {
+                Self::submit(get, agent.clone(), done, window, cx, this);
+            }),
+            cx.listener(move |this, _, window, cx| {
+                Self::cancel(get, done, window, cx, this);
+            }),
+            window,
+            cx,
+        ))
+    }
 }
 
 #[cfg(test)]
