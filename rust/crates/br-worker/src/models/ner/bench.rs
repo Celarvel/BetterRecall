@@ -10,9 +10,31 @@ use br_contracts::ner_models::{BENCH_SPANS, BENCH_TEXT, spans_found};
 
 pub const NER_BENCH_RUNS: usize = 3;
 
+pub const NO_CPU_REFERENCE: &str = "no CPU reference to check against";
+pub const REFERENCE_MISMATCH: &str = "CPU reference check failed: entities differ";
+
 pub trait NerBenchTarget {
     fn load(&mut self) -> Result<(), String>;
     fn find(&mut self, text: &str) -> Result<Vec<(i32, i32)>, String>;
+    fn cpu_reference(&self) -> Option<Option<Vec<(i32, i32)>>> {
+        None
+    }
+    fn first_find(&mut self, _spans: &[(i32, i32)]) {}
+}
+
+pub fn spans_match_reference(reference: Option<&[(i32, i32)]>, got: &[(i32, i32)]) -> Result<(), String> {
+    let Some(reference) = reference else {
+        return Err(NO_CPU_REFERENCE.to_string());
+    };
+    let mut a = reference.to_vec();
+    let mut b = got.to_vec();
+    a.sort_unstable();
+    b.sort_unstable();
+    if a == b {
+        Ok(())
+    } else {
+        Err(REFERENCE_MISMATCH.to_string())
+    }
 }
 
 pub struct NerBenchInput<'a> {
@@ -42,7 +64,15 @@ pub fn measure(
         return row;
     }
     match target.find(BENCH_TEXT) {
-        Ok(spans) if spans_found(BENCH_TEXT, &BENCH_SPANS, &spans) => {}
+        Ok(spans) if spans_found(BENCH_TEXT, &BENCH_SPANS, &spans) => {
+            if let Some(reference) = target.cpu_reference()
+                && let Err(e) = spans_match_reference(reference.as_deref(), &spans)
+            {
+                row.error = Some(e);
+                return row;
+            }
+            target.first_find(&spans);
+        }
         Ok(_) => {
             row.error = Some("entity check failed".to_string());
             return row;

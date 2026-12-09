@@ -228,3 +228,20 @@ fn chosen_amd_device_is_reported_with_the_suffix() {
     };
     assert_eq!("GPU", dml.shown_device());
 }
+
+#[test]
+fn amd_checked_names_devices_per_kind_and_model() {
+    use br_worker::inference::amd_checked::AmdChecked;
+    let dir = ScopedDir::new("amd-checked");
+    let path = dir.path().join("cache").join("amd-checked.json");
+    assert!(!AmdChecked::load(&path).passed("ocr", "h1", "AMD:VitisAI:npu:1"));
+    AmdChecked::record(&path, "ocr", "h1", vec!["AMD:VitisAI:npu:1".to_string()]).unwrap();
+    AmdChecked::record(&path, "ner", "h2", Vec::new()).unwrap();
+    let c = AmdChecked::load(&path);
+    assert!(c.passed("ocr", "h1", "AMD:VitisAI:npu:1"));
+    assert!(!c.passed("ocr", "h1", "AMD:AMDGPU:gpu:2"));
+    assert!(!c.passed("ocr", "h-new", "AMD:VitisAI:npu:1"), "a new model needs a new check");
+    assert!(!c.passed("ner", "h2", "AMD:VitisAI:npu:1"));
+    AmdChecked::record(&path, "ocr", "h1", Vec::new()).unwrap();
+    assert!(!AmdChecked::load(&path).passed("ocr", "h1", "AMD:VitisAI:npu:1"), "a failed re-check drops it");
+}

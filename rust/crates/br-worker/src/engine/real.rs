@@ -138,6 +138,7 @@ struct RealState {
     whisper_model: Option<WhisperModel>,
     pending_picks: Vec<(PathBuf, br_contracts::model_pick::ModelPick)>,
     deferred_writes: Option<Vec<Box<dyn FnOnce() + Send>>>,
+    amd_bench_kind: Option<&'static str>,
     whisper_failed: Option<(Instant, String)>,
     ocr: Option<PaddleOcr>,
     win_ocr: Option<WindowsOcr>,
@@ -578,6 +579,7 @@ impl RealState {
             whisper_model: None,
             pending_picks: Vec::new(),
             deferred_writes: None,
+            amd_bench_kind: None,
             whisper_failed: None,
             ocr: None,
             win_ocr: None,
@@ -1336,6 +1338,16 @@ impl RealState {
             Some(list) => list.push(write),
             None => write(),
         }
+    }
+
+    fn record_amd_checked(&mut self, kind: &'static str, model_hash: &str, passed: Vec<String>) {
+        let path = DataPaths::amd_checked(&self.home);
+        let hash = model_hash.to_string();
+        self.write_or_defer(Box::new(move || {
+            if let Err(e) = crate::inference::amd_checked::AmdChecked::record(&path, kind, &hash, passed) {
+                Log::warn(&format!("amd-checked.json write failed: {}", e.kind()));
+            }
+        }));
     }
 
     fn record_used(&mut self, m: &ModelManifest, files: &[&str]) {
@@ -2770,8 +2782,16 @@ impl RealState {
             file: String,
             cache_dir: Option<PathBuf>,
             loaded: Option<PiiNer>,
+            reference: Option<Option<Vec<(i32, i32)>>>,
+            seen: Option<Vec<(i32, i32)>>,
         }
         impl NerBenchTarget for Target<'_> {
+            fn cpu_reference(&self) -> Option<Option<Vec<(i32, i32)>>> {
+                self.reference.clone()
+            }
+            fn first_find(&mut self, spans: &[(i32, i32)]) {
+                self.seen = Some(spans.to_vec());
+            }
             fn load(&mut self) -> Result<(), String> {
                 let n = PiiNer::new_with_file(
                     self.backend.as_ref(),
@@ -2817,14 +2837,14 @@ impl RealState {
         let gpu_adapter = self.s.gpu_adapter.clone();
         let mut seen: HashSet<String> = HashSet::new();
         let mut rows = Vec::new();
+        let mut cpu_reference: Option<Vec<(i32, i32)>> = None;
         for setting in br_contracts::ner_models::NER_BENCH_DEVICES {
             let Ok(cands) = self.candidates(setting, &gpu_adapter, "ner", &m.hash, false, false) else {
                 continue;
             };
-            let Some(c) = cands
-                .into_iter()
-                .find(|c| (c.device.kind == DeviceKind::Cpu) == (setting == "cpu"))
-            else {
+            let Some(c) = cands.into_iter().find(|c| {
+                (c.device.kind == DeviceKind::Cpu) == (setting == "cpu") && !c.device.is_experimental()
+            }) else {
                 continue;
             };
             if !seen.insert(c.device.id.clone()) {
@@ -2842,10 +2862,48 @@ impl RealState {
                     file: file.clone(),
                     cache_dir: c.cache_dir.clone(),
                     loaded: None,
+                    reference: None,
+                    seen: None,
                 };
                 let precision = br_contracts::ner_models::bench_precision(file == spec.cpu_file);
-                rows.push(nb::measure(precision, setting, &mut target, &input));
+                let row = nb::measure(precision, setting, &mut target, &input);
+                if setting == "cpu" && file == spec.file && row.ok {
+                    cpu_reference = target.seen.take();
+                }
+                rows.push(row);
             }
+        }
+        let amd = self.amd_devices();
+        if !amd.is_empty()
+            && m.has_file(&spec.file)
+            && let Some(b) = self.amd_backend()
+        {
+            let mut passed = Vec::new();
+            for d in amd {
+                let setting = if d.kind == DeviceKind::Npu { "npu" } else { "gpu" };
+                let mut target = Target {
+                    backend: Arc::clone(&b),
+                    device: d.clone(),
+                    manifest: &m,
+                    file: spec.file.clone(),
+                    cache_dir: None,
+                    loaded: None,
+                    reference: Some(cpu_reference.clone()),
+                    seen: None,
+                };
+                let row = nb::measure(
+                    br_contracts::ner_models::bench_precision(false),
+                    setting,
+                    &mut target,
+                    &input,
+                );
+                drop(target);
+                if row.ok {
+                    passed.push(d.id.clone());
+                }
+                rows.push(row);
+            }
+            self.record_amd_checked("ner", &m.hash, passed);
         }
         let picked = br_contracts::ner_models::mark_pick_in(
             &mut rows,
@@ -2995,8 +3053,23 @@ impl RealState {
             st: &'a mut RealState,
             cand: OcrCandidate,
             seen: &'a mut HashSet<(String, String, String)>,
+            refs: &'a mut HashMap<&'static str, String>,
+            amd_passed: &'a mut Vec<String>,
+            amd_device: Option<String>,
+            check: Option<Option<String>>,
         }
         impl OcrBenchTarget for BrOcr<'_> {
+            fn cpu_reference(&self) -> Option<Option<String>> {
+                self.check.clone()
+            }
+            fn first_read(&mut self, text: &str) {
+                if self.cand.device == "cpu" && self.cand.precision == OcrPrecision::Fp32 {
+                    self.refs.insert(self.cand.model.as_str(), text.to_string());
+                }
+                if let Some(id) = self.amd_device.take() {
+                    self.amd_passed.push(id);
+                }
+            }
             fn load(&mut self) -> Result<OcrBenchId, OcrBenchLoad> {
                 if self.st.ocr.is_some() {
                     self.st.unload(Slot::Ocr);
@@ -3024,6 +3097,16 @@ impl RealState {
                     self.st.unload(Slot::Ocr);
                     return Err(OcrBenchLoad::Absent);
                 }
+                self.amd_device = self
+                    .st
+                    .ocr
+                    .as_ref()
+                    .filter(|o| o.device.is_experimental())
+                    .map(|o| o.device.id.clone());
+                self.check = self
+                    .amd_device
+                    .as_ref()
+                    .map(|_| self.refs.get(self.cand.model.as_str()).cloned());
                 Ok(OcrBenchId {
                     model: Some(self.cand.model.as_str().to_string()),
                     precision: Some(self.cand.precision.as_str().to_string()),
@@ -3091,13 +3174,25 @@ impl RealState {
         self.s.ocr_precision_best = false;
         let mut seen = HashSet::new();
         let mut rows = Vec::new();
+        let mut refs: HashMap<&'static str, String> = HashMap::new();
+        let mut amd_passed: Vec<String> = Vec::new();
+        let any_amd = !self.amd_devices().is_empty();
+        self.amd_bench_kind = Some("ocr");
         for cand in cands {
             let mut target = BrOcr {
                 st: self,
                 cand,
                 seen: &mut seen,
+                refs: &mut refs,
+                amd_passed: &mut amd_passed,
+                amd_device: None,
+                check: None,
             };
             rows.extend(ob::measure(br_contracts::OCR_BENCH_BR, true, &mut target, &input));
+        }
+        self.amd_bench_kind = None;
+        if any_amd && let Some(m) = manifest.as_ref() {
+            self.record_amd_checked("ocr", &m.hash, amd_passed);
         }
         (
             self.s.ocr_device,
@@ -3245,6 +3340,22 @@ impl RealState {
                 for d in amd {
                     backend_map.insert(d.id.clone(), Arc::clone(&b));
                     available.push(d);
+                }
+            }
+        }
+        if matches!(tag, "ocr" | "ner") && setting != "cpu" {
+            let amd = self.amd_devices();
+            if !amd.is_empty()
+                && let Some(b) = self.amd_backend()
+            {
+                let checked = (self.amd_bench_kind != Some(tag)).then(|| {
+                    crate::inference::amd_checked::AmdChecked::load(&DataPaths::amd_checked(&self.home))
+                });
+                for d in amd {
+                    if checked.as_ref().is_none_or(|c| c.passed(tag, model_hash, &d.id)) {
+                        backend_map.insert(d.id.clone(), Arc::clone(&b));
+                        available.push(d);
+                    }
                 }
             }
         }

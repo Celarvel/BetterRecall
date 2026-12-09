@@ -20,6 +20,8 @@ pub const OCR_BENCH_FONT_PX: i32 = 18;
 pub const OCR_SMALL_FONT_PX: i32 = 12;
 pub const OCR_JPEG_QUALITY: u8 = 60;
 pub const OCR_BENCH_DEVICES: [&str; 4] = ["cpu", "igpu", "gpu", "npu"];
+pub const AMD_REFERENCE_MAX_CHAR_ERROR: f64 = 0.02;
+pub const NO_CPU_REFERENCE: &str = "no CPU reference to check against";
 
 pub enum OcrBenchLoad {
     Absent,
@@ -36,6 +38,21 @@ pub struct OcrBenchId {
 pub trait OcrBenchTarget {
     fn load(&mut self) -> Result<OcrBenchId, OcrBenchLoad>;
     fn read(&mut self, img: &RgbImage) -> Result<String, String>;
+    fn cpu_reference(&self) -> Option<Option<String>> {
+        None
+    }
+    fn first_read(&mut self, _text: &str) {}
+}
+
+pub fn reference_check(reference: Option<&str>, got: &str) -> Result<(), String> {
+    let Some(reference) = reference else {
+        return Err(NO_CPU_REFERENCE.to_string());
+    };
+    let cer = char_error_rate(reference, got);
+    if cer > AMD_REFERENCE_MAX_CHAR_ERROR {
+        return Err(format!("CPU reference check failed: {:.0} % character error", cer * 100.0));
+    }
+    Ok(())
 }
 
 pub struct OcrBenchInput<'a> {
@@ -104,6 +121,12 @@ pub fn measure(
             return Some(failed(id, format!("text check failed: {:.0} % character error", cer * 100.0)));
         }
     }
+    if let Some(reference) = target.cpu_reference()
+        && let Err(e) = reference_check(reference.as_deref(), &text)
+    {
+        return Some(failed(id, e));
+    }
+    target.first_read(&text);
     let rest_start = Instant::now();
     for img in rest {
         if let Err(e) = target.read(img) {

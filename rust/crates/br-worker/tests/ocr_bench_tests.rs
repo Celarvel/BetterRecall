@@ -201,3 +201,68 @@ fn bench_text_image_is_screen_sized() {
     assert!(dark > 1_000 && dark < 200_000, "{dark}");
     assert!(expected_text().contains("Quarterly report"));
 }
+
+struct AmdFake {
+    text: String,
+    reference: Option<Option<String>>,
+    first: Option<String>,
+}
+
+impl OcrBenchTarget for AmdFake {
+    fn load(&mut self) -> Result<OcrBenchId, OcrBenchLoad> {
+        Ok(OcrBenchId {
+            model: Some("medium".to_string()),
+            precision: Some("fp16".to_string()),
+            device: "npu".to_string(),
+        })
+    }
+
+    fn read(&mut self, _img: &RgbImage) -> Result<String, String> {
+        Ok(self.text.clone())
+    }
+
+    fn cpu_reference(&self) -> Option<Option<String>> {
+        self.reference.clone()
+    }
+
+    fn first_read(&mut self, text: &str) {
+        self.first = Some(text.to_string());
+    }
+}
+
+#[test]
+fn amd_rows_must_match_the_cpu_reference_text() {
+    use br_worker::models::ocr::bench::NO_CPU_REFERENCE;
+    let private = || 0i64;
+    let yes = || true;
+    let image = img();
+    let inp = OcrBenchInput {
+        expected: None,
+        ..input(&image, &private, &yes)
+    };
+    let amd = |text: &str, reference: Option<&str>| AmdFake {
+        text: text.to_string(),
+        reference: Some(reference.map(str::to_string)),
+        first: None,
+    };
+
+    let mut same = amd("Quarterly report 2026", Some("Quarterly report 2026"));
+    let r = measure("br", true, &mut same, &inp).unwrap();
+    assert!(r.ok && r.error.is_none(), "{r:?}");
+    assert_eq!(Some("Quarterly report 2026"), same.first.as_deref());
+
+    let mut wrong = amd("Qxxxxxxxx rxxxxx 2026", Some("Quarterly report 2026"));
+    let r = measure("br", true, &mut wrong, &inp).unwrap();
+    assert!(!r.ok);
+    assert!(r.error.as_deref().unwrap().starts_with("CPU reference check failed"), "{r:?}");
+    assert!(wrong.first.is_none());
+
+    let mut alone = amd("Quarterly report 2026", None);
+    let r = measure("br", true, &mut alone, &inp).unwrap();
+    assert!(!r.ok);
+    assert_eq!(Some(NO_CPU_REFERENCE), r.error.as_deref());
+
+    let mut cpu = Fake::new("cpu");
+    let r = measure("br", true, &mut cpu, &inp).unwrap();
+    assert!(r.ok, "rows that are not AMD need no reference: {r:?}");
+}
