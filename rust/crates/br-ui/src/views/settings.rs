@@ -31,10 +31,12 @@ use crate::fluent::controls::{
     InfoBarSeverity, MenuFlyoutEntry, fluent_card, render_content_dialog, render_content_dialog_async, render_dropdown_popup,
     render_fluent_number_box, render_fluent_text_box, render_menu_flyout,
 };
-use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, MORE, glyph_icon};
-use crate::fluent::page::{page_column, row_width};
-use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::fluent::breadcrumb::FluentBreadcrumb;
+use crate::fluent::controls::FluentSettingsCard;
+use crate::fluent::icons::{BACK, MORE, OPEN_IN_NEW, SEARCH, glyph_icon};
+use crate::fluent::page::{PAGE_PAD_BOTTOM, PAGE_PAD_TOP, PAGE_PAD_X, row_width};
+use crate::fluent::tokens::{FluentTheme, ThemeVariant};
+use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
     AgentApi, AgentErrors, AiStatus, BenchResult, PasswordStatus, RecoveryStatus,
@@ -47,10 +49,11 @@ use crate::views::presence::{
     decide_presence_start, render_presence_password_dialog,
 };
 use crate::views::settings_schema::{
-    SETTINGS_NAV_GROUPS, SETTINGS_NAV_SECTIONS, SettingDescriptor, SettingKind, SettingsEditor,
-    adapter_choices, descriptors_in_group, find_descriptor, format_collapsed, format_num,
-    format_setting_for_input, get_bool, get_double, get_int, get_string, get_string_list,
-    group_label, parse_collapsed, renamed_group, section_of_group,
+    SEARCH_MAX, SETTINGS_CATEGORIES, SETTINGS_NAV_GROUPS, SearchHit, SettingDescriptor, SettingKind,
+    SettingsEditor, SettingsRoute, SubTarget, adapter_choices, category_label, descriptors_in_group,
+    find_descriptor, format_num, format_setting_for_input, get_bool, get_double, get_int,
+    get_string, get_string_list, group_label, resolve_route, search_settings, sub_category,
+    subs_for,
 };
 use crate::views::os_integrity_page::OsIntegrityView;
 use crate::views::update_page::SettingsChangedCallback;
@@ -66,6 +69,9 @@ const COMBO_POPUP_GAP: f32 = 4.0;
 /// appears, to keep the end in view (the footer is about 49 px tall).
 const FOOTER_PIN_SLACK: f32 = 64.0;
 
+/// Y1.6: how long a search hit's row stays outlined.
+const HIGHLIGHT_FOR: std::time::Duration = std::time::Duration::from_millis(1200);
+
 /// Main nav folded to the compact rail (48 px) plus the content border, while Settings is open.
 const SETTINGS_RAIL_W: f32 = 49.0;
 /// Settings sub-nav (240 px) plus the page border in the wide layout.
@@ -79,6 +85,127 @@ pub fn settings_page_width(viewport_w: f32) -> f32 {
         shell_w
     } else {
         shell_w - SETTINGS_SUBNAV_W
+    }
+}
+
+/// 0.4.6 Y1.2: where Back goes in Settings. Moving within Settings pushes; Back pops; a deep
+/// link from outside seeds the stack with the link's category, as Windows Settings does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackStack {
+    items: Vec<SettingsRoute>,
+}
+
+impl BackStack {
+    pub const CAP: usize = 32;
+
+    /// A stack for arriving at `to` from outside Settings: empty on a category page, else the
+    /// category, so Back goes up to it.
+    pub fn seeded(to: SettingsRoute) -> Self {
+        let mut s = Self::default();
+        if to.sub().is_some() {
+            s.items.push(SettingsRoute::Category(to.category().id));
+        }
+        s
+    }
+
+    /// Moving from `from` to `to`: remember `from` unless both show the same page.
+    pub fn push(&mut self, from: SettingsRoute, to: SettingsRoute) {
+        if from.page() == to.page() {
+            return;
+        }
+        self.items.push(from.page());
+        if self.items.len() > Self::CAP {
+            self.items.remove(0);
+        }
+    }
+
+    pub fn pop(&mut self) -> Option<SettingsRoute> {
+        self.items.pop()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+}
+
+/// The `Page::Settings` param that opens `route` (`resolve_route` maps it back).
+pub fn route_param(route: SettingsRoute) -> String {
+    match route {
+        SettingsRoute::Category(c) => c.to_string(),
+        SettingsRoute::Sub(s) => s.to_string(),
+        SettingsRoute::Setting { key, .. } => key.to_string(),
+    }
+}
+
+/// What a key press in Settings does, decided before any control sees it (Y1.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsKey {
+    Save,
+    CloseDialog,
+    CloseDropdown,
+    CloseOverflow,
+    CloseSearchList,
+    ClearSearch,
+    Back,
+    FocusSearch,
+    SearchDown,
+    SearchUp,
+    None,
+}
+
+/// State the key handling depends on.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SettingsKeyState {
+    pub dialog: bool,
+    pub dropdown: bool,
+    pub overflow: bool,
+    pub search_list: bool,
+    pub search_text: bool,
+    pub search_focused: bool,
+    pub can_go_back: bool,
+}
+
+/// Y1.7: Escape closes the innermost thing first (dialog, dropdown, overflow menu, the search
+/// list, then the search text); Alt+Left goes back unless a dialog or dropdown is open.
+pub fn settings_key_action(key: &str, ctrl: bool, alt: bool, shift: bool, st: SettingsKeyState) -> SettingsKey {
+    match key {
+        "s" if ctrl && !alt && !shift => {
+            if st.dialog || st.dropdown {
+                SettingsKey::None
+            } else {
+                SettingsKey::Save
+            }
+        }
+        "f" | "e" if ctrl && !alt && !shift => SettingsKey::FocusSearch,
+        "left" if alt && !ctrl && !shift => {
+            if st.dialog || st.dropdown || !st.can_go_back {
+                SettingsKey::None
+            } else {
+                SettingsKey::Back
+            }
+        }
+        "escape" => {
+            if st.dialog {
+                SettingsKey::CloseDialog
+            } else if st.dropdown {
+                SettingsKey::CloseDropdown
+            } else if st.overflow {
+                SettingsKey::CloseOverflow
+            } else if st.search_list {
+                SettingsKey::CloseSearchList
+            } else if st.search_text && st.search_focused {
+                SettingsKey::ClearSearch
+            } else {
+                SettingsKey::None
+            }
+        }
+        "down" if st.search_list && st.search_focused => SettingsKey::SearchDown,
+        "up" if st.search_list && st.search_focused => SettingsKey::SearchUp,
+        _ => SettingsKey::None,
     }
 }
 
@@ -107,8 +234,30 @@ pub struct SettingsShellView {
     agent: Arc<dyn AgentApi>,
     /// B5: a Save / passphrase / key / password call is running off the GPUI thread.
     agent_busy: bool,
+    /// The open sub-category id (`route.sub()`), "" on a category page.
     active_group: String,
-    /// Recheck W6: the group list scrolls the open group into view when it changes.
+    /// 0.4.6 Y1.2: where Settings is, and where Back goes.
+    route: SettingsRoute,
+    back: BackStack,
+    /// Y1.6: "Find a setting" box, its results, whether the list shows, the selected row.
+    search_input: Entity<InputState>,
+    search_hits: Vec<SearchHit>,
+    search_open: bool,
+    search_sel: usize,
+    /// Narrow layout: the search box replaces the category strip while open.
+    search_narrow_open: bool,
+    /// Where the search box was painted, so its result list opens under it.
+    search_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Y1.7: the category list is one tab stop; Up/Down/Home/End move through it.
+    nav_focus: FocusHandle,
+    /// Y1.6: a search hit or a deep link with a key scrolls that row into view at the next paint,
+    /// then outlines it for a moment.
+    pending_scroll_key: std::cell::Cell<Option<&'static str>>,
+    highlight: std::cell::Cell<Option<(&'static str, std::time::Instant)>>,
+    /// Y1.7: the breadcrumb heading, focused after a route change so a screen reader reads it.
+    header_focus: FocusHandle,
+    protections_open: bool,
+    /// Recheck W6: the category list scrolls the open category into view when it changes.
     nav_scroll: gpui::ScrollHandle,
     nav_scrolled_to: String,
     nav_scrolled_h: f32,
@@ -126,8 +275,6 @@ pub struct SettingsShellView {
     page_views: Vec<(&'static str, AnyView)>,
     /// Extra views rendered under a schema group (e.g. Diagnostics under Logs).
     group_extras: Vec<(&'static str, AnyView)>,
-    /// Collapsed section ids in the wide group list (`ui.settingsCollapsed`).
-    collapsed: Vec<&'static str>,
 
     /// Text/Number/Path/IntList input states keyed by setting key.
     inputs: HashMap<&'static str, Entity<InputState>>,
@@ -153,7 +300,7 @@ pub struct SettingsShellView {
     gpu_adapters: Vec<String>,
     /// Inline inference bench result (`BenchCard`).
     bench_result: Option<Result<BenchResult, String>>,
-    /// A3: reindex start/stop request state in Settings > Search and index.
+    /// A3: reindex start/stop request state in Settings > Capture & Search > Search and index.
     reindex_busy: bool,
     reindex_error: Option<String>,
 
@@ -191,11 +338,11 @@ impl SettingsShellView {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = agent.settings();
-        let active_group = resolve_group(initial_group.as_deref(), "appearance");
-        let mut collapsed = parse_collapsed(&settings.ui.settings_collapsed);
-        if let Some(sec) = section_of_group(&active_group) {
-            collapsed.retain(|&id| id != sec.id);
-        }
+        // 0.4.6 Y1.2: `settings:<category|sub|key>`; the first time, the first category page.
+        let route = resolve_route(initial_group.as_deref());
+        let active_group = route.sub().unwrap_or("").to_string();
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find a setting")));
         let models_view = cx.new(|cx| ModelsView::new(agent.clone(), cx));
         let os_integrity_view =
             cx.new(|cx| OsIntegrityView::new(agent.clone(), on_settings_changed.clone(), cx));
@@ -230,6 +377,22 @@ impl SettingsShellView {
         let mut view = Self {
             agent,
             active_group,
+            route,
+            back: BackStack::seeded(route),
+            search_input,
+            search_hits: Vec::new(),
+            search_open: false,
+            search_sel: 0,
+            search_narrow_open: false,
+            search_bounds: Rc::new(std::cell::Cell::new(None)),
+            nav_focus: cx.focus_handle().tab_stop(true),
+            pending_scroll_key: std::cell::Cell::new(match route {
+                SettingsRoute::Setting { key, .. } => Some(key),
+                _ => None,
+            }),
+            highlight: std::cell::Cell::new(None),
+            header_focus: cx.focus_handle(),
+            protections_open: false,
             nav_scroll: gpui::ScrollHandle::new(),
             nav_scrolled_to: String::new(),
             nav_scrolled_h: 0.0,
@@ -242,7 +405,6 @@ impl SettingsShellView {
             os_integrity_view,
             page_views: Vec::new(),
             group_extras: Vec::new(),
-            collapsed,
             inputs: HashMap::new(),
             list_add_inputs: HashMap::new(),
             list_selected: HashMap::new(),
@@ -284,7 +446,125 @@ impl SettingsShellView {
             },
         );
         view._subscriptions.push(enter);
+        // Y1.6: results follow the text; Enter opens the selected (or first) result.
+        let search = cx.subscribe_in(
+            &view.search_input,
+            window,
+            |this, state, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    let q = state.read(cx).value().to_string();
+                    this.search_hits = search_settings(&q, SEARCH_MAX);
+                    this.search_open = !q.trim().is_empty();
+                    this.search_sel = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.open_search_hit(None, window, cx),
+                _ => {}
+            },
+        );
+        view._subscriptions.push(search);
         view
+    }
+
+    /// Where Settings is now.
+    pub fn route(&self) -> SettingsRoute {
+        self.route
+    }
+
+    /// Y1.6: opens result `idx` (or the selected one) and closes the list.
+    fn open_search_hit(&mut self, idx: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hit) = self
+            .search_hits
+            .get(idx.unwrap_or(self.search_sel))
+            .or_else(|| self.search_hits.first())
+            .cloned()
+        else {
+            return;
+        };
+        self.search_open = false;
+        self.search_narrow_open = false;
+        self.search_input
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.search_hits.clear();
+        self.go(hit.route, true, window, cx);
+        window.focus(&self.header_focus, cx);
+    }
+
+    /// Y1.7: Ctrl+F / Ctrl+E.
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_narrow_open = true;
+        self.search_input.update(cx, |i, cx| i.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Y1.7: Back button, Alt+Left, mouse back.
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prev) = self.back.pop() {
+            self.go(prev, false, window, cx);
+            window.focus(&self.header_focus, cx);
+        }
+    }
+
+    /// 0.4.6 Y1.2: every move inside Settings (left nav, cards, breadcrumb, search, Back).
+    /// Pages owned by the shell (and leaving one) go through navigation so the page's enter and
+    /// leave steps run; deferred, as the shell updates this view while navigating. A main-nav
+    /// page (MCP tools) leaves Settings and is not pushed.
+    fn go(&mut self, to: SettingsRoute, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let target = to.sub().and_then(sub_category).map(|s| s.target);
+        self.overflow_open = false;
+        self.open_dropdown = None;
+        if let Some(SubTarget::MainPage(page)) = target {
+            let nav = self.on_navigate.clone();
+            window.defer(cx, move |window, cx| nav(page, None, window, cx));
+            return;
+        }
+        if push {
+            self.back.push(self.route, to);
+        }
+        let on_shell_page = self
+            .route
+            .sub()
+            .and_then(crate::views::settings_schema::page_of_group)
+            .is_some();
+        let nav_to = match target {
+            Some(SubTarget::ShellPage(page)) => Some((page, None)),
+            _ if on_shell_page => Some((Page::Settings, Some(route_param(to)))),
+            _ => None,
+        };
+        match nav_to {
+            Some((page, param)) => {
+                self.set_route(to);
+                let nav = self.on_navigate.clone();
+                window.defer(cx, move |window, cx| nav(page, param, window, cx));
+            }
+            None => self.show_route(to, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn set_route(&mut self, to: SettingsRoute) {
+        self.route = to;
+        self.active_group = to.sub().unwrap_or("").to_string();
+        self.pending_scroll_key.set(match to {
+            SettingsRoute::Setting { key, .. } => Some(key),
+            _ => None,
+        });
+    }
+
+    /// The shell opened Settings at `route`. From outside Settings, Back starts over (seeded with
+    /// the route's category); from a page inside Settings the stack is kept.
+    pub fn arrive(
+        &mut self,
+        route: SettingsRoute,
+        from_outside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from_outside {
+            self.back = BackStack::seeded(route);
+            self.search_open = false;
+        }
+        self.show_route(route, window, cx);
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -303,68 +583,32 @@ impl SettingsShellView {
         self.group_extras.push((group, view));
     }
 
-    fn uncollapse_section_of(&mut self, group: &str) {
-        if let Some(sec) = section_of_group(group) {
-            self.collapsed.retain(|&id| id != sec.id);
+    /// The shell shows a `PAGE_GROUPS` page inside Settings (`from_outside`: entered from a page
+    /// outside Settings, so Back starts over).
+    pub fn show_page_group(&mut self, group: &'static str, from_outside: bool, cx: &mut Context<Self>) {
+        let route = SettingsRoute::Sub(group);
+        if from_outside {
+            self.back = BackStack::seeded(route);
         }
-    }
-
-    fn toggle_section(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        if let Some(pos) = self.collapsed.iter().position(|&s| s == id) {
-            self.collapsed.remove(pos);
-        } else {
-            self.collapsed.push(id);
+        // A key route on a page (Shortcuts > Panic) keeps its key.
+        if self.route.sub() != Some(group) {
+            self.set_route(route);
         }
-        cx.notify();
-        let value = format_collapsed(&self.collapsed);
-        let agent = self.agent.clone();
-        cx.background_spawn(async move {
-            let _ = agent.set_string_setting("ui.settingsCollapsed", value);
-        })
-        .detach();
-    }
-
-    /// The shell shows a `PAGE_GROUPS` page inside Settings.
-    pub fn show_page_group(&mut self, group: &'static str, cx: &mut Context<Self>) {
-        self.active_group = group.to_string();
-        self.uncollapse_section_of(group);
         self.open_dropdown = None;
         self.overflow_open = false;
+        self.search_open = false;
         cx.notify();
     }
 
-    /// A click in the group list. Pages owned by the shell (and leaving one) go through
-    /// navigation so the page's enter and leave steps run; deferred, as the shell updates this
-    /// view while navigating.
-    fn pick_group(&mut self, gid: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let route = match crate::views::settings_schema::page_of_group(gid) {
-            Some(page) => Some((page, None)),
-            None if crate::views::settings_schema::page_of_group(&self.active_group).is_some() => {
-                Some((Page::Settings, Some(gid.to_string())))
-            }
-            None => None,
-        };
-        match route {
-            Some((page, param)) => {
-                self.overflow_open = false;
-                let nav = self.on_navigate.clone();
-                window.defer(cx, move |window, cx| nav(page, param, window, cx));
-            }
-            None => self.show_group(Some(gid), window, cx),
-        }
-    }
-
-    pub fn show_group(
-        &mut self,
-        group: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let next = resolve_group(group, &self.active_group);
-        self.uncollapse_section_of(&next);
-        self.active_group = next;
+    /// Shows `to` in this view (no navigation, no Back push).
+    pub fn show_route(&mut self, to: SettingsRoute, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_route(to);
         self.open_dropdown = None;
         self.overflow_open = false;
+        if to.sub().is_none() {
+            cx.notify();
+            return;
+        }
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
         if self.agent.is_live() {
@@ -399,13 +643,19 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    /// Opens sub-category `group` (any case, old ids too), or reopens the current route.
+    pub fn show_group(&mut self, group: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let to = match group {
+            Some(g) => resolve_route(Some(g)),
+            None => self.route,
+        };
+        self.show_route(to, window, cx);
+    }
+
     /// B1: the agent pushed new settings (`SettingsLoaded`). Rebase from the cache only;
     /// fetching again here would emit another `SettingsLoaded` and loop forever.
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fresh = self.agent.settings();
-        // A section the user collapses may hold the open group: the header then shows the
-        // selection bar, so a settings push never reopens it.
-        self.collapsed = parse_collapsed(&fresh.ui.settings_collapsed);
         self.rebase_on(fresh, window, cx);
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
@@ -480,6 +730,7 @@ impl SettingsShellView {
             (&self.passphrase_input, "Passphrase"),
             (&self.pw_again_input, "New password again"),
             (&self.ai_key_input, "Paste the API key"),
+            (&self.search_input, "Find a setting"),
         ] {
             inp.update(cx, |inp, cx| inp.set_placeholder(tr(text), window, cx));
         }
@@ -677,7 +928,7 @@ impl SettingsShellView {
 
     /// B5: run a blocking agent call on a background thread; `done` runs on the GPUI thread in a
     /// fresh update after `agent_busy` is cleared. A second call while one runs is ignored.
-    /// TPM key at risk banner: Settings > Security with the passphrase dialog open.
+    /// TPM key at risk banner: Settings > Privacy & Security > Security with the passphrase dialog open.
     pub fn open_passphrase_rescue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_group(Some("security"), window, cx);
         self.pw_new_input
@@ -1018,6 +1269,14 @@ impl SettingsShellView {
         let mut card = fluent_card(t);
         if d.key == crate::views::bypass::AI_KEY && get_bool(&self.editor.working, d.key) {
             card = card.border_color(t.system_critical);
+        }
+        // Y1.6: the row a search hit opened is outlined for a moment.
+        if self
+            .highlight
+            .get()
+            .is_some_and(|(k, at)| k == d.key && at.elapsed() < HIGHLIGHT_FOR)
+        {
+            card = card.border_2().border_color(t.accent_fill_default);
         }
         if !has_desc && !wide {
             card = card.px(px(16.0)).py(px(6.0));
@@ -1579,6 +1838,72 @@ impl SettingsShellView {
                         }
                         Err(err) => col.child(body(err.clone()).text_color(t.system_critical)),
                     }),
+            )
+            .into_any_element()
+    }
+
+    fn render_protections_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, SHIELD};
+        use crate::views::protections::{ProtectionContext, ocr_ready, protection_lines};
+        let open = self.protections_open;
+        let weak = cx.entity().downgrade();
+        let card = FluentSettingsCard::new(
+            "settings-sec-protections",
+            SHIELD,
+            tr("What protects your moments"),
+        )
+        .description(tr("What keeps your history private with the settings as they are saved."))
+        .action_glyph(if open { CHEVRON_UP } else { CHEVRON_DOWN })
+        .on_click(move |_, _window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.protections_open = !this.protections_open;
+                cx.notify();
+            });
+        });
+        if !open {
+            return card.into_any_element();
+        }
+        let s = self.agent.settings();
+        let ctx = ProtectionContext {
+            dev_active: br_contracts::developer::active_with(
+                s.developer.mode,
+                br_contracts::developer::machine_flag_present(),
+            ),
+            ocr_ready: ocr_ready(&s, &self.agent.models_list()),
+            hello_available: self.pw_status.hello_available,
+        };
+        let rows: Vec<AnyElement> = protection_lines(&s, ctx)
+            .into_iter()
+            .enumerate()
+            .map(|(i, line)| {
+                let to = resolve_route(Some(line.settings_key));
+                let weak = cx.entity().downgrade();
+                h_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(body(line.text).text_color(t.text_primary).flex_1().min_w_0())
+                    .child(
+                        FluentHyperlinkButton::new(("settings-sec-protection-open", i), tr("Open"))
+                            .on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.go(to, true, window, cx);
+                                    window.focus(&this.header_focus, cx);
+                                });
+                            }),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .w_full()
+            .gap(px(2.0))
+            .child(card)
+            .child(
+                fluent_card(t)
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .child(v_flex().w_full().gap(px(8.0)).children(rows)),
             )
             .into_any_element()
     }
@@ -2501,14 +2826,9 @@ impl SettingsShellView {
     ) -> AnyElement {
         let group = self.active_group.as_str();
         let mut cards: Vec<AnyElement> = Vec::new();
-
-        cards.push(
-            title(group_label(group))
-                .text_color(t.text_primary)
-                .min_h(px(38.0))
-                .mb(px(12.0))
-                .into_any_element(),
-        );
+        // Y1.6: index of the row a search hit or deep link asked for.
+        let scroll_key = self.pending_scroll_key.get();
+        let mut scroll_index: Option<usize> = None;
 
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let settings_bar_w = row_width(settings_page_width(viewport_w));
@@ -2543,7 +2863,7 @@ impl SettingsShellView {
                         "settings-audio-dropping",
                         InfoBarSeverity::Warning,
                         tr("Most of your audio is being dropped: this PC transcribes too slowly"),
-                        tr("Use the smaller speech model in Settings > Models, or turn audio transcription off."),
+                        tr("Use the smaller speech model in Settings > Inference & Performance > Models, or turn audio transcription off."),
                     )
                     .closable(false)
                     .available_width(settings_bar_w)
@@ -2556,7 +2876,7 @@ impl SettingsShellView {
                         "settings-audio-models-missing",
                         InfoBarSeverity::Informational,
                         tr("Audio transcription needs the speech models"),
-                        tr("Download Whisper and speech detection in Settings > Models, then turn audio on."),
+                        tr("Download Whisper and speech detection in Settings > Inference & Performance > Models, then turn audio on."),
                     )
                     .closable(false)
                     .available_width(settings_bar_w)
@@ -2665,6 +2985,9 @@ impl SettingsShellView {
                         .into_any_element(),
                 );
             }
+            if scroll_key == Some(d.key) {
+                scroll_index = Some(cards.len());
+            }
             cards.push(self.render_setting_card(d, t, window, cx));
         }
 
@@ -2677,6 +3000,7 @@ impl SettingsShellView {
         if group == "security" {
             cards.push(self.render_password_card(t, cx));
             cards.push(self.render_recovery_card(t, cx));
+            cards.push(self.render_protections_card(t, cx));
         }
         if group == "ai" {
             cards.push(self.render_api_key_card(t, window, cx));
@@ -2685,6 +3009,46 @@ impl SettingsShellView {
             cards.push(view.clone().into_any_element());
         }
 
+        // Y1.8: "Related settings" links under the rows, as Windows Settings shows them.
+        if let Some(sc) = sub_category(group).filter(|s| !s.related.is_empty()) {
+            cards.push(
+                body_strong(tr("Related settings"))
+                    .text_color(t.text_primary)
+                    .mt(px(20.0))
+                    .mb(px(4.0))
+                    .into_any_element(),
+            );
+            for (i, &(param, label)) in sc.related.iter().enumerate() {
+                cards.push(self.render_route_card(("settings-related", i), resolve_route(Some(param)), Some(label), cx));
+            }
+        }
+
+        // Y1.6: scroll a search hit's row into view once, then outline it for 1.2 s.
+        if let Some(i) = scroll_index {
+            self.group_scroll.scroll_to_item(i);
+            self.pending_scroll_key.set(None);
+            self.highlight.set(scroll_key.map(|k| (k, std::time::Instant::now())));
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(HIGHLIGHT_FOR).await;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        } else if scroll_key.is_some() {
+            // The key is not a row on this page (shown by a card or hidden here): nothing to do.
+            self.pending_scroll_key.set(None);
+        }
+
+        self.render_page_scroll(cards, t, cx)
+    }
+
+    /// Y1.2: the page area of a category or sub-category page: the rows scroll, the save footer
+    /// stays at the bottom while there are unsaved changes (on category pages too).
+    fn render_page_scroll(
+        &self,
+        cards: Vec<AnyElement>,
+        t: &FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let changed = self.editor.changed_keys();
         let pending_count = changed.len();
         // U19: "Settings saved." gives way to the count once a new change is pending.
@@ -2720,13 +3084,19 @@ impl SettingsShellView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .min_w_0()
                     .track_scroll(&self.group_scroll)
                     .overflow_y_scroll()
-                    .child(
-                        page_column()
-                            .gap(px(4.0))
-                            .children(cards),
-                    ),
+                    // The rows are the scroll's own children, so a search hit can scroll to one.
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .pt(px(PAGE_PAD_TOP))
+                    .px(px(PAGE_PAD_X))
+                    .pb(px(PAGE_PAD_BOTTOM))
+                    .children(cards.into_iter().map(|c| {
+                        div().w_full().min_w_0().flex_shrink_0().child(c)
+                    })),
             )
             .when(show_footer, |col| {
                 col.child(
@@ -2833,19 +3203,349 @@ fn is_passphrase_needed(message: &str) -> bool {
         || message == crate::mock::friendly_server_error(Some(AgentErrors::PASSPHRASE_NEEDED))
 }
 
-fn resolve_group(candidate: Option<&str>, fallback: &str) -> String {
-    // U23: `--page settings:osIntegrity` arrives lower-cased; group ids match in any case.
-    let candidate = candidate.map(|g| renamed_group(g).unwrap_or(g));
-    if let Some(item) = candidate
-        .and_then(|g| SETTINGS_NAV_GROUPS.iter().find(|item| item.id.eq_ignore_ascii_case(g)))
+impl SettingsShellView {
+    /// Y1.4 / Y1.8: a card that opens a route (a sub-category card, a "Related settings" link).
+    fn render_route_card(
+        &self,
+        id: impl Into<ElementId>,
+        to: SettingsRoute,
+        label: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let sub = to.sub().and_then(sub_category);
+        let group = to.sub().and_then(|s| SETTINGS_NAV_GROUPS.iter().find(|g| g.id == s));
+        let header = match (label, group) {
+            (Some(l), _) => tr(l),
+            (None, Some(g)) => tr(g.label),
+            (None, None) => category_label(to.category().id),
+        };
+        let glyph = group.map(|g| g.glyph).unwrap_or(to.category().glyph);
+        // A sub that Lite (or this Windows) turns off stays clickable and says why.
+        let note = to
+            .sub()
+            .and_then(|s| crate::views::edition::group_banner(s, &self.editor.working))
+            .map(|(_, head, _)| SharedString::from(head));
+        let weak = cx.entity().downgrade();
+        let mut card = FluentSettingsCard::new(id, glyph, header)
+            .disabled_note(note)
+            .on_click(move |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.go(to, true, window, cx);
+                    window.focus(&this.header_focus, cx);
+                });
+            });
+        if let Some(s) = sub {
+            if label.is_none() {
+                card = card.description(tr(s.description));
+            }
+            if matches!(s.target, SubTarget::MainPage(_)) {
+                card = card.action_glyph(OPEN_IN_NEW);
+            }
+        }
+        card.into_any_element()
+    }
+
+    /// Y1.4: a category page lists its sub-categories as cards, in table order.
+    fn render_category_page(&self, cat: &'static str, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let cards: Vec<AnyElement> = subs_for(cat)
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| self.render_route_card(("settings-sub-card", i), SettingsRoute::Sub(s.id), None, cx))
+            .collect();
+        self.render_page_scroll(cards, t, cx)
+    }
+
+    /// Y1.3: "Category > Sub" above the page; the category crumb goes up.
+    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> FluentBreadcrumb {
+        let mut bc = FluentBreadcrumb::new("settings-breadcrumb", tr("Breadcrumb"))
+            .heading_focus(self.header_focus.clone());
+        for (route, label) in self.route.crumbs() {
+            let weak = cx.entity().downgrade();
+            let on: crate::fluent::breadcrumb::CrumbHandler = Rc::new(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.go(route, true, window, cx);
+                    window.focus(&this.header_focus, cx);
+                });
+            });
+            bc = bc.item(label, Some(on));
+        }
+        bc
+    }
+
+    /// Y1.7: the Back button left of the "Settings" title, only while there is somewhere to go.
+    fn render_back_button(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (!self.back.is_empty()).then(|| {
+            FluentButton::new("settings-back")
+                .accessible_name(tr("Back"))
+                .subtle()
+                .size(px(40.0), px(36.0))
+                .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                .content(glyph_icon(BACK, 16.0).text_color(t.text_primary))
+                .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
+                .into_any_element()
+        })
+    }
+
+    /// Y1.6: the "Find a setting" box (Windows AutoSuggestBox: search glyph at the right).
+    fn render_search_box(&self, window: &Window, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let bounds = self.search_bounds.clone();
+        div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .child(
+                render_fluent_text_box("settings-search", &self.search_input, false, false, None, window, cx)
+                    .w_full()
+                    .child(
+                        div()
+                            .flex_none()
+                            .pr(px(10.0))
+                            .child(glyph_icon(SEARCH, 14.0).text_color(t.text_secondary)),
+                    ),
+            )
+            .child(
+                gpui::canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .into_any_element()
+    }
+
+    /// Y1.6: the result list under the search box; a click outside closes it.
+    fn render_search_flyout(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.search_open {
+            return None;
+        }
+        let anchor = self.search_bounds.get()?;
+        let surface_bg = match t.variant {
+            ThemeVariant::Dark => t.solid_bg_quarternary,
+            _ => t.solid_bg_tertiary,
+        };
+        let hover_bg = t.subtle_fill_secondary;
+        let count = self.search_hits.len();
+        let rows: Vec<AnyElement> = if count == 0 {
+            vec![
+                div()
+                    .h(px(40.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .child(body(tr("No results")).text_color(t.text_secondary))
+                    .into_any_element(),
+            ]
+        } else {
+            self.search_hits
+                .iter()
+                .enumerate()
+                .map(|(i, hit)| {
+                    let sel = i == self.search_sel;
+                    v_flex()
+                        .id(("settings-search-hit", i))
+                        .role(gpui::Role::ListBoxOption)
+                        .aria_selected(sel)
+                        .aria_label(SharedString::from(format!("{}, {}", hit.label, hit.path)))
+                        .aria_position_in_set(i + 1)
+                        .aria_size_of_set(count)
+                        .min_h(px(40.0))
+                        .px(px(12.0))
+                        .py(px(3.0))
+                        .justify_center()
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .bg(if sel { hover_bg } else { crate::motion::clear_of(hover_bg) })
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_search_hit(Some(i), window, cx);
+                        }))
+                        .child(
+                            body(hit.label.clone())
+                                .text_color(t.text_primary)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis(),
+                        )
+                        .child(
+                            caption(hit.path.clone())
+                                .text_color(t.text_secondary)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis(),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        };
+        let width = f32::from(anchor.size.width).max(320.0);
+        let list = v_flex()
+            .id("settings-search-list")
+            .role(gpui::Role::ListBox)
+            .aria_label(tr("Find a setting"))
+            .w(px(width))
+            .max_h(px(8.0 * 44.0 + 8.0))
+            .bg(surface_bg)
+            .border_1()
+            .border_color(t.surface_stroke_flyout)
+            .rounded(px(8.0))
+            .shadow(crate::fluent::controls::flyout_shadows(t))
+            .p(px(4.0))
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(rows)
+            // The count for screen readers ("3 results").
+            .child(
+                div()
+                    .id("settings-search-count")
+                    .aria_live(gpui::accesskit::Live::Polite)
+                    .aria_label(SharedString::from(trn(
+                        count as i64,
+                        "1 result",
+                        "{0} results",
+                    )))
+                    .w(px(0.0))
+                    .h(px(0.0))
+                    .overflow_hidden(),
+            );
+        Some(
+            div()
+                .id("settings-search-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.search_open = false;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    anchored()
+                        .position(point(anchor.left(), anchor.bottom()))
+                        .offset(point(px(0.0), px(4.0)))
+                        .child(list),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Y1.5: one 36 px item per category, selection bar on the left; one tab stop, Up/Down,
+    /// Home and End move the selection and open the category.
+    fn render_category_list(&mut self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let hover_bg = t.subtle_fill_secondary;
+        let active_bg = t.subtle_fill_tertiary;
+        let sel_bg = t.subtle_fill_secondary;
+        let sel_cat = self.route.category().id;
+        let n = SETTINGS_CATEGORIES.len();
+        let sel_idx = SETTINGS_CATEGORIES.iter().position(|c| c.id == sel_cat).unwrap_or(0);
+        let items: Vec<AnyElement> = SETTINGS_CATEGORIES
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let is_sel = i == sel_idx;
+                let to = SettingsRoute::Category(c.id);
+                h_flex()
+                    .id(("settings-nav-item", i))
+                    .role(gpui::Role::Tab)
+                    .aria_selected(is_sel)
+                    .aria_label(tr(c.label))
+                    .aria_position_in_set(i + 1)
+                    .aria_size_of_set(n)
+                    .bg(crate::motion::clear_of(hover_bg))
+                    .relative()
+                    .w_full()
+                    .h(px(36.0))
+                    .flex_shrink_0()
+                    .px(px(12.0))
+                    .gap(px(14.0))
+                    .items_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .when(is_sel, |r| r.bg(sel_bg))
+                    .transitions(crate::motion::brushes)
+                    .hover(move |s| s.bg(hover_bg))
+                    .active(move |s| s.bg(active_bg))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.go(to, true, window, cx);
+                    }))
+                    .when(is_sel, |r| {
+                        r.child(
+                            div()
+                                .absolute()
+                                .left(px(0.0))
+                                .top(px(10.0))
+                                .w(px(3.0))
+                                .h(px(16.0))
+                                .rounded(px(1.5))
+                                .bg(t.accent_fill_default),
+                        )
+                    })
+                    .child(glyph_icon(c.glyph, 16.0).text_color(t.text_primary))
+                    .child(
+                        body(tr(c.label))
+                            .text_color(t.text_primary)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis(),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        // The list's height changes when a banner shows up below the page; scroll again then.
+        let nav_h = f32::from(self.nav_scroll.bounds().size.height);
+        if self.nav_scrolled_to != sel_cat || (nav_h - self.nav_scrolled_h).abs() > 0.5 {
+            self.nav_scrolled_h = nav_h;
+            self.nav_scroll.scroll_to_item(sel_idx);
+            self.nav_scrolled_to = sel_cat.to_string();
+        }
+        let shadows = crate::fluent::controls::focus_visual_shadows_inset(t);
+        div()
+            .id("settings-nav-scroll")
+            .role(gpui::Role::TabList)
+            .aria_label(tr("Settings categories"))
+            .track_focus(&self.nav_focus)
+            .focus_visible(move |s| s.shadow(shadows.clone()))
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                let next = match ev.keystroke.key.as_str() {
+                    "down" => (sel_idx + 1).min(n - 1),
+                    "up" => sel_idx.saturating_sub(1),
+                    "home" => 0,
+                    "end" => n - 1,
+                    _ => return,
+                };
+                if next != sel_idx {
+                    this.go(SettingsRoute::Category(SETTINGS_CATEGORIES[next].id), true, window, cx);
+                }
+                cx.stop_propagation();
+            }))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .track_scroll(&self.nav_scroll)
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .px(px(4.0))
+            .pb(px(8.0))
+            .rounded(px(4.0))
+            .children(items)
+            .into_any_element()
+    }
+}
+
+/// Y1.5: which categories the narrow top strip shows for a strip `shell_w` wide (the rest go in
+/// the "..." menu); the selected one is always shown.
+pub fn narrow_strip_categories(shell_w: f32, selected: usize) -> (Vec<usize>, Vec<usize>) {
+    let n = SETTINGS_CATEGORIES.len();
+    let max_tabs = ((shell_w - 230.0) / 150.0).floor().clamp(1.0, n as f32) as usize;
+    let mut shown: Vec<usize> = (0..max_tabs.min(n)).collect();
+    if selected >= shown.len()
+        && let Some(last) = shown.last_mut()
     {
-        return item.id.to_string();
+        *last = selected;
     }
-    if SETTINGS_NAV_GROUPS.iter().any(|item| item.id == fallback) {
-        fallback.to_string()
-    } else {
-        "appearance".to_string()
-    }
+    let overflow = (0..n).filter(|i| !shown.contains(i)).collect();
+    (shown, overflow)
 }
 
 impl Render for SettingsShellView {
@@ -2857,44 +3557,61 @@ impl Render for SettingsShellView {
         let shell_w = (viewport_w - SETTINGS_RAIL_W).max(320.0);
         let top_mode = shell_w < SHELL_TOP_BREAKPOINT;
 
-        let active_body: AnyElement = match self.active_group.as_str() {
-            "models" => self.models_view.clone().into_any_element(),
-            "osIntegrity" => self.os_integrity_view.clone().into_any_element(),
-            g => match self.page_views.iter().find(|(id, _)| *id == g) {
-                Some((_, view)) => view.clone().into_any_element(),
-                None => self.render_settings_group(&t, window, cx),
+        let page_body: AnyElement = match self.route {
+            SettingsRoute::Category(cat) => self.render_category_page(cat, &t, cx),
+            _ => match self.active_group.as_str() {
+                "models" => self.models_view.clone().into_any_element(),
+                "osIntegrity" => self.os_integrity_view.clone().into_any_element(),
+                g => match self.page_views.iter().find(|(id, _)| *id == g) {
+                    Some((_, view)) => view.clone().into_any_element(),
+                    None => self.render_settings_group(&t, window, cx),
+                },
             },
         };
+        // Y1.3: the breadcrumb is pinned above the page; the page scrolls under it.
+        let active_body = v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .pt(px(PAGE_PAD_TOP))
+                    .px(px(PAGE_PAD_X))
+                    .child(self.render_breadcrumb(cx)),
+            )
+            .child(div().flex_1().min_w_0().min_h_0().child(page_body))
+            .into_any_element();
 
         let hover_bg = t.subtle_fill_secondary;
         let active_bg = t.subtle_fill_tertiary;
-        let sel_bg = t.subtle_fill_secondary;
+        let back_button = self.render_back_button(&t, cx);
 
         let layout = if top_mode {
-            // Narrow mode (`settings_narrow.png`): 48px top tab bar with "Settings" + visible tabs + "..." overflow
-            let max_tabs = ((shell_w - 170.0) / 118.0).floor().clamp(2.0, 8.0) as usize;
-            let visible_count = max_tabs.min(SETTINGS_NAV_GROUPS.len());
-            let mut shown: Vec<usize> = (0..visible_count).collect();
-            let active_idx = SETTINGS_NAV_GROUPS
+            // Narrow mode (`settings_narrow.png`): 48px top strip with Back, "Settings", the
+            // category tabs and "..." overflow; the search button opens the box in place.
+            let sel_idx = SETTINGS_CATEGORIES
                 .iter()
-                .position(|g| g.id == self.active_group)
+                .position(|c| c.id == self.route.category().id)
                 .unwrap_or(0);
-            if active_idx >= visible_count && !shown.is_empty() {
-                let last = shown.len() - 1;
-                shown[last] = active_idx;
-            }
-            let overflow_indices: Vec<usize> = (0..SETTINGS_NAV_GROUPS.len())
-                .filter(|i| !shown.contains(i))
-                .collect();
+            let (shown, overflow_indices) = narrow_strip_categories(shell_w, sel_idx);
+            let n = SETTINGS_CATEGORIES.len();
 
             let top_tabs: Vec<AnyElement> = shown
                 .iter()
                 .map(|&idx| {
-                    let g = SETTINGS_NAV_GROUPS[idx];
-                    let is_sel = g.id == self.active_group;
-                    let gid = g.id;
+                    let c = SETTINGS_CATEGORIES[idx];
+                    let is_sel = idx == sel_idx;
+                    let to = SettingsRoute::Category(c.id);
                     h_flex()
                         .id(("settings-top-tab", idx))
+                        .role(gpui::Role::Tab)
+                        .aria_selected(is_sel)
+                        .aria_label(tr(c.label))
+                        .aria_position_in_set(idx + 1)
+                        .aria_size_of_set(n)
                         .bg(crate::motion::clear_of(hover_bg))
                         .relative()
                         .h(px(44.0))
@@ -2908,11 +3625,11 @@ impl Render for SettingsShellView {
                         .hover(move |s| s.bg(hover_bg))
                         .active(move |s| s.bg(active_bg))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.pick_group(gid, window, cx);
+                            this.go(to, true, window, cx);
                         }))
-                        .child(glyph_icon(g.glyph, 15.0).text_color(t.text_primary))
+                        .child(glyph_icon(c.glyph, 15.0).text_color(t.text_primary))
                         .child(
-                            body(tr(g.label))
+                            body(tr(c.label))
                                 .text_color(t.text_primary)
                                 .min_w_0()
                                 .overflow_hidden()
@@ -2945,17 +3662,17 @@ impl Render for SettingsShellView {
                 let entries: Vec<MenuFlyoutEntry> = overflow_indices
                     .iter()
                     .map(|&idx| {
-                        let g = SETTINGS_NAV_GROUPS[idx];
-                        let gid = g.id;
+                        let c = SETTINGS_CATEGORIES[idx];
+                        let to = SettingsRoute::Category(c.id);
                         let weak = cx.entity().downgrade();
                         MenuFlyoutEntry::Item {
-                            id: gid,
-                            label: tr(g.label).into(),
-                            glyph: g.glyph,
+                            id: c.id,
+                            label: tr(c.label).into(),
+                            glyph: c.glyph,
                             accelerator: None,
                             on_click: Rc::new(move |window, cx| {
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.pick_group(gid, window, cx);
+                                    this.go(to, true, window, cx);
                                 });
                             }),
                         }
@@ -2982,6 +3699,40 @@ impl Render for SettingsShellView {
                     )
             });
 
+            let strip_middle: AnyElement = if self.search_narrow_open {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .max_w(px(480.0))
+                    .child(self.render_search_box(window, &t, cx))
+                    .into_any_element()
+            } else {
+                h_flex()
+                    .id("settings-top-tabs")
+                    .role(gpui::Role::TabList)
+                    .aria_label(tr("Settings categories"))
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.0))
+                    .items_center()
+                    .children(top_tabs)
+                    .when(!overflow_indices.is_empty(), |row| {
+                        row.child(
+                            FluentButton::new("settings-top-overflow")
+                                .accessible_name(tr("More options"))
+                                .subtle()
+                                .size(px(40.0), px(40.0))
+                                .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                .content(glyph_icon(MORE, 15.0).text_color(t.text_primary))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.overflow_open = !this.overflow_open;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            };
+
             div()
                 .relative()
                 .size_full()
@@ -2995,30 +3746,30 @@ impl Render for SettingsShellView {
                                 .w_full()
                                 .h(px(49.0))
                                 .flex_shrink_0()
-                                .pl(px(20.0))
+                                .pl(px(if back_button.is_some() { 4.0 } else { 20.0 }))
                                 .pr(px(8.0))
                                 .gap(px(4.0))
                                 .items_center()
                                 .border_b_1()
                                 .border_color(t.card_stroke_default)
+                                .children(back_button)
                                 .child(
                                     subtitle(tr("Settings"))
                                         .text_color(t.text_primary)
                                         .mr(px(8.0))
                                         .whitespace_nowrap(),
                                 )
-                                .children(top_tabs)
-                                .when(!overflow_indices.is_empty(), |row| {
+                                .child(strip_middle)
+                                .when(!self.search_narrow_open, |row| {
                                     row.child(
-                                        FluentButton::new("settings-top-overflow")
-                .accessible_name(tr("More options"))
+                                        FluentButton::new("settings-top-search")
+                                            .accessible_name(tr("Find a setting"))
                                             .subtle()
                                             .size(px(40.0), px(40.0))
                                             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                                            .content(glyph_icon(MORE, 15.0).text_color(t.text_primary))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.overflow_open = !this.overflow_open;
-                                                cx.notify();
+                                            .content(glyph_icon(SEARCH, 15.0).text_color(t.text_primary))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.focus_search(window, cx);
                                             })),
                                     )
                                 }),
@@ -3028,166 +3779,36 @@ impl Render for SettingsShellView {
                 .when_some(overflow_overlay, |d, el| d.child(el))
                 .into_any_element()
         } else {
-            // Wide mode (`settings_appearance.png`): 240px left group pane + right content pane
-            let mut items: Vec<AnyElement> = Vec::new();
-            let mut active_render_idx: Option<usize> = None;
-            for (section_index, section) in SETTINGS_NAV_SECTIONS.iter().enumerate() {
-                let sec_id = section.id;
-                let is_collapsed = self.collapsed.contains(&sec_id);
-                let has_active = section.groups.iter().any(|&g| g == self.active_group);
-                if is_collapsed && has_active {
-                    active_render_idx = Some(items.len());
-                }
-                items.push(
-                    h_flex()
-                        .id(("settings-nav-section", section_index))
-                        .bg(crate::motion::clear_of(hover_bg))
-                        .relative()
-                        .w_full()
-                        .h(px(32.0))
-                        .flex_shrink_0()
-                        .px(px(12.0))
-                        .items_center()
-                        .justify_between()
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .when(section_index > 0, |r| r.mt(px(8.0)))
-                        .transitions(crate::motion::brushes)
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.bg(active_bg))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_section(sec_id, cx);
-                        }))
-                        .when(is_collapsed && has_active, |r| {
-                            r.child(
-                                div()
-                                    .absolute()
-                                    .left(px(0.0))
-                                    .top(px(8.0))
-                                    .w(px(3.0))
-                                    .h(px(16.0))
-                                    .rounded(px(1.5))
-                                    .bg(t.accent_fill_default),
-                            )
-                        })
-                        .child(
-                            body_strong(tr(section.label))
-                                .text_color(t.text_secondary)
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis(),
-                        )
-                        .child(
-                            glyph_icon(if is_collapsed { CHEVRON_DOWN } else { CHEVRON_UP }, 12.0)
-                                .text_color(t.text_secondary),
-                        )
-                        .into_any_element(),
-                );
-                if is_collapsed {
-                    continue;
-                }
-                for &gid in section.groups {
-                    let Some((i, g)) = SETTINGS_NAV_GROUPS
-                        .iter()
-                        .enumerate()
-                        .find(|(_, item)| item.id == gid)
-                    else {
-                        continue;
-                    };
-                    let is_sel = g.id == self.active_group;
-                    if is_sel {
-                        active_render_idx = Some(items.len());
-                    }
-                    let gid = g.id;
-                    items.push(
-                        h_flex()
-                            .id(("settings-nav-item", i))
-                            .bg(crate::motion::clear_of(hover_bg))
-                            .relative()
-                            .w_full()
-                            .h(px(36.0))
-                            .flex_shrink_0()
-                            .px(px(12.0))
-                            .gap(px(14.0))
-                            .items_center()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .when(is_sel, |r| r.bg(sel_bg))
-                            .transitions(crate::motion::brushes)
-                            .hover(move |s| s.bg(hover_bg))
-                            .active(move |s| s.bg(active_bg))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.pick_group(gid, window, cx);
-                            }))
-                            .when(is_sel, |r| {
-                                r.child(
-                                    div()
-                                        .absolute()
-                                        .left(px(0.0))
-                                        .top(px(10.0))
-                                        .w(px(3.0))
-                                        .h(px(16.0))
-                                        .rounded(px(1.5))
-                                        .bg(t.accent_fill_default),
-                                )
-                            })
-                            .child(glyph_icon(g.glyph, 16.0).text_color(t.text_primary))
-                            .child(
-                                body(tr(g.label))
-                                    .text_color(t.text_primary)
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis(),
-                            )
-                            .into_any_element(),
-                    );
-                }
-            }
-            // The list's height changes when a banner shows up below the page; scroll again then.
-            let nav_h = f32::from(self.nav_scroll.bounds().size.height);
-            if self.nav_scrolled_to != self.active_group
-                || (nav_h - self.nav_scrolled_h).abs() > 0.5
-            {
-                self.nav_scrolled_h = nav_h;
-                if let Some(i) = active_render_idx {
-                    self.nav_scroll.scroll_to_item(i);
-                }
-                self.nav_scrolled_to = self.active_group.clone();
-            }
-
+            // Wide mode: 240px left pane (Back + "Settings", "Find a setting", categories) and
+            // the page.
+            let search_box = self.render_search_box(window, &t, cx);
+            let list = self.render_category_list(&t, cx);
             h_flex()
                 .size_full()
                 .min_w_0()
                 .min_h_0()
                 .child(
                     v_flex()
+                        .id("settings-nav-pane")
+                        .role(gpui::Role::Navigation)
+                        .aria_label(tr("Settings"))
                         .w(px(240.0))
                         .h_full()
                         .flex_shrink_0()
                         .child(
-                            subtitle(tr("Settings"))
-                                .text_color(t.text_primary)
-                                .pl(px(16.0))
-                                .pt(px(12.0))
-                                .pb(px(12.0)),
-                        )
-                        .child(
-                            div()
-                                .id("settings-nav-scroll")
-                                .flex_1()
-                                .min_h_0()
+                            h_flex()
                                 .w_full()
-                                .track_scroll(&self.nav_scroll)
-                                .overflow_y_scroll()
-                                .flex()
-                                .flex_col()
+                                .min_h(px(36.0))
+                                .mt(px(6.0))
+                                .mb(px(6.0))
+                                .pl(px(if back_button.is_some() { 4.0 } else { 16.0 }))
                                 .gap(px(4.0))
-                                .px(px(4.0))
-                                .pb(px(8.0))
-                                .children(items),
-                        ),
+                                .items_center()
+                                .children(back_button)
+                                .child(subtitle(tr("Settings")).text_color(t.text_primary)),
+                        )
+                        .child(div().w_full().px(px(8.0)).pb(px(12.0)).child(search_box))
+                        .child(list),
                 )
                 .child(
                     div()
@@ -3205,6 +3826,7 @@ impl Render for SettingsShellView {
                 .into_any_element()
         };
 
+        let search_overlay = self.render_search_flyout(&t, cx);
         let dropdown_overlay = self.render_active_dropdown_overlay(&t, cx);
         let dialog_overlay = self.render_dialog(&t, window, cx).or_else(|| {
             self.bypass.render(
@@ -3226,32 +3848,67 @@ impl Render for SettingsShellView {
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                // Sweep 11: Ctrl+S saves, like the Save button.
                 let m = &ev.keystroke.modifiers;
-                if ev.keystroke.key.as_str() == "s" && m.control && !m.alt && !m.shift && !m.platform {
-                    if this.dialog.is_none() && this.open_dropdown.is_none() {
-                        this.save_changes(window, cx);
-                    }
-                    cx.stop_propagation();
+                if m.platform {
                     return;
                 }
-                if ev.keystroke.key.as_str() == "escape" {
-                    if this.dialog.is_some() {
-                        this.dialog = None;
-                        cx.notify();
-                        cx.stop_propagation();
-                    } else if this.open_dropdown.is_some() {
-                        this.open_dropdown = None;
-                        cx.notify();
-                        cx.stop_propagation();
-                    } else if this.overflow_open {
-                        this.overflow_open = false;
-                        cx.notify();
-                        cx.stop_propagation();
+                let search = this.search_input.read(cx);
+                let search_text = !search.value().is_empty();
+                let search_focused =
+                    gpui::Focusable::focus_handle(search, cx).is_focused(window);
+                let st = SettingsKeyState {
+                    dialog: this.dialog.is_some(),
+                    dropdown: this.open_dropdown.is_some(),
+                    overflow: this.overflow_open,
+                    search_list: this.search_open,
+                    search_text,
+                    search_focused,
+                    can_go_back: !this.back.is_empty(),
+                };
+                let key = ev.keystroke.key.as_str();
+                match settings_key_action(key, m.control, m.alt, m.shift, st) {
+                    // Sweep 11: Ctrl+S saves, like the Save button.
+                    SettingsKey::Save => this.save_changes(window, cx),
+                    SettingsKey::CloseDialog => this.dialog = None,
+                    SettingsKey::CloseDropdown => this.open_dropdown = None,
+                    SettingsKey::CloseOverflow => this.overflow_open = false,
+                    SettingsKey::CloseSearchList => this.search_open = false,
+                    SettingsKey::ClearSearch => {
+                        this.search_input
+                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        this.search_hits.clear();
+                        this.search_open = false;
+                    }
+                    SettingsKey::Back => this.go_back(window, cx),
+                    SettingsKey::FocusSearch => this.focus_search(window, cx),
+                    SettingsKey::SearchDown => {
+                        this.search_sel = (this.search_sel + 1).min(this.search_hits.len().saturating_sub(1));
+                    }
+                    SettingsKey::SearchUp => this.search_sel = this.search_sel.saturating_sub(1),
+                    SettingsKey::None if key == "escape" && this.search_narrow_open => {
+                        this.search_narrow_open = false;
+                    }
+                    SettingsKey::None => {
+                        // Ctrl+S inside a dialog or dropdown does nothing (it never reaches Save).
+                        if key == "s" && m.control {
+                            cx.stop_propagation();
+                        }
+                        return;
                     }
                 }
+                cx.notify();
+                cx.stop_propagation();
             }))
+            .on_mouse_down(
+                MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| {
+                    if this.dialog.is_none() && this.open_dropdown.is_none() {
+                        this.go_back(window, cx);
+                    }
+                }),
+            )
             .child(layout)
+            .when_some(search_overlay, |d, el| d.child(el))
             .when_some(dropdown_overlay, |d, el| d.child(el))
             .when_some(dialog_overlay, |d, el| d.child(el))
     }
@@ -3281,6 +3938,131 @@ pub fn stack_controls(viewport_w: f32) -> bool {
 }
 
 #[cfg(test)]
+mod y1_tests {
+    use super::*;
+
+    #[test]
+    fn back_stack_caps_at_32() {
+        let mut b = BackStack::default();
+        let subs: Vec<&'static str> = SETTINGS_NAV_GROUPS.iter().map(|g| g.id).collect();
+        for i in 0..40 {
+            b.push(SettingsRoute::Sub(subs[i % subs.len()]), SettingsRoute::Sub(subs[(i + 1) % subs.len()]));
+        }
+        assert_eq!(BackStack::CAP, b.len());
+    }
+
+    #[test]
+    fn deep_link_seeds_the_category() {
+        let b = BackStack::seeded(SettingsRoute::Setting { sub: "nsfw", key: "privacy.nsfwFilter" });
+        assert_eq!(vec![SettingsRoute::Category("privacySecurity")], b.items);
+        let b = BackStack::seeded(SettingsRoute::Sub("bench"));
+        assert_eq!(vec![SettingsRoute::Category("diagnosticFeedback")], b.items);
+        assert!(BackStack::seeded(SettingsRoute::Category("captureSearch")).is_empty());
+    }
+
+    #[test]
+    fn moving_within_settings_pushes_and_back_pops() {
+        let cat = SettingsRoute::Category("captureSearch");
+        let sub = SettingsRoute::Sub("replay");
+        let key = SettingsRoute::Setting { sub: "redaction", key: "privacy.redactCards" };
+        let mut b = BackStack::seeded(cat);
+        b.push(cat, sub);
+        b.push(sub, key);
+        assert_eq!(Some(sub), b.pop());
+        assert_eq!(Some(cat), b.pop());
+        assert_eq!(None, b.pop());
+        // A key route is remembered as its page.
+        b.push(key, cat);
+        assert_eq!(Some(SettingsRoute::Sub("redaction")), b.pop());
+    }
+
+    #[test]
+    fn same_route_is_not_pushed() {
+        let mut b = BackStack::default();
+        b.push(SettingsRoute::Sub("capture"), SettingsRoute::Sub("capture"));
+        b.push(
+            SettingsRoute::Sub("capture"),
+            SettingsRoute::Setting { sub: "capture", key: "capture.monitors" },
+        );
+        assert!(b.is_empty());
+    }
+
+    #[test]
+    fn route_params_resolve_to_the_same_route() {
+        for r in [
+            SettingsRoute::Category("inferencePerformance"),
+            SettingsRoute::Sub("osIntegrity"),
+            SettingsRoute::Setting { sub: "nsfw", key: "privacy.nsfwFilter" },
+        ] {
+            assert_eq!(r, resolve_route(Some(&route_param(r).to_ascii_lowercase())));
+        }
+    }
+
+    #[test]
+    fn alt_left_goes_back() {
+        let st = SettingsKeyState { can_go_back: true, ..Default::default() };
+        assert_eq!(SettingsKey::Back, settings_key_action("left", false, true, false, st));
+        let none = SettingsKeyState::default();
+        assert_eq!(SettingsKey::None, settings_key_action("left", false, true, false, none));
+        let dialog = SettingsKeyState { dialog: true, ..st };
+        assert_eq!(SettingsKey::None, settings_key_action("left", false, true, false, dialog));
+        let dropdown = SettingsKeyState { dropdown: true, ..st };
+        assert_eq!(SettingsKey::None, settings_key_action("left", false, true, false, dropdown));
+        assert_eq!(SettingsKey::None, settings_key_action("left", false, false, false, st));
+    }
+
+    #[test]
+    fn escape_closes_search_before_dialogs() {
+        // Innermost first: a dialog, then a dropdown, then the search list, then the search text.
+        let all = SettingsKeyState {
+            dialog: true,
+            dropdown: true,
+            overflow: false,
+            search_list: true,
+            search_text: true,
+            search_focused: true,
+            can_go_back: true,
+        };
+        assert_eq!(SettingsKey::CloseDialog, settings_key_action("escape", false, false, false, all));
+        let no_dialog = SettingsKeyState { dialog: false, ..all };
+        assert_eq!(SettingsKey::CloseDropdown, settings_key_action("escape", false, false, false, no_dialog));
+        let list = SettingsKeyState { dropdown: false, ..no_dialog };
+        assert_eq!(SettingsKey::CloseSearchList, settings_key_action("escape", false, false, false, list));
+        let text = SettingsKeyState { search_list: false, ..list };
+        assert_eq!(SettingsKey::ClearSearch, settings_key_action("escape", false, false, false, text));
+        assert_eq!(SettingsKey::SearchDown, settings_key_action("down", false, false, false, list));
+        assert_eq!(SettingsKey::FocusSearch, settings_key_action("f", true, false, false, text));
+        assert_eq!(SettingsKey::FocusSearch, settings_key_action("e", true, false, false, text));
+        assert_eq!(SettingsKey::Save, settings_key_action("s", true, false, false, text));
+        assert_eq!(SettingsKey::None, settings_key_action("s", true, false, false, all));
+    }
+
+    #[test]
+    fn lite_sub_card_shows_not_in_lite() {
+        // The card note on a category page is the edition banner's head (Y1.4).
+        let mut s = crate::mock::Settings::default();
+        s.inference.edition = "lite".to_string();
+        let note = crate::views::edition::group_banner("replay", &s).map(|(_, head, _)| head);
+        assert_eq!(Some(tr("Not in BetterRecall Lite").to_string()), note);
+        assert!(crate::views::edition::group_banner("privacy", &s).is_none());
+        assert!(subs_for("captureSearch").iter().any(|c| c.id == "replay"));
+    }
+
+    #[test]
+    fn narrow_strip_lists_categories() {
+        let n = SETTINGS_CATEGORIES.len();
+        let (shown, overflow) = narrow_strip_categories(1200.0, 0);
+        assert_eq!((0..n).collect::<Vec<_>>(), shown);
+        assert!(overflow.is_empty());
+        let (shown, overflow) = narrow_strip_categories(400.0, n - 1);
+        assert!(shown.contains(&(n - 1)), "the selected category is always shown");
+        assert_eq!(n, shown.len() + overflow.len());
+        let (shown, _) = narrow_strip_categories(320.0, 0);
+        assert_eq!(vec![0], shown);
+    }
+}
+
+#[cfg(test)]
 mod u29_tests {
     #[test]
     fn rows_stack_below_the_compact_breakpoint() {
@@ -3300,7 +4082,7 @@ fn action_card_header(title_text: &'static str, description: &'static str, t: &F
         .child(caption(tr(description)).text_color(t.text_secondary))
 }
 
-/// UI-level entry for Settings > Text recognition > Engine.
+/// UI-level entry for Settings > Capture & Search > Text recognition > Engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OcrEngineChoice {
     BetterRecall,
@@ -3528,7 +4310,7 @@ fn password_dialog_text(hello_available: bool) -> &'static str {
 
 #[cfg(test)]
 mod password_text_tests {
-    use super::{password_dialog_text, resolve_group};
+    use super::password_dialog_text;
 
     #[test]
     fn cpu_thread_counts_stop_at_the_logical_processors() {
@@ -3614,10 +4396,11 @@ mod password_text_tests {
 
     #[test]
     fn group_ids_match_in_any_case() {
-        assert_eq!(resolve_group(Some("osintegrity"), "appearance"), "osIntegrity");
-        assert_eq!(resolve_group(Some("STORAGE"), "appearance"), "storage");
-        assert_eq!(resolve_group(Some("retention"), "appearance"), "storage");
-        assert_eq!(resolve_group(Some("nope"), "security"), "security");
+        use crate::views::settings_schema::{SettingsRoute, resolve_route};
+        assert_eq!(resolve_route(Some("osintegrity")), SettingsRoute::Sub("osIntegrity"));
+        assert_eq!(resolve_route(Some("STORAGE")), SettingsRoute::Sub("storage"));
+        assert_eq!(resolve_route(Some("retention")), SettingsRoute::Sub("storage"));
+        assert_eq!(resolve_route(Some("nope")), SettingsRoute::Category("appearanceBehavior"));
     }
 
     #[test]

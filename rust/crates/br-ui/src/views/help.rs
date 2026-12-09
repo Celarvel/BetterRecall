@@ -10,7 +10,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card};
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body_strong, caption, title};
+use crate::fluent::typography::{body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::links;
 
@@ -64,12 +64,6 @@ impl Render for HelpView {
             .child(
                 page_column()
                     .gap(px(8.0))
-                    .child(
-                        title(tr("Help"))
-                            .text_color(t.text_primary)
-                            .min_h(px(38.0))
-                            .mb(px(4.0)),
-                    )
                     .child(
                         fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                             h_flex()

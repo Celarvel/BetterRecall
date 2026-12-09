@@ -28,6 +28,9 @@ pub const KEYBOARD: &str = "\u{E765}"; // Shortcuts
 pub const SETTINGS: &str = "\u{E713}"; // Settings footer & quick access
 pub const HELP: &str = "\u{E897}"; // Help nav item
 pub const INFO: &str = "\u{E946}"; // About nav item
+pub const FEEDBACK: &str = "\u{ED15}"; // 0.4.6 Settings > Diagnostic & Feedback
+pub const BACK: &str = "\u{E72B}"; // 0.4.6 Settings Back (NavigationView back glyph)
+pub const OPEN_IN_NEW: &str = "\u{E8A7}"; // 0.4.6 a Settings card that opens a page outside Settings
 
 // HomePage Quick access & Features
 pub const SEARCH: &str = "\u{E721}";

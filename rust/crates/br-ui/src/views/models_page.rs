@@ -25,7 +25,7 @@ use crate::fluent::controls::{
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::fluent::typography::{body, body_strong, caption};
 use crate::mock::{AgentApi, ModelsList, friendly_error_text};
 use crate::i18n::{tr, trf};
 use crate::views::settings_schema::{
@@ -1513,15 +1513,8 @@ impl Render for ModelsView {
                         page_column()
                             .gap(px(12.0))
                             .child(
-                                title(tr("Models"))
-                                    .text_color(t.text_primary)
-                                    .min_h(px(38.0))
-                                    .mb(px(12.0)),
-                            )
-                            .child(
                                 body(tr("Models run on this PC. Downloads come from Hugging Face."))
-                                    .text_color(t.text_secondary)
-                                    .mt(px(-8.0)),
+                                    .text_color(t.text_secondary),
                             )
                             .when_some(
                                 self.list.needed_text().filter(|_| !self.downloading),

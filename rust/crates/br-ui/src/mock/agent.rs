@@ -182,6 +182,8 @@ struct MockState {
     ai_key_set: bool,
     last_unlock: Option<DateTime<Utc>>,
     last_presence: Option<DateTime<Utc>>,
+    presence_calls: usize,
+    apply_calls: usize,
     mcp_approvals: Vec<McpStandingApproval>,
     purge_tokens: HashMap<String, (PurgeScope, DateTime<Utc>)>,
     describe_tokens: HashMap<String, (String, DateTime<Utc>)>,
@@ -428,6 +430,11 @@ impl MockState {
 }
 
 impl MockAgent {
+    pub fn call_counts(&self) -> (usize, usize) {
+        let st = self.state.lock().unwrap();
+        (st.presence_calls, st.apply_calls)
+    }
+
     /// Creates a `MockAgent` using real system time (`Utc::now()`), matching WinUI's
     /// `MockAgent(TimeProvider.System)`. Use [`MockAgent::with_now`] (or `--mock-now <ISO 8601>`)
     /// to pin the clock in tests.
@@ -727,6 +734,8 @@ impl MockAgent {
                 ai_key_set: true,
                 last_unlock: None,
             last_presence: None,
+            presence_calls: 0,
+            apply_calls: 0,
                 purge_tokens: HashMap::new(),
                 describe_tokens: HashMap::new(),
                 models_downloaded: ["embedder", "ocr"]
@@ -1008,6 +1017,7 @@ impl AgentApi for MockAgent {
 
     fn apply_settings(&self, mut next: Settings) -> Result<Settings, AgentError> {
         let mut st = self.state.lock().unwrap();
+        st.apply_calls += 1;
         // Server-side validation matching MockAgent.cs / Core:
         if next.security.unlock_method == "password" && !st.password_set {
             return Err(AgentError::server(
@@ -1394,6 +1404,7 @@ impl AgentApi for MockAgent {
         let mut st = self.state.lock().unwrap();
         let now = st.now();
         st.last_presence = Some(now);
+        st.presence_calls += 1;
         Ok(())
     }
 
@@ -3487,4 +3498,3 @@ mod tests {
         assert!(agent.apply_settings(bad).is_err());
     }
 }
-

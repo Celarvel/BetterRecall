@@ -6,10 +6,10 @@ For BetterRecall 0.4.3 on Windows 11 (BetterRecall Lite also on Windows 10 2004 
 
 1. Download `BetterRecall-Setup-<version>.exe` from [GitHub Releases](https://github.com/Celarvel/BetterRecall/releases) and run it. It installs for your user only; no admin rights are needed.
 2. On the System check page, choose the edition: BetterRecall or BetterRecall Lite (see below). Setup preselects Lite when your PC is below its recommendations.
-3. Choose how to get the models: all of them now, the minimum set, or later from Settings > Models. Downloads resume where they stopped.
+3. Choose how to get the models: all of them now, the minimum set, or later from Settings > Inference & Performance > Models. Downloads resume where they stopped.
 4. BetterRecall starts after install and every time you sign in; turn that off in Task Manager > Startup apps. Its icon sits in the notification area.
 
-On first start BetterRecall asks for consent before it captures anything, then runs a short benchmark to pick settings for your PC. In Settings > Inference, Image detail defaults to Automatic so it follows the benchmark's pick for this PC (or you can choose 70, 140 or 280 tokens).
+On first start BetterRecall asks for consent before it captures anything, then runs a short benchmark to pick settings for your PC. In Settings > Inference & Performance > Processor and graphics, Image detail defaults to Automatic so it follows the benchmark's pick for this PC (or you can choose 70, 140 or 280 tokens).
 
 ## BetterRecall Lite
 
@@ -17,13 +17,13 @@ Lite does what Windows Recall does: it takes screen snapshots, reads the text on
 
 Lite leaves out instant replay and the Replays page, mic and PC sound transcription, search by what a screen looked like (a screen is found by its text, app, site or time), the explicit-content filter, name and address redaction, and the screenshot tools for AI clients and chat. Their settings stay visible, greyed, with the reason "Not in BetterRecall Lite".
 
-To switch, open Settings > Models and choose Switch to Full or Switch to Lite. Your history, keys and settings stay either way. Switching to Lite deletes the full models only once all the Lite ones are in, so a switch made offline or cancelled keeps them; switching to Full downloads the full models, and screens Lite stored without text get searchable by look after the switch. The full edition needs Windows 11. Settings > Models also lists each model on its own: Download fetches it, Uninstall deletes an installed or partly downloaded one (what it does stops working until you download it again; your history stays).
+To switch, open Settings > Inference & Performance > Models and choose Switch to Full or Switch to Lite. Your history, keys and settings stay either way. Switching to Lite deletes the full models only once all the Lite ones are in, so a switch made offline or cancelled keeps them; switching to Full downloads the full models, and screens Lite stored without text get searchable by look after the switch. The full edition needs Windows 11. Settings > Inference & Performance > Models also lists each model on its own: Download fetches it, Uninstall deletes an installed or partly downloaded one (what it does stops working until you download it again; your history stays).
 
-Text recognition (OCR) has its own card in Settings > Models. Model: BetterRecall OCR (default on the full edition), BetterRecall OCR Lite (faster, a little less accurate; default on Lite), or the original PP-OCRv6 small (no Vietnamese accents, better on photos of Chinese and Japanese text). Quantization: Automatic, Full (fp32), Half (fp16) or int8. Smaller and int8 models read faster but make a few more mistakes. Only the chosen file is downloaded; the one it replaces is removed once it is in.
+Text recognition (OCR) has its own card in Settings > Inference & Performance > Models. Model: BetterRecall OCR (default on the full edition), BetterRecall OCR Lite (faster, a little less accurate; default on Lite), or the original PP-OCRv6 small (no Vietnamese accents, better on photos of Chinese and Japanese text). Quantization: Automatic, Full (fp32), Half (fp16) or int8. Smaller and int8 models read faster but make a few more mistakes. Only the chosen file is downloaded; the one it replaces is removed once it is in.
 
-Search uses BetterRecall Embedding 1.0 (BetterRecall Embedding 1.0 Lite on Lite). Its card in Settings > Models lets you pick the precision: Automatic (default), FP16 or INT8. Both builds pass the same accuracy tests; Automatic picks whichever runs fastest on your hardware (INT8 is usually faster on NPUs and processors, FP16 on graphics cards). Switching precision downloads the chosen build and removes the other once it is in, without re-embedding your history.
+Search uses BetterRecall Embedding 1.0 (BetterRecall Embedding 1.0 Lite on Lite). Its card in Settings > Inference & Performance > Models lets you pick the precision: Automatic (default), FP16 or INT8. Both builds pass the same accuracy tests; Automatic picks whichever runs fastest on your hardware (INT8 is usually faster on NPUs and processors, FP16 on graphics cards). Switching precision downloads the chosen build and removes the other once it is in, without re-embedding your history.
 
-On a PC without a TPM both editions run, but BetterRecall says there is no security guarantee: Windows protects the key, so anyone signed in to your Windows account could open the history. Set a passphrase in Settings > Security to close that gap.
+On a PC without a TPM both editions run, but BetterRecall says there is no security guarantee: Windows protects the key, so anyone signed in to your Windows account could open the history. Set a passphrase in Settings > Privacy & Security > Security to close that gap.
 
 ## Everyday use
 
@@ -45,18 +45,18 @@ Change them on the Shortcuts page. A key that another app already holds shows a 
 ## Privacy controls
 
 - **Pause:** from the tray, Home or `Ctrl+Alt+P`. Pauses can end on their own after a set time.
-- **Exclusions:** Settings > Privacy lists apps, folders and window titles that are never captured. Private browser windows are always skipped.
-- **Lock:** lock the history from Home or with a lock hotkey you assign on the Shortcuts page, or let it lock with Windows (Settings > Security). Panic locks it too, and capture stays paused ("after panic") until you unlock. Reading it again needs Windows Hello or your unlock password.
-- **Relock:** after you unlock, the history stays open while you use BetterRecall and locks again after 30 minutes with no mouse or keyboard input while it is in front, and at once when you switch to another window. Settings > Security changes both: 15, 30 or 60 minutes in front; Instant, 5, 10, 15, 30 or 60 minutes in the background. MCP clients and the command line keep their own window after each unlock ("MCP and command line stay unlocked for", 15 minutes by default), so an AI app can still read your history while BetterRecall is behind it.
-- **Key protection:** a TPM key, a passphrase or Windows (DPAPI) protects the key that encrypts your history. Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. Create a recovery code in Settings > Security and keep it outside this PC; the locked screen then offers "Use a recovery code". If the TPM stops working while BetterRecall runs, a banner offers to protect the key with a passphrase at once.
+- **Exclusions:** Settings > Privacy & Security > Privacy lists apps, folders and window titles that are never captured. Private browser windows are always skipped.
+- **Lock:** lock the history from Home or with a lock hotkey you assign on the Shortcuts page, or let it lock with Windows (Settings > Privacy & Security > Security). Panic locks it too, and capture stays paused ("after panic") until you unlock. Reading it again needs Windows Hello or your unlock password.
+- **Relock:** after you unlock, the history stays open while you use BetterRecall and locks again after 30 minutes with no mouse or keyboard input while it is in front, and at once when you switch to another window. Settings > Privacy & Security > Security changes both: 15, 30 or 60 minutes in front; Instant, 5, 10, 15, 30 or 60 minutes in the background. MCP clients and the command line keep their own window after each unlock ("MCP and command line stay unlocked for", 15 minutes by default), so an AI app can still read your history while BetterRecall is behind it.
+- **Key protection:** a TPM key, a passphrase or Windows (DPAPI) protects the key that encrypts your history. Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. Create a recovery code in Settings > Privacy & Security > Security and keep it outside this PC; the locked screen then offers "Use a recovery code". If the TPM stops working while BetterRecall runs, a banner offers to protect the key with a passphrase at once.
 - **Delete:** the Danger zone page deletes a time range, one app or everything. A result's menu in search deletes that capture, or everything from its app or website.
-- **OS Integrity:** an optional check (Settings > Security > OS Integrity, off by default) that looks for common Windows backdoors and weak settings when BetterRecall starts. It only reports: each finding says what you can do yourself, and you can Ignore it or Ignore all. BetterRecall never changes Windows settings and never asks for admin rights for it. A finding it could not read is shown as "not checked".
+- **OS Integrity:** an optional check (Settings > Privacy & Security > Security > OS Integrity, off by default) that looks for common Windows backdoors and weak settings when BetterRecall starts. It only reports: each finding says what you can do yourself, and you can Ignore it or Ignore all. BetterRecall never changes Windows settings and never asks for admin rights for it. A finding it could not read is shown as "not checked".
 - **Cloud AI:** off by default. BetterRecall makes no network connections of its own except the ones you start: update checks (automatic checks are off by default) and model downloads.
 - **Privacy changes need you:** lowering privacy protection (turning off exclusions, redaction, NSFW filtering, unlock or own-window hiding, enabling audio, IPC, MCP, Cloud AI, or raising `log.level`) and first-run consent require a fresh Windows Hello check or your unlock password within the last 60 seconds. BetterRecall keeps a signed copy of those settings in `keys\settings-guard.json` and restores any out-of-app edits that lower privacy the next time the data key is loaded, writing a toast, an audit entry, and a hash-chained line in `logs\privacy.log` (always recorded regardless of `log.level`). The honest limit: this raises the cost and leaves a visible trail for programs running as your Windows user, but it cannot make same-user tampering impossible on its own — isolating secrets from same-user code is planned for 1.0 with a VBS enclave.
 
 ## MCP (AI tools on your PC)
 
-Turn on Settings > IPC and MCP > MCP server, then add BetterRecall to your AI tool:
+Turn on Settings > Privacy & Security > IPC and MCP > MCP server, then add BetterRecall to your AI tool:
 
 The CLI lives at `%LOCALAPPDATA%\BetterRecall\app\bin\betterrecall.cmd` and is not on `PATH`:
 
@@ -69,11 +69,11 @@ The CLI lives at `%LOCALAPPDATA%\BetterRecall\app\bin\betterrecall.cmd` and is n
 
 ## Updates and uninstall
 
-Settings > Update checks GitHub Releases and installs a signed update when you click Install. Uninstall from Windows Settings > Apps > BetterRecall; the uninstaller asks whether to keep your history.
+Settings > Diagnostic & Feedback > About checks GitHub Releases and installs a signed update when you click Install. Uninstall from Windows Settings > Apps > BetterRecall; the uninstaller asks whether to keep your history.
 
 ## Developer Mode
 
-Developer Mode (Settings > About > Developer Mode) is for testing BetterRecall without clicking through security prompts. Turning it on takes three steps in order:
+Developer Mode (Settings > Diagnostic & Feedback > About > Developer Mode) is for testing BetterRecall without clicking through security prompts. Turning it on takes three steps in order:
 1. Confirm the warning dialog after its 10-second countdown.
 2. Confirm it is you with Windows Hello or your unlock password.
 3. Approve the Windows administrator (UAC) prompt showing **Windows PowerShell** from **Microsoft Windows** (this creates a machine-level flag under `HKLM\SOFTWARE\Celarvel\BetterRecall\DeveloperMode` so another program under your user account cannot enable Developer Mode silently).
@@ -93,7 +93,7 @@ Fake inference:
 Fake inference is a separate switch under Developer Mode on the About page. It is off by default and shown only while Developer Mode is active (setting plus machine-level flag); turning Developer Mode off also turns it off. While it is on, new captures get placeholder results from deterministic test vectors instead of the AI models, so search results are meaningless, a yellow banner shows on every page, and re-OCR and re-embed do not run.
 
 Returning to a guaranteed state:
-Delete all BetterRecall data (Settings > Danger zone, or uninstall with data removal) and reinstall BetterRecall from an official signed release.
+Delete all BetterRecall data (the Danger zone page, or uninstall with data removal) and reinstall BetterRecall from an official signed release.
 
 ## Problems
 

@@ -17,7 +17,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity};
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, caption, title};
+use crate::fluent::typography::{body, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AuditEntry, format_date_time_upper_g};
 
@@ -210,12 +210,6 @@ impl Render for AuditView {
             .px(px(24.0))
             .pb(px(24.0))
             .gap(px(8.0))
-            .child(
-                title(tr("Audit log"))
-                    .text_color(t.text_primary)
-                    .min_h(px(38.0))
-                    .mb(px(13.0)),
-            )
             .child(
                 h_flex()
                     .w_full()

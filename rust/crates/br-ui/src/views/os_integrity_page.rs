@@ -22,7 +22,7 @@ use crate::fluent::controls::{
 };
 use crate::fluent::page::{page_column, row_width};
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf};
 use crate::mock::AgentApi;
 
@@ -205,14 +205,6 @@ impl Render for OsIntegrityView {
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let bar_w = row_width(crate::views::settings::settings_page_width(viewport_w));
         let mut cards: Vec<AnyElement> = Vec::new();
-
-        cards.push(
-            title(tr("OS Integrity"))
-                .text_color(t.text_primary)
-                .min_h(px(38.0))
-                .mb(px(12.0))
-                .into_any_element(),
-        );
 
         if let Some((sev, msg)) = self.banner.clone() {
             cards.push(

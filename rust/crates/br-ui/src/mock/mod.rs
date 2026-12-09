@@ -160,7 +160,7 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
     match error {
         Some(AgentErrors::NOT_FOUND) => "That item no longer exists.".to_string(),
         Some(AgentErrors::AUDIO_MODELS) => {
-            "Audio transcription needs the speech models. Download them in Settings > Models."
+            "Audio transcription needs the speech models. Download them in Settings > Inference & Performance > Models."
                 .to_string()
         }
         Some(AgentErrors::UNLOCK_CANCELLED) => "Unlock was cancelled.".to_string(),
@@ -171,7 +171,7 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
         }
         Some(AgentErrors::WRONG_PASSWORD) => "That password is not correct.".to_string(),
         Some(AgentErrors::NO_PASSWORD) => {
-            "No unlock password is set. Set one in Settings > Security first.".to_string()
+            "No unlock password is set. Set one in Settings > Privacy & Security > Security first.".to_string()
         }
         Some(AgentErrors::HELLO_MISSING) => {
             "Windows Hello is not available on this PC. Enter your unlock password instead."
@@ -206,10 +206,10 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
                 .to_string()
         }
         Some(AgentErrors::AI_OFF) => {
-            "Cloud describe is off. Turn it on in Settings > Cloud describe.".to_string()
+            "Cloud describe is off. Turn it on in Settings > Inference & Performance > Cloud describe.".to_string()
         }
         Some(AgentErrors::NO_API_KEY) => {
-            "No API key is set for this provider. Add one in Settings > Cloud describe."
+            "No API key is set for this provider. Add one in Settings > Inference & Performance > Cloud describe."
                 .to_string()
         }
         Some(AgentErrors::API_KEY_RULE) => {
@@ -512,7 +512,7 @@ pub trait AgentApi: Send + Sync {
         Err(AgentError::server("Not supported."))
     }
     fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError>;
-    /// Recovery code state (Settings > Security, keylost screen).
+    /// Recovery code state (Settings > Privacy & Security > Security, keylost screen).
     fn recovery_status(&self) -> RecoveryStatus {
         RecoveryStatus::default()
     }

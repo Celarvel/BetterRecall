@@ -307,7 +307,7 @@ fn confirm_way(agent: &dyn AgentApi) -> (bool, bool) {
 }
 
 const NO_METHOD_TEXT: &str =
-    "This needs an unlock password. Set one in Settings > Security, then try again.";
+    "This needs an unlock password. Set one in Settings > Privacy & Security > Security, then try again.";
 
 /// Confirms it is the user (Hello, or the password when given), then turns `key` on. The agent
 /// refuses the change without an unlock in the last 60 s.

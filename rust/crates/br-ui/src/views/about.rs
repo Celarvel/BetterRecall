@@ -17,7 +17,7 @@ use crate::fluent::controls::{
 };
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::links;
 use crate::mock::{AgentApi, AgentErrors, friendly_error_text};
@@ -602,12 +602,6 @@ impl Render for AboutView {
                     page_column()
                         .gap(px(8.0))
                         .child(
-                            title(tr("About BetterRecall"))
-                                .text_color(t.text_primary)
-                                .min_h(px(38.0))
-                                .mb(px(4.0)),
-                        )
-                        .child(
                             fluent_card(&t).p(px(16.0)).child(
                                 v_flex()
                                     .w_full()
@@ -855,7 +849,7 @@ impl Render for AboutView {
                 )
                 .child(
                     body(tr(
-                        "While it is on, BetterRecall's security, privacy and integrity are not guaranteed. They stay not guaranteed after you turn it off, until you delete all BetterRecall data (Settings > Danger zone, or uninstall with data removal) and reinstall the app.",
+                        "While it is on, BetterRecall's security, privacy and integrity are not guaranteed. They stay not guaranteed after you turn it off, until you delete all BetterRecall data (the Danger zone page, or uninstall with data removal) and reinstall the app.",
                     ))
                     .text_color(t.text_primary),
                 )

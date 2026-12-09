@@ -11,9 +11,9 @@ use std::path::Path;
 use gpui::Keystroke;
 
 use crate::fluent::icons::{
-    CLOUD, COLOR_PALETTE, DIAGNOSTIC, DOCUMENT, DOWNLOAD, FILTER, FONT_SIZE, HELP, HIDE, INFO,
-    KEYBOARD, LIGHTNING, LINK, LOCK, MONITOR, PHOTO, SEARCH, SHIELD, SPEED_HIGH, STOPWATCH,
-    STORAGE, VIDEO, VOLUME,
+    CLOUD, COLOR_PALETTE, DIAGNOSTIC, DOCUMENT, DOWNLOAD, FEEDBACK, FILTER, FONT_SIZE, HELP, HIDE,
+    INFO, KEYBOARD, LIGHTNING, LINK, LOCK, MONITOR, PHOTO, ROBOT, SEARCH, SHIELD, SPEED_HIGH,
+    STOPWATCH, STORAGE, VIDEO, VOLUME,
 };
 use crate::i18n::{tr, trf};
 use crate::mock::{GpuInfo, ModelsList, Settings};
@@ -27,92 +27,524 @@ pub struct SettingsNavGroup {
     pub glyph: &'static str,
 }
 
-/// 0.4.5: the group list in the order the sections show it (narrow windows show it flat).
+/// 0.4.6 Y1: every sub-category (a schema group, a view or a page), in category order. Group ids
+/// are the sub-category ids, so every `settings:<group>` link keeps working.
 pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
-    // General
+    // Appearance & Behavior
     SettingsNavGroup { id: "appearance", label: "Appearance", glyph: COLOR_PALETTE },
-    SettingsNavGroup { id: "shortcuts", label: "Shortcuts", glyph: KEYBOARD },
-    // Capture
-    SettingsNavGroup { id: "capture", label: "Capture", glyph: MONITOR },
-    SettingsNavGroup { id: "keyframes", label: "Keyframes", glyph: PHOTO },
-    SettingsNavGroup { id: "replay", label: "Instant replay", glyph: VIDEO },
-    SettingsNavGroup { id: "audio", label: "Audio", glyph: VOLUME },
-    SettingsNavGroup { id: "storage", label: "Storage and retention", glyph: STORAGE },
-    // Privacy and security
+    SettingsNavGroup { id: "shortcuts", label: "Keyboard shortcuts", glyph: KEYBOARD },
+    // Privacy & Security
     SettingsNavGroup { id: "privacy", label: "Privacy", glyph: SHIELD },
     SettingsNavGroup { id: "redaction", label: "Redaction", glyph: HIDE },
     SettingsNavGroup { id: "nsfw", label: "Explicit images", glyph: FILTER },
     SettingsNavGroup { id: "security", label: "Security", glyph: LOCK },
     SettingsNavGroup { id: "osIntegrity", label: "OS Integrity", glyph: SHIELD },
-    // Search and recognition
+    SettingsNavGroup { id: "ipc", label: "IPC and MCP", glyph: LINK },
+    SettingsNavGroup { id: "mcpTools", label: "MCP tools and approvals", glyph: ROBOT },
+    SettingsNavGroup { id: "audit", label: "Audit log", glyph: DIAGNOSTIC },
+    // Capture & Search
+    SettingsNavGroup { id: "capture", label: "Screen capture", glyph: MONITOR },
+    SettingsNavGroup { id: "keyframes", label: "Keyframes", glyph: PHOTO },
+    SettingsNavGroup { id: "replay", label: "Instant replay", glyph: VIDEO },
+    SettingsNavGroup { id: "audio", label: "Audio", glyph: VOLUME },
+    SettingsNavGroup { id: "storage", label: "Storage and retention", glyph: STORAGE },
     SettingsNavGroup { id: "ocr", label: "Text recognition", glyph: FONT_SIZE },
     SettingsNavGroup { id: "index", label: "Search and index", glyph: SEARCH },
-    SettingsNavGroup { id: "models", label: "Models", glyph: DOWNLOAD },
-    // AI and integrations
-    SettingsNavGroup { id: "ai", label: "Cloud describe", glyph: CLOUD },
-    SettingsNavGroup { id: "ipc", label: "IPC and MCP", glyph: LINK },
-    // Performance
-    SettingsNavGroup { id: "inference", label: "Inference", glyph: LIGHTNING },
+    // Inference & Performance
+    SettingsNavGroup { id: "inference", label: "Processor and graphics", glyph: LIGHTNING },
     SettingsNavGroup { id: "governance", label: "Power and load", glyph: STOPWATCH },
-    // Diagnostics
-    SettingsNavGroup { id: "log", label: "Logs", glyph: DOCUMENT },
+    SettingsNavGroup { id: "models", label: "Models", glyph: DOWNLOAD },
+    SettingsNavGroup { id: "ai", label: "Cloud describe", glyph: CLOUD },
+    // Diagnostic & Feedback
     SettingsNavGroup { id: "bench", label: "Benchmark", glyph: SPEED_HIGH },
-    SettingsNavGroup { id: "audit", label: "Audit log", glyph: DIAGNOSTIC },
-    // Help and about
+    SettingsNavGroup { id: "log", label: "Logs and diagnostics", glyph: DOCUMENT },
     SettingsNavGroup { id: "help", label: "Help", glyph: HELP },
     SettingsNavGroup { id: "about", label: "About", glyph: INFO },
 ];
 
-/// 0.4.5: a collapsible heading over some groups in the wide group list.
+/// 0.4.6 Y1.1: a main category of the Settings left nav (Windows 11 Settings style).
 #[derive(Debug, Clone, Copy)]
-pub struct SettingsNavSection {
+pub struct SettingsCategory {
     pub id: &'static str,
     pub label: &'static str,
-    pub groups: &'static [&'static str],
+    pub glyph: &'static str,
+    pub subs: &'static [&'static str],
 }
 
-/// Every group is in exactly one section, in `SETTINGS_NAV_GROUPS` order (a test checks).
-pub const SETTINGS_NAV_SECTIONS: &[SettingsNavSection] = &[
-    SettingsNavSection { id: "general", label: "General", groups: &["appearance", "shortcuts"] },
-    SettingsNavSection {
-        id: "capture",
-        label: "Capture",
-        groups: &["capture", "keyframes", "replay", "audio", "storage"],
+/// Y-Q1 (user decision 2026-12-08): five categories, in this order. Category ids differ from every
+/// group id and setting key (a test checks), so `settings:capture` still means Screen capture.
+pub const SETTINGS_CATEGORIES: &[SettingsCategory] = &[
+    SettingsCategory {
+        id: "appearanceBehavior",
+        label: "Appearance & Behavior",
+        glyph: COLOR_PALETTE,
+        subs: &["appearance", "shortcuts"],
     },
-    SettingsNavSection {
-        id: "privacy",
-        label: "Privacy and security",
-        groups: &["privacy", "redaction", "nsfw", "security", "osIntegrity"],
+    SettingsCategory {
+        id: "privacySecurity",
+        label: "Privacy & Security",
+        glyph: SHIELD,
+        subs: &["privacy", "redaction", "nsfw", "security", "osIntegrity", "ipc", "mcpTools", "audit"],
     },
-    SettingsNavSection { id: "search", label: "Search and recognition", groups: &["ocr", "index", "models"] },
-    SettingsNavSection { id: "ai", label: "AI and integrations", groups: &["ai", "ipc"] },
-    SettingsNavSection { id: "performance", label: "Performance", groups: &["inference", "governance"] },
-    SettingsNavSection { id: "diagnostics", label: "Diagnostics", groups: &["log", "bench", "audit"] },
-    SettingsNavSection { id: "about", label: "Help and about", groups: &["help", "about"] },
+    SettingsCategory {
+        id: "captureSearch",
+        label: "Capture & Search",
+        glyph: MONITOR,
+        subs: &["capture", "keyframes", "replay", "audio", "storage", "ocr", "index"],
+    },
+    SettingsCategory {
+        id: "inferencePerformance",
+        label: "Inference & Performance",
+        glyph: SPEED_HIGH,
+        subs: &["inference", "governance", "models", "ai"],
+    },
+    SettingsCategory {
+        id: "diagnosticFeedback",
+        label: "Diagnostic & Feedback",
+        glyph: FEEDBACK,
+        subs: &["bench", "log", "help", "about"],
+    },
 ];
 
-/// The section that holds group `id`.
-pub fn section_of_group(id: &str) -> Option<&'static SettingsNavSection> {
-    SETTINGS_NAV_SECTIONS.iter().find(|s| s.groups.contains(&id))
+/// Where a sub-category's content comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubTarget {
+    /// Rows from `ALL_SETTINGS` (plus the group's extra cards).
+    Schema,
+    /// A view owned by `SettingsShellView` (Models, OS Integrity).
+    View,
+    /// A page owned by the main shell, shown inside the Settings frame (`PAGE_GROUPS`).
+    ShellPage(crate::args::Page),
+    /// A main-nav page: opening it leaves Settings.
+    MainPage(crate::args::Page),
 }
 
-/// `ui.settingsCollapsed` (comma-separated section ids) as the set of known collapsed sections.
-pub fn parse_collapsed(raw: &str) -> Vec<&'static str> {
-    SETTINGS_NAV_SECTIONS
-        .iter()
-        .filter(|s| raw.split(',').any(|p| p.trim() == s.id))
-        .map(|s| s.id)
-        .collect()
+/// 0.4.6 Y1.1: a sub-category card on a category page.
+#[derive(Debug, Clone, Copy)]
+pub struct SubCategory {
+    pub id: &'static str,
+    pub description: &'static str,
+    pub target: SubTarget,
+    /// "Related settings" links under the rows: `(route param, label)`.
+    pub related: &'static [(&'static str, &'static str)],
 }
 
-/// The value saved in `ui.settingsCollapsed`, in section order.
-pub fn format_collapsed(collapsed: &[&str]) -> String {
-    SETTINGS_NAV_SECTIONS
+const fn sub(id: &'static str, description: &'static str, target: SubTarget) -> SubCategory {
+    SubCategory { id, description, target, related: &[] }
+}
+
+/// One row per `SETTINGS_NAV_GROUPS` entry (a test checks), with its card line and target.
+pub const SUB_CATEGORIES: &[SubCategory] = &[
+    sub("appearance", "Language, theme, accent color, startup", SubTarget::Schema),
+    sub(
+        "shortcuts",
+        "Search, pause, replay and panic shortcuts",
+        SubTarget::ShellPage(crate::args::Page::Shortcuts),
+    ),
+    sub("privacy", "Excluded apps and windows, search history", SubTarget::Schema),
+    sub("redaction", "Passwords, card numbers and other text blacked out", SubTarget::Schema),
+    SubCategory {
+        related: &[("models", "Models")],
+        ..sub("nsfw", "Filter strength and model precision", SubTarget::Schema)
+    },
+    sub("security", "Unlock, relock times, key protection", SubTarget::Schema),
+    sub("osIntegrity", "Check Windows startup locations for changes", SubTarget::View),
+    SubCategory {
+        related: &[("mcpTools", "MCP tools and approvals")],
+        ..sub("ipc", "Local scripts and AI assistants", SubTarget::Schema)
+    },
+    sub(
+        "mcpTools",
+        "Tools and approvals for AI assistants",
+        SubTarget::MainPage(crate::args::Page::Mcp),
+    ),
+    sub(
+        "audit",
+        "What left this PC and what assistants did",
+        SubTarget::ShellPage(crate::args::Page::Audit),
+    ),
+    sub("capture", "Interval, monitors, change detection", SubTarget::Schema),
+    sub("keyframes", "Image format, quality, thumbnail cache", SubTarget::Schema),
+    sub("replay", "Length, frame rate, encoder, exports", SubTarget::Schema),
+    SubCategory {
+        related: &[("models", "Models")],
+        ..sub("audio", "System audio, microphone, speech model", SubTarget::Schema)
+    },
+    sub("storage", "Disk space limits and how long history is kept", SubTarget::Schema),
+    SubCategory {
+        related: &[("models", "Models")],
+        ..sub("ocr", "Engine, languages, device", SubTarget::Schema)
+    },
+    SubCategory {
+        related: &[("models", "Models"), ("bench", "Benchmark")],
+        ..sub("index", "Search model, runtime, index size, reindex", SubTarget::Schema)
+    },
+    SubCategory {
+        related: &[("bench", "Benchmark"), ("governance", "Power and load")],
+        ..sub("inference", "AI device, graphics adapter, processor threads", SubTarget::Schema)
+    },
+    sub("governance", "Battery, background priority, giving the GPU to other programs", SubTarget::Schema),
+    sub("models", "Download and remove models, Full or Lite", SubTarget::View),
+    sub("ai", "Describe captures with a cloud model", SubTarget::Schema),
+    sub(
+        "bench",
+        "Measure this PC and get recommended settings",
+        SubTarget::ShellPage(crate::args::Page::Bench),
+    ),
+    sub("log", "Log detail and the diagnostics report", SubTarget::Schema),
+    sub("help", "User guide, report a problem", SubTarget::ShellPage(crate::args::Page::Help)),
+    sub(
+        "about",
+        "Version, updates, Developer Mode",
+        SubTarget::ShellPage(crate::args::Page::About),
+    ),
+];
+
+pub fn sub_category(id: &str) -> Option<&'static SubCategory> {
+    SUB_CATEGORIES.iter().find(|s| s.id == id)
+}
+
+pub fn category(id: &str) -> Option<&'static SettingsCategory> {
+    SETTINGS_CATEGORIES.iter().find(|c| c.id == id)
+}
+
+/// The category that lists sub-category `sub`.
+pub fn category_of_sub(sub: &str) -> Option<&'static SettingsCategory> {
+    SETTINGS_CATEGORIES.iter().find(|c| c.subs.contains(&sub))
+}
+
+/// The sub-categories of category `cat`, in card order.
+pub fn subs_for(cat: &str) -> Vec<&'static SubCategory> {
+    category(cat)
+        .map(|c| c.subs.iter().filter_map(|s| sub_category(s)).collect())
+        .unwrap_or_default()
+}
+
+/// The category's label in the UI language.
+pub fn category_label(id: &str) -> &'static str {
+    tr(category(id).map(|c| c.label).unwrap_or("Settings"))
+}
+
+/// Keys shown by a view or page, not by descriptor rows. Prefix entries end in '.'.
+pub const PAGE_KEYS: &[(&str, &str)] = &[
+    ("hotkeys.", "shortcuts"),
+    ("update.auto", "about"),
+    ("developer.mode", "about"),
+    ("inference.fake", "about"),
+    ("inference.edition", "models"),
+    ("inference.embeddingPrecision", "models"),
+    ("inference.nerPrecision", "models"),
+    ("ocr.model", "models"),
+    ("ocr.precision", "models"),
+    ("security.osIntegrity", "osIntegrity"),
+    ("mcp.tools", "mcpTools"),
+    ("mcp.fullImages", "mcpTools"),
+    ("mcp.bypassPermissions", "mcpTools"),
+];
+
+/// Stored keys that no page shows. `ui.settingsCollapsed` is retired in 0.4.6 (kept in the
+/// contract for one release so old settings.json files load).
+pub const HIDDEN_KEYS: &[&str] = &[
+    "ui.onboarded",
+    "ui.donateShown",
+    "ui.donateHidden",
+    "ui.noticesHidden",
+    "ui.settingsCollapsed",
+];
+
+/// The sub-category that shows setting `key` (any case): its descriptor's group, or `PAGE_KEYS`.
+pub fn sub_of_key(key: &str) -> Option<&'static str> {
+    if let Some(d) = ALL_SETTINGS.iter().find(|d| d.key.eq_ignore_ascii_case(key)) {
+        return Some(d.group);
+    }
+    let lower = key.to_ascii_lowercase();
+    PAGE_KEYS.iter().find_map(|(k, sub)| {
+        let k_lower = k.to_ascii_lowercase();
+        let hit = if k.ends_with('.') {
+            lower.starts_with(&k_lower)
+        } else {
+            lower == k_lower
+        };
+        hit.then_some(*sub)
+    })
+}
+
+/// The canonical spelling of setting `key` (any case), when Settings knows it.
+fn canonical_key(key: &str) -> Option<&'static str> {
+    if let Some(d) = ALL_SETTINGS.iter().find(|d| d.key.eq_ignore_ascii_case(key)) {
+        return Some(d.key);
+    }
+    if let Some((k, _)) = PAGE_KEYS
         .iter()
-        .filter(|s| collapsed.contains(&s.id))
-        .map(|s| s.id)
+        .find(|(k, _)| !k.ends_with('.') && k.eq_ignore_ascii_case(key))
+    {
+        return Some(k);
+    }
+    if let Some(s) = SHORTCUT_SPECS.iter().find(|s| s.key.eq_ignore_ascii_case(key)) {
+        return Some(s.key);
+    }
+    None
+}
+
+/// 0.4.6 Y1.2: where Settings is: a category page, a sub-category page, or a sub-category page
+/// scrolled to one setting (search result, deep link with a key).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsRoute {
+    Category(&'static str),
+    Sub(&'static str),
+    Setting { sub: &'static str, key: &'static str },
+}
+
+impl SettingsRoute {
+    pub fn sub(&self) -> Option<&'static str> {
+        match *self {
+            Self::Category(_) => None,
+            Self::Sub(s) | Self::Setting { sub: s, .. } => Some(s),
+        }
+    }
+
+    pub fn category(&self) -> &'static SettingsCategory {
+        let found = match *self {
+            Self::Category(c) => category(c),
+            Self::Sub(s) | Self::Setting { sub: s, .. } => category_of_sub(s),
+        };
+        found.unwrap_or(&SETTINGS_CATEGORIES[0])
+    }
+
+    /// The sub-category route of a `Setting` route; other routes unchanged.
+    pub fn page(&self) -> Self {
+        match *self {
+            Self::Setting { sub, .. } => Self::Sub(sub),
+            r => r,
+        }
+    }
+
+    /// Breadcrumb items, root first: `[category]` or `[category, sub]`.
+    pub fn crumbs(&self) -> Vec<(SettingsRoute, &'static str)> {
+        let cat = self.category();
+        let mut out = vec![(Self::Category(cat.id), tr(cat.label))];
+        if let Some(s) = self.sub() {
+            out.push((Self::Sub(s), group_label(s)));
+        }
+        out
+    }
+}
+
+/// `param` of `Page::Settings` / `--page settings:<param>`, any case: a category id, a
+/// sub-category id (or a `renamed_group` alias), or a setting key (contains '.'). None or
+/// unknown -> the first category.
+pub fn resolve_route(param: Option<&str>) -> SettingsRoute {
+    let first = SettingsRoute::Category(SETTINGS_CATEGORIES[0].id);
+    let Some(p) = param.map(str::trim).filter(|p| !p.is_empty()) else {
+        return first;
+    };
+    if p.contains('.') {
+        return match (sub_of_key(p), canonical_key(p)) {
+            (Some(sub), Some(key)) => SettingsRoute::Setting { sub, key },
+            (Some(sub), None) => SettingsRoute::Sub(sub),
+            _ => first,
+        };
+    }
+    if let Some(c) = SETTINGS_CATEGORIES.iter().find(|c| c.id.eq_ignore_ascii_case(p)) {
+        return SettingsRoute::Category(c.id);
+    }
+    let p = renamed_group(p).unwrap_or(p);
+    match SETTINGS_NAV_GROUPS.iter().find(|g| g.id.eq_ignore_ascii_case(p)) {
+        Some(g) => SettingsRoute::Sub(g.id),
+        None => first,
+    }
+}
+
+/// The shell page a route opens instead of the Settings frame: a `PAGE_GROUPS` page (shown
+/// inside the frame) or a main-nav page (MCP tools, leaves Settings).
+pub fn page_of_route(route: SettingsRoute) -> Option<crate::args::Page> {
+    match route.sub().and_then(sub_category)?.target {
+        SubTarget::ShellPage(p) | SubTarget::MainPage(p) => Some(p),
+        SubTarget::Schema | SubTarget::View => None,
+    }
+}
+
+pub fn parse_page_route(route: &str) -> Option<(crate::args::Page, Option<String>)> {
+    use crate::args::Page;
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| *c != '-' && *c != '_')
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    let mut parts = route.trim().trim_matches('/').split('/');
+    let head = parts.next()?.to_ascii_lowercase();
+    if head != "settings" {
+        if parts.next().is_some() {
+            return None;
+        }
+        return Page::from_nav_id(&head).map(|p| (p, None));
+    }
+    let Some(cat) = parts.next() else {
+        return Some((Page::Settings, None));
+    };
+    let c = SETTINGS_CATEGORIES.iter().find(|c| norm(c.id) == norm(cat))?;
+    let Some(sub) = parts.next() else {
+        return Some((Page::Settings, Some(c.id.to_string())));
+    };
+    let s = c.subs.iter().copied().find(|s| norm(s) == norm(sub))?;
+    let route = match parts.next() {
+        None => SettingsRoute::Sub(s),
+        Some(key) => match resolve_route(Some(key)) {
+            r @ SettingsRoute::Setting { sub, .. } if sub == s => r,
+            _ => return None,
+        },
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    if let Some(p) = page_of_route(route) {
+        return Some((p, None));
+    }
+    let param = match route {
+        SettingsRoute::Category(c) => c,
+        SettingsRoute::Sub(s) => s,
+        SettingsRoute::Setting { key, .. } => key,
+    };
+    Some((Page::Settings, Some(param.to_string())))
+}
+
+/// "Settings > Category > Sub" in the UI language, for strings built at run time.
+pub fn settings_path(route: SettingsRoute) -> String {
+    std::iter::once(tr("Settings"))
+        .chain(route.crumbs().into_iter().map(|(_, l)| l))
         .collect::<Vec<_>>()
-        .join(",")
+        .join(" > ")
+}
+
+/// 0.4.6 Y1.6: one "Find a setting" result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub route: SettingsRoute,
+    pub label: String,
+    /// "Category > Sub" (or just the category for a category hit).
+    pub path: String,
+    pub score: u8,
+}
+
+/// Search words for views and pages that have no descriptor rows.
+pub const PAGE_SEARCH: &[(&str, &str)] = &[
+    ("models", "OCR model, search model, speech model, Whisper, precision, Lite, Full, download"),
+    ("about", "update, version, changelog, Developer Mode"),
+    ("osIntegrity", "backdoor, startup, autorun, services, scheduled tasks"),
+    ("bench", "benchmark, speed, recommended settings, NPU, GPU"),
+    ("audit", "audit log, history of sends, assistants, MCP calls"),
+    ("help", "user guide, report a problem, bug, feedback"),
+    ("mcpTools", "MCP tools, approvals, full images, bypass permissions"),
+];
+
+/// Most results "Find a setting" lists.
+pub const SEARCH_MAX: usize = 8;
+
+/// Score of `query` (lower-case, trimmed) against a label and extra text, 0 = no match:
+/// 3 = the label starts with it, 2 = a word of the label starts with it, 1 = it is in the extra text.
+fn search_score(query: &str, labels: &[&str], extra: &[&str]) -> u8 {
+    let mut best = 0;
+    for l in labels {
+        let l = l.to_lowercase();
+        if l.starts_with(query) {
+            return 3;
+        }
+        if l
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| !w.is_empty() && w.starts_with(query))
+        {
+            best = best.max(2);
+        }
+    }
+    if best == 0 && extra.iter().any(|e| e.to_lowercase().contains(query)) {
+        best = 1;
+    }
+    best
+}
+
+/// Finds settings, sub-categories, categories and page keywords whose label (in the UI language
+/// or English) or description matches `query`. Best first; ties keep table order; at most `max`.
+pub fn search_settings(query: &str, max: usize) -> Vec<SearchHit> {
+    search_settings_in(query, max, &|en| tr(en))
+}
+
+/// `search_settings` with the translation passed in (tests use a fixed catalog).
+fn search_settings_in(
+    query: &str,
+    max: usize,
+    tr: &dyn Fn(&'static str) -> &'static str,
+) -> Vec<SearchHit> {
+    let crumb_path = |route: SettingsRoute| {
+        let cat = route.category();
+        let mut parts = vec![tr(cat.label)];
+        if let Some(sub) = route.sub()
+            && let Some(g) = SETTINGS_NAV_GROUPS.iter().find(|g| g.id == sub)
+        {
+            parts.push(tr(g.label));
+        }
+        parts.join(" > ")
+    };
+    let q = query.trim().to_lowercase();
+    if q.is_empty() || max == 0 {
+        return Vec::new();
+    }
+    let mut hits: Vec<SearchHit> = Vec::new();
+    for d in ALL_SETTINGS {
+        let desc = d.description.unwrap_or("");
+        let score = search_score(&q, &[tr(d.label), d.label], &[tr(desc), desc, d.key]);
+        if score > 0 {
+            let route = SettingsRoute::Setting { sub: d.group, key: d.key };
+            hits.push(SearchHit {
+                route,
+                label: tr(d.label).to_string(),
+                path: crumb_path(route),
+                score,
+            });
+        }
+    }
+    for s in SUB_CATEGORIES {
+        let g = SETTINGS_NAV_GROUPS.iter().find(|g| g.id == s.id);
+        let label = g.map(|g| g.label).unwrap_or(s.id);
+        let words = PAGE_SEARCH.iter().find(|(id, _)| *id == s.id).map(|(_, w)| *w).unwrap_or("");
+        let score = search_score(&q, &[tr(label), label], &[tr(s.description), s.description, words]);
+        if score > 0 {
+            let route = SettingsRoute::Sub(s.id);
+            hits.push(SearchHit {
+                route,
+                label: tr(label).to_string(),
+                path: tr(route.category().label).to_string(),
+                score,
+            });
+        }
+    }
+    for c in SETTINGS_CATEGORIES {
+        let score = search_score(&q, &[tr(c.label), c.label], &[]);
+        if score > 0 {
+            hits.push(SearchHit {
+                route: SettingsRoute::Category(c.id),
+                label: tr(c.label).to_string(),
+                path: tr("Settings").to_string(),
+                score,
+            });
+        }
+    }
+    for s in SHORTCUT_SPECS {
+        let score = search_score(&q, &[tr(s.label), s.label], &[]);
+        if score > 0 {
+            let route = SettingsRoute::Setting { sub: "shortcuts", key: s.key };
+            hits.push(SearchHit {
+                route,
+                label: tr(s.label).to_string(),
+                path: crumb_path(route),
+                score,
+            });
+        }
+    }
+    // Stable: ties keep table order.
+    hits.sort_by(|a, b| b.score.cmp(&a.score));
+    hits.truncate(max);
+    hits
 }
 
 /// Group ids from before 0.4.5 (deep links, `--page settings:<id>`) and where they went.
@@ -205,10 +637,12 @@ impl SettingDescriptor {
             return true;
         };
         let cur = get_setting_gate_value(s, gate_key);
-        // A trailing `*` gates on a prefix ("catppuccin-*" matches every Catppuccin flavor).
-        let open = match gate_val.strip_suffix('*') {
-            Some(prefix) => cur.starts_with(prefix),
-            None => cur == gate_val,
+        // A trailing `*` gates on a prefix ("catppuccin-*" matches every Catppuccin flavor);
+        // 0.4.6 Y1.8: a leading `!` means "not equal" ("!fast").
+        let open = match (gate_val.strip_prefix('!'), gate_val.strip_suffix('*')) {
+            (Some(not), _) => cur != not,
+            (None, Some(prefix)) => cur.starts_with(prefix),
+            (None, None) => cur == gate_val,
         };
         if !open {
             return false;
@@ -2360,38 +2794,311 @@ mod tests {
 
     #[test]
     fn every_schema_group_has_descriptors() {
-        for g in SETTINGS_NAV_GROUPS.iter().filter(|g| {
-            !matches!(g.id, "osIntegrity" | "models") && page_of_group(g.id).is_none()
-        }) {
+        for s in SUB_CATEGORIES.iter().filter(|s| s.target == SubTarget::Schema) {
             assert!(
-                descriptors_in_group(g.id).next().is_some(),
+                descriptors_in_group(s.id).next().is_some(),
                 "group {} should have descriptors",
-                g.id
+                s.id
             );
         }
     }
 
     #[test]
-    fn sections_cover_every_group_once_in_list_order() {
-        let flat: Vec<&str> = SETTINGS_NAV_SECTIONS.iter().flat_map(|s| s.groups.iter().copied()).collect();
+    fn every_sub_category_in_exactly_one_category() {
+        let flat: Vec<&str> = SETTINGS_CATEGORIES.iter().flat_map(|c| c.subs.iter().copied()).collect();
         let groups: Vec<&str> = SETTINGS_NAV_GROUPS.iter().map(|g| g.id).collect();
+        // Same ids, in the same order: the nav group list follows the category order.
         assert_eq!(groups, flat);
-        for d in ALL_SETTINGS {
-            assert!(groups.contains(&d.group), "{} is in a listed group", d.key);
+        let subs: Vec<&str> = SUB_CATEGORIES.iter().map(|s| s.id).collect();
+        assert_eq!(groups, subs);
+        for (g, page) in PAGE_GROUPS {
+            assert_eq!(sub_category(g).map(|s| s.target), Some(SubTarget::ShellPage(page)), "{g}");
         }
-        for (g, _) in PAGE_GROUPS {
-            assert!(groups.contains(&g), "{g}");
+        for s in SUB_CATEGORIES {
+            assert!(!s.description.is_empty() && !s.description.ends_with('.'), "{}", s.id);
+            for (param, _) in s.related {
+                assert_ne!(resolve_route(Some(param)), resolve_route(None), "{}: {param}", s.id);
+            }
+        }
+        assert_eq!(5, SETTINGS_CATEGORIES.len());
+    }
+
+    #[test]
+    fn category_ids_clash_with_no_group_id_or_key() {
+        for c in SETTINGS_CATEGORIES {
+            assert!(SETTINGS_NAV_GROUPS.iter().all(|g| !g.id.eq_ignore_ascii_case(c.id)), "{}", c.id);
+            assert!(!c.id.contains('.'), "{}", c.id);
+            assert!(renamed_group(c.id).is_none(), "{}", c.id);
+        }
+    }
+
+    /// Dotted lowerCamel keys of `settings.json`, as the agent stores them.
+    fn flat_keys(v: &serde_json::Value, prefix: &str, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(map) if !map.is_empty() && prefix != "mcp.tools" => {
+                for (k, child) in map {
+                    let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+                    flat_keys(child, &key, out);
+                }
+            }
+            _ => out.push(prefix.to_string()),
         }
     }
 
     #[test]
-    fn collapsed_sections_round_trip_and_drop_unknown_ids() {
-        assert_eq!(parse_collapsed(""), Vec::<&str>::new());
-        assert_eq!(parse_collapsed("diagnostics, capture,nope"), vec!["capture", "diagnostics"]);
-        assert_eq!(format_collapsed(&["diagnostics", "general"]), "general,diagnostics");
-        assert_eq!(renamed_group("Retention"), Some("storage"));
-        assert_eq!(renamed_group("Update"), Some("about"));
-        assert_eq!(section_of_group("nsfw").map(|s| s.id), Some("privacy"));
+    fn every_settings_key_is_placed_or_hidden() {
+        let v = serde_json::to_value(br_contracts::Settings::default()).unwrap();
+        let mut keys = Vec::new();
+        flat_keys(&v, "", &mut keys);
+        assert!(keys.len() > 100, "{}", keys.len());
+        for k in &keys {
+            assert!(
+                sub_of_key(k).is_some() || HIDDEN_KEYS.contains(&k.as_str()),
+                "{k} has no place in Settings"
+            );
+        }
+        for d in ALL_SETTINGS {
+            assert!(!HIDDEN_KEYS.contains(&d.key), "{}", d.key);
+        }
+    }
+
+    #[test]
+    fn every_descriptor_group_is_a_schema_sub() {
+        for d in ALL_SETTINGS {
+            assert_eq!(
+                sub_category(d.group).map(|s| s.target),
+                Some(SubTarget::Schema),
+                "{} in {}",
+                d.key,
+                d.group
+            );
+        }
+        for (_, sub) in PAGE_KEYS {
+            assert!(sub_category(sub).is_some(), "{sub}");
+        }
+    }
+
+    #[test]
+    fn resolve_route_maps_category_sub_alias_and_key() {
+        let first = SettingsRoute::Category("appearanceBehavior");
+        assert_eq!(first, resolve_route(None));
+        assert_eq!(first, resolve_route(Some("nope")));
+        assert_eq!(first, resolve_route(Some("no.such.key")));
+        assert_eq!(SettingsRoute::Category("captureSearch"), resolve_route(Some("capturesearch")));
+        assert_eq!(SettingsRoute::Sub("storage"), resolve_route(Some("storage")));
+        assert_eq!(SettingsRoute::Sub("storage"), resolve_route(Some("Retention")));
+        assert_eq!(SettingsRoute::Sub("about"), resolve_route(Some("update")));
+        assert_eq!(SettingsRoute::Sub("osIntegrity"), resolve_route(Some("osintegrity")));
+        assert_eq!(SettingsRoute::Sub("capture"), resolve_route(Some("capture")));
+        assert_eq!(
+            SettingsRoute::Setting { sub: "nsfw", key: "privacy.nsfwFilter" },
+            resolve_route(Some("privacy.nsfwfilter"))
+        );
+        assert_eq!(
+            SettingsRoute::Setting { sub: "shortcuts", key: "hotkeys.panic" },
+            resolve_route(Some("hotkeys.panic"))
+        );
+        assert_eq!(
+            SettingsRoute::Setting { sub: "mcpTools", key: "mcp.fullImages" },
+            resolve_route(Some("mcp.fullimages"))
+        );
+        assert_eq!(
+            SettingsRoute::Setting { sub: "models", key: "inference.edition" },
+            resolve_route(Some("inference.edition"))
+        );
+    }
+
+    #[test]
+    fn mock_page_routes_reach_every_settings_page() {
+        use crate::args::Page;
+        assert_eq!(Some((Page::Settings, None)), parse_page_route("settings"));
+        assert_eq!(Some((Page::Home, None)), parse_page_route("home"));
+        assert_eq!(Some((Page::Mcp, None)), parse_page_route("MCP"));
+        assert_eq!(
+            Some((Page::Settings, Some("privacySecurity".to_string()))),
+            parse_page_route("settings/privacy-security")
+        );
+        assert_eq!(
+            Some((Page::Settings, Some("osIntegrity".to_string()))),
+            parse_page_route("settings/privacy-security/os-integrity")
+        );
+        assert_eq!(
+            Some((Page::Settings, Some("privacy.nsfwFilter".to_string()))),
+            parse_page_route("settings/privacy-security/nsfw/privacy.nsfwFilter")
+        );
+        assert_eq!(Some((Page::Bench, None)), parse_page_route("settings/diagnostic-feedback/bench"));
+        assert_eq!(Some((Page::Mcp, None)), parse_page_route("settings/privacy-security/mcp-tools"));
+        assert_eq!(None, parse_page_route("settings/privacy-security/replay"));
+        assert_eq!(None, parse_page_route("settings/nope"));
+        assert_eq!(None, parse_page_route("settings/privacy-security/nsfw/capture.enabled"));
+        assert_eq!(None, parse_page_route("home/extra"));
+        for c in SETTINGS_CATEGORIES {
+            assert!(parse_page_route(&format!("settings/{}", c.id)).is_some(), "{}", c.id);
+            for s in c.subs {
+                assert!(parse_page_route(&format!("settings/{}/{s}", c.id)).is_some(), "{s}");
+            }
+        }
+    }
+
+    #[test]
+    fn crumbs_root_first() {
+        let r = SettingsRoute::Setting { sub: "redaction", key: "privacy.redactCards" };
+        let crumbs = r.crumbs();
+        assert_eq!(2, crumbs.len());
+        assert_eq!(SettingsRoute::Category("privacySecurity"), crumbs[0].0);
+        assert_eq!("Privacy & Security", crumbs[0].1);
+        assert_eq!(SettingsRoute::Sub("redaction"), crumbs[1].0);
+        assert_eq!("Redaction", crumbs[1].1);
+        assert_eq!(1, SettingsRoute::Category("diagnosticFeedback").crumbs().len());
+        assert_eq!(SettingsRoute::Sub("redaction"), r.page());
+        assert_eq!(
+            "Settings > Capture & Search > Screen capture",
+            settings_path(SettingsRoute::Sub("capture"))
+        );
+    }
+
+    #[test]
+    fn category_page_lists_every_sub_in_order() {
+        for c in SETTINGS_CATEGORIES {
+            let ids: Vec<&str> = subs_for(c.id).iter().map(|s| s.id).collect();
+            assert_eq!(c.subs.to_vec(), ids, "{}", c.id);
+        }
+        assert!(subs_for("nope").is_empty());
+        assert_eq!(Some("diagnosticFeedback"), category_of_sub("bench").map(|c| c.id));
+        assert_eq!(Some("diagnosticFeedback"), category_of_sub("log").map(|c| c.id));
+        assert_eq!(Some("privacySecurity"), category_of_sub("audit").map(|c| c.id));
+    }
+
+    #[test]
+    fn search_label_prefix_beats_description() {
+        let hits = search_settings("redact", SEARCH_MAX);
+        assert!(!hits.is_empty());
+        assert!(hits.windows(2).all(|w| w[0].score >= w[1].score));
+        let top = &hits[0];
+        assert_eq!(3, top.score, "{top:?}");
+        // "monitor" is a word in a label ("Monitors") and in descriptions; labels come first.
+        let hits = search_settings("Monitors", SEARCH_MAX);
+        assert_eq!(
+            SettingsRoute::Setting { sub: "capture", key: "capture.monitors" },
+            hits[0].route
+        );
+    }
+
+    #[test]
+    fn search_finds_the_translated_label() {
+        // The German catalog, read here so the test does not switch the global UI language.
+        let de = crate::i18n::parse_catalog(include_str!("../../locales/de.json")).unwrap();
+        let de_tr = |en: &'static str| -> &'static str { de.get(en).copied().unwrap_or(en) };
+        let de_label = de_tr("Instant replay");
+        assert_ne!("Instant replay", de_label, "de catalog has no translation");
+        let hits = search_settings_in(de_label, SEARCH_MAX, &de_tr);
+        assert!(hits.iter().any(|h| h.route == SettingsRoute::Sub("replay")), "{hits:?}");
+        let hit = hits.iter().find(|h| h.route == SettingsRoute::Sub("replay")).unwrap();
+        assert_eq!(de_label, hit.label);
+    }
+
+    #[test]
+    fn search_finds_page_keywords() {
+        let hits = search_settings("whisper", SEARCH_MAX);
+        assert!(
+            hits.iter().any(|h| matches!(h.route.sub(), Some("models" | "audio"))),
+            "{hits:?}"
+        );
+        let hits = search_settings("changelog", SEARCH_MAX);
+        assert!(hits.iter().any(|h| h.route == SettingsRoute::Sub("about")), "{hits:?}");
+    }
+
+    #[test]
+    fn search_caps_at_eight() {
+        assert!(search_settings("e", SEARCH_MAX).len() <= 8);
+        assert_eq!(8, search_settings("e", SEARCH_MAX).len());
+    }
+
+    #[test]
+    fn search_empty_query_returns_nothing() {
+        assert!(search_settings("", SEARCH_MAX).is_empty());
+        assert!(search_settings("   ", SEARCH_MAX).is_empty());
+        assert!(search_settings("zzzzqqq", SEARCH_MAX).is_empty());
+    }
+
+    /// Y1.10: every category and sub-category label has a translation, unless the word is the
+    /// same in that language.
+    #[test]
+    fn every_category_and_sub_label_translated() {
+        let same_word = ["Audio", "Benchmark", "Keyframes"];
+        let catalogs = [
+            ("ja", include_str!("../../locales/ja.json")),
+            ("ko", include_str!("../../locales/ko.json")),
+            ("de", include_str!("../../locales/de.json")),
+            ("zh-CN", include_str!("../../locales/zh-CN.json")),
+            ("es", include_str!("../../locales/es.json")),
+            ("fr", include_str!("../../locales/fr.json")),
+            ("pt-BR", include_str!("../../locales/pt-BR.json")),
+            ("vi", include_str!("../../locales/vi.json")),
+            ("ru", include_str!("../../locales/ru.json")),
+        ];
+        let labels = SETTINGS_CATEGORIES
+            .iter()
+            .map(|c| c.label)
+            .chain(SETTINGS_NAV_GROUPS.iter().map(|g| g.label))
+            .chain(SUB_CATEGORIES.iter().map(|s| s.description));
+        let labels: Vec<&str> = labels.collect();
+        for (code, json) in catalogs {
+            let c = crate::i18n::parse_catalog(json).unwrap();
+            for &l in &labels {
+                let t = c.get(l).copied().unwrap_or(l);
+                assert!(t != l || same_word.contains(&l), "{code}: {l:?} is not translated");
+            }
+        }
+    }
+
+    /// Y1.9: every "Settings > A > B" in the UI text names a real category and one of its pages
+    /// (Windows' own Settings paths are allowed).
+    #[test]
+    fn ui_strings_name_real_settings_paths() {
+        let keys: Vec<String> = serde_json::from_str(include_str!("../../locales/keys.json")).unwrap();
+        let windows_pages = ["System", "Personalization", "Accessibility", "Privacy & security", "Apps"];
+        for k in &keys {
+            let mut rest = k.as_str();
+            while let Some(pos) = rest.find("Settings > ") {
+                let windows = rest[..pos].ends_with("Windows ");
+                rest = &rest[pos + "Settings > ".len()..];
+                let mut parts = rest.split(" > ");
+                let a_raw = parts.next().unwrap_or("");
+                let b = parts.next().unwrap_or("");
+                let a = if b.is_empty() {
+                    a_raw.trim_end_matches(['.', ',', ';', ':', ')'])
+                } else {
+                    a_raw
+                };
+                if windows || windows_pages.iter().any(|w| a.starts_with(w)) {
+                    continue;
+                }
+                let cat = SETTINGS_CATEGORIES
+                    .iter()
+                    .find(|c| a == c.label)
+                    .unwrap_or_else(|| panic!("{k:?}: {a:?} is not a Settings category"));
+                assert!(
+                    b.is_empty()
+                        || cat.subs.iter().any(|s| b.starts_with(SETTINGS_NAV_GROUPS
+                        .iter()
+                        .find(|g| g.id == *s)
+                        .map(|g| g.label)
+                        .unwrap_or("\u{0}"))),
+                    "{k:?}: {b:?} is not a page of {a:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn not_equal_gate_greys_when_the_value_matches() {
+        let d = SettingDescriptor { enabled_when: Some(("log.level", "!debug")), ..ALL_SETTINGS[0] };
+        let mut s = Settings::default();
+        s.log.level = "info".to_string();
+        assert!(d.is_enabled(&s));
+        s.log.level = "debug".to_string();
+        assert!(!d.is_enabled(&s));
     }
 
     #[test]
