@@ -143,6 +143,7 @@ pub struct MainShell {
     donate_after_onboarding: bool,
     bench_was_running: bool,
     bench_offer: bool,
+    bench_after_unlock: bool,
     no_shell: bool,
     focus_handle: FocusHandle,
     nav_toggle_focus: FocusHandle,
@@ -269,6 +270,14 @@ impl MainShell {
             )
         });
 
+        let weak_timeline_unlock = cx.entity().downgrade();
+        timeline_view.update(cx, |v, _| {
+            v.set_on_unlock(Rc::new(move |window, cx| {
+                let _ = weak_timeline_unlock
+                    .update(cx, |this, cx| this.show_unlock_overlay(window, cx));
+            }));
+        });
+
         let weak_settings_unlock = cx.entity().downgrade();
         settings_view.update(cx, |v, _| {
             v.set_on_unlock(Rc::new(move |window, cx| {
@@ -307,6 +316,7 @@ impl MainShell {
                     let _ = weak_for_unlock.update(cx, |this, cx| {
                         this.explicit_unlock_overlay = false;
                         this.reload_active_data_page(window, cx);
+                        this.run_bench_after_unlock(cx);
                         (this.on_settings_changed)(window, cx);
                         this.maybe_show_deferred_donate(window, cx);
                         cx.notify();
@@ -525,6 +535,7 @@ impl MainShell {
             donate_after_onboarding: false,
             bench_was_running: false,
             bench_offer: false,
+            bench_after_unlock: false,
             no_shell,
             focus_handle,
             nav_toggle_focus,
@@ -641,10 +652,20 @@ impl MainShell {
         } else {
             self.explicit_unlock_overlay = false;
             self.reload_active_data_page(window, cx);
+            self.run_bench_after_unlock(cx);
             self.maybe_show_deferred_donate(window, cx);
             self.check_bench_offer(cx);
         }
         cx.notify();
+    }
+
+    fn run_bench_after_unlock(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.bench_after_unlock)
+            && self.active_page == Page::Bench
+            && !self.agent.status().locked
+        {
+            self.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
+        }
     }
 
     fn drop_data_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1741,12 +1762,24 @@ impl Render for MainShell {
                             )
                             .secondary_action(
                                 tr("Ignore all"),
-                                cx.listener(|this, _, _window, cx| {
-                                    let agent = this.agent.clone();
-                                    cx.background_spawn(async move {
-                                        let _ = agent.os_integrity_ignore_all();
-                                    })
-                                    .detach();
+                                cx.listener(|this, _, window, cx| {
+                                    this.run_agent_call(
+                                        |agent| agent.os_integrity_ignore_all().map(|_| ()),
+                                        |this, res, window, cx| match res {
+                                            Ok(()) => {}
+                                            Err(e) if e.kind == AgentErrorKind::Locked => {
+                                                this.show_unlock_overlay(window, cx);
+                                            }
+                                            Err(e) => {
+                                                this.action_bar = Some((
+                                                    InfoBarSeverity::Error,
+                                                    friendly_error_text(e.kind, Some(&e.message)),
+                                                ));
+                                            }
+                                        },
+                                        window,
+                                        cx,
+                                    );
                                 }),
                             );
                     }
@@ -1906,7 +1939,11 @@ impl Render for MainShell {
                         cx.listener(|this, _, window, cx| {
                             this.hide_bench_offer(cx);
                             this.navigate(Page::Bench, None, window, cx);
-                            this.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
+                            if this.agent.status().locked {
+                                this.bench_after_unlock = true;
+                            } else {
+                                this.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
+                            }
                         }),
                     );
                     d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))

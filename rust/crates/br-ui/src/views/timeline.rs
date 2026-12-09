@@ -54,6 +54,7 @@ use crate::views::viewer::{
 
 pub type TimelineNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
 pub type FullWindowCb = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+pub type UnlockRequestCb = Rc<dyn Fn(&mut Window, &mut App)>;
 
 const PAGE_ITEMS: usize = 5000;
 const MAX_DAY_ITEMS: usize = 50_000;
@@ -165,6 +166,7 @@ pub struct TimelineView {
     assets_dir: Option<PathBuf>,
     thumbs: ThumbnailCache,
     on_navigate: TimelineNavigateCb,
+    on_unlock: Option<UnlockRequestCb>,
     day: NaiveDate,
     cal_open: bool,
     cal_year: i32,
@@ -232,6 +234,7 @@ impl TimelineView {
             assets_dir,
             thumbs: ThumbnailCache::default(),
             on_navigate,
+            on_unlock: None,
             day: today,
             cal_open: false,
             cal_year: today.year(),
@@ -280,6 +283,10 @@ impl TimelineView {
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    pub fn set_on_unlock(&mut self, cb: UnlockRequestCb) {
+        self.on_unlock = Some(cb);
     }
 
     pub fn set_on_full_window(&mut self, cb: FullWindowCb) {
@@ -2115,22 +2122,10 @@ impl Render for TimelineView {
                             FluentButton::new("timeline-unlock-btn")
                                 .accent()
                                 .label(tr("Unlock"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let agent = this.agent.clone();
-                                    cx.spawn(async move |weak, cx| {
-                                        let res = cx
-                                            .background_spawn(
-                                                async move { agent.unlock(Some("mock")) },
-                                            )
-                                            .await;
-                                        let _ = weak.update(cx, |this, cx| {
-                                            if res.is_ok() {
-                                                this.load_day(cx);
-                                            }
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(cb) = this.on_unlock.clone() {
+                                        cb(window, cx);
+                                    }
                                 })),
                         ),
                 )
