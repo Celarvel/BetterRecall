@@ -630,6 +630,7 @@ impl RealState {
     }
 
     fn absorb(&mut self, o: &mut Self) {
+        let mut absorbed: Option<Slot> = None;
         if self.main.is_none() {
             self.main = o.main.take();
         }
@@ -653,6 +654,7 @@ impl RealState {
             if self.ocr.is_some() {
                 self.residency
                     .loaded(Slot::Ocr, Residency::estimate_mb(Slot::Ocr), Instant::now());
+                absorbed = Some(Slot::Ocr);
             }
             self.ocr_loaded_model = o.ocr_loaded_model.take();
         }
@@ -669,6 +671,7 @@ impl RealState {
             let now = Instant::now();
             self.residency
                 .loaded(Slot::TextTower, Residency::estimate_mb(Slot::TextTower), now);
+            absorbed = Some(Slot::TextTower);
             if has_v {
                 self.residency
                     .loaded(Slot::VisionTower, Residency::estimate_mb(Slot::VisionTower), now);
@@ -679,6 +682,7 @@ impl RealState {
             if self.nsfw.is_some() {
                 self.residency
                     .loaded(Slot::Nsfw, Residency::estimate_mb(Slot::Nsfw), Instant::now());
+                absorbed = Some(Slot::Nsfw);
             }
         }
         if self.whisper.is_none()
@@ -692,10 +696,18 @@ impl RealState {
                 Residency::estimate_mb(Slot::Whisper),
                 Instant::now(),
             );
+            absorbed = Some(Slot::Whisper);
         }
         self.paddle_npu_failed |= o.paddle_npu_failed;
         self.failed_replaces_main
             .extend(o.failed_replaces_main.drain());
+        if self.s.residency_enabled
+            && let Some(in_use) = absorbed
+        {
+            for slot in self.residency.make_room(0, in_use) {
+                self.unload(slot);
+            }
+        }
     }
 
     fn preload_plan(
@@ -1326,6 +1338,19 @@ impl RealState {
         )
     }
 
+    fn mark_vision_tower(&mut self) -> bool {
+        if !self.s.residency_enabled || self.residency.has(Slot::VisionTower) {
+            return false;
+        }
+        self.make_room_for(Slot::VisionTower);
+        self.residency.loaded(
+            Slot::VisionTower,
+            Residency::estimate_mb(Slot::VisionTower),
+            Instant::now(),
+        );
+        true
+    }
+
     fn make_room_for(&mut self, slot: Slot) {
         if !self.s.residency_enabled {
             return;
@@ -1412,7 +1437,17 @@ impl RealState {
     fn ensure_embedder(&mut self) -> Result<(), WorkerError> {
         if self.embedder.is_none() {
             let (_, p0) = crate::memory::process_memory_mb();
-            self.make_room_for(Slot::TextTower);
+            if self.s.residency_enabled {
+                let vision = if self.effective_text_only() {
+                    0
+                } else {
+                    Residency::estimate_mb(Slot::VisionTower)
+                };
+                let need = Residency::estimate_mb(Slot::TextTower) + vision;
+                for s in self.residency.make_room(need, Slot::TextTower) {
+                    self.unload(s);
+                }
+            }
             self.select_device(false)?;
             if self.s.residency_enabled {
                 let (_, p1) = crate::memory::process_memory_mb();
@@ -4438,14 +4473,7 @@ impl IWorkerEngine for RealEngine {
                 });
             }
         }
-        if st.s.residency_enabled && !st.residency.has(Slot::VisionTower) {
-            st.make_room_for(Slot::VisionTower);
-            st.residency.loaded(
-                Slot::VisionTower,
-                Residency::estimate_mb(Slot::VisionTower),
-                Instant::now(),
-            );
-        }
+        let vision_marked = st.mark_vision_tower();
         st.residency.touch(Slot::VisionTower, Instant::now());
         let (devs, model_id, tokens) = {
             let emb = st.embedder.as_ref().expect("embedder");
@@ -4464,7 +4492,12 @@ impl IWorkerEngine for RealEngine {
                 st.run_failures.remove("embedder");
                 crate::ZeroOnDrop::new(v)
             }
-            Err(e) => return Err(st.record_failure("embedder", e, &devs)),
+            Err(e) => {
+                if vision_marked {
+                    st.residency.unloaded(Slot::VisionTower);
+                }
+                return Err(st.record_failure("embedder", e, &devs));
+            }
         };
         if let Some(t) = nsfw_threshold {
             let head_avail = st.head_available();
@@ -4546,14 +4579,7 @@ impl IWorkerEngine for RealEngine {
                 });
             }
             if matches!(level, "fast" | "strongest") {
-                if st.s.residency_enabled && !st.residency.has(Slot::VisionTower) {
-                    st.make_room_for(Slot::VisionTower);
-                    st.residency.loaded(
-                        Slot::VisionTower,
-                        Residency::estimate_mb(Slot::VisionTower),
-                        Instant::now(),
-                    );
-                }
+                let vision_marked = st.mark_vision_tower();
                 st.residency.touch(Slot::VisionTower, Instant::now());
                 let (devs, model_id, tokens) = {
                     let emb = st.embedder.as_ref().expect("embedder");
@@ -4572,7 +4598,12 @@ impl IWorkerEngine for RealEngine {
                         st.run_failures.remove("embedder");
                         crate::ZeroOnDrop::new(v)
                     }
-                    Err(e) => return Err(st.record_failure("embedder", e, &devs)),
+                    Err(e) => {
+                        if vision_marked {
+                            st.residency.unloaded(Slot::VisionTower);
+                        }
+                        return Err(st.record_failure("embedder", e, &devs));
+                    }
                 };
                 if st.run_head_gate(&vec_guard, tokens, threshold, &mut scores)? {
                     log_nsfw_drop(&scores, level, tokens, st.nsfw_precision());
