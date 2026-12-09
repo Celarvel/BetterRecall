@@ -59,9 +59,10 @@ impl Diagnostics {
         let (drops, drops_since) = host.capture_drops_status();
         let _ = writeln!(
             sb,
-            "capture drops window: since {}, active {}",
+            "capture drops window: since {}, active {}, replay_text_behind {} s",
             drops_since.to_rfc3339(),
-            drops.is_some()
+            drops.is_some(),
+            host.replay_text_behind_secs()
         );
         if let Some(sc) = host.scheduler() {
             let _ = writeln!(

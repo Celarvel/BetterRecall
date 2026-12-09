@@ -87,6 +87,11 @@ pub trait KeyframeReader: Send + Sync {
     fn worker_free(&self) -> bool {
         true
     }
+
+    /// 0.4.6 P9: summary of worker write-gate / call lanes waiting, for log lines.
+    fn waiting_lanes_summary(&self) -> Option<String> {
+        None
+    }
 }
 
 /// 0.4.6 P2 (V-Q12): a sample or mask read of a screen unchecked this long goes in the
@@ -165,6 +170,21 @@ impl KeyframeReader for WorkerKeyframeReader {
             return false;
         };
         conn.pending() == 0 && !conn.write_gate_state().held && conn.oldest().is_none()
+    }
+
+    fn waiting_lanes_summary(&self) -> Option<String> {
+        let parts: Vec<String> = WorkerLane::ALL
+            .iter()
+            .filter_map(|&l| {
+                let n = self.worker.lane_waiting(l);
+                (n > 0).then(|| format!("{l:?}={n}"))
+            })
+            .collect();
+        if parts.is_empty() {
+            Some("none".to_string())
+        } else {
+            Some(parts.join(", "))
+        }
     }
 }
 
@@ -1424,6 +1444,15 @@ impl KeyframePipeline {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .no_text_masks
+    }
+
+    /// 0.4.6 P9: summary of worker lanes currently waiting, for `replay text behind` logs.
+    pub fn waiting_lanes_summary(&self) -> String {
+        self.inner
+            .reader
+            .as_ref()
+            .and_then(|r| r.waiting_lanes_summary())
+            .unwrap_or_else(|| "none".to_string())
     }
 
     /// Test helper (0.4.6 P1): overrides hold limits for bounded/expiry tests.

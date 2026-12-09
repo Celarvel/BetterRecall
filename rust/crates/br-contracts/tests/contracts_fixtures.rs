@@ -623,6 +623,24 @@ fn capture_drops_serde_round_trip_and_old_status_compat() {
     let st: AgentStatus = serde_json::from_str(&fixture_raw).expect("de AgentStatus without captureDrops");
     assert!(!st.ocr_not_installed);
     assert_eq!(None, st.capture_drops);
+    assert_eq!(None, st.replay_text);
+}
+
+// 0.4.6 P9: `ReplayTextStatus` serde round trip and old AgentStatus compatibility.
+#[test]
+fn replay_text_status_serde_round_trip() {
+    use br_contracts::{ReplayTextReason, ReplayTextStatus};
+    let rt = ReplayTextStatus {
+        reason: ReplayTextReason::Behind,
+        unchecked_secs: 72,
+        screens: 2,
+    };
+    let j = to_json_string(&rt).expect("ser replay text");
+    assert!(j.contains("\"reason\":\"behind\""), "{j}");
+    assert!(j.contains("\"uncheckedSecs\":72"), "{j}");
+    assert!(j.contains("\"screens\":2"), "{j}");
+    let back: ReplayTextStatus = serde_json::from_str(&j).expect("de replay text");
+    assert_eq!(rt, back);
 }
 
 // 0.4.6 A3/A4: `dropping` and `modelsMissing` follow the same pattern (omitted when false).
@@ -670,4 +688,22 @@ fn capture_drops_serde_round_trip_and_old_status_compat() {
     let st: AgentStatus = serde_json::from_str(&fixture_raw).expect("de AgentStatus without captureDrops");
     assert!(!st.ocr_not_installed);
     assert_eq!(None, st.capture_drops);
+    assert_eq!(None, st.replay_text);
+}
+
+// 0.4.6 P9: `ReplayTextStatus` serde round trip and old AgentStatus compatibility.
+#[test]
+fn replay_text_status_serde_round_trip() {
+    use br_contracts::{ReplayTextReason, ReplayTextStatus};
+    let rt = ReplayTextStatus {
+        reason: ReplayTextReason::Behind,
+        unchecked_secs: 72,
+        screens: 2,
+    };
+    let j = to_json_string(&rt).expect("ser replay text");
+    assert!(j.contains("\"reason\":\"behind\""), "{j}");
+    assert!(j.contains("\"uncheckedSecs\":72"), "{j}");
+    assert!(j.contains("\"screens\":2"), "{j}");
+    let back: ReplayTextStatus = serde_json::from_str(&j).expect("de replay text");
+    assert_eq!(rt, back);
 }

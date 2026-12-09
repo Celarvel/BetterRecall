@@ -1622,6 +1622,7 @@ fn capture_drops_of_none_when_all_zero() {
         superseded: 3,
         held_total: 1,
         hold_recovered: 1,
+        replay_text_behind_secs: 0,
     };
     assert_eq!(None, capture_drops_log_line(&base, &base));
     let next = DropLogSnapshot {
@@ -1632,6 +1633,7 @@ fn capture_drops_of_none_when_all_zero() {
         superseded: 4,
         held_total: 2,
         hold_recovered: 1,
+        replay_text_behind_secs: 15,
     };
     let line = capture_drops_log_line(&base, &next).expect("delta line");
     assert!(line.contains("unchecked 2"), "{line}");
@@ -1639,4 +1641,83 @@ fn capture_drops_of_none_when_all_zero() {
     assert!(line.contains("nsfw 1"), "{line}");
     assert!(line.contains("superseded 1"), "{line}");
     assert!(line.contains("held 1/recovered 0"), "{line}");
+    assert!(line.contains("replay_text_behind 15 s"), "{line}");
+}
+
+// 0.4.6 P9: AgentHost status carries `replay_text` and maps each reason to its warning code.
+#[test]
+fn status_carries_replay_text_and_warnings_map_reasons() {
+    use br_agent::capture::CaptureService;
+    use br_contracts::ReplayTextReason;
+
+    assert_eq!(
+        "replay-text-unchecked",
+        CaptureService::replay_text_warning_code(ReplayTextReason::Failing)
+    );
+    assert_eq!(
+        "replay-text-starting",
+        CaptureService::replay_text_warning_code(ReplayTextReason::Starting)
+    );
+    assert_eq!(
+        "replay-text-behind",
+        CaptureService::replay_text_warning_code(ReplayTextReason::Behind)
+    );
+
+    let dir = TempDir::new("p9-host-rt");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+
+    let pipe = br_agent::capture::KeyframePipeline::new(
+        Arc::new(|| None),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        None,
+        None,
+        None,
+    );
+    pipe.track_monitors(&[0]);
+    pipe.set_any_unchecked_at_ms_for_test(
+        br_agent::native::tick_count64() - CaptureService::WARN_AFTER_MS,
+    );
+    let guard = br_agent::guardrails::GuardrailService::new(
+        Settings::default,
+        || false,
+        Vec::new,
+        dir.path(),
+    );
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        Some(pipe.clone()),
+        None,
+        false,
+    );
+    agent.set_capture_for_test(cs);
+
+    let st = agent.get_status();
+    let rt = st.replay_text.expect("replay_text status");
+    assert_eq!(ReplayTextReason::Failing, rt.reason);
+    assert!(
+        st.warnings
+            .unwrap_or_default()
+            .contains(&"replay-text-unchecked".to_string())
+    );
+    pipe.stop();
+    agent.shutdown();
+    core.shutdown();
 }

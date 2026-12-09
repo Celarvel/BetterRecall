@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use br_contracts::{ReplaySettings, Settings};
+use br_contracts::{ReplaySettings, ReplayTextReason, ReplayTextStatus, Settings};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
 use crate::audio::{AudioReplayEncoder, LoopbackHub};
@@ -74,10 +74,91 @@ pub struct CaptureService {
     pending_trigger_at: AtomicI64,
     replay_paused_cached: AtomicBool,
     skipped_by_guard: AtomicI64,
+    /// 0.4.6 P9 (V-Q10): wait this long while OCR reads succeed before showing `Behind`.
+    pub const WARN_AFTER_BEHIND_MS: i64 = 60_000;
+    /// 0.4.6 P9 (V-Q10): keep `Behind`/`Starting` shown for this long after masks clear.
+    pub const CLEAR_AFTER_OK_MS: i64 = 10_000;
+
+    /// 0.4.6 P9: inputs for [`replay_text_step`].
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct ReplayTextInput {
+        pub unchecked_ms: i64,
+        pub applies: bool,
+        pub starting: bool,
+        pub reads_working: bool,
+        pub ocr_failing: bool,
+    }
+
+    /// 0.4.6 P9: hysteresis state for [`replay_text_step`].
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct ReplayTextLatch {
+        pub shown: Option<ReplayTextReason>,
+        pub ok_since_ms: Option<i64>,
+    }
+
+    /// 0.4.6 P9: maps a replay-text reason to its UI warning code. Pure.
+    pub const fn replay_text_warning_code(reason: ReplayTextReason) -> &'static str {
+        match reason {
+            ReplayTextReason::Failing => "replay-text-unchecked",
+            ReplayTextReason::Starting => "replay-text-starting",
+            ReplayTextReason::Behind => "replay-text-behind",
+        }
+    }
+
+    /// 0.4.6 P9: pure state step for the reasoned replay-text banner with hysteresis.
+    pub fn replay_text_step(
+        prev: ReplayTextLatch,
+        i: ReplayTextInput,
+        now_ms: i64,
+    ) -> ReplayTextLatch {
+        let unchecked = i.applies && i.unchecked_ms > 0;
+        if unchecked {
+            let reason = if i.starting {
+                ReplayTextReason::Starting
+            } else if i.ocr_failing || !i.reads_working {
+                ReplayTextReason::Failing
+            } else {
+                ReplayTextReason::Behind
+            };
+            let due = i.unchecked_ms
+                >= match reason {
+                    ReplayTextReason::Failing => Self::WARN_AFTER_MS,
+                    ReplayTextReason::Starting => Self::WARN_AFTER_STARTING_MS,
+                    ReplayTextReason::Behind => Self::WARN_AFTER_BEHIND_MS,
+                };
+            // Once shown, follow the live reason (Behind -> Failing when reads stop; Failing -> Behind after Retry).
+            let shown = if due || prev.shown.is_some() {
+                Some(reason)
+            } else {
+                None
+            };
+            return ReplayTextLatch {
+                shown,
+                ok_since_ms: None,
+            };
+        }
+        match prev.shown {
+            None | Some(ReplayTextReason::Failing) => ReplayTextLatch::default(),
+            Some(r) => {
+                let since = prev.ok_since_ms.unwrap_or(now_ms);
+                if now_ms - since >= Self::CLEAR_AFTER_OK_MS {
+                    ReplayTextLatch::default()
+                } else {
+                    ReplayTextLatch {
+                        shown: Some(r),
+                        ok_since_ms: Some(since),
+                    }
+                }
+            }
+        }
+    }
+
     /// 0.4.6 P3: measured OCR time per read (ms, f64 bits), EWMA; 0 until the first read.
     ocr_ms_estimate: AtomicU64,
-    /// 0.4.4: the replay-text warning's diagnostics were logged for this warning period.
-    text_unchecked_logged: AtomicBool,
+    /// 0.4.6 P9: replay-text banner latch + active `(reason, entered_at_ms)`.
+    replay_text_latch: Mutex<(ReplayTextLatch, Option<(ReplayTextReason, i64)>)>,
+    /// 0.4.6 P9/P6: cumulative ms spent with `ReplayTextReason::Behind` active.
+    replay_text_behind_ms: AtomicI64,
     /// 0.4.4 hotfix3: monitors the guardrails keep out of capture (a denied window such as the
     /// Windows Hello prompt on them, or all of them). They get no text read, so the replay-text
     /// warning leaves them out.
@@ -189,7 +270,8 @@ impl CaptureService {
             replay_paused_cached: AtomicBool::new(false),
             skipped_by_guard: AtomicI64::new(0),
             ocr_ms_estimate: AtomicU64::new(0),
-            text_unchecked_logged: AtomicBool::new(false),
+            replay_text_latch: Mutex::new((ReplayTextLatch::default(), None)),
+            replay_text_behind_ms: AtomicI64::new(0),
             guard_held: Mutex::new(Vec::new()),
             bench_hold: AtomicBool::new(false),
             last_guard_reason: Mutex::new(GuardReason::None),
@@ -799,48 +881,169 @@ impl CaptureService {
         s.ocr.enabled && RedactionOptions::from_privacy(&s.privacy).any_text()
     }
 
-    /// C2 (D2): replay is recording while text masks have been unchecked for `WARN_AFTER_MS`+.
-    pub fn replay_text_unchecked(&self) -> bool {
+    /// 0.4.6 P9: reasoned state for the replay-text banner at `now_ms`, advancing the latch.
+    pub fn replay_text_state_at(&self, now_ms: i64) -> Option<ReplayTextStatus> {
         let s = (self.settings)();
-        let on = s.replay.enabled
+        let enabled = s.replay.enabled
             && !self.replay_paused_cached.load(Ordering::Acquire)
-            && self
-                .pipeline
-                .as_ref()
-                .is_some_and(|p| {
-                    // 0.4.4 hotfix3: a screen the guardrails keep out of capture (the Windows
-                    // Hello prompt is a denied process) gets no text read by design; it is not
-                    // text recognition failing (main PC: the warning came on 36 s after Unlock).
-                    let held = self.guard_held();
-                    let mut skip = self.stalled_outputs();
-                    skip.extend_from_slice(&held);
-                    p.masks_unchecked()
-                        && Self::text_warning_due(
-                            p.unchecked_for_ms_except(&held),
-                            p.worker_starting(),
-                            p.reads_working(),
-                        )
-                        && Self::text_warning_applies(&p.unchecked_monitors(), &skip)
-                })
             && Self::text_masks_needed(&s);
-        // 0.4.4: once per warning period, log why (which monitor never had a text read, and
-        // what its output did), so a warning on a real PC can be traced from the log.
-        if !on {
-            self.text_unchecked_logged.store(false, Ordering::Release);
-        } else if !self.text_unchecked_logged.swap(true, Ordering::AcqRel) {
-            let masks = self
-                .pipeline
-                .as_ref()
-                .map(|p| p.mask_state_text())
-                .unwrap_or_default();
-            let outputs =
-                <Self as crate::seams::CaptureSubsystem>::diagnostics(self).unwrap_or_default();
-            AgentLog::warn(&format!(
-                "replay text unchecked: {masks}; {}",
-                outputs.trim_end().replace('\n', "; ")
-            ));
+        let (input, screens, unchecked_secs) = if enabled
+            && let Some(ref p) = self.pipeline
+        {
+            let held = self.guard_held();
+            let mut skip = self.stalled_outputs();
+            skip.extend_from_slice(&held);
+            let unchecked_monitors = p.unchecked_monitors();
+            let masks_unchecked = p.masks_unchecked();
+            let unchecked_ms = if masks_unchecked {
+                p.unchecked_for_ms_except(&held)
+            } else {
+                0
+            };
+            let applies = masks_unchecked && Self::text_warning_applies(&unchecked_monitors, &skip);
+            let screens = if masks_unchecked {
+                if unchecked_monitors.is_empty() {
+                    1
+                } else {
+                    unchecked_monitors
+                        .iter()
+                        .filter(|m| !skip.contains(m))
+                        .count() as i32
+                }
+            } else {
+                0
+            };
+            (
+                ReplayTextInput {
+                    unchecked_ms,
+                    applies,
+                    starting: p.worker_starting(),
+                    reads_working: p.reads_working(),
+                    ocr_failing: p.ocr_failing(),
+                },
+                screens,
+                (unchecked_ms / 1000).max(0),
+            )
+        } else {
+            (ReplayTextInput::default(), 0, 0)
+        };
+
+        enum LogEvent {
+            None,
+            Failing,
+            BehindOrStarting,
+            Cleared(i64),
         }
-        on
+
+        let (shown, log_event) = {
+            let mut st = self
+                .replay_text_latch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let prev = st.0;
+            let next = if enabled {
+                Self::replay_text_step(prev, input, now_ms)
+            } else {
+                ReplayTextLatch::default()
+            };
+            st.0 = next;
+            let ev = if prev.shown != next.shown {
+                if let Some((old_reason, entered_ms)) = st.1.take() {
+                    if old_reason == ReplayTextReason::Behind {
+                        self.replay_text_behind_ms
+                            .fetch_add((now_ms - entered_ms).max(0), Ordering::AcqRel);
+                    }
+                    if next.shown.is_none() {
+                        Some(LogEvent::Cleared(((now_ms - entered_ms).max(0)) / 1000))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let ev = if prev.shown != next.shown
+                && let Some(new_reason) = next.shown
+            {
+                st.1 = Some((new_reason, now_ms));
+                match new_reason {
+                    ReplayTextReason::Failing => LogEvent::Failing,
+                    ReplayTextReason::Behind | ReplayTextReason::Starting => {
+                        LogEvent::BehindOrStarting
+                    }
+                }
+            } else {
+                ev.unwrap_or(LogEvent::None)
+            };
+            (next.shown, ev)
+        };
+
+        match log_event {
+            LogEvent::None => {}
+            LogEvent::Failing => {
+                let masks = self
+                    .pipeline
+                    .as_ref()
+                    .map(|p| p.mask_state_text())
+                    .unwrap_or_default();
+                let outputs =
+                    <Self as crate::seams::CaptureSubsystem>::diagnostics(self).unwrap_or_default();
+                AgentLog::warn(&format!(
+                    "replay text unchecked: {masks}; {}",
+                    outputs.trim_end().replace('\n', "; ")
+                ));
+            }
+            LogEvent::BehindOrStarting => {
+                let (masks, lanes) = self
+                    .pipeline
+                    .as_ref()
+                    .map(|p| (p.mask_state_text(), p.waiting_lanes_summary()))
+                    .unwrap_or_else(|| (String::new(), "none".to_string()));
+                AgentLog::info(&format!(
+                    "replay text behind ({unchecked_secs} s): {masks}; worker waiting {lanes}"
+                ));
+            }
+            LogEvent::Cleared(secs) => {
+                AgentLog::info(&format!("replay text checked again after {secs} s"));
+            }
+        }
+
+        shown.map(|reason| ReplayTextStatus {
+            reason,
+            unchecked_secs,
+            screens,
+        })
+    }
+
+    /// 0.4.6 P9: reasoned state for the replay-text banner.
+    pub fn replay_text_state(&self) -> Option<ReplayTextStatus> {
+        self.replay_text_state_at(tick_count64())
+    }
+
+    /// 0.4.6 P9/P6: total seconds spent in `ReplayTextReason::Behind` since agent start.
+    pub fn replay_text_behind_secs(&self) -> i64 {
+        let base = self.replay_text_behind_ms.load(Ordering::Acquire);
+        let active = {
+            let st = self
+                .replay_text_latch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match st.1 {
+                Some((ReplayTextReason::Behind, entered_ms)) => {
+                    (tick_count64() - entered_ms).max(0)
+                }
+                _ => 0,
+            }
+        };
+        (base + active) / 1000
+    }
+
+    /// C2 (D2): replay is recording while text masks are failing (`ReplayTextReason::Failing`).
+    pub fn replay_text_unchecked(&self) -> bool {
+        self.replay_text_state()
+            .is_some_and(|s| s.reason == ReplayTextReason::Failing)
     }
 
     /// 0.4.4: a sample for an output whose text masks are unchecked is forced, so "nothing
@@ -1390,8 +1593,12 @@ impl CaptureSubsystem for CaptureService {
         CaptureService::monitor_bounds(self)
     }
 
-    fn replay_text_unchecked(&self) -> bool {
-        CaptureService::replay_text_unchecked(self)
+    fn replay_text(&self) -> Option<ReplayTextStatus> {
+        CaptureService::replay_text_state(self)
+    }
+
+    fn replay_text_behind_secs(&self) -> i64 {
+        CaptureService::replay_text_behind_secs(self)
     }
 
     fn replay_active(&self) -> bool {

@@ -1425,6 +1425,191 @@ fn starting_ocr_worker_gets_a_grace_period_before_the_text_warning() {
     assert!(CaptureService::text_warning_due(30_000, false, true), "a screen never read still warns");
 }
 
+// ---------------- 0.4.6 P9: replay_text_step hysteresis and reason transitions ----------------
+
+#[test]
+fn replay_text_behind_waits_60s() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let mut i = ReplayTextInput {
+        unchecked_ms: 59_999,
+        applies: true,
+        starting: false,
+        reads_working: true,
+        ocr_failing: false,
+    };
+    let l1 = CaptureService::replay_text_step(ReplayTextLatch::default(), i, 100_000);
+    assert_eq!(None, l1.shown);
+    i.unchecked_ms = CaptureService::WARN_AFTER_BEHIND_MS;
+    let l2 = CaptureService::replay_text_step(l1, i, 100_001);
+    assert_eq!(Some(ReplayTextReason::Behind), l2.shown);
+}
+
+#[test]
+fn replay_text_failing_after_5s() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let mut i = ReplayTextInput {
+        unchecked_ms: 4_999,
+        applies: true,
+        starting: false,
+        reads_working: false,
+        ocr_failing: false,
+    };
+    let l1 = CaptureService::replay_text_step(ReplayTextLatch::default(), i, 10_000);
+    assert_eq!(None, l1.shown);
+    i.unchecked_ms = CaptureService::WARN_AFTER_MS;
+    let l2 = CaptureService::replay_text_step(l1, i, 10_001);
+    assert_eq!(Some(ReplayTextReason::Failing), l2.shown);
+}
+
+#[test]
+fn replay_text_starting_after_90s() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let mut i = ReplayTextInput {
+        unchecked_ms: 89_999,
+        applies: true,
+        starting: true,
+        reads_working: false,
+        ocr_failing: false,
+    };
+    let l1 = CaptureService::replay_text_step(ReplayTextLatch::default(), i, 10_000);
+    assert_eq!(None, l1.shown);
+    i.unchecked_ms = CaptureService::WARN_AFTER_STARTING_MS;
+    let l2 = CaptureService::replay_text_step(l1, i, 10_001);
+    assert_eq!(Some(ReplayTextReason::Starting), l2.shown);
+}
+
+#[test]
+fn replay_text_behind_escalates_to_failing_when_reads_stop() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let behind = CaptureService::replay_text_step(
+        ReplayTextLatch::default(),
+        ReplayTextInput {
+            unchecked_ms: CaptureService::WARN_AFTER_BEHIND_MS,
+            applies: true,
+            starting: false,
+            reads_working: true,
+            ocr_failing: false,
+        },
+        10_000,
+    );
+    assert_eq!(Some(ReplayTextReason::Behind), behind.shown);
+
+    let escalated = CaptureService::replay_text_step(
+        behind,
+        ReplayTextInput {
+            unchecked_ms: CaptureService::WARN_AFTER_MS,
+            applies: true,
+            starting: false,
+            reads_working: false,
+            ocr_failing: true,
+        },
+        20_000,
+    );
+    assert_eq!(Some(ReplayTextReason::Failing), escalated.shown);
+}
+
+#[test]
+fn replay_text_failing_turns_behind_when_reads_resume_while_unchecked() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let failing = ReplayTextLatch {
+        shown: Some(ReplayTextReason::Failing),
+        ok_since_ms: None,
+    };
+    let next = CaptureService::replay_text_step(
+        failing,
+        ReplayTextInput {
+            unchecked_ms: 10_000,
+            applies: true,
+            starting: false,
+            reads_working: true,
+            ocr_failing: false,
+        },
+        20_000,
+    );
+    assert_eq!(Some(ReplayTextReason::Behind), next.shown);
+}
+
+#[test]
+fn replay_text_behind_clears_after_10s_ok() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let behind = ReplayTextLatch {
+        shown: Some(ReplayTextReason::Behind),
+        ok_since_ms: None,
+    };
+    let ok = ReplayTextInput {
+        unchecked_ms: 0,
+        applies: true,
+        starting: false,
+        reads_working: true,
+        ocr_failing: false,
+    };
+    let t0 = 50_000;
+    let l1 = CaptureService::replay_text_step(behind, ok, t0);
+    assert_eq!(Some(ReplayTextReason::Behind), l1.shown);
+    let l2 = CaptureService::replay_text_step(l1, ok, t0 + CaptureService::CLEAR_AFTER_OK_MS - 1);
+    assert_eq!(Some(ReplayTextReason::Behind), l2.shown);
+    let l3 = CaptureService::replay_text_step(l2, ok, t0 + CaptureService::CLEAR_AFTER_OK_MS);
+    assert_eq!(None, l3.shown);
+}
+
+#[test]
+fn replay_text_failing_clears_at_first_ok() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let failing = ReplayTextLatch {
+        shown: Some(ReplayTextReason::Failing),
+        ok_since_ms: None,
+    };
+    let ok = ReplayTextInput {
+        unchecked_ms: 0,
+        applies: true,
+        starting: false,
+        reads_working: true,
+        ocr_failing: false,
+    };
+    let cleared = CaptureService::replay_text_step(failing, ok, 50_000);
+    assert_eq!(None, cleared.shown);
+}
+
+#[test]
+fn replay_text_not_applicable_is_none() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+
+    let l = CaptureService::replay_text_step(
+        ReplayTextLatch::default(),
+        ReplayTextInput {
+            unchecked_ms: 120_000,
+            applies: false,
+            starting: false,
+            reads_working: false,
+            ocr_failing: true,
+        },
+        10_000,
+    );
+    assert_eq!(None, l.shown);
+}
+
 // 0.4.6 C1: capture failures log one error per down episode, then debug at most once a minute.
 #[test]
 fn down_log_errors_once_per_episode_then_debug_per_minute() {

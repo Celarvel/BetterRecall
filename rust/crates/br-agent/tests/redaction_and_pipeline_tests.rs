@@ -2299,13 +2299,18 @@ fn c2_replay_masks_the_foreground_while_text_masks_are_unchecked_and_warns() {
     );
 
     let unchecked_masks = cs.masks();
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Failing),
+        cs.replay_text_state().map(|s| s.reason)
+    );
     assert!(cs.replay_text_unchecked());
 
     pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
     assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
     let checked_masks = cs.masks();
+    assert!(cs.replay_text_state().is_none());
     assert!(!cs.replay_text_unchecked());
     assert_eq!(checked_masks.len() + 1, unchecked_masks.len());
     let extra = *unchecked_masks.last().unwrap();
@@ -2318,14 +2323,17 @@ fn c2_replay_masks_the_foreground_while_text_masks_are_unchecked_and_warns() {
     reader.set_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
     pipe.post(non_forced_grab(0, 64, 32, 0, true, false, None));
     assert!(until(|| pipe.masks_unchecked(), Duration::from_secs(5)));
-    assert!(!cs.replay_text_unchecked());
-    // 0.4.4 hotfix2: a read succeeded a moment ago, so 5 s is slow, not broken.
+    assert!(cs.replay_text_state().is_none());
+    // 0.4.6 P9: a read succeeded a moment ago, so 5 s / 30 s are not enough; 60 s raises Behind.
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
-    assert!(!cs.replay_text_unchecked());
-    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_READING_MS);
-    assert!(cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_BEHIND_MS);
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Behind),
+        cs.replay_text_state().map(|s| s.reason)
+    );
     settings.lock().unwrap().ocr.enabled = false;
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     assert_eq!(checked_masks.len(), cs.masks().len());
     pipe.stop();
 }
@@ -2850,17 +2858,23 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
     // 0.4.4: while the worker starts, 5 s is not enough for the warning (real user report).
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
     assert!(pipe.worker_starting());
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(
         tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
     );
-    assert!(cs.replay_text_unchecked());
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Starting),
+        cs.replay_text_state().map(|s| s.reason)
+    );
 
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
     assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
     assert!(!pipe.masks_unchecked());
     assert!(!cs.replay_text_unchecked());
+    let ok_now = tick_count64();
+    assert!(cs.replay_text_state_at(ok_now).is_some());
+    assert!(cs.replay_text_state_at(ok_now + CaptureService::CLEAR_AFTER_OK_MS).is_none());
 
     // Restarted worker after idle exit.
     *entered.0.lock().unwrap() = false;
@@ -2886,17 +2900,22 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
     // 0.4.4: while the worker starts, 5 s is not enough for the warning (real user report).
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
     assert!(pipe.worker_starting());
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(
         tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
     );
-    assert!(cs.replay_text_unchecked());
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Starting),
+        cs.replay_text_state().map(|s| s.reason)
+    );
 
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
     assert!(until(|| pipe.ocr_read() == 2, Duration::from_secs(5)));
     assert!(!pipe.masks_unchecked());
-    assert!(!cs.replay_text_unchecked());
+    let ok_now2 = tick_count64();
+    assert!(cs.replay_text_state_at(ok_now2).is_some());
+    assert!(cs.replay_text_state_at(ok_now2 + CaptureService::CLEAR_AFTER_OK_MS).is_none());
     pipe.stop();
 }
 
@@ -3691,11 +3710,14 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
     assert!(pipe.masks_unchecked());
     // Loading is not failing: no read counted, and the 5 s warning delay does not apply.
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(
         tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
     );
-    assert!(cs.replay_text_unchecked());
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Starting),
+        cs.replay_text_state().map(|s| s.reason)
+    );
 
     // Loaded (or Windows OCR stands in): the next read checks the masks.
     reader.set_answer(|| Ok(card_ocr_result(10, 10, false)));
@@ -3711,7 +3733,9 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
     assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
     assert!(!pipe.worker_starting());
     assert!(!pipe.masks_unchecked());
-    assert!(!cs.replay_text_unchecked());
+    let ok_now = tick_count64();
+    assert!(cs.replay_text_state_at(ok_now).is_some());
+    assert!(cs.replay_text_state_at(ok_now + CaptureService::CLEAR_AFTER_OK_MS).is_none());
     pipe.stop();
 }
 

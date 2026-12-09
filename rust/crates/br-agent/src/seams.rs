@@ -4,6 +4,8 @@
 //! Subsystem trait surfaces for `CaptureService`, `KeyframePipeline`, and `ImageDecoder`.
 //! Replay and audio seams from A4/A5 were replaced by real implementations in stage A6.
 
+use br_contracts::ReplayTextStatus;
+
 use crate::native::Rect;
 
 /// Trait surface for `CaptureService`.
@@ -16,7 +18,8 @@ pub trait CaptureSubsystem: Send + Sync {
     fn forget_recent(&self);
     fn panic(&self);
     fn monitor_bounds(&self) -> Vec<(i32, Rect)>;
-    fn replay_text_unchecked(&self) -> bool;
+    fn replay_text(&self) -> Option<ReplayTextStatus>;
+    fn replay_text_behind_secs(&self) -> i64;
     fn replay_active(&self) -> bool;
     fn replay_last_error(&self) -> Option<String>;
     fn diagnostics(&self) -> Option<String>;

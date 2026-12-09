@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use br_contracts::{
     AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
     HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PipeNames,
-    PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip, Settings, StorageSettings,
-    StoreStats, UpdateProgress, UpdateStatus,
+    PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip, ReplayTextStatus, Settings,
+    StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
 };
 use br_core::{
     AgentControl, AgentError, CancelSource, CancelToken, CoreHost, EncryptedStore,
@@ -243,6 +243,7 @@ pub struct DropLogSnapshot {
     pub superseded: i64,
     pub held_total: i64,
     pub hold_recovered: i64,
+    pub replay_text_behind_secs: i64,
 }
 
 /// 0.4.6 P6: formats the 10-minute `capture drops` log line when any counter increased. Pure.
@@ -254,11 +255,14 @@ pub fn capture_drops_log_line(prev: &DropLogSnapshot, cur: &DropLogSnapshot) -> 
     let e = cur.superseded.saturating_sub(prev.superseded);
     let f = cur.held_total.saturating_sub(prev.held_total);
     let g = cur.hold_recovered.saturating_sub(prev.hold_recovered);
-    if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 {
+    let h = cur
+        .replay_text_behind_secs
+        .saturating_sub(prev.replay_text_behind_secs);
+    if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 && h == 0 {
         return None;
     }
     Some(format!(
-        "capture drops (10 min): unchecked {a}, ocr timeouts {b}, nsfw {c}, worker busy {d}, superseded {e}, held {f}/recovered {g}"
+        "capture drops (10 min): unchecked {a}, ocr timeouts {b}, nsfw {c}, worker busy {d}, superseded {e}, held {f}/recovered {g}, replay_text_behind {h} s"
     ))
 }
 
@@ -1373,6 +1377,9 @@ impl AgentHost {
                 .map(|k| k.drop_counts())
                 .unwrap_or_default();
             let nsfw = self.scheduler().map_or(0, |sc| sc.dropped() as i64);
+            let behind_secs = self
+                .capture()
+                .map_or(0, |c| c.replay_text_behind_secs());
             let cur = DropLogSnapshot {
                 unchecked: counts.unchecked,
                 ocr_timeouts: counts.ocr_timeouts,
@@ -1381,6 +1388,7 @@ impl AgentHost {
                 superseded: counts.superseded,
                 held_total: counts.held_total,
                 hold_recovered: counts.hold_recovered,
+                replay_text_behind_secs: behind_secs,
             };
             let mut st = self
                 .last_drops_log
@@ -3268,7 +3276,12 @@ impl AgentHost {
         (capture_drops_of(delta, delta_nsfw, w.0), w.0)
     }
 
-    fn warnings(&self) -> Option<Vec<String>> {
+    pub fn replay_text_behind_secs(&self) -> i64 {
+        self.capture()
+            .map_or(0, |c| c.replay_text_behind_secs())
+    }
+
+    fn warnings_with(&self, replay_text: Option<&ReplayTextStatus>) -> Option<Vec<String>> {
         let mut list = Vec::new();
         if self.open_audio_sources().iter().any(|s| s.dropping()) {
             list.push("audio-dropping".to_string());
@@ -3291,8 +3304,10 @@ impl AgentHost {
         }
         // Sweep 11 U10 (recheck): while models are removed the worker is held on purpose; the
         // masks stay closed, but that is no "cannot check screen text" problem to report.
-        if !self.supervisor.is_held() && self.capture().is_some_and(|c| c.replay_text_unchecked()) {
-            list.push("replay-text-unchecked".to_string());
+        if !self.supervisor.is_held()
+            && let Some(rt) = replay_text
+        {
+            list.push(CaptureService::replay_text_warning_code(rt.reason).to_string());
         }
         if Self::capture_state(
             self.capture_started.load(Ordering::Acquire),
@@ -4417,6 +4432,12 @@ impl AgentControl for AgentHost {
         } else {
             "none".to_string()
         };
+        let replay_text = if !self.supervisor.is_held() {
+            self.capture().and_then(|c| c.replay_text())
+        } else {
+            None
+        };
+        let warnings = self.warnings_with(replay_text.as_ref());
         AgentStatus {
             capturing: Self::capture_state(
                 self.capture_started.load(Ordering::Acquire),
@@ -4442,7 +4463,7 @@ impl AgentControl for AgentHost {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
-            warnings: self.warnings(),
+            warnings,
             user_paused: self.pause.has("user") || self.pause.has("ipc") || self.pause.has("mcp"),
             unlock_needs: None, // filled in by CommandProcessor for UI pipe
             pause_detail: if self.pause.has("keylost") {
@@ -4468,6 +4489,7 @@ impl AgentControl for AgentHost {
             ocr_not_installed: s.ocr.enabled
                 && self.keyframes().is_some_and(|k| k.ocr_not_installed()),
             capture_drops: self.capture_drops_status().0,
+            replay_text,
         }
     }
 
