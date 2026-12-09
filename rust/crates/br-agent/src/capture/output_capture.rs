@@ -3,6 +3,7 @@
 
 //! Per-output DXGI Desktop Duplication thread (`Capture\OutputCapture.cs`).
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -31,8 +32,12 @@ use windows::core::Interface;
 use zeroize::Zeroize;
 
 use crate::capture::change_gate::ChangeGate;
-use crate::capture::gpu_devices::{GpuDevice, GpuDeviceCache, GpuDevices, OutputInfo};
+use crate::capture::gpu_devices::{
+    AdapterCandidate, GpuDevice, GpuDeviceCache, GpuDevices, OutputInfo, candidate_adapters,
+    output_matches_dxgi,
+};
 use crate::capture::keyframe_pipeline::KeyframePipeline;
+use crate::capture::monitor_selection::MonitorSelection;
 use crate::capture::output_rotation::OutputRotation;
 use crate::capture::video_scaler::{VideoScaler, VideoScalerError, VideoScalerParams};
 use crate::native::{Rect, qpc, tick_count64};
@@ -280,6 +285,8 @@ struct SharedCapture {
     display_luid: AtomicI64,
     /// 0.4.6 C4: output/adapter gone or geometry drift requests an async capture rebuild.
     needs_rescan: AtomicBool,
+    /// 0.4.6 C2 (H1): session-wide working adapter LUID per monitor stable_id.
+    adapter_memo: Arc<Mutex<HashMap<String, i64>>>,
 }
 
 /// 0.4.6 C1: why an output's capture is down.
@@ -400,7 +407,17 @@ impl OutputCapture {
     pub const STOP_WAIT_MS: u64 = 3000;
 
     pub fn new(info: OutputInfo, devices: Arc<GpuDeviceCache>, on_grab: GrabCallback) -> Self {
-        Self::with_test_loop(info, devices, on_grab, None)
+        Self::with_test_loop(info, devices, on_grab, None, Arc::new(Mutex::new(HashMap::new())))
+    }
+
+    /// 0.4.6 C2 (H1): creates an output with a session-shared working-adapter memo map.
+    pub fn with_adapter_memo(
+        info: OutputInfo,
+        devices: Arc<GpuDeviceCache>,
+        on_grab: GrabCallback,
+        adapter_memo: Arc<Mutex<HashMap<String, i64>>>,
+    ) -> Self {
+        Self::with_test_loop(info, devices, on_grab, None, adapter_memo)
     }
 
     /// 0.4.6 C5 test seam: runs `loop_fn` instead of the DXGI capture worker.
@@ -410,7 +427,13 @@ impl OutputCapture {
         on_grab: GrabCallback,
         loop_fn: TestLoopFn,
     ) -> Self {
-        Self::with_test_loop(info, devices, on_grab, Some(loop_fn))
+        Self::with_test_loop(
+            info,
+            devices,
+            on_grab,
+            Some(loop_fn),
+            Arc::new(Mutex::new(HashMap::new())),
+        )
     }
 
     fn with_test_loop(
@@ -418,6 +441,7 @@ impl OutputCapture {
         devices: Arc<GpuDeviceCache>,
         on_grab: GrabCallback,
         test_loop: Option<TestLoopFn>,
+        adapter_memo: Arc<Mutex<HashMap<String, i64>>>,
     ) -> Self {
         Self {
             shared: Arc::new(SharedCapture {
@@ -456,6 +480,7 @@ impl OutputCapture {
                 effective_luid: AtomicI64::new(info.adapter_luid),
                 display_luid: AtomicI64::new(0),
                 needs_rescan: AtomicBool::new(false),
+                adapter_memo,
                 info,
             }),
             thread: Mutex::new(None),
@@ -895,6 +920,16 @@ fn qpc_frequency() -> i64 {
     f.max(1)
 }
 
+struct DupSuccess {
+    dev: Arc<GpuDevice>,
+    dup: IDXGIOutputDuplication,
+    tex_w: i32,
+    tex_h: i32,
+    desk_w: i32,
+    desk_h: i32,
+    rotation: i32,
+}
+
 struct PendingGrab {
     req: KeyframeRequest,
     epoch: u64,
@@ -947,6 +982,10 @@ struct CaptureWorker {
     display_checked: bool,
     /// 0.4.6 C4: consecutive `OutputGone` / `AdapterGone` tries.
     gone_streak: i32,
+    /// 0.4.6 C2 (H1): gathered candidate adapters for the current down episode.
+    candidates: Option<Vec<(AdapterCandidate, Option<IDXGIOutput>)>>,
+    /// 0.4.6 C2 (H1): true once H1 tried every candidate adapter and all failed.
+    h1_exhausted: bool,
 }
 
 impl CaptureWorker {
@@ -990,6 +1029,8 @@ impl CaptureWorker {
             down_tries_since_log: 0,
             display_checked: false,
             gone_streak: 0,
+            candidates: None,
+            h1_exhausted: false,
         }
     }
 
@@ -1064,9 +1105,13 @@ impl CaptureWorker {
                 .into_iter()
                 .find(|a| a.luid == display)
                 .map_or_else(|| "another adapter".to_string(), |a| a.name);
-            // C2 (other adapters) and C3 (Windows.Graphics.Capture) are not in this build.
+            let next = if !self.h1_exhausted {
+                "trying the other graphics adapters"
+            } else {
+                "no other capture path"
+            };
             format!(
-                "output {i}: desktop duplication unsupported (0x{:08X}): BetterRecall runs on {device}, the screen is on {display_name}; no other capture path",
+                "output {i}: desktop duplication unsupported (0x{:08X}): BetterRecall runs on {device}, the screen is on {display_name}; {next}",
                 f.hr as u32
             )
         } else {
@@ -1176,6 +1221,104 @@ impl CaptureWorker {
         thread::sleep(Duration::from_millis(500));
     }
 
+    fn find_dxgi_output(&self, luid: i64) -> Option<IDXGIOutput> {
+        let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok()?;
+        let adapter = GpuDevices::find_adapter(&factory, luid)?;
+        let mut i = 0u32;
+        while let Ok(o) = unsafe { adapter.EnumOutputs(i) } {
+            i += 1;
+            if let Ok(od) = unsafe { o.GetDesc() } {
+                let len = od
+                    .DeviceName
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(od.DeviceName.len());
+                let name = String::from_utf16_lossy(&od.DeviceName[..len]);
+                if output_matches_dxgi(&self.shared.info, &name, od.Monitor.0 as isize) {
+                    return Some(o);
+                }
+            }
+        }
+        None
+    }
+
+    fn duplicate_on(
+        &self,
+        luid: i64,
+        pre_output: Option<IDXGIOutput>,
+    ) -> Result<DupSuccess, CaptureFailure> {
+        let dev = if let Some(ref held) = self.dev
+            && held.luid == luid
+            && self.shared.devices.is_current(held)
+        {
+            held.clone()
+        } else {
+            self.shared
+                .devices
+                .get(luid)
+                .map_err(|e| CaptureFailure::new(DownReason::Device, e))?
+        };
+        let output = match pre_output {
+            Some(o) => o,
+            None => {
+                let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }
+                    .map_err(|e| CaptureFailure::from_error(&e))?;
+                let adapter = GpuDevices::find_adapter(&factory, luid)
+                    .ok_or_else(|| CaptureFailure::new(DownReason::AdapterGone, "adapter gone"))?;
+                let mut found: Option<IDXGIOutput> = None;
+                let mut i = 0u32;
+                while let Ok(o) = unsafe { adapter.EnumOutputs(i) } {
+                    i += 1;
+                    if let Ok(od) = unsafe { o.GetDesc() } {
+                        let len = od
+                            .DeviceName
+                            .iter()
+                            .position(|&c| c == 0)
+                            .unwrap_or(od.DeviceName.len());
+                        let name = String::from_utf16_lossy(&od.DeviceName[..len]);
+                        if output_matches_dxgi(&self.shared.info, &name, od.Monitor.0 as isize) {
+                            found = Some(o);
+                            break;
+                        }
+                    }
+                }
+                found.ok_or_else(|| CaptureFailure::new(DownReason::OutputGone, "output gone"))?
+            }
+        };
+        let dup = if let Ok(o5) = output.cast::<IDXGIOutput5>() {
+            unsafe { o5.DuplicateOutput1(&dev.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM]) }
+        } else {
+            let o1: IDXGIOutput1 = output
+                .cast()
+                .map_err(|e| CaptureFailure::from_error(&e))?;
+            unsafe { o1.DuplicateOutput(&dev.device) }
+        }
+        .map_err(|e| CaptureFailure::from_error(&e))?;
+
+        let desc = unsafe { dup.GetDesc() };
+        let desk = unsafe { output.GetDesc() }
+            .map_err(|e| CaptureFailure::from_error(&e))?
+            .DesktopCoordinates;
+        let rotation = OutputRotation::degrees(desc.Rotation);
+        let (tex_w, tex_h) = OutputRotation::texture_size_for(
+            desc.ModeDesc.Width as i32,
+            desc.ModeDesc.Height as i32,
+            desk.right - desk.left,
+            desk.bottom - desk.top,
+            rotation,
+        );
+        let (desk_w, desk_h) = OutputRotation::desktop_size(tex_w, tex_h, rotation);
+        Ok(DupSuccess {
+            dev,
+            dup,
+            tex_w,
+            tex_h,
+            desk_w,
+            desk_h,
+            rotation,
+        })
+    }
+
     fn try_create_duplication(&mut self) -> bool {
         let now = tick_count64();
         if self.shared.retry_now.swap(false, Ordering::AcqRel) {
@@ -1206,78 +1349,74 @@ impl CaptureWorker {
         {
             self.drop_device();
         }
-        let dev = match self.dev.clone() {
-            Some(d) => d,
-            None => match self.shared.devices.get(self.shared.info.adapter_luid) {
-                Ok(d) => {
-                    self.dev = Some(d.clone());
-                    *self
-                        .shared
-                        .dev_shared
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = Some(d.clone());
-                    d
-                }
-                Err(e) => {
-                    self.set_state("unavailable");
-                    self.note_down(&CaptureFailure::new(DownReason::Device, e.to_string()));
-                    return false;
-                }
-            },
+
+        let stable_id = MonitorSelection::stable_id(&self.shared.info);
+        let memo_luid = self
+            .shared
+            .adapter_memo
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&stable_id)
+            .copied();
+        let first = memo_luid.unwrap_or(self.shared.info.adapter_luid);
+        let mut res = self.duplicate_on(first, None);
+
+        if !self.display_checked {
+            self.display_checked = true;
+            if let Some(luid) = GpuDevices::display_adapter_luid(&self.shared.info.device_name) {
+                self.shared.display_luid.store(luid, Ordering::Release);
+            }
+        }
+        let display_luid = self.shared.display_luid.load(Ordering::Acquire);
+        let try_h1 = match &res {
+            Err(f) if f.reason == DownReason::Unsupported => true,
+            Err(f)
+                if f.reason == DownReason::OutputGone
+                    && display_luid != 0
+                    && display_luid != first =>
+            {
+                true
+            }
+            _ => false,
         };
-
-        let res = (|| -> Result<IDXGIOutputDuplication, CaptureFailure> {
-            let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }
-                .map_err(|e| CaptureFailure::from_error(&e))?;
-            let adapter = GpuDevices::find_adapter(&factory, self.shared.info.adapter_luid)
-                .ok_or_else(|| CaptureFailure::new(DownReason::AdapterGone, "adapter gone"))?;
-            let mut found: Option<IDXGIOutput> = None;
-            let mut i = 0u32;
-            while let Ok(o) = unsafe { adapter.EnumOutputs(i) } {
-                i += 1;
-                if let Ok(od) = unsafe { o.GetDesc() } {
-                    let len = od
-                        .DeviceName
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(od.DeviceName.len());
-                    let name = String::from_utf16_lossy(&od.DeviceName[..len]);
-                    if name == self.shared.info.device_name {
-                        found = Some(o);
-                        break;
-                    }
+        if try_h1 {
+            if self.candidates.is_none() {
+                self.candidates = Some(GpuDevices::adapter_candidates(&self.shared.info));
+            }
+            let cands = self.candidates.as_ref().expect("candidates populated");
+            let cand_metas: Vec<AdapterCandidate> =
+                cands.iter().map(|(c, _)| c.clone()).collect();
+            let order = candidate_adapters(&self.shared.info, &cand_metas, &[first]);
+            let orig_out = self.find_dxgi_output(self.shared.info.adapter_luid);
+            for luid in order {
+                let pre = cands
+                    .iter()
+                    .find(|(c, _)| c.luid == luid)
+                    .and_then(|(_, o)| o.clone())
+                    .or_else(|| orig_out.clone());
+                if let Ok(ok) = self.duplicate_on(luid, pre) {
+                    res = Ok(ok);
+                    break;
                 }
             }
-            let output = found
-                .ok_or_else(|| CaptureFailure::new(DownReason::OutputGone, "output gone"))?;
-            let dup = if let Ok(o5) = output.cast::<IDXGIOutput5>() {
-                unsafe { o5.DuplicateOutput1(&dev.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM]) }
-            } else {
-                let o1: IDXGIOutput1 = output
-                    .cast()
-                    .map_err(|e| CaptureFailure::from_error(&e))?;
-                unsafe { o1.DuplicateOutput(&dev.device) }
-            }
-            .map_err(|e| CaptureFailure::from_error(&e))?;
+            self.h1_exhausted = res.is_err();
+        } else if res.is_ok() {
+            self.h1_exhausted = false;
+        }
 
-            let desc = unsafe { dup.GetDesc() };
-            let desk = unsafe { output.GetDesc() }
-                .map_err(|e| CaptureFailure::from_error(&e))?
-                .DesktopCoordinates;
-            let rotation = OutputRotation::degrees(desc.Rotation);
-            let (tex_w, tex_h) = OutputRotation::texture_size_for(
-                desc.ModeDesc.Width as i32,
-                desc.ModeDesc.Height as i32,
-                desk.right - desk.left,
-                desk.bottom - desk.top,
-                rotation,
-            );
-            let (desk_w, desk_h) = OutputRotation::desktop_size(tex_w, tex_h, rotation);
-            self.setup_frames(&dev, tex_w, tex_h, desk_w, desk_h, rotation)
-                .map_err(|e| CaptureFailure::new(DownReason::Setup, e))?;
+        let final_res = res.and_then(|ok| {
+            self.setup_frames(
+                &ok.dev,
+                ok.tex_w,
+                ok.tex_h,
+                ok.desk_w,
+                ok.desk_h,
+                ok.rotation,
+            )
+            .map_err(|e| CaptureFailure::new(DownReason::Setup, e))?;
             if OutputCapture::geometry_drift(
                 (self.shared.info.width, self.shared.info.height),
-                (desk_w, desk_h),
+                (ok.desk_w, ok.desk_h),
             ) {
                 self.shared.needs_rescan.store(true, Ordering::Release);
                 AgentLog::info(&format!(
@@ -1285,15 +1424,44 @@ impl CaptureWorker {
                     self.shared.info.index,
                     self.shared.info.width,
                     self.shared.info.height,
-                    desk_w,
-                    desk_h
+                    ok.desk_w,
+                    ok.desk_h
                 ));
             }
-            Ok(dup)
-        })();
+            Ok((ok.dev, ok.dup))
+        });
 
-        match res {
-            Ok(dup) => {
+        match final_res {
+            Ok((dev, dup)) => {
+                self.dev = Some(dev.clone());
+                *self
+                    .shared
+                    .dev_shared
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(dev.clone());
+                self.shared.effective_luid.store(dev.luid, Ordering::Release);
+                if dev.luid != self.shared.info.adapter_luid {
+                    let prev = self
+                        .shared
+                        .adapter_memo
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(stable_id, dev.luid);
+                    if prev != Some(dev.luid) {
+                        let working_name = self
+                            .candidates
+                            .as_ref()
+                            .and_then(|cs| cs.iter().find(|(c, _)| c.luid == dev.luid))
+                            .map(|(c, _)| c.name.clone())
+                            .unwrap_or_else(|| format!("0x{:016X}", dev.luid));
+                        AgentLog::info(&format!(
+                            "output {}: duplication works on {} (not {})",
+                            self.shared.info.index, working_name, self.shared.info.adapter_name
+                        ));
+                    }
+                }
+                self.candidates = None;
+                self.h1_exhausted = false;
                 self.dup = Some(dup);
                 self.gone_streak = 0;
                 let was_down = self.shared.down_since.swap(0, Ordering::AcqRel);

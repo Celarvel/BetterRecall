@@ -27,7 +27,8 @@ pub use change_map::{CapturePolicy, ChangeMap, ChangeResult, KeepReason};
 pub use dhash::{DHash, DedupFilter};
 pub use encode_governor::{EncodeGovernor, EncodeLevel};
 pub use gpu_devices::{
-    AdapterInfo, GpuDevice, GpuDeviceCache, GpuDevices, OutputInfo, normalize_refresh, refresh_hz,
+    AdapterCandidate, AdapterInfo, GpuDevice, GpuDeviceCache, GpuDevices, OutputInfo,
+    candidate_adapters, dedupe_outputs, normalize_refresh, refresh_hz,
 };
 pub use image_codec::{ImageCodec, ImageCodecDecoder};
 pub use keyframe_encoder::KeyframeEncoder;

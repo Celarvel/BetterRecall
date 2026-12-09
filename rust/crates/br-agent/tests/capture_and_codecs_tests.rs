@@ -1978,3 +1978,56 @@ fn rescan_backoff_limits_rebuilds_and_resets_when_outputs_are_up() {
     ));
     cs.stop();
 }
+
+// 0.4.6 C2 (H1) hardware harness: lists adapters/outputs and tries DuplicateOutput on each pair.
+#[test]
+#[ignore = "hardware harness: tests DuplicateOutput on all (adapter, output) pairs"]
+fn h1_duplicate_all_adapter_output_pairs() {
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput1, IDXGIOutput5,
+    };
+    use windows::core::Interface;
+
+    let devices = GpuDeviceCache::new();
+    let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.expect("CreateDXGIFactory1");
+    for out in GpuDevices::outputs() {
+        println!(
+            "output {} {} (listed 0x{:016X} '{}')",
+            out.index, out.device_name, out.adapter_luid, out.adapter_name
+        );
+        let cands = GpuDevices::adapter_candidates(&out);
+        for (cand, dx_out) in cands {
+            if cand.software {
+                continue;
+            }
+            let dev = devices.get(cand.luid);
+            let res_str = match (dev, dx_out) {
+                (Ok(d), Some(o)) => {
+                    let r = if let Ok(o5) = o.cast::<IDXGIOutput5>() {
+                        unsafe {
+                            o5.DuplicateOutput1(&d.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])
+                        }
+                    } else {
+                        o.cast::<IDXGIOutput1>()
+                            .and_then(|o1| unsafe { o1.DuplicateOutput(&d.device) })
+                    };
+                    match r {
+                        Ok(_) => "Ok".to_string(),
+                        Err(e) => format!("Err(0x{:08X})", e.code().0 as u32),
+                    }
+                }
+                (Err(e), _) => format!("DeviceErr({e})"),
+                (_, None) => {
+                    // Also test finding adapter's output handle directly via find_adapter
+                    let _ = factory.clone();
+                    "NoOutputOnAdapter".to_string()
+                }
+            };
+            println!(
+                "  candidate 0x{:016X} '{}' lists={} drives={} -> {}",
+                cand.luid, cand.name, cand.lists_output, cand.drives_output, res_str
+            );
+        }
+    }
+}

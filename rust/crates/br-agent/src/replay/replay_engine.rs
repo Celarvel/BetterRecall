@@ -733,7 +733,14 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
         return;
     }
 
-    let out_infos: Vec<_> = outputs.iter().map(|o| o.info().clone()).collect();
+    let out_infos: Vec<_> = outputs
+        .iter()
+        .map(|o| {
+            let mut info = o.info().clone();
+            info.adapter_luid = o.effective_adapter_luid();
+            info
+        })
+        .collect();
     let candidates = EncoderPlan::candidates(
         &GpuDevices::adapters(),
         &out_infos,

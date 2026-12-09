@@ -3,6 +3,7 @@
 
 //! Per-output capture coordinator, keyframe clock, event triggers, and replay mask merger (`Capture\CaptureService.cs`).
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -187,6 +188,8 @@ pub struct CaptureService {
     started_outputs: AtomicBool,
     /// 0.4.6 C4: tick ms when outputs became empty (0 while non-empty or not started).
     zero_outputs_since: AtomicI64,
+    /// 0.4.6 C2 (H1): session-wide working adapter LUID per monitor `stable_id`.
+    adapter_memo: Arc<Mutex<HashMap<String, i64>>>,
 }
 
 /// Optional configuration for [`CaptureService::with_options`].
@@ -299,6 +302,7 @@ impl CaptureService {
             rescan_backoff: Mutex::new(RetryBackoff::new(5_000, 60_000)),
             started_outputs: AtomicBool::new(false),
             zero_outputs_since: AtomicI64::new(0),
+            adapter_memo: Arc::new(Mutex::new(HashMap::new())),
         });
         *cs.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&cs);
         let weak_out = Arc::downgrade(&cs);
@@ -750,7 +754,7 @@ impl CaptureService {
         for o in selected {
             indices.push(o.index);
             let pipe = self.pipeline.clone();
-            let cap = Arc::new(OutputCapture::new(
+            let cap = Arc::new(OutputCapture::with_adapter_memo(
                 o,
                 self.devices.clone(),
                 Arc::new(move |grab| {
@@ -758,6 +762,7 @@ impl CaptureService {
                         p.post(grab);
                     }
                 }),
+                self.adapter_memo.clone(),
             ));
             list.push(cap);
         }

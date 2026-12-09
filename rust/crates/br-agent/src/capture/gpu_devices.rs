@@ -25,7 +25,8 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11VideoDevice,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter, IDXGIAdapter1, IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+    IDXGIAdapter, IDXGIAdapter1, IDXGIFactory1, IDXGIFactory6, IDXGIOutput,
 };
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::core::{Interface, PCWSTR};
@@ -57,6 +58,58 @@ pub struct AdapterInfo {
     pub integrated: bool,
     pub vram_mb: i64,
     pub device_id: u32,
+}
+
+/// 0.4.6 C2 (H1): candidate adapter metadata for Desktop Duplication fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterCandidate {
+    pub luid: i64,
+    pub name: String,
+    pub vendor_id: u32,
+    pub software: bool,
+    pub integrated: bool,
+    pub lists_output: bool,
+    pub drives_output: bool,
+}
+
+/// 0.4.6 C2 (H1): adapters to try for `output`, best first: the adapter that drives the monitor,
+/// then adapters that list the output (same DeviceName or HMONITOR), in the given (low-power-first)
+/// order. Excludes software adapters and every LUID in `tried`. Pure.
+pub fn candidate_adapters(
+    _output: &OutputInfo,
+    adapters: &[AdapterCandidate],
+    tried: &[i64],
+) -> Vec<i64> {
+    let mut out = Vec::new();
+    for pass in [true, false] {
+        for a in adapters {
+            if a.software || tried.contains(&a.luid) || out.contains(&a.luid) {
+                continue;
+            }
+            if if pass { a.drives_output } else { a.lists_output } {
+                out.push(a.luid);
+            }
+        }
+    }
+    out
+}
+
+/// 0.4.6 C2 (H1): drops later entries with the same `device_name`, keeping earlier indices intact. Pure.
+pub fn dedupe_outputs(outputs: Vec<OutputInfo>) -> Vec<OutputInfo> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(outputs.len());
+    for mut o in outputs {
+        if seen.insert(o.device_name.clone()) {
+            o.index = out.len() as i32;
+            out.push(o);
+        }
+    }
+    out
+}
+
+/// 0.4.6 C2 (H1): matches an `IDXGIOutput` descriptor against `output` by `device_name` or HMONITOR. Pure.
+pub fn output_matches_dxgi(output: &OutputInfo, device_name: &str, hmonitor: isize) -> bool {
+    output.device_name == device_name || (output.monitor != 0 && hmonitor == output.monitor)
 }
 
 /// One D3D11 device per adapter, shared by every output on it (multithread protected).
@@ -184,7 +237,72 @@ impl GpuDevices {
                 index += 1;
             }
         }
-        list
+        dedupe_outputs(list)
+    }
+
+    /// 0.4.6 C2 (H1): enumerates adapters in low-power-first order (`IDXGIFactory6`) with fallback
+    /// to `EnumAdapters1`, marking which adapter drives `output` and which ones list it.
+    pub fn adapter_candidates(
+        output: &OutputInfo,
+    ) -> Vec<(AdapterCandidate, Option<IDXGIOutput>)> {
+        let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+            return Vec::new();
+        };
+        let display_luid = Self::display_adapter_luid(&output.device_name);
+        let mut adapters_raw: Vec<IDXGIAdapter1> = Vec::new();
+        if let Ok(f6) = factory.cast::<IDXGIFactory6>() {
+            let mut i = 0u32;
+            while let Ok(a) = unsafe {
+                f6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, DXGI_GPU_PREFERENCE_MINIMUM_POWER)
+            } {
+                adapters_raw.push(a);
+                i += 1;
+            }
+        } else {
+            let mut i = 0u32;
+            while let Ok(a) = unsafe { factory.EnumAdapters1(i) } {
+                adapters_raw.push(a);
+                i += 1;
+            }
+        }
+        let mut out = Vec::with_capacity(adapters_raw.len());
+        for adapter in adapters_raw {
+            let Ok(ad) = (unsafe { adapter.GetDesc1() }) else {
+                continue;
+            };
+            let luid = Self::luid_to_i64(ad.AdapterLuid);
+            let software = (ad.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0;
+            let integrated = is_integrated_adapter(ad.DedicatedVideoMemory as u64, software);
+            let mut matched: Option<IDXGIOutput> = None;
+            let mut o = 0u32;
+            while let Ok(dx_out) = unsafe { adapter.EnumOutputs(o) } {
+                o += 1;
+                let Ok(od) = (unsafe { dx_out.GetDesc() }) else {
+                    continue;
+                };
+                if !od.AttachedToDesktop.as_bool() {
+                    continue;
+                }
+                let dev_name = wide_z_to_string(&od.DeviceName);
+                if output_matches_dxgi(output, &dev_name, od.Monitor.0 as isize) {
+                    matched = Some(dx_out);
+                    break;
+                }
+            }
+            out.push((
+                AdapterCandidate {
+                    luid,
+                    name: wide_z_to_string(&ad.Description),
+                    vendor_id: ad.VendorId,
+                    software,
+                    integrated,
+                    lists_output: matched.is_some(),
+                    drives_output: display_luid == Some(luid),
+                },
+                matched,
+            ));
+        }
+        out
     }
 
     /// 0.4.6 C1: LUID of the adapter that really drives the monitor named `device_name`
@@ -477,6 +595,103 @@ mod tests {
         let _ = holder.join();
         assert!(dev.is_disposed());
         assert!(elapsed < std::time::Duration::from_millis(2500), "took {elapsed:?}");
+    }
+
+    fn fake_output(index: i32, name: &str, luid: i64, monitor: isize) -> super::OutputInfo {
+        super::OutputInfo {
+            index,
+            device_name: name.to_string(),
+            adapter_luid: luid,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor,
+            refresh_hz: 60,
+        }
+    }
+
+    fn cand(
+        luid: i64,
+        software: bool,
+        integrated: bool,
+        lists_output: bool,
+        drives_output: bool,
+    ) -> super::AdapterCandidate {
+        super::AdapterCandidate {
+            luid,
+            name: format!("gpu-{luid}"),
+            vendor_id: 0x8086,
+            software,
+            integrated,
+            lists_output,
+            drives_output,
+        }
+    }
+
+    #[test]
+    fn candidate_adapters_puts_the_driving_adapter_first() {
+        let out = fake_output(0, r"\\.\DISPLAY1", 10, 42);
+        let cands = [
+            cand(10, false, false, true, false),
+            cand(20, false, true, true, false),
+            cand(30, false, true, false, true),
+        ];
+        assert_eq!(vec![30, 20], super::candidate_adapters(&out, &cands, &[10]));
+    }
+
+    #[test]
+    fn candidate_adapters_keeps_low_power_order_for_listing_adapters() {
+        let out = fake_output(0, r"\\.\DISPLAY1", 10, 42);
+        let cands = [
+            cand(20, false, true, true, false),
+            cand(30, false, false, true, false),
+        ];
+        assert_eq!(vec![20, 30], super::candidate_adapters(&out, &cands, &[10]));
+    }
+
+    #[test]
+    fn candidate_adapters_skips_software_and_tried() {
+        let out = fake_output(0, r"\\.\DISPLAY1", 10, 42);
+        let cands = [
+            cand(10, false, false, true, true),
+            cand(20, true, false, true, true),
+            cand(30, false, true, true, false),
+        ];
+        assert_eq!(vec![30], super::candidate_adapters(&out, &cands, &[10]));
+    }
+
+    #[test]
+    fn candidate_adapters_matches_by_hmonitor_when_names_differ() {
+        let out = fake_output(0, r"\\.\DISPLAY1", 10, 999);
+        assert!(super::output_matches_dxgi(&out, r"\\.\DISPLAY5", 999));
+        assert!(!super::output_matches_dxgi(&out, r"\\.\DISPLAY5", 111));
+        assert!(super::output_matches_dxgi(&out, r"\\.\DISPLAY1", 111));
+    }
+
+    #[test]
+    fn candidate_adapters_empty_when_no_other_adapter_lists_or_drives() {
+        let out = fake_output(0, r"\\.\DISPLAY1", 10, 42);
+        let cands = [
+            cand(10, false, false, true, false),
+            cand(20, false, true, false, false),
+        ];
+        assert!(super::candidate_adapters(&out, &cands, &[10]).is_empty());
+    }
+
+    #[test]
+    fn outputs_dedupe_keeps_first_device_name() {
+        let a = fake_output(0, r"\\.\DISPLAY1", 10, 1);
+        let dup = fake_output(1, r"\\.\DISPLAY1", 20, 1);
+        let b = fake_output(2, r"\\.\DISPLAY2", 20, 2);
+        let deduped = super::dedupe_outputs(vec![a, dup, b]);
+        assert_eq!(2, deduped.len());
+        assert_eq!(0, deduped[0].index);
+        assert_eq!(10, deduped[0].adapter_luid);
+        assert_eq!(1, deduped[1].index);
+        assert_eq!(r"\\.\DISPLAY2", deduped[1].device_name);
     }
 }
 
