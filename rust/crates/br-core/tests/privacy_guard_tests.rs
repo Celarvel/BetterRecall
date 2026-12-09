@@ -8,9 +8,13 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-use br_contracts::{DataPaths, weakened_keys};
-use br_core::{CommandProcessor, HelloVerifyResult, ipc::mcp_gate::McpApprovalAnswer, privacy_log};
+use br_contracts::{CoreHostOptions, DataPaths, weakened_keys};
+use br_core::{
+    CancelToken, CommandProcessor, CoreHost, GuardCheckOutcome, HelloVerifyResult, SettingsGuard,
+    ipc::mcp_gate::McpApprovalAnswer, privacy_log,
+};
 use chrono::Duration as ChronoDuration;
+use common::TempHome;
 use common::ports::{PortFixture, PortFixtureOpts};
 use serde_json::json;
 
@@ -243,4 +247,34 @@ fn fresh_presence_bypass_and_privacy_log_require_active_developer_mode() {
         "expected developer_mode_on in privacy.log, got:\n{log_text}"
     );
     assert!(privacy_log::verify_file(&log_path).is_ok());
+}
+
+#[test]
+fn purge_all_removes_the_settings_guard_so_the_new_key_writes_a_fresh_one() {
+    let h = TempHome::new(Some("dpapi"));
+    let host = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: h.path().to_path_buf(),
+            install_dir: h.path().to_path_buf(),
+        },
+        false,
+    );
+    host.open_store(&CancelToken::none()).expect("open store");
+    let reconcile = |host: &CoreHost| {
+        let store = host.store();
+        SettingsGuard::check_and_reconcile(
+            host.home(),
+            host.keys(),
+            host.settings(),
+            store.as_deref(),
+        )
+    };
+    assert_eq!(GuardCheckOutcome::FirstUseWritten, reconcile(&host));
+    assert!(DataPaths::settings_guard_file(h.path()).exists());
+
+    let _ = host.purge_all(&CancelToken::none());
+    assert!(host.store().is_some(), "store reopened under the new key");
+    assert_eq!(GuardCheckOutcome::FirstUseWritten, reconcile(&host));
+    assert_eq!(GuardCheckOutcome::Unchanged, reconcile(&host));
+    host.shutdown();
 }

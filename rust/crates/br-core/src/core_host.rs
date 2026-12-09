@@ -501,6 +501,12 @@ impl CoreHost {
             Log::error_err("developer-mode-used delete failed", &e.to_string());
         }
         let _ = self.vault.destroy_key();
+        let guard = DataPaths::settings_guard_file(&self.options.home);
+        if guard.exists()
+            && let Err(e) = fs::remove_file(&guard)
+        {
+            Log::error_err("settings-guard delete failed", &e.to_string());
+        }
 
         let replays = DataPaths::replays_dir(&self.options.home);
         let mut undeleted = 0i32;
