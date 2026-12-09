@@ -27,7 +27,7 @@ gpui-ce = { path = "vendor/gpui-ce" }
 [workspace.package]
 version = "0.5.0-beta"
 edition = "2024"
-authors = ["BetterRecall contributors"]
+authors = ["Celarvel"]
 
 # Argon2id (64 MiB, 3 passes) and AES-GCM are unusably slow unoptimised; keep debug builds and tests quick.
 [profile.dev.package.argon2]

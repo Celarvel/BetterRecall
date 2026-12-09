@@ -60,7 +60,7 @@ BEGIN
       VALUE "FileDescription", "BetterRecall"
       VALUE "FileVersion", "{dotted}"
       VALUE "InternalName", "BetterRecall.UI"
-      VALUE "LegalCopyright", "BetterRecall contributors, AGPL-3.0-only"
+      VALUE "LegalCopyright", "Celarvel, AGPL-3.0-only"
       VALUE "OriginalFilename", "BetterRecall.UI.exe"
       VALUE "ProductName", "BetterRecall"
       VALUE "ProductVersion", "{version}"

@@ -66,7 +66,7 @@ BEGIN
       VALUE "FileDescription", "BetterRecall Setup"
       VALUE "FileVersion", "{dotted}"
       VALUE "InternalName", "BetterRecall Setup"
-      VALUE "LegalCopyright", "BetterRecall contributors, AGPL-3.0-only"
+      VALUE "LegalCopyright", "Celarvel, AGPL-3.0-only"
       VALUE "OriginalFilename", "BetterRecall-Setup.exe"
       VALUE "ProductName", "BetterRecall"
       VALUE "ProductVersion", "{version}"
