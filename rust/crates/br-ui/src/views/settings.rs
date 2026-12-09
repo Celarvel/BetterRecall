@@ -810,31 +810,34 @@ impl SettingsShellView {
     /// `SettingsEditor.Refresh` (S8-10): original := fresh, working := fresh + pending edits. Inputs of keys
     /// without a pending edit show the fresh values; inputs the user is editing keep their text.
     fn rebase_on(&mut self, fresh: crate::mock::Settings, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self
+            .inputs
+            .iter()
+            .find(|(_, e)| gpui::Focusable::focus_handle(e.read(cx), cx).is_focused(window))
+            .map(|(k, _)| *k);
         if self.editor.changed_keys().is_empty() {
             self.editor.load(fresh);
-            self.sync_inputs_from_working(window, cx);
+            self.sync_inputs_skipping(&[], focused, window, cx);
         } else {
             let pending = self.editor.refresh(fresh);
-            self.sync_inputs_skipping(&pending, window, cx);
+            self.sync_inputs_skipping(&pending, focused, window, cx);
         }
     }
 
     fn sync_inputs_from_working(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_inputs_skipping(&[], window, cx);
+        self.sync_inputs_skipping(&[], None, window, cx);
     }
 
     fn sync_inputs_skipping(
         &mut self,
         skip: &[&'static str],
+        focused: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let keys: Vec<&'static str> = self
-            .inputs
-            .keys()
-            .copied()
-            .filter(|k| !skip.contains(k))
-            .collect();
+        let all: Vec<&'static str> = self.inputs.keys().copied().collect();
+        let keys = crate::views::settings_schema::keys_to_sync(&all, skip, focused);
+
         for key in keys {
             if let Some(d) = find_descriptor(key)
                 && let Some(ent) = self.inputs.get(key)
