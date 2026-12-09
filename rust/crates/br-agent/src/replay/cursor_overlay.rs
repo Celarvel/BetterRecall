@@ -33,6 +33,10 @@ impl CursorState {
         y: 0,
         handle: 0,
     };
+
+    pub fn changes_picture(prev: Self, next: Self) -> bool {
+        prev != next && (prev.visible || next.visible)
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -437,7 +437,7 @@ impl ReplayPipeline {
     fn tick_gpu(&mut self, pts_100ns: i64, desktop_masks: &[Rect], force_all: bool) {
         let t0 = qpc();
         let cursor = CursorProbe::current();
-        let cursor_moved = cursor != self.cursor;
+        let cursor_changes_picture = CursorState::changes_picture(self.cursor, cursor);
         self.cursor = cursor;
         let mut copied_anything = false;
         let mut canvas_changed = false;
@@ -488,7 +488,7 @@ impl ReplayPipeline {
             self.copy_ticks += qpc() - t0;
             self.copy_count += 1;
         }
-        self.canvas_changed |= canvas_changed || (cursor_moved && cursor.visible);
+        self.canvas_changed |= canvas_changed || cursor_changes_picture;
 
         let half_frame = 5_000_000 / self.spec.fps.max(1) as i64;
         let new_picture = self.canvas_changed || force_all;
@@ -696,7 +696,7 @@ impl ReplayPipeline {
                 slot.masks = new_masks;
                 slot.force_full = true;
             }
-            if (slot_written[i] || mask_changed) && !slot.masks.is_empty() {
+            if (slot_written[i] || mask_changed || restored) && !slot.masks.is_empty() {
                 ensure_mirror_mapped(&mut mirror_mapped, &mut mirror_ptr, &mut mirror_pitch);
                 if mirror_mapped {
                     for &mr in &slot.masks {

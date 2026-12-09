@@ -19,7 +19,7 @@ use br_agent::capture::{AdapterInfo, GpuDevices, OutputInfo};
 use br_agent::host::{AgentHost, AgentOptions};
 use br_agent::native::Rect;
 use br_agent::replay::{
-    AnnexB, Av1, CanvasBlit, CanvasLayout, CursorDrawParams, CursorPainter, CursorShape,
+    AnnexB, Av1, CanvasBlit, CanvasLayout, CursorDrawParams, CursorPainter, CursorShape, CursorState,
     DirtyMapper, EncoderPlan, EncoderWatchdog, Fmp4Writer, FramePacer, MonitorPlacement, MuxTrack,
     Nv12Mut, Nv12Ref, PacketRing, ReplayBlobCipher, ReplayBlobWriter, ReplayEngine,
     ReplayEngineConfig, ReplayLibrary,
@@ -36,6 +36,16 @@ const SEC: i64 = 10_000_000;
 
 fn packet(len: usize, fill: u8) -> Vec<u8> {
     vec![fill; len]
+}
+
+#[test]
+fn hiding_the_cursor_changes_the_picture() {
+    let shown = CursorState { visible: true, x: 10, y: 10, handle: 1 };
+    let hidden = CursorState { visible: false, ..shown };
+    assert!(CursorState::changes_picture(shown, hidden));
+    assert!(CursorState::changes_picture(hidden, shown));
+    assert!(!CursorState::changes_picture(shown, shown));
+    assert!(!CursorState::changes_picture(CursorState::HIDDEN, hidden));
 }
 
 #[test]
