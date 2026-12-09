@@ -2496,6 +2496,10 @@ impl RealState {
             };
             let text_runs = if dev.kind == text_dev.kind { runs } else { 1 };
             let (txt, txt_ms) = time_fn(|| e.embed_text(BENCH_TEXT, TextKind::Query), text_runs)?;
+            let mem_ran = crate::memory::process_memory_mb().1;
+            let mem_mb = (mem_before > 0 && mem_ran > 0)
+                .then(|| (mem_ran.max(mem_after) - mem_before).max(0) as f64)
+                .or(mem_mb);
             let nan = VectorMath::has_non_finite(&img) || VectorMath::has_non_finite(&txt);
             let checked = computing_fp16_ref
                 || !is_multi_prec

@@ -25,7 +25,7 @@ pub struct DeviceCacheKey {
 }
 
 impl DeviceCacheKey {
-    pub const POLICY_VERSION: u32 = 3;
+    pub const POLICY_VERSION: u32 = 4;
 
     pub fn id(&self) -> String {
         sha256_hex_16(&format!(
