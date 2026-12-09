@@ -1406,11 +1406,6 @@ impl RealState {
             .as_ref()
             .and_then(|p| DeviceCache::read_fp16_ref(&cache_path, &p.hash));
 
-        let replan_keep = if !force {
-            self.replan_model.as_deref()
-        } else {
-            None
-        };
         if let Some(ref p) = primary {
             self.bench_model(
                 p,
@@ -1486,6 +1481,11 @@ impl RealState {
             )?;
         }
 
+        let replan_keep = if !force {
+            self.replan_model.as_deref()
+        } else {
+            None
+        };
         let (chosen, mut result) = Self::build_bench_result(
             &outcomes,
             &allowed_ids,
