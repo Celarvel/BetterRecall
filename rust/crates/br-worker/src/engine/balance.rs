@@ -343,3 +343,94 @@ pub fn pick_embedder(
     Log::info(&p.line);
     rows.get(p.index).map(|(i, _)| *i)
 }
+
+pub fn pick_measured(
+    home: &Path,
+    main: &[DeviceInfo],
+    s: &WorkerSettings,
+    keyframes_per_second: f64,
+    kind: &str,
+    cands: &[(usize, br_contracts::model_pick::PickCandidate)],
+    ms_per_cost: f64,
+) -> Option<usize> {
+    let rows: Vec<(usize, BalanceOption)> = cands
+        .iter()
+        .filter(|(_, c)| c.ok && !c.capped && c.cost > 0.0)
+        .filter_map(|(i, c)| {
+            let class = class_from_id(&c.device)?;
+            Some((
+                *i,
+                row(
+                    kind,
+                    class,
+                    c.precision.as_deref(),
+                    &c.class,
+                    c.class_rank,
+                    c.cost * ms_per_cost,
+                    c.mem_mb,
+                    0.0,
+                ),
+            ))
+        })
+        .collect();
+    let fresh: Vec<BalanceOption> = rows.iter().map(|(_, r)| r.clone()).collect();
+    BalanceStore::record(home, &store_key(main), kind, fresh.clone());
+    let p = pick(home, main, s, keyframes_per_second, kind, &fresh)?;
+    Log::info(&p.line);
+    rows.get(p.index).map(|(i, _)| *i)
+}
+
+pub fn unmeasured_estimate_mb(kind: &str, class: DeviceClass) -> f64 {
+    match (kind, class) {
+        (KIND_OCR, DeviceClass::IntegratedGpu) => 2200.0,
+        (KIND_OCR, DeviceClass::Npu) => 600.0,
+        (KIND_OCR, DeviceClass::DiscreteGpu) => 300.0,
+        (KIND_NSFW, DeviceClass::IntegratedGpu) => 400.0,
+        (KIND_NSFW, DeviceClass::Npu) => 200.0,
+        (KIND_NSFW, DeviceClass::DiscreteGpu) => 100.0,
+        _ => estimate_mb(kind),
+    }
+}
+
+pub fn fits_unmeasured(home: &Path, main: &[DeviceInfo], s: &WorkerSettings, kind: &str, class: DeviceClass) -> bool {
+    let store = BalanceStore::load(home, &store_key(main));
+    let others: f64 = demands(s, 1.0)
+        .iter()
+        .filter(|d| d.kind != kind)
+        .map(|d| {
+            store
+                .rows
+                .iter()
+                .filter(|r| r.kind == d.kind)
+                .map(|r| r.ram_mb + if class_from_id(&r.device).is_some_and(DeviceClass::uses_system_memory) { r.vram_mb } else { 0.0 })
+                .fold(f64::INFINITY, f64::min)
+        })
+        .map(|m| if m.is_finite() { m } else { 0.0 })
+        .sum();
+    let others = others.max(
+        demands(s, 1.0)
+            .iter()
+            .filter(|d| d.kind != kind && !store.rows.iter().any(|r| r.kind == d.kind))
+            .map(|d| estimate_mb(&d.kind))
+            .sum::<f64>(),
+    );
+    let budget = br_contracts::model_pick::worker_share_mb(s.lite_edition);
+    unmeasured_estimate_mb(kind, class) + others <= budget
+}
+
+pub fn order_unmeasured(
+    home: &Path,
+    main: &[DeviceInfo],
+    s: &WorkerSettings,
+    kind: &str,
+    order: &mut [DeviceInfo],
+) {
+    let fits: Vec<bool> = order
+        .iter()
+        .map(|d| fits_unmeasured(home, main, s, kind, class_of(d)))
+        .collect();
+    let mut idx: Vec<usize> = (0..order.len()).collect();
+    idx.sort_by_key(|&i| !fits[i]);
+    let sorted: Vec<DeviceInfo> = idx.iter().map(|&i| order[i].clone()).collect();
+    order.clone_from_slice(&sorted);
+}

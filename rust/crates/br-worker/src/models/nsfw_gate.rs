@@ -25,6 +25,8 @@ pub struct NsfwCandidate {
     pub cache_dir: Option<PathBuf>,
 }
 
+pub type BalanceFn = dyn Fn(&[br_contracts::hw_balance::BalanceOption]) -> Option<usize>;
+
 pub struct NsfwGateLoad {
     pub gate: NsfwGate,
     pub probed: Option<(NsfwChosen, Vec<NsfwBenchRow>)>,
@@ -207,6 +209,7 @@ impl NsfwGate {
         bench_img: &RgbImage,
         runs: usize,
         budget_mb: f64,
+        balance: Option<&BalanceFn>,
     ) -> (Vec<NsfwBenchRow>, Option<NsfwChosen>) {
         let cpu_cand = candidates.iter().find(|c| c.device.kind == DeviceKind::Cpu);
         let fp32_ref = Self::fp32_cpu_reference(cpu_cand, manifest, bench_img);
@@ -244,7 +247,37 @@ impl NsfwGate {
             }
             per_device.push((c.device.kind, evals));
         }
-        let best = nsfw_precision::pick_device_in_budget(&per_device, budget_mb).map(|(i, j)| {
+        let flat: Vec<(usize, usize)> = per_device
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (_, evals))| {
+                evals
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.ok && e.ms > 0.0)
+                    .map(move |(j, _)| (i, j))
+            })
+            .collect();
+        let options: Vec<br_contracts::hw_balance::BalanceOption> = flat
+            .iter()
+            .map(|&(i, j)| {
+                let e = &per_device[i].1[j];
+                crate::engine::balance::row(
+                    br_contracts::model_pick::KIND_NSFW,
+                    crate::engine::balance::class_of(&candidates[i].device),
+                    Some(&e.precision),
+                    "nsfw",
+                    2,
+                    e.ms,
+                    e.mem_mb,
+                    0.0,
+                )
+            })
+            .collect();
+        let balanced = balance.and_then(|f| f(&options)).and_then(|k| flat.get(k).copied());
+        let best = balanced
+            .or_else(|| nsfw_precision::pick_device_in_budget(&per_device, budget_mb))
+            .map(|(i, j)| {
             let c = &candidates[i];
             let e = &per_device[i].1[j];
             (

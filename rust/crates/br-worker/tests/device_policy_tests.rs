@@ -83,29 +83,6 @@ fn device_order_matches_setting_and_available_devices() {
 }
 
 #[test]
-fn cpu_first_moves_the_cpu_ahead_and_keeps_the_rest_in_order() {
-    let igpu = dev(DeviceKind::Gpu, "GPU.0", "Intel(R) HD Graphics 630", "OpenVINO", Some(true));
-    let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
-    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "CPU", None);
-    let mut order = vec![igpu.clone(), npu.clone(), cpu.clone()];
-    NsfwDevicePlan::cpu_first(&mut order);
-    let ids: Vec<&str> = order.iter().map(|d| d.id.as_str()).collect();
-    assert_eq!(ids, ["CPU", "GPU.0", "NPU"]);
-}
-
-#[test]
-fn full_ocr_puts_the_integrated_gpu_after_the_cpu_and_keeps_discrete_gpus_first() {
-    let igpu = dev(DeviceKind::Gpu, "GPU.0", "Intel(R) HD Graphics 630", "OpenVINO", Some(true));
-    let dgpu = dev(DeviceKind::Gpu, "GPU.1", "NVIDIA GeForce RTX 3050", "DirectML", Some(false));
-    let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
-    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "CPU", None);
-    let mut order = vec![npu.clone(), igpu.clone(), dgpu.clone(), cpu.clone()];
-    NsfwDevicePlan::integrated_gpu_after_cpu(&mut order);
-    let ids: Vec<&str> = order.iter().map(|d| d.id.as_str()).collect();
-    assert_eq!(ids, ["NPU", "GPU.1", "CPU", "GPU.0"]);
-}
-
-#[test]
 fn device_order_skips_unknown_gpu_type_and_openvino_cpu() {
     let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
     let igpu = dev(

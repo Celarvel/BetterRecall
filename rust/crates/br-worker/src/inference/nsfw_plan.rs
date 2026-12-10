@@ -14,18 +14,6 @@ pub enum NsfwSlot {
 }
 
 impl NsfwDevicePlan {
-    pub fn cpu_first(order: &mut [DeviceInfo]) {
-        order.sort_by_key(|d| d.kind != DeviceKind::Cpu);
-    }
-
-    pub fn integrated_gpu_after_cpu(order: &mut [DeviceInfo]) {
-        order.sort_by_key(|d| match d.kind {
-            DeviceKind::Gpu if d.integrated == Some(true) => 2,
-            DeviceKind::Cpu => 1,
-            _ => 0,
-        });
-    }
-
     pub const VALUES: [&'static str; 5] = ["auto", "npu", "igpu", "gpu", "cpu"];
 
     pub fn slot_of(d: &DeviceInfo) -> Option<NsfwSlot> {

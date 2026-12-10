@@ -334,6 +334,7 @@ impl RealEngine {
                 const CHECK_EVERY: Duration = Duration::from_secs(15);
                 let mut trimmed_for_ms: Option<u64> = None;
                 let mut last_diag = Instant::now();
+                let mut pressure = (0u32, 0u32);
                 loop {
                     let (lock, cv) = &idle.stop;
                     let g = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -351,6 +352,7 @@ impl RealEngine {
                         continue;
                     }
                     Self::idle_residency_step(&state, Instant::now(), &mut last_diag);
+                    Self::memory_pressure_step(&state, &mut pressure);
                     let last = idle.last_activity_ms.load(Ordering::Acquire);
                     let now = idle.now_ms();
                     if now.saturating_sub(last) >= IDLE_MS && trimmed_for_ms != Some(last) {
@@ -365,6 +367,45 @@ impl RealEngine {
                     }
                 }
             });
+    }
+
+    fn memory_pressure_step(state: &Mutex<RealState>, streaks: &mut (u32, u32)) {
+        const SHRINK_AFTER: u32 = 3;
+        const GROW_AFTER: u32 = 40;
+        let Ok(mut st) = state.try_lock() else {
+            return;
+        };
+        if st.s.lite_edition || !st.s.residency_enabled {
+            return;
+        }
+        let (avail, total) = crate::memory::system_memory_mb();
+        let worker = crate::memory::process_memory_mb().1 as f64;
+        let target = br_contracts::hw_balance::ram_budget_now_mb(total, avail, worker);
+        let current = f64::from(st.residency.budget_mb);
+        let (low, calm) = streaks;
+        if target < current * 0.9 {
+            *low += 1;
+            *calm = 0;
+        } else if target > current * 1.1 {
+            *calm += 1;
+            *low = 0;
+        } else {
+            *low = 0;
+            *calm = 0;
+            return;
+        }
+        if *low < SHRINK_AFTER && *calm < GROW_AFTER {
+            return;
+        }
+        *low = 0;
+        *calm = 0;
+        st.residency.budget_mb = target as u32;
+        Log::info(&format!(
+            "memory pressure: model budget {current:.0} -> {target:.0} MB (free {avail:.0} of {total:.0} MB, worker {worker:.0} MB)"
+        ));
+        for slot in st.residency.make_room(0, Slot::Vad) {
+            st.unload(slot);
+        }
     }
 
     fn idle_residency_step(state: &Mutex<RealState>, now: Instant, last_diag: &mut Instant) {
@@ -2765,6 +2806,20 @@ impl RealState {
         Ok(())
     }
 
+    fn balance_measured(
+        &mut self,
+        kind: &str,
+        cands: &[(usize, br_contracts::model_pick::PickCandidate)],
+        ms_per_cost: f64,
+    ) -> Option<usize> {
+        let main: Vec<DeviceInfo> = self
+            .main_backend()
+            .map(|b| b.devices().to_vec())
+            .unwrap_or_default();
+        let kps = self.keyframes_per_second();
+        crate::engine::balance::pick_measured(&self.home, &main, &self.s, kps, kind, cands, ms_per_cost)
+    }
+
     fn keyframes_per_second(&self) -> f64 {
         br_contracts::model_pick::keyframes_per_second(self.s.capture_monitors, self.s.capture_interval_ms)
     }
@@ -3023,10 +3078,21 @@ impl RealState {
             }
             self.record_amd_checked("ner", &m.hash, passed);
         }
-        let picked = br_contracts::ner_models::mark_pick_in(
+        let mut picked = br_contracts::ner_models::mark_pick_in(
             &mut rows,
             br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
         );
+        let ner_cands: Vec<(usize, br_contracts::model_pick::PickCandidate)> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (i, br_contracts::ner_models::pick_candidate(r)))
+            .collect();
+        if let Some(i) = self.balance_measured(br_contracts::model_pick::KIND_NER, &ner_cands, 1.0) {
+            for (k, r) in rows.iter_mut().enumerate() {
+                r.picked = k == i;
+            }
+            picked = Some(i);
+        }
         for r in &rows {
             Log::info(&format!(
                 "bench ner {} {}: {} ms, +{} MB{}{}",
@@ -3120,11 +3186,27 @@ impl RealState {
                 rows.push(row);
             }
         }
-        let picked = br_contracts::whisper_models::mark_pick_in(
+        let mut picked = br_contracts::whisper_models::mark_pick_in(
             &mut rows,
             self.s.whisper_cap,
             br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
         );
+        let cap = br_contracts::WhisperRule::Uncapped;
+        let whisper_cands: Vec<(usize, br_contracts::model_pick::PickCandidate)> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (i, br_contracts::whisper_models::pick_candidate(r, cap)))
+            .collect();
+        let balanced =
+            self.balance_measured(br_contracts::model_pick::KIND_WHISPER, &whisper_cands, 1000.0);
+        if let Some(i) = balanced
+            && br_contracts::whisper_models::cap_allows(self.s.whisper_cap, &rows[i].model)
+        {
+            for (k, r) in rows.iter_mut().enumerate() {
+                r.picked = k == i;
+            }
+            picked = Some(i);
+        }
         for r in &rows {
             Log::info(&format!(
                 "bench whisper {} {}: {} ms, rtf {}, +{} MB{}{}",
@@ -3143,7 +3225,7 @@ impl RealState {
             br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
         );
         let hash = self.whisper_models_hash(&installed);
-        if let Some(i) = uncapped.or(picked)
+        if let Some(i) = balanced.or(uncapped).or(picked)
             && let Some(key) = self.pick_key(&hash)
         {
             let pick = br_contracts::model_pick::ModelPick::of(
@@ -3329,11 +3411,23 @@ impl RealState {
             br_contracts::model_pick::OCR_DUTY,
             br_contracts::model_pick::keyframes_per_second(self.s.capture_monitors, self.s.capture_interval_ms),
         );
-        let picked = br_contracts::ocr_models::mark_pick_in(
+        let mut picked = br_contracts::ocr_models::mark_pick_in(
             &mut rows,
             target_ms,
             br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
         );
+        let ocr_cands: Vec<(usize, br_contracts::model_pick::PickCandidate)> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.engine == br_contracts::OCR_BENCH_BR)
+            .map(|(i, r)| (i, br_contracts::ocr_models::pick_candidate(r)))
+            .collect();
+        if let Some(i) = self.balance_measured(br_contracts::model_pick::KIND_OCR, &ocr_cands, 1.0) {
+            for (k, r) in rows.iter_mut().enumerate() {
+                r.picked = k == i;
+            }
+            picked = Some(i);
+        }
         if let Some(m) = manifest.clone() {
             let pick_files = picked.and_then(|i| {
                 let p = br_contracts::model_pick::ModelPick::of(
@@ -3394,12 +3488,33 @@ impl RealState {
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_FILTER)?;
         let key = self.nsfw_cache_key(&m.hash).ok()?;
         let nsfw_cands = self.nsfw_candidates(&m.hash).ok()?;
+        let bal_main: Vec<DeviceInfo> = self
+            .main_backend()
+            .map(|b| b.devices().to_vec())
+            .unwrap_or_default();
+        let bal_home = self.home.clone();
+        let bal_s = self.s.clone();
+        let bal_kps = self.keyframes_per_second();
+        let balance = move |fresh: &[br_contracts::hw_balance::BalanceOption]| {
+            use crate::engine::balance as hb;
+            hb::BalanceStore::record(
+                &bal_home,
+                &hb::store_key(&bal_main),
+                br_contracts::model_pick::KIND_NSFW,
+                fresh.to_vec(),
+            );
+            let p = hb::pick(&bal_home, &bal_main, &bal_s, bal_kps, br_contracts::model_pick::KIND_NSFW, fresh)?;
+            Log::info(&p.line);
+            Some(p.index)
+        };
+        let auto_precision = self.s.nsfw_precision.trim().is_empty() || self.s.nsfw_precision == "auto";
         let (rows, chosen) = NsfwGate::bench_all(
             &nsfw_cands,
             &m,
             &RealEngine::bench_image(),
             5,
             br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
+            auto_precision.then_some(&balance as &crate::models::nsfw_gate::BalanceFn),
         );
         if let Some(c) = chosen {
             let pick = self.nsfw_pick(&c, &m.hash);
@@ -3499,10 +3614,12 @@ impl RealState {
                 (!npu_only || d.kind == DeviceKind::Npu)
                     && (plan.igpu_allowed || d.kind != DeviceKind::Gpu)
             });
-            if matches!(tag, "ocr" | "nsfw") && self.s.lite_edition {
-                NsfwDevicePlan::cpu_first(&mut order);
-            } else if tag == "ocr" {
-                NsfwDevicePlan::integrated_gpu_after_cpu(&mut order);
+            if matches!(tag, "ocr" | "nsfw") {
+                let main: Vec<DeviceInfo> = self
+                    .main_backend()
+                    .map(|b| b.devices().to_vec())
+                    .unwrap_or_default();
+                crate::engine::balance::order_unmeasured(&self.home, &main, &self.s, tag, &mut order);
             }
         }
         let ov_cache = if order.iter().any(|d| d.ep == "OpenVINO") {

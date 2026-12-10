@@ -471,9 +471,9 @@ mod tests {
 
     #[test]
     fn over_budget_note_only_on_a_picked_row_above_the_share() {
-        assert_eq!(Some("Over the memory budget"), over_budget_note(true, Some(2_500.0), false));
-        assert_eq!(None, over_budget_note(false, Some(2_500.0), false));
-        assert_eq!(None, over_budget_note(true, Some(900.0), false));
+        assert_eq!(Some("Over the memory budget"), over_budget_note(true, Some(20_000.0), false));
+        assert_eq!(None, over_budget_note(false, Some(20_000.0), false));
+        assert_eq!(None, over_budget_note(true, Some(500.0), false));
         assert_eq!(Some("Over the memory budget"), over_budget_note(true, Some(900.0), true));
         assert_eq!(None, over_budget_note(true, None, true));
     }

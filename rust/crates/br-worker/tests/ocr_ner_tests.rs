@@ -2054,12 +2054,13 @@ impl IInferenceBackend for IgpuBackend {
 }
 
 #[test]
-fn paddle_ocr_reads_on_the_cpu_before_an_integrated_gpu_in_every_power_state() {
+fn paddle_ocr_takes_the_igpu_first_only_when_power_and_the_memory_budget_allow() {
     use br_contracts::PowerState;
-    for (mode, power, want) in [
-        ("npuElseCpu", PowerState { power_limited: true, on_battery: false }, "onnx CPU"),
-        ("igpuOnAcOnly", PowerState { power_limited: true, on_battery: false }, "onnx CPU"),
-        ("npuElseCpu", PowerState::default(), "onnx CPU"),
+    use br_contracts::hw_balance::DeviceClass;
+    for (mode, power, igpu_allowed) in [
+        ("npuElseCpu", PowerState { power_limited: true, on_battery: false }, false),
+        ("igpuOnAcOnly", PowerState { power_limited: true, on_battery: false }, true),
+        ("npuElseCpu", PowerState::default(), true),
     ] {
         let dir = ScopedDir::new(&format!("laptop-ocr-igpu-{mode}-{}", power.power_limited));
         let models = dir.path().join("models");
@@ -2077,6 +2078,14 @@ fn paddle_ocr_reads_on_the_cpu_before_an_integrated_gpu_in_every_power_state() {
             Arc::new(AtomicUsize::new(0)),
             false,
         );
+        let fits = br_worker::engine::balance::fits_unmeasured(
+            dir.path(),
+            &[common::dev_igpu(), common::dev_cpu()],
+            &s,
+            "ocr",
+            DeviceClass::IntegratedGpu,
+        );
+        let want = if igpu_allowed && fits { "onnx iGPU" } else { "onnx CPU" };
         let main: Arc<dyn IInferenceBackend> = Arc::new(IgpuBackend {
             inner: Arc::clone(&mock),
             devices: vec![common::dev_igpu(), common::dev_cpu()],
@@ -2084,7 +2093,7 @@ fn paddle_ocr_reads_on_the_cpu_before_an_integrated_gpu_in_every_power_state() {
         let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, mock)
             .with_power(power);
         let hello = engine.hello(768).unwrap();
-        assert_eq!(Some(want), hello.ocr_device.as_deref(), "{mode} {power:?}");
+        assert_eq!(Some(want), hello.ocr_device.as_deref(), "{mode} {power:?} fits={fits}");
     }
 }
 
