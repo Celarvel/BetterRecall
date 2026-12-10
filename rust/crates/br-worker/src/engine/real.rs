@@ -3453,6 +3453,8 @@ impl RealState {
             });
             if matches!(tag, "ocr" | "nsfw") && self.s.lite_edition {
                 NsfwDevicePlan::cpu_first(&mut order);
+            } else if tag == "ocr" {
+                NsfwDevicePlan::integrated_gpu_after_cpu(&mut order);
             }
         }
         let ov_cache = if order.iter().any(|d| d.ep == "OpenVINO") {

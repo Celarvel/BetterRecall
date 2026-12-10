@@ -2054,12 +2054,12 @@ impl IInferenceBackend for IgpuBackend {
 }
 
 #[test]
-fn laptop_mode_keeps_paddle_ocr_off_the_igpu_unless_allowed() {
+fn paddle_ocr_reads_on_the_cpu_before_an_integrated_gpu_in_every_power_state() {
     use br_contracts::PowerState;
     for (mode, power, want) in [
         ("npuElseCpu", PowerState { power_limited: true, on_battery: false }, "onnx CPU"),
-        ("igpuOnAcOnly", PowerState { power_limited: true, on_battery: false }, "onnx iGPU"),
-        ("npuElseCpu", PowerState::default(), "onnx iGPU"),
+        ("igpuOnAcOnly", PowerState { power_limited: true, on_battery: false }, "onnx CPU"),
+        ("npuElseCpu", PowerState::default(), "onnx CPU"),
     ] {
         let dir = ScopedDir::new(&format!("laptop-ocr-igpu-{mode}-{}", power.power_limited));
         let models = dir.path().join("models");
