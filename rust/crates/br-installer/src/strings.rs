@@ -226,10 +226,10 @@ pub fn ready_lite_models_summary(
 pub fn model_mode_description(mode: ModelMode) -> &'static str {
     match mode {
         ModelMode::Full => {
-            "Search, OCR, privacy filters, audio transcription and the SigLIP 2 fallback model."
+            "Search, OCR, privacy filters and audio transcription. Every version is downloaded; the benchmark keeps the best one for this PC."
         }
         ModelMode::Minimal => {
-            "Search, OCR and privacy filters; no audio transcription or SigLIP 2 fallback."
+            "Search, OCR and privacy filters; no audio transcription."
         }
         ModelMode::Later => {
             "Nothing is downloaded now; add models later in the app's Settings > Models or by running Setup again from Apps > Installed apps."

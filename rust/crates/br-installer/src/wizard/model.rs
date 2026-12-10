@@ -883,7 +883,7 @@ mod tests {
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Full, Some(&cat), None),
-            "Full (about 5.1 GB)"
+            "Full (about 5.4 GB)"
         );
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Minimal, Some(&cat), None),
@@ -1069,35 +1069,17 @@ mod tests {
             vec!["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", "rec-br-lite.onnx", "dict-vi.txt"],
             br_contracts::ocr_models::wanted_files("auto", "auto", "auto", false, false, true)
         );
-        let planned_igpu = crate::install::planned_selection(none, &igpu, none, false, Some(&cat));
-        let ex_igpu = planned_igpu.exclude_files.get("ocr").cloned().unwrap_or_default();
-        assert_eq!(
-            ex_igpu,
-            set(&["rec-br.fp16.onnx", "rec-br-lite.fp16.onnx", "rec-main.onnx", "dict-main.txt"])
-        );
-
         let cpu = br_fetch::HardwareProfile::default();
         assert_eq!(
             vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", "dict-vi.txt"],
             br_contracts::ocr_models::wanted_files("auto", "auto", "auto", false, false, false)
         );
-        let planned_cpu = crate::install::planned_selection(none, &cpu, none, false, Some(&cat));
-        let ex_cpu = planned_cpu.exclude_files.get("ocr").cloned().unwrap_or_default();
-        let cpu_out = set(&[
-            "rec-br.onnx",
-            "rec-br.fp16.onnx",
-            "rec-br-lite.onnx",
-            "rec-br-lite.fp16.onnx",
-            "rec-main.onnx",
-            "dict-main.txt",
-        ]);
-        assert_eq!(ex_cpu, cpu_out);
-
-        for (profile, full_out) in [(&igpu, &ex_igpu), (&cpu, &ex_cpu)] {
-            let planned_lite =
-                crate::install::planned_selection(none, profile, none, true, Some(&cat));
-            let ex_lite = planned_lite.exclude_files.get("ocr").cloned().unwrap_or_default();
-            assert_eq!(&ex_lite, full_out, "Lite keeps both recogniser families too");
+        for profile in [&igpu, &cpu] {
+            for lite in [false, true] {
+                let planned = crate::install::planned_selection(none, profile, none, lite, Some(&cat));
+                let ex = planned.exclude_files.get("ocr").cloned().unwrap_or_default();
+                assert_eq!(ex, set(&[]), "Setup fetches every OCR version until the benchmark picks");
+            }
         }
     }
 

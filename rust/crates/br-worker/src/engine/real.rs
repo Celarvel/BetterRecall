@@ -3315,7 +3315,7 @@ impl RealState {
             }
             fn read(&mut self, img: &RgbImage) -> Result<String, String> {
                 self.st
-                    .ocr_onnx_with_limits(img, None, None)
+                    .ocr_onnx_with_limits(img, Some(0), Some(0))
                     .map(joined)
                     .map_err(|e| e.wire_message())
             }
