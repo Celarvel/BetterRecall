@@ -20,7 +20,7 @@ pub const OCR_DUTY: f64 = 0.20;
 pub const WHISPER_RTF: f64 = 0.5;
 pub const NER_MS: f64 = 150.0;
 
-pub const WORKER_SHARE_LITE_MB: f64 = 600.0;
+pub const WORKER_SHARE_LITE_MB: f64 = 3072.0;
 
 pub const HEADROOM_MIN_MB: f64 = 1536.0;
 pub const HEADROOM_SHARE: f64 = 0.15;

@@ -10,7 +10,7 @@ use crate::performance::PerfMode;
 pub const RAM_RESERVE_MB: f64 = 6144.0;
 pub const RAM_SHARE: f64 = 0.25;
 pub const RAM_FLOOR_MB: f64 = 600.0;
-pub const RAM_CEIL_MB: f64 = 12288.0;
+pub const RAM_CEIL_MB: f64 = 6144.0;
 pub const MAX_COMBINATIONS: usize = 400_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
