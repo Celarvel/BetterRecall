@@ -3010,6 +3010,35 @@ fn setup_preselects_full_once_every_full_model_is_installed() {
 }
 
 #[test]
+fn setup_preselects_full_when_the_audio_models_were_never_fetched() {
+    use br_installer::preselected_model_mode;
+
+    let env = TestEnv::new("e2-full-no-audio");
+    let (raw_cat, files) = tiny_catalog_data();
+    let mut cat = raw_cat.clone();
+    cat.components.push(Component {
+        id: "comp-audio".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 0,
+        files: Vec::new(),
+    });
+    let models_dir = resolve_models_dir(&env.ctx.home);
+    br_installer::registry::write_model_mode(&env.ctx, ModelMode::Minimal).unwrap();
+    assert_eq!(preselected_model_mode(&env.ctx, Some(&cat)), Some(ModelMode::Minimal));
+    for (url_path, bytes) in &files {
+        let rel = url_path.trim_start_matches('/');
+        let dest = models_dir.join(rel.replace('/', "\\"));
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, bytes).unwrap();
+    }
+    assert_eq!(
+        preselected_model_mode(&env.ctx, Some(&cat)),
+        Some(ModelMode::Full),
+        "one Full-only model installed by the app is enough: audio models come only when audio is on"
+    );
+}
+
+#[test]
 fn f4_uninstall_cancel_stops_before_removal() {
     use br_installer::{TestHookEvent, TestHookGuard};
     use windows::Win32::System::Threading::CreateEventW;

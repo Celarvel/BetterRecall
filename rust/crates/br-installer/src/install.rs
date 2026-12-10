@@ -338,16 +338,10 @@ pub fn preselected_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Option<Mo
             owned_cat.as_ref()
         }
     };
-    if let Some(c) = cat {
-        let models_dir = resolve_models_dir(&ctx.home);
-        let full_only = c
-            .components_for(ModelSet::Full)
-            .into_iter()
-            .filter(|comp| !comp.sets.iter().any(|s| s == ModelSet::Minimal.as_str()))
-            .count();
-        if full_only > 0 && installed_full_only_components(&models_dir, c).len() == full_only {
-            return Some(ModelMode::Full);
-        }
+    if let Some(c) = cat
+        && !installed_full_only_components(&resolve_models_dir(&ctx.home), c).is_empty()
+    {
+        return Some(ModelMode::Full);
     }
     stored
 }
