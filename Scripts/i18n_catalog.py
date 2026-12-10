@@ -173,6 +173,8 @@ def extract():
                     continue
                 if re.search(r"\.(expect|id|key_context|on_action|with_id)\(\s*$|ElementId::", before):
                     continue
+                if re.search(r"\bLog::[a-z_]+\(\s*(&\s*format!\(\s*)?$", before):
+                    continue
                 if not looks_ui(val):
                     continue
                 add(positional(val) if re.search(r"format!\(\s*$", before) else val, ref, ctx)

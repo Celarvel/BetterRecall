@@ -36,7 +36,7 @@ fn gov_in(
 ) -> GovernanceInputs {
     GovernanceInputs {
         cpu_percent: cpu,
-        igpu_percent: gpu,
+        gpu_percent: gpu,
         on_battery: battery,
         notification: n,
         user_idle_ms: idle_ms,

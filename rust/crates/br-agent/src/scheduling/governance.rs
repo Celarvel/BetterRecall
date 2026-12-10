@@ -4,15 +4,14 @@
 //! Pure scheduling governance decisions and system load probe (`Governance.cs`).
 
 use std::collections::HashMap;
-use std::ffi::{OsString, c_void};
-use std::os::windows::ffi::OsStringExt;
+use std::ffi::c_void;
 use std::time::Duration;
 
 use br_contracts::{CaptureSettings, GovernanceSettings, PerfBudget};
 use windows::Win32::Foundation::{FILETIME, HANDLE};
+use br_contracts::gpu_yield::{is_compute_engine, pdh_instance_engtype, pdh_instance_pid};
 use windows::Win32::System::Performance::{
-    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
-    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+    PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
     PdhOpenQueryW,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -58,7 +57,7 @@ impl UserNotificationState {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GovernanceInputs {
     pub cpu_percent: f64,
-    pub igpu_percent: Option<f64>,
+    pub gpu_percent: Option<f64>,
     pub on_battery: bool,
     pub notification: UserNotificationState,
     pub user_idle_ms: i64,
@@ -109,7 +108,7 @@ impl Governance {
             return GovernanceDecision::defer("cpu", Duration::from_secs(10));
         }
         if !b.never_defer
-            && let Some(gpu) = i.igpu_percent
+            && let Some(gpu) = i.gpu_percent
             && gpu > g.defer_gpu_percent as f64
         {
             return GovernanceDecision::defer("gpu", Duration::from_secs(10));
@@ -209,21 +208,19 @@ pub struct SystemProbe {
     pdh_query: PDH_HQUERY,
     pdh_counter: PDH_HCOUNTER,
     pdh_failed: bool,
-    igpu_luid: Option<String>,
 }
 
 // SAFETY: PDH query and counter handles are not thread-affine, and SystemProbe is !Sync so all PDH calls require &mut self.
 unsafe impl Send for SystemProbe {}
 
 impl SystemProbe {
-    pub fn new(igpu_luid_instance_token: Option<String>) -> Self {
+    pub fn new() -> Self {
         let mut p = Self {
             last_idle: 0,
             last_total: 0,
             pdh_query: PDH_HQUERY::default(),
             pdh_counter: PDH_HCOUNTER::default(),
             pdh_failed: false,
-            igpu_luid: igpu_luid_instance_token,
         };
         let _ = p.cpu_percent();
         p
@@ -260,14 +257,23 @@ impl SystemProbe {
 
     pub fn notification() -> UserNotificationState {
         // SAFETY: SHQueryUserNotificationState takes no borrowed pointers and returns the shell notification state enum.
-        match unsafe { SHQueryUserNotificationState() } {
+        let n = match unsafe { SHQueryUserNotificationState() } {
             Ok(st) => UserNotificationState::from_raw(st.0),
             Err(_) => UserNotificationState::Unknown,
+        };
+        if matches!(
+            n,
+            UserNotificationState::FullscreenD3D | UserNotificationState::Presentation
+        ) {
+            return n;
         }
+        if crate::scheduling::fullscreen::foreground_fullscreen_pid().is_some() {
+            return UserNotificationState::FullscreenD3D;
+        }
+        n
     }
 
-    pub fn igpu_percent(&mut self) -> Option<f64> {
-        let luid = self.igpu_luid.as_deref()?;
+    pub fn gpu_percent(&mut self, exclude_pids: &[u32]) -> Option<f64> {
         if self.pdh_failed {
             return None;
         }
@@ -301,82 +307,36 @@ impl SystemProbe {
         if unsafe { PdhCollectQueryData(self.pdh_query) } != 0 {
             return None;
         }
-        let mut size = 0u32;
-        let mut count = 0u32;
-        // SAFETY: Passing None queries the required buffer byte size into size and item count into count for self.pdh_counter.
-        let rc = unsafe {
-            PdhGetFormattedCounterArrayW(
-                self.pdh_counter,
-                PDH_FMT_DOUBLE,
-                &mut size,
-                &mut count,
-                None,
-            )
-        };
-        if rc != PDH_MORE_DATA || size == 0 {
-            return None;
-        }
-        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
-        // SAFETY: buf is 8-byte aligned (>= align_of::<PDH_FMT_COUNTERVALUE_ITEM_W>()) and at least size writable bytes long.
-        let rc = unsafe {
-            PdhGetFormattedCounterArrayW(
-                self.pdh_counter,
-                PDH_FMT_DOUBLE,
-                &mut size,
-                &mut count,
-                Some(buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>()),
-            )
-        };
-        if rc != 0 {
-            return None;
-        }
-        let luid_lower = luid.to_ascii_lowercase();
-        // SAFETY: PdhGetFormattedCounterArrayW succeeded and initialized count PDH_FMT_COUNTERVALUE_ITEM_W entries at the start of 8-byte-aligned buf.
-        let items = unsafe {
-            std::slice::from_raw_parts(
-                buf.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
-                count as usize,
-            )
-        };
-        let mut per_engine: HashMap<String, f64> = HashMap::new();
-        for item in items {
-            if item.szName.is_null() {
-                continue;
-            }
-            // SAFETY: item.szName is non-null and points to a NUL-terminated UTF-16 string stored inside buf, which stays alive for this loop.
-            let name = unsafe {
-                let mut len = 0usize;
-                while *item.szName.0.add(len) != 0 {
-                    len += 1;
-                }
-                OsString::from_wide(std::slice::from_raw_parts(item.szName.0, len))
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            let lower = name.to_ascii_lowercase();
-            if !lower.contains(&luid_lower) {
-                continue;
-            }
-            if !lower.ends_with("engtype_3d") && !lower.ends_with("engtype_compute") {
-                continue;
-            }
-            let key = match name.find("_eng_") {
-                Some(e) => name[e..].to_string(),
-                None => name,
-            };
-            if item.FmtValue.CStatus > 1 {
-                continue;
-            }
-            // SAFETY: PDH_FMT_DOUBLE was requested and CStatus <= 1 confirms doubleValue is the active union field.
-            let val = unsafe { item.FmtValue.Anonymous.doubleValue };
-            if !val.is_finite() {
-                continue;
-            }
-            *per_engine.entry(key).or_insert(0.0) += val;
-        }
-        let max = per_engine.values().copied().fold(0.0_f64, f64::max);
-        Some(max.min(100.0))
+        let items = crate::scheduling::gpu_apps::read_array(self.pdh_counter);
+        Some(busiest_engine_percent(&items, exclude_pids))
     }
+}
+
+impl Default for SystemProbe {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub fn busiest_engine_percent(items: &[(String, f64)], exclude_pids: &[u32]) -> f64 {
+    let mut per_engine: HashMap<String, f64> = HashMap::new();
+    for (name, val) in items {
+        let lower = name.to_ascii_lowercase();
+        let Some(engtype) = pdh_instance_engtype(&lower) else {
+            continue;
+        };
+        if !engtype.starts_with("3d") && !is_compute_engine(engtype) {
+            continue;
+        }
+        if pdh_instance_pid(&lower).is_some_and(|p| exclude_pids.contains(&p)) {
+            continue;
+        }
+        let Some(at) = lower.find("luid_") else {
+            continue;
+        };
+        *per_engine.entry(lower[at..].to_string()).or_insert(0.0) += val;
+    }
+    per_engine.values().copied().fold(0.0_f64, f64::max).min(100.0)
 }
 
 impl Drop for SystemProbe {
@@ -399,14 +359,14 @@ mod tests {
 
     fn inputs(
         cpu_percent: f64,
-        igpu_percent: Option<f64>,
+        gpu_percent: Option<f64>,
         on_battery: bool,
         notification: UserNotificationState,
         user_idle_ms: i64,
     ) -> GovernanceInputs {
         GovernanceInputs {
             cpu_percent,
-            igpu_percent,
+            gpu_percent,
             on_battery,
             notification,
             user_idle_ms,
@@ -461,6 +421,21 @@ mod tests {
         );
         assert!(d.run);
         assert_eq!(Duration::ZERO, d.next_check);
+    }
+
+    #[test]
+    fn gpu_load_counts_every_adapter_and_skips_own_processes() {
+        let items = vec![
+            ("pid_10_luid_0x0_0x100_phys_0_eng_0_engtype_3D".to_string(), 30.0),
+            ("pid_11_luid_0x0_0x100_phys_0_eng_0_engtype_3D".to_string(), 25.0),
+            ("pid_20_luid_0x0_0x200_phys_0_eng_0_engtype_3D".to_string(), 85.0),
+            ("pid_20_luid_0x0_0x200_phys_0_eng_3_engtype_VideoDecode".to_string(), 99.0),
+            ("pid_30_luid_0x0_0x200_phys_0_eng_1_engtype_Compute_0".to_string(), 70.0),
+        ];
+        assert_eq!(85.0, busiest_engine_percent(&items, &[]));
+        assert_eq!(70.0, busiest_engine_percent(&items, &[20]));
+        assert_eq!(55.0, busiest_engine_percent(&items, &[20, 30]));
+        assert_eq!(0.0, busiest_engine_percent(&[], &[]));
     }
 
     #[test]

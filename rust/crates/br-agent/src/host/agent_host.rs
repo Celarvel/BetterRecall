@@ -1063,9 +1063,7 @@ impl AgentHost {
         self.replays().delete_partials();
         self.updater.cleanup_on_start();
 
-        let probe = Arc::new(Mutex::new(SystemProbe::new(
-            HardwareProbe::intel_igpu_pdh_token(),
-        )));
+        let probe = Arc::new(Mutex::new(SystemProbe::new()));
         *self.probe.lock().unwrap_or_else(|e| e.into_inner()) = Some(probe.clone());
 
         let core_for_sched = self.core.clone();
@@ -1074,6 +1072,7 @@ impl AgentHost {
         let gpu_yield_for_sched = self.gpu_yield.clone();
         let me_for_dim = Arc::downgrade(self);
         let probe_for_sched = probe.clone();
+        let me_for_sched_gpu = Arc::downgrade(self);
         let scheduler = EmbeddingScheduler::with_decoder(
             Arc::new(move || {
                 core_for_sched
@@ -1088,10 +1087,11 @@ impl AgentHost {
             }),
             self.worker.clone(),
             Arc::new(move || {
+                let own = Self::own_gpu_pids(&me_for_sched_gpu);
                 let mut p = probe_for_sched.lock().unwrap_or_else(|e| e.into_inner());
                 GovernanceInputs {
                     cpu_percent: p.cpu_percent(),
-                    igpu_percent: p.igpu_percent(),
+                    gpu_percent: p.gpu_percent(&own),
                     on_battery: SystemProbe::on_battery(),
                     notification: SystemProbe::notification(),
                     user_idle_ms: crate::native::idle_milliseconds(),
@@ -1113,6 +1113,7 @@ impl AgentHost {
         let core_for_rx = self.core.clone();
         let me_for_rx_s = Arc::downgrade(self);
         let probe_for_rx = probe.clone();
+        let me_for_rx_gpu = Arc::downgrade(self);
         let pause_for_rx = self.pause.clone();
         let gpu_yield_for_rx = self.gpu_yield.clone();
         let sched_for_rx = Arc::downgrade(&scheduler);
@@ -1132,10 +1133,11 @@ impl AgentHost {
             Some(Arc::new(WorkerKeyframeReader::new(self.worker.clone()))),
             Arc::new(ImageCodecDecoder),
             Arc::new(move || {
+                let own = Self::own_gpu_pids(&me_for_rx_gpu);
                 let mut p = probe_for_rx.lock().unwrap_or_else(|e| e.into_inner());
                 GovernanceInputs {
                     cpu_percent: p.cpu_percent(),
-                    igpu_percent: p.igpu_percent(),
+                    gpu_percent: p.gpu_percent(&own),
                     on_battery: SystemProbe::on_battery(),
                     notification: SystemProbe::notification(),
                     user_idle_ms: crate::native::idle_milliseconds(),
@@ -1509,6 +1511,14 @@ impl AgentHost {
         AgentLog::debug(&format!(
             "agent mem parts: thumbs={thumbs_bytes} (cap {thumbs_cap_mb}) index_rows={index_rows} index_bytes={index_bytes} sched_queue={sched_q}/{sched_bytes} ring_committed={ring_committed} audio_ring={audio_ring} heap_private={private_mb}"
         ));
+    }
+
+    fn own_gpu_pids(me: &Weak<Self>) -> Vec<u32> {
+        let mut own = vec![std::process::id()];
+        if let Some(pid) = me.upgrade().and_then(|h| h.memory_report_worker_pid()) {
+            own.push(pid);
+        }
+        own
     }
 
     pub(crate) fn memory_report_worker_pid(&self) -> Option<u32> {
@@ -2904,7 +2914,8 @@ impl AgentHost {
 
     fn gpu_yield_tick_inner(&self, sync_stop: bool) {
         let s = self.settings();
-        let Some(c) = self.gpu_yield.tick(&s, Utc::now()) else {
+        let fullscreen = crate::scheduling::fullscreen::foreground_fullscreen_pid();
+        let Some(c) = self.gpu_yield.tick(&s, Utc::now(), fullscreen) else {
             return;
         };
         AgentLog::info(&self.gpu_yield.describe(c, &s));

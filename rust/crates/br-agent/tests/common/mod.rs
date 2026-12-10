@@ -79,7 +79,7 @@ impl Drop for TempDir {
 pub fn idle_inputs() -> GovernanceInputs {
     GovernanceInputs {
         cpu_percent: 1.0,
-        igpu_percent: Some(0.0),
+        gpu_percent: Some(0.0),
         on_battery: false,
         notification: UserNotificationState::AcceptsNotifications,
         user_idle_ms: 0,
@@ -89,7 +89,7 @@ pub fn idle_inputs() -> GovernanceInputs {
 pub fn busy_inputs() -> GovernanceInputs {
     GovernanceInputs {
         cpu_percent: 95.0,
-        igpu_percent: Some(0.0),
+        gpu_percent: Some(0.0),
         on_battery: false,
         notification: UserNotificationState::AcceptsNotifications,
         user_idle_ms: 0,

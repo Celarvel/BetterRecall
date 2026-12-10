@@ -1438,14 +1438,14 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
     SettingDescriptor {
         key: "governance.deferGpuPercent", group: "governance", kind: SettingKind::Int,
-        label: "Wait while integrated GPU load is above (%)",
+        label: "Wait while GPU load is above (%)",
         description: None,
         min: Some(10.0), max: Some(100.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "governance.gpuYield", group: "governance", kind: SettingKind::Choice,
-        label: "When another program runs AI on the GPU",
-        description: Some("Programs that load CUDA, DirectML, OpenVINO or similar and use the graphics card (ComfyUI, Stable Diffusion, local LLMs) get it first: BetterRecall's models move off the GPU and come back a few minutes after the program stops."),
+        label: "When another program uses the GPU for AI or a game",
+        description: Some("Programs that load CUDA, DirectML, OpenVINO or similar and use the graphics card (ComfyUI, Stable Diffusion, local LLMs), and full-screen games that use it, get it first: BetterRecall's models move off the GPU and come back a few minutes after the program stops."),
         min: None, max: None, choices: CHOICES_GPU_YIELD, warning: None, enabled_when: None,
     },
     SettingDescriptor {

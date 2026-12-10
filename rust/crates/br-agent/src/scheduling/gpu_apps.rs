@@ -63,7 +63,7 @@ impl GpuApps {
         }
     }
 
-    pub fn scan(&mut self) -> Vec<GpuProgram> {
+    pub fn scan(&mut self, fullscreen_pid: Option<u32>) -> Vec<GpuProgram> {
         if self.failed {
             return Vec::new();
         }
@@ -84,18 +84,32 @@ impl GpuApps {
             }
         }
         let mut compute: HashMap<u32, f64> = HashMap::new();
+        let mut graphics: HashMap<u32, f64> = HashMap::new();
         for (name, pct) in read_array(self.engines) {
-            if !pdh_instance_engtype(&name).is_some_and(is_compute_engine) {
+            let Some(engtype) = pdh_instance_engtype(&name) else {
                 continue;
-            }
-            if let Some(pid) = pdh_instance_pid(&name) {
-                let e = compute.entry(pid).or_insert(0.0);
-                *e = e.max(pct);
-            }
+            };
+            let Some(pid) = pdh_instance_pid(&name) else {
+                continue;
+            };
+            let map = if is_compute_engine(engtype) {
+                &mut compute
+            } else if engtype.to_ascii_lowercase().starts_with("3d") {
+                &mut graphics
+            } else {
+                continue;
+            };
+            let e = map.entry(pid).or_insert(0.0);
+            *e = e.max(pct);
         }
         let me = std::process::id();
         let now = tick_count64();
-        let mut pids: Vec<u32> = vram.keys().chain(compute.keys()).copied().collect();
+        let mut pids: Vec<u32> = vram
+            .keys()
+            .chain(compute.keys())
+            .chain(fullscreen_pid.iter())
+            .copied()
+            .collect();
         pids.sort_unstable();
         pids.dedup();
         let mut out = Vec::new();
@@ -103,7 +117,9 @@ impl GpuApps {
         for pid in pids {
             let mb = vram.get(&pid).copied().unwrap_or(0);
             let pct = compute.get(&pid).copied().unwrap_or(0.0);
-            if pid == me || pid <= 4 || !uses_gpu(mb, pct) {
+            let game = fullscreen_pid == Some(pid)
+                && fullscreen_uses_gpu(mb, graphics.get(&pid).copied().unwrap_or(0.0));
+            if pid == me || pid <= 4 || !(game || uses_gpu(mb, pct)) {
                 continue;
             }
             let Some((path, created)) = get_process_image_path_and_creation(pid) else {
@@ -149,7 +165,7 @@ impl GpuApps {
             }
             if let Some(k) = self.known.get(&key)
                 && !k.own
-                && let Some(runtime) = k.runtime
+                && let Some(runtime) = k.runtime.or(game.then_some(GAME_RUNTIME))
             {
                 out.push(GpuProgram {
                     pid,
@@ -207,7 +223,7 @@ impl Drop for GpuApps {
     }
 }
 
-fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
+pub(crate) fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     let mut size = 0u32;
     let mut count = 0u32;
     // SAFETY: Passing None queries the required buffer byte size into size and item count into count for counter.
@@ -282,6 +298,14 @@ pub fn retry_on_bad_length<T, E>(
 
 const TOOLHELP_BAD_LENGTH_TRIES: usize = 5;
 
+pub const GAME_RUNTIME: &str = "game";
+pub const GAME_VRAM_MIN_MB: u64 = 256;
+pub const GAME_3D_MIN_PERCENT: f64 = 10.0;
+
+pub fn fullscreen_uses_gpu(vram_mb: u64, graphics_percent: f64) -> bool {
+    vram_mb >= GAME_VRAM_MIN_MB || graphics_percent >= GAME_3D_MIN_PERCENT
+}
+
 fn ai_runtime_of_process(pid: u32) -> Result<Option<&'static str>, ()> {
     let bad_len = windows::core::HRESULT::from_win32(ERROR_BAD_LENGTH.0);
     let snap = retry_on_bad_length(
@@ -325,6 +349,13 @@ fn ai_runtime_of_process(pid: u32) -> Result<Option<&'static str>, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_screen_program_counts_as_a_game_once_it_uses_the_gpu() {
+        assert!(fullscreen_uses_gpu(4096, 0.0));
+        assert!(fullscreen_uses_gpu(0, 45.0));
+        assert!(!fullscreen_uses_gpu(120, 3.0));
+    }
 
     #[test]
     fn retry_on_bad_length_retries_transient_errors_and_stops_on_other_errors() {

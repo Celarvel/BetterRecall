@@ -11,10 +11,10 @@ use br_agent::scheduling::GpuApps;
 #[ignore]
 fn lists_programs_running_ai_on_the_gpu() {
     let mut apps = GpuApps::new(Path::new(r"C:\Program Files\BetterRecall"));
-    assert!(apps.scan().is_empty(), "the first sample has no rates yet");
+    assert!(apps.scan(None).is_empty(), "the first sample has no rates yet");
     std::thread::sleep(std::time::Duration::from_secs(2));
     let t = std::time::Instant::now();
-    let found = apps.scan();
+    let found = apps.scan(None);
     println!("scan took {:?}", t.elapsed());
     for p in &found {
         println!("{} pid {} {} {} MB", p.name, p.pid, p.runtime, p.vram_mb);

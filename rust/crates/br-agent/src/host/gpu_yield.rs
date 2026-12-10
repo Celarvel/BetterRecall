@@ -51,12 +51,20 @@ impl GpuYield {
         self.pausing.load(Ordering::Acquire)
     }
 
-    pub fn tick(&self, s: &Settings, now: DateTime<Utc>) -> Option<YieldChange> {
+    pub fn tick(
+        &self,
+        s: &Settings,
+        now: DateTime<Utc>,
+        fullscreen_pid: Option<u32>,
+    ) -> Option<YieldChange> {
         let mode = GpuYieldMode::parse(&s.governance.gpu_yield);
         let found = if mode == GpuYieldMode::Off {
             Vec::new()
         } else {
-            self.apps.lock().unwrap_or_else(|e| e.into_inner()).scan()
+            self.apps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .scan(fullscreen_pid)
         };
         let requested = {
             let mut r = self.requested.lock().unwrap_or_else(|e| e.into_inner());

@@ -2,6 +2,7 @@
 // Copyright (c) Celarvel
 
 pub mod embedding_scheduler;
+pub mod fullscreen;
 pub mod gpu_apps;
 pub mod governance;
 pub mod reindex;
