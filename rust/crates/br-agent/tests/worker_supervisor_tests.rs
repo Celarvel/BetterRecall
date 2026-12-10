@@ -360,6 +360,70 @@ fn restart_request_shuts_the_idle_worker_down_and_the_next_request_starts_a_new_
 }
 
 #[test]
+fn drain_restart_finishes_the_request_in_flight_and_holds_new_ones_for_the_new_worker() {
+    let launcher = FakeWorker::new();
+    launcher.set_handler(|req, _| {
+        if req.text.as_deref() == Some("slow") {
+            thread::sleep(Duration::from_millis(800));
+        }
+        None
+    });
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let client = Arc::new(WorkerClient::new(sup.clone()));
+    let ct = cancel_after(Duration::from_secs(30));
+    client.embed_text("a", "query", &ct.token()).unwrap();
+    let conn = sup.ensure(&ct.token()).unwrap();
+
+    let c2 = client.clone();
+    let tok = ct.token();
+    let slow = thread::spawn(move || c2.embed_text("slow", "query", &tok));
+    assert!(
+        until(|| conn.pending() == 1, Duration::from_secs(5)),
+        "slow request never became pending"
+    );
+    sup.request_restart_drain("inference.device");
+    sup.request_restart_drain("ocr.device");
+    let next = client.embed_text("b", "query", &ct.token());
+    assert!(slow.join().unwrap().is_ok(), "the request in flight finished on the old worker");
+    assert!(next.is_ok(), "the new request ran on the new worker");
+    assert_eq!(2, launcher.starts());
+    assert!(!sup.restart_pending());
+    sup.dispose();
+}
+
+#[test]
+fn restart_reasons_are_kept_together() {
+    use br_agent::worker::worker_supervisor::merge_reasons;
+    assert_eq!("inference.device", merge_reasons(None, "inference.device"));
+    assert_eq!(
+        "inference.device, inference.idleExitS",
+        merge_reasons(Some("inference.device".to_string()), "inference.idleExitS")
+    );
+    assert_eq!(
+        "inference.device, inference.idleExitS",
+        merge_reasons(Some("inference.device, inference.idleExitS".to_string()), "inference.device")
+    );
+}
+
+#[test]
+fn a_new_worker_starts_with_no_restart_pending() {
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let client = WorkerClient::new(sup.clone());
+    let ct = cancel_after(Duration::from_secs(30));
+    client.embed_text("a", "query", &ct.token()).unwrap();
+    sup.shutdown();
+    sup.request_restart("inference.idleExitS");
+    client.embed_text("b", "query", &ct.token()).unwrap();
+    assert!(!sup.restart_pending(), "the fresh worker already has the new settings");
+    sup.check_now();
+    thread::sleep(Duration::from_millis(300));
+    assert!(sup.is_running());
+    assert_eq!(2, launcher.starts());
+    sup.dispose();
+}
+
+#[test]
 fn restart_waits_for_the_request_in_flight() {
     let launcher = FakeWorker::new();
     launcher.set_no_reply(|req| req.op == "embed_text" && req.text.as_deref() == Some("slow"));

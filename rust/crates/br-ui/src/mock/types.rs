@@ -839,6 +839,7 @@ pub struct BenchReport {
     pub capture: Option<CaptureBench>,
     pub search: Option<SearchBench>,
     pub recommendations: Vec<Recommendation>,
+    pub undo: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone)]

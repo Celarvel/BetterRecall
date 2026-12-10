@@ -1052,6 +1052,8 @@ pub struct BenchReport {
     pub recommendations: Vec<Recommendation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_threads: Option<crate::cpu_threads::CpuThreadsBench>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

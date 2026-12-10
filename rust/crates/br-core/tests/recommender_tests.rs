@@ -102,6 +102,7 @@ fn report(hw: HardwareInfo, inf: Option<BenchResult>, encoders: Vec<EncoderBench
         search: None,
         recommendations: Vec::new(),
         cpu_threads: None,
+        undo: None,
     }
 }
 
@@ -239,7 +240,7 @@ fn slow_npu(mut rep: BenchReport) -> BenchReport {
     if let Some(ref mut inf) = rep.inference {
         for d in &mut inf.devices {
             if d.device == "NPU" {
-                d.image_ms = 1200.0;
+                d.image_ms = 2500.0;
             }
         }
     }
@@ -611,6 +612,23 @@ fn multi_gpu_keeps_auto_when_the_npu_keeps_up() {
 }
 
 #[test]
+fn auto_stays_on_an_npu_that_is_busy_but_keeps_up() {
+    let mut rep = multi_gpu();
+    if let Some(ref mut inf) = rep.inference {
+        for d in &mut inf.devices {
+            if d.device == "NPU" {
+                d.image_ms = 1491.0;
+            }
+        }
+    }
+    let r = run(&rep, None);
+    assert!(!r.contains_key("inference.device"));
+    assert!(Recommender::duty(1491.0, 0.45) > Recommender::DUTY_LIMIT);
+    assert!(Recommender::keeps_up("NPU", 1491.0, 0.45));
+    assert!(!Recommender::keeps_up("GPU", 1491.0, 0.45));
+}
+
+#[test]
 fn multi_gpu_recommends_the_fastest_graphics_card_by_name() {
     let rep = slow_npu(multi_gpu());
     let r = run(&rep, None);
@@ -952,8 +970,8 @@ fn resolve_image_tokens_handles_auto_bench_devices_and_explicit_budgets() {
     let mut only70 = this_pc();
     if let Some(ref mut inf) = only70.inference {
         inf.tokens = Some(vec![
-            tok("NPU", 280, 2000.0),
-            tok("NPU", 140, 1500.0),
+            tok("NPU", 280, 4000.0),
+            tok("NPU", 140, 3000.0),
             tok("NPU", 70, 500.0),
         ]);
     }

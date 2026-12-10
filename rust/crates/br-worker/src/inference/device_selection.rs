@@ -153,17 +153,64 @@ pub struct DeviceCacheFile {
     pub pick: Option<br_contracts::model_pick::ModelPick>,
     #[serde(default)]
     pub written_utc: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<DeviceCacheFile>,
 }
 
 pub struct DeviceCache;
 
 impl DeviceCache {
+    pub const OTHERS_MAX: usize = 6;
+
     pub fn read(path: &Path, key: &DeviceCacheKey) -> Option<DeviceCacheFile> {
         let bytes = std::fs::read(path).ok()?;
         let f: DeviceCacheFile = serde_json::from_slice(&bytes).ok()?;
-        let f_key = f.key.as_ref()?;
-        f.chosen.as_ref()?;
-        if f_key == key { Some(f) } else { None }
+        let hit = |e: &DeviceCacheFile| e.key.as_ref() == Some(key) && e.chosen.is_some();
+        if hit(&f) {
+            return Some(DeviceCacheFile { others: Vec::new(), ..f });
+        }
+        let fp16_cpu_ref = f.fp16_cpu_ref.clone();
+        let mut e = f.others.into_iter().find(|e| hit(e))?;
+        e.others = Vec::new();
+        if e.fp16_cpu_ref.is_none() {
+            e.fp16_cpu_ref = fp16_cpu_ref;
+        }
+        Some(e)
+    }
+
+    pub fn merged_for_write(previous: Option<DeviceCacheFile>, f: &DeviceCacheFile) -> DeviceCacheFile {
+        let mut out = f.clone();
+        out.others = Vec::new();
+        let Some(prev) = previous else {
+            return out;
+        };
+        let mut pool = vec![DeviceCacheFile {
+            others: Vec::new(),
+            fp16_cpu_ref: None,
+            ..prev.clone()
+        }];
+        pool.extend(prev.others);
+        for e in pool {
+            let Some(ref k) = e.key else { continue };
+            if e.chosen.is_none() || out.key.as_ref() == Some(k) {
+                continue;
+            }
+            if out.others.iter().any(|o| o.key.as_ref() == Some(k)) {
+                continue;
+            }
+            if out.others.len() >= Self::OTHERS_MAX {
+                break;
+            }
+            out.others.push(DeviceCacheFile {
+                others: Vec::new(),
+                fp16_cpu_ref: None,
+                ..e
+            });
+        }
+        if out.fp16_cpu_ref.is_none() {
+            out.fp16_cpu_ref = prev.fp16_cpu_ref;
+        }
+        out
     }
 
     pub fn read_fp16_ref(path: &Path, model_hash: &str) -> Option<PrecisionRef> {
@@ -182,7 +229,11 @@ impl DeviceCache {
             std::fs::create_dir_all(parent)?;
         }
         let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-        let bytes = serde_json::to_vec_pretty(f).map_err(std::io::Error::other)?;
+        let previous = std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<DeviceCacheFile>(&b).ok());
+        let merged = Self::merged_for_write(previous, f);
+        let bytes = serde_json::to_vec_pretty(&merged).map_err(std::io::Error::other)?;
         std::fs::write(&tmp, bytes)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
@@ -272,9 +323,71 @@ impl BenchOutcome {
 
 pub struct DevicePolicy;
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DevicePreference {
+    pub kind: DeviceKind,
+    pub max_ms: f64,
+}
+
 impl DevicePolicy {
     pub const MIN_COSINE: f64 = 0.999;
     pub const PRECISION_MIN_COSINE: f64 = 0.95;
+
+    pub fn preference(setting: &str, keyframes_per_second: f64) -> Option<DevicePreference> {
+        let kind = Self::preferred_kind(setting)?;
+        let auto = setting.split('|').next().unwrap_or("").trim() == "auto";
+        let max_ms = if auto {
+            br_contracts::model_pick::duty_target_ms(
+                br_contracts::model_pick::NPU_KEEP_UP_DUTY,
+                keyframes_per_second,
+            )
+        } else {
+            f64::INFINITY
+        };
+        Some(DevicePreference { kind, max_ms })
+    }
+
+    pub fn preferred_kind(setting: &str) -> Option<DeviceKind> {
+        match setting.split('|').next().unwrap_or("").trim() {
+            "auto" | "npu" => Some(DeviceKind::Npu),
+            "gpu" => Some(DeviceKind::Gpu),
+            "cpu" => Some(DeviceKind::Cpu),
+            _ => None,
+        }
+    }
+
+    pub fn preferred_stages(measured: &[DeviceInfo], preferred: Option<DeviceKind>) -> Vec<Vec<DeviceInfo>> {
+        let Some(kind) = preferred else {
+            return vec![measured.to_vec()];
+        };
+        if !measured.iter().any(|d| d.kind == kind) {
+            return vec![measured.to_vec()];
+        }
+        let first_stage = |d: &DeviceInfo| d.kind == kind || d.kind == DeviceKind::Cpu;
+        let first: Vec<DeviceInfo> = measured.iter().filter(|d| first_stage(d)).cloned().collect();
+        let rest: Vec<DeviceInfo> = measured.iter().filter(|d| !first_stage(d)).cloned().collect();
+        if rest.is_empty() {
+            vec![first]
+        } else {
+            vec![first, rest]
+        }
+    }
+
+    pub fn preferred_pick(
+        candidates: &[BenchOutcome],
+        primary: &str,
+        preferred: Option<DevicePreference>,
+    ) -> Option<usize> {
+        let p = preferred?;
+        candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| {
+                o.ok && o.model == primary && o.device.kind == p.kind && o.image_ms > 0.0 && o.image_ms <= p.max_ms
+            })
+            .min_by(|a, b| a.1.image_ms.total_cmp(&b.1.image_ms))
+            .map(|(i, _)| i)
+    }
 
     pub fn allowed(
         setting: &str,

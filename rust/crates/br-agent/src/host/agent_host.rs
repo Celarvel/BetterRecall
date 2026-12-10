@@ -2422,7 +2422,7 @@ impl AgentHost {
         }
         let bench = self.current_bench();
         if let Some(key) = WorkerSettingsDiff::changed_with_bench(&old, &s, bench.as_ref()) {
-            self.supervisor.request_restart(key);
+            self.supervisor.request_restart_drain(key);
         }
         if (old.inference.fake != s.inference.fake || old.developer.mode != s.developer.mode)
             && let Some(rx) = self.reindex()
@@ -5703,6 +5703,7 @@ impl AgentControl for AgentHost {
             search: None,
             recommendations: Vec::new(),
             cpu_threads: None,
+            undo: None,
         });
         updated.inference = Some(res.clone());
         self.apply_bench_report(updated);

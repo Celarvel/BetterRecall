@@ -22,7 +22,7 @@ use crate::engine::{
 use crate::hosting::{CpuTopology, FullSpeed, Log, PowerWatch, WorkerSettings};
 use crate::inference::device_selection::{
     BenchOutcome, DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
-    PrecisionCandidate, PrecisionRef,
+    DevicePreference, PrecisionCandidate, PrecisionRef,
 };
 use crate::inference::dxgi::{DxgiAdapter, DxgiAdapters};
 use crate::inference::gpu_selection::GpuSelection;
@@ -143,6 +143,7 @@ struct RealState {
     ocr: Option<PaddleOcr>,
     win_ocr: Option<WindowsOcr>,
     ner: Option<PiiNer>,
+    ner_missing_noted: bool,
     probe_dml: bool,
     failed_devices: HashSet<String>,
     run_failures: HashMap<String, usize>,
@@ -599,6 +600,7 @@ impl RealState {
             ocr: None,
             win_ocr: None,
             ner: None,
+            ner_missing_noted: false,
             probe_dml,
             failed_devices: HashSet::new(),
             run_failures: HashMap::new(),
@@ -1882,30 +1884,42 @@ impl RealState {
             .as_ref()
             .and_then(|p| DeviceCache::read_fp16_ref(&cache_path, &p.hash));
 
+        let preferred = if text_only {
+            None
+        } else {
+            DevicePolicy::preference(&self.embedder_setting(), self.keyframes_per_second())
+        };
+        let stages = DevicePolicy::preferred_stages(&measured, preferred.filter(|_| !force).map(|p| p.kind));
         if let Some(ref p) = primary {
-            self.bench_model(
-                p,
-                &measured,
-                &key,
-                &mut outcomes,
-                &mut keep,
-                &keep_none,
-                &mut fp16_cpu_ref,
-                &mut |partial_outcomes| {
-                    let (_, partial) = Self::build_bench_result(
-                        partial_outcomes,
-                        &allowed_keys,
-                        &primary_name,
-                        None,
-                        &main_devices,
-                        &all_gpus,
-                        None,
-                        budget_mb,
-                        None,
-                    );
-                    on_partial(&partial);
-                },
-            )?;
+            for (i, stage) in stages.iter().enumerate() {
+                if i > 0 && DevicePolicy::preferred_pick(&outcomes, &primary_name, preferred).is_some() {
+                    break;
+                }
+                self.bench_model(
+                    p,
+                    stage,
+                    &key,
+                    &mut outcomes,
+                    &mut keep,
+                    &keep_none,
+                    &mut fp16_cpu_ref,
+                    &mut |partial_outcomes| {
+                        let (_, partial) = Self::build_bench_result(
+                            partial_outcomes,
+                            &allowed_keys,
+                            &primary_name,
+                            None,
+                            &main_devices,
+                            &all_gpus,
+                            None,
+                            budget_mb,
+                            None,
+                            preferred,
+                        );
+                        on_partial(&partial);
+                    },
+                )?;
+            }
         }
         let npu_primary_failed = outcomes
             .iter()
@@ -1957,6 +1971,7 @@ impl RealState {
                         None,
                         budget_mb,
                         None,
+                        preferred,
                     );
                     on_partial(&partial);
                 },
@@ -1987,6 +2002,7 @@ impl RealState {
             None,
             budget_mb,
             (!forced_precision).then_some(&balance_pick as &BalancePickFn),
+            preferred,
         );
 
         let mut chosen_embedder = chosen.as_ref().and_then(|c| keep.remove(&outcome_key(c)));
@@ -2082,6 +2098,7 @@ impl RealState {
                 fp16_cpu_ref,
                 pick,
                 written_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+                others: Vec::new(),
             };
             let path = cache_path.clone();
             self.write_or_defer(Box::new(move || {
@@ -2123,6 +2140,7 @@ impl RealState {
         tokens: Option<Vec<TokenRow>>,
         budget_mb: f64,
         balanced: Option<&BalancePickFn>,
+        preferred: Option<DevicePreference>,
     ) -> (Option<BenchOutcome>, BenchResult) {
         let mut candidates: Vec<BenchOutcome> = outcomes
             .iter()
@@ -2134,8 +2152,8 @@ impl RealState {
         {
             candidates.retain(|o| o.model == km);
         }
-        let chosen = balanced
-            .and_then(|f| f(&candidates))
+        let chosen = DevicePolicy::preferred_pick(&candidates, primary_name, preferred)
+            .or_else(|| balanced.and_then(|f| f(&candidates)))
             .and_then(|i| candidates.get(i).cloned())
             .or_else(|| {
                 DevicePolicy::choose_in_budget(&candidates, primary_name, ModelCatalog::SIGLIP, budget_mb)
@@ -4025,6 +4043,13 @@ impl RealState {
         let (_, p0) = crate::memory::process_memory_mb();
         self.make_room_for(Slot::Ner);
         let res = self.ensure_ner_inner();
+        if matches!(res, Err(WorkerError::ModelNotInstalled(_))) {
+            if !self.ner_missing_noted {
+                self.ner_missing_noted = true;
+                Log::info("ner: model not installed; pattern redaction still runs, checked again every minute");
+            }
+            return res;
+        }
         crate::memory::log_step("load_ner");
         if res.is_ok() {
             self.note_residency_load(Slot::Ner, p0);

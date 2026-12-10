@@ -58,6 +58,7 @@ pub struct BenchView {
     run_started: Option<Instant>,
     run_gen: u64,
     recs_stale: bool,
+    undoing: bool,
     active_mode: String,
     custom_keys: Vec<String>,
     focus_handle: FocusHandle,
@@ -150,6 +151,7 @@ impl BenchView {
             run_started: None,
             run_gen: 0,
             recs_stale: false,
+            undoing: false,
             active_mode: "normal".to_string(),
             custom_keys: Vec::new(),
             focus_handle,
@@ -573,11 +575,48 @@ impl BenchView {
         }
     }
 
+    fn undo_applied(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.undoing {
+            return;
+        }
+        self.undoing = true;
+        self.result_bar = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.bench_undo() }).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.undoing = false;
+                match res {
+                    Ok(()) => {
+                        if let Some(rep) = this.report.as_mut() {
+                            rep.undo = None;
+                        }
+                        this.custom_keys = this.agent.settings().performance.custom;
+                        this.result_bar = Some((
+                            InfoBarSeverity::Success,
+                            tr("The settings the benchmark changed are back to what they were.").to_string(),
+                        ));
+                        (this.on_settings_changed)(window, cx);
+                    }
+                    Err(e) => {
+                        this.result_bar = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn apply_selected_live(&mut self, start_reindex: bool, window: &mut Window, cx: &mut Context<Self>) {
         for row in &mut self.recs {
             row.error = None;
         }
-        let patch: Vec<(String, String)> = self
+        let mut patch: Vec<(String, String)> = self
             .recs
             .iter()
             .filter(|r| {
@@ -585,6 +624,11 @@ impl BenchView {
             })
             .map(|r| (r.rec.key.clone(), r.rec.value.clone()))
             .collect();
+        let before = self.agent.settings();
+        let current_device = before.inference.device.clone();
+        if let Some(extra) = runtime_device_patch(&patch, &current_device) {
+            patch.push(extra);
+        }
         if patch.is_empty() {
             self.result_bar = Some((
                 InfoBarSeverity::Informational,
@@ -620,6 +664,18 @@ impl BenchView {
                 match res {
                     Ok(saved) => {
                         this.custom_keys = saved.performance.custom;
+                        let undo = undo_patch(&before, &applied_keys);
+                        if let Some(rep) = this.report.as_mut() {
+                            rep.undo = Some(match rep.undo.take() {
+                                Some(prev) => merge_undo(prev, undo.clone()),
+                                None => undo.clone(),
+                            });
+                        }
+                        let agent = this.agent.clone();
+                        cx.background_spawn(async move {
+                            let _ = agent.bench_remember(undo);
+                        })
+                        .detach();
                         if applied_keys.iter().any(|k| k == "audio.whisperModel") {
                             let agent = this.agent.clone();
                             cx.background_spawn(async move {
@@ -781,6 +837,60 @@ impl BenchView {
 
 const RAW_INF_MIN_W: f32 = 240.0 + 90.0 * 3.0 + 80.0 * 2.0 + 16.0 * 5.0;
 const RAW_ENC_MIN_W: f32 = 170.0 + 50.0 + 40.0 + 170.0 + 90.0 + 35.0 + 55.0 + 45.0 + 40.0 + 100.0 + 10.0 * 9.0 + 24.0;
+
+pub fn merge_undo(earlier: serde_json::Value, later: serde_json::Value) -> serde_json::Value {
+    match (earlier, later) {
+        (serde_json::Value::Object(mut a), serde_json::Value::Object(b)) => {
+            for (k, v) in b {
+                let merged = match a.remove(&k) {
+                    Some(old) => merge_undo(old, v),
+                    None => v,
+                };
+                a.insert(k, merged);
+            }
+            serde_json::Value::Object(a)
+        }
+        (earlier, _) => earlier,
+    }
+}
+
+pub(crate) fn undo_patch(before: &Settings, keys: &[String]) -> serde_json::Value {
+    let all = serde_json::to_value(before).unwrap_or(serde_json::Value::Null);
+    let mut out = serde_json::Map::new();
+    let wanted = keys
+        .iter()
+        .map(String::as_str)
+        .chain(["performance.custom"]);
+    for key in wanted {
+        let parts: Vec<&str> = key.split('.').collect();
+        let Some(value) = parts.iter().try_fold(&all, |v, p| v.get(*p)) else {
+            continue;
+        };
+        let mut node = &mut out;
+        for p in &parts[..parts.len() - 1] {
+            node = node
+                .entry(p.to_string())
+                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+                .as_object_mut()
+                .expect("undo patch node is an object");
+        }
+        node.insert(parts[parts.len() - 1].to_string(), value.clone());
+    }
+    serde_json::Value::Object(out)
+}
+
+pub(crate) fn runtime_device_patch(patch: &[(String, String)], current_device: &str) -> Option<(String, String)> {
+    if patch.iter().any(|(k, _)| k == "inference.device") {
+        return None;
+    }
+    let (_, rt) = patch.iter().find(|(k, _)| k == "inference.runtime")?;
+    let device = match rt.trim().trim_matches('"') {
+        "directml" => "gpu",
+        "ort" => "cpu",
+        _ => return None,
+    };
+    (current_device != device).then(|| ("inference.device".to_string(), format!("\"{device}\"")))
+}
 
 fn patch_setting(s: &mut Settings, key: &str, literal: &str) -> bool {
     let Some(d) = find_descriptor(key) else {
@@ -1041,8 +1151,9 @@ impl Render for BenchView {
                 .into_any_element()
         });
 
-        let recs_card = self.report.as_ref().map(|_| {
+        let recs_card = self.report.as_ref().map(|rep| {
             let has_recs = !self.recs.is_empty();
+            let can_undo = rep.undo.is_some();
             let rec_rows: Vec<AnyElement> = self
                 .recs
                 .iter()
@@ -1180,17 +1291,31 @@ impl Render for BenchView {
                                     .text_color(t.text_secondary),
                             )
                         })
-                        .when(has_recs, |col| {
+                        .when(has_recs || can_undo, |col| {
                             col.child(
-                                h_flex().child(
-                                    FluentButton::new("bench-apply-btn")
-                                        .accent()
-                                        .label(tr("Apply selected"))
-                                        .disabled(self.running)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.apply_selected(window, cx);
-                                        })),
-                                ),
+                                h_flex()
+                                    .gap(px(8.0))
+                                    .when(has_recs, |row| {
+                                        row.child(
+                                            FluentButton::new("bench-apply-btn")
+                                                .accent()
+                                                .label(tr("Apply selected"))
+                                                .disabled(self.running || self.undoing)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.apply_selected(window, cx);
+                                                })),
+                                        )
+                                    })
+                                    .when(can_undo, |row| {
+                                        row.child(
+                                            FluentButton::new("bench-undo-btn")
+                                                .label(tr("Undo applied changes"))
+                                                .disabled(self.running || self.undoing)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.undo_applied(window, cx);
+                                                })),
+                                        )
+                                    }),
                             )
                         }),
                 )
@@ -1852,6 +1977,54 @@ mod prep_prompt_tests {
         assert!(!wants_variant_prompt(&list(0, None)));
         assert!(wants_variant_prompt(&list(1, None)));
         assert!(!wants_variant_prompt(&list(-5, None)));
+    }
+
+    #[test]
+    fn undo_keeps_the_values_from_before_the_first_apply() {
+        let mut s = crate::mock::types::Settings::default();
+        s.inference.device = "npu".to_string();
+        s.capture.interval_ms = 2000;
+        let first = super::undo_patch(&s, &["inference.device".to_string(), "capture.intervalMs".to_string()]);
+        assert_eq!(serde_json::json!("npu"), first["inference"]["device"]);
+        assert_eq!(serde_json::json!(2000), first["capture"]["intervalMs"]);
+        assert!(first["performance"]["custom"].is_array());
+        s.inference.device = "gpu".to_string();
+        s.inference.runtime = "auto".to_string();
+        let second = super::undo_patch(&s, &["inference.device".to_string(), "inference.runtime".to_string()]);
+        let merged = super::merge_undo(first, second);
+        assert_eq!(serde_json::json!("npu"), merged["inference"]["device"]);
+        assert_eq!(serde_json::json!("auto"), merged["inference"]["runtime"]);
+        assert_eq!(serde_json::json!(2000), merged["capture"]["intervalMs"]);
+    }
+
+    #[test]
+    fn directml_runtime_brings_the_gpu_device_along() {
+        let p = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        let got = super::runtime_device_patch(&p(&[("inference.runtime", "\"directml\"")]), "auto");
+        assert_eq!(Some(("inference.device".to_string(), "\"gpu\"".to_string())), got);
+        let mut s = crate::mock::types::Settings::default();
+        s.inference.device = "auto".to_string();
+        let mut patch = p(&[("inference.runtime", "\"directml\"")]);
+        patch.extend(got);
+        for (k, v) in &patch {
+            assert!(super::patch_setting(&mut s, k, v));
+        }
+        assert_eq!(("directml", "gpu"), (s.inference.runtime.as_str(), s.inference.device.as_str()));
+        assert_eq!(None, super::runtime_device_patch(&p(&[("inference.runtime", "\"directml\"")]), "gpu"));
+        assert_eq!(
+            None,
+            super::runtime_device_patch(
+                &p(&[("inference.runtime", "\"directml\""), ("inference.device", "\"gpu\"")]),
+                "npu"
+            )
+        );
+        assert_eq!(None, super::runtime_device_patch(&p(&[("inference.runtime", "\"openvino\"")]), "npu"));
+        assert_eq!(
+            Some(("inference.device".to_string(), "\"cpu\"".to_string())),
+            super::runtime_device_patch(&p(&[("inference.runtime", "ort")]), "npu")
+        );
     }
 
     #[test]

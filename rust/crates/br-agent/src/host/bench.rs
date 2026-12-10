@@ -269,6 +269,7 @@ impl BenchRunner {
             search: None,
             recommendations: Vec::new(),
             cpu_threads,
+            undo: None,
         })
     }
 }

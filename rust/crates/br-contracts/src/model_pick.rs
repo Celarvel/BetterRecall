@@ -15,6 +15,7 @@ pub const KIND_WHISPER: &str = "whisper";
 pub const KIND_NER: &str = "ner";
 
 pub const EMBEDDER_DUTY: f64 = 0.20;
+pub const NPU_KEEP_UP_DUTY: f64 = 1.0;
 pub const NSFW_DUTY: f64 = 0.10;
 pub const OCR_DUTY: f64 = 0.20;
 pub const WHISPER_RTF: f64 = 0.5;

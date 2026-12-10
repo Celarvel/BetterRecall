@@ -792,6 +792,15 @@ fn ner_gate_keeps_ocr_lines_on_model_missing_and_backs_off_on_failure() {
     assert_eq!(1, miss_out.len());
     assert!(miss_out[0].entities.is_none());
 
+    let (_, recheck_flag) = gate.apply(sample_lines(), |_| {
+        calls += 1;
+        Err(WorkerError::ModelNotInstalled("ner".into()))
+    });
+    assert_eq!(1, calls, "a missing model is checked again only after a minute");
+    assert!(recheck_flag);
+
+    let t0 = NerGate::MISSING_RECHECK_MS;
+    clock.store(t0, Ordering::Relaxed);
     let (err_out, err_flag) = gate.apply(sample_lines(), |_| {
         calls += 1;
         Err(WorkerError::DeviceFailed("broken ner".into()))
@@ -801,7 +810,7 @@ fn ner_gate_keeps_ocr_lines_on_model_missing_and_backs_off_on_failure() {
     assert_eq!(1, err_out.len());
     assert_eq!(Some("DeviceFailedException"), gate.last_error.as_deref());
 
-    clock.store(1000, Ordering::Relaxed);
+    clock.store(t0 + 1000, Ordering::Relaxed);
     let (_, still_miss) = gate.apply(sample_lines(), |_| {
         calls += 1;
         Ok(vec![None])
@@ -809,7 +818,7 @@ fn ner_gate_keeps_ocr_lines_on_model_missing_and_backs_off_on_failure() {
     assert_eq!(2, calls);
     assert!(still_miss);
 
-    clock.store(NerGate::BACKOFF_MS + 1, Ordering::Relaxed);
+    clock.store(t0 + NerGate::BACKOFF_MS + 1, Ordering::Relaxed);
     let (ok_out, ok_miss) = gate.apply(sample_lines(), |_| {
         calls += 1;
         Ok(vec![Some(vec![OcrEntity {

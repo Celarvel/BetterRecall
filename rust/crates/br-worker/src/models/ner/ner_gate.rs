@@ -23,6 +23,7 @@ impl Default for NerGate {
 
 impl NerGate {
     pub const BACKOFF_MS: i64 = 10 * 60 * 1000;
+    pub const MISSING_RECHECK_MS: i64 = 60 * 1000;
 
     pub fn new() -> Self {
         let epoch = Instant::now();
@@ -70,7 +71,10 @@ impl NerGate {
                     .collect();
                 (enriched, false)
             }
-            Err(WorkerError::ModelNotInstalled(_)) => (lines, true),
+            Err(WorkerError::ModelNotInstalled(_)) => {
+                self.retry_at = now.saturating_add(Self::MISSING_RECHECK_MS);
+                (lines, true)
+            }
             Err(e) => {
                 let kind = match &e {
                     WorkerError::DeviceFailed(_) => "DeviceFailedException",

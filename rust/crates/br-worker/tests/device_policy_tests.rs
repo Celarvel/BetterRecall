@@ -12,6 +12,7 @@ use br_worker::hosting::FullSpeed;
 use br_worker::inference::compile_cache::{CompileCache, CompileCacheUse};
 use br_worker::inference::device_selection::{
     BenchOutcome, DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
+    DevicePreference,
 };
 use br_worker::inference::dxgi::{DxgiAdapter, DxgiAdapters};
 use br_worker::inference::gpu_selection::GpuSelection;
@@ -284,6 +285,64 @@ fn outcome(
 }
 
 #[test]
+fn the_chosen_device_wins_and_auto_puts_the_npu_first() {
+    let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
+    let gpu = dev(DeviceKind::Gpu, "DML:0", "AMD Radeon RX 6600", "DirectML", Some(false));
+    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
+    assert_eq!(Some(DeviceKind::Npu), DevicePolicy::preferred_kind("auto"));
+    assert_eq!(Some(DeviceKind::Npu), DevicePolicy::preferred_kind("npu"));
+    assert_eq!(Some(DeviceKind::Gpu), DevicePolicy::preferred_kind("gpu"));
+    assert_eq!(Some(DeviceKind::Cpu), DevicePolicy::preferred_kind("cpu"));
+
+    let all = vec![cpu.clone(), npu.clone(), gpu.clone()];
+    let ids = |v: &Vec<DeviceInfo>| v.iter().map(|d| d.id.clone()).collect::<Vec<_>>();
+    let st = DevicePolicy::preferred_stages(&all, Some(DeviceKind::Npu));
+    assert_eq!(vec![vec!["CPU", "NPU"], vec!["DML:0"]], st.iter().map(ids).collect::<Vec<_>>());
+    assert_eq!(1, DevicePolicy::preferred_stages(&all, None).len());
+    assert_eq!(1, DevicePolicy::preferred_stages(&[cpu.clone(), gpu.clone()], Some(DeviceKind::Npu)).len());
+
+    let m = "embeddinggemma-2";
+    let outs = vec![
+        outcome(&cpu, m, true, 1820.0, 290.0, 1.0, None, None),
+        outcome(&npu, m, true, 2725.0, 125.0, 0.99996, None, None),
+        outcome(&gpu, m, true, 1035.0, 181.0, 1.0, None, None),
+    ];
+    let explicit = |k| Some(DevicePreference { kind: k, max_ms: f64::INFINITY });
+    assert_eq!(Some(1), DevicePolicy::preferred_pick(&outs, m, explicit(DeviceKind::Npu)));
+    assert_eq!(Some(2), DevicePolicy::preferred_pick(&outs, m, explicit(DeviceKind::Gpu)));
+    assert_eq!(None, DevicePolicy::preferred_pick(&outs, m, None));
+    let npu_failed = vec![outs[0].clone(), outcome(&npu, m, false, 0.0, 0.0, 0.0, Some("x"), None)];
+    assert_eq!(None, DevicePolicy::preferred_pick(&npu_failed, m, explicit(DeviceKind::Npu)));
+}
+
+#[test]
+fn auto_keeps_the_npu_only_while_it_keeps_up() {
+    let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
+    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
+    let m = "embeddinggemma-2";
+    let kps = br_contracts::model_pick::keyframes_per_second(3, 2000);
+
+    let auto = DevicePolicy::preference("auto", kps).unwrap();
+    assert_eq!(DeviceKind::Npu, auto.kind);
+    assert!((auto.max_ms - 1000.0 / kps).abs() < 1e-6);
+    let npu_only = DevicePolicy::preference("npu", kps).unwrap();
+    assert!(npu_only.max_ms.is_infinite());
+
+    let fast = vec![
+        outcome(&cpu, m, true, 1820.0, 290.0, 1.0, None, None),
+        outcome(&npu, m, true, 1491.0, 125.0, 0.99996, None, None),
+    ];
+    assert_eq!(Some(1), DevicePolicy::preferred_pick(&fast, m, Some(auto)));
+
+    let slow = vec![
+        outcome(&cpu, m, true, 1820.0, 290.0, 1.0, None, None),
+        outcome(&npu, m, true, 2725.0, 125.0, 0.99996, None, None),
+    ];
+    assert_eq!(None, DevicePolicy::preferred_pick(&slow, m, Some(auto)));
+    assert_eq!(Some(1), DevicePolicy::preferred_pick(&slow, m, Some(npu_only)));
+}
+
+#[test]
 fn allowed_devices_respects_setting_and_resolved_gpu() {
     let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
     let gpu = dev(
@@ -533,6 +592,7 @@ fn roundtrip_and_invalidation() {
         written_utc: "2026-01-01T00:00:00Z".to_string(),
         fp16_cpu_ref: None,
         pick: None,
+        others: Vec::new(),
     };
     DeviceCache::write(&path, &file).expect("write device cache");
     let back = DeviceCache::read(&path, &key).expect("read cache back");
@@ -602,6 +662,49 @@ fn roundtrip_and_invalidation() {
 
     fs::write(&path, "{ not json").unwrap();
     assert!(DeviceCache::read(&path, &key).is_none());
+}
+
+#[test]
+fn switching_device_settings_keeps_each_pick() {
+    let dir = ScopedDir::new("devcache-multi");
+    let path = dir.path().join("cache").join("device.json");
+    let key = |setting: &str| DeviceCacheKey {
+        runtime: "OpenVINO".to_string(),
+        runtime_version: "2026.4.1".to_string(),
+        npu_driver: "1005600".to_string(),
+        model_hash: "abc+def".to_string(),
+        setting: setting.to_string(),
+        image_tokens: 280,
+        policy: DeviceCacheKey::POLICY_VERSION,
+    };
+    let entry = |setting: &str, dev: &str| DeviceCacheFile {
+        key: Some(key(setting)),
+        chosen: Some(DeviceChoice {
+            device: dev.to_string(),
+            device_id: dev.to_string(),
+            ep: "OpenVINO".to_string(),
+            model: "embeddinggemma-2".to_string(),
+            text_device_id: None,
+            precision: None,
+        }),
+        bench: None,
+        written_utc: "2026-12-10T00:00:00Z".to_string(),
+        fp16_cpu_ref: None,
+        pick: None,
+        others: Vec::new(),
+    };
+    DeviceCache::write(&path, &entry("auto", "NPU")).unwrap();
+    DeviceCache::write(&path, &entry("gpu", "GPU")).unwrap();
+    assert_eq!("NPU", DeviceCache::read(&path, &key("auto")).unwrap().chosen.unwrap().device);
+    assert_eq!("GPU", DeviceCache::read(&path, &key("gpu")).unwrap().chosen.unwrap().device);
+    DeviceCache::write(&path, &entry("auto", "NPU")).unwrap();
+    assert_eq!("GPU", DeviceCache::read(&path, &key("gpu")).unwrap().chosen.unwrap().device);
+    for s in ["cpu", "npu", "gpu|AMD", "gpu|NVIDIA", "auto|p=fp16", "auto|m=x", "gpu|rt=directml"] {
+        DeviceCache::write(&path, &entry(s, "CPU")).unwrap();
+    }
+    let raw: DeviceCacheFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(DeviceCache::OTHERS_MAX, raw.others.len());
+    assert!(raw.others.iter().all(|o| o.others.is_empty()));
 }
 
 #[test]

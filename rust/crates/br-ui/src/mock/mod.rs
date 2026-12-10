@@ -446,6 +446,12 @@ pub trait AgentApi: Send + Sync {
     }
     fn bench_inference(&self) -> Result<BenchResult, AgentError>;
     fn bench_cancel(&self) {}
+    fn bench_remember(&self, _undo: serde_json::Value) -> Result<(), AgentError> {
+        Ok(())
+    }
+    fn bench_undo(&self) -> Result<(), AgentError> {
+        Ok(())
+    }
 
     fn chats(&self) -> Result<Vec<ChatSummary>, AgentError>;
     fn chat_detail(&self, id: &str) -> Result<ChatDetail, AgentError>;

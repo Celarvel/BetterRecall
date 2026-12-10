@@ -168,6 +168,7 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
         search: None,
         recommendations: Vec::new(),
         cpu_threads: None,
+        undo: None,
     };
     let root_fast: serde_json::Value =
         serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&s, Some(&fast))).unwrap();

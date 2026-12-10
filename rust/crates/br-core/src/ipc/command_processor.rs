@@ -277,6 +277,10 @@ impl Reply {
         }
     }
 
+    pub fn is_ok(&self) -> bool {
+        self.line.starts_with("{\"ok\":true")
+    }
+
     pub fn ok_wiped(mut json: String) -> Self {
         let r = Self::ok_ref(&json);
         json.zeroize();
@@ -418,7 +422,8 @@ impl CommandProcessor {
     pub const USAGE_REPLAY: &'static str =
         "Usage: replay save | replay list | replay export <id> <path> | replay delete <id>";
     pub const USAGE_AUDIT: &'static str = "Usage: audit [limit]";
-    pub const USAGE_BENCH: &'static str = "Usage: bench | bench full | bench last | bench cancel";
+    pub const USAGE_BENCH: &'static str =
+        "Usage: bench | bench full | bench last | bench cancel | bench remember <json> | bench undo";
     pub const USAGE_EXPORT: &'static str = "Usage: export <json>";
     pub const USAGE_LOGS_EXPORT: &'static str = "Usage: logs-export <json>";
     pub const ERR_LOCKED: &'static str = "Store is locked.";
@@ -1431,7 +1436,7 @@ impl CommandProcessor {
                 self.mcp_gate.clear_temporary();
                 Reply::ok("null".to_string())
             }
-            "bench" => self.bench(s, &args, ct),
+            "bench" => self.bench(s, &args, rest, ct),
             "settings" => self.settings_verb(s, rest),
             "performance" => self.performance_verb(&args),
             "timeline" => self.timeline(s, &args),
@@ -4184,7 +4189,7 @@ impl CommandProcessor {
         }
     }
 
-    fn bench(&self, s: &ClientSession, args: &[&str], ct: &CancelToken) -> Reply {
+    fn bench(&self, s: &ClientSession, args: &[&str], rest: &str, ct: &CancelToken) -> Reply {
         if args.is_empty() {
             return match self.d.agent.bench(ct) {
                 Ok(r) => Reply::ok(CoreJson::to_string(&r).unwrap()),
@@ -4194,10 +4199,15 @@ impl CommandProcessor {
                 Err(_) => Reply::err(Self::ERR_INTERNAL),
             };
         }
+        if args[0].eq_ignore_ascii_case("remember") {
+            let (_, json) = split_verb(rest);
+            return self.bench_remember(json);
+        }
         if args.len() != 1 {
             return Reply::err(Self::USAGE_BENCH);
         }
         match args[0].to_ascii_lowercase().as_str() {
+            "undo" => self.bench_undo(s),
             "full" => {
                 let sw = Instant::now();
                 let mut report = match self.d.agent.bench_full(ct) {
@@ -4218,6 +4228,7 @@ impl CommandProcessor {
                 };
                 report.recommendations =
                     Recommender::recommend_with(&report, &eff_s, rec_limits);
+                report.undo = self.load_report().and_then(|r| r.undo);
                 self.save_report(&report);
                 Reply::ok(CoreJson::to_string(&report).unwrap())
             }
@@ -4231,6 +4242,40 @@ impl CommandProcessor {
             }
             _ => Reply::err(Self::USAGE_BENCH),
         }
+    }
+
+    fn bench_remember(&self, json: &str) -> Reply {
+        let Ok(undo) = serde_json::from_str::<Value>(json) else {
+            return Reply::err(Self::ERR_JSON);
+        };
+        if !undo.is_object() {
+            return Reply::err(Self::ERR_JSON);
+        }
+        let Some(mut report) = self.load_report() else {
+            return Reply::err(Self::ERR_NOT_FOUND);
+        };
+        report.undo = Some(match report.undo.take() {
+            Some(prev) => crate::recommender::merge_undo(prev, undo),
+            None => undo,
+        });
+        self.save_report(&report);
+        Reply::ok("null".to_string())
+    }
+
+    fn bench_undo(&self, s: &ClientSession) -> Reply {
+        let Some(mut report) = self.load_report() else {
+            return Reply::err(Self::ERR_NOT_FOUND);
+        };
+        let Some(undo) = report.undo.clone() else {
+            return Reply::err(Self::ERR_NOT_FOUND);
+        };
+        let reply = self.settings_verb(s, &format!("set {}", CoreJson::to_string(&undo).unwrap()));
+        if reply.is_ok() {
+            report.undo = None;
+            self.save_report(&report);
+            Log::info("bench: applied recommendations undone");
+        }
+        reply
     }
 
     pub fn run_search_bench(&self, kind: PipeKind) -> Option<SearchBench> {

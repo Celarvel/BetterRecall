@@ -2149,6 +2149,30 @@ impl AgentApi for MockAgent {
         Ok(self.state.lock().unwrap().last_bench.clone())
     }
 
+    fn bench_remember(&self, undo: serde_json::Value) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        if let Some(rep) = st.last_bench.as_mut() {
+            rep.undo = Some(match rep.undo.take() {
+                Some(prev) => crate::views::bench::merge_undo(prev, undo),
+                None => undo,
+            });
+        }
+        Ok(())
+    }
+
+    fn bench_undo(&self) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let Some(undo) = st.last_bench.as_mut().and_then(|r| r.undo.take()) else {
+            return Ok(());
+        };
+        let current = serde_json::to_value(&st.settings).unwrap_or(serde_json::Value::Null);
+        let merged = crate::views::bench::merge_undo(undo, current);
+        if let Ok(s) = serde_json::from_value(merged) {
+            st.settings = s;
+        }
+        Ok(())
+    }
+
     fn bench_run(&self) -> Result<BenchReport, AgentError> {
         let mut st = self.state.lock().unwrap();
         let now = st.now();
@@ -3246,6 +3270,7 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
             hybrid_ms: 61.2,
         }),
         recommendations: recs,
+        undo: None,
     }
 }
 

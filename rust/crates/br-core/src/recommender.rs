@@ -180,7 +180,7 @@ impl Recommender {
         }
         for &t in &Self::TOKEN_CHOICES {
             if let Some(tb) = rows.iter().find(|x| x.image_tokens == t)
-                && Self::duty(tb.image_ms, kps) <= Self::DUTY_LIMIT
+                && Self::keeps_up(device, tb.image_ms, kps)
             {
                 return t;
             }
@@ -194,6 +194,18 @@ impl Recommender {
 
     pub fn duty(image_ms: f64, keyframes_per_second: f64) -> f64 {
         image_ms / 1000.0 * keyframes_per_second
+    }
+
+    pub fn duty_limit(device: &str) -> f64 {
+        if is_ci(device, "NPU") {
+            br_contracts::model_pick::NPU_KEEP_UP_DUTY
+        } else {
+            Self::DUTY_LIMIT
+        }
+    }
+
+    pub fn keeps_up(device: &str, image_ms: f64, keyframes_per_second: f64) -> bool {
+        Self::duty(image_ms, keyframes_per_second) <= Self::duty_limit(device)
     }
 
     pub fn captured_monitors(hw: &HardwareInfo, s: &Settings) -> i32 {
@@ -390,6 +402,22 @@ fn whisper_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) 
     }
 }
 
+pub fn merge_undo(earlier: serde_json::Value, later: serde_json::Value) -> serde_json::Value {
+    match (earlier, later) {
+        (serde_json::Value::Object(mut a), serde_json::Value::Object(b)) => {
+            for (k, v) in b {
+                let merged = match a.remove(&k) {
+                    Some(old) => merge_undo(old, v),
+                    None => v,
+                };
+                a.insert(k, merged);
+            }
+            serde_json::Value::Object(a)
+        }
+        (earlier, _) => earlier,
+    }
+}
+
 fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
     let Some(ref inf) = r.inference else {
         return;
@@ -438,8 +466,8 @@ fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>
         && !std::ptr::eq(ap, fa)
     {
         let auto_on_cpu = is_ci(&ap.device, "CPU") && !is_ci(&fa.device, "CPU");
-        let auto_too_slow = Recommender::duty(ap.image_ms, kps) > Recommender::DUTY_LIMIT
-            && Recommender::duty(fa.image_ms, kps) <= Recommender::DUTY_LIMIT;
+        let auto_too_slow = !Recommender::keeps_up(&ap.device, ap.image_ms, kps)
+            && Recommender::keeps_up(&fa.device, fa.image_ms, kps);
         if auto_on_cpu || auto_too_slow {
             target = Some(fa);
         }
@@ -550,7 +578,7 @@ fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>
     for &t in &Recommender::TOKEN_CHOICES {
         if let Some(tb) = tokens.iter().find(|x| x.image_tokens == t) {
             let duty = Recommender::duty(tb.image_ms, kps);
-            if duty <= Recommender::DUTY_LIMIT {
+            if Recommender::keeps_up(chosen, tb.image_ms, kps) {
                 if s.inference.image_tokens != 0 {
                     add_int(
                         list,
@@ -669,7 +697,7 @@ fn family_rules(passing: &[&BenchDevice], kps: f64, s: &Settings, list: &mut Vec
             .iter()
             .copied()
             .filter(|d| d.model.as_deref().and_then(family_of_component) == Some(fam))
-            .filter(|d| Recommender::duty(d.image_ms, kps) <= Recommender::DUTY_LIMIT)
+            .filter(|d| Recommender::keeps_up(&d.device, d.image_ms, kps))
             .min_by(|a, b| a.image_ms.total_cmp(&b.image_ms))
     };
     let current = s.inference.embedding_model.as_str();

@@ -1458,6 +1458,18 @@ impl AgentApi for PipeAgent {
         let _ = WireAgentApi::new(&*self.main_client).bench_cancel(&ct);
     }
 
+    fn bench_remember(&self, undo: serde_json::Value) -> Result<(), AgentError> {
+        WireAgentApi::new(&*self.main_client).bench_remember(&undo, &self.ct())
+    }
+
+    fn bench_undo(&self) -> Result<(), AgentError> {
+        WireAgentApi::new(&*self.main_client)
+            .bench_undo(&self.ct())
+            .inspect_err(|e| {
+                self.on_classified(e.kind, self.main_client.server_pid());
+            })
+    }
+
     fn chats(&self) -> Result<Vec<ui::ChatSummary>, AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).chat_list(&ct)

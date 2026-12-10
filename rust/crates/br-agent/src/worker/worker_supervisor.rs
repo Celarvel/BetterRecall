@@ -318,6 +318,7 @@ struct SupervisorInner {
     next_attempt_ticks: AtomicI64,
     disposed: AtomicBool,
     restart_for: Mutex<Option<String>>,
+    draining: AtomicBool,
     hello: Mutex<Option<WorkerHello>>,
     hello_listeners: Mutex<Vec<(u64, HelloCallback)>>,
     next_hello_id: AtomicI64,
@@ -339,6 +340,7 @@ pub struct WorkerSupervisor {
 
 impl WorkerSupervisor {
     pub const FROZEN_GAP_MS: i64 = 30_000;
+    pub const DRAIN_MAX: Duration = Duration::from_secs(10);
     pub const FROZEN_GRACE_MS: i64 = 45_000;
 
     pub fn new(
@@ -371,6 +373,7 @@ impl WorkerSupervisor {
             next_attempt_ticks: AtomicI64::new(0),
             disposed: AtomicBool::new(false),
             restart_for: Mutex::new(None),
+            draining: AtomicBool::new(false),
             hello: Mutex::new(None),
             hello_listeners: Mutex::new(Vec::new()),
             next_hello_id: AtomicI64::new(1),
@@ -514,6 +517,17 @@ impl WorkerSupervisor {
 
     // LOCK: Release start_gate before waiting on SharedStart so concurrent callers can join in_flight without holding start_gate across pipe I/O.
     pub fn ensure(self: &Arc<Self>, ct: &CancelToken) -> Result<Arc<WorkerConnection>, WorkerError> {
+        if self.inner.draining.load(Ordering::Acquire) {
+            let waited = Instant::now();
+            while self.inner.draining.load(Ordering::Acquire)
+                && waited.elapsed() < Self::DRAIN_MAX + Duration::from_secs(5)
+            {
+                if ct.is_cancelled() {
+                    return Err(WorkerError::Cancelled);
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
         let shared = {
             let mut st = self
                 .inner
@@ -643,6 +657,11 @@ impl WorkerSupervisor {
         self: &Arc<Self>,
         ct: &CancelToken,
     ) -> Result<Arc<WorkerConnection>, WorkerError> {
+        *self
+            .inner
+            .restart_for
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         let name = PipeNames::new_worker();
         let server = create_worker_pipe(&name)
             .map_err(|e| WorkerError::Transport(format!("Worker pipe create failed: {e}")))?;
@@ -801,9 +820,9 @@ impl WorkerSupervisor {
     ) {
         let crashed = err.is_some() || pending_at_close > 0;
         if let Some(ref e) = err {
-            AgentLog::warn(&format!("worker pipe closed with error {e}"));
+            AgentLog::warn(&format!("worker pipe closed with error {e} (pid {pid}, {pending_at_close} waiting)"));
         } else {
-            AgentLog::info("worker pipe closed");
+            AgentLog::info(&format!("worker pipe closed (pid {pid}, {pending_at_close} waiting)"));
         }
         if conn.recycled() {
         } else if crashed
@@ -870,16 +889,80 @@ impl WorkerSupervisor {
         self.raise_hello(&next);
     }
 
+    fn add_restart_reason(&self, why: &str) {
+        let mut slot = self
+            .inner
+            .restart_for
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *slot = Some(merge_reasons(slot.take(), why));
+    }
+
     pub fn request_restart(self: &Arc<Self>, why: &str) {
         if self.inner.disposed.load(Ordering::Acquire) {
             return;
         }
-        *self
+        self.add_restart_reason(why);
+        self.check_idle();
+    }
+
+    pub fn request_restart_drain(self: &Arc<Self>, why: &str) {
+        if self.inner.disposed.load(Ordering::Acquire) {
+            return;
+        }
+        self.add_restart_reason(why);
+        if !self.is_running() {
+            self.check_idle();
+            return;
+        }
+        if self.inner.draining.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let sup = self.clone();
+        let spawned = thread::Builder::new()
+            .name("BetterRecall.WorkerDrain".to_string())
+            .spawn(move || sup.drain_and_restart());
+        if spawned.is_err() {
+            self.inner.draining.store(false, Ordering::Release);
+            self.check_idle();
+        }
+    }
+
+    fn drain_and_restart(self: &Arc<Self>) {
+        let started = Instant::now();
+        loop {
+            match self.connection() {
+                None => break,
+                Some(c) if c.pending() == 0 => break,
+                Some(c) => {
+                    if started.elapsed() >= Self::DRAIN_MAX {
+                        AgentLog::warn(&format!(
+                            "worker restart: {} request(s) still running after {} s; restarting anyway",
+                            c.pending(),
+                            Self::DRAIN_MAX.as_secs()
+                        ));
+                        break;
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let why = self
             .inner
             .restart_for
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
-        self.check_idle();
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(why) = why
+            && self.is_running()
+        {
+            AgentLog::info(&format!(
+                "worker restart: {why} changed (drained in {} ms)",
+                started.elapsed().as_millis()
+            ));
+            self.shutdown();
+        }
+        self.inner.draining.store(false, Ordering::Release);
     }
 
     pub fn restart_now(self: &Arc<Self>, why: &str) {
@@ -915,11 +998,7 @@ impl WorkerSupervisor {
         if self.inner.disposed.load(Ordering::Acquire) {
             return;
         }
-        *self
-            .inner
-            .restart_for
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
+        self.add_restart_reason(why);
         let sup = self.clone();
         let why_owned = why.to_string();
         let _ = thread::Builder::new()
@@ -1200,6 +1279,14 @@ impl WorkerSupervisor {
 impl Drop for WorkerSupervisor {
     fn drop(&mut self) {
         self.dispose();
+    }
+}
+
+pub fn merge_reasons(current: Option<String>, why: &str) -> String {
+    match current {
+        Some(cur) if cur.split(", ").any(|r| r == why) => cur,
+        Some(cur) if !cur.is_empty() => format!("{cur}, {why}"),
+        _ => why.to_string(),
     }
 }
 
