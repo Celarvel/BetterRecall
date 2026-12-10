@@ -699,6 +699,7 @@ fn purged_ids_leave_the_embedding_queue_with_their_images_zeroed() {
         image_mime: Some("image/webp".to_string()),
         text: None,
         fresh: false,
+        near_dup: false,
     };
     let kept = br_contracts::PendingJob {
         id: "s_kept".to_string(),
@@ -707,6 +708,7 @@ fn purged_ids_leave_the_embedding_queue_with_their_images_zeroed() {
         image_mime: Some("image/webp".to_string()),
         text: None,
         fresh: false,
+        near_dup: false,
     };
     sched.enqueue_for_test([gone, kept]);
     let mut ids = HashSet::new();
@@ -1686,6 +1688,7 @@ fn fresh_job_uses_keyframe_lane_and_stale_uses_backlog() {
         image_mime: Some("image/webp".to_string()),
         text: None,
         fresh: true,
+        near_dup: false,
     };
     assert_eq!(WorkerLane::Keyframe, EmbeddingScheduler::lane_for(&job));
     job.fresh = false;
@@ -1822,6 +1825,7 @@ fn queued_bytes_counts_images_and_text() {
         image: Some(vec![0u8; 100]),
         image_mime: Some("image/webp".to_string()),
         fresh: true,
+        near_dup: false,
     }]);
     assert_eq!(105, sched.queued_bytes());
     sched.clear();
@@ -1902,5 +1906,38 @@ fn scheduler_rate_counts_finished_jobs_and_pauses_while_deferred() {
     sched.record_jobs_done_at(130_000, 12);
     let second = sched.jobs_per_min().unwrap();
     assert!(second > first, "idle time diluted the rate: {second}");
+    sup.dispose();
+}
+
+#[test]
+fn near_duplicates_skip_the_image_model_while_the_queue_is_behind() {
+    let store = FakeStore::new();
+    let settings = Settings::default();
+    let mut ids = Vec::new();
+    for i in 0..EmbeddingScheduler::TAKE_BATCH {
+        let mut c = new_screen_capture(vec![1, 2, 3]);
+        c.change = Some(3.0);
+        c.text = Some(format!("same page {i}"));
+        ids.push(store.add_screen(c));
+    }
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(|| gov_in(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0)),
+        Arc::new(|| false),
+        None,
+    );
+    sched.step(&CancelToken::none());
+    let g = store.inner.lock().unwrap();
+    assert!(g.dropped.is_empty());
+    assert!(ids.iter().any(|id| g.vectors.contains_key(id)), "text vectors keep them searchable");
+    assert_eq!(0, launcher.seen_count("embed_image", None), "no image embedding for near-duplicates");
+    assert!(launcher.seen_count("nsfw_check", None) > 0, "the NSFW check still runs");
+    drop(g);
+    sched.stop();
     sup.dispose();
 }

@@ -20,7 +20,7 @@ use windows::Win32::System::Threading::{
 };
 use zeroize::Zeroize;
 
-use crate::capture::change_map::{ChangeMap, ChangeResult, KeepReason};
+use crate::capture::change_map::{CapturePolicy, ChangeMap, ChangeResult, KeepReason};
 use crate::capture::dhash::{DHash, DedupFilter};
 use crate::capture::encode_governor::{EncodeGovernor, EncodeLevel};
 use crate::capture::image_codec::ImageCodec;
@@ -442,6 +442,7 @@ struct PipelineInner {
     cts: CancelSource,
     kept: AtomicI64,
     skipped_similar: AtomicI64,
+    skipped_behind: AtomicI64,
     dropped: AtomicI64,
     superseded: AtomicI64,
     failed: AtomicI64,
@@ -961,6 +962,7 @@ impl KeyframePipeline {
             cts: CancelSource::new(),
             kept: AtomicI64::new(0),
             skipped_similar: AtomicI64::new(0),
+            skipped_behind: AtomicI64::new(0),
             dropped: AtomicI64::new(0),
             superseded: AtomicI64::new(0),
             failed: AtomicI64::new(0),
@@ -1348,6 +1350,10 @@ impl KeyframePipeline {
         self.inner.kept.load(Ordering::Acquire)
     }
 
+    pub fn skipped_behind(&self) -> i64 {
+        self.inner.skipped_behind.load(Ordering::Acquire)
+    }
+
     pub fn skipped_similar(&self) -> i64 {
         self.inner.skipped_similar.load(Ordering::Acquire)
     }
@@ -1593,8 +1599,9 @@ impl KeyframeSubsystem for KeyframePipeline {
         let ocr_total = f64::from_bits(self.inner.ocr_ms_total.load(Ordering::Relaxed));
         let avg_enc = if kept > 0 { enc_total / kept as f64 } else { 0.0 };
         Some(format!(
-            "keyframes: kept {kept}, skipped {}, queue-evicted {}, superseded {}, failed {}, ocr read {}/failed {}/unavail {}/timeouts {}, redact dropped {}, held {}/recovered {}/dropped full {}/dropped age {}/cleared {}, sample ocr skipped {}, encoder '{}', encode avg {avg_enc:.1} ms (cpu {enc_cpu:.0} ms), ocr {ocr_total:.0} ms, budget 10s {p10:.2}% 60s {p60:.2}% waiting {waiting} level {level:?}\n",
+            "keyframes: kept {kept}, skipped {} (near-duplicates while indexing is behind {}), queue-evicted {}, superseded {}, failed {}, ocr read {}/failed {}/unavail {}/timeouts {}, redact dropped {}, held {}/recovered {}/dropped full {}/dropped age {}/cleared {}, sample ocr skipped {}, encoder '{}', encode avg {avg_enc:.1} ms (cpu {enc_cpu:.0} ms), ocr {ocr_total:.0} ms, budget 10s {p10:.2}% 60s {p60:.2}% waiting {waiting} level {level:?}\n",
             self.skipped_similar(),
+            self.skipped_behind(),
             self.dropped(),
             self.superseded(),
             self.failed(),
@@ -1791,7 +1798,12 @@ fn prepare_grab(
                 s.capture.dirty_min_percent.clamp(0.0, 100.0),
             )
         };
-        reason = r;
+        reason = if CapturePolicy::drop_while_behind(r, c, crate::scheduling::embedding_scheduler::index_behind()) {
+            inner.skipped_behind.fetch_add(1, Ordering::AcqRel);
+            KeepReason::Skip
+        } else {
+            r
+        };
         change = c;
         add_f64_atomic(&inner.hash_ms_total, sw.elapsed().as_secs_f64() * 1000.0);
         if reason == KeepReason::Skip {

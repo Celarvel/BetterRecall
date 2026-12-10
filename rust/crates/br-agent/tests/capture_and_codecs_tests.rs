@@ -2498,3 +2498,24 @@ fn wgc_failure_latch_retries_after_a_minute_a5() {
     assert!(!OutputCapture::wgc_retry_due(69_999, 10_000));
     assert!(OutputCapture::wgc_retry_due(70_000, 10_000));
 }
+
+#[test]
+fn near_duplicates_are_dropped_only_while_indexing_is_behind() {
+    use br_agent::capture::change_map::{CapturePolicy, ChangeResult, KeepReason};
+    let small = ChangeResult {
+        changed_percent: 3.0,
+        text_percent: 1.0,
+        score: 8.0,
+        comparable: true,
+    };
+    let big = ChangeResult { score: 40.0, ..small };
+    assert!(CapturePolicy::drop_while_behind(KeepReason::Change, small, true));
+    assert!(CapturePolicy::drop_while_behind(KeepReason::Hash, small, true));
+    assert!(!CapturePolicy::drop_while_behind(KeepReason::Change, small, false), "kept when indexing keeps up");
+    assert!(!CapturePolicy::drop_while_behind(KeepReason::Change, big, true), "a big change is kept");
+    for r in [KeepReason::Switch, KeepReason::First, KeepReason::Force, KeepReason::Trigger] {
+        assert!(!CapturePolicy::drop_while_behind(r, small, true), "{r:?} is always kept");
+    }
+    let first = ChangeResult { comparable: false, ..small };
+    assert!(!CapturePolicy::drop_while_behind(KeepReason::Change, first, true));
+}

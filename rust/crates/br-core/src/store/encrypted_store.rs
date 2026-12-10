@@ -35,13 +35,19 @@ use crate::store::{StoreError, TimedMutex, TimedMutexGuard};
 pub(crate) const STATE_PENDING: i32 = 0;
 pub(crate) const STATE_FAILED: i32 = 2;
 
-type JobRow = (i64, String, i32, Option<String>, Option<String>, bool, bool);
+type JobRow = (i64, String, i32, Option<String>, Option<String>, bool, bool, bool);
 
-const TAKE_PENDING_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 1
+pub const NEAR_DUP_MAX_CHANGE: f64 = 25.0;
+
+pub fn is_near_duplicate(kind: i32, change_pct: Option<f64>, is_switch: Option<i32>) -> bool {
+    kind == KIND_SCREEN && is_switch != Some(1) && change_pct.is_some_and(|p| p < NEAR_DUP_MAX_CHANGE)
+}
+
+const TAKE_PENDING_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 1, c.change_pct, c.is_switch
      FROM captures c CROSS JOIN jobs j ON j.rid = c.rid
      WHERE c.state = 0 ORDER BY c.ts DESC LIMIT $n";
 
-const TAKE_BACKLOG_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 0
+const TAKE_BACKLOG_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 0, c.change_pct, c.is_switch
      FROM jobs j JOIN captures c ON c.rid = j.rid
      WHERE c.state <> 0 ORDER BY c.ts DESC LIMIT $n";
 
@@ -1316,7 +1322,7 @@ impl EncryptedStore {
         }
 
         let mut jobs = Vec::new();
-        for (rid, id, kind, text, month, has_kf, fresh) in rows {
+        for (rid, id, kind, text, month, has_kf, fresh, near_dup) in rows {
             if jobs.len() >= max {
                 break;
             }
@@ -1331,6 +1337,7 @@ impl EncryptedStore {
                     image_mime: None,
                     text: Some(text.unwrap_or_default()),
                     fresh,
+                    near_dup: false,
                 });
                 st.inflight.insert(rid, lease_now);
                 continue;
@@ -1357,6 +1364,7 @@ impl EncryptedStore {
                 image_mime: Some(mime),
                 text,
                 fresh,
+                near_dup,
             });
             st.inflight.insert(rid, lease_now);
         }
@@ -1380,6 +1388,7 @@ impl EncryptedStore {
                 stmt.get_opt_string(4)?,
                 stmt.get_i32(5)? == 1,
                 stmt.get_i32(6)? == 1,
+                is_near_duplicate(stmt.get_i32(2)?, stmt.get_opt_f64(7)?, stmt.get_opt_i32(8)?),
             ));
         }
         Ok(())

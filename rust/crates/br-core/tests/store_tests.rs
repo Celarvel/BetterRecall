@@ -2287,3 +2287,14 @@ fn switch_to_text_keeps_vectors() {
     assert_eq!(0, t.store().count_stale_vectors().expect("stale"));
     assert_eq!(0, t.store().queue_stale_vectors().expect("queue"));
 }
+
+#[test]
+fn small_screen_changes_count_as_near_duplicates() {
+    use br_core::store::encrypted_store::{NEAR_DUP_MAX_CHANGE, is_near_duplicate};
+    assert!(is_near_duplicate(0, Some(3.0), Some(0)));
+    assert!(is_near_duplicate(0, Some(NEAR_DUP_MAX_CHANGE - 0.1), None));
+    assert!(!is_near_duplicate(0, Some(NEAR_DUP_MAX_CHANGE), Some(0)), "a bigger change is indexed");
+    assert!(!is_near_duplicate(0, Some(3.0), Some(1)), "an app or window switch is indexed");
+    assert!(!is_near_duplicate(0, None, None), "the first frame of a monitor is indexed");
+    assert!(!is_near_duplicate(1, Some(3.0), Some(0)), "audio is never a near-duplicate");
+}

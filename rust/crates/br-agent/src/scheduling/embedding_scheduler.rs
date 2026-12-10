@@ -116,6 +116,7 @@ struct SchedulerInner {
     cts: CancelSource,
     hello_listener_id: AtomicI64,
     image_embedding: AtomicBool,
+    behind: AtomicBool,
     defer_images: AtomicBool,
     on_space_ensured: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     rate: Mutex<RateTracker>,
@@ -196,6 +197,7 @@ impl EmbeddingScheduler {
             cts: CancelSource::new(),
             hello_listener_id: AtomicI64::new(0),
             image_embedding: AtomicBool::new(true),
+            behind: AtomicBool::new(false),
             defer_images: AtomicBool::new(false),
             on_space_ensured: Mutex::new(None),
             rate: Mutex::new(RateTracker::default()),
@@ -419,6 +421,7 @@ impl EmbeddingScheduler {
                 0,
             )
             && self.inner.image_embedding.load(Ordering::Acquire)
+            && !(job.near_dup && self.inner.behind.load(Ordering::Acquire))
     }
 
     fn set_decision(&self, d: &str) {
@@ -641,7 +644,8 @@ impl EmbeddingScheduler {
             }
         };
         if !have_work {
-            let jobs = match take(Self::TAKE_BATCH.min(Self::MAX_QUEUED)) {
+            let batch = Self::TAKE_BATCH.min(Self::MAX_QUEUED);
+            let jobs = match take(batch) {
                 Ok(j) => j,
                 Err(e) => {
                     AgentLog::warn_err("TakePendingEmbeddings", &e);
@@ -649,9 +653,13 @@ impl EmbeddingScheduler {
                 }
             };
             if jobs.is_empty() {
+                self.inner.behind.store(false, Ordering::Release);
+                INDEX_BEHIND.store(false, Ordering::Release);
                 self.set_decision("empty");
                 return Duration::from_secs(30);
             }
+            self.inner.behind.store(jobs.len() >= batch, Ordering::Release);
+            INDEX_BEHIND.store(jobs.len() >= batch, Ordering::Release);
             let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
             q.queue.extend(jobs);
         } else if fresh_signal && !self.queue_has_fresh() {
@@ -1085,6 +1093,12 @@ impl Drop for EmbeddingScheduler {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+static INDEX_BEHIND: AtomicBool = AtomicBool::new(false);
+
+pub fn index_behind() -> bool {
+    INDEX_BEHIND.load(Ordering::Acquire)
 }
 
 pub fn index_queue_status(

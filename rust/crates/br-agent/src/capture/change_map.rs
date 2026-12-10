@@ -181,6 +181,13 @@ pub struct CapturePolicy;
 impl CapturePolicy {
     pub const TRIGGER_MIN_SCORE: f64 = 0.5;
 
+    pub fn drop_while_behind(reason: KeepReason, change: ChangeResult, index_behind: bool) -> bool {
+        index_behind
+            && matches!(reason, KeepReason::Change | KeepReason::Hash)
+            && change.comparable
+            && change.score < br_core::store::encrypted_store::NEAR_DUP_MAX_CHANGE
+    }
+
     pub fn decide(
         force: bool,
         trigger: bool,
