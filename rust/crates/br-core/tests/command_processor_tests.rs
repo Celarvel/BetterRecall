@@ -1303,3 +1303,22 @@ fn info_is_ui_only_audited_and_reads_stored_facts() {
     let after = f.store.read_audit(50).unwrap().iter().filter(|a| a.verb == "info").count();
     assert_eq!(before + 1, after);
 }
+
+#[test]
+fn developer_mode_unlocks_an_empty_password_field() {
+    let f = CmdFixture::new();
+    let mut ui_s = CmdFixture::ui_sess();
+    assert!(f.call(&mut ui_s, "password set {\"new\":\"secret123\"}").0);
+    assert!(f.call(&mut ui_s, "settings set {\"security\":{\"unlockMethod\":\"password\"}}").0);
+    assert!(f.call(&mut ui_s, "lock").0);
+    assert_eq!(
+        Some(CommandProcessor::ERR_WRONG_PASSWORD.to_string()),
+        f.err(&mut ui_s, "unlock"),
+        "the password is needed outside Developer Mode"
+    );
+    f.set(json!({"developer": {"mode": true}}));
+    br_contracts::developer::with_machine_flag_override(true, || {
+        assert!(f.call(&mut ui_s, "unlock").0);
+    });
+    assert!(f.agent.unlocked.load(Ordering::Acquire));
+}

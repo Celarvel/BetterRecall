@@ -2783,7 +2783,7 @@ impl CommandProcessor {
                     return self.open_verified(s, "unlock passphrase");
                 }
             }
-        } else if uses_pw {
+        } else if uses_pw && !(rest.is_empty() && !br_contracts::developer::effective_require_unlock(&self.settings())) {
             let check = self
                 .d
                 .password
