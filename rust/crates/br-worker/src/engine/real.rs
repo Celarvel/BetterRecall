@@ -4984,6 +4984,7 @@ impl IWorkerEngine for RealEngine {
             st.unload(slot);
         }
         crate::memory::log_step("drop_models_for_bench");
+        crate::memory::reset_other_ops();
         st.residency.unloaded(Slot::TextTower);
         st.residency.unloaded(Slot::VisionTower);
         st.replan_model = None;

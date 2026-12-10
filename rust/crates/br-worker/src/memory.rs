@@ -111,6 +111,10 @@ pub fn op_scope<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
+pub fn reset_other_ops() {
+    OTHER_OPS_NET_MB.store(0, Ordering::Release);
+}
+
 pub fn own_private_mb() -> i64 {
     let p = process_memory_mb().1;
     if p <= 0 {
