@@ -372,10 +372,10 @@ impl NsfwGate {
                 };
             }
         };
-        let after = crate::memory::own_private_mb();
-        let mem_mb = (before > 0 && after > 0).then(|| (after - before).max(0) as f64);
         let (ok, ms, diff, error) =
             Self::time_runs(&mut filter, precision, bench_img, fp32_cpu_ref, runs.max(1));
+        let after = crate::memory::own_private_mb();
+        let mem_mb = (before > 0 && after > 0).then(|| (after - before).max(0) as f64);
         PrecisionEval {
             precision: precision.into(),
             ok,

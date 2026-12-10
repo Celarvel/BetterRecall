@@ -93,6 +93,8 @@ pub fn measure(
     }
     times.sort_by(f64::total_cmp);
     row.ms = (times[times.len() / 2] * 10.0).round() / 10.0;
+    let after_runs = ((input.private_mb)() - before).max(0) as f64;
+    row.mem_mb = Some(row.mem_mb.map_or(after_runs, |m| m.max(after_runs)));
     row.ok = true;
     row
 }

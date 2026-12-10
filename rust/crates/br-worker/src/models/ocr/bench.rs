@@ -104,8 +104,10 @@ pub fn measure(
         Err(OcrBenchLoad::Absent) => return None,
         Err(OcrBenchLoad::Failed(e)) => return Some(failed(OcrBenchId::default(), e)),
     };
-    let after = private_mb();
-    let mem_mb = (before > 0 && after > 0).then(|| (after - before).max(0) as f64);
+    let mem_since_load = || {
+        let after = private_mb();
+        (before > 0 && after > 0).then(|| (after - before).max(0) as f64)
+    };
     if !(input.headroom_ok)() {
         return Some(failed(id, "not enough free memory".to_string()));
     }
@@ -128,7 +130,7 @@ pub fn measure(
     }
     target.first_read(&text);
     if input.best_ms.get().is_some_and(|best| first_ms > best * OCR_TOO_SLOW_FACTOR) {
-        return Some(row_too_slow(engine, &id, first_ms, mem_mb, languages_covered));
+        return Some(row_too_slow(engine, &id, first_ms, mem_since_load(), languages_covered));
     }
     let rest_start = Instant::now();
     for img in rest {
@@ -143,7 +145,7 @@ pub fn measure(
         precision: id.precision.clone(),
         device: id.device.clone(),
         ms: round1(ms),
-        mem_mb,
+        mem_mb: mem_since_load(),
         ok: true,
         error,
         languages_covered,

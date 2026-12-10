@@ -68,7 +68,7 @@ fn fast_model_runs_warm_up_plus_three_and_reports_rtf() {
     let row = measure("small", "CPU", &mut fake, &input(&pcm, Some(BENCH_TEXT), &private, &yes));
     assert!(row.ok && row.checked, "{row:?}");
     assert_eq!(4, fake.calls);
-    assert_eq!(Some(300.0), row.mem_mb);
+    assert_eq!(Some(600.0), row.mem_mb, "memory is read after the runs, not just after the load");
     assert!(row.rtf > 0.0 && row.rtf < 1.0, "{row:?}");
     assert_eq!(("small", "CPU"), (row.model.as_str(), row.device.as_str()));
 }

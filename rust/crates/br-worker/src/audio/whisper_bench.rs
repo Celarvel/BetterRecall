@@ -84,6 +84,8 @@ pub fn measure(
     };
     row.ms = ms.round();
     row.rtf = (ms / 1000.0 / clip_s * 1000.0).round() / 1000.0;
+    let after_runs = ((input.private_mb)() - before).max(0) as f64;
+    row.mem_mb = Some(row.mem_mb.map_or(after_runs, |m| m.max(after_runs)));
     row.ok = true;
     row
 }

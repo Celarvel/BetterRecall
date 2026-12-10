@@ -59,7 +59,7 @@ fn ner_rows_measure_check_entities_and_fail_cleanly() {
     let row = measure("int8", "cpu", &mut good, &input);
     assert!(row.ok, "{row:?}");
     assert_eq!(4, good.calls);
-    assert_eq!(Some(200.0), row.mem_mb);
+    assert_eq!(Some(400.0), row.mem_mb, "memory is read after the runs, not just after the load");
 
     let mut blind = Fake::finds_all();
     blind.spans.clear();
