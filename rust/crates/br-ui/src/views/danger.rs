@@ -1142,15 +1142,6 @@ impl Render for DangerZoneView {
             }
         });
 
-        let nav_w = if viewport_w >= 1008.0 {
-            261.0
-        } else if viewport_w >= 641.0 {
-            49.0
-        } else {
-            28.0
-        };
-        let col_w = (viewport_w - nav_w).clamp(320.0, 997.0);
-
         if self.dialog.is_some() && !self.dialog_focus.contains_focused(window, cx) {
             window.focus(&self.dialog_buttons.1, cx);
         }
@@ -1201,7 +1192,7 @@ impl Render for DangerZoneView {
                     .overflow_x_hidden()
                     .child(
                         v_flex()
-                            .w(px(col_w))
+                            .w_full()
                             .min_w_0()
                             .pt(px(8.0))
                             .px(px(24.0))

@@ -476,7 +476,7 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
                     .w(px(VIEWER_DETAILS_W))
                     .h_full()
                     .flex_none()
-                    .bg(t.layer_fill_default)
+                    .bg(t.solid_bg_secondary)
                     .border_l_1()
                     .border_color(t.card_stroke_default)
                     .child(details),
@@ -492,7 +492,7 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
                     .w_full()
                     .h(px(h))
                     .flex_none()
-                    .bg(t.layer_fill_default)
+                    .bg(t.solid_bg_secondary)
                     .border_t_1()
                     .border_color(t.card_stroke_default)
                     .child(details),
@@ -514,7 +514,7 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
         .track_focus(&st.focus)
         .size_full()
         .overflow_hidden()
-        .bg(if st.full_window { t.solid_bg_base } else { t.card_bg_default })
+        .bg(t.solid_bg_base)
         .when(!st.full_window, |d| {
             d.rounded(px(layout.radius))
                 .border_1()
