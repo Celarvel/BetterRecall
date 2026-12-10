@@ -4680,6 +4680,12 @@ impl AgentHost {
         {
             return;
         }
+        if !crate::host::models::benchmarked_kinds(&self.opt.home, &models_dir)
+            .iter()
+            .any(|k| k == br_contracts::model_pick::KIND_NER)
+        {
+            return;
+        }
         let ner_keep = self.ner_keep(&models_dir, &catalog, &s);
         if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
             sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &ner_keep);
@@ -4695,6 +4701,11 @@ impl AgentHost {
             return;
         }
         let home = &self.opt.home;
+        let measured = crate::host::models::benchmarked_kinds(home, models_dir);
+        if measured.is_empty() {
+            return;
+        }
+        let was_measured = |kind: &str| measured.iter().any(|k| k == kind);
         let device_cache = DataPaths::device_cache(home);
         let device_cache_json = std::fs::read_to_string(&device_cache)
             .ok()
@@ -4721,18 +4732,34 @@ impl AgentHost {
         let ner_keep = self.ner_keep(models_dir, catalog, &cur);
         let lite = cur.inference.edition.trim() == "lite";
         let emb_keep = Self::embedding_keep(models_dir, catalog, &cur, lite, chosen_precision);
+        let whisper_keep = crate::host::models::whisper_keep(home, catalog);
         let res = br_fetch::Selection::update(models_dir, |sel| {
-            sel.keep_only_in(
-                "ocr",
-                &br_contracts::ocr_models::choice_files(),
-                &ocr_keep,
-            );
-            sel.keep_only_in(
-                "ner",
-                &br_contracts::ner_models::choice_files(),
-                &ner_keep,
-            );
-            if let Some((cid, ref files)) = emb_keep {
+            if was_measured(br_contracts::model_pick::KIND_OCR) {
+                sel.keep_only_in(
+                    "ocr",
+                    &br_contracts::ocr_models::choice_files(),
+                    &ocr_keep,
+                );
+            }
+            if was_measured(br_contracts::model_pick::KIND_NER) {
+                sel.keep_only_in(
+                    "ner",
+                    &br_contracts::ner_models::choice_files(),
+                    &ner_keep,
+                );
+            }
+            if was_measured(br_contracts::model_pick::KIND_WHISPER)
+                && let Some(ref keep) = whisper_keep
+            {
+                for c in catalog.components.iter().filter(|c| c.id.starts_with("whisper-")) {
+                    if !keep.contains(&c.id) && models_dir.join(&c.id).is_dir() {
+                        sel.exclude(&c.id, None);
+                    }
+                }
+            }
+            if was_measured(br_contracts::model_pick::KIND_EMBEDDER)
+                && let Some((cid, ref files)) = emb_keep
+            {
                 sel.keep_only_in(
                     cid,
                     &br_contracts::embedding_models::choice_files(lite),
@@ -4748,7 +4775,8 @@ impl AgentHost {
                 sel.exclude(br_fetch::selection::SIGLIP, None);
             }
             let nsfw_want = cur.privacy.nsfw_precision.trim();
-            let nsfw_pending = matches!(nsfw_want, "fp32" | "fp16" | "int8")
+            let nsfw_pending = !was_measured(br_contracts::model_pick::KIND_NSFW)
+                || matches!(nsfw_want, "fp32" | "fp16" | "int8")
                 && !models_dir
                     .join(br_contracts::nsfw::FILTER_COMPONENT)
                     .join(br_contracts::nsfw::filter_file(nsfw_want))

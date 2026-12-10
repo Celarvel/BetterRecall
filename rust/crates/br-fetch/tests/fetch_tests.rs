@@ -358,7 +358,7 @@ fn catalog_file(path: &str, data: &[u8]) -> CatalogFile {
 fn catalog_embedded_validates_and_bad_catalogs_rejected() {
     let cat = Catalog::embedded().expect("embedded catalog must parse");
     assert_eq!(cat.components_for(ModelSet::Minimal).len(), 4);
-    assert_eq!(cat.components_for(ModelSet::Full).len(), 7);
+    assert_eq!(cat.components_for(ModelSet::Full).len(), 9, "every Whisper size is part of Full for the benchmark");
     let lite: Vec<&str> = cat
         .components_for(ModelSet::Lite)
         .iter()

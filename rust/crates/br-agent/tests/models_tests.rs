@@ -865,6 +865,7 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     used.set("ocr", &["det.onnx", "rec-main.onnx", "dict-main.txt"]);
     used.save(&DataPaths::models_used(&home)).unwrap();
 
+    mark_benchmarked(&home);
     host.prune_stale_models();
 
     assert!(!models.join("siglip2-base").exists());
@@ -953,6 +954,7 @@ fn siglip_installed_after_the_benchmark_is_kept() {
         .unwrap()
         .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
         .unwrap();
+    mark_benchmarked(&home);
     host.prune_stale_models();
     assert!(!models.join("siglip2-base").exists());
     host.shutdown();
@@ -1443,6 +1445,12 @@ fn ensure_ner_choice_writes_the_cpu_variant_once_and_keeps_other_choices() {
     .unwrap();
 
     host.ensure_ner_choice();
+    assert!(
+        !br_fetch::Selection::load(&models).exclude_files.contains_key("ner"),
+        "before a benchmark both NER builds stay"
+    );
+    mark_benchmarked(&home);
+    host.ensure_ner_choice();
     let sel = br_fetch::Selection::load(&models);
     let ner_ex = sel.exclude_files.get("ner").cloned().unwrap_or_default();
     assert!(ner_ex.contains("model.onnx"), "CPU keeps only the int8 variant: {ner_ex:?}");
@@ -1556,6 +1564,7 @@ fn prune_after_bench_keeps_used_nsfw_precision() {
             .try_update(&serde_json::json!({ "privacy": { "nsfwPrecision": "auto" } }))
             .is_none()
     );
+    mark_benchmarked(&home);
     host.prune_stale_models();
     assert!(models.join("nsfw-filter").join("model.int8.onnx").is_file());
     assert!(!models.join("nsfw-filter").join("model.fp32.onnx").exists());
@@ -1759,4 +1768,48 @@ fn saved_settings_record_the_files_they_need_at_once() {
     assert_eq!("ner", list.needed[0].id);
     assert_eq!(int8.len() as u64, list.needed[0].bytes);
     host.shutdown();
+}
+
+fn mark_benchmarked(home: &std::path::Path) {
+    let path = DataPaths::balance_cache(home);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let rows: Vec<serde_json::Value> = ["embedder", "ocr", "ner", "nsfw", "whisper"]
+        .iter()
+        .map(|k| serde_json::json!({ "kind": k }))
+        .collect();
+    fs::write(&path, serde_json::json!({ "key": "test", "rows": rows }).to_string()).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(120))
+        .unwrap();
+}
+
+#[test]
+fn variants_stay_until_a_benchmark_measured_them() {
+    use br_agent::host::models::benchmarked_kinds;
+    let dir = TempDir::new("bench-gate");
+    let home = dir.path().join("home");
+    let models = home.join("models");
+    for id in ["ocr", "whisper-base"] {
+        fs::create_dir_all(models.join(id)).unwrap();
+        fs::write(models.join(id).join("manifest.json"), b"{}").unwrap();
+    }
+    assert!(benchmarked_kinds(&home, &models).is_empty(), "no benchmark yet: nothing is pruned");
+
+    mark_benchmarked(&home);
+    let kinds = benchmarked_kinds(&home, &models);
+    assert!(kinds.iter().any(|k| k == "ocr") && kinds.iter().any(|k| k == "whisper"));
+
+    let later = std::time::SystemTime::now() + Duration::from_secs(600);
+    fs::File::options()
+        .write(true)
+        .open(models.join("ocr").join("manifest.json"))
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let kinds = benchmarked_kinds(&home, &models);
+    assert!(!kinds.iter().any(|k| k == "ocr"), "OCR installed after the benchmark waits for the next one");
+    assert!(kinds.iter().any(|k| k == "whisper"));
 }

@@ -898,20 +898,17 @@ mod tests {
             ..Default::default()
         };
         let mut planned = br_fetch::Selection::default();
-        crate::install::apply_hardware_selection(&mut planned, &intel, false, false);
-        let none = std::path::Path::new("K:/__br_no_such_dir__");
-        crate::install::apply_ocr_selection(&mut planned, none, none, &intel, false);
-        let ocr_out = planned.exclude_files.get("ocr").cloned().unwrap_or_default();
-        assert!(ocr_out.contains("rec-br.onnx") && !ocr_out.contains("rec-br-lite.int8.onnx"));
-        assert!(!ocr_out.contains("rec-br.int8.onnx") && ocr_out.contains("rec-main.onnx"));
+        crate::install::apply_setup_selection(&mut planned, &intel, Some(&cat), false);
+        assert!(!planned.exclude_files.contains_key("ocr"), "every OCR variant is downloaded");
         let full = crate::install::set_download_bytes(&cat, br_fetch::ModelSet::Full, Some(&planned));
+        let siglip = cat.component(br_fetch::selection::SIGLIP).map_or(0, |c| c.bytes);
         assert!(
-            (2_500_000_000..3_600_000_000).contains(&full),
-            "Full on an Intel PC: {full}"
+            full + siglip <= cat.bytes_for(br_fetch::ModelSet::Full) && full > 2_500_000_000,
+            "Full on an Intel PC without SigLIP: {full}"
         );
         assert!(
             strings::model_mode_radio_label(ModelMode::Full, Some(&cat), Some(&planned))
-                .starts_with("Full (about 2.")
+                .starts_with("Full (about ")
         );
 
         let prog = strings::format_download_progress(
@@ -1223,8 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn ner_selection_follows_device_setting() {
-        let none = std::path::Path::new("K:/__br_no_such_dir__");
+    fn setup_brings_back_both_ner_builds() {
         let cat = br_fetch::Catalog {
             repo: "Celarvel/BetterRecall-models".to_string(),
             revision: "0".repeat(40),
@@ -1251,52 +1247,9 @@ mod tests {
         };
 
         let mut sel = br_fetch::Selection::default();
-        crate::install::apply_ner_selection(&mut sel, none, none, Some(&cat));
-        let ner_out = sel.exclude_files.get("ner").cloned().unwrap_or_default();
-        assert!(ner_out.contains("model.onnx"));
-        assert!(!ner_out.contains("model.int8.onnx"));
-
-        let tmp = std::env::temp_dir().join(format!("br-inst-ner-sel-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        std::fs::write(
-            br_contracts::DataPaths::settings_file(&tmp),
-            r#"{"ocr":{"device":"igpu"},"inference":{"device":"auto"}}"#,
-        )
-        .unwrap();
-        let mut sel_gpu = br_fetch::Selection::default();
-        crate::install::apply_ner_selection(&mut sel_gpu, none, &tmp, Some(&cat));
-        let gpu_out = sel_gpu.exclude_files.get("ner").cloned().unwrap_or_default();
-        assert!(gpu_out.contains("model.int8.onnx"));
-        assert!(!gpu_out.contains("model.onnx"));
-
-        std::fs::write(
-            br_contracts::DataPaths::settings_file(&tmp),
-            r#"{"ocr":{"device":"igpu"},"inference":{"device":"cpu"}}"#,
-        )
-        .unwrap();
-        let mut sel_cpu = br_fetch::Selection::default();
-        crate::install::apply_ner_selection(&mut sel_cpu, none, &tmp, Some(&cat));
-        let cpu_out = sel_cpu.exclude_files.get("ner").cloned().unwrap_or_default();
-        assert!(cpu_out.contains("model.onnx"));
-        assert!(!cpu_out.contains("model.int8.onnx"));
-
-        let models = tmp.join("models");
-        std::fs::create_dir_all(models.join("ner")).unwrap();
-        std::fs::write(models.join("ner").join("model.onnx"), b"old-stock-wrong-size").unwrap();
-        let mut sel_old = br_fetch::Selection::default();
-        crate::install::apply_ner_selection(&mut sel_old, &models, &tmp, Some(&cat));
-        let old_out = sel_old.exclude_files.get("ner").cloned().unwrap_or_default();
-        assert!(old_out.contains("model.onnx"));
-        assert!(!old_out.contains("model.int8.onnx"));
-
-        std::fs::write(models.join("ner").join("model.onnx"), b"exact12bytes").unwrap();
-        let mut sel_cur = br_fetch::Selection::default();
-        crate::install::apply_ner_selection(&mut sel_cur, &models, &tmp, Some(&cat));
-        let cur_out = sel_cur.exclude_files.get("ner").cloned().unwrap_or_default();
-        assert!(!cur_out.contains("model.onnx"));
-        assert!(!cur_out.contains("model.int8.onnx"));
-
-        let _ = std::fs::remove_dir_all(&tmp);
+        sel.exclude("ner", Some(&["model.onnx".to_string()]));
+        let intel = br_fetch::HardwareProfile::default();
+        crate::install::apply_setup_selection(&mut sel, &intel, Some(&cat), false);
+        assert!(!sel.exclude_files.contains_key("ner"), "both NER builds come back for the benchmark");
     }
 }

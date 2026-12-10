@@ -644,15 +644,15 @@ where
             progress.step(Step::Closing);
             let _mutex = acquire_setup_mutex(&ctx.home)?;
             let closed = close_running_hooked_report(ctx)?;
-            if measure && check_speed(ctx, set, progress) {
-                fetch_siglip_after_stage2(&ctx.home, cat, progress);
+            if measure {
+                check_speed(ctx, set, progress);
             }
             start_agent(ctx)?;
             if closed.ui_visible || early.get() == Some(true) {
                 start_ui(ctx);
             }
-        } else if measure && check_speed(ctx, set, progress) {
-            fetch_siglip_after_stage2(&ctx.home, cat, progress);
+        } else if measure {
+            check_speed(ctx, set, progress);
         }
         result
     } else {
@@ -1539,7 +1539,6 @@ fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> 
 fn write_model_selection(home: &Path, lite: bool, catalog: Option<&Catalog>) {
     let models_dir = resolve_models_dir(home);
     let profile = probe_hardware_profile();
-    let had_file = br_fetch::Selection::path(&models_dir).is_file();
     let siglip = br_fetch::selection::SIGLIP;
     let siglip_present = models_dir.join(siglip).join("manifest.json").is_file();
     let owned_cat;
@@ -1550,10 +1549,9 @@ fn write_model_selection(home: &Path, lite: bool, catalog: Option<&Catalog>) {
             owned_cat.as_ref()
         }
     };
+    let _ = lite;
     match br_fetch::Selection::update(&models_dir, |sel| {
-        apply_hardware_selection(sel, &profile, had_file, siglip_present);
-        apply_ocr_selection(sel, &models_dir, home, &profile, lite);
-        apply_ner_selection(sel, &models_dir, home, cat);
+        apply_setup_selection(sel, &profile, cat, siglip_present);
     }) {
         Ok(sel) => log_line(
             home,
@@ -1579,85 +1577,23 @@ pub(crate) fn probe_hardware_profile() -> br_fetch::HardwareProfile {
     crate::hwcheck::hardware_profile(&hw, crate::hwcheck::intel_cpu())
 }
 
-pub(crate) fn apply_hardware_selection(
+pub(crate) fn apply_setup_selection(
     sel: &mut br_fetch::Selection,
     profile: &br_fetch::HardwareProfile,
-    had_file: bool,
+    catalog: Option<&Catalog>,
     siglip_present: bool,
 ) {
     sel.backends = br_fetch::Selection::for_hardware(profile).backends;
-    if !profile.intel_npu || (!had_file && !siglip_present) {
+    if let Some(c) = catalog {
+        for comp in &c.components {
+            if comp.id != br_fetch::selection::SIGLIP {
+                sel.include(c, &comp.id, None);
+            }
+        }
+    }
+    if !siglip_present {
         sel.exclude(br_fetch::selection::SIGLIP, None);
     }
-    sel.exclude_files.remove("ocr");
-    sel.exclude_components.remove("ocr");
-}
-
-pub(crate) fn apply_ocr_selection(
-    sel: &mut br_fetch::Selection,
-    models_dir: &Path,
-    home: &Path,
-    profile: &br_fetch::HardwareProfile,
-    lite: bool,
-) {
-    let value: Option<serde_json::Value> = std::fs::read_to_string(DataPaths::settings_file(home))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&br_contracts::strip_jsonc(&raw)).ok());
-    let get = |key: &str| -> String {
-        value
-            .as_ref()
-            .and_then(|v| v.get("ocr")?.get(key)?.as_str().map(str::to_string))
-            .unwrap_or_else(|| "auto".to_string())
-    };
-    let (model, precision, device) = (get("model"), get("precision"), get("device"));
-    let wanted = br_contracts::ocr_models::wanted_files(
-        &model,
-        &precision,
-        &device,
-        lite,
-        profile.intel_npu,
-        profile.intel_gpu,
-    );
-    let dir = models_dir.join("ocr");
-    let keep =
-        br_contracts::ocr_models::keep_files(&model, lite, &wanted, |f| dir.join(f).is_file());
-    sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
-}
-
-pub(crate) fn apply_ner_selection(
-    sel: &mut br_fetch::Selection,
-    models_dir: &Path,
-    home: &Path,
-    catalog: Option<&Catalog>,
-) {
-    let value: Option<serde_json::Value> = std::fs::read_to_string(DataPaths::settings_file(home))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&br_contracts::strip_jsonc(&raw)).ok());
-    let get = |section: &str, key: &str| -> String {
-        value
-            .as_ref()
-            .and_then(|v| v.get(section)?.get(key)?.as_str().map(str::to_string))
-            .unwrap_or_else(|| "auto".to_string())
-    };
-    let on_cpu = br_contracts::ner_models::uses_cpu_file(
-        &get("ocr", "device"),
-        &get("inference", "device"),
-        &get("inference", "nerPrecision"),
-    );
-    let dir = models_dir.join("ner");
-    let comp = catalog.and_then(|c| c.component("ner"));
-    let keep = br_contracts::ner_models::keep_files(on_cpu, |f| {
-        let Some(expected) = comp
-            .and_then(|c| c.files.iter().find(|cf| cf.path == f))
-            .map(|cf| cf.size)
-        else {
-            return false;
-        };
-        std::fs::metadata(dir.join(f))
-            .map(|m| m.is_file() && m.len() == expected)
-            .unwrap_or(false)
-    });
-    sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &keep);
 }
 
 pub(crate) fn planned_selection(
@@ -1667,15 +1603,21 @@ pub(crate) fn planned_selection(
     lite: bool,
     catalog: Option<&Catalog>,
 ) -> br_fetch::Selection {
-    let had_file = br_fetch::Selection::path(models_dir).is_file();
+    let _ = (home, lite);
     let siglip_present = models_dir
         .join(br_fetch::selection::SIGLIP)
         .join("manifest.json")
         .is_file();
+    let owned_cat;
+    let cat = match catalog {
+        Some(c) => Some(c),
+        None => {
+            owned_cat = Catalog::embedded().ok();
+            owned_cat.as_ref()
+        }
+    };
     let mut sel = br_fetch::Selection::load(models_dir);
-    apply_hardware_selection(&mut sel, profile, had_file, siglip_present);
-    apply_ocr_selection(&mut sel, models_dir, home, profile, lite);
-    apply_ner_selection(&mut sel, models_dir, home, catalog);
+    apply_setup_selection(&mut sel, profile, cat, siglip_present);
     sel
 }
 
@@ -1690,45 +1632,6 @@ pub fn set_download_bytes(
             .filter(&cat.components_for(set))
             .iter()
             .fold(0u64, |a, c| a.saturating_add(c.bytes)),
-    }
-}
-
-fn fetch_siglip_after_stage2(home: &Path, catalog: &Catalog, progress: &dyn Progress) {
-    let models_dir = resolve_models_dir(home);
-    let siglip = br_fetch::selection::SIGLIP;
-    let Some(comp) = catalog.component(siglip) else {
-        return;
-    };
-    if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
-        sel.include(catalog, siglip, None);
-    }) {
-        log_line(
-            home,
-            &format!("SigLIP 2 not downloaded: selection.json: {e}"),
-        );
-        return;
-    }
-    progress.step(Step::DownloadingModels);
-    let bridge = InstallerFetchProgress {
-        progress,
-        done: AtomicU64::new(0),
-        total: AtomicU64::new(0),
-    };
-    let opts = InstallOptions::for_catalog(catalog).waiting_for_other_download();
-    match install_components(&models_dir, &[comp], &opts, &bridge, &|| {
-        progress.stop_models_requested()
-    }) {
-        Ok(r) => log_line(
-            home,
-            &format!(
-                "SigLIP 2 downloaded: files={}, bytes={}",
-                r.downloaded_files, r.bytes_downloaded
-            ),
-        ),
-        Err(e) => log_line(
-            home,
-            &format!("SigLIP 2 download failed (the Models page offers it): {e}"),
-        ),
     }
 }
 
@@ -2159,15 +2062,17 @@ mod tests {
     use crate::payload::{SETUP_JSON, SetupManifest, append_payload};
 
     #[test]
-    fn hardware_selection_brings_back_pruned_ocr_scripts() {
+    fn setup_selection_brings_back_every_pruned_variant_but_not_siglip() {
         let mut sel = br_fetch::Selection::default();
         sel.exclude("ocr", Some(&["rec-korean.onnx".to_string(), "dict-korean.txt".to_string()]));
         sel.exclude("nsfw-filter", Some(&["model.fp32.onnx".to_string()]));
         let profile = br_fetch::HardwareProfile::default();
-        apply_hardware_selection(&mut sel, &profile, true, false);
+        let cat = Catalog::embedded().unwrap();
+        apply_setup_selection(&mut sel, &profile, Some(&cat), false);
         assert!(!sel.exclude_files.contains_key("ocr"));
-        assert!(sel.exclude_files.contains_key("nsfw-filter"));
+        assert!(!sel.exclude_files.contains_key("nsfw-filter"), "every precision comes back for the benchmark");
         assert!(sel.wants_component("ocr"));
+        assert!(!sel.wants_component(br_fetch::selection::SIGLIP), "SigLIP only after the user agrees");
     }
     use zip::CompressionMethod;
     use zip::write::{SimpleFileOptions, ZipWriter};
