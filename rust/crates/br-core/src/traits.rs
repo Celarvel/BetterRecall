@@ -51,6 +51,7 @@ pub trait AgentControl: Send + Sync {
     }
     fn ui_presence(&self, _presence: &str) {}
     fn set_hello_owner(&self, _hwnd: isize, _client_pid: i32) {}
+    fn note_ui_pid(&self, _pid: i32) {}
     fn diag_report(&self) -> String {
         String::new()
     }

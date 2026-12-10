@@ -1404,6 +1404,7 @@ impl CommandProcessor {
                 [p] if ["foreground", "background", "activity"]
                     .contains(&p.to_ascii_lowercase().as_str()) =>
                 {
+                    self.d.agent.note_ui_pid(s.pid);
                     self.d.agent.ui_presence(&p.to_ascii_lowercase());
                     Reply::ok("null".to_string())
                 }

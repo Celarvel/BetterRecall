@@ -272,6 +272,7 @@ fn main() {
                     *launcher_view_slot_init.borrow_mut() = Some(view.clone());
                     cx.new(|cx| Root::new(view, window, cx))
                 })
+                .inspect_err(|e| br_core::Log::warn(&format!("search window: create failed | {e}")))
                 .ok();
             *launcher_handle_slot.borrow_mut() = launcher_window;
 
@@ -280,17 +281,27 @@ fn main() {
                 let view_slot = launcher_view_slot.clone();
                 let cap_fn = capturable_now.clone();
                 Rc::new(move |_window, cx| {
-                    if let Some(handle) = *handle_slot.borrow() {
-                        let view_opt = view_slot.borrow().clone();
-                        let cap = cap_fn();
-                        let _ = cx.update_window(handle.into(), |_, window, cx| {
-                            if let Some(view) = view_opt {
-                                view.update(cx, |v, cx| {
-                                    v.set_capturable(cap);
-                                    v.show_launcher(None, false, window, cx);
-                                });
-                            }
-                        });
+                    let Some(handle) = *handle_slot.borrow() else {
+                        br_core::Log::warn("search window: not created, cannot show");
+                        return;
+                    };
+                    let view_opt = view_slot.borrow().clone();
+                    let cap = cap_fn();
+                    let shown = cx.update_window(handle.into(), |_, window, cx| {
+                        if let Some(view) = view_opt {
+                            view.update(cx, |v, cx| {
+                                v.set_capturable(cap);
+                                v.show_launcher(None, false, window, cx);
+                            });
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    match shown {
+                        Ok(true) => {}
+                        Ok(false) => br_core::Log::warn("search window: view missing, cannot show"),
+                        Err(e) => br_core::Log::warn(&format!("search window: show failed | {e}")),
                     }
                 })
             };

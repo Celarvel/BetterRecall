@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+const SHOW_SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
+
 use chrono::Local;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
@@ -122,6 +124,7 @@ pub struct LauncherView {
     history_focus: FocusHandle,
 
     is_shown: bool,
+    shown_at: Option<std::time::Instant>,
     ask_mode: bool,
     chat_view: Entity<ChatView>,
     unlock_view: Entity<UnlockPanelView>,
@@ -240,7 +243,12 @@ impl LauncherView {
                 && !this.has_modal_or_popup()
                 && !this.agent.status().locked
             {
-                this.hide_launcher(window, cx);
+                if this.shown_at.is_some_and(|t| t.elapsed() < SHOW_SETTLE) {
+                    br_core::Log::debug("search window: focus loss right after show ignored");
+                } else {
+                    br_core::Log::debug("search window: hidden after losing focus");
+                    this.hide_launcher(window, cx);
+                }
             }
             cx.notify();
         }));
@@ -329,6 +337,7 @@ impl LauncherView {
             results_focus,
             history_focus,
             is_shown: false,
+            shown_at: None,
             ask_mode: false,
             chat_view,
             unlock_view,
@@ -814,6 +823,11 @@ impl LauncherView {
             platform::apply_display_affinity(hwnd, self.capturable);
             platform::set_launcher_topmost(hwnd, always_on_top);
             platform::show_hwnd(hwnd);
+            // SAFETY: IsWindowVisible accepts any HWND and only reads window state.
+            let visible = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() };
+            br_core::Log::info(&format!("search window: shown, visible={visible}"));
+        } else {
+            br_core::Log::warn("search window: no window handle, cannot show");
         }
         window.activate();
         self.prepare_for_show(query, open_menu, window, cx);
@@ -827,6 +841,7 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) {
         self.is_shown = true;
+        self.shown_at = Some(std::time::Instant::now());
         if let Some(ref cb) = self.on_visibility_changed {
             cb(true, cx);
         }

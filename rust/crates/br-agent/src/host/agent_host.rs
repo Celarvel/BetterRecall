@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -330,6 +330,7 @@ pub struct AgentHost {
     cts: CancelSource,
     window: Mutex<Option<Arc<MessageWindow>>>,
     hello_owner: Mutex<Option<(isize, i32)>>,
+    last_ui_pid: AtomicU32,
     resource_monitor: Mutex<(
         crate::host::diag_log::ResourceMonitor,
         Option<(u64, std::time::Instant)>,
@@ -603,6 +604,7 @@ impl AgentHost {
             cts: CancelSource::new(),
             window: Mutex::new(None),
             hello_owner: Mutex::new(None),
+            last_ui_pid: AtomicU32::new(0),
             resource_monitor: Mutex::new(Default::default()),
             usage_prev: Mutex::new(None),
             laptop_power: crate::host::laptop_power::LaptopPower::new(),
@@ -1514,8 +1516,12 @@ impl AgentHost {
 
     pub(crate) fn memory_report_ui_pids(&self) -> Vec<u32> {
         let ui = *self.hello_owner.lock().unwrap_or_else(|e| e.into_inner());
-        ui.filter(|&(h, p)| p > 0 && window_pid(h) == Some(p as u32))
-            .map(|(_, p)| p as u32)
+        let owner = ui
+            .filter(|&(h, p)| p > 0 && window_pid(h) == Some(p as u32))
+            .map(|(_, p)| p as u32);
+        let last = self.last_ui_pid.load(Ordering::Acquire);
+        owner
+            .or_else(|| (last != 0 && is_ui_process(last)).then_some(last))
             .into_iter()
             .collect()
     }
@@ -5208,6 +5214,12 @@ impl AgentControl for AgentHost {
         }
     }
 
+    fn note_ui_pid(&self, pid: i32) {
+        if pid > 0 {
+            self.last_ui_pid.store(pid as u32, Ordering::Release);
+        }
+    }
+
     fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
         let s = self.settings();
         if !br_contracts::developer::effective_require_unlock(&s) {
@@ -6165,6 +6177,15 @@ fn window_shown(hwnd: isize) -> bool {
     let h = HWND(hwnd as *mut std::ffi::c_void);
     // SAFETY: Win32 visibility queries validate h and safely return false if the window has closed.
     unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
+}
+
+fn is_ui_process(pid: u32) -> bool {
+    crate::native::get_process_image_path_and_creation(pid).is_some_and(|(path, _)| {
+        std::path::Path::new(&path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("BetterRecall.UI.exe"))
+    })
 }
 
 pub fn pick_hello_owner(
