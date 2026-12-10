@@ -305,6 +305,7 @@ pub struct ModeValues {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PerfBudget {
+    pub mode: PerfMode,
     pub encode_avg_pct: Option<f64>,
     pub encode_peak_pct: Option<f64>,
     pub rec_cpu_limit_pct: Option<f64>,
@@ -365,6 +366,7 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 governance_eco_qos: true,
             },
             PerfBudget {
+                mode,
                 encode_avg_pct: Some(0.25),
                 encode_peak_pct: Some(0.5),
                 rec_cpu_limit_pct: Some(0.25),
@@ -413,6 +415,7 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 governance_eco_qos: true,
             },
             PerfBudget {
+                mode,
                 encode_avg_pct: Some(0.5),
                 encode_peak_pct: Some(0.75),
                 rec_cpu_limit_pct: Some(0.5),
@@ -461,6 +464,7 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 governance_eco_qos: true,
             },
             PerfBudget {
+                mode,
                 encode_avg_pct: Some(1.0),
                 encode_peak_pct: Some(1.5),
                 rec_cpu_limit_pct: Some(1.0),
@@ -509,6 +513,7 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 governance_eco_qos: true,
             },
             PerfBudget {
+                mode,
                 encode_avg_pct: Some(2.0),
                 encode_peak_pct: Some(3.0),
                 rec_cpu_limit_pct: Some(2.0),
@@ -557,6 +562,7 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 governance_eco_qos: false,
             },
             PerfBudget {
+                mode,
                 encode_avg_pct: Some(4.0),
                 encode_peak_pct: Some(6.0),
                 rec_cpu_limit_pct: Some(4.0),
@@ -605,6 +611,7 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 governance_eco_qos: false,
             },
             PerfBudget {
+                mode,
                 encode_avg_pct: None,
                 encode_peak_pct: None,
                 rec_cpu_limit_pct: None,

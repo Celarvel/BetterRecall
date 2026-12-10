@@ -105,6 +105,8 @@ fn worker_settings_keys_are_pinned() {
             "perf.cpuThreadsRule",
             "perf.ocrPrecisionBest",
             "perf.whisperCap",
+            "perf.mode",
+            "perf.audio",
         ],
         WorkerSettingsDiff::KEY_NAMES
     );

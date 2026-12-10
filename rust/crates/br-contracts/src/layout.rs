@@ -339,6 +339,10 @@ impl DataPaths {
         home.join("cache").join("device.json")
     }
 
+    pub fn balance_cache(home: &Path) -> PathBuf {
+        home.join("cache").join("balance.json")
+    }
+
     pub fn nsfw_cache(home: &Path) -> PathBuf {
         home.join("cache").join("nsfw.json")
     }

@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Worker side of the hardware balancer: measured rows per model kind on disk, this PC's devices and demand, one joint solve per pick.
+
+use std::path::Path;
+
+use br_contracts::DataPaths;
+use br_contracts::hw_balance::{
+    BalanceDemand, BalanceDevice, BalanceOption, DeviceClass, load_cap, solve,
+};
+use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
+use serde::{Deserialize, Serialize};
+
+use crate::hosting::{CpuTopology, Log, WorkerSettings};
+use crate::inference::dxgi::DxgiAdapters;
+use crate::inference::device_selection::BenchOutcome;
+use crate::inference::{DeviceInfo, DeviceKind};
+
+pub const WHISPER_SPEECH_SHARE: f64 = 0.3;
+pub const HOST_SHARE_OFF_CPU: f64 = 0.1;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BalanceStore {
+    pub key: String,
+    pub rows: Vec<BalanceOption>,
+}
+
+impl BalanceStore {
+    pub fn load(home: &Path, key: &str) -> Self {
+        let read = std::fs::read_to_string(DataPaths::balance_cache(home))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Self>(&t).ok());
+        match read {
+            Some(s) if s.key == key => s,
+            _ => Self {
+                key: key.to_string(),
+                rows: Vec::new(),
+            },
+        }
+    }
+
+    pub fn replace_kind(&mut self, kind: &str, rows: Vec<BalanceOption>) {
+        self.rows.retain(|r| r.kind != kind);
+        self.rows.extend(rows.into_iter().filter(|r| r.kind == kind));
+    }
+
+    pub fn save(&self, home: &Path) {
+        let path = DataPaths::balance_cache(home);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("json.tmp");
+        let Ok(text) = serde_json::to_string_pretty(self) else {
+            return;
+        };
+        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    pub fn record(home: &Path, key: &str, kind: &str, rows: Vec<BalanceOption>) {
+        if rows.is_empty() {
+            return;
+        }
+        let mut store = Self::load(home, key);
+        let n = rows.len();
+        store.replace_kind(kind, rows);
+        store.save(home);
+        Log::info(&format!("balance: {n} measured {kind} rows stored"));
+    }
+}
+
+pub fn class_of(d: &DeviceInfo) -> DeviceClass {
+    match d.kind {
+        DeviceKind::Cpu => DeviceClass::Cpu,
+        DeviceKind::Npu => DeviceClass::Npu,
+        DeviceKind::Gpu if d.integrated == Some(true) => DeviceClass::IntegratedGpu,
+        DeviceKind::Gpu if d.integrated == Some(false) || d.ep == "DirectML" => {
+            DeviceClass::DiscreteGpu
+        }
+        DeviceKind::Gpu => DeviceClass::IntegratedGpu,
+    }
+}
+
+pub const fn class_id(c: DeviceClass) -> &'static str {
+    match c {
+        DeviceClass::Cpu => "cpu",
+        DeviceClass::IntegratedGpu => "igpu",
+        DeviceClass::DiscreteGpu => "gpu",
+        DeviceClass::Npu => "npu",
+    }
+}
+
+pub fn device_id(d: &DeviceInfo) -> &'static str {
+    class_id(class_of(d))
+}
+
+pub fn class_from_id(id: &str) -> Option<DeviceClass> {
+    match id.trim().to_ascii_lowercase().as_str() {
+        "cpu" => Some(DeviceClass::Cpu),
+        "igpu" => Some(DeviceClass::IntegratedGpu),
+        "gpu" | "dgpu" => Some(DeviceClass::DiscreteGpu),
+        "npu" => Some(DeviceClass::Npu),
+        _ => None,
+    }
+}
+
+pub fn cpu_share() -> f64 {
+    let cpu = CpuTopology::current();
+    let logical = cpu.logical.max(1) as f64;
+    (cpu.session_threads().max(1) as f64 / logical).min(1.0)
+}
+
+pub fn device_ms(class: DeviceClass, wall_ms: f64) -> f64 {
+    if class == DeviceClass::Cpu {
+        wall_ms * cpu_share()
+    } else {
+        wall_ms
+    }
+}
+
+pub fn host_ms(class: DeviceClass, wall_ms: f64) -> f64 {
+    if class == DeviceClass::Cpu {
+        0.0
+    } else {
+        wall_ms * HOST_SHARE_OFF_CPU * cpu_share()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn row(
+    kind: &str,
+    class: DeviceClass,
+    precision: Option<&str>,
+    variant: &str,
+    class_rank: i32,
+    wall_ms: f64,
+    ram_mb: Option<f64>,
+    vram_mb: f64,
+) -> BalanceOption {
+    BalanceOption {
+        kind: kind.to_string(),
+        device: class_id(class).to_string(),
+        precision: precision.map(str::to_string),
+        variant: variant.to_string(),
+        class_rank,
+        device_ms: device_ms(class, wall_ms),
+        host_cpu_ms: host_ms(class, wall_ms),
+        ram_mb: ram_mb.unwrap_or_else(|| estimate_mb(kind)),
+        vram_mb,
+    }
+}
+
+pub fn estimate_mb(kind: &str) -> f64 {
+    match kind {
+        KIND_EMBEDDER => 1100.0,
+        KIND_OCR => 400.0,
+        KIND_NER => 180.0,
+        KIND_NSFW => 150.0,
+        KIND_WHISPER => 850.0,
+        _ => 200.0,
+    }
+}
+
+fn placeholder(kind: &str) -> BalanceOption {
+    BalanceOption {
+        kind: kind.to_string(),
+        device: class_id(DeviceClass::Cpu).to_string(),
+        precision: None,
+        variant: "unmeasured".to_string(),
+        class_rank: 0,
+        device_ms: 1.0,
+        host_cpu_ms: 0.0,
+        ram_mb: estimate_mb(kind),
+        vram_mb: 0.0,
+    }
+}
+
+pub fn discrete_gpu_mb() -> f64 {
+    DxgiAdapters::enumerate()
+        .iter()
+        .filter(|a| !a.is_software() && !a.is_basic_render() && !a.is_intel_integrated())
+        .map(|a| a.dedicated_video_memory as f64 / (1024.0 * 1024.0))
+        .fold(0.0, f64::max)
+}
+
+pub fn devices(main: &[DeviceInfo], s: &WorkerSettings) -> Vec<BalanceDevice> {
+    let mut classes = vec![DeviceClass::Cpu];
+    for d in main {
+        let c = class_of(d);
+        if !classes.contains(&c) {
+            classes.push(c);
+        }
+    }
+    let dgpu_mb = if classes.contains(&DeviceClass::DiscreteGpu) {
+        discrete_gpu_mb() * 0.85
+    } else {
+        0.0
+    };
+    classes
+        .into_iter()
+        .map(|c| BalanceDevice {
+            id: class_id(c).to_string(),
+            class: c,
+            load_cap: load_cap(c, s.perf_mode),
+            dedicated_mb: if c == DeviceClass::DiscreteGpu {
+                dgpu_mb
+            } else {
+                0.0
+            },
+        })
+        .collect()
+}
+
+pub fn store_key(main: &[DeviceInfo]) -> String {
+    let mut ids: Vec<String> = main
+        .iter()
+        .map(|d| format!("{}:{}", device_id(d), d.name))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    let ram_gb = (br_contracts::hw_balance::total_ram_mb() / 1024.0).round() as i64;
+    format!("{}|{ram_gb}", ids.join(","))
+}
+
+pub fn demands(s: &WorkerSettings, keyframes_per_second: f64) -> Vec<BalanceDemand> {
+    let mut out = Vec::new();
+    let mut add = |kind: &str, runs_per_s: f64| {
+        out.push(BalanceDemand {
+            kind: kind.to_string(),
+            runs_per_s,
+            max_ms: f64::INFINITY,
+        });
+    };
+    add(KIND_EMBEDDER, keyframes_per_second);
+    if s.ocr_enabled && s.ocr_engine != "windows" {
+        add(KIND_OCR, keyframes_per_second);
+        add(KIND_NER, keyframes_per_second);
+    }
+    if s.nsfw_filter && !s.lite_edition {
+        add(KIND_NSFW, keyframes_per_second);
+    }
+    if s.audio_on && !s.lite_edition {
+        add(KIND_WHISPER, WHISPER_SPEECH_SHARE);
+    }
+    out
+}
+
+pub struct Pick {
+    pub index: usize,
+    pub line: String,
+}
+
+pub fn pick(
+    home: &Path,
+    main: &[DeviceInfo],
+    s: &WorkerSettings,
+    keyframes_per_second: f64,
+    kind: &str,
+    fresh: &[BalanceOption],
+) -> Option<Pick> {
+    if fresh.is_empty() {
+        return None;
+    }
+    let key = store_key(main);
+    let store = BalanceStore::load(home, &key);
+    let mut demand = demands(s, keyframes_per_second);
+    if !demand.iter().any(|d| d.kind == kind) {
+        demand.push(BalanceDemand {
+            kind: kind.to_string(),
+            runs_per_s: keyframes_per_second,
+            max_ms: f64::INFINITY,
+        });
+    }
+    let mut options: Vec<BalanceOption> =
+        store.rows.into_iter().filter(|r| r.kind != kind).collect();
+    for d in &demand {
+        if d.kind != kind && !options.iter().any(|o| o.kind == d.kind) {
+            options.push(placeholder(&d.kind));
+        }
+    }
+    let base = options.len();
+    options.extend(fresh.iter().cloned());
+    let mut devs = devices(main, s);
+    for o in &options {
+        if devs.iter().any(|d| d.id == o.device) {
+            continue;
+        }
+        if let Some(c) = class_from_id(&o.device) {
+            devs.push(BalanceDevice {
+                id: o.device.clone(),
+                class: c,
+                load_cap: load_cap(c, s.perf_mode),
+                dedicated_mb: if c == DeviceClass::DiscreteGpu { discrete_gpu_mb() * 0.85 } else { 0.0 },
+            });
+        }
+    }
+    let budget = br_contracts::model_pick::worker_share_mb(s.lite_edition);
+    let plan = solve(&devs, &demand, &options, budget)?;
+    let index = plan.pick(kind)?.checked_sub(base)?;
+    Some(Pick {
+        index,
+        line: plan.diag_line(&options, budget),
+    })
+}
+
+pub fn embedder_rows(outcomes: &[BenchOutcome], primary: &str) -> Vec<(usize, BalanceOption)> {
+    outcomes
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.ok && !o.split() && o.model == primary && o.image_ms > 0.0)
+        .map(|(i, o)| {
+            (
+                i,
+                row(
+                    KIND_EMBEDDER,
+                    class_of(&o.device),
+                    o.precision.as_deref(),
+                    &o.model,
+                    2,
+                    o.image_ms,
+                    o.mem_mb,
+                    o.vram_mb,
+                ),
+            )
+        })
+        .collect()
+}
+
+pub fn pick_embedder(
+    home: &Path,
+    main: &[DeviceInfo],
+    s: &WorkerSettings,
+    keyframes_per_second: f64,
+    outcomes: &[BenchOutcome],
+    primary: &str,
+) -> Option<usize> {
+    let rows = embedder_rows(outcomes, primary);
+    let fresh: Vec<BalanceOption> = rows.iter().map(|(_, r)| r.clone()).collect();
+    let p = pick(home, main, s, keyframes_per_second, KIND_EMBEDDER, &fresh)?;
+    Log::info(&p.line);
+    rows.get(p.index).map(|(i, _)| *i)
+}

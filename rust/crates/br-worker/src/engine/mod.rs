@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
+pub mod balance;
 pub mod fake;
 pub mod real;
 pub mod residency;

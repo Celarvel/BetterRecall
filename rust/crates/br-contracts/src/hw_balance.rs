@@ -88,7 +88,8 @@ pub struct BalanceDevice {
     pub dedicated_mb: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BalanceOption {
     pub kind: String,
     pub device: String,
@@ -174,6 +175,7 @@ struct Eval {
     vram_over_mb: f64,
     loads: Vec<f64>,
     peak: f64,
+    cpu_load: f64,
     accuracy: i32,
     fit: PlanFit,
 }
@@ -255,6 +257,7 @@ fn evaluate(
         .map(|(b, d)| if d.load_cap > 0.0 { b / d.load_cap } else if *b > 0.0 { f64::INFINITY } else { 0.0 })
         .collect();
     let peak = loads.iter().copied().fold(0.0, f64::max);
+    let cpu_load = cpu.map_or(0.0, |c| loads[c]);
     let vram_over_mb: f64 = vram
         .iter()
         .zip(devices)
@@ -272,6 +275,7 @@ fn evaluate(
         vram_over_mb,
         loads,
         peak,
+        cpu_load,
         accuracy,
         fit,
     }
@@ -286,6 +290,7 @@ fn better(a: &Eval, b: &Eval) -> bool {
         PlanFit::Fits => b
             .accuracy
             .cmp(&a.accuracy)
+            .then_with(|| a.cpu_load.total_cmp(&b.cpu_load))
             .then_with(|| a.peak.total_cmp(&b.peak))
             .then_with(|| a.ram_mb.total_cmp(&b.ram_mb)),
         PlanFit::Overloaded => a

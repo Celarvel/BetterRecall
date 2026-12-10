@@ -54,6 +54,8 @@ pub struct WorkerSettings {
     pub capture_monitors: i32,
     pub capture_interval_ms: i32,
     pub whisper_cap: br_contracts::WhisperRule,
+    pub perf_mode: br_contracts::performance::PerfMode,
+    pub audio_on: bool,
 }
 
 impl WorkerSettings {
@@ -134,6 +136,12 @@ impl WorkerSettings {
             }
             if let Some(v) = perf.get("whisperCap").and_then(Value::as_str) {
                 out.whisper_cap = br_contracts::WhisperRule::parse(v);
+            }
+            if let Some(v) = perf.get("audio").and_then(Value::as_bool) {
+                out.audio_on = v;
+            }
+            if let Some(v) = perf.get("mode").and_then(Value::as_str) {
+                out.perf_mode = br_contracts::performance::PerfMode::parse(v);
             }
             if let Some(v) = perf.get("captureMonitors").and_then(Value::as_i64) {
                 out.capture_monitors = i32::try_from(v).unwrap_or(1).max(1);
@@ -364,6 +372,8 @@ impl WorkerSettings {
             ),
             capture_interval_ms: s.capture.interval_ms,
             whisper_cap: s.budget.whisper_rule,
+            perf_mode: s.budget.mode,
+            audio_on: s.audio.system || s.audio.mic,
         }
     }
 }

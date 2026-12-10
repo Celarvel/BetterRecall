@@ -108,7 +108,7 @@ fn same_cpu_with_16_gb_keeps_the_worker_inside_its_ram_budget() {
 }
 
 #[test]
-fn load_is_spread_so_no_device_is_the_bottleneck() {
+fn load_spreads_to_the_cpu_once_the_gpu_is_full() {
     let devices = igpu_pc();
     let options = vec![
         opt("ocr", "CPU", "fp32", "original", 2, 3000.0, 300.0, 0.0),
@@ -116,8 +116,9 @@ fn load_is_spread_so_no_device_is_the_bottleneck() {
         opt("nsfw", "CPU", "fp32", "full", 2, 3000.0, 300.0, 0.0),
         opt("nsfw", "GPU.0", "fp16", "full", 2, 3000.0, 300.0, 200.0),
     ];
-    let demands = [demand("ocr", 0.1), demand("nsfw", 0.1)];
+    let demands = [demand("ocr", 0.12), demand("nsfw", 0.12)];
     let plan = solve(&devices, &demands, &options, 8000.0).unwrap();
+    assert_eq!(PlanFit::Fits, plan.fit);
     assert_ne!(
         picked(&plan, &options, "ocr").device,
         picked(&plan, &options, "nsfw").device,
@@ -230,4 +231,19 @@ fn many_models_and_devices_stay_within_the_combination_limit() {
     let demands: Vec<BalanceDemand> = kinds.iter().map(|k| demand(k, 0.1)).collect();
     let plan = solve(&devices, &demands, &options, 12288.0).unwrap();
     assert_eq!(kinds.len(), plan.picks.len());
+}
+
+#[test]
+fn while_everything_fits_the_cpu_is_kept_free() {
+    let devices = igpu_pc();
+    let options = vec![
+        opt("ocr", "CPU", "fp32", "original", 2, 1000.0, 300.0, 0.0),
+        opt("ocr", "GPU.0", "fp16", "original", 2, 1500.0, 300.0, 200.0),
+        opt("nsfw", "CPU", "fp32", "full", 2, 1000.0, 300.0, 0.0),
+        opt("nsfw", "GPU.0", "fp16", "full", 2, 1500.0, 300.0, 200.0),
+    ];
+    let demands = [demand("ocr", 0.1), demand("nsfw", 0.1)];
+    let plan = solve(&devices, &demands, &options, 8000.0).unwrap();
+    assert_eq!("GPU.0", picked(&plan, &options, "ocr").device);
+    assert_eq!("GPU.0", picked(&plan, &options, "nsfw").device);
 }

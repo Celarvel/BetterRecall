@@ -50,6 +50,8 @@ impl WorkerSettingsDiff {
         "perf.cpuThreadsRule",
         "perf.ocrPrecisionBest",
         "perf.whisperCap",
+        "perf.mode",
+        "perf.audio",
     ];
 
     pub fn resolved(s: &Settings, bench: Option<&BenchReport>) -> Settings {
@@ -130,6 +132,14 @@ impl WorkerSettingsDiff {
             "whisperCap".to_string(),
             Value::String(resolved.budget.whisper_rule.as_str().to_string()),
         );
+        perf.insert(
+            "mode".to_string(),
+            Value::String(resolved.budget.mode.as_str().to_string()),
+        );
+        perf.insert(
+            "audio".to_string(),
+            Value::Bool(resolved.audio.system || resolved.audio.mic),
+        );
         let attached: Vec<i32> = match bench {
             Some(b) if !b.hardware.monitors.is_empty() => {
                 b.hardware.monitors.iter().map(|m| m.index).collect()
@@ -193,6 +203,8 @@ fn get_key(s: &Settings, key: &str) -> String {
         "perf.cpuThreadsRule" => s.budget.cpu_threads_rule.as_str().to_string(),
         "perf.ocrPrecisionBest" => s.budget.ocr_precision_best.to_string(),
         "perf.whisperCap" => s.budget.whisper_rule.as_str().to_string(),
+        "perf.mode" => s.budget.mode.as_str().to_string(),
+        "perf.audio" => (s.audio.system || s.audio.mic).to_string(),
         _ => String::new(),
     }
 }

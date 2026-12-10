@@ -193,6 +193,8 @@ fn pick_ocr_recs(
     OcrMath::pick_recognisers(&all, codes)
 }
 
+type BalancePickFn = dyn Fn(&[BenchOutcome]) -> Option<usize>;
+
 fn ocr_device_class(d: &DeviceInfo) -> OcrDeviceClass {
     match d.kind {
         DeviceKind::Cpu => OcrDeviceClass::Cpu,
@@ -1888,6 +1890,7 @@ impl RealState {
                         &all_gpus,
                         None,
                         budget_mb,
+                        None,
                     );
                     on_partial(&partial);
                 },
@@ -1942,6 +1945,7 @@ impl RealState {
                         &all_gpus,
                         None,
                         budget_mb,
+                        None,
                     );
                     on_partial(&partial);
                 },
@@ -1953,6 +1957,15 @@ impl RealState {
         } else {
             None
         };
+        let bal_home = self.home.clone();
+        let bal_settings = self.s.clone();
+        let bal_kps = self.keyframes_per_second();
+        let bal_primary = primary_name.clone();
+        let bal_main = main_devices.clone();
+        let balance_pick = move |c: &[BenchOutcome]| {
+            crate::engine::balance::pick_embedder(&bal_home, &bal_main, &bal_settings, bal_kps, c, &bal_primary)
+        };
+        let forced_precision = matches!(self.s.embedding_precision.as_str(), "fp16" | "int8");
         let (chosen, mut result) = Self::build_bench_result(
             &outcomes,
             &allowed_keys,
@@ -1962,6 +1975,7 @@ impl RealState {
             &all_gpus,
             None,
             budget_mb,
+            (!forced_precision).then_some(&balance_pick as &BalancePickFn),
         );
 
         let mut chosen_embedder = chosen.as_ref().and_then(|c| keep.remove(&outcome_key(c)));
@@ -2097,6 +2111,7 @@ impl RealState {
         all_gpus: &[DeviceInfo],
         tokens: Option<Vec<TokenRow>>,
         budget_mb: f64,
+        balanced: Option<&BalancePickFn>,
     ) -> (Option<BenchOutcome>, BenchResult) {
         let mut candidates: Vec<BenchOutcome> = outcomes
             .iter()
@@ -2108,9 +2123,13 @@ impl RealState {
         {
             candidates.retain(|o| o.model == km);
         }
-        let chosen =
-            DevicePolicy::choose_in_budget(&candidates, primary_name, ModelCatalog::SIGLIP, budget_mb)
-                .cloned();
+        let chosen = balanced
+            .and_then(|f| f(&candidates))
+            .and_then(|i| candidates.get(i).cloned())
+            .or_else(|| {
+                DevicePolicy::choose_in_budget(&candidates, primary_name, ModelCatalog::SIGLIP, budget_mb)
+                    .cloned()
+            });
         let token_rows: Option<Vec<TokenBench>> = tokens.map(|rows| {
             rows.into_iter()
                 .filter(|t| chosen.as_ref().is_some_and(|c| c.model == t.model))
@@ -2260,6 +2279,12 @@ impl RealState {
                 self.keyframes_per_second(),
             );
             let mut lite_cpu_enough = false;
+            let bal_main: Vec<DeviceInfo> = self
+                .main_backend()
+                .map(|b| b.devices().to_vec())
+                .unwrap_or_default();
+            let bal_kps = self.keyframes_per_second();
+            let mut bal_rows: Vec<br_contracts::hw_balance::BalanceOption> = Vec::new();
             for dev in order {
                 if lite_cpu_enough {
                     Log::info(&format!(
@@ -2317,8 +2342,26 @@ impl RealState {
                 } else {
                     DevicePolicy::choose_precision_in_budget(&pref, &candidates, budget_mb)
                 };
-                let winner = match picked {
-                    Some((cand, fell_back)) => {
+                bal_rows.extend(
+                    crate::engine::balance::embedder_rows(&dev_outcomes, &m.name)
+                        .into_iter()
+                        .map(|(_, r)| r),
+                );
+                let balanced = if forced {
+                    None
+                } else {
+                    crate::engine::balance::pick_embedder(
+                        &self.home,
+                        &bal_main,
+                        &self.s,
+                        bal_kps,
+                        &dev_outcomes,
+                        &m.name,
+                    )
+                };
+                let winner = match (balanced, picked) {
+                    (Some(i), _) => Some(dev_outcomes.swap_remove(i)),
+                    (None, Some((cand, fell_back))) => {
                         if fell_back {
                             Log::warn(&format!(
                                 "{}: forced precision {pref} failed on {}; falling back to {}",
@@ -2329,7 +2372,7 @@ impl RealState {
                             .into_iter()
                             .find(|o| o.precision.as_deref() == Some(cand.precision.as_str()) && o.ok)
                     }
-                    None => dev_outcomes.into_iter().next(),
+                    (None, None) => dev_outcomes.into_iter().next(),
                 };
                 if let Some(o) = winner {
                     let try_split = !o.ok
@@ -2368,6 +2411,12 @@ impl RealState {
                 }
                 on_outcome(outcomes);
             }
+            crate::engine::balance::BalanceStore::record(
+                &self.home,
+                &crate::engine::balance::store_key(&bal_main),
+                br_contracts::model_pick::KIND_EMBEDDER,
+                bal_rows,
+            );
             return Ok(());
         }
 
