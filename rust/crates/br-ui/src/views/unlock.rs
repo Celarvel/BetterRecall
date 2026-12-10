@@ -249,7 +249,10 @@ impl UnlockPanelView {
             return;
         }
         let secret = self.pass_input.read(cx).value().to_string();
-        if secret.is_empty() {
+        let s = self.agent.settings();
+        let dev = br_contracts::developer::active_with(s.developer.mode, br_contracts::developer::machine_flag_present());
+        let needs_secret = s.security.require_unlock && !dev;
+        if secret.is_empty() && needs_secret {
             return;
         }
         // PRIVACY: Clear the password field before spawning unlock so the secret is not left in UI state.
@@ -261,7 +264,7 @@ impl UnlockPanelView {
         let agent = self.agent.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
-                .background_spawn(async move { agent.unlock(Some(&secret)) })
+                .background_spawn(async move { agent.unlock((!secret.is_empty()).then_some(secret.as_str())) })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.busy = false;
