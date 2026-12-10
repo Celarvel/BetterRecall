@@ -197,11 +197,9 @@ impl ResourceLimits {
 
     pub fn worker_mb_on(edition: &str, total_ram_mb: f64) -> u64 {
         if edition.eq_ignore_ascii_case("lite") {
-            br_contracts::model_pick::WORKER_SHARE_LITE_MB as u64
+            1024
         } else {
-            (br_contracts::hw_balance::ram_budget_mb(total_ram_mb) + 512.0)
-                .min(br_contracts::hw_balance::RAM_CEIL_MB)
-                .round() as u64
+            (br_contracts::hw_balance::ram_budget_mb(total_ram_mb) + 512.0).round() as u64
         }
     }
 }
