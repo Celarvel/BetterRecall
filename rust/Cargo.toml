@@ -25,7 +25,7 @@ resolver = "3"
 gpui-ce = { path = "vendor/gpui-ce" }
 
 [workspace.package]
-version = "0.5.0-beta"
+version = "0.5.1-beta"
 edition = "2024"
 authors = ["Celarvel"]
 
