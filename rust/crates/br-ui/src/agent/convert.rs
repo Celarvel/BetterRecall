@@ -668,6 +668,7 @@ pub fn to_ui_models_list(m: c::ModelsList) -> ui::ModelsList {
         full_bytes: m.full_bytes.min(i64::MAX as u64) as i64,
         minimal_bytes: m.minimal_bytes.min(i64::MAX as u64) as i64,
         lite_bytes: m.lite_bytes.min(i64::MAX as u64) as i64,
+        variant_bytes: m.variant_bytes.min(i64::MAX as u64) as i64,
         free_bytes: m.free_bytes.min(i64::MAX as u64) as i64,
         downloading: m.downloading,
         needed: m

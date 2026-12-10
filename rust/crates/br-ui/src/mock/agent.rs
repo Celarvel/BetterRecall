@@ -2758,6 +2758,7 @@ fn build_models_list(st: &MockState) -> ModelsList {
         full_bytes: 1_127_300_000,
         minimal_bytes: 647_300_000,
         lite_bytes: 450_000_000,
+        variant_bytes: 0,
         free_bytes: 128_000_000_000,
         downloading: false,
         needed: Vec::new(),

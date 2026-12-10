@@ -10,14 +10,16 @@ use std::time::{Duration, Instant};
 
 use gpui::AppContext as _;
 use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _,
     Render, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressRing, InfoBarSeverity, fluent_card,
+    FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressBar, FluentProgressRing,
+    InfoBarSeverity, fluent_card,
     render_content_dialog,
 };
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
@@ -25,12 +27,14 @@ use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::mock::{
-    AgentApi, BenchReport, Recommendation, Settings, format_date_time_g, format_int_commas,
+    AgentApi, BenchReport, BenchResult, ModelsList, Recommendation, Settings, format_date_time_g,
+    format_int_commas,
     friendly_error_text, friendly_server_error,
 };
 use crate::views::settings_schema::{
-    SettingKind, agent_invalid_key, find_descriptor, set_bool, set_double, set_int, set_int_list,
-    set_string, set_string_list,
+    SettingKind, agent_invalid_key, download_size_for, find_descriptor, format_decimal_size,
+    has_enough_space, missing_space_bytes, set_bool, set_double, set_int, set_int_list, set_string,
+    set_string_list, short_revision,
 };
 use crate::views::update_page::SettingsChangedCallback;
 use crate::i18n::{tr, trf};
@@ -59,6 +63,60 @@ pub struct BenchView {
     focus_handle: FocusHandle,
     reembed_dialog: Option<(String, Option<i64>, Option<i64>)>,
     reembed_ok: bool,
+    checking: bool,
+    prep_prompt: Option<(PrepPrompt, ModelsList)>,
+    downloading: bool,
+    download_kind: PrepPrompt,
+    download_cancel: Option<br_core::CancelSource>,
+    download_progress: Option<(u64, u64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrepPrompt {
+    Variants,
+    Siglip,
+}
+
+pub(crate) const SIGLIP_COMPONENT: &str = "siglip2-base";
+pub(crate) const VARIANTS_TARGET: &str = "variants";
+
+pub(crate) fn wants_variant_prompt(list: &ModelsList) -> bool {
+    list.variant_bytes > 0
+}
+
+pub(crate) fn search_model_failed(inference: Option<&BenchResult>) -> bool {
+    inference.is_some_and(|inf| {
+        let chosen = inf.chosen.trim();
+        chosen.is_empty() || chosen.eq_ignore_ascii_case("none") || !inf.devices.iter().any(|d| d.ok)
+    })
+}
+
+pub(crate) fn wants_siglip_prompt(list: &ModelsList) -> bool {
+    list.components
+        .iter()
+        .any(|c| c.id.eq_ignore_ascii_case(SIGLIP_COMPONENT) && c.state != "complete")
+}
+
+fn prep_download_bytes(kind: PrepPrompt, list: &ModelsList) -> i64 {
+    match kind {
+        PrepPrompt::Variants => list.variant_bytes,
+        PrepPrompt::Siglip => download_size_for(list, SIGLIP_COMPONENT),
+    }
+}
+
+fn prep_progress_text(kind: PrepPrompt, progress: Option<(u64, u64)>) -> String {
+    match (kind, progress.filter(|(_, total)| *total > 0)) {
+        (PrepPrompt::Variants, Some((done, total))) => trf(
+            "Downloading model versions: {0} of {1}",
+            &[&format_decimal_size(done.min(total) as i64), &format_decimal_size(total as i64)],
+        ),
+        (PrepPrompt::Siglip, Some((done, total))) => trf(
+            "Downloading SigLIP 2: {0} of {1}",
+            &[&format_decimal_size(done.min(total) as i64), &format_decimal_size(total as i64)],
+        ),
+        (PrepPrompt::Variants, None) => tr("Downloading model versions\u{2026}").to_string(),
+        (PrepPrompt::Siglip, None) => tr("Downloading SigLIP 2\u{2026}").to_string(),
+    }
 }
 
 pub(crate) fn rec_locked_by_mode(key: &str, active_mode: &str, custom: &[String]) -> bool {
@@ -97,6 +155,12 @@ impl BenchView {
             focus_handle,
             reembed_dialog: None,
             reembed_ok: false,
+            checking: false,
+            prep_prompt: None,
+            downloading: false,
+            download_kind: PrepPrompt::Variants,
+            download_cancel: None,
+            download_progress: None,
         };
         view.reload(cx);
         view
@@ -155,12 +219,15 @@ impl BenchView {
         if let Some(src) = self.run_cancel.as_ref() {
             src.cancel();
         }
+        if let Some(src) = self.download_cancel.as_ref() {
+            src.cancel();
+        }
         cx.notify();
     }
 
     pub fn run_benchmark(&mut self, cx: &mut Context<Self>) {
         if self.agent.is_live() {
-            self.start_live_run(cx);
+            self.begin_live_benchmark(cx);
             return;
         }
         let agent = self.agent.clone();
@@ -186,6 +253,217 @@ impl BenchView {
             });
         })
         .detach();
+    }
+
+    fn begin_live_benchmark(&mut self, cx: &mut Context<Self>) {
+        if self.running || self.checking || self.downloading || self.prep_prompt.is_some() {
+            return;
+        }
+        self.checking = true;
+        self.result_bar = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.try_refresh_models_list() })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.checking = false;
+                match res {
+                    Ok(list) if wants_variant_prompt(&list) => {
+                        this.prep_prompt = Some((PrepPrompt::Variants, list));
+                        cx.notify();
+                    }
+                    _ => this.start_live_run(cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn offer_siglip(&mut self, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.try_refresh_models_list() })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Ok(list) = res
+                    && wants_siglip_prompt(&list)
+                    && !this.running
+                    && !this.checking
+                    && !this.downloading
+                    && this.prep_prompt.is_none()
+                {
+                    this.prep_prompt = Some((PrepPrompt::Siglip, list));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn accept_prep_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some((kind, _)) = self.prep_prompt.take() else {
+            return;
+        };
+        let target = match kind {
+            PrepPrompt::Variants => VARIANTS_TARGET,
+            PrepPrompt::Siglip => SIGLIP_COMPONENT,
+        };
+        self.start_prep_download(kind, target, cx);
+    }
+
+    fn skip_prep_prompt(&mut self, cx: &mut Context<Self>) {
+        match self.prep_prompt.take() {
+            Some((PrepPrompt::Variants, _)) => self.start_live_run(cx),
+            _ => cx.notify(),
+        }
+    }
+
+    fn start_prep_download(&mut self, kind: PrepPrompt, target: &'static str, cx: &mut Context<Self>) {
+        if self.downloading || self.running {
+            return;
+        }
+        let source = br_core::CancelSource::new();
+        let ct = source.token();
+        self.download_cancel = Some(source);
+        self.downloading = true;
+        self.download_kind = kind;
+        self.download_progress = None;
+        self.result_bar = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        let (tx, rx) = async_channel::unbounded::<br_contracts::ModelsProgress>();
+        let ct_bg = ct.clone();
+        let work = cx.background_spawn(async move {
+            let on_progress = move |p: br_contracts::ModelsProgress| {
+                let _ = tx.send_blocking(p);
+            };
+            agent.models_download_stream(target, &on_progress, &ct_bg)
+        });
+        cx.spawn(async move |weak, cx| {
+            let mut phase = String::new();
+            let mut last_error: Option<String> = None;
+            while let Ok(p) = rx.recv().await {
+                phase = p.phase.clone();
+                if p.error.is_some() {
+                    last_error = p.error.clone();
+                }
+                let alive = weak.update(cx, |this, cx| {
+                    this.download_progress = Some((p.done_bytes, p.total_bytes));
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            let res = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.downloading = false;
+                this.download_cancel = None;
+                this.download_progress = None;
+                if ct.is_cancelled() || phase == "cancelled" {
+                    this.result_bar = Some((
+                        InfoBarSeverity::Informational,
+                        tr("Download cancelled. Partial files were kept so you can resume later.").to_string(),
+                    ));
+                } else if phase == "offline" {
+                    this.result_bar = Some((
+                        InfoBarSeverity::Error,
+                        tr("Could not reach Hugging Face. Check your internet connection.").to_string(),
+                    ));
+                } else {
+                    match res {
+                        Ok(_) => this.start_live_run(cx),
+                        Err(e) => {
+                            this.result_bar = Some((
+                                InfoBarSeverity::Error,
+                                trf(
+                                    "Download failed: {0}",
+                                    &[&last_error.unwrap_or_else(|| friendly_error_text(e.kind, Some(&e.message)))],
+                                ),
+                            ));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_prep_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (kind, list) = self.prep_prompt.as_ref()?;
+        let size = prep_download_bytes(*kind, list);
+        let free = list.free_bytes;
+        let enough = has_enough_space(size, free);
+        let missing = missing_space_bytes(size, free);
+        let size_text = format_decimal_size(size);
+        let (title, intro, close_label) = match kind {
+            PrepPrompt::Variants => (
+                tr("Download every model version first?"),
+                trf(
+                    "The benchmark compares every version of each model and keeps the best one for this PC. {0} needs downloading; versions it does not pick are removed afterwards.",
+                    &[&size_text],
+                ),
+                tr("Benchmark without downloading"),
+            ),
+            PrepPrompt::Siglip => (
+                tr("The search model can't run on this PC"),
+                trf(
+                    "SigLIP 2 is a different image search model that may run here. Download it ({0}) and benchmark again?",
+                    &[&size_text],
+                ),
+                tr("Not now"),
+            ),
+        };
+        let body_el = v_flex()
+            .gap(px(6.0))
+            .child(body(intro).text_color(t.text_primary))
+            .child(
+                body(trf(
+                    "Source: huggingface.co/{0} (revision {1})",
+                    &[&list.repo, &short_revision(&list.revision)],
+                ))
+                .text_color(t.text_primary),
+            )
+            .child(body(trf("Size: {0}", &[&size_text])).text_color(t.text_primary))
+            .child(body(trf("Destination: {0}", &[&list.models_dir])).text_color(t.text_primary))
+            .child(
+                body(trf("Free space on drive: {0}", &[&format_decimal_size(free)]))
+                    .text_color(t.text_primary),
+            )
+            .child(
+                caption(tr("Files are checked against pinned SHA-256 hashes before use."))
+                    .text_color(t.text_secondary),
+            )
+            .when(!enough, |d| {
+                d.child(
+                    body(trf(
+                        "Not enough free space. Free up at least {0} more to download.",
+                        &[&format_decimal_size(missing)],
+                    ))
+                    .text_color(t.system_critical),
+                )
+            })
+            .into_any_element();
+        Some(render_content_dialog(
+            "bench-prep-download",
+            title,
+            body_el,
+            tr("Download and benchmark"),
+            close_label,
+            false,
+            !enough,
+            t,
+            cx.listener(|this, _, _, cx| {
+                this.accept_prep_prompt(cx);
+            }),
+            cx.listener(|this, _, _, cx| {
+                this.skip_prep_prompt(cx);
+            }),
+        ))
     }
 
     fn start_live_run(&mut self, cx: &mut Context<Self>) {
@@ -238,12 +516,16 @@ impl BenchView {
                 match res {
                     Ok(rep) => {
                         let empty_recs = rep.recommendations.is_empty();
+                        let search_failed = search_model_failed(rep.inference.as_ref());
                         this.set_report(rep, true);
                         if empty_recs {
                             this.result_bar = Some((
                                 InfoBarSeverity::Informational,
                                 tr("Your settings already match the recommendations.").to_string(),
                             ));
+                        }
+                        if search_failed {
+                            this.offer_siglip(cx);
                         }
                     }
                     Err(_) if ct.is_cancelled() => {
@@ -1338,6 +1620,9 @@ impl Render for BenchView {
             )
         });
 
+        let prep_dialog = self.render_prep_dialog(&t, cx);
+        let busy = self.running || self.checking || self.downloading;
+
         let page = v_flex()
             .id("bench-scroll")
             .track_focus(&self.focus_handle)
@@ -1380,7 +1665,7 @@ impl Render for BenchView {
                                 FluentButton::new("bench-run-btn")
                                     .accent()
                                     .label(tr("Run benchmark"))
-                                    .disabled(self.running)
+                                    .disabled(busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.run_benchmark(cx);
                                     })),
@@ -1388,7 +1673,7 @@ impl Render for BenchView {
                             .child(
                                 FluentButton::new("bench-cancel-btn")
                                     .label(tr("Cancel benchmark"))
-                                    .disabled(!self.running)
+                                    .disabled(!self.running && !self.downloading)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.cancel_run(cx);
                                     })),
@@ -1410,6 +1695,31 @@ impl Render for BenchView {
                                 )
                             }),
                     )
+                    .when(self.downloading, |col| {
+                        let frac = self
+                            .download_progress
+                            .filter(|(_, total)| *total > 0)
+                            .map(|(done, total)| (done.min(total) as f64 / total as f64) as f32);
+                        col.child(
+                            v_flex()
+                                .w_full()
+                                .gap(px(6.0))
+                                .child(
+                                    FluentInfoBar::new(
+                                        "bench-download-bar",
+                                        InfoBarSeverity::Informational,
+                                        "",
+                                        prep_progress_text(self.download_kind, self.download_progress),
+                                    )
+                                    .closable(false),
+                                )
+                                .child(match frac {
+                                    Some(f) => FluentProgressBar::new("bench-download-progress", f),
+                                    None => FluentProgressBar::new("bench-download-progress", 0.0)
+                                        .indeterminate(true),
+                                }),
+                        )
+                    })
                     .when_some(self.result_bar.clone(), |col, (sev, msg)| {
                         col.child(
                             FluentInfoBar::new("bench-result-bar", sev, "", msg)
@@ -1427,8 +1737,16 @@ impl Render for BenchView {
         div()
             .relative()
             .size_full()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key.as_str() == "escape" && this.prep_prompt.is_some() {
+                    this.prep_prompt = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
             .child(page)
             .when_some(reembed_dialog, |d, el| d.child(el))
+            .when_some(prep_dialog, |d, el| d.child(el))
     }
 }
 
@@ -1456,5 +1774,91 @@ mod hotfix1_tests {
             &["capture.intervalMs".to_string()],
         ));
         assert!(!super::rec_locked_by_mode("inference.device", "fullSteam", &[]));
+    }
+}
+
+#[cfg(test)]
+mod prep_prompt_tests {
+    use super::{search_model_failed, wants_siglip_prompt, wants_variant_prompt};
+    use crate::mock::{BenchDevice, BenchResult, ModelComponent, ModelsList};
+
+    fn list(variant_bytes: i64, siglip_state: Option<&str>) -> ModelsList {
+        ModelsList {
+            models_dir: String::new(),
+            repo: String::new(),
+            revision: String::new(),
+            components: siglip_state
+                .map(|state| ModelComponent {
+                    id: "siglip2-base".to_string(),
+                    title: "SigLIP 2".to_string(),
+                    description: String::new(),
+                    sets: Vec::new(),
+                    bytes: 2_200_000_000,
+                    state: state.to_string(),
+                    update_pending: false,
+                })
+                .into_iter()
+                .collect(),
+            full_bytes: 0,
+            minimal_bytes: 0,
+            lite_bytes: 0,
+            variant_bytes,
+            free_bytes: 0,
+            downloading: false,
+            needed: Vec::new(),
+        }
+    }
+
+    fn device(ok: bool) -> BenchDevice {
+        BenchDevice {
+            device: "gpu".to_string(),
+            ep: "dml".to_string(),
+            ok,
+            image_ms: 0.0,
+            text_ms: 0.0,
+            cosine: 0.0,
+            error: None,
+            model: None,
+            compile_ms: None,
+            adapter: None,
+            mem_mb: None,
+        }
+    }
+
+    fn result(chosen: &str, devices: Vec<BenchDevice>) -> BenchResult {
+        BenchResult {
+            chosen: chosen.to_string(),
+            devices,
+            tokens: Vec::new(),
+            nsfw: Vec::new(),
+            ocr: Vec::new(),
+            whisper: Vec::new(),
+            ner: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn variant_prompt_only_when_versions_are_missing() {
+        assert!(!wants_variant_prompt(&list(0, None)));
+        assert!(wants_variant_prompt(&list(1, None)));
+        assert!(!wants_variant_prompt(&list(-5, None)));
+    }
+
+    #[test]
+    fn search_model_failed_when_no_device_works() {
+        assert!(!search_model_failed(None));
+        assert!(!search_model_failed(Some(&result("gpu", vec![device(true)]))));
+        assert!(search_model_failed(Some(&result("none", vec![device(true)]))));
+        assert!(search_model_failed(Some(&result("", vec![device(true)]))));
+        assert!(search_model_failed(Some(&result("cpu", vec![device(false)]))));
+        assert!(search_model_failed(Some(&result("cpu", Vec::new()))));
+    }
+
+    #[test]
+    fn siglip_prompt_only_when_siglip_is_offered_and_missing() {
+        assert!(!wants_siglip_prompt(&list(0, None)));
+        assert!(!wants_siglip_prompt(&list(0, Some("complete"))));
+        assert!(wants_siglip_prompt(&list(0, Some("missing"))));
+        assert!(wants_siglip_prompt(&list(0, Some("partial"))));
     }
 }

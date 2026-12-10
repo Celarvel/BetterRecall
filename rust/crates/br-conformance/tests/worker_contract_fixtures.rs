@@ -389,6 +389,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 full_bytes: 6_555_959_572,
                 minimal_bytes: 3_476_218_217,
                 lite_bytes: 0,
+                variant_bytes: 0,
                 free_bytes: 53_687_091_200,
                 downloading: false,
                 needed: Vec::new(),

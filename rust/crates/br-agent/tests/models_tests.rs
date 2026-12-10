@@ -1813,3 +1813,42 @@ fn variants_stay_until_a_benchmark_measured_them() {
     assert!(!kinds.iter().any(|k| k == "ocr"), "OCR installed after the benchmark waits for the next one");
     assert!(kinds.iter().any(|k| k == "whisper"));
 }
+
+#[test]
+fn rebenchmark_brings_back_every_version_of_installed_models_but_not_siglip() {
+    use br_agent::host::models::{variant_components, variant_missing_bytes};
+    let dir = TempDir::new("variants");
+    let models = dir.path().join("models");
+    let comp = |id: &str, sets: &[&str], files: &[(&str, &[u8])]| Component {
+        id: id.to_string(),
+        sets: sets.iter().map(|s| s.to_string()).collect(),
+        bytes: files.iter().map(|(_, d)| d.len() as u64).sum(),
+        files: files.iter().map(|(p, d)| catalog_file(p, d)).collect(),
+    };
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            comp("ocr", &["full", "lite"], &[("manifest.json", b"{}"), ("rec.onnx", b"fp32-rec"), ("rec.int8.onnx", b"int8")]),
+            comp("whisper-large-v3-turbo", &["full"], &[("manifest.json", b"{}"), ("w.onnx", b"large")]),
+            comp("whisper-base", &["full"], &[("manifest.json", b"{}"), ("w.onnx", b"base-model")]),
+            comp("siglip2-base", &["full"], &[("manifest.json", b"{}"), ("s.onnx", b"siglip")]),
+            comp("ner", &["full"], &[("manifest.json", b"{}"), ("model.onnx", b"ner")]),
+        ],
+    );
+    for (id, files) in [("ocr", vec![("manifest.json", &b"{}"[..]), ("rec.int8.onnx", b"int8")]), ("whisper-large-v3-turbo", vec![("manifest.json", b"{}"), ("w.onnx", b"large")])] {
+        fs::create_dir_all(models.join(id)).unwrap();
+        for (f, d) in files {
+            fs::write(models.join(id).join(f), d).unwrap();
+        }
+    }
+    let ids: Vec<&str> = variant_components(&models, &catalog, false).iter().map(|c| c.id.as_str()).collect();
+    assert!(ids.contains(&"ocr") && ids.contains(&"whisper-large-v3-turbo") && ids.contains(&"whisper-base"));
+    assert!(!ids.contains(&"siglip2-base"), "SigLIP only when the search model cannot run");
+    assert!(!ids.contains(&"ner"), "models the user never installed are not added");
+    assert_eq!(
+        (b"fp32-rec".len() + b"{}".len() + b"base-model".len()) as u64,
+        variant_missing_bytes(&models, &catalog, false)
+    );
+    let lite: Vec<&str> = variant_components(&models, &catalog, true).iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(vec!["ocr"], lite);
+}

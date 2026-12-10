@@ -5708,12 +5708,11 @@ impl AgentControl for AgentHost {
             br_contracts::Edition::parse(&live_settings.inference.edition)
                 == br_contracts::Edition::Lite,
         );
-        Ok(crate::host::models::list_models(
-            &models_dir,
-            &catalog,
-            downloading,
-            &needed,
-        ))
+        let lite = br_contracts::Edition::parse(&live_settings.inference.edition)
+            == br_contracts::Edition::Lite;
+        let mut list = crate::host::models::list_models(&models_dir, &catalog, downloading, &needed);
+        list.variant_bytes = crate::host::models::variant_missing_bytes(&models_dir, &catalog, lite);
+        Ok(list)
     }
 
     fn models_download(
@@ -5811,9 +5810,20 @@ impl AgentControl for AgentHost {
             needed: Some(&needed_ids),
             audio: &audio_ids,
         };
-        let components = crate::host::models::resolve_download(&ctx, target)?;
+        let variants = target.eq_ignore_ascii_case("variants");
+        let components = if variants {
+            crate::host::models::variant_components(&models_dir, &catalog, lite_edition)
+        } else {
+            crate::host::models::resolve_download(&ctx, target)?
+        };
         let claim = crate::host::models::claim_download(&ctx)?;
         br_fetch::Selection::update(&models_dir, |sel| {
+            if variants {
+                for c in &components {
+                    sel.include(&catalog, &c.id, None);
+                }
+                return;
+            }
             if target.eq_ignore_ascii_case("needed") {
                 for id in &needed_ids {
                     let files: Vec<String> = needed_list

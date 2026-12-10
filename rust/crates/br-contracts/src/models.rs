@@ -1755,6 +1755,8 @@ pub struct ModelsList {
     pub minimal_bytes: u64,
     #[serde(default)]
     pub lite_bytes: u64,
+    #[serde(default)]
+    pub variant_bytes: u64,
     pub free_bytes: u64,
     pub downloading: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
