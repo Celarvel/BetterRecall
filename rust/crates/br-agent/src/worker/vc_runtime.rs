@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Visual C++ 2015-2022 Redistributable (x64) presence probe (`VcRuntime.cs`).
 
@@ -34,7 +34,6 @@ impl VcRuntime {
         WORKER_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Cached for 60 seconds so status polling stays cheap and an install made meanwhile is seen.
     pub fn present() -> bool {
         let now = tick_count64();
         if Self::fresh(CHECKED_AT.load(Ordering::Acquire), now) {
@@ -48,12 +47,10 @@ impl VcRuntime {
         ok
     }
 
-    /// True when the cached answer is under a minute old (`i64::MIN` is never fresh).
     pub fn fresh(checked_at: i64, now: i64) -> bool {
         checked_at != i64::MIN && now.wrapping_sub(checked_at) < 60_000
     }
 
-    /// Every DLL is a file in either `worker_dir` or `system_dir`. A file check, not a load.
     pub fn probe(worker_dir: Option<&Path>, system_dir: &Path, dlls: Option<&[&str]>) -> bool {
         let list = dlls.unwrap_or(Self::DLLS);
         for dll in list {
@@ -69,6 +66,7 @@ impl VcRuntime {
 
 fn system_directory() -> PathBuf {
     let mut buf = [0u16; 512];
+    // SAFETY: buf is a valid writable UTF-16 buffer of length 512 and Win32 bounds writes to its slice length.
     let n = unsafe { GetSystemDirectoryW(Some(&mut buf)) };
     if n > 0 && (n as usize) <= buf.len() {
         PathBuf::from(OsString::from_wide(&buf[..n as usize]))

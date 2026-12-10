@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `ModelsPage` port (`src/BetterRecall.UI/Views/ModelsPage.xaml(.cs)`):
 //! Minimal/Full download actions, progress bar, per-component cards, models folder card,
@@ -19,13 +19,15 @@ use gpui::{
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentDropdownButton, FluentInfoBar, FluentProgressBar, FluentProgressRing,
+    FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressBar,
+    FluentProgressRing,
+
     InfoBarSeverity, fluent_card, render_content_dialog, render_dropdown_popup,
 };
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::fluent::typography::{body, body_strong, caption};
 use crate::mock::{AgentApi, ModelsList, friendly_error_text};
 use crate::i18n::{tr, trf};
 use crate::views::settings_schema::{
@@ -43,7 +45,6 @@ pub(crate) fn ocr_model_name(model: OcrModel) -> &'static str {
     match model {
         OcrModel::Medium => tr("BetterRecall OCR"),
         OcrModel::Lite => tr("BetterRecall OCR Lite"),
-        OcrModel::Original => tr("PaddleOCR (PP-OCRv6 small, original)"),
     }
 }
 
@@ -60,10 +61,6 @@ fn ocr_model_choice(value: &str) -> Option<(&'static str, &'static str)> {
         "lite" => Some((
             ocr_model_name(OcrModel::Lite),
             tr("Faster. A little less accurate on unusual fonts and on photos of text."),
-        )),
-        "original" => Some((
-            ocr_model_name(OcrModel::Original),
-            tr("Does not read Vietnamese accents. Better on photos of Chinese and Japanese text."),
         )),
         _ => None,
     }
@@ -91,10 +88,6 @@ fn ocr_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn ocr_precision_enabled(model: &str) -> bool {
-    model != "original"
-}
-
 fn embedding_precision_choice(value: &str) -> Option<&'static str> {
     match value {
         "auto" => Some(tr("Automatic")),
@@ -111,19 +104,15 @@ pub(crate) fn embedding_precision_banner() -> (&'static str, &'static str) {
     )
 }
 
-/// 0.4.5-beta.part3.hf1: `ui.noticesHidden` id of the INT8 or FP16 notice.
 const NOTICE_EMB_PRECISION: &str = "embPrecision";
-/// Choice sections inside model cards.
 const CHOICES_OCR: &str = "ocr";
 const CHOICES_EMBEDDING: &str = "embedding";
 const CHOICES_NER: &str = "ner";
 
-/// True when `id` is in `ui.noticesHidden` (comma-separated ids).
 fn notice_is_hidden(hidden: &str, id: &str) -> bool {
     hidden.split(',').any(|x| x.trim() == id)
 }
 
-/// `inference.nerPrecision` choice label and caption.
 fn ner_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
     match value {
         "auto" => Some((
@@ -146,7 +135,6 @@ fn embedding_download_target(lite: bool) -> &'static str {
     if lite { COMPONENT_LITE } else { COMPONENT_FULL }
 }
 
-/// 0.4.3: the Uninstall confirmation (component id, title, size, what it does).
 #[derive(Debug, Clone)]
 struct RemoveConfirm {
     id: String,
@@ -161,8 +149,6 @@ struct DownloadConfirm {
     target_label: String,
 }
 
-/// A2: serializes OCR model/quantization picks so rapid changes never race `settings set`
-/// against `models download ocr`; the download starts only after the final queued pick is saved.
 #[derive(Debug, Default)]
 struct OcrPickQueue {
     saving: bool,
@@ -209,32 +195,47 @@ pub struct ModelsView {
     busy: bool,
     downloading: bool,
     ocr_picks: OcrPickQueue,
-    /// Last progress line of the running download, and the smoothed speed (`ModelsDownloadService`).
     progress: Option<br_contracts::ModelsProgress>,
     bytes_per_second: f64,
     download_cancel: Option<br_core::CancelSource>,
     result_banner: Option<(InfoBarSeverity, String)>,
-    /// Live: the last `models list` failed (WinUI `LoadAsync` error path); downloads stay disabled.
     load_failed: bool,
     confirm_dialog: Option<DownloadConfirm>,
     remove_dialog: Option<RemoveConfirm>,
-    /// Plan 0.4.2 item 9: the edition switch's warning dialog (the edition switched to).
     edition_dialog: Option<Edition>,
     edition_error: Option<String>,
-    /// Sweep 11: the edition error came from a locked store; it goes once the store unlocks.
     edition_error_locked: bool,
     ocr_error: Option<String>,
     ocr_error_locked: bool,
     open_dropdown: Option<&'static str>,
-    /// 0.4.5-beta.part3.hf1: model cards whose choices are unfolded (folded by default).
     choices_open: Vec<&'static str>,
-    /// 0.4.5-beta.part3.hf1: the INT8 or FP16 notice was closed in this session.
     notice_closed: bool,
     combo_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     focus_handle: FocusHandle,
+    on_open_setting: Option<OpenSettingFn>,
 }
 
-/// What the switch dialog says changes, one line per feature.
+pub type OpenSettingFn = Rc<dyn Fn(&'static str, &mut Window, &mut gpui::App)>;
+
+pub fn chosen_in(component: &str) -> Option<(&'static str, &'static str)> {
+    if component == br_contracts::nsfw::FILTER_COMPONENT {
+        return Some((
+            "privacy.nsfwPrecision",
+            "Chosen in Settings > Privacy & Security > Explicit images",
+        ));
+    }
+    if component.starts_with("whisper-") {
+        return Some(("audio.whisperModel", "Chosen in Settings > Capture & Search > Audio"));
+    }
+    if component == COMPONENT_FULL || component == COMPONENT_LITE || component == "embedder" || component == "siglip2-base" {
+        return Some((
+            "inference.embeddingModel",
+            "Chosen in Settings > Capture & Search > Search and index",
+        ));
+    }
+    None
+}
+
 pub fn switch_lines(to: Edition, build: u32) -> Vec<String> {
     let lite_off = unavailable(Edition::Lite, build);
     let full_off = unavailable(Edition::Full, build);
@@ -289,6 +290,7 @@ impl ModelsView {
             ocr_error: None,
             ocr_error_locked: false,
             open_dropdown: None,
+            on_open_setting: None,
             choices_open: Vec::new(),
             notice_closed: false,
             combo_bounds: Rc::new(RefCell::new(HashMap::new())),
@@ -300,8 +302,6 @@ impl ModelsView {
         crate::views::edition::edition(&self.agent.settings())
     }
 
-    /// Writes `inference.edition`, then downloads that edition's models (the agent deletes the
-    /// other edition's models once they are in).
     fn switch_edition(&mut self, to: Edition, cx: &mut Context<Self>) {
         self.edition_dialog = None;
         self.edition_error = None;
@@ -334,7 +334,6 @@ impl ModelsView {
             Edition::Lite => Edition::Full,
         };
         let build = crate::views::edition::build();
-        // Below the Full floor only Lite runs (plan 0.4.2 item 9).
         let full_blocked = to == Edition::Full && install_choice(build) != InstallChoice::Both;
         let desc = match current {
             Edition::Full => tr("Everything BetterRecall does: screen and sound, instant replay, search by text and by picture."),
@@ -458,8 +457,6 @@ impl ModelsView {
         .inset_0()
     }
 
-    /// 0.4.5-beta.part3.hf1: the embedding precision choice, shown inside the embedding
-    /// model's card (collapsible) with the INT8 or FP16 notice, which can be closed for good.
     fn render_embedding_choices(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
         let s = self.agent.settings();
         let prec_val = s.inference.embedding_precision.as_str();
@@ -518,7 +515,6 @@ impl ModelsView {
             .into_any_element()
     }
 
-    /// 0.4.5-beta.part3.hf1: closes a notice for good (`ui.noticesHidden`).
     fn close_notice(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.notice_closed = true;
         cx.notify();
@@ -538,7 +534,6 @@ impl ModelsView {
         .detach();
     }
 
-    /// 0.4.5-beta.part3.hf1: the NER model precision choice, inside the NER card.
     fn render_ner_choices(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
         let s = self.agent.settings();
         let (label, caption_text) = ner_precision_choice(s.inference.ner_precision.as_str())
@@ -583,20 +578,15 @@ impl ModelsView {
             .into_any_element()
     }
 
-    /// 0.4.5-beta.part3.hf1: one line saying what is chosen, shown while the choices are folded.
     fn choices_summary(&self, id: &str) -> String {
         let s = self.agent.settings();
         match id {
             CHOICES_OCR => {
                 let (m, _) = ocr_model_choice(&s.ocr.model)
                     .unwrap_or_else(|| ocr_model_choice("auto").unwrap());
-                let p = if ocr_precision_enabled(&s.ocr.model) {
-                    ocr_precision_choice(&s.ocr.precision)
-                        .unwrap_or_else(|| ocr_precision_choice("auto").unwrap())
-                        .0
-                } else {
-                    tr("Full (fp32)")
-                };
+                let p = ocr_precision_choice(&s.ocr.precision)
+                    .unwrap_or_else(|| ocr_precision_choice("auto").unwrap())
+                    .0;
                 format!("{m}  ·  {p}")
             }
             CHOICES_EMBEDDING => embedding_precision_choice(&s.inference.embedding_precision)
@@ -610,13 +600,12 @@ impl ModelsView {
         }
     }
 
-    /// 0.4.5-beta.part3.hf1: the folding "choices" part at the bottom of a model card,
-    /// collapsed by default.
     fn render_choices_expander(
         &self,
         t: &FluentTheme,
         id: &'static str,
         label: &'static str,
+        note: Option<&'static str>,
         body_el: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -649,7 +638,15 @@ impl ModelsView {
                         }
                         cx.notify();
                     }))
-                    .child(body(label).text_color(t.text_primary).flex_1().min_w_0())
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(body(label).text_color(t.text_primary))
+                            .when_some(note, |row, n| row.child(caption(n).text_color(t.text_secondary))),
+                    )
                     .when(!open, |row| row.child(caption(summary).text_color(t.text_secondary)))
                     .child(
                         glyph_icon(if open { CHEVRON_UP } else { CHEVRON_DOWN }, 12.0)
@@ -660,25 +657,16 @@ impl ModelsView {
             .into_any_element()
     }
 
-    /// 0.4.5-beta.part3.hf1: the OCR model and quantization choices, inside the OCR card.
     fn render_ocr_choices(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
         let ocr = self.agent.settings().ocr;
         let model_val = ocr.model.as_str();
         let precision_val = ocr.precision.as_str();
         let (model_label, model_caption) =
             ocr_model_choice(model_val).unwrap_or_else(|| ocr_model_choice("auto").unwrap());
-        let precision_allowed = ocr_precision_enabled(model_val);
-        let (precision_label, precision_caption) = if precision_allowed {
-            ocr_precision_choice(precision_val)
-                .unwrap_or_else(|| ocr_precision_choice("auto").unwrap())
-        } else {
-            (
-                tr("Full (fp32)"),
-                tr("The original model comes in Full only."),
-            )
-        };
+        let (precision_label, precision_caption) = ocr_precision_choice(precision_val)
+            .unwrap_or_else(|| ocr_precision_choice("auto").unwrap());
         let model_disabled = is_busy || !ocr.enabled;
-        let precision_disabled = model_disabled || !precision_allowed;
+        let precision_disabled = model_disabled;
 
         let model_choices: Vec<SharedString> = OCR_MODELS
             .iter()
@@ -781,9 +769,6 @@ impl ModelsView {
         let s = self.agent.settings();
         let ocr = &s.ocr;
         if (key == "ocr.model" || key == "ocr.precision") && !ocr.enabled {
-            return None;
-        }
-        if key == "ocr.precision" && !ocr_precision_enabled(&ocr.model) {
             return None;
         }
         let (values, items, selected_idx): (&'static [&'static str], Vec<SharedString>, usize) =
@@ -932,8 +917,6 @@ impl ModelsView {
         self.load_live(cx);
     }
 
-    /// WinUI `LoadAsync`: re-runs `models list` off the UI thread (so manual installs show up),
-    /// then reads the refreshed list. A failed load shows `Loc.Error` and disables downloads.
     fn load_live(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -975,6 +958,10 @@ impl ModelsView {
         cx.notify();
     }
 
+    pub fn set_on_open_setting(&mut self, f: OpenSettingFn) {
+        self.on_open_setting = Some(f);
+    }
+
     pub(crate) fn execute_download(&mut self, target: &str, cx: &mut Context<Self>) {
         self.confirm_dialog = None;
         self.result_banner = None;
@@ -1000,7 +987,6 @@ impl ModelsView {
         cx.notify();
     }
 
-    /// Deletes one model component off the UI thread (`models remove <id>`).
     fn execute_remove(&mut self, id: String, title: String, cx: &mut Context<Self>) {
         self.remove_dialog = None;
         self.result_banner = None;
@@ -1179,7 +1165,6 @@ impl Render for ModelsView {
             || self.list.downloading
             || self.load_failed
             || self.ocr_picks.is_saving();
-        // WinUI `RenderList`: a set with nothing left to download stays disabled (S8-12).
         let can_minimal = !is_busy && self.list.minimal_bytes > 0;
         let can_full = !is_busy && self.list.full_bytes > 0;
         let lite = self.edition() == Edition::Lite;
@@ -1195,7 +1180,6 @@ impl Render for ModelsView {
                     h_flex()
                         .gap(px(8.0))
                         .items_center()
-                        // BetterRecall Lite downloads only its own set.
                         .when(lite, |d| {
                             d.child(
                                 FluentButton::new("models-dl-lite")
@@ -1282,7 +1266,6 @@ impl Render for ModelsView {
                                             .label(tr("Cancel"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 if let Some(c) = this.download_cancel.take() {
-                                                    // The stream ends and reports the cancel itself.
                                                     c.cancel();
                                                     cx.notify();
                                                     return;
@@ -1307,10 +1290,10 @@ impl Render for ModelsView {
             .iter()
             .enumerate()
             .map(|(i, c)| {
+                let note = update_note(c.update_pending);
                 let state_label = match c.state.as_str() {
                     "complete" => tr("Installed"),
                     "partial" => tr("Partly downloaded"),
-                    // 0.4.4: left out on this PC by the per-PC model selection.
                     "not-needed" => tr("Not needed on this PC"),
                     _ => tr("Not installed"),
                 };
@@ -1330,8 +1313,6 @@ impl Render for ModelsView {
                 } else {
                     format!("{size_str}  ·  {state_label}  ·  {}", sets.join(", "))
                 };
-                // Sweep 10 M13: in Lite only the Lite set can be downloaded; anything else would
-                // be deleted again at the next agent start.
                 let out_of_edition =
                     lite && !c.sets.iter().any(|s| s.eq_ignore_ascii_case("lite"));
                 let meta = if out_of_edition && c.state != "complete" {
@@ -1340,9 +1321,7 @@ impl Render for ModelsView {
                     meta
                 };
                 let show_dl = c.state != "complete" && !out_of_edition;
-                // 0.4.3: an installed or partly downloaded model can be uninstalled.
                 let show_rm = c.state == "complete" || c.state == "partial";
-                // 0.4.5-beta.part3.hf1: a model's choices sit in its own card, folded.
                 let choices = if c.id == "ocr" {
                     Some((CHOICES_OCR, tr("Model and quantization"), self.render_ocr_choices(&t, is_busy, cx)))
                 } else if c.id == "ner" {
@@ -1353,7 +1332,19 @@ impl Render for ModelsView {
                     None
                 };
                 let choices = choices
-                    .map(|(id, label, body_el)| self.render_choices_expander(&t, id, label, body_el, cx));
+                    .map(|(id, label, body_el)| {
+                        let n = if id == CHOICES_EMBEDDING { note } else { None };
+                        self.render_choices_expander(&t, id, label, n, body_el, cx)
+                    });
+                let chosen = chosen_in(&c.id).zip(self.on_open_setting.clone());
+                let loaded = if c.id == br_contracts::nsfw::FILTER_COMPONENT {
+                    let st = self.agent.status();
+                    crate::views::engine_choice::nsfw_loaded_line(
+                        st.nsfw_engine.as_ref().and_then(|e| e.precision.as_deref()),
+                    )
+                } else {
+                    None
+                };
                 let ocr_error = if c.id == "ocr" { self.ocr_error.clone() } else { None };
                 let cid = c.id.clone();
                 let ctitle = c.title.clone();
@@ -1377,7 +1368,15 @@ impl Render for ModelsView {
                                     .flex_1()
                                     .min_w_0()
                                     .gap(px(2.0))
-                                    .child(body_strong(c.title.clone()).text_color(t.text_primary))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .child(body_strong(c.title.clone()).text_color(t.text_primary))
+                                            .when_some(note, |row, n| {
+                                                row.child(caption(n).text_color(t.text_secondary))
+                                            }),
+                                    )
                                     .child(
                                         caption(c.description.clone())
                                             .text_color(t.text_secondary),
@@ -1386,7 +1385,10 @@ impl Render for ModelsView {
                                         caption(meta)
                                             .text_color(t.text_secondary)
                                             .mt(px(4.0)),
-                                    ),
+                                    )
+                                    .when_some(loaded, |d, line| {
+                                        d.child(caption(line).text_color(t.text_secondary))
+                                    }),
                             )
                             .when(show_dl, |d| {
                                 d.child(
@@ -1413,6 +1415,15 @@ impl Render for ModelsView {
                     )
                     .when_some(ocr_error, |d, e| {
                         d.child(caption(e).text_color(t.system_critical).mt(px(6.0)))
+                    })
+                    .when_some(chosen, |d, ((key, text), open)| {
+                        d.child(
+                            div().mt(px(4.0)).child(
+                                FluentHyperlinkButton::new(("models-chosen-in", i), tr(text))
+                                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                    .on_click(move |_, window, cx| open(key, window, cx)),
+                            ),
+                        )
                     })
                     .when_some(choices, |d, el| d.child(el))
                     .into_any_element()
@@ -1513,15 +1524,8 @@ impl Render for ModelsView {
                         page_column()
                             .gap(px(12.0))
                             .child(
-                                title(tr("Models"))
-                                    .text_color(t.text_primary)
-                                    .min_h(px(38.0))
-                                    .mb(px(12.0)),
-                            )
-                            .child(
                                 body(tr("Models run on this PC. Downloads come from Hugging Face."))
-                                    .text_color(t.text_secondary)
-                                    .mt(px(-8.0)),
+                                    .text_color(t.text_secondary),
                             )
                             .when_some(
                                 self.list.needed_text().filter(|_| !self.downloading),
@@ -1556,8 +1560,6 @@ impl Render for ModelsView {
                                         })),
                                 )
                             })
-                            // 0.4.5-beta.part3.hf1: the download buttons sit right under the
-                            // banners, before the edition and model choices.
                             .child(actions_card)
                             .child(edition_card)
                             .child(v_flex().w_full().gap(px(8.0)).children(component_cards))
@@ -1570,7 +1572,6 @@ impl Render for ModelsView {
 }
 
 impl ModelsView {
-    /// WinUI `OpenFolder_Click`: create the folder, then shell-open it.
     fn open_models_folder(&mut self, cx: &mut Context<Self>) {
         let path = self.list.models_dir.trim().to_string();
         if path.is_empty() {
@@ -1589,7 +1590,6 @@ impl ModelsView {
         }
     }
 
-    /// Streams `models download` on its own connection with progress and Cancel (WinUI `ModelsDownloadService`).
     fn start_live_download(&mut self, target: String, cx: &mut Context<Self>) {
         if self.downloading {
             return;
@@ -1659,7 +1659,6 @@ impl ModelsView {
         .detach();
     }
 
-    /// Progress line under the bar: "x of y GB, z MB/s" (`ModelsFormat.FormatProgress`), or None while checking.
     fn progress_text(&self) -> Option<(f32, String)> {
         let p = self.progress.as_ref()?;
         if p.phase == "checking" || p.total_bytes == 0 {
@@ -1676,9 +1675,6 @@ impl ModelsView {
     }
 }
 
-/// 0.4.4: the label of a set's Download button. A set with nothing left to download on this PC
-/// (every file it keeps is installed; per-PC selection leaves the rest out) reads "<Set> installed"
-/// instead of "Download <Set> (0.0 MB)". Before the list loads there is no size to show. Pure.
 pub fn set_button_label(set: &str, bytes: i64, list_loaded: bool) -> String {
     let set = tr(set);
     if !list_loaded {
@@ -1690,6 +1686,21 @@ pub fn set_button_label(set: &str, bytes: i64, list_loaded: bool) -> String {
     }
 }
 
+pub fn update_note(update_pending: bool) -> Option<&'static str> {
+    update_pending.then(|| tr("Update not finished"))
+}
+
+#[cfg(test)]
+mod update_note_tests {
+    use super::update_note;
+
+    #[test]
+    fn update_not_finished_shown_only_when_pending() {
+        assert_eq!(Some("Update not finished"), update_note(true));
+        assert_eq!(None, update_note(false));
+    }
+}
+
 #[cfg(test)]
 mod set_button_tests {
     use super::set_button_label;
@@ -1698,7 +1709,6 @@ mod set_button_tests {
     fn set_buttons_never_offer_a_zero_size_download() {
         assert_eq!(set_button_label("Full", 0, true), "Full installed");
         assert_eq!(set_button_label("Minimal", 0, false), "Download Minimal");
-        // Sweep 13 tester: a Full component with every file but its manifest.json.
         assert_eq!(set_button_label("Full", 2_048, true), "Download Full (3 KB)");
         let l = set_button_label("Full", 1_500_000_000, true);
         assert!(
@@ -1726,7 +1736,7 @@ mod edition_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{OcrPickQueue, ocr_model_choice, ocr_precision_choice, ocr_precision_enabled};
+    use super::{OcrPickQueue, ocr_model_choice, ocr_precision_choice};
     use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS};
 
     #[test]
@@ -1765,33 +1775,16 @@ mod tests {
     }
 
     #[test]
-    fn quantization_disabled_only_for_original_model() {
-        assert!(!ocr_precision_enabled("original"));
-        for v in OCR_MODELS {
-            if v != "original" {
-                assert!(
-                    ocr_precision_enabled(v),
-                    "precision should be enabled for model {v}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn ocr_pick_queue_serializes_concurrent_picks_before_download() {
         let mut q = OcrPickQueue::default();
         assert!(!q.is_saving());
         assert_eq!(q.enqueue("ocr.model", "v5"), Some(("ocr.model", "v5")));
         assert!(q.is_saving());
-        // A second pick while saving is queued, not started concurrently.
         assert_eq!(q.enqueue("ocr.precision", "int8"), None);
         assert!(q.is_saving());
-        // A third pick replaces the pending one.
         assert_eq!(q.enqueue("ocr.precision", "fp16"), None);
-        // First save finishes -> runs queued pick instead of downloading yet.
         assert_eq!(q.finish_one(true), Some(("ocr.precision", "fp16")));
         assert!(q.is_saving());
-        // Second save finishes -> queue drained, ready to download.
         assert_eq!(q.finish_one(true), None);
         assert!(!q.is_saving());
     }

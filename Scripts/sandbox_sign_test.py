@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 r"""Offline Windows Sandbox test for Authenticode-signed BetterRecall installers.
 
 Runs INSIDE Windows Sandbox (networking disabled) with an unsigned installer and the

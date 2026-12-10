@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.4 item 6: filters on the Timeline page (type, app, website, text), applied to the loaded
 //! day before the hour filter, so the histogram, the count line and the grid all follow them.
@@ -9,7 +9,6 @@ use crate::mock::CaptureKind;
 
 use crate::mock::CaptureItem;
 
-/// Type filter of the Timeline (the search window's kinds plus replays).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TypeFilter {
     #[default]
@@ -45,7 +44,6 @@ impl TypeFilter {
     }
 }
 
-/// The Timeline's filters. Empty `app`, `site` and `text` mean "any".
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TimelineFilter {
     pub kind: TypeFilter,
@@ -62,8 +60,6 @@ impl TimelineFilter {
             || !self.text.trim().is_empty()
     }
 
-    /// Whether `item` passes every filter. The text is matched, case-insensitively, against
-    /// the title, app, website and text snippet; each word must appear. Pure.
     pub fn matches(&self, item: &CaptureItem) -> bool {
         if !self.kind.matches(item.kind) {
             return false;
@@ -96,9 +92,6 @@ impl TimelineFilter {
     }
 }
 
-/// ComboBox choices for a field: "All ..." first, then the values of `items` with their
-/// counts, most frequent first; the current value stays offered even when the day lacks it.
-/// Returns (label, value). Pure.
 pub fn facet_options(
     items: &[CaptureItem],
     field: impl Fn(&CaptureItem) -> &str,
@@ -132,7 +125,6 @@ pub fn facet_options(
     out
 }
 
-/// "84 of 727 captures match the filters". Pure.
 pub fn filtered_count_text(shown: usize, total: usize) -> String {
     let n = |v: usize| crate::mock::format_int_commas(v as i64);
     trf("{0} of {1} captures match the filters", &[&n(shown), &n(total)])
@@ -199,7 +191,6 @@ mod tests {
         assert_eq!(1, audio.apply(&day()).len());
         let replay = TimelineFilter { kind: TypeFilter::Replay, ..Default::default() };
         assert_eq!(1, replay.apply(&day()).len());
-        // Text also matches the app name.
         let code = TimelineFilter { text: "code".into(), ..Default::default() };
         assert_eq!(1, code.apply(&day()).len());
     }

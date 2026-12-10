@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! BetterRecall offline per-user installer library (`br-installer`, stages I1-I2).
 
@@ -35,7 +35,7 @@ pub use extract::{
 };
 pub use install::{
     InstallOpts, ModelMode, ModelsResult, ModifyOpts, Outcome, SETUP_EXE, SETUP_LOCK, SETUP_MUTEX,
-    TestHookEvent, TestHookGuard, UninstallOpts, compare_versions, detect_existing_model_mode,
+    TestHookEvent, TestHookGuard, UninstallOpts, compare_versions, detect_existing_model_mode, preselected_model_mode,
     effective_model_mode, full_only_to_remove_on_modify, image_tokens_from_settings, install,
     install_with_progress, install_with_space,
     installed_full_only_components, modify_with_progress, present_full_only_components,

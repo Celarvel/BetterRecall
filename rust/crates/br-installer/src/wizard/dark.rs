@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Dark Setup (plan 0.4.4 item 5): when Windows apps use dark mode (Settings > Personalization >
-//! Colors), the wizard is dark too. It follows the system when Setup starts; there is no switch.
-//! High contrast keeps the system colours.
-//!
-//! Pages answer `WM_CTLCOLOR*` with the dark brush, push buttons and scroll bars take the
-//! system's `DarkMode_Explorer` theme, and check boxes and radio buttons are drawn here (their
-//! themed text stays black otherwise). The Aero Wizard frame paints its header and button bar
-//! itself; [`frame_proc`] darkens what it painted.
+//! Colors), the wizard is dark too.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -44,28 +38,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCSTR, PCWSTR, w};
 
-/// Window background (WinUI dark `SolidBackgroundFillColorBase`).
 pub const BG: COLORREF = rgb(0x20, 0x20, 0x20);
-/// Main text.
 pub const TEXT: COLORREF = rgb(0xff, 0xff, 0xff);
-/// Disabled text.
 pub const TEXT_DISABLED: COLORREF = rgb(0x78, 0x78, 0x78);
-/// Progress bar fill.
 const ACCENT: COLORREF = rgb(0x4c, 0xc2, 0xff);
-/// Progress bar track (sweep 13 Part C: the bar had no visible track on [`BG`]).
 const TRACK: COLORREF = rgb(0x45, 0x45, 0x45);
-/// Frame push button face, its pressed/hot face and border (WinUI dark `ControlFillColorDefault`
-/// over the button bar, roughly).
 const BUTTON: COLORREF = rgb(0x37, 0x37, 0x37);
 const BUTTON_HOT: COLORREF = rgb(0x4a, 0x4a, 0x4a);
 const BUTTON_BORDER: COLORREF = rgb(0x55, 0x55, 0x55);
 
-/// `BM_GETSTATE` bits.
 const BST_PUSHED: u32 = 0x4;
 const BST_FOCUS: u32 = 0x8;
 const BST_HOT: u32 = 0x200;
 
-/// First Windows build with the dark app mode this module relies on (1903).
 const MIN_BUILD: u32 = 18362;
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -75,36 +60,31 @@ const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 static DARK: OnceLock<bool> = OnceLock::new();
 static BRUSH: OnceLock<isize> = OnceLock::new();
 static SHEET_DONE: AtomicBool = AtomicBool::new(false);
-/// Rows at the top of the frame that are DWM glass (the header band with the caption and back
-/// arrow); -1 until a paint from the top has measured them.
 static GLASS_ROWS: AtomicI32 = AtomicI32::new(-1);
-/// First row of the header row (icon, caption, back arrow) inside the glass band; measured with
-/// [`GLASS_ROWS`].
 static HEADER_TOP: AtomicI32 = AtomicI32::new(-1);
 
-/// Whether Setup is dark. Decided once, by [`init`].
 pub fn is_dark() -> bool {
     DARK.get().copied().unwrap_or(false)
 }
 
-/// Pure choice: dark when apps use dark mode, high contrast is off and Windows is new enough.
 pub fn wants_dark(apps_use_light: Option<u32>, high_contrast: bool, build: u32) -> bool {
     apps_use_light == Some(0) && !high_contrast && build >= MIN_BUILD
 }
 
-/// Reads the system setting and, when dark, asks Windows for dark common controls. Call before
-/// the wizard is created.
 pub fn init(build: u32) {
     let dark = wants_dark(apps_use_light_theme(), high_contrast_on(), build);
     let _ = DARK.set(dark);
     if dark {
-        // uxtheme ordinal 135 `SetPreferredAppMode(AllowDark)`, then 136 `FlushMenuThemes`.
         if let Some(f) = uxtheme_ordinal(135) {
+            // SAFETY: uxtheme ordinal 135 (SetPreferredAppMode) on build >= 18362 has signature fn(i32) -> i32.
             let set: unsafe extern "system" fn(i32) -> i32 = unsafe { std::mem::transmute(f) };
+            // SAFETY: set is the resolved SetPreferredAppMode entry point and 1 selects AllowDark.
             unsafe { set(1) };
         }
         if let Some(f) = uxtheme_ordinal(136) {
+            // SAFETY: uxtheme ordinal 136 (FlushMenuThemes) on build >= 18362 has signature fn().
             let flush: unsafe extern "system" fn() = unsafe { std::mem::transmute(f) };
+            // SAFETY: flush is the resolved FlushMenuThemes entry point and takes no arguments.
             unsafe { flush() };
         }
     }
@@ -113,6 +93,7 @@ pub fn init(build: u32) {
 fn apps_use_light_theme() -> Option<u32> {
     let mut v = 0u32;
     let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: subkey and value are static NUL-terminated UTF-16 literals and v holds size writable bytes for a DWORD.
     let r = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -132,6 +113,7 @@ fn high_contrast_on() -> bool {
         cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()
     };
+    // SAFETY: hc.cbSize matches sizeof(HIGHCONTRASTW) and hc is a valid stack out-pointer.
     let ok = unsafe {
         SystemParametersInfoW(
             SPI_GETHIGHCONTRAST,
@@ -144,39 +126,42 @@ fn high_contrast_on() -> bool {
 }
 
 fn uxtheme_ordinal(n: u16) -> Option<unsafe extern "system" fn() -> isize> {
+    // SAFETY: static NUL-terminated system DLL name loaded exclusively from System32.
     let module = unsafe { LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()?;
+    // SAFETY: module is a loaded uxtheme.dll HMODULE and n is passed as a Win32 ordinal via MAKEINTRESOURCE.
     unsafe { GetProcAddress(module, PCSTR(n as usize as *const u8)) }
 }
 
 fn allow_dark_for(hwnd: HWND) {
-    // uxtheme ordinal 133 `AllowDarkModeForWindow`.
     if let Some(f) = uxtheme_ordinal(133) {
+        // SAFETY: uxtheme ordinal 133 (AllowDarkModeForWindow) on build >= 18362 has signature fn(HWND, BOOL) -> BOOL.
         let allow: unsafe extern "system" fn(HWND, BOOL) -> BOOL = unsafe { std::mem::transmute(f) };
+        // SAFETY: allow is the resolved AllowDarkModeForWindow entry point and hwnd is a live dialog/control window.
         let _ = unsafe { allow(hwnd, BOOL(1)) };
     }
 }
 
-/// The page and picture background brush (the dark one when dark).
 pub fn background_brush() -> Option<HBRUSH> {
     if !is_dark() {
         return None;
     }
+    // SAFETY: CreateSolidBrush takes a plain COLORREF and returns a process-lifetime GDI brush cached in OnceLock.
     let h = *BRUSH.get_or_init(|| unsafe { CreateSolidBrush(BG) }.0 as isize);
     Some(HBRUSH(h as *mut c_void))
 }
 
 fn class_name(hwnd: HWND) -> String {
     let mut buf = [0u16; 64];
+    // SAFETY: hwnd is a valid window handle and buf is a writable UTF-16 slice.
     let n = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
     String::from_utf16_lossy(&buf[..n])
 }
 
 fn button_kind(hwnd: HWND) -> u32 {
+    // SAFETY: hwnd is a valid window handle and GWL_STYLE reads its style flags.
     (unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32) & 0x0F
 }
 
-/// Check box or radio button styles (BS_CHECKBOX, AUTOCHECKBOX, RADIOBUTTON, 3STATE,
-/// AUTO3STATE, AUTORADIOBUTTON).
 fn is_check_or_radio(kind: u32) -> bool {
     matches!(kind, 2 | 3 | 4 | 5 | 6 | 9)
 }
@@ -188,14 +173,13 @@ fn is_radio(kind: u32) -> bool {
 unsafe extern "system" fn theme_child(child: HWND, _: LPARAM) -> BOOL {
     let class = class_name(child);
     allow_dark_for(child);
+    // SAFETY: child is a live child HWND enumerated on the UI thread, and theme strings are static NUL-terminated literals.
     unsafe {
         if class.eq_ignore_ascii_case("Button") && is_back_button(child) {
-            // Re-subclassing with the same proc and id only updates its data: safe per page.
             let _ = SetWindowSubclass(child, Some(back_proc), 3, 0);
         } else if class.eq_ignore_ascii_case("Button") || class.eq_ignore_ascii_case("Edit") {
             let _ = SetWindowTheme(child, w!("DarkMode_Explorer"), PCWSTR::null());
         } else if class.eq_ignore_ascii_case("msctls_progress32") {
-            // The themed bar has no dark look: a flat bar in the accent colour.
             let _ = SetWindowTheme(child, w!(""), w!(""));
             SendMessageW(child, PBM_SETBKCOLOR, None, Some(LPARAM(TRACK.0 as isize)));
             SendMessageW(child, PBM_SETBARCOLOR, None, Some(LPARAM(ACCENT.0 as isize)));
@@ -204,7 +188,6 @@ unsafe extern "system" fn theme_child(child: HWND, _: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-/// Shared handling for every page's dialog procedure; `Some` is the procedure's return value.
 pub fn page_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
     if !is_dark() {
         return None;
@@ -215,6 +198,7 @@ pub fn page_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Opt
         }
         WM_NOTIFY => {
             let r = custom_draw(lparam)?;
+            // SAFETY: hwnd is the live dialog page handling WM_NOTIFY on the UI thread and DWLP_MSGRESULT stores the return code.
             unsafe { SetWindowLongPtrW(hwnd, WINDOW_LONG_PTR_INDEX(DWLP_MSGRESULT as i32), r) };
             Some(1)
         }
@@ -222,26 +206,21 @@ pub fn page_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Opt
     }
 }
 
-/// Call from each page's `WM_INITDIALOG`: themes its controls and, once, the wizard frame.
-///
-/// With `PSH_AEROWIZARD` a page's parent is only a `CtrlNotifySink` host. The frame is the root
-/// window (`NativeHWNDHost`): it gets the dark title bar, and its `DirectUIHWND` child, which
-/// draws the header, the margins and the button bar, is darkened after each paint
-/// ([`frame_proc`]). Next/Back/Cancel sit in their own `CtrlNotifySink` hosts under it, so the
-/// whole tree is themed (sweep 13 GIF run: only the page rectangle was dark).
 pub fn page_init(page: HWND) {
     if !is_dark() {
         return;
     }
     allow_dark_for(page);
+    // SAFETY: page is a live dialog HWND on the UI thread and theme_child has the WNDENUMPROC signature.
     unsafe {
         let _ = EnumChildWindows(Some(page), Some(theme_child), LPARAM(0));
     }
+    // SAFETY: page is a live dialog HWND on the UI thread.
     let root = unsafe { GetAncestor(page, GA_ROOT) };
     if root.is_invalid() || root == page {
         return;
     }
-    // The buttons may be created after the first page, so the frame tree is themed every time.
+    // SAFETY: root is a live ancestor HWND verified non-invalid above.
     unsafe {
         let _ = EnumChildWindows(Some(root), Some(theme_child), LPARAM(0));
     }
@@ -250,6 +229,7 @@ pub fn page_init(page: HWND) {
     }
     allow_dark_for(root);
     let on = BOOL(1);
+    // SAFETY: root is the live property-sheet HWND on the UI thread, on has size sizeof(BOOL), and found stays alive across the synchronous EnumChildWindows call.
     unsafe {
         let _ = DwmSetWindowAttribute(
             root,
@@ -264,15 +244,30 @@ pub fn page_init(page: HWND) {
             LPARAM(std::ptr::from_mut(&mut found) as isize),
         );
         if found == 0 {
-            // Not an Aero wizard tree: the root paints the frame itself.
             let _ = SetWindowSubclass(root, Some(frame_proc), 1, 0);
         }
         let _ = RedrawWindow(Some(root), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
     }
 }
 
+pub fn repaint_frame(any_child: HWND) {
+    if !is_dark() {
+        return;
+    }
+    // SAFETY: any_child is a live wizard dialog HWND on the UI thread.
+    let root = unsafe { GetAncestor(any_child, GA_ROOT) };
+    if root.0.is_null() {
+        return;
+    }
+    // SAFETY: root is a non-null live window handle returned by GetAncestor.
+    unsafe {
+        let _ = RedrawWindow(Some(root), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+    }
+}
+
 unsafe extern "system" fn subclass_frame_child(child: HWND, lparam: LPARAM) -> BOOL {
     let class = class_name(child);
+    // SAFETY: child is a live child HWND on the UI thread and lparam points to the live stack counter in page_init.
     unsafe {
         if class == "DirectUIHWND" {
             let _ = SetWindowSubclass(child, Some(frame_proc), 1, 0);
@@ -284,7 +279,6 @@ unsafe extern "system" fn subclass_frame_child(child: HWND, lparam: LPARAM) -> B
     BOOL(1)
 }
 
-/// The `CtrlNotifySink` hosts of the frame's buttons: dark brush for what the buttons leave.
 unsafe extern "system" fn host_proc(
     hwnd: HWND,
     msg: u32,
@@ -298,11 +292,13 @@ unsafe extern "system" fn host_proc(
             return LRESULT(color_dc(HDC(wparam.0 as *mut c_void)));
         }
         WM_NOTIFY => {
+            // SAFETY: Win32 passes a valid pointer to NMHDR in lparam for WM_NOTIFY.
             let hdr = unsafe { &*(lparam.0 as *const NMHDR) };
             if hdr.code == NM_CUSTOMDRAW
                 && class_name(hdr.hwndFrom).eq_ignore_ascii_case("Button")
                 && matches!(button_kind(hdr.hwndFrom), 0 | 1)
             {
+                // SAFETY: for NM_CUSTOMDRAW from a Button control, lparam points to a valid NMCUSTOMDRAW whose first field is NMHDR.
                 let cd = unsafe { &*(lparam.0 as *const NMCUSTOMDRAW) };
                 if cd.dwDrawStage == CDDS_PREPAINT {
                     draw_push_button(hdr.hwndFrom, cd);
@@ -312,6 +308,7 @@ unsafe extern "system" fn host_proc(
             }
         }
         WM_DRAWITEM => {
+            // SAFETY: Win32 passes a valid pointer to DRAWITEMSTRUCT in lparam for WM_DRAWITEM.
             let dis = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
             if is_back_button(dis.hwndItem) {
                 paint_back(dis.hwndItem, dis.hDC, dis.rcItem);
@@ -331,44 +328,42 @@ unsafe extern "system" fn host_proc(
                 return LRESULT(1);
             }
         }
+        // SAFETY: hwnd is being destroyed and removes the subclass installed under ID 2.
         WM_NCDESTROY => unsafe {
             let _ = RemoveWindowSubclass(hwnd, Some(host_proc), 2);
         },
         _ => {}
     }
+    // SAFETY: forwards unhandled subclass messages on the UI thread with the original Win32 arguments.
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
-/// The Aero wizard's Back control id (`IDC_BACK`).
 const ID_BACK: i32 = 0x3023;
-/// Back button pressed face.
 const BACK_PRESSED: COLORREF = rgb(0x3a, 0x3a, 0x3a);
 
-/// The header's Back arrow: a frame `Button` (not on a page) with the Back id, or, failing that,
-/// one about as tall as wide (Next and Cancel are wide). It is its own child window, so the
-/// frame darkening (children clipped) never reached it and it kept the light theme: a dark arrow
-/// on the dark header and a light hover square (sweep 13 Parts E and F).
 fn is_back_button(hwnd: HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetDlgCtrlID, GetParent};
     if !class_name(hwnd).eq_ignore_ascii_case("Button") {
         return false;
     }
+    // SAFETY: hwnd is a valid button HWND on the UI thread.
     let Ok(parent) = (unsafe { GetParent(hwnd) }) else {
         return false;
     };
     if class_name(parent) == "#32770" {
         return false;
     }
+    // SAFETY: hwnd is a valid child control HWND on the UI thread.
     if unsafe { GetDlgCtrlID(hwnd) } == ID_BACK {
         return true;
     }
     let mut rc = RECT::default();
+    // SAFETY: hwnd is a valid window handle and rc is a valid stack out-pointer.
     let _ = unsafe { GetClientRect(hwnd, &mut rc) };
     let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
     w > 0 && h > 0 && w * 2 <= h * 3
 }
 
-/// Face behind the Back arrow: none at rest, lighter on hover, darker pressed. Pure.
 pub fn back_face(enabled: bool, hot: bool, pressed: bool) -> Option<COLORREF> {
     if !enabled {
         None
@@ -381,7 +376,6 @@ pub fn back_face(enabled: bool, hot: bool, pressed: bool) -> Option<COLORREF> {
     }
 }
 
-/// Back button hovered by the mouse (one Back button per wizard).
 static BACK_HOT: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn back_proc(
@@ -402,6 +396,7 @@ unsafe extern "system" fn back_proc(
     const WM_MOUSELEAVE: u32 = 0x02A3;
     match msg {
         WM_ERASEBKGND => return LRESULT(1),
+        // SAFETY: hwnd is a live subclassed back-button HWND during WM_PAINT; BeginPaint and EndPaint are paired.
         WM_PAINT => unsafe {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -411,12 +406,14 @@ unsafe extern "system" fn back_proc(
             let _ = EndPaint(hwnd, &ps);
             return LRESULT(0);
         },
+        // SAFETY: hwnd is live and Win32 passes a valid target HDC in wparam for WM_PRINTCLIENT.
         WM_PRINTCLIENT => unsafe {
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             paint_back(hwnd, HDC(wparam.0 as *mut c_void), rc);
             return LRESULT(0);
         },
+        // SAFETY: hwnd is live and TRACKMOUSEEVENT has cbSize set to sizeof(TRACKMOUSEEVENT).
         WM_MOUSEMOVE => unsafe {
             if !BACK_HOT.swap(true, Ordering::AcqRel) {
                 let mut t = TRACKMOUSEEVENT {
@@ -429,22 +426,25 @@ unsafe extern "system" fn back_proc(
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
         },
+        // SAFETY: hwnd is a live subclassed button HWND on the UI thread.
         WM_MOUSELEAVE => unsafe {
             BACK_HOT.store(false, Ordering::Release);
             let _ = InvalidateRect(Some(hwnd), None, false);
         },
+        // SAFETY: hwnd is being destroyed and removes the subclass installed under ID 3.
         WM_NCDESTROY => unsafe {
             BACK_HOT.store(false, Ordering::Release);
             let _ = RemoveWindowSubclass(hwnd, Some(back_proc), 3);
         },
         _ => {}
     }
+    // SAFETY: forwards unhandled subclass messages on the UI thread with the original Win32 arguments.
     let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
-    // The button repaints itself on these without going through WM_PAINT reliably.
     if matches!(
         msg,
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE | BM_SETSTATE
     ) {
+        // SAFETY: hwnd is a live button HWND on the UI thread.
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
@@ -452,18 +452,20 @@ unsafe extern "system" fn back_proc(
     r
 }
 
-/// The Back button in the dark look: header background, a rounded face on hover or press, and a
-/// light left arrow (Segoe MDL2 Assets `E72B`, present on Windows 10 and 11).
 fn paint_back(hwnd: HWND, hdc: HDC, rc: RECT) {
     use windows::Win32::Graphics::Gdi::{
         CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, FW_NORMAL,
         OUT_DEFAULT_PRECIS,
     };
+    // SAFETY: hwnd is a valid live button HWND on the UI thread.
     let enabled = unsafe { IsWindowEnabled(hwnd) }.as_bool();
+    // SAFETY: hwnd is a valid Button control HWND responding to BM_GETSTATE.
     let state = unsafe { SendMessageW(hwnd, BM_GETSTATE, None, None) }.0 as u32;
     let hot = BACK_HOT.load(Ordering::Acquire) || state & BST_HOT != 0;
     let pressed = state & BST_PUSHED != 0;
+    // SAFETY: GetFocus takes no arguments and returns the focused HWND on this UI thread.
     let focused = unsafe { GetFocus() } == hwnd;
+    // SAFETY: hdc and hwnd are valid during painting; every created GDI brush, pen, and font is deselected and deleted before returning.
     unsafe {
         if let Some(b) = background_brush() {
             FillRect(hdc, &rc, b);
@@ -523,21 +525,21 @@ fn paint_back(hwnd: HWND, hdc: HDC, rc: RECT) {
     }
 }
 
-/// A frame push button (Next, Back, Install, Cancel, ...) in the dark look: a filled rounded
-/// rectangle with a border and centred text (sweep 13 Part C: the frame drew them light).
 fn draw_push_button(hwnd: HWND, cd: &NMCUSTOMDRAW) {
     let hdc = cd.hdc;
     let rc = cd.rc;
+    // SAFETY: hwnd is a valid Button HWND passed by Win32 custom/owner draw.
     let enabled = unsafe { IsWindowEnabled(hwnd) }.as_bool();
-    // Part D: the hot and focus flags of the custom-draw notification stayed clear for these
-    // buttons, so hover and Tab focus showed nothing; the button's own state has them.
+    // SAFETY: hwnd is a valid Button HWND responding to BM_GETSTATE.
     let state = unsafe { SendMessageW(hwnd, BM_GETSTATE, None, None) }.0 as u32;
     let hot = cd.uItemState.contains(CDIS_HOT)
         || cd.uItemState.contains(CDIS_SELECTED)
         || state & (BST_HOT | BST_PUSHED) != 0;
+    // SAFETY: GetFocus takes no arguments and returns the focused HWND on this UI thread.
     let focused = cd.uItemState.contains(CDIS_FOCUS)
         || state & BST_FOCUS != 0
         || unsafe { GetFocus() } == hwnd;
+    // SAFETY: hdc and hwnd are valid during drawing; created GDI brush and pen are deselected and deleted and the original font is restored.
     unsafe {
         if let Some(b) = background_brush() {
             FillRect(hdc, &rc, b);
@@ -587,6 +589,7 @@ fn draw_push_button(hwnd: HWND, cd: &NMCUSTOMDRAW) {
 }
 
 fn color_dc(hdc: HDC) -> isize {
+    // SAFETY: hdc is the valid control DC passed in wparam of WM_CTLCOLOR* on the UI thread.
     unsafe {
         SetTextColor(hdc, TEXT);
         SetBkColor(hdc, BG);
@@ -594,8 +597,8 @@ fn color_dc(hdc: HDC) -> isize {
     background_brush().map(|b| b.0 as isize).unwrap_or(0)
 }
 
-/// `NM_CUSTOMDRAW` from a check box or radio button: glyph from the theme, text in [`TEXT`].
 fn custom_draw(lparam: LPARAM) -> Option<isize> {
+    // SAFETY: Win32 passes a valid pointer to NMHDR in lparam for WM_NOTIFY.
     let hdr = unsafe { &*(lparam.0 as *const NMHDR) };
     if hdr.code != NM_CUSTOMDRAW || class_name(hdr.hwndFrom) != "Button" {
         return None;
@@ -604,6 +607,7 @@ fn custom_draw(lparam: LPARAM) -> Option<isize> {
     if !is_check_or_radio(kind) {
         return None;
     }
+    // SAFETY: for NM_CUSTOMDRAW from a Button control, lparam points to a valid NMCUSTOMDRAW.
     let cd = unsafe { &*(lparam.0 as *const NMCUSTOMDRAW) };
     if cd.dwDrawStage != CDDS_PREPAINT {
         return Some(CDRF_DODEFAULT as isize);
@@ -612,8 +616,6 @@ fn custom_draw(lparam: LPARAM) -> Option<isize> {
     Some(CDRF_SKIPDEFAULT as isize)
 }
 
-/// Theme state of a check box or radio glyph (`CBS_*`/`RBS_*` share the numbering;
-/// mixed check boxes add 9..12).
 pub fn glyph_state(check: usize, enabled: bool, pressed: bool, hot: bool) -> i32 {
     let base = match check {
         1 => 5,
@@ -635,7 +637,9 @@ pub fn glyph_state(check: usize, enabled: bool, pressed: bool, hot: bool) -> i32
 fn draw_check(hwnd: HWND, cd: &NMCUSTOMDRAW, kind: u32) {
     let hdc = cd.hdc;
     let rc = cd.rc;
+    // SAFETY: hwnd is a valid check/radio Button HWND during custom draw.
     let enabled = unsafe { IsWindowEnabled(hwnd) }.as_bool();
+    // SAFETY: hwnd is a valid Button HWND responding to BM_GETCHECK.
     let check = unsafe { SendMessageW(hwnd, BM_GETCHECK, None, None) }.0 as usize;
     let state = glyph_state(
         check,
@@ -644,6 +648,7 @@ fn draw_check(hwnd: HWND, cd: &NMCUSTOMDRAW, kind: u32) {
         cd.uItemState.contains(CDIS_HOT),
     );
     let part = if is_radio(kind) { 2 } else { 3 };
+    // SAFETY: hdc and hwnd are valid during custom draw; any opened HTHEME is closed and any selected font is restored before returning.
     unsafe {
         if let Some(b) = background_brush() {
             FillRect(hdc, &rc, b);
@@ -679,7 +684,6 @@ fn draw_check(hwnd: HWND, cd: &NMCUSTOMDRAW, kind: u32) {
         if hide_accel {
             flags |= DT_HIDEPREFIX;
         }
-        // Multi-line labels wrap and are centred as a block, like the default drawing.
         let mut measure = text_rc;
         let text_h = if multiline {
             DrawTextW(hdc, &mut text[..n], &mut measure, flags | DT_WORDBREAK | DT_CALCRECT)
@@ -719,9 +723,6 @@ fn draw_check(hwnd: HWND, cd: &NMCUSTOMDRAW, kind: u32) {
     }
 }
 
-/// Inverts a pixel's lightness and keeps its hue and saturation: white becomes [`BG`], black
-/// becomes white, the wizard's dark blue title turns light blue, and anti-aliased edges between
-/// them stay smooth. Pure.
 pub fn darken_pixel(b: u8, g: u8, r: u8) -> (u8, u8, u8) {
     let (bf, gf, rf) = (f32::from(b), f32::from(g), f32::from(r));
     let max = bf.max(gf).max(rf);
@@ -730,15 +731,11 @@ pub fn darken_pixel(b: u8, g: u8, r: u8) -> (u8, u8, u8) {
     let lo = f32::from(0x20u8);
     let l2 = lo + (255.0 - l) * (255.0 - lo) / 255.0;
     let c = max - min;
-    // Low-chroma pixels are greys; ClearType fringes of the blue title are red, teal or green.
-    // Only blue-dominant pixels (the title and its anti-aliasing) keep their hue; everything
-    // else turns grey, so the inverted text has no coloured edges (sweep 13 Parts C and D).
     let blue = bf > rf + 30.0 && bf > gf + 12.0;
     if c < 48.0 || !blue {
         let v = l2.round() as u8;
         return (v, v, v);
     }
-    // HSL: chroma = S * (255 - |2L - 255|); the hue fixes each channel's share of the chroma.
     let span = 255.0 - (2.0 * l - 255.0).abs();
     let sat = if span > 0.0 { (c / span).min(1.0) } else { 0.0 };
     let c2 = sat * (255.0 - (2.0 * l2 - 255.0).abs());
@@ -747,25 +744,12 @@ pub fn darken_pixel(b: u8, g: u8, r: u8) -> (u8, u8, u8) {
     (ch(bf), ch(gf), ch(rf))
 }
 
-/// Darkens a top-down BGRA bitmap of `w` pixels per row whose first `glass` rows are DWM glass.
-///
-/// - Rows above `header_top` (the title-bar strip with the caption buttons): blank glass
-///   (black, alpha 0) stays, so the dark frame shows; drawn pixels flip, premultiplied.
-/// - Rows from `header_top` to `glass` (the header row with icon, caption and back arrow) become
-///   opaque [`BG`] with the drawn pixels flipped and blended over it. The caption then sits
-///   centred in its own row under a black title strip instead of low in one tall black band, and
-///   its edges blend smoothly (user, sweep 13 Part D).
-/// - Rows below `glass`: every pixel flips. Pure.
 pub fn darken_bitmap(px: &mut [u8], w: usize, glass: usize, header_top: usize) {
     for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let y = i / w.max(1);
         if y < glass {
-            // Glass pixels are premultiplied: un-premultiply, flip, then premultiply again or
-            // blend over the header colour.
             let a = u32::from(p[3]);
             let header = y >= header_top;
-            // GDI draws with alpha 0: the back arrow and its hover square have colour but no
-            // alpha. Only black with alpha 0 is blank glass (sweep 13 Part E: the arrow vanished).
             if a == 0 && (p[0] != 0 || p[1] != 0 || p[2] != 0) {
                 let (b, g, r) = darken_pixel(p[0], p[1], p[2]);
                 *p = [b, g, r, if header { 0xff } else { 0 }];
@@ -812,21 +796,15 @@ const fn rgb_b(c: COLORREF) -> u8 {
     ((c.0 >> 16) & 0xff) as u8
 }
 
-/// First row of the header row inside the `glass` band: the drawn content (alpha above 0 in the
-/// left three quarters, where the icon, caption and back arrow are) is centred in
-/// `top..glass`. `glass` when nothing is drawn. Pure.
 pub fn header_row_top(px: &[u8], w: usize, glass: usize) -> usize {
     let drawn = |y: usize| (0..w * 3 / 4).any(|x| px[(y * w + x) * 4 + 3] != 0);
     let rows: Vec<usize> = (0..glass).filter(|&y| drawn(y)).collect();
     let (Some(&first), Some(&last)) = (rows.first(), rows.last()) else {
         return glass;
     };
-    // centre = (first + last + 1) / 2, and the row is centre - (glass - centre) .. glass.
     (first + last + 1).saturating_sub(glass).min(first)
 }
 
-/// Number of glass rows at the top of a top-down BGRA bitmap: rows whose outermost pixels
-/// (2 px in from each side) are black with alpha 0. Pure.
 pub fn glass_rows(px: &[u8], w: usize, h: usize) -> usize {
     if w < 6 {
         return 0;
@@ -838,9 +816,6 @@ pub fn glass_rows(px: &[u8], w: usize, h: usize) -> usize {
     (0..h).take_while(|&y| blank(y, 2) && blank(y, w - 3)).count()
 }
 
-/// The frame window (`DirectUIHWND`): paints as usual, then the freshly painted region is read
-/// back, darkened and put back. Only the update region is touched, so nothing is darkened twice,
-/// and child windows (pages, buttons) are clipped out.
 unsafe extern "system" fn frame_proc(
     hwnd: HWND,
     msg: u32,
@@ -853,6 +828,7 @@ unsafe extern "system" fn frame_proc(
         WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             return LRESULT(color_dc(HDC(wparam.0 as *mut c_void)));
         }
+        // SAFETY: hwnd is a live subclassed frame HWND during WM_PAINT and rgn is created and deleted in this block.
         WM_PAINT => unsafe {
             let rgn = CreateRectRgn(0, 0, 0, 0);
             let kind = GetUpdateRgn(hwnd, rgn, false);
@@ -863,15 +839,18 @@ unsafe extern "system" fn frame_proc(
             let _ = DeleteObject(HGDIOBJ(rgn.0));
             return r;
         },
+        // SAFETY: hwnd is being destroyed and removes the subclass installed under ID 1.
         WM_NCDESTROY => unsafe {
             let _ = RemoveWindowSubclass(hwnd, Some(frame_proc), 1);
         },
         _ => {}
     }
+    // SAFETY: forwards unhandled subclass messages on the UI thread with the original Win32 arguments.
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
 fn darken_region(hwnd: HWND, rgn: HRGN) {
+    // SAFETY: hwnd and rgn are valid during WM_PAINT; CreateDIBSection allocates w*h*4 writable BGRA bytes at bits, and every GDI handle (DIB, mem DC, window DC) is released before returning.
     unsafe {
         let mut rc = RECT::default();
         if GetRgnBox(rgn, &mut rc) == RGN_ERROR {
@@ -946,7 +925,6 @@ mod tests {
         assert_eq!((0xff, 0xff, 0xff), darken_pixel(0, 0, 0));
         let (v, _, _) = darken_pixel(0xf0, 0xf0, 0xf0);
         assert!((0x2a..=0x30).contains(&v), "command bar grey {v:#x}");
-        // Dark blue title (BGR 0x99,0x33,0x00) turns a light blue: blue still the largest channel.
         let (b, g, r) = darken_pixel(0x99, 0x33, 0x00);
         assert!(b > g && g > r, "hue kept: {b:#x} {g:#x} {r:#x}");
         assert!(u32::from(b) + u32::from(g) + u32::from(r) > 3 * 0x90, "light enough: {b:#x} {g:#x} {r:#x}");
@@ -964,7 +942,6 @@ mod tests {
 
     #[test]
     fn glass_rows_keep_blank_pixels_and_flip_drawn_ones() {
-        // 8 x 3: rows 0-1 glass (blank, one drawn text pixel), row 2 white content.
         let (w, h) = (8, 3);
         let mut px = vec![0u8; w * h * 4];
         px[(w + 4) * 4..(w + 4) * 4 + 4].copy_from_slice(&[0, 0, 0, 0xff]);
@@ -980,8 +957,6 @@ mod tests {
 
     #[test]
     fn glass_edges_stay_premultiplied() {
-        // A half-transparent black caption edge (premultiplied) turns half-transparent white,
-        // not opaque-looking white.
         let mut px = vec![0u8, 0, 0, 128];
         darken_bitmap(&mut px, 1, 1, 1);
         assert_eq!(&px[..], &[128, 128, 128, 128]);
@@ -990,7 +965,6 @@ mod tests {
 
     #[test]
     fn header_row_is_opaque_page_colour_with_the_caption_blended() {
-        // Same half-transparent edge in the header row: blended over BG, opaque.
         let mut px = vec![0u8, 0, 0, 128, 0, 0, 0, 0];
         darken_bitmap(&mut px, 2, 1, 0);
         assert_eq!(px[3], 0xff);
@@ -1001,8 +975,6 @@ mod tests {
 
     #[test]
     fn gdi_pixels_on_glass_flip_instead_of_vanishing() {
-        // The back arrow (GDI, alpha 0, dark grey) becomes light; its hover square (light grey)
-        // becomes dark; blank glass in the header row is BG.
         let mut px = vec![0x40u8, 0x40, 0x40, 0, 0xe0, 0xe0, 0xe0, 0, 0, 0, 0, 0];
         darken_bitmap(&mut px, 3, 1, 0);
         assert!(px[0] > 0xc0 && px[3] == 0xff, "arrow light: {:?}", &px[..4]);
@@ -1012,7 +984,6 @@ mod tests {
 
     #[test]
     fn header_row_centres_the_caption() {
-        // 10 px wide, 64 glass rows, caption drawn in rows 36..=52 (centre 44.5): row 25..64.
         let (w, glass) = (10, 64);
         let mut px = vec![0u8; w * glass * 4];
         for y in 36..=52 {
@@ -1028,7 +999,6 @@ mod tests {
     fn cleartype_fringes_turn_grey() {
         let (b, g, r) = darken_pixel(0xe0, 0xd0, 0xf0);
         assert!(b == g && g == r, "fringe {b:#x} {g:#x} {r:#x}");
-        // Red and teal ClearType fringes (Part D) turn grey too.
         let (b, g, r) = darken_pixel(0x60, 0x60, 0xd0);
         assert!(b == g && g == r, "red fringe {b:#x} {g:#x} {r:#x}");
         let (b, g, r) = darken_pixel(0xd0, 0xd0, 0x50);

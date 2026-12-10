@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! 0.4.5 GPU yield probe: which other programs run AI work on a graphics card now. PDH's
-//! per-process `GPU Process Memory` and `GPU Engine` counters say who holds video memory and
-//! who keeps a compute engine busy; a program counts when it also loaded an AI runtime (CUDA,
-//! DirectML, OpenVINO, ...: `br_contracts::gpu_yield::AI_RUNTIME_MODULES`). BetterRecall's own
-//! processes (anything under the install folder) never count. The rules are in
-//! `br_contracts::gpu_yield`.
+//! 0.4.5 GPU yield probe: which other programs run AI work on a graphics card now.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -31,13 +26,9 @@ use windows::core::PCWSTR;
 
 use crate::native::{get_process_image_path_and_creation, tick_count64, to_wide_z};
 
-/// What one process looked like the last time its modules were read.
 struct Known {
-    /// Executable file name.
     name: String,
-    /// Its AI runtime, `None` when it has none (or its modules could not be read).
     runtime: Option<&'static str>,
-    /// Under BetterRecall's install folder.
     own: bool,
     checked_ms: i64,
 }
@@ -47,15 +38,14 @@ pub struct GpuApps {
     engines: PDH_HCOUNTER,
     memory: PDH_HCOUNTER,
     failed: bool,
-    /// Lower-case install folder with a trailing `\`.
     own_dir: String,
     known: HashMap<(u32, u64), Known>,
 }
 
+// SAFETY: PDH query and counter handles are not thread-affine, and GpuApps is !Sync so all PDH calls require &mut self.
 unsafe impl Send for GpuApps {}
 
 impl GpuApps {
-    /// A process without an AI runtime is read again after this long (it may load one later).
     const RECHECK_MS: i64 = 60_000;
 
     pub fn new(install_dir: &Path) -> Self {
@@ -73,9 +63,7 @@ impl GpuApps {
         }
     }
 
-    /// Programs other than BetterRecall that run AI work on a GPU now. Empty on the first call
-    /// (the engine counter is a rate and needs two samples) and when PDH is unavailable.
-    pub fn scan(&mut self) -> Vec<GpuProgram> {
+    pub fn scan(&mut self, fullscreen_pid: Option<u32>) -> Vec<GpuProgram> {
         if self.failed {
             return Vec::new();
         }
@@ -85,6 +73,7 @@ impl GpuApps {
             }
             return Vec::new();
         }
+        // SAFETY: self.query is a valid open PDH query owned by self.
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
             return Vec::new();
         }
@@ -94,20 +83,33 @@ impl GpuApps {
                 *vram.entry(pid).or_insert(0) += (bytes.max(0.0) as u64) / 1_048_576;
             }
         }
-        // Busiest compute engine per process.
         let mut compute: HashMap<u32, f64> = HashMap::new();
+        let mut graphics: HashMap<u32, f64> = HashMap::new();
         for (name, pct) in read_array(self.engines) {
-            if !pdh_instance_engtype(&name).is_some_and(is_compute_engine) {
+            let Some(engtype) = pdh_instance_engtype(&name) else {
                 continue;
-            }
-            if let Some(pid) = pdh_instance_pid(&name) {
-                let e = compute.entry(pid).or_insert(0.0);
-                *e = e.max(pct);
-            }
+            };
+            let Some(pid) = pdh_instance_pid(&name) else {
+                continue;
+            };
+            let map = if is_compute_engine(engtype) {
+                &mut compute
+            } else if engtype.to_ascii_lowercase().starts_with("3d") {
+                &mut graphics
+            } else {
+                continue;
+            };
+            let e = map.entry(pid).or_insert(0.0);
+            *e = e.max(pct);
         }
         let me = std::process::id();
         let now = tick_count64();
-        let mut pids: Vec<u32> = vram.keys().chain(compute.keys()).copied().collect();
+        let mut pids: Vec<u32> = vram
+            .keys()
+            .chain(compute.keys())
+            .chain(fullscreen_pid.iter())
+            .copied()
+            .collect();
         pids.sort_unstable();
         pids.dedup();
         let mut out = Vec::new();
@@ -115,7 +117,9 @@ impl GpuApps {
         for pid in pids {
             let mb = vram.get(&pid).copied().unwrap_or(0);
             let pct = compute.get(&pid).copied().unwrap_or(0.0);
-            if pid == me || pid <= 4 || !uses_gpu(mb, pct) {
+            let game = fullscreen_pid == Some(pid)
+                && fullscreen_uses_gpu(mb, graphics.get(&pid).copied().unwrap_or(0.0));
+            if pid == me || pid <= 4 || !(game || uses_gpu(mb, pct)) {
                 continue;
             }
             let Some((path, created)) = get_process_image_path_and_creation(pid) else {
@@ -154,8 +158,6 @@ impl GpuApps {
                             );
                         }
                         Err(()) => {
-                            // Do not cache a failed module snapshot for RECHECK_MS (60 s):
-                            // drop any stale entry so the next scan retries.
                             self.known.remove(&key);
                         }
                     }
@@ -163,7 +165,7 @@ impl GpuApps {
             }
             if let Some(k) = self.known.get(&key)
                 && !k.own
-                && let Some(runtime) = k.runtime
+                && let Some(runtime) = k.runtime.or(game.then_some(GAME_RUNTIME))
             {
                 out.push(GpuProgram {
                     pid,
@@ -179,18 +181,21 @@ impl GpuApps {
 
     fn open(&mut self) -> bool {
         let mut q = PDH_HQUERY::default();
+        // SAFETY: Null data source opens a real-time PDH query and q is a valid out-pointer.
         if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut q) } != 0 {
             return false;
         }
         let add = |path: &str| -> Option<PDH_HCOUNTER> {
             let mut c = PDH_HCOUNTER::default();
             let w = to_wide_z(path);
+            // SAFETY: q is an open PDH query, w is NUL-terminated UTF-16 alive for the call, and c is a valid out-pointer.
             (unsafe { PdhAddEnglishCounterW(q, PCWSTR(w.as_ptr()), 0, &mut c) } == 0).then_some(c)
         };
         let (Some(engines), Some(memory)) = (
             add(r"\GPU Engine(*)\Utilization Percentage"),
             add(r"\GPU Process Memory(*)\Dedicated Usage"),
         ) else {
+            // SAFETY: q was opened by PdhOpenQueryW above and is closed once on this error path.
             unsafe {
                 let _ = PdhCloseQuery(q);
             }
@@ -199,6 +204,7 @@ impl GpuApps {
         self.query = q;
         self.engines = engines;
         self.memory = memory;
+        // SAFETY: q is a valid open PDH query with attached counters.
         unsafe {
             let _ = PdhCollectQueryData(q);
         }
@@ -209,6 +215,7 @@ impl GpuApps {
 impl Drop for GpuApps {
     fn drop(&mut self) {
         if !self.query.is_invalid() {
+            // SAFETY: self.query is an owned open PDH query handle closed once on drop.
             unsafe {
                 let _ = PdhCloseQuery(self.query);
             }
@@ -216,18 +223,18 @@ impl Drop for GpuApps {
     }
 }
 
-/// `(instance name, value)` of every valid item of a wildcard counter.
-fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
+pub(crate) fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     let mut size = 0u32;
     let mut count = 0u32;
+    // SAFETY: Passing None queries the required buffer byte size into size and item count into count for counter.
     let rc = unsafe {
         PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, None)
     };
     if rc != PDH_MORE_DATA || size == 0 {
         return Vec::new();
     }
-    // u64 storage keeps the item array (pointers) aligned.
     let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+    // SAFETY: buf is 8-byte aligned (>= align_of::<PDH_FMT_COUNTERVALUE_ITEM_W>()) and at least size writable bytes long.
     let rc = unsafe {
         PdhGetFormattedCounterArrayW(
             counter,
@@ -240,6 +247,7 @@ fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     if rc != 0 {
         return Vec::new();
     }
+    // SAFETY: PdhGetFormattedCounterArrayW succeeded and initialized count PDH_FMT_COUNTERVALUE_ITEM_W entries at the start of 8-byte-aligned buf.
     let items = unsafe {
         std::slice::from_raw_parts(
             buf.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
@@ -248,14 +256,15 @@ fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     };
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        // Only valid or new data (PDH_CSTATUS_VALID_DATA = 0, PDH_CSTATUS_NEW_DATA = 1).
         if item.szName.is_null() || item.FmtValue.CStatus > 1 {
             continue;
         }
+        // SAFETY: PDH_FMT_DOUBLE was requested and CStatus <= 1 confirms doubleValue is the active union field.
         let val = unsafe { item.FmtValue.Anonymous.doubleValue };
         if !val.is_finite() {
             continue;
         }
+        // SAFETY: item.szName is non-null and points to a NUL-terminated UTF-16 string stored inside buf, which stays alive for this loop.
         let name = unsafe {
             let mut len = 0usize;
             while *item.szName.0.add(len) != 0 {
@@ -270,8 +279,6 @@ fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     out
 }
 
-/// Retries a Toolhelp snapshot call on `ERROR_BAD_LENGTH` (Win32 returns it transiently while
-/// the target process is loading DLLs).
 pub fn retry_on_bad_length<T, E>(
     max_attempts: usize,
     is_bad_length: impl Fn(&E) -> bool,
@@ -291,13 +298,20 @@ pub fn retry_on_bad_length<T, E>(
 
 const TOOLHELP_BAD_LENGTH_TRIES: usize = 5;
 
-/// The AI runtime a process loaded, from its module list (`Ok(None)` when it has none; `Err(())`
-/// when its modules could not be read, e.g. elevated process or persistent `ERROR_BAD_LENGTH`).
+pub const GAME_RUNTIME: &str = "game";
+pub const GAME_VRAM_MIN_MB: u64 = 256;
+pub const GAME_3D_MIN_PERCENT: f64 = 10.0;
+
+pub fn fullscreen_uses_gpu(vram_mb: u64, graphics_percent: f64) -> bool {
+    vram_mb >= GAME_VRAM_MIN_MB || graphics_percent >= GAME_3D_MIN_PERCENT
+}
+
 fn ai_runtime_of_process(pid: u32) -> Result<Option<&'static str>, ()> {
     let bad_len = windows::core::HRESULT::from_win32(ERROR_BAD_LENGTH.0);
     let snap = retry_on_bad_length(
         TOOLHELP_BAD_LENGTH_TRIES,
         |e: &windows::core::Error| e.code() == bad_len,
+        // SAFETY: CreateToolhelp32Snapshot takes only flags and a PID and returns an owned snapshot handle closed below.
         || unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) },
     )
     .map_err(|_| ())?;
@@ -306,6 +320,7 @@ fn ai_runtime_of_process(pid: u32) -> Result<Option<&'static str>, ()> {
         dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32,
         ..Default::default()
     };
+    // SAFETY: snap is an owned toolhelp snapshot handle and entry has dwSize initialized to size_of::<MODULEENTRY32W>().
     if unsafe { Module32FirstW(snap, &mut entry) }.is_ok() {
         loop {
             let len = entry
@@ -318,11 +333,13 @@ fn ai_runtime_of_process(pid: u32) -> Result<Option<&'static str>, ()> {
                     .to_string_lossy()
                     .into_owned(),
             );
+            // SAFETY: snap is an owned toolhelp snapshot handle and entry is a valid writable MODULEENTRY32W.
             if unsafe { Module32NextW(snap, &mut entry) }.is_err() {
                 break;
             }
         }
     }
+    // SAFETY: snap was returned by CreateToolhelp32Snapshot and is closed once here.
     unsafe {
         let _ = CloseHandle(snap);
     }
@@ -332,6 +349,13 @@ fn ai_runtime_of_process(pid: u32) -> Result<Option<&'static str>, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_screen_program_counts_as_a_game_once_it_uses_the_gpu() {
+        assert!(fullscreen_uses_gpu(4096, 0.0));
+        assert!(fullscreen_uses_gpu(0, 45.0));
+        assert!(!fullscreen_uses_gpu(120, 3.0));
+    }
 
     #[test]
     fn retry_on_bad_length_retries_transient_errors_and_stops_on_other_errors() {
@@ -347,7 +371,6 @@ mod tests {
         assert_eq!(Ok("ok"), ok);
         assert_eq!(3, calls);
 
-        // Non-BAD_LENGTH error stops immediately without retrying.
         let mut calls = 0usize;
         let denied: Result<(), u32> =
             retry_on_bad_length(5, |&e: &u32| e == ERROR_BAD_LENGTH.0, || {
@@ -357,7 +380,6 @@ mod tests {
         assert_eq!(Err(5), denied);
         assert_eq!(1, calls);
 
-        // Exhausting all attempts returns the last ERROR_BAD_LENGTH.
         let mut calls = 0usize;
         let exhausted: Result<(), u32> =
             retry_on_bad_length(4, |&e: &u32| e == ERROR_BAD_LENGTH.0, || {

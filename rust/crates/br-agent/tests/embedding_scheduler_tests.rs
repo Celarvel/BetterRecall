@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 mod common;
 
@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchResult, BinaryFrame, CaptureSettings, EmbeddingInfo, GovernanceSettings, Settings,
-    WorkerRequest,
+    BenchResult, BinaryFrame, CaptureSettings, EmbeddingInfo, GovernanceSettings, PerfBudget,
+    Settings, WorkerRequest,
 };
 use br_core::{CancelSource, CancelToken};
 
@@ -20,7 +20,7 @@ use br_agent::scheduling::{
     EmbeddingScheduler, EmbeddingStore, Governance, GovernanceInputs, UserNotificationState,
 };
 use br_agent::worker::worker_supervisor::SupervisorOptions;
-use br_agent::worker::{WorkerClient, WorkerError, WorkerSupervisor};
+use br_agent::worker::{WorkerClient, WorkerError, WorkerLane, WorkerSupervisor};
 
 use common::{
     FakeStore, FakeWorker, RealStore, busy_inputs, cancel_after, default_hello, idle_inputs,
@@ -36,25 +36,25 @@ fn gov_in(
 ) -> GovernanceInputs {
     GovernanceInputs {
         cpu_percent: cpu,
-        igpu_percent: gpu,
+        gpu_percent: gpu,
         on_battery: battery,
         notification: n,
         user_idle_ms: idle_ms,
     }
 }
 
-// ---------------- GovernanceTests ----------------
-
 #[test]
 fn defers_on_battery_fullscreen_and_load() {
     let g = GovernanceSettings::default();
     let c = CaptureSettings::default();
+    let b = &PerfBudget::NORMAL;
     assert_eq!(
         "battery",
         Governance::decide(
             gov_in(10.0, Some(5.0), true, UserNotificationState::AcceptsNotifications, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .reason
     );
@@ -62,7 +62,8 @@ fn defers_on_battery_fullscreen_and_load() {
         !Governance::decide(
             gov_in(10.0, Some(5.0), true, UserNotificationState::AcceptsNotifications, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .run
     );
@@ -74,7 +75,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(10.0, Some(5.0), true, UserNotificationState::AcceptsNotifications, 0),
             &g_no_bat,
-            &c
+            &c,
+            b
         )
         .run
     );
@@ -83,7 +85,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(10.0, Some(5.0), false, UserNotificationState::FullscreenD3D, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .reason
     );
@@ -92,7 +95,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(10.0, Some(5.0), false, UserNotificationState::Presentation, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .reason
     );
@@ -104,7 +108,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(10.0, Some(5.0), false, UserNotificationState::FullscreenD3D, 0),
             &g,
-            &c_no_fs
+            &c_no_fs,
+            b
         )
         .run
     );
@@ -113,7 +118,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(71.0, Some(5.0), false, UserNotificationState::AcceptsNotifications, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .reason
     );
@@ -121,7 +127,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(70.0, Some(5.0), false, UserNotificationState::AcceptsNotifications, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .run
     );
@@ -130,7 +137,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(10.0, Some(61.0), false, UserNotificationState::AcceptsNotifications, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .reason
     );
@@ -138,7 +146,8 @@ fn defers_on_battery_fullscreen_and_load() {
         Governance::decide(
             gov_in(10.0, None, false, UserNotificationState::AcceptsNotifications, 0),
             &g,
-            &c
+            &c,
+            b
         )
         .run
     );
@@ -148,15 +157,18 @@ fn defers_on_battery_fullscreen_and_load() {
 fn drains_faster_when_user_idle() {
     let g = GovernanceSettings::default();
     let c = CaptureSettings::default();
+    let b = &PerfBudget::NORMAL;
     let busy = Governance::decide(
         gov_in(10.0, Some(5.0), false, UserNotificationState::AcceptsNotifications, 1000),
         &g,
         &c,
+        b,
     );
     let idle = Governance::decide(
         gov_in(10.0, Some(5.0), false, UserNotificationState::AcceptsNotifications, 120_000),
         &g,
         &c,
+        b,
     );
     assert!(idle.batch_size > busy.batch_size);
     assert!(idle.next_check < busy.next_check);
@@ -182,8 +194,6 @@ fn keyframes_pause_in_fullscreen_only_when_enabled() {
         &off
     ));
 }
-
-// ---------------- SchedulerTests ----------------
 
 #[test]
 fn embeds_drops_nsfw_and_text_under_governance() {
@@ -249,7 +259,7 @@ fn lite_embeds_a_screen_by_its_ocr_text_without_the_image_model() {
     let mut settings = Settings::default();
     settings.inference.edition = "lite".to_string();
     let settings = br_contracts::edition::effective_settings(&settings, 26100);
-    let mut with_text = new_screen_capture(vec![0xEE, 2, 3]);
+    let mut with_text = new_screen_capture(vec![1, 2, 3]);
     with_text.text = Some("invoice 42".to_string());
     let with_text = store.add_screen(with_text);
     let blank = store.add_screen(new_screen_capture(vec![1, 2, 3]));
@@ -266,11 +276,10 @@ fn lite_embeds_a_screen_by_its_ocr_text_without_the_image_model() {
     );
     sched.step(&CancelToken::none());
     let g = store.inner.lock().unwrap();
-    // The NSFW-marked image is not looked at: Lite has no image model or NSFW gate.
     assert!(g.dropped.is_empty());
+    assert_eq!(0, launcher.seen_count("embed_image", None));
     assert_eq!(10.0, g.vectors[&with_text][0], "text vector (the fake encodes its length)");
     assert!(!g.vectors.contains_key(&blank), "no OCR text, no vector");
-    // Sweep 10 M2: kept (shown in the timeline), not failed.
     assert!(!g.failed.contains_key(&blank));
     assert_eq!(vec![blank.clone()], g.settled_no_vector);
     drop(g);
@@ -284,7 +293,7 @@ fn rejected_jobs_settle_and_missing_models_wait_with_the_image_intact() {
     store.add_screen(new_screen_capture(vec![1, 2, 3]));
     let launcher = FakeWorker::new();
     let err_msg = Arc::new(Mutex::new(Some(
-        "Model not installed: nsfw-detector.".to_string(),
+        "Model not installed: nsfw-filter.".to_string(),
     )));
     let sent = Arc::new(Mutex::new(None::<Vec<u8>>));
     let em = err_msg.clone();
@@ -328,18 +337,12 @@ fn rejected_jobs_settle_and_missing_models_wait_with_the_image_intact() {
 }
 
 #[test]
-fn nsfw_detector_threshold_sent_only_when_filter_and_detector_on() {
-    let cases = [
-        (true, true, Some(0.8), Some(0.6)),
-        (true, false, Some(0.8), None),
-        (false, true, None, None),
-    ];
-    for (filter, detector, nsfw, expected) in cases {
+fn image_path_sends_threshold_only() {
+    for (filter, expected_nsfw) in [(true, Some(0.75)), (false, None)] {
         let store = FakeStore::new();
         let mut settings = Settings::default();
         settings.privacy.nsfw_filter = filter;
-        settings.privacy.nsfw_detector = detector;
-        settings.privacy.nsfw_detector_threshold = 0.6;
+        settings.privacy.nsfw_threshold = 0.75;
         store.add_screen(new_screen_capture(vec![1, 2]));
         let launcher = FakeWorker::new();
         let seen = Arc::new(Mutex::new(None::<WorkerRequest>));
@@ -362,12 +365,82 @@ fn nsfw_detector_threshold_sent_only_when_filter_and_detector_on() {
         );
         sched.step(&CancelToken::none());
         let req = seen.lock().unwrap().clone().expect("seen embed_image");
-        assert_eq!(nsfw, req.nsfw);
-        assert_eq!(expected, req.nsfw_detector);
-        assert_eq!(Some(1), req.nsfw_grid);
+        assert_eq!(expected_nsfw, req.nsfw);
         sched.stop();
         sup.dispose();
     }
+}
+
+#[test]
+fn lite_screen_checked_by_filter_before_text_embed() {
+    let store = FakeStore::new();
+    let mut settings = Settings::default();
+    settings.inference.edition = "lite".to_string();
+    let settings = br_contracts::edition::effective_settings(&settings, 26100);
+    let mut bad = new_screen_capture(vec![0xEE, 2, 3]);
+    bad.text = Some("invoice 42".to_string());
+    let bad = store.add_screen(bad);
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(|| gov_in(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0)),
+        Arc::new(|| false),
+        None,
+    );
+    sched.step(&CancelToken::none());
+    let g = store.inner.lock().unwrap();
+    assert_eq!(Some("nsfw"), g.dropped.get(&bad).map(String::as_str));
+    assert_eq!(1, g.dropped.len());
+    assert!(!g.vectors.contains_key(&bad));
+    assert_eq!(1, launcher.seen_count("nsfw_check", None));
+    assert_eq!(0, launcher.seen_count("embed_text", None));
+    drop(g);
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn lite_check_model_missing_keeps_job() {
+    let store = FakeStore::new();
+    let mut settings = Settings::default();
+    settings.inference.edition = "lite".to_string();
+    let settings = br_contracts::edition::effective_settings(&settings, 26100);
+    let mut cap = new_screen_capture(vec![1, 2, 3]);
+    cap.text = Some("invoice 42".to_string());
+    let cap = store.add_screen(cap);
+    let launcher = FakeWorker::new();
+    launcher.set_handler(|req, _| {
+        if req.op == "nsfw_check" {
+            return Some((resp_err(req.id, "Model not installed."), Vec::new()));
+        }
+        None
+    });
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(|| gov_in(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0)),
+        Arc::new(|| false),
+        None,
+    );
+    let wait = sched.step(&CancelToken::none());
+    assert_eq!(Duration::from_secs(600), wait);
+    assert_eq!("model-missing", sched.last_decision());
+    let g = store.inner.lock().unwrap();
+    assert!(g.dropped.is_empty());
+    assert!(g.failed.is_empty());
+    assert!(!g.vectors.contains_key(&cap));
+    assert!(g.screens.contains_key(&cap), "fail closed: capture stays pending");
+    assert_eq!(0, launcher.seen_count("embed_text", None));
+    drop(g);
+    sched.stop();
+    sup.dispose();
 }
 
 #[test]
@@ -439,6 +512,48 @@ fn hello_before_the_store_opens_is_applied_once_it_opens() {
     );
     sched.stop();
     sup.dispose();
+}
+
+#[test]
+fn hello_from_1_1_manifest_keeps_same_space() {
+    let store = FakeStore::new();
+    let info_10 = EmbeddingInfo {
+        model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
+        revision: "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3".to_string(),
+        dim: 768,
+        text_revision: Some("f9972ac22e696a105c482202646979e33e4b5a1e".to_string()),
+        text_only: false,
+    };
+    store.ensure_embedding_space(&info_10).unwrap();
+
+    let hello = br_contracts::WorkerHello {
+        protocol: 1,
+        device: "NPU".to_string(),
+        ep: "OpenVINO".to_string(),
+        model: info_10.model_id.clone(),
+        revision: info_10.revision.clone(),
+        dim: 768,
+        asr: false,
+        vad: true,
+        missing: Vec::new(),
+        nsfw_device: None,
+        ocr_device: None,
+        image_embedding: None,
+        ocr_model: None,
+        text_revision: info_10.text_revision.clone(),
+        nsfw_level: None,
+        nsfw_precision: None,
+        embedding_model: None,
+        nsfw_head: None,
+    };
+    let info_11 = EmbeddingInfo {
+        model_id: hello.model,
+        revision: hello.revision,
+        dim: hello.dim,
+        text_revision: hello.text_revision,
+        text_only: hello.image_embedding == Some(false),
+    };
+    assert_eq!(info_10, info_11);
 }
 
 #[test]
@@ -583,6 +698,8 @@ fn purged_ids_leave_the_embedding_queue_with_their_images_zeroed() {
         image: Some(vec![7, 7, 7]),
         image_mime: Some("image/webp".to_string()),
         text: None,
+        fresh: false,
+        near_dup: false,
     };
     let kept = br_contracts::PendingJob {
         id: "s_kept".to_string(),
@@ -590,6 +707,8 @@ fn purged_ids_leave_the_embedding_queue_with_their_images_zeroed() {
         image: Some(vec![5, 5]),
         image_mime: Some("image/webp".to_string()),
         text: None,
+        fresh: false,
+        near_dup: false,
     };
     sched.enqueue_for_test([gone, kept]);
     let mut ids = HashSet::new();
@@ -598,7 +717,6 @@ fn purged_ids_leave_the_embedding_queue_with_their_images_zeroed() {
     assert_eq!(1, removed_count);
     assert_eq!(1, sched.queued());
     assert_eq!(1, removed.len());
-    // C# checks the shared array reads 0,0,0; Rust owns the buffer and `zeroize` wipes it, then truncates it.
     assert_eq!(Some(Vec::<u8>::new()), removed[0].image);
     let remaining = sched.queued_jobs_for_test();
     assert_eq!(1, remaining.len());
@@ -661,7 +779,6 @@ fn hello_without_an_embedder_does_not_requeue_the_history() {
     sup.dispose();
 }
 
-// Absorbs sweep 5W A6: step with refused/null space returns 60s wait and never calls worker embed ops.
 #[test]
 fn hello_with_another_dim_is_refused() {
     let store = FakeStore::new();
@@ -735,6 +852,10 @@ fn embed_reply_naming_a_new_model_moves_the_space_and_the_device() {
                 devices: Vec::new(),
                 tokens: None,
                 chosen_adapter: None,
+                nsfw: None,
+                ocr: None,
+                whisper: None,
+                ner: None,
             });
             r.model = Some("fake-model".to_string());
             r.revision = Some("r2".to_string());
@@ -768,7 +889,6 @@ fn embed_reply_naming_a_new_model_moves_the_space_and_the_device() {
     rs.add(2);
     let before = sched.processed();
     sched.step(&CancelToken::none());
-    // 0.4.5: a new model no longer re-queues old rows by itself; the user's re-index does.
     assert_eq!(1, sched.processed() - before);
     assert_eq!(0, rs.pending());
     assert_eq!(2, rs.store.count_stale_vectors().unwrap());
@@ -989,6 +1109,10 @@ fn three_cancelled_benches_do_not_set_the_queued_job_aside() {
             devices: Vec::new(),
             tokens: None,
             chosen_adapter: None,
+            nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         });
         Some((r, Vec::new()))
     });
@@ -1042,7 +1166,6 @@ fn three_cancelled_benches_do_not_set_the_queued_job_aside() {
     sup.dispose();
 }
 
-// sweep 5W C5: merges model-missing backoff and governance defer signal-burst tests.
 #[test]
 fn signal_burst_does_not_bypass_model_missing_or_governance_defer() {
     for (model_missing, expected_decision) in [(true, "model-missing"), (false, "cpu")] {
@@ -1105,7 +1228,6 @@ fn signal_burst_does_not_bypass_model_missing_or_governance_defer() {
     }
 }
 
-// sweep 5W C5/A6
 #[test]
 fn signal_burst_does_not_bypass_space_refused_and_accepted_hello_wakes_it() {
     let store = FakeStore::new();
@@ -1170,7 +1292,6 @@ fn signal_burst_does_not_bypass_space_refused_and_accepted_hello_wakes_it() {
     sup.dispose();
 }
 
-// sweep 5W C5
 #[test]
 fn signal_still_wakes_empty_scheduler_once() {
     let store = FakeStore::new();
@@ -1201,7 +1322,6 @@ fn signal_still_wakes_empty_scheduler_once() {
     sup.dispose();
 }
 
-// sweep 5W A3
 #[test]
 fn embedding_scheduler_behind_urgent_query_does_not_take_crash_strike() {
     let store = FakeStore::new();
@@ -1258,9 +1378,7 @@ fn embedding_scheduler_behind_urgent_query_does_not_take_crash_strike() {
     big[0] = 1;
     let c1 = client.clone();
     let tok1 = ct.token();
-    let i1 = thread::spawn(move || {
-        c1.embed_image(&big, "image/webp", None, 1, None, &tok1)
-    });
+    let i1 = thread::spawn(move || c1.embed_image(&big, "image/webp", None, &tok1));
     assert!(until(
         || {
             let st = conn.write_gate_state();
@@ -1358,8 +1476,6 @@ fn model_loading_is_its_own_kind_of_worker_error() {
     assert!(!WorkerError::Transport("Model loading".to_string()).model_loading());
 }
 
-// ---------------- 0.4.4 laptop mode ----------------
-
 #[test]
 fn image_embedding_waits_on_battery_until_the_user_is_idle() {
     assert!(Governance::defer_image_embedding(true, 0));
@@ -1368,7 +1484,6 @@ fn image_embedding_waits_on_battery_until_the_user_is_idle() {
     assert!(!Governance::defer_image_embedding(false, 0));
 
     let store = FakeStore::new();
-    // pauseOnBattery off, so only the laptop mode holds images back.
     let mut s = Settings::default();
     s.governance.pause_on_battery = false;
     let screen = store.add_screen(new_screen_capture(vec![1, 2, 3]));
@@ -1400,7 +1515,6 @@ fn image_embedding_waits_on_battery_until_the_user_is_idle() {
     assert_eq!("battery-image", sched.last_decision());
     assert_eq!(1, sched.queued());
 
-    // An idle user lets it through.
     *idle.lock().unwrap() = Governance::IDLE_DRAIN_MS;
     sched.step(&CancelToken::none());
     assert!(store.inner.lock().unwrap().vectors.contains_key(&screen));
@@ -1436,10 +1550,101 @@ fn back_on_ac_the_held_screens_are_embedded() {
 }
 
 #[test]
+fn nsfw_drop_logs_scores_without_content() {
+    use br_agent::scheduling::embedding_scheduler::nsfw_drop_line;
+    use br_contracts::NsfwScores;
+
+    let mut s = Settings::default();
+    s.privacy.nsfw_threshold = 0.8;
+
+    let by_head = nsfw_drop_line(
+        Some(&NsfwScores {
+            head_yes: Some(0.91234),
+            head_border: Some(0.15),
+            filter_nsfw: None,
+            filter_border: None,
+        }),
+        &s,
+    );
+    assert_eq!(
+        "nsfw drop (level strongest, precision auto, threshold 0.80): head yes 0.912, head border 0.150, filter nsfw not run, filter border not run",
+        by_head
+    );
+
+    let by_filter = nsfw_drop_line(
+        Some(&NsfwScores {
+            head_yes: Some(0.1),
+            head_border: Some(0.45),
+            filter_nsfw: Some(0.88),
+            filter_border: Some(0.22),
+        }),
+        &s,
+    );
+    assert!(by_filter.contains("head yes 0.100"), "{by_filter}");
+    assert!(by_filter.contains("filter nsfw 0.880"), "{by_filter}");
+
+    let old_worker = nsfw_drop_line(None, &s);
+    assert!(old_worker.contains("head yes not run"), "{old_worker}");
+    assert!(old_worker.contains("filter nsfw not run"), "{old_worker}");
+    for line in [&by_head, &by_filter, &old_worker] {
+        assert!(!line.contains("s1") && !line.contains("app") && !line.contains("title"));
+    }
+}
+
+#[test]
+fn fresh_signal_pulls_new_capture_ahead_of_queued_backlog() {
+    let store = FakeStore::new();
+    let settings = Settings::default();
+    for i in 0..(EmbeddingScheduler::TAKE_BATCH + 4) {
+        store.add_screen(new_screen_capture(vec![1, 2, i as u8]));
+    }
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let load = Arc::new(Mutex::new(busy_inputs()));
+    let l_cb = load.clone();
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(move || *l_cb.lock().unwrap()),
+        Arc::new(|| false),
+        None,
+    );
+
+    sched.step(&CancelToken::none());
+    assert_eq!(EmbeddingScheduler::TAKE_BATCH, sched.queued());
+    assert!(sched.queued_jobs_for_test().iter().all(|j| !j.fresh));
+
+    sched.signal();
+    sched.step(&CancelToken::none());
+    assert_eq!(EmbeddingScheduler::TAKE_BATCH, sched.queued());
+
+    let fresh = store.add_fresh_screen(new_screen_capture(vec![9, 9, 9]));
+    sched.signal_fresh();
+    sched.step(&CancelToken::none());
+    let queued = sched.queued_jobs_for_test();
+    assert_eq!(fresh, queued[0].id, "the new capture is next");
+    assert!(queued[0].fresh);
+    assert_eq!(EmbeddingScheduler::TAKE_BATCH + 5, queued.len());
+    assert_eq!(
+        queued.len(),
+        queued.iter().map(|j| j.id.as_str()).collect::<HashSet<_>>().len(),
+        "no job queued twice"
+    );
+
+    *load.lock().unwrap() = idle_inputs();
+    sched.step(&CancelToken::none());
+    assert!(store.inner.lock().unwrap().vectors.contains_key(&fresh));
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
 fn screens_are_embedded_by_their_text_when_the_worker_has_no_image_models() {
     let store = FakeStore::new();
     let settings = Settings::default();
-    let mut with_text = new_screen_capture(vec![0xEE, 2, 3]);
+    let mut with_text = new_screen_capture(vec![1, 2, 3]);
     with_text.text = Some("invoice 42".to_string());
     let with_text = store.add_screen(with_text);
     let launcher = FakeWorker::new();
@@ -1465,9 +1670,273 @@ fn screens_are_embedded_by_their_text_when_the_worker_has_no_image_models() {
     );
     sched.step(&CancelToken::none());
     let g = store.inner.lock().unwrap();
-    assert!(g.dropped.is_empty(), "no NSFW gate without image models");
+    assert!(g.dropped.is_empty());
     assert_eq!(10.0, g.vectors[&with_text][0], "text vector (the fake encodes its length)");
+    assert_eq!(1, launcher.seen_count("nsfw_check", None));
     assert_eq!(0, launcher.seen_count("embed_image", None));
+    drop(g);
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn fresh_job_uses_keyframe_lane_and_stale_uses_backlog() {
+    let mut job = br_contracts::PendingJob {
+        id: "s1".to_string(),
+        kind: br_contracts::CaptureKind::Screen,
+        image: Some(vec![1, 2, 3]),
+        image_mime: Some("image/webp".to_string()),
+        text: None,
+        fresh: true,
+        near_dup: false,
+    };
+    assert_eq!(WorkerLane::Keyframe, EmbeddingScheduler::lane_for(&job));
+    job.fresh = false;
+    assert_eq!(WorkerLane::Backlog, EmbeddingScheduler::lane_for(&job));
+}
+
+#[test]
+fn scheduler_holds_stale_jobs_while_keyframe_waits() {
+    let store = FakeStore::new();
+    let stale = store.add_screen(new_screen_capture(vec![1, 2, 3]));
+    let running = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let r_cb = running.clone();
+    let g_cb = gate.clone();
+    let launcher = FakeWorker::new();
+    launcher.set_handler(move |req, _| {
+        if req.op == "ocr" {
+            r_cb.fetch_add(1, Ordering::AcqRel);
+            let (l, cv) = &*g_cb;
+            let mut g = l.lock().unwrap();
+            while !*g {
+                let (g2, _) = cv.wait_timeout(g, Duration::from_secs(10)).unwrap();
+                g = g2;
+            }
+        }
+        None
+    });
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let client = Arc::new(WorkerClient::new(sup.clone()));
+    let ct = cancel_after(Duration::from_secs(30));
+    client.prewarm(&ct.token()).unwrap();
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(Settings::default),
+        client.clone(),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+
+    let c0 = client.clone();
+    let tok0 = ct.token();
+    let ocr = thread::spawn(move || {
+        let px = vec![0u8; 4 * 4 * 4];
+        c0.ocr_in(&px, 4, 4, 16, false, WorkerLane::Keyframe, &tok0)
+    });
+    assert!(until(
+        || running.load(Ordering::Acquire) >= 1,
+        Duration::from_secs(10)
+    ));
+    assert!(client.keyframe_waiting());
+
+    let wait = sched.step(&ct.token());
+    assert_eq!(EmbeddingScheduler::KEYFRAME_FIRST_RETRY, wait);
+    assert_eq!("keyframe-first", sched.last_decision());
+    assert_eq!(1, sched.queued());
+    assert!(!store.inner.lock().unwrap().vectors.contains_key(&stale));
+
+    {
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+    }
+    let _ = ocr.join().unwrap();
+    assert!(!client.keyframe_waiting());
+
+    sched.step(&ct.token());
+    assert!(store.inner.lock().unwrap().vectors.contains_key(&stale));
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn queue_never_exceeds_max_queued() {
+    let store = FakeStore::new();
+    for i in 0..500 {
+        let mut cap = new_screen_capture(vec![1, 2, (i & 0xFF) as u8]);
+        cap.text = Some(format!("capture {i}"));
+        store.add_screen(cap);
+    }
+    let calls = AtomicUsize::new(0);
+    let launcher = FakeWorker::new();
+    launcher.set_handler(move |req, _| {
+        if req.op == "embed_image" {
+            let n = calls.fetch_add(1, Ordering::AcqRel);
+            if n.is_multiple_of(2) {
+                return Some((resp_err(req.id, "Device failed: transient"), Vec::new()));
+            }
+        }
+        None
+    });
+    let sup = WorkerSupervisor::new(launcher, PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(Settings::default),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+    for _ in 0..20 {
+        sched.signal_fresh();
+        sched.step(&CancelToken::none());
+        assert!(
+            sched.queued() <= EmbeddingScheduler::MAX_QUEUED + 1,
+            "queued {} exceeded cap",
+            sched.queued()
+        );
+    }
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn queued_bytes_counts_images_and_text() {
+    let store = FakeStore::new();
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher, PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(Settings::default),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+    assert_eq!(0, sched.queued_bytes());
+    sched.enqueue_for_test([br_contracts::PendingJob {
+        id: "j1".to_string(),
+        kind: br_contracts::CaptureKind::Screen,
+        text: Some("hello".to_string()),
+        image: Some(vec![0u8; 100]),
+        image_mime: Some("image/webp".to_string()),
+        fresh: true,
+        near_dup: false,
+    }]);
+    assert_eq!(105, sched.queued_bytes());
+    sched.clear();
+    assert_eq!(0, sched.queued_bytes());
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn index_queue_rule_table_through_agent_status() {
+    use br_agent::scheduling::index_queue_status as q;
+    let rows: [(i64, Option<f64>, bool, bool); 10] = [
+        (10, Some(0.5), false, true),
+        (10, Some(1.0), false, false),
+        (10, Some(1.5), true, true),
+        (10, Some(2.01), true, false),
+        (10, None, true, false),
+        (10, None, false, false),
+        (501, None, false, true),
+        (500, None, false, false),
+        (300, Some(1_800.0), true, true),
+        (249, Some(1_800.0), true, false),
+    ];
+    for (waiting_new, rate, was, want) in rows {
+        let (st, long) = q(waiting_new + 3, waiting_new, rate, was);
+        let st = st.expect("status while captures wait");
+        assert_eq!(want, long, "{waiting_new} {rate:?} {was}");
+        assert_eq!(want, st.long);
+        assert_eq!(waiting_new, st.waiting_new);
+        assert_eq!(3, st.backlog);
+    }
+    assert_eq!((None, false), q(40, 0, Some(10.0), true));
+}
+
+#[test]
+fn long_index_queue_banner_turns_on_and_off_with_hysteresis() {
+    use br_agent::scheduling::index_queue_status as q;
+    let mut long = false;
+    let mut step = |pending: i64, waiting_new: i64, rate: Option<f64>| {
+        let (st, l) = q(pending, waiting_new, rate, long);
+        long = l;
+        st.map(|s| (s.long, s.wait_secs))
+    };
+    assert_eq!(Some((false, Some(240))), step(200, 200, Some(50.0)));
+    assert_eq!(Some((true, Some(720))), step(600, 600, Some(50.0)));
+    assert_eq!(Some((true, Some(480))), step(400, 400, Some(50.0)));
+    assert_eq!(Some((true, Some(312))), step(260, 260, Some(50.0)));
+    assert_eq!(Some((false, Some(288))), step(240, 240, Some(50.0)));
+    assert_eq!(Some((false, Some(480))), step(400, 400, Some(50.0)));
+    assert_eq!(None, step(50, 0, Some(50.0)));
+    assert_eq!(Some((true, None)), step(800, 800, None));
+    assert_eq!(None, step(0, 0, None));
+    assert_eq!(Some((false, Some(1))), step(1, 1, Some(60.0)));
+}
+
+#[test]
+fn scheduler_rate_counts_finished_jobs_and_pauses_while_deferred() {
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let sched = EmbeddingScheduler::new(
+        Arc::new(|| None),
+        Arc::new(Settings::default),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+    assert_eq!(None, sched.jobs_per_min());
+    sched.record_jobs_done_at(0, 1);
+    sched.record_jobs_done_at(10_000, 5);
+    sched.record_jobs_done_at(30_000, 6);
+    let first = sched.jobs_per_min().expect("rate after one window");
+    assert!((first - 24.0).abs() < 1e-9, "{first}");
+    sched.record_jobs_done_at(40_000, 3);
+    sched.step(&CancelToken::none());
+    assert_eq!("no-store", sched.last_decision());
+    sched.record_jobs_done_at(100_000, 1);
+    sched.record_jobs_done_at(130_000, 12);
+    let second = sched.jobs_per_min().unwrap();
+    assert!(second > first, "idle time diluted the rate: {second}");
+    sup.dispose();
+}
+
+#[test]
+fn near_duplicates_skip_the_image_model_while_the_queue_is_behind() {
+    let store = FakeStore::new();
+    let settings = Settings::default();
+    let mut ids = Vec::new();
+    for i in 0..EmbeddingScheduler::TAKE_BATCH {
+        let mut c = new_screen_capture(vec![1, 2, 3]);
+        c.change = Some(3.0);
+        c.text = Some(format!("same page {i}"));
+        ids.push(store.add_screen(c));
+    }
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(|| gov_in(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0)),
+        Arc::new(|| false),
+        None,
+    );
+    sched.step(&CancelToken::none());
+    let g = store.inner.lock().unwrap();
+    assert!(g.dropped.is_empty());
+    assert!(ids.iter().any(|id| g.vectors.contains_key(id)), "text vectors keep them searchable");
+    assert_eq!(0, launcher.seen_count("embed_image", None), "no image embedding for near-duplicates");
+    assert!(launcher.seen_count("nsfw_check", None) > 0, "the NSFW check still runs");
     drop(g);
     sched.stop();
     sup.dispose();

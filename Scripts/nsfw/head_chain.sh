@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # NSFW head chain (plan section 7.2): waits for the embed_train.py shards, embeds the held-out set on the
 # RTX 3050 (DirectML device 0, full speed), trains the head and scores it with both detectors. Logs to $D/head_chain.log.
 # usage: bash head_chain.sh

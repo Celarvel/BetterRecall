@@ -1,27 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Typed worker operations on top of [`WorkerSupervisor`] (`WorkerClient.cs`).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchResult, BinaryFrame, CpuThreadsBench, OcrResult, TranscribeResult, WorkerRequest,
+    BenchResult, BinaryFrame, CpuThreadsBench, NsfwScores, OcrResult, TranscribeResult,
+    WorkerRequest,
 };
 use br_core::{CancelToken, EmbedError, QueryEmbedder};
 use zeroize::Zeroize;
 
-use crate::worker::worker_connection::{WorkerError, WorkerReply};
+use crate::worker::worker_connection::{WorkerError, WorkerLane, WorkerReply};
 use crate::worker::worker_supervisor::WorkerSupervisor;
 
 #[derive(Debug, Clone)]
 pub struct ImageEmbedResult {
     pub vector: Option<Vec<f32>>,
     pub dropped_nsfw: bool,
+    pub nsfw_scores: Option<NsfwScores>,
     pub ms: f64,
     pub model: Option<String>,
     pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NsfwVerdict {
+    pub dropped: bool,
+    pub scores: Option<NsfwScores>,
 }
 
 #[derive(Debug, Clone)]
@@ -31,11 +40,21 @@ pub struct TextEmbedResult {
     pub revision: Option<String>,
 }
 
+fn image_format(mime: &str) -> Result<&'static str, WorkerError> {
+    match mime {
+        "image/webp" => Ok("webp"),
+        "image/jpeg" => Ok("jpeg"),
+        "image/png" => Ok("png"),
+        _ => Err(WorkerError::Reply("Unsupported image type.".to_string())),
+    }
+}
+
 fn image_embed_result(reply: WorkerReply) -> ImageEmbedResult {
     if reply.header.dropped.as_deref() == Some("nsfw") {
         return ImageEmbedResult {
             vector: None,
             dropped_nsfw: true,
+            nsfw_scores: reply.header.nsfw_scores,
             ms: reply.header.ms.unwrap_or(0.0),
             model: None,
             revision: None,
@@ -44,16 +63,14 @@ fn image_embed_result(reply: WorkerReply) -> ImageEmbedResult {
     ImageEmbedResult {
         vector: Some(BinaryFrame::bytes_to_floats(&reply.payload)),
         dropped_nsfw: false,
+        nsfw_scores: reply.header.nsfw_scores,
         ms: reply.header.ms.unwrap_or(0.0),
         model: reply.header.model,
         revision: reply.header.revision,
     }
 }
 
-/// 0.4.4 hotfix2 (user rule: screen reads first, then Whisper): the worker answers one request
-/// at a time, so a transcription sent while a screen read waits runs first and the read (and the
-/// replay's text masks) wait behind it. Transcriptions wait here while a screen read is waiting
-/// or running, at most [`Self::MAX_WAIT`], so speech is still transcribed on a busy screen.
+// LOCK: Gate keeps OCR screen reads ahead of Whisper transcription by blocking transcribe while reads > 0.
 pub struct ScreenReadsFirst {
     reads: Mutex<usize>,
     cv: Condvar,
@@ -76,7 +93,6 @@ impl ScreenReadsFirst {
         }
     }
 
-    /// Marks a screen read as waiting or running until the guard drops.
     pub fn read(&self) -> ScreenReadGuard<'_> {
         *self.reads.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         ScreenReadGuard { gate: self }
@@ -86,8 +102,6 @@ impl ScreenReadsFirst {
         *self.reads.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Waits until no screen read is waiting or running, `max_wait` passed, or `ct` fired.
-    /// Returns false only when `ct` fired.
     pub fn wait_for_reads(&self, max_wait: Duration, ct: &CancelToken) -> bool {
         let until = Instant::now() + max_wait;
         let mut n = self.reads.lock().unwrap_or_else(|e| e.into_inner());
@@ -121,10 +135,20 @@ impl Drop for ScreenReadGuard<'_> {
     }
 }
 
-/// Typed worker operations on top of [`WorkerSupervisor`]. Starts the worker on demand.
+struct LaneGuard<'a> {
+    counter: &'a AtomicUsize,
+}
+
+impl Drop for LaneGuard<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub struct WorkerClient {
     supervisor: Arc<WorkerSupervisor>,
     screen_reads: ScreenReadsFirst,
+    lanes_waiting: [AtomicUsize; WorkerLane::COUNT],
 }
 
 impl WorkerClient {
@@ -132,7 +156,16 @@ impl WorkerClient {
         Self {
             supervisor,
             screen_reads: ScreenReadsFirst::new(),
+            lanes_waiting: Default::default(),
         }
+    }
+
+    pub fn lane_waiting(&self, lane: WorkerLane) -> usize {
+        self.lanes_waiting[lane.index()].load(Ordering::Acquire)
+    }
+
+    pub fn keyframe_waiting(&self) -> bool {
+        self.lane_waiting(WorkerLane::Keyframe) > 0
     }
 
     pub fn supervisor(&self) -> &Arc<WorkerSupervisor> {
@@ -144,10 +177,13 @@ impl WorkerClient {
         req: WorkerRequest,
         payload: &[u8],
         ct: &CancelToken,
-        urgent: bool,
+        lane: WorkerLane,
     ) -> Result<WorkerReply, WorkerError> {
+        let counter = &self.lanes_waiting[lane.index()];
+        counter.fetch_add(1, Ordering::AcqRel);
+        let _lane = LaneGuard { counter };
         let conn = self.supervisor.ensure(ct)?;
-        let reply = conn.send(req, payload, ct, urgent)?;
+        let reply = conn.send_in(req, payload, ct, lane)?;
         if !reply.header.ok {
             return Err(WorkerError::Reply(
                 reply
@@ -171,28 +207,28 @@ impl WorkerClient {
         image: &[u8],
         mime: &str,
         nsfw_threshold: Option<f64>,
-        nsfw_grid: i32,
-        nsfw_detector: Option<f64>,
         ct: &CancelToken,
     ) -> Result<ImageEmbedResult, WorkerError> {
-        let format = match mime {
-            "image/webp" => "webp",
-            "image/jpeg" => "jpeg",
-            "image/png" => "png",
-            _ => {
-                return Err(WorkerError::Reply("Unsupported image type.".to_string()));
-            }
-        };
+        self.embed_image_in(image, mime, nsfw_threshold, WorkerLane::Normal, ct)
+    }
+
+    pub fn embed_image_in(
+        &self,
+        image: &[u8],
+        mime: &str,
+        nsfw_threshold: Option<f64>,
+        lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<ImageEmbedResult, WorkerError> {
+        let format = image_format(mime)?;
         let req = WorkerRequest {
             id: 0,
             op: "embed_image".to_string(),
             format: Some(format.to_string()),
             nsfw: nsfw_threshold,
-            nsfw_grid: Some(nsfw_grid),
-            nsfw_detector,
             ..Default::default()
         };
-        let reply = self.call(req, image, ct, false)?;
+        let reply = self.call(req, image, ct, lane)?;
         Ok(image_embed_result(reply))
     }
 
@@ -201,8 +237,17 @@ impl WorkerClient {
         bgra: &[u8],
         dims: (i32, i32),
         nsfw_threshold: Option<f64>,
-        nsfw_grid: i32,
-        nsfw_detector: Option<f64>,
+        ct: &CancelToken,
+    ) -> Result<ImageEmbedResult, WorkerError> {
+        self.embed_bgra_in(bgra, dims, nsfw_threshold, WorkerLane::Normal, ct)
+    }
+
+    pub fn embed_bgra_in(
+        &self,
+        bgra: &[u8],
+        dims: (i32, i32),
+        nsfw_threshold: Option<f64>,
+        lane: WorkerLane,
         ct: &CancelToken,
     ) -> Result<ImageEmbedResult, WorkerError> {
         let (width, height) = dims;
@@ -214,12 +259,69 @@ impl WorkerClient {
             height: Some(height),
             stride: Some(width * 4),
             nsfw: nsfw_threshold,
-            nsfw_grid: Some(nsfw_grid),
-            nsfw_detector,
             ..Default::default()
         };
-        let reply = self.call(req, bgra, ct, false)?;
+        let reply = self.call(req, bgra, ct, lane)?;
         Ok(image_embed_result(reply))
+    }
+
+    pub fn nsfw_check(
+        &self,
+        image: &[u8],
+        mime: &str,
+        threshold: f64,
+        ct: &CancelToken,
+    ) -> Result<NsfwVerdict, WorkerError> {
+        self.nsfw_check_in(image, mime, threshold, WorkerLane::Normal, ct)
+    }
+
+    pub fn nsfw_check_in(
+        &self,
+        image: &[u8],
+        mime: &str,
+        threshold: f64,
+        lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<NsfwVerdict, WorkerError> {
+        let format = image_format(mime)?;
+        let req = WorkerRequest {
+            id: 0,
+            op: "nsfw_check".to_string(),
+            format: Some(format.to_string()),
+            nsfw: Some(threshold),
+            ..Default::default()
+        };
+        let reply = self.call(req, image, ct, lane)?;
+        Ok(NsfwVerdict {
+            dropped: reply.header.dropped.as_deref() == Some("nsfw"),
+            scores: reply.header.nsfw_scores,
+        })
+    }
+
+    pub fn nsfw_check_bgra_in(
+        &self,
+        bgra: &[u8],
+        dims: (i32, i32),
+        threshold: f64,
+        lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<NsfwVerdict, WorkerError> {
+        let (width, height) = dims;
+        let req = WorkerRequest {
+            id: 0,
+            op: "nsfw_check".to_string(),
+            format: Some("bgra8".to_string()),
+            width: Some(width),
+            height: Some(height),
+            stride: Some(width * 4),
+            nsfw: Some(threshold),
+            ..Default::default()
+        };
+        let reply = self.call(req, bgra, ct, lane)?;
+        Ok(NsfwVerdict {
+            dropped: reply.header.dropped.as_deref() == Some("nsfw"),
+            scores: reply.header.nsfw_scores,
+        })
     }
 
     pub fn embed_text(
@@ -237,6 +339,21 @@ impl WorkerClient {
         kind: &str,
         ct: &CancelToken,
     ) -> Result<TextEmbedResult, WorkerError> {
+        let lane = if kind == "query" {
+            WorkerLane::Query
+        } else {
+            WorkerLane::Normal
+        };
+        self.embed_text_in(text, kind, lane, ct)
+    }
+
+    pub fn embed_text_in(
+        &self,
+        text: &str,
+        kind: &str,
+        lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<TextEmbedResult, WorkerError> {
         let req = WorkerRequest {
             id: 0,
             op: "embed_text".to_string(),
@@ -244,7 +361,7 @@ impl WorkerClient {
             kind: Some(kind.to_string()),
             ..Default::default()
         };
-        let reply = self.call(req, &[], ct, kind == "query")?;
+        let reply = self.call(req, &[], ct, lane)?;
         Ok(TextEmbedResult {
             vector: BinaryFrame::bytes_to_floats(&reply.payload),
             model: reply.header.model,
@@ -276,7 +393,8 @@ impl WorkerClient {
             language: Some(language.to_string()),
             ..Default::default()
         };
-        let res = self.call(req, &bytes, ct, false);
+        let res = self.call(req, &bytes, ct, WorkerLane::Normal);
+        // PRIVACY: Zeroize raw PCM audio bytes immediately after the transcription request finishes.
         bytes.zeroize();
         let reply = res?;
         reply
@@ -294,6 +412,38 @@ impl WorkerClient {
         entities: bool,
         ct: &CancelToken,
     ) -> Result<OcrResult, WorkerError> {
+        self.ocr_in(bgra, width, height, stride, entities, WorkerLane::Normal, ct)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn ocr_in(
+        &self,
+        bgra: &[u8],
+        width: i32,
+        height: i32,
+        stride: i32,
+        entities: bool,
+        lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<OcrResult, WorkerError> {
+        self.ocr_in_with_limits(
+            bgra, width, height, stride, entities, lane, None, None, ct,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn ocr_in_with_limits(
+        &self,
+        bgra: &[u8],
+        width: i32,
+        height: i32,
+        stride: i32,
+        entities: bool,
+        lane: WorkerLane,
+        retry_boxes: Option<u32>,
+        max_explore: Option<u32>,
+        ct: &CancelToken,
+    ) -> Result<OcrResult, WorkerError> {
         let req = WorkerRequest {
             id: 0,
             op: "ocr".to_string(),
@@ -302,17 +452,18 @@ impl WorkerClient {
             height: Some(height),
             stride: Some(stride),
             entities: if entities { Some(true) } else { None },
+            retry_boxes,
+            max_explore,
             ..Default::default()
         };
         let _read = self.screen_reads.read();
-        let reply = self.call(req, bgra, ct, false)?;
+        let reply = self.call(req, bgra, ct, lane)?;
         reply
             .header
             .ocr
             .ok_or_else(|| WorkerError::Transport("Internal error.".to_string()))
     }
 
-    /// Cancelling a bench aborts the worker without backoff so it does not block subsequent embeds.
     pub fn bench(&self, ct: &CancelToken) -> Result<BenchResult, WorkerError> {
         let conn = self.supervisor.ensure(ct)?;
         let bench_req = WorkerRequest {
@@ -344,9 +495,6 @@ impl WorkerClient {
             .ok_or_else(|| WorkerError::Transport("Internal error.".to_string()))
     }
 
-    /// 0.4.5 `benchThreads`: the worker times CPU embedding at a few thread counts and keeps
-    /// Auto's pick. `None` on a hybrid CPU or when nothing was timed. Cancelling aborts the worker
-    /// as [`Self::bench`] does.
     pub fn bench_threads(&self, ct: &CancelToken) -> Result<Option<CpuThreadsBench>, WorkerError> {
         let conn = self.supervisor.ensure(ct)?;
         let req = WorkerRequest {
@@ -375,7 +523,6 @@ impl WorkerClient {
     }
 }
 
-/// Implements `br_core::QueryEmbedder` by calling `WorkerClient::embed_text(..., "query")`.
 pub struct QueryEmbedderImpl {
     worker: Arc<WorkerClient>,
 }

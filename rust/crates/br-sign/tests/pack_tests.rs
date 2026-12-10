@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Integration tests for `br-sign pack`.
 
@@ -56,7 +56,6 @@ fn find_debug_installer_stub() -> PathBuf {
     if sibling.is_file() {
         sibling
     } else {
-        // Fallback when running `cargo test -p br-sign` without building the `br-installer` bin.
         br_sign.to_path_buf()
     }
 }
@@ -71,7 +70,6 @@ fn pack_round_trips_and_installs_silently_on_dev_root() {
     fs::write(layout.join(InstallLayout::MCP_EXE), b"demo-mcp-bytes").expect("write mcp");
     fs::write(layout.join(InstallLayout::WORKER_EXE), b"demo-worker-bytes").expect("write worker");
     fs::write(layout.join("LICENSE"), b"AGPL-3.0\n").expect("write license");
-    // BetterRecall-Setup.exe in the layout (placed there for manifest signing) must be skipped by pack.
     fs::write(layout.join(SETUP_EXE), b"stub-copy-in-layout").expect("write setup copy");
 
     let stub = find_debug_installer_stub();
@@ -106,7 +104,6 @@ fn pack_round_trips_and_installs_silently_on_dev_root() {
     assert_eq!(manifest.version, "0.3.0-dev.1");
     assert_eq!(manifest.files, 5);
 
-    // Silent install on dev root via dispatch_silent_for_exe.
     let args = cli::parse_args([
         "/S",
         "/norun",

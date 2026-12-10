@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::path::{Path, PathBuf};
 
@@ -7,7 +7,6 @@ use br_contracts::full_path;
 
 use crate::protocol::AgentPipe;
 
-/// Parsed CLI arguments for `BetterRecall.Worker.exe`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerArgs {
     pub pipe: String,
@@ -16,7 +15,6 @@ pub struct WorkerArgs {
 }
 
 impl WorkerArgs {
-    /// Parses `--pipe <name> --home <dir> [--settings-stdin]` (without argv[0]).
     pub fn parse<S: AsRef<str>>(args: &[S]) -> Option<Self> {
         let mut pipe: Option<&str> = None;
         let mut home: Option<&str> = None;

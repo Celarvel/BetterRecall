@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Hidden top-level Win32 message window on the main STA thread: owner HWND for Windows Hello,
 //! `RegisterHotKey` target, tray icon and menu, session lock notifications, and foreground WinEvent hook
@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetCursorPos, GetMessageW,
     GetSystemMetrics, HICON, IDI_APPLICATION, IMAGE_ICON, LR_LOADFROMFILE, LoadIconW, LoadImageW,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
     WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP,
@@ -49,6 +49,8 @@ use crate::util::AgentLog;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_INVOKE: u32 = WM_APP + 2;
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
+const WM_POWERBROADCAST: u32 = 0x0218;
+const PBT_APMPOWERSTATUSCHANGE: usize = 0x000A;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -63,6 +65,12 @@ pub enum TrayCommand {
     Settings = 8,
     Quit = 9,
     Status = 10,
+    ModeThrottled = 11,
+    ModeLow = 12,
+    ModeNormal = 13,
+    ModeHigh = 14,
+    ModeHighest = 15,
+    ModeFullSteam = 16,
 }
 
 impl TrayCommand {
@@ -78,8 +86,39 @@ impl TrayCommand {
             8 => Self::Settings,
             9 => Self::Quit,
             10 => Self::Status,
+            11 => Self::ModeThrottled,
+            12 => Self::ModeLow,
+            13 => Self::ModeNormal,
+            14 => Self::ModeHigh,
+            15 => Self::ModeHighest,
+            16 => Self::ModeFullSteam,
             _ => return None,
         })
+    }
+
+    pub const fn perf_mode(self) -> Option<br_contracts::performance::PerfMode> {
+        use br_contracts::performance::PerfMode;
+        Some(match self {
+            Self::ModeThrottled => PerfMode::Throttled,
+            Self::ModeLow => PerfMode::Low,
+            Self::ModeNormal => PerfMode::Normal,
+            Self::ModeHigh => PerfMode::High,
+            Self::ModeHighest => PerfMode::Highest,
+            Self::ModeFullSteam => PerfMode::FullSteam,
+            _ => return None,
+        })
+    }
+
+    const fn from_perf_mode(m: br_contracts::performance::PerfMode) -> Self {
+        use br_contracts::performance::PerfMode;
+        match m {
+            PerfMode::Throttled => Self::ModeThrottled,
+            PerfMode::Low => Self::ModeLow,
+            PerfMode::Normal => Self::ModeNormal,
+            PerfMode::High => Self::ModeHigh,
+            PerfMode::Highest => Self::ModeHighest,
+            PerfMode::FullSteam => Self::ModeFullSteam,
+        }
     }
 }
 
@@ -87,6 +126,9 @@ pub struct MenuStateSnapshot {
     pub status: String,
     pub paused: bool,
     pub replay_on: bool,
+    pub perf_mode: String,
+    pub on_battery: bool,
+    pub has_battery: bool,
 }
 
 type InvokeFn = Box<dyn FnOnce() + Send + 'static>;
@@ -104,6 +146,7 @@ struct WindowCallbacks {
     display_changed: Option<SimpleHandler>,
     end_session: Option<SimpleHandler>,
     foreground_changed: Option<SimpleHandler>,
+    power_changed: Option<SimpleHandler>,
     menu_state: Option<MenuStateProvider>,
 }
 
@@ -116,6 +159,7 @@ struct WindowInner {
     tip: Mutex<String>,
     hotkey_names: Mutex<HashMap<i32, String>>,
     invokes: Mutex<VecDeque<InvokeFn>>,
+    // LOCK: Always clone the callback Arc and drop callbacks before invoking so handlers can re-enter MessageWindow.
     callbacks: Mutex<WindowCallbacks>,
 }
 
@@ -126,13 +170,13 @@ static TASKBAR_MSG_CACHED: AtomicU32 = AtomicU32::new(0);
 fn taskbar_created_msg() -> u32 {
     *TASKBAR_CREATED.get_or_init(|| {
         let w = to_wide_z("TaskbarCreated");
+        // SAFETY: w is NUL-terminated UTF-16 alive for the call and Win32 does not retain the pointer.
         let msg = unsafe { RegisterWindowMessageW(PCWSTR(w.as_ptr())) };
         TASKBAR_MSG_CACHED.store(msg, Ordering::Release);
         msg
     })
 }
 
-/// Hidden top-level Win32 message window. Must be created and pumped on one thread.
 pub struct MessageWindow {
     inner: Arc<WindowInner>,
 }
@@ -157,6 +201,7 @@ impl MessageWindow {
                 display_changed: None,
                 end_session: None,
                 foreground_changed: None,
+                power_changed: None,
                 menu_state: None,
             }),
         });
@@ -164,6 +209,7 @@ impl MessageWindow {
         *ACTIVE_WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(inner.clone());
 
         let cls_w = to_wide_z("BetterRecall.Agent.Window");
+        // SAFETY: Null module name returns the current executable's HMODULE without incrementing a refcount.
         let hinst = unsafe { GetModuleHandleW(PCWSTR::null()) }
             .map(|m| HINSTANCE(m.0))
             .unwrap_or_default();
@@ -175,8 +221,10 @@ impl MessageWindow {
             lpszClassName: PCWSTR(cls_w.as_ptr()),
             ..Default::default()
         };
+        // SAFETY: wc has cbSize set, wnd_proc matches the Win32 WNDPROC ABI, and cls_w is NUL-terminated UTF-16 alive for the call.
         let atom = unsafe { RegisterClassExW(&wc) };
         if atom == 0 {
+            // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
             let err = unsafe { GetLastError() };
             if err != ERROR_CLASS_ALREADY_EXISTS {
                 *ACTIVE_WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -184,7 +232,7 @@ impl MessageWindow {
             }
         }
 
-        // Top-level hidden window (not HWND_MESSAGE) so it receives TaskbarCreated & WM_DISPLAYCHANGE.
+        // SAFETY: cls_w is NUL-terminated UTF-16 matching the class registered above and ACTIVE_WINDOW is set before window creation.
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -207,6 +255,7 @@ impl MessageWindow {
         })?;
 
         inner.hwnd.store(hwnd.0 as isize, Ordering::Release);
+        // SAFETY: hwnd is a valid top-level window on this STA thread, on_win_event matches WINEVENTPROC, and both registrations are undone in dispose().
         unsafe {
             let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
             let hook = SetWinEventHook(
@@ -284,6 +333,14 @@ impl MessageWindow {
             .foreground_changed = Some(cb);
     }
 
+    pub fn set_on_power_changed(&self, cb: SimpleHandler) {
+        self.inner
+            .callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .power_changed = Some(cb);
+    }
+
     pub fn set_menu_state(&self, cb: MenuStateProvider) {
         self.inner
             .callbacks
@@ -292,14 +349,15 @@ impl MessageWindow {
             .menu_state = Some(cb);
     }
 
-    /// Runs the Win32 message loop until `quit()`.
     pub fn run(&self) {
         let mut msg = MSG::default();
         loop {
+            // SAFETY: msg is a valid writable stack MSG struct on the STA message-loop thread.
             let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
             if ret.0 <= 0 {
                 break;
             }
+            // SAFETY: msg was populated by GetMessageW above and is dispatched on the owning STA thread.
             unsafe {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -309,12 +367,12 @@ impl MessageWindow {
     }
 
     pub fn quit(&self) {
+        // SAFETY: invoke runs this closure on the STA message-loop thread where PostQuitMessage posts WM_QUIT.
         self.invoke(|| unsafe {
             PostQuitMessage(0);
         });
     }
 
-    /// Posts an action to run on the message-window thread.
     pub fn invoke(&self, f: impl FnOnce() + Send + 'static) {
         let hwnd = self.inner.hwnd.load(Ordering::Acquire);
         if hwnd == 0 {
@@ -325,6 +383,7 @@ impl MessageWindow {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push_back(Box::new(f));
+        // SAFETY: PostMessageW is thread-safe and safely fails if hwnd was destroyed concurrently.
         unsafe {
             let _ = PostMessageW(
                 Some(HWND(hwnd as *mut c_void)),
@@ -340,10 +399,12 @@ impl MessageWindow {
         if hwnd.0.is_null() {
             return false;
         }
+        // SAFETY: hwnd is a valid window owned by this STA thread and id is an integer hotkey ID.
         unsafe {
             let _ = UnregisterHotKey(Some(hwnd), id);
         }
         let mods = HOT_KEY_MODIFIERS(hk.modifiers) | MOD_NOREPEAT;
+        // SAFETY: hwnd is owned by this STA thread and mods/virtual_key are plain Win32 hotkey values.
         let ok = unsafe { RegisterHotKey(Some(hwnd), id, mods, hk.virtual_key) }.is_ok();
         if ok {
             self.inner
@@ -352,6 +413,7 @@ impl MessageWindow {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(id, name.to_string());
         } else {
+            // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
             let err = unsafe { GetLastError().0 };
             AgentLog::warn(&format!(
                 "hotkey {name} ({}) not registered: error {err}",
@@ -364,6 +426,7 @@ impl MessageWindow {
     pub fn unregister_hotkey(&self, id: i32) {
         let hwnd = HWND(self.inner.hwnd.load(Ordering::Acquire) as *mut c_void);
         if !hwnd.0.is_null() {
+            // SAFETY: hwnd is a valid window owned by this STA thread and id is a registered hotkey ID.
             unsafe {
                 let _ = UnregisterHotKey(Some(hwnd), id);
             }
@@ -393,6 +456,7 @@ impl MessageWindow {
         let mut d = new_notify_data(&self.inner);
         d.uFlags = NIF_TIP | NIF_SHOWTIP;
         set_wide_buf(&mut d.szTip, tip);
+        // SAFETY: d is an initialized NOTIFYICONDATAW with cbSize set and NUL-terminated szTip.
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
         }
@@ -407,6 +471,7 @@ impl MessageWindow {
         d.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
         set_wide_buf(&mut d.szInfoTitle, title);
         set_wide_buf(&mut d.szInfo, text);
+        // SAFETY: d is an initialized NOTIFYICONDATAW with cbSize set and NUL-terminated szInfoTitle and szInfo.
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
         }
@@ -425,12 +490,14 @@ impl MessageWindow {
                 uID: 1,
                 ..Default::default()
             };
+            // SAFETY: d is an initialized NOTIFYICONDATAW identifying this window's tray icon.
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &d);
             }
         }
         let icon = self.inner.tray_icon.swap(0, Ordering::AcqRel);
         if icon != 0 {
+            // SAFETY: icon is an owned HICON loaded via LoadImageW and swapped out once here.
             unsafe {
                 let _ = DestroyIcon(HICON(icon as *mut c_void));
             }
@@ -444,16 +511,19 @@ impl MessageWindow {
             .map(|(k, _)| k)
             .collect();
         for id in ids {
+            // SAFETY: hwnd is still alive until DestroyWindow below and id was registered on this window.
             unsafe {
                 let _ = UnregisterHotKey(Some(hwnd), id);
             }
         }
         let hook = self.inner.win_event_hook.swap(0, Ordering::AcqRel);
         if hook != 0 {
+            // SAFETY: hook was returned by SetWinEventHook on this thread and swapped out once here.
             unsafe {
                 let _ = UnhookWinEvent(HWINEVENTHOOK(hook as *mut c_void));
             }
         }
+        // SAFETY: hwnd was registered with WTSRegisterSessionNotification and created by this window; atomic swap guarantees single destruction.
         unsafe {
             let _ = WTSUnRegisterSessionNotification(hwnd);
             let _ = DestroyWindow(hwnd);
@@ -510,6 +580,7 @@ fn tray_icon(inner: &WindowInner) -> HICON {
     if cur != 0 && inner.tray_light.load(Ordering::Acquire) == light {
         return HICON(cur as *mut c_void);
     }
+    // SAFETY: GetSystemMetrics takes a plain metric constant with no pointer preconditions.
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
     let base_dir = std::env::current_exe()
         .ok()
@@ -520,6 +591,7 @@ fn tray_icon(inner: &WindowInner) -> HICON {
         .join(if light { "tray-light.ico" } else { "tray-dark.ico" });
     let loaded = if path.is_file() {
         let w = to_wide_z(&path.to_string_lossy());
+        // SAFETY: w is NUL-terminated UTF-16 alive for the call; the returned HICON is stored in inner.tray_icon and destroyed on replace or dispose.
         unsafe {
             LoadImageW(
                 None,
@@ -536,10 +608,12 @@ fn tray_icon(inner: &WindowInner) -> HICON {
         None
     };
     let Some(icon) = loaded else {
+        // SAFETY: Passing None with standard IDI_APPLICATION loads a shared system icon that must not be destroyed.
         return unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default();
     };
     let old = inner.tray_icon.swap(icon.0 as isize, Ordering::AcqRel);
     if old != 0 {
+        // SAFETY: old was an owned HICON from LoadImageW swapped out once here.
         unsafe {
             let _ = DestroyIcon(HICON(old as *mut c_void));
         }
@@ -556,13 +630,16 @@ fn show_tray_inner(inner: &WindowInner, tip: &str) {
     d.hIcon = tray_icon(inner);
     set_wide_buf(&mut d.szTip, tip);
     if !inner.icon_added.load(Ordering::Acquire) {
+        // SAFETY: d is an initialized NOTIFYICONDATAW with valid hWnd, hIcon, and NUL-terminated szTip.
         let added = unsafe { Shell_NotifyIconW(NIM_ADD, &d) }.as_bool();
         inner.icon_added.store(added, Ordering::Release);
         d.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        // SAFETY: d is an initialized NOTIFYICONDATAW configuring version 4 for the added icon.
         unsafe {
             let _ = Shell_NotifyIconW(NIM_SETVERSION, &d);
         }
     } else {
+        // SAFETY: d is an initialized NOTIFYICONDATAW updating the existing tray icon.
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
         }
@@ -578,6 +655,7 @@ fn refresh_tray_icon(inner: &WindowInner) {
     let mut d = new_notify_data(inner);
     d.uFlags = NIF_ICON;
     d.hIcon = tray_icon(inner);
+    // SAFETY: d is an initialized NOTIFYICONDATAW updating the existing tray icon handle.
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
     }
@@ -597,14 +675,19 @@ fn show_menu(inner: &WindowInner) {
                 status: "BetterRecall".to_string(),
                 paused: false,
                 replay_on: false,
+                perf_mode: "normal".to_string(),
+                on_battery: false,
+                has_battery: false,
             })
     };
+    // SAFETY: CreatePopupMenu takes no arguments and returns an owned HMENU destroyed below.
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
         return;
     };
     let append = |flags, id: usize, text: Option<&str>| {
         let wide = text.map(to_wide_z);
         let ptr = wide.as_ref().map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr()));
+        // SAFETY: menu is a valid owned HMENU and ptr is either null or NUL-terminated UTF-16 alive for the call.
         unsafe {
             let _ = AppendMenuW(menu, flags, id, ptr);
         }
@@ -625,12 +708,49 @@ fn show_menu(inner: &WindowInner) {
     };
     append(replay_flags, TrayCommand::SaveReplay as usize, Some("Save replay"));
     append(MF_STRING, TrayCommand::Panic as usize, Some("Panic: flush memory now"));
+    // SAFETY: CreatePopupMenu returns an owned submenu HMENU whose ownership transfers to menu via MF_POPUP below.
+    if let Ok(sub) = unsafe { CreatePopupMenu() } {
+        let active_mode = br_contracts::performance::PerfMode::parse(&state.perf_mode);
+        for mode in br_contracts::performance::PerfMode::ALL {
+            let flags = if mode == active_mode {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING | MF_UNCHECKED
+            };
+            let wide = to_wide_z(mode.label());
+            // SAFETY: sub is a valid HMENU and wide is NUL-terminated UTF-16 alive for the call.
+            unsafe {
+                let _ = AppendMenuW(
+                    sub,
+                    flags,
+                    TrayCommand::from_perf_mode(mode) as usize,
+                    PCWSTR(wide.as_ptr()),
+                );
+            }
+        }
+        let sub_title = if state.has_battery && state.on_battery {
+            "Performance mode (on battery)"
+        } else {
+            "Performance mode"
+        };
+        let wide_title = to_wide_z(sub_title);
+        // SAFETY: menu and sub are valid HMENUs, wide_title is NUL-terminated UTF-16, and MF_POPUP transfers sub ownership to menu.
+        unsafe {
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP | MF_STRING,
+                sub.0 as usize,
+                PCWSTR(wide_title.as_ptr()),
+            );
+        }
+    }
     append(MF_SEPARATOR, 0, None);
     append(MF_STRING, TrayCommand::Settings as usize, Some("Settings"));
     append(MF_STRING, TrayCommand::Quit as usize, Some("Quit BetterRecall"));
 
     let mut pt = POINT::default();
     let hwnd = HWND(inner.hwnd.load(Ordering::Acquire) as *mut c_void);
+    // SAFETY: pt is a valid stack POINT, hwnd is this STA thread's live message window, and menu is a valid owned HMENU.
     let cmd = unsafe {
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
@@ -643,6 +763,7 @@ fn show_menu(inner: &WindowInner) {
             None,
         )
     };
+    // SAFETY: menu was created by CreatePopupMenu above and is destroyed once here (along with its attached submenu).
     unsafe {
         let _ = DestroyMenu(menu);
     }
@@ -701,9 +822,11 @@ unsafe extern "system" fn wnd_proc(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let Some(w) = inner else {
+        // SAFETY: Forwards unhandled Win32 window message parameters verbatim to DefWindowProcW.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
     if hwnd.0 as isize != w.hwnd.load(Ordering::Acquire) {
+        // SAFETY: Forwards message parameters for non-matching HWND verbatim to DefWindowProcW.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
 
@@ -784,6 +907,7 @@ unsafe extern "system" fn wnd_proc(
             return LRESULT(0);
         }
         WM_CLOSE => {
+            // SAFETY: PostQuitMessage runs on the STA message-loop thread in response to WM_CLOSE.
             unsafe { PostQuitMessage(0) };
             return LRESULT(0);
         }
@@ -819,6 +943,17 @@ unsafe extern "system" fn wnd_proc(
         WM_SETTINGCHANGE => {
             refresh_tray_icon(&w);
         }
+        WM_POWERBROADCAST if wparam.0 == PBT_APMPOWERSTATUSCHANGE => {
+            let cb = w
+                .callbacks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .power_changed
+                .clone();
+            if let Some(cb) = cb {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb()));
+            }
+        }
         _ => {}
     }
 
@@ -830,5 +965,6 @@ unsafe extern "system" fn wnd_proc(
         return LRESULT(0);
     }
 
+    // SAFETY: Forwards unhandled Win32 window message parameters verbatim to DefWindowProcW.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Keyframe image codecs: WebP/JPEG via `libSkiaSharp.dll`, AVIF via `avif.dll`, JPEG XL via `jxl.dll` (`Capture\ImageCodec.cs`).
+//! Keyframe image codecs: WebP/JPEG via `libSkiaSharp.dll`, AVIF via `avif.dll`, JPEG XL via `jxl.dll`.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -13,15 +13,14 @@ use crate::seams::ImageDecoder;
 use crate::util::AgentLog;
 
 static AVIF_SPEED: AtomicI32 = AtomicI32::new(7);
+static AVIF_THREADS: AtomicI32 = AtomicI32::new(1);
 static JXL_EFFORT: AtomicI32 = AtomicI32::new(3);
 static WARNED_AVIF: AtomicBool = AtomicBool::new(false);
 static WARNED_JXL: AtomicBool = AtomicBool::new(false);
 
-/// Keyframe image codecs and format resolution (`ImageCodec.cs`).
 pub struct ImageCodec;
 
 impl ImageCodec {
-    /// `keyframes.quality` is tuned for WebP; AVIF reaches the same look 25 points lower.
     pub const AVIF_QUALITY_OFFSET: i32 = 25;
 
     pub fn avif_speed() -> i32 {
@@ -30,6 +29,14 @@ impl ImageCodec {
 
     pub fn set_avif_speed(speed: i32) {
         AVIF_SPEED.store(speed, Ordering::Relaxed);
+    }
+
+    pub fn avif_threads() -> i32 {
+        AVIF_THREADS.load(Ordering::Relaxed)
+    }
+
+    pub fn set_avif_threads(threads: i32) {
+        AVIF_THREADS.store(threads.max(1), Ordering::Relaxed);
     }
 
     pub fn jxl_effort() -> i32 {
@@ -50,12 +57,10 @@ impl ImageCodec {
         }
     }
 
-    /// Mime types the UI and worker decode directly.
     pub fn commonly_decodable(mime: &str) -> bool {
         matches!(mime, "image/webp" | "image/jpeg" | "image/png")
     }
 
-    /// Loads `avif.dll`, `jxl.dll` + `jxl_threads.dll`, and `libSkiaSharp.dll` before ACG is applied.
     pub fn preload() {
         if !Avif::try_load() {
             AgentLog::warn(&format!(
@@ -77,7 +82,6 @@ impl ImageCodec {
         }
     }
 
-    /// Resolves `keyframes.format` to the format actually written (`avif`/`jxl` fall back to `webp`).
     pub fn resolve(format: &str) -> &'static str {
         match format {
             "jpeg" => "jpeg",
@@ -111,10 +115,6 @@ impl ImageCodec {
         }
     }
 
-    /// Encodes BGRA8888 pixels to the requested format (`"avif"`, `"jxl"`, `"jpeg"`, or `"webp"`).
-    ///
-    /// # Safety
-    /// `bgra` must point to at least `height * stride` readable bytes with `width * 4 <= stride`.
     pub unsafe fn encode_bgra(
         bgra: *const u8,
         width: i32,
@@ -124,6 +124,7 @@ impl ImageCodec {
         quality: i32,
     ) -> Result<Vec<u8>, String> {
         match format {
+            // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
             "avif" => unsafe {
                 Avif::encode(
                     bgra,
@@ -138,15 +139,17 @@ impl ImageCodec {
                     },
                 )
             },
+            // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
             "jxl" => unsafe {
                 Jxl::encode(bgra, width, height, stride, quality, Self::jxl_effort())
             },
+            // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
             "jpeg" => unsafe { Skia::encode_jpeg(bgra, width, height, stride, quality) },
+            // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
             _ => unsafe { Skia::encode_webp(bgra, width, height, stride, quality) },
         }
     }
 
-    /// Decodes any stored keyframe to tightly packed BGRA (`stride = width * 4`).
     pub fn decode_bgra(encoded: &[u8], mime: &str) -> Result<(Vec<u8>, i32, i32), String> {
         match mime {
             "image/avif" => Avif::decode(encoded),
@@ -155,7 +158,6 @@ impl ImageCodec {
         }
     }
 
-    /// Decodes, scales to `width` (never up), and encodes lossy WebP.
     pub fn resize_to_webp(
         encoded: &[u8],
         mime: &str,
@@ -167,24 +169,29 @@ impl ImageCodec {
         let h = ((h0 as f64) * (w as f64) / (w0 as f64)).round().max(1.0) as i32;
         
         if w != w0 {
+            // SAFETY: `px` was decoded to `w0 * h0 * 4` tightly packed BGRA bytes.
             let mut scaled = unsafe { Skia::scale_bgra(px.as_ptr(), w0, h0, w0 * 4, w, h, true) };
+            // PRIVACY: zeroize decoded screen pixels as soon as scaling finishes.
             px.zeroize();
             match scaled {
                 Ok(ref mut s_px) => {
+                    // SAFETY: `s_px` was produced by `scale_bgra` with `w * h * 4` tightly packed BGRA bytes.
                     let enc = unsafe { Skia::encode_webp(s_px.as_ptr(), w, h, w * 4, quality) };
+                    // PRIVACY: zeroize scaled screen pixels before returning.
                     s_px.zeroize();
                     enc.map(|b| (b, w, h))
                 }
                 Err(e) => Err(e),
             }
         } else {
+            // SAFETY: `px` was decoded to `w0 * h0 * 4` tightly packed BGRA bytes.
             let enc = unsafe { Skia::encode_webp(px.as_ptr(), w0, h0, w0 * 4, quality) };
+            // PRIVACY: zeroize decoded screen pixels before returning.
             px.zeroize();
             enc.map(|b| (b, w0, h0))
         }
     }
 
-    /// Re-encodes a keyframe as `"webp"` or `"jpeg"` at its original size.
     pub fn transcode(
         encoded: &[u8],
         mime: &str,
@@ -192,13 +199,14 @@ impl ImageCodec {
         quality: i32,
     ) -> Result<(Vec<u8>, &'static str, i32, i32), String> {
         let (mut px, w, h) = Self::decode_bgra(encoded, mime)?;
+        // SAFETY: `px` was decoded to `w * h * 4` tightly packed BGRA bytes.
         let enc = unsafe { Self::encode_bgra(px.as_ptr(), w, h, w * 4, to_format, quality) };
+        // PRIVACY: zeroize decoded screen pixels after transcoding.
         px.zeroize();
         enc.map(|bytes| (bytes, Self::mime(to_format), w, h))
     }
 }
 
-/// Real [`ImageDecoder`] backed by [`ImageCodec::decode_bgra`], wired into `EmbeddingScheduler`.
 pub struct ImageCodecDecoder;
 
 impl ImageDecoder for ImageCodecDecoder {

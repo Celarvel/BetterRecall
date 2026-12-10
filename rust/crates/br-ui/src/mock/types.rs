@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Data models and formatting helpers ported from `BetterRecall.Contracts` (`Models.cs`,
 //! `Settings.cs`) and `BetterRecall.UI.Logic` (`ViewModels.cs`).
@@ -52,6 +52,19 @@ pub struct CaptureDetail {
     pub site: String,
     pub replay_id: Option<String>,
     pub replay_offset_ms: Option<i32>,
+    pub fg_app: String,
+}
+
+pub fn audio_source_text(app: &str, fg_app: &str) -> String {
+    let src = app_name(app.trim());
+    let fg = app_name(fg_app.trim());
+    if src.is_empty() {
+        return String::new();
+    }
+    if fg.is_empty() || fg.eq_ignore_ascii_case(src) {
+        return trf("Sound from {0}", &[&src]);
+    }
+    trf("Sound from {0} while {1} was in front", &[&src, &fg])
 }
 
 #[derive(Debug, Clone)]
@@ -160,8 +173,6 @@ pub enum EffectiveUnlockMode {
     Hello,
     Password,
     Passphrase,
-    /// Sweep 12 V30: `keyProtection` asks for a passphrase but the key is not wrapped by one
-    /// yet; the next unlock sets it (Windows Hello confirms). Agent `unlockNeeds: newpassphrase`.
     NewPassphrase,
 }
 
@@ -178,7 +189,6 @@ pub struct DescribePreview {
     pub capture_id: String,
     pub capture_title: String,
     pub capture_app: String,
-    /// Redacted preview image bytes returned by the agent over the pipe (`None` in mock mode).
     pub bytes: Option<Vec<u8>>,
 }
 
@@ -190,7 +200,6 @@ pub struct DescribeResult {
     pub took_ms: u64,
 }
 
-/// Launcher time range filter (`ViewModels.cs: TimeRange`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeRange {
     Any,
@@ -243,7 +252,6 @@ impl TimeRange {
     }
 }
 
-/// Launcher capture kind filter (`ViewModels.cs: KindFilter`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KindFilter {
     All,
@@ -275,7 +283,6 @@ impl KindFilter {
     }
 }
 
-/// Search result sections in display order (`ViewModels.cs: ResultGroupKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ResultGroupKind {
     Text,
@@ -309,7 +316,6 @@ impl ResultGroupKind {
     }
 }
 
-/// Search hit / timeline tile view model (`ViewModels.cs: CaptureItem`).
 #[derive(Debug, Clone)]
 pub struct CaptureItem {
     pub id: String,
@@ -435,7 +441,6 @@ impl CaptureItem {
     }
 }
 
-/// One section of search results (`ViewModels.cs: ResultGroup`).
 #[derive(Debug, Clone)]
 pub struct ResultGroup {
     pub kind: ResultGroupKind,
@@ -512,10 +517,20 @@ impl ResultGroup {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AudioState {
     pub system: bool,
     pub mic: bool,
+    pub no_output_device: bool,
+    pub no_mic_device: bool,
+    pub dropping: bool,
+    pub models_missing: bool,
+}
+
+impl AudioState {
+    pub fn no_device(&self) -> bool {
+        self.no_output_device || self.no_mic_device
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -553,19 +568,63 @@ pub struct AgentStatus {
     pub warnings: Vec<String>,
     pub user_paused: bool,
     pub unlock_needs: String,
-    /// Agent's reason text when the data key could not be loaded (`keylost`).
     pub pause_detail: Option<String>,
-    /// The data belongs to another Windows account: no wipe action is offered.
     pub wrong_account: bool,
-    /// True while `<home>\developer-mode-used` exists (Developer Mode was used on this PC).
     pub developer_mode_used: bool,
-    /// 0.4.5: background re-OCR and re-embedding offer / progress.
     pub reindex: Option<ReindexStatus>,
-    /// 0.4.5: BetterRecall gives the GPU to these programs (`governance.gpuYield`).
     pub gpu_yield: Option<br_contracts::GpuYieldStatus>,
+    pub capture_drops: Option<br_contracts::CaptureDrops>,
+    pub replay_text: Option<br_contracts::ReplayTextStatus>,
+    pub index_queue: Option<br_contracts::IndexQueueStatus>,
+    pub nsfw_engine: Option<br_contracts::NsfwEngineStatus>,
+    pub amd_ep: Option<br_contracts::AmdEpStatus>,
 }
 
-/// Recovery code state (`recovery` verb).
+pub fn unchecked_drops_line(st: &AgentStatus) -> Option<String> {
+    let n = st.capture_drops.as_ref().map_or(0, |d| d.unchecked);
+    (n > 0).then(|| {
+        crate::i18n::trn(
+            n,
+            "1 screen was not saved because text could not be checked in time",
+            "{0} screens were not saved because text could not be checked in time",
+        )
+    })
+}
+
+pub fn index_queue_banner_visible(st: &AgentStatus) -> bool {
+    !st.locked && st.index_queue.as_ref().is_some_and(|q| q.long)
+}
+
+pub fn index_queue_banner_text(st: &AgentStatus) -> String {
+    let Some(q) = st.index_queue.as_ref() else {
+        return String::new();
+    };
+    let n = format_int_commas(q.waiting_new);
+    let mut parts = vec![match q.wait_secs.filter(|_| q.jobs_per_min.is_some_and(|r| r > 0.0)) {
+        Some(wait) => trf(
+            "About {0} captures are waiting to be indexed, so new captures take longer to show up in Timeline and Search (about {1}). To catch up faster, lower the performance setting, capture less often, or raise the screen change threshold.",
+            &[&n, &crate::views::reindex::format_eta(wait)],
+        ),
+        None => trf(
+            "About {0} captures are waiting to be indexed, so new captures take longer to show up in Timeline and Search. To catch up faster, lower the performance setting, capture less often, or raise the screen change threshold.",
+            &[&n],
+        ),
+    }];
+    if let Some(first) = st.gpu_yield.as_ref().and_then(|g| g.programs.first()) {
+        let more = st.gpu_yield.as_ref().map_or(0, |g| g.programs.len() - 1);
+        parts.push(if more == 0 {
+            trf("GPU left to {0}.", &[&first.name])
+        } else {
+            trf("GPU left to {0} and {1} more.", &[&first.name, &more])
+        });
+    }
+    if let Some(mut line) = unchecked_drops_line(st) {
+        line.push('.');
+        parts.push(line);
+    }
+    parts.join(" ")
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RecoveryStatus {
     pub set: bool,
@@ -657,8 +716,6 @@ pub struct ChatDetail {
     pub approved: bool,
 }
 
-// ---- Bench models ----
-
 #[derive(Debug, Clone)]
 pub struct GpuInfo {
     pub name: String,
@@ -709,8 +766,8 @@ pub struct BenchDevice {
     pub error: Option<String>,
     pub model: Option<String>,
     pub compile_ms: Option<f64>,
-    /// The graphics adapter, when the PC has more than one (0.4.4-beta.hotfix1).
     pub adapter: Option<String>,
+    pub mem_mb: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -725,6 +782,10 @@ pub struct BenchResult {
     pub chosen: String,
     pub devices: Vec<BenchDevice>,
     pub tokens: Vec<TokenBench>,
+    pub nsfw: Vec<br_contracts::NsfwBenchRow>,
+    pub ocr: Vec<br_contracts::OcrBenchRow>,
+    pub whisper: Vec<br_contracts::WhisperBenchRow>,
+    pub ner: Vec<br_contracts::NerBenchRow>,
 }
 
 #[derive(Debug, Clone)]
@@ -765,6 +826,7 @@ pub struct Recommendation {
     pub current: String,
     pub reason: String,
     pub args: Vec<String>,
+    pub needs_confirm: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -779,8 +841,6 @@ pub struct BenchReport {
     pub recommendations: Vec<Recommendation>,
 }
 
-// ---- Models & Update ----
-
 #[derive(Debug, Clone)]
 pub struct ModelComponent {
     pub id: String,
@@ -789,6 +849,7 @@ pub struct ModelComponent {
     pub sets: Vec<String>,
     pub bytes: i64,
     pub state: String,
+    pub update_pending: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -800,13 +861,12 @@ pub struct ModelsList {
     pub full_bytes: i64,
     pub minimal_bytes: i64,
     pub lite_bytes: i64,
+    pub variant_bytes: i64,
     pub free_bytes: i64,
     pub downloading: bool,
-    /// 0.4.3: model files the worker wanted but this PC left out; `models download needed`.
     pub needed: Vec<NeededModel>,
 }
 
-/// One component in [`ModelsList::needed`].
 #[derive(Debug, Clone)]
 pub struct NeededModel {
     pub id: String,
@@ -815,8 +875,6 @@ pub struct NeededModel {
 }
 
 impl ModelsList {
-    /// 0.4.3: what the Home banner and the Models page bar say is needed, e.g.
-    /// `Text recognition (PaddleOCR), 12.4 MB`.
     pub fn needed_text(&self) -> Option<String> {
         if self.needed.is_empty() {
             return None;
@@ -826,9 +884,6 @@ impl ModelsList {
         Some(format!("{}, {}", names.join(", "), format_bytes(bytes)))
     }
 
-    /// Sweep 12 V39: the list is loaded and no search (embedding) model is complete, so
-    /// captures are never indexed and nothing can be found. An empty list (not loaded yet, or
-    /// the agent is not running) says nothing.
     pub fn search_models_missing(&self) -> bool {
         !self.components.is_empty()
             && !self.components.iter().any(|c| {
@@ -837,9 +892,8 @@ impl ModelsList {
     }
 }
 
-/// Banner text for `ModelsList::search_models_missing` (Timeline and Search).
 pub const SEARCH_MODELS_MISSING_TITLE: &str = "Search models are not installed";
-pub const SEARCH_MODELS_MISSING_TEXT: &str = "Captures are not indexed, so the timeline and search stay empty. Download the models in Settings > Models.";
+pub const SEARCH_MODELS_MISSING_TEXT: &str = "Captures are not indexed, so the timeline and search stay empty. Download the models in Settings > Inference & Performance > Models.";
 
 #[derive(Debug, Clone)]
 pub struct UpdateStatus {
@@ -862,8 +916,6 @@ pub struct UpdateStatus {
     pub installed_signed_by: Option<String>,
     pub latest_signed_by: Option<String>,
 }
-
-// ---- Settings (ported from BetterRecall.Contracts/Settings.cs) ----
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -1018,6 +1070,7 @@ pub struct AudioSettings {
     pub mic: bool,
     pub language: String,
     pub max_segment_s: i32,
+    pub whisper_model: String,
 }
 
 impl Default for AudioSettings {
@@ -1027,6 +1080,7 @@ impl Default for AudioSettings {
             mic: false,
             language: "auto".to_string(),
             max_segment_s: 30,
+            whisper_model: "auto".to_string(),
         }
     }
 }
@@ -1041,10 +1095,9 @@ pub struct PrivacySettings {
     pub pause_on_lock: bool,
     pub browser_badge_detection: bool,
     pub nsfw_filter: bool,
+    pub nsfw_level: String,
     pub nsfw_threshold: f64,
-    pub nsfw_grid: i32,
-    pub nsfw_detector: bool,
-    pub nsfw_detector_threshold: f64,
+    pub nsfw_precision: String,
     pub nsfw_device: String,
     pub nsfw_gpu_adapter: String,
     pub panic_purge_minutes: i32,
@@ -1099,10 +1152,9 @@ impl Default for PrivacySettings {
             pause_on_lock: true,
             browser_badge_detection: true,
             nsfw_filter: true,
+            nsfw_level: "strongest".to_string(),
             nsfw_threshold: 0.8,
-            nsfw_grid: 1,
-            nsfw_detector: true,
-            nsfw_detector_threshold: 0.4,
+            nsfw_precision: "auto".to_string(),
             nsfw_device: "auto".to_string(),
             nsfw_gpu_adapter: "auto".to_string(),
             panic_purge_minutes: 0,
@@ -1121,7 +1173,6 @@ impl Default for PrivacySettings {
     }
 }
 
-/// Resolves UI `inference.imageTokens` (0 = Automatic) using `br_core::Recommender::pick_image_tokens`.
 pub fn resolve_ui_image_tokens(settings: &Settings, report: Option<&BenchReport>) -> i32 {
     if matches!(settings.inference.image_tokens, 70 | 140 | 280) {
         return settings.inference.image_tokens;
@@ -1177,27 +1228,27 @@ pub fn resolve_ui_image_tokens(settings: &Settings, report: Option<&BenchReport>
 #[serde(rename_all = "camelCase", default)]
 pub struct InferenceSettings {
     pub device: String,
+    pub runtime: String,
     pub gpu_adapter: String,
     pub model_dir: String,
     pub image_tokens: i32,
     pub idle_exit_s: i32,
     pub fake: bool,
-    /// `full` or `lite` (plan 0.4.2 item 9).
     pub edition: String,
-    /// 0.4.4 `npuElseCpu`, `igpuOnAcOnly` or `npuElseWindowsOcr`.
     pub laptop_mode: String,
-    /// 0.4.5 `inference.cpuThreads`: 0 is Auto.
     pub cpu_threads: i32,
-    /// 0.4.5 part3 `inference.embeddingPrecision`: `auto`, `fp16` or `int8`.
     pub embedding_precision: String,
-    /// 0.4.5-beta.part3.hf1 `inference.nerPrecision`: `auto`, `full` or `int8`.
+    pub embedding_model: String,
     pub ner_precision: String,
+    pub residency_enabled: bool,
+    pub amd_experimental: bool,
 }
 
 impl Default for InferenceSettings {
     fn default() -> Self {
         Self {
             device: "auto".to_string(),
+            runtime: "auto".to_string(),
             gpu_adapter: "auto".to_string(),
             model_dir: String::new(),
             image_tokens: 0,
@@ -1207,7 +1258,10 @@ impl Default for InferenceSettings {
             laptop_mode: "npuElseCpu".to_string(),
             cpu_threads: 0,
             embedding_precision: "auto".to_string(),
+            embedding_model: "auto".to_string(),
             ner_precision: "auto".to_string(),
+            residency_enabled: false,
+            amd_experimental: false,
         }
     }
 }
@@ -1219,7 +1273,6 @@ pub struct GovernanceSettings {
     pub defer_cpu_percent: i32,
     pub defer_gpu_percent: i32,
     pub pause_on_battery: bool,
-    /// 0.4.5 (`br_contracts::GPU_YIELD_MODES`).
     pub gpu_yield: String,
 }
 
@@ -1346,13 +1399,10 @@ impl Default for IpcSettings {
     }
 }
 
-/// One program with stored "Always" approvals (MCP page, 0.4.2 item 7.3).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct McpStandingApproval {
-    /// `signer:<subject>|<file>` or `sha256:<hex>`.
     pub client: String,
-    /// The verified program as the prompt showed it.
     pub display: String,
     pub tools: Vec<String>,
 }
@@ -1361,11 +1411,8 @@ pub struct McpStandingApproval {
 #[serde(rename_all = "camelCase", default)]
 pub struct McpSettings {
     pub enabled: bool,
-    /// 0.4.2 item 7.1: send the stored keyframe (longest side 2048) instead of a 768 px thumb.
     pub full_images: bool,
-    /// 0.4.2 item 7.2: skip approval prompts (image tools, pause and settings still ask).
     pub bypass_permissions: bool,
-    /// 0.4.2 item 7.3: per-tool switches; a missing entry means the catalog default.
     pub tools: std::collections::BTreeMap<String, bool>,
 }
 
@@ -1395,19 +1442,13 @@ impl Default for LogSettings {
 pub struct UiSettings {
     pub theme: String,
     pub catppuccin_accent: String,
-    /// UI language: "auto" or a code from `br_contracts::settings::UI_LANGUAGES`.
     pub language: String,
     pub search_always_on_top: bool,
     pub start_minimized: bool,
-    /// Version whose onboarding or "What's new" was last finished or skipped.
     pub onboarded: String,
-    /// Version that last showed the donation prompt by itself.
     pub donate_shown: String,
-    /// "Don't show this again" on the donation prompt.
     pub donate_hidden: bool,
-    /// 0.4.5: collapsed Settings sections, comma-separated section ids.
     pub settings_collapsed: String,
-    /// 0.4.5-beta.part3.hf1: closed notices, comma-separated notice ids.
     pub notices_hidden: String,
 }
 
@@ -1526,6 +1567,44 @@ pub struct DeveloperSettings {
     pub mode: bool,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PerformanceSettings {
+    pub mode: String,
+    pub battery_mode: String,
+    pub custom: Vec<String>,
+}
+
+impl Default for PerformanceSettings {
+    fn default() -> Self {
+        Self {
+            mode: "normal".to_string(),
+            battery_mode: "low".to_string(),
+            custom: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EffectiveSettingsReply {
+    pub settings: Settings,
+    pub sources: std::collections::HashMap<String, String>,
+    pub active_mode: String,
+    pub on_battery: bool,
+    pub has_battery: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PerformanceEstimateReply {
+    pub per_mode: std::collections::HashMap<String, u64>,
+    pub hours: f64,
+    pub captures: i64,
+    pub hwcheck_weak: bool,
+    pub bench_duty: Option<f64>,
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -1539,6 +1618,7 @@ pub struct Settings {
     pub privacy: PrivacySettings,
     pub inference: InferenceSettings,
     pub governance: GovernanceSettings,
+    pub performance: PerformanceSettings,
     pub security: SecuritySettings,
     pub hotkeys: HotkeySettings,
     pub ipc: IpcSettings,
@@ -1572,7 +1652,6 @@ impl Settings {
             "privacy.pauseOnLock" => self.privacy.pause_on_lock,
             "privacy.browserBadgeDetection" => self.privacy.browser_badge_detection,
             "privacy.nsfwFilter" => self.privacy.nsfw_filter,
-            "privacy.nsfwDetector" => self.privacy.nsfw_detector,
             "privacy.recordSite" => self.privacy.record_site,
             "privacy.searchHistory" => self.privacy.search_history,
             "privacy.redactPasswords" => self.privacy.redact_passwords,
@@ -1584,6 +1663,7 @@ impl Settings {
             "privacy.redactNames" => self.privacy.redact_names,
             "privacy.redactAddresses" => self.privacy.redact_addresses,
             "inference.fake" => self.inference.fake,
+            "inference.amdExperimental" => self.inference.amd_experimental,
             "developer.mode" => self.developer.mode,
             "governance.ecoQos" => self.governance.eco_qos,
             "governance.pauseOnBattery" => self.governance.pause_on_battery,
@@ -1615,8 +1695,6 @@ impl Settings {
     }
 }
 
-// ---------------- Formatting helpers matching WinUI StatusText / PauseControl ----------------
-
 pub fn format_bytes(bytes: i64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut v = bytes.max(0) as f64;
@@ -1637,34 +1715,26 @@ pub fn format_bytes(bytes: i64) -> String {
     }
 }
 
-/// Integer with the Regional Format digit grouping (`12,345` in en-US).
 pub fn format_int_commas(n: i64) -> String {
     crate::i18n::group_int(n)
 }
 
-/// Short date in the Regional Format (en-US `M/d/yyyy`, e.g. `11/25/2026`).
 pub fn format_short_date(ts: DateTime<Utc>) -> String {
     crate::i18n::local_short_date(ts)
 }
 
-/// Short date in the Regional Format from a local `NaiveDate`.
 pub fn format_short_naive_date(d: chrono::NaiveDate) -> String {
     crate::i18n::short_date(d)
 }
 
-/// Long date + short time in the Regional Format (en-US
-/// `Saturday, November 28, 2026 7:10 PM`), like .NET `ToLocalTime().ToString("f")`.
 pub fn format_full_date_time_f(ts: DateTime<Utc>) -> String {
     crate::i18n::local_full_date_time(ts)
 }
 
-/// An hour `0..=23` as a short time in the Regional Format (en-US `12:00 AM`, `8:00 AM`),
-/// matching `TimelineViewModel.HourLabel`.
 pub fn format_hour_label(hour: u32) -> String {
     crate::i18n::short_time(hour % 24, 0)
 }
 
-/// Parse a replay navigation parameter `<id>@<ms>` (matching `ReplayLink.TryParse`).
 pub fn parse_replay_link(param: &str) -> Option<(String, i32)> {
     let idx = param.rfind('@')?;
     if idx == 0 {
@@ -1675,7 +1745,6 @@ pub fn parse_replay_link(param: &str) -> Option<(String, i32)> {
     Some((id, ms))
 }
 
-/// Short time in the Regional Format (en-US `h:mm AM/PM`, e.g. `8:35 PM`).
 pub fn format_short_time(ts: DateTime<Utc>) -> String {
     crate::i18n::local_short_time(ts)
 }
@@ -1686,6 +1755,7 @@ pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
         "consent" => tr("waiting for your consent"),
         "denylist" => tr("private window"),
         "fullscreen" => tr("full-screen app"),
+        "bench" => tr("testing this PC"),
         "ipc" => tr("by a script"),
         "mcp" => tr("by an AI app"),
         "keylocked" => tr("waiting for passphrase"),
@@ -1701,6 +1771,8 @@ pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
 pub fn device_display_text(device: &str) -> &str {
     if device.is_empty() || device.eq_ignore_ascii_case("none") {
         tr("Not loaded")
+    } else if device.eq_ignore_ascii_case("starting") {
+        tr("Starting AI models")
     } else {
         device
     }
@@ -1711,8 +1783,6 @@ pub fn is_user_paused(st: &AgentStatus) -> bool {
         || (st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc" | "mcp")))
 }
 
-/// Sweep 11: the panic pause ends only by unlocking; the Pause button then reads "Resume" and
-/// stays disabled (the Lock button says Unlock).
 pub fn is_panic_paused(st: &AgentStatus) -> bool {
     st.paused && st.pause_reason.as_deref() == Some("panic")
 }
@@ -1725,12 +1795,10 @@ pub fn pause_button_label(st: &AgentStatus) -> &'static str {
     }
 }
 
-/// First two status parts: capture state and lock state (matches `PauseControl.StateParts`).
 pub fn status_state_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
     let mut parts = Vec::with_capacity(2);
     if st.paused {
         let reason = pause_reason_text(st.pause_reason.as_deref());
-        // MCP pause: "Paused by Claude, until 3:05 PM" (plan 0.4.2 item 7.3).
         if st.pause_reason.as_deref() == Some("mcp")
             && let Some(by) = st.pause_detail.as_deref()
         {
@@ -1763,16 +1831,23 @@ pub fn status_state_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
     parts
 }
 
-/// Detail parts for the bottom StatusBar, filtered by window width as in `StatusText.Fit`.
 pub fn status_detail_parts(st: &AgentStatus, window_width: f32) -> Vec<String> {
     let mut parts = Vec::new();
-    if window_width >= 700.0 && (st.audio.system || st.audio.mic) {
+    if window_width >= 700.0 && st.audio.dropping {
+        parts.push(tr("Audio: most dropped").to_string());
+    } else if window_width >= 700.0 && (st.audio.system || st.audio.mic) {
         parts.push(match (st.audio.system, st.audio.mic) {
             (true, true) => tr("System audio and microphone").to_string(),
             (true, false) => tr("System audio").to_string(),
             (false, true) => tr("Microphone").to_string(),
             (false, false) => unreachable!(),
         });
+    }
+    if window_width >= 700.0 && st.audio.no_device() {
+        parts.push(tr("No audio device").to_string());
+    }
+    if window_width >= 700.0 && st.audio.models_missing && (st.audio.system || st.audio.mic) {
+        parts.push(tr("Audio models missing").to_string());
     }
     parts.push(trf("Device: {0}", &[&device_display_text(&st.device)]));
     if st.locked {
@@ -1790,14 +1865,12 @@ pub fn status_detail_parts(st: &AgentStatus, window_width: f32) -> Vec<String> {
     parts
 }
 
-/// All status parts joined with `"  ·  "` for `LauncherWindow` footer bar (`StatusText.Describe`).
 pub fn status_full_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
     let mut parts = status_state_parts(st, now);
     parts.extend(status_detail_parts(st, 2000.0));
     parts
 }
 
-/// Strip trailing `.exe` (case-insensitive), matching `CaptureItem.AppName`.
 pub fn app_name(app: &str) -> &str {
     if app.len() >= 4 && app[app.len() - 4..].eq_ignore_ascii_case(".exe") {
         &app[..app.len() - 4]
@@ -1806,13 +1879,10 @@ pub fn app_name(app: &str) -> &str {
     }
 }
 
-/// Short date + short time in the Regional Format, like `ToLocalTime().ToString("g")`.
 pub fn format_date_time_g(ts: DateTime<Utc>) -> String {
     crate::i18n::local_short_date_time(ts)
 }
 
-/// Short date + time with seconds in the Regional Format, like `ToLocalTime().ToString("G")`
-/// (en-US `11/25/2026 8:35:12 PM`).
 pub fn format_date_time_upper_g(ts: DateTime<Utc>) -> String {
     let local = ts.with_timezone(&Local);
     format!(
@@ -1822,7 +1892,6 @@ pub fn format_date_time_upper_g(ts: DateTime<Utc>) -> String {
     )
 }
 
-/// Duration formatted as `m:ss` or `h:mm:ss`, matching `StatusText.FormatDuration`.
 pub fn format_duration(ms: i32) -> String {
     let total_s = (ms.max(0) / 1000) as u64;
     let h = total_s / 3600;
@@ -1835,7 +1904,6 @@ pub fn format_duration(ms: i32) -> String {
     }
 }
 
-/// Relative time (`just now`, `5m ago`, `3h ago`, `6d ago`, else `M/d/yyyy`), matching `RelativeTime.Of`.
 pub fn format_relative_time(ts: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let secs = (now - ts).num_seconds();
     if secs < 60 {
@@ -1851,7 +1919,6 @@ pub fn format_relative_time(ts: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
 }
 
-/// Display name for AI provider (`Resources.resw: S_ai_provider_*`).
 pub fn provider_display_name(provider: &str) -> &str {
     match provider {
         "gemini" => "Google Gemini",
@@ -1861,7 +1928,6 @@ pub fn provider_display_name(provider: &str) -> &str {
     }
 }
 
-/// Map a mock capture title to its demo PNG filename in `assets\demo\index.json`.
 pub fn demo_image_filename_for_title(title: &str) -> Option<&'static str> {
     Some(match title {
         "Acme invoice 4471 - Gmail" => "mail-invoice.png",
@@ -1891,6 +1957,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn worker_starting_shows_as_starting_ai_models() {
+        assert_eq!(device_display_text("starting"), "Starting AI models");
+        assert_eq!(device_display_text("none"), "Not loaded");
+        assert_eq!(device_display_text("GPU"), "GPU");
+    }
+
+    #[test]
+    fn audio_source_text_names_the_app_in_front_only_when_it_differs() {
+        assert_eq!("Sound from ms-teams", audio_source_text("ms-teams.exe", ""));
+        assert_eq!("Sound from chrome", audio_source_text("chrome.exe", "Chrome.exe"));
+        assert_eq!(
+            "Sound from chrome while Code was in front",
+            audio_source_text("chrome.exe", "Code.exe")
+        );
+        assert_eq!("", audio_source_text("", "Code.exe"));
+    }
+
+    #[test]
+    fn index_queue_banner_text_variants() {
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let plain = MockAgent::new(MockOptions::default()).status();
+        assert!(!index_queue_banner_visible(&plain));
+        assert_eq!("", index_queue_banner_text(&plain));
+
+        let full = MockAgent::new(MockOptions { index_queue: true, ..Default::default() }).status();
+        assert!(index_queue_banner_visible(&full));
+        let text = index_queue_banner_text(&full);
+        assert!(text.starts_with("About 1,840 captures are waiting to be indexed"));
+        assert!(text.contains("(about 20 min)"));
+        assert!(text.contains("GPU left to blender.exe."));
+        assert!(text.ends_with("3 screens were not saved because text could not be checked in time."));
+
+        let mut st = full.clone();
+        st.gpu_yield = None;
+        st.capture_drops = None;
+        if let Some(q) = st.index_queue.as_mut() {
+            q.jobs_per_min = None;
+        }
+        assert_eq!(
+            "About 1,840 captures are waiting to be indexed, so new captures take longer to show up in Timeline and Search. To catch up faster, lower the performance setting, capture less often, or raise the screen change threshold.",
+            index_queue_banner_text(&st)
+        );
+
+        let mut two = full.clone();
+        if let Some(g) = two.gpu_yield.as_mut() {
+            let extra = g.programs[0].clone();
+            g.programs.push(extra);
+        }
+        assert!(index_queue_banner_text(&two).contains("GPU left to blender.exe and 1 more."));
+
+        let mut short = full.clone();
+        if let Some(q) = short.index_queue.as_mut() {
+            q.long = false;
+        }
+        assert!(!index_queue_banner_visible(&short));
+        let mut locked = full;
+        locked.locked = true;
+        assert!(!index_queue_banner_visible(&locked));
+    }
+
+    #[test]
     fn hour_label_and_replay_link_parsing() {
         assert_eq!(format_hour_label(0), "12:00 AM");
         assert_eq!(format_hour_label(8), "8:00 AM");
@@ -1904,6 +2031,42 @@ mod tests {
         assert_eq!(parse_replay_link("r_001@-5"), Some(("r_001".to_string(), 0)));
         assert_eq!(parse_replay_link("@100"), None);
         assert_eq!(parse_replay_link("r_001"), None);
+    }
+
+    #[test]
+    fn status_detail_parts_says_audio_dropped() {
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let mut st = MockAgent::new(MockOptions::default()).status();
+        st.audio = AudioState { system: true, ..AudioState::default() };
+        assert!(status_detail_parts(&st, 2000.0).iter().any(|p| p == "System audio"));
+        st.audio.dropping = true;
+        let parts = status_detail_parts(&st, 2000.0);
+        assert!(parts.iter().any(|p| p == "Audio: most dropped"));
+        assert!(!parts.iter().any(|p| p == "System audio"));
+        st.audio.dropping = false;
+        st.audio.models_missing = true;
+        assert!(status_detail_parts(&st, 2000.0).iter().any(|p| p == "Audio models missing"));
+        st.audio.system = false;
+        assert!(!status_detail_parts(&st, 2000.0).iter().any(|p| p == "Audio models missing"));
+    }
+
+    #[test]
+    fn status_detail_parts_shows_no_audio_device() {
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let mut st = MockAgent::new(MockOptions::default()).status();
+        st.audio = AudioState::default();
+        assert!(!status_detail_parts(&st, 2000.0).iter().any(|p| p == "No audio device"));
+        st.audio.no_output_device = true;
+        assert!(status_detail_parts(&st, 2000.0).iter().any(|p| p == "No audio device"));
+        st.audio = AudioState {
+            mic: false,
+            no_mic_device: true,
+            ..AudioState::default()
+        };
+        let parts = status_detail_parts(&st, 2000.0);
+        assert!(parts.iter().any(|p| p == "No audio device"));
+        assert!(!parts.iter().any(|p| p == "Microphone"));
+        assert!(!status_detail_parts(&st, 600.0).iter().any(|p| p == "No audio device"));
     }
 
     #[test]
@@ -1933,11 +2096,13 @@ mod models_missing_tests {
                     sets: Vec::new(),
                     bytes: 0,
                     state: state.to_string(),
+                    update_pending: false,
                 })
                 .collect(),
             full_bytes: 0,
             minimal_bytes: 0,
             lite_bytes: 0,
+            variant_bytes: 0,
             free_bytes: 0,
             downloading: false,
             needed: Vec::new(),

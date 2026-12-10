@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `SettingsShellPage` + `SettingsPage` + `EditorControls` + `SecretCards` port:
 //! - Inner NavigationView (240px left group rail at width >= 860px; 48px top tab strip +
 //!   overflow "..." menu below 860px, matching `settings_narrow.png`).
-//! - All 16 schema groups (appearance..ai) + ModelsPage + UpdatePage.
-//! - Shared `SettingsEditor` preserving pending edits across group switches, bottom dirty
-//!   Footer bar ("N unsaved changes", "Discard changes", "Save", `SaveBar` InfoBar),
-//!   live validation & gating, `StringListEditor`, `NumberBox`, `ComboBox`, `Path` row,
-//!   `BenchLinkCard`, `BenchCard`, `PasswordCard` + dialogs, `ApiKeyCard`, and
-//!   Cloud-describe confirmation dialog.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -31,10 +25,12 @@ use crate::fluent::controls::{
     InfoBarSeverity, MenuFlyoutEntry, fluent_card, render_content_dialog, render_content_dialog_async, render_dropdown_popup,
     render_fluent_number_box, render_fluent_text_box, render_menu_flyout,
 };
-use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, MORE, glyph_icon};
-use crate::fluent::page::{page_column, row_width};
-use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::fluent::breadcrumb::FluentBreadcrumb;
+use crate::fluent::controls::FluentSettingsCard;
+use crate::fluent::icons::{BACK, MORE, OPEN_IN_NEW, SEARCH, glyph_icon};
+use crate::fluent::page::{PAGE_PAD_BOTTOM, PAGE_PAD_TOP, PAGE_PAD_X, row_width};
+use crate::fluent::tokens::{FluentTheme, ThemeVariant};
+use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
     AgentApi, AgentErrors, AiStatus, BenchResult, PasswordStatus, RecoveryStatus,
@@ -47,10 +43,11 @@ use crate::views::presence::{
     decide_presence_start, render_presence_password_dialog,
 };
 use crate::views::settings_schema::{
-    SETTINGS_NAV_GROUPS, SETTINGS_NAV_SECTIONS, SettingDescriptor, SettingKind, SettingsEditor,
-    adapter_choices, descriptors_in_group, find_descriptor, format_collapsed, format_num,
-    format_setting_for_input, get_bool, get_double, get_int, get_string, get_string_list,
-    group_label, parse_collapsed, renamed_group, section_of_group,
+    SEARCH_MAX, SETTINGS_CATEGORIES, SETTINGS_NAV_GROUPS, SearchHit, SettingDescriptor, SettingKind,
+    SettingsEditor, SettingsRoute, SubTarget, adapter_choices, category_label, descriptors_in_group,
+    find_descriptor, format_num, format_setting_for_input, get_bool, get_double, get_int,
+    get_string, get_string_list, group_label, resolve_route, search_settings, sub_category,
+    subs_for,
 };
 use crate::views::os_integrity_page::OsIntegrityView;
 use crate::views::update_page::SettingsChangedCallback;
@@ -59,26 +56,133 @@ pub type SettingsNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut 
 
 const SHELL_TOP_BREAKPOINT: f32 = 860.0;
 
-/// V7: space between a combo box and its popup.
 const COMBO_POPUP_GAP: f32 = 4.0;
 
-/// How close to the end of a group the page may be scrolled for the save footer, when it
-/// appears, to keep the end in view (the footer is about 49 px tall).
 const FOOTER_PIN_SLACK: f32 = 64.0;
 
-/// Main nav folded to the compact rail (48 px) plus the content border, while Settings is open.
+const HIGHLIGHT_FOR: std::time::Duration = std::time::Duration::from_millis(1200);
+
 const SETTINGS_RAIL_W: f32 = 49.0;
-/// Settings sub-nav (240 px) plus the page border in the wide layout.
 const SETTINGS_SUBNAV_W: f32 = 241.0;
 
-/// Width of the page area right of the Settings sub-nav (or under the top tabs when narrow);
-/// V8 / V33: every Settings page lays out in it with `page_column`.
 pub fn settings_page_width(viewport_w: f32) -> f32 {
     let shell_w = (viewport_w - SETTINGS_RAIL_W).max(320.0);
     if shell_w < SHELL_TOP_BREAKPOINT {
         shell_w
     } else {
         shell_w - SETTINGS_SUBNAV_W
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackStack {
+    items: Vec<SettingsRoute>,
+}
+
+impl BackStack {
+    pub const CAP: usize = 32;
+
+    pub fn seeded(to: SettingsRoute) -> Self {
+        let mut s = Self::default();
+        if to.sub().is_some() {
+            s.items.push(SettingsRoute::Category(to.category().id));
+        }
+        s
+    }
+
+    pub fn push(&mut self, from: SettingsRoute, to: SettingsRoute) {
+        if from.page() == to.page() {
+            return;
+        }
+        self.items.push(from.page());
+        if self.items.len() > Self::CAP {
+            self.items.remove(0);
+        }
+    }
+
+    pub fn pop(&mut self) -> Option<SettingsRoute> {
+        self.items.pop()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+}
+
+pub fn route_param(route: SettingsRoute) -> String {
+    match route {
+        SettingsRoute::Category(c) => c.to_string(),
+        SettingsRoute::Sub(s) => s.to_string(),
+        SettingsRoute::Setting { key, .. } => key.to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsKey {
+    Save,
+    CloseDialog,
+    CloseDropdown,
+    CloseOverflow,
+    CloseSearchList,
+    ClearSearch,
+    Back,
+    FocusSearch,
+    SearchDown,
+    SearchUp,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SettingsKeyState {
+    pub dialog: bool,
+    pub dropdown: bool,
+    pub overflow: bool,
+    pub search_list: bool,
+    pub search_text: bool,
+    pub search_focused: bool,
+    pub can_go_back: bool,
+}
+
+pub fn settings_key_action(key: &str, ctrl: bool, alt: bool, shift: bool, st: SettingsKeyState) -> SettingsKey {
+    match key {
+        "s" if ctrl && !alt && !shift => {
+            if st.dialog || st.dropdown {
+                SettingsKey::None
+            } else {
+                SettingsKey::Save
+            }
+        }
+        "f" | "e" if ctrl && !alt && !shift => SettingsKey::FocusSearch,
+        "left" if alt && !ctrl && !shift => {
+            if st.dialog || st.dropdown || !st.can_go_back {
+                SettingsKey::None
+            } else {
+                SettingsKey::Back
+            }
+        }
+        "escape" => {
+            if st.dialog {
+                SettingsKey::CloseDialog
+            } else if st.dropdown {
+                SettingsKey::CloseDropdown
+            } else if st.overflow {
+                SettingsKey::CloseOverflow
+            } else if st.search_list {
+                SettingsKey::CloseSearchList
+            } else if st.search_text && st.search_focused {
+                SettingsKey::ClearSearch
+            } else {
+                SettingsKey::None
+            }
+        }
+        "down" if st.search_list && st.search_focused => SettingsKey::SearchDown,
+        "up" if st.search_list && st.search_focused => SettingsKey::SearchUp,
+        _ => SettingsKey::None,
     }
 }
 
@@ -89,32 +193,37 @@ fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
 #[derive(Debug, Clone)]
 enum SettingsDialog {
     ConfirmCloudEnable { provider_label: String },
+    ConfirmReembed { family: String, captures: Option<i64>, eta_s: Option<i64> },
     PasswordSet { is_change: bool, error: Option<String> },
     PasswordRemove { error: Option<String> },
-    /// `SecretCards.PromptPassphraseAsync`: Save hit PassphraseNeeded; verify, then save again.
     PassphrasePrompt { error: Option<String> },
-    /// Save lowered privacy protection and needs the unlock password to confirm presence.
     PresencePrompt { error: Option<String> },
-    /// Hello fix 2: the TPM can no longer unwrap the key; protect the in-RAM key with a passphrase.
     PassphraseRescue { error: Option<String> },
-    /// Hello fix 3: the new recovery code, shown once.
     RecoveryShow { code: String },
-    /// Hello fix 3: confirm removing the recovery code.
     RecoveryRemove { error: Option<String> },
 }
 
 pub struct SettingsShellView {
     agent: Arc<dyn AgentApi>,
-    /// B5: a Save / passphrase / key / password call is running off the GPUI thread.
     agent_busy: bool,
     active_group: String,
-    /// Recheck W6: the group list scrolls the open group into view when it changes.
+    route: SettingsRoute,
+    back: BackStack,
+    search_input: Entity<InputState>,
+    search_hits: Vec<SearchHit>,
+    search_open: bool,
+    search_sel: usize,
+    search_narrow_open: bool,
+    search_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    nav_focus: FocusHandle,
+    pending_scroll_key: std::cell::Cell<Option<&'static str>>,
+    highlight: std::cell::Cell<Option<(&'static str, std::time::Instant)>>,
+    header_focus: FocusHandle,
+    protections_open: bool,
     nav_scroll: gpui::ScrollHandle,
     nav_scrolled_to: String,
     nav_scrolled_h: f32,
-    /// The group page's scroll; the save footer keeps the page end in view when it appears.
     group_scroll: gpui::ScrollHandle,
-    /// The save footer was shown at the last render.
     footer_shown: std::cell::Cell<bool>,
     editor: SettingsEditor,
     on_navigate: SettingsNavigateCb,
@@ -122,62 +231,46 @@ pub struct SettingsShellView {
 
     models_view: Entity<ModelsView>,
     os_integrity_view: Entity<OsIntegrityView>,
-    /// Benchmark, Help and About views, owned by the shell (`PAGE_GROUPS`).
     page_views: Vec<(&'static str, AnyView)>,
-    /// Extra views rendered under a schema group (e.g. Diagnostics under Logs).
     group_extras: Vec<(&'static str, AnyView)>,
-    /// Collapsed section ids in the wide group list (`ui.settingsCollapsed`).
-    collapsed: Vec<&'static str>,
 
-    /// Text/Number/Path/IntList input states keyed by setting key.
     inputs: HashMap<&'static str, Entity<InputState>>,
-    /// StringList "Add an entry" input states keyed by setting key.
     list_add_inputs: HashMap<&'static str, Entity<InputState>>,
-    /// StringList selected row index keyed by setting key.
     list_selected: HashMap<&'static str, Option<usize>>,
-    /// Currently open ComboBox dropdown (`key`).
     open_dropdown: Option<&'static str>,
-    /// V7: window bounds of each settings combo box at the last paint, so its popup opens under
-    /// its own box (WinUI ComboBox) instead of the middle of the page.
     combo_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
-    /// Narrow-mode top-strip overflow menu open.
     overflow_open: bool,
-    /// Save/Discard result banner in footer.
     save_bar: Option<(InfoBarSeverity, String)>,
-    /// V13: the last Save failed because the store is locked; the bar offers Unlock.
     save_locked: bool,
-    /// V13: opens the unlock screen (set by the main shell).
     on_unlock: Option<SettingsChangedCallback>,
 
-    /// Benchmark adapters (cached from last bench report).
     gpu_adapters: Vec<String>,
-    /// Inline inference bench result (`BenchCard`).
+    bench_hints: BenchHints,
+    reembed_confirmed: bool,
     bench_result: Option<Result<BenchResult, String>>,
-    /// A3: reindex start/stop request state in Settings > Search and index.
     reindex_busy: bool,
     reindex_error: Option<String>,
 
-    /// Security password status + modal inputs.
     pw_status: PasswordStatus,
     pw_current_input: Entity<InputState>,
     passphrase_input: Entity<InputState>,
     pw_new_input: Entity<InputState>,
     pw_again_input: Entity<InputState>,
 
-    /// Recovery code state (Hello fix 3).
     recovery: RecoveryStatus,
 
-    /// AI API key status + input.
     ai_status: AiStatus,
     ai_key_input: Entity<InputState>,
     ai_key_error: Option<String>,
 
     dialog: Option<SettingsDialog>,
+    effective: Option<crate::mock::EffectiveSettingsReply>,
+    perf_estimate: Option<crate::mock::PerformanceEstimateReply>,
+    perf_error: Option<String>,
+    suppressing_input_sync: bool,
     focus_handle: FocusHandle,
-    /// Language the input placeholders were set in; they are set again when it changes.
     last_lang: &'static str,
     _subscriptions: Vec<Subscription>,
-    /// 0.4.2 item 7.2: turn-on dialog for `ai.bypassPermissions`.
     bypass: crate::views::bypass::BypassFlow,
 }
 
@@ -191,25 +284,31 @@ impl SettingsShellView {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = agent.settings();
-        let active_group = resolve_group(initial_group.as_deref(), "appearance");
-        let mut collapsed = parse_collapsed(&settings.ui.settings_collapsed);
-        if let Some(sec) = section_of_group(&active_group) {
-            collapsed.retain(|&id| id != sec.id);
-        }
+        let route = resolve_route(initial_group.as_deref());
+        let active_group = route.sub().unwrap_or("").to_string();
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find a setting")));
         let models_view = cx.new(|cx| ModelsView::new(agent.clone(), cx));
+        let weak_self = cx.entity().downgrade();
+        models_view.update(cx, |v, _| {
+            v.set_on_open_setting(Rc::new(move |key, window, cx| {
+                let _ = weak_self.update(cx, |this, cx| {
+                    this.go(crate::views::settings_schema::resolve_route(Some(key)), true, window, cx)
+                });
+            }))
+        });
+
         let os_integrity_view =
             cx.new(|cx| OsIntegrityView::new(agent.clone(), on_settings_changed.clone(), cx));
 
-        // Sweep 12 Dc9: the GPU list loads off the GPUI thread (`load_gpu_adapters`), on open and
-        // each time Settings is shown, so a benchmark run later fills it.
-        let gpu_adapters = if agent.is_live() {
-            Vec::new()
+        let (gpu_adapters, bench_hints) = if agent.is_live() {
+            (Vec::new(), BenchHints::default())
         } else {
             agent
                 .bench_last()
                 .ok()
                 .flatten()
-                .map(|r| adapter_choices(&r.hardware.gpus))
+                .map(|r| (adapter_choices(&r.hardware.gpus), bench_hints(&r)))
                 .unwrap_or_default()
         };
         let pw_status = agent.password_status();
@@ -230,6 +329,22 @@ impl SettingsShellView {
         let mut view = Self {
             agent,
             active_group,
+            route,
+            back: BackStack::seeded(route),
+            search_input,
+            search_hits: Vec::new(),
+            search_open: false,
+            search_sel: 0,
+            search_narrow_open: false,
+            search_bounds: Rc::new(std::cell::Cell::new(None)),
+            nav_focus: cx.focus_handle().tab_stop(true),
+            pending_scroll_key: std::cell::Cell::new(match route {
+                SettingsRoute::Setting { key, .. } => Some(key),
+                _ => None,
+            }),
+            highlight: std::cell::Cell::new(None),
+            header_focus: cx.focus_handle(),
+            protections_open: false,
             nav_scroll: gpui::ScrollHandle::new(),
             nav_scrolled_to: String::new(),
             nav_scrolled_h: 0.0,
@@ -242,7 +357,6 @@ impl SettingsShellView {
             os_integrity_view,
             page_views: Vec::new(),
             group_extras: Vec::new(),
-            collapsed,
             inputs: HashMap::new(),
             list_add_inputs: HashMap::new(),
             list_selected: HashMap::new(),
@@ -253,6 +367,8 @@ impl SettingsShellView {
             save_locked: false,
             on_unlock: None,
             gpu_adapters,
+            bench_hints,
+            reembed_confirmed: false,
             bench_result: None,
             reindex_busy: false,
             reindex_error: None,
@@ -267,13 +383,17 @@ impl SettingsShellView {
             ai_key_error: None,
             dialog: None,
             agent_busy: false,
+            effective: None,
+            perf_estimate: None,
+            perf_error: None,
+            suppressing_input_sync: false,
             focus_handle,
             last_lang: crate::i18n::current(),
             _subscriptions: Vec::new(),
             bypass: crate::views::bypass::BypassFlow::new(window, cx),
         };
+        view.load_perf_state(window, cx);
         view.ensure_group_inputs(window, cx);
-        // V29: Enter in the Remove password box submits, like the button.
         let enter = cx.subscribe_in(
             &view.pw_current_input,
             window,
@@ -284,87 +404,152 @@ impl SettingsShellView {
             },
         );
         view._subscriptions.push(enter);
+        let search = cx.subscribe_in(
+            &view.search_input,
+            window,
+            |this, state, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    let q = state.read(cx).value().to_string();
+                    this.search_hits = search_settings(&q, SEARCH_MAX);
+                    this.search_open = !q.trim().is_empty();
+                    this.search_sel = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.open_search_hit(None, window, cx),
+                _ => {}
+            },
+        );
+        view._subscriptions.push(search);
         view
+    }
+
+    pub fn route(&self) -> SettingsRoute {
+        self.route
+    }
+
+    fn open_search_hit(&mut self, idx: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hit) = self
+            .search_hits
+            .get(idx.unwrap_or(self.search_sel))
+            .or_else(|| self.search_hits.first())
+            .cloned()
+        else {
+            return;
+        };
+        self.search_open = false;
+        self.search_narrow_open = false;
+        self.search_input
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.search_hits.clear();
+        self.go(hit.route, true, window, cx);
+        window.focus(&self.header_focus, cx);
+    }
+
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_narrow_open = true;
+        self.search_input.update(cx, |i, cx| i.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prev) = self.back.pop() {
+            self.go(prev, false, window, cx);
+            window.focus(&self.header_focus, cx);
+        }
+    }
+
+    fn go(&mut self, to: SettingsRoute, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let target = to.sub().and_then(sub_category).map(|s| s.target);
+        self.overflow_open = false;
+        self.open_dropdown = None;
+        if let Some(SubTarget::MainPage(page)) = target {
+            let nav = self.on_navigate.clone();
+            window.defer(cx, move |window, cx| nav(page, None, window, cx));
+            return;
+        }
+        if push {
+            self.back.push(self.route, to);
+        }
+        let on_shell_page = self
+            .route
+            .sub()
+            .and_then(crate::views::settings_schema::page_of_group)
+            .is_some();
+        let nav_to = match target {
+            Some(SubTarget::ShellPage(page)) => Some((page, None)),
+            _ if on_shell_page => Some((Page::Settings, Some(route_param(to)))),
+            _ => None,
+        };
+        match nav_to {
+            Some((page, param)) => {
+                self.set_route(to);
+                let nav = self.on_navigate.clone();
+                window.defer(cx, move |window, cx| nav(page, param, window, cx));
+            }
+            None => self.show_route(to, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn set_route(&mut self, to: SettingsRoute) {
+        self.route = to;
+        self.active_group = to.sub().unwrap_or("").to_string();
+        self.pending_scroll_key.set(match to {
+            SettingsRoute::Setting { key, .. } => Some(key),
+            _ => None,
+        });
+    }
+
+    pub fn arrive(
+        &mut self,
+        route: SettingsRoute,
+        from_outside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from_outside {
+            self.back = BackStack::seeded(route);
+            self.search_open = false;
+        }
+        self.show_route(route, window, cx);
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
     }
 
-    /// The shell hands over the views shown by the `PAGE_GROUPS` groups.
     pub fn set_page_view(&mut self, group: &'static str, view: AnyView) {
         self.page_views.retain(|(g, _)| *g != group);
         self.page_views.push((group, view));
     }
 
-    /// Extra view shown at the bottom of a schema group.
     pub fn set_group_extra(&mut self, group: &'static str, view: AnyView) {
         self.group_extras.retain(|(g, _)| *g != group);
         self.group_extras.push((group, view));
     }
 
-    fn uncollapse_section_of(&mut self, group: &str) {
-        if let Some(sec) = section_of_group(group) {
-            self.collapsed.retain(|&id| id != sec.id);
+    pub fn show_page_group(&mut self, group: &'static str, from_outside: bool, cx: &mut Context<Self>) {
+        let route = SettingsRoute::Sub(group);
+        if from_outside {
+            self.back = BackStack::seeded(route);
         }
-    }
-
-    fn toggle_section(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        if let Some(pos) = self.collapsed.iter().position(|&s| s == id) {
-            self.collapsed.remove(pos);
-        } else {
-            self.collapsed.push(id);
+        if self.route.sub() != Some(group) {
+            self.set_route(route);
         }
-        cx.notify();
-        let value = format_collapsed(&self.collapsed);
-        let agent = self.agent.clone();
-        cx.background_spawn(async move {
-            let _ = agent.set_string_setting("ui.settingsCollapsed", value);
-        })
-        .detach();
-    }
-
-    /// The shell shows a `PAGE_GROUPS` page inside Settings.
-    pub fn show_page_group(&mut self, group: &'static str, cx: &mut Context<Self>) {
-        self.active_group = group.to_string();
-        self.uncollapse_section_of(group);
         self.open_dropdown = None;
         self.overflow_open = false;
+        self.search_open = false;
         cx.notify();
     }
 
-    /// A click in the group list. Pages owned by the shell (and leaving one) go through
-    /// navigation so the page's enter and leave steps run; deferred, as the shell updates this
-    /// view while navigating.
-    fn pick_group(&mut self, gid: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let route = match crate::views::settings_schema::page_of_group(gid) {
-            Some(page) => Some((page, None)),
-            None if crate::views::settings_schema::page_of_group(&self.active_group).is_some() => {
-                Some((Page::Settings, Some(gid.to_string())))
-            }
-            None => None,
-        };
-        match route {
-            Some((page, param)) => {
-                self.overflow_open = false;
-                let nav = self.on_navigate.clone();
-                window.defer(cx, move |window, cx| nav(page, param, window, cx));
-            }
-            None => self.show_group(Some(gid), window, cx),
-        }
-    }
-
-    pub fn show_group(
-        &mut self,
-        group: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let next = resolve_group(group, &self.active_group);
-        self.uncollapse_section_of(&next);
-        self.active_group = next;
+    pub fn show_route(&mut self, to: SettingsRoute, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_route(to);
         self.open_dropdown = None;
         self.overflow_open = false;
+        if to.sub().is_none() {
+            cx.notify();
+            return;
+        }
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
         if self.agent.is_live() {
@@ -392,21 +577,29 @@ impl SettingsShellView {
             self.models_view.update(cx, |v, cx| v.reload(cx));
         } else if self.active_group == "osIntegrity" {
             self.os_integrity_view.update(cx, |v, cx| v.reload(cx));
+        } else if self.active_group == "performance" {
+            self.rebase_on(self.agent.settings(), window, cx);
+            self.load_perf_state(window, cx);
         } else if crate::views::settings_schema::page_of_group(&self.active_group).is_none() {
             self.rebase_on(self.agent.settings(), window, cx);
             self.ensure_group_inputs(window, cx);
+            self.load_perf_state(window, cx);
         }
         cx.notify();
     }
 
-    /// B1: the agent pushed new settings (`SettingsLoaded`). Rebase from the cache only;
-    /// fetching again here would emit another `SettingsLoaded` and loop forever.
+    pub fn show_group(&mut self, group: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let to = match group {
+            Some(g) => resolve_route(Some(g)),
+            None => self.route,
+        };
+        self.show_route(to, window, cx);
+    }
+
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fresh = self.agent.settings();
-        // A section the user collapses may hold the open group: the header then shows the
-        // selection bar, so a settings push never reopens it.
-        self.collapsed = parse_collapsed(&fresh.ui.settings_collapsed);
         self.rebase_on(fresh, window, cx);
+        self.load_perf_state(window, cx);
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
         cx.notify();
@@ -420,14 +613,19 @@ impl SettingsShellView {
         cx.spawn(async move |weak, cx| {
             let gpus = cx
                 .background_spawn(async move {
-                    agent.bench_last().ok().flatten().map(|r| adapter_choices(&r.hardware.gpus))
+                    agent
+                        .bench_last()
+                        .ok()
+                        .flatten()
+                        .map(|r| (adapter_choices(&r.hardware.gpus), bench_hints(&r)))
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                if let Some(g) = gpus
-                    && g != this.gpu_adapters
+                if let Some((g, hints)) = gpus
+                    && (g != this.gpu_adapters || hints != this.bench_hints)
                 {
                     this.gpu_adapters = g;
+                    this.bench_hints = hints;
                     cx.notify();
                 }
             });
@@ -437,9 +635,9 @@ impl SettingsShellView {
 
     pub fn reload_from_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_gpu_adapters(cx);
-        // Rebase original from agent while preserving pending edits when any exist.
         let fresh = self.agent.settings();
         self.rebase_on(fresh, window, cx);
+        self.load_perf_state(window, cx);
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
         if self.agent.is_live() {
@@ -467,7 +665,6 @@ impl SettingsShellView {
         cx.notify();
     }
 
-    /// The UI language changed since the placeholders were set: set them again.
     fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = crate::i18n::current();
         if self.last_lang == lang {
@@ -480,6 +677,7 @@ impl SettingsShellView {
             (&self.passphrase_input, "Passphrase"),
             (&self.pw_again_input, "New password again"),
             (&self.ai_key_input, "Paste the API key"),
+            (&self.search_input, "Find a setting"),
         ] {
             inp.update(cx, |inp, cx| inp.set_placeholder(tr(text), window, cx));
         }
@@ -510,7 +708,9 @@ impl SettingsShellView {
                             .raw_inputs
                             .get(d.key)
                             .cloned()
-                            .unwrap_or_else(|| format_setting_for_input(&self.editor.working, d));
+                            .unwrap_or_else(|| {
+                                format_setting_for_input(self.displayed_settings(d.key), d)
+                            });
                         let placeholder = input_placeholder(d);
                         let ent = cx.new(|cx| {
                             let mut st = InputState::new(window, cx).placeholder(placeholder);
@@ -524,7 +724,7 @@ impl SettingsShellView {
                             &ent,
                             window,
                             move |this, state, ev: &InputEvent, _window, cx| {
-                                if matches!(ev, InputEvent::Change) {
+                                if matches!(ev, InputEvent::Change) && !this.suppressing_input_sync {
                                     let val = state.read(cx).value().to_string();
                                     this.editor.set_raw_text(key, val);
                                     cx.notify();
@@ -555,42 +755,128 @@ impl SettingsShellView {
         }
     }
 
-    /// `SettingsEditor.Refresh` (S8-10): original := fresh, working := fresh + pending edits. Inputs of keys
-    /// without a pending edit show the fresh values; inputs the user is editing keep their text.
     fn rebase_on(&mut self, fresh: crate::mock::Settings, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self
+            .inputs
+            .iter()
+            .find(|(_, e)| gpui::Focusable::focus_handle(e.read(cx), cx).is_focused(window))
+            .map(|(k, _)| *k);
         if self.editor.changed_keys().is_empty() {
             self.editor.load(fresh);
-            self.sync_inputs_from_working(window, cx);
+            self.sync_inputs_skipping(&[], focused, window, cx);
         } else {
             let pending = self.editor.refresh(fresh);
-            self.sync_inputs_skipping(&pending, window, cx);
+            self.sync_inputs_skipping(&pending, focused, window, cx);
         }
     }
 
     fn sync_inputs_from_working(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_inputs_skipping(&[], window, cx);
+        self.sync_inputs_skipping(&[], None, window, cx);
     }
 
     fn sync_inputs_skipping(
         &mut self,
         skip: &[&'static str],
+        focused: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let keys: Vec<&'static str> = self
-            .inputs
-            .keys()
-            .copied()
-            .filter(|k| !skip.contains(k))
-            .collect();
+        let all: Vec<&'static str> = self.inputs.keys().copied().collect();
+        let keys = crate::views::settings_schema::keys_to_sync(&all, skip, focused);
+        self.suppressing_input_sync = true;
         for key in keys {
             if let Some(d) = find_descriptor(key)
                 && let Some(ent) = self.inputs.get(key)
             {
-                let text = format_setting_for_input(&self.editor.working, d);
+                let text = format_setting_for_input(self.displayed_settings(key), d);
                 ent.update(cx, |inp, cx| inp.set_value(text, window, cx));
             }
         }
+        self.suppressing_input_sync = false;
+    }
+
+    fn sync_non_dirty_mode_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keys: Vec<&'static str> = self
+            .inputs
+            .keys()
+            .copied()
+            .filter(|k| {
+                br_contracts::performance::MODE_KEYS.contains(k)
+                    && !self.editor.raw_inputs.contains_key(k)
+                    && !self.editor.is_key_changed(k)
+            })
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        self.suppressing_input_sync = true;
+        for key in keys {
+            if let Some(d) = find_descriptor(key)
+                && let Some(ent) = self.inputs.get(key)
+            {
+                let text = format_setting_for_input(self.displayed_settings(key), d);
+                ent.update(cx, |inp, cx| inp.set_value(text, window, cx));
+            }
+        }
+        self.suppressing_input_sync = false;
+    }
+
+    fn dev_mode_active(&self) -> bool {
+        br_contracts::developer::active_with(
+            self.agent.settings().developer.mode,
+            br_contracts::developer::machine_flag_present(),
+        )
+    }
+
+    fn displayed_settings(&self, key: &str) -> &crate::mock::Settings {
+        if br_contracts::performance::MODE_KEYS.contains(&key)
+            && !self.editor.is_key_changed(key)
+            && let Some(eff) = &self.effective
+            && eff.sources.get(key).is_some_and(|s| s.starts_with("mode:"))
+        {
+            return &eff.settings;
+        }
+        &self.editor.working
+    }
+
+    fn mode_source_caption(&self, key: &str) -> Option<String> {
+        if !br_contracts::performance::MODE_KEYS.contains(&key) {
+            return None;
+        }
+        if self.editor.is_key_changed(key) {
+            return Some(tr("Your value").to_string());
+        }
+        let src = self.effective.as_ref().and_then(|e| e.sources.get(key))?;
+        if let Some(mode_id) = src.strip_prefix("mode:") {
+            let m = br_contracts::performance::PerfMode::parse(mode_id);
+            Some(trf("Set by {0}", &[&crate::views::settings_schema::perf_mode_label(m)]))
+        } else {
+            Some(tr("Your value").to_string())
+        }
+    }
+
+    fn load_perf_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.agent.is_live() {
+            self.effective = self.agent.settings_effective().ok();
+            self.perf_estimate = self.agent.performance_estimate().ok();
+            self.sync_non_dirty_mode_inputs(window, cx);
+            return;
+        }
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let (eff, est) = cx
+                .background_spawn(async move {
+                    (agent.settings_effective().ok(), agent.performance_estimate().ok())
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.effective = eff;
+                this.perf_estimate = est;
+                this.sync_non_dirty_mode_inputs(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn bump_number(
@@ -601,9 +887,10 @@ impl SettingsShellView {
         cx: &mut Context<Self>,
     ) {
         let step = d.number_step() * direction;
+        let shown = self.displayed_settings(d.key);
         let next_str = match d.kind {
             SettingKind::Int => {
-                let cur = get_int(&self.editor.working, d.key) as f64;
+                let cur = get_int(shown, d.key) as f64;
                 let mut next = (cur + step).round();
                 if let Some(lo) = d.min {
                     next = next.max(lo);
@@ -614,7 +901,7 @@ impl SettingsShellView {
                 format!("{}", next as i64)
             }
             SettingKind::Double => {
-                let cur = get_double(&self.editor.working, d.key);
+                let cur = get_double(shown, d.key);
                 let mut next = ((cur + step) * 100.0).round() / 100.0;
                 if let Some(lo) = d.min {
                     next = next.max(lo);
@@ -675,9 +962,6 @@ impl SettingsShellView {
         cx.notify();
     }
 
-    /// B5: run a blocking agent call on a background thread; `done` runs on the GPUI thread in a
-    /// fresh update after `agent_busy` is cleared. A second call while one runs is ignored.
-    /// TPM key at risk banner: Settings > Security with the passphrase dialog open.
     pub fn open_passphrase_rescue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_group(Some("security"), window, cx);
         self.pw_new_input
@@ -685,7 +969,6 @@ impl SettingsShellView {
         self.pw_again_input
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.dialog = Some(SettingsDialog::PassphraseRescue { error: None });
-        // U7: typing right after the dialog opens goes into its first box.
         self.pw_new_input.update(cx, |i, cx| i.focus(window, cx));
         cx.notify();
     }
@@ -700,7 +983,6 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
-                    // V20: title-to-description gap as in every setting row.
                     .child(action_card_header("Recovery code", RECOVERY_CARD_TEXT, t))
                     .child(
                         caption(match (locked, set) {
@@ -782,7 +1064,6 @@ impl SettingsShellView {
         .detach();
     }
 
-    /// V13: what the save bar's Unlock button does (the main shell's unlock screen).
     pub fn set_on_unlock(&mut self, f: SettingsChangedCallback) {
         self.on_unlock = Some(f);
     }
@@ -829,14 +1110,38 @@ impl SettingsShellView {
             return;
         }
 
+        let to_family = self.editor.working.inference.embedding_model.clone();
+        let family_switch = crate::views::engine_choice::switch_needs_reembed(
+            &self.editor.original.inference.embedding_model,
+            &to_family,
+        );
+        if family_switch && !self.reembed_confirmed {
+            let fam = to_family.clone();
+            self.run_agent_call(
+                move |agent| agent.embedding_switch_estimate(&fam),
+                move |this, res, _window, cx| {
+                    let est = res.ok().flatten();
+                    this.dialog = Some(SettingsDialog::ConfirmReembed {
+                        family: to_family,
+                        captures: est.as_ref().map(|e| e.captures),
+                        eta_s: est.as_ref().map(|e| e.eta_s),
+                    });
+                    cx.notify();
+                },
+                window,
+                cx,
+            );
+            return;
+        }
         let theme_changed = self.editor.original.ui.theme != self.editor.working.ui.theme
             || self.editor.original.ui.catppuccin_accent != self.editor.working.ui.catppuccin_accent;
         let ocr_download_needed =
-            ocr_download_needed_after_save(&self.editor.original, &self.editor.working);
+            download_target_after_save(&self.editor.original, &self.editor.working);
         let working = self.editor.working.clone();
         self.run_agent_call(
             move |agent| agent.apply_settings(working),
             move |this, res, window, cx| {
+                let saved = res.is_ok();
                 this.finish_save(
                     res,
                     theme_changed,
@@ -844,7 +1149,17 @@ impl SettingsShellView {
                     allow_presence_retry,
                     window,
                     cx,
-                )
+                );
+                if saved {
+                    this.reembed_confirmed = false;
+                }
+                if saved && family_switch {
+                    let agent = this.agent.clone();
+                    cx.background_spawn(async move {
+                        let _ = agent.reindex_start();
+                    })
+                    .detach();
+                }
             },
             window,
             cx,
@@ -855,7 +1170,7 @@ impl SettingsShellView {
         &mut self,
         res: Result<crate::mock::Settings, crate::mock::AgentError>,
         theme_changed: bool,
-        ocr_download_needed: bool,
+        ocr_download_needed: Option<&'static str>,
         allow_presence_retry: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -865,15 +1180,16 @@ impl SettingsShellView {
                 let new_theme = saved.ui.clone();
                 self.editor.load(saved);
                 self.sync_inputs_from_working(window, cx);
+                self.load_perf_state(window, cx);
                 self.ai_status = self.agent.ai_status();
                 self.pw_status = self.agent.password_status();
                 if theme_changed {
                     theme::apply_theme_setting(&new_theme.theme, &new_theme.catppuccin_accent, cx);
                 }
                 crate::i18n::apply_language_setting(&new_theme.language, cx);
-                if ocr_download_needed {
+                if let Some(target) = ocr_download_needed {
                     self.models_view
-                        .update(cx, |v, cx| v.execute_download("ocr", cx));
+                        .update(cx, |v, cx| v.execute_download(target, cx));
                 }
                 (self.on_settings_changed)(window, cx);
                 self.save_bar = Some((InfoBarSeverity::Success, tr("Settings saved.").to_string()));
@@ -923,7 +1239,6 @@ impl SettingsShellView {
                 }
             }
             Err(err) if is_passphrase_needed(&err.message) => {
-                // SettingsSaveFlow.SaveWithPassphraseAsync: ask, verify, then the same Save again.
                 self.dialog = Some(SettingsDialog::PassphrasePrompt { error: None });
                 self.passphrase_input.update(cx, |i, cx| {
                     i.set_placeholder(tr("Passphrase"), window, cx);
@@ -932,8 +1247,6 @@ impl SettingsShellView {
             }
             Err(err) => {
                 self.save_locked = is_store_locked(&err);
-                // SettingsEditor.SaveAsync: "Invalid key." lands on that key's field (Editor.Errors) and the bar
-                // says which groups to fix (SaveOutcome.Invalid); any other error is shown in the bar.
                 if let Some(bad) = self.editor.note_agent_error(&err.message) {
                     let msg = match find_descriptor(bad) {
                         Some(d) if d.group != self.active_group => {
@@ -968,16 +1281,26 @@ impl SettingsShellView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let enabled = d.is_enabled(&self.editor.working);
-        // U29: on a narrow window every control but a switch goes under its text.
+        let audio_reason = crate::views::edition::audio_models_reason(
+            d.key,
+            &self.editor.working,
+            d.key.starts_with("audio.") && self.agent.status().audio.models_missing,
+        );
+        let dev_locked = dev_mode_locks(d.key, || self.dev_mode_active());
+        let enabled = d.is_enabled(&self.editor.working) && audio_reason.is_none() && !dev_locked;
+        let dev_caption = (dev_locked
+            && d.key == "security.requireUnlock"
+            && get_bool(&self.editor.working, d.key))
+        .then(|| tr("Off while Developer Mode is on (saved: On)"));
         let wide = d.is_wide()
             || (stack_controls(f32::from(window.viewport_size().width))
                 && d.kind != SettingKind::Bool);
         let has_desc = d.description.is_some();
         let err_text = self.editor.errors.get(d.key).cloned();
-        // Only shown when the group has no banner saying the same.
+        let source_caption = self.mode_source_caption(d.key);
         let gate_reason = crate::views::edition::key_reason(d.key, &self.editor.working)
-            .filter(|_| crate::views::edition::group_banner(d.group, &self.editor.working).is_none());
+            .filter(|_| crate::views::edition::group_banner(d.group, &self.editor.working).is_none())
+            .or(audio_reason);
 
         let text_col = v_flex()
             .flex_1()
@@ -999,8 +1322,30 @@ impl SettingsShellView {
                     }))
                 },
             )
+            .when_some(source_caption, |col, src| {
+                col.child(caption(src).text_color(t.text_secondary))
+            })
             .when_some(gate_reason, |col, why| {
                 col.child(caption(why).text_color(t.text_secondary))
+            })
+            .when_some(dev_caption, |col, why| {
+                col.child(caption(why).text_color(t.text_secondary))
+            })
+            .when_some(
+                crate::views::engine_choice::pick_caption(
+                    d.key,
+                    &crate::views::settings_schema::get_string(&self.editor.working, d.key),
+                    &self.bench_hints.picks,
+                ),
+                |col, text| col.child(caption(text).text_color(t.text_secondary)),
+            )
+            .when(d.key == "audio.whisperModel" && self.bench_hints.whisper_slow, |col| {
+                col.child(
+                    caption(tr(
+                        "Transcription cannot keep up on this PC. Turn off system audio and keep only the microphone.",
+                    ))
+                    .text_color(t.text_secondary),
+                )
             })
             .when_some(err_text, |col, err| {
                 col.child(caption(err).text_color(t.system_critical))
@@ -1011,6 +1356,13 @@ impl SettingsShellView {
         let mut card = fluent_card(t);
         if d.key == crate::views::bypass::AI_KEY && get_bool(&self.editor.working, d.key) {
             card = card.border_color(t.system_critical);
+        }
+        if self
+            .highlight
+            .get()
+            .is_some_and(|(k, at)| k == d.key && at.elapsed() < HIGHLIGHT_FOR)
+        {
+            card = card.border_2().border_color(t.accent_fill_default);
         }
         if !has_desc && !wide {
             card = card.px(px(16.0)).py(px(6.0));
@@ -1056,7 +1408,8 @@ impl SettingsShellView {
                     .into_any_element()
             }
             SettingKind::Bool => {
-                let checked = get_bool(&self.editor.working, d.key);
+                let checked = get_bool(self.displayed_settings(d.key), d.key)
+                    && !dev_mode_locks(d.key, || self.dev_mode_active());
                 let weak = cx.entity().downgrade();
                 let key = d.key;
                 FluentToggleSwitch::new(key_id("set-bool", key), checked)
@@ -1127,31 +1480,25 @@ impl SettingsShellView {
                         .collect();
                     (cur_label, choices)
                 } else {
+                    let shown = self.displayed_settings(d.key);
                     let cur_val = if d.kind == SettingKind::IntChoice {
-                        get_int(&self.editor.working, d.key).to_string()
+                        get_int(shown, d.key).to_string()
                     } else {
-                        get_string(&self.editor.working, d.key)
+                        get_string(shown, d.key)
                     };
                     let cur_val = shown_choice(d.key, &cur_val, self.pw_status.hello_available);
                     let cur_label = d
                         .choices
                         .iter()
                         .find(|c| c.value == cur_val)
-                        .map(|c| choice_label(d.key, c))
-                        .unwrap_or(cur_val.as_str())
-                        .to_string();
+                        .map(|c| self.shown_label(d.key, c))
+                        .unwrap_or_else(|| cur_val.clone());
+                    let ctx = self.offer_ctx();
                     let choices = d
                         .choices
                         .iter()
-                        .filter(|c| {
-                            choice_offered(
-                                d.key,
-                                c.value,
-                                &cur_val,
-                                self.pw_status.hello_available,
-                            )
-                        })
-                        .map(|c| SharedString::new_static(choice_label(d.key, c)))
+                        .filter(|c| choice_offered(d.key, c.value, &cur_val, &ctx))
+                        .map(|c| SharedString::from(self.shown_label(d.key, c)))
                         .collect();
                     (cur_label, choices)
                 };
@@ -1163,7 +1510,6 @@ impl SettingsShellView {
                     .child(
                         FluentDropdownButton::new(key_id("set-combo", key), cur_label)
                             .min_w(px(160.0))
-                            // V17: fixed to the widest choice, not the current value.
                             .fit_choices(fit_choices)
                             .disabled(!enabled)
                             .open(is_open)
@@ -1273,7 +1619,6 @@ impl SettingsShellView {
                             .disabled(!enabled)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if !this.agent.is_live() {
-                                    // Mock: a fixed sample path (PARITY: no folder picker in mock mode).
                                     let sample = match key {
                                         "inference.modelDir" => {
                                             r"C:\Users\you\AppData\Local\BetterRecall\models"
@@ -1283,7 +1628,6 @@ impl SettingsShellView {
                                     this.set_path_value(key, sample.to_string(), window, cx);
                                     return;
                                 }
-                                // Sweep 12 Dc5: the real app picks a real folder (Cancel changes nothing).
                                 let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
                                     files: false,
                                     directories: true,
@@ -1510,7 +1854,6 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
-                    // V20: title-to-description gap as in every setting row.
                     .child(action_card_header(
                         "Device benchmark",
                         "Times each allowed device on the real model and keeps the fastest one whose output matches the CPU. Takes up to a minute.",
@@ -1539,7 +1882,7 @@ impl SettingsShellView {
                     )
                     .when_some(self.bench_result.as_ref(), |col, res| match res {
                         Ok(r) => {
-                            let chosen = &r.chosen;
+                            let chosen = crate::views::engine_choice::chosen_device_name(&r.chosen, &r.devices);
                             col.child(
                                 v_flex()
                                     .gap(px(4.0))
@@ -1548,13 +1891,13 @@ impl SettingsShellView {
                                             .text_color(t.text_primary),
                                     )
                                     .children(r.devices.iter().map(|dev| {
-                                        let name = &dev.device;
+                                        let name = crate::views::engine_choice::device_name(&dev.device, &dev.ep);
                                         let line = if dev.ok {
                                             trf(
                                                 "{0} ({1}): image {2} ms, text {3} ms, match {4}",
                                                 &[
                                                     &name,
-                                                    &dev.ep,
+                                                    &crate::views::engine_choice::ep_label(&dev.ep),
                                                     &format!("{:.1}", dev.image_ms),
                                                     &format!("{:.1}", dev.text_ms),
                                                     &format!("{:.4}", dev.cosine),
@@ -1563,7 +1906,7 @@ impl SettingsShellView {
                                         } else {
                                             trf(
                                                 "{0} ({1}): failed. {2}",
-                                                &[&name, &dev.ep, &dev.error.as_deref().unwrap_or("")],
+                                                &[&name, &crate::views::engine_choice::ep_label(&dev.ep), &dev.error.as_deref().unwrap_or("")],
                                             )
                                         };
                                         body(line).text_color(t.text_primary)
@@ -1576,9 +1919,74 @@ impl SettingsShellView {
             .into_any_element()
     }
 
+    fn render_protections_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, SHIELD};
+        use crate::views::protections::{ProtectionContext, ocr_ready, protection_lines};
+        let open = self.protections_open;
+        let weak = cx.entity().downgrade();
+        let card = FluentSettingsCard::new(
+            "settings-sec-protections",
+            SHIELD,
+            tr("What protects your moments"),
+        )
+        .description(tr("What keeps your history private with the settings as they are saved."))
+        .action_glyph(if open { CHEVRON_UP } else { CHEVRON_DOWN })
+        .on_click(move |_, _window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.protections_open = !this.protections_open;
+                cx.notify();
+            });
+        });
+        if !open {
+            return card.into_any_element();
+        }
+        let s = self.agent.settings();
+        let ctx = ProtectionContext {
+            dev_active: br_contracts::developer::active_with(
+                s.developer.mode,
+                br_contracts::developer::machine_flag_present(),
+            ),
+            ocr_ready: ocr_ready(&s, &self.agent.models_list()),
+            hello_available: self.pw_status.hello_available,
+        };
+        let rows: Vec<AnyElement> = protection_lines(&s, ctx)
+            .into_iter()
+            .enumerate()
+            .map(|(i, line)| {
+                let to = resolve_route(Some(line.settings_key));
+                let weak = cx.entity().downgrade();
+                h_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(body(line.text).text_color(t.text_primary).flex_1().min_w_0())
+                    .child(
+                        FluentHyperlinkButton::new(("settings-sec-protection-open", i), tr("Open"))
+                            .on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.go(to, true, window, cx);
+                                    window.focus(&this.header_focus, cx);
+                                });
+                            }),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .w_full()
+            .gap(px(2.0))
+            .child(card)
+            .child(
+                fluent_card(t)
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .child(v_flex().w_full().gap(px(8.0)).children(rows)),
+            )
+            .into_any_element()
+    }
+
     fn render_password_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let is_set = self.pw_status.set;
-        // Recheck W10: password and recovery code change only while the history is unlocked.
         let locked = self.agent.status().locked;
         let mut state_text =
             tr(password_state_text(is_set, self.pw_status.hello_available)).to_string();
@@ -1599,7 +2007,6 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
-                    // V20: title-to-description gap as in every setting row.
                     .child(action_card_header(
                         "Unlock password",
                         "Used when the unlock method is Password. Only a slow Argon2id hash is kept; after 5 wrong tries the wait grows up to 15 minutes.",
@@ -1632,7 +2039,6 @@ impl SettingsShellView {
                                             is_change: is_set,
                                             error: None,
                                         });
-                                        // U7: focus the dialog's first box.
                                         let first = if is_set {
                                             &this.pw_current_input
                                         } else {
@@ -1711,7 +2117,6 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
-                    // V20: title-to-description gap as in every setting row.
                     .child(action_card_header(
                         "API key",
                         "Stored encrypted for your Windows account in its own file, never in settings.json. It is never shown again after saving.",
@@ -1726,19 +2131,23 @@ impl SettingsShellView {
                     })
                     .child(
                         h_flex()
+                            .w_full()
+                            .flex_wrap()
                             .gap(px(8.0))
                             .items_center()
                             .child(
-                                render_fluent_text_box(
-                                    "settings-ai-key-box",
-                                    &self.ai_key_input,
-                                    false,
-                                    true,
-                                    Some(280.0),
-                                    window,
-                                    cx,
-                                )
-                                .w(px(280.0)),
+                                div().flex_1().min_w(px(160.0)).max_w(px(280.0)).child(
+                                    render_fluent_text_box(
+                                        "settings-ai-key-box",
+                                        &self.ai_key_input,
+                                        false,
+                                        true,
+                                        None,
+                                        window,
+                                        cx,
+                                    )
+                                    .w_full(),
+                                ),
                             )
                             .child(
                                 FluentButton::new("settings-ai-key-save")
@@ -1834,27 +2243,28 @@ impl SettingsShellView {
                     .unwrap_or(0);
                 (labels, vals, idx, 180.0)
             } else {
+                let shown = self.displayed_settings(key);
                 let cur = if d.kind == SettingKind::IntChoice {
-                    get_int(&self.editor.working, key).to_string()
+                    get_int(shown, key).to_string()
                 } else {
-                    get_string(&self.editor.working, key)
+                    get_string(shown, key)
                 };
-                // U15: no "Windows Hello" choice on a PC without Hello (kept while it is the value).
+                let cur = shown_choice(key, &cur, self.pw_status.hello_available);
+                let ctx = self.offer_ctx();
                 let offered: Vec<_> = d
                     .choices
                     .iter()
-                    .filter(|c| choice_offered(key, c.value, &cur, self.pw_status.hello_available))
+                    .filter(|c| choice_offered(key, c.value, &cur, &ctx))
                     .collect();
                 let labels: Vec<SharedString> = offered
                     .iter()
-                    .map(|c| choice_label(key, c).into())
+                    .map(|c| self.shown_label(key, c).into())
                     .collect();
                 let vals: Vec<String> = offered.iter().map(|c| c.value.to_string()).collect();
                 let idx = vals.iter().position(|v| v == &cur).unwrap_or(0);
                 (labels, vals, idx, 180.0)
             };
 
-        // V7: the popup opens under its own box, at least as wide as the box.
         let anchor = self.combo_bounds.borrow().get(key).copied();
         let min_w = anchor.map_or(min_w, |b| min_w.max(f32::from(b.size.width)));
         let weak = cx.entity().downgrade();
@@ -1870,9 +2280,7 @@ impl SettingsShellView {
                     let _ = weak.update(cx, |this, cx| {
                         if key == "ocr.engine" {
                             if let Some(pick) = OcrEngineChoice::from_value(&val) {
-                                let (engine, model) =
-                                    map_ocr_engine_pick(pick, &this.editor.working.ocr.model);
-                                this.editor.set_ocr_engine(engine, model);
+                                this.editor.set_ocr_engine(pick.value());
                             }
                         } else {
                             this.editor.set_choice(key, val);
@@ -1884,7 +2292,6 @@ impl SettingsShellView {
             },
         );
 
-        // A click outside closes it (WinUI light dismiss, no smoke).
         let backdrop = div()
             .id("settings-combo-backdrop")
             .absolute()
@@ -1905,7 +2312,6 @@ impl SettingsShellView {
                         .child(popup),
                 )
                 .into_any_element(),
-            // Not painted yet (first frame): centered, as before.
             None => backdrop
                 .flex()
                 .items_center()
@@ -1915,7 +2321,6 @@ impl SettingsShellView {
         })
     }
 
-    /// V7: an invisible layer over a combo box that records its window bounds at prepaint.
     fn combo_bounds_probe(&self, key: &'static str) -> impl IntoElement {
         let map = self.combo_bounds.clone();
         gpui::canvas(
@@ -1928,7 +2333,6 @@ impl SettingsShellView {
         .inset_0()
     }
 
-    /// Hello or the password, then `ai.bypassPermissions` is saved at once (not with Save).
     fn confirm_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.bypass.busy {
             return;
@@ -1998,13 +2402,34 @@ impl SettingsShellView {
                     }),
                 ))
             }
+            SettingsDialog::ConfirmReembed { family, captures, eta_s } => {
+                let msg = crate::views::engine_choice::reembed_confirm_text(family, *captures, *eta_s);
+                Some(render_content_dialog(
+                    "settings-reembed-confirm",
+                    tr(crate::views::engine_choice::REEMBED_CONFIRM_TITLE),
+                    body(msg).text_color(t.text_primary).into_any_element(),
+                    tr(crate::views::engine_choice::REEMBED_CONFIRM_OK),
+                    tr("Cancel"),
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, window, cx| {
+                        this.dialog = None;
+                        this.reembed_confirmed = true;
+                        this.save_changes(window, cx);
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
             SettingsDialog::PasswordSet { is_change, error } => {
                 let is_change = *is_change;
                 let body_el = v_flex()
                     .min_w(px(320.0))
                     .gap(px(8.0))
                     .child(
-                        // U17: no "switch back to Windows Hello" on a PC without Hello.
                         body(tr(password_dialog_text(self.agent.password_status().hello_available)))
                             .text_color(t.text_primary),
                     )
@@ -2087,7 +2512,6 @@ impl SettingsShellView {
                             cx.notify();
                             return;
                         }
-                        // Sweep 12 Dc9: Argon2id on the agent can take a while; not on the GPUI thread.
                         this.run_agent_call(
                             move |agent| agent.password_set(is_change.then_some(cur.as_str()), &next),
                             move |this, res, _window, _cx| match res {
@@ -2151,7 +2575,6 @@ impl SettingsShellView {
                         this.passphrase_input.update(cx, |i, cx| {
                             i.set_value(String::new(), window, cx);
                         });
-                        // Argon2id runs on the agent: off the GPUI thread (B5).
                         this.run_agent_call(
                             move |agent| agent.verify_passphrase(&pass),
                             |this, res, window, cx| match res {
@@ -2340,7 +2763,6 @@ impl SettingsShellView {
                         FluentButton::new("settings-recovery-copy")
                             .label(tr("Copy"))
                             .on_click(move |_, _, _cx: &mut App| {
-                                // Sweep 10 M6: never into clipboard history or the cloud clipboard.
                                 let _ = crate::platform::clipboard::copy_text_excluded(&copy);
                             }),
                     )
@@ -2454,7 +2876,6 @@ impl SettingsShellView {
         }
     }
 
-    /// Remove password dialog: the button, or Enter in its password box (V29).
     fn submit_password_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.agent_busy || !matches!(self.dialog, Some(SettingsDialog::PasswordRemove { .. })) {
             return;
@@ -2486,6 +2907,358 @@ impl SettingsShellView {
         );
     }
 
+    fn apply_perf_mode(
+        &mut self,
+        battery: bool,
+        mode: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent_busy {
+            return;
+        }
+        self.perf_error = None;
+        let mut next = self.agent.settings();
+        if battery {
+            next.performance.battery_mode = mode.to_string();
+        } else {
+            next.performance.mode = mode.to_string();
+        }
+        self.apply_perf_settings(next, window, cx);
+    }
+
+    fn reset_perf_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_busy {
+            return;
+        }
+        self.perf_error = None;
+        let mut next = self.agent.settings();
+        next.performance.custom.clear();
+        self.apply_perf_settings(next, window, cx);
+    }
+
+    fn apply_perf_settings(
+        &mut self,
+        next: crate::mock::Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_agent_call(
+            move |agent| agent.apply_settings(next),
+            |this, res, window, cx| {
+                match res {
+                    Ok(saved) => {
+                        this.rebase_on(saved, window, cx);
+                        this.load_perf_state(window, cx);
+                        (this.on_settings_changed)(window, cx);
+                    }
+                    Err(e) => {
+                        this.perf_error = Some(friendly_error_text(e.kind, Some(&e.message)));
+                    }
+                }
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn render_perf_selector_bar(
+        &self,
+        id_prefix: &'static str,
+        selected_mode: &str,
+        battery: bool,
+        t: &FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use br_contracts::performance::PerfMode;
+        let selected = PerfMode::parse(selected_mode);
+        let hover_bg = t.subtle_fill_secondary;
+        let active_bg = t.subtle_fill_tertiary;
+        let items = PerfMode::ALL.into_iter().enumerate().map(|(ix, m)| {
+            let is_sel = m == selected;
+            let code = m.as_str();
+            let weak = cx.entity().downgrade();
+            div()
+                .id((id_prefix, ix))
+                .flex_1()
+                .min_w(px(88.0))
+                .relative()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .transitions(crate::motion::brushes)
+                .bg(if is_sel { active_bg } else { crate::motion::clear_of(hover_bg) })
+                .when(is_sel, |d| {
+                    d.border_1().border_color(t.control_stroke_default)
+                })
+                .when(!is_sel, |d| d.hover(move |s| s.bg(hover_bg)))
+                .on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.apply_perf_mode(battery, code, window, cx);
+                    });
+                })
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_center()
+                        .items_center()
+                        .child(if is_sel {
+                            body_strong(crate::views::settings_schema::perf_mode_label(m))
+                                .text_color(t.text_primary)
+                        } else {
+                            body(crate::views::settings_schema::perf_mode_label(m))
+                                .text_color(t.text_secondary)
+                        }),
+                )
+                .when(is_sel, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(0.0))
+                            .left(px(8.0))
+                            .right(px(8.0))
+                            .h(px(2.0))
+                            .rounded(px(1.0))
+                            .bg(t.accent_fill_default),
+                    )
+                })
+                .into_any_element()
+        });
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(2.0))
+            .p(px(3.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(t.control_stroke_default)
+            .bg(t.card_bg_default)
+            .children(items)
+            .into_any_element()
+    }
+
+    fn render_performance_page(
+        &self,
+        t: &FluentTheme,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use br_contracts::performance::PerfMode;
+        let perf = &self.editor.working.performance;
+        let has_battery = self.effective.as_ref().is_some_and(|e| e.has_battery);
+        let on_battery = self.effective.as_ref().is_some_and(|e| e.on_battery);
+        let active_str = self
+            .effective
+            .as_ref()
+            .map_or(perf.mode.as_str(), |e| e.active_mode.as_str());
+        let active = PerfMode::parse(active_str);
+
+        let mut cards: Vec<AnyElement> = Vec::new();
+        if let Some(err) = &self.perf_error {
+            cards.push(
+                FluentInfoBar::new("perf-err-bar", InfoBarSeverity::Error, "", err.clone())
+                    .closable(true)
+                    .on_close(cx.listener(|this, _, _, cx| {
+                        this.perf_error = None;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        if has_battery {
+            let ac_title = if !on_battery {
+                trf("{0} (now)", &[&tr("Plugged in")])
+            } else {
+                tr("Plugged in").to_string()
+            };
+            cards.push(
+                fluent_card(t)
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(8.0))
+                            .child(body(ac_title).text_color(t.text_primary))
+                            .child(self.render_perf_selector_bar(
+                                "perf-ac",
+                                &perf.mode,
+                                false,
+                                t,
+                                cx,
+                            )),
+                    )
+                    .into_any_element(),
+            );
+            let bat_title = if on_battery {
+                trf("{0} (now)", &[&tr("On battery")])
+            } else {
+                tr("On battery").to_string()
+            };
+            cards.push(
+                fluent_card(t)
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(8.0))
+                            .child(body(bat_title).text_color(t.text_primary))
+                            .child(self.render_perf_selector_bar(
+                                "perf-bat",
+                                &perf.battery_mode,
+                                true,
+                                t,
+                                cx,
+                            )),
+                    )
+                    .into_any_element(),
+            );
+        } else {
+            cards.push(
+                fluent_card(t)
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(8.0))
+                            .child(body(tr("Performance mode")).text_color(t.text_primary))
+                            .child(
+                                caption(tr("Choose how much processor, graphics, and storage BetterRecall uses"))
+                                    .text_color(t.text_secondary),
+                            )
+                            .child(self.render_perf_selector_bar(
+                                "perf-ac",
+                                &perf.mode,
+                                false,
+                                t,
+                                cx,
+                            )),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let est_bytes = self
+            .perf_estimate
+            .as_ref()
+            .filter(|e| e.hours >= 1.0)
+            .and_then(|e| e.per_mode.get(active.as_str()).copied());
+        let weak_pc = self
+            .perf_estimate
+            .as_ref()
+            .is_some_and(|e| e.hwcheck_weak || e.bench_duty.is_some_and(|d| d > 0.20));
+        let format_gb = |bytes: u64| format!("{:.1}", bytes as f64 / 1_073_741_824.0);
+
+        let notice = match active {
+            PerfMode::Throttled => Some((
+                InfoBarSeverity::Informational,
+                tr("Throttled: BetterRecall uses as little of this PC as it can. It captures less often and search takes longer to catch up.").to_string(),
+            )),
+            PerfMode::Low | PerfMode::Normal => None,
+            PerfMode::High | PerfMode::Highest => {
+                let mode_name = crate::views::settings_schema::perf_mode_label(active);
+                let mut msg = match est_bytes {
+                    Some(b) => trf(
+                        "{0} uses more processor, graphics and memory than Normal. Other apps may feel slower, and captures use more disk space (about {1} GB a day here).",
+                        &[&mode_name, &format_gb(b)],
+                    ),
+                    None => trf(
+                        "{0} uses more processor, graphics and memory than Normal. Other apps may feel slower, and captures use more disk space.",
+                        &[&mode_name],
+                    ),
+                };
+                if weak_pc {
+                    msg.push(' ');
+                    msg.push_str(tr("This PC may not keep up; captures can be delayed."));
+                }
+                Some((InfoBarSeverity::Warning, msg))
+            }
+            PerfMode::FullSteam => {
+                let mut msg = match est_bytes {
+                    Some(b) => trf(
+                        "Full Steam Ahead uses as much of this PC as BetterRecall can. Expect higher power use, heat and fan noise, and about {0} GB of captures a day. Privacy protection is unchanged.",
+                        &[&format_gb(b)],
+                    ),
+                    None => tr("Full Steam Ahead uses as much of this PC as BetterRecall can. Expect higher power use, heat and fan noise. Privacy protection is unchanged.").to_string(),
+                };
+                if on_battery {
+                    msg.push(' ');
+                    msg.push_str(tr("On battery, this drains the battery fast."));
+                }
+                if weak_pc {
+                    msg.push(' ');
+                    msg.push_str(tr("This PC may not keep up; captures can be delayed."));
+                }
+                Some((InfoBarSeverity::Error, msg))
+            }
+        };
+
+        if let Some((sev, msg)) = notice {
+            cards.push(
+                FluentInfoBar::new("perf-notice-bar", sev, "", msg)
+                    .closable(false)
+                    .into_any_element(),
+            );
+        }
+
+        let storage_text = match est_bytes {
+            Some(b) => trf("Estimated capture storage: about {0} GB a day", &[&format_gb(b)]),
+            None => tr("Not enough captures yet to estimate.").to_string(),
+        };
+        cards.push(
+            fluent_card(t)
+                .px(px(16.0))
+                .py(px(10.0))
+                .child(body(storage_text).text_color(t.text_secondary))
+                .into_any_element(),
+        );
+
+        if !perf.custom.is_empty() {
+            let active_label = crate::views::settings_schema::perf_mode_label(active);
+            cards.push(
+                fluent_card(t)
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(12.0))
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.0))
+                                    .child(
+                                        body(trf("{0} (custom)", &[&active_label]))
+                                            .text_color(t.text_primary),
+                                    )
+                                    .child(
+                                        caption(tr("You changed settings covered by this mode. Your values take precedence."))
+                                            .text_color(t.text_secondary),
+                                    ),
+                            )
+                            .child(
+                                FluentButton::new("perf-reset-custom")
+                                    .label(trf("Reset to {0}", &[&active_label]))
+                                    .disabled(self.agent_busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.reset_perf_custom(window, cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        self.render_page_scroll(cards, t, cx)
+    }
+
     fn render_settings_group(
         &self,
         t: &FluentTheme,
@@ -2494,19 +3267,12 @@ impl SettingsShellView {
     ) -> AnyElement {
         let group = self.active_group.as_str();
         let mut cards: Vec<AnyElement> = Vec::new();
-
-        cards.push(
-            title(group_label(group))
-                .text_color(t.text_primary)
-                .min_h(px(38.0))
-                .mb(px(12.0))
-                .into_any_element(),
-        );
+        let scroll_key = self.pending_scroll_key.get();
+        let mut scroll_index: Option<usize> = None;
 
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let settings_bar_w = row_width(settings_page_width(viewport_w));
 
-        // Plan 0.4.2 item 9: a group BetterRecall Lite drops (or Windows is too old for).
         if let Some((red, head, msg)) =
             crate::views::edition::group_banner(group, &self.editor.working)
         {
@@ -2525,6 +3291,44 @@ impl SettingsShellView {
                 .available_width(settings_bar_w)
                 .into_any_element(),
             );
+        }
+
+        if matches!(group, "redaction" | "privacy") {
+            cards.push(
+                crate::views::protections::redaction_limits_bar("settings-redaction-limits")
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+            );
+        }
+
+        if group == "audio" {
+            let audio = self.agent.status().audio;
+            if audio.dropping {
+                cards.push(
+                    FluentInfoBar::new(
+                        "settings-audio-dropping",
+                        InfoBarSeverity::Warning,
+                        tr("Most of your audio is being dropped: this PC transcribes too slowly"),
+                        tr("Use the smaller speech model in Settings > Inference & Performance > Models, or turn audio transcription off."),
+                    )
+                    .closable(false)
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+                );
+            }
+            if audio.models_missing {
+                cards.push(
+                    FluentInfoBar::new(
+                        "settings-audio-models-missing",
+                        InfoBarSeverity::Informational,
+                        tr("Audio transcription needs the speech models"),
+                        tr("Download Whisper and speech detection in Settings > Inference & Performance > Models, then turn audio on."),
+                    )
+                    .closable(false)
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+                );
+            }
         }
 
         if group == "ai" {
@@ -2554,6 +3358,20 @@ impl SettingsShellView {
             );
         }
 
+        if group == "audio" && self.agent.status().audio.no_device() {
+            cards.push(
+                FluentInfoBar::new(
+                    "settings-audio-no-device",
+                    InfoBarSeverity::Informational,
+                    tr("No audio device."),
+                    tr("Transcription starts when Windows has an output device (system audio) or a microphone."),
+                )
+                .closable(false)
+                .available_width(settings_bar_w)
+                .into_any_element(),
+            );
+        }
+
         if group == "security" {
             cards.push(
                 FluentInfoBar::new(
@@ -2566,16 +3384,48 @@ impl SettingsShellView {
                 .available_width(settings_bar_w)
                 .into_any_element(),
             );
+            if br_contracts::developer::active_with(
+                self.agent.settings().developer.mode,
+                br_contracts::developer::machine_flag_present(),
+            ) {
+                cards.push(
+                    FluentInfoBar::new(
+                        "settings-sec-devmode",
+                        InfoBarSeverity::Error,
+                        tr("Unlock password off while Developer Mode is on"),
+                        tr("Your saved unlock settings are kept and apply again when you turn Developer Mode off."),
+                    )
+                    .closable(false)
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+                );
+            }
         }
 
         if matches!(group, "inference" | "replay") {
             cards.push(self.render_bench_link_card(t));
         }
 
+        let head_available = self.offer_ctx().head_available;
         for d in descriptors_in_group(group) {
+            if d.key == crate::views::settings_schema::AMD_EXPERIMENTAL_KEY
+                && !crate::views::settings_schema::amd_setting_shown(
+                    self.bench_hints
+                        .amd
+                        .or_else(|| Some(crate::views::settings_schema::amd_adapter_present())),
+                    get_bool(&self.editor.working, d.key),
+                )
+            {
+                continue;
+            }
+            let warning = if d.key == "privacy.nsfwLevel" && !head_available {
+                Some(crate::views::engine_choice::NSFW_LEVEL_NO_HEAD)
+            } else {
+                d.warning
+            };
             if let Some(warn) = setting_warning(
                 d.key,
-                d.warning,
+                warning,
                 self.pw_status.set,
                 self.pw_status.hello_available,
             ) {
@@ -2595,7 +3445,34 @@ impl SettingsShellView {
                         .into_any_element(),
                 );
             }
+            if scroll_key == Some(d.key) {
+                scroll_index = Some(cards.len());
+            }
             cards.push(self.render_setting_card(d, t, window, cx));
+            if d.key == crate::views::settings_schema::AMD_EXPERIMENTAL_KEY
+                && let Some((level, text)) = crate::views::settings_schema::amd_ep_note(
+                    self.agent.status().amd_ep.as_ref(),
+                    get_bool(&self.editor.working, d.key),
+                )
+            {
+                use crate::views::settings_schema::AmdNoteLevel;
+                let severity = match level {
+                    AmdNoteLevel::Info => InfoBarSeverity::Informational,
+                    AmdNoteLevel::Ready => InfoBarSeverity::Success,
+                    AmdNoteLevel::Warning => InfoBarSeverity::Warning,
+                    AmdNoteLevel::Error => InfoBarSeverity::Error,
+                };
+                cards.push(
+                    div()
+                        .mt(px(6.0))
+                        .child(
+                            FluentInfoBar::new("settings-amd-ep", severity, "", text)
+                                .closable(false)
+                                .available_width(settings_bar_w),
+                        )
+                        .into_any_element(),
+                );
+            }
         }
 
         if group == "index" {
@@ -2607,6 +3484,7 @@ impl SettingsShellView {
         if group == "security" {
             cards.push(self.render_password_card(t, cx));
             cards.push(self.render_recovery_card(t, cx));
+            cards.push(self.render_protections_card(t, cx));
         }
         if group == "ai" {
             cards.push(self.render_api_key_card(t, window, cx));
@@ -2615,9 +3493,43 @@ impl SettingsShellView {
             cards.push(view.clone().into_any_element());
         }
 
+        if let Some(sc) = sub_category(group).filter(|s| !s.related.is_empty()) {
+            cards.push(
+                body_strong(tr("Related settings"))
+                    .text_color(t.text_primary)
+                    .mt(px(20.0))
+                    .mb(px(4.0))
+                    .into_any_element(),
+            );
+            for (i, &(param, label)) in sc.related.iter().enumerate() {
+                cards.push(self.render_route_card(("settings-related", i), resolve_route(Some(param)), Some(label), cx));
+            }
+        }
+
+        if let Some(i) = scroll_index {
+            self.group_scroll.scroll_to_item(i);
+            self.pending_scroll_key.set(None);
+            self.highlight.set(scroll_key.map(|k| (k, std::time::Instant::now())));
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(HIGHLIGHT_FOR).await;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        } else if scroll_key.is_some() {
+            self.pending_scroll_key.set(None);
+        }
+
+        self.render_page_scroll(cards, t, cx)
+    }
+
+    fn render_page_scroll(
+        &self,
+        cards: Vec<AnyElement>,
+        t: &FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let changed = self.editor.changed_keys();
         let pending_count = changed.len();
-        // U19: "Settings saved." gives way to the count once a new change is pending.
         let save_bar = self
             .save_bar
             .clone()
@@ -2628,9 +3540,6 @@ impl SettingsShellView {
         } else {
             String::new()
         };
-        // The footer takes its height from the scroll area. When it appears while the page is
-        // scrolled to (or near) the end, keep the end in view, so the bar never sits over the last
-        // setting's description until the user scrolls.
         if show_footer && !self.footer_shown.get() {
             let max_y = self.group_scroll.max_offset().y;
             let from_end = max_y + self.group_scroll.offset().y;
@@ -2650,13 +3559,18 @@ impl SettingsShellView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .min_w_0()
                     .track_scroll(&self.group_scroll)
                     .overflow_y_scroll()
-                    .child(
-                        page_column()
-                            .gap(px(4.0))
-                            .children(cards),
-                    ),
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .pt(px(PAGE_PAD_TOP))
+                    .px(px(PAGE_PAD_X))
+                    .pb(px(PAGE_PAD_BOTTOM))
+                    .children(cards.into_iter().map(|c| {
+                        div().w_full().min_w_0().flex_shrink_0().child(c)
+                    })),
             )
             .when(show_footer, |col| {
                 col.child(
@@ -2681,7 +3595,6 @@ impl SettingsShellView {
                                 FluentInfoBar::new("settings-save-bar", sev, "", msg)
                                     .compact(true)
                                     .closable(true)
-                                    // V13: a locked store gets its way out next to the message.
                                     .when_some(unlock, |bar, f| {
                                         bar.action(
                                             tr("Unlock"),
@@ -2730,14 +3643,12 @@ impl SettingsShellView {
     }
 }
 
-/// Recheck W10: shown on the password and recovery cards while the history is locked.
 const LOCKED_SECURITY_TEXT: &str = "Unlock BetterRecall to change this.";
 
 const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A recovery code still opens it; keep the code somewhere safe outside this PC. Without a TPM there is no security guarantee; a passphrase is the strongest protection then.";
 const RECOVERY_SHOW_TEXT: &str = "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.";
 const RESCUE_TEXT: &str = "The TPM can no longer unlock the key that protects your history. The key is still in memory, so protect it with a passphrase now; you will type it when BetterRecall starts. 8 to 1024 characters. A forgotten passphrase cannot be recovered.";
 
-/// Placeholder of a Text/Number/Path/IntList setting box, in the current language.
 fn input_placeholder(d: &SettingDescriptor) -> String {
     match d.kind {
         SettingKind::Path => tr("Default location").to_string(),
@@ -2757,25 +3668,341 @@ fn agent_recovery_placeholder() -> RecoveryStatus {
     RecoveryStatus::default()
 }
 
-/// PassphraseNeeded from Save: the mock agent keeps the wire text, the pipe agent the friendly text.
 fn is_passphrase_needed(message: &str) -> bool {
     message == AgentErrors::PASSPHRASE_NEEDED
         || message == crate::mock::friendly_server_error(Some(AgentErrors::PASSPHRASE_NEEDED))
 }
 
-fn resolve_group(candidate: Option<&str>, fallback: &str) -> String {
-    // U23: `--page settings:osIntegrity` arrives lower-cased; group ids match in any case.
-    let candidate = candidate.map(|g| renamed_group(g).unwrap_or(g));
-    if let Some(item) = candidate
-        .and_then(|g| SETTINGS_NAV_GROUPS.iter().find(|item| item.id.eq_ignore_ascii_case(g)))
+impl SettingsShellView {
+    fn render_route_card(
+        &self,
+        id: impl Into<ElementId>,
+        to: SettingsRoute,
+        label: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let sub = to.sub().and_then(sub_category);
+        let group = to.sub().and_then(|s| SETTINGS_NAV_GROUPS.iter().find(|g| g.id == s));
+        let header = match (label, group) {
+            (Some(l), _) => tr(l),
+            (None, Some(g)) => tr(g.label),
+            (None, None) => category_label(to.category().id),
+        };
+        let glyph = group.map(|g| g.glyph).unwrap_or(to.category().glyph);
+        let note = to
+            .sub()
+            .and_then(|s| crate::views::edition::group_banner(s, &self.editor.working))
+            .map(|(_, head, _)| SharedString::from(head));
+        let weak = cx.entity().downgrade();
+        let mut card = FluentSettingsCard::new(id, glyph, header)
+            .disabled_note(note)
+            .on_click(move |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.go(to, true, window, cx);
+                    window.focus(&this.header_focus, cx);
+                });
+            });
+        if let Some(s) = sub {
+            if label.is_none() {
+                card = card.description(tr(s.description));
+            }
+            if matches!(s.target, SubTarget::MainPage(_)) {
+                card = card.action_glyph(OPEN_IN_NEW);
+            }
+        }
+        card.into_any_element()
+    }
+
+    fn render_category_page(&self, cat: &'static str, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let cards: Vec<AnyElement> = subs_for(cat)
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| self.render_route_card(("settings-sub-card", i), SettingsRoute::Sub(s.id), None, cx))
+            .collect();
+        self.render_page_scroll(cards, t, cx)
+    }
+
+    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> FluentBreadcrumb {
+        let mut bc = FluentBreadcrumb::new("settings-breadcrumb", tr("Breadcrumb"))
+            .heading_focus(self.header_focus.clone());
+        for (route, label) in self.route.crumbs() {
+            let weak = cx.entity().downgrade();
+            let on: crate::fluent::breadcrumb::CrumbHandler = Rc::new(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.go(route, true, window, cx);
+                    window.focus(&this.header_focus, cx);
+                });
+            });
+            bc = bc.item(label, Some(on));
+        }
+        bc
+    }
+
+    fn render_back_button(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (!self.back.is_empty()).then(|| {
+            FluentButton::new("settings-back")
+                .accessible_name(tr("Back"))
+                .subtle()
+                .size(px(40.0), px(36.0))
+                .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                .content(glyph_icon(BACK, 16.0).text_color(t.text_primary))
+                .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
+                .into_any_element()
+        })
+    }
+
+    fn render_search_box(&self, window: &Window, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let bounds = self.search_bounds.clone();
+        div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .child(
+                render_fluent_text_box("settings-search", &self.search_input, false, false, None, window, cx)
+                    .w_full()
+                    .child(
+                        div()
+                            .flex_none()
+                            .pr(px(10.0))
+                            .child(glyph_icon(SEARCH, 14.0).text_color(t.text_secondary)),
+                    ),
+            )
+            .child(
+                gpui::canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .into_any_element()
+    }
+
+    fn render_search_flyout(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.search_open {
+            return None;
+        }
+        let anchor = self.search_bounds.get()?;
+        let surface_bg = match t.variant {
+            ThemeVariant::Dark => t.solid_bg_quarternary,
+            _ => t.solid_bg_tertiary,
+        };
+        let hover_bg = t.subtle_fill_secondary;
+        let count = self.search_hits.len();
+        let rows: Vec<AnyElement> = if count == 0 {
+            vec![
+                div()
+                    .h(px(40.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .child(body(tr("No results")).text_color(t.text_secondary))
+                    .into_any_element(),
+            ]
+        } else {
+            self.search_hits
+                .iter()
+                .enumerate()
+                .map(|(i, hit)| {
+                    let sel = i == self.search_sel;
+                    v_flex()
+                        .id(("settings-search-hit", i))
+                        .role(gpui::Role::ListBoxOption)
+                        .aria_selected(sel)
+                        .aria_label(SharedString::from(format!("{}, {}", hit.label, hit.path)))
+                        .aria_position_in_set(i + 1)
+                        .aria_size_of_set(count)
+                        .min_h(px(40.0))
+                        .px(px(12.0))
+                        .py(px(3.0))
+                        .justify_center()
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .bg(if sel { hover_bg } else { crate::motion::clear_of(hover_bg) })
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_search_hit(Some(i), window, cx);
+                        }))
+                        .child(
+                            body(hit.label.clone())
+                                .text_color(t.text_primary)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis(),
+                        )
+                        .child(
+                            caption(hit.path.clone())
+                                .text_color(t.text_secondary)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis(),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        };
+        let width = f32::from(anchor.size.width).max(320.0);
+        let list = v_flex()
+            .id("settings-search-list")
+            .role(gpui::Role::ListBox)
+            .aria_label(tr("Find a setting"))
+            .w(px(width))
+            .max_h(px(8.0 * 44.0 + 8.0))
+            .bg(surface_bg)
+            .border_1()
+            .border_color(t.surface_stroke_flyout)
+            .rounded(px(8.0))
+            .shadow(crate::fluent::controls::flyout_shadows(t))
+            .p(px(4.0))
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(rows)
+            .child(
+                div()
+                    .id("settings-search-count")
+                    .aria_live(gpui::accesskit::Live::Polite)
+                    .aria_label(SharedString::from(trn(
+                        count as i64,
+                        "1 result",
+                        "{0} results",
+                    )))
+                    .w(px(0.0))
+                    .h(px(0.0))
+                    .overflow_hidden(),
+            );
+        Some(
+            div()
+                .id("settings-search-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.search_open = false;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    anchored()
+                        .position(point(anchor.left(), anchor.bottom()))
+                        .offset(point(px(0.0), px(4.0)))
+                        .child(list),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_category_list(&mut self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let hover_bg = t.subtle_fill_secondary;
+        let active_bg = t.subtle_fill_tertiary;
+        let sel_bg = t.subtle_fill_secondary;
+        let sel_cat = self.route.category().id;
+        let n = SETTINGS_CATEGORIES.len();
+        let sel_idx = SETTINGS_CATEGORIES.iter().position(|c| c.id == sel_cat).unwrap_or(0);
+        let items: Vec<AnyElement> = SETTINGS_CATEGORIES
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let is_sel = i == sel_idx;
+                let to = SettingsRoute::Category(c.id);
+                h_flex()
+                    .id(("settings-nav-item", i))
+                    .role(gpui::Role::Tab)
+                    .aria_selected(is_sel)
+                    .aria_label(tr(c.label))
+                    .aria_position_in_set(i + 1)
+                    .aria_size_of_set(n)
+                    .bg(crate::motion::clear_of(hover_bg))
+                    .relative()
+                    .w_full()
+                    .h(px(36.0))
+                    .flex_shrink_0()
+                    .px(px(12.0))
+                    .gap(px(14.0))
+                    .items_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .when(is_sel, |r| r.bg(sel_bg))
+                    .transitions(crate::motion::brushes)
+                    .hover(move |s| s.bg(hover_bg))
+                    .active(move |s| s.bg(active_bg))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.go(to, true, window, cx);
+                    }))
+                    .when(is_sel, |r| {
+                        r.child(
+                            div()
+                                .absolute()
+                                .left(px(0.0))
+                                .top(px(10.0))
+                                .w(px(3.0))
+                                .h(px(16.0))
+                                .rounded(px(1.5))
+                                .bg(t.accent_fill_default),
+                        )
+                    })
+                    .child(glyph_icon(c.glyph, 16.0).text_color(t.text_primary))
+                    .child(
+                        body(tr(c.label))
+                            .text_color(t.text_primary)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis(),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let nav_h = f32::from(self.nav_scroll.bounds().size.height);
+        if self.nav_scrolled_to != sel_cat || (nav_h - self.nav_scrolled_h).abs() > 0.5 {
+            self.nav_scrolled_h = nav_h;
+            self.nav_scroll.scroll_to_item(sel_idx);
+            self.nav_scrolled_to = sel_cat.to_string();
+        }
+        let shadows = crate::fluent::controls::focus_visual_shadows_inset(t);
+        div()
+            .id("settings-nav-scroll")
+            .role(gpui::Role::TabList)
+            .aria_label(tr("Settings categories"))
+            .track_focus(&self.nav_focus)
+            .focus_visible(move |s| s.shadow(shadows.clone()))
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                let next = match ev.keystroke.key.as_str() {
+                    "down" => (sel_idx + 1).min(n - 1),
+                    "up" => sel_idx.saturating_sub(1),
+                    "home" => 0,
+                    "end" => n - 1,
+                    _ => return,
+                };
+                if next != sel_idx {
+                    this.go(SettingsRoute::Category(SETTINGS_CATEGORIES[next].id), true, window, cx);
+                }
+                cx.stop_propagation();
+            }))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .track_scroll(&self.nav_scroll)
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .px(px(4.0))
+            .pb(px(8.0))
+            .rounded(px(4.0))
+            .children(items)
+            .into_any_element()
+    }
+}
+
+pub fn narrow_strip_categories(shell_w: f32, selected: usize) -> (Vec<usize>, Vec<usize>) {
+    let n = SETTINGS_CATEGORIES.len();
+    let max_tabs = ((shell_w - 230.0) / 150.0).floor().clamp(1.0, n as f32) as usize;
+    let mut shown: Vec<usize> = (0..max_tabs.min(n)).collect();
+    if selected >= shown.len()
+        && let Some(last) = shown.last_mut()
     {
-        return item.id.to_string();
+        *last = selected;
     }
-    if SETTINGS_NAV_GROUPS.iter().any(|item| item.id == fallback) {
-        fallback.to_string()
-    } else {
-        "appearance".to_string()
-    }
+    let overflow = (0..n).filter(|i| !shown.contains(i)).collect();
+    (shown, overflow)
 }
 
 impl Render for SettingsShellView {
@@ -2783,48 +4010,62 @@ impl Render for SettingsShellView {
         self.refresh_placeholders(window, cx);
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
-        // Main nav pane is folded to 48px compact rail when Settings is active.
         let shell_w = (viewport_w - SETTINGS_RAIL_W).max(320.0);
         let top_mode = shell_w < SHELL_TOP_BREAKPOINT;
 
-        let active_body: AnyElement = match self.active_group.as_str() {
-            "models" => self.models_view.clone().into_any_element(),
-            "osIntegrity" => self.os_integrity_view.clone().into_any_element(),
-            g => match self.page_views.iter().find(|(id, _)| *id == g) {
-                Some((_, view)) => view.clone().into_any_element(),
-                None => self.render_settings_group(&t, window, cx),
+        let page_body: AnyElement = match self.route {
+            SettingsRoute::Category(cat) => self.render_category_page(cat, &t, cx),
+            _ => match self.active_group.as_str() {
+                "performance" => self.render_performance_page(&t, window, cx),
+                "models" => self.models_view.clone().into_any_element(),
+                "osIntegrity" => self.os_integrity_view.clone().into_any_element(),
+                g => match self.page_views.iter().find(|(id, _)| *id == g) {
+                    Some((_, view)) => view.clone().into_any_element(),
+                    None => self.render_settings_group(&t, window, cx),
+                },
             },
         };
+        let active_body = v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .pt(px(PAGE_PAD_TOP))
+                    .px(px(PAGE_PAD_X))
+                    .child(self.render_breadcrumb(cx)),
+            )
+            .child(div().flex_1().min_w_0().min_h_0().child(page_body))
+            .into_any_element();
 
         let hover_bg = t.subtle_fill_secondary;
         let active_bg = t.subtle_fill_tertiary;
-        let sel_bg = t.subtle_fill_secondary;
+        let back_button = self.render_back_button(&t, cx);
 
         let layout = if top_mode {
-            // Narrow mode (`settings_narrow.png`): 48px top tab bar with "Settings" + visible tabs + "..." overflow
-            let max_tabs = ((shell_w - 170.0) / 118.0).floor().clamp(2.0, 8.0) as usize;
-            let visible_count = max_tabs.min(SETTINGS_NAV_GROUPS.len());
-            let mut shown: Vec<usize> = (0..visible_count).collect();
-            let active_idx = SETTINGS_NAV_GROUPS
+            let sel_idx = SETTINGS_CATEGORIES
                 .iter()
-                .position(|g| g.id == self.active_group)
+                .position(|c| c.id == self.route.category().id)
                 .unwrap_or(0);
-            if active_idx >= visible_count && !shown.is_empty() {
-                let last = shown.len() - 1;
-                shown[last] = active_idx;
-            }
-            let overflow_indices: Vec<usize> = (0..SETTINGS_NAV_GROUPS.len())
-                .filter(|i| !shown.contains(i))
-                .collect();
+            let (shown, overflow_indices) = narrow_strip_categories(shell_w, sel_idx);
+            let n = SETTINGS_CATEGORIES.len();
 
             let top_tabs: Vec<AnyElement> = shown
                 .iter()
                 .map(|&idx| {
-                    let g = SETTINGS_NAV_GROUPS[idx];
-                    let is_sel = g.id == self.active_group;
-                    let gid = g.id;
+                    let c = SETTINGS_CATEGORIES[idx];
+                    let is_sel = idx == sel_idx;
+                    let to = SettingsRoute::Category(c.id);
                     h_flex()
                         .id(("settings-top-tab", idx))
+                        .role(gpui::Role::Tab)
+                        .aria_selected(is_sel)
+                        .aria_label(tr(c.label))
+                        .aria_position_in_set(idx + 1)
+                        .aria_size_of_set(n)
                         .bg(crate::motion::clear_of(hover_bg))
                         .relative()
                         .h(px(44.0))
@@ -2838,11 +4079,11 @@ impl Render for SettingsShellView {
                         .hover(move |s| s.bg(hover_bg))
                         .active(move |s| s.bg(active_bg))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.pick_group(gid, window, cx);
+                            this.go(to, true, window, cx);
                         }))
-                        .child(glyph_icon(g.glyph, 15.0).text_color(t.text_primary))
+                        .child(glyph_icon(c.glyph, 15.0).text_color(t.text_primary))
                         .child(
-                            body(tr(g.label))
+                            body(tr(c.label))
                                 .text_color(t.text_primary)
                                 .min_w_0()
                                 .overflow_hidden()
@@ -2875,17 +4116,17 @@ impl Render for SettingsShellView {
                 let entries: Vec<MenuFlyoutEntry> = overflow_indices
                     .iter()
                     .map(|&idx| {
-                        let g = SETTINGS_NAV_GROUPS[idx];
-                        let gid = g.id;
+                        let c = SETTINGS_CATEGORIES[idx];
+                        let to = SettingsRoute::Category(c.id);
                         let weak = cx.entity().downgrade();
                         MenuFlyoutEntry::Item {
-                            id: gid,
-                            label: tr(g.label).into(),
-                            glyph: g.glyph,
+                            id: c.id,
+                            label: tr(c.label).into(),
+                            glyph: c.glyph,
                             accelerator: None,
                             on_click: Rc::new(move |window, cx| {
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.pick_group(gid, window, cx);
+                                    this.go(to, true, window, cx);
                                 });
                             }),
                         }
@@ -2912,6 +4153,40 @@ impl Render for SettingsShellView {
                     )
             });
 
+            let strip_middle: AnyElement = if self.search_narrow_open {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .max_w(px(480.0))
+                    .child(self.render_search_box(window, &t, cx))
+                    .into_any_element()
+            } else {
+                h_flex()
+                    .id("settings-top-tabs")
+                    .role(gpui::Role::TabList)
+                    .aria_label(tr("Settings categories"))
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.0))
+                    .items_center()
+                    .children(top_tabs)
+                    .when(!overflow_indices.is_empty(), |row| {
+                        row.child(
+                            FluentButton::new("settings-top-overflow")
+                                .accessible_name(tr("More options"))
+                                .subtle()
+                                .size(px(40.0), px(40.0))
+                                .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                .content(glyph_icon(MORE, 15.0).text_color(t.text_primary))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.overflow_open = !this.overflow_open;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            };
+
             div()
                 .relative()
                 .size_full()
@@ -2925,30 +4200,30 @@ impl Render for SettingsShellView {
                                 .w_full()
                                 .h(px(49.0))
                                 .flex_shrink_0()
-                                .pl(px(20.0))
+                                .pl(px(if back_button.is_some() { 4.0 } else { 20.0 }))
                                 .pr(px(8.0))
                                 .gap(px(4.0))
                                 .items_center()
                                 .border_b_1()
                                 .border_color(t.card_stroke_default)
+                                .children(back_button)
                                 .child(
                                     subtitle(tr("Settings"))
                                         .text_color(t.text_primary)
                                         .mr(px(8.0))
                                         .whitespace_nowrap(),
                                 )
-                                .children(top_tabs)
-                                .when(!overflow_indices.is_empty(), |row| {
+                                .child(strip_middle)
+                                .when(!self.search_narrow_open, |row| {
                                     row.child(
-                                        FluentButton::new("settings-top-overflow")
-                .accessible_name(tr("More options"))
+                                        FluentButton::new("settings-top-search")
+                                            .accessible_name(tr("Find a setting"))
                                             .subtle()
                                             .size(px(40.0), px(40.0))
                                             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                                            .content(glyph_icon(MORE, 15.0).text_color(t.text_primary))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.overflow_open = !this.overflow_open;
-                                                cx.notify();
+                                            .content(glyph_icon(SEARCH, 15.0).text_color(t.text_primary))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.focus_search(window, cx);
                                             })),
                                     )
                                 }),
@@ -2958,166 +4233,34 @@ impl Render for SettingsShellView {
                 .when_some(overflow_overlay, |d, el| d.child(el))
                 .into_any_element()
         } else {
-            // Wide mode (`settings_appearance.png`): 240px left group pane + right content pane
-            let mut items: Vec<AnyElement> = Vec::new();
-            let mut active_render_idx: Option<usize> = None;
-            for (section_index, section) in SETTINGS_NAV_SECTIONS.iter().enumerate() {
-                let sec_id = section.id;
-                let is_collapsed = self.collapsed.contains(&sec_id);
-                let has_active = section.groups.iter().any(|&g| g == self.active_group);
-                if is_collapsed && has_active {
-                    active_render_idx = Some(items.len());
-                }
-                items.push(
-                    h_flex()
-                        .id(("settings-nav-section", section_index))
-                        .bg(crate::motion::clear_of(hover_bg))
-                        .relative()
-                        .w_full()
-                        .h(px(32.0))
-                        .flex_shrink_0()
-                        .px(px(12.0))
-                        .items_center()
-                        .justify_between()
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .when(section_index > 0, |r| r.mt(px(8.0)))
-                        .transitions(crate::motion::brushes)
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.bg(active_bg))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_section(sec_id, cx);
-                        }))
-                        .when(is_collapsed && has_active, |r| {
-                            r.child(
-                                div()
-                                    .absolute()
-                                    .left(px(0.0))
-                                    .top(px(8.0))
-                                    .w(px(3.0))
-                                    .h(px(16.0))
-                                    .rounded(px(1.5))
-                                    .bg(t.accent_fill_default),
-                            )
-                        })
-                        .child(
-                            body_strong(tr(section.label))
-                                .text_color(t.text_secondary)
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis(),
-                        )
-                        .child(
-                            glyph_icon(if is_collapsed { CHEVRON_DOWN } else { CHEVRON_UP }, 12.0)
-                                .text_color(t.text_secondary),
-                        )
-                        .into_any_element(),
-                );
-                if is_collapsed {
-                    continue;
-                }
-                for &gid in section.groups {
-                    let Some((i, g)) = SETTINGS_NAV_GROUPS
-                        .iter()
-                        .enumerate()
-                        .find(|(_, item)| item.id == gid)
-                    else {
-                        continue;
-                    };
-                    let is_sel = g.id == self.active_group;
-                    if is_sel {
-                        active_render_idx = Some(items.len());
-                    }
-                    let gid = g.id;
-                    items.push(
-                        h_flex()
-                            .id(("settings-nav-item", i))
-                            .bg(crate::motion::clear_of(hover_bg))
-                            .relative()
-                            .w_full()
-                            .h(px(36.0))
-                            .flex_shrink_0()
-                            .px(px(12.0))
-                            .gap(px(14.0))
-                            .items_center()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .when(is_sel, |r| r.bg(sel_bg))
-                            .transitions(crate::motion::brushes)
-                            .hover(move |s| s.bg(hover_bg))
-                            .active(move |s| s.bg(active_bg))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.pick_group(gid, window, cx);
-                            }))
-                            .when(is_sel, |r| {
-                                r.child(
-                                    div()
-                                        .absolute()
-                                        .left(px(0.0))
-                                        .top(px(10.0))
-                                        .w(px(3.0))
-                                        .h(px(16.0))
-                                        .rounded(px(1.5))
-                                        .bg(t.accent_fill_default),
-                                )
-                            })
-                            .child(glyph_icon(g.glyph, 16.0).text_color(t.text_primary))
-                            .child(
-                                body(tr(g.label))
-                                    .text_color(t.text_primary)
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis(),
-                            )
-                            .into_any_element(),
-                    );
-                }
-            }
-            // The list's height changes when a banner shows up below the page; scroll again then.
-            let nav_h = f32::from(self.nav_scroll.bounds().size.height);
-            if self.nav_scrolled_to != self.active_group
-                || (nav_h - self.nav_scrolled_h).abs() > 0.5
-            {
-                self.nav_scrolled_h = nav_h;
-                if let Some(i) = active_render_idx {
-                    self.nav_scroll.scroll_to_item(i);
-                }
-                self.nav_scrolled_to = self.active_group.clone();
-            }
-
+            let search_box = self.render_search_box(window, &t, cx);
+            let list = self.render_category_list(&t, cx);
             h_flex()
                 .size_full()
                 .min_w_0()
                 .min_h_0()
                 .child(
                     v_flex()
+                        .id("settings-nav-pane")
+                        .role(gpui::Role::Navigation)
+                        .aria_label(tr("Settings"))
                         .w(px(240.0))
                         .h_full()
                         .flex_shrink_0()
                         .child(
-                            subtitle(tr("Settings"))
-                                .text_color(t.text_primary)
-                                .pl(px(16.0))
-                                .pt(px(12.0))
-                                .pb(px(12.0)),
-                        )
-                        .child(
-                            div()
-                                .id("settings-nav-scroll")
-                                .flex_1()
-                                .min_h_0()
+                            h_flex()
                                 .w_full()
-                                .track_scroll(&self.nav_scroll)
-                                .overflow_y_scroll()
-                                .flex()
-                                .flex_col()
+                                .min_h(px(36.0))
+                                .mt(px(6.0))
+                                .mb(px(6.0))
+                                .pl(px(if back_button.is_some() { 4.0 } else { 16.0 }))
                                 .gap(px(4.0))
-                                .px(px(4.0))
-                                .pb(px(8.0))
-                                .children(items),
-                        ),
+                                .items_center()
+                                .children(back_button)
+                                .child(subtitle(tr("Settings")).text_color(t.text_primary)),
+                        )
+                        .child(div().w_full().px(px(8.0)).pb(px(12.0)).child(search_box))
+                        .child(list),
                 )
                 .child(
                     div()
@@ -3135,6 +4278,7 @@ impl Render for SettingsShellView {
                 .into_any_element()
         };
 
+        let search_overlay = self.render_search_flyout(&t, cx);
         let dropdown_overlay = self.render_active_dropdown_overlay(&t, cx);
         let dialog_overlay = self.render_dialog(&t, window, cx).or_else(|| {
             self.bypass.render(
@@ -3156,39 +4300,77 @@ impl Render for SettingsShellView {
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                // Sweep 11: Ctrl+S saves, like the Save button.
                 let m = &ev.keystroke.modifiers;
-                if ev.keystroke.key.as_str() == "s" && m.control && !m.alt && !m.shift && !m.platform {
-                    if this.dialog.is_none() && this.open_dropdown.is_none() {
-                        this.save_changes(window, cx);
-                    }
-                    cx.stop_propagation();
+                if m.platform {
                     return;
                 }
-                if ev.keystroke.key.as_str() == "escape" {
-                    if this.dialog.is_some() {
-                        this.dialog = None;
-                        cx.notify();
-                        cx.stop_propagation();
-                    } else if this.open_dropdown.is_some() {
-                        this.open_dropdown = None;
-                        cx.notify();
-                        cx.stop_propagation();
-                    } else if this.overflow_open {
-                        this.overflow_open = false;
-                        cx.notify();
-                        cx.stop_propagation();
+                let search = this.search_input.read(cx);
+                let search_text = !search.value().is_empty();
+                let search_focused =
+                    gpui::Focusable::focus_handle(search, cx).is_focused(window);
+                let st = SettingsKeyState {
+                    dialog: this.dialog.is_some() || this.bypass.key.is_some(),
+                    dropdown: this.open_dropdown.is_some(),
+                    overflow: this.overflow_open,
+                    search_list: this.search_open,
+                    search_text,
+                    search_focused,
+                    can_go_back: !this.back.is_empty(),
+                };
+                let key = ev.keystroke.key.as_str();
+                match settings_key_action(key, m.control, m.alt, m.shift, st) {
+                    SettingsKey::Save => this.save_changes(window, cx),
+                    SettingsKey::CloseDialog => {
+                        if this.dialog.is_some() {
+                            this.dialog = None;
+                        } else {
+                            this.bypass.close(window, cx);
+                        }
+                    }
+                    SettingsKey::CloseDropdown => this.open_dropdown = None,
+                    SettingsKey::CloseOverflow => this.overflow_open = false,
+                    SettingsKey::CloseSearchList => this.search_open = false,
+                    SettingsKey::ClearSearch => {
+                        this.search_input
+                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        this.search_hits.clear();
+                        this.search_open = false;
+                    }
+                    SettingsKey::Back => this.go_back(window, cx),
+                    SettingsKey::FocusSearch => this.focus_search(window, cx),
+                    SettingsKey::SearchDown => {
+                        this.search_sel = (this.search_sel + 1).min(this.search_hits.len().saturating_sub(1));
+                    }
+                    SettingsKey::SearchUp => this.search_sel = this.search_sel.saturating_sub(1),
+                    SettingsKey::None if key == "escape" && this.search_narrow_open => {
+                        this.search_narrow_open = false;
+                    }
+                    SettingsKey::None => {
+                        if key == "s" && m.control {
+                            cx.stop_propagation();
+                        }
+                        return;
                     }
                 }
+                cx.notify();
+                cx.stop_propagation();
             }))
+            .on_mouse_down(
+                MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| {
+                    if this.dialog.is_none() && this.open_dropdown.is_none() {
+                        this.go_back(window, cx);
+                    }
+                }),
+            )
             .child(layout)
+            .when_some(search_overlay, |d, el| d.child(el))
             .when_some(dropdown_overlay, |d, el| d.child(el))
             .when_some(dialog_overlay, |d, el| d.child(el))
     }
 }
 
 impl SettingsShellView {
-    /// A Path setting's box and working value, from Browse.
     fn set_path_value(
         &mut self,
         key: &'static str,
@@ -3204,10 +4386,130 @@ impl SettingsShellView {
     }
 }
 
-/// U29: below the Compact nav breakpoint a row is too narrow for text and a long combo side by
-/// side.
 pub fn stack_controls(viewport_w: f32) -> bool {
     viewport_w < crate::fluent::nav_view::COMPACT_MODE_THRESHOLD
+}
+
+#[cfg(test)]
+mod y1_tests {
+    use super::*;
+
+    #[test]
+    fn back_stack_caps_at_32() {
+        let mut b = BackStack::default();
+        let subs: Vec<&'static str> = SETTINGS_NAV_GROUPS.iter().map(|g| g.id).collect();
+        for i in 0..40 {
+            b.push(SettingsRoute::Sub(subs[i % subs.len()]), SettingsRoute::Sub(subs[(i + 1) % subs.len()]));
+        }
+        assert_eq!(BackStack::CAP, b.len());
+    }
+
+    #[test]
+    fn deep_link_seeds_the_category() {
+        let b = BackStack::seeded(SettingsRoute::Setting { sub: "nsfw", key: "privacy.nsfwFilter" });
+        assert_eq!(vec![SettingsRoute::Category("privacySecurity")], b.items);
+        let b = BackStack::seeded(SettingsRoute::Sub("bench"));
+        assert_eq!(vec![SettingsRoute::Category("diagnosticFeedback")], b.items);
+        assert!(BackStack::seeded(SettingsRoute::Category("captureSearch")).is_empty());
+    }
+
+    #[test]
+    fn moving_within_settings_pushes_and_back_pops() {
+        let cat = SettingsRoute::Category("captureSearch");
+        let sub = SettingsRoute::Sub("replay");
+        let key = SettingsRoute::Setting { sub: "redaction", key: "privacy.redactCards" };
+        let mut b = BackStack::seeded(cat);
+        b.push(cat, sub);
+        b.push(sub, key);
+        assert_eq!(Some(sub), b.pop());
+        assert_eq!(Some(cat), b.pop());
+        assert_eq!(None, b.pop());
+        b.push(key, cat);
+        assert_eq!(Some(SettingsRoute::Sub("redaction")), b.pop());
+    }
+
+    #[test]
+    fn same_route_is_not_pushed() {
+        let mut b = BackStack::default();
+        b.push(SettingsRoute::Sub("capture"), SettingsRoute::Sub("capture"));
+        b.push(
+            SettingsRoute::Sub("capture"),
+            SettingsRoute::Setting { sub: "capture", key: "capture.monitors" },
+        );
+        assert!(b.is_empty());
+    }
+
+    #[test]
+    fn route_params_resolve_to_the_same_route() {
+        for r in [
+            SettingsRoute::Category("inferencePerformance"),
+            SettingsRoute::Sub("osIntegrity"),
+            SettingsRoute::Setting { sub: "nsfw", key: "privacy.nsfwFilter" },
+        ] {
+            assert_eq!(r, resolve_route(Some(&route_param(r).to_ascii_lowercase())));
+        }
+    }
+
+    #[test]
+    fn alt_left_goes_back() {
+        let st = SettingsKeyState { can_go_back: true, ..Default::default() };
+        assert_eq!(SettingsKey::Back, settings_key_action("left", false, true, false, st));
+        let none = SettingsKeyState::default();
+        assert_eq!(SettingsKey::None, settings_key_action("left", false, true, false, none));
+        let dialog = SettingsKeyState { dialog: true, ..st };
+        assert_eq!(SettingsKey::None, settings_key_action("left", false, true, false, dialog));
+        let dropdown = SettingsKeyState { dropdown: true, ..st };
+        assert_eq!(SettingsKey::None, settings_key_action("left", false, true, false, dropdown));
+        assert_eq!(SettingsKey::None, settings_key_action("left", false, false, false, st));
+    }
+
+    #[test]
+    fn escape_closes_search_before_dialogs() {
+        let all = SettingsKeyState {
+            dialog: true,
+            dropdown: true,
+            overflow: false,
+            search_list: true,
+            search_text: true,
+            search_focused: true,
+            can_go_back: true,
+        };
+        assert_eq!(SettingsKey::CloseDialog, settings_key_action("escape", false, false, false, all));
+        let no_dialog = SettingsKeyState { dialog: false, ..all };
+        assert_eq!(SettingsKey::CloseDropdown, settings_key_action("escape", false, false, false, no_dialog));
+        let list = SettingsKeyState { dropdown: false, ..no_dialog };
+        assert_eq!(SettingsKey::CloseSearchList, settings_key_action("escape", false, false, false, list));
+        let text = SettingsKeyState { search_list: false, ..list };
+        assert_eq!(SettingsKey::ClearSearch, settings_key_action("escape", false, false, false, text));
+        assert_eq!(SettingsKey::SearchDown, settings_key_action("down", false, false, false, list));
+        assert_eq!(SettingsKey::FocusSearch, settings_key_action("f", true, false, false, text));
+        assert_eq!(SettingsKey::FocusSearch, settings_key_action("e", true, false, false, text));
+        assert_eq!(SettingsKey::Save, settings_key_action("s", true, false, false, text));
+        assert_eq!(SettingsKey::None, settings_key_action("s", true, false, false, all));
+    }
+
+    #[test]
+    fn lite_sub_card_shows_not_in_lite() {
+        let mut s = crate::mock::Settings::default();
+        s.inference.edition = "lite".to_string();
+        let note = crate::views::edition::group_banner("replay", &s).map(|(_, head, _)| head);
+        assert_eq!(Some(tr("Not in BetterRecall Lite").to_string()), note);
+        assert!(crate::views::edition::group_banner("privacy", &s).is_none());
+        assert!(subs_for("captureSearch").iter().any(|c| c.id == "replay"));
+    }
+
+    #[test]
+    fn narrow_strip_lists_categories() {
+        let n = SETTINGS_CATEGORIES.len();
+        let (shown, overflow) = narrow_strip_categories(1200.0, 0);
+        assert_eq!((0..n).collect::<Vec<_>>(), shown);
+        assert!(overflow.is_empty());
+        let (shown, overflow) = narrow_strip_categories(400.0, n - 1);
+        assert!(shown.contains(&(n - 1)), "the selected category is always shown");
+        assert_eq!(n, shown.len() + overflow.len());
+        let (shown, _) = narrow_strip_categories(320.0, 0);
+        assert_eq!(vec![0], shown);
+    }
 }
 
 #[cfg(test)]
@@ -3221,8 +4523,6 @@ mod u29_tests {
     }
 }
 
-/// V20: title and description of a card with actions (benchmark, password, recovery code, API
-/// key), spaced like `render_setting_card` (2 px), so every settings row has the same rhythm.
 fn action_card_header(title_text: &'static str, description: &'static str, t: &FluentTheme) -> Div {
     v_flex()
         .gap(px(2.0))
@@ -3230,21 +4530,18 @@ fn action_card_header(title_text: &'static str, description: &'static str, t: &F
         .child(caption(tr(description)).text_color(t.text_secondary))
 }
 
-/// UI-level entry for Settings > Text recognition > Engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OcrEngineChoice {
     BetterRecall,
-    PaddleOcr,
     Windows,
 }
 
 impl OcrEngineChoice {
-    const ALL: [Self; 3] = [Self::BetterRecall, Self::PaddleOcr, Self::Windows];
+    const ALL: [Self; 2] = [Self::BetterRecall, Self::Windows];
 
     const fn value(self) -> &'static str {
         match self {
             Self::BetterRecall => "onnx",
-            Self::PaddleOcr => "paddleocr",
             Self::Windows => "windows",
         }
     }
@@ -3252,7 +4549,6 @@ impl OcrEngineChoice {
     fn from_value(v: &str) -> Option<Self> {
         match v {
             "onnx" => Some(Self::BetterRecall),
-            "paddleocr" => Some(Self::PaddleOcr),
             "windows" => Some(Self::Windows),
             _ => None,
         }
@@ -3261,8 +4557,6 @@ impl OcrEngineChoice {
     fn from_settings(s: &crate::mock::Settings) -> Self {
         if s.ocr.engine.eq_ignore_ascii_case("windows") {
             Self::Windows
-        } else if s.ocr.model == "original" {
-            Self::PaddleOcr
         } else {
             Self::BetterRecall
         }
@@ -3271,7 +4565,6 @@ impl OcrEngineChoice {
     fn label(self, s: &crate::mock::Settings) -> &'static str {
         match self {
             Self::BetterRecall => betterrecall_ocr_label(s),
-            Self::PaddleOcr => tr("PaddleOCR"),
             Self::Windows => tr("Windows"),
         }
     }
@@ -3279,13 +4572,9 @@ impl OcrEngineChoice {
 
 fn betterrecall_ocr_label(s: &crate::mock::Settings) -> &'static str {
     let lite = crate::views::edition::edition(s) == br_contracts::edition::Edition::Lite;
-    let effective = if s.ocr.model == "original" {
-        "auto"
-    } else {
-        s.ocr.model.as_str()
-    };
     crate::views::models_page::ocr_model_name(br_contracts::ocr_models::OcrModel::resolve(
-        effective, lite,
+        &s.ocr.model,
+        lite,
     ))
 }
 
@@ -3293,37 +4582,28 @@ fn ocr_engine_shown_label(s: &crate::mock::Settings) -> &'static str {
     OcrEngineChoice::from_settings(s).label(s)
 }
 
-/// Pure mapping from a picked Engine dropdown entry to `(ocr.engine, optional ocr.model)`.
-/// `None` keeps the user's current `ocr.model`.
-fn map_ocr_engine_pick(
-    pick: OcrEngineChoice,
-    current_model: &str,
-) -> (&'static str, Option<&'static str>) {
-    match pick {
-        OcrEngineChoice::PaddleOcr => ("onnx", Some("original")),
-        OcrEngineChoice::BetterRecall => {
-            if current_model == "original" {
-                ("onnx", Some("auto"))
-            } else {
-                ("onnx", None)
-            }
-        }
-        OcrEngineChoice::Windows => ("windows", None),
+fn download_target_after_save(
+    original: &crate::mock::Settings,
+    working: &crate::mock::Settings,
+) -> Option<&'static str> {
+    if ocr_download_needed_after_save(original, working) {
+        return Some("ocr");
     }
+    let changed = original.audio.whisper_model != working.audio.whisper_model
+        || original.privacy.nsfw_precision != working.privacy.nsfw_precision
+        || original.privacy.nsfw_level != working.privacy.nsfw_level
+        || original.inference.embedding_model != working.inference.embedding_model
+        || original.inference.runtime != working.inference.runtime;
+    changed.then_some("needed")
 }
 
 fn ocr_download_needed_after_save(
     original: &crate::mock::Settings,
     working: &crate::mock::Settings,
 ) -> bool {
-    working.ocr.engine.eq_ignore_ascii_case("onnx")
-        && (original.ocr.model != working.ocr.model
-            || (working.ocr.model == "original"
-                && !original.ocr.engine.eq_ignore_ascii_case("onnx")))
+    working.ocr.engine.eq_ignore_ascii_case("onnx") && original.ocr.model != working.ocr.model
 }
 
-/// A choice's label as shown. Language names stay in their own language; only "Same as
-/// Windows" is translated.
 fn choice_label(key: &str, c: &crate::views::settings_schema::SettingChoice) -> &'static str {
     if key == "ui.language" && c.value != "auto" {
         c.label
@@ -3332,22 +4612,82 @@ fn choice_label(key: &str, c: &crate::views::settings_schema::SettingChoice) -> 
     }
 }
 
-/// V13: a Save refused because the store is locked (kind or wire text).
 fn is_store_locked(err: &crate::mock::AgentError) -> bool {
     err.kind == crate::mock::AgentErrorKind::Locked || err.message == AgentErrors::STORE_LOCKED
 }
 
-/// U15: a choice the dropdown offers; Windows Hello only where it works or while it is the value.
-/// Recheck W9: without Hello it is never offered, not even while it is the stored value (the
-/// method goes back to Hello when the password is removed); the box then shows Password.
-fn choice_offered(key: &str, value: &str, current: &str, hello_available: bool) -> bool {
-    if key == "inference.cpuThreads" {
-        return cpu_threads_offered(value, current, logical_processors());
+fn choice_offered(key: &str, value: &str, current: &str, ctx: &OfferCtx<'_>) -> bool {
+    match key {
+        "inference.cpuThreads" => cpu_threads_offered(value, current, logical_processors()),
+        "privacy.nsfwLevel" => {
+            crate::views::engine_choice::nsfw_level_offered(value, current, ctx.head_available)
+        }
+        "inference.runtime" => {
+            crate::views::engine_choice::runtime_offered(value, current, ctx.runtime_pairs)
+        }
+        _ => !(key == "security.unlockMethod" && value == "hello" && !ctx.hello_available),
     }
-    !(key == "security.unlockMethod" && value == "hello" && !hello_available)
 }
 
-/// 0.4.5: CPU thread counts up to this PC's logical processors, plus Auto and the stored value.
+struct OfferCtx<'a> {
+    hello_available: bool,
+    head_available: bool,
+    runtime_pairs: Option<&'a [String]>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct BenchHints {
+    runtime_pairs: Option<Vec<String>>,
+    recommended: Vec<(String, String)>,
+    whisper_slow: bool,
+    picks: Vec<(&'static str, String)>,
+    amd: Option<bool>,
+}
+
+fn bench_hints(r: &crate::mock::BenchReport) -> BenchHints {
+    BenchHints {
+        runtime_pairs: r
+            .inference
+            .as_ref()
+            .map(|i| crate::views::engine_choice::runtime_pairs(&i.devices)),
+        recommended: r
+            .recommendations
+            .iter()
+            .map(|x| (x.key.clone(), crate::views::engine_choice::recommended_value(&x.value)))
+            .collect(),
+        whisper_slow: r
+            .inference
+            .as_ref()
+            .is_some_and(|i| br_contracts::whisper_models::cannot_keep_up(&i.whisper)),
+        picks: crate::views::engine_choice::bench_picks(r),
+        amd: Some(crate::views::settings_schema::has_amd_gpu(&r.hardware.gpus)),
+    }
+}
+
+impl SettingsShellView {
+    fn offer_ctx(&self) -> OfferCtx<'_> {
+        let s = &self.editor.working;
+        OfferCtx {
+            hello_available: self.pw_status.hello_available,
+            head_available: crate::views::engine_choice::embedding_head_available(
+                s.inference.edition.eq_ignore_ascii_case("lite"),
+                &s.inference.embedding_model,
+            ) && self.agent.status().nsfw_engine.and_then(|e| e.head).unwrap_or(true),
+            runtime_pairs: self.bench_hints.runtime_pairs.as_deref(),
+        }
+    }
+
+    fn shown_label(&self, key: &str, c: &crate::views::settings_schema::SettingChoice) -> String {
+        let recommended = self.bench_hints.recommended.iter().any(|(k, v)| {
+            k == key
+                && (v == c.value
+                    || (key == "inference.runtime"
+                        && crate::views::engine_choice::split_runtime_pair(c.value).0 == *v))
+        });
+        crate::views::engine_choice::recommended_suffix(choice_label(key, c), recommended)
+    }
+}
+
 fn cpu_threads_offered(value: &str, current: &str, logical: usize) -> bool {
     value == current || value.parse::<usize>().is_ok_and(|n| n <= logical)
 }
@@ -3357,8 +4697,6 @@ fn logical_processors() -> usize {
     *LOGICAL.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
 }
 
-/// The value the box shows: on a PC without Hello the unlock method reads Password (the only
-/// method there), whatever the stored default is.
 fn shown_choice(key: &str, current: &str, hello_available: bool) -> String {
     if key == "security.unlockMethod" && current == "hello" && !hello_available {
         "password".to_string()
@@ -3367,9 +4705,6 @@ fn shown_choice(key: &str, current: &str, hello_available: bool) -> String {
     }
 }
 
-/// U18: the unlock-method warning drops "Set the password below" once a password is set.
-/// U17: on a PC without Windows Hello a password is the only method, so no comparison with Hello;
-/// only the "set it first" hint is left while no password exists.
 fn setting_warning(
     key: &str,
     warning: Option<&'static str>,
@@ -3387,7 +4722,6 @@ fn setting_warning(
     }
 }
 
-/// U17: the unlock-method description names Windows Hello only where Hello works.
 fn setting_description(
     key: &str,
     description: Option<&'static str>,
@@ -3399,7 +4733,6 @@ fn setting_description(
     description
 }
 
-/// Unlock password card state line (U17: no Hello wording where Hello is missing).
 fn password_state_text(is_set: bool, hello_available: bool) -> &'static str {
     match (is_set, hello_available) {
         (true, true) => "A password is set.",
@@ -3409,7 +4742,6 @@ fn password_state_text(is_set: bool, hello_available: bool) -> &'static str {
     }
 }
 
-/// Remove password dialog text (V2: where Hello is missing, say what unlocking needs afterwards).
 fn remove_password_text(hello_available: bool) -> &'static str {
     if hello_available {
         "Enter the current password to remove it."
@@ -3418,11 +4750,6 @@ fn remove_password_text(hello_available: bool) -> &'static str {
     }
 }
 
-/// V2: remove the unlock password. With Windows Hello the agent refuses while the unlock method is
-/// Password, and the user switches to Hello first. Without Hello, Password is the only method the
-/// dropdown offers, so that refusal is a dead end: switch `security.unlockMethod` to `hello` (the
-/// "no unlock method" state, where the lock screen asks for a new password), clear, and put
-/// Password back if the clear still fails. Returns the fresh settings when the method changed.
 fn remove_password(
     agent: &dyn AgentApi,
     current: &str,
@@ -3447,7 +4774,6 @@ fn remove_password(
     }
 }
 
-/// Change/Set password dialog text (U17: the Hello way out only where Hello works).
 fn password_dialog_text(hello_available: bool) -> &'static str {
     if hello_available {
         "6 to 256 characters. BetterRecall cannot recover a forgotten password; switch back to Windows Hello if you lose it."
@@ -3456,9 +4782,33 @@ fn password_dialog_text(hello_available: bool) -> &'static str {
     }
 }
 
+fn dev_mode_locks(key: &str, dev_active: impl FnOnce() -> bool) -> bool {
+    matches!(key, "security.requireUnlock" | "security.unlockMethod") && dev_active()
+}
+
 #[cfg(test)]
 mod password_text_tests {
-    use super::{password_dialog_text, resolve_group};
+    use super::password_dialog_text;
+
+    #[test]
+    fn developer_mode_locks_only_the_unlock_settings() {
+        assert!(super::dev_mode_locks("security.requireUnlock", || true));
+        assert!(super::dev_mode_locks("security.unlockMethod", || true));
+        assert!(!super::dev_mode_locks("security.requireUnlock", || false));
+        assert!(!super::dev_mode_locks("privacy.denyProcesses", || true));
+    }
+
+    #[test]
+    fn slow_whisper_bench_flags_the_audio_setting() {
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let agent = MockAgent::new(MockOptions::default());
+        let mut rep = agent.bench_run().unwrap();
+        assert!(super::bench_hints(&rep).whisper_slow);
+        if let Some(inf) = rep.inference.as_mut() {
+            inf.whisper[1].rtf = 0.4;
+        }
+        assert!(!super::bench_hints(&rep).whisper_slow);
+    }
 
     #[test]
     fn cpu_thread_counts_stop_at_the_logical_processors() {
@@ -3466,19 +4816,27 @@ mod password_text_tests {
         assert!(cpu_threads_offered("0", "0", 8));
         assert!(cpu_threads_offered("8", "0", 8));
         assert!(!cpu_threads_offered("9", "0", 8));
-        // A stored count above this PC's processors stays visible.
         assert!(cpu_threads_offered("12", "12", 8));
     }
 
     #[test]
     fn hello_choice_and_password_warning_follow_the_pc() {
-        use super::{choice_offered, setting_warning};
-        assert!(!choice_offered("security.unlockMethod", "hello", "password", false));
-        assert!(!choice_offered("security.unlockMethod", "hello", "hello", false));
+        use super::{OfferCtx, choice_offered, setting_warning};
+        let ctx = |hello_available| OfferCtx { hello_available, head_available: true, runtime_pairs: None };
+        assert!(!choice_offered("security.unlockMethod", "hello", "password", &ctx(false)));
+        assert!(!choice_offered("security.unlockMethod", "hello", "hello", &ctx(false)));
         assert_eq!(super::shown_choice("security.unlockMethod", "hello", false), "password");
         assert_eq!(super::shown_choice("security.unlockMethod", "hello", true), "hello");
-        assert!(choice_offered("security.unlockMethod", "hello", "password", true));
-        assert!(choice_offered("security.unlockMethod", "password", "hello", false));
+        assert!(choice_offered("security.unlockMethod", "hello", "password", &ctx(true)));
+        assert!(choice_offered("security.unlockMethod", "password", "hello", &ctx(false)));
+        let no_head = OfferCtx { hello_available: true, head_available: false, runtime_pairs: None };
+        assert!(!choice_offered("privacy.nsfwLevel", "fast", "balanced", &no_head));
+        assert!(choice_offered("privacy.nsfwLevel", "balanced", "strongest", &no_head));
+        let pairs = vec!["ort:cpu".to_string()];
+        let rt = OfferCtx { hello_available: true, head_available: true, runtime_pairs: Some(&pairs) };
+        assert!(choice_offered("inference.runtime", "ort:cpu", "auto", &rt));
+        assert!(!choice_offered("inference.runtime", "openvino:npu", "auto", &rt));
+
         let w = Some("A password is less secure than Windows Hello. Set the password below before choosing it.");
         assert_eq!(setting_warning("security.unlockMethod", w, false, true), w);
         assert!(
@@ -3523,11 +4881,9 @@ mod password_text_tests {
         agent
             .set_string_setting("security.unlockMethod", "password".into())
             .unwrap();
-        // Wrong password: refused, and the method stays Password.
         assert!(remove_password(&agent, "", false).is_err());
         assert_eq!(agent.settings().security.unlock_method, "password");
         assert!(agent.password_status().set);
-        // Right password: removed, method moved off Password.
         let fresh = remove_password(&agent, "secret1", false).unwrap();
         assert!(!agent.password_status().set);
         assert_eq!(fresh.unwrap().security.unlock_method, "hello");
@@ -3544,10 +4900,11 @@ mod password_text_tests {
 
     #[test]
     fn group_ids_match_in_any_case() {
-        assert_eq!(resolve_group(Some("osintegrity"), "appearance"), "osIntegrity");
-        assert_eq!(resolve_group(Some("STORAGE"), "appearance"), "storage");
-        assert_eq!(resolve_group(Some("retention"), "appearance"), "storage");
-        assert_eq!(resolve_group(Some("nope"), "security"), "security");
+        use crate::views::settings_schema::{SettingsRoute, resolve_route};
+        assert_eq!(resolve_route(Some("osintegrity")), SettingsRoute::Sub("osIntegrity"));
+        assert_eq!(resolve_route(Some("STORAGE")), SettingsRoute::Sub("storage"));
+        assert_eq!(resolve_route(Some("retention")), SettingsRoute::Sub("storage"));
+        assert_eq!(resolve_route(Some("nope")), SettingsRoute::Category("appearanceBehavior"));
     }
 
     #[test]
@@ -3558,7 +4915,7 @@ mod password_text_tests {
 
     #[test]
     fn ocr_engine_shown_label_follows_engine_model_and_edition() {
-        use super::{OcrEngineChoice, ocr_engine_shown_label};
+        use super::ocr_engine_shown_label;
         use crate::mock::Settings;
 
         let mut s = Settings::default();
@@ -3581,56 +4938,24 @@ mod password_text_tests {
         s.ocr.model = "lite".to_string();
         assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR Lite");
 
-        s.ocr.model = "original".to_string();
-        assert_eq!(ocr_engine_shown_label(&s), "PaddleOCR");
-        // BetterRecall dropdown entry still resolves for the current edition while on PaddleOCR.
-        assert_eq!(OcrEngineChoice::BetterRecall.label(&s), "BetterRecall OCR");
-        s.inference.edition = "lite".to_string();
-        assert_eq!(ocr_engine_shown_label(&s), "PaddleOCR");
-        assert_eq!(OcrEngineChoice::BetterRecall.label(&s), "BetterRecall OCR Lite");
     }
 
     #[test]
-    fn ocr_engine_pick_maps_to_engine_and_optional_model() {
-        use super::{OcrEngineChoice, map_ocr_engine_pick};
+    fn ocr_engine_choices_are_betterrecall_and_windows_only() {
+        use super::OcrEngineChoice;
 
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::PaddleOcr, "auto"),
-            ("onnx", Some("original"))
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::PaddleOcr, "medium"),
-            ("onnx", Some("original"))
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, "original"),
-            ("onnx", Some("auto"))
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, "medium"),
-            ("onnx", None)
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, "lite"),
-            ("onnx", None)
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, "auto"),
-            ("onnx", None)
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::Windows, "original"),
-            ("windows", None)
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::Windows, "medium"),
-            ("windows", None)
-        );
+        let values: Vec<&str> = OcrEngineChoice::ALL.iter().map(|c| c.value()).collect();
+        assert_eq!(vec!["onnx", "windows"], values);
+        assert_eq!(None, OcrEngineChoice::from_value("paddleocr"));
+        let mut s = crate::mock::Settings::default();
+        s.ocr.engine = "onnx".to_string();
+        s.ocr.model = "original".to_string();
+        assert_eq!(OcrEngineChoice::BetterRecall, OcrEngineChoice::from_settings(&s));
     }
 
     #[test]
     fn ocr_engine_editor_and_mock_agent_apply_both_keys_and_download() {
-        use super::{OcrEngineChoice, map_ocr_engine_pick, ocr_download_needed_after_save};
+        use super::{OcrEngineChoice, ocr_download_needed_after_save};
         use crate::mock::{AgentApi, MockAgent, MockOptions};
         use crate::views::settings_schema::SettingsEditor;
 
@@ -3640,47 +4965,54 @@ mod password_text_tests {
         ed.original.ocr.model = "auto".to_string();
         ed.working = ed.original.clone();
 
-        // Pick PaddleOCR: marks ocr.engine dirty even though only ocr.model changed.
-        let (eng, model) = map_ocr_engine_pick(OcrEngineChoice::PaddleOcr, &ed.working.ocr.model);
-        ed.set_ocr_engine(eng, model);
+        ed.set_ocr_engine(OcrEngineChoice::Windows.value());
         assert_eq!(ed.changed_keys(), vec!["ocr.engine"]);
-        assert_eq!(ed.working.ocr.engine, "onnx");
-        assert_eq!(ed.working.ocr.model, "original");
-        assert!(ocr_download_needed_after_save(&ed.original, &ed.working));
+        assert_eq!(ed.working.ocr.engine, "windows");
+        assert_eq!(ed.working.ocr.model, "auto");
+        assert!(!ocr_download_needed_after_save(&ed.original, &ed.working));
 
-        // Refresh preserves pending ocr.model edit.
-        let pending = ed.refresh(agent.settings());
-        assert_eq!(pending, vec!["ocr.engine"]);
-        assert_eq!(ed.working.ocr.model, "original");
-
-        // Save applies both keys in one update and download marks ocr complete.
         let saved = agent.apply_settings(ed.working.clone()).unwrap();
-        assert_eq!(saved.ocr.engine, "onnx");
-        assert_eq!(saved.ocr.model, "original");
-        let list = agent.models_download("ocr").unwrap();
-        let ocr = list.components.iter().find(|c| c.id == "ocr").unwrap();
-        assert_eq!(ocr.state, "complete");
-        assert_eq!(ocr.title, "BetterRecall OCR");
+        assert_eq!(saved.ocr.engine, "windows");
 
-        // Switch from PaddleOCR to BetterRecall OCR -> sets auto and needs download.
         ed.load(saved);
-        let (eng, model) =
-            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, &ed.working.ocr.model);
-        ed.set_ocr_engine(eng, model);
+        ed.set_ocr_engine(OcrEngineChoice::BetterRecall.value());
         assert_eq!(ed.working.ocr.engine, "onnx");
         assert_eq!(ed.working.ocr.model, "auto");
+        assert!(!ocr_download_needed_after_save(&ed.original, &ed.working));
+        ed.working.ocr.model = "lite".to_string();
         assert!(ocr_download_needed_after_save(&ed.original, &ed.working));
 
-        // Switch from Windows + medium to BetterRecall OCR -> keeps medium, no download trigger.
         ed.original.ocr.engine = "windows".to_string();
         ed.original.ocr.model = "medium".to_string();
         ed.working = ed.original.clone();
-        let (eng, model) =
-            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, &ed.working.ocr.model);
-        ed.set_ocr_engine(eng, model);
+        ed.set_ocr_engine(OcrEngineChoice::BetterRecall.value());
         assert_eq!(ed.working.ocr.engine, "onnx");
         assert_eq!(ed.working.ocr.model, "medium");
         assert!(!ocr_download_needed_after_save(&ed.original, &ed.working));
+        assert_eq!(None, super::download_target_after_save(&ed.original, &ed.working));
+        ed.working.audio.whisper_model = "small".to_string();
+        assert_eq!(Some("needed"), super::download_target_after_save(&ed.original, &ed.working));
+        ed.working = ed.original.clone();
+        ed.working.inference.embedding_model = "siglip2".to_string();
+        assert!(crate::views::engine_choice::switch_needs_reembed(
+            &ed.original.inference.embedding_model,
+            &ed.working.inference.embedding_model
+        ));
+        assert_eq!(Some("needed"), super::download_target_after_save(&ed.original, &ed.working));
+        let agent = crate::mock::MockAgent::new(crate::mock::MockOptions::default());
+        let est = agent.embedding_switch_estimate("siglip2").unwrap().unwrap();
+        assert!(est.captures > 0);
+        let mut next = agent.settings();
+        next.inference.embedding_model = "siglip2".to_string();
+        next.inference.runtime = "ort".to_string();
+        next.inference.device = "cpu".to_string();
+        next.privacy.nsfw_level = "balanced".to_string();
+        assert!(agent.apply_settings(next.clone()).is_err());
+        agent.confirm_presence(None).unwrap();
+        let saved = agent.apply_settings(next).unwrap();
+        assert_eq!("siglip2", saved.inference.embedding_model);
+        assert_eq!("ort", saved.inference.runtime);
+        assert_eq!("balanced", saved.privacy.nsfw_level);
     }
 
     #[test]
@@ -3693,7 +5025,6 @@ mod password_text_tests {
         ed.working.security.exclude_own_windows = false;
         assert!(!ed.changed_keys().is_empty());
 
-        // Cancel path: confirm fails -> returns Err(cancelled=true) and editor stays dirty.
         let cancel_res = run_with_presence_retry(
             || agent.apply_settings(ed.working.clone()),
             || Err(crate::mock::AgentError::server(AgentErrors::UNLOCK_CANCELLED)),
@@ -3702,7 +5033,6 @@ mod password_text_tests {
         assert!(!ed.changed_keys().is_empty());
         assert!(agent.settings().security.exclude_own_windows);
 
-        // Retry path: confirm_presence succeeds -> apply_settings retried once and succeeds.
         let saved = run_with_presence_retry(
             || agent.apply_settings(ed.working.clone()),
             || agent.confirm_presence(None),

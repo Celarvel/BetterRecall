@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -122,7 +122,6 @@ fn session_lock_affinity_badge_and_deny_priority() {
     let cases: &[Case] = &[
         (Some(&chrome), true, false, BadgeResult::NoBadge, false, GuardReason::SessionLocked),
         (None, false, false, BadgeResult::NoBadge, false, GuardReason::NoForeground),
-        // Deny-list wins over display affinity and private badge.
         (Some(&onepass), false, true, BadgeResult::Private, false, GuardReason::DenyProcess),
         (Some(&chrome), false, true, BadgeResult::NoBadge, false, GuardReason::DisplayAffinity),
         (Some(&chrome), false, false, BadgeResult::Private, false, GuardReason::PrivateBadge),
@@ -161,7 +160,6 @@ fn site_from_address_bar_keeps_the_host_only() {
         ("file:///C:/x.pdf", ""),
         ("about:blank", ""),
         ("invoice", ""),
-        // Sweep 8 S2-5: colons and `://` after the host belong to the path or query.
         ("github.com/org/repo/issues?q=is:open", "github.com"),
         ("en.wikipedia.org/wiki/Category:Rust", "en.wikipedia.org"),
         ("accounts.google.com/signin?continue=https://mail.google.com", "accounts.google.com"),
@@ -192,7 +190,6 @@ fn guard_tolerates_events_after_dispose_and_double_dispose() {
     g.stop();
 }
 
-// sweep 3J A8
 #[test]
 fn root_name_private_tag() {
     let cases = [
@@ -214,7 +211,6 @@ fn root_name_private_tag() {
     }
 }
 
-// sweep 3J A8
 #[test]
 fn no_toolbar_result() {
     let cases = [
@@ -234,7 +230,6 @@ fn no_toolbar_result() {
     }
 }
 
-// sweep 3J A8
 #[test]
 fn failed_uia_search_fails_closed() {
     assert_eq!(
@@ -245,7 +240,6 @@ fn failed_uia_search_fails_closed() {
         BadgeResult::CheckFailed,
         BrowserBadgeDetector::search_error_result(false, BadgeResult::NoBadge)
     );
-    // windows-rs reports "nothing found" as an error with code S_OK; a real failure is not S_OK.
     assert!(windows::core::Error::empty().code().is_ok());
     assert!(
         !windows::core::Error::from_hresult(windows::core::HRESULT(0x80131505u32 as i32))
@@ -254,13 +248,11 @@ fn failed_uia_search_fails_closed() {
     );
 }
 
-// sweep 3J A8
 #[test]
 fn edge_badge_name_is_matched() {
     assert!(BrowserBadgeDetector::BADGE_NAMES.contains(&"InPrivate browsing"));
 }
 
-// sweep 3J A14
 #[test]
 fn session_lock_state() {
     assert_eq!(Some(true), session_locked(0, 0));
@@ -269,16 +261,15 @@ fn session_lock_state() {
     assert_eq!(None, session_locked(0, -1));
 }
 
-// sweep 3J A14
 #[test]
 fn query_answers_on_this_session() {
     assert!(session_locked_now().is_some());
 }
 
-// sweep 3J A15
 #[test]
 fn failed_password_search_returns_null() {
     let handle = thread::spawn(|| {
+        // SAFETY: initializes COM as MTA on this spawned test thread for UI Automation.
         let com = unsafe {
             windows::Win32::System::Com::CoInitializeEx(
                 None,
@@ -290,6 +281,7 @@ fn failed_password_search_returns_null() {
         let res = p.find(0x7FFF_0F01);
         drop(p);
         if com {
+            // SAFETY: paired with CoInitializeEx on this thread after `p` is dropped.
             unsafe { windows::Win32::System::Com::CoUninitialize() };
         }
         res
@@ -298,7 +290,6 @@ fn failed_password_search_returns_null() {
     assert!(res.is_none());
 }
 
-// sweep 3J A15
 #[test]
 fn password_warning_is_rate_limited_and_fires_first() {
     assert!(GuardrailService::warn_due(i64::MIN, 5));
@@ -307,7 +298,6 @@ fn password_warning_is_rate_limited_and_fires_first() {
     assert!(GuardrailService::warn_due(1_000, 1_000 + 600_000));
 }
 
-// sweep 4R AH2
 #[test]
 fn audio_verdict_follows_the_guard_snapshot() {
     let fg = WindowInfo {
@@ -336,7 +326,8 @@ fn audio_verdict_follows_the_guard_snapshot() {
         AudioVerdict {
             gate: AudioGate::Blocked,
             app: "mstsc".to_string(),
-            epoch: 3
+            epoch: 3,
+            hwnd: 42,
         },
         GuardrailService::audio_now_pure(
             &snap(GuardDecision::deny(GuardReason::DenyProcess), 3),
@@ -367,7 +358,8 @@ fn audio_verdict_follows_the_guard_snapshot() {
         AudioVerdict {
             gate: AudioGate::Allowed,
             app: "mstsc".to_string(),
-            epoch: 3
+            epoch: 3,
+            hwnd: 42,
         },
         GuardrailService::audio_now_pure(&snap(GuardDecision::ALLOWED, 3), 3)
     );
@@ -383,7 +375,8 @@ fn audio_verdict_follows_the_guard_snapshot() {
         AudioVerdict {
             gate: AudioGate::Unknown,
             app: "mstsc".to_string(),
-            epoch: 4
+            epoch: 4,
+            hwnd: 0,
         },
         GuardrailService::audio_now_pure(&snap(GuardDecision::ALLOWED, 3), 4)
     );
@@ -391,7 +384,8 @@ fn audio_verdict_follows_the_guard_snapshot() {
         AudioVerdict {
             gate: AudioGate::Unknown,
             app: "mstsc".to_string(),
-            epoch: 5
+            epoch: 5,
+            hwnd: 0,
         },
         GuardrailService::audio_now_pure(&snap(GuardDecision::ALLOWED, 3), 5)
     );
@@ -483,29 +477,24 @@ fn d1_path_cache_keyed_by_pid_and_creation_time() {
         }
     };
 
-    // Miss: path queried and cached under (pid, 1000).
     let p1 = WindowInspector::process_path_with(pid, |_| Some(1000), path_of(r"C:\App\allowed.exe"));
     assert_eq!(r"C:\App\allowed.exe", p1);
     assert_eq!(1, path_calls.load(O::SeqCst));
 
-    // Hit: same pid and creation time, path not queried again.
     let p2 = WindowInspector::process_path_with(pid, |_| Some(1000), path_of(r"C:\App\wrong.exe"));
     assert_eq!(r"C:\App\allowed.exe", p2);
     assert_eq!(1, path_calls.load(O::SeqCst));
 
-    // Reused PID (new creation time): miss, the new image path is returned.
     let p3 = WindowInspector::process_path_with(pid, |_| Some(2000), path_of(r"C:\App\denied.exe"));
     assert_eq!(r"C:\App\denied.exe", p3);
     assert_eq!(2, path_calls.load(O::SeqCst));
 
-    // A failed open is never cached.
     let failed = WindowInspector::process_path_with(pid + 1, |_| Some(3000), |_| None);
     assert_eq!("", failed);
     let later = WindowInspector::process_path_with(pid + 1, |_| Some(3000), path_of(r"C:\App\x.exe"));
     assert_eq!(r"C:\App\x.exe", later);
 }
 
-/// 0.4.4 hotfix2: private-window titles beyond a tag at the very end.
 #[test]
 fn root_name_private_tag_in_the_middle_and_firefox() {
     let cases = [
@@ -515,7 +504,6 @@ fn root_name_private_tag_in_the_middle_and_firefox() {
         ("Example \u{2014} Mozilla Firefox Private Browsing", true),
         ("Example - Mozilla Firefox (Private Browsing)", true),
         ("Tab mới - Google Chrome (Ẩn danh)", true),
-        // Brave Nightly keeps a plain title in a private window: the profile button decides.
         ("New Private Tab - Brave", false),
         ("Private equity news - Google Chrome", false),
         ("Example \u{2014} Mozilla Firefox", false),
@@ -529,7 +517,6 @@ fn root_name_private_tag_in_the_middle_and_firefox() {
     }
 }
 
-/// 0.4.4 hotfix2: the profile button names the mode, not always alone (main PC: Brave Nightly).
 #[test]
 fn avatar_button_name_marks_a_private_window() {
     for name in [
@@ -549,7 +536,6 @@ fn avatar_button_name_marks_a_private_window() {
     assert!(BrowserBadgeDetector::AVATAR_CLASSES.contains(&"BraveAvatarToolbarButton"));
 }
 
-/// 0.4.4 hotfix2: a "not private" answer is checked again when the title changes.
 #[test]
 fn badge_cache_rechecks_on_title_change() {
     let ttl = BrowserBadgeDetector::NO_BADGE_TTL_MS;
@@ -563,7 +549,6 @@ fn badge_cache_rechecks_on_title_change() {
     );
 }
 
-// 0.4.5: browser checks no longer stall tab opening and closing
 #[test]
 fn badge_title_change_settles_before_recheck() {
     assert!(BrowserBadgeDetector::title_settling(BadgeResult::NoBadge, 0));
@@ -580,7 +565,6 @@ fn badge_walk_skips_web_content() {
     assert!(BrowserBadgeDetector::prune_subtree(document, ""));
     assert!(BrowserBadgeDetector::prune_subtree(pane, "Chrome_RenderWidgetHostHWND"));
     assert!(!BrowserBadgeDetector::prune_subtree(pane, "BrowserView"));
-    // 0.4.5 part 2: a tab's insides are skipped (TabItem = 50019).
     assert!(BrowserBadgeDetector::prune_subtree(50019, "BraveTab"));
 }
 
@@ -607,29 +591,22 @@ fn badge_walk_marks_private_elements() {
 
 #[test]
 fn password_search_due_rules() {
-    // new window: at once
     assert!(PasswordFieldProbe::due(false, false, 0, 0));
-    // same window and title: every 5 s
     assert!(!PasswordFieldProbe::due(true, true, 4_999, 0));
     assert!(PasswordFieldProbe::due(true, true, 5_000, 0));
-    // changed title: once it has stayed 1 s
     assert!(!PasswordFieldProbe::due(true, false, 10_000, 500));
     assert!(PasswordFieldProbe::due(true, false, 10_000, 1_000));
     assert!(!PasswordFieldProbe::due(true, false, 200, 1_000));
 }
 
-/// 0.4.5 part 2: a Brave window whose profile button is not built yet is not "not private".
 #[test]
 fn brave_window_without_profile_button_counts_as_unchecked() {
     assert!(BrowserBadgeDetector::brave_avatar_missing(true, false, false));
     assert!(!BrowserBadgeDetector::brave_avatar_missing(true, true, false));
-    // A Brave web-app window has no profile button.
     assert!(!BrowserBadgeDetector::brave_avatar_missing(true, false, true));
-    // Other Chromium browsers keep the old rule.
     assert!(!BrowserBadgeDetector::brave_avatar_missing(false, false, false));
 }
 
-/// 0.4.5 part 2: while the checks are paused, every browser window is masked (not checked).
 #[test]
 fn paused_checks_mask_every_browser_window() {
     let brave = browser_win("brave.exe", "Some page - Brave");
@@ -663,4 +640,92 @@ fn popup_inherits_check_failed_and_not_checked_from_owner() {
     );
     assert_eq!(None, BrowserBadgeDetector::owner_hides_popup(BadgeResult::NoBadge));
     assert_eq!(None, BrowserBadgeDetector::owner_hides_popup(BadgeResult::NotBrowser));
+}
+
+#[test]
+fn static_gate_blocks_a_denied_process_without_a_scan() {
+    let p = Settings::default().privacy;
+    let keepass = win(r"C:\Apps\KeePass.exe", "Database");
+    assert_eq!(
+        AudioGate::Blocked,
+        GuardrailService::static_audio_gate(Some(&keepass), &p, false, false)
+    );
+    let notepad = win(r"C:\Windows\notepad.exe", "notes.txt");
+    assert_eq!(
+        AudioGate::Allowed,
+        GuardrailService::static_audio_gate(Some(&notepad), &p, false, false)
+    );
+}
+
+#[test]
+fn static_gate_is_unknown_for_chromium_with_badge_detection() {
+    let mut p = Settings::default().privacy;
+    p.browser_badge_detection = true;
+    let chrome = browser_win("chrome.exe", "News - Google Chrome");
+    assert_eq!(
+        AudioGate::Unknown,
+        GuardrailService::static_audio_gate(Some(&chrome), &p, false, false)
+    );
+    p.browser_badge_detection = false;
+    assert_eq!(
+        AudioGate::Allowed,
+        GuardrailService::static_audio_gate(Some(&chrome), &p, false, false)
+    );
+}
+
+#[test]
+fn audio_now_uses_the_event_window_label_not_the_old_snapshot() {
+    let old = GuardSnapshot {
+        foreground: Some(win(r"C:\Apps\teams.exe", "Call")),
+        fg_epoch: 3,
+        decision: GuardDecision::ALLOWED,
+        ..freshness_snap(1, 3)
+    };
+    let ev = br_agent::guardrails::FgEvent {
+        epoch: 4,
+        hwnd: 77,
+        app: "KeePass".to_string(),
+        gate: AudioGate::Blocked,
+    };
+    let v = GuardrailService::audio_now_with_event(&old, 4, Some(&ev));
+    assert_eq!(AudioGate::Blocked, v.gate);
+    assert_eq!("KeePass", v.app);
+    assert_eq!(77, v.hwnd);
+    let v = GuardrailService::audio_now_with_event(&old, 5, Some(&ev));
+    assert_eq!(AudioGate::Unknown, v.gate);
+    let v = GuardrailService::audio_now_with_event(&old, 3, Some(&ev));
+    assert_eq!(AudioGate::Allowed, v.gate);
+    assert_eq!("teams", v.app);
+}
+
+#[test]
+fn guard_reason_index_is_unique_and_below_count() {
+    use std::collections::HashSet;
+    let mut seen = HashSet::new();
+    for r in GuardReason::ALL {
+        let idx = r.index();
+        assert!(idx < GuardReason::COUNT, "{r:?} index {idx} >= {}", GuardReason::COUNT);
+        assert!(seen.insert(idx), "duplicate index {idx} for {r:?}");
+    }
+    assert_eq!(seen.len(), GuardReason::COUNT);
+}
+
+#[test]
+fn guard_reason_names_are_kebab_and_unique() {
+    use std::collections::HashSet;
+    let mut seen = HashSet::new();
+    for r in GuardReason::ALL {
+        let name = r.as_str();
+        assert!(!name.is_empty());
+        assert!(
+            name.bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'-')
+                && !name.starts_with('-')
+                && !name.ends_with('-')
+                && !name.contains("--"),
+            "not kebab-case: {name}"
+        );
+        assert!(seen.insert(name), "duplicate name {name}");
+    }
+    assert_eq!(seen.len(), GuardReason::COUNT);
 }

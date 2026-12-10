@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Shared helpers for the model-prep scripts. Paths, pinned sources, hashing, manifest writing, cosine checks.
 
 Every script reads the same pinned revisions from SOURCES so the manifest records exactly what was converted.
@@ -34,6 +34,16 @@ SOURCES = {
     "whisper-large-v3-turbo": {
         "repo": "openai/whisper-large-v3-turbo", "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
         "licence": "MIT", "approx_mb": 1620,
+        "allow": ["*.json", "*.txt", "model.safetensors"],
+    },
+    "whisper-small": {
+        "repo": "openai/whisper-small", "revision": "973afd24965f72e36ca33b3055d56a652f456b4d",
+        "licence": "Apache-2.0", "approx_mb": 500,
+        "allow": ["*.json", "*.txt", "model.safetensors"],
+    },
+    "whisper-base": {
+        "repo": "openai/whisper-base", "revision": "e37978b90ca9030d5170a5c07aadb050351a65bb",
+        "licence": "Apache-2.0", "approx_mb": 150,
         "allow": ["*.json", "*.txt", "model.safetensors"],
     },
     "nsfw-classifier": {

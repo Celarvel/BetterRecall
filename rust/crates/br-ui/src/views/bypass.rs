@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Bypass Permissions (plan 0.4.2 item 7.2), shared by the Chat, MCP and Settings pages:
 //! the confirm dialog (Windows Hello or the unlock password), the red card border, and the red
@@ -28,7 +28,6 @@ use crate::mock::{
 pub const AI_KEY: &str = "ai.bypassPermissions";
 pub const MCP_KEY: &str = "mcp.bypassPermissions";
 
-/// Card text (plan 7.2) for each key.
 pub fn card_text(key: &str) -> &'static str {
     if key == MCP_KEY {
         tr("BetterRecall will not ask before sharing your history or running actions. Image tools, pause and settings changes still ask.")
@@ -45,7 +44,6 @@ fn banner_text(key: &str) -> &'static str {
     }
 }
 
-/// A settings card with the red border Bypass uses while it is on.
 pub fn red_card(t: &FluentTheme, on: bool) -> Div {
     let card = fluent_card(t).px(px(16.0)).py(px(12.0));
     if on {
@@ -55,7 +53,6 @@ pub fn red_card(t: &FluentTheme, on: bool) -> Div {
     }
 }
 
-/// The red banner with **Turn off** that the Chat and MCP pages show while Bypass is on.
 pub fn banner(
     id: &'static str,
     key: &'static str,
@@ -73,7 +70,6 @@ pub fn banner(
     .action(tr("Turn off"), on_turn_off)
 }
 
-/// Page frame: a 2 px red border around the page content while Bypass is on.
 pub fn page_frame(t: &FluentTheme, on: bool, child: impl IntoElement) -> Div {
     let d = div().size_full().rounded(px(8.0)).border_2();
     let d = if on {
@@ -84,17 +80,13 @@ pub fn page_frame(t: &FluentTheme, on: bool, child: impl IntoElement) -> Div {
     d.child(child)
 }
 
-/// State of the turn-on confirm dialog.
 pub struct BypassFlow {
-    /// The key the dialog is open for.
     pub key: Option<&'static str>,
     pub pass_input: Entity<InputState>,
     pub show_pass: bool,
     pub busy: bool,
     pub error: Option<String>,
-    /// Sweep 11: neither Hello nor a password can confirm; the Hello/password line is hidden.
     pub no_method: bool,
-    /// Language the placeholder was set in; it is set again when the dialog opens in another.
     last_lang: &'static str,
 }
 
@@ -126,13 +118,9 @@ impl BypassFlow {
         self.key = Some(key);
         self.busy = false;
         (self.show_pass, self.no_method) = confirm_way(agent);
-        // U14: no Hello and no password: say so at once instead of "Windows Hello confirms it is you."
         self.error = self.no_method.then(|| tr(NO_METHOD_TEXT).to_string());
     }
 
-    /// V11: [`open`](Self::open) works from the cached password state, which can be a step behind
-    /// (a password removed a moment ago still asked for). Read it again off the UI thread and,
-    /// while the dialog is still open and idle, open it again from the fresh state.
     pub fn refresh_after_open<V: 'static>(
         agent: Arc<dyn AgentApi>,
         flow: fn(&mut V) -> &mut BypassFlow,
@@ -160,8 +148,6 @@ impl BypassFlow {
         .detach();
     }
 
-    /// U7: typing right after the dialog opens goes into the password box.
-    /// Runs on every open, so the placeholder follows a language change here too.
     pub fn focus_first(&mut self, window: &mut Window, cx: &mut gpui::App) {
         let lang = crate::i18n::current();
         if self.last_lang != lang {
@@ -174,6 +160,7 @@ impl BypassFlow {
         }
     }
 
+    // PRIVACY: Clear the password field and pending state whenever the bypass dialog closes.
     pub fn close(&mut self, window: &mut Window, cx: &mut gpui::App) {
         self.key = None;
         self.busy = false;
@@ -183,16 +170,13 @@ impl BypassFlow {
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
     }
 
-    /// The typed password, `None` for Windows Hello.
     pub fn secret(&self, cx: &gpui::App) -> Option<String> {
         let v = self.pass_input.read(cx).value().to_string();
         (self.show_pass && !v.is_empty()).then_some(v)
     }
 
-    /// After a failed unlock: Hello could not verify, so ask for the password next time.
     pub fn failed(&mut self, e: &AgentError) {
         self.busy = false;
-        // Sweep 12 Dc14: live errors carry the friendly text; match it and the wire string.
         if error_is_one_of(
             &e.message,
             &[
@@ -203,7 +187,6 @@ impl BypassFlow {
         ) {
             self.show_pass = true;
         }
-        // Sweep 10 L7: no Hello and no password is a dead end; say how to get out of it.
         if error_is_one_of(
             &e.message,
             &[
@@ -219,7 +202,6 @@ impl BypassFlow {
         self.error = Some(e.message.clone());
     }
 
-    /// The dialog, when open. `on_confirm` runs [`turn_on`] off the UI thread.
     pub fn render(
         &self,
         id: &'static str,
@@ -281,7 +263,6 @@ impl BypassFlow {
             if self.busy { tr("Waiting...") } else { tr("Turn on") },
             tr("Cancel"),
             true,
-            // V11: nothing can confirm without Hello or a password, so Turn on stays disabled.
             self.busy || self.no_method || (self.show_pass && pass_empty),
             t,
             on_confirm,
@@ -290,14 +271,13 @@ impl BypassFlow {
     }
 }
 
-/// `message` is one of the wire errors `raw`, as sent or as its friendly text.
 pub(crate) fn error_is_one_of(message: &str, raw: &[&str]) -> bool {
     raw.iter().any(|r| {
         message.contains(r) || message == crate::mock::friendly_server_error(Some(r))
     })
 }
 
-/// How the turn-on is confirmed: `(password box shown, nothing can confirm)`.
+// PRIVACY: Fail closed when neither Windows Hello nor an unlock password exists; bypass requires authentication.
 fn confirm_way(agent: &dyn AgentApi) -> (bool, bool) {
     let pw = agent.password_status();
     if !pw.hello_available && !pw.set {
@@ -307,10 +287,9 @@ fn confirm_way(agent: &dyn AgentApi) -> (bool, bool) {
 }
 
 const NO_METHOD_TEXT: &str =
-    "This needs an unlock password. Set one in Settings > Security, then try again.";
+    "This needs an unlock password. Set one in Settings > Privacy & Security > Security, then try again.";
 
-/// Confirms it is the user (Hello, or the password when given), then turns `key` on. The agent
-/// refuses the change without an unlock in the last 60 s.
+// PRIVACY: Prove authentication via unlock before enabling Bypass Permissions so approval gates cannot be lowered silently.
 pub fn turn_on(
     agent: &Arc<dyn AgentApi>,
     key: &str,

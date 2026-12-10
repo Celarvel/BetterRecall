@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! The worker's view of `inference.laptopMode` (0.4.4): is this a power-limited laptop, is it on
 //! battery now, and what may background models use.
@@ -15,8 +15,6 @@ use crate::inference::dxgi::DxgiAdapters;
 
 type BatterySource = Box<dyn Fn() -> bool + Send + Sync>;
 
-/// Power state with the AC/battery read at most every [`PowerWatch::RECHECK`]; the plan is logged
-/// once per change.
 pub struct PowerWatch {
     mode: LaptopMode,
     power_limited: bool,
@@ -29,8 +27,6 @@ pub struct PowerWatch {
 impl PowerWatch {
     pub const RECHECK: Duration = Duration::from_secs(5);
 
-    /// This PC: a battery (`GetSystemPowerStatus` `BatteryFlag`) and no DXGI adapter that is not
-    /// integrated, software or Basic Render.
     pub fn probe(mode: LaptopMode) -> Self {
         let has_battery = has_battery();
         let discrete = DxgiAdapters::enumerate().iter().any(|a| {
@@ -48,7 +44,6 @@ impl PowerWatch {
         w
     }
 
-    /// A fixed power state (tests, and the test seam of the engine).
     pub fn fixed(mode: LaptopMode, state: PowerState) -> Self {
         let battery = state.on_battery;
         Self::with_source(mode, state.power_limited, Box::new(move || battery))
@@ -65,7 +60,6 @@ impl PowerWatch {
         }
     }
 
-    /// Re-reads AC/battery after `every` instead of [`Self::RECHECK`] (tests: `Duration::ZERO`).
     pub fn recheck_every(mut self, every: Duration) -> Self {
         self.recheck = every;
         self
@@ -94,7 +88,6 @@ impl PowerWatch {
         }
     }
 
-    /// The plan now; logs the decision when the power state changed since the last call.
     pub fn plan(&self) -> PowerPlan {
         let state = self.state();
         let plan = PowerPlan::of(self.mode, state);
@@ -111,16 +104,15 @@ impl PowerWatch {
 
 fn power_status() -> Option<SYSTEM_POWER_STATUS> {
     let mut s = SYSTEM_POWER_STATUS::default();
+    // SAFETY: s is a valid stack SYSTEM_POWER_STATUS out-pointer.
     unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
     Some(s)
 }
 
-/// `BatteryFlag` 128 is "no system battery", 255 "unknown".
 fn has_battery() -> bool {
     power_status().is_some_and(|s| s.BatteryFlag != 128 && s.BatteryFlag != 255)
 }
 
-/// `ACLineStatus` 0 is offline (on battery); 1 online, 255 unknown.
 fn on_battery() -> bool {
     power_status().is_some_and(|s| s.ACLineStatus == 0)
 }

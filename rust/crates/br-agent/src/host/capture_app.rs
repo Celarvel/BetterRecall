@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! MCP `capture_app_now` (plan 0.4.2 item 7.3): a fresh capture of one app's window, refused for
 //! excluded apps, private windows, windows that block capture, and BetterRecall's own windows.
-//! The caller (command processor) redacts the image before it leaves.
 
 use std::ffi::c_void;
 
@@ -24,20 +23,14 @@ use crate::guardrails::{
     BadgeResult, BrowserBadgeDetector, GuardReason, GuardrailPolicy, WindowInspector,
 };
 
-/// `PW_RENDERFULLCONTENT`: captures DirectComposition and GPU-drawn windows too.
 const PW_RENDERFULLCONTENT: u32 = 2;
-/// Longest side kept; the redactor and the MCP size rules work from here.
 const MAX_WIDTH: i32 = 2048;
 
-/// Refusal when the explicit-image filter blocks the capture.
 pub const ERR_NSFW_BLOCKED: &str = "Not sent: the explicit-image filter blocked this window.";
-/// Refusal when the explicit-image filter is on but could not check the capture.
 pub const ERR_NSFW_UNCHECKED: &str =
     "Not sent: the explicit-image filter could not check this window. Try again later.";
 
-/// The NSFW gate for a fresh capture (sweep 12 Fc6): with `privacy.nsfwFilter` on, the image
-/// leaves only when `check` (the worker's NSFW check, `Ok(true)` = would be dropped) passes it.
-/// Fails closed: no answer from the check means no image.
+// PRIVACY: Fail closed when the NSFW filter flags the window or cannot run; never return an unchecked capture over MCP.
 pub fn nsfw_gate(
     filter_on: bool,
     check: impl FnOnce() -> Result<bool, String>,
@@ -52,7 +45,7 @@ pub fn nsfw_gate(
     }
 }
 
-/// Why a window may not be captured on demand; `None` when it may.
+// PRIVACY: Refuse live MCP capture for BetterRecall windows, excluded apps, display-affinity-protected windows, and private or unchecked browsers.
 pub fn refusal(
     exe_path: &str,
     title: &str,
@@ -93,24 +86,24 @@ pub fn refusal(
     None
 }
 
-/// Finds the first visible, not minimized top-level window whose process name contains `app`.
 fn find_window(app: &str) -> Option<crate::guardrails::WindowInfo> {
     let want = app.trim().to_lowercase();
     WindowInspector::top_level_windows()
         .into_iter()
         .filter(|&h| {
             let hw = HWND(h as *mut c_void);
+            // SAFETY: Win32 window queries tolerate any HWND value and return false if the window has closed.
             unsafe { IsWindowVisible(hw).as_bool() && !IsIconic(hw).as_bool() }
         })
         .filter_map(WindowInspector::describe)
         .find(|w| !w.title.is_empty() && w.process_name().to_lowercase().contains(&want))
 }
 
-/// Captures `app`'s window now as WebP, at most 2048 px wide.
 pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, String> {
     let w = find_window(app).ok_or("No visible window of that app.")?;
     let hwnd = HWND(w.hwnd as *mut c_void);
     let mut affinity = 0u32;
+    // SAFETY: affinity is a valid writable stack u32 and GetWindowDisplayAffinity validates hwnd.
     let _ = unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) };
     let badge = || {
         BrowserBadgeDetector::new()
@@ -123,7 +116,9 @@ pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, St
     let (mut px, width, height) = grab(hwnd)?;
     let enc = if width > MAX_WIDTH {
         let webp =
+            // SAFETY: grab() returned width * height * 4 initialized BGRA bytes and encode_bgra does not retain the pointer.
             unsafe { ImageCodec::encode_bgra(px.as_ptr(), width, height, width * 4, "webp", 90) };
+        // PRIVACY: Zeroize raw captured window pixels immediately after encoding.
         px.zeroize();
         let mut webp = webp?;
         let out = ImageCodec::resize_to_webp(&webp, "image/webp", MAX_WIDTH, 85);
@@ -131,7 +126,9 @@ pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, St
         out?
     } else {
         let out =
+            // SAFETY: grab() returned width * height * 4 initialized BGRA bytes and encode_bgra does not retain the pointer.
             unsafe { ImageCodec::encode_bgra(px.as_ptr(), width, height, width * 4, "webp", 85) };
+        // PRIVACY: Zeroize raw captured window pixels immediately after encoding.
         px.zeroize();
         (out?, width, height)
     };
@@ -144,14 +141,15 @@ pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, St
     })
 }
 
-/// `PrintWindow` into a top-down 32-bit DIB; returns BGRA pixels.
 fn grab(hwnd: HWND) -> Result<(Vec<u8>, i32, i32), String> {
     let mut r = RECT::default();
+    // SAFETY: r is a valid writable stack RECT and GetWindowRect validates hwnd.
     unsafe { GetWindowRect(hwnd, &mut r) }.map_err(|e| e.to_string())?;
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     if w <= 0 || h <= 0 || w > 16_384 || h > 16_384 {
         return Err("The window has no usable size.".to_string());
     }
+    // SAFETY: w and h are positive and <= 16384 so CreateDIBSection allocates w*h*4 readable bytes at non-null bits; every GDI handle is restored and freed before return.
     unsafe {
         let screen = GetDC(None);
         let mem = CreateCompatibleDC(Some(screen));
@@ -175,7 +173,6 @@ fn grab(hwnd: HWND) -> Result<(Vec<u8>, i32, i32), String> {
                 let px = if ok {
                     let len = (w as usize) * (h as usize) * 4;
                     let mut v = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
-                    // PrintWindow leaves alpha undefined; make every pixel opaque.
                     for a in v.iter_mut().skip(3).step_by(4) {
                         *a = 255;
                     }

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 r"""Build every BetterRecall process into the install layout (docs/v1-design.md section 2).
 
 Usage: python Scripts/dev_build.py [--out DIR] [--config Release|Debug] [--test] [--only Agent,UI,...] [--run] [--release] [--trust-root DIR]

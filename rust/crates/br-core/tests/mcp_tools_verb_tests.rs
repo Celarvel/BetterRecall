@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! MCP pipe `tools`, `client` and `tool` verbs (plan 0.4.2 item 7.3): switches, period limits,
 //! read tools on the store, approvals (Deny, Once, Always for a verified client), Bypass rules.
@@ -50,7 +50,6 @@ fn tools_list_follows_switches_and_off_tools_are_refused() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_TOOL_UNKNOWN, err.unwrap());
 
-    // The UI pipe has no such verbs.
     let mut ui = PortFixture::ui();
     assert!(!f.call(&mut ui, "tools").0);
 }
@@ -76,7 +75,6 @@ fn read_tools_on_the_store_with_period_limits() {
         .set_embedding(&aid, &vec_seeded(99), &vec_info())
         .unwrap();
 
-    // Period rules: from required, at most 24 h, from before to.
     let from = iso(base - ChronoDuration::minutes(1));
     let to = iso(base + ChronoDuration::minutes(5));
     for bad in [
@@ -159,7 +157,6 @@ fn read_tools_on_the_store_with_period_limits() {
     assert!(!ok);
     assert_eq!("Not found.", err.unwrap());
 
-    // Locked: data tools answer nothing; lock itself still works.
     f.agent.unlocked.store(false, Ordering::Release);
     let (ok, _, _) = f.call(&mut mcp, "tool list_replays {}");
     assert!(!ok);
@@ -173,25 +170,21 @@ fn approvals_deny_once_always_and_bypass_rules() {
     let mut mcp = PortFixture::mcp();
     f.set_settings(json!({"mcp": {"tools": {"save_replay": true, "pause_capture": true}}}));
 
-    // No answer from the user: denied, nothing saved.
     let (ok, _, err) = f.call(&mut mcp, "tool save_replay {}");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_TOOL_DENIED, err.unwrap());
     assert_eq!(1, f.agent.mcp_prompts.lock().unwrap().len());
 
-    // The handshake name is shown only as a claim.
     assert!(f.call(&mut mcp, r#"client {"name":"Claude Desktop"}"#).0);
     *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
     f.call(&mut mcp, "tool save_replay {}");
     assert!(f.agent.mcp_prompts.lock().unwrap()[1].ends_with("|Claude Desktop"));
 
-    // "Always" from an unknown program is not offered, so it does not stick.
     *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Always);
     let (ok, _, err) = f.call(&mut mcp, "tool save_replay {}");
     assert!(!ok, "Always is not an answer for an unverified client");
     assert_eq!(CommandProcessor::ERR_TOOL_DENIED, err.unwrap());
 
-    // A verified client: Always sticks for this client, across connections.
     *f.agent.mcp_client_key.lock().unwrap() = Some("signer:Anthropic|claude.exe".into());
     let mut mcp2 = PortFixture::mcp();
     f.call(&mut mcp2, "tool save_replay {}");
@@ -205,7 +198,6 @@ fn approvals_deny_once_always_and_bypass_rules() {
         "Always skipped the prompt"
     );
 
-    // pause_capture: always asks, limits checked first, even with Bypass on.
     f.set_settings(json!({"mcp": {"bypassPermissions": true}}));
     let (ok, _, _) = f.call(&mut mcp3, r#"tool pause_capture {"minutes":61}"#);
     assert!(!ok);
@@ -230,7 +222,6 @@ fn approvals_deny_once_always_and_bypass_rules() {
             .any(|c| c == "pause 1800 mcp:Claude")
     );
 
-    // Bypass skips plain approval (with an audit line) for a client without a standing approval.
     *f.agent.mcp_client_key.lock().unwrap() = None;
     *f.agent.mcp_answer.lock().unwrap() = None;
     let before = f.agent.mcp_prompts.lock().unwrap().len();
@@ -304,7 +295,6 @@ fn ui_lists_and_removes_stored_approvals() {
     assert!(ok);
     assert!(data.unwrap()["items"].as_array().unwrap().is_empty());
 
-    // Removed: the next call asks again.
     *f.agent.mcp_answer.lock().unwrap() = None;
     let before = f.agent.mcp_prompts.lock().unwrap().len();
     let mut mcp2 = PortFixture::mcp();
@@ -344,7 +334,6 @@ fn image_tools_cap_spread_redact_rate_limit_and_always_ask() {
     let from = iso(base - ChronoDuration::minutes(1));
     let call = format!(r#"tool get_images {{"from":"{from}"}}"#);
 
-    // Bypass is on, but image tools still ask; no answer means no images.
     let (ok, _, err) = f.call(&mut mcp, &call);
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_TOOL_DENIED, err.unwrap());
@@ -371,7 +360,6 @@ fn image_tools_cap_spread_redact_rate_limit_and_always_ask() {
         "only redacted bytes leave"
     );
 
-    // 60 images per minute per client: two more calls fill it, the next is refused.
     assert!(f.call(&mut mcp, &call).0);
     assert!(f.call(&mut mcp, &call).0);
     let (ok, _, err) = f.call(&mut mcp, &call);
@@ -410,7 +398,6 @@ fn change_settings_allows_only_safe_keys_and_always_asks() {
         r#"{"settings":{"replay":{"exportDir":"C:\x"}}}"#,
         r#"{"settings":{"capture":{"bogus":1}}}"#,
         r#"{"settings":{}}"#,
-        // Sweep 10 M8: no blinding capture, no microphone, no deletion.
         r#"{"settings":{"capture":{"monitors":[63]}}}"#,
         r#"{"settings":{"capture":{"intervalMs":600000}}}"#,
         r#"{"settings":{"audio":{"mic":true}}}"#,
@@ -439,13 +426,11 @@ fn change_settings_allows_only_safe_keys_and_always_asks() {
     assert_eq!(3000, s.capture.interval_ms);
     assert!(s.privacy.redact_emails);
     assert_eq!(60, s.retention.days);
-    // Validation still applies.
     let (ok, _, _) = f.call(
         &mut mcp,
         r#"tool change_settings {"settings":{"capture":{"intervalMs":5}}}"#,
     );
     assert!(!ok);
-    // Thinning off (0) may not be switched on.
     f.set_settings(json!({"retention": {"progressiveAfterDays": 0}}));
     let (ok, _, _) = f.call(
         &mut mcp,
@@ -466,7 +451,6 @@ fn pause_spans_end_early_purge_with_their_window_and_show_on_the_ui_pipe_only() 
             "Claude Desktop",
         )
         .unwrap();
-    // Capture resumed now: the span ends here, not at its planned end.
     assert_eq!(1, f.store.end_pause_spans(now).unwrap());
     let spans = f
         .store
@@ -513,8 +497,6 @@ fn pause_spans_end_early_purge_with_their_window_and_show_on_the_ui_pipe_only() 
     );
 }
 
-/// Sweep 10 M5/M9: a lock while the prompt is open voids the answer; any lock ends 15-minute
-/// image grants; a client with no identity is never offered a 15-minute grant.
 #[test]
 fn lock_voids_open_prompt_and_ends_grants() {
     use br_core::ipc::mcp_gate::{McpApprovalRequest, McpClientInfo};
@@ -528,11 +510,9 @@ fn lock_voids_open_prompt_and_ends_grants() {
     f.agent.lock_during_prompt.store(true, Ordering::Release);
     let (ok, _, err) = f.call(&mut mcp, "tool save_replay {}");
     assert!(!ok, "an answer given across a lock must not count");
-    // Sweep 11: the reply says why (the user clicked Allow), and the prompt saw it was abandoned.
     assert_eq!(CommandProcessor::ERR_TOOL_LOCKED, err.unwrap());
     assert!(f.agent.abandoned_seen.load(Ordering::Acquire));
 
-    // Nothing was stored: the next call prompts again.
     f.agent.lock_during_prompt.store(false, Ordering::Release);
     let before = f.agent.mcp_prompts.lock().unwrap().len();
     let (ok, _, _) = f.call(&mut mcp, "tool save_replay {}");
@@ -555,8 +535,6 @@ fn lock_voids_open_prompt_and_ends_grants() {
     assert!(req(Some("k")).answers().contains(&McpApprovalAnswer::For15Minutes));
 }
 
-/// Sweep 10 L20: image replies stop well under the MCP server's 16 MiB read limit; the rest are
-/// counted as skipped.
 #[test]
 fn image_reply_stays_under_the_budget() {
     use common::ports::{FixedRedactor, PortFixtureOpts};
@@ -592,7 +570,6 @@ fn image_reply_stays_under_the_budget() {
     assert!(data.to_string().len() < 13 * 1024 * 1024, "reply under the budget");
 }
 
-// 0.4.3 relock trade-off: the UI relocks on its own timers; MCP keeps its unlock window.
 #[test]
 fn ui_relock_leaves_the_mcp_window_open_and_presence_is_ui_only() {
     let f = PortFixture::new();
@@ -600,7 +577,6 @@ fn ui_relock_leaves_the_mcp_window_open_and_presence_is_ui_only() {
     let mut mcp = PortFixture::mcp();
     f.set_settings(json!({"mcp": {"tools": {"recall_status": true}}}));
 
-    // UI relocked in the background, pipes still inside unlockTimeoutMin.
     f.agent.unlocked.store(false, Ordering::Release);
     f.agent.status.lock().unwrap().locked = true;
     *f.agent.pipes_unlocked.lock().unwrap() = Some(true);
@@ -613,13 +589,11 @@ fn ui_relock_leaves_the_mcp_window_open_and_presence_is_ui_only() {
     assert!(f.p.is_locked(br_core::PipeKind::Ui));
     assert!(!f.p.is_locked(br_core::PipeKind::Mcp));
 
-    // Pipe window over too: MCP is locked.
     *f.agent.pipes_unlocked.lock().unwrap() = Some(false);
     let (ok, data, _) = f.call(&mut mcp, "status");
     assert!(ok);
     assert_eq!(Some(true), data.unwrap()["locked"].as_bool());
 
-    // `presence` reaches the agent from the UI pipe only, and checks its argument.
     for p in ["foreground", "Background", "activity"] {
         let (ok, _, _) = f.call(&mut ui, &format!("presence {p}"));
         assert!(ok, "{p}");
@@ -635,8 +609,6 @@ fn ui_relock_leaves_the_mcp_window_open_and_presence_is_ui_only() {
     assert!(!ok);
     assert_eq!(3, f.agent.presence.lock().unwrap().len());
 
-    // 0.4.4: `hello-owner` passes the UI's window and the UI client's process to the agent; the
-    // MCP pipe cannot set it, and a bad handle is refused.
     let (ok, _, _) = f.call(&mut ui, "hello-owner 65810");
     assert!(ok);
     let last = f.agent.presence.lock().unwrap().last().cloned().unwrap();
@@ -651,7 +623,6 @@ fn ui_relock_leaves_the_mcp_window_open_and_presence_is_ui_only() {
     assert_eq!(4, f.agent.presence.lock().unwrap().len());
 }
 
-/// Sweep 13 N2 (E1): a Lock after the approval stops an image call; no image leaves.
 #[test]
 fn lock_after_the_approval_stops_the_images() {
     use br_core::{CancelToken, DescribeError, DescribeRedactor, OutgoingImage};

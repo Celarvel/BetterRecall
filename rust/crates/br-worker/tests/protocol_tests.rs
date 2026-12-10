@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 mod common;
 
@@ -11,10 +11,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchResult, BinaryFrame, DataPaths, OcrLine, OcrResult, PipeNames, Settings, TranscribeResult,
-    WorkerHello, WorkerRequest, WorkerResponse,
+    BenchResult, BinaryFrame, DataPaths, NsfwScores, OcrLine, OcrResult, PipeNames, Settings,
+    TranscribeResult, WorkerHello, WorkerRequest, WorkerResponse,
 };
-use br_worker::engine::{EngineFactory, FakeEngine, IWorkerEngine, ImageEmbedding, ImageInput, TextKind};
+use br_worker::engine::{
+    EngineFactory, FakeEngine, IWorkerEngine, ImageEmbedding, ImageInput, NsfwVerdict, TextKind,
+};
 use br_worker::hosting::WorkerSettings;
 use br_worker::protocol::{
     AgentPipe, LoopExit, RequestHandler, WorkerError, WorkerErrors, WorkerLoop,
@@ -25,8 +27,6 @@ use common::{
     send_req, test_settings, write_raw_overlapped,
 };
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
-
-// ---- ProtocolTests ----
 
 #[test]
 fn server_pid_is_this_process() {
@@ -264,10 +264,8 @@ fn embed_image_bgra8_and_errors() {
     assert_bad(
         &mut h,
         WorkerRequest {
-            op: "embed_image".into(),
+            op: "nsfw_check".into(),
             format: Some("png".into()),
-            nsfw: Some(0.8),
-            nsfw_detector: Some(0.0),
             ..Default::default()
         },
         &px,
@@ -275,10 +273,9 @@ fn embed_image_bgra8_and_errors() {
     assert_bad(
         &mut h,
         WorkerRequest {
-            op: "embed_image".into(),
+            op: "nsfw_check".into(),
             format: Some("png".into()),
-            nsfw: Some(0.8),
-            nsfw_detector: Some(-0.1),
+            nsfw: Some(0.0),
             ..Default::default()
         },
         &px,
@@ -286,10 +283,9 @@ fn embed_image_bgra8_and_errors() {
     assert_bad(
         &mut h,
         WorkerRequest {
-            op: "embed_image".into(),
+            op: "nsfw_check".into(),
             format: Some("png".into()),
-            nsfw: Some(0.8),
-            nsfw_detector: Some(1.01),
+            nsfw: Some(1.01),
             ..Default::default()
         },
         &px,
@@ -302,13 +298,53 @@ fn embed_image_bgra8_and_errors() {
             height: Some(4),
             stride: Some(32),
             nsfw: Some(0.8),
-            nsfw_detector: Some(1.0),
             ..Default::default()
         },
         &px,
     );
     assert!(ok_det.ok, "{:?}", ok_det.error);
     assert_eq!(768 * 4, p_det.len());
+}
+
+#[test]
+fn nsfw_check_op_and_legacy_fields() {
+    let mut h = PipeHarness::fake(768, Duration::from_secs(60));
+    let px = bgra(8, 4, 10, 20, 30);
+    let (ok, payload) = h.call(
+        WorkerRequest {
+            op: "nsfw_check".into(),
+            format: Some("bgra8".into()),
+            width: Some(8),
+            height: Some(4),
+            stride: Some(32),
+            nsfw: Some(0.8),
+            ..Default::default()
+        },
+        &px,
+    );
+    assert!(ok.ok, "{:?}", ok.error);
+    assert!(payload.is_empty());
+
+    let legacy: WorkerRequest = serde_json::from_str(
+        r#"{"id":5,"op":"embed_image","format":"png","nsfw":0.8,"nsfwGrid":2,"nsfwDetector":0.4}"#,
+    )
+    .unwrap();
+    assert_eq!(5, legacy.id);
+    assert_eq!(Some(0.8), legacy.nsfw);
+
+    assert_bad(
+        &mut h,
+        WorkerRequest {
+            op: "nsfw_check".into(),
+            format: Some("bgra8".into()),
+            width: Some(8),
+            height: Some(4),
+            stride: Some(32),
+            nsfw: Some(0.8),
+            ..Default::default()
+        },
+        &[],
+    );
 }
 
 #[test]
@@ -394,7 +430,6 @@ fn transcribe_speech_silence_and_errors() {
     bad.language = Some("english".into());
     assert_bad(&mut h, bad, &pcm);
 
-    // Unknown 2-letter code is a bad_request, not a device failure (Sweep2G).
     let mut bad = speech.clone();
     bad.source = Some("mic".into());
     bad.language = Some("xx".into());
@@ -418,7 +453,6 @@ fn bench_and_shutdown() {
     );
     assert!(b.ok);
     assert_eq!("CPU", b.bench.expect("bench").chosen);
-    // 0.4.5: the fake engine has no CPU thread benchmark; the op still answers.
     let (t, _) = h.call(
         WorkerRequest {
             op: "benchThreads".into(),
@@ -476,6 +510,7 @@ fn unknown_op_and_bad_json() {
 
 #[derive(Clone, Copy)]
 struct SendHandle(HANDLE);
+// SAFETY: Win32 pipe handles are process-wide kernel handles valid to pass to the test writer thread while PipeHarness keeps the pipe open.
 unsafe impl Send for SendHandle {}
 
 #[test]
@@ -559,15 +594,17 @@ impl IWorkerEngine for ThrowingEngine {
         &self,
         _image: &ImageInput<'_>,
         _nsfw: Option<f64>,
-        _grid: i32,
-        _det: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
         let mut v = vec![0.0f32; 768];
         v[0] = f32::NAN;
         Ok(ImageEmbedding {
             vector: Some(v),
             dropped: None,
+            nsfw_scores: None,
         })
+    }
+    fn nsfw_check(&self, _: &ImageInput<'_>, _: f64) -> Result<NsfwVerdict, WorkerError> {
+        Err(WorkerError::Internal("unused".into()))
     }
     fn embed_text(&self, _text: &str, _kind: TextKind) -> Result<Vec<f32>, WorkerError> {
         Err(WorkerError::Internal("boom".into()))
@@ -660,8 +697,6 @@ fn engine_exceptions_map_to_wire_errors() {
 }
 
 
-// ---- Sweep2GTests (W1 subset) ----
-
 #[test]
 fn idle_timer_firing_mid_frame_finishes_the_frame() {
     use br_worker::protocol::worker_loop::{FrameRead, PipeIo};
@@ -673,7 +708,7 @@ fn idle_timer_firing_mid_frame_finishes_the_frame() {
         Duration::from_millis(200),
         WorkerLoop::KEEPALIVE_EVERY,
         WorkerLoop::KEEPALIVE_MAX,
-        true, // 0-byte buffer like the agent's pipe
+        true,
     );
     let header = serde_json::to_vec(&WorkerRequest {
         id: 5,
@@ -700,8 +735,6 @@ fn idle_timer_firing_mid_frame_finishes_the_frame() {
 }
 
 
-// ---- Sweep3ITests (W1 subset) ----
-
 struct OcrStubEngine {
     lines: Mutex<Box<dyn Fn() -> Vec<OcrLine> + Send + Sync>>,
     throw_err: Option<&'static str>,
@@ -724,15 +757,20 @@ impl IWorkerEngine for OcrStubEngine {
             image_embedding: None,
             ocr_model: None,
             text_revision: None,
+            nsfw_level: None,
+            nsfw_precision: None,
+            embedding_model: None,
+            nsfw_head: None,
         })
     }
     fn embed_image(
         &self,
         _: &ImageInput<'_>,
         _: Option<f64>,
-        _: i32,
-        _: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
+        Err(WorkerError::Internal("unused".into()))
+    }
+    fn nsfw_check(&self, _: &ImageInput<'_>, _: f64) -> Result<NsfwVerdict, WorkerError> {
         Err(WorkerError::Internal("unused".into()))
     }
     fn embed_text(&self, _: &str, _: TextKind) -> Result<Vec<f32>, WorkerError> {
@@ -867,8 +905,6 @@ fn c17_overflow_reaches_the_agent_as_device_failed() {
     assert!(!h.loop_thread.as_ref().unwrap().is_finished());
 }
 
-// ---- Sweep3KKeepaliveTests ----
-
 struct SlowEngine {
     delay_ms: u64,
 }
@@ -881,10 +917,11 @@ impl IWorkerEngine for SlowEngine {
         &self,
         image: &ImageInput<'_>,
         t: Option<f64>,
-        grid: i32,
-        det: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
-        FakeEngine.embed_image(image, t, grid, det)
+        FakeEngine.embed_image(image, t)
+    }
+    fn nsfw_check(&self, image: &ImageInput<'_>, t: f64) -> Result<NsfwVerdict, WorkerError> {
+        FakeEngine.nsfw_check(image, t)
     }
     fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
         if self.delay_ms > 0 {
@@ -992,8 +1029,6 @@ fn keepalives_stop_after_their_cap() {
     }
 }
 
-// ---- Sweep3LWorkerTests ----
-
 #[test]
 fn missing_model_failure_is_logged_once_per_op_and_model() {
     let dir = ScopedDir::new("s3l");
@@ -1012,8 +1047,6 @@ fn missing_model_failure_is_logged_once_per_op_and_model() {
         RequestHandler::new(&FakeEngine, move || s2.clone()).should_log_failure("ocr", &missing)
     );
 }
-
-// ---- Sweep4WWorkerTests (W1 subset) ----
 
 #[test]
 fn embed_and_bench_replies_name_the_embedder() {
@@ -1114,8 +1147,6 @@ fn hello_without_an_embedder_has_an_empty_revision_and_names_nothing() {
 }
 
 
-// ---- Worker process exit-code tests (Proposal 9: CARGO_BIN_EXE_br-worker) ----
-
 fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> std::process::ExitStatus {
     let deadline = Instant::now() + timeout;
     loop {
@@ -1129,6 +1160,16 @@ fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> std:
         }
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn worker_exe_embeds_a_utf8_active_code_page_manifest() {
+    let bytes = std::fs::read(env!("CARGO_BIN_EXE_br-worker")).expect("worker exe");
+    let needle = b">UTF-8</activeCodePage>";
+    assert!(
+        bytes.windows(needle.len()).any(|w| w == needle),
+        "worker exe has no UTF-8 activeCodePage manifest"
+    );
 }
 
 #[test]
@@ -1198,7 +1239,6 @@ fn worker_exe_rejects_non_agent_pipe_server_and_bad_pipe_name() {
     let home = dir.path().join("home");
     let _ = test_settings(&home, |x| x.inference.fake = true);
 
-    // 1. A pipe server that is not BetterRecall.Agent.exe -> exit 4.
     let pipe = PipeNames::new_worker();
     let (server_raw, ev) = create_overlapped_pipe_server(&pipe, 65_536, 65_536);
     let mut child = Command::new(exe)
@@ -1210,12 +1250,12 @@ fn worker_exe_rejects_non_agent_pipe_server_and_bad_pipe_name() {
         .expect("spawn br-worker");
     connect_or_fail(server_raw, ev, &mut child, Duration::from_secs(30));
     let status = wait_with_timeout(&mut child, Duration::from_secs(30));
+    // SAFETY: server_raw was created by create_overlapped_pipe_server and is closed once here after the child exits.
     unsafe {
         let _ = CloseHandle(server_raw);
     }
     assert_eq!(Some(4), status.code(), "non-agent pipe server must exit 4");
 
-    // 2. A pipe name outside the BetterRecall worker prefix -> exit 2.
     let mut bad = Command::new(exe)
         .args([
             "--pipe",
@@ -1232,13 +1272,12 @@ fn worker_exe_rejects_non_agent_pipe_server_and_bad_pipe_name() {
     assert_eq!(Some(2), bad_status.code(), "bad pipe name must exit 2");
 }
 
-/// Waits for the worker to connect to `server`, failing (and killing the worker) if it exits
-/// first or does not connect within `limit`, instead of blocking forever.
 fn connect_or_fail(server: HANDLE, ev: HANDLE, child: &mut std::process::Child, limit: Duration) {
     use windows::Win32::Foundation::WAIT_OBJECT_0;
     use windows::Win32::System::Threading::WaitForSingleObject;
     let start = std::time::Instant::now();
     loop {
+        // SAFETY: ev is a live Win32 event handle returned by create_overlapped_pipe_server.
         if unsafe { WaitForSingleObject(ev, 100) } == WAIT_OBJECT_0 {
             finish_connect(server, ev);
             return;
@@ -1253,7 +1292,103 @@ fn connect_or_fail(server: HANDLE, ev: HANDLE, child: &mut std::process::Child, 
     }
 }
 
-// ---- 0.4.4: a worker still loading models after hello stays up ----
+struct NsfwDropEngine;
+
+impl IWorkerEngine for NsfwDropEngine {
+    fn hello(&self, dim: i32) -> Result<WorkerHello, WorkerError> {
+        FakeEngine.hello(dim)
+    }
+    fn embed_image(
+        &self,
+        _image: &ImageInput<'_>,
+        _t: Option<f64>,
+    ) -> Result<ImageEmbedding, WorkerError> {
+        Ok(ImageEmbedding {
+            vector: None,
+            dropped: Some("nsfw".to_string()),
+            nsfw_scores: Some(NsfwScores {
+                head_yes: None,
+                head_border: None,
+                filter_nsfw: Some(0.75),
+                filter_border: Some(0.25),
+            }),
+        })
+    }
+    fn nsfw_check(&self, _image: &ImageInput<'_>, _t: f64) -> Result<NsfwVerdict, WorkerError> {
+        Ok(NsfwVerdict {
+            dropped: true,
+            scores: Some(NsfwScores {
+                head_yes: None,
+                head_border: None,
+                filter_nsfw: Some(0.75),
+                filter_border: Some(0.25),
+            }),
+        })
+    }
+    fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
+        FakeEngine.embed_text(text, kind)
+    }
+    fn transcribe(&self, pcm: &[f32], src: &str, lang: &str) -> Result<TranscribeResult, WorkerError> {
+        FakeEngine.transcribe(pcm, src, lang)
+    }
+    fn bench(&self) -> Result<BenchResult, WorkerError> {
+        FakeEngine.bench()
+    }
+    fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
+        FakeEngine.ocr(image, entities)
+    }
+}
+
+#[test]
+fn nsfw_drop_reply_carries_the_filter_scores() {
+    let dir = ScopedDir::new("nsfw-scores");
+    let s = test_settings(dir.path(), |x| x.inference.fake = true);
+    let h = RequestHandler::new(&NsfwDropEngine, move || s.clone());
+    let r = send_req(
+        &h,
+        &WorkerRequest {
+            id: 9,
+            op: "embed_image".into(),
+            format: Some("bgra8".into()),
+            width: Some(2),
+            height: Some(2),
+            stride: Some(8),
+            nsfw: Some(0.5),
+            ..Default::default()
+        },
+        &[0u8; 16],
+    );
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(Some("nsfw".to_string()), r.dropped);
+    let scores = r.nsfw_scores.expect("scores on a drop");
+    assert_eq!(Some(0.75), scores.filter_nsfw);
+    assert_eq!(Some(0.25), scores.filter_border);
+    let json = serde_json::to_string(&r).unwrap();
+    assert!(
+        json.contains("\"nsfwScores\":{\"filterNsfw\":0.75,\"filterBorder\":0.25}"),
+        "{json}"
+    );
+
+    let plain = RequestHandler::new(&FakeEngine, {
+        let s = test_settings(dir.path(), |x| x.inference.fake = true);
+        move || s.clone()
+    });
+    let ok = send_req(
+        &plain,
+        &WorkerRequest {
+            id: 10,
+            op: "embed_image".into(),
+            format: Some("bgra8".into()),
+            width: Some(2),
+            height: Some(2),
+            stride: Some(8),
+            ..Default::default()
+        },
+        &[0u8; 16],
+    );
+    assert!(ok.ok, "{:?}", ok.error);
+    assert_eq!(None, ok.nsfw_scores);
+}
 
 struct LoadingEngine {
     loading: Arc<std::sync::atomic::AtomicBool>,
@@ -1267,10 +1402,11 @@ impl IWorkerEngine for LoadingEngine {
         &self,
         image: &ImageInput<'_>,
         t: Option<f64>,
-        grid: i32,
-        det: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
-        FakeEngine.embed_image(image, t, grid, det)
+        FakeEngine.embed_image(image, t)
+    }
+    fn nsfw_check(&self, image: &ImageInput<'_>, t: f64) -> Result<NsfwVerdict, WorkerError> {
+        FakeEngine.nsfw_check(image, t)
     }
     fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
         FakeEngine.embed_text(text, kind)
@@ -1305,7 +1441,6 @@ fn loading_worker_sends_keepalives_instead_of_exiting_idle() {
         WorkerLoop::KEEPALIVE_MAX,
         false,
     );
-    // No request at all: while the engine loads, idle periods send keepalives and the loop stays.
     for _ in 0..3 {
         let FrameRead::Frame(hdr, payload) = h
             .server()
@@ -1320,7 +1455,6 @@ fn loading_worker_sends_keepalives_instead_of_exiting_idle() {
         assert!(payload.is_empty());
     }
     loading.store(false, std::sync::atomic::Ordering::Release);
-    // Loaded: the next idle period ends the loop as before.
     let started = Instant::now();
     loop {
         assert!(started.elapsed() < Duration::from_secs(10), "no idle exit");

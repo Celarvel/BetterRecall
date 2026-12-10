@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-#![allow(clippy::type_complexity)] // test doubles hold boxed callbacks
+#![allow(clippy::type_complexity)]
 
 #![allow(dead_code)]
 
@@ -16,8 +16,9 @@ use std::time::Duration;
 
 use br_contracts::{
     AgentStatus, AudioState, BenchDevice, BenchReport, BenchResult, CaptureBench, CaptureMeta,
-    EncoderBench, Envelope, GpuInfo, HardwareInfo, ModelsList, ModelsProgress, MonitorInfo,
-    NpuInfo, OcrRetry, QueueState, ReplayClip, StoreStats, ThumbData, UpdateProgress, UpdateStatus,
+    CaptureRecheck, EncoderBench, Envelope, GpuInfo, HardwareInfo, ModelsList, ModelsProgress,
+    MonitorInfo, NpuInfo, OcrRetry, QueueState, ReplayClip, StoreStats, ThumbData, UpdateProgress,
+    UpdateStatus,
 };
 use br_core::{
     AgentControl, AgentError, BlobCipher, CancelToken, ClientSession, CommandDeps,
@@ -29,14 +30,12 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
 use super::{TempHome, TempStore, screen, vec_info, vec_seeded};
 
-/// Unique pipe name scoped to a test (never touches default unscoped pipe names).
 pub fn test_pipe_name(tag: &str) -> String {
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     format!("BRtest.{}.{}.{tag}", std::process::id(), n)
 }
 
-/// Recorded HTTP request on [`FakeHttpServer`].
 #[derive(Debug, Clone)]
 pub struct RecordedRequest {
     pub method: String,
@@ -60,11 +59,9 @@ struct FakeServerState {
     response_body: String,
     extra_headers: Vec<(String, String)>,
     requests: Vec<RecordedRequest>,
-    /// Optional scripted responses (popped from front if non-empty).
     scripted: Vec<(u16, String, Vec<(String, String)>, String)>,
 }
 
-/// Minimal HTTP/1.1 server on `127.0.0.1:0` for cloud describe and chat tests (`FakeHttpServer.cs`).
 pub struct FakeHttpServer {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -238,7 +235,6 @@ fn serve_http(mut stream: TcpStream, state: Arc<Mutex<FakeServerState>>) {
     let _ = stream.flush();
 }
 
-/// Scriptable mock [`HttpTransport`] for unit tests that need custom headers, retries, or offline/timeout errors.
 pub struct MockTransport {
     handler: Mutex<Box<dyn FnMut(HttpRequest, Duration, &CancelToken) -> Result<HttpResponse, TransportError> + Send>>,
 }
@@ -288,14 +284,11 @@ impl HttpTransport for MockTransport {
     }
 }
 
-/// Fake [`AgentControl`] matching `TestSupport.cs`.
 pub struct FakeAgent {
     pub unlocked: AtomicBool,
-    /// Sweep 12 Fc1: Lock/Panic held until an unlock.
+    pub audio_models: AtomicBool,
     pub user_locked: AtomicBool,
-    /// 0.4.3: the pipe window (MCP, CLI); `None` follows `unlocked`.
     pub pipes_unlocked: Mutex<Option<bool>>,
-    /// 0.4.3: `presence` reports received from the UI pipe.
     pub presence: Mutex<Vec<String>>,
     pub unlock_result: AtomicBool,
     pub unlock_detailed_result: Mutex<Option<HelloVerifyResult>>,
@@ -311,21 +304,17 @@ pub struct FakeAgent {
     pub on_save_replay: Mutex<Option<Box<dyn Fn(&CancelToken) -> Result<ReplayClip, AgentError> + Send + Sync>>>,
     pub on_export_replay: Mutex<Option<Box<dyn Fn(&str, &Path, &CancelToken) -> Result<(), AgentError> + Send + Sync>>>,
     pub models_list_reply: Mutex<Option<ModelsList>>,
-    /// `ocr retry` answer (`None` = Not supported).
     pub ocr_retry_reply: Mutex<Option<OcrRetry>>,
+    pub capture_recheck_reply: Mutex<Option<CaptureRecheck>>,
     pub on_models_download: Mutex<Option<Arc<dyn Fn(&str, &mut dyn FnMut(ModelsProgress), &CancelToken) -> Result<(), AgentError> + Send + Sync>>>,
     pub update_status_reply: Mutex<Option<UpdateStatus>>,
     pub on_update_check: Mutex<Option<Arc<dyn Fn(&CancelToken) -> Result<UpdateStatus, AgentError> + Send + Sync>>>,
     pub on_update_download: Mutex<Option<Arc<dyn Fn(&mut dyn FnMut(UpdateProgress), &CancelToken) -> Result<(), AgentError> + Send + Sync>>>,
     pub on_update_apply: Mutex<Option<Arc<dyn Fn() -> Result<UpdateStatus, AgentError> + Send + Sync>>>,
-    /// MCP approval answer (`None` = Deny) and the prompts shown, as `tool|client display`.
     pub mcp_answer: Mutex<Option<br_core::ipc::mcp_gate::McpApprovalAnswer>>,
     pub mcp_prompts: Mutex<Vec<String>>,
-    /// Verified MCP client key (`None` = unknown program).
     pub mcp_client_key: Mutex<Option<String>>,
-    /// Locks and unlocks again while the MCP prompt is open (sweep 10 M5).
     pub lock_during_prompt: AtomicBool,
-    /// Sweep 11: what `abandoned()` said when the mock prompt answered.
     pub abandoned_seen: AtomicBool,
     next_id: AtomicU64,
     status_listeners: Arc<Mutex<Vec<(u64, Arc<dyn Fn(&AgentStatus) + Send + Sync>)>>>,
@@ -343,6 +332,7 @@ impl FakeAgent {
     pub fn new() -> Self {
         Self {
             unlocked: AtomicBool::new(true),
+            audio_models: AtomicBool::new(true),
             user_locked: AtomicBool::new(false),
             pipes_unlocked: Mutex::new(None),
             presence: Mutex::new(Vec::new()),
@@ -361,6 +351,7 @@ impl FakeAgent {
                 audio: AudioState {
                     system: false,
                     mic: false,
+                    ..Default::default()
                 },
                 queue: QueueState { pending: 0 },
                 device: "CPU".to_string(),
@@ -375,6 +366,13 @@ impl FakeAgent {
                 developer_mode_used: false,
                 reindex: None,
                 gpu_yield: None,
+                ocr_not_installed: false,
+                capture_drops: None,
+                replay_text: None,
+                wgc_border: None,
+                index_queue: None,
+                nsfw_engine: None,
+                amd_ep: None,
             }),
             replays: Mutex::new(Vec::new()),
             full_report: Mutex::new(None),
@@ -390,6 +388,7 @@ impl FakeAgent {
             on_export_replay: Mutex::new(None),
             models_list_reply: Mutex::new(None),
             ocr_retry_reply: Mutex::new(None),
+            capture_recheck_reply: Mutex::new(None),
             on_models_download: Mutex::new(None),
             update_status_reply: Mutex::new(None),
             on_update_check: Mutex::new(None),
@@ -461,6 +460,10 @@ impl AgentControl for FakeAgent {
 
     fn is_unlocked(&self) -> bool {
         self.unlocked.load(Ordering::Acquire)
+    }
+
+    fn audio_models_ready(&self) -> bool {
+        self.audio_models.load(Ordering::Acquire)
     }
 
     fn is_user_locked(&self) -> bool {
@@ -550,6 +553,18 @@ impl AgentControl for FakeAgent {
             .ok_or(AgentError::NotSupported)
     }
 
+    fn capture_recheck(&self) -> Result<CaptureRecheck, AgentError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push("capture_recheck".to_string());
+        self.capture_recheck_reply
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(AgentError::NotSupported)
+    }
+
     fn mcp_client(&self, _server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {
         let key = self.mcp_client_key.lock().unwrap().clone();
         br_core::ipc::mcp_gate::McpClientInfo {
@@ -572,7 +587,6 @@ impl AgentControl for FakeAgent {
             req.client.claim.clone().unwrap_or_default()
         ));
         if self.lock_during_prompt.load(Ordering::Acquire) {
-            // A full lock (pipes too), undone at once by an unlock.
             let pipes = self.pipes_unlocked.lock().unwrap().replace(false);
             self.status.lock().unwrap().locked = true;
             self.raise_status();
@@ -667,9 +681,14 @@ impl AgentControl for FakeAgent {
                 compile_ms: None,
                 adapter: None,
                 adapter_auto: false,
+                mem_mb: None,
             }],
             tokens: None,
             chosen_adapter: None,
+            nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         })
     }
 
@@ -703,7 +722,6 @@ impl AgentControl for FakeAgent {
         emit: &mut dyn FnMut(ModelsProgress),
         ct: &CancelToken,
     ) -> Result<(), AgentError> {
-        // Clone the hook out so the lock is not held while it runs (concurrent downloads).
         let hook = self.on_models_download.lock().unwrap().clone();
         if let Some(f) = hook {
             return f(target, emit, ct);
@@ -769,7 +787,6 @@ impl AgentControl for FakeAgent {
     }
 }
 
-/// Fake [`QueryEmbedder`] matching `TestSupport.cs`.
 pub struct FakeEmbedder {
     pub map: Mutex<HashMap<String, Vec<f32>>>,
     pub fail: AtomicBool,
@@ -827,7 +844,6 @@ impl QueryEmbedder for FakeEmbedder {
     }
 }
 
-/// Fake [`Thumbnailer`] matching `TestSupport.cs`.
 pub struct FakeThumbs {
     pub cleared: AtomicI32,
     pub transcodes: Mutex<Vec<String>>,
@@ -886,7 +902,6 @@ impl Thumbnailer for FakeThumbs {
     }
 }
 
-/// Representative hardware profile used by `BenchVerbTests` (`Profiles.ThisPc()`).
 pub fn profile_this_pc() -> BenchReport {
     BenchReport {
         ts: DateTime::parse_from_rfc3339("2026-11-10T10:00:00Z")
@@ -936,9 +951,14 @@ pub fn profile_this_pc() -> BenchReport {
                 compile_ms: None,
                 adapter: None,
                 adapter_auto: false,
+                mem_mb: None,
             }],
             tokens: None,
             chosen_adapter: None,
+            nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         encoders: vec![EncoderBench {
             adapter: "Intel(R) Graphics".to_string(),
@@ -967,7 +987,6 @@ pub fn profile_this_pc() -> BenchReport {
     }
 }
 
-/// Shared fixture for `bench`, `models`, and `update` verb tests.
 pub struct VerbFixture {
     _t: TempStore,
     pub store: Arc<EncryptedStore>,

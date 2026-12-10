@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Deterministic in-process `MockAgent` ported from `MockAgent.cs` and `MockBench.cs`.
 
@@ -23,18 +23,15 @@ pub struct MockOptions {
     pub seed: i32,
     pub password_unlock: bool,
     pub storage_paused: bool,
-    /// `--mock-key-state`: at-risk | dpapi | keylost | wrong-account | recovery-set.
     pub key_state: Option<String>,
-    /// `--mock-os-integrity`: on (switch on, sample findings) | clean (switch on, nothing found).
     pub os_integrity: Option<String>,
-    /// `ui.onboarded` override (`--mock-onboarding new` -> an older version, so "What's new" shows).
     pub onboarded: Option<String>,
-    /// `--mock-edition lite|full` (plan 0.4.2 item 9 screenshots).
     pub edition: Option<String>,
-    /// `--mock-ocr failing|no-models|ner` (0.4.3 Retry on the text recognition banners).
     pub ocr: Option<String>,
-    /// `--mock-reindex`: starts with an "Update older captures" offer (0.4.5).
+    pub capture_border: Option<String>,
     pub reindex: bool,
+    pub index_queue: bool,
+    pub bench_running: bool,
 }
 
 impl Default for MockOptions {
@@ -52,18 +49,17 @@ impl Default for MockOptions {
             onboarded: None,
             edition: None,
             ocr: None,
+            capture_border: None,
             reindex: false,
+            index_queue: false,
+            bench_running: false,
         }
     }
 }
 
-/// Sample recovery code the mock shows once (`--mock-key-state`).
 pub const MOCK_RECOVERY_CODE: &str = "K7QX2-MZ4PA-9TRWE-HB3NC-YD6FV-LS8GJ";
 const MOCK_WRONG_ACCOUNT: &str = "This BetterRecall data belongs to another Windows account.";
 
-/// Exact port of .NET `System.Random(int seed)` (`Net5CompatSeedImpl`, Knuth subtractive
-/// generator) so `MockAgent::with_now` generates the exact same capture stream, replay sizes,
-/// and audit entries as `src/BetterRecall.UI/Logic/Mock/MockAgent.cs`.
 struct DotNetRandom {
     inext: usize,
     inextp: usize,
@@ -143,7 +139,6 @@ impl DotNetRandom {
     }
 
     fn next_range(&mut self, max_exclusive: usize) -> usize {
-        // Always consume one sample (matching .NET `Random.Next(1)` which still advances state).
         (self.sample() * max_exclusive as f64) as usize
     }
 
@@ -182,6 +177,10 @@ struct MockState {
     ai_key_set: bool,
     last_unlock: Option<DateTime<Utc>>,
     last_presence: Option<DateTime<Utc>>,
+    #[cfg(test)]
+    presence_calls: usize,
+    #[cfg(test)]
+    apply_calls: usize,
     mcp_approvals: Vec<McpStandingApproval>,
     purge_tokens: HashMap<String, (PurgeScope, DateTime<Utc>)>,
     describe_tokens: HashMap<String, (String, DateTime<Utc>)>,
@@ -193,13 +192,12 @@ struct MockState {
     osi_clean: bool,
     osi_ran: bool,
     osi_ignored: HashSet<(String, String)>,
-    /// `--mock-ocr`: failing (cleared by Retry) | no-models (OCR model missing, Retry cannot
-    /// help until it is downloaded) | ner (name detector missing).
     ocr_state: Option<String>,
-    /// 0.4.5: mock reindex offer/progress state.
+    capture_border: Option<String>,
     reindex: Option<ReindexStatus>,
     reindex_ocr_target: i64,
     reindex_started_at: Option<Instant>,
+    index_queue: bool,
     developer_mode_used: bool,
     dev_machine_flag: bool,
 }
@@ -310,7 +308,6 @@ fn stable_hash(s: &str) -> u32 {
     h & 0x7FFF_FFFF
 }
 
-/// Standard FIPS 180-4 SHA-256 returning lowercase hex (matches .NET `SHA256.HashData`).
 fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -428,9 +425,12 @@ impl MockState {
 }
 
 impl MockAgent {
-    /// Creates a `MockAgent` using real system time (`Utc::now()`), matching WinUI's
-    /// `MockAgent(TimeProvider.System)`. Use [`MockAgent::with_now`] (or `--mock-now <ISO 8601>`)
-    /// to pin the clock in tests.
+    #[cfg(test)]
+    pub fn call_counts(&self) -> (usize, usize) {
+        let st = self.state.lock().unwrap();
+        (st.presence_calls, st.apply_calls)
+    }
+
     pub fn new(options: MockOptions) -> Self {
         Self::with_now(options, Utc::now())
     }
@@ -451,7 +451,6 @@ impl MockAgent {
         if let Some(ref e) = options.edition {
             settings.inference.edition = e.clone();
         }
-        // A consented mock install has finished onboarding for this build (no "What's new").
         settings.ui.onboarded = options.onboarded.clone().unwrap_or_else(|| {
             if options.first_run {
                 String::new()
@@ -459,14 +458,14 @@ impl MockAgent {
                 env!("CARGO_PKG_VERSION").to_string()
             }
         });
-        // The donation prompt showed with the last onboarding (so a mock start shows none).
         settings.ui.donate_shown = settings.ui.onboarded.clone();
-        // Matches MockAgent.cs line 83: demo shows cloud describe on
-        settings.ai.enabled = true;
+        settings.ai.enabled = !settings.ui.onboarded.is_empty();
 
         let locked = options.start_locked;
         let key_lost = matches!(options.key_state.as_deref(), Some("keylost" | "wrong-account"));
-        let (paused, pause_reason) = if options.storage_paused {
+        let (paused, pause_reason) = if options.bench_running {
+            (true, Some("bench".to_string()))
+        } else if options.storage_paused {
             (true, Some("storage".to_string()))
         } else if key_lost {
             (true, Some("keylost".to_string()))
@@ -654,7 +653,6 @@ impl MockAgent {
             });
         }
 
-        // Seed sample chat ("mc_sample_tokyo")
         let sample_id = "mc_sample_tokyo".to_string();
         let sample_sources: Vec<ChatSource> = rows
             .iter()
@@ -718,8 +716,6 @@ impl MockAgent {
                 pause_reason,
                 paused_until: None,
                 pending: 3,
-                // `--mock-password` reproduces a PC where Windows Hello is unavailable and an
-                // unlock password is set (sweep finding S8-6).
                 hello_available: !options.password_unlock,
                 password_set: true,
                 password_failures: 0,
@@ -727,6 +723,10 @@ impl MockAgent {
                 ai_key_set: true,
                 last_unlock: None,
             last_presence: None,
+            #[cfg(test)]
+            presence_calls: 0,
+            #[cfg(test)]
+            apply_calls: 0,
                 purge_tokens: HashMap::new(),
                 describe_tokens: HashMap::new(),
                 models_downloaded: ["embedder", "ocr"]
@@ -745,6 +745,7 @@ impl MockAgent {
                 osi_ran: options.os_integrity.is_some(),
                 osi_ignored: HashSet::new(),
                 ocr_state: options.ocr.clone(),
+                capture_border: options.capture_border.clone(),
                 reindex: options.reindex.then_some(ReindexStatus {
                     offer_ocr: 12_345,
                     offer_embed: 45_678,
@@ -756,6 +757,7 @@ impl MockAgent {
                     state: None,
                 }),
                 reindex_ocr_target: if options.reindex { 12_345 } else { 0 },
+                index_queue: options.index_queue,
                 reindex_started_at: None,
                 developer_mode_used: false,
                 dev_machine_flag: false,
@@ -767,7 +769,6 @@ impl MockAgent {
             }),
         }
     }
-    /// Effective concrete image token budget (`70`/`140`/`280`), resolving `0` (Automatic) against the mock bench.
     #[allow(dead_code)]
     pub fn resolved_image_tokens(&self) -> i32 {
         let st = self.state.lock().unwrap();
@@ -782,6 +783,53 @@ fn expire_unlock(st: &mut MockState, now: DateTime<Utc>) {
     {
         st.locked = true;
         st.unlocked_until = None;
+    }
+}
+
+fn mock_nsfw_engine(s: &Settings) -> br_contracts::NsfwEngineStatus {
+    let lite = s.inference.edition.eq_ignore_ascii_case("lite");
+    let head = !lite && !matches!(s.inference.embedding_model.as_str(), "siglip2" | "text");
+    br_contracts::NsfwEngineStatus {
+        level: s.privacy.nsfw_filter.then(|| {
+            br_contracts::nsfw::effective_level(&s.privacy.nsfw_level, head).to_string()
+        }),
+        precision: s.privacy.nsfw_filter.then(|| match s.privacy.nsfw_precision.as_str() {
+            "auto" => "fp16".to_string(),
+            p => p.to_string(),
+        }),
+        device: s.privacy.nsfw_filter.then(|| "CPU".to_string()),
+        head: Some(head),
+    }
+}
+
+fn mock_index_queue() -> br_contracts::IndexQueueStatus {
+    br_contracts::IndexQueueStatus {
+        waiting_new: 1_840,
+        backlog: 0,
+        jobs_per_min: Some(92.0),
+        wait_secs: Some(1_200),
+        long: true,
+    }
+}
+
+fn mock_gpu_yield() -> br_contracts::GpuYieldStatus {
+    br_contracts::GpuYieldStatus {
+        mode: "cpu".to_string(),
+        programs: vec![br_contracts::GpuProgram {
+            pid: 4_312,
+            name: "blender.exe".to_string(),
+            vram_mb: 3_100,
+            runtime: "CUDA".to_string(),
+        }],
+        requested_until: None,
+    }
+}
+
+fn mock_capture_drops(now: DateTime<Utc>) -> br_contracts::CaptureDrops {
+    br_contracts::CaptureDrops {
+        unchecked: 3,
+        since: now - chrono::Duration::hours(2),
+        ..Default::default()
     }
 }
 
@@ -813,6 +861,28 @@ fn advance_mock_reindex(st: &mut MockState, paused: bool) -> Option<ReindexStatu
     rx.eta_secs = Some(((rx.total - done) / rate).max(1));
     st.reindex = Some(rx.clone());
     Some(rx)
+}
+
+pub fn mock_capture_info(m: &CaptureMeta) -> br_contracts::CaptureInfo {
+    let audio = m.kind == CaptureKind::Audio;
+    let lower = m.app.to_lowercase();
+    let exe = if lower.ends_with(".exe") {
+        lower
+    } else {
+        format!("{}.exe", lower.replace(' ', ""))
+    };
+    br_contracts::CaptureInfo {
+        id: m.id.clone(),
+        exe,
+        monitor: m.monitor,
+        width: if audio { 0 } else { 1280 },
+        height: if audio { 0 } else { 720 },
+        change_pct: (!audio).then_some(12.5),
+        is_switch: false,
+        ocr_rev: None,
+        image_mime: if audio { String::new() } else { "image/webp".to_string() },
+        image_bytes: if audio { 0 } else { 96_000 },
+    }
 }
 
 fn check_data_unlocked(st: &mut MockState, now: DateTime<Utc>) -> Result<(), AgentError> {
@@ -852,8 +922,6 @@ fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
     ((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
 
-/// Generate the exact fallback window thumbnail from `MockAgent.cs: RenderFallback`
-/// as BGRA8 pixels (`width * height * 4`) suitable for `gpui::RenderImage`.
 pub fn render_fallback_bgra(id: &str, app: &str, w: u32, h: u32) -> Vec<u8> {
     let hash = stable_hash(app);
     let hue = f64::from(hash & 0xFFFF) / 65535.0;
@@ -876,7 +944,6 @@ pub fn render_fallback_bgra(id: &str, app: &str, w: u32, h: u32) -> Vec<u8> {
             } else {
                 let rel_y = y - bar - margin;
                 let stride = line_h * 2;
-                // Match C# truncating `/` and `%` in MockAgent.cs: RenderFallback lines 889-891.
                 let row = rel_y / stride;
                 if row < 0 || (rel_y % stride) >= line_h {
                     (250, 250, 250)
@@ -892,7 +959,6 @@ pub fn render_fallback_bgra(id: &str, app: &str, w: u32, h: u32) -> Vec<u8> {
                 }
             };
             let idx = ((y as u32 * w + x as u32) * 4) as usize;
-            // GPUI RenderImage expects BGRA8 on Windows
             out[idx] = b;
             out[idx + 1] = g;
             out[idx + 2] = r;
@@ -953,6 +1019,7 @@ impl AgentApi for MockAgent {
             audio: AudioState {
                 system: st.settings.audio.system,
                 mic: st.settings.audio.mic,
+                ..AudioState::default()
             },
             queue: QueueState {
                 pending: st.pending,
@@ -979,6 +1046,7 @@ impl AgentApi for MockAgent {
                     w.push("os-integrity".to_string());
                 }
                 w.extend(mock_ocr_warnings(&st));
+                w.extend(mock_border_warning(&st));
                 w
             },
             user_paused: st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc")),
@@ -997,7 +1065,16 @@ impl AgentApi for MockAgent {
                 && st.key_state.as_deref() == Some("wrong-account"),
             developer_mode_used: st.developer_mode_used,
             reindex,
-            gpu_yield: None,
+            gpu_yield: st.index_queue.then(mock_gpu_yield),
+            capture_drops: st.index_queue.then(|| mock_capture_drops(now)),
+            replay_text: mock_replay_text(&st),
+            index_queue: st.index_queue.then(mock_index_queue),
+            nsfw_engine: Some(mock_nsfw_engine(&st.settings)),
+            amd_ep: st
+                .settings
+                .inference
+                .amd_experimental
+                .then(|| br_contracts::AmdEpStatus::new(br_contracts::AMD_EP_DOWNLOADING, None)),
         }
     }
 
@@ -1005,9 +1082,64 @@ impl AgentApi for MockAgent {
         self.state.lock().unwrap().settings.clone()
     }
 
+    fn settings_effective(&self) -> Result<EffectiveSettingsReply, AgentError> {
+        let st = self.state.lock().unwrap();
+        let stored_c = to_contract_settings(&st.settings).unwrap_or_default();
+        let ctx = br_contracts::performance::PerfContext::default();
+        let mut eff_c = br_contracts::edition::effective_settings(&stored_c, 26_100);
+        br_contracts::performance::apply(&mut eff_c, &ctx);
+        let active = br_contracts::performance::active_mode(&stored_c.performance, &ctx);
+        let mut sources = std::collections::HashMap::new();
+        for (k, _v, src) in br_contracts::performance::sources(&stored_c, &eff_c, &ctx) {
+            sources.insert(k, src.api_str());
+        }
+        let eff_ui = serde_json::to_value(&eff_c)
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_else(|| st.settings.clone());
+        Ok(EffectiveSettingsReply {
+            settings: eff_ui,
+            sources,
+            active_mode: active.as_str().to_string(),
+            on_battery: ctx.on_battery,
+            has_battery: ctx.has_battery,
+        })
+    }
+
+    fn performance_estimate(&self) -> Result<PerformanceEstimateReply, AgentError> {
+        let st = self.state.lock().unwrap();
+        let stored_c = to_contract_settings(&st.settings).unwrap_or_default();
+        let ctx = br_contracts::performance::PerfContext::default();
+        let mut eff_c = br_contracts::edition::effective_settings(&stored_c, 26_100);
+        br_contracts::performance::apply(&mut eff_c, &ctx);
+        let recent = br_contracts::performance::RecentUse {
+            captures: 1_200,
+            keyframe_bytes: 180_000_000,
+            hours_covered: 24.0,
+        };
+        let mut per_mode = std::collections::HashMap::new();
+        for mode in br_contracts::performance::PerfMode::ALL {
+            if let Some(bytes) =
+                br_contracts::performance::estimate_per_day(&recent, &eff_c, mode)
+            {
+                per_mode.insert(mode.as_str().to_string(), bytes);
+            }
+        }
+        Ok(PerformanceEstimateReply {
+            per_mode,
+            hours: recent.hours_covered,
+            captures: recent.captures,
+            hwcheck_weak: false,
+            bench_duty: None,
+        })
+    }
+
     fn apply_settings(&self, mut next: Settings) -> Result<Settings, AgentError> {
         let mut st = self.state.lock().unwrap();
-        // Server-side validation matching MockAgent.cs / Core:
+        #[cfg(test)]
+        {
+            st.apply_calls += 1;
+        }
         if next.security.unlock_method == "password" && !st.password_set {
             return Err(AgentError::server(
                 "No unlock password is set. Set one in Settings > Security first.",
@@ -1035,7 +1167,12 @@ impl AgentApi for MockAgent {
         {
             return Err(AgentError::server("Invalid ipc.pipeName."));
         }
-        // Preserve read-only capture.consented
+        if !br_contracts::performance::PERF_MODES.contains(&next.performance.mode.as_str()) {
+            return Err(AgentError::server("Invalid performance.mode."));
+        }
+        if !br_contracts::performance::PERF_MODES.contains(&next.performance.battery_mode.as_str()) {
+            return Err(AgentError::server("Invalid performance.batteryMode."));
+        }
         next.capture.consented = st.settings.capture.consented;
         if let (Some(old_c), Some(new_c)) = (
             to_contract_settings(&st.settings),
@@ -1056,6 +1193,21 @@ impl AgentApi for MockAgent {
         if next.developer.mode {
             st.developer_mode_used = true;
             st.locked = false;
+        }
+        if next.performance.custom == st.settings.performance.custom
+            && let (Ok(ov), Ok(nv)) = (
+                serde_json::to_value(&st.settings),
+                serde_json::to_value(&next),
+            )
+        {
+            for &full_key in br_contracts::performance::MODE_KEYS {
+                if let Some((sec, field)) = full_key.split_once('.')
+                    && ov.get(sec).and_then(|o| o.get(field)) != nv.get(sec).and_then(|o| o.get(field))
+                    && !next.performance.custom.iter().any(|k| k == full_key)
+                {
+                    next.performance.custom.push(full_key.to_string());
+                }
+            }
         }
         st.settings = next.clone();
         Ok(next)
@@ -1145,7 +1297,6 @@ impl AgentApi for MockAgent {
             "privacy.pauseOnLock" => s.privacy.pause_on_lock = value,
             "privacy.browserBadgeDetection" => s.privacy.browser_badge_detection = value,
             "privacy.nsfwFilter" => s.privacy.nsfw_filter = value,
-            "privacy.nsfwDetector" => s.privacy.nsfw_detector = value,
             "privacy.recordSite" => s.privacy.record_site = value,
             "privacy.searchHistory" => {
                 s.privacy.search_history = value;
@@ -1284,7 +1435,6 @@ impl AgentApi for MockAgent {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<Vec<br_contracts::PauseSpan>, AgentError> {
-        // Demo: an MCP client paused capture for 30 minutes at 14:05 today.
         let st = self.state.lock().unwrap();
         let day = st.now().with_timezone(&Local).date_naive();
         let start = Local
@@ -1393,6 +1543,10 @@ impl AgentApi for MockAgent {
         let mut st = self.state.lock().unwrap();
         let now = st.now();
         st.last_presence = Some(now);
+        #[cfg(test)]
+        {
+            st.presence_calls += 1;
+        }
         Ok(())
     }
 
@@ -1563,7 +1717,30 @@ impl AgentApi for MockAgent {
             site: m.site.clone(),
             replay_id: m.replay_id.clone(),
             replay_offset_ms: m.replay_offset_ms,
+            fg_app: if m.kind == CaptureKind::Audio && m.app == "chrome.exe" {
+                "Code.exe".to_string()
+            } else {
+                String::new()
+            },
         })
+    }
+
+    fn embedding_switch_estimate(
+        &self,
+        _family: &str,
+    ) -> Result<Option<br_contracts::EmbeddingSwitchEstimate>, AgentError> {
+        let captures = self.state.lock().unwrap().rows.len() as i64;
+        Ok(Some(br_contracts::EmbeddingSwitchEstimate { captures, eta_s: captures / 4 }))
+    }
+
+    fn capture_info(&self, id: &str) -> Result<Option<br_contracts::CaptureInfo>, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        let Some(r) = st.rows.iter().find(|x| x.meta.id == id) else {
+            return Ok(None);
+        };
+        Ok(Some(mock_capture_info(&r.meta)))
     }
 
     fn timeline(
@@ -1960,6 +2137,14 @@ impl AgentApi for MockAgent {
         Ok(st.audit.iter().take(limit.max(1)).cloned().collect())
     }
 
+    fn bench_cancel(&self) {
+        let mut st = self.state.lock().unwrap();
+        if st.pause_reason.as_deref() == Some("bench") {
+            st.paused = false;
+            st.pause_reason = None;
+        }
+    }
+
     fn bench_last(&self) -> Result<Option<BenchReport>, AgentError> {
         Ok(self.state.lock().unwrap().last_bench.clone())
     }
@@ -2008,7 +2193,6 @@ impl AgentApi for MockAgent {
         if q.is_empty() {
             return Err(AgentError::server("Question is empty."));
         }
-        // Pick up to 2 matching screen captures as sources.
         let q_lower = q.to_lowercase();
         let tokens: Vec<&str> = q_lower.split_whitespace().collect();
         let mut matched: Vec<ChatSource> = st
@@ -2299,6 +2483,12 @@ impl AgentApi for MockAgent {
         Ok(mock_os_integrity(&st))
     }
 
+    fn capture_recheck(&self) -> Result<br_contracts::CaptureRecheck, AgentError> {
+        let st = self.state.lock().unwrap();
+        let borderless = st.capture_border.clone().unwrap_or_else(|| "unknown".to_string());
+        Ok(br_contracts::CaptureRecheck { borderless })
+    }
+
     fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
         let mut st = self.state.lock().unwrap();
         let mut models_missing = Vec::new();
@@ -2431,14 +2621,36 @@ impl AgentApi for MockAgent {
             "full" => {
                 st.models_downloaded.insert("embedder".to_string());
                 st.models_downloaded.insert("ocr".to_string());
-                st.models_downloaded.insert("whisper".to_string());
+                st.models_downloaded.insert("whisper-large-v3-turbo".to_string());
+                st.models_downloaded.insert("silero-vad".to_string());
             }
-            // Lite: OCR only in the mock list; the Full models go (plan 0.4.2 item 9).
             "lite" => {
                 st.models_downloaded.insert("ocr".to_string());
-                st.models_downloaded.remove("whisper");
+                st.models_downloaded.remove("whisper-large-v3-turbo");
+                st.models_downloaded.remove("silero-vad");
                 st.models_downloaded.remove("embedder");
             }
+            "needed" => {
+                let lite = st.settings.inference.edition.trim() == "lite";
+                let whisper = st.settings.audio.whisper_model.trim().to_ascii_lowercase();
+                let audio_on = st.settings.audio.system || st.settings.audio.mic;
+                if !lite && audio_on && br_contracts::whisper_models::MODELS.contains(&whisper.as_str()) {
+                    for id in [
+                        br_contracts::whisper_models::VAD_COMPONENT,
+                        br_contracts::whisper_models::component_id(&whisper),
+                    ] {
+                        st.models_downloaded.insert(id.to_string());
+                    }
+                }
+                if !lite && st.settings.inference.embedding_model.trim() == "siglip2" {
+                    st.models_downloaded.insert("siglip2-base".to_string());
+                }
+                let p = st.settings.privacy.nsfw_precision.trim().to_string();
+                if st.settings.privacy.nsfw_filter && matches!(p.as_str(), "fp32" | "fp16" | "int8") {
+                    st.models_downloaded.insert(br_contracts::nsfw::FILTER_COMPONENT.to_string());
+                }
+            }
+
             id => {
                 st.models_downloaded.insert(id.to_string());
             }
@@ -2512,6 +2724,7 @@ fn build_models_list(st: &MockState) -> ModelsList {
                 sets: vec!["minimal".to_string(), "full".to_string()],
                 bytes: 420_000_000,
                 state: state_of("embedder"),
+                update_pending: false,
             },
             ModelComponent {
                 id: "ocr".to_string(),
@@ -2520,6 +2733,7 @@ fn build_models_list(st: &MockState) -> ModelsList {
                 sets: vec!["minimal".to_string(), "full".to_string()],
                 bytes: 95_000_000,
                 state: state_of("ocr"),
+                update_pending: false,
             },
             ModelComponent {
                 id: "ner".to_string(),
@@ -2528,20 +2742,23 @@ fn build_models_list(st: &MockState) -> ModelsList {
                 sets: vec!["minimal".to_string(), "full".to_string()],
                 bytes: 132_300_000,
                 state: state_of("ner"),
+                update_pending: false,
             },
             ModelComponent {
-                id: "whisper".to_string(),
+                id: "whisper-large-v3-turbo".to_string(),
                 title: "Speech transcription (Whisper)".to_string(),
                 description: "Optional local transcription of system audio and microphone."
                     .to_string(),
                 sets: vec!["full".to_string()],
                 bytes: 480_000_000,
-                state: state_of("whisper"),
+                state: state_of("whisper-large-v3-turbo"),
+                update_pending: false,
             },
         ],
         full_bytes: 1_127_300_000,
         minimal_bytes: 647_300_000,
         lite_bytes: 450_000_000,
+        variant_bytes: 0,
         free_bytes: 128_000_000_000,
         downloading: false,
         needed: Vec::new(),
@@ -2570,8 +2787,6 @@ fn build_update_status(st: &MockState) -> UpdateStatus {
         latest_signed_by: Some("Jane Doe (@jdoe)".to_string()),
     }
 }
-
-// ---------------- MockBench (ported from MockBench.cs) ----------------
 
 const ARC: &str = "Intel(R) Arc(TM) Graphics";
 const RX: &str = "AMD Radeon RX 6600";
@@ -2659,6 +2874,7 @@ fn mock_bench_inference() -> BenchResult {
                 model: Some("embeddinggemma-2".to_string()),
                 compile_ms: Some(41_200.0),
                 adapter: None,
+                mem_mb: None,
             },
             BenchDevice {
                 device: "GPU".to_string(),
@@ -2671,6 +2887,7 @@ fn mock_bench_inference() -> BenchResult {
                 model: Some("embeddinggemma-2".to_string()),
                 compile_ms: Some(18_900.0),
                 adapter: None,
+                mem_mb: None,
             },
             BenchDevice {
                 device: "CPU".to_string(),
@@ -2683,6 +2900,7 @@ fn mock_bench_inference() -> BenchResult {
                 model: Some("embeddinggemma-2".to_string()),
                 compile_ms: None,
                 adapter: None,
+                mem_mb: None,
             },
         ],
         tokens: vec![
@@ -2695,6 +2913,103 @@ fn mock_bench_inference() -> BenchResult {
             TokenBench { device: "CPU".to_string(), image_tokens: 70, image_ms: 640.2 },
             TokenBench { device: "CPU".to_string(), image_tokens: 140, image_ms: 1_212.0 },
             TokenBench { device: "CPU".to_string(), image_tokens: 280, image_ms: 2_377.5 },
+        ],
+        nsfw: ["fp32", "fp16", "int8"]
+            .iter()
+            .zip([21.4, 14.8, 9.6])
+            .map(|(p, ms)| br_contracts::NsfwBenchRow {
+                device: "cpu".to_string(),
+                ep: "OpenVINO".to_string(),
+                precision: p.to_string(),
+                ok: true,
+                ms,
+                diff: None,
+                error: None,
+                chosen: *p == "fp16",
+                mem_mb: None,
+            })
+            .collect(),
+        ocr: vec![
+            br_contracts::OcrBenchRow {
+                engine: "br".to_string(),
+                model: Some("lite".to_string()),
+                precision: Some("int8".to_string()),
+                device: "cpu".to_string(),
+                ms: 6_020.0,
+                picked: true,
+                mem_mb: Some(310.0),
+                ok: true,
+                error: None,
+                languages_covered: true,
+                ..Default::default()
+            },
+            br_contracts::OcrBenchRow {
+                engine: "br".to_string(),
+                model: Some("lite".to_string()),
+                precision: Some("fp32".to_string()),
+                device: "igpu".to_string(),
+                ms: 13_100.0,
+                mem_mb: Some(1_450.0),
+                ok: true,
+                error: None,
+                languages_covered: true,
+                ..Default::default()
+            },
+            br_contracts::OcrBenchRow {
+                engine: "windows".to_string(),
+                model: Some("en-US".to_string()),
+                device: "CPU".to_string(),
+                ms: 186.0,
+                mem_mb: Some(42.0),
+                ok: true,
+                error: None,
+                languages_covered: true,
+                ..Default::default()
+            },
+        ],
+        whisper: vec![
+            br_contracts::WhisperBenchRow {
+                model: "large-v3-turbo".to_string(),
+                device: "CPU".to_string(),
+                rtf: 7.4,
+                ms: 74_000.0,
+                mem_mb: Some(1_900.0),
+                ok: true,
+                checked: true,
+                ..Default::default()
+            },
+            br_contracts::WhisperBenchRow {
+                model: "small".to_string(),
+                device: "CPU".to_string(),
+                rtf: 1.3,
+                ms: 13_000.0,
+                mem_mb: Some(620.0),
+                ok: true,
+                checked: true,
+                picked: true,
+                ..Default::default()
+            },
+        ],
+        ner: vec![
+            br_contracts::NerBenchRow {
+                precision: "int8".to_string(),
+                device: "cpu".to_string(),
+                ms: 38.0,
+                mem_mb: Some(140.0),
+                ok: true,
+                meets_target: true,
+                ..Default::default()
+            },
+            br_contracts::NerBenchRow {
+                precision: "full".to_string(),
+                device: "cpu".to_string(),
+                ms: 96.0,
+                mem_mb: Some(410.0),
+                ok: true,
+                meets_target: true,
+                picked: true,
+                ..Default::default()
+            },
         ],
     }
 }
@@ -2818,7 +3133,6 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
         .find(|e| e.adapter == ARC && e.codec == "av1" && e.layout == "composited" && e.width == 6400 && e.fps == 60)
         .unwrap();
 
-    // Matches MockBench.cs Build(): omit inference.imageTokens when Automatic (0)
     let interval = f64::from(settings.capture.interval_ms.max(200));
     let kps = 3.0 * 0.3 / (interval / 1000.0);
     if settings.inference.image_tokens != 0 {
@@ -2843,6 +3157,7 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
                             format_one_decimal(kps_r),
                             format_one_decimal(load_r),
                         ],
+                        needs_confirm: false,
                     });
                 }
                 break;
@@ -2863,6 +3178,7 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
                 format_one_decimal(av1.encode_ms_p95),
                 frame_ms.clone(),
             ],
+            needs_confirm: false,
         });
     }
     if settings.replay.encoder_adapter != ARC {
@@ -2877,6 +3193,7 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
                 format_one_decimal(av1.encode_ms_p95),
                 frame_ms.clone(),
             ],
+            needs_confirm: false,
         });
     }
     if settings.replay.fps != 60 {
@@ -2891,6 +3208,7 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
                 frame_ms,
                 format_one_decimal(av1.cpu_percent),
             ],
+            needs_confirm: false,
         });
     }
     if settings.replay.bitrate_kbps != 19_500 {
@@ -2906,6 +3224,7 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
                 "60".to_string(),
                 "0.035".to_string(),
             ],
+            needs_confirm: false,
         });
     }
 
@@ -2930,11 +3249,6 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
     }
 }
 
-/// Resolve the active unlock mode (`UnlockPanel` and `DangerZone` Purge All, including sweep S8-6):
-/// - `Passphrase` when `security.keyProtection == "passphrase"` or `status.unlock_needs == "passphrase"`.
-/// - `Password` when `security.unlockMethod == "password"`, `status.unlock_needs == "password"`,
-///   OR Windows Hello is unavailable while an unlock password is set (S8-6).
-/// - `Hello` otherwise.
 pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
     if agent.password_fallback() {
         return EffectiveUnlockMode::Password;
@@ -2981,7 +3295,6 @@ pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
     EffectiveUnlockMode::Hello
 }
 
-/// The 22 OS Integrity checks (id, title, severity) for the mock report.
 const MOCK_OSI_CHECKS: [(&str, &str, &str); 22] = [
     ("accessibility-binary", "Accessibility binary integrity", "critical"),
     ("ifeo-debugger", "Image File Execution Options debugger", "critical"),
@@ -3007,7 +3320,6 @@ const MOCK_OSI_CHECKS: [(&str, &str, &str); 22] = [
     ("hosts-redirect", "Hosts file redirects", "warning"),
 ];
 
-/// (check, severity, title, detail, manual steps).
 type MockOsiSample = (
     &'static str,
     &'static str,
@@ -3016,16 +3328,38 @@ type MockOsiSample = (
     &'static str,
 );
 
-/// Warning codes of `--mock-ocr`, as the agent reports them. A missing OCR model only keeps
-/// the replay warning while the model is still missing (a download clears it, as in the agent).
+fn mock_border_warning(st: &MockState) -> Option<String> {
+    let code = match st.capture_border.as_deref()? {
+        "allowed" => "capture-wgc",
+        "off-device" => "capture-border-off:device",
+        "off-user" => "capture-border-off:apps",
+        "off-desktop" => "capture-border-off:desktop",
+        "off-policy" => "capture-border-policy",
+        _ => return None,
+    };
+    Some(code.to_string())
+}
+
 fn mock_ocr_warnings(st: &MockState) -> Vec<String> {
     let codes: &[&str] = match st.ocr_state.as_deref() {
         Some("failing") => &["ocr-failing-dropping", "replay-text-unchecked"],
-        Some("no-models") if !st.models_downloaded.contains("ocr") => &["replay-text-unchecked"],
+        Some("behind") => &["replay-text-behind"],
+        Some("starting") => &["replay-text-starting"],
         Some("ner") => &["ner-unavailable"],
         _ => &[],
     };
     codes.iter().map(|c| c.to_string()).collect()
+}
+
+fn mock_replay_text(st: &MockState) -> Option<br_contracts::ReplayTextStatus> {
+    use br_contracts::ReplayTextReason;
+    let (reason, unchecked_secs) = match st.ocr_state.as_deref() {
+        Some("failing") => (ReplayTextReason::Failing, 12),
+        Some("behind") => (ReplayTextReason::Behind, 75),
+        Some("starting") => (ReplayTextReason::Starting, 95),
+        _ => return None,
+    };
+    Some(br_contracts::ReplayTextStatus { reason, unchecked_secs, screens: 1 })
 }
 
 fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
@@ -3144,7 +3478,6 @@ mod tests {
         );
         agent.unlock(None).unwrap();
         assert!(agent.set_bool_setting("mcp.bypassPermissions", true).unwrap().mcp.bypass_permissions);
-        // Turning it off needs nothing.
         assert!(!agent.set_bool_setting("ai.bypassPermissions", false).unwrap().ai.bypass_permissions);
 
         let s = agent.set_bool_setting("mcp.tools.get_images", true).unwrap();
@@ -3190,13 +3523,11 @@ mod tests {
         let scope = PurgeScope::App(app);
         let n = agent.purge_preview(scope.clone()).unwrap().rows.unwrap();
         assert!(n > 1);
-        // Confirmed fewer rows than match now: nothing is deleted, the new count comes back.
         match purge_confirm_fresh(&agent, scope.clone(), n - 1) {
             FreshPurge::More(rows) => assert_eq!(rows, n),
             other => panic!("expected More, got {other:?}"),
         }
         assert_eq!(agent.purge_preview(scope.clone()).unwrap().rows, Some(n));
-        // Confirmed the full count: purged with the token of the fresh preview.
         match purge_confirm_fresh(&agent, scope.clone(), n) {
             FreshPurge::Done(Ok(purged)) => assert_eq!(purged, n),
             other => panic!("expected Done(Ok), got {other:?}"),
@@ -3254,15 +3585,19 @@ mod tests {
         assert!(r.retried && r.models_missing.is_empty());
         assert!(!has(&failing, "ocr-failing-dropping") && !has(&failing, "replay-text-unchecked"));
 
-        // "Download later": Retry cannot help, the banner stays until the model is in.
         let no_models = MockAgent::new(MockOptions { ocr: Some("no-models".into()), ..Default::default() });
-        assert!(has(&no_models, "replay-text-unchecked"));
+        assert!(!has(&no_models, "replay-text-unchecked"));
         let r = no_models.ocr_retry().unwrap();
         assert!(!r.retried);
         assert_eq!(r.models_missing, vec!["ocr".to_string()]);
-        assert!(has(&no_models, "replay-text-unchecked"));
-        no_models.models_download("ocr").unwrap();
-        assert!(!has(&no_models, "replay-text-unchecked"));
+        assert!(no_models.status().replay_text.is_none());
+
+        for (opt, code) in [("behind", "replay-text-behind"), ("starting", "replay-text-starting")] {
+            let a = MockAgent::new(MockOptions { ocr: Some(opt.into()), ..Default::default() });
+            assert!(has(&a, code));
+            assert!(!has(&a, "replay-text-unchecked"));
+            assert!(a.status().replay_text.is_some_and(|r| r.screens == 1));
+        }
 
         let ner = MockAgent::new(MockOptions { ocr: Some("ner".into()), ..Default::default() });
         let r = ner.ocr_retry().unwrap();
@@ -3347,7 +3682,6 @@ mod tests {
         assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Text));
         assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Visual));
         assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Audio));
-        // Preview shows at most 3 items per section before Show all
         for g in &groups {
             assert!(g.visible().len() <= ResultGroup::PREVIEW);
         }
@@ -3356,7 +3690,6 @@ mod tests {
         assert_eq!(groups[0].visible().len(), first_total);
         assert!(!groups[0].has_more());
 
-        // History add / delete / clear
         assert_eq!(agent.history().unwrap().len(), 4);
         agent.history_add("invoice").unwrap();
         assert_eq!(agent.history().unwrap()[0].q, "invoice");
@@ -3365,7 +3698,6 @@ mod tests {
         agent.history_clear().unwrap();
         assert!(agent.history().unwrap().is_empty());
 
-        // Describe preview + send (one-shot token)
         let first_screen = resp
             .results
             .iter()
@@ -3377,12 +3709,10 @@ mod tests {
         assert!(desc.text.contains("(Mock description)"));
         assert!(agent.describe_send(&prev.token).is_err());
 
-        // A4: a cancelled preview drops its ticket; Send with it fails afterwards.
         let cancelled = agent.describe_preview(&first_screen.id).unwrap();
         agent.describe_cancel(&cancelled.token);
         assert!(agent.describe_send(&cancelled.token).is_err());
 
-        // Purge preview + confirm single item
         let purge = agent
             .purge_preview(PurgeScope::Id(first_screen.id.clone()))
             .unwrap();
@@ -3402,8 +3732,6 @@ mod tests {
         assert!(pw.set);
         assert_eq!(effective_unlock_mode(&agent), EffectiveUnlockMode::Password);
 
-        // Even if unlock_method is flipped back to "hello", Hello is unavailable while a password
-        // is set, so S8-6 still resolves Password mode and never falls back to a broken Hello flow.
         agent
             .set_string_setting("security.unlockMethod", "hello".to_string())
             .unwrap();
@@ -3419,11 +3747,9 @@ mod tests {
     fn dotnet_random_sha256_and_reference_data_match_winui() {
         use chrono::{NaiveDate, TimeZone as _};
 
-        // Matches MockAgent.cs SHA256.HashData(BitConverter.GetBytes(i))
         assert!(sha256_hex(&4i32.to_le_bytes()).starts_with("fb5e512425fc9449"));
         assert!(sha256_hex(&12i32.to_le_bytes()).starts_with("42f4aeb81c1ef81f"));
 
-        // With an explicit `--mock-now` clock (2026-11-28 20:20:25 local), matches WinUI ref data.
         let ref_naive = NaiveDate::from_ymd_opt(2026, 11, 28)
             .unwrap()
             .and_hms_opt(20, 20, 25)
@@ -3466,13 +3792,10 @@ mod tests {
     fn mock_accepts_automatic_image_tokens_and_resolves_from_bench() {
         let agent = MockAgent::new(MockOptions::default());
         assert_eq!(agent.settings().inference.image_tokens, 0);
-        // Default mock bench has NPU 280 tokens at 771.9 ms -> duty 34.7% <= 50% -> 280.
         assert_eq!(agent.resolved_image_tokens(), 280);
-        // Automatic emits no inference.imageTokens recommendation.
         let bench = agent.bench_last().unwrap().unwrap();
         assert!(!bench.recommendations.iter().any(|r| r.key == "inference.imageTokens"));
 
-        // Switching device to CPU resolves Automatic against CPU rows (only 70 fits under 50%).
         let mut s = agent.settings();
         s.inference.device = "cpu".to_string();
         s.inference.image_tokens = 0;
@@ -3480,10 +3803,8 @@ mod tests {
         assert_eq!(saved.inference.image_tokens, 0);
         assert_eq!(agent.resolved_image_tokens(), 70);
 
-        // Invalid token budget is rejected.
         let mut bad = agent.settings();
         bad.inference.image_tokens = 35;
         assert!(agent.apply_settings(bad).is_err());
     }
 }
-

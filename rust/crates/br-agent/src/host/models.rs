@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Model catalog inspection and verified Hugging Face downloads for the Models page (R7, stage I4).
 
@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use br_contracts::{ModelComponent, ModelFileList, ModelsList, ModelsProgress, NeededModel};
+use br_contracts::{DataPaths, ModelComponent, ModelFileList, ModelsList, ModelsProgress, NeededModel};
 use br_core::{AgentError, CancelToken, CommandProcessor};
 use br_contracts::Edition;
 use br_fetch::{
@@ -20,26 +20,141 @@ use br_fetch::{
 
 use crate::util::AgentLog;
 
-/// Display titles and one-line descriptions for every model component in the pinned catalog.
-const COMPONENT_META: [(&str, &str, &str); 9] = [
+const COMPONENT_META: [(&str, &str, &str); 10] = [
     ("embeddinggemma-2", "BetterRecall Embedding 1.0", "Search"),
     (
         "embeddinggemma-2-lite",
         "BetterRecall Embedding 1.0 Lite",
         "Text search (BetterRecall Lite)",
     ),
-    ("nsfw-classifier", "NSFW classifier", "Privacy filter"),
-    ("nsfw-detector", "NSFW detector", "Privacy filter"),
+    ("nsfw-filter", "Celarvel NSFW Filter 1.0", "Explicit-image filter"),
     ("ocr", "BetterRecall OCR", "On-screen text"),
     ("ner", "BetterRecall NER 1.0", "Redaction of names, addresses and other personal data"),
     ("siglip2-base", "SigLIP 2", "NPU image search fallback"),
     ("whisper-large-v3-turbo", "Whisper", "Audio transcription"),
+    ("whisper-small", "Whisper small", "Audio transcription (smaller, CPU-friendly)"),
+    ("whisper-base", "Whisper base", "Audio transcription (smallest)"),
     ("silero-vad", "Silero VAD", "Speech detection for transcription"),
 ];
 
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Returns `(title, description)` for a catalog component id.
+pub fn audio_components(
+    settings: &br_contracts::Settings,
+    installed: &dyn Fn(&str) -> bool,
+) -> Vec<&'static str> {
+    use br_contracts::whisper_models as wm;
+    let model = wm::audio_model(&settings.audio.whisper_model, settings.budget.whisper_rule, installed);
+    vec![wm::VAD_COMPONENT, wm::component_id(model)]
+}
+
+pub fn settings_needs(models_dir: &Path, catalog: &Catalog, s: &br_contracts::Settings) -> ModelFileList {
+    let mut out = ModelFileList::default();
+    let absent = |id: &str| {
+        catalog.component(id).is_some() && !models_dir.join(id).join("manifest.json").is_file()
+    };
+    if Edition::parse(&s.inference.edition) != Edition::Lite {
+        let w = s.audio.whisper_model.trim().to_ascii_lowercase();
+        if (s.audio.system || s.audio.mic) && br_contracts::whisper_models::MODELS.contains(&w.as_str()) {
+            for id in [
+                br_contracts::whisper_models::VAD_COMPONENT,
+                br_contracts::whisper_models::component_id(&w),
+            ] {
+                if absent(id) {
+                    out.add(id, &[]);
+                }
+            }
+        }
+        let emb = match s.inference.embedding_model.trim() {
+            "siglip2" => Some(br_fetch::selection::SIGLIP),
+            "betterrecall" => Some(br_contracts::embedding_models::COMPONENT_FULL),
+            _ => None,
+        };
+        if let Some(id) = emb
+            && absent(id)
+        {
+            out.add(id, &[]);
+        }
+    }
+    let p = s.privacy.nsfw_precision.trim();
+    if s.privacy.nsfw_filter && matches!(p, "fp32" | "fp16" | "int8") {
+        let id = br_contracts::nsfw::FILTER_COMPONENT;
+        let f = br_contracts::nsfw::filter_file(p);
+        let listed = catalog
+            .component(id)
+            .is_some_and(|c| c.files.iter().any(|x| x.path == f));
+        if listed && !models_dir.join(id).join(&f).is_file() {
+            out.add(id, &[f.as_str()]);
+        }
+    }
+    out
+}
+
+pub fn runtime_setting_needs(
+    models_dir: &Path,
+    catalog: &Catalog,
+    s: &br_contracts::Settings,
+    intel_npu: bool,
+    intel_gpu: bool,
+) -> ModelFileList {
+    let mut out = ModelFileList::default();
+    if !s.ocr.enabled {
+        return out;
+    }
+    let missing = |id: &str, files: &[&str]| -> Vec<String> {
+        let Some(comp) = catalog.component(id) else {
+            return Vec::new();
+        };
+        let dir = models_dir.join(id);
+        if !dir.join("manifest.json").is_file() {
+            return Vec::new();
+        }
+        files
+            .iter()
+            .filter(|f| comp.files.iter().any(|x| x.path == **f))
+            .filter(|f| !dir.join(f).is_file())
+            .map(|f| (*f).to_string())
+            .collect()
+    };
+    if s.ocr.engine.trim() != "windows" && s.ocr.model.trim() != "auto" {
+        let lite = Edition::parse(&s.inference.edition) == Edition::Lite;
+        let wanted = br_contracts::ocr_models::wanted_files(
+            &s.ocr.model,
+            &s.ocr.precision,
+            &s.ocr.device,
+            lite,
+            intel_npu,
+            intel_gpu,
+        );
+        let files = missing("ocr", &wanted);
+        if !files.is_empty() {
+            let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+            out.add("ocr", &refs);
+        }
+    }
+    let ner_file = match s.inference.ner_precision.trim() {
+        "full" => Some(br_contracts::ner_models::FULL_FILE),
+        "int8" => Some(br_contracts::ner_models::CPU_FILE),
+        _ => None,
+    };
+    if let Some(f) = ner_file {
+        let files = missing("ner", &[f]);
+        if !files.is_empty() {
+            let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+            out.add("ner", &refs);
+        }
+    }
+    out
+}
+
+pub fn audio_models_ready_in(states: &[(String, ComponentState)], needed: &[&str]) -> bool {
+    needed.iter().all(|id| {
+        states
+            .iter()
+            .any(|(cid, st)| cid == id && *st == ComponentState::Complete)
+    })
+}
+
 pub fn component_meta(id: &str) -> (&str, &str) {
     for &(cid, title, desc) in &COMPONENT_META {
         if cid == id {
@@ -49,8 +164,6 @@ pub fn component_meta(id: &str) -> (&str, &str) {
     (id, "")
 }
 
-/// Returns `(title, description)` for `id`, keeping `"EmbeddingGemma 2"` / `"EmbeddingGemma 2 Lite"`
-/// when an older install's `manifest.json` on disk has id `"google/embeddinggemma-2"`.
 pub fn component_meta_in<'a>(models_dir: &Path, id: &'a str) -> (&'a str, &'a str) {
     let (title, desc) = component_meta(id);
     if id == br_contracts::embedding_models::COMPONENT_FULL
@@ -61,14 +174,27 @@ pub fn component_meta_in<'a>(models_dir: &Path, id: &'a str) -> (&'a str, &'a st
             && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
             && let Some(model_id) = val.get("id").and_then(|v| v.as_str())
         {
+            let release = val.get("release").and_then(|v| v.as_str());
             let lite = id == br_contracts::embedding_models::COMPONENT_LITE;
             return (
-                br_contracts::embedding_models::display_name(model_id, lite),
+                br_contracts::embedding_models::display_name_for_release(model_id, release, lite),
                 desc,
             );
         }
     }
     (title, desc)
+}
+
+pub fn listed_title<'a>(models_dir: &Path, id: &'a str, state: ComponentState) -> (&'a str, &'a str, bool) {
+    let (disk_title, desc) = component_meta_in(models_dir, id);
+    let (catalog_title, _) = component_meta(id);
+    let embedding = id == br_contracts::embedding_models::COMPONENT_FULL
+        || id == br_contracts::embedding_models::COMPONENT_LITE;
+    if embedding && state == ComponentState::Partial && disk_title != catalog_title {
+        (catalog_title, desc, true)
+    } else {
+        (disk_title, desc, false)
+    }
 }
 
 fn state_str(state: ComponentState) -> &'static str {
@@ -79,14 +205,8 @@ fn state_str(state: ComponentState) -> &'static str {
     }
 }
 
-/// `ModelComponent.state` of a missing model that `selection.json` leaves out on this PC.
 pub const NOT_NEEDED: &str = "not-needed";
 
-/// Builds the `ModelsList` snapshot for `models_dir` against `catalog`.
-///
-/// Sweep 9 E3: `bytes` of a partly downloaded component and the set totals count only what is
-/// left to download (finished files and `.part` bytes excluded), as Setup and `br-fetch` do, so
-/// the free-space check after Setup's "Stop download" does not ask for the whole size again.
 pub fn list_models(
     models_dir: &Path,
     catalog: &Catalog,
@@ -96,7 +216,6 @@ pub fn list_models(
     let states: HashMap<String, ComponentState> = installed_state(models_dir, catalog)
         .into_iter()
         .collect();
-    // 0.4.3: what `selection.json` leaves out on this PC is not counted.
     let selection = br_fetch::Selection::load(models_dir);
     let selective = selection != br_fetch::Selection::default();
     let left = |c: &Component| -> u64 {
@@ -111,11 +230,11 @@ pub fn list_models(
         .components
         .iter()
         .map(|c| {
-            let (title, desc) = component_meta_in(models_dir, &c.id);
             let state = states
                 .get(&c.id)
                 .copied()
                 .unwrap_or(ComponentState::Missing);
+            let (title, desc, update_pending) = listed_title(models_dir, &c.id, state);
             ModelComponent {
                 id: c.id.clone(),
                 title: title.to_string(),
@@ -126,18 +245,16 @@ pub fn list_models(
                 } else {
                     c.bytes
                 },
-                // 0.4.4: a model this PC leaves out (SigLIP 2 without an NPU failure) is "not
-                // needed", not "not installed"; Download still fetches it on request.
                 state: if state == ComponentState::Missing && !selection.wants_component(&c.id) {
                     NOT_NEEDED.to_string()
                 } else {
                     state_str(state).to_string()
                 },
+                update_pending,
             }
         })
         .collect();
 
-    // F2: count only components not already installed and complete
     let needed_bytes = |mode: ModelSet| -> u64 {
         catalog
             .components_for(mode)
@@ -153,14 +270,13 @@ pub fn list_models(
         full_bytes: needed_bytes(ModelSet::Full),
         minimal_bytes: needed_bytes(ModelSet::Minimal),
         lite_bytes: needed_bytes(ModelSet::Lite),
+        variant_bytes: 0,
         free_bytes: available_disk_space(models_dir).unwrap_or(0),
         downloading,
         needed: needed_models(models_dir, catalog, needed),
     }
 }
 
-/// Sweep 13 N4: the worker's wish list without the models outside BetterRecall Lite when Lite
-/// runs (asked for before a switch to Lite; the next start would delete them again).
 pub fn needed_for_edition(mut list: ModelFileList, catalog: &Catalog, lite: bool) -> ModelFileList {
     if lite {
         list.components.retain(|id, _| {
@@ -172,11 +288,6 @@ pub fn needed_for_edition(mut list: ModelFileList, catalog: &Catalog, lite: bool
     list
 }
 
-/// Decides whether the agent should automatically download missing `ocr` files reported in
-/// `models-needed.json`. Returns the sorted list of missing `ocr` files when allowed, or
-/// `None` for non-`ocr` components, while a download is running, while an update applies,
-/// on Lite-excluded entries, when no specific files are named, or on a second try for the
-/// same missing set.
 pub fn auto_fetch_ocr(
     needed: &ModelFileList,
     catalog: &Catalog,
@@ -200,7 +311,6 @@ pub fn auto_fetch_ocr(
     Some(list)
 }
 
-/// 0.4.3: the entries of `cache\models-needed.json` still missing on disk, with their size.
 pub fn needed_models(
     models_dir: &Path,
     catalog: &Catalog,
@@ -246,18 +356,26 @@ pub fn needed_models(
         .collect()
 }
 
-/// Resolves `"full"`, `"minimal"`, `"lite"`, or a single component id against `catalog`.
-/// `"needed"` (0.4.3) is resolved by the caller into [`DownloadContext::needed`].
-fn resolve_target<'a>(catalog: &'a Catalog, target: &str) -> Option<Vec<&'a Component>> {
+fn resolve_target<'a>(
+    catalog: &'a Catalog,
+    target: &str,
+    audio: &[&str],
+) -> Option<Vec<&'a Component>> {
     for set in [ModelSet::Full, ModelSet::Minimal, ModelSet::Lite] {
         if target.eq_ignore_ascii_case(set.as_str()) {
             return Some(catalog.components_for(set));
         }
     }
+    if target.eq_ignore_ascii_case("audio") {
+        let comps: Vec<&Component> = audio
+            .iter()
+            .filter_map(|id| catalog.component(id))
+            .collect();
+        return (!comps.is_empty()).then_some(comps);
+    }
     catalog.component(target).map(|c| vec![c])
 }
 
-/// Removes `dir` and its subfolders when none of them holds a file; returns true if removed.
 pub fn remove_empty_dir_tree(dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
@@ -273,11 +391,6 @@ pub fn remove_empty_dir_tree(dir: &Path) -> bool {
     empty && std::fs::remove_dir(dir).is_ok()
 }
 
-/// Installed components the edition no longer uses (plan 0.4.2 item 9).
-///
-/// Lite: every component outside the Lite set, except that the Full embedder stays until the
-/// Lite one is complete (search keeps working in between). Full: the Lite embedder, once the
-/// Full one is complete.
 pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) -> Vec<String> {
     let state: HashMap<String, ComponentState> =
         installed_state(models_dir, catalog).into_iter().collect();
@@ -287,8 +400,6 @@ pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) 
     match edition {
         Edition::Lite => {
             let in_lite = |c: &&br_fetch::Component| c.sets.iter().any(|s| s == ModelSet::Lite.as_str());
-            // Sweep 10 N1: nothing goes until the whole Lite set is in (an offline switch keeps
-            // the Full models, as the confirm dialog promises).
             if !catalog.components.iter().filter(in_lite).all(|c| complete(&c.id)) {
                 return Vec::new();
             }
@@ -311,7 +422,29 @@ pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) 
     }
 }
 
-struct DownloadFlagGuard<'a> {
+pub fn edition_set_pending(models_dir: &Path, catalog: &Catalog, edition: Edition) -> bool {
+    let state: HashMap<String, ComponentState> =
+        installed_state(models_dir, catalog).into_iter().collect();
+    let complete = |id: &str| state.get(id) == Some(&ComponentState::Complete);
+    let present = |id: &str| state.get(id).is_some_and(|s| *s != ComponentState::Missing);
+    let full_embedder = "embeddinggemma-2";
+    match edition {
+        Edition::Lite => {
+            let in_lite = |c: &&br_fetch::Component| c.sets.iter().any(|s| s == ModelSet::Lite.as_str());
+            let incomplete = !catalog.components.iter().filter(in_lite).all(|c| complete(&c.id));
+            let full_only_present =
+                catalog.components.iter().filter(|c| !in_lite(c)).any(|c| present(&c.id));
+            incomplete && full_only_present
+        }
+        Edition::Full => {
+            catalog.component(full_embedder).is_some()
+                && !complete(full_embedder)
+                && present(LITE_EMBEDDER)
+        }
+    }
+}
+
+pub struct DownloadFlagGuard<'a> {
     flag: &'a AtomicBool,
 }
 
@@ -326,7 +459,6 @@ struct ThrottledSink<'a> {
     done: RefCell<u64>,
     total: RefCell<u64>,
     file: RefCell<Option<String>>,
-    /// Bytes done when the current file started (sweep 10 L12: `position` restarts count from it).
     file_base: RefCell<u64>,
     last_emit: RefCell<Option<Instant>>,
 }
@@ -376,8 +508,6 @@ impl FetchProgress for ThrottledSink<'_> {
         *self.file_base.borrow_mut() = *self.done.borrow();
     }
 
-    /// A connection restarts the current file at `offset` (0 after a bad resume): bytes counted
-    /// past it would be counted twice, so the total never overshoots.
     fn position(&self, offset: u64) {
         let base = *self.file_base.borrow();
         *self.done.borrow_mut() = base.saturating_add(offset);
@@ -432,43 +562,34 @@ fn sanitize_error(err: &FetchError) -> String {
     }
 }
 
-/// Inputs for [`download_models`].
 pub struct DownloadContext<'a> {
     pub models_dir: &'a Path,
     pub catalog: &'a Catalog,
     pub fast_retries: bool,
     pub downloading_flag: &'a AtomicBool,
     pub update_downloading_flag: Option<&'a AtomicBool>,
-    /// Sweep 8 S2-9 part 3: true while an update is being applied (Setup about to close the agent).
     pub update_applying: Option<&'a dyn Fn() -> bool>,
-    /// 0.4.3: components of `models download needed`.
     pub needed: Option<&'a [String]>,
+    pub audio: &'a [&'a str],
 }
 
-/// Runs a single model download against `ctx.catalog` into `ctx.models_dir`, streaming throttled
-/// [`ModelsProgress`] updates. Calls `on_fetched` when the download finishes and at least one
-/// file was fetched.
-pub fn download_models(
-    ctx: &DownloadContext<'_>,
+pub fn resolve_download<'a>(
+    ctx: &DownloadContext<'a>,
     target: &str,
-    emit: &mut dyn FnMut(ModelsProgress),
-    ct: &CancelToken,
-    on_fetched: impl FnOnce(),
-) -> Result<(), AgentError> {
+) -> Result<Vec<&'a Component>, AgentError> {
     let resolved = match ctx.needed {
         Some(ids) if target.eq_ignore_ascii_case("needed") => Some(
             ids.iter()
                 .filter_map(|id| ctx.catalog.component(id))
                 .collect::<Vec<_>>(),
         ),
-        _ => resolve_target(ctx.catalog, target),
+        _ => resolve_target(ctx.catalog, target, ctx.audio),
     };
-    let Some(components) = resolved else {
-        return Err(AgentError::InvalidOperation(
-            CommandProcessor::USAGE_MODELS.to_string(),
-        ));
-    };
+    resolved.ok_or_else(|| AgentError::InvalidOperation(CommandProcessor::USAGE_MODELS.to_string()))
+}
 
+// LOCK: Claim downloading_flag atomically before checking update flags so model downloads and app updates do not run concurrently.
+pub fn claim_download<'a>(ctx: &DownloadContext<'a>) -> Result<DownloadFlagGuard<'a>, AgentError> {
     if ctx
         .downloading_flag
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -478,11 +599,9 @@ pub fn download_models(
             CommandProcessor::ERR_MODELS_BUSY.to_string(),
         ));
     }
-    let _guard = DownloadFlagGuard {
+    let guard = DownloadFlagGuard {
         flag: ctx.downloading_flag,
     };
-
-    // C7: re-check update_downloading; if set, clear models_downloading and refuse
     if let Some(update_flag) = ctx.update_downloading_flag
         && update_flag.load(Ordering::Acquire)
     {
@@ -490,14 +609,35 @@ pub fn download_models(
             CommandProcessor::ERR_UPDATE_RUNNING_FOR_MODELS.to_string(),
         ));
     }
-    // Checked after the flag is set; `UpdateManager::apply` sets `applying` first and then
-    // checks this flag, so one of the two always sees the other.
     if ctx.update_applying.is_some_and(|f| f()) {
         return Err(AgentError::InvalidOperation(
             CommandProcessor::ERR_UPDATE_APPLYING_FOR_MODELS.to_string(),
         ));
     }
+    Ok(guard)
+}
 
+pub fn download_models(
+    ctx: &DownloadContext<'_>,
+    target: &str,
+    emit: &mut dyn FnMut(ModelsProgress),
+    ct: &CancelToken,
+    on_fetched: impl FnOnce(),
+) -> Result<(), AgentError> {
+    let components = resolve_download(ctx, target)?;
+    let guard = claim_download(ctx)?;
+    download_claimed(ctx, target, &components, guard, emit, ct, on_fetched)
+}
+
+pub fn download_claimed(
+    ctx: &DownloadContext<'_>,
+    target: &str,
+    components: &[&Component],
+    _guard: DownloadFlagGuard<'_>,
+    emit: &mut dyn FnMut(ModelsProgress),
+    ct: &CancelToken,
+    on_fetched: impl FnOnce(),
+) -> Result<(), AgentError> {
     AgentLog::info(&format!("models download start: target={target}"));
 
     let sink = ThrottledSink::new(emit);
@@ -529,9 +669,7 @@ pub fn download_models(
     };
 
     let cancel = || ct.is_cancelled();
-    let result = install_components(ctx.models_dir, &components, &opts, &sink, &cancel);
-    // Sweep 11: a download that stopped before a component's first byte (offline, cancelled)
-    // leaves no empty folder behind; a folder with a partial file stays for resume.
+    let result = install_components(ctx.models_dir, components, &opts, &sink, &cancel);
     for c in components.iter() {
         if before.get(&c.id).copied() != Some(ComponentState::Complete) {
             remove_empty_dir_tree(&ctx.models_dir.join(&c.id));
@@ -604,9 +742,321 @@ pub fn download_models(
     Ok(())
 }
 
+pub fn kind_of_component(id: &str) -> Option<&'static str> {
+    use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
+    match id {
+        "embeddinggemma-2" | LITE_EMBEDDER => Some(KIND_EMBEDDER),
+        "ocr" => Some(KIND_OCR),
+        "ner" => Some(KIND_NER),
+        br_contracts::nsfw::FILTER_COMPONENT => Some(KIND_NSFW),
+        _ if id.starts_with("whisper-") => Some(KIND_WHISPER),
+        _ => None,
+    }
+}
+
+pub fn benchmarked_kinds(home: &Path, models_dir: &Path) -> Vec<String> {
+    let path = DataPaths::balance_cache(home);
+    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(bench_at) = mtime(&path) else {
+        return Vec::new();
+    };
+    let Some(v) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+    else {
+        return Vec::new();
+    };
+    let mut kinds: Vec<String> = v["rows"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| r["kind"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    kinds.sort();
+    kinds.dedup();
+    let newer_install = |kind: &str| {
+        std::fs::read_dir(models_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .and_then(kind_of_component)
+                    .is_some_and(|k| k == kind)
+            })
+            .filter_map(|e| mtime(&e.path().join("manifest.json")))
+            .any(|installed| installed > bench_at)
+    };
+    kinds.retain(|k| !newer_install(k));
+    kinds
+}
+
+pub fn whisper_keep(home: &Path, catalog: &Catalog) -> Option<Vec<String>> {
+    let pick = br_contracts::model_pick::read_pick_of_kind(
+        &DataPaths::whisper_cache(home),
+        br_contracts::model_pick::KIND_WHISPER,
+    )?;
+    let picked = br_contracts::whisper_models::component_id(&pick.class).to_string();
+    catalog.component(&picked)?;
+    let mut keep = vec![picked];
+    let base = br_contracts::whisper_models::component_id(br_contracts::whisper_models::BASE).to_string();
+    if !keep.contains(&base) {
+        keep.push(base);
+    }
+    Some(keep)
+}
+
+pub fn ocr_pick_files(home: &Path, lite: bool) -> Vec<&'static str> {
+    br_contracts::model_pick::read_pick_of_kind(&DataPaths::ocr_cache(home), br_contracts::model_pick::KIND_OCR)
+        .and_then(|p| br_contracts::ocr_models::pick_files("auto", "auto", "auto", lite, &p))
+        .map(|f| f.to_vec())
+        .unwrap_or_default()
+}
+
+pub fn nsfw_pick_file(home: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(DataPaths::nsfw_cache(home)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let precision = v["pick"]["precision"]
+        .as_str()
+        .or_else(|| v["chosen"]["precision"].as_str())?
+        .trim();
+    (!precision.is_empty()).then(|| br_contracts::nsfw::filter_file(precision))
+}
+
+pub fn variant_components<'a>(models_dir: &Path, catalog: &'a Catalog, lite: bool) -> Vec<&'a Component> {
+    let set = if lite { ModelSet::Lite } else { ModelSet::Full };
+    let states: HashMap<String, ComponentState> =
+        installed_state(models_dir, catalog).into_iter().collect();
+    let present = |id: &str| states.get(id).is_some_and(|s| *s != ComponentState::Missing);
+    let any_whisper = catalog
+        .components
+        .iter()
+        .any(|c| c.id.starts_with("whisper-") && present(&c.id));
+    catalog
+        .components_for(set)
+        .into_iter()
+        .filter(|c| c.id != br_fetch::selection::SIGLIP)
+        .filter(|c| present(&c.id) || (any_whisper && c.id.starts_with("whisper-")))
+        .collect()
+}
+
+pub fn variant_missing_bytes(models_dir: &Path, catalog: &Catalog, lite: bool) -> u64 {
+    let saved = br_fetch::Selection::load(models_dir);
+    let all = br_fetch::Selection {
+        backends: saved.backends.clone(),
+        ..Default::default()
+    };
+    variant_components(models_dir, catalog, lite)
+        .iter()
+        .flat_map(|c| c.files.iter().map(move |f| (c, f)))
+        .filter(|(c, f)| all.wants_file(&c.id, f))
+        .map(|(c, f)| {
+            let dest = models_dir.join(&c.id).join(&f.path);
+            if std::fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() == f.size) {
+                0
+            } else {
+                f.size
+            }
+        })
+        .fold(0u64, u64::saturating_add)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn audio_models_ready_needs_vad_and_whisper_complete() {
+        let needed = audio_components(&br_contracts::Settings::default(), &|_| false);
+        let st = |w: ComponentState, v: Option<ComponentState>| {
+            let mut out = vec![("whisper-large-v3-turbo".to_string(), w)];
+            if let Some(v) = v {
+                out.push(("silero-vad".to_string(), v));
+            }
+            out
+        };
+        assert!(!audio_models_ready_in(&st(ComponentState::Missing, Some(ComponentState::Complete)), &needed));
+        assert!(!audio_models_ready_in(&st(ComponentState::Partial, Some(ComponentState::Complete)), &needed));
+        assert!(!audio_models_ready_in(&st(ComponentState::Complete, None), &needed));
+        assert!(audio_models_ready_in(&st(ComponentState::Complete, Some(ComponentState::Complete)), &needed));
+    }
+
     use super::*;
+
+    #[test]
+    fn audio_components_follow_the_chosen_or_installed_whisper() {
+        let mut s = br_contracts::Settings::default();
+        let none = |_: &str| false;
+        assert_eq!(vec!["silero-vad", "whisper-large-v3-turbo"], audio_components(&s, &none));
+        let small_only = |id: &str| id == "whisper-small";
+        assert_eq!(vec!["silero-vad", "whisper-small"], audio_components(&s, &small_only));
+        s.audio.whisper_model = "base".to_string();
+        assert_eq!(vec!["silero-vad", "whisper-base"], audio_components(&s, &small_only));
+        s.audio.whisper_model = "auto".to_string();
+        s.budget.whisper_rule = br_contracts::performance::WhisperRule::Base;
+        assert_eq!(vec!["silero-vad", "whisper-base"], audio_components(&s, &small_only));
+    }
+
+    #[test]
+    fn settings_needs_lists_a_chosen_model_that_is_not_installed() {
+        let base = std::env::var_os("BR_TEST_TMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("models-settings-needs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut cat = test_catalog(false);
+        for id in ["silero-vad", "whisper-small", "siglip2-base"] {
+            let mut c = cat.components[0].clone();
+            c.id = id.to_string();
+            cat.components.push(c);
+        }
+        let mut s = br_contracts::Settings::default();
+        assert!(settings_needs(&base, &cat, &s).components.is_empty());
+        s.audio.whisper_model = "small".to_string();
+        s.audio.system = false;
+        s.audio.mic = false;
+        assert!(
+            settings_needs(&base, &cat, &s).components.is_empty(),
+            "no speech model is needed while audio is off"
+        );
+        s.audio.mic = true;
+        s.inference.embedding_model = "siglip2".to_string();
+        let n = settings_needs(&base, &cat, &s);
+        let ids: Vec<&str> = n.components.keys().map(String::as_str).collect();
+        assert_eq!(vec!["siglip2-base", "silero-vad", "whisper-small"], ids);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn runtime_setting_needs_lists_chosen_ocr_and_ner_files_that_are_missing() {
+        let base = std::env::var_os("BR_TEST_TMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("models-runtime-needs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |path: &str| br_fetch::CatalogFile {
+            path: path.to_string(),
+            size: 1,
+            sha256: "d".repeat(64),
+            backend: None,
+        };
+        let mut cat = test_catalog(false);
+        cat.components[0].files = vec![file("rec-br.onnx"), file("rec-br.int8.onnx"), file("dict-vi.txt")];
+        let mut ner = cat.components[0].clone();
+        ner.id = "ner".to_string();
+        ner.files = vec![file("model.onnx"), file("model.int8.onnx")];
+        cat.components.push(ner);
+        let mut s = br_contracts::Settings::default();
+        s.ocr.enabled = true;
+        s.ocr.engine = "onnx".to_string();
+        s.ocr.model = "medium".to_string();
+        s.ocr.precision = "fp32".to_string();
+        s.ocr.device = "cpu".to_string();
+        s.inference.ner_precision = "int8".to_string();
+        assert!(
+            runtime_setting_needs(&base, &cat, &s, false, false).components.is_empty(),
+            "nothing is listed for a component that is not installed"
+        );
+        for id in ["ocr", "ner"] {
+            std::fs::create_dir_all(base.join(id)).unwrap();
+            std::fs::write(base.join(id).join("manifest.json"), b"{}").unwrap();
+        }
+        std::fs::write(base.join("ocr").join("dict-vi.txt"), b"d").unwrap();
+        let n = runtime_setting_needs(&base, &cat, &s, false, false);
+        let ocr: Vec<&str> = n.components["ocr"].iter().map(String::as_str).collect();
+        assert_eq!(vec!["rec-br.onnx"], ocr);
+        let ner: Vec<&str> = n.components["ner"].iter().map(String::as_str).collect();
+        assert_eq!(vec!["model.int8.onnx"], ner);
+        s.ocr.model = "auto".to_string();
+        s.inference.ner_precision = "auto".to_string();
+        assert!(runtime_setting_needs(&base, &cat, &s, false, false).components.is_empty());
+        s.ocr.model = "medium".to_string();
+        s.ocr.enabled = false;
+        assert!(runtime_setting_needs(&base, &cat, &s, false, false).components.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_target_audio_lists_vad_and_whisper() {
+        let mut cat = test_catalog(false);
+        let audio = ["silero-vad", "whisper-large-v3-turbo"];
+        assert!(resolve_target(&cat, "audio", &audio).is_none());
+        for id in audio {
+            let mut c = cat.components[0].clone();
+            c.id = id.to_string();
+            cat.components.push(c);
+        }
+        let ids: Vec<&str> = resolve_target(&cat, "audio", &audio)
+            .expect("audio target")
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(vec!["silero-vad", "whisper-large-v3-turbo"], ids);
+    }
+
+    fn embedding_catalog(manifest: &[u8]) -> Catalog {
+        use sha2::Digest as _;
+        let sha: String = sha2::Sha256::digest(manifest).iter().map(|b| format!("{b:02x}")).collect();
+        let mut cat = test_catalog(false);
+        cat.components = vec![Component {
+            id: br_contracts::embedding_models::COMPONENT_FULL.to_string(),
+            sets: vec!["full".to_string()],
+            bytes: manifest.len() as u64 + 64,
+            files: vec![
+                br_fetch::CatalogFile {
+                    path: "manifest.json".to_string(),
+                    size: manifest.len() as u64,
+                    sha256: sha,
+                    backend: None,
+                },
+                br_fetch::CatalogFile {
+                    path: "model.onnx".to_string(),
+                    size: 64,
+                    sha256: "d".repeat(64),
+                    backend: None,
+                },
+            ],
+        }];
+        cat
+    }
+
+    #[test]
+    fn partial_embedding_update_shows_new_name() {
+        let base = std::env::var_os("BR_TEST_TMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("models-update-pending-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let comp_dir = base.join(br_contracts::embedding_models::COMPONENT_FULL);
+        std::fs::create_dir_all(&comp_dir).unwrap();
+        let old = br#"{"id":"google/embeddinggemma-2"}"#;
+        std::fs::write(comp_dir.join("manifest.json"), old).unwrap();
+        std::fs::write(comp_dir.join("model.onnx.part"), [0u8; 10]).unwrap();
+        let none = ModelFileList::default();
+
+        let new = br#"{"id":"celarvel/betterrecall-embedding-1.0"}"#;
+        let list = list_models(&base, &embedding_catalog(new), false, &none);
+        let c = &list.components[0];
+        assert_eq!("partial", c.state);
+        assert_eq!("BetterRecall Embedding 1.0", c.title);
+        assert!(c.update_pending);
+
+        let list = list_models(&base, &embedding_catalog(old), false, &none);
+        let c = &list.components[0];
+        assert_eq!("complete", c.state);
+        assert_eq!("EmbeddingGemma 2", c.title);
+        assert!(!c.update_pending);
+
+        std::fs::remove_file(comp_dir.join("manifest.json")).unwrap();
+        let list = list_models(&base, &embedding_catalog(new), false, &none);
+        let c = &list.components[0];
+        assert_eq!("partial", c.state);
+        assert_eq!("BetterRecall Embedding 1.0", c.title);
+        assert!(!c.update_pending);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     fn test_catalog(ocr_in_lite: bool) -> Catalog {
         let mut ocr_sets = vec!["full".to_string(), "minimal".to_string()];
@@ -625,13 +1075,13 @@ mod tests {
                     bytes: 20,
                     files: vec![
                         br_fetch::CatalogFile {
-                            path: "rec-main.onnx".to_string(),
+                            path: "rec-br.onnx".to_string(),
                             size: 12,
                             sha256: "a".repeat(64),
                             backend: None,
                         },
                         br_fetch::CatalogFile {
-                            path: "dict-main.txt".to_string(),
+                            path: "dict-vi.txt".to_string(),
                             size: 8,
                             sha256: "b".repeat(64),
                             backend: None,
@@ -658,16 +1108,14 @@ mod tests {
         let cat = test_catalog(true);
         let mut tried: HashSet<Vec<String>> = HashSet::new();
 
-        // Allowed: returns sorted ocr files.
         let mut ocr_needed = ModelFileList::default();
-        ocr_needed.add("ocr", &["rec-main.onnx", "dict-main.txt"]);
-        let want = vec!["dict-main.txt".to_string(), "rec-main.onnx".to_string()];
+        ocr_needed.add("ocr", &["rec-br.onnx", "dict-vi.txt"]);
+        let want = vec!["dict-vi.txt".to_string(), "rec-br.onnx".to_string()];
         assert_eq!(
             Some(want.clone()),
             auto_fetch_ocr(&ocr_needed, &cat, false, false, false, &tried)
         );
 
-        // Mixed ocr + non-ocr: returns only ocr files.
         let mut mixed = ocr_needed.clone();
         mixed.add("siglip2-base", &[]);
         assert_eq!(
@@ -675,7 +1123,6 @@ mod tests {
             auto_fetch_ocr(&mixed, &cat, false, false, false, &tried)
         );
 
-        // Non-ocr components only: None.
         let mut other_only = ModelFileList::default();
         other_only.add("siglip2-base", &[]);
         assert_eq!(
@@ -683,7 +1130,6 @@ mod tests {
             auto_fetch_ocr(&other_only, &cat, false, false, false, &tried)
         );
 
-        // Whole-component empty ocr set: None.
         let mut whole_ocr = ModelFileList::default();
         whole_ocr.add("ocr", &[]);
         assert_eq!(
@@ -691,38 +1137,32 @@ mod tests {
             auto_fetch_ocr(&whole_ocr, &cat, false, false, false, &tried)
         );
 
-        // While downloading: None.
         assert_eq!(
             None,
             auto_fetch_ocr(&ocr_needed, &cat, false, true, false, &tried)
         );
 
-        // While an update applies: None.
         assert_eq!(
             None,
             auto_fetch_ocr(&ocr_needed, &cat, false, false, true, &tried)
         );
 
-        // Lite-excluded entry: None when ocr is not in the Lite set.
         let cat_no_lite_ocr = test_catalog(false);
         assert_eq!(
             None,
             auto_fetch_ocr(&ocr_needed, &cat_no_lite_ocr, true, false, false, &tried)
         );
-        // Lite-included ocr with Lite-excluded siglip2-base: returns only ocr files.
         assert_eq!(
             Some(want.clone()),
             auto_fetch_ocr(&mixed, &cat, true, false, false, &tried)
         );
 
-        // Second try for the same missing set: None.
         tried.insert(want);
         assert_eq!(
             None,
             auto_fetch_ocr(&ocr_needed, &cat, false, false, false, &tried)
         );
 
-        // A different missing set is still allowed once.
         let mut other_ocr = ModelFileList::default();
         other_ocr.add("ocr", &["rec-th.onnx", "dict-th.txt"]);
         assert_eq!(

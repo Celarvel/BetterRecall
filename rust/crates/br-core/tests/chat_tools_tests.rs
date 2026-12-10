@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.2 item 7: chat local tools (app_timeline, get_transcript, get_images) by share level, and
 //! Bypass Permissions skipping the approval card for text only.
@@ -95,7 +95,6 @@ fn extra_tools_follow_the_share_level() {
     };
     assert_eq!(vec!["app_timeline"], names(AiShare::METADATA));
     assert_eq!(vec!["app_timeline", "get_transcript"], names(AiShare::TEXT));
-    // A redactor that does not check images: no image tool.
     assert_eq!(
         vec!["app_timeline", "get_transcript"],
         names(AiShare::TEXT_IMAGES)
@@ -179,6 +178,37 @@ fn bypass_skips_the_card_for_text_and_audits_it() {
 }
 
 #[test]
+fn bypass_audit_goes_to_the_turn_audit() {
+    let (_t, store, from) = transcript_store();
+    let (svc, deps_audit) = service(
+        store,
+        AiShare::TEXT,
+        true,
+        vec![
+            call_sse("get_transcript", &format!("{{\"from\":\"{from}\"}}")),
+            answer_sse("Noon [S1]."),
+        ],
+    );
+    let turn_audit: Audit = Arc::new(Mutex::new(Vec::new()));
+    let ta = turn_audit.clone();
+    let mut evs = Vec::new();
+    svc.send(
+        None,
+        "what did they say?",
+        &mut |e| evs.push(e),
+        &CancelToken::none(),
+        Some(Arc::new(move |verb: &str, n: i32, _: &str| {
+            ta.lock().unwrap().push(format!("{verb} {n}"))
+        })),
+    );
+    assert!(
+        turn_audit.lock().unwrap().iter().any(|a| a == "chat bypass 1"),
+        "{turn_audit:?}"
+    );
+    assert!(deps_audit.lock().unwrap().is_empty(), "{deps_audit:?}");
+}
+
+#[test]
 fn period_over_24_hours_is_refused_to_the_model() {
     let (_t, store, _) = transcript_store();
     let from = (Utc::now() - ChronoDuration::hours(30)).to_rfc3339_opts(SecondsFormat::Secs, true);
@@ -202,8 +232,6 @@ fn period_over_24_hours_is_refused_to_the_model() {
     assert!(evs.iter().any(|e| e.event_type == "done"), "{evs:?}");
 }
 
-/// Sweep 10 L5: Lite has no audio, so chat offers no transcript tool, and a forced call returns
-/// no lines.
 #[test]
 fn lite_chat_has_no_transcript_tool() {
     let (_t, store, from) = transcript_store();
@@ -226,7 +254,6 @@ fn lite_chat_has_no_transcript_tool() {
     let mut evs = Vec::new();
     svc.send(None, "what did they say?", &mut |e| evs.push(e), &CancelToken::none(), None);
     assert!(evs.iter().any(|e| e.event_type == "done"), "{evs:?}");
-    // With a Full store the same call sends one line ("chat bypass 1"); Lite sends none.
     assert!(
         !audit.lock().unwrap().iter().any(|a| a == "chat bypass 1"),
         "{audit:?}"

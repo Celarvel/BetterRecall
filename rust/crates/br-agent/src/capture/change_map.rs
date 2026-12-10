@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Tile signature (`ChangeMap`) and smart-capture decision (`CapturePolicy`) (`Capture\ChangeMap.cs`).
+//! Tile signature (`ChangeMap`) and smart-capture decision (`CapturePolicy`).
 
 use zeroize::Zeroize;
 
-/// Change of a grab against the previous stored keyframe of its monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ChangeResult {
     pub changed_percent: f64,
@@ -32,7 +31,6 @@ impl ChangeResult {
     }
 }
 
-/// 32 px tile signature of a keyframe: 4x4 cell luma means and a text-like flag.
 #[derive(Debug, Clone)]
 pub struct ChangeMap {
     pub width: i32,
@@ -57,7 +55,6 @@ impl ChangeMap {
         self.cols * self.rows
     }
 
-    /// Computes tile signature over 32-bit BGRA pixels (`stride` in bytes).
     pub fn compute(bgra: &[u8], width: i32, height: i32, stride: i32) -> Result<Self, String> {
         if width <= 0 || height <= 0 {
             return Err("Empty image.".to_string());
@@ -168,7 +165,6 @@ impl ChangeMap {
     }
 }
 
-/// Why a grab is kept (or skipped).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeepReason {
     Skip,
@@ -180,11 +176,17 @@ pub enum KeepReason {
     Hash,
 }
 
-/// Smart capture policy (`CapturePolicy`).
 pub struct CapturePolicy;
 
 impl CapturePolicy {
     pub const TRIGGER_MIN_SCORE: f64 = 0.5;
+
+    pub fn drop_while_behind(reason: KeepReason, change: ChangeResult, index_behind: bool) -> bool {
+        index_behind
+            && matches!(reason, KeepReason::Change | KeepReason::Hash)
+            && change.comparable
+            && change.score < br_core::store::encrypted_store::NEAR_DUP_MAX_CHANGE
+    }
 
     pub fn decide(
         force: bool,

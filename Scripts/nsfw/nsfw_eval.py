@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Baseline eval of BetterRecall's NSFW gate (classifier + NudeNet detector) on images and
 # synthetic screenshot composites, mirroring the worker preprocessing in
 # rust/crates/br-worker/src/models/nsfw_{classifier,detector}.rs.

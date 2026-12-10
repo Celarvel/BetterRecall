@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! End-to-end real-model tests for BetterRecall Embedding 1.0 (ignored by default).
-//!
-//! Run with `BR_EMB_CHAIN` pointing at a directory containing:
-//! - `both/embeddinggemma-2`
-//! - `int8only/embeddinggemma-2`
-//! - `fp16only/embeddinggemma-2`
-//! - `lite/embeddinggemma-2-lite`
 
 mod common;
 
@@ -156,7 +150,6 @@ fn print_table_row(
     );
 }
 
-/// Renders a synthetic multi-line screenshot into a top-down BGRA buffer using Win32 GDI.
 fn render_screen(
     width: i32,
     height: i32,
@@ -183,6 +176,7 @@ fn render_screen(
 
     impl Drop for GdiCleanup {
         fn drop(&mut self) {
+            // SAFETY: GdiCleanup exclusively owns hdc, hbmp, and hfont and restores prior selections before deleting them on this thread.
             unsafe {
                 if !self.old_font.is_invalid() {
                     SelectObject(self.hdc, self.old_font);
@@ -203,6 +197,7 @@ fn render_screen(
         }
     }
 
+    // SAFETY: GDI DC, 32-bpp DIB section, and font are created on this thread, guarded by GdiCleanup, and flushed before reading bits.
     unsafe {
         let hdc = CreateCompatibleDC(None);
         assert!(!hdc.is_invalid(), "CreateCompatibleDC failed");
@@ -423,7 +418,7 @@ fn both_hello_and_embed_all_precisions_and_devices() {
 
             let t0 = Instant::now();
             let emb_a = engine
-                .embed_image(&screen_a.as_input(), None, 1, None)
+                .embed_image(&screen_a.as_input(), None)
                 .unwrap_or_else(|e| panic!("embed_image A failed ({device}/{precision}): {e}"));
             let img_ms = t0.elapsed().as_secs_f64() * 1000.0;
             let vec_a = emb_a
@@ -433,7 +428,7 @@ fn both_hello_and_embed_all_precisions_and_devices() {
             assert_valid_vec(&vec_a, &format!("both/{device}/{precision}/imgA"));
 
             let emb_b = engine
-                .embed_image(&screen_b.as_input(), None, 1, None)
+                .embed_image(&screen_b.as_input(), None)
                 .unwrap_or_else(|e| panic!("embed_image B failed ({device}/{precision}): {e}"));
             let vec_b = emb_b
                 .vector
@@ -486,7 +481,7 @@ fn cross_precision_agreement_on_cpu() {
 
     let t0 = Instant::now();
     let img_fp16 = eng_fp16
-        .embed_image(&screen.as_input(), None, 1, None)
+        .embed_image(&screen.as_input(), None)
         .expect("embed_image fp16")
         .vector
         .expect("fp16 image vector");
@@ -513,7 +508,7 @@ fn cross_precision_agreement_on_cpu() {
 
     let t2 = Instant::now();
     let img_int8 = eng_int8
-        .embed_image(&screen.as_input(), None, 1, None)
+        .embed_image(&screen.as_input(), None)
         .expect("embed_image int8")
         .vector
         .expect("int8 image vector");
@@ -584,7 +579,7 @@ fn pruned_precision_folders_load_and_fallback() {
 
             let t0 = Instant::now();
             let emb_img = engine
-                .embed_image(&screen.as_input(), None, 1, None)
+                .embed_image(&screen.as_input(), None)
                 .unwrap_or_else(|e| panic!("embed_image failed ({folder}/{device}/{requested_prec}): {e}"));
             let img_ms = t0.elapsed().as_secs_f64() * 1000.0;
             let vec_img = emb_img.vector.expect("pruned embed_image must return vector");
@@ -672,7 +667,7 @@ fn lite_embedder_text_only_and_parity_with_full() {
             assert_valid_vec(&vd, &format!("lite/{device}/{precision}/doc"));
 
             let err = engine
-                .embed_image(&screen.as_input(), None, 1, None)
+                .embed_image(&screen.as_input(), None)
                 .expect_err("lite embed_image must fail with text-only error");
             assert!(
                 matches!(err, WorkerError::ModelNotInstalled(_)),
@@ -694,7 +689,6 @@ fn lite_embedder_text_only_and_parity_with_full() {
         }
     }
 
-    // Lite text vectors must match Full text vectors at the same precision on CPU (cos >= 0.999).
     for precision in ["fp16", "int8"] {
         let (home_lite, eng_lite) =
             new_engine(&format!("emb-parity-lite-{precision}"), &lite_dir, "cpu", precision);
@@ -756,7 +750,7 @@ fn retrieval_sanity_spreadsheet_ranks_above_chat_on_cpu() {
 
         let t0 = Instant::now();
         let v_sheet = engine
-            .embed_image(&sheet.as_input(), None, 1, None)
+            .embed_image(&sheet.as_input(), None)
             .expect("embed spreadsheet")
             .vector
             .expect("spreadsheet vector");
@@ -764,7 +758,7 @@ fn retrieval_sanity_spreadsheet_ranks_above_chat_on_cpu() {
         assert_valid_vec(&v_sheet, &format!("retrieval/{precision}/sheet"));
 
         let v_chat = engine
-            .embed_image(&chat.as_input(), None, 1, None)
+            .embed_image(&chat.as_input(), None)
             .expect("embed chat")
             .vector
             .expect("chat vector");

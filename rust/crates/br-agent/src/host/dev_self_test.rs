@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Developer self-tests that need no Core and no data folder (`Host\DevSelfTest.cs`).
 
@@ -24,8 +24,6 @@ use crate::util::AgentLog;
 pub struct DevSelfTest;
 
 impl DevSelfTest {
-    /// `"--selftest-codec"`: encodes a synthetic 1280x720 frame in every `keyframes.format`,
-    /// decodes it back, transcodes it for the UI and prints size and timings.
     pub fn codec(_args: &[String]) -> i32 {
         AgentLog::set_also_console(true);
         const W: i32 = 1280;
@@ -64,8 +62,6 @@ impl DevSelfTest {
         rc
     }
 
-    /// `"--selftest-bench [seconds-per-run]"`: the encoder and capture benchmark on this PC,
-    /// no worker, no Core.
     pub fn bench(args: &[String]) -> i32 {
         AgentLog::set_also_console(true);
         let _ = MediaFoundationRuntime::ensure_started();
@@ -95,6 +91,7 @@ impl DevSelfTest {
             resolution: "native".to_string(),
             scale_percent: 100,
             lock_memory: false,
+            uncapped: false,
         });
         for c in &captures {
             c.start();
@@ -153,8 +150,6 @@ impl DevSelfTest {
         0
     }
 
-    /// `"--selftest-replay seconds out.mp4 [fps] [kbps] [encoder]"`: records every output into
-    /// the replay rings, writes a plain MP4 and prints timings.
     pub fn replay(args: &[String]) -> i32 {
         AgentLog::set_also_console(true);
         AgentLog::set_level("debug");
@@ -232,6 +227,7 @@ impl DevSelfTest {
             resolution: res.unwrap_or("native").to_string(),
             scale_percent: 100,
             lock_memory: false,
+            uncapped: false,
         };
         let cfg_seconds = cfg.seconds;
         engine.configure(cfg);
@@ -254,7 +250,7 @@ impl DevSelfTest {
         }
         engine.start();
 
-        thread::sleep(Duration::from_millis(5000)); // warm-up excluded from the CPU figure
+        thread::sleep(Duration::from_millis(5000));
         let cpu0 = process_cpu_ms();
         let sw = Instant::now();
         thread::sleep(Duration::from_millis((seconds.max(0) as u64) * 1000));
@@ -369,7 +365,6 @@ impl DevSelfTest {
         rc
     }
 
-    /// `"--selftest-keyframe [maxWidth] [format] [quality] [outDir]"`.
     pub fn keyframe(args: &[String]) -> i32 {
         AgentLog::set_also_console(true);
         let max_width = args
@@ -412,6 +407,7 @@ impl DevSelfTest {
                             .unwrap_or_else(|e| e.into_inner())
                             .push(sw.elapsed().as_secs_f64() * 1000.0);
                         let sw2 = Instant::now();
+                        // SAFETY: g.pixels() holds g.height * g.stride initialized BGRA bytes from OutputCapture and encode_bgra does not retain the pointer.
                         if let Ok(bytes) = unsafe {
                             ImageCodec::encode_bgra(
                                 g.pixels().as_ptr(),
@@ -471,6 +467,7 @@ impl DevSelfTest {
                 bounds: Rect::default(),
                 mask_only: false,
                 bench: false,
+                foreground: false,
             };
             for c in &captures {
                 c.set_pending_keyframe(Some(req.clone()));
@@ -525,6 +522,7 @@ impl DevSelfTest {
 
 fn run_codec_format(px: &[u8], w: i32, h: i32, format: &str) -> Result<(String, bool), String> {
     let sw = Instant::now();
+    // SAFETY: px was allocated with w * h * 4 initialized BGRA bytes in codec() and encode_bgra does not retain the pointer.
     let enc = unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, format, 75) }?;
     let enc_ms = sw.elapsed().as_secs_f64() * 1000.0;
     let sw2 = Instant::now();

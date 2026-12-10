@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # BetterRecall-NSFW-Filter-1.0 data + training chain (plan section 7.1). Waits for the fetches (Commons, Open Images, Openverse), labels
 # with the teacher on the RX 6600 (DirectML), builds the composites, waits until the RTX 3050 has
 # room (under 2 GB in use), then trains and exports. Logs to $D/chain.log.

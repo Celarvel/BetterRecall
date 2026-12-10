@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """NSFW gate: Falconsai/nsfw_image_detection (ViT-base/16, Apache-2.0, labels normal/nsfw) -> ONNX FP32 -> INT8
 (ONNX Runtime dynamic quantisation: per-channel INT8 weights, float activations), plus manifest.json.
 

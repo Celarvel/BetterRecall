@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Drives the headless UI driver (`br_ui_driver`, staged as `ui\BetterRecall.UI.exe`) over JSON
-//! lines on its stdin and stdout (`UiDriverClient.cs`). The agent trusts the UI pipe client by its
-//! image path, so UI pipe traffic has to come from that exe.
+//! lines on its stdin and stdout (`UiDriverClient.cs`).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -18,7 +17,6 @@ use serde_json::{Value, json};
 
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// One parsed response envelope from the UI pipe.
 #[derive(Debug, Clone)]
 pub struct UiReply {
     pub ok: bool,
@@ -37,7 +35,6 @@ impl UiReply {
         }
     }
 
-    /// `data` as `T`; panics with the raw JSON when it does not fit.
     pub fn data_as<T: DeserializeOwned>(&self) -> T {
         serde_json::from_value(self.data.clone()).unwrap_or_else(|e| {
             panic!(
@@ -48,7 +45,6 @@ impl UiReply {
         })
     }
 
-    /// Asserts `ok` and returns `data` as `T`.
     pub fn expect_ok<T: DeserializeOwned>(&self, what: &str) -> T {
         assert!(self.ok, "{what}: {:?}", self.error);
         self.data_as()
@@ -149,7 +145,6 @@ impl UiDriverClient {
         reply
     }
 
-    /// `(ok, serverPid, errorKind)`.
     pub fn connect(&self, conn: &str, home: &Path, timeout_ms: u32) -> (bool, i32, Option<String>) {
         let r = self.call(
             json!({"op": "connect", "conn": conn, "home": home.to_string_lossy(), "timeoutMs": timeout_ms}),
@@ -161,7 +156,6 @@ impl UiDriverClient {
         (ok, pid, kind)
     }
 
-    /// Retries `connect` until the agent's UI pipe accepts; returns the server pid.
     pub fn wait_for_connect(&self, conn: &str, home: &Path, timeout: Duration) -> i32 {
         let start = Instant::now();
         loop {
@@ -182,7 +176,6 @@ impl UiDriverClient {
         }
     }
 
-    /// `(eof, line)`.
     pub fn request_raw_line(&self, conn: &str, line: &str, timeout_ms: u32) -> (bool, Option<String>) {
         let r = Self::checked(
             self.call(
@@ -219,7 +212,6 @@ impl UiDriverClient {
             .collect()
     }
 
-    /// `(ok, serverPid)`: a trusted UI pipe connection that sends raw bytes.
     pub fn raw_open(&self, conn: &str, home: &Path) -> (bool, i32) {
         let r = self.call(
             json!({"op": "rawOpen", "conn": conn, "home": home.to_string_lossy(), "timeoutMs": 1000}),
@@ -239,7 +231,6 @@ impl UiDriverClient {
         );
     }
 
-    /// `(eof, line)`.
     pub fn raw_read_line(&self, conn: &str) -> (bool, Option<String>) {
         let r = Self::checked(
             self.call(

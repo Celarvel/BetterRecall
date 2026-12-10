@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Which relay a client entry names for one data folder, the `BETTERRECALL_HOME` rule shared by
 //! the CLI and the UI, and the check that the relay can reach an installation for that folder.
@@ -11,25 +11,18 @@ use br_contracts::{DataPaths, InstallLayout};
 
 use crate::{ClientError, MANAGED_HOME_ENV};
 
-/// File next to the relay copy (`<home>\app\bin\install.path`) naming the install folder whose
-/// server the relay starts. The installer writes it; the relay reads it before the registry, so a
-/// relay always pairs with the installation placed for its own data folder (D3). The relay crate
-/// (`br-mcp`) keeps the same name in `RELAY_INSTALL_FILE`; a test there checks they match.
 pub const RELAY_INSTALL_FILE: &str = "install.path";
 
-/// Returns the install record path next to `relay`.
 pub fn relay_install_file(relay: &Path) -> PathBuf {
     relay.with_file_name(RELAY_INSTALL_FILE)
 }
 
-/// Reads the install folder from the record next to `relay`, `None` when absent or empty.
 pub fn read_relay_install_dir(relay: &Path) -> Option<PathBuf> {
     let text = fs::read_to_string(relay_install_file(relay)).ok()?;
     let trimmed = text.trim_start_matches('\u{feff}').trim();
     (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
 
-/// The relay and `env` a client entry must use for one BetterRecall data folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpTarget {
     home: PathBuf,
@@ -38,9 +31,6 @@ pub struct McpTarget {
 }
 
 impl McpTarget {
-    /// Target for `home` (as returned by `DataPaths::home()`): relay `<home>\app\bin\
-    /// betterrecall-mcp.exe`, and `env.BETTERRECALL_HOME = <home>` unless `home` is the default
-    /// data folder. The CLI and the UI both build their target here so they agree on every entry.
     pub fn for_home(home: &Path) -> Self {
         Self::new(
             home,
@@ -49,7 +39,6 @@ impl McpTarget {
         )
     }
 
-    /// Target with an explicit relay path and default-home flag (tests, mock pages).
     pub fn new(home: &Path, relay: PathBuf, default_home: bool) -> Self {
         let home_env = (!default_home).then(|| home.to_string_lossy().into_owned());
         Self {
@@ -67,15 +56,10 @@ impl McpTarget {
         &self.relay
     }
 
-    /// `Some(("BETTERRECALL_HOME", home))` for a non-default data folder, else `None`.
     pub fn server_env(&self) -> Option<(&str, &str)> {
         self.home_env.as_deref().map(|v| (MANAGED_HOME_ENV, v))
     }
 
-    /// Checks that an entry naming this relay can start BetterRecall for this data folder: the
-    /// relay file exists, and its install record names a folder holding the agent and the MCP
-    /// server. Without a record the relay falls back to the registry's (default) installation,
-    /// which serves only the default data folder, so a non-default folder needs the record.
     pub fn check_relay(&self) -> Result<(), ClientError> {
         if !self.relay.is_file() {
             return Err(ClientError::RelayUnusable(format!(
@@ -120,7 +104,6 @@ fn normalized(path: &Path) -> String {
     s.to_lowercase()
 }
 
-/// True when `path` lies inside `dir` (case-insensitive, `/` or `\`, verbatim prefix ignored).
 pub(crate) fn path_is_inside(path: &Path, dir: &Path) -> bool {
     let dir = normalized(dir);
     let dir = dir.trim_end_matches('\\');

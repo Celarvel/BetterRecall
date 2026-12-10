@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! UI Automation search for password fields (`IsPassword`) in a window (`PasswordFieldProbe.cs`).
 
@@ -17,7 +17,6 @@ use windows::Win32::UI::Accessibility::{
 use crate::native::{Rect, tick_count64};
 use crate::util::AgentLog;
 
-/// Must be created and used on a COM-initialised (MTA) thread.
 pub struct PasswordFieldProbe {
     uia: IUIAutomation,
     cond: IUIAutomationCondition,
@@ -25,7 +24,6 @@ pub struct PasswordFieldProbe {
     last_at: i64,
     last: Option<Vec<Rect>>,
     last_ms: f64,
-    /// 0.4.5: title hash at the last search, and a changed title with when it was first seen.
     last_title: u64,
     pending_title: Option<(u64, i64)>,
 }
@@ -33,14 +31,9 @@ pub struct PasswordFieldProbe {
 impl PasswordFieldProbe {
     pub const MAX_FIELDS: i32 = 32;
     pub const MIN_INTERVAL_MS: i64 = 1000;
-    /// 0.4.5: the same window with the same title is searched again after this long. The
-    /// search walks the whole window (web page included in a browser) on the app's UI thread.
     pub const REPROBE_MS: i64 = 5_000;
-    /// 0.4.5: a changed title (new page or tab) is searched once it has stayed this long.
     pub const TITLE_SETTLE_MS: i64 = 1_000;
 
-    /// 0.4.5: whether to search again. A new window is searched at once; a changed title once
-    /// it settles; otherwise every [`Self::REPROBE_MS`].
     pub fn due(
         same_hwnd: bool,
         same_title: bool,
@@ -58,9 +51,11 @@ impl PasswordFieldProbe {
     }
 
     pub fn new() -> Result<Self, String> {
+        // SAFETY: COM is initialized as MTA on the guardrail thread; CUIAutomation is a standard in-proc CLSID.
         let uia: IUIAutomation =
             unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| format!("CoCreateInstance CUIAutomation: {e}"))?;
+        // SAFETY: `uia` is a live IUIAutomation on this MTA thread and `VARIANT::from(true)` is a valid VT_BOOL.
         let cond = unsafe {
             uia.CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true))
         }
@@ -81,8 +76,6 @@ impl PasswordFieldProbe {
         self.last_ms
     }
 
-    /// Password field rectangles (desktop pixels, non-empty) of `hwnd`.
-    /// Returns `None` when the search failed (fields unknown), `Some(vec![])` when none found.
     pub fn find(&mut self, hwnd: isize) -> Option<Vec<Rect>> {
         let now = tick_count64();
         if hwnd == self.last_hwnd
@@ -100,7 +93,6 @@ impl PasswordFieldProbe {
         r
     }
 
-    /// 0.4.5: like [`Self::find`], but searches only when [`Self::due`] says so for `title`.
     pub fn find_for(&mut self, hwnd: isize, title: &str) -> Option<Vec<Rect>> {
         let now = tick_count64();
         let th = title_hash(title);
@@ -138,6 +130,7 @@ impl PasswordFieldProbe {
     }
 
     fn probe(&self, hwnd: isize) -> Option<Vec<Rect>> {
+        // SAFETY: `self.uia` is a live IUIAutomation on this MTA thread and ElementFromHandle validates the HWND.
         let root = match unsafe { self.uia.ElementFromHandle(HWND(hwnd as *mut c_void)) } {
             Ok(r) => r,
             Err(e) => {
@@ -145,6 +138,7 @@ impl PasswordFieldProbe {
                 return None;
             }
         };
+        // SAFETY: `root` and `self.cond` are live UIA COM objects on this MTA thread.
         let array = match unsafe { root.FindAll(TreeScope_Descendants, &self.cond) } {
             Ok(a) => a,
             Err(e) => {
@@ -152,15 +146,18 @@ impl PasswordFieldProbe {
                 return None;
             }
         };
+        // SAFETY: `array` is a valid IUIAutomationElementArray returned by FindAll.
         let n = unsafe { array.Length() }.ok()?;
         if n <= 0 {
             return Some(Vec::new());
         }
         let mut list = Vec::new();
         for i in 0..n.min(Self::MAX_FIELDS) {
+            // SAFETY: `i < n` is within `array`'s reported length.
             let Ok(el) = (unsafe { array.GetElement(i) }) else {
                 continue;
             };
+            // SAFETY: `el` is a live IUIAutomationElement returned by GetElement.
             if let Ok(rc) = unsafe { el.CurrentBoundingRectangle() } {
                 let r = Rect::from_win32(rc);
                 if r.width() > 0 && r.height() > 0 {

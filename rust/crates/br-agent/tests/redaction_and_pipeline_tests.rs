@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Stage A5 tests: Redactor, RedactionMasks, KeyframePipeline, DescribeRedactor,
 //! and capture/keyframe/thumbnail/redaction cases from Sweep2F, Sweep3I, Sweep3J,
@@ -71,6 +71,7 @@ fn white_grab(
         bounds: Rect::new(0, 0, w * 2, h * 2),
         mask_only: false,
         bench: false,
+        foreground: false,
     };
     let mut g = KeyframeGrab::alloc(monitor, req, w, h, 0);
     g.pixels_mut().fill(255);
@@ -107,6 +108,7 @@ fn non_forced_grab(
         bounds: Rect::new(0, 0, w, h),
         mask_only: false,
         bench: false,
+        foreground: false,
     };
     let mut g = KeyframeGrab::alloc(monitor, req, w, h, 0);
     g.pixels_mut().fill(255);
@@ -145,8 +147,6 @@ fn outgoing_white(w: i32, h: i32) -> OutgoingImage {
     }
 }
 
-// ---------------- RedactionTests: RedactorTests ----------------
-
 #[test]
 fn defaults_are_the_sensitive_detectors_only() {
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
@@ -168,8 +168,6 @@ fn default_detectors() {
             "IBAN BIC COBADEFFXXX",
         ),
         ("GB82 WEST 1234 5698 7654 32", ""),
-        // Bad IBAN checksum: not an IBAN. Since sweep 8 S2-6 the card rule sees the whole run, and
-        // "3704 0044 0532 0130 01" is a Luhn-valid 18-digit number, so it is masked as a card.
         ("Ref DE89 3704 0044 0532 0130 01", "Ref DE89"),
         ("Ref DE89 3704 0044 0532 0130 02", "Ref DE89 3704 0044 0532 0130 02"),
         ("SSN 078-05-1120 on file", "SSN on file"),
@@ -306,9 +304,6 @@ fn a1_ner_utf16_offsets_with_astral_characters() {
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
     let mut names = d;
     names.names = true;
-    // Line: "😀😀 John Smith"
-    // "😀" is 2 UTF-16 code units. Two emojis = 4 code units, followed by a space = 5 code units.
-    // Entity "John Smith" starts at UTF-16 offset 5 with length 10.
     let mut line = ocr_line("😀😀 John Smith", 0, 0, 20, None);
     line.entities = Some(vec![OcrEntity {
         start: 5,
@@ -318,7 +313,6 @@ fn a1_ner_utf16_offsets_with_astral_characters() {
     }]);
 
     let res = Redactor::apply(std::slice::from_ref(&line), &[], names, "");
-    // The name is removed and the emoji kept (trailing space trimmed).
     assert_eq!("😀😀", res.text);
 }
 
@@ -364,7 +358,7 @@ fn entity_labels_follow_their_own_switch_only() {
         ("card", "Pay 4111 1111 1111 1111", 4, 19, 3, "Pay"),
         ("iban", "Acct NL91ABNA0417164300", 5, 18, 4, "Acct"),
         ("id", "Ref AB123456", 4, 8, 4, "Ref"),
-        ("birthDate", "Event 12/03/1990", 6, 10, 5, "Event"),
+        ("birthDate", "Born 12/03/1990", 5, 10, 5, "Born"),
         ("email", "Contact user@local", 8, 10, 6, "Contact"),
         ("phone", "Dial 1234567890", 5, 10, 7, "Dial"),
     ];
@@ -417,7 +411,6 @@ fn entity_labels_follow_their_own_switch_only() {
 
 #[test]
 fn entity_deterministic_gates() {
-    // card: model span "Card 4111 1111 1111 1111" keeps only Luhn digits; "Order 1234 5678" keeps nothing
     let mut cards = RedactionOptions::NONE;
     cards.cards = true;
     let card_line = ocr_line(
@@ -451,7 +444,6 @@ fn entity_deterministic_gates() {
         Redactor::apply(&[bad_card], &[], cards, "").text
     );
 
-    // iban: valid IBAN kept, invalid mod-97 dropped
     let mut ids = RedactionOptions::NONE;
     ids.ids = true;
     let valid_iban = ocr_line(
@@ -485,7 +477,6 @@ fn entity_deterministic_gates() {
         Redactor::apply(&[invalid_iban], &[], ids, "").text
     );
 
-    // id: "AB12" (2 digits) dropped, "AB123456" kept
     let short_id = ocr_line(
         "Ref AB12",
         0,
@@ -514,7 +505,6 @@ fn entity_deterministic_gates() {
     );
     assert_eq!("Ref", Redactor::apply(&[good_id], &[], ids, "").text);
 
-    // birthDate: only the date part of "born 12/03/1990 in Hanoi" is kept
     let mut bday = RedactionOptions::NONE;
     bday.birth_dates = true;
     let bday_line = ocr_line(
@@ -547,11 +537,10 @@ fn entity_deterministic_gates() {
         }]),
     );
     assert_eq!(
-        "note in Hanoi",
+        "note 12/03/1990 in Hanoi",
         Redactor::apply(&[bday_unlabeled], &[], bday, "").text
     );
 
-    // email: without '@' dropped, with '@' or '＠' kept
     let mut emails = RedactionOptions::NONE;
     emails.emails = true;
     let bad_email = ocr_line(
@@ -588,7 +577,6 @@ fn entity_deterministic_gates() {
         Redactor::apply(&[fullwidth_email], &[], emails, "").text
     );
 
-    // phone: "0912 345 678" kept; order number "#1234567890" dropped; 7 digits dropped
     let mut phones = RedactionOptions::NONE;
     phones.phones = true;
     let good_phone = ocr_line(
@@ -645,13 +633,11 @@ fn entity_and_regex_spans_union_and_merge() {
     let mut cards = RedactionOptions::NONE;
     cards.cards = true;
 
-    // Without model spans, regex still redacts the card number.
     let regex_only = ocr_line("Card 4111 1111 1111 1111", 0, 0, 20, None);
     let r1 = Redactor::apply(&[regex_only], &[], cards, "");
     assert_eq!("Card", r1.text);
     assert_eq!(1, r1.spans);
 
-    // Overlapping model span merges with the regex span into a single span/box.
     let mut both = RedactionOptions::NONE;
     both.cards = true;
     both.passwords = true;
@@ -677,8 +663,6 @@ fn entity_and_regex_spans_union_and_merge() {
 fn entity_utf16_after_emoji_maps_to_right_chars() {
     let mut emails = RedactionOptions::NONE;
     emails.emails = true;
-    // "🔑 " is 2 UTF-16 code units + 1 space = 3 UTF-16 units.
-    // "user@local" is 10 UTF-16 units.
     let line = ocr_line(
         "🔑 user@local ok",
         0,
@@ -744,8 +728,6 @@ fn checksums() {
     assert_eq!(Some((0, 19)), Redactor::card_span("4111 1111 1111 1111 2"));
 }
 
-// ---------------- RedactionMasksTests ----------------
-
 #[test]
 fn keyframe_boxes_map_to_desktop_and_back() {
     let mon = Rect::new(1920, 0, 1920 + 2560, 1440);
@@ -787,6 +769,7 @@ fn masks_replace_per_monitor_and_merge_for_the_replay() {
 #[test]
 fn fill_blacks_out_clipped_boxes() {
     let mut px = vec![255u8; 8 * 4 * 4];
+    // SAFETY: `px` owns `8 * 4 * 4` writable BGRA bytes matching width 8, height 4, and stride 32.
     unsafe {
         RedactionMasks::fill(px.as_mut_ptr(), 8, 4, 32, &[PixelBox::new(6, 2, 10, 10)]);
     }
@@ -795,8 +778,6 @@ fn fill_blacks_out_clipped_boxes() {
     assert_eq!(255, px[(2 * 8 + 5) * 4]);
     assert_eq!(255, px[(8 + 6) * 4]);
 }
-
-// ---------------- KeyframeRedactionTests ----------------
 
 fn run_pipe_once(
     mut s: Settings,
@@ -1027,8 +1008,6 @@ fn ocr_off_skips_the_worker_and_entities_follow_the_name_setting() {
     pipe2.stop();
 }
 
-// ---------------- DescribeRedactorTests ----------------
-
 #[test]
 fn card_number_is_blacked_out_and_marked_redacted() {
     let reader = SwitchReader::with_answer(|| Ok(card_ocr_result(10, 10, false)));
@@ -1130,8 +1109,6 @@ fn no_text_detector_on_needs_no_ocr() {
     assert_eq!(0, reader.calls.load(Ordering::Acquire));
 }
 
-// ---------------- Sweep2FTests (thumbs, sample pause, ocr health, ner missing) ----------------
-
 #[test]
 fn purged_capture_is_not_served_from_the_thumbnail_cache() {
     let store = FakeStore::new();
@@ -1213,11 +1190,180 @@ fn samples_stop_while_a_pause_stops_keyframes_and_inference() {
         sample_seconds: 5,
         ..ReplaySettings::default()
     };
-    assert!(CaptureService::sample_due(&r, false, false, 1, 5000, false));
-    assert!(!CaptureService::sample_due(&r, false, true, 1, 5000, false));
-    assert!(!CaptureService::sample_due(&r, true, false, 1, 5000, false));
-    assert!(!CaptureService::sample_due(&r, false, false, 0, 5000, false));
-    assert!(!CaptureService::sample_due(&r, false, false, 1, 4000, false));
+    assert!(CaptureService::sample_due(&r, false, false, 1, 5000, false, 5000));
+    assert!(!CaptureService::sample_due(&r, false, true, 1, 5000, false, 5000));
+    assert!(!CaptureService::sample_due(&r, true, false, 1, 5000, false, 5000));
+    assert!(!CaptureService::sample_due(&r, false, false, 0, 5000, false, 5000));
+    assert!(!CaptureService::sample_due(&r, false, false, 1, 4000, false, 5000));
+}
+
+#[test]
+fn sample_interval_stretches_with_ocr_time() {
+    assert_eq!(15_000, CaptureService::sample_interval_ms(5, 4_000.0, 3));
+    assert_eq!(5_000, CaptureService::sample_interval_ms(5, 500.0, 3));
+    assert_eq!(60_000, CaptureService::sample_interval_ms(5, 40_000.0, 3));
+    assert_eq!(5_000, CaptureService::sample_interval_ms(5, 0.0, 0));
+    assert_eq!(2_000, CaptureService::sample_interval_ms(1, f64::NAN, 2));
+    assert_eq!(60_000, CaptureService::sample_interval_ms(90, 0.0, 1));
+
+    let r = ReplaySettings {
+        enabled: true,
+        searchable: true,
+        sample_seconds: 5,
+        ..ReplaySettings::default()
+    };
+    let stretched = CaptureService::sample_interval_ms(r.sample_seconds, 4_000.0, 3);
+    assert!(!CaptureService::sample_due(&r, false, false, 1, 5_000, false, stretched));
+    assert!(CaptureService::sample_due(&r, false, false, 1, 15_000, false, stretched));
+}
+
+#[test]
+fn ocr_ewma_seeds_then_smooths() {
+    assert_eq!(1_000.0, CaptureService::ocr_ewma_ms(0.0, 1_000.0));
+    let next = CaptureService::ocr_ewma_ms(1_000.0, 2_000.0);
+    assert!((next - 1_300.0).abs() < 1e-9);
+    assert_eq!(1_300.0, CaptureService::ocr_ewma_ms(1_300.0, f64::NAN));
+    assert_eq!(1_300.0, CaptureService::ocr_ewma_ms(1_300.0, -5.0));
+}
+
+fn p3_sample_pipe(
+    s: Settings,
+    reader: Arc<SwitchReader>,
+    masks: Arc<RedactionMasks>,
+) -> (Arc<KeyframePipeline>, Arc<FakeSampleSink>) {
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let sink = FakeSampleSink::new();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(masks),
+        None,
+    );
+    pipe.set_sampler(Some(sink.clone()));
+    (pipe, sink)
+}
+
+fn p3_card_reader() -> Arc<SwitchReader> {
+    SwitchReader::with_answer(|| {
+        Ok(OcrResult {
+            lines: vec![ocr_line("Card: 4111 1111 1111 1111", 10, 10, 20, None)],
+            engine: "fake".to_string(),
+            ms: 1.0,
+            entities_missing: false,
+        })
+    })
+}
+
+fn p3_sample_grab(monitor: i32) -> KeyframeGrab {
+    let mut g = white_grab(monitor, 400, 200, None, 1, None);
+    g.request.keyframe = false;
+    g.request.replay_sample = true;
+    g
+}
+
+fn p3_read_keyframe(pipe: &KeyframePipeline, reader: &SwitchReader, masks: &RedactionMasks) {
+    pipe.post(white_grab(0, 400, 200, None, 0, None));
+    assert!(until(
+        || !masks.all().is_empty() && reader.calls.load(Ordering::Acquire) == 1,
+        Duration::from_secs(5)
+    ));
+}
+
+fn p3_settings() -> Settings {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    s.keyframes.quality = 95;
+    s.ocr.enabled = true;
+    s.replay.searchable = true;
+    s.replay.sample_seconds = 5;
+    s.privacy.redact_cards = true;
+    s
+}
+
+#[test]
+fn sample_skips_ocr_when_monitor_read_recently() {
+    let reader = p3_card_reader();
+    let masks = Arc::new(RedactionMasks::new());
+    let (pipe, sink) = p3_sample_pipe(p3_settings(), reader.clone(), masks.clone());
+    let times = Arc::new(Mutex::new(Vec::<f64>::new()));
+    let times_cb = times.clone();
+    pipe.set_ocr_time(Some(Arc::new(move |ms| times_cb.lock().unwrap().push(ms))));
+    p3_read_keyframe(&pipe, &reader, &masks);
+    assert_eq!(1, times.lock().unwrap().len());
+
+    pipe.post(p3_sample_grab(0));
+    assert!(until(|| sink.count() > 0, Duration::from_secs(5)));
+    pipe.stop();
+    assert_eq!(1, reader.calls.load(Ordering::Acquire));
+    assert_eq!(1, pipe.sample_ocr_skipped());
+    assert_eq!(1, times.lock().unwrap().len());
+    let sample = &sink.snapshot()[0];
+    let age = sample.masks_age_ms.expect("text redaction is on");
+    assert!((0..5_000).contains(&age));
+    assert!(decode_pixel_r(&sample.bytes, 100, 20) < 40);
+    assert!(decode_pixel_r(&sample.bytes, 380, 150) > 200);
+}
+
+#[test]
+fn sample_reads_when_masks_are_older_than_sample_seconds() {
+    let reader = p3_card_reader();
+    let masks = Arc::new(RedactionMasks::new());
+    let (pipe, sink) = p3_sample_pipe(p3_settings(), reader.clone(), masks.clone());
+    p3_read_keyframe(&pipe, &reader, &masks);
+    pipe.set_read_ok_at_for_test(0, tick_count64() - 10_000);
+
+    pipe.post(p3_sample_grab(0));
+    assert!(until(|| sink.count() > 0, Duration::from_secs(5)));
+    pipe.stop();
+    assert_eq!(2, reader.calls.load(Ordering::Acquire));
+    assert_eq!(0, pipe.sample_ocr_skipped());
+    let sample = &sink.snapshot()[0];
+    assert_eq!(Some(0), sample.masks_age_ms);
+    assert!(decode_pixel_r(&sample.bytes, 100, 20) < 40);
+}
+
+#[test]
+fn sample_skips_ocr_without_text_redaction() {
+    let mut s = p3_settings();
+    s.privacy.redact_passwords = false;
+    s.privacy.redact_cards = false;
+    s.privacy.redact_ids = false;
+    s.privacy.redact_birth_dates = false;
+    s.privacy.redact_emails = false;
+    s.privacy.redact_phones = false;
+    s.privacy.redact_names = false;
+    s.privacy.redact_addresses = false;
+    let reader = p3_card_reader();
+    let masks = Arc::new(RedactionMasks::new());
+    let (pipe, sink) = p3_sample_pipe(s, reader.clone(), masks);
+
+    pipe.post(p3_sample_grab(0));
+    assert!(until(|| sink.count() > 0, Duration::from_secs(5)));
+    pipe.stop();
+    assert_eq!(0, reader.calls.load(Ordering::Acquire));
+    assert_eq!(1, pipe.sample_ocr_skipped());
+    assert_eq!(None, sink.snapshot()[0].masks_age_ms);
+}
+
+#[test]
+fn unchecked_monitor_sample_still_reads() {
+    let reader = p3_card_reader();
+    let masks = Arc::new(RedactionMasks::new());
+    let (pipe, sink) = p3_sample_pipe(p3_settings(), reader.clone(), masks.clone());
+    p3_read_keyframe(&pipe, &reader, &masks);
+    pipe.mark_all_unchecked();
+    assert!(pipe.monitor_unchecked(0));
+
+    pipe.post(p3_sample_grab(0));
+    assert!(until(|| sink.count() > 0, Duration::from_secs(5)));
+    pipe.stop();
+    assert_eq!(2, reader.calls.load(Ordering::Acquire));
+    assert_eq!(0, pipe.sample_ocr_skipped());
+    assert_eq!(Some(0), sink.snapshot()[0].masks_age_ms);
+    assert!(!pipe.monitor_unchecked(0));
 }
 
 #[test]
@@ -1376,8 +1522,6 @@ fn names_on_with_the_detector_missing_or_present() {
     }
 }
 
-// ---------------- Sweep3IAgentTests (A3) ----------------
-
 #[test]
 fn a3_card_followed_or_preceded_by_digits_is_redacted() {
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
@@ -1411,7 +1555,6 @@ fn a3_window_is_the_card_groups_only() {
     assert_eq!(None, Redactor::card_span("4111 1111 1111 1112 12"));
 }
 
-/// Sweep 8 S2-6: a card after a 4+ digit order number, and two cards in one run, are all found.
 #[test]
 fn card_after_order_number_and_two_cards_are_redacted_s2_6() {
     assert_eq!(vec![(5, 19)], Redactor::card_spans("1234 4111 1111 1111 1111"));
@@ -1429,8 +1572,6 @@ fn card_after_order_number_and_two_cards_are_redacted_s2_6() {
         assert!(!r.boxes.is_empty(), "line: {line}");
     }
 }
-
-// ---------------- Sweep3JAgentTests (A1, A7, A9) ----------------
 
 fn make_guard() -> Arc<GuardrailService> {
     GuardrailService::new(
@@ -1542,7 +1683,6 @@ fn a1_replay_masks_are_not_empty_while_keyframes_refuse_the_snapshot() {
     if WindowInspector::foreground_root() != 0 {
         assert!(!masks.is_empty());
     }
-    // Always verify with an injected foreground handle/bounds so headless runs check the invariant too.
     let injected = GuardrailService::unscanned_foreground_pure(
         &snap,
         snap.fg_epoch + 1,
@@ -1695,8 +1835,6 @@ fn a9_panic_keeps_replay_redaction_masks() {
     kp.stop();
 }
 
-// ---------------- Sweep3LeakTests ----------------
-
 struct BlockedReader {
     calls: AtomicUsize,
     gate: Mutex<bool>,
@@ -1771,14 +1909,19 @@ fn grabs_the_full_queue_refuses_are_freed_at_once() {
     for i in 1..=20u64 {
         pipe.post(white_grab(0, 64, 32, None, i, None).with_live_counter(live.clone()));
     }
-    assert_eq!(14, pipe.dropped());
+    assert_eq!(0, pipe.dropped());
+    assert_eq!(19, pipe.superseded());
+    assert_eq!(2, live.load(Ordering::Acquire));
+    for m in 1..=7i32 {
+        pipe.post(white_grab(m, 64, 32, None, 100 + m as u64, None).with_live_counter(live.clone()));
+    }
+    assert_eq!(2, pipe.dropped());
     assert_eq!(7, live.load(Ordering::Acquire));
     reader.release();
     pipe.stop();
     assert_eq!(0, live.load(Ordering::Acquire));
 }
 
-/// Sweep 8 S1-3: a grab inside OCR when Panic/purge flushes the pipeline is not kept afterwards.
 #[test]
 fn grab_in_ocr_during_flush_is_dropped_s1_3() {
     let reader = BlockedReader::new();
@@ -1824,11 +1967,17 @@ fn ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept() {
         Some(Duration::from_millis(200)),
     );
     pipe.post(white_grab(0, 64, 32, None, 1, None));
-    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
-    assert_eq!(Duration::from_millis(400), pipe.ocr_wait());
+    assert!(until(
+        || pipe.ocr_timeouts() == 1 && pipe.hold_recovered() == 1 && pipe.kept() == 1,
+        Duration::from_secs(5)
+    ));
+    assert!(pipe.ocr_wait() >= Duration::from_millis(500));
+    assert_eq!(0, pipe.redact_dropped());
     pipe.post(white_grab(0, 64, 32, None, 2, Some(200)));
-    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
-    assert_eq!(1, pipe.ocr_read());
+    assert!(until(|| pipe.kept() == 2, Duration::from_secs(10)));
+    assert_eq!(1, pipe.ocr_timeouts());
+    assert_eq!(1, pipe.hold_recovered());
+    assert_eq!(2, pipe.ocr_read());
     assert!(pipe.ocr_wait() >= Duration::from_millis(500));
     pipe.stop();
 }
@@ -1855,8 +2004,6 @@ fn ocr_wait_follows_the_read_time() {
         );
     }
 }
-
-// ---------------- Sweep4PAgentTests (A-H1) ----------------
 
 #[test]
 fn a_h1_keyframe_in_ocr_during_purge_all_is_not_stored_in_the_new_store() {
@@ -1954,15 +2101,12 @@ fn a_h1_keyframe_in_ocr_during_purge_all_is_not_stored_in_the_new_store() {
         site: None,
         id: None,
     };
-    // every row, embedded or not
     assert_eq!(1, core.store().unwrap().count_purge(&all).unwrap());
     let ms = metas.lock().unwrap();
     assert_eq!(1, ms.len());
     assert_eq!(1, ms[0].monitor);
     core.shutdown();
 }
-
-// ---------------- Sweep4RAgentTests (C2, TH1, TH2, AM6, CA-S1, M2, S1, S2, S9, S12) ----------------
 
 #[test]
 fn c2_th1_masks_are_unchecked_until_ocr_reads_and_again_while_it_fails() {
@@ -2069,9 +2213,9 @@ fn c2_samples_keep_running_through_storage_battery_and_fullscreen_pauses() {
         searchable: false,
         ..ReplaySettings::default()
     };
-    assert!(!CaptureService::sample_due(&r, false, false, 1, 5000, false));
-    assert!(CaptureService::sample_due(&r, false, false, 1, 5000, true));
-    assert!(!CaptureService::sample_due(&r, true, false, 1, 5000, true));
+    assert!(!CaptureService::sample_due(&r, false, false, 1, 5000, false, 5000));
+    assert!(CaptureService::sample_due(&r, false, false, 1, 5000, true, 5000));
+    assert!(!CaptureService::sample_due(&r, true, false, 1, 5000, true, 5000));
 
     let p = PauseController::new();
     for why in ["storage", "battery", "fullscreen"] {
@@ -2114,13 +2258,18 @@ fn c2_replay_masks_the_foreground_while_text_masks_are_unchecked_and_warns() {
     );
 
     let unchecked_masks = cs.masks();
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Failing),
+        cs.replay_text_state().map(|s| s.reason)
+    );
     assert!(cs.replay_text_unchecked());
 
     pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
     assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
     let checked_masks = cs.masks();
+    assert!(cs.replay_text_state().is_none());
     assert!(!cs.replay_text_unchecked());
     assert_eq!(checked_masks.len() + 1, unchecked_masks.len());
     let extra = *unchecked_masks.last().unwrap();
@@ -2133,14 +2282,16 @@ fn c2_replay_masks_the_foreground_while_text_masks_are_unchecked_and_warns() {
     reader.set_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
     pipe.post(non_forced_grab(0, 64, 32, 0, true, false, None));
     assert!(until(|| pipe.masks_unchecked(), Duration::from_secs(5)));
-    assert!(!cs.replay_text_unchecked());
-    // 0.4.4 hotfix2: a read succeeded a moment ago, so 5 s is slow, not broken.
+    assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
-    assert!(!cs.replay_text_unchecked());
-    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_READING_MS);
-    assert!(cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_BEHIND_MS);
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Behind),
+        cs.replay_text_state().map(|s| s.reason)
+    );
     settings.lock().unwrap().ocr.enabled = false;
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     assert_eq!(checked_masks.len(), cs.masks().len());
     pipe.stop();
 }
@@ -2282,8 +2433,6 @@ fn am6_describe_waits_as_long_as_keyframe_ocr_and_not_for_the_worker_start() {
     assert_eq!(AgentDescribeRedactor::BUSY, err2.to_string());
 }
 
-// Merges cas1_downscaled_image_is_checked_against_the_full_size_keyframe and
-// s12_avif_keyframe_is_decoded_for_the_check.
 #[test]
 fn cas1_downscaled_image_is_checked_against_the_full_size_keyframe() {
     let mut formats: Vec<(&str, &str, Vec<u8>)> = vec![(
@@ -2293,6 +2442,7 @@ fn cas1_downscaled_image_is_checked_against_the_full_size_keyframe() {
     )];
     if Avif::try_load() {
         let px = vec![255u8; 800 * 120 * 4];
+        // SAFETY: `px` holds `800 * 120 * 4` tightly packed BGRA bytes matching stride `800 * 4`.
         let avif =
             unsafe { ImageCodec::encode_bgra(px.as_ptr(), 800, 120, 800 * 4, "avif", 80) }.unwrap();
         formats.push(("avif", "image/avif", avif));
@@ -2443,17 +2593,13 @@ fn m2_worker_start_and_queue_drops_mark_masks_unchecked_until_a_newer_grab_reads
         pipe.post(non_forced_grab(0, 64, 32, 20 + i, true, false, None));
     }
     pipe.post(non_forced_grab(0, 64, 32, 90, true, false, None));
-    assert!(
-        until(|| dropped.lock().unwrap().contains(&0), Duration::from_secs(5)),
-        "overflow grab did not trigger drop callback"
-    );
+    assert_eq!(6, pipe.superseded());
+    assert!(dropped.lock().unwrap().is_empty(), "a replaced grab is not a drop");
     reader.set_is_ready(true);
     assert!(until(
-        || reader.calls.load(Ordering::Acquire) >= reads + 7,
+        || reader.calls.load(Ordering::Acquire) >= reads + 2,
         Duration::from_secs(5)
     ));
-    // 0.4.4 hotfix2: the full queue dropped its oldest grab and kept the newest, so the
-    // queued reads check the screen (before, the refused newest grab kept it unchecked).
     assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
 
     pipe.post(non_forced_grab(0, 64, 32, 120, true, false, None));
@@ -2593,8 +2739,6 @@ fn s9_describe_does_not_hang_behind_a_worker_start() {
     assert_eq!(AgentDescribeRedactor::STARTING, err.to_string());
 }
 
-// ---------------- Sweep5PAgentTests (A1, A2) ----------------
-
 #[test]
 fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds() {
     let mut s = Settings::default();
@@ -2664,22 +2808,26 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
         }
     }
     assert!(until(|| pipe.masks_unchecked(), Duration::from_secs(5)));
-    // 0.4.4: while the worker starts, 5 s is not enough for the warning (real user report).
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
     assert!(pipe.worker_starting());
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(
         tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
     );
-    assert!(cs.replay_text_unchecked());
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Starting),
+        cs.replay_text_state().map(|s| s.reason)
+    );
 
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
     assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
     assert!(!pipe.masks_unchecked());
     assert!(!cs.replay_text_unchecked());
+    let ok_now = tick_count64();
+    assert!(cs.replay_text_state_at(ok_now).is_some());
+    assert!(cs.replay_text_state_at(ok_now + CaptureService::CLEAR_AFTER_OK_MS).is_none());
 
-    // Restarted worker after idle exit.
     *entered.0.lock().unwrap() = false;
     *gate.0.lock().unwrap() = false;
     pipe.post(non_forced_grab(
@@ -2700,20 +2848,24 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
         }
     }
     assert!(until(|| pipe.masks_unchecked(), Duration::from_secs(5)));
-    // 0.4.4: while the worker starts, 5 s is not enough for the warning (real user report).
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
     assert!(pipe.worker_starting());
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(
         tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
     );
-    assert!(cs.replay_text_unchecked());
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Starting),
+        cs.replay_text_state().map(|s| s.reason)
+    );
 
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
     assert!(until(|| pipe.ocr_read() == 2, Duration::from_secs(5)));
     assert!(!pipe.masks_unchecked());
-    assert!(!cs.replay_text_unchecked());
+    let ok_now2 = tick_count64();
+    assert!(cs.replay_text_state_at(ok_now2).is_some());
+    assert!(cs.replay_text_state_at(ok_now2 + CaptureService::CLEAR_AFTER_OK_MS).is_none());
     pipe.stop();
 }
 
@@ -3067,8 +3219,6 @@ fn a2_seam_unrelated_purge_through_agent_keeps_describe_redactor_bytes_intact() 
     core.shutdown();
 }
 
-// D4: bench keyframe requests must never reach the real keyframe store path and pending bench
-// requests must be cleared when the benchmark ends.
 #[test]
 fn d4_bench_keyframe_request_is_refused_by_pipeline_and_cleared_on_output() {
     use br_agent::capture::{GpuDeviceCache, OutputCapture, OutputInfo};
@@ -3087,7 +3237,6 @@ fn d4_bench_keyframe_request_is_refused_by_pipeline_and_cleared_on_output() {
     let mut grab = white_grab(0, 64, 64, None, 1, None);
     grab.request.bench = true;
     pipe.post(grab);
-    // Post a normal grab to ensure the pipeline thread has cycled past any earlier work.
     pipe.post(white_grab(0, 64, 64, None, 2, None));
     assert!(
         until(
@@ -3099,7 +3248,6 @@ fn d4_bench_keyframe_request_is_refused_by_pipeline_and_cleared_on_output() {
     assert_eq!(1, store.inner.lock().unwrap().screens.len());
     pipe.stop();
 
-    // OutputCapture::clear_pending_bench_keyframe clears bench requests but keeps normal ones.
     let out = OutputCapture::new(
         OutputInfo {
             index: 0,
@@ -3152,11 +3300,9 @@ fn track_monitors_rejects_pre_rebuild_grab_for_mask_check_s1_11() {
         None,
     );
 
-    // Grab taken before rebuild / track_monitors (earlier stamp), with a secret box.
     let mut stale = non_forced_grab(0, 64, 32, 200, true, false, None);
     stale.request.secrets = Some(vec![Rect::new(0, 0, 32, 16)]);
 
-    // Simulate rebuild: track_monitors seeds from next_stamp(), and redactions are cleared.
     pipe.track_monitors(&[0]);
     masks.clear();
     assert!(pipe.monitor_unchecked(0));
@@ -3177,7 +3323,6 @@ fn track_monitors_rejects_pre_rebuild_grab_for_mask_check_s1_11() {
         "pre-rebuild grab must not write old boxes onto the rebuilt monitor"
     );
 
-    // A post-rebuild grab clears the unchecked state.
     pipe.post(non_forced_grab(0, 64, 32, 120, true, false, None));
     assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
     assert!(!pipe.monitor_unchecked(0));
@@ -3188,15 +3333,11 @@ fn track_monitors_rejects_pre_rebuild_grab_for_mask_check_s1_11() {
 fn input_burst_does_not_retrigger_while_idle_s1_14() {
     let mut last_tick = 0u32;
     let mut burst = false;
-    // Real user input at dw_time = 10_000.
     assert!(!CaptureService::advance_input_burst(&mut last_tick, &mut burst, 10_000, 0));
     assert!(burst);
-    // Still within 700 ms quiet period.
     assert!(!CaptureService::advance_input_burst(&mut last_tick, &mut burst, 10_000, 500));
-    // Reaches 700 ms quiet threshold -> triggers once.
     assert!(CaptureService::advance_input_burst(&mut last_tick, &mut burst, 10_000, 750));
     assert!(!burst);
-    // Subsequent idle ticks with unchanged dw_time must never re-arm or trigger.
     for idle in [1000u32, 1250, 1516, 5000, 60_000] {
         assert!(!CaptureService::advance_input_burst(&mut last_tick, &mut burst, 10_000, idle));
         assert!(!burst);
@@ -3225,7 +3366,6 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
         Arc::new(|_| {}),
     );
 
-    // Sample + force request followed by normal keyframe trigger merges all flags.
     let mut first = white_grab(0, 64, 64, None, 1, None).request.clone();
     first.force = true;
     first.keyframe = false;
@@ -3251,7 +3391,6 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
     assert!(!merged.mask_only);
     assert_eq!("editor", merged.app);
 
-    // Mask-only refresh arriving behind a full request preserves non-mask-only metadata.
     let mut mask_req = white_grab(0, 64, 64, None, 3, None).request.clone();
     mask_req.app = String::new();
     mask_req.force = false;
@@ -3267,7 +3406,6 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
     assert!(kept.force);
     assert_eq!("editor", kept.app);
 
-    // Sweep 13 N9: a bench request does not replace a pending real one.
     let mut bench_req = white_grab(0, 64, 64, None, 4, None).request.clone();
     bench_req.bench = true;
     bench_req.force = false;
@@ -3277,7 +3415,6 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
     assert!(!still_real.bench);
     assert_eq!("editor", still_real.app);
 
-    // On an empty slot the bench request stays separate and does not inherit normal flags.
     out.set_pending_keyframe(None);
     out.set_pending_keyframe(Some(bench_req));
     let pending_bench = out.pending_keyframe().expect("bench pending");
@@ -3286,7 +3423,6 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
     assert!(!pending_bench.replay_sample);
 }
 
-// Sweep 12 Bc2: a panic drops the keyframe request each output still holds.
 #[test]
 fn bc2_panic_drops_pending_keyframe_requests() {
     let guard = make_guard();
@@ -3334,18 +3470,16 @@ fn bc2_panic_drops_pending_keyframe_requests() {
         bounds: Rect::new(0, 0, 1920, 1080),
         mask_only: false,
         bench: false,
+        foreground: false,
     }));
     assert!(out.pending_keyframe().is_some());
     cs.panic();
     assert!(out.pending_keyframe().is_none());
 }
 
-// Sweep 8 S2-3 / S5-1 (recheck): cuts per UTF-16 unit (an emoji before the span) map to the
-// right characters, and right-to-left (falling) cuts still give a box of the span's width.
 #[test]
 fn span_box_maps_utf16_cuts_and_falling_cuts() {
     let text = "\u{1F600} ab";
-    // UTF-16: emoji = 2 units, space, a, b -> 5 units, 6 cuts, 10 px each.
     let cuts: Vec<i32> = (0..=5).map(|i| i * 10).collect();
     let line = OcrLine {
         text: text.to_string(),
@@ -3357,7 +3491,6 @@ fn span_box_maps_utf16_cuts_and_falling_cuts() {
         cuts,
         entities: None,
     };
-    // Characters: emoji(0) space(1) a(2) b(3): "ab" = [2, 4) -> units [3, 5) -> x 30..50.
     let b = Redactor::span_box(&line, 2, 4);
     let want = Redactor::span_box(
         &OcrLine {
@@ -3399,7 +3532,6 @@ fn n20_pipe(reader: Arc<SwitchReader>, masks: Arc<RedactionMasks>) -> Arc<Keyfra
     )
 }
 
-// Sweep 13 N20: a failed read of a monitor removed since its grab leaves no unchecked index.
 #[test]
 fn failed_read_of_a_removed_monitor_does_not_keep_masks_unchecked_n20() {
     let reader = SwitchReader::with_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
@@ -3426,7 +3558,6 @@ fn failed_read_of_a_removed_monitor_does_not_keep_masks_unchecked_n20() {
     pipe.stop();
 }
 
-// Sweep 13 N20: a good read of a removed monitor writes no boxes into the replay masks.
 #[test]
 fn read_of_a_removed_monitor_writes_no_replay_masks_n20() {
     let masks = Arc::new(RedactionMasks::new());
@@ -3441,7 +3572,6 @@ fn read_of_a_removed_monitor_writes_no_replay_masks_n20() {
     pipe.stop();
 }
 
-// Sweep 13 N21: a grab dropped while the store is closed asks for that screen again.
 #[test]
 fn grab_dropped_while_the_store_is_closed_asks_for_a_new_one_n21() {
     let s = Settings::default();
@@ -3462,8 +3592,6 @@ fn grab_dropped_while_the_store_is_closed_asks_for_a_new_one_n21() {
     assert!(pipe.monitor_unchecked(0));
     pipe.stop();
 }
-
-// ---- 0.4.4: the worker answers hello before its OCR model has loaded ----
 
 #[test]
 fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
@@ -3505,15 +3633,16 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
     ));
     assert!(until(|| pipe.worker_starting(), Duration::from_secs(5)));
     assert!(pipe.masks_unchecked());
-    // Loading is not failing: no read counted, and the 5 s warning delay does not apply.
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
-    assert!(!cs.replay_text_unchecked());
+    assert!(cs.replay_text_state().is_none());
     pipe.set_any_unchecked_at_ms_for_test(
         tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
     );
-    assert!(cs.replay_text_unchecked());
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Starting),
+        cs.replay_text_state().map(|s| s.reason)
+    );
 
-    // Loaded (or Windows OCR stands in): the next read checks the masks.
     reader.set_answer(|| Ok(card_ocr_result(10, 10, false)));
     pipe.post(non_forced_grab(
         0,
@@ -3527,13 +3656,12 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
     assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
     assert!(!pipe.worker_starting());
     assert!(!pipe.masks_unchecked());
-    assert!(!cs.replay_text_unchecked());
+    let ok_now = tick_count64();
+    assert!(cs.replay_text_state_at(ok_now).is_some());
+    assert!(cs.replay_text_state_at(ok_now + CaptureService::CLEAR_AFTER_OK_MS).is_none());
     pipe.stop();
 }
 
-/// 0.4.4 hotfix2: a full queue drops its oldest grab. Refusing the newest kept six old grabs while
-/// every refusal raised the monitor's "unchecked since" stamp past them, so their reads never
-/// counted and the screen stayed unchecked (main PC, reads slowed down behind Whisper).
 #[test]
 fn full_queue_keeps_the_newest_grab_so_the_screen_gets_checked() {
     let reader = BlockedReader::new();
@@ -3556,7 +3684,8 @@ fn full_queue_keeps_the_newest_grab_so_the_screen_gets_checked() {
     for i in 1..=20u64 {
         pipe.post(white_grab(0, 64, 32, None, i, None));
     }
-    assert_eq!(14, pipe.dropped());
+    assert_eq!(0, pipe.dropped());
+    assert_eq!(19, pipe.superseded());
     assert!(pipe.monitor_unchecked(0));
     reader.release();
     assert!(
@@ -3566,8 +3695,128 @@ fn full_queue_keeps_the_newest_grab_so_the_screen_gets_checked() {
     pipe.stop();
 }
 
-/// 0.4.4 hotfix2: the replay-text warning times the longest-unchecked screen. Before, it timed
-/// "some screen unchecked", which never ended while three screens were read in turn.
+fn blocked_pipeline(reader: &Arc<BlockedReader>) -> Arc<KeyframePipeline> {
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        Some(Duration::from_secs(300)),
+    )
+}
+
+fn slot_grab(monitor: i32, keyframe: bool, sample: bool, foreground: bool, ticks: i64) -> KeyframeGrab {
+    let mut g = non_forced_grab(monitor, 8, 4, 0, keyframe, sample, None);
+    g.request.foreground = foreground;
+    g.grab_ticks = ticks;
+    g
+}
+
+#[test]
+fn newer_grab_of_same_monitor_replaces_waiting_one() {
+    let reader = BlockedReader::new();
+    let pipe = blocked_pipeline(&reader);
+    pipe.post(white_grab(1, 64, 32, None, 0, None));
+    assert!(until(
+        || reader.calls.load(Ordering::Acquire) == 1,
+        Duration::from_secs(5)
+    ));
+    let old_live = Arc::new(AtomicI64::new(0));
+    let new_live = Arc::new(AtomicI64::new(0));
+    pipe.post(white_grab(0, 64, 32, None, 1, None).with_live_counter(old_live.clone()));
+    pipe.post(white_grab(0, 64, 32, None, 2, None).with_live_counter(new_live.clone()));
+    assert_eq!(1, pipe.superseded());
+    assert_eq!(0, pipe.dropped());
+    assert_eq!(0, old_live.load(Ordering::Acquire), "replaced grab is freed at once");
+    assert_eq!(1, new_live.load(Ordering::Acquire));
+    reader.release();
+    assert!(until(|| pipe.kept() == 2, Duration::from_secs(5)));
+    assert_eq!(2, reader.calls.load(Ordering::Acquire), "one read per monitor");
+    pipe.stop();
+    assert_eq!(0, new_live.load(Ordering::Acquire));
+}
+
+#[test]
+fn replaced_sample_keeps_keyframe_flag() {
+    let reader = BlockedReader::new();
+    let pipe = blocked_pipeline(&reader);
+    pipe.post(white_grab(1, 64, 32, None, 0, None));
+    assert!(until(
+        || reader.calls.load(Ordering::Acquire) == 1,
+        Duration::from_secs(5)
+    ));
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    pipe.post(non_forced_grab(0, 64, 32, 10, false, true, None));
+    assert_eq!(1, pipe.superseded());
+    reader.release();
+    assert!(
+        until(|| pipe.kept() == 2, Duration::from_secs(5)),
+        "the merged grab of monitor 0 was stored as a keyframe"
+    );
+    pipe.stop();
+}
+
+#[test]
+fn mask_only_grab_never_becomes_a_keyframe() {
+    let reader = BlockedReader::new();
+    let pipe = blocked_pipeline(&reader);
+    pipe.post(white_grab(1, 64, 32, None, 0, None));
+    assert!(until(
+        || reader.calls.load(Ordering::Acquire) == 1,
+        Duration::from_secs(5)
+    ));
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    let mut mask = non_forced_grab(0, 64, 32, 10, false, true, None);
+    mask.request.mask_only = true;
+    mask.request.app = String::new();
+    mask.request.title = String::new();
+    mask.request.exe_path = String::new();
+    pipe.post(mask);
+    assert_eq!(0, pipe.superseded(), "a mask refresh never replaces a pending keyframe");
+    reader.release();
+    assert!(until(
+        || reader.calls.load(Ordering::Acquire) == 3,
+        Duration::from_secs(5)
+    ));
+    assert!(until(|| pipe.kept() >= 2, Duration::from_secs(5)), "the allowed app's keyframe is stored");
+    assert!(
+        !until(|| pipe.kept() >= 3, Duration::from_millis(500)),
+        "a grab taken while the foreground was denied is not stored"
+    );
+    assert_eq!(2, pipe.kept());
+    pipe.stop();
+}
+
+#[test]
+fn foreground_keyframe_is_taken_first() {
+    let slots = vec![
+        slot_grab(0, true, false, false, 10),
+        slot_grab(2, false, true, false, 1),
+        slot_grab(1, true, false, true, 20),
+    ];
+    assert_eq!(Some(2), KeyframePipeline::pick_next(&slots));
+    assert_eq!(Some(0), KeyframePipeline::pick_next(&slots[..2]));
+    assert_eq!(None, KeyframePipeline::pick_next(&[]));
+}
+
+#[test]
+fn keyframe_is_taken_before_sample() {
+    let slots = vec![
+        slot_grab(0, false, true, true, 1),
+        slot_grab(1, true, false, false, 9),
+        slot_grab(2, true, true, false, 5),
+    ];
+    assert_eq!(Some(2), KeyframePipeline::pick_next(&slots));
+    assert_eq!(Some(1), KeyframePipeline::pick_next(&slots[..2]));
+    let mut mask = slot_grab(3, true, false, true, 0);
+    mask.request.mask_only = true;
+    let slots = vec![mask, slot_grab(4, false, true, false, 2)];
+    assert_eq!(Some(0), KeyframePipeline::pick_next(&slots), "mask-only ranks with samples");
+}
+
 #[test]
 fn warning_clock_follows_each_screen_not_any_screen() {
     let fail = Arc::new(AtomicBool::new(false));
@@ -3620,8 +3869,6 @@ fn warning_clock_follows_each_screen_not_any_screen() {
     pipe.stop();
 }
 
-/// 0.4.4 hotfix3 (main PC): a screen the guardrails hold (Windows Hello prompt on it) is left out
-/// of the warning's clock, and its clock starts again when it is let back in.
 #[test]
 fn held_screen_is_left_out_of_the_warning_clock() {
     let fail = Arc::new(AtomicBool::new(true));
@@ -3656,7 +3903,6 @@ fn held_screen_is_left_out_of_the_warning_clock() {
     pipe.post(white_grab(0, 64, 32, None, 3, None));
     assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
 
-    // Screen 0 goes unchecked and is then held (no grab reaches it) for a minute.
     fail.store(true, Ordering::Release);
     pipe.post(white_grab(0, 64, 32, None, 4, None));
     assert!(until(|| pipe.monitor_unchecked(0), Duration::from_secs(5)));
@@ -3665,7 +3911,6 @@ fn held_screen_is_left_out_of_the_warning_clock() {
     assert_eq!(0, pipe.unchecked_for_ms_except(&[0]), "only the held screen waits");
     assert!(pipe.unchecked_for_ms_except(&[1]) >= 60_000, "a held other screen changes nothing");
 
-    // Let back in: its delay starts again, so no warning before its first read.
     pipe.restart_unchecked_clock_for(0);
     assert!(
         pipe.unchecked_for_ms() < CaptureService::WARN_AFTER_MS,
@@ -3678,7 +3923,6 @@ fn held_screen_is_left_out_of_the_warning_clock() {
     pipe.stop();
 }
 
-/// 0.4.4 hotfix2 (user rule: screen reads first, then Whisper).
 #[test]
 fn transcription_waits_for_screen_reads() {
     use br_agent::worker::ScreenReadsFirst;
@@ -3710,3 +3954,466 @@ fn transcription_waits_for_screen_reads() {
     cs.cancel();
     assert!(!gate.wait_for_reads(Duration::from_secs(10), &cs.token()), "cancelled");
 }
+
+#[test]
+fn sample_lane_promotes_screen_unchecked_over_30_s() {
+    use br_agent::capture::keyframe_pipeline::{UNCHECKED_PROMOTE_MS, sample_lane};
+    use br_agent::worker::WorkerLane;
+    let now = 100_000;
+    assert_eq!(WorkerLane::Sample, sample_lane(None, now));
+    assert_eq!(WorkerLane::Sample, sample_lane(Some(now - 5_000), now));
+    assert_eq!(
+        WorkerLane::Sample,
+        sample_lane(Some(now - UNCHECKED_PROMOTE_MS), now)
+    );
+    assert_eq!(
+        WorkerLane::Keyframe,
+        sample_lane(Some(now - UNCHECKED_PROMOTE_MS - 1), now)
+    );
+}
+
+#[test]
+fn timed_out_keyframe_is_held_and_stored_after_a_later_read() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_cb = calls.clone();
+    let reader = SwitchReader::with_answer(move || {
+        if calls_cb.fetch_add(1, Ordering::AcqRel) == 0 {
+            Err(WorkerError::Cancelled)
+        } else {
+            Ok(OcrResult {
+                lines: vec![ocr_line("hello world", 5, 5, 16, None)],
+                engine: "onnx".to_string(),
+                ms: 4.0,
+                entities_missing: false,
+            })
+        }
+    });
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let mut g = white_grab(0, 64, 32, None, 1, None);
+    let orig_ts = Utc::now() - ChronoDuration::seconds(42);
+    g.request.ts = orig_ts;
+    pipe.post(g);
+
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    assert_eq!(0, pipe.redact_dropped());
+    assert_eq!(1, pipe.hold_recovered());
+    assert_eq!(0, pipe.held_count());
+    let guard = store.inner.lock().unwrap();
+    let cap = guard.screens.values().next().unwrap();
+    assert_eq!(orig_ts, cap.ts);
+    assert!(cap.text.as_deref().unwrap_or("").contains("hello world"));
+    drop(guard);
+    pipe.stop();
+}
+
+#[test]
+fn held_keyframe_is_never_stored_without_a_read() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let now = Arc::new(AtomicI64::new(10_000));
+    let now_cb = now.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_clock_for_test(Arc::new(move || now_cb.load(Ordering::Acquire)));
+    pipe.set_hold_limits_for_test(3, 1_000);
+
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+    now.fetch_add(1_000, Ordering::AcqRel);
+    assert!(until(|| pipe.hold_dropped_age() == 1, Duration::from_secs(5)));
+    assert_eq!(1, pipe.redact_dropped());
+    assert_eq!(0, pipe.held_count());
+    assert!(store.inner.lock().unwrap().screens.is_empty());
+    pipe.stop();
+}
+
+#[test]
+fn hold_is_bounded_per_monitor() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let dropped = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let dropped_cb = dropped.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_ocr_dropped(Some(Arc::new(move |m| {
+        dropped_cb.lock().unwrap().push(m);
+    })));
+
+    let total = KeyframePipeline::HOLD_PER_MONITOR + 1;
+    for i in 0..total {
+        pipe.post(white_grab(0, 64, 32, None, i as u64, Some((i * 10) as u8)));
+        assert!(until(
+            || reader.calls.load(Ordering::Acquire) == i + 1,
+            Duration::from_secs(5)
+        ));
+    }
+    assert!(until(
+        || pipe.hold_dropped_full() == 1,
+        Duration::from_secs(5)
+    ));
+    assert_eq!(KeyframePipeline::HOLD_PER_MONITOR, pipe.held_count());
+    assert_eq!(1, pipe.redact_dropped());
+    assert_eq!(vec![0], *dropped.lock().unwrap());
+    pipe.stop();
+}
+
+#[test]
+fn flush_clears_hold_and_zeroes_pixels() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let live = Arc::new(AtomicI64::new(0));
+    let g = white_grab(0, 64, 32, None, 1, None).with_live_counter(live.clone());
+    pipe.post(g);
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+    assert_eq!(1, live.load(Ordering::Acquire));
+
+    pipe.flush();
+    assert_eq!(0, pipe.held_count());
+    assert_eq!(1, pipe.hold_cleared());
+    assert_eq!(0, pipe.redact_dropped());
+    assert_eq!(0, live.load(Ordering::Acquire));
+    pipe.stop();
+}
+
+#[test]
+fn pause_clears_hold() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+
+    pipe.clear_hold("paused");
+    assert_eq!(0, pipe.held_count());
+    assert_eq!(1, pipe.hold_cleared());
+    assert_eq!(0, pipe.redact_dropped());
+    pipe.stop();
+}
+
+#[test]
+fn samples_are_not_held() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let mut g = white_grab(0, 64, 32, None, 1, None);
+    g.request.keyframe = false;
+    g.request.replay_sample = true;
+    pipe.post(g);
+
+    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
+    assert_eq!(0, pipe.held_count());
+    assert_eq!(0, pipe.held_total());
+    pipe.stop();
+}
+
+#[test]
+fn late_retry_of_an_older_frame_keeps_newer_masks() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let masks = Arc::new(RedactionMasks::new());
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(masks.clone()),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+    reader.set_answer(|| Ok(card_ocr_result(5, 5, false)));
+    pipe.post(white_grab(0, 64, 32, None, 2, None));
+    assert!(until(|| !masks.get(0).is_empty(), Duration::from_secs(5)));
+    reader.set_answer(|| {
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "onnx".to_string(),
+            ms: 2.0,
+            entities_missing: false,
+        })
+    });
+    reader.set_worker_free(true);
+    assert!(until(|| pipe.held_count() == 0, Duration::from_secs(5)));
+    thread::sleep(Duration::from_millis(100));
+    assert!(!masks.get(0).is_empty(), "the older frame's empty boxes do not replace newer masks");
+    assert!(!pipe.masks_unchecked());
+    pipe.stop();
+}
+
+#[test]
+fn retry_waits_for_worker_free() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+    thread::sleep(Duration::from_millis(80));
+    assert_eq!(1, reader.calls.load(Ordering::Acquire));
+
+    reader.set_answer(|| {
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "onnx".to_string(),
+            ms: 2.0,
+            entities_missing: false,
+        })
+    });
+    reader.set_worker_free(true);
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    assert_eq!(1, pipe.hold_recovered());
+    assert_eq!(2, reader.calls.load(Ordering::Acquire));
+    pipe.stop();
+}
+
+#[test]
+fn no_text_redaction_stores_without_text_unchanged() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    s.privacy.redact_passwords = false;
+    s.privacy.redact_cards = false;
+    s.privacy.redact_ids = false;
+    s.privacy.redact_birth_dates = false;
+    s.privacy.redact_emails = false;
+    s.privacy.redact_phones = false;
+    s.privacy.redact_names = false;
+    s.privacy.redact_addresses = false;
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    assert_eq!(1, pipe.ocr_failed());
+    assert_eq!(0, pipe.held_total());
+    assert!(store.inner.lock().unwrap().screens.values().next().unwrap().text.is_none());
+    pipe.stop();
+}
+
+#[test]
+fn permanent_missing_ocr_sets_ocr_not_installed() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| {
+        Err(WorkerError::Reply("Model not installed: ocr.".to_string()))
+    });
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    assert!(!pipe.ocr_not_installed());
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.ocr_unavailable() == 1, Duration::from_secs(5)));
+    assert!(pipe.ocr_not_installed());
+
+    reader.set_answer(|| {
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "onnx".to_string(),
+            ms: 1.0,
+            entities_missing: false,
+        })
+    });
+    pipe.post(white_grab(0, 64, 32, None, 2, Some(10)));
+    assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
+    assert!(!pipe.ocr_not_installed());
+    pipe.stop();
+}
+
+#[test]
+fn forced_timeout_increments_ocr_timeouts() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.ocr_timeouts() == 1, Duration::from_secs(5)));
+    assert_eq!(1, pipe.drop_counts().ocr_timeouts);
+    pipe.stop();
+}
+
+#[test]
+fn full_queue_eviction_increments_worker_busy() {
+    let reader = BlockedReader::new();
+    let pipe = blocked_pipeline(&reader);
+    pipe.post(white_grab(0, 16, 8, None, 0, None));
+    assert!(until(|| reader.calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+    for m in 1..=(KeyframePipeline::CHANNEL_CAPACITY as i32 + 1) {
+        pipe.post(white_grab(m, 16, 8, None, m as u64, None));
+    }
+    assert_eq!(1, pipe.dropped());
+    assert_eq!(1, pipe.drop_counts().worker_busy);
+    reader.release();
+    pipe.stop();
+}
+
+#[test]
+fn missing_recogniser_with_ocr_installed_drops_keyframe_when_redaction_on() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader =
+        SwitchReader::with_answer(|| Err(WorkerError::Reply("Model not installed: ocr.".to_string())));
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_ocr_installed(true);
+    pipe.post(white_grab(0, 64, 32, None, 0, None));
+    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
+    assert!(store.inner.lock().unwrap().screens.is_empty());
+    assert_eq!(0, pipe.ocr_unavailable());
+    pipe.stop();
+}
+
+#[test]
+fn password_label_needs_an_assignment_or_its_own_line() {
+    let mut pw = RedactionOptions::NONE;
+    pw.passwords = true;
+    let prose = "Black out password boxes in the active window";
+    assert_eq!(prose, Redactor::apply(&[ocr_line(prose, 0, 0, 20, None)], &[], pw, "").text);
+    let quoted = "text after labels such as \"Password:\"…";
+    let below = "and the line under it";
+    let lines = [ocr_line(quoted, 0, 0, 20, None), ocr_line(below, 0, 30, 20, None)];
+    let res = Redactor::apply(&lines, &[], pw, "");
+    assert!(res.text.contains(below), "{}", res.text);
+    assert_eq!(
+        "Password:",
+        Redactor::apply(&[ocr_line("Password: hunter2", 0, 0, 20, None)], &[], pw, "").text
+    );
+    let label = [ocr_line("Password", 0, 0, 20, None), ocr_line("hunter2", 0, 30, 20, None)];
+    assert!(!Redactor::apply(&label, &[], pw, "").text.contains("hunter2"));
+    let form = [ocr_line("Enter your password:", 0, 0, 20, None), ocr_line("hunter2", 0, 30, 20, None)];
+    assert!(!Redactor::apply(&form, &[], pw, "").text.contains("hunter2"));
+}
+
+#[test]
+fn ner_birth_date_needs_a_birth_label_nearby() {
+    let mut bday = RedactionOptions::NONE;
+    bday.birth_dates = true;
+    let date = |y: i32| {
+        ocr_line(
+            "09/12/2026",
+            0,
+            y,
+            20,
+            Some(vec![OcrEntity {
+                start: 0,
+                length: 10,
+                label: "birthDate".to_string(),
+                score: 0.95,
+            }]),
+        )
+    };
+    assert_eq!("09/12/2026", Redactor::apply(&[date(0)], &[], bday, "").text);
+    let labelled = [ocr_line("Date of birth", 0, 0, 20, None), date(30)];
+    assert!(!Redactor::apply(&labelled, &[], bday, "").text.contains("09/12/2026"));
+}
+

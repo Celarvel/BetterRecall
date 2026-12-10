@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::fmt::Write as _;
 
@@ -11,7 +11,6 @@ pub const ISSUES_NEW: &str = "https://github.com/Celarvel/BetterRecall/issues/ne
 pub const USER_GUIDE: &str = "https://github.com/Celarvel/BetterRecall/blob/main/docs/user-guide.md";
 pub const DONATE: &str = "https://celarvel.com/BetterRecall/donations";
 
-/// Percent-encode a query parameter value per RFC 3986 unreserved characters.
 pub fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
@@ -27,7 +26,6 @@ pub fn percent_encode(input: &str) -> String {
     out
 }
 
-/// Build the pre-filled GitHub bug report URL containing only version and Windows build.
 pub fn build_bug_report_url(version: &str, windows_build: &str) -> String {
     format!(
         "{ISSUES_NEW}?template=bug_report.yml&version={}&windows={}",
@@ -36,7 +34,6 @@ pub fn build_bug_report_url(version: &str, windows_build: &str) -> String {
     )
 }
 
-/// Open a URL via the OS shell, or log it to stderr when `no_shell` (`--mock-no-shell`) is active.
 pub fn open_url(url: &str, no_shell: bool) -> Result<(), String> {
     if no_shell {
         eprintln!("open-url {url}");
@@ -52,20 +49,16 @@ pub fn open_url(url: &str, no_shell: bool) -> Result<(), String> {
     }
 }
 
-/// What the diagnostics block reports about the running agent (sweep 12 Dc10: the real state,
-/// not mock text). States and warning codes only: no paths, titles or secrets.
 #[derive(Debug, Clone, Default)]
 pub struct DiagnosticsState {
-    /// False while BetterRecall's agent is not connected.
     pub connected: bool,
     pub device: String,
-    /// Capture and lock state, as the status bar says it.
     pub capture: String,
     pub instant_replay: bool,
     pub warnings: Vec<String>,
+    pub replay_text: Option<br_contracts::ReplayTextStatus>,
 }
 
-/// Format a short, safe diagnostics block with no secrets, no paths, and no window titles.
 pub fn format_diagnostics(
     version: &str,
     windows_build: &str,
@@ -92,6 +85,18 @@ pub fn format_diagnostics(
         out.push_str("Warnings: none\n");
     } else {
         let _ = writeln!(out, "Warnings: {}", state.warnings.join(", "));
+    }
+    if let Some(rt) = &state.replay_text {
+        let reason = match rt.reason {
+            br_contracts::ReplayTextReason::Failing => "failing",
+            br_contracts::ReplayTextReason::Starting => "starting",
+            br_contracts::ReplayTextReason::Behind => "behind",
+        };
+        let _ = writeln!(
+            out,
+            "Replay text: {reason}, unchecked {} s, {} screen(s)",
+            rt.unchecked_secs, rt.screens
+        );
     }
     out
 }
@@ -126,6 +131,11 @@ mod tests {
             capture: "Paused: by you".to_string(),
             instant_replay: false,
             warnings: vec!["ocr-failing".to_string()],
+            replay_text: Some(br_contracts::ReplayTextStatus {
+                reason: br_contracts::ReplayTextReason::Behind,
+                unchecked_secs: 75,
+                screens: 1,
+            }),
         };
         let text = format_diagnostics("0.4.0-dev", "10.0.26100.2314", "Dark", "System", &state);
         assert!(!text.contains('\\'), "diagnostics must not contain backslashes");
@@ -133,11 +143,12 @@ mod tests {
         assert!(!text.contains("c:"), "diagnostics must not contain c:");
         assert!(text.contains("0.4.0-dev"));
         assert!(text.contains("10.0.26100.2314"));
-        // Dc10: the real state, no mock text.
         assert!(!text.contains("mock") && !text.contains("[WARN]"), "{text}");
         assert!(text.contains("Worker device: CPU"));
         assert!(text.contains("Capture: Paused: by you"));
         assert!(text.contains("Instant replay: Off"));
+        assert!(text.contains("Replay text: behind, unchecked 75 s, 1 screen(s)"), "{text}");
+
         assert!(text.contains("Warnings: ocr-failing"));
         let off = format_diagnostics("v", "w", "t", "m", &DiagnosticsState::default());
         assert!(off.contains("Agent: not connected") && !off.contains("Capture:"));

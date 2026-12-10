@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Sweep 12 V27: the MCP approval prompt in Fluent style (`BetterRecall.UI.exe --approval-prompt`).
-//!
-//! The agent starts this process itself (after checking the exe against the signed manifest),
-//! writes one JSON request to stdin and reads one answer id from stdout. The window looks like a
-//! WinUI `ContentDialog` in its own window: title bar, the request line as the heading, the body,
-//! the footer note and one button per answer. "Don't allow" is the default button (accent, keyboard
-//! focus); Escape, closing the window and the time limit answer "deny". The agent enforces the
-//! time limit too and falls back to its task dialog when this process gives no answer.
 
 use std::io::{Read, Write};
 use std::time::Duration;
@@ -29,10 +22,8 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
 use crate::{motion, platform, theme};
 
-/// Command-line flag that runs the prompt instead of the app.
 pub const FLAG: &str = "--approval-prompt";
 
-/// Answer ids, as the agent reads them back.
 pub const ANSWER_IDS: [&str; 4] = ["once", "always", "15min", "deny"];
 
 const MAX_INPUT: u64 = 64 * 1024;
@@ -78,8 +69,6 @@ struct RawSpec {
     accent: String,
 }
 
-/// Parses and checks the agent's request: 1 to 3 known answers, "deny" among them, no repeats,
-/// bounded text, a time limit of 1 s to 5 min. Pure.
 pub fn parse_spec(json: &str) -> Result<PromptSpec, String> {
     let raw: RawSpec = serde_json::from_str(json).map_err(|e| format!("bad request: {e}"))?;
     if raw.answers.is_empty() || raw.answers.len() > 3 {
@@ -95,6 +84,7 @@ pub fn parse_spec(json: &str) -> Result<PromptSpec, String> {
         }
         seen.push(&a.id);
     }
+    // PRIVACY: reject any approval prompt request that omits an explicit deny choice.
     if !seen.contains(&"deny") {
         return Err("bad request: no deny answer".into());
     }
@@ -126,10 +116,7 @@ pub fn parse_spec(json: &str) -> Result<PromptSpec, String> {
     })
 }
 
-/// Window height for the text: the title bar, the heading, wrapped body lines, the footer and the
-/// button band, between 260 and 640 px (the body scrolls past that). Pure.
 pub fn window_height(spec: &PromptSpec) -> f32 {
-    // Body text is 14 px Segoe UI: about 62 characters per line in the 432 px content width.
     let lines = |s: &str, per: usize| -> usize {
         s.split('\n')
             .map(|p| p.chars().count().div_ceil(per).max(1))
@@ -151,7 +138,6 @@ pub fn window_height(spec: &PromptSpec) -> f32 {
     (content + buttons).clamp(260.0, 640.0)
 }
 
-/// Prints the answer once and quits. Later calls (a click racing the time limit) do nothing.
 fn answer(id: &str, cx: &mut App) {
     if cx.try_global::<Answered>().is_some() {
         return;
@@ -190,11 +176,9 @@ impl Render for PromptView {
                 .label(a.label.clone())
                 .on_click(move |_, _, cx| answer(&id, cx));
             if a.id == "deny" {
-                // WinUI ContentDialog DefaultButton: the safe answer is the accent button and has
-                // keyboard focus, so Enter never allows by accident.
                 b = b.accent().focus_handle(self.deny_focus.clone());
             }
-            buttons = buttons.child(div().flex_1().child(b));
+            buttons = buttons.child(div().flex_1().min_w_0().child(b));
         }
         let paragraphs: Vec<String> = self
             .spec
@@ -249,10 +233,9 @@ impl Render for PromptView {
     }
 }
 
-/// Runs the prompt: reads the request, shows the window, prints the answer. Exits 2 on a bad
-/// request (the agent then shows its task dialog).
 pub fn run() -> ! {
     let mut input = String::new();
+    // PRIVACY: cap stdin size and exit non-zero without printing approval on malformed input.
     let read = std::io::stdin().lock().take(MAX_INPUT).read_to_string(&mut input);
     let spec = match read.map_err(|e| e.to_string()).and_then(|_| parse_spec(&input)) {
         Ok(s) => s,
@@ -282,7 +265,7 @@ pub fn run() -> ! {
                 display_id: display,
                 is_resizable: false,
                 is_minimizable: false,
-                show: true,
+                show: false,
                 focus: true,
                 ..Default::default()
             };
@@ -290,7 +273,6 @@ pub fn run() -> ! {
             let opened = cx.open_window(opts, move |window, cx| {
                 window.set_window_title("BetterRecall");
                 if let Some(hwnd) = platform::hwnd_from_window(window) {
-                    // The request names the program and what it wants: never in a recording.
                     platform::apply_display_affinity(hwnd, false);
                     platform::set_launcher_topmost(hwnd, true);
                 }
@@ -301,6 +283,9 @@ pub fn run() -> ! {
                 });
                 let view = cx.new(|cx| PromptView::new(spec_for_view, cx));
                 let focus = view.read(cx).deny_focus.clone();
+                if let Some(hwnd) = platform::hwnd_from_window(window) {
+                    platform::show_hwnd(hwnd);
+                }
                 window.focus(&focus, cx);
                 window.activate();
                 cx.new(|cx| Root::new(view, window, cx))
@@ -309,6 +294,7 @@ pub fn run() -> ! {
                 eprintln!("br-ui: approval prompt: window did not open");
                 std::process::exit(3);
             }
+            // PRIVACY: fail closed by answering deny when the approval timeout expires.
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(timeout).await;
                 cx.update(|cx| answer("deny", cx));

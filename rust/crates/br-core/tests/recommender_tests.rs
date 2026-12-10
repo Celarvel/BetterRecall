@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 mod common;
 
@@ -9,7 +9,7 @@ use br_contracts::{
     BenchDevice, BenchReport, BenchResult, CaptureBench, EncoderBench, GpuInfo, HardwareInfo,
     MonitorInfo, NpuInfo, Recommendation, Settings, TokenBench,
 };
-use br_core::{Recommender, SettingsStore};
+use br_core::{RecLimits, Recommender, SettingsStore};
 use chrono::{DateTime, Utc};
 
 use common::TempHome;
@@ -74,6 +74,7 @@ fn dev(
         compile_ms: None,
         adapter: None,
         adapter_auto: false,
+        mem_mb: None,
     }
 }
 
@@ -184,6 +185,10 @@ fn this_pc() -> BenchReport {
                 tok("CPU", 140, 900.0),
             ]),
             chosen_adapter: None,
+            nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         vec![
             enc(INTEL_IGPU, "av1", "composited", 6400, 1440, 30, 9.0, 0.6, true),
@@ -222,6 +227,10 @@ fn multi_gpu() -> BenchReport {
             tok("NPU", 70, 170.0),
         ]),
         chosen_adapter: None,
+        nsfw: None,
+        ocr: None,
+        whisper: None,
+        ner: None,
     });
     r
 }
@@ -276,6 +285,10 @@ fn nvidia_desktop() -> BenchReport {
                 tok("GPU", 70, 30.0),
             ]),
             chosen_adapter: None,
+            nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         vec![
             enc("NVIDIA GeForce RTX 4070", "av1", "composited", 3840, 2160, 30, 3.0, 0.4, true),
@@ -328,6 +341,10 @@ fn amd_laptop() -> BenchReport {
                 tok("GPU", 70, 140.0),
             ]),
             chosen_adapter: None,
+            nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         vec![
             enc("AMD Radeon 780M Graphics", "av1", "composited", 2880, 1800, 30, 12.0, 0.8, true),
@@ -386,6 +403,10 @@ fn old_intel() -> BenchReport {
                 tok("GPU", 70, 2000.0),
             ]),
             chosen_adapter: None,
+            nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         vec![
             enc("Intel(R) UHD Graphics 630", "hevc", "composited", 3840, 1080, 30, 18.0, 1.5, true),
@@ -428,6 +449,10 @@ fn no_encoder() -> BenchReport {
             devices: vec![dev("CPU", "CPU", true, 700.0, 50.0, 1.0, None)],
             tokens: Some(vec![tok("CPU", 140, 700.0)]),
             chosen_adapter: None,
+            nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         Vec::new(),
     )
@@ -534,8 +559,6 @@ fn cost_estimate_scales_by_pixels_and_failed_rows_fail() {
     assert!(Recommender::cost(&rows, "A", "hevc", "composited", 3840, 2160, 30).expect("ex").measured);
 }
 
-/// Sweep 8 S4-11 / N-1: on a 144 Hz monitor the failed max-Hz row at native height must not block
-/// the 30 and 15 fps estimates there; a failed row still blocks its own and higher fps.
 #[test]
 fn failed_max_hz_row_blocks_only_its_fps_and_above_s4_11() {
     let rows = vec![
@@ -559,17 +582,15 @@ fn this_pc_profile() {
     assert_eq!(r["inference.imageTokens"].reason, Recommender::R_TOKENS);
     assert_eq!(r["inference.imageTokens"].args, vec!["280", "650", "0.45", "29.3"]);
     assert!(!r.contains_key("capture.intervalMs"));
-    // 0.4.5: the GPU driving the most monitors (the RX 6600) encodes; it has no AV1.
     assert_eq!(r["replay.encoder"].value, "\"hevc\"");
     assert_eq!(r["replay.encoder"].current, "\"auto\"");
     assert_eq!(r["replay.encoder"].reason, Recommender::R_ENCODER);
     assert_eq!(r["replay.encoderAdapter"].value, "\"AMD Radeon RX 6600\"");
     assert!(!r.contains_key("replay.layout"));
     assert!(!r.contains_key("replay.resolution"));
-    // The RX 6600 encodes the 6400x1440 frame in 4 ms p95, inside half of a 60 fps period.
     assert_eq!(r["replay.fps"].value, "60");
     assert_eq!(r["replay.fps"].current, "30");
-    assert_eq!(r["replay.bitrateKbps"].value, "27500"); // HEVC 0.05 bpp at 6400x1440, 60 fps
+    assert_eq!(r["replay.bitrateKbps"].value, "27500");
     assert_eq!(r["replay.bitrateKbps"].reason, Recommender::R_BITRATE);
     assert!(!r.contains_key("replay.seconds"));
     assert!(!r.contains_key("index.dim"));
@@ -604,6 +625,7 @@ fn multi_gpu_recommends_the_fastest_graphics_card_by_name() {
     let mut s = Settings::default();
     apply(&mut s, &r["inference.device"]);
     apply(&mut s, &r["inference.gpuAdapter"]);
+    apply(&mut s, &r["inference.runtime"]);
     assert_eq!((s.inference.device.as_str(), s.inference.gpu_adapter.as_str()), ("gpu", RTX));
     assert!(!Recommender::recommend(&rep, &s).iter().any(|x| x.key.starts_with("inference.")));
 
@@ -721,10 +743,8 @@ fn old_intel_without_av1() {
     assert_eq!(r["replay.encoder"].value, "\"hevc\"");
     assert_eq!(r["replay.layout"].value, "\"perMonitor\"");
     assert_eq!(r["replay.layout"].reason, Recommender::R_LAYOUT);
-    // 0.4.4-beta.hotfix1: 1.4% of one core on 12 threads is 0.12% of the processor.
     assert_eq!(r["replay.fps"].value, "60");
     assert_eq!(r["replay.fps"].reason, Recommender::R_FPS);
-    // The bitrate follows 60 fps; no row when it equals the current setting.
     let kbps = Recommender::bitrate_kbps(1920, 1080, 60, "hevc");
     if kbps == Settings::default().replay.bitrate_kbps {
         assert!(!r.contains_key("replay.bitrateKbps"));
@@ -831,6 +851,7 @@ fn every_reason_code_is_covered_by_a_profile() {
         Recommender::R_DIM,
         Recommender::R_BATTERY,
         Recommender::R_GPU_ADAPTER,
+        Recommender::R_RUNTIME,
     ]
     .into_iter()
     .map(ToOwned::to_owned)
@@ -885,13 +906,11 @@ fn per_monitor_downscales_to_720p_when_composited_fails_s4_12() {
     assert!(!r.contains_key("replay.enabled"));
     assert_eq!(r["replay.layout"].value, "\"perMonitor\"");
     assert_eq!(r["replay.resolution"].value, "\"720p\"");
-    // emit_replay picks the highest frame rate that still fits at 720p, as for composited.
     assert_eq!(r["replay.fps"].value, "24");
 }
 
 #[test]
 fn more_conservative_user_settings_are_not_worsened_s4_14() {
-    // Low RAM + already lower replay.seconds (30) and index.dim (256) must not be raised.
     let mut s = Settings::default();
     s.retention.days = 90;
     s.replay.seconds = 30;
@@ -900,16 +919,14 @@ fn more_conservative_user_settings_are_not_worsened_s4_14() {
     assert!(!r.contains_key("replay.seconds"));
     assert!(!r.contains_key("index.dim"));
 
-    // Low RAM + replay unsupported must not recommend replay.seconds.
     let mut no_enc = no_encoder();
     no_enc.hardware.ram_mb = 4096;
     let r_no_enc = run(&no_enc, None);
     assert_eq!(r_no_enc["replay.enabled"].value, "false");
     assert!(!r_no_enc.contains_key("replay.seconds"));
 
-    // Slow inference + already slower capture.intervalMs (15000) must not shorten to 10000.
     let mut slow_s = Settings::default();
-    slow_s.capture.interval_ms = 15000;
+    slow_s.capture.interval_ms = 20000;
     let mut slow_rep = old_intel();
     if let Some(ref mut inf) = slow_rep.inference {
         inf.tokens = Some(vec![
@@ -927,13 +944,10 @@ fn resolve_image_tokens_handles_auto_bench_devices_and_explicit_budgets() {
     let auto = Settings::default();
     assert_eq!(auto.inference.image_tokens, 0);
 
-    // No benchmark -> 140 fallback.
     assert_eq!(Recommender::resolve_image_tokens(&auto, None), 140);
 
-    // Bench rows within duty limit at 280 -> 280.
     assert_eq!(Recommender::resolve_image_tokens(&auto, Some(&this_pc())), 280);
 
-    // Only 70 fast enough (or even 70 too slow) -> 70.
     assert_eq!(Recommender::resolve_image_tokens(&auto, Some(&old_intel())), 70);
     let mut only70 = this_pc();
     if let Some(ref mut inf) = only70.inference {
@@ -945,12 +959,10 @@ fn resolve_image_tokens_handles_auto_bench_devices_and_explicit_budgets() {
     }
     assert_eq!(Recommender::resolve_image_tokens(&auto, Some(&only70)), 70);
 
-    // Rows for another device are ignored -> 140 fallback.
     let mut gpu_setting = auto.clone();
     gpu_setting.inference.device = "gpu".to_string();
     assert_eq!(Recommender::resolve_image_tokens(&gpu_setting, Some(&only70)), 140);
 
-    // Explicit budgets stay unchanged regardless of benchmark.
     let mut fixed = auto.clone();
     fixed.inference.image_tokens = 140;
     assert_eq!(Recommender::resolve_image_tokens(&fixed, Some(&this_pc())), 140);
@@ -964,8 +976,242 @@ fn automatic_image_tokens_emits_no_tokens_recommendation() {
     assert_eq!(auto.inference.image_tokens, 0);
     assert!(!run(&this_pc(), Some(&auto)).contains_key("inference.imageTokens"));
     assert!(!run(&nvidia_desktop(), Some(&auto)).contains_key("inference.imageTokens"));
-    // On a slow PC, Automatic still omits inference.imageTokens but keeps capture.intervalMs.
     let slow = run(&old_intel(), Some(&auto));
     assert!(!slow.contains_key("inference.imageTokens"));
     assert_eq!(slow["capture.intervalMs"].value, "3000");
+}
+
+#[test]
+fn recommends_runtime_from_target_ep() {
+    let r = run(&slow_npu(multi_gpu()), None);
+    let dev = r["inference.device"].value.trim_matches('"').to_string();
+    let rt = r["inference.runtime"].value.trim_matches('"').to_string();
+    assert_eq!(Recommender::R_RUNTIME, r["inference.runtime"].reason);
+    assert!(!r["inference.runtime"].needs_confirm);
+    let pair = br_contracts::settings::InferenceSettings {
+        runtime: rt.clone(),
+        device: dev,
+        ..Default::default()
+    };
+    assert!(br_contracts::settings::valid_runtime_pair(&pair), "{rt}");
+    assert!(!run(&multi_gpu(), None).contains_key("inference.runtime"));
+}
+
+fn with_families(br_ms: f64, siglip_ms: f64) -> BenchReport {
+    let mut rep = this_pc();
+    if let Some(ref mut inf) = rep.inference {
+        for d in &mut inf.devices {
+            d.model = Some("embeddinggemma-2".to_string());
+            d.image_ms = br_ms;
+        }
+        let mut sig = dev("NPU", "OpenVINO", true, siglip_ms, 5.0, 0.999, None);
+        sig.model = Some("siglip2-base".to_string());
+        inf.devices.push(sig);
+    }
+    rep
+}
+
+#[test]
+fn recommends_siglip_only_when_betterrecall_too_slow() {
+    let r = run(&with_families(9_000.0, 120.0), None);
+    let rec = &r["inference.embeddingModel"];
+    assert_eq!("\"siglip2\"", rec.value);
+    assert_eq!(Recommender::R_FAMILY_SIGLIP, rec.reason);
+    assert!(!run(&with_families(150.0, 120.0), None).contains_key("inference.embeddingModel"));
+    assert!(!run(&this_pc(), None).contains_key("inference.embeddingModel"));
+}
+
+#[test]
+fn family_recommendation_not_preselected() {
+    let r = run(&with_families(9_000.0, 120.0), None);
+    assert!(r["inference.embeddingModel"].needs_confirm);
+    let mut s = Settings::default();
+    s.inference.embedding_model = "siglip2".to_string();
+    let back = run(&with_families(150.0, 120.0), Some(&s));
+    assert_eq!("\"auto\"", back["inference.embeddingModel"].value);
+    assert!(back["inference.embeddingModel"].needs_confirm);
+    s.inference.embedding_model = "text".to_string();
+    let text = run(&with_families(150.0, 120.0), Some(&s));
+    assert!(!text["inference.embeddingModel"].needs_confirm);
+    let json = serde_json::to_string(&text["inference.embeddingModel"]).unwrap();
+    assert!(!json.contains("needsConfirm"), "{json}");
+}
+
+#[test]
+fn recommend_with_limits_matches_recommend_at_normal() {
+    let s = Settings::default();
+    let r = this_pc();
+    assert_eq!(
+        Recommender::recommend(&r, &s),
+        Recommender::recommend_with(&r, &s, RecLimits::default())
+    );
+}
+
+fn ocr_row(engine: &str, model: &str, precision: &str, device: &str, ms: f64, ok: bool, covered: bool) -> br_contracts::OcrBenchRow {
+    br_contracts::OcrBenchRow {
+        engine: engine.to_string(),
+        model: Some(model.to_string()),
+        precision: Some(precision.to_string()),
+        device: device.to_string(),
+        ms,
+        ok,
+        languages_covered: covered,
+        ..Default::default()
+    }
+}
+
+fn whisper_row(model: &str, rtf: f64) -> br_contracts::WhisperBenchRow {
+    br_contracts::WhisperBenchRow {
+        model: model.to_string(),
+        device: "CPU".to_string(),
+        rtf,
+        ms: rtf * 10_000.0,
+        ok: true,
+        ..Default::default()
+    }
+}
+
+fn with_whisper(rows: Vec<br_contracts::WhisperBenchRow>) -> BenchReport {
+    let mut rep = this_pc();
+    if let Some(ref mut inf) = rep.inference {
+        inf.whisper = Some(rows);
+    }
+    rep
+}
+
+#[test]
+fn whisper_download_offer_table() {
+    let mut audio = Settings::default();
+    audio.audio.system = true;
+
+    let r = run(&with_whisper(vec![whisper_row("large-v3-turbo", 7.5)]), Some(&audio));
+    let rec = &r["audio.whisperModel"];
+    assert_eq!("\"small\"", rec.value);
+    assert_eq!(Recommender::R_WHISPER_FASTER, rec.reason);
+    assert_eq!(vec!["large-v3-turbo", "75.0", "small", "250"], rec.args);
+    assert!(rec.needs_confirm, "a download is never preselected");
+
+    let r = run(&with_whisper(vec![]), Some(&audio));
+    assert_eq!(Recommender::R_WHISPER_DOWNLOAD, r["audio.whisperModel"].reason);
+    assert_eq!(vec!["small", "250"], r["audio.whisperModel"].args);
+
+    let r = run(&with_whisper(vec![whisper_row("small", 0.3)]), Some(&audio));
+    assert!(!r.contains_key("audio.whisperModel"), "fast enough: no offer");
+
+    let r = run(&with_whisper(vec![]), None);
+    assert!(!r.contains_key("audio.whisperModel"), "audio off: no offer");
+
+    let mut throttled = audio.clone();
+    throttled.budget.whisper_rule = br_contracts::WhisperRule::Base;
+    let r = run(&with_whisper(vec![]), Some(&throttled));
+    assert_eq!("\"base\"", r["audio.whisperModel"].value);
+}
+
+fn with_ocr(rows: Vec<br_contracts::OcrBenchRow>) -> BenchReport {
+    let mut rep = this_pc();
+    if let Some(ref mut inf) = rep.inference {
+        inf.ocr = Some(rows);
+    }
+    rep
+}
+
+#[test]
+fn ocr_recommendation_table() {
+    let slow_br = || ocr_row("br", "medium", "fp32", "igpu", 13_100.0, true, true);
+    let win = |covered: bool| ocr_row("windows", "en-US", "", "cpu", 186.0, true, covered);
+
+    let r = run(&with_ocr(vec![slow_br(), win(true)]), None);
+    assert_eq!("\"windows\"", r["ocr.engine"].value);
+    assert_eq!(Recommender::R_OCR_WINDOWS, r["ocr.engine"].reason);
+    assert_eq!(vec!["186".to_string(), "13100".to_string()], r["ocr.engine"].args);
+    assert!(!r["ocr.engine"].needs_confirm);
+
+    let r = run(&with_ocr(vec![slow_br(), win(false)]), None);
+    assert!(!r.contains_key("ocr.engine"), "uncovered languages: no Windows OCR");
+
+    let mut on_windows = Settings::default();
+    on_windows.ocr.engine = "windows".to_string();
+    let fast = ocr_row("br", "lite", "int8", "cpu", 90.0, true, true);
+    let r = run(&with_ocr(vec![fast.clone(), win(true)]), Some(&on_windows));
+    assert_eq!("\"onnx\"", r["ocr.engine"].value);
+    assert_eq!(Recommender::R_OCR_ONNX, r["ocr.engine"].reason);
+    let r = run(&with_ocr(vec![slow_br(), win(false)]), Some(&on_windows));
+    assert_eq!(Recommender::R_OCR_ONNX_LANG, r["ocr.engine"].reason);
+
+    let r = run(&with_ocr(vec![slow_br(), ocr_row("windows", "en-US", "", "cpu", 0.0, false, true)]), None);
+    assert!(!r.contains_key("ocr.engine"), "one row failed: none");
+    let r = run(&with_ocr(vec![ocr_row("br", "medium", "fp32", "igpu", 0.0, false, true), win(true)]), None);
+    assert!(!r.contains_key("ocr.engine"));
+
+    let mut on_igpu = Settings::default();
+    on_igpu.ocr.device = "igpu".to_string();
+    let cpu = ocr_row("br", "lite", "int8", "cpu", 600.0, true, true);
+    let igpu = ocr_row("br", "medium", "fp32", "igpu", 1_300.0, true, true);
+    let r = run(&with_ocr(vec![cpu.clone(), igpu.clone()]), Some(&on_igpu));
+    assert_eq!("\"cpu\"", r["ocr.device"].value);
+    assert_eq!(Recommender::R_OCR_DEVICE, r["ocr.device"].reason);
+    let near = ocr_row("br", "medium", "fp32", "igpu", 800.0, true, true);
+    assert!(!run(&with_ocr(vec![cpu.clone(), near]), Some(&on_igpu)).contains_key("ocr.device"));
+    assert!(!run(&with_ocr(vec![cpu, igpu]), None).contains_key("ocr.device"), "auto follows the pick");
+}
+
+#[test]
+fn ocr_pick_full_fp32_cpu_only_when_measured_fast() {
+    use br_contracts::ocr_models::bench_pick;
+    let fast_full = vec![
+        ocr_row("br", "lite", "int8", "cpu", 900.0, true, true),
+        ocr_row("br", "medium", "fp32", "cpu", 400.0, true, true),
+        ocr_row("br", "medium", "fp16", "igpu", 1_800.0, true, true),
+    ];
+    assert_eq!(Some(1), bench_pick(&fast_full, 1_333.0), "Full fp32 on the CPU is fastest here: picked");
+    let slow_full = vec![
+        ocr_row("br", "lite", "int8", "cpu", 300.0, true, true),
+        ocr_row("br", "medium", "fp32", "cpu", 9_000.0, true, true),
+        ocr_row("br", "medium", "int8", "cpu", 2_000.0, true, true),
+    ];
+    assert_eq!(Some(0), bench_pick(&slow_full, 1_333.0), "Full fp32 on the CPU is slowest here: not picked");
+}
+
+#[test]
+fn ocr_pick_prefers_accuracy_within_the_target() {
+    use br_contracts::ocr_models::{bench_pick, mark_pick};
+    let mut rows = vec![
+        ocr_row("br", "lite", "int8", "cpu", 600.0, true, true),
+        ocr_row("br", "medium", "int8", "cpu", 1_100.0, true, true),
+        ocr_row("br", "medium", "fp32", "igpu", 13_000.0, true, true),
+        ocr_row("windows", "en-US", "", "cpu", 180.0, true, true),
+    ];
+    assert_eq!(Some(1), bench_pick(&rows, 1_333.0));
+    assert_eq!(Some(0), bench_pick(&rows, 500.0));
+    assert_eq!(Some(1), mark_pick(&mut rows, 1_333.0));
+    assert!(rows[1].picked && rows[1].meets_target && rows[0].meets_target);
+    assert!(!rows[2].meets_target && !rows[3].picked);
+}
+
+
+#[test]
+fn capture_interval_counts_the_picked_ocr_time() {
+    let mut s = Settings::default();
+    s.inference.image_tokens = 140;
+    let mut rep = old_intel();
+    let mut row = ocr_row("br", "lite", "fp32", "igpu", 6000.0, true, true);
+    row.picked = true;
+    rep.inference.as_mut().unwrap().ocr = Some(vec![row]);
+    let r = run(&rep, Some(&s));
+    let interval: i32 = r["capture.intervalMs"].value.parse().unwrap();
+    assert!(interval > 3000, "slow text reading asks for a longer interval: {interval}");
+    assert_eq!("8000", r["capture.intervalMs"].args[1]);
+}
+
+#[test]
+fn capture_interval_is_advised_without_token_rows() {
+    let mut rep = old_intel();
+    let inf = rep.inference.as_mut().unwrap();
+    inf.tokens = None;
+    let mut row = ocr_row("br", "lite", "fp32", "cpu", 10_000.0, true, true);
+    row.picked = true;
+    inf.ocr = Some(vec![row]);
+    let r = run(&rep, None);
+    let interval: i32 = r["capture.intervalMs"].value.parse().unwrap();
+    assert!(interval >= 15_000, "a 10 s text read per keyframe needs a long interval: {interval}");
 }

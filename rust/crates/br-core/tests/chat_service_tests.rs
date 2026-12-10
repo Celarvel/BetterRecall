@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Chat redaction, share gate, ChatService, and chat verb tests.
 
@@ -24,8 +24,6 @@ use serde_json::json;
 use common::a3::{FakeAgent, FakeEmbedder, FakeHttpServer, FakeThumbs, MockTransport};
 use common::{TempHome, TempStore, audio, screen, vec_info, vec_seeded};
 
-// ---- ChatRedactionTests ----
-
 #[test]
 fn redacts_sensitive_patterns() {
     let r = BasicTextRedactor;
@@ -39,10 +37,7 @@ fn redacts_sensitive_patterns() {
         ("card 4111-2222-3333-4444 done", "card [redacted] done"),
         ("date 2026-11-10 kept", "date 2026-11-10 kept"),
         ("short 1234567 kept", "short 1234567 kept"),
-        // The digits rule runs before the token rule, as in C#, so a long digit run inside a token is
-        // masked on its own and the rest no longer counts as one token.
         ("tok abcdef1234567890ABCDEF1234 end", "tok abcdef[redacted]ABCDEF1234 end"),
-        // ChatTests.cs Redacts_sensitive_patterns, verbatim.
         ("mail bob.smith+x@example.co.uk now", "mail [redacted] now"),
         ("see https://bank.example.com/acct/123?session=abc", "see https://bank.example.com/[redacted]"),
         ("open https://github.com", "open https://github.com"),
@@ -53,7 +48,6 @@ fn redacts_sensitive_patterns() {
         ("IBAN GB82 WEST 1234 5698 7654 32", "IBAN [redacted]"),
         ("token abcdefghijklmnopqrstuvwx1234", "token [redacted]"),
         ("meeting 2026-11-12 at 10:30 room 4012", "meeting 2026-11-12 at 10:30 room 4012"),
-        // Sweep 8 S4-10: URL credentials and non-ASCII digit runs.
         ("go https://alice:hunter2@localhost:8080", "go https://[redacted]@localhost:8080"),
         ("go https://alice:P@ss!1@example.com/path", "go https://[redacted]@example.com/[redacted]"),
         ("acct １２３４５６７８９ end", "acct [redacted] end"),
@@ -63,8 +57,6 @@ fn redacts_sensitive_patterns() {
         assert_eq!(expected, r.redact(input), "input={input}");
     }
 }
-
-// ---- ChatShareGateTests ----
 
 fn sample_hit(id: &str, kind: CaptureKind) -> SearchHit {
     SearchHit {
@@ -262,6 +254,7 @@ fn caps_hits_and_images_and_tool_text_for_empty_and_declined() {
                 site: String::new(),
                 replay_id: None,
                 replay_offset_ms: None,
+                fg_app: String::new(),
             })
         },
         thumb: &thumb,
@@ -280,8 +273,6 @@ fn caps_hits_and_images_and_tool_text_for_empty_and_declined() {
     assert!(ChatShareGate::tool_text(&empty, false).contains("No matching captures"));
     assert!(ChatShareGate::tool_text(&empty, true).contains("did not allow sharing"));
 }
-
-// ---- ChatServiceTests & ChatVerbTests ----
 
 fn gemini_tool_call_sse(query: &str) -> String {
     format!(
@@ -370,7 +361,6 @@ fn chat_service_first_share_asks_then_approves_and_remembers() {
     assert!(evs2.iter().any(|e| e.event_type == "done"));
     assert!(evs2.iter().any(|e| e.event_type == "sources"));
 
-    // Second turn in same chat with same reviewed capture does NOT ask again.
     let mut evs3 = Vec::new();
     svc.send(
         Some(&chat_id),
@@ -382,7 +372,6 @@ fn chat_service_first_share_asks_then_approves_and_remembers() {
     assert!(!evs3.iter().any(|e| e.event_type == "approval"));
     assert!(evs3.iter().any(|e| e.event_type == "done"));
 
-    // Forget approvals makes the next send ask for approval again.
     svc.forget_approvals();
     assert!(!svc.get(&chat_id).unwrap().approved);
     let mut evs4 = Vec::new();
@@ -458,11 +447,9 @@ fn chat_service_deny_and_failed_turn_rollback_and_history_off() {
     let mut evs2 = Vec::new();
     svc.deny(&tok, &mut |e| evs2.push(e), &CancelToken::none(), None);
     assert!(evs2.iter().any(|e| e.event_type == "done"));
-    // Stored in memory only (chatHistory=false).
     assert!(store.get_chat(&cid).unwrap().is_none());
     assert_eq!(2, svc.get(&cid).unwrap().messages.len());
 
-    // Failed turn leaves chat messages unchanged.
     let mut evs3 = Vec::new();
     svc.send(Some(&cid), "second question", &mut |e| evs3.push(e), &CancelToken::none(), None);
     assert!(evs3.iter().any(|e| e.event_type == "error" && e.code.as_deref() == Some("auth")));
@@ -541,7 +528,6 @@ fn chat_verb_gemini_end_to_end_over_fake_http_server() {
     assert!(lines.iter().any(|l| l.contains("Hello from local fake server.")));
     assert!(lines.iter().any(|l| l.contains("\"type\":\"done\"")));
 
-    // Chat is listed and retrievable.
     let list_r = p.handle(&mut ui, "chat list", &CancelToken::none());
     let (ok, d, _) = Envelope::parse(&list_r.line).unwrap();
     assert!(ok);
@@ -554,7 +540,6 @@ fn chat_verb_gemini_end_to_end_over_fake_http_server() {
             .0
     );
 
-    // Turning chat history off deletes saved chats.
     assert!(
         Envelope::parse(
             &p.handle(
@@ -703,19 +688,15 @@ fn stalled_provider_stream_cancelled_ends_within_one_second_and_frees_busy_e1() 
     let elapsed = start.elapsed();
     cancel_thread.join().unwrap();
 
-    // Must end within ~1 s
     assert!(
         elapsed < Duration::from_secs(1),
         "turn took {elapsed:?}, expected < 1 s"
     );
 
-    // Parse the chat id from the start event
-    // The stream lines wrap the event; take the chat id from the start event text.
     let start_line = lines.iter().find(|l| l.contains("\"start\"")).expect("start event");
     let at = start_line.find("\"chatId\":\"").expect("chatId") + "\"chatId\":\"".len();
     let cid = start_line[at..].split('"').next().unwrap().to_string();
 
-    // Verify chat is NO LONGER BUSY: sending again on same chat id must not return busy
     let retry_reply = p.handle(
         &mut ui,
         &format!(r#"chat send {{"chatId":"{cid}","text":"Another question"}}"#),
@@ -723,7 +704,6 @@ fn stalled_provider_stream_cancelled_ends_within_one_second_and_frees_busy_e1() 
     );
     assert!(!retry_reply.line.contains("\"code\":\"busy\""), "chat was still busy: {}", retry_reply.line);
 
-    // Sweep 8 S4-1: the request went out before Stop, so it is audited and counted.
     let audits = store.read_audit(50).unwrap();
     assert!(
         audits.iter().any(|a| a.verb.starts_with("chat ")),
@@ -785,7 +765,6 @@ fn stalled_provider_stream_idle_timeout_emits_error_event_e1() {
         chat_providers: None,
     });
 
-    // Inject short idle timeout of 400 ms
     p.set_chat_idle_timeout_for_test(Duration::from_millis(400));
 
     let mut ui = ClientSession::new(PipeKind::Ui, 1, "ui.exe");
@@ -800,24 +779,20 @@ fn stalled_provider_stream_idle_timeout_emits_error_event_e1() {
     producer(&mut |l| lines.push(l));
     let elapsed = start.elapsed();
 
-    // Must end quickly (around 400ms + <= 250ms wake)
     assert!(
         elapsed < Duration::from_secs(2),
         "idle timeout took {elapsed:?}, expected < 2 s"
     );
 
-    // Must emit the specified error event: "The AI provider stopped responding."
     assert!(
         lines.iter().any(|l| l.contains("The AI provider stopped responding.")),
         "expected error event 'The AI provider stopped responding.', got: {lines:?}"
     );
 
-    // The stream lines wrap the event; take the chat id from the start event text.
     let start_line = lines.iter().find(|l| l.contains("\"start\"")).expect("start event");
     let at = start_line.find("\"chatId\":\"").expect("chatId") + "\"chatId\":\"".len();
     let cid = start_line[at..].split('"').next().unwrap().to_string();
 
-    // Verify chat is NO LONGER BUSY
     let retry_reply = p.handle(
         &mut ui,
         &format!(r#"chat send {{"chatId":"{cid}","text":"Another question"}}"#),
@@ -838,7 +813,6 @@ fn silent_before_first_byte_does_not_hit_idle_timeout_e3() {
             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.flush();
-            // Silent longer than the 250 ms test idle timeout before sending the first body byte.
             std::thread::sleep(Duration::from_millis(700));
             let body = format!("{}data: [DONE]\n\n", openai_delta_sse("Hi"));
             let _ = stream.write_all(body.as_bytes());
@@ -893,7 +867,6 @@ fn silent_before_first_byte_does_not_hit_idle_timeout_e3() {
         chat_providers: None,
     });
 
-    // Short idle timeout (250 ms); server is silent 700 ms before the first body byte.
     p.set_chat_idle_timeout_for_test(Duration::from_millis(250));
 
     let mut ui = ClientSession::new(PipeKind::Ui, 1, "ui.exe");
@@ -923,8 +896,6 @@ fn silent_before_first_byte_does_not_hit_idle_timeout_e3() {
     );
 }
 
-/// Sweep 8 S4-2: a Lock/Panic (stop_all) that lands while the tool search runs must not leave an
-/// approval card or a pending entry with capture data behind.
 #[test]
 fn stop_during_tool_search_emits_no_approval_s4_2() {
     let mut t = TempStore::new();
@@ -981,8 +952,6 @@ fn stop_during_tool_search_emits_no_approval_s4_2() {
     assert!(evs.iter().any(|e| e.code.as_deref() == Some("stopped")));
 }
 
-/// Sweep 8 S4-5: a chat started with chatHistory off and continued after turning it on is saved
-/// once, listed once, and keeps every message.
 #[test]
 fn chat_continued_after_history_on_is_listed_once_with_all_messages_s4_5() {
     let mut t = TempStore::new();

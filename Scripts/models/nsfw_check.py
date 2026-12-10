@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Checks the NSFW gate on real images: the FP32 PyTorch reference against the INT8 ONNX model the worker uses.
 
 Usage (main venv): python Scripts/models/nsfw_check.py [--threshold 0.8] [--csv out.csv] DIR_OR_IMAGE [...]

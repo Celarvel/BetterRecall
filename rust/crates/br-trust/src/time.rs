@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Strict RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) parsing to [`SystemTime`].
 
@@ -7,7 +7,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::TrustError;
 
-/// Parses an RFC 3339 UTC timestamp in exact `YYYY-MM-DDTHH:MM:SSZ` form.
 pub fn parse_rfc3339_utc(s: &str) -> Result<SystemTime, TrustError> {
     let b = s.as_bytes();
     if b.len() != 20
@@ -90,7 +89,6 @@ fn days_in_month(year: u32, month: u32) -> u32 {
     }
 }
 
-// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's civil-date formula).
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
@@ -126,7 +124,7 @@ mod tests {
             "2027-01-01 00:00:00Z",
             "2027-01-01T00:00:00+00:00",
             "2027-01-01T00:00:00.000Z",
-            "2027-02-29T00:00:00Z", // non-leap year
+            "2027-02-29T00:00:00Z",
             "2027-13-01T00:00:00Z",
             "2027-00-01T00:00:00Z",
             "2027-01-32T00:00:00Z",

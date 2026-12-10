@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::path::{Path, PathBuf};
 
@@ -9,9 +9,8 @@ use sha2::{Digest, Sha256};
 
 use crate::hosting::Log;
 use crate::inference::gpu_selection::GpuSelection;
-use crate::inference::{DeviceInfo, DeviceKind};
+use crate::inference::{DeviceInfo, DeviceKind, EXPERIMENTAL_SUFFIX, PLUGIN_EP_PREFIX};
 
-/// Cache key of `cache\device.json` and `cache\compiled\`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceCacheKey {
@@ -21,22 +20,26 @@ pub struct DeviceCacheKey {
     pub model_hash: String,
     pub setting: String,
     pub image_tokens: i32,
+    #[serde(default)]
+    pub policy: u32,
 }
 
 impl DeviceCacheKey {
+    pub const POLICY_VERSION: u32 = 4;
+
     pub fn id(&self) -> String {
         sha256_hex_16(&format!(
-            "{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}",
             self.runtime,
             self.runtime_version,
             self.npu_driver,
             self.model_hash,
             self.setting,
-            self.image_tokens
+            self.image_tokens,
+            self.policy
         ))
     }
 
-    /// Compiled blobs depend on runtime, driver, and model only (not on the setting).
     pub fn compiled_id(&self) -> String {
         sha256_hex_16(&format!(
             "{}|{}|{}|{}",
@@ -44,7 +47,6 @@ impl DeviceCacheKey {
         ))
     }
 
-    /// Setting part of the key: `inference.device`, plus `|{gpuAdapter}` when non-auto.
     pub fn setting_of(device: &str, gpu_adapter: &str) -> String {
         if GpuSelection::is_auto(Some(gpu_adapter)) {
             device.to_string()
@@ -53,19 +55,44 @@ impl DeviceCacheKey {
         }
     }
 
-    /// Setting part of the key including `inference.embeddingPrecision` when non-auto.
     pub fn setting_of_with_precision(
         device: &str,
         gpu_adapter: &str,
         embedding_precision: &str,
     ) -> String {
-        let base = Self::setting_of(device, gpu_adapter);
+        Self::setting_of_with_precision_and_model(device, gpu_adapter, embedding_precision, "auto")
+    }
+
+    pub fn setting_of_with_precision_and_model(
+        device: &str,
+        gpu_adapter: &str,
+        embedding_precision: &str,
+        embedding_model: &str,
+    ) -> String {
+        Self::setting_of_full(device, gpu_adapter, embedding_precision, embedding_model, "auto")
+    }
+
+    pub fn setting_of_full(
+        device: &str,
+        gpu_adapter: &str,
+        embedding_precision: &str,
+        embedding_model: &str,
+        runtime: &str,
+    ) -> String {
+        let mut out = Self::setting_of(device, gpu_adapter);
         let p = embedding_precision.trim();
-        if p.is_empty() || p == "auto" {
-            base
-        } else {
-            format!("{base}|p={p}")
+        if !p.is_empty() && p != "auto" {
+            out.push_str(&format!("|p={p}"));
         }
+        let m = embedding_model.trim();
+        if !m.is_empty() && m != "auto" {
+            out.push_str(&format!("|m={m}"));
+        }
+        let rt = runtime.trim();
+        if !rt.is_empty() && rt != "auto" {
+            out.push_str(&format!("|rt={rt}"));
+        }
+        out
     }
 }
 
@@ -79,7 +106,6 @@ fn sha256_hex_16(s: &str) -> String {
     out
 }
 
-/// `text_device_id` is set for a split choice (vision tower on `device_id`, text transformer on `text_device_id`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceChoice {
@@ -89,13 +115,20 @@ pub struct DeviceChoice {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_device_id: Option<String>,
-    /// Chosen precision (`"fp16"` | `"int8"`) for multi-precision ONNX manifests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precision: Option<String>,
 }
 
-/// Cached fp16 CPU reference vectors for a manifest hash, used by the embedding precision
-/// self-test (cosine >= 0.95 against fp16 CPU at 140 tokens + `BENCH_TEXT`).
+impl DeviceChoice {
+    pub fn shown_device(&self) -> String {
+        if self.ep.starts_with(PLUGIN_EP_PREFIX) && !self.device.ends_with(EXPERIMENTAL_SUFFIX) {
+            format!("{}{EXPERIMENTAL_SUFFIX}", self.device)
+        } else {
+            self.device.clone()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrecisionRef {
@@ -116,6 +149,8 @@ pub struct DeviceCacheFile {
     pub bench: Option<BenchResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fp16_cpu_ref: Option<PrecisionRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<br_contracts::model_pick::ModelPick>,
     #[serde(default)]
     pub written_utc: String,
 }
@@ -123,7 +158,6 @@ pub struct DeviceCacheFile {
 pub struct DeviceCache;
 
 impl DeviceCache {
-    /// Returns the cached file when it exists, parses, and its key matches `key`.
     pub fn read(path: &Path, key: &DeviceCacheKey) -> Option<DeviceCacheFile> {
         let bytes = std::fs::read(path).ok()?;
         let f: DeviceCacheFile = serde_json::from_slice(&bytes).ok()?;
@@ -132,8 +166,6 @@ impl DeviceCache {
         if f_key == key { Some(f) } else { None }
     }
 
-    /// Reads the cached fp16 CPU reference vectors for `model_hash` even when the device or
-    /// precision setting changed since the cache was written.
     pub fn read_fp16_ref(path: &Path, model_hash: &str) -> Option<PrecisionRef> {
         let bytes = std::fs::read(path).ok()?;
         let f: DeviceCacheFile = serde_json::from_slice(&bytes).ok()?;
@@ -156,7 +188,6 @@ impl DeviceCache {
         Ok(())
     }
 
-    /// `cache\compiled\<model>-<id>`. Deletes sibling directories for the same model with another id.
     pub fn compiled_dir(compiled_root: &Path, model_name: &str, id: &str) -> PathBuf {
         let dir = compiled_root.join(format!("{model_name}-{id}"));
         let dir_name = dir
@@ -190,10 +221,6 @@ impl DeviceCache {
         dir
     }
 
-    /// True for `<model_name>-<16 hex>` other than `keep`: a compiled cache of the same model under
-    /// another id. A plain prefix match would also take other models whose name starts with
-    /// `<model_name>-` (tag `nsfw` against `nsfw-detector-<id>`, `embeddinggemma-2` against
-    /// `embeddinggemma-2-lite-<id>`). Pure.
     pub fn is_stale_sibling(name: &str, model_name: &str, keep: &str) -> bool {
         if name.eq_ignore_ascii_case(keep) || name.len() != model_name.len() + 17 {
             return false;
@@ -208,7 +235,6 @@ impl DeviceCache {
     }
 }
 
-/// One device run in the benchmark.
 #[derive(Debug, Clone)]
 pub struct BenchOutcome {
     pub device: DeviceInfo,
@@ -222,9 +248,10 @@ pub struct BenchOutcome {
     pub text_device: Option<DeviceInfo>,
     pub compile_cached: bool,
     pub precision: Option<String>,
+    pub mem_mb: Option<f64>,
+    pub vram_mb: f64,
 }
 
-/// Measured precision candidate on one device for [`DevicePolicy::choose_precision`].
 #[derive(Debug, Clone)]
 pub struct PrecisionCandidate {
     pub precision: String,
@@ -232,6 +259,7 @@ pub struct PrecisionCandidate {
     pub total_ms: f64,
     pub cosine: f64,
     pub error: Option<String>,
+    pub mem_mb: Option<f64>,
 }
 
 impl BenchOutcome {
@@ -242,19 +270,17 @@ impl BenchOutcome {
     }
 }
 
-/// Device policy of `docs/v1-design.md` section 4.
 pub struct DevicePolicy;
 
 impl DevicePolicy {
     pub const MIN_COSINE: f64 = 0.999;
-    /// Minimum cosine to the fp16 CPU reference for an embedding precision build (`fp16` / `int8`).
     pub const PRECISION_MIN_COSINE: f64 = 0.95;
 
-    /// Devices to try, CPU always last.
     pub fn allowed(
         setting: &str,
         available: &[DeviceInfo],
         gpu_choice: Option<&DeviceInfo>,
+        gpus: &[DeviceInfo],
     ) -> Vec<DeviceInfo> {
         let npu = available.iter().find(|d| d.kind == DeviceKind::Npu).cloned();
         let mut gpu = available.iter().find(|d| d.kind == DeviceKind::Gpu).cloned();
@@ -263,8 +289,6 @@ impl DevicePolicy {
         {
             gpu = Some(choice.clone());
         }
-        // Sweep 8 S5-12 (recheck): OpenVINO without its CPU plugin lists no CPU; the list is
-        // then what it has (possibly empty, which the caller reports) instead of a panic.
         let cpu = available
             .iter()
             .find(|d| d.kind == DeviceKind::Cpu)
@@ -285,13 +309,67 @@ impl DevicePolicy {
             _ => {
                 if let Some(d) = npu {
                     list.push(d);
-                } else if let Some(d) = gpu {
-                    list.push(d);
+                }
+                if gpus.is_empty() {
+                    if let Some(d) = gpu {
+                        list.push(d);
+                    }
+                } else {
+                    for g in gpus {
+                        if g.kind == DeviceKind::Gpu && !list.iter().any(|x| x.id == g.id) {
+                            list.push(g.clone());
+                        }
+                    }
                 }
             }
         }
         list.extend(cpu);
         list
+    }
+
+    pub fn allowed_for_runtime(
+        runtime: &str,
+        setting: &str,
+        available: &[DeviceInfo],
+        gpu_choice: Option<&DeviceInfo>,
+        gpus: &[DeviceInfo],
+    ) -> Vec<DeviceInfo> {
+        let rt = runtime.trim().to_ascii_lowercase();
+        let filtered: Vec<DeviceInfo> = match rt.as_str() {
+            "openvino" => available
+                .iter()
+                .filter(|d| d.ep == "OpenVINO")
+                .cloned()
+                .collect(),
+            "ort" => available
+                .iter()
+                .filter(|d| d.ep == "CPU" && d.kind == DeviceKind::Cpu)
+                .cloned()
+                .collect(),
+            "directml" => available
+                .iter()
+                .filter(|d| d.ep == "DirectML")
+                .cloned()
+                .collect(),
+            _ => available.to_vec(),
+        };
+        let eff_gpu = gpu_choice.filter(|g| match rt.as_str() {
+            "openvino" => g.ep == "OpenVINO",
+            "directml" => g.ep == "DirectML",
+            "ort" => false,
+            _ => true,
+        });
+        let eff_gpus: Vec<DeviceInfo> = gpus
+            .iter()
+            .filter(|g| match rt.as_str() {
+                "openvino" => g.ep == "OpenVINO",
+                "directml" => g.ep == "DirectML",
+                "ort" => false,
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        Self::allowed(setting, &filtered, eff_gpu, &eff_gpus)
     }
 
     pub fn whisper_allowed(setting: &str, available: &[DeviceInfo]) -> Vec<DeviceInfo> {
@@ -300,10 +378,9 @@ impl DevicePolicy {
         } else {
             "npu"
         };
-        Self::allowed(effective, available, None)
+        Self::allowed(effective, available, None, &[])
     }
 
-    /// Devices the bench op measures: allowed ones plus every other GPU when there is more than one GPU.
     pub fn bench_devices(allowed: &[DeviceInfo], gpus: &[DeviceInfo]) -> Vec<DeviceInfo> {
         if gpus.len() <= 1 {
             return allowed.to_vec();
@@ -325,14 +402,23 @@ impl DevicePolicy {
         !output_has_nan && !cosine.is_nan() && cosine >= Self::PRECISION_MIN_COSINE
     }
 
-    /// Resolves the embedding precision on a device given measured candidates and
-    /// `inference.embeddingPrecision` (`"auto"` | `"fp16"` | `"int8"`).
-    /// Returns `(chosen, fell_back)` where `fell_back` is true when a forced precision failed and
-    /// another passing precision was picked instead. Pure.
+    pub fn accept_checked(ok: bool, checked: bool, devices: &[&DeviceInfo]) -> bool {
+        ok && (checked || !devices.iter().any(|d| d.is_experimental()))
+    }
+
     pub fn choose_precision<'a>(
         setting: &str,
         candidates: &'a [PrecisionCandidate],
     ) -> Option<(&'a PrecisionCandidate, bool)> {
+        Self::choose_precision_in_budget(setting, candidates, f64::INFINITY)
+    }
+
+    pub fn choose_precision_in_budget<'a>(
+        setting: &str,
+        candidates: &'a [PrecisionCandidate],
+        budget_mb: f64,
+    ) -> Option<(&'a PrecisionCandidate, bool)> {
+        use br_contracts::model_pick::over_budget;
         let s = setting.trim();
         if s == "fp16" || s == "int8" {
             if let Some(forced) = candidates.iter().find(|c| c.precision == s && c.ok) {
@@ -344,16 +430,85 @@ impl DevicePolicy {
                 .min_by(|a, b| a.total_ms.total_cmp(&b.total_ms))?;
             return Some((fallback, true));
         }
-        let best = candidates
+        let in_budget = candidates
             .iter()
-            .filter(|c| c.ok)
-            .min_by(|a, b| a.total_ms.total_cmp(&b.total_ms))?;
+            .filter(|c| c.ok && !over_budget(c.mem_mb, budget_mb))
+            .min_by(|a, b| a.total_ms.total_cmp(&b.total_ms));
+        let best = in_budget.or_else(|| {
+            candidates.iter().filter(|c| c.ok).min_by(|a, b| {
+                Self::mem_or_max(a.mem_mb)
+                    .total_cmp(&Self::mem_or_max(b.mem_mb))
+                    .then_with(|| a.total_ms.total_cmp(&b.total_ms))
+            })
+        })?;
         Some((best, false))
     }
 
-    /// Picks the best passing device outcome across primary and fallback models.
+    pub fn choose_precision_small_first<'a>(
+        setting: &str,
+        candidates: &'a [PrecisionCandidate],
+        budget_mb: f64,
+        target_ms: f64,
+    ) -> Option<(&'a PrecisionCandidate, bool)> {
+        use br_contracts::model_pick::{over_budget, precision_rank};
+        let s = setting.trim();
+        if s == "fp16" || s == "int8" {
+            return Self::choose_precision_in_budget(setting, candidates, budget_mb);
+        }
+        let small_enough = candidates
+            .iter()
+            .filter(|c| c.ok && !over_budget(c.mem_mb, budget_mb) && c.total_ms <= target_ms)
+            .min_by(|a, b| {
+                Self::mem_or_max(a.mem_mb)
+                    .total_cmp(&Self::mem_or_max(b.mem_mb))
+                    .then_with(|| {
+                        precision_rank(Some(&a.precision)).cmp(&precision_rank(Some(&b.precision)))
+                    })
+                    .then_with(|| a.total_ms.total_cmp(&b.total_ms))
+            });
+        match small_enough {
+            Some(c) => Some((c, false)),
+            None => Self::choose_precision_in_budget(setting, candidates, budget_mb),
+        }
+    }
+
+    fn mem_or_max(mem_mb: Option<f64>) -> f64 {
+        mem_mb.unwrap_or(f64::MAX)
+    }
+
     pub fn choose<'a>(
         outcomes: &'a [BenchOutcome],
+        primary: &str,
+        fallback: &str,
+    ) -> Option<&'a BenchOutcome> {
+        Self::choose_in_budget(outcomes, primary, fallback, f64::INFINITY)
+    }
+
+    pub fn choose_in_budget<'a>(
+        outcomes: &'a [BenchOutcome],
+        primary: &str,
+        fallback: &str,
+        budget_mb: f64,
+    ) -> Option<&'a BenchOutcome> {
+        use br_contracts::model_pick::over_budget;
+        let fits: Vec<&BenchOutcome> = outcomes
+            .iter()
+            .filter(|o| !over_budget(o.mem_mb, budget_mb))
+            .collect();
+        Self::choose_among(&fits, primary, fallback).or_else(|| {
+            outcomes
+                .iter()
+                .filter(|o| o.ok && (o.model == primary || o.model == fallback))
+                .min_by(|a, b| {
+                    Self::mem_or_max(a.mem_mb)
+                        .total_cmp(&Self::mem_or_max(b.mem_mb))
+                        .then_with(|| (a.image_ms + a.text_ms).total_cmp(&(b.image_ms + b.text_ms)))
+                })
+        })
+    }
+
+    fn choose_among<'a>(
+        outcomes: &[&'a BenchOutcome],
         primary: &str,
         fallback: &str,
     ) -> Option<&'a BenchOutcome> {
@@ -370,8 +525,8 @@ impl DevicePolicy {
         {
             return Some(fb_npu);
         }
-        Self::best(outcomes.iter().filter(|o| o.model == primary && o.ok))
-            .or_else(|| Self::best(outcomes.iter().filter(|o| o.model == fallback && o.ok)))
+        Self::best(outcomes.iter().copied().filter(|o| o.model == primary && o.ok))
+            .or_else(|| Self::best(outcomes.iter().copied().filter(|o| o.model == fallback && o.ok)))
     }
 
     fn best<'a>(passing: impl Iterator<Item = &'a BenchOutcome>) -> Option<&'a BenchOutcome> {

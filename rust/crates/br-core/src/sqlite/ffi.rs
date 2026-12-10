@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Raw dynamic FFI bindings to `sqlite3mc.dll` (SQLite3MultipleCiphers).
 
@@ -43,10 +43,9 @@ pub type SqliteExecCallback = Option<
     unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int,
 >;
 
-/// `SQLITE_TRANSIENT` tells SQLite to make its own private copy of bound text/blob bytes immediately.
 #[inline]
 pub fn sqlite_transient() -> SqliteDestructor {
-    // SAFETY: SQLite defines SQLITE_TRANSIENT as ((sqlite3_destructor_type)-1).
+    // SAFETY: SQLite defines SQLITE_TRANSIENT as the sentinel pointer value -1 cast to the destructor fn pointer type.
     unsafe { std::mem::transmute::<isize, SqliteDestructor>(-1isize) }
 }
 
@@ -140,8 +139,9 @@ pub struct SqliteApi {
     pub get_autocommit: FnGetAutocommit,
 }
 
-// SAFETY: `Library` holds an OS module handle (`HMODULE`) and all fields are immutable function pointers.
+// SAFETY: SqliteApi holds only the loaded library handle and immutable C function pointers safe to transfer across threads.
 unsafe impl Send for SqliteApi {}
+// SAFETY: SqliteApi function pointers are immutable and safe to invoke concurrently across threads.
 unsafe impl Sync for SqliteApi {}
 
 static API: OnceLock<Result<SqliteApi, String>> = OnceLock::new();
@@ -153,9 +153,6 @@ pub fn api() -> Result<&'static SqliteApi, String> {
     }
 }
 
-/// Locates `sqlite3mc.dll`. Release builds load only from the executable's own folder;
-/// debug builds may fall back to `BR_NATIVE_DIR` or the NuGet package cache
-/// (`%USERPROFILE%\.nuget\packages\sqlite3mc.pclraw.lib\2.6.1\runtimes\win-x64\native\`).
 pub fn find_sqlite3mc_dll() -> Option<PathBuf> {
     crate::native_dll::find_native_dll(
         "sqlite3mc.dll",
@@ -168,7 +165,7 @@ pub fn find_sqlite3mc_dll() -> Option<PathBuf> {
 }
 
 fn resolve<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {
-    // SAFETY: Caller supplies the exact C function pointer type for the SQLite symbol.
+    // SAFETY: lib is kept alive inside SqliteApi for the static lifetime of the resolved C function pointers, whose signatures match sqlite3mc.dll exports.
     unsafe {
         lib.get::<T>(name)
             .map(|s| *s)

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Stage A5 tests: dHash, ChangeMap, CapturePolicy, DedupFilter, OutputRotation, GpuDeviceCache,
-//! DuplicationBackoff, EncodeGovernor, ImageCodec, AvifWriter, MonitorSelection, ChangeGate,
+//! DuplicationBackoff, EncodeGovernor, ImageCodec, MonitorSelection, ChangeGate,
 //! Thumbnailer / ByteLruCache, and Sweep3K.
 
 mod common;
@@ -12,12 +12,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use br_agent::capture::{
-    Av1, AvifWriter, CapturePolicy, ChangeGate, ChangeMap, ChangeResult, DHash, DedupFilter,
+    CapturePolicy, ChangeGate, ChangeMap, ChangeResult, DHash, DedupFilter,
     EncodeGovernor, EncodeLevel, GpuDeviceCache, GpuDevices, ImageCodec, KeepReason,
     KeyframeEncoder, KeyframeRequest, MonitorPin, MonitorSelection, OutputCapture, OutputInfo,
     OutputRotation, VideoScaler, VideoScalerError, VideoScalerParams,
 };
-use br_agent::codecs::Avif;
 use br_agent::native::Rect;
 use br_agent::privacy::{PixelBox, RedactionMasks};
 use br_agent::thumbs::{AgentThumbnailer, ByteLruCache, KeyframeBlobStore};
@@ -40,8 +39,6 @@ use common::{
     FakeStore, TempDir, mean_abs_diff, screen_flat, screen_gradient, screen_rect, screen_text,
     screen_ui,
 };
-
-// ---------------- CaptureLogicTests: DHashTests ----------------
 
 fn dhash_gradient(w: i32, h: i32, left_to_right: bool, noise_seed: u64) -> Vec<u8> {
     let mut px = vec![0u8; (w as usize) * (h as usize) * 4];
@@ -95,8 +92,6 @@ fn respects_stride_padding() {
         DHash::compute(&padded, 100, 80, stride).unwrap()
     );
 }
-
-// ---------------- CaptureRecoveryTests: OutputRotationTests + GpuDeviceRecoveryTests ----------------
 
 #[test]
 fn degrees_from_dxgi() {
@@ -240,9 +235,11 @@ fn video_processor_rotation_matches_the_mapping() {
         MiscFlags: 0,
     };
     let mut src = None;
+    // SAFETY: `dev.device` is a live D3D11 device, `desc` is a valid texture descriptor, and `src` is a valid out-pointer.
     unsafe { dev.device.CreateTexture2D(&desc, None, Some(&mut src)) }.unwrap();
     let src = src.unwrap();
     let src_res: ID3D11Resource = src.cast().unwrap();
+    // SAFETY: `px` owns `w * h` u32 BGRA pixels matching `src_res` dimensions and row pitch `w * 4`.
     unsafe {
         dev.context
             .UpdateSubresource(&src_res, 0, None, px.as_ptr().cast(), (w * 4) as u32, 0);
@@ -269,6 +266,7 @@ fn video_processor_rotation_matches_the_mapping() {
         scaler.run(&src, true).unwrap();
         let st_res: ID3D11Resource = scaler.staging.as_ref().unwrap().cast().unwrap();
         let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: `st_res` is a CPU-readable staging texture on `dev` and `m` is a valid stack out-pointer.
         unsafe { dev.context.Map(&st_res, 0, D3D11_MAP_READ, 0, Some(&mut m)) }.unwrap();
         for (tx, ty) in [
             (w / 4, h / 4),
@@ -277,6 +275,7 @@ fn video_processor_rotation_matches_the_mapping() {
             (3 * w / 4, 3 * h / 4),
         ] {
             let (dx, dy) = OutputRotation::texture_pixel_to_desktop(tx, ty, w, h, deg);
+            // SAFETY: `m.pData` is mapped for `dh` rows of `m.RowPitch >= dw * 4` bytes and `(dx, dy)` lies inside `(dw, dh)`.
             let got = unsafe {
                 *(m.pData
                     .cast::<u8>()
@@ -289,6 +288,7 @@ fn video_processor_rotation_matches_the_mapping() {
                 assert!(diff <= 24, "deg={deg} diff={diff}");
             }
         }
+        // SAFETY: matches the preceding successful `Map(&st_res, 0, ...)` call.
         unsafe { dev.context.Unmap(&st_res, 0) };
     }
 }
@@ -313,8 +313,6 @@ fn device_disposed_by_another_output_is_reported_gone_without_throwing() {
     assert!(!Arc::ptr_eq(&shared, &fresh));
     assert!(cache.is_current(&fresh));
 }
-
-// ---------------- DuplicationBackoffT3Tests ----------------
 
 const T3_START: i64 = 10_000;
 
@@ -428,8 +426,6 @@ fn a_frame_resets_the_backoff() {
         barren.next_at()
     ));
 }
-
-// ---------------- EncodeGovernorTests ----------------
 
 struct GovItem {
     id: i32,
@@ -703,8 +699,6 @@ fn every_item_is_disposed_exactly_once() {
     assert!(counters.iter().all(|c| c.load(Ordering::Acquire) == 1));
 }
 
-// ---------------- SmartCaptureTests: ChangeMapTests + ImageCodecTests ----------------
-
 #[test]
 fn identical_frames_score_zero_and_size_change_is_first() {
     let (w, h) = (1280, 720);
@@ -811,6 +805,7 @@ fn dedup_filter_compares_with_the_last_stored_keyframe() {
         bounds: Rect::default(),
         mask_only: false,
         bench: false,
+        foreground: false,
     };
     let ma = ChangeMap::compute(&a, w, h, w * 4).unwrap();
     let (r1, c1) = d.decide(&ma, 1, &req, 6, 15.0);
@@ -846,6 +841,7 @@ fn round_trip_keeps_size_and_pixels_close() {
         ("jpeg", "image/jpeg"),
     ] {
         assert_eq!(format, ImageCodec::resolve(format));
+        // SAFETY: `px` is tightly packed BGRA of length `w * h * 4` matching stride `w * 4`.
         let enc = unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, format, 75) }.unwrap();
         assert_eq!(mime, ImageCodec::mime(format));
         let (dec, dw, dh) = ImageCodec::decode_bgra(&enc, mime).unwrap();
@@ -860,6 +856,7 @@ fn transcode_makes_avif_and_jxl_readable_and_resize_works() {
     let (w, h) = (640, 360);
     let px = screen_ui(w, h);
     for format in ["avif", "jxl"] {
+        // SAFETY: `px` is tightly packed BGRA of length `w * h * 4` matching stride `w * 4`.
         let enc = unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, format, 75) }.unwrap();
         let (bytes, mime, tw, th) =
             ImageCodec::transcode(&enc, ImageCodec::mime(format), "webp", 90).unwrap();
@@ -882,7 +879,9 @@ fn thumbnailer_transcodes_avif_for_the_ui_and_jpeg_for_export() {
     let store = FakeStore::new();
     let (w, h) = (640, 360);
     let px = screen_ui(w, h);
+    // SAFETY: `px` is tightly packed BGRA of length `w * h * 4` matching stride `w * 4`.
     let avif = unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, "avif", 75) }.unwrap();
+    // SAFETY: `px` is tightly packed BGRA of length `w * h * 4` matching stride `w * 4`.
     let webp = unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, "webp", 75) }.unwrap();
     let s_for_t = store.clone();
     let thumbs = AgentThumbnailer::new(
@@ -912,92 +911,6 @@ fn thumbnailer_transcodes_avif_for_the_ui_and_jpeg_for_export() {
     assert_eq!("image/jpeg", jpeg.mime);
     assert_eq!(0xFF, jpeg.bytes[0]);
 }
-
-// ---------------- AvifWriterTests ----------------
-
-fn mdat_payload(file: &[u8]) -> &[u8] {
-    let mut pos = 0usize;
-    while pos + 8 <= file.len() {
-        let len = u32::from_be_bytes(file[pos..pos + 4].try_into().unwrap()) as usize;
-        if &file[pos + 4..pos + 8] == b"mdat" {
-            return &file[pos + 8..pos + len];
-        }
-        pos += len;
-    }
-    panic!("no mdat");
-}
-
-fn has_box(file: &[u8], tag: &[u8]) -> bool {
-    file.windows(tag.len()).any(|w| w == tag)
-}
-
-#[test]
-fn writer_wraps_av1_obus_into_a_decodable_avif() {
-    if !Avif::try_load() {
-        return;
-    }
-    let (w, h) = (640, 360);
-    let px = screen_ui(w, h);
-    let reference =
-        unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, "avif", 75) }.unwrap();
-    let mut tu = Vec::new();
-    tu.extend_from_slice(&[0x12, 0x00]); // temporal delimiter
-    tu.extend_from_slice(mdat_payload(&reference));
-    tu.extend_from_slice(&[0x7A, 0x02, 0xAA, 0xBB]); // padding
-
-    let avif = AvifWriter::write(&tu, w, h).expect("AvifWriter::write");
-    assert_eq!(b"ftyp", &avif[4..8]);
-    for tag in [
-        b"avif".as_slice(),
-        b"hdlr",
-        b"pict",
-        b"pitm",
-        b"iloc",
-        b"iinf",
-        b"infe",
-        b"av01",
-        b"ispe",
-        b"av1C",
-        b"pixi",
-        b"colr",
-        b"nclx",
-        b"ipma",
-        b"mdat",
-    ] {
-        assert!(has_box(&avif, tag), "missing box {}", String::from_utf8_lossy(tag));
-    }
-    assert!(!has_box(&avif, b"clap"));
-    let mut expected = vec![0u8; tu.len()];
-    let n = Av1::strip_for_mp4(&tu, &mut expected).unwrap();
-    assert_eq!(&expected[..n], mdat_payload(&avif));
-    assert!(
-        !Av1::split(mdat_payload(&avif))
-            .unwrap()
-            .iter()
-            .any(|o| matches!(o.obu_type, 2 | 15))
-    );
-
-    let (dec, dw, dh) = ImageCodec::decode_bgra(&avif, "image/avif").unwrap();
-    assert_eq!((w, h), (dw, dh));
-    let mad = mean_abs_diff(&px, &dec);
-    assert!(mad < 12.0, "mad {mad:.2}");
-}
-
-#[test]
-fn writer_rejects_units_without_a_sequence_header_or_larger_pictures() {
-    assert!(AvifWriter::write(&[0x12, 0x00], 64, 64).is_none());
-    if !Avif::try_load() {
-        return;
-    }
-    let px = screen_ui(128, 128);
-    let reference =
-        unsafe { ImageCodec::encode_bgra(px.as_ptr(), 128, 128, 512, "avif", 75) }.unwrap();
-    assert!(AvifWriter::write(mdat_payload(&reference), 130, 128).is_none());
-    let cropped = AvifWriter::write(mdat_payload(&reference), 126, 120).expect("cropped");
-    assert!(has_box(&cropped, b"clap"));
-}
-
-// ---------------- ReliabilitySweep2Tests (A8, A12, A19) ----------------
 
 #[test]
 fn sample_grab_does_not_reset_the_keyframe_gate() {
@@ -1129,7 +1042,32 @@ fn sample_waits_while_a_keyframe_waits_for_budget() {
     assert!(!g.try_admit_sample());
 }
 
-// ---------------- ServiceTests: ThumbnailCacheTests ----------------
+#[test]
+fn next_job_hands_out_work_without_encoding_and_finish_charges_it() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let r = runs.clone();
+    let mut g = EncodeGovernor::<u32>::new(
+        || 0,
+        4,
+        move |_, _| {
+            r.fetch_add(1, Ordering::AcqRel);
+            10.0
+        },
+        |_, _| {},
+        [10.0; 4],
+    );
+    let t = g.enqueue(7);
+    let (item, level) = g.next_job().expect("job");
+    assert_eq!(7, item);
+    assert_eq!(0, g.waiting());
+    assert!(g.next_job().is_none());
+    g.note_if_deferred(t);
+    assert_eq!(0, g.deferred);
+    g.finish(level, 25.0);
+    assert_eq!(1, g.encoded);
+    assert_eq!(0, runs.load(Ordering::Acquire));
+    assert_eq!((25.0, 25.0), g.used());
+}
 
 fn thumb_of(id: &str, size: usize) -> ThumbData {
     ThumbData {
@@ -1157,6 +1095,21 @@ fn lru_is_bounded_by_bytes_and_evicts_least_recent() {
     c.resize(500);
     assert_eq!(1, c.count());
     assert!(c.bytes() <= 500);
+}
+
+#[test]
+fn cache_clears_after_idle() {
+    use std::time::{Duration, Instant};
+    let idle = br_agent::thumbs::THUMB_IDLE_CLEAR;
+    let c = ByteLruCache::<String>::new(1000);
+    assert!(!c.clear_if_idle(Instant::now() + idle * 2, idle));
+    c.put("a".to_string(), thumb_of("a", 400));
+    assert!(!c.clear_if_idle(Instant::now(), idle));
+    assert!(!c.clear_if_idle(Instant::now() + idle - Duration::from_secs(5), idle));
+    assert_eq!(1, c.count());
+    assert!(c.clear_if_idle(Instant::now() + idle + Duration::from_secs(1), idle));
+    assert_eq!(0, c.count());
+    assert_eq!(0, c.bytes());
 }
 
 #[test]
@@ -1189,6 +1142,7 @@ fn clear_zeroes_cached_bytes() {
     assert_eq!(3, *orig_len);
     assert!(buf.is_empty());
     assert!(buf.capacity() >= *orig_len);
+    // SAFETY: `buf` has capacity >= `*orig_len` and `clear_for_test()` zeroed all `*orig_len` bytes before `clear()`.
     unsafe {
         assert_eq!(
             &[0u8, 0u8, 0u8],
@@ -1211,6 +1165,7 @@ fn thumbnailer_resizes_to_webp_and_caches_in_ram() {
         chunk[2] = 160;
         chunk[3] = 255;
     }
+    // SAFETY: `px` holds `640 * 360 * 4` tightly packed BGRA bytes matching stride `640 * 4`.
     let webp =
         unsafe { ImageCodec::encode_bgra(px.as_ptr(), 640, 360, 640 * 4, "webp", 75) }.unwrap();
     let id = store.add_screen(NewScreenCapture {
@@ -1247,8 +1202,6 @@ fn thumbnailer_resizes_to_webp_and_caches_in_ram() {
     thumbs.clear_cache();
     assert_eq!(0, thumbs.cache().count());
 }
-
-// ---------------- Sweep3KTests ----------------
 
 #[test]
 fn one_slow_encode_does_not_disable_a_level_for_good() {
@@ -1318,8 +1271,6 @@ fn same_sizes_and_rotation_reuse_the_frames() {
     ));
 }
 
-// Sweep 12 V14: duplications that keep losing access before a frame make the output stalled;
-// a frame clears it. Every third barren duplication in a row also gets a new GPU device.
 #[test]
 fn stall_streak_and_device_renewal() {
     assert!(!OutputCapture::stalled_streak(0));
@@ -1338,8 +1289,6 @@ fn stall_streak_and_device_renewal() {
     assert!(CaptureService::all_stalled(&[true, true]));
 }
 
-// Sweep 13 N10: an output whose duplication never comes up counts as stalled after 10 s, gets
-// its own warning when the other outputs run, and does not raise the replay-text warning alone.
 #[test]
 fn output_that_never_comes_up_is_stalled_not_text_unchecked() {
     assert!(!OutputCapture::down_stalled(0, 50_000));
@@ -1352,59 +1301,1221 @@ fn output_that_never_comes_up_is_stalled_not_text_unchecked() {
     assert!(!CaptureService::some_stalled(&[false, false]));
     assert!(!CaptureService::some_stalled(&[]));
 
-    // Only the stalled output is unchecked: no text warning (it has its own).
     assert!(!CaptureService::text_warning_applies(&[1], &[1]));
-    // A running output is unchecked too: the text warning stays.
     assert!(CaptureService::text_warning_applies(&[0, 1], &[1]));
-    // Nothing tracked yet keeps the warning (masks stay closed).
     assert!(CaptureService::text_warning_applies(&[], &[1]));
 }
 
-/// 0.4.4 hotfix3 (main PC): the Windows Hello prompt is a denied process. Capture skipped the
-/// screen it was on, which then had no text read, and the replay-text warning came on 36 s after
-/// Unlock although every read worked.
 #[test]
 fn guard_held_monitors_follow_the_denied_window() {
     use br_agent::capture::CaptureService;
     let mons = [(0, Some(true)), (1, Some(false)), (2, None)];
-    // Hello prompt on screen 0 (denial with mask refresh): screen 0 and the one with no guard
-    // entry are held; screen 1 still gets its masks refreshed.
     assert_eq!(vec![0, 2], CaptureService::guard_held_monitors(false, true, &mons));
-    // Any other denial (display affinity, session locked): every screen is held.
     assert_eq!(vec![0, 1, 2], CaptureService::guard_held_monitors(false, false, &mons));
-    // Allowed: only a screen showing a denied window (or with no entry) is held.
     assert_eq!(vec![0, 2], CaptureService::guard_held_monitors(true, false, &mons));
     let free = [(0, Some(false)), (1, Some(false))];
     assert!(CaptureService::guard_held_monitors(true, false, &free).is_empty());
-    // The warning skips held screens like stalled ones.
     assert!(!CaptureService::text_warning_applies(&[0], &[0]));
 }
 
-/// 0.4.4 item 2 (main PC, three screens): a still screen with unchecked text masks gets a forced
-/// sample, so "nothing changed" cannot keep the replay text warning on for good.
 #[test]
 fn unchecked_still_screen_sample_is_forced_item2() {
     use br_agent::capture::CaptureService;
-    // Replay sample tick, screen unchecked: forced past the change gate.
     assert!(CaptureService::sample_forced(false, true, true));
-    // Checked screen: the change gate decides as before.
     assert!(!CaptureService::sample_forced(false, true, false));
-    // A keyframe-only tick is not forced for text masks.
     assert!(!CaptureService::sample_forced(false, false, true));
-    // An explicit force stays forced.
     assert!(CaptureService::sample_forced(true, false, false));
 }
 
-/// Real user report (one screen, 0.4.3-beta): the replay text warning showed while OCR worked,
-/// because the idle-stopped OCR worker's restart counted toward the 5 s warning delay.
 #[test]
-fn starting_ocr_worker_gets_a_grace_period_before_the_text_warning() {
+fn replay_text_behind_waits_60s() {
     use br_agent::capture::CaptureService;
-    assert!(CaptureService::text_warning_due(5_000, false, false), "reads failing: 5 s as before");
-    assert!(!CaptureService::text_warning_due(4_999, false, false));
-    assert!(!CaptureService::text_warning_due(30_000, true, false), "model still loading");
-    assert!(CaptureService::text_warning_due(90_000, true, false), "a start that hangs still warns");
-    // 0.4.4 hotfix2: reads succeed but one waits behind Whisper: slow, not broken.
-    assert!(!CaptureService::text_warning_due(29_999, false, true));
-    assert!(CaptureService::text_warning_due(30_000, false, true), "a screen never read still warns");
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let mut i = ReplayTextInput {
+        unchecked_ms: 59_999,
+        applies: true,
+        starting: false,
+        reads_working: true,
+        ocr_failing: false,
+    };
+    let l1 = CaptureService::replay_text_step(ReplayTextLatch::default(), i, 100_000);
+    assert_eq!(None, l1.shown);
+    i.unchecked_ms = CaptureService::WARN_AFTER_BEHIND_MS;
+    let l2 = CaptureService::replay_text_step(l1, i, 100_001);
+    assert_eq!(Some(ReplayTextReason::Behind), l2.shown);
+}
+
+#[test]
+fn replay_text_failing_after_5s() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let mut i = ReplayTextInput {
+        unchecked_ms: 4_999,
+        applies: true,
+        starting: false,
+        reads_working: false,
+        ocr_failing: false,
+    };
+    let l1 = CaptureService::replay_text_step(ReplayTextLatch::default(), i, 10_000);
+    assert_eq!(None, l1.shown);
+    i.unchecked_ms = CaptureService::WARN_AFTER_MS;
+    let l2 = CaptureService::replay_text_step(l1, i, 10_001);
+    assert_eq!(Some(ReplayTextReason::Failing), l2.shown);
+}
+
+#[test]
+fn replay_text_starting_after_90s() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let mut i = ReplayTextInput {
+        unchecked_ms: 89_999,
+        applies: true,
+        starting: true,
+        reads_working: false,
+        ocr_failing: false,
+    };
+    let l1 = CaptureService::replay_text_step(ReplayTextLatch::default(), i, 10_000);
+    assert_eq!(None, l1.shown);
+    i.unchecked_ms = CaptureService::WARN_AFTER_STARTING_MS;
+    let l2 = CaptureService::replay_text_step(l1, i, 10_001);
+    assert_eq!(Some(ReplayTextReason::Starting), l2.shown);
+}
+
+#[test]
+fn replay_text_behind_escalates_to_failing_when_reads_stop() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let behind = CaptureService::replay_text_step(
+        ReplayTextLatch::default(),
+        ReplayTextInput {
+            unchecked_ms: CaptureService::WARN_AFTER_BEHIND_MS,
+            applies: true,
+            starting: false,
+            reads_working: true,
+            ocr_failing: false,
+        },
+        10_000,
+    );
+    assert_eq!(Some(ReplayTextReason::Behind), behind.shown);
+
+    let escalated = CaptureService::replay_text_step(
+        behind,
+        ReplayTextInput {
+            unchecked_ms: CaptureService::WARN_AFTER_MS,
+            applies: true,
+            starting: false,
+            reads_working: false,
+            ocr_failing: true,
+        },
+        20_000,
+    );
+    assert_eq!(Some(ReplayTextReason::Failing), escalated.shown);
+}
+
+#[test]
+fn replay_text_failing_turns_behind_when_reads_resume_while_unchecked() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let failing = ReplayTextLatch {
+        shown: Some(ReplayTextReason::Failing),
+        ok_since_ms: None,
+    };
+    let next = CaptureService::replay_text_step(
+        failing,
+        ReplayTextInput {
+            unchecked_ms: 10_000,
+            applies: true,
+            starting: false,
+            reads_working: true,
+            ocr_failing: false,
+        },
+        20_000,
+    );
+    assert_eq!(Some(ReplayTextReason::Behind), next.shown);
+}
+
+#[test]
+fn replay_text_behind_clears_after_10s_ok() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let behind = ReplayTextLatch {
+        shown: Some(ReplayTextReason::Behind),
+        ok_since_ms: None,
+    };
+    let ok = ReplayTextInput {
+        unchecked_ms: 0,
+        applies: true,
+        starting: false,
+        reads_working: true,
+        ocr_failing: false,
+    };
+    let t0 = 50_000;
+    let l1 = CaptureService::replay_text_step(behind, ok, t0);
+    assert_eq!(Some(ReplayTextReason::Behind), l1.shown);
+    let l2 = CaptureService::replay_text_step(l1, ok, t0 + CaptureService::CLEAR_AFTER_OK_MS - 1);
+    assert_eq!(Some(ReplayTextReason::Behind), l2.shown);
+    let l3 = CaptureService::replay_text_step(l2, ok, t0 + CaptureService::CLEAR_AFTER_OK_MS);
+    assert_eq!(None, l3.shown);
+}
+
+#[test]
+fn replay_text_failing_clears_at_first_ok() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+    use br_contracts::ReplayTextReason;
+
+    let failing = ReplayTextLatch {
+        shown: Some(ReplayTextReason::Failing),
+        ok_since_ms: None,
+    };
+    let ok = ReplayTextInput {
+        unchecked_ms: 0,
+        applies: true,
+        starting: false,
+        reads_working: true,
+        ocr_failing: false,
+    };
+    let cleared = CaptureService::replay_text_step(failing, ok, 50_000);
+    assert_eq!(None, cleared.shown);
+}
+
+#[test]
+fn replay_text_not_applicable_is_none() {
+    use br_agent::capture::CaptureService;
+    use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
+
+    let l = CaptureService::replay_text_step(
+        ReplayTextLatch::default(),
+        ReplayTextInput {
+            unchecked_ms: 120_000,
+            applies: false,
+            starting: false,
+            reads_working: false,
+            ocr_failing: true,
+        },
+        10_000,
+    );
+    assert_eq!(None, l.shown);
+}
+
+#[test]
+fn down_log_errors_once_per_episode_then_debug_per_minute() {
+    use br_agent::capture::DownLog;
+    let t0 = 1_000_000;
+    assert_eq!(OutputCapture::down_log(true, true, 0, 0, t0), DownLog::Error);
+    assert_eq!(OutputCapture::down_log(false, false, t0, t0, t0 + 1000), DownLog::Silent);
+    assert_eq!(OutputCapture::down_log(false, false, t0, t0, t0 + 59_999), DownLog::Silent);
+    assert_eq!(OutputCapture::down_log(false, false, t0, t0, t0 + 60_000), DownLog::Debug);
+    let d = t0 + 60_000;
+    assert_eq!(OutputCapture::down_log(false, false, t0, d, d + 30_000), DownLog::Silent);
+    assert_eq!(OutputCapture::down_log(false, false, t0, d, d + 60_000), DownLog::Debug);
+    assert_eq!(
+        OutputCapture::down_log(false, false, t0, d, t0 + 3_600_000),
+        DownLog::Debug
+    );
+}
+
+#[test]
+fn down_log_errors_again_on_reason_change() {
+    use br_agent::capture::DownLog;
+    let t0 = 1_000_000;
+    assert_eq!(OutputCapture::down_log(false, true, t0, t0, t0 + 60_000), DownLog::Error);
+    assert_eq!(OutputCapture::down_log(false, true, t0, t0, t0 + 1_000), DownLog::Silent);
+}
+
+#[test]
+fn down_log_caps_flapping_errors_at_ten_minutes() {
+    use br_agent::capture::DownLog;
+    let t0 = 1_000_000;
+    assert_eq!(OutputCapture::down_log(true, false, t0, t0, t0 + 5_000), DownLog::Silent);
+    assert_eq!(OutputCapture::down_log(true, false, t0, t0, t0 + 120_000), DownLog::Debug);
+    assert_eq!(
+        OutputCapture::down_log(true, false, t0, t0 + 120_000, t0 + 599_999),
+        DownLog::Debug
+    );
+    assert_eq!(
+        OutputCapture::down_log(true, false, t0, t0 + 590_000, t0 + OutputCapture::DOWN_ERROR_AGAIN_MS),
+        DownLog::Error
+    );
+}
+
+#[test]
+fn down_reason_maps_dxgi_unsupported_and_access_denied() {
+    use br_agent::capture::DownReason;
+    assert_eq!(DownReason::from_hr(0x887A_0004_u32 as i32), DownReason::Unsupported);
+    assert_eq!(DownReason::from_hr(0x8007_0005_u32 as i32), DownReason::AccessDenied);
+    assert_eq!(DownReason::from_hr(0x887A_0022_u32 as i32), DownReason::Hr);
+    for r in [
+        DownReason::None,
+        DownReason::AdapterGone,
+        DownReason::OutputGone,
+        DownReason::Unsupported,
+        DownReason::AccessDenied,
+        DownReason::Device,
+        DownReason::Hr,
+        DownReason::Setup,
+        DownReason::WgcFailed,
+        DownReason::NoOutputs,
+        DownReason::BorderRequired,
+    ] {
+        assert_eq!(DownReason::from_u8(r as u8), r);
+    }
+    assert_eq!(OutputCapture::backend_label(1), "duplication");
+    assert_eq!(OutputCapture::backend_label(0), "none");
+}
+
+#[test]
+fn stall_code_hybrid_only_when_display_adapter_differs() {
+    use br_agent::capture::{CaptureService, DownReason};
+    let unsupported = [DownReason::Unsupported];
+    assert!(CaptureService::hybrid(0x11, 0x22, 1));
+    assert!(!CaptureService::hybrid(0x22, 0x22, 1));
+    assert!(!CaptureService::hybrid(0, 0x22, 1), "unknown display adapter alone is not hybrid");
+    assert!(CaptureService::hybrid(0, 0x22, 2), "two hardware adapters");
+    assert_eq!(
+        CaptureService::stall_code(&unsupported, CaptureService::hybrid(0x11, 0x22, 1), true),
+        "capture-stalled-hybrid"
+    );
+    assert_eq!(
+        CaptureService::stall_code(&unsupported, CaptureService::hybrid(0x22, 0x22, 1), false),
+        "capture-stalled"
+    );
+    assert_eq!(
+        CaptureService::stall_code(&[DownReason::AccessDenied], true, false),
+        "capture-stalled"
+    );
+    assert_eq!(
+        CaptureService::stall_code(&[DownReason::Unsupported, DownReason::OutputGone], true, true),
+        "capture-stalled-hybrid"
+    );
+}
+
+#[test]
+fn stall_code_gone_when_every_output_is_gone() {
+    use br_agent::capture::{CaptureService, DownReason};
+    assert_eq!(
+        CaptureService::stall_code(&[DownReason::OutputGone, DownReason::AdapterGone], false, false),
+        "capture-stalled-gone"
+    );
+    assert_eq!(
+        CaptureService::stall_code(&[DownReason::NoOutputs], true, false),
+        "capture-stalled-gone"
+    );
+    assert_eq!(
+        CaptureService::stall_code(&[DownReason::OutputGone, DownReason::None], false, false),
+        "capture-stalled",
+        "a barren output (no failed try) is not gone"
+    );
+    assert_eq!(CaptureService::stall_code(&[], false, false), "capture-stalled");
+}
+
+#[test]
+#[ignore = "hardware harness: prints adapters per output"]
+fn display_adapter_luid_matches_dxgi_output_adapter() {
+    let adapters = GpuDevices::adapters();
+    let name = |l: i64| {
+        adapters
+            .iter()
+            .find(|a| a.luid == l)
+            .map_or_else(|| "?".to_string(), |a| a.name.clone())
+    };
+    for o in GpuDevices::outputs() {
+        let shown = GpuDevices::display_adapter_luid(&o.device_name);
+        println!(
+            "output {} {}: dxgi 0x{:016X} '{}', display config {:?} '{}'",
+            o.index,
+            o.device_name,
+            o.adapter_luid,
+            o.adapter_name,
+            shown.map(|l| format!("0x{l:016X}")),
+            shown.map_or_else(|| "unknown".to_string(), name)
+        );
+        assert!(shown.is_some(), "output {} not in the display config", o.index);
+    }
+}
+
+#[test]
+fn stop_returns_within_limit_when_capture_loop_never_returns() {
+    let devices = Arc::new(GpuDeviceCache::new());
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_bg = done.clone();
+    let info = OutputInfo {
+        index: 0,
+        device_name: r"\\.\DISPLAY1".to_string(),
+        adapter_luid: 1,
+        vendor_id: 0x8086,
+        adapter_name: "gpu".to_string(),
+        left: 0,
+        top: 0,
+        width: 1920,
+        height: 1080,
+        monitor: 0,
+        refresh_hz: 60,
+    };
+    let cap = OutputCapture::new_with_loop_for_test(
+        info,
+        devices,
+        Arc::new(|_| {}),
+        Box::new(move |_stop| {
+            while !done_bg.load(Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }),
+    );
+    cap.start();
+    let t0 = std::time::Instant::now();
+    let clean = cap.stop_within(std::time::Duration::from_millis(300));
+    let elapsed = t0.elapsed();
+    done.store(true, Ordering::Release);
+    assert!(!clean);
+    assert!(elapsed < std::time::Duration::from_secs(1), "took {elapsed:?}");
+}
+
+#[test]
+fn capture_service_stops_stuck_outputs_in_parallel() {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let devices = Arc::new(GpuDeviceCache::new());
+    let mut outs = Vec::new();
+    for idx in 0..2 {
+        let rel_bg = release.clone();
+        let o = Arc::new(OutputCapture::new_with_loop_for_test(
+            OutputInfo {
+                index: idx,
+                device_name: format!(r"\\.\DISPLAY{}", idx + 1),
+                adapter_luid: 1,
+                vendor_id: 0x8086,
+                adapter_name: "gpu".to_string(),
+                left: idx * 1920,
+                top: 0,
+                width: 1920,
+                height: 1080,
+                monitor: 0,
+                refresh_hz: 60,
+            },
+            devices.clone(),
+            Arc::new(|_| {}),
+            Box::new(move |_stop| {
+                while !rel_bg.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }),
+        ));
+        o.start();
+        outs.push(o);
+    }
+    let guard = GuardrailService::new(
+        Settings::default,
+        || false,
+        Vec::new,
+        std::path::Path::new(r"C:\nowhere\"),
+    );
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    cs.set_outputs_for_test(outs, false);
+
+    let t0 = std::time::Instant::now();
+    cs.stop();
+    let elapsed = t0.elapsed();
+    release.store(true, Ordering::Release);
+    assert!(
+        elapsed < std::time::Duration::from_millis(OutputCapture::STOP_WAIT_MS + 1000),
+        "sequential stop would exceed 6s; took {elapsed:?}"
+    );
+}
+
+#[test]
+fn rescan_due_after_three_gone_tries() {
+    use br_agent::capture::DownReason;
+    assert!(!OutputCapture::rescan_due(DownReason::OutputGone, 2));
+    assert!(OutputCapture::rescan_due(DownReason::OutputGone, 3));
+    assert!(!OutputCapture::rescan_due(DownReason::AdapterGone, 2));
+    assert!(OutputCapture::rescan_due(DownReason::AdapterGone, 3));
+}
+
+#[test]
+fn rescan_not_due_for_unsupported_or_hr() {
+    use br_agent::capture::DownReason;
+    assert!(!OutputCapture::rescan_due(DownReason::Unsupported, 10));
+    assert!(!OutputCapture::rescan_due(DownReason::Hr, 10));
+    assert!(!OutputCapture::rescan_due(DownReason::AccessDenied, 10));
+}
+
+#[test]
+fn geometry_drift_detects_new_desktop_size() {
+    assert!(OutputCapture::geometry_drift((1920, 1080), (1280, 1024)));
+    assert!(OutputCapture::geometry_drift((1920, 1080), (1920, 1200)));
+}
+
+#[test]
+fn geometry_drift_ignores_rotation_equal_sizes() {
+    assert!(!OutputCapture::geometry_drift((1080, 1920), (1080, 1920)));
+    assert!(!OutputCapture::geometry_drift((1920, 1080), (1920, 1080)));
+}
+
+#[test]
+fn nothing_to_capture_after_stall_ms_with_zero_outputs() {
+    use br_agent::capture::CaptureService;
+    assert!(!CaptureService::nothing_to_capture(0, false, 10_000, 30_000));
+    assert!(!CaptureService::nothing_to_capture(1, true, 10_000, 30_000));
+    assert!(!CaptureService::nothing_to_capture(
+        0,
+        true,
+        10_000,
+        10_000 + OutputCapture::DOWN_STALL_MS - 1
+    ));
+    assert!(CaptureService::nothing_to_capture(
+        0,
+        true,
+        10_000,
+        10_000 + OutputCapture::DOWN_STALL_MS
+    ));
+}
+
+#[test]
+fn rescan_backoff_limits_rebuilds_and_resets_when_outputs_are_up() {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+
+    let devices = Arc::new(GpuDeviceCache::new());
+    let out = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        devices,
+        Arc::new(|_| {}),
+    ));
+    let guard = GuardrailService::new(
+        Settings::default,
+        || false,
+        Vec::new,
+        std::path::Path::new(r"C:\nowhere\"),
+    );
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    let rebuilds = Arc::new(AtomicUsize::new(0));
+    let rebuilds_cb = rebuilds.clone();
+    cs.set_rebuild_hook_for_test(Some(Arc::new(move || {
+        rebuilds_cb.fetch_add(1, Ordering::AcqRel);
+    })));
+    cs.set_outputs_for_test(vec![out.clone()], false);
+
+    out.set_needs_rescan_for_test(true);
+    cs.tick_rescan_at(10_000);
+    assert!(common::until(
+        || rebuilds.load(Ordering::Acquire) == 1,
+        std::time::Duration::from_secs(5)
+    ));
+
+    out.set_needs_rescan_for_test(true);
+    cs.tick_rescan_at(14_999);
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    assert_eq!(1, rebuilds.load(Ordering::Acquire));
+
+    cs.tick_rescan_at(15_000);
+    assert!(common::until(
+        || rebuilds.load(Ordering::Acquire) == 2,
+        std::time::Duration::from_secs(5)
+    ));
+
+    cs.tick_rescan_at(15_100);
+    out.set_needs_rescan_for_test(true);
+    cs.tick_rescan_at(15_200);
+    assert!(common::until(
+        || rebuilds.load(Ordering::Acquire) == 3,
+        std::time::Duration::from_secs(5)
+    ));
+    cs.stop();
+}
+
+#[test]
+#[ignore = "hardware harness: tests DuplicateOutput on all (adapter, output) pairs"]
+fn h1_duplicate_all_adapter_output_pairs() {
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput1, IDXGIOutput5,
+    };
+    use windows::core::Interface;
+
+    let devices = GpuDeviceCache::new();
+    // SAFETY: CreateDXGIFactory1 has no pointer preconditions.
+    let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.expect("CreateDXGIFactory1");
+    for out in GpuDevices::outputs() {
+        println!(
+            "output {} {} (listed 0x{:016X} '{}')",
+            out.index, out.device_name, out.adapter_luid, out.adapter_name
+        );
+        let cands = GpuDevices::adapter_candidates(&out);
+        for (cand, dx_out) in cands {
+            if cand.software {
+                continue;
+            }
+            let dev = devices.get(cand.luid);
+            let res_str = match (dev, dx_out) {
+                (Ok(d), Some(o)) => {
+                    let r = if let Ok(o5) = o.cast::<IDXGIOutput5>() {
+                        // SAFETY: `o5` and `d.device` are live DXGI/D3D11 interfaces and the format slice is valid.
+                        unsafe {
+                            o5.DuplicateOutput1(&d.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])
+                        }
+                    } else {
+                        o.cast::<IDXGIOutput1>()
+                            // SAFETY: `o1` and `d.device` are live DXGI/D3D11 interfaces.
+                            .and_then(|o1| unsafe { o1.DuplicateOutput(&d.device) })
+                    };
+                    match r {
+                        Ok(_) => "Ok".to_string(),
+                        Err(e) => format!("Err(0x{:08X})", e.code().0 as u32),
+                    }
+                }
+                (Err(e), _) => format!("DeviceErr({e})"),
+                (_, None) => {
+                    let _ = factory.clone();
+                    "NoOutputOnAdapter".to_string()
+                }
+            };
+            println!(
+                "  candidate 0x{:016X} '{}' lists={} drives={} -> {}",
+                cand.luid, cand.name, cand.lists_output, cand.drives_output, res_str
+            );
+        }
+    }
+}
+
+fn make_c6_test_capture_service() -> (
+    std::sync::Arc<br_agent::capture::CaptureService>,
+    std::sync::Arc<OutputCapture>,
+) {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+
+    let devices = Arc::new(GpuDeviceCache::new());
+    let out = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        devices,
+        Arc::new(|_| {}),
+    ));
+    let guard = GuardrailService::new(
+        Settings::default,
+        || false,
+        Vec::new,
+        std::path::Path::new(r"C:\nowhere\"),
+    );
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    cs.set_outputs_for_test(vec![out.clone()], false);
+    (cs, out)
+}
+
+#[test]
+fn request_keyframes_counts_guard_skips_by_reason() {
+    use br_agent::guardrails::{GuardDecision, GuardReason, GuardSnapshot, MonitorTop};
+    use std::collections::HashMap;
+
+    let (cs, _) = make_c6_test_capture_service();
+
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::deny(GuardReason::DenyProcess),
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::deny(GuardReason::DenyProcess),
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::ALLOWED,
+            is_closed_sentinel: false,
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+    let mut per_monitor = HashMap::new();
+    per_monitor.insert(
+        0,
+        MonitorTop {
+            monitor: 0,
+            window: None,
+            denied_visible: true,
+        },
+    );
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::ALLOWED,
+            per_monitor,
+            is_closed_sentinel: false,
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+
+    assert_eq!(2, cs.guard_skip_count(GuardReason::DenyProcess));
+    assert_eq!(0, cs.guard_skip_count(GuardReason::SessionLocked));
+    assert_eq!(1, cs.skip_no_monitor_entry());
+    assert_eq!(1, cs.skip_denied_visible());
+    assert_eq!(4, cs.skipped_by_guard());
+    cs.stop();
+}
+
+#[test]
+fn skipped_by_guard_equals_sum_of_reasons() {
+    use br_agent::guardrails::{GuardDecision, GuardReason, GuardSnapshot, MonitorTop};
+    use std::collections::HashMap;
+
+    let (cs, _) = make_c6_test_capture_service();
+    for reason in [
+        GuardReason::SessionLocked,
+        GuardReason::KeyLocked,
+        GuardReason::DenyTitle,
+        GuardReason::ForegroundChanged,
+    ] {
+        cs.request_keyframes_with_snap(
+            GuardSnapshot {
+                decision: GuardDecision::deny(reason),
+                ..GuardSnapshot::closed()
+            },
+            false,
+            true,
+            false,
+            false,
+        );
+    }
+    let mut per_monitor = HashMap::new();
+    per_monitor.insert(
+        0,
+        MonitorTop {
+            monitor: 0,
+            window: None,
+            denied_visible: true,
+        },
+    );
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::ALLOWED,
+            per_monitor,
+            is_closed_sentinel: false,
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+
+    let reason_sum: u64 = GuardReason::ALL
+        .iter()
+        .map(|r| cs.guard_skip_count(*r))
+        .sum::<u64>()
+        + cs.skip_no_monitor_entry()
+        + cs.skip_denied_visible();
+    assert_eq!(cs.skipped_by_guard() as u64, reason_sum);
+    cs.stop();
+}
+
+#[test]
+fn diagnostics_lists_only_nonzero_reasons() {
+    use br_agent::guardrails::{GuardDecision, GuardReason, GuardSnapshot};
+    use br_agent::seams::CaptureSubsystem;
+
+    let (cs, _) = make_c6_test_capture_service();
+    let empty_diag = cs.diagnostics().expect("diagnostics");
+    assert!(empty_diag.contains("skipped_by_guard 0, bench-held 0"));
+    assert!(!empty_diag.contains("deny-process"));
+    assert!(!empty_diag.contains("session-locked"));
+
+    cs.request_keyframes_with_snap(
+        GuardSnapshot {
+            decision: GuardDecision::deny(GuardReason::DenyProcess),
+            ..GuardSnapshot::closed()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+    let diag = cs.diagnostics().expect("diagnostics");
+    assert!(diag.contains("skipped_by_guard 1 (deny-process 1), bench-held 0"));
+    assert!(!diag.contains("session-locked"));
+    assert!(!diag.contains("no-monitor-entry"));
+    assert!(!diag.contains("denied-visible"));
+    assert!(diag.contains("dropped: panic 0, device-changed 0, map-failed 0, rotation 0, bench-orphan 0"));
+    cs.stop();
+}
+
+fn c3_switch_input() -> br_agent::capture::SwitchInput {
+    use br_agent::capture::{BackendKind, Borderless, SwitchInput};
+    SwitchInput {
+        kind: BackendKind::Duplication,
+        unsupported_streak: 0,
+        h1_exhausted: false,
+        dup_up: false,
+        up_ms: 0,
+        frames_since_up: 0,
+        wgc_supported: true,
+        wgc_failed: false,
+        borderless: Borderless::Allowed,
+    }
+}
+
+#[test]
+fn next_backend_switches_after_three_unsupported_with_h1_exhausted() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_UNSUPPORTED, next_backend};
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED - 1;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+    assert_eq!(BackendKind::Wgc, next_backend(&i));
+}
+
+#[test]
+fn next_backend_stays_on_duplication_while_h1_has_candidates() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_UNSUPPORTED, next_backend};
+    let mut i = c3_switch_input();
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED + 5;
+    i.h1_exhausted = false;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn next_backend_switches_when_up_ten_seconds_without_first_frame() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_NO_FIRST_FRAME_MS, next_backend};
+    let mut i = c3_switch_input();
+    i.dup_up = true;
+    i.frames_since_up = 0;
+    i.up_ms = WGC_AFTER_NO_FIRST_FRAME_MS - 1;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+    i.up_ms = WGC_AFTER_NO_FIRST_FRAME_MS;
+    assert_eq!(BackendKind::Wgc, next_backend(&i));
+}
+
+#[test]
+fn next_backend_ignores_still_screen_after_first_frame() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_NO_FIRST_FRAME_MS, next_backend};
+    let mut i = c3_switch_input();
+    i.dup_up = true;
+    i.frames_since_up = 1;
+    i.up_ms = WGC_AFTER_NO_FIRST_FRAME_MS * 10;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn next_backend_never_on_output_gone() {
+    use br_agent::capture::{BackendKind, next_backend};
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = 0;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn next_backend_stays_duplication_when_wgc_failed_or_unsupported() {
+    use br_agent::capture::{BackendKind, WGC_AFTER_UNSUPPORTED, next_backend};
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+    i.wgc_failed = true;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+
+    i.wgc_failed = false;
+    i.wgc_supported = false;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn wgc_stays_until_new_output_capture() {
+    use br_agent::capture::{BackendKind, next_backend};
+    let mut i = c3_switch_input();
+    i.kind = BackendKind::Wgc;
+    i.unsupported_streak = 0;
+    i.dup_up = false;
+    assert_eq!(BackendKind::Wgc, next_backend(&i));
+}
+
+#[test]
+fn next_backend_needs_borderless_allowed() {
+    use br_agent::capture::{BackendKind, Borderless, WGC_AFTER_UNSUPPORTED, next_backend};
+    for b in [
+        Borderless::OffDevice,
+        Borderless::OffUser,
+        Borderless::OffDesktopApps,
+        Borderless::OffPolicy,
+        Borderless::NoApi,
+        Borderless::Unknown,
+    ] {
+        let mut i = c3_switch_input();
+        i.h1_exhausted = true;
+        i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+        i.borderless = b;
+        assert_eq!(BackendKind::Duplication, next_backend(&i), "borderless={b:?}");
+    }
+}
+
+#[test]
+fn next_backend_marks_blocked_reason_when_wgc_wanted_but_border_off() {
+    use br_agent::capture::{
+        BackendKind, Borderless, BorderlessGateOps, BorderlessState, WGC_AFTER_UNSUPPORTED,
+        apply_switch_decision,
+    };
+
+    struct StubGate {
+        state: Borderless,
+        evals: AtomicUsize,
+        watches: AtomicUsize,
+    }
+    impl BorderlessState for StubGate {
+        fn state(&self) -> Borderless {
+            self.state
+        }
+    }
+    impl BorderlessGateOps for StubGate {
+        fn as_state(&self) -> &dyn BorderlessState {
+            self
+        }
+        fn evaluate(&self) -> Borderless {
+            self.evals.fetch_add(1, Ordering::AcqRel);
+            self.state
+        }
+        fn ensure_watching(&self) {
+            self.watches.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    let gate = StubGate {
+        state: Borderless::OffUser,
+        evals: AtomicUsize::new(0),
+        watches: AtomicUsize::new(0),
+    };
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+    let mut requested = false;
+    let (next, blocked) = apply_switch_decision(&mut i, Some(&gate), &mut requested);
+    assert_eq!(BackendKind::Duplication, next);
+    assert_eq!(Borderless::OffUser.as_blocked_u8(), blocked);
+    assert_eq!(Some("capture-border-off:apps"), Borderless::from_blocked_u8(blocked).and_then(Borderless::warning_code));
+    assert!(requested);
+    assert_eq!(1, gate.evals.load(Ordering::Acquire));
+    assert_eq!(1, gate.watches.load(Ordering::Acquire));
+}
+
+#[test]
+fn wgc_must_stop_when_borderless_revoked() {
+    use br_agent::capture::{BackendKind, Borderless, wgc_must_stop};
+    assert!(!wgc_must_stop(BackendKind::Wgc, Borderless::Allowed));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::OffUser));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::OffDevice));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::OffDesktopApps));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::OffPolicy));
+    assert!(wgc_must_stop(BackendKind::Wgc, Borderless::Unknown));
+    assert!(!wgc_must_stop(BackendKind::Duplication, Borderless::OffUser));
+}
+
+#[test]
+fn no_request_on_pc_where_duplication_works() {
+    use br_agent::capture::{
+        BackendKind, Borderless, BorderlessGateOps, BorderlessState, apply_switch_decision,
+    };
+
+    struct CountingGate {
+        evals: AtomicUsize,
+    }
+    impl BorderlessState for CountingGate {
+        fn state(&self) -> Borderless {
+            Borderless::Allowed
+        }
+    }
+    impl BorderlessGateOps for CountingGate {
+        fn as_state(&self) -> &dyn BorderlessState {
+            self
+        }
+        fn evaluate(&self) -> Borderless {
+            self.evals.fetch_add(1, Ordering::AcqRel);
+            Borderless::Allowed
+        }
+        fn ensure_watching(&self) {}
+    }
+
+    let gate = CountingGate {
+        evals: AtomicUsize::new(0),
+    };
+    let mut requested = false;
+    let mut i = c3_switch_input();
+    i.dup_up = true;
+    i.frames_since_up = 1;
+    i.up_ms = 60_000;
+    let (next, blocked) = apply_switch_decision(&mut i, Some(&gate), &mut requested);
+    assert_eq!(BackendKind::Duplication, next);
+    assert_eq!(0, blocked);
+    assert!(!requested);
+    assert_eq!(0, gate.evals.load(Ordering::Acquire));
+}
+
+#[test]
+fn next_backend_never_wgc_without_api() {
+    use br_agent::capture::{
+        BackendKind, Borderless, WGC_AFTER_UNSUPPORTED, apply_switch_decision, next_backend,
+    };
+    use br_agent::capture::{BorderlessGateOps, BorderlessState};
+
+    struct NoApiGate;
+    impl BorderlessState for NoApiGate {
+        fn state(&self) -> Borderless {
+            Borderless::NoApi
+        }
+    }
+    impl BorderlessGateOps for NoApiGate {
+        fn as_state(&self) -> &dyn BorderlessState {
+            self
+        }
+        fn evaluate(&self) -> Borderless {
+            Borderless::NoApi
+        }
+        fn ensure_watching(&self) {}
+    }
+
+    let mut i = c3_switch_input();
+    i.h1_exhausted = true;
+    i.unsupported_streak = WGC_AFTER_UNSUPPORTED;
+    i.borderless = Borderless::NoApi;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+    let mut requested = false;
+    let (next, blocked) = apply_switch_decision(&mut i, Some(&NoApiGate), &mut requested);
+    assert_eq!(BackendKind::Duplication, next);
+    assert_eq!(0, blocked, "NoApi must keep wgc_blocked=0 so capture-stalled-hybrid shows");
+}
+
+#[test]
+#[ignore = "hardware harness: requires GPU and Windows screenshot borders consent"]
+fn wgc_captures_each_monitor() {
+    use br_agent::capture::{Borderless, BorderlessGate, WgcCapture};
+    use windows::Win32::Graphics::Gdi::HMONITOR;
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+
+    // SAFETY: initializes WinRT MTA on this test thread; paired with RoUninitialize below when `ro` is true.
+    let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    let gate = BorderlessGate::new(Arc::new(|| {}));
+    let state = gate.evaluate();
+    println!("borderless gate evaluated: {state:?}");
+    if state == Borderless::Allowed {
+        let devices = GpuDeviceCache::new();
+        for out in GpuDevices::outputs() {
+            let dev = devices.get(out.adapter_luid).expect("gpu device");
+            let mut wgc = WgcCapture::start(
+                &dev,
+                HMONITOR(out.monitor as *mut std::ffi::c_void),
+                0,
+                gate.as_ref(),
+            )
+            .expect("WgcCapture::start");
+            println!(
+                "output {} ({}x{}) dirty_supported={}",
+                out.index, out.width, out.height, wgc.dirty_supported
+            );
+            let mut frames = 0;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while frames < 5 && std::time::Instant::now() < deadline {
+                if let Some(f) = wgc.next_frame().expect("next_frame") {
+                    assert_eq!((out.width, out.height), f.content);
+                    frames += 1;
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            assert!(frames >= 1, "expected frames on output {}", out.index);
+        }
+    }
+    gate.stop();
+    if ro {
+        // SAFETY: paired with the successful RoInitialize call in `wgc_captures_each_monitor`.
+        unsafe { RoUninitialize() };
+    }
+}
+
+#[test]
+#[ignore = "hardware harness: interactive unpackaged borderless toggle verification"]
+fn wgc_borderless_unpackaged() {
+    use br_agent::capture::wgc_borderless::{api_present, read_consent_regs};
+    use br_agent::capture::{Borderless, BorderlessGate, WgcCapture};
+    use windows::Security::Authorization::AppCapabilityAccess::AppCapability;
+    use windows::Win32::Graphics::Gdi::HMONITOR;
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+    use windows::core::HSTRING;
+
+    // SAFETY: initializes WinRT MTA on this test thread; paired with RoUninitialize below when `ro` is true.
+    let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    println!("api_present={}", api_present());
+    println!("regs={:?}", read_consent_regs());
+    if let Ok(cap) = AppCapability::Create(&HSTRING::from("graphicsCaptureWithoutBorder")) {
+        println!("AppCapability::CheckAccess={:?}", cap.CheckAccess());
+    }
+    let gate = BorderlessGate::new(Arc::new(|| println!("gate wake fired")));
+    let b = gate.evaluate();
+    println!("BorderlessGate::evaluate={b:?}");
+    if b == Borderless::Allowed
+        && let Some(out) = GpuDevices::outputs().into_iter().next()
+    {
+        let devices = GpuDeviceCache::new();
+        let dev = devices.get(out.adapter_luid).expect("gpu device");
+        let _wgc = WgcCapture::start(
+            &dev,
+            HMONITOR(out.monitor as *mut std::ffi::c_void),
+            0,
+            gate.as_ref(),
+        )
+        .expect("WgcCapture::start");
+        println!("started borderless session for 5 s; confirm no yellow border");
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+    gate.stop();
+    if ro {
+        // SAFETY: paired with the successful RoInitialize call in `wgc_borderless_unpackaged`.
+        unsafe { RoUninitialize() };
+    }
+}
+
+#[test]
+fn governor_set_limits_changes_budget() {
+    let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let clk = clock.clone();
+    let mut gov = EncodeGovernor::new(
+        move || clk.load(std::sync::atomic::Ordering::Acquire),
+        4,
+        |_x: &mut i32, _| 100.0,
+        |_, _| {},
+        [100.0, 50.0, 20.0, 20.0],
+    );
+    let init60 = gov.limit60_ms();
+    gov.set_limits(Some(2.0), Some(3.0), 4);
+    assert!((gov.limit60_ms() - init60 * 2.0).abs() < 1e-6);
+    assert!((gov.limit10_ms() - (3.0 / 100.0 * 4.0 * 10_000.0)).abs() < 1e-6);
+}
+
+#[test]
+fn governor_no_cap_never_drops_for_budget() {
+    let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let clk = clock.clone();
+    let encoded = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let enc_c = encoded.clone();
+    let mut gov = EncodeGovernor::new(
+        move || clk.load(std::sync::atomic::Ordering::Acquire),
+        4,
+        move |_x: &mut i32, lvl| {
+            assert_eq!(EncodeLevel::Normal, lvl);
+            enc_c.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            5_000.0
+        },
+        |_, _| panic!("must not drop under no cap"),
+        [5_000.0, 2_500.0, 500.0, 500.0],
+    );
+    gov.set_limits(None, None, 4);
+    for i in 0..20 {
+        gov.offer(i);
+    }
+    assert_eq!(20, encoded.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(0, gov.dropped);
+    assert_eq!(0, gov.webp_fallbacks);
+}
+
+#[test]
+fn wgc_failure_latch_retries_after_a_minute_a5() {
+    assert!(!OutputCapture::wgc_retry_due(10_000, 0));
+    assert!(!OutputCapture::wgc_retry_due(69_999, 10_000));
+    assert!(OutputCapture::wgc_retry_due(70_000, 10_000));
+}
+
+#[test]
+fn near_duplicates_are_dropped_only_while_indexing_is_behind() {
+    use br_agent::capture::change_map::{CapturePolicy, ChangeResult, KeepReason};
+    let small = ChangeResult {
+        changed_percent: 3.0,
+        text_percent: 1.0,
+        score: 8.0,
+        comparable: true,
+    };
+    let big = ChangeResult { score: 40.0, ..small };
+    assert!(CapturePolicy::drop_while_behind(KeepReason::Change, small, true));
+    assert!(CapturePolicy::drop_while_behind(KeepReason::Hash, small, true));
+    assert!(!CapturePolicy::drop_while_behind(KeepReason::Change, small, false), "kept when indexing keeps up");
+    assert!(!CapturePolicy::drop_while_behind(KeepReason::Change, big, true), "a big change is kept");
+    for r in [KeepReason::Switch, KeepReason::First, KeepReason::Force, KeepReason::Trigger] {
+        assert!(!CapturePolicy::drop_while_behind(r, small, true), "{r:?} is always kept");
+    }
+    let first = ChangeResult { comparable: false, ..small };
+    assert!(!CapturePolicy::drop_while_behind(KeepReason::Change, first, true));
 }

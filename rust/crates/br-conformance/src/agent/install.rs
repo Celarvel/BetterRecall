@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! One staged install for the run (`InstallFixture.cs`): the built layout copied under the test
 //! root, with the headless UI driver as `ui\BetterRecall.UI.exe` so the agent trusts it.
-//!
-//! The copy is shared by every test binary: it lives in `<root>\install-<16 hex>`, keyed on the
-//! layout's exes and the driver, staged once under a named mutex. The worker's inference runtimes
-//! (OpenVINO, ONNX Runtime, DirectML: about 250 MB) are left out because the tests run the worker
-//! with `inference.fake`; set `BR_CONF_FULL_WORKER=1` to copy them too. Licence texts and the
-//! installer tour are skipped as well (K: has little room).
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -29,8 +23,6 @@ pub struct Install {
 const STAGED_MARKER: &str = ".conformance-staged";
 
 impl Install {
-    /// The staged install, or `None` (after printing why) when no layout is configured.
-    /// `driver_exe`: the built `br-ui-driver.exe` (`env!("CARGO_BIN_EXE_br-ui-driver")`).
     pub fn get(driver_exe: &str) -> Option<&'static Install> {
         static INSTALL: OnceLock<Option<Install>> = OnceLock::new();
         INSTALL
@@ -64,7 +56,6 @@ impl Install {
     }
 }
 
-/// `BR_LAYOUT_DIR`, else `<repo>\artifacts\dev` when it holds an agent exe.
 pub fn layout_dir() -> Option<PathBuf> {
     if let Ok(v) = std::env::var("BR_LAYOUT_DIR")
         && !v.trim().is_empty()
@@ -76,10 +67,16 @@ pub fn layout_dir() -> Option<PathBuf> {
             p.display(),
             InstallLayout::AGENT_EXE
         );
+        crate::worker::assert_layout_version(&p, &p.join(InstallLayout::AGENT_EXE));
         return Some(p);
     }
     let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\..\artifacts\dev");
-    dev.join(InstallLayout::AGENT_EXE).is_file().then_some(dev)
+    let agent = dev.join(InstallLayout::AGENT_EXE);
+    if !agent.is_file() {
+        return None;
+    }
+    crate::worker::assert_layout_version(&dev, &agent);
+    Some(dev)
 }
 
 fn full_worker() -> bool {
@@ -90,7 +87,7 @@ fn stage_key(layout: &Path, driver: &Path) -> String {
     let mut h = DefaultHasher::new();
     layout.to_string_lossy().to_uppercase().hash(&mut h);
     full_worker().hash(&mut h);
-    2u32.hash(&mut h); // bump when the copy filter changes
+    2u32.hash(&mut h);
     let files = [
         layout.join(InstallLayout::AGENT_EXE),
         layout.join(InstallLayout::CLI_EXE),
@@ -107,7 +104,6 @@ fn stage_key(layout: &Path, driver: &Path) -> String {
     format!("{:016x}", h.finish())
 }
 
-/// Cross-process lock around staging (test binaries may run side by side).
 struct StageLock(HANDLE);
 
 impl StageLock {
@@ -116,8 +112,10 @@ impl StageLock {
             .encode_utf16()
             .chain(Some(0))
             .collect();
+        // SAFETY: name is a NUL-terminated UTF-16 mutex name alive for the duration of the call.
         let h = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
             .expect("create staging mutex");
+        // SAFETY: h is a valid mutex handle returned by CreateMutexW above.
         unsafe { WaitForSingleObject(h, INFINITE) };
         Self(h)
     }
@@ -125,6 +123,7 @@ impl StageLock {
 
 impl Drop for StageLock {
     fn drop(&mut self) {
+        // SAFETY: self.0 is the mutex handle owned and held by StageLock, released and closed once on drop.
         unsafe {
             let _ = ReleaseMutex(self.0);
             let _ = CloseHandle(self.0);
@@ -144,7 +143,6 @@ fn stage(layout: &Path, driver: &Path) -> Install {
     let dir = root.join(format!("install-{key}"));
     let _lock = StageLock::acquire();
 
-    // Older stagings: drop them when nothing runs from them any more (in-use files fail the delete).
     if let Ok(entries) = std::fs::read_dir(&root) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -161,7 +159,6 @@ fn stage(layout: &Path, driver: &Path) -> Install {
     let skip_runtimes = !full_worker();
     let res = copy_tree(layout, &dir, &|rel: &Path| {
         let rel_s = rel.to_string_lossy().to_ascii_lowercase();
-        // The UI is replaced by the driver; licence texts and the installer tour are not run.
         let top = rel_s.split('\\').next().unwrap_or_default();
         if matches!(top, "ui" | "tour" | "licenses" | "license")
             || (!rel_s.contains('\\') && (rel_s.ends_with(".txt") || rel_s.ends_with(".md")))

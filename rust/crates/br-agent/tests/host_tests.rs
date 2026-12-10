@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 mod common;
 
@@ -26,14 +26,11 @@ use br_agent::util::{AgentLog, RetryBackoff};
 use common::{FakeStore, RealStore, TempDir, new_screen_capture};
 
 fn real_home() -> PathBuf {
-    // Derive the default home without touching or opening anything under it.
     let local = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Users\Default\AppData\Local"));
     local.join("BetterRecall")
 }
-
-// ---------------- IsolationTests ----------------
 
 #[test]
 fn installed_folder_keeps_the_plain_names_others_get_their_own() {
@@ -107,8 +104,6 @@ fn autostart_exe_always_returns_agent_exe() {
     );
 }
 
-// ---------------- HotkeyParserTests ----------------
-
 #[test]
 fn parses() {
     let cases = [
@@ -180,9 +175,6 @@ fn round_trips_format() {
     }
 }
 
-// ---------------- PauseController, ReadGate, RetryBackoff ----------------
-
-/// The 0.4.3 defaults: 30 idle minutes in front, relock at once in the background.
 const RELOCK: UiRelock = UiRelock {
     foreground_min: 30,
     background_min: 0,
@@ -202,25 +194,21 @@ fn advance_min(mono: &AtomicI64, min: i64) {
     mono.fetch_add(min * 60_000, Ordering::AcqRel);
 }
 
-// 0.4.3 relock trade-off: the UI stays open while used in front; pipes keep their own window.
 #[test]
 fn ui_gate_follows_idle_time_in_front_and_pipes_keep_their_window() {
     let (gate, mono) = mono_gate();
     gate.open(15, RELOCK);
     assert!(gate.is_ui_open(true) && gate.is_open(true));
-    // Input every 20 minutes keeps the UI open past the 15-minute pipe window.
     for _ in 0..3 {
         advance_min(&mono, 20);
         gate.presence(UiPresence::Activity, RELOCK);
     }
     assert!(gate.is_ui_open(true));
     assert!(!gate.is_open(true), "MCP/CLI window is 15 minutes");
-    // 30 idle minutes in front relock the UI.
     advance_min(&mono, 29);
     assert!(gate.is_ui_open(true));
     advance_min(&mono, 1);
     assert!(!gate.is_ui_open(true));
-    // Input after the relock does not reopen it.
     gate.presence(UiPresence::Activity, RELOCK);
     assert!(!gate.is_ui_open(true));
 }
@@ -239,8 +227,6 @@ fn ui_gate_relocks_at_once_in_the_background_but_pipes_stay_open() {
     assert!(!gate.is_open(true));
 }
 
-// Sweep 12 (C1/D1): Windows Hello takes the front during the unlock, so br-ui reports
-// "background" right after it; focus coming back must not find the UI relocked.
 #[test]
 fn ui_gate_instant_background_waits_out_the_unlock_prompt() {
     let (gate, mono) = mono_gate();
@@ -251,17 +237,14 @@ fn ui_gate_instant_background_waits_out_the_unlock_prompt() {
     gate.presence(UiPresence::Foreground, RELOCK);
     advance_min(&mono, 1);
     assert!(gate.is_ui_open(true), "back in front keeps the UI open");
-    // Leaving for real after the grace relocks at once.
     gate.presence(UiPresence::Background, RELOCK);
     assert!(!gate.is_ui_open(true));
-    // Leaving during the grace and not coming back relocks when it ends.
     gate.open(15, RELOCK);
     gate.presence(UiPresence::Background, RELOCK);
     mono.fetch_add(UNLOCK_GRACE_MS, Ordering::AcqRel);
     assert!(!gate.is_ui_open(true));
 }
 
-// Sweep 12 Ac1: an export or chat answer the user started finishes before the relock.
 #[test]
 fn ui_gate_background_waits_for_running_ui_work() {
     let (gate, mono) = mono_gate();
@@ -272,7 +255,6 @@ fn ui_gate_background_waits_for_running_ui_work() {
     assert!(gate.is_ui_open(true), "export keeps running in the background");
     assert!(gate.release_ui(RELOCK), "the relock applies once it ends");
     assert!(!gate.is_ui_open(true));
-    // Back in front before the work ended: no relock.
     gate.open(15, RELOCK);
     mono.fetch_add(UNLOCK_GRACE_MS, Ordering::AcqRel);
     gate.hold_ui();
@@ -282,8 +264,6 @@ fn ui_gate_background_waits_for_running_ui_work() {
     assert!(gate.is_ui_open(true));
 }
 
-// Sweep 13 N7 (B2): a long export the user started is not aborted by the idle timer while it
-// runs; the idle time starts again when it ends.
 #[test]
 fn ui_gate_idle_timer_waits_for_running_ui_work() {
     let (gate, mono) = mono_gate();
@@ -309,7 +289,6 @@ fn ui_gate_background_timer_and_coming_back_in_time() {
     gate.presence(UiPresence::Background, relock);
     advance_min(&mono, 4);
     assert!(gate.is_ui_open(true));
-    // Back in front within 5 minutes: the idle timer starts again.
     gate.presence(UiPresence::Foreground, relock);
     advance_min(&mono, 14);
     assert!(gate.is_ui_open(true));
@@ -393,6 +372,26 @@ fn backoff_doubles_caps_and_resets() {
 }
 
 #[test]
+fn bench_pause_is_set_while_held_and_cleared_on_success_cancel_and_failure() {
+    let p = PauseController::new();
+    let run = |outcome: Result<(), &'static str>| -> Result<(), &'static str> {
+        let _held = p.hold("bench");
+        assert_eq!(Some("bench".to_string()), p.current().0);
+        outcome
+    };
+    for outcome in [Ok(()), Err("cancelled"), Err("failed")] {
+        let _ = run(outcome);
+        assert_eq!(None, p.current().0, "{outcome:?}");
+    }
+    p.set("user", None);
+    {
+        let _held = p.hold("bench");
+        assert_eq!(Some("user".to_string()), p.current().0, "a user pause outranks the bench");
+    }
+    assert!(p.has("user") && !p.has("bench"));
+}
+
+#[test]
 fn setting_the_same_pause_reason_again_does_not_raise_changed() {
     let p = PauseController::new();
     let changed = Arc::new(AtomicI64::new(0));
@@ -430,7 +429,6 @@ fn store_error_retry_never_leaves_a_moment_without_a_pause_reason() {
     assert_eq!(2, list.len());
 }
 
-// sweep 3J A17
 #[test]
 fn pause_survives_a_wall_clock_step() {
     let wall = Arc::new(Mutex::new(Utc::now()));
@@ -454,7 +452,6 @@ fn pause_survives_a_wall_clock_step() {
     assert_eq!(Some("user".to_string()), *expired.lock().unwrap());
 }
 
-// sweep 3J A17
 #[test]
 fn read_gate_timeout_ignores_a_backwards_step() {
     let wall = Arc::new(Mutex::new(Utc::now()));
@@ -471,7 +468,6 @@ fn read_gate_timeout_ignores_a_backwards_step() {
     assert!(!gate.is_open(true));
 }
 
-// sweep 3J D4
 #[test]
 fn user_lock_closes_the_gate_without_require_unlock() {
     let gate = ReadGate::new();
@@ -529,7 +525,36 @@ fn manual_clear_is_not_an_expiry() {
     assert!(expired.lock().unwrap().is_empty());
 }
 
-// sweep 4U B11: merges ipc-resume and user-resume clear_for_resume tests.
+#[test]
+fn embedding_and_reindex_pause_on_panic_and_bench() {
+    for reason in ["panic", "bench", "keylocked", "consent"] {
+        let p = PauseController::new();
+        assert!(!AgentHost::embedding_paused(&p));
+        p.set(reason, None);
+        assert!(AgentHost::embedding_paused(&p), "{reason}");
+        assert!(AgentHost::reindex_paused(&p), "{reason}");
+    }
+    let p = PauseController::new();
+    p.set("user", None);
+    assert!(!AgentHost::embedding_paused(&p));
+    assert!(AgentHost::reindex_paused(&p));
+}
+
+#[test]
+fn guard_probes_stay_on_while_audio_is_captured() {
+    let p = PauseController::new();
+    let mut s = Settings::default();
+    s.capture.enabled = false;
+    s.replay.enabled = false;
+    s.audio.system = false;
+    s.audio.mic = false;
+    assert!(AgentHost::guard_probes_paused(&s, &p, true));
+    s.audio.mic = true;
+    assert!(!AgentHost::guard_probes_paused(&s, &p, true));
+    p.set("user", None);
+    assert!(AgentHost::guard_probes_paused(&s, &p, true));
+}
+
 #[test]
 fn resume_clears_ipc_and_optionally_user_pause() {
     let cases: &[(&str, bool, Option<&str>)] = &[
@@ -551,8 +576,6 @@ fn resume_clears_ipc_and_optionally_user_pause() {
     }
 }
 
-// ---------------- AgentHost & EndSession ----------------
-
 #[test]
 fn agent_log_stamps_local_time_with_offset() {
     let offset = FixedOffset::east_opt(7 * 3600).unwrap();
@@ -563,7 +586,6 @@ fn agent_log_stamps_local_time_with_offset() {
     assert_eq!("2026-11-16T04:05:06.789+07:00", AgentLog::stamp(dt));
 }
 
-// Merges guardrails_and_host_tests + audio_tests audio_needs_sync tables.
 #[test]
 fn audio_sources_are_retried_while_wanted_and_missing() {
     let cases = [
@@ -583,7 +605,6 @@ fn audio_sources_are_retried_while_wanted_and_missing() {
     }
 }
 
-// sweep 3J A13
 #[test]
 fn audio_status_follows_loopback_and_mic_loss() {
     let on = |sys: bool, mic: bool| (sys, mic);
@@ -606,14 +627,12 @@ fn audio_status_follows_loopback_and_mic_loss() {
     );
 }
 
-// Merges guardrails a_m2 + replay user_purge_reaching + replay old_purges_and_non_user_deletes.
 #[test]
 fn reaches_ring_table() {
     let now = Utc.with_ymd_and_hms(2026, 11, 12, 10, 0, 0).unwrap();
     let old = now - ChronoDuration::days(10);
 
     let cases: &[(&str, PurgeNotice, i32, bool)] = &[
-        // App and site purges reach the ring however old their rows (sweep 4P A-M2).
         (
             "app-old",
             PurgeNotice {
@@ -653,7 +672,6 @@ fn reaches_ring_table() {
             60,
             false,
         ),
-        // Recent user purges reach the ring.
         (
             "last-15m",
             PurgeNotice {
@@ -693,7 +711,6 @@ fn reaches_ring_table() {
             120,
             true,
         ),
-        // Old purges and non-user deletes leave the rings.
         (
             "old-range-1d",
             PurgeNotice {
@@ -769,7 +786,6 @@ fn reaches_ring_table() {
         );
     }
 
-    // A1: paused replay holding packets or samples from 10 min ago.
     let ten_min_ago = now - ChronoDuration::minutes(10);
     let paused_overlap = PurgeNotice {
         reason: "purge".to_string(),
@@ -807,7 +823,6 @@ fn reaches_ring_table() {
     );
 }
 
-// sweep 4R S3
 #[test]
 fn turning_text_detection_on_is_noticed() {
     let mut old = Settings::default();
@@ -821,7 +836,6 @@ fn turning_text_detection_on_is_noticed() {
     assert!(AgentHost::text_detection_turned_on(&s, &s2));
 }
 
-// sweep 4U S11
 #[test]
 fn retention_waits_for_a_readable_settings_file_and_runs_after_reset() {
     let rs = RealStore::new("s11");
@@ -874,7 +888,6 @@ fn retention_waits_for_a_readable_settings_file_and_runs_after_reset() {
     assert_eq!(0, rs.store.stats().unwrap().rows);
 }
 
-// sweep 4U B5
 #[test]
 fn sync_key_lock_pause_and_replay_pause_cover_passphrase_purge_all_window() {
     let pause = PauseController::new();
@@ -890,7 +903,6 @@ fn sync_key_lock_pause_and_replay_pause_cover_passphrase_purge_all_window() {
     assert!(AgentHost::should_pause_replay(&pause, false, true, true));
 }
 
-// sweep 4U B5
 #[test]
 fn on_purged_all_in_passphrase_mode_sets_keylocked_pause_and_clears_capturing() {
     let dir = TempDir::new("b5");
@@ -933,7 +945,6 @@ fn on_purged_all_in_passphrase_mode_sets_keylocked_pause_and_clears_capturing() 
     core.shutdown();
 }
 
-// sweep 5U C4 (CC P9): verifies end_session_shutdown itself checkpoints the WAL and cancels maintenance.
 #[test]
 fn end_session_cancels_maintenance_and_checkpoints_real_store() {
     let dir = TempDir::new("c4");
@@ -952,7 +963,6 @@ fn end_session_cancels_maintenance_and_checkpoints_real_store() {
     core.open_store(&CancelToken::none()).unwrap();
     let store = core.store().unwrap();
 
-    // Insert an old expired row so WAL has uncheckpointed frames and maintenance has real work to do.
     let mut old = new_screen_capture(vec![1, 2, 3]);
     old.ts = Utc::now() - ChronoDuration::days(400);
     old.title = "expired".to_string();
@@ -988,12 +998,9 @@ fn end_session_cancels_maintenance_and_checkpoints_real_store() {
     );
     agent.end_session_shutdown();
 
-    // WAL must have been checkpointed by end_session_shutdown itself (without calling checkpoint here).
     let wal_after = fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
     assert_eq!(0, wal_after, "end_session_shutdown did not checkpoint WAL");
 
-    // Because end_session_shutdown called cancel_maintenance(), running maintenance now must abort
-    // immediately without deleting the expired row.
     store.run_maintenance(&Settings::default(), true).unwrap();
     assert_eq!(
         1,
@@ -1005,7 +1012,6 @@ fn end_session_cancels_maintenance_and_checkpoints_real_store() {
     core.shutdown();
 }
 
-// Rust-side regression: end_session_shutdown bounds writer stop to the configured budget (CC P8).
 #[test]
 fn end_session_shutdown_does_not_wait_past_the_writer_budget() {
     let dir = TempDir::new("end_session_budget");
@@ -1046,7 +1052,6 @@ fn end_session_shutdown_does_not_wait_past_the_writer_budget() {
     core.shutdown();
 }
 
-// sweep 4P C3 + sweep 5U C4: end-session stops pipes and dedupes with shutdown/dispose.
 #[test]
 fn end_session_stops_pipes_once_and_dedupes_with_shutdown() {
     let dir = TempDir::new("c3_c4_end_session");
@@ -1076,8 +1081,6 @@ fn end_session_stops_pipes_once_and_dedupes_with_shutdown() {
     assert_eq!(1, pipe_stops.load(Ordering::Acquire));
     core.shutdown();
 }
-
-// ---------------- StorageGuardTests (using common::FakeStore) ----------------
 
 fn make_storage_guard(
     disk_free: i64,
@@ -1155,8 +1158,6 @@ fn overwrite_deletes_until_margin_instead_of_pausing() {
     );
 }
 
-/// Sweep 8 S2-8: paused for size with overwrite on and the store inside the resume margin band,
-/// the guard deletes down past the margin and resumes instead of staying paused forever.
 #[test]
 fn overwrite_inside_the_resume_band_deletes_and_resumes_s2_8() {
     let gb = StorageGuard::GB;
@@ -1342,7 +1343,6 @@ fn d1_try_lock_recover_handles_poison_and_preserves_would_block() {
 
     let m = Arc::new(Mutex::new(41i32));
 
-    // WouldBlock stays None while another thread holds the lock.
     let entered = Arc::new(Barrier::new(2));
     let release = Arc::new(Barrier::new(2));
     let m1 = m.clone();
@@ -1358,7 +1358,6 @@ fn d1_try_lock_recover_handles_poison_and_preserves_would_block() {
     release.wait();
     holder.join().unwrap();
 
-    // Panic while holding poisons the lock; try_lock_recover acquires, clears poison, and carries on.
     let m2 = m.clone();
     let _ = std::thread::spawn(move || {
         let mut g = m2.lock().unwrap();
@@ -1385,7 +1384,6 @@ fn session_lock_clears_thumbnail_cache_when_lock_on_session_lock_enabled_s2_11()
 
     const WTS_SESSION_LOCK: i32 = 7;
 
-    // Default settings have security.lock_on_session_lock = true.
     let dir = TempDir::new("s2-11-on");
     let core = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -1423,7 +1421,6 @@ fn session_lock_clears_thumbnail_cache_when_lock_on_session_lock_enabled_s2_11()
     agent.shutdown();
     core.shutdown();
 
-    // When lock_on_session_lock is false, session lock does not close the gate or wipe thumbnails.
     let dir2 = TempDir::new("s2-11-off");
     fs::write(
         DataPaths::settings_file(dir2.path()),
@@ -1499,6 +1496,7 @@ fn message_window_disposes_on_creator_thread_when_run_exits_s2_15() {
     let win = MessageWindow::new().expect("create MessageWindow");
     let raw = win.handle();
     assert_ne!(0, raw);
+    // SAFETY: GetWindowThreadProcessId validates the HWND internally and returns 0 if invalid.
     let tid_before = unsafe { GetWindowThreadProcessId(HWND(raw as *mut c_void), None) };
     assert_ne!(0, tid_before, "window must exist before run exits");
 
@@ -1506,6 +1504,7 @@ fn message_window_disposes_on_creator_thread_when_run_exits_s2_15() {
     win.run();
 
     assert_eq!(0, win.handle(), "run exit must dispose MessageWindow");
+    // SAFETY: GetWindowThreadProcessId validates the destroyed HWND internally and returns 0.
     let tid_after = unsafe { GetWindowThreadProcessId(HWND(raw as *mut c_void), None) };
     assert_eq!(
         0, tid_after,
@@ -1513,8 +1512,6 @@ fn message_window_disposes_on_creator_thread_when_run_exits_s2_15() {
     );
 }
 
-/// Sweep 9 review 3: while Setup runs only its own start (`--from-setup`) waits; any other start
-/// exits at once.
 #[test]
 fn setup_gate_only_setup_start_waits() {
     use br_agent::{SetupGate, setup_gate};
@@ -1528,7 +1525,6 @@ fn setup_gate_only_setup_start_waits() {
     );
 }
 
-/// 0.4.2 item 7.3: an MCP client's resume lifts only its own pause, never the user's.
 #[test]
 fn mcp_resume_clears_only_the_mcp_pause() {
     let p = PauseController::new();
@@ -1541,8 +1537,6 @@ fn mcp_resume_clears_only_the_mcp_pause() {
     assert!(!p.has("user") && !p.has("mcp"));
 }
 
-// Sweep 12 V14: running capture whose outputs deliver no frames is not "Capturing"; it raises
-// the capture-stalled warning instead. Paused or off capture raises nothing.
 #[test]
 fn stalled_capture_is_not_reported_as_capturing() {
     assert_eq!(
@@ -1565,4 +1559,412 @@ fn stalled_capture_is_not_reported_as_capturing() {
         (false, false),
         AgentHost::capture_state(false, false, true, true)
     );
+}
+
+#[test]
+fn no_output_device_reports_system_audio_off() {
+    let a = AgentHost::audio_state_with_devices(true, true, true, false, true, false);
+    assert!(!a.system && a.mic);
+    assert!(a.no_output_device && !a.no_mic_device);
+
+    let b = AgentHost::audio_state_with_devices(false, false, false, false, false, true);
+    assert!(!b.system && !b.mic);
+    assert!(!b.no_output_device && b.no_mic_device);
+
+    let c = AgentHost::audio_state_with_devices(true, true, true, false, false, false);
+    assert_eq!(c, AgentHost::audio_state_of(true, true, true, false));
+}
+
+#[test]
+fn capture_drops_of_none_when_all_zero() {
+    use br_agent::host::agent_host::{DropLogSnapshot, capture_drops_log_line, capture_drops_of};
+    use br_agent::seams::KeyframeDropCounts;
+
+    let now = Utc::now();
+    assert_eq!(
+        None,
+        capture_drops_of(KeyframeDropCounts::default(), 0, now)
+    );
+
+    let some = capture_drops_of(
+        KeyframeDropCounts {
+            unchecked: 2,
+            ocr_timeouts: 3,
+            worker_busy: 1,
+            superseded: 4,
+            held_total: 5,
+            hold_recovered: 4,
+        },
+        7,
+        now,
+    )
+    .expect("non-zero counts should return Some");
+    assert_eq!(2, some.unchecked);
+    assert_eq!(3, some.ocr_timeouts);
+    assert_eq!(7, some.nsfw);
+    assert_eq!(1, some.worker_busy);
+    assert_eq!(4, some.superseded);
+    assert_eq!(now, some.since);
+
+    let base = DropLogSnapshot {
+        unchecked: 1,
+        ocr_timeouts: 2,
+        nsfw: 0,
+        worker_busy: 0,
+        superseded: 3,
+        held_total: 1,
+        hold_recovered: 1,
+        replay_text_behind_secs: 0,
+        near_duplicates: 4,
+    };
+    assert_eq!(None, capture_drops_log_line(&base, &base));
+    let next = DropLogSnapshot {
+        unchecked: 3,
+        ocr_timeouts: 5,
+        nsfw: 1,
+        worker_busy: 0,
+        superseded: 4,
+        held_total: 2,
+        hold_recovered: 1,
+        replay_text_behind_secs: 15,
+        near_duplicates: 10,
+    };
+    let line = capture_drops_log_line(&base, &next).expect("delta line");
+    assert!(line.contains("unchecked 2"), "{line}");
+    assert!(line.contains("ocr timeouts 3"), "{line}");
+    assert!(line.contains("nsfw 1"), "{line}");
+    assert!(line.contains("superseded 1"), "{line}");
+    assert!(line.contains("held 1/recovered 0"), "{line}");
+    assert!(line.contains("replay_text_behind 15 s"), "{line}");
+    assert!(
+        line.contains("near-duplicates while indexing is behind 6"),
+        "{line}"
+    );
+    let only_near_dups = DropLogSnapshot {
+        near_duplicates: 5,
+        ..base
+    };
+    assert!(capture_drops_log_line(&base, &only_near_dups).is_some());
+}
+
+#[test]
+fn status_carries_replay_text_and_warnings_map_reasons() {
+    use br_agent::capture::CaptureService;
+    use br_contracts::ReplayTextReason;
+
+    assert_eq!(
+        "replay-text-unchecked",
+        CaptureService::replay_text_warning_code(ReplayTextReason::Failing)
+    );
+    assert_eq!(
+        "replay-text-starting",
+        CaptureService::replay_text_warning_code(ReplayTextReason::Starting)
+    );
+    assert_eq!(
+        "replay-text-behind",
+        CaptureService::replay_text_warning_code(ReplayTextReason::Behind)
+    );
+
+    let dir = TempDir::new("p9-host-rt");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+
+    let pipe = br_agent::capture::KeyframePipeline::new(
+        Arc::new(|| None),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        None,
+        None,
+        None,
+    );
+    pipe.track_monitors(&[0]);
+    pipe.set_any_unchecked_at_ms_for_test(
+        br_agent::native::tick_count64() - CaptureService::WARN_AFTER_MS,
+    );
+    let guard = br_agent::guardrails::GuardrailService::new(
+        Settings::default,
+        || false,
+        Vec::new,
+        dir.path(),
+    );
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        Some(pipe.clone()),
+        None,
+        false,
+    );
+    agent.set_capture_for_test(cs);
+
+    let st = agent.get_status();
+    let rt = st.replay_text.expect("replay_text status");
+    assert_eq!(ReplayTextReason::Failing, rt.reason);
+    assert!(
+        st.warnings
+            .unwrap_or_default()
+            .contains(&"replay-text-unchecked".to_string())
+    );
+    pipe.stop();
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
+fn quit_watchdog_due_only_after_limit_without_loop_end() {
+    use br_agent::host::agent_host::{QUIT_LOOP_LIMIT_MS, quit_watchdog_due};
+
+    assert!(!quit_watchdog_due(0, false, 100_000));
+    assert!(!quit_watchdog_due(10_000, true, 10_000 + QUIT_LOOP_LIMIT_MS + 1000));
+    assert!(!quit_watchdog_due(10_000, false, 10_000 + QUIT_LOOP_LIMIT_MS - 1));
+    assert!(quit_watchdog_due(10_000, false, 10_000 + QUIT_LOOP_LIMIT_MS));
+}
+
+#[test]
+fn display_change_does_not_block_message_thread() {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+
+    let dir = TempDir::new("c5-disp");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+    let guard = GuardrailService::new(Settings::default, || false, Vec::new, dir.path());
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let gate_cb = gate.clone();
+    let calls = Arc::new(AtomicI32::new(0));
+    let calls_cb = calls.clone();
+    cs.set_rebuild_hook_for_test(Some(Arc::new(move || {
+        calls_cb.fetch_add(1, Ordering::AcqRel);
+        let mut g = gate_cb.0.lock().unwrap();
+        while !*g {
+            let (next, _) = gate_cb.1.wait_timeout(g, Duration::from_secs(5)).unwrap();
+            g = next;
+        }
+    })));
+    agent.set_capture_for_test(cs.clone());
+
+    let t0 = Instant::now();
+    agent.handle_display_change();
+    let elapsed = t0.elapsed();
+    assert!(elapsed < Duration::from_millis(250), "blocked for {elapsed:?}");
+    assert!(common::until(|| calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    cs.stop();
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
+fn session_connect_requests_capture_rebuild() {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+    use br_agent::native::WTS_CONSOLE_CONNECT;
+
+    let dir = TempDir::new("c4-sess");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+    let guard = GuardrailService::new(Settings::default, || false, Vec::new, dir.path());
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    let rebuilds = Arc::new(AtomicI32::new(0));
+    let rebuilds_cb = rebuilds.clone();
+    cs.set_rebuild_hook_for_test(Some(Arc::new(move || {
+        rebuilds_cb.fetch_add(1, Ordering::AcqRel);
+    })));
+    agent.set_capture_for_test(cs.clone());
+
+    agent.on_session_changed(WTS_CONSOLE_CONNECT);
+    assert!(common::until(
+        || rebuilds.load(Ordering::Acquire) == 1,
+        Duration::from_secs(5)
+    ));
+
+    cs.stop();
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
+fn capture_stall_balloon_once_per_episode() {
+    use br_agent::host::agent_host::capture_stall_balloon_step;
+
+    let t0 = Instant::now();
+    let s1 = capture_stall_balloon_step(t0, None, false, true, false);
+    assert!(!s1.show);
+    assert_eq!(Some(t0), s1.next_stalled_since);
+
+    let s2 = capture_stall_balloon_step(t0 + Duration::from_secs(59), s1.next_stalled_since, s1.next_was_shown, true, false);
+    assert!(!s2.show);
+
+    let s3 = capture_stall_balloon_step(t0 + Duration::from_secs(60), s2.next_stalled_since, s2.next_was_shown, true, false);
+    assert!(s3.show);
+    assert!(s3.next_was_shown);
+
+    let s4 = capture_stall_balloon_step(t0 + Duration::from_secs(120), s3.next_stalled_since, s3.next_was_shown, true, false);
+    assert!(!s4.show);
+
+    let s5 = capture_stall_balloon_step(t0 + Duration::from_secs(130), s4.next_stalled_since, s4.next_was_shown, false, false);
+    assert!(!s5.show);
+    assert!(!s5.next_was_shown);
+    assert_eq!(None, s5.next_stalled_since);
+}
+
+#[test]
+fn wgc_border_warnings_and_status_fields() {
+    use br_agent::capture::{Borderless, CaptureService, DownReason, OutputCapture, OutputInfo};
+    use br_agent::guardrails::GuardrailService;
+    use br_agent::seams::CaptureSubsystem;
+
+    let dir = TempDir::new("c3-b5-warn");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+    let out = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        Arc::new(br_agent::capture::GpuDeviceCache::new()),
+        Arc::new(|_| {}),
+    ));
+    let guard = GuardrailService::new(Settings::default, || false, Vec::new, dir.path());
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    cs.set_outputs_for_test(vec![out.clone()], false);
+    agent.set_capture_for_test(cs.clone());
+    agent.set_capture_started_for_test(true);
+
+    out.set_wgc_state_for_test(false, None);
+    let st_ok = agent.get_status();
+    assert_eq!(None, st_ok.wgc_border);
+    assert!(!cs.diagnostics().unwrap().contains("borderless"));
+
+    out.set_down_for_test(DownReason::Unsupported, 0x887A_0004_u32 as i32, 0x22);
+    out.set_wgc_state_for_test(false, Some(Borderless::OffUser));
+    let st_off = agent.get_status();
+    assert_eq!(Some("off-user"), st_off.wgc_border.as_deref());
+    let warns = st_off.warnings.unwrap_or_default();
+    assert!(warns.contains(&"capture-border-off:apps".to_string()), "{warns:?}");
+    assert!(!warns.contains(&"capture-stalled".to_string()), "{warns:?}");
+    assert!(!warns.contains(&"capture-stalled-hybrid".to_string()), "{warns:?}");
+    assert!(cs.diagnostics().unwrap().contains("borderless off-user"));
+
+    out.set_wgc_state_for_test(false, Some(Borderless::OffPolicy));
+    let st_pol = agent.get_status();
+    assert_eq!(Some("off-policy"), st_pol.wgc_border.as_deref());
+    assert!(
+        st_pol
+            .warnings
+            .unwrap_or_default()
+            .contains(&"capture-border-policy".to_string())
+    );
+
+    out.set_down_for_test(DownReason::None, 0, 0);
+    out.set_wgc_state_for_test(true, None);
+    let st_wgc = agent.get_status();
+    assert_eq!(Some("allowed"), st_wgc.wgc_border.as_deref());
+    let warns_wgc = st_wgc.warnings.unwrap_or_default();
+    assert!(warns_wgc.contains(&"capture-wgc".to_string()), "{warns_wgc:?}");
+    assert!(cs.diagnostics().unwrap().contains("borderless allowed"));
+
+    cs.stop();
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
+fn ui_opens_at_start_for_first_run_and_after_setup_upgrades() {
+    use br_agent::host::agent_host::ui_due_at_start;
+    assert!(ui_due_at_start(false, true, false, "0.5.0-beta", "0.5.0-beta"));
+    assert!(ui_due_at_start(true, false, false, "", "0.5.0-beta"));
+    assert!(ui_due_at_start(true, true, true, "0.4.5-beta.part2", "0.5.0-beta"));
+    assert!(ui_due_at_start(true, true, true, "", "0.5.0-beta"));
+    assert!(!ui_due_at_start(true, true, true, "0.5.0-beta", "0.5.0-beta"));
+    assert!(!ui_due_at_start(true, true, false, "0.4.5-beta", "0.5.0-beta"));
 }

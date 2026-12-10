@@ -3,16 +3,11 @@
 
 use std::time::{Duration, Instant};
 
-/// What one panic hotkey press should do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PressAction {
-    /// Lock now and wait for a second press to delete.
     LockAndArm,
-    /// Lock now; there is nothing to delete (`panicPurgeMinutes` = 0).
     LockOnly,
-    /// Second press in time: delete the last N minutes.
     Purge,
-    /// A delete is already running.
     Ignore,
 }
 
@@ -25,6 +20,7 @@ pub struct PanicPresses {
 impl PanicPresses {
     pub const WINDOW: Duration = Duration::from_secs(10);
 
+    // PRIVACY: First press locks at once; purging recent data requires a second press within WINDOW while purge_minutes > 0.
     pub fn press(&mut self, now: Instant, purge_minutes: i32) -> PressAction {
         if self.purging {
             return PressAction::Ignore;
@@ -48,7 +44,6 @@ impl PanicPresses {
         self.purging = false;
     }
 
-    /// Called when the window of the press armed at `armed` ends; true when it ran out unused.
     pub fn expire(&mut self, armed: Instant) -> bool {
         if self.armed_at == Some(armed) {
             self.armed_at = None;

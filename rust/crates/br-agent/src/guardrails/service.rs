@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Background MTA guardrail scanner (`GuardrailService.cs`).
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -19,29 +20,37 @@ use crate::guardrails::window_inspector::{GuardSnapshot, WindowInspector};
 use crate::native::{MASK_EVERYTHING, Rect, current_process_id, tick_count64};
 use crate::util::AgentLog;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AudioGate {
+    #[default]
     Allowed,
     Blocked,
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AudioVerdict {
     pub gate: AudioGate,
     pub app: String,
     pub epoch: i64,
+    pub hwnd: isize,
 }
 
 impl AudioVerdict {
     pub fn allowed() -> Self {
-        Self {
-            gate: AudioGate::Allowed,
-            app: String::new(),
-            epoch: 0,
-        }
+        Self::default()
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FgEvent {
+    pub epoch: i64,
+    pub hwnd: isize,
+    pub app: String,
+    pub gate: AudioGate,
+}
+
+const FG_EVENTS_KEEP: usize = 64;
 
 pub type ForegroundCallback = Arc<dyn Fn(Option<&WindowInfo>) + Send + Sync>;
 
@@ -56,20 +65,18 @@ struct GuardInner {
     wake_cv: Condvar,
     snapshot: Mutex<Arc<GuardSnapshot>>,
     fg_epoch: AtomicI64,
+    fg_events: Mutex<VecDeque<FgEvent>>,
     last_scan_ms: AtomicU64,
     last_badge_ms: AtomicU64,
     last_password_ms: AtomicU64,
     password_probe_failures: AtomicI64,
     password_warn_at: AtomicI64,
     fg_listeners: Mutex<Vec<ForegroundCallback>>,
-    /// 0.4.5: true while nothing is recorded (screens and replay paused); the UI Automation
-    /// checks of browsers and password fields are skipped then.
     probes_paused: Mutex<Option<ProbesPaused>>,
 }
 
 type ProbesPaused = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// Re-evaluates guardrails on every foreground change and twice a second, on its own MTA thread.
 pub struct GuardrailService {
     inner: Arc<GuardInner>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -99,6 +106,7 @@ impl GuardrailService {
                 wake_cv: Condvar::new(),
                 snapshot: Mutex::new(Arc::new(GuardSnapshot::closed())),
                 fg_epoch: AtomicI64::new(0),
+                fg_events: Mutex::new(VecDeque::new()),
                 last_scan_ms: AtomicU64::new(0),
                 last_badge_ms: AtomicU64::new(0),
                 last_password_ms: AtomicU64::new(0),
@@ -111,9 +119,6 @@ impl GuardrailService {
         })
     }
 
-    /// 0.4.5: tells the service when nothing is being recorded, so it can skip the UI
-    /// Automation checks (they run on the checked app's UI thread). While skipped, a browser in
-    /// front counts as not checked, which hides it.
     pub fn set_probes_paused(&self, paused: impl Fn() -> bool + Send + Sync + 'static) {
         *self
             .inner
@@ -165,6 +170,7 @@ impl GuardrailService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        // PRIVACY: fail closed with a closed sentinel if the guardrail snapshot is older than `max_age_ms`.
         if !s.is_closed_sentinel && tick_count64().saturating_sub(s.taken_at_ms) <= max_age_ms {
             s
         } else {
@@ -211,33 +217,62 @@ impl GuardrailService {
         if fresh.decision.reason != GuardReason::ForegroundChanged {
             return None;
         }
+        // PRIVACY: if foreground moved since the last scan, mask the new window (or the whole desktop if bounds fail) until rescanned.
         Some(foreground_bounds.unwrap_or(MASK_EVERYTHING))
     }
 
     pub fn audio_now(&self) -> AudioVerdict {
         let s = self.current(2000);
-        Self::audio_now_pure(&s, self.inner.fg_epoch.load(Ordering::Acquire))
+        let epoch = self.inner.fg_epoch.load(Ordering::Acquire);
+        let ev = self
+            .inner
+            .fg_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .rev()
+            .find(|e| e.epoch == epoch)
+            .cloned();
+        Self::audio_now_with_event(&s, epoch, ev.as_ref())
     }
 
     pub fn audio_now_pure(s: &GuardSnapshot, fg_epoch_now: i64) -> AudioVerdict {
+        Self::audio_now_with_event(s, fg_epoch_now, None)
+    }
+
+    pub fn audio_now_with_event(
+        s: &GuardSnapshot,
+        fg_epoch_now: i64,
+        ev: Option<&FgEvent>,
+    ) -> AudioVerdict {
+        // PRIVACY: fail closed as Blocked when the guardrail snapshot is a closed sentinel.
         if s.is_closed_sentinel {
             return AudioVerdict {
                 gate: AudioGate::Blocked,
                 app: String::new(),
                 epoch: fg_epoch_now,
+                hwnd: ev.map_or(0, |e| e.hwnd),
             };
         }
-        let app = app_name(
-            s.foreground
-                .as_ref()
-                .map(|w| w.exe_path.as_str())
-                .unwrap_or(""),
-        );
         if s.fg_epoch != fg_epoch_now {
+            if let Some(e) = ev.filter(|e| e.epoch == fg_epoch_now) {
+                return AudioVerdict {
+                    gate: e.gate,
+                    app: e.app.clone(),
+                    epoch: fg_epoch_now,
+                    hwnd: e.hwnd,
+                };
+            }
             return AudioVerdict {
                 gate: AudioGate::Unknown,
-                app,
+                app: app_name(
+                    s.foreground
+                        .as_ref()
+                        .map(|w| w.exe_path.as_str())
+                        .unwrap_or(""),
+                ),
                 epoch: fg_epoch_now,
+                hwnd: 0,
             };
         }
         AudioVerdict {
@@ -246,8 +281,41 @@ impl GuardrailService {
             } else {
                 AudioGate::Allowed
             },
-            app,
+            app: app_name(
+                s.foreground
+                    .as_ref()
+                    .map(|w| w.exe_path.as_str())
+                    .unwrap_or(""),
+            ),
             epoch: s.fg_epoch,
+            hwnd: s.foreground.as_ref().map_or(0, |w| w.hwnd),
+        }
+    }
+
+    pub fn static_audio_gate(
+        fg: Option<&WindowInfo>,
+        privacy: &br_contracts::PrivacySettings,
+        session_locked: bool,
+        any_affinity: bool,
+    ) -> AudioGate {
+        // PRIVACY: defer Chromium audio gating to Unknown until UIA confirms the window is not private.
+        if let Some(w) = fg
+            && privacy.browser_badge_detection
+            && GuardrailPolicy::is_chromium_browser(w.process_name())
+        {
+            return AudioGate::Unknown;
+        }
+        let d = GuardrailPolicy::evaluate(
+            fg,
+            privacy,
+            session_locked,
+            any_affinity,
+            BadgeResult::NotBrowser,
+        );
+        if Self::blocks_audio(d.reason) {
+            AudioGate::Blocked
+        } else {
+            AudioGate::Allowed
         }
     }
 
@@ -266,6 +334,7 @@ impl GuardrailService {
         if s.is_closed_sentinel {
             return s.clone();
         }
+        // PRIVACY: fail closed when probes were paused or foreground changed since the snapshot was taken.
         if s.probes_off {
             return GuardSnapshot::closed();
         }
@@ -278,8 +347,43 @@ impl GuardrailService {
     }
 
     pub fn on_foreground_event(&self) {
-        self.inner.fg_epoch.fetch_add(1, Ordering::AcqRel);
+        self.on_foreground_event_with(WindowInspector::foreground());
+    }
+
+    pub fn on_foreground_event_with(&self, fg: Option<WindowInfo>) {
+        let epoch = self.inner.fg_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        let settings = (self.inner.settings)();
+        let any_affinity = self
+            .inner
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .any_affinity;
+        let gate = Self::static_audio_gate(
+            fg.as_ref(),
+            &settings.privacy,
+            (self.inner.session_locked)(),
+            any_affinity,
+        );
+        self.note_fg_event(FgEvent {
+            epoch,
+            hwnd: fg.as_ref().map_or(0, |w| w.hwnd),
+            app: app_name(fg.as_ref().map_or("", |w| w.exe_path.as_str())),
+            gate,
+        });
         self.wake();
+    }
+
+    fn note_fg_event(&self, ev: FgEvent) {
+        let mut q = self
+            .inner
+            .fg_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        q.push_back(ev);
+        while q.len() > FG_EVENTS_KEEP {
+            q.pop_front();
+        }
     }
 
     pub fn refresh(&self) {
@@ -295,7 +399,6 @@ impl GuardrailService {
         self.inner.wake_cv.notify_one();
     }
 
-    /// First warning, then one per 10 minutes. `i64::MIN` (never warned) is always due.
     pub fn warn_due(last_warn_at: i64, now: i64) -> bool {
         last_warn_at == i64::MIN || now.saturating_sub(last_warn_at) >= 600_000
     }
@@ -309,6 +412,7 @@ impl GuardrailService {
             *w = true;
             self.inner.wake_cv.notify_all();
         }
+        // LOCK: take the JoinHandle and release `self.thread` before waiting up to `STOP_WAIT` so a slow UIA call cannot deadlock stop().
         if let Some(h) = self
             .thread
             .lock()
@@ -316,9 +420,6 @@ impl GuardrailService {
             .take()
             && h.thread().id() != thread::current().id()
         {
-            // N5: a UI Automation call into a hung window (e.g. a suspended UI) can block for a long
-            // time; quit must not wait on it. Wait up to STOP_WAIT, then leave the thread to finish
-            // on its own (it sees `stop` and exits once the call returns).
             let deadline = std::time::Instant::now() + Self::STOP_WAIT;
             while !h.is_finished() && std::time::Instant::now() < deadline {
                 thread::sleep(std::time::Duration::from_millis(10));
@@ -334,7 +435,6 @@ impl GuardrailService {
         }
     }
 
-    /// Longest `stop` waits for the guard thread.
     pub const STOP_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 }
 
@@ -356,6 +456,7 @@ fn app_name(exe: &str) -> String {
 }
 
 fn run_guardrails(inner: Arc<GuardInner>) {
+    // SAFETY: initializes COM as MTA on this dedicated guardrail thread for UI Automation.
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let mut badge: Option<BrowserBadgeDetector> = None;
     let mut passwords: Option<PasswordFieldProbe> = None;
@@ -392,10 +493,6 @@ fn run_guardrails(inner: Arc<GuardInner>) {
                 }),
             )
         } else if s.privacy.browser_badge_detection {
-            // 0.4.5 part 2: while the checks are paused no browser window is checked, so every
-            // one counts as not checked and is masked. Part 1 masked none here, and a grab right
-            // after a pause or a restart could use this snapshot (up to 2 s old) and record a
-            // private window that was not in front.
             WindowInspector::scan(
                 &s.privacy,
                 &inner.install_dir,
@@ -436,6 +533,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
             }
         }
 
+        // PRIVACY: never read or store the address-bar site for a private browser window.
         let mut site = String::new();
         if let Some(ref fg_w) = fg
             && s.privacy.record_site
@@ -454,6 +552,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
             scan.any_affinity,
             badge_result,
         );
+        // PRIVACY: mask the foreground window in replay whenever badge detection returns Private, CheckFailed, or NotChecked.
         let mut masks = scan.masks;
         if GuardrailPolicy::badge_hides(badge_result)
             && let Some(ref fg_w) = fg
@@ -516,6 +615,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
 
         if fg_hwnd != last_fg {
             last_fg = fg_hwnd;
+            // LOCK: clone listeners and release `fg_listeners` before invoking callbacks so callbacks cannot deadlock.
             let listeners = inner
                 .fg_listeners
                 .lock()
@@ -543,6 +643,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
     drop(badge);
     drop(passwords);
     if com_ok {
+        // SAFETY: paired with CoInitializeEx on this thread after `badge` and `passwords` COM objects are dropped.
         unsafe { CoUninitialize() };
     }
 }

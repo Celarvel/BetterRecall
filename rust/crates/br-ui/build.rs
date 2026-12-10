@@ -1,11 +1,5 @@
 //! Embeds the UI's Win32 resources into the exe: the application icon (`assets\icons\app.ico`) as
-//! resource 1 and version information. GPUI's Windows backend registers its window class with icon
-//! resource 1 of the exe (`LoadImageW(module, 1)`); without it the taskbar and Alt+Tab show the
-//! generic window icon (0.4.2-Prerelease.hotfix1). The linker's own manifest is left as it is.
-//!
-//! The resource script is compiled with the Windows SDK's `rc.exe` (the `RC` environment variable, or the
-//! newest `Windows Kits\10\bin\<version>\x64\rc.exe`) and the `.res` is passed to the linker, as in
-//! br-agent's build.rs.
+//! resource 1 and version information.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -66,7 +60,7 @@ BEGIN
       VALUE "FileDescription", "BetterRecall"
       VALUE "FileVersion", "{dotted}"
       VALUE "InternalName", "BetterRecall.UI"
-      VALUE "LegalCopyright", "BetterRecall contributors, AGPL-3.0-only"
+      VALUE "LegalCopyright", "Celarvel, AGPL-3.0-only"
       VALUE "OriginalFilename", "BetterRecall.UI.exe"
       VALUE "ProductName", "BetterRecall"
       VALUE "ProductVersion", "{version}"

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """OCR models: PaddleOCR PP-OCRv6 small detector + recognisers (official ONNX exports, Apache-2.0) into <models>\\ocr,
 plus manifest.json with an "ocr" section.
 

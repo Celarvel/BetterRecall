@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `BenchPage.xaml(.cs)` port:
 //! Hardware summary card, Recommendations checklist with Apply selected, and collapsible
@@ -10,26 +10,31 @@ use std::time::{Duration, Instant};
 
 use gpui::AppContext as _;
 use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _,
     Render, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressRing, InfoBarSeverity, fluent_card,
+    FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressBar, FluentProgressRing,
+    InfoBarSeverity, fluent_card,
+    render_content_dialog,
 };
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::fluent::typography::{body, body_strong, caption};
 use crate::mock::{
-    AgentApi, BenchReport, Recommendation, Settings, format_date_time_g, format_int_commas,
+    AgentApi, BenchReport, BenchResult, ModelsList, Recommendation, Settings, format_date_time_g,
+    format_int_commas,
     friendly_error_text, friendly_server_error,
 };
 use crate::views::settings_schema::{
-    SettingKind, agent_invalid_key, find_descriptor, set_bool, set_double, set_int, set_int_list,
-    set_string, set_string_list,
+    SettingKind, agent_invalid_key, download_size_for, find_descriptor, format_decimal_size,
+    has_enough_space, missing_space_bytes, set_bool, set_double, set_int, set_int_list, set_string,
+    set_string_list, short_revision,
 };
 use crate::views::update_page::SettingsChangedCallback;
 use crate::i18n::{tr, trf};
@@ -48,22 +53,80 @@ pub struct BenchView {
     recs: Vec<RecRow>,
     raw_expanded: bool,
     result_bar: Option<(InfoBarSeverity, String)>,
-    /// `BenchViewModel.IsRunning` (live runs only): Run disabled, Cancel shown, elapsed timer ticking.
     running: bool,
     run_cancel: Option<br_core::CancelSource>,
     run_started: Option<Instant>,
-    /// Bumped per run so an old elapsed ticker stops when a new run starts.
     run_gen: u64,
-    /// 0.4.5-beta.part3.hf1: the last report is older than [`RECS_MAX_AGE`], so its
-    /// recommendations are dropped (the PC or the settings may have changed since).
     recs_stale: bool,
+    active_mode: String,
+    custom_keys: Vec<String>,
     focus_handle: FocusHandle,
+    reembed_dialog: Option<(String, Option<i64>, Option<i64>)>,
+    reembed_ok: bool,
+    checking: bool,
+    prep_prompt: Option<(PrepPrompt, ModelsList)>,
+    downloading: bool,
+    download_kind: PrepPrompt,
+    download_cancel: Option<br_core::CancelSource>,
+    download_progress: Option<(u64, u64)>,
 }
 
-/// 0.4.5-beta.part3.hf1: recommendations of a benchmark older than this are not offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrepPrompt {
+    Variants,
+    Siglip,
+}
+
+pub(crate) const SIGLIP_COMPONENT: &str = "siglip2-base";
+pub(crate) const VARIANTS_TARGET: &str = "variants";
+
+pub(crate) fn wants_variant_prompt(list: &ModelsList) -> bool {
+    list.variant_bytes > 0
+}
+
+pub(crate) fn search_model_failed(inference: Option<&BenchResult>) -> bool {
+    inference.is_some_and(|inf| {
+        let chosen = inf.chosen.trim();
+        chosen.is_empty() || chosen.eq_ignore_ascii_case("none") || !inf.devices.iter().any(|d| d.ok)
+    })
+}
+
+pub(crate) fn wants_siglip_prompt(list: &ModelsList) -> bool {
+    list.components
+        .iter()
+        .any(|c| c.id.eq_ignore_ascii_case(SIGLIP_COMPONENT) && c.state != "complete")
+}
+
+fn prep_download_bytes(kind: PrepPrompt, list: &ModelsList) -> i64 {
+    match kind {
+        PrepPrompt::Variants => list.variant_bytes,
+        PrepPrompt::Siglip => download_size_for(list, SIGLIP_COMPONENT),
+    }
+}
+
+fn prep_progress_text(kind: PrepPrompt, progress: Option<(u64, u64)>) -> String {
+    match (kind, progress.filter(|(_, total)| *total > 0)) {
+        (PrepPrompt::Variants, Some((done, total))) => trf(
+            "Downloading model versions: {0} of {1}",
+            &[&format_decimal_size(done.min(total) as i64), &format_decimal_size(total as i64)],
+        ),
+        (PrepPrompt::Siglip, Some((done, total))) => trf(
+            "Downloading SigLIP 2: {0} of {1}",
+            &[&format_decimal_size(done.min(total) as i64), &format_decimal_size(total as i64)],
+        ),
+        (PrepPrompt::Variants, None) => tr("Downloading model versions\u{2026}").to_string(),
+        (PrepPrompt::Siglip, None) => tr("Downloading SigLIP 2\u{2026}").to_string(),
+    }
+}
+
+pub(crate) fn rec_locked_by_mode(key: &str, active_mode: &str, custom: &[String]) -> bool {
+    active_mode != "normal"
+        && br_contracts::performance::MODE_KEYS.contains(&key)
+        && !custom.iter().any(|c| c == key)
+}
+
 pub(crate) const RECS_MAX_AGE: chrono::Duration = chrono::Duration::hours(1);
 
-/// True when a benchmark measured at `ts` is too old for its recommendations to be offered at `now`.
 pub(crate) fn recs_too_old(ts: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> bool {
     now - ts > RECS_MAX_AGE
 }
@@ -87,7 +150,17 @@ impl BenchView {
             run_started: None,
             run_gen: 0,
             recs_stale: false,
+            active_mode: "normal".to_string(),
+            custom_keys: Vec::new(),
             focus_handle,
+            reembed_dialog: None,
+            reembed_ok: false,
+            checking: false,
+            prep_prompt: None,
+            downloading: false,
+            download_kind: PrepPrompt::Variants,
+            download_cancel: None,
+            download_progress: None,
         };
         view.reload(cx);
         view
@@ -98,15 +171,26 @@ impl BenchView {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        // BenchPage.Reload: a running benchmark owns the page until it ends.
         if self.running {
             return;
         }
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
-            let res = cx.background_spawn(async move { agent.bench_last() }).await;
+            let res = cx
+                .background_spawn(async move {
+                    let rep = agent.bench_last();
+                    let eff = agent.settings_effective().ok();
+                    let s = agent.settings();
+                    (rep, eff, s.performance.custom)
+                })
+                .await;
             let _ = weak.update(cx, |this, cx| {
-                match res {
+                this.active_mode = res
+                    .1
+                    .as_ref()
+                    .map_or_else(|| "normal".to_string(), |e| e.active_mode.clone());
+                this.custom_keys = res.2;
+                match res.0 {
                     Ok(Some(rep)) => this.set_report(rep, false),
                     Ok(None) => {
                         this.report = None;
@@ -127,15 +211,15 @@ impl BenchView {
         .detach();
     }
 
-    /// Hiding the window cancels a running benchmark (the agent stops when the run connection closes).
-    /// 0.4.5-beta.part3.hf1: switching to another page no longer does; Cancel sits beside Run.
-    #[allow(dead_code)]
-    pub fn on_leave(&mut self, cx: &mut Context<Self>) {
-        self.cancel_run(cx);
+    pub fn is_running(&self) -> bool {
+        self.running
     }
 
-    fn cancel_run(&mut self, cx: &mut Context<Self>) {
+    pub fn cancel_run(&mut self, cx: &mut Context<Self>) {
         if let Some(src) = self.run_cancel.as_ref() {
+            src.cancel();
+        }
+        if let Some(src) = self.download_cancel.as_ref() {
             src.cancel();
         }
         cx.notify();
@@ -143,7 +227,7 @@ impl BenchView {
 
     pub fn run_benchmark(&mut self, cx: &mut Context<Self>) {
         if self.agent.is_live() {
-            self.start_live_run(cx);
+            self.begin_live_benchmark(cx);
             return;
         }
         let agent = self.agent.clone();
@@ -171,7 +255,217 @@ impl BenchView {
         .detach();
     }
 
-    /// `BenchPage.StartRun` + `BenchViewModel.RunAsync`: one run at a time, on its own connection, stopped by Cancel.
+    fn begin_live_benchmark(&mut self, cx: &mut Context<Self>) {
+        if self.running || self.checking || self.downloading || self.prep_prompt.is_some() {
+            return;
+        }
+        self.checking = true;
+        self.result_bar = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.try_refresh_models_list() })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.checking = false;
+                match res {
+                    Ok(list) if wants_variant_prompt(&list) => {
+                        this.prep_prompt = Some((PrepPrompt::Variants, list));
+                        cx.notify();
+                    }
+                    _ => this.start_live_run(cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn offer_siglip(&mut self, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.try_refresh_models_list() })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Ok(list) = res
+                    && wants_siglip_prompt(&list)
+                    && !this.running
+                    && !this.checking
+                    && !this.downloading
+                    && this.prep_prompt.is_none()
+                {
+                    this.prep_prompt = Some((PrepPrompt::Siglip, list));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn accept_prep_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some((kind, _)) = self.prep_prompt.take() else {
+            return;
+        };
+        let target = match kind {
+            PrepPrompt::Variants => VARIANTS_TARGET,
+            PrepPrompt::Siglip => SIGLIP_COMPONENT,
+        };
+        self.start_prep_download(kind, target, cx);
+    }
+
+    fn skip_prep_prompt(&mut self, cx: &mut Context<Self>) {
+        match self.prep_prompt.take() {
+            Some((PrepPrompt::Variants, _)) => self.start_live_run(cx),
+            _ => cx.notify(),
+        }
+    }
+
+    fn start_prep_download(&mut self, kind: PrepPrompt, target: &'static str, cx: &mut Context<Self>) {
+        if self.downloading || self.running {
+            return;
+        }
+        let source = br_core::CancelSource::new();
+        let ct = source.token();
+        self.download_cancel = Some(source);
+        self.downloading = true;
+        self.download_kind = kind;
+        self.download_progress = None;
+        self.result_bar = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        let (tx, rx) = async_channel::unbounded::<br_contracts::ModelsProgress>();
+        let ct_bg = ct.clone();
+        let work = cx.background_spawn(async move {
+            let on_progress = move |p: br_contracts::ModelsProgress| {
+                let _ = tx.send_blocking(p);
+            };
+            agent.models_download_stream(target, &on_progress, &ct_bg)
+        });
+        cx.spawn(async move |weak, cx| {
+            let mut phase = String::new();
+            let mut last_error: Option<String> = None;
+            while let Ok(p) = rx.recv().await {
+                phase = p.phase.clone();
+                if p.error.is_some() {
+                    last_error = p.error.clone();
+                }
+                let alive = weak.update(cx, |this, cx| {
+                    this.download_progress = Some((p.done_bytes, p.total_bytes));
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            let res = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.downloading = false;
+                this.download_cancel = None;
+                this.download_progress = None;
+                if ct.is_cancelled() || phase == "cancelled" {
+                    this.result_bar = Some((
+                        InfoBarSeverity::Informational,
+                        tr("Download cancelled. Partial files were kept so you can resume later.").to_string(),
+                    ));
+                } else if phase == "offline" {
+                    this.result_bar = Some((
+                        InfoBarSeverity::Error,
+                        tr("Could not reach Hugging Face. Check your internet connection.").to_string(),
+                    ));
+                } else {
+                    match res {
+                        Ok(_) => this.start_live_run(cx),
+                        Err(e) => {
+                            this.result_bar = Some((
+                                InfoBarSeverity::Error,
+                                trf(
+                                    "Download failed: {0}",
+                                    &[&last_error.unwrap_or_else(|| friendly_error_text(e.kind, Some(&e.message)))],
+                                ),
+                            ));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_prep_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (kind, list) = self.prep_prompt.as_ref()?;
+        let size = prep_download_bytes(*kind, list);
+        let free = list.free_bytes;
+        let enough = has_enough_space(size, free);
+        let missing = missing_space_bytes(size, free);
+        let size_text = format_decimal_size(size);
+        let (title, intro, close_label) = match kind {
+            PrepPrompt::Variants => (
+                tr("Download every model version first?"),
+                trf(
+                    "The benchmark compares every version of each model and keeps the best one for this PC. {0} needs downloading; versions it does not pick are removed afterwards.",
+                    &[&size_text],
+                ),
+                tr("Benchmark without downloading"),
+            ),
+            PrepPrompt::Siglip => (
+                tr("The search model can't run on this PC"),
+                trf(
+                    "SigLIP 2 is a different image search model that may run here. Download it ({0}) and benchmark again?",
+                    &[&size_text],
+                ),
+                tr("Not now"),
+            ),
+        };
+        let body_el = v_flex()
+            .gap(px(6.0))
+            .child(body(intro).text_color(t.text_primary))
+            .child(
+                body(trf(
+                    "Source: huggingface.co/{0} (revision {1})",
+                    &[&list.repo, &short_revision(&list.revision)],
+                ))
+                .text_color(t.text_primary),
+            )
+            .child(body(trf("Size: {0}", &[&size_text])).text_color(t.text_primary))
+            .child(body(trf("Destination: {0}", &[&list.models_dir])).text_color(t.text_primary))
+            .child(
+                body(trf("Free space on drive: {0}", &[&format_decimal_size(free)]))
+                    .text_color(t.text_primary),
+            )
+            .child(
+                caption(tr("Files are checked against pinned SHA-256 hashes before use."))
+                    .text_color(t.text_secondary),
+            )
+            .when(!enough, |d| {
+                d.child(
+                    body(trf(
+                        "Not enough free space. Free up at least {0} more to download.",
+                        &[&format_decimal_size(missing)],
+                    ))
+                    .text_color(t.system_critical),
+                )
+            })
+            .into_any_element();
+        Some(render_content_dialog(
+            "bench-prep-download",
+            title,
+            body_el,
+            tr("Download and benchmark"),
+            close_label,
+            false,
+            !enough,
+            t,
+            cx.listener(|this, _, _, cx| {
+                this.accept_prep_prompt(cx);
+            }),
+            cx.listener(|this, _, _, cx| {
+                this.skip_prep_prompt(cx);
+            }),
+        ))
+    }
+
     fn start_live_run(&mut self, cx: &mut Context<Self>) {
         if self.running {
             return;
@@ -185,7 +479,6 @@ impl BenchView {
         self.result_bar = None;
         cx.notify();
 
-        // DispatcherQueueTimer, 1 s: redraw the "Running... m:ss elapsed" line.
         let gen_id = self.run_gen;
         cx.spawn(async move |weak, cx| {
             loop {
@@ -207,20 +500,32 @@ impl BenchView {
         let agent = self.agent.clone();
         let ct_bg = ct.clone();
         cx.spawn(async move |weak, cx| {
-            let res = cx.background_spawn(async move { agent.bench_run_ct(&ct_bg) }).await;
+            let (res, eff, custom) = cx
+                .background_spawn(async move {
+                    let res = agent.bench_run_ct(&ct_bg);
+                    let eff = agent.settings_effective().ok();
+                    (res, eff, agent.settings().performance.custom)
+                })
+                .await;
             let _ = weak.update(cx, |this, cx| {
                 this.running = false;
                 this.run_cancel = None;
                 this.run_started = None;
+                this.active_mode = eff.map_or_else(|| "normal".to_string(), |e| e.active_mode);
+                this.custom_keys = custom;
                 match res {
                     Ok(rep) => {
                         let empty_recs = rep.recommendations.is_empty();
+                        let search_failed = search_model_failed(rep.inference.as_ref());
                         this.set_report(rep, true);
                         if empty_recs {
                             this.result_bar = Some((
                                 InfoBarSeverity::Informational,
                                 tr("Your settings already match the recommendations.").to_string(),
                             ));
+                        }
+                        if search_failed {
+                            this.offer_siglip(cx);
                         }
                     }
                     Err(_) if ct.is_cancelled() => {
@@ -244,16 +549,21 @@ impl BenchView {
 
     fn set_report(&mut self, rep: BenchReport, clear_bar: bool) {
         self.recs_stale = recs_too_old(rep.ts, chrono::Utc::now());
+        let mode = self.active_mode.clone();
+        let custom = self.custom_keys.clone();
         self.recs = if self.recs_stale {
             Vec::new()
         } else {
             rep.recommendations
                 .iter()
                 .cloned()
-                .map(|rec| RecRow {
-                    rec,
-                    selected: true,
-                    error: None,
+                .map(|rec| {
+                    let locked = rec_locked_by_mode(&rec.key, &mode, &custom);
+                    RecRow {
+                        selected: !locked && !rec.needs_confirm,
+                        rec,
+                        error: None,
+                    }
                 })
                 .collect()
         };
@@ -263,17 +573,16 @@ impl BenchView {
         }
     }
 
-    /// `BenchViewModel.ApplyAsync` (live): one settings update with the selected keys at their proposed values. On
-    /// success the applied rows go and the agent's settings are the new state; on "Invalid key." the error goes on
-    /// that row and nothing is saved. No benchmark runs again.
-    fn apply_selected_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_selected_live(&mut self, start_reindex: bool, window: &mut Window, cx: &mut Context<Self>) {
         for row in &mut self.recs {
             row.error = None;
         }
         let patch: Vec<(String, String)> = self
             .recs
             .iter()
-            .filter(|r| r.selected)
+            .filter(|r| {
+                r.selected && !rec_locked_by_mode(&r.rec.key, &self.active_mode, &self.custom_keys)
+            })
             .map(|r| (r.rec.key.clone(), r.rec.value.clone()))
             .collect();
         if patch.is_empty() {
@@ -284,7 +593,6 @@ impl BenchView {
             cx.notify();
             return;
         }
-        // A key this UI cannot carry would be refused by the agent as "Invalid key."; report it the same way.
         let mut probe = self.agent.settings();
         if let Some((bad, _)) = patch.iter().find(|(k, v)| !patch_setting(&mut probe, k, v)) {
             let wire = format!("Invalid {bad}.");
@@ -301,7 +609,6 @@ impl BenchView {
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
-                    // fresh cache right before the send, so the diff holds only the selected keys
                     let mut next = agent.settings();
                     for (k, v) in &patch {
                         patch_setting(&mut next, k, v);
@@ -311,7 +618,22 @@ impl BenchView {
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 match res {
-                    Ok(_saved) => {
+                    Ok(saved) => {
+                        this.custom_keys = saved.performance.custom;
+                        if applied_keys.iter().any(|k| k == "audio.whisperModel") {
+                            let agent = this.agent.clone();
+                            cx.background_spawn(async move {
+                                let _ = agent.models_download("needed");
+                            })
+                            .detach();
+                        }
+                        if start_reindex {
+                            let agent = this.agent.clone();
+                            cx.background_spawn(async move {
+                                let _ = agent.reindex_start();
+                            })
+                            .detach();
+                        }
                         this.recs.retain(|r| !applied_keys.contains(&r.rec.key));
                         this.result_bar = Some((
                             InfoBarSeverity::Success,
@@ -338,15 +660,50 @@ impl BenchView {
     }
 
     fn apply_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current_family = self.agent.settings().inference.embedding_model;
+        let pending = crate::views::engine_choice::recs_need_confirm(
+            self.recs
+                .iter()
+                .filter(|r| r.selected)
+                .map(|r| (r.rec.key.as_str(), r.rec.value.as_str(), r.rec.needs_confirm)),
+            &current_family,
+        );
+        if let Some(family) = pending.clone()
+            && !self.reembed_ok
+        {
+            let agent = self.agent.clone();
+            let fam = family.clone();
+            cx.spawn_in(window, async move |weak, cx| {
+                let est = cx
+                    .background_spawn(async move { agent.embedding_switch_estimate(&fam) })
+                    .await
+                    .ok()
+                    .flatten();
+                let _ = weak.update(cx, |this, cx| {
+                    this.reembed_dialog = Some((
+                        family,
+                        est.as_ref().map(|e| e.captures),
+                        est.as_ref().map(|e| e.eta_s),
+                    ));
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        self.reembed_ok = false;
+        let start_reindex = pending.is_some();
         if self.agent.is_live() {
-            self.apply_selected_live(window, cx);
+            self.apply_selected_live(start_reindex, window, cx);
             return;
         }
         let selected_indices: Vec<usize> = self
             .recs
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.selected)
+            .filter(|(_, r)| {
+                r.selected && !rec_locked_by_mode(&r.rec.key, &self.active_mode, &self.custom_keys)
+            })
             .map(|(i, _)| i)
             .collect();
         if selected_indices.is_empty() {
@@ -375,7 +732,7 @@ impl BenchView {
                 }
                 "replay.fps" => raw.parse::<i32>().map(|v| next.replay.fps = v).is_ok(),
                 "replay.bitrateKbps" => raw.parse::<i32>().map(|v| next.replay.bitrate_kbps = v).is_ok(),
-                _ => false,
+                _ => patch_setting(&mut next, &rec.key, &rec.value),
             };
             if ok {
                 applied += 1;
@@ -388,6 +745,9 @@ impl BenchView {
             let out = cx
                 .background_spawn(async move {
                     let applied_res = agent.apply_settings(next);
+                    if start_reindex && applied_res.is_ok() {
+                        let _ = agent.reindex_start();
+                    }
                     let bench_res = if applied_res.is_ok() {
                         Some(agent.bench_run())
                     } else {
@@ -419,8 +779,9 @@ impl BenchView {
     }
 }
 
-/// `SettingsSchema.Set(patch, key, ParseLiteral(value))` on the typed settings: the recommendation value is a JSON
-/// literal (a bare string is tolerated). False when the key is unknown here or the value does not fit its type.
+const RAW_INF_MIN_W: f32 = 240.0 + 90.0 * 3.0 + 80.0 * 2.0 + 16.0 * 5.0;
+const RAW_ENC_MIN_W: f32 = 170.0 + 50.0 + 40.0 + 170.0 + 90.0 + 35.0 + 55.0 + 45.0 + 40.0 + 100.0 + 10.0 * 9.0 + 24.0;
+
 fn patch_setting(s: &mut Settings, key: &str, literal: &str) -> bool {
     let Some(d) = find_descriptor(key) else {
         return false;
@@ -530,6 +891,9 @@ fn display_rec_value(key: &str, raw_json: &str) -> String {
     if trimmed == "false" {
         return tr("Off").to_string();
     }
+    if key == "inference.runtime" {
+        return tr(crate::views::engine_choice::runtime_label(trimmed)).to_string();
+    }
     if let Some(d) = find_descriptor(key) {
         if let Some(c) = d.choices.iter().find(|c| c.value == trimmed) {
             return tr(c.label).to_string();
@@ -560,6 +924,29 @@ fn format_reason(reason: &str, args: &[String]) -> String {
             "{0} embeds an image in {1} ms, the fastest device whose output matches the CPU."
         }
         "R_gpu_fastest" => "{0} is the fastest graphics card here: {1} ms per image.",
+        "R_runtime_fastest" => "{0} runs the search model fastest with {1}.",
+        "R_family_siglip" => {
+            "BetterRecall Embedding is too slow on this PC; SigLIP 2 embeds an image in {1} ms on {0}. Switching re-indexes your history."
+        }
+        "R_family_auto" => "BetterRecall Embedding keeps up on this PC: {1} ms per image on {0}.",
+        "R_ocr_windows" => "Windows OCR reads a screen in {0} ms here; BetterRecall OCR takes {1} ms.",
+        "R_ocr_onnx" => "BetterRecall OCR reads a screen in {1} ms here; Windows OCR takes {0} ms.",
+        "R_ocr_onnx_languages" => {
+            "Windows OCR has no language pack for one of your languages; BetterRecall OCR reads a screen in {1} ms."
+        }
+        "R_ocr_device" => "{0} reads text fastest here: {1} ms per screen.",
+        "R_whisper_download" => "Whisper {0} is not installed. Download it (about {1} MB) to transcribe audio.",
+        "R_whisper_faster" => "Whisper {0} needs {1} s for 10 s of audio here. Whisper {2} is faster; download it (about {3} MB).",
+        "R_interval_slow_inference" => {
+            "With a capture every {0} ms, an image takes {1} ms and about {2} keyframes per second keep the AI device busy {3}% of the time (the limit is 50%)."
+        }
+        "R_layout" => "Replays use the {0} layout at {1}.",
+        "R_resolution_realtime" => "{0} ({1}x{2}) encodes a frame in {3} ms here, fast enough for real time.",
+        "R_seconds_ram" => "This PC has {0} MB of memory, enough for a 60-second replay buffer.",
+        "R_replay_unsupported" => "No encoder here can record {0} at {1} fps, so replay stays off.",
+        "R_dim_ram" => {
+            "This PC has {0} MB of memory and keeps {1} days of history; smaller search vectors use less memory."
+        }
         other => other,
     };
     let mut out = tr(tmpl).to_string();
@@ -667,6 +1054,10 @@ impl Render for BenchView {
                     let cur = display_rec_value(&row.rec.key, &row.rec.current);
                     let prop = display_rec_value(&row.rec.key, &row.rec.value);
                     let reason = format_reason(&row.rec.reason, &row.rec.args);
+                    let locked = rec_locked_by_mode(&row.rec.key, &self.active_mode, &self.custom_keys);
+                    let mode_label = crate::views::settings_schema::perf_mode_label(
+                        br_contracts::performance::PerfMode::parse(&self.active_mode),
+                    );
                     let weak = cx.entity().downgrade();
 
                     h_flex()
@@ -678,16 +1069,22 @@ impl Render for BenchView {
                         .border_color(t.card_stroke_default)
                         .child(
                             div().w(px(40.0)).flex_shrink_0().child(
-                                FluentCheckBox::new(("bench-rec-chk", i), row.selected).on_toggle(
-                                    move |next, _, cx| {
+                                FluentCheckBox::new(("bench-rec-chk", i), row.selected && !locked)
+                                    .disabled(locked)
+                                    .on_toggle(move |next, _, cx| {
                                         let _ = weak.update(cx, |this, cx| {
-                                            if let Some(r) = this.recs.get_mut(i) {
+                                            if let Some(r) = this.recs.get_mut(i)
+                                                && !rec_locked_by_mode(
+                                                    &r.rec.key,
+                                                    &this.active_mode,
+                                                    &this.custom_keys,
+                                                )
+                                            {
                                                 r.selected = next;
                                                 cx.notify();
                                             }
                                         });
-                                    },
-                                ),
+                                    }),
                             ),
                         )
                         .child(
@@ -703,6 +1100,12 @@ impl Render for BenchView {
                                         .gap(px(2.0))
                                         .child(body_strong(setting_label).text_color(t.text_primary))
                                         .child(caption(reason).text_color(t.text_secondary))
+                                        .when(locked, |c| {
+                                            c.child(
+                                                caption(trf("Set by {0}", &[&mode_label]))
+                                                    .text_color(t.text_secondary),
+                                            )
+                                        })
                                         .when_some(row.error.clone(), |c, err| {
                                             c.child(caption(err).text_color(t.system_critical))
                                         }),
@@ -794,7 +1197,6 @@ impl Render for BenchView {
                 .into_any_element()
         });
 
-        // A device the bench measured at one budget only shows that time under the set budget.
         let cur_settings = self.agent.settings();
         let raw_tokens = cur_settings.inference.image_tokens;
         let raw_expander = self.report.as_ref().map(|rep| {
@@ -817,6 +1219,7 @@ impl Render for BenchView {
                             .child(caption(tr("Match")).w(px(80.0)).truncate().text_color(t.text_secondary))
                             .into_any_element(),
                     );
+                    let lite_budget = self.agent.settings().inference.edition.trim() == "lite";
                     for dev in &inf.devices {
                         let tok_ms = |tok: i32| -> String {
                             inf.tokens
@@ -827,10 +1230,17 @@ impl Render for BenchView {
                                 .map(|ms| trf("{0} ms", &[&format_one_dec(ms)]))
                                 .unwrap_or_else(|| "—".to_string())
                         };
-                        // Two GPUs both read "GPU (DirectML)": name the adapter.
                         let label = match &dev.adapter {
-                            Some(a) if !a.is_empty() => format!("{a} ({})", dev.ep),
-                            _ => format!("{} ({})", dev.device, dev.ep),
+                            Some(a) if !a.is_empty() => format!(
+                                "{} ({})",
+                                crate::views::engine_choice::device_name(a, &dev.ep),
+                                crate::views::engine_choice::ep_label(&dev.ep)
+                            ),
+                            _ => format!(
+                                "{} ({})",
+                                crate::views::engine_choice::device_name(&dev.device, &dev.ep),
+                                crate::views::engine_choice::ep_label(&dev.ep)
+                            ),
                         };
                         let is_chosen = dev.device.eq_ignore_ascii_case(&inf.chosen);
                         let name_el = if is_chosen {
@@ -871,6 +1281,107 @@ impl Render for BenchView {
                                 )
                         };
                         inf_rows.push(row.into_any_element());
+                        if let Some(note) = crate::views::engine_choice::over_budget_note(is_chosen, dev.mem_mb, lite_budget) {
+                            inf_rows.push(caption(note).text_color(t.system_caution).into_any_element());
+                        }
+                    }
+                    let lite = lite_budget;
+                    if !inf.nsfw.is_empty() {
+                        let marked = crate::views::engine_choice::nsfw_marked_row(&inf.nsfw);
+                        inf_rows.push(
+                            caption(tr("Explicit image filter"))
+                                .mt(px(8.0))
+                                .text_color(t.text_secondary)
+                                .into_any_element(),
+                        );
+                        for (idx, r) in inf.nsfw.iter().enumerate() {
+                            let mark = marked.filter(|(i, _)| *i == idx).map(|(_, chosen)| chosen);
+                            let line = crate::views::engine_choice::nsfw_bench_line(r, mark);
+                            let el = if mark.is_some() { body_strong(line) } else { body(line) };
+                            inf_rows.push(
+                                el.text_color(if r.ok { t.text_primary } else { t.system_critical })
+                                    .into_any_element(),
+                            );
+                            if let Some(note) = crate::views::engine_choice::over_budget_note(r.chosen, r.mem_mb, lite) {
+                                inf_rows.push(caption(note).text_color(t.system_caution).into_any_element());
+                            }
+                        }
+                    }
+                    if !inf.ocr.is_empty() {
+                        let s = self.agent.settings();
+                        let recs: Vec<(String, String)> = rep
+                            .recommendations
+                            .iter()
+                            .map(|r| (r.key.clone(), r.value.clone()))
+                            .collect();
+                        let marks = crate::views::engine_choice::ocr_marked_rows(
+                            &inf.ocr,
+                            &s.ocr.engine,
+                            &s.ocr.device,
+                            &recs,
+                        );
+                        let attached: Vec<i32> = rep.hardware.monitors.iter().map(|m| m.index).collect();
+                        let monitors = br_contracts::model_pick::captured_monitors(&attached, &s.capture.monitors);
+                        let kpm = br_core::Recommender::expected_keyframes_per_second(
+                            monitors,
+                            s.capture.interval_ms,
+                        ) * 60.0;
+                        inf_rows.push(
+                            caption(tr("Text recognition"))
+                                .mt(px(8.0))
+                                .text_color(t.text_secondary)
+                                .into_any_element(),
+                        );
+                        for (r, (in_use, recommended)) in inf.ocr.iter().zip(marks) {
+                            let per_min = crate::views::engine_choice::ocr_screens_per_min(r.ms, kpm);
+                            let line = crate::views::engine_choice::ocr_bench_line(r, per_min, in_use, recommended);
+                            let el = if in_use || recommended { body_strong(line) } else { body(line) };
+                            inf_rows.push(
+                                el.text_color(if r.ok { t.text_primary } else { t.system_critical })
+                                    .into_any_element(),
+                            );
+                            if let Some(note) = crate::views::engine_choice::over_budget_note(r.picked, r.mem_mb, lite) {
+                                inf_rows.push(caption(note).text_color(t.system_caution).into_any_element());
+                            }
+                        }
+                    }
+                    if !inf.ner.is_empty() {
+                        inf_rows.push(
+                            caption(tr("Name detector"))
+                                .mt(px(8.0))
+                                .text_color(t.text_secondary)
+                                .into_any_element(),
+                        );
+                        for r in &inf.ner {
+                            let line = crate::views::engine_choice::ner_bench_line(r);
+                            let el = if r.picked { body_strong(line) } else { body(line) };
+                            inf_rows.push(
+                                el.text_color(if r.ok { t.text_primary } else { t.system_critical })
+                                    .into_any_element(),
+                            );
+                            if let Some(note) = crate::views::engine_choice::over_budget_note(r.picked, r.mem_mb, lite) {
+                                inf_rows.push(caption(note).text_color(t.system_caution).into_any_element());
+                            }
+                        }
+                    }
+                    if !inf.whisper.is_empty() {
+                        inf_rows.push(
+                            caption(tr("Speech to text"))
+                                .mt(px(8.0))
+                                .text_color(t.text_secondary)
+                                .into_any_element(),
+                        );
+                        for r in &inf.whisper {
+                            let line = crate::views::engine_choice::whisper_bench_line(r);
+                            let el = if r.picked { body_strong(line) } else { body(line) };
+                            inf_rows.push(
+                                el.text_color(if r.ok { t.text_primary } else { t.system_critical })
+                                    .into_any_element(),
+                            );
+                            if let Some(note) = crate::views::engine_choice::over_budget_note(r.picked, r.mem_mb, lite) {
+                                inf_rows.push(caption(note).text_color(t.system_caution).into_any_element());
+                            }
+                        }
                     }
                 }
 
@@ -1009,36 +1520,53 @@ impl Render for BenchView {
                     .border_color(t.card_stroke_default)
                     .child(body_strong(tr("Inference")).text_color(t.text_primary))
                     .child(caption(image_detail_line).text_color(t.text_secondary))
-                    .child(v_flex().w_full().gap(px(4.0)).children(inf_rows))
+                    .child(
+                        div()
+                            .id("bench-inf-scroll")
+                            .w_full()
+                            .overflow_x_scroll()
+                            .child(v_flex().w_full().min_w(px(RAW_INF_MIN_W)).gap(px(4.0)).children(inf_rows)),
+                    )
                     .child(body_strong(tr("Capture and search")).text_color(t.text_primary))
                     .child(v_flex().w_full().gap(px(2.0)).children(cap_lines))
                     .child(body_strong(tr("Video encoders")).text_color(t.text_primary))
                     .child(
-                        h_flex()
-                            .w_full()
-                            .px(px(12.0))
-                            .py(px(4.0))
-                            .gap(px(10.0))
-                            .rounded(px(4.0))
-                            .bg(t.subtle_fill_secondary)
-                            .child(caption(tr("Adapter")).w(px(170.0)).truncate().text_color(t.text_primary))
-                            .child(caption(tr("Codec")).w(px(50.0)).truncate().text_color(t.text_primary))
-                            .child(caption("API").w(px(40.0)).text_color(t.text_primary))
-                            .child(caption(tr("Layout")).w(px(170.0)).truncate().text_color(t.text_primary))
-                            .child(caption(tr("Size")).w(px(90.0)).truncate().text_color(t.text_primary))
-                            .child(caption("fps").w(px(35.0)).text_color(t.text_primary))
-                            .child(caption(tr("P95 ms")).w(px(55.0)).truncate().text_color(t.text_primary))
-                            .child(caption(tr("CPU %")).w(px(45.0)).truncate().text_color(t.text_primary))
-                            .child(caption(tr("MB")).w(px(40.0)).truncate().text_color(t.text_primary))
-                            .child(caption(tr("Result")).flex_1().min_w(px(100.0)).truncate().text_color(t.text_primary)),
-                    )
-                    .child(
                         div()
-                            .id("bench-enc-list")
+                            .id("bench-enc-scroll")
                             .w_full()
-                            .max_h(px(420.0))
-                            .overflow_y_scroll()
-                            .child(v_flex().w_full().children(enc_rows)),
+                            .overflow_x_scroll()
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w(px(RAW_ENC_MIN_W))
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .px(px(12.0))
+                                            .py(px(4.0))
+                                            .gap(px(10.0))
+                                            .rounded(px(4.0))
+                                            .bg(t.subtle_fill_secondary)
+                                            .child(caption(tr("Adapter")).w(px(170.0)).truncate().text_color(t.text_primary))
+                                            .child(caption(tr("Codec")).w(px(50.0)).truncate().text_color(t.text_primary))
+                                            .child(caption("API").w(px(40.0)).text_color(t.text_primary))
+                                            .child(caption(tr("Layout")).w(px(170.0)).truncate().text_color(t.text_primary))
+                                            .child(caption(tr("Size")).w(px(90.0)).truncate().text_color(t.text_primary))
+                                            .child(caption("fps").w(px(35.0)).text_color(t.text_primary))
+                                            .child(caption(tr("P95 ms")).w(px(55.0)).truncate().text_color(t.text_primary))
+                                            .child(caption(tr("CPU %")).w(px(45.0)).truncate().text_color(t.text_primary))
+                                            .child(caption(tr("MB")).w(px(40.0)).truncate().text_color(t.text_primary))
+                                            .child(caption(tr("Result")).flex_1().min_w(px(100.0)).truncate().text_color(t.text_primary)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("bench-enc-list")
+                                            .w_full()
+                                            .max_h(px(420.0))
+                                            .overflow_y_scroll()
+                                            .child(v_flex().w_full().children(enc_rows)),
+                                    ),
+                            ),
                     )
             });
 
@@ -1078,7 +1606,34 @@ impl Render for BenchView {
         });
 
 
-        v_flex()
+        let reembed_dialog = self.reembed_dialog.clone().map(|(family, captures, eta_s)| {
+            render_content_dialog(
+                "bench-reembed-confirm",
+                tr(crate::views::engine_choice::REEMBED_CONFIRM_TITLE),
+                body(crate::views::engine_choice::reembed_confirm_text(&family, captures, eta_s))
+                    .text_color(t.text_primary)
+                    .into_any_element(),
+                tr(crate::views::engine_choice::REEMBED_CONFIRM_OK),
+                tr("Cancel"),
+                true,
+                false,
+                &t,
+                cx.listener(|this, _, window, cx| {
+                    this.reembed_dialog = None;
+                    this.reembed_ok = true;
+                    this.apply_selected(window, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.reembed_dialog = None;
+                    cx.notify();
+                }),
+            )
+        });
+
+        let prep_dialog = self.render_prep_dialog(&t, cx);
+        let busy = self.running || self.checking || self.downloading;
+
+        let page = v_flex()
             .id("bench-scroll")
             .track_focus(&self.focus_handle)
             .size_full()
@@ -1090,16 +1645,20 @@ impl Render for BenchView {
                 page_column()
                     .gap(px(12.0))
                     .child(
-                        title(tr("Benchmark"))
-                            .text_color(t.text_primary)
-                            .min_h(px(38.0))
-                            .mb(px(12.0)),
+                        body(trf(
+                            "Performance mode: {0}",
+                            &[&crate::views::settings_schema::perf_mode_label(
+                                br_contracts::performance::PerfMode::parse(&self.active_mode),
+                            )],
+                        ))
+                        .w_full()
+                        .min_w_0()
+                        .text_color(t.text_primary),
                     )
                     .child(
                         body(tr("Measures this PC's graphics adapters, AI devices and capture, then proposes settings. Nothing changes until you apply."))
                             .w_full()
                             .min_w_0()
-                            .mt(px(-8.0))
                             .text_color(t.text_secondary),
                     )
                     .child(
@@ -1116,17 +1675,15 @@ impl Render for BenchView {
                                 FluentButton::new("bench-run-btn")
                                     .accent()
                                     .label(tr("Run benchmark"))
-                                    .disabled(self.running)
+                                    .disabled(busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.run_benchmark(cx);
                                     })),
                             )
-                            // 0.4.5-beta.part3.hf1: always beside Run, so a run left going while
-                            // you were on another page can be stopped.
                             .child(
                                 FluentButton::new("bench-cancel-btn")
                                     .label(tr("Cancel benchmark"))
-                                    .disabled(!self.running)
+                                    .disabled(!self.running && !self.downloading)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.cancel_run(cx);
                                     })),
@@ -1148,6 +1705,31 @@ impl Render for BenchView {
                                 )
                             }),
                     )
+                    .when(self.downloading, |col| {
+                        let frac = self
+                            .download_progress
+                            .filter(|(_, total)| *total > 0)
+                            .map(|(done, total)| (done.min(total) as f64 / total as f64) as f32);
+                        col.child(
+                            v_flex()
+                                .w_full()
+                                .gap(px(6.0))
+                                .child(
+                                    FluentInfoBar::new(
+                                        "bench-download-bar",
+                                        InfoBarSeverity::Informational,
+                                        "",
+                                        prep_progress_text(self.download_kind, self.download_progress),
+                                    )
+                                    .closable(false),
+                                )
+                                .child(match frac {
+                                    Some(f) => FluentProgressBar::new("bench-download-progress", f),
+                                    None => FluentProgressBar::new("bench-download-progress", 0.0)
+                                        .indeterminate(true),
+                                }),
+                        )
+                    })
                     .when_some(self.result_bar.clone(), |col, (sev, msg)| {
                         col.child(
                             FluentInfoBar::new("bench-result-bar", sev, "", msg)
@@ -1161,7 +1743,20 @@ impl Render for BenchView {
                     .when_some(hardware_card, |col, el| col.child(el))
                     .when_some(recs_card, |col, el| col.child(el))
                     .when_some(raw_expander, |col, el| col.child(el)),
-            )
+            );
+        div()
+            .relative()
+            .size_full()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key.as_str() == "escape" && this.prep_prompt.is_some() {
+                    this.prep_prompt = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .child(page)
+            .when_some(reembed_dialog, |d, el| d.child(el))
+            .when_some(prep_dialog, |d, el| d.child(el))
     }
 }
 
@@ -1177,5 +1772,138 @@ mod hotfix1_tests {
         assert!(!recs_too_old(now - Duration::hours(1), now));
         assert!(recs_too_old(now - Duration::minutes(61), now));
         assert!(recs_too_old(now - Duration::days(1), now));
+    }
+
+    #[test]
+    fn mode_keys_not_selectable_outside_custom() {
+        assert!(!super::rec_locked_by_mode("capture.intervalMs", "normal", &[]));
+        assert!(super::rec_locked_by_mode("capture.intervalMs", "high", &[]));
+        assert!(!super::rec_locked_by_mode(
+            "capture.intervalMs",
+            "high",
+            &["capture.intervalMs".to_string()],
+        ));
+        assert!(!super::rec_locked_by_mode("inference.device", "fullSteam", &[]));
+    }
+}
+
+#[cfg(test)]
+mod prep_prompt_tests {
+    use super::{search_model_failed, wants_siglip_prompt, wants_variant_prompt};
+    use crate::mock::{BenchDevice, BenchResult, ModelComponent, ModelsList};
+
+    fn list(variant_bytes: i64, siglip_state: Option<&str>) -> ModelsList {
+        ModelsList {
+            models_dir: String::new(),
+            repo: String::new(),
+            revision: String::new(),
+            components: siglip_state
+                .map(|state| ModelComponent {
+                    id: "siglip2-base".to_string(),
+                    title: "SigLIP 2".to_string(),
+                    description: String::new(),
+                    sets: Vec::new(),
+                    bytes: 2_200_000_000,
+                    state: state.to_string(),
+                    update_pending: false,
+                })
+                .into_iter()
+                .collect(),
+            full_bytes: 0,
+            minimal_bytes: 0,
+            lite_bytes: 0,
+            variant_bytes,
+            free_bytes: 0,
+            downloading: false,
+            needed: Vec::new(),
+        }
+    }
+
+    fn device(ok: bool) -> BenchDevice {
+        BenchDevice {
+            device: "gpu".to_string(),
+            ep: "dml".to_string(),
+            ok,
+            image_ms: 0.0,
+            text_ms: 0.0,
+            cosine: 0.0,
+            error: None,
+            model: None,
+            compile_ms: None,
+            adapter: None,
+            mem_mb: None,
+        }
+    }
+
+    fn result(chosen: &str, devices: Vec<BenchDevice>) -> BenchResult {
+        BenchResult {
+            chosen: chosen.to_string(),
+            devices,
+            tokens: Vec::new(),
+            nsfw: Vec::new(),
+            ocr: Vec::new(),
+            whisper: Vec::new(),
+            ner: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn variant_prompt_only_when_versions_are_missing() {
+        assert!(!wants_variant_prompt(&list(0, None)));
+        assert!(wants_variant_prompt(&list(1, None)));
+        assert!(!wants_variant_prompt(&list(-5, None)));
+    }
+
+    #[test]
+    fn search_model_failed_when_no_device_works() {
+        assert!(!search_model_failed(None));
+        assert!(!search_model_failed(Some(&result("gpu", vec![device(true)]))));
+        assert!(search_model_failed(Some(&result("none", vec![device(true)]))));
+        assert!(search_model_failed(Some(&result("", vec![device(true)]))));
+        assert!(search_model_failed(Some(&result("cpu", vec![device(false)]))));
+        assert!(search_model_failed(Some(&result("cpu", Vec::new()))));
+    }
+
+    #[test]
+    fn siglip_prompt_only_when_siglip_is_offered_and_missing() {
+        assert!(!wants_siglip_prompt(&list(0, None)));
+        assert!(!wants_siglip_prompt(&list(0, Some("complete"))));
+        assert!(wants_siglip_prompt(&list(0, Some("missing"))));
+        assert!(wants_siglip_prompt(&list(0, Some("partial"))));
+    }
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use br_core::Recommender as R;
+
+    #[test]
+    fn every_recommendation_reason_has_text() {
+        for key in [
+            R::R_DEVICE,
+            R::R_GPU_ADAPTER,
+            R::R_TOKENS,
+            R::R_INTERVAL,
+            R::R_ENCODER,
+            R::R_LAYOUT,
+            R::R_FPS,
+            R::R_RESOLUTION,
+            R::R_BITRATE,
+            R::R_SECONDS,
+            R::R_UNSUPPORTED,
+            R::R_DIM,
+            R::R_BATTERY,
+            R::R_RUNTIME,
+            R::R_FAMILY_SIGLIP,
+            R::R_FAMILY_AUTO,
+            R::R_OCR_WINDOWS,
+            R::R_OCR_ONNX,
+            R::R_OCR_ONNX_LANG,
+            R::R_OCR_DEVICE,
+            R::R_WHISPER_DOWNLOAD,
+            R::R_WHISPER_FASTER,
+        ] {
+            assert_ne!(key, super::format_reason(key, &[]), "no text for {key}");
+        }
     }
 }

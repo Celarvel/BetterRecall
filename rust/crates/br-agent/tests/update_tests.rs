@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Integration tests for signed auto-update (`br-agent::host::update`, stage I5)
 //! against a local loopback HTTP server and throwaway P-256 keys.
-//! No test ever contacts the internet or spawns an installer process.
 
 mod common;
 
@@ -28,7 +27,6 @@ use common::{LocalHttpServer, TempDir, make_test_host, sha256_hex, until};
 
 const FAR: &str = "2099-01-01T00:00:00Z";
 
-/// A release key and a v1 trust root that lists it as the only (active, all-channel) release key.
 fn gen_keypair() -> (String, TrustRoot) {
     let kp = KeyPair::generate();
     let chain = TestChain::new(&[(&kp, "Jane Doe (@jdoe)")], FAR);
@@ -149,7 +147,6 @@ fn make_launcher() -> (LaunchLog, br_agent::host::InstallerLauncher) {
     (log, hook)
 }
 
-// 1. Newer signed release -> check, download, apply calls launcher hook once with installer path and /S.
 #[test]
 fn newer_signed_release_check_download_and_apply() {
     let dir = TempDir::new("upd-happy");
@@ -185,8 +182,6 @@ fn newer_signed_release_check_download_and_apply() {
     assert_eq!(st.state, "idle");
 
     let mut events: Vec<UpdateProgress> = Vec::new();
-    // 0.4.5 part 2: the app sends `update apply` as soon as it reads "done"; the download must
-    // already count as finished then (it used to answer "An update download is already running").
     let mut busy_at_done = None;
     host.update_download(
         &mut |p| {
@@ -220,8 +215,6 @@ fn newer_signed_release_check_download_and_apply() {
     host.shutdown();
 }
 
-// 2. Rejections: missing sig, flipped sig, wrong key, replay (older/equal), tag mismatch,
-//    size mismatch, disallowed asset URL, installer name with path separator.
 #[test]
 fn update_rejects_all_invalid_or_untrusted_releases() {
     let (priv_pem, pub_pem) = gen_keypair();
@@ -355,7 +348,6 @@ fn update_rejects_all_invalid_or_untrusted_releases() {
     });
 }
 
-// 3. Installer bytes mismatch manifest SHA-256 -> failed, no launch, no completed installer file left.
 #[test]
 fn corrupted_installer_bytes_fail_and_leave_no_completed_file() {
     let dir = TempDir::new("upd-corrupt");
@@ -400,7 +392,6 @@ fn corrupted_installer_bytes_fail_and_leave_no_completed_file() {
     host.shutdown();
 }
 
-// 4. Installer modified on disk between download and apply -> apply refuses.
 #[test]
 fn installer_tampered_after_download_is_refused_by_apply() {
     let dir = TempDir::new("upd-tamper");
@@ -444,7 +435,6 @@ fn installer_tampered_after_download_is_refused_by_apply() {
     host.shutdown();
 }
 
-// 5. Drafts skipped; prerelease picked only when running version is a prerelease.
 #[test]
 fn drafts_skipped_and_prerelease_only_for_prerelease_running_version() {
     let dir = TempDir::new("upd-pre");
@@ -508,7 +498,6 @@ fn drafts_skipped_and_prerelease_only_for_prerelease_running_version() {
     host.shutdown();
 }
 
-// 6. Cancel mid-download keeps .part, and a second download resumes from it (CC P10).
 #[test]
 fn cancel_mid_download_keeps_part_and_second_download_resumes() {
     let dir = TempDir::new("upd-resume");
@@ -557,7 +546,6 @@ fn cancel_mid_download_keeps_part_and_second_download_resumes() {
     assert!(part.exists(), ".part file must remain after cancel");
     assert!(fs::metadata(&part).unwrap().len() > 0);
 
-    // Second download resumes via Range header and completes.
     server.clear_slow();
     let mut events2 = Vec::new();
     host.update_download(&mut |p| events2.push(p), &CancelToken::none())
@@ -575,7 +563,6 @@ fn cancel_mid_download_keeps_part_and_second_download_resumes() {
     host.shutdown();
 }
 
-// 7. No key (dev build) -> check reports latest version with canInstall=false; download/apply refuse.
 #[test]
 fn no_key_build_reports_available_but_refuses_download_and_apply() {
     let dir = TempDir::new("upd-nokey");
@@ -622,8 +609,6 @@ fn no_key_build_reports_available_but_refuses_download_and_apply() {
     host.shutdown();
 }
 
-// 8. Auto-update scheduler: auto=false makes 0 requests; auto=true downloads but defers when not idle;
-//    auto=true + idle >= 10 min launches once.
 #[test]
 fn auto_update_scheduler_respects_setting_and_idle_gate() {
     let dir = TempDir::new("upd-auto");
@@ -688,7 +673,6 @@ fn auto_update_scheduler_respects_setting_and_idle_gate() {
     host.shutdown();
 }
 
-// 9. Agent start cleans a downloaded folder whose version is not newer than the running version.
 #[test]
 fn cleanup_on_start_removes_stale_downloaded_folder() {
     let dir = TempDir::new("upd-clean");
@@ -723,8 +707,6 @@ fn cleanup_on_start_removes_stale_downloaded_folder() {
     host.shutdown();
 }
 
-// 10. F2: update download rejects concurrent update (ERR_UPDATE_BUSY) and refuses while models
-//     download is running (ERR_MODELS_RUNNING_FOR_UPDATE) in src\host\update.rs (~358-375).
 #[test]
 fn update_download_rejects_concurrent_update_and_models_running() {
     let dir = TempDir::new("upd-busy");
@@ -748,7 +730,6 @@ fn update_download_rejects_concurrent_update_and_models_running() {
         now_override: None,
     }));
 
-    // (a) Concurrent update_download -> ERR_UPDATE_BUSY, and is_busy_for_auto_update() == true.
     let cts1 = CancelSource::new();
     let tok1 = cts1.token();
     let host_bg = host.clone();
@@ -773,7 +754,6 @@ fn update_download_rejects_concurrent_update_and_models_running() {
     upd.join().unwrap().expect("cancelled update returns Ok");
     assert!(!host.is_busy_for_auto_update());
 
-    // (b) update_download while models_download is running -> ERR_MODELS_RUNNING_FOR_UPDATE.
     let weights = vec![0xABu8; 8192];
     let manifest = br#"{"id":"silero-vad","version":1}"#.to_vec();
     server.set_file("/silero-vad/silero_vad.onnx", weights.clone());
@@ -839,7 +819,6 @@ fn update_download_rejects_concurrent_update_and_models_running() {
     host.shutdown();
 }
 
-// C1: Watcher thread observes non-zero exit code (3), transitions state to error and records failure.
 #[test]
 fn apply_watcher_detects_exit_code_3_and_records_failure() {
     use std::os::windows::io::IntoRawHandle;
@@ -915,7 +894,6 @@ fn apply_watcher_detects_exit_code_3_and_records_failure() {
     assert!(state_json["failedAt"].is_string());
 }
 
-// C1: Manager start reads last-install.json, starts in error if exit code != 0 and records failure.
 #[test]
 fn manager_start_reads_last_install_json_error_and_records_failure() {
     let dir = TempDir::new("upd-last-install");
@@ -956,14 +934,12 @@ fn manager_start_reads_last_install_json_error_and_records_failure() {
     assert_eq!(state_json["failedCount"], 1);
     assert_eq!(state_json["lastInstallHandledUtc"], "2026-11-23T11:00:00Z");
 
-    // Second start does not increment failedCount when utc is same
     let _host2 = make_test_host(&dir);
     let state_raw2 = fs::read_to_string(&state_path).expect("read state.json");
     let state_json2: serde_json::Value = serde_json::from_str(&state_raw2).expect("parse state.json");
     assert_eq!(state_json2["failedCount"], 1);
 }
 
-// C1: auto_step skips during backoff and resumes after.
 #[test]
 fn auto_step_skips_during_backoff_and_resumes_after() {
     let dir = TempDir::new("upd-backoff");
@@ -1027,18 +1003,15 @@ fn auto_step_skips_during_backoff_and_resumes_after() {
 
     let idle_ms = 15 * 60 * 1000;
 
-    // At t0 + 30m: within 1 h backoff -> skipped (Deferred)
     let t_30m = t0 + chrono::Duration::minutes(30);
     let outcome = host_new.updater().auto_step(t_30m, idle_ms, false, true, &CancelToken::none());
     assert_eq!(outcome, AutoStepOutcome::Deferred);
 
-    // At t0 + 65m: past 1 h backoff -> resumes and applies
     let t_65m = t0 + chrono::Duration::minutes(65);
     let outcome2 = host_new.updater().auto_step(t_65m, idle_ms, false, true, &CancelToken::none());
     assert_eq!(outcome2, AutoStepOutcome::Applied);
 }
 
-// C1: state.json without the new fields still loads successfully.
 #[test]
 fn state_json_without_new_c1_fields_loads_successfully() {
     let dir = TempDir::new("upd-compat");
@@ -1062,7 +1035,6 @@ fn state_json_without_new_c1_fields_loads_successfully() {
     assert_eq!(status.downloaded_version.as_deref(), Some("9.0.0"));
 }
 
-// C1: apply refuses with an InvalidOperation while state is applying.
 #[test]
 fn apply_refuses_while_already_applying() {
     let dir = TempDir::new("upd-applying-refuse");
@@ -1099,7 +1071,6 @@ fn apply_refuses_while_already_applying() {
     assert!(matches!(err, AgentError::InvalidOperation(_)), "got {err:?}");
 }
 
-// C7: apply refuses while models downloading.
 #[test]
 fn apply_refuses_while_models_downloading() {
     let dir = TempDir::new("upd-c7-apply");
@@ -1193,7 +1164,6 @@ fn apply_refuses_while_models_downloading() {
     host.shutdown();
 }
 
-// C4: Cancelled update check leaves state as it was before the check.
 #[test]
 fn check_cancellation_leaves_state_as_before() {
     let dir = TempDir::new("upd-cancel-check");
@@ -1224,7 +1194,6 @@ fn check_cancellation_leaves_state_as_before() {
     assert_eq!(after_status.last_check, initial_status.last_check);
 }
 
-// C3: Watcher records failure and marks last-install.json handled; restart does not double-count.
 #[test]
 fn c3_watcher_marks_last_install_handled_and_restart_does_not_double_count() {
     use std::os::windows::io::IntoRawHandle;
@@ -1295,7 +1264,6 @@ fn c3_watcher_marks_last_install_handled_and_restart_does_not_double_count() {
     assert_eq!(state_json["failedCount"], 1);
     assert_eq!(state_json["lastInstallHandledUtc"], report_utc);
 
-    // New manager on the same home must not count the same report again.
     let mgr2 = br_agent::host::UpdateManager::new_with_version(
         home,
         Arc::new(AtomicBool::new(false)),
@@ -1313,8 +1281,6 @@ fn c3_watcher_marks_last_install_handled_and_restart_does_not_double_count() {
     host.shutdown();
 }
 
-// C3: A report whose utc is older than lastInstallHandledUtc (backward clock step) but different
-// is still handled once.
 #[test]
 fn c3_older_but_different_utc_report_is_handled_once() {
     use std::sync::atomic::AtomicBool;
@@ -1366,7 +1332,6 @@ fn c3_older_but_different_utc_report_is_handled_once() {
     assert_eq!(state_json1["failedCount"], 2);
     assert_eq!(state_json1["lastInstallHandledUtc"], older_utc);
 
-    // Second start with the same older utc must not handle it again.
     let mgr2 = br_agent::host::UpdateManager::new_with_version(
         home,
         Arc::new(AtomicBool::new(false)),
@@ -1379,8 +1344,6 @@ fn c3_older_but_different_utc_report_is_handled_once() {
     assert_eq!(state_json2["failedCount"], 2);
 }
 
-// C4: At start, a non-zero report whose version equals the running version does not set error
-// or record a failure, and marks the report handled.
 #[test]
 fn c4_post_swap_failure_matching_running_version_is_ignored_and_handled() {
     use std::sync::atomic::AtomicBool;
@@ -1425,7 +1388,6 @@ fn c4_post_swap_failure_matching_running_version_is_ignored_and_handled() {
     assert_eq!(state_json["lastInstallHandledUtc"], report_utc);
 }
 
-// C4: cleanup_on_start clears install-failure error state once running version >= failed version.
 #[test]
 fn c4_cleanup_on_start_clears_install_error_when_running_reaches_failed_version() {
     use std::sync::atomic::AtomicBool;
@@ -1482,8 +1444,6 @@ fn c4_cleanup_on_start_clears_install_error_when_running_reaches_failed_version(
     assert_eq!(state_json["failedCount"], 0);
 }
 
-// D3: check_at keeps an install-failure error while latest is still the failed version,
-// and clears it when a newer release appears.
 #[test]
 fn d3_check_at_keeps_install_error_until_newer_version_appears() {
     let dir = TempDir::new("upd-d3-error");
@@ -1539,12 +1499,10 @@ fn d3_check_at_keeps_install_error_until_newer_version_appears() {
             .contains("setup exit code 5")
     );
 
-    // Check against the same failed version -> install error is kept.
     let after_same = host.update_check(&CancelToken::none()).unwrap();
     assert_eq!(after_same.state, "error");
     assert_eq!(after_same.error, before.error);
 
-    // Newer version appears -> install error is cleared.
     let rel_040 = make_signed_release(
         "0.4.0",
         "BetterRecall-Setup-0.4.0.exe",
@@ -1561,7 +1519,6 @@ fn d3_check_at_keeps_install_error_until_newer_version_appears() {
     host.shutdown();
 }
 
-// D3: check_at does not overwrite `applying` state.
 #[test]
 fn d3_check_at_keeps_applying_state() {
     let dir = TempDir::new("upd-d3-applying");
@@ -1601,7 +1558,6 @@ fn d3_check_at_keeps_applying_state() {
     host.shutdown();
 }
 
-// Sweep 12 Cc5: `update download` during an apply neither overwrites `applying` nor runs.
 #[test]
 fn cc5_download_during_apply_keeps_applying_state() {
     let dir = TempDir::new("upd-cc5-applying");
@@ -1643,7 +1599,6 @@ fn cc5_download_during_apply_keeps_applying_state() {
     host.shutdown();
 }
 
-// D3: Two concurrent apply calls with the launcher seam produce exactly one launch.
 #[test]
 fn d3_concurrent_apply_calls_launch_once() {
     use std::sync::Barrier;
@@ -1714,8 +1669,6 @@ fn d3_concurrent_apply_calls_launch_once() {
     host.shutdown();
 }
 
-// --- K3: trust chain fetched before the release feed ---
-
 fn k3_config(
     server: &LocalHttpServer,
     root: &TrustRoot,
@@ -1759,8 +1712,6 @@ fn trust_dir(dir: &TempDir) -> PathBuf {
     DataPaths::trust_dir(&dir.path().join("home"))
 }
 
-// Rotation: an update signed by a key only trust v2 lists is refused until v2 is published, then
-// accepted; v2 is stored; the status names the trust version and who signed the offered update.
 #[test]
 fn k3_rotation_picked_up_then_next_update_accepted() {
     let dir = TempDir::new("k3-rotate");
@@ -1777,7 +1728,6 @@ fn k3_rotation_picked_up_then_next_update_accepted() {
     serve_release(&server, "0.3.0", &b, false);
     host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", None)));
 
-    // Status alone sends nothing.
     let st = host.update_status().unwrap();
     assert!(server.requests().is_empty(), "status must not touch the network");
     assert_eq!(st.trust_version, Some(1));
@@ -1804,7 +1754,6 @@ fn k3_rotation_picked_up_then_next_update_accepted() {
     host.shutdown();
 }
 
-// Revocation: once trust v2 revokes A, an update signed by A is refused.
 #[test]
 fn k3_revocation_picked_up_then_revoked_signer_refused() {
     let dir = TempDir::new("k3-revoke");
@@ -1820,7 +1769,6 @@ fn k3_revocation_picked_up_then_revoked_signer_refused() {
     chain.next(FAR, |tf| set_status(tf, &a.id, KeyStatus::Revoked));
     serve_trust(&server, &chain, 2, 2);
     let st = host.update_check(&CancelToken::none()).unwrap();
-    // A rejected check keeps the last offer on record but reports the reason; download refuses.
     assert_eq!(st.state, "error");
     assert!(st.error.as_deref().unwrap_or("").contains("revoked"), "{st:?}");
     assert_eq!(st.trust_version, Some(2));
@@ -1830,7 +1778,6 @@ fn k3_revocation_picked_up_then_revoked_signer_refused() {
     host.shutdown();
 }
 
-// Rollback: a lower-version trust file served as the next step is refused; the stored v2 stays.
 #[test]
 fn k3_rollback_trust_refused() {
     let dir = TempDir::new("k3-rollback");
@@ -1841,7 +1788,6 @@ fn k3_rollback_trust_refused() {
     chain.next(FAR, |tf| set_status(tf, &a.id, KeyStatus::Revoked));
     chain.write(&trust_dir(&dir), 2, 2);
     let server = LocalHttpServer::start(HashMap::new());
-    // The old v1 (A active) offered as the next file.
     let (t1, s1) = chain.files(1);
     server.set_file("/releases/download/trust/trust-3.json", t1.to_vec());
     server.set_file("/releases/download/trust/trust-3.sig.json", s1.to_vec());
@@ -1854,7 +1800,6 @@ fn k3_rollback_trust_refused() {
     host.shutdown();
 }
 
-// Expired trust refuses updates; within 30 days of expiry the status says so.
 #[test]
 fn k3_expired_trust_refuses_updates() {
     let dir = TempDir::new("k3-expired");
@@ -1880,7 +1825,6 @@ fn k3_expired_trust_refuses_updates() {
     host.shutdown();
 }
 
-// A key limited to the dev channel cannot sign a stable release, only a pre-release.
 #[test]
 fn k3_dev_only_key_refused_for_stable() {
     let dir = TempDir::new("k3-channel");
@@ -1903,8 +1847,6 @@ fn k3_dev_only_key_refused_for_stable() {
     host.shutdown();
 }
 
-// Sweep 10 L17: a published next trust file that has already expired is not adopted while the
-// current one is valid (adopting it would refuse every update).
 #[test]
 fn k3_expired_next_trust_is_not_adopted() {
     let dir = TempDir::new("k3-expired-next");
@@ -1929,7 +1871,6 @@ fn k3_expired_next_trust_is_not_adopted() {
     host.shutdown();
 }
 
-// ---------------- Installer download: resume, stall detection, Range validation ----------------
 mod resume {
     use super::*;
     use std::time::Instant;
@@ -1996,8 +1937,6 @@ mod resume {
                 .collect()
         }
 
-        /// Runs a download that the server stalls after `first` bytes and cancels it once the
-        /// part holds them. Leaves `.part` + resume info behind; returns the part length.
         fn leave_partial(&self, first: usize) -> u64 {
             self.server.stall_once(EXE, first, Duration::from_secs(8));
             let cts = CancelSource::new();
@@ -2054,7 +1993,6 @@ mod resume {
         }
     }
 
-    // A kept partial is resumed: the server sees `Range: bytes=<part len>-` and answers 206.
     #[test]
     fn kept_partial_resumes_with_range_and_206() {
         let fx = Fixture::new("upd-resume206");
@@ -2076,8 +2014,6 @@ mod resume {
         assert_monotonic(&events);
     }
 
-    // The server goes silent mid-body; the updater drops the connection, reconnects with Range,
-    // and finishes without waiting for the server's own timeout.
     #[test]
     fn stalled_connection_reconnects_with_range_and_completes() {
         let fx = Fixture::new("upd-stall");
@@ -2098,7 +2034,6 @@ mod resume {
         assert_monotonic(&events);
     }
 
-    // A server that ignores Range (200) gets a fresh download; the result is still verified.
     #[test]
     fn server_ignoring_range_falls_back_to_fresh_download() {
         let fx = Fixture::new("upd-norange");
@@ -2114,8 +2049,6 @@ mod resume {
         assert_monotonic(&events);
     }
 
-    // A 206 whose Content-Range does not start at the part's end is not appended; the updater
-    // starts over without Range.
     #[test]
     fn mismatched_content_range_restarts_from_zero() {
         let fx = Fixture::new("upd-badrange");
@@ -2132,8 +2065,6 @@ mod resume {
         assert_monotonic(&events);
     }
 
-    // A resumed part whose bytes are wrong fails the signed sha256 and is deleted with its
-    // resume info; nothing is marked ready.
     #[test]
     fn sha_mismatch_after_resume_is_rejected_and_partial_deleted() {
         let fx = Fixture::new("upd-badsha");
@@ -2151,8 +2082,6 @@ mod resume {
         assert_ne!(st.state, "ready", "{st:?}");
     }
 
-    // A partial left for another installer (different sha256 in its resume info) is discarded
-    // and the download starts without Range.
     #[test]
     fn partial_for_other_installer_is_discarded() {
         let fx = Fixture::new("upd-othermeta");
@@ -2169,7 +2098,6 @@ mod resume {
         assert!(last.range.is_none(), "{last:?}");
     }
 
-    // Cancel while the server is stalled returns within about a second and keeps the partial.
     #[test]
     fn cancel_during_stall_returns_promptly() {
         let fx = Fixture::new("upd-cancelstall");
@@ -2185,7 +2113,6 @@ mod resume {
                     || fs::metadata(&part).is_ok_and(|m| m.len() >= 16_384),
                     Duration::from_secs(5),
                 ));
-                // Let the connection sit silent for a moment, then cancel mid-stall.
                 thread::sleep(Duration::from_millis(500));
                 let at = Instant::now();
                 cts.cancel();
@@ -2206,8 +2133,6 @@ mod resume {
     }
 }
 
-/// Sweep 10 M19: Setup reported success for a newer version, but the old version still runs: the
-/// updater records a failure (backoff) instead of reinstalling the same payload at every wake.
 #[test]
 fn installed_report_for_a_version_that_did_not_arrive_records_a_failure() {
     let dir = TempDir::new("upd-same-version");
@@ -2238,10 +2163,6 @@ fn installed_report_for_a_version_that_did_not_arrive_records_a_failure() {
     assert_eq!(st["failedCount"], 1);
 }
 
-// --- 0.4.5: hybrid (post-quantum) trust root ---
-
-/// A hybrid root reads `trust-pq-N` and `update.pq.sig.json`: a release with only the classical
-/// `update.sig.json` is not offered; with the hybrid asset it is, and trust v2 lands in `trust-pq`.
 #[test]
 fn pq_root_uses_pq_chain_and_pq_update_signature() {
     let dir = TempDir::new("pq-upd");
@@ -2257,7 +2178,6 @@ fn pq_root_uses_pq_chain_and_pq_update_signature() {
         server.set_file(&format!("/releases/download/trust/trust-pq-{v}.json"), t.to_vec());
         server.set_file(&format!("/releases/download/trust/trust-pq-{v}.sig.json"), s.to_vec());
     }
-    // Classical-only release (what 0.4.4 reads): not offered to a hybrid build.
     serve_release(&server, "0.3.0", &a, false);
     host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", None)));
     let st = host.update_check(&CancelToken::none()).unwrap();
@@ -2270,7 +2190,6 @@ fn pq_root_uses_pq_chain_and_pq_update_signature() {
     assert!(DataPaths::trust_pq_dir(&home).join("trust-2.json").is_file());
     assert!(!DataPaths::trust_dir(&home).join("trust-2.json").exists());
 
-    // Add the hybrid signature asset next to the classical one.
     let payload = b"pq-installer".to_vec();
     let manifest = UpdateManifest {
         format: br_integrity::MANIFEST_FORMAT,

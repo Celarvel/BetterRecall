@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # int8 build of the CNN filter (train_cnn.py, eval_cnn.py; docs\model-finetune-version1.md, section 18).
 #   <run>\model.onnx -> <run>\model-int8.onnx: static QDQ (activations uint8, weights int8 per channel), MinMax
 #   calibration on --calib frames drawn the way training draws them, from the validation sources only (never the

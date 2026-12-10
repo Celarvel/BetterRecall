@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Measurement dump for dev runs (`--exit-after N`, `Diagnostics.cs`).
 
@@ -9,7 +9,6 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use windows::Win32::Foundation::FILETIME;
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
 use crate::host::agent_host::AgentHost;
@@ -22,7 +21,6 @@ static MARK: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
 pub struct Diagnostics;
 
 impl Diagnostics {
-    /// Starts a CPU measurement window (called after warm-up).
     pub fn mark() {
         let cpu = process_cpu_100ns();
         *MARK.lock().unwrap_or_else(|e| e.into_inner()) = Some((cpu, Instant::now()));
@@ -44,6 +42,11 @@ impl Diagnostics {
         }
         let (ws_mb, priv_mb) = process_memory_mb();
         let _ = writeln!(sb, "working set {ws_mb} MB, private {priv_mb} MB");
+        let mem = crate::host::diag_log::memory_report(
+            host.memory_report_worker_pid(),
+            &host.memory_report_ui_pids(),
+        );
+        let _ = writeln!(sb, "{}", crate::host::diag_log::memory_line(&mem));
 
         if let Some(cap_diag) = host.capture_diagnostics() {
             sb.push_str(&cap_diag);
@@ -51,6 +54,14 @@ impl Diagnostics {
         if let Some(kf_diag) = host.keyframe_diagnostics() {
             sb.push_str(&kf_diag);
         }
+        let (drops, drops_since) = host.capture_drops_status();
+        let _ = writeln!(
+            sb,
+            "capture drops window: since {}, active {}, replay_text_behind {} s",
+            drops_since.to_rfc3339(),
+            drops.is_some(),
+            host.replay_text_behind_secs()
+        );
         if let Some(sc) = host.scheduler() {
             let _ = writeln!(
                 sb,
@@ -87,15 +98,24 @@ impl Diagnostics {
             );
         }
         let sup = host.supervisor();
-        let nsfw_dev = sup
-            .hello()
-            .and_then(|h| h.nsfw_device)
+        let hello = sup.hello();
+        let nsfw_dev = hello
+            .as_ref()
+            .and_then(|h| h.nsfw_device.clone())
             .unwrap_or_else(|| "not loaded".to_string());
+        let nsfw_level = hello
+            .as_ref()
+            .and_then(|h| h.nsfw_level.clone())
+            .unwrap_or_else(|| "unknown".to_string());
+        let nsfw_precision = hello
+            .as_ref()
+            .and_then(|h| h.nsfw_precision.clone())
+            .unwrap_or_else(|| "unknown".to_string());
         let (raw_tokens, resolved_tokens) = host.resolved_image_tokens();
         let tokens_text = br_contracts::format_image_tokens(raw_tokens, resolved_tokens);
         let _ = writeln!(
             sb,
-            "worker running {}, failures {}, nsfw device {nsfw_dev}, image tokens {tokens_text}",
+            "worker running {}, failures {}, nsfw device {nsfw_dev}, nsfw level {nsfw_level}, precision {nsfw_precision}, image tokens {tokens_text}",
             sup.is_running(),
             sup.failures()
         );
@@ -116,7 +136,7 @@ impl Diagnostics {
         {
             let _ = fs::write(path, report);
         }
-        host.request_quit();
+        host.request_quit_with_source("diagnostics");
     }
 }
 
@@ -125,6 +145,7 @@ pub(crate) fn process_cpu_100ns() -> u64 {
     let mut e = FILETIME::default();
     let mut k = FILETIME::default();
     let mut u = FILETIME::default();
+    // SAFETY: GetCurrentProcess returns the current-process pseudo-handle and all four FILETIME out-pointers are valid stack locations.
     if unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) }.is_ok() {
         filetime_to_u64(k) + filetime_to_u64(u)
     } else {
@@ -133,20 +154,6 @@ pub(crate) fn process_cpu_100ns() -> u64 {
 }
 
 pub(crate) fn process_memory_mb() -> (usize, usize) {
-    let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
-        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-        ..Default::default()
-    };
-    let ok = unsafe {
-        GetProcessMemoryInfo(
-            GetCurrentProcess(),
-            (&raw mut pmc).cast(),
-            std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-        )
-    };
-    if ok.is_ok() {
-        (pmc.WorkingSetSize / 1_048_576, pmc.PrivateUsage / 1_048_576)
-    } else {
-        (0, 0)
-    }
+    let (ws, private) = br_contracts::usage::sample_memory(std::process::id());
+    (ws.max(0) as usize, private.max(0) as usize)
 }

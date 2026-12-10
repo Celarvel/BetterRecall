@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Render real web pages at 1920x1080 with headless Edge as screen backgrounds for training composites.
 # None of these pages are in the eval set (nsfw-eval\screens). Also copies BetterRecall UI screenshots.
 # usage: python -I -X utf8 render_bgs.py <out_dir> [ui_screens_dir]

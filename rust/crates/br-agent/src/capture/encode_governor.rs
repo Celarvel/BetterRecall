@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! CPU budget governor for keyframe encoding (`Capture\EncodeGovernor.cs`).
+//! CPU budget governor for keyframe encoding.
 
 use std::collections::VecDeque;
 
-/// Keyframe encode levels, cheapest last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(usize)]
 pub enum EncodeLevel {
@@ -27,8 +26,6 @@ type ClockFn = Box<dyn FnMut() -> i64 + Send>;
 type EncodeFn<T> = Box<dyn FnMut(&mut T, EncodeLevel) -> f64 + Send>;
 type DropFn<T> = Box<dyn FnMut(&mut T, &str) + Send>;
 
-/// CPU budget for keyframe encoding: under 1% average over 60 s and at most 1.5% peak over 10 s
-/// of total logical-processor time. Pure logic; clock and callbacks are injected.
 pub struct EncodeGovernor<T> {
     clock_ms: ClockFn,
     encode: EncodeFn<T>,
@@ -96,6 +93,17 @@ impl<T> EncodeGovernor<T> {
         }
     }
 
+    pub fn set_limits(
+        &mut self,
+        avg_pct: Option<f64>,
+        peak_pct: Option<f64>,
+        logical_processors: usize,
+    ) {
+        let procs = logical_processors.max(1) as f64;
+        self.limit60_ms = avg_pct.map_or(f64::INFINITY, |p| p / 100.0 * procs * 60_000.0);
+        self.limit10_ms = peak_pct.map_or(f64::INFINITY, |p| p / 100.0 * procs * 10_000.0);
+    }
+
     pub fn limit10_ms(&self) -> f64 {
         self.limit10_ms
     }
@@ -116,14 +124,12 @@ impl<T> EncodeGovernor<T> {
         self.estimate[level.index()]
     }
 
-    /// CPU ms of encoding in the last 10 s and 60 s.
     pub fn used(&mut self) -> (f64, f64) {
         let now = (self.clock_ms)();
         self.prune(now);
         (self.used10, self.used60)
     }
 
-    /// Fuller of the two windows as a share of its target (0 idle, 1 at target).
     pub fn load(&mut self) -> f64 {
         let now = (self.clock_ms)();
         self.prune(now);
@@ -132,23 +138,40 @@ impl<T> EncodeGovernor<T> {
     }
 
     pub fn offer(&mut self, item: T) {
+        let ticket = self.enqueue(item);
+        self.pump();
+        self.note_if_deferred(ticket);
+    }
+
+    pub fn enqueue(&mut self, item: T) -> u64 {
         let ticket = self.next_ticket;
         self.next_ticket = self.next_ticket.wrapping_add(1);
         let now = (self.clock_ms)();
         self.waiting.push_back((ticket, item, now));
-        self.pump();
+        ticket
+    }
+
+    pub fn note_if_deferred(&mut self, ticket: u64) {
         if self.waiting.iter().any(|(tid, _, _)| *tid == ticket) {
             self.deferred += 1;
         }
     }
 
     pub fn pump(&mut self) {
+        while let Some((mut item, level)) = self.next_job() {
+            let ms = (self.encode)(&mut item, level);
+            drop(item);
+            self.finish(level, ms);
+        }
+    }
+
+    pub fn next_job(&mut self) -> Option<(T, EncodeLevel)> {
         while !self.waiting.is_empty() {
             let now = (self.clock_ms)();
             self.prune(now);
             if let Some(level) = self.choose() {
                 if let Some((_, item, _)) = self.waiting.pop_front() {
-                    self.run_item(item, level);
+                    return Some((item, level));
                 }
                 continue;
             }
@@ -158,14 +181,12 @@ impl<T> EncodeGovernor<T> {
                 .front()
                 .is_some_and(|(_, _, since)| now - *since > Self::MAX_WAIT_MS);
             if !full && !stale {
-                return;
+                return None;
             }
-            let Some((_, mut item, _)) = self.waiting.pop_front() else {
-                return;
-            };
+            let (_, mut item, _) = self.waiting.pop_front()?;
             if self.fits(EncodeLevel::WebP) {
                 self.webp_fallbacks += 1;
-                self.run_item(item, EncodeLevel::WebP);
+                return Some((item, EncodeLevel::WebP));
             } else {
                 self.dropped += 1;
                 let reason = if full { "queue full" } else { "waited too long" };
@@ -173,6 +194,7 @@ impl<T> EncodeGovernor<T> {
                 drop(item);
             }
         }
+        None
     }
 
     pub fn choose(&mut self) -> Option<EncodeLevel> {
@@ -207,7 +229,6 @@ impl<T> EncodeGovernor<T> {
             && self.used60 + est <= Self::WINDOW60_TARGET * self.limit60_ms
     }
 
-    /// True if a replay sample encode fits both windows and no keyframe is waiting (A19).
     pub fn try_admit_sample(&mut self) -> bool {
         let now = (self.clock_ms)();
         self.prune(now);
@@ -246,9 +267,8 @@ impl<T> EncodeGovernor<T> {
         self.used60 += ms;
     }
 
-    fn run_item(&mut self, mut item: T, level: EncodeLevel) {
-        let ms = (self.encode)(&mut item, level).max(0.0);
-        drop(item);
+    pub fn finish(&mut self, level: EncodeLevel, ms: f64) {
+        let ms = ms.max(0.0);
         let now = (self.clock_ms)();
         self.samples.push_back((now, ms));
         self.used10 += ms;

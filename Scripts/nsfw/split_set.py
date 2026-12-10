@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # D4 (2026-12-05): the user's curated set is used for training, with a frozen held-out part for eval.
 # Splits commons\{explicit,suggestive,safe_people} 80/20 per group, keeping near-duplicates (dHash
 # Hamming <= 8) on the same side, moves the training part to <data_root>\train\<group>\ and writes

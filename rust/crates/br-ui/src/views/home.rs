@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `HomePage` pixel-level port (`src/BetterRecall.UI/Views/HomePage.xaml(.cs)`).
 
@@ -33,8 +33,6 @@ use crate::mock::{
 use crate::views::settings_schema::find_descriptor;
 
 thread_local! {
-    /// Feature switch whose `WarningKey` confirm is open (`Feature_Toggled`): the key to turn on after "Turn on".
-    /// Home is a render function without its own entity, so the open dialog lives here (UI thread only).
     static PENDING_WARNING: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
@@ -56,14 +54,11 @@ const FEATURES: [(&str, &str, &str, &str); 8] = [
     ("audio.mic", MICROPHONE, "Transcribe microphone", "audio"),
     ("privacy.nsfwFilter", SHIELD, "Filter explicit images", "nsfw"),
     ("ipc.enabled", CODE_PROMPT, "Allow scripts (IPC)", "ipc"),
-    // U2: the MCP row's chevron opens the MCP page (tools, approvals), not Settings > IPC.
     ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", MCP_TARGET),
 ];
 
-/// `FEATURES` group that means "the MCP page" instead of a Settings group.
 const MCP_TARGET: &str = "mcp";
 
-/// Where a Features row's chevron goes: the MCP page, or its Settings group.
 fn feature_target(group: &str) -> (Page, Option<String>) {
     if group == MCP_TARGET {
         (Page::Mcp, None)
@@ -93,7 +88,6 @@ const SHORTCUT_ACTIONS: [(&str, &str, bool); 7] = [
 pub type NavigateFn = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
 pub type WindowFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// An agent call from a Home button or switch; the shell runs it off the GPUI thread (B5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomeAgentCall {
     Pause,
@@ -109,14 +103,10 @@ pub struct HomeCallbacks {
     pub on_navigate: NavigateFn,
     pub on_show_launcher: WindowFn,
     pub on_show_unlock: WindowFn,
-    /// Runs a Pause / Resume / Lock / feature switch call and refreshes when it answers.
     pub on_agent_call: AgentCallFn,
-    /// 0.4.4: the app icon opens the donation prompt.
     pub on_show_donate: WindowFn,
 }
 
-/// Render `HomePage` matching `HomePage.xaml` measurements, typography, colors,
-/// narrow breakpoint (`content_width < 820.0`), and interactive mock behavior.
 pub fn render_home_page(
     agent: &Arc<dyn AgentApi>,
     content_width: f32,
@@ -127,6 +117,7 @@ pub fn render_home_page(
 ) -> impl IntoElement {
     let t = FluentTheme::of(cx);
     let st = agent.status();
+    let audio_models_missing = st.audio.models_missing;
     let settings = agent.settings();
     let replays_on =
         crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &settings);
@@ -136,7 +127,6 @@ pub fn render_home_page(
     let is_offline = matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted);
     let is_connecting = !is_offline && !agent.has_status();
 
-    // Status line text & dot color (HomePage.xaml.cs UpdateStatus)
     let state_line = if is_offline {
         friendly_error_text(conn, None)
     } else if is_connecting {
@@ -158,16 +148,13 @@ pub fn render_home_page(
         t.system_neutral
     };
 
-    // Pause button action
     let call_pause = callbacks.on_agent_call.clone();
     let user_paused = is_user_paused(&st);
 
-    // Lock / Unlock button action
     let call_lock = callbacks.on_agent_call.clone();
     let show_unlock = callbacks.on_show_unlock.clone();
     let is_locked = st.locked;
 
-    // Stats (6 when unlocked, 2 when locked — matching HomePage.xaml.cs lines 220-228)
     let mut stats: Vec<(&'static str, String)> = Vec::with_capacity(7);
     if !st.locked {
         stats.push(("Captures", format_int_commas(st.store.rows)));
@@ -182,7 +169,6 @@ pub fn render_home_page(
         stats.push(("Waiting to index", format_int_commas(i64::from(st.queue.pending))));
     }
     stats.push(("Search runs on", device_display_text(&st.device).to_string()));
-    // 0.4.5 `governance.gpuYield`: another program has the GPU.
     if let Some(g) = st.gpu_yield.as_ref() {
         stats.push(("GPU", gpu_yield_text(g)));
     }
@@ -191,7 +177,6 @@ pub fn render_home_page(
         trn(i64::from(st.retention_days), "1 day", "{0} days"),
     ));
 
-    // ---- Status Card (Padding="20,16", RowSpacing=16, ColumnSpacing=16) ----
     let status_card = fluent_card(&t)
         .px(px(20.0))
         .py(px(16.0))
@@ -243,7 +228,6 @@ pub fn render_home_page(
                                                 .bg(dot_color),
                                         )
                                         .child(
-                                            // Recheck W7: wraps when narrow, ellipsis when wide.
                                             body(state_line)
                                                 .text_color(t.text_primary)
                                                 .flex_1()
@@ -296,17 +280,16 @@ pub fn render_home_page(
                         ),
                 )
                 .child({
-                    // V25: rows of equal length (6 stats at 5 per row became 5 + 1, "Kept for"
-                    // alone); the same number of columns on every row.
                     let cols = stat_columns(stats.len(), stats_width(content_width), STAT_W);
                     let mut rows = v_flex().w_full();
                     let mut stats = stats.into_iter().peekable();
                     while stats.peek().is_some() {
                         let row: Vec<_> = stats.by_ref().take(cols).collect();
-                        rows = rows.child(h_flex().w_full().children(row.into_iter().map(
+                        rows = rows.child(h_flex().w_full().items_start().children(row.into_iter().map(
                             |(label, value)| {
                                 v_flex()
                                     .w(px(STAT_W))
+                                    .pr(px(STAT_GAP))
                                     .min_h(px(48.0))
                                     .gap(px(2.0))
                                     .child(
@@ -319,8 +302,8 @@ pub fn render_home_page(
                                     .child(
                                         body_strong(value)
                                             .text_color(t.text_primary)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap(),
+                                            .w_full()
+                                            .overflow_hidden(),
                                     )
                             },
                         )));
@@ -329,7 +312,6 @@ pub fn render_home_page(
                 }),
         );
 
-    // ---- Quick Access Card (Padding="16,12,16,16", Spacing=8, Tile 124x92 with 8px right/bottom margin -> 116x84 button) ----
     let quick_access_card = fluent_card(&t)
         .pt(px(12.0))
         .pr(px(16.0))
@@ -341,16 +323,12 @@ pub fn render_home_page(
                 .gap(px(8.0))
                 .child(body_strong(tr("Quick access")).text_color(t.text_primary))
                 .child(
-                    // 4 tiles per row in wide (4*116 + 3*8 = 488px <= 495.5px) and 5 in narrow
-                    // (5*116 + 4*8 = 612px <= 669px), plus 8px bottom pad to match WinUI
-                    // VariableSizedWrapGrid's 8px bottom tile margin (Shortcuts card at y=563).
                     h_flex()
                         .w_full()
                         .flex_wrap()
                         .gap(px(8.0))
                         .pb(px(9.0))
                         .children(TILES.iter().enumerate().filter(|(_, (_, _, target))| {
-                            // Sweep 11: Lite has no Replays page, so no Replays tile either.
                             *target != Some(Page::Replays) || replays_on
                         }).map(|(idx, (glyph, label, target))| {
                             let nav = callbacks.on_navigate.clone();
@@ -387,7 +365,6 @@ pub fn render_home_page(
                 ),
         );
 
-    // ---- Shortcuts Card (Padding="16,12,16,16", Spacing=4, rows MinHeight=36, Spacing=2) ----
     let nav_shortcuts = callbacks.on_navigate.clone();
     let shortcut_rows: Vec<(&'static str, String)> = SHORTCUT_ACTIONS
         .iter()
@@ -455,7 +432,6 @@ pub fn render_home_page(
                 )),
         );
 
-    // ---- Features Card (Padding="16,12,8,12", row MinHeight=44, ColumnSpacing=12) ----
     let features_card = fluent_card(&t)
         .pt(px(12.0))
         .pr(px(8.0))
@@ -472,9 +448,13 @@ pub fn render_home_page(
                 )
                 .child(v_flex().w_full().children(FEATURES.iter().enumerate().map(
                     |(idx, (key, glyph, label, group))| {
-                        // Sweep 10 M12: a feature the edition or Windows turns off shows off,
-                        // greyed, with the reason (as in Settings).
-                        let gated = crate::views::edition::key_reason(key, &settings);
+                        let gated = crate::views::edition::key_reason(key, &settings).or_else(|| {
+                            crate::views::edition::audio_models_reason(
+                                key,
+                                &settings,
+                                audio_models_missing,
+                            )
+                        });
                         let checked = gated.is_none() && settings.get_bool(key).unwrap_or(false);
                         let agent_toggle = agent.clone();
                         let call_toggle = callbacks.on_agent_call.clone();
@@ -508,13 +488,10 @@ pub fn render_home_page(
                             )
                             .child(
                                 FluentToggleSwitch::new(("home-feat-sw", idx), checked)
-                                    // Sweep 2 D31 (recheck): off while the agent is not reachable.
                                     .disabled(gated.is_some() || is_offline || is_connecting)
                                     .accessible_name(tr(label))
                                     .on_toggle(
                                     move |next, window, cx| {
-                                        // HomePage.Feature_Toggled: turning on a key with a WarningKey asks first;
-                                        // the switch stays off (Cancel reverts it) until "Turn on" saves it.
                                         if next
                                             && agent_toggle.is_live()
                                             && find_descriptor(key_owned).is_some_and(|d| d.warning.is_some())
@@ -568,7 +545,6 @@ pub fn render_home_page(
     };
 
 
-    // WarningKey confirm (WindowHelpers.Dialog: label as title, warning as body, "Turn on" / "Cancel").
     let warning_dialog = PENDING_WARNING
         .with(Cell::get)
         .and_then(find_descriptor)
@@ -640,12 +616,22 @@ pub fn render_home_page(
         .when_some(warning_dialog, |d, dlg| d.child(dlg))
 }
 
-/// Title of the 0.4.3 "files needed" bar on Home and the Models page.
 pub const NEEDED_MODELS_TITLE: &str = "Model files needed on this PC";
 
-/// V6 / V39: Home's own bars (a failed Pause / Lock / switch call, no search models). The shell
-/// puts them in its banner stack under the page, like the app-wide banners, so one that shows up
-/// right after a click never pushes the status card away from the pointer.
+pub const NOTICE_BENCH_OFFER: &str = "benchOffer";
+pub const BENCH_OFFER_AFTER_DAYS: i64 = 7;
+
+pub fn bench_offer_due(
+    oldest: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+    benched: bool,
+    notices_hidden: &str,
+) -> bool {
+    !benched
+        && !notices_hidden.split(',').any(|x| x.trim() == NOTICE_BENCH_OFFER)
+        && oldest.is_some_and(|o| now - o >= chrono::Duration::days(BENCH_OFFER_AFTER_DAYS))
+}
+
 pub fn home_banners(
     agent: &Arc<dyn AgentApi>,
     error_message: Option<&str>,
@@ -668,8 +654,6 @@ pub fn home_banners(
             .into_any_element(),
         );
     }
-    // 0.4.3: files this PC left out that the worker now wants (another backend, a pruned
-    // precision or OCR script, SigLIP 2 for the NPU). Nothing is downloaded without a click.
     if let Some(text) = agent.models_list().needed_text() {
         let nav = on_navigate.clone();
         bars.push(
@@ -677,7 +661,7 @@ pub fn home_banners(
                 "home-needed-bar",
                 InfoBarSeverity::Informational,
                 tr(NEEDED_MODELS_TITLE),
-                trf("{0}. Download them in Settings > Models.", &[&text]),
+                trf("{0}. Download them in Settings > Inference & Performance > Models.", &[&text]),
             )
             .closable(false)
             .available_width(bar_w)
@@ -687,7 +671,6 @@ pub fn home_banners(
             .into_any_element(),
         );
     }
-    // V39: with no search model nothing is ever indexed; say why and where to fix it.
     if agent.models_list().search_models_missing() {
         bars.push(
             FluentInfoBar::new(
@@ -707,11 +690,9 @@ pub fn home_banners(
     bars
 }
 
-/// Width of one Home status stat.
 const STAT_W: f32 = 150.0;
+const STAT_GAP: f32 = 12.0;
 
-/// The Home "GPU" stat while BetterRecall gives the GPU away: the first program, and how many
-/// more.
 fn gpu_yield_text(g: &br_contracts::GpuYieldStatus) -> String {
     match g.programs.split_first() {
         None => tr("Left to another program").to_string(),
@@ -720,14 +701,10 @@ fn gpu_yield_text(g: &br_contracts::GpuYieldStatus) -> String {
     }
 }
 
-/// Room for the stats inside the status card: page padding (2 x 24), card padding (2 x 20) and
-/// its border.
 fn stats_width(content_width: f32) -> f32 {
     content_width - 2.0 * crate::fluent::page::PAGE_PAD_X - 40.0 - 2.0
 }
 
-/// V25: columns for `n` stats of `item_w` in `avail_w`: as many rows as needed, then the fewest
-/// columns that still fill them evenly, so no row ends with one item alone.
 fn stat_columns(n: usize, avail_w: f32, item_w: f32) -> usize {
     let fit = ((avail_w / item_w).floor() as usize).max(1);
     if n == 0 {
@@ -742,13 +719,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bench_offer_after_seven_days_without_a_bench_once() {
+        let now = chrono::Utc::now();
+        let old = Some(now - chrono::Duration::days(8));
+        let new = Some(now - chrono::Duration::days(2));
+        assert!(bench_offer_due(old, now, false, ""));
+        assert!(!bench_offer_due(new, now, false, ""));
+        assert!(!bench_offer_due(old, now, true, ""));
+        assert!(!bench_offer_due(old, now, false, "x,benchOffer"));
+        assert!(!bench_offer_due(None, now, false, ""));
+    }
+
+    #[test]
     fn stats_rows_are_balanced_v25() {
-        // 6 stats, room for 5: 3 + 3, not 5 + 1.
         assert_eq!(stat_columns(6, 760.0, 150.0), 3);
         assert_eq!(stat_columns(6, 900.0, 150.0), 6);
-        // Locked: 2 stats.
         assert_eq!(stat_columns(2, 760.0, 150.0), 2);
-        // Room for 4: 6 -> 3 + 3; room for 2: 2 + 2 + 2.
         assert_eq!(stat_columns(6, 620.0, 150.0), 3);
         assert_eq!(stat_columns(6, 310.0, 150.0), 2);
         assert_eq!(stat_columns(6, 100.0, 150.0), 1);

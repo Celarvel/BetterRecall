@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Cloud screenshot describer and image redaction hook (`CloudDescriber.cs`).
 
@@ -15,7 +15,6 @@ use crate::ai::provider_http::{HttpRequest, HttpTransport, ProviderHttp, Transpo
 use crate::cancel::CancelToken;
 use crate::log::Log;
 
-/// Image about to leave the PC. `redacted` says whether a redactor changed or approved it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutgoingImage {
     pub bytes: Vec<u8>,
@@ -25,7 +24,6 @@ pub struct OutgoingImage {
     pub redacted: bool,
 }
 
-/// The one hook cloud describe calls before a preview is shown and sent (`IDescribeRedactor`).
 pub trait DescribeRedactor: Send + Sync {
     fn redact(
         &self,
@@ -34,13 +32,11 @@ pub trait DescribeRedactor: Send + Sync {
         ct: &CancelToken,
     ) -> Result<OutgoingImage, DescribeError>;
 
-    /// True only for a redactor that really blacks out sensitive areas.
     fn redacts_images(&self) -> bool {
         false
     }
 }
 
-/// Default pass-through redactor: marks `redacted = false`, so chat sends no images.
 pub struct PassThroughRedactor;
 
 impl DescribeRedactor for PassThroughRedactor {
@@ -55,7 +51,6 @@ impl DescribeRedactor for PassThroughRedactor {
     }
 }
 
-/// Provider or redaction failure with a short message safe to show.
 #[derive(Debug, Clone, Error)]
 pub enum DescribeError {
     #[error("{0}")]
@@ -68,7 +63,6 @@ pub enum DescribeError {
     Cancelled,
 }
 
-/// Sends one image to the configured provider and returns its text (`CloudDescriber`).
 pub struct CloudDescriber {
     transport: Arc<dyn HttpTransport>,
 }
@@ -142,6 +136,7 @@ impl CloudDescriber {
             status
         ));
         if !success {
+            // PRIVACY: scrub the API key from provider error bodies before returning or logging them.
             let mut err = Self::error_text(status, &body, api_key);
             if let Some(k) = api_key
                 && !k.is_empty()
@@ -267,7 +262,6 @@ impl CloudDescriber {
         }
     }
 
-    /// Text of a success body, or `None` when the shape is unknown.
     pub fn parse_text(provider: &str, body: &str) -> Option<String> {
         let root: Value = serde_json::from_str(body).ok()?;
         let mut out = String::new();
@@ -302,7 +296,6 @@ impl CloudDescriber {
                 let cands = root.get("candidates")?.as_array()?;
                 let parts = cands.first()?.get("content")?.get("parts")?.as_array()?;
                 for part in parts {
-                    // Sweep 8 S4-7 (recheck): Gemini thought summaries are not the description.
                     if part.get("thought").and_then(Value::as_bool) == Some(true) {
                         continue;
                     }
@@ -315,8 +308,6 @@ impl CloudDescriber {
         }
     }
 
-    /// `"Provider error (HTTP 401): message"` with the provider's own message scrubbed of `api_key`
-    /// and cut to 200 non-control characters.
     pub fn error_text(status: u16, body: &str, api_key: Option<&str>) -> String {
         let mut message: Option<String> = None;
         if let Ok(mut root) = serde_json::from_str::<Value>(body) {
@@ -335,6 +326,7 @@ impl CloudDescriber {
                 }
             }
         }
+        // PRIVACY: never echo the user's API key back in error messages parsed from provider JSON.
         if let Some(ref mut m) = message
             && let Some(k) = api_key
             && !k.is_empty()

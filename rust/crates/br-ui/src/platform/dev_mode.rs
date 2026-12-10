@@ -1,26 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Machine-level Developer Mode registry flag (`HKLM\SOFTWARE\Celarvel\BetterRecall\DeveloperMode`)
 //! and elevated PowerShell (UAC) creation helper behind a testable trait.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Abstraction over the machine-level Developer Mode registry flag so tests and mock UI never
-/// touch `HKLM` and never start PowerShell.
 pub trait DevModeMachineFlag: Send + Sync {
-    /// True when the machine flag exists and is enabled.
     fn is_present(&self) -> bool;
 
-    /// Runs elevated (UAC) creation of the machine flag.
     fn create_elevated(&self) -> Result<(), String>;
 
-    /// Deletes the machine flag without elevation (allowed by the user's Delete ACL right).
     fn delete(&self) -> Result<(), String>;
 }
 
-/// Real Windows implementation backed by `HKLM\SOFTWARE\Celarvel\BetterRecall\DeveloperMode`
-/// and `ShellExecuteExW("runas", powershell.exe, ...)`.
 pub struct WindowsDevModeMachineFlag;
 
 impl DevModeMachineFlag for WindowsDevModeMachineFlag {
@@ -37,8 +30,6 @@ impl DevModeMachineFlag for WindowsDevModeMachineFlag {
     }
 }
 
-/// In-memory implementation for `--mock-no-shell` and unit tests (never touches `HKLM` or
-/// launches PowerShell).
 pub struct MemoryDevModeMachineFlag {
     present: AtomicBool,
     fail_uac: AtomicBool,
@@ -116,9 +107,8 @@ fn create_flag_elevated_windows() -> Result<(), String> {
         .map_err(|e| format!("could not build elevation script: {e}"))?;
     let encoded = br_contracts::developer::encode_powershell_command(&script);
 
-    // Resolve %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe from GetSystemDirectoryW
-    // (absolute path, never a PATH lookup and never one of our own executables).
     let mut sys_buf = [0u16; 260];
+    // SAFETY: sys_buf is a writable stack UTF-16 slice passed to GetSystemDirectoryW.
     let sys_len = unsafe { GetSystemDirectoryW(Some(&mut sys_buf)) } as usize;
     if sys_len == 0 || sys_len >= sys_buf.len() {
         return Err("GetSystemDirectoryW failed".to_string());
@@ -147,6 +137,8 @@ fn create_flag_elevated_windows() -> Result<(), String> {
         ..Default::default()
     };
 
+    // PRIVACY: enabling the HKLM Developer Mode flag requires explicit UAC administrator elevation via runas.
+    // SAFETY: info.cbSize matches sizeof(SHELLEXECUTEINFOW) and all wide string pointers stay alive across the call.
     unsafe { ShellExecuteExW(&mut info) }
         .map_err(|e| format!("ShellExecuteExW(runas) failed: {e}"))?;
 
@@ -155,13 +147,16 @@ fn create_flag_elevated_windows() -> Result<(), String> {
     }
 
     const TIMEOUT_MS: u32 = 120_000;
+    // SAFETY: info.hProcess is a valid owned process handle returned by ShellExecuteExW with SEE_MASK_NOCLOSEPROCESS.
     let wait = unsafe { WaitForSingleObject(info.hProcess, TIMEOUT_MS) };
     let mut exit_code: u32 = 1;
     let got_code = if wait == WAIT_OBJECT_0 {
+        // SAFETY: info.hProcess is valid and exited, and exit_code is a valid stack out-pointer.
         unsafe { GetExitCodeProcess(info.hProcess, &mut exit_code) }.is_ok()
     } else {
         false
     };
+    // SAFETY: info.hProcess is owned by this function and closed once before returning.
     let _ = unsafe { CloseHandle(info.hProcess) };
 
     if wait != WAIT_OBJECT_0 {

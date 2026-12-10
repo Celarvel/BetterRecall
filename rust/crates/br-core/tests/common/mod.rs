@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 #![allow(dead_code)]
 
@@ -49,8 +49,6 @@ impl TempHome {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let root = test_tmp_root().join("br-core-store");
         fs::create_dir_all(&root).expect("create temp root");
-        // A dir left by an earlier run with the same pid may hold a store.db under another key;
-        // `create_dir` fails on an existing path, so every home starts empty.
         let path = loop {
             let id = SEQ.fetch_add(1, Ordering::Relaxed);
             let p = root.join(format!("h-{}-{id}", std::process::id()));
@@ -229,6 +227,7 @@ pub fn audio(ts: DateTime<Utc>, text: &str, app: &str) -> NewAudioCapture {
         text: text.to_string(),
         language: "en".to_string(),
         app: app.to_string(),
+        fg_app: String::new(),
     }
 }
 

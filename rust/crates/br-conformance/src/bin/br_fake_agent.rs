@@ -1,18 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Fake agent for the worker tests (port of tests/BetterRecall.Worker.Tests/FakeAgent). Staged as
-//! `<install>\BetterRecall.Agent.exe` so the worker's server-image check passes.
-//!
-//! `br-fake-agent <workerExe> <home> <out.txt> [--real] [--wav <path>] [--settings <json|@file>] [--space] [--measure]`
-//!
-//! Creates the private pipe, starts the worker, sends hello, embed_text (query + document),
-//! embed_image (bgra8), transcribe, shutdown; writes every response header plus the worker exit
-//! code to out.txt, one line each. `--settings` is handed to the worker on stdin
-//! (`--settings-stdin`) as the agent's worker keys (sweep 4 C5). `--space` sends hello, bench,
-//! embed_text and shutdown only, to see which embedder each reply names (sweep 4 A-M3).
-//! `--measure` times start-up, hello, five text and three 1280x720 image embeds and one OCR read,
-//! then reads the worker's memory and its CPU time over a 30 s idle window; no bench.
+//! Fake agent for the worker tests (port of tests/BetterRecall.Worker.Tests/FakeAgent).
 
 use std::fs;
 use std::io::{self, Write};
@@ -69,7 +58,6 @@ fn parse_args() -> Args {
             "--settings" if i + 1 < a.len() => {
                 i += 1;
                 let v = &a[i];
-                // @file: JSON that a shell would mangle.
                 r.settings = Some(match v.strip_prefix('@') {
                     Some(path) => fs::read_to_string(path).unwrap_or_else(|e| {
                         eprintln!("cannot read {path}: {e}");
@@ -98,7 +86,17 @@ impl Session<'_> {
         self.id += 1;
         r.id = self.id;
         let sw = Instant::now();
-        let (resp, p) = self.server.send(&r, payload)?;
+        let (resp, p) = loop {
+            let (resp, p) = self.server.send(&r, payload)?;
+            let loading = resp
+                .error
+                .as_deref()
+                .is_some_and(|e| e.starts_with("Model loading:"));
+            if !loading || sw.elapsed() > Duration::from_secs(120) {
+                break (resp, p);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
         let ms = sw.elapsed().as_millis();
         let head = to_json_string(&resp).map_err(io::Error::other)?;
         self.lines.push(if self.timed {
@@ -106,13 +104,11 @@ impl Session<'_> {
         } else {
             format!("{head} payload={}", p.len())
         });
-        // Partial results survive a kill (a hung worker in a timed-out test).
         write_lines(self.out_file, self.lines);
         Ok(())
     }
 }
 
-/// Writes `lines` CRLF-terminated (like .NET `File.WriteAllLines`).
 fn write_lines(path: &str, lines: &[String]) {
     let mut text = lines.join("\r\n");
     text.push_str("\r\n");
@@ -192,7 +188,6 @@ fn main() {
         && let Some(mut stdin) = worker.stdin.take()
     {
         let _ = stdin.write_all(s.as_bytes());
-        // Dropping stdin closes it: the worker reads to end of input.
     }
 
     let mut lines = Vec::new();
@@ -352,12 +347,12 @@ fn run(
     Ok(())
 }
 
-/// (working set, peak working set, private bytes) in MiB.
 fn memory_mb(h: HANDLE) -> (f64, f64, f64) {
     let mut c = PROCESS_MEMORY_COUNTERS_EX {
         cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
         ..Default::default()
     };
+    // SAFETY: h is the live child process handle, c.cb matches sizeof(PROCESS_MEMORY_COUNTERS_EX), and its prefix layout matches PROCESS_MEMORY_COUNTERS.
     let ok = unsafe {
         GetProcessMemoryInfo(
             h,
@@ -376,7 +371,6 @@ fn memory_mb(h: HANDLE) -> (f64, f64, f64) {
     )
 }
 
-/// Kernel + user CPU time in seconds.
 fn cpu_seconds(h: HANDLE) -> f64 {
     let (mut create, mut exit, mut kernel, mut user) = (
         FILETIME::default(),
@@ -384,6 +378,7 @@ fn cpu_seconds(h: HANDLE) -> f64 {
         FILETIME::default(),
         FILETIME::default(),
     );
+    // SAFETY: h is the live child process handle and all four FILETIME out-pointers are valid stack locals.
     if unsafe { GetProcessTimes(h, &mut create, &mut exit, &mut kernel, &mut user) }.is_err() {
         return 0.0;
     }
@@ -395,7 +390,6 @@ fn bad(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
-/// Reads a 16 kHz mono 16-bit PCM WAV as floats in [-1, 1).
 fn read_wav16(path: &Path) -> io::Result<Vec<f32>> {
     let b = fs::read(path)?;
     if b.len() < 12 {

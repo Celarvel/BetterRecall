@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Watchdog detecting failed or stalled hardware replay encoders (`Replay\EncoderWatchdog.cs`).
+//! Watchdog detecting failed or stalled hardware replay encoders.
 
-/// Decides when a live replay encoder has failed (A7): it reported an error, or frames went in
-/// (or waited on a busy encoder) for `stall_ms` with no packet coming out. Pure: clock passed in.
 pub struct EncoderWatchdog {
     stall_ms: i64,
     last_packets: i64,
@@ -28,7 +26,6 @@ impl EncoderWatchdog {
         self.stall_ms
     }
 
-    /// A frame was submitted, or could not be because the encoder was not ready.
     pub fn attempt(&mut self, now_ms: i64) {
         if self.last_attempt_ms == i64::MIN || now_ms - self.last_attempt_ms > self.stall_ms {
             self.last_progress_ms = self.last_progress_ms.max(now_ms);
@@ -36,7 +33,6 @@ impl EncoderWatchdog {
         self.last_attempt_ms = now_ms;
     }
 
-    /// Returns the failure reason, or `None` while the encoder is healthy.
     pub fn check(&mut self, now_ms: i64, packets_out: i64, error: Option<&str>) -> Option<String> {
         if let Some(err) = error
             && !err.is_empty()
@@ -48,8 +44,6 @@ impl EncoderWatchdog {
             self.last_progress_ms = now_ms;
             return None;
         }
-        // Sweep 8 S1-17 (recheck): no attempt for a stall period means the engine was paused;
-        // the check that runs first after the pause (before its attempt) is not a stall.
         if self.last_attempt_ms >= self.last_progress_ms
             && now_ms - self.last_attempt_ms <= self.stall_ms
             && now_ms - self.last_progress_ms >= self.stall_ms

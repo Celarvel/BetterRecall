@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Deterministic canonical JSON encoding (compact UTF-8, sorted object keys at every level, LF).
 
@@ -8,11 +8,6 @@ use serde_json::Value;
 
 use crate::TrustError;
 
-/// Serializes `value` as compact UTF-8 JSON with object keys sorted lexicographically at every
-/// nesting level and a single trailing `\n`.
-///
-/// Sorting explicitly guarantees canonical output even when another workspace crate enables
-/// `serde_json`'s `preserve_order` feature through Cargo feature unification.
 pub(crate) fn to_canonical_json_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, TrustError> {
     let val = serde_json::to_value(value)
         .map_err(|e| TrustError::BadFormat(format!("JSON value conversion failed: {e}")))?;

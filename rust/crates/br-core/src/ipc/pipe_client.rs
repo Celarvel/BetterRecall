@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Client side of the line protocol with trust checks (`PipeClient.cs`).
 
@@ -31,9 +31,6 @@ pub enum PipeConnectResult {
     NotTrusted,
 }
 
-/// Client side of the line protocol with research 7.4 client checks:
-/// anonymous impersonation level, 1 s default connect timeout, server image path must equal the
-/// expected agent path, same session, and PID-reuse check.
 pub struct PipeClient {
     stream: PipeStream,
     reader: PipeLineReader,
@@ -47,7 +44,6 @@ impl PipeClient {
         self.server_pid
     }
 
-    /// Connects and runs the trust check. Client is `None` unless the result is `Ok`.
     pub fn connect(
         pipe_name: &str,
         expected_server_image: &str,
@@ -57,7 +53,6 @@ impl PipeClient {
         Self::connect_with_clock(pipe_name, expected_server_image, timeout_ms, Utc::now, ct)
     }
 
-    /// `wall_clock`: tests step the clock without touching the PC's.
     pub fn connect_with_clock(
         pipe_name: &str,
         expected_server_image: &str,
@@ -77,6 +72,7 @@ impl PipeClient {
             if ct.is_cancelled() {
                 return (PipeConnectResult::NotRunning, None);
             }
+            // SAFETY: wide is NUL-terminated UTF-16 and flags restrict pipe impersonation to SECURITY_ANONYMOUS.
             match unsafe {
                 CreateFileW(
                     PCWSTR(wide.as_ptr()),
@@ -101,6 +97,7 @@ impl PipeClient {
                         let rem_ms = (deadline - now)
                             .as_millis()
                             .clamp(1, (u32::MAX - 1) as u128) as u32;
+                        // SAFETY: wide is a valid NUL-terminated UTF-16 named pipe path.
                         let _ = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), rem_ms) };
                     } else if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
                         std::thread::sleep(Duration::from_millis(20).min(deadline - now));
@@ -111,6 +108,7 @@ impl PipeClient {
             }
         };
 
+        // SAFETY: handle is a valid overlapped named pipe handle returned by CreateFileW and uniquely owned here.
         let Ok(stream) = (unsafe { PipeStream::from_raw_handle(handle) }) else {
             return (PipeConnectResult::NotRunning, None);
         };
@@ -118,10 +116,12 @@ impl PipeClient {
 
         let mut pid = 0u32;
         let mut session = 0u32;
+        // SAFETY: stream.raw_handle() is an open pipe handle and pid/session are valid stack out-pointers.
         let ok_ids = unsafe {
             GetNamedPipeServerProcessId(stream.raw_handle(), &mut pid).is_ok()
                 && GetNamedPipeServerSessionId(stream.raw_handle(), &mut session).is_ok()
         };
+        // PRIVACY: refuse the pipe unless the server is in our session and its executable matches the expected image.
         if !ok_ids
             || session != ProcessInfo::current_session()
             || ProcessInfo::session_of(pid as i32) != ProcessInfo::current_session()
@@ -148,7 +148,6 @@ impl PipeClient {
         )
     }
 
-    /// Connects without server image trust checks (test helper for raw pipe/wire tests).
     pub fn connect_raw(pipe_name: &str, timeout_ms: u32) -> io::Result<PipeStream> {
         let base = PipeNames::base(pipe_name);
         let path = format!(r"\\.\pipe\{base}");
@@ -158,6 +157,7 @@ impl PipeClient {
         );
         let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
         loop {
+            // SAFETY: wide is NUL-terminated UTF-16 and flags restrict pipe impersonation to SECURITY_ANONYMOUS.
             match unsafe {
                 CreateFileW(
                     PCWSTR(wide.as_ptr()),
@@ -169,6 +169,7 @@ impl PipeClient {
                     None,
                 )
             } {
+                // SAFETY: h is a valid overlapped named pipe handle returned by CreateFileW and uniquely owned here.
                 Ok(h) => return unsafe { PipeStream::from_raw_handle(h) },
                 Err(e) => {
                     let now = Instant::now();
@@ -179,6 +180,7 @@ impl PipeClient {
                         let rem_ms = (deadline - now)
                             .as_millis()
                             .clamp(1, (u32::MAX - 1) as u128) as u32;
+                        // SAFETY: wide is a valid NUL-terminated UTF-16 named pipe path.
                         let _ = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), rem_ms) };
                     } else if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
                         std::thread::sleep(Duration::from_millis(20).min(deadline - now));
@@ -190,23 +192,20 @@ impl PipeClient {
         }
     }
 
-    /// Writes one request line without reading a reply. Used to keep write vs read failures distinct for retry rules.
     pub fn write_line(&mut self, line: &str, ct: &CancelToken) -> Result<(), LineError> {
         use zeroize::Zeroize;
         let mut clean = line.replace(['\r', '\n'], " ");
         let res = self.stream.write_line(&clean, None, ct);
-        // Request lines can carry a passphrase: do not leave the copy around.
+        // PRIVACY: zeroize the outbound command buffer because requests can contain unlock passphrases or API keys.
         clean.zeroize();
         res.map_err(LineError::Io)
     }
 
-    /// Sends one request line and reads one response line. `Ok(None)` when the server closed the pipe.
     pub fn request(&mut self, line: &str, ct: &CancelToken) -> Result<Option<String>, LineError> {
         self.write_line(line, ct)?;
         self.read_line(ct)
     }
 
-    /// Sends one request line with a read/write timeout.
     pub fn request_timeout(
         &mut self,
         line: &str,
@@ -218,12 +217,10 @@ impl PipeClient {
         self.reader.read_line(Self::MAX_RESPONSE_BYTES, Some(timeout), ct)
     }
 
-    /// Buffered line read, up to 16 MiB. `Ok(None)` at end of stream.
     pub fn read_line(&mut self, ct: &CancelToken) -> Result<Option<String>, LineError> {
         self.reader.read_line(Self::MAX_RESPONSE_BYTES, None, ct)
     }
 
-    /// Buffered line read with timeout.
     pub fn read_line_timeout(
         &mut self,
         timeout: Duration,

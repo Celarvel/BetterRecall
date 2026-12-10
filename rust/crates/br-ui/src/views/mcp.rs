@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,8 @@ use br_mcp_clients::{
 };
 use gpui::{
     AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    px,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -21,6 +22,7 @@ use crate::fluent::controls::{FluentButton, FluentToggleSwitch, fluent_card};
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, ROBOT, glyph_icon};
 use crate::mock::{AgentApi, McpStandingApproval};
 use crate::views::bypass::{self, BypassFlow};
+use crate::views::presence::PresencePrompt;
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
@@ -56,21 +58,15 @@ fn detect_cline(env: &ClientEnv) -> bool {
         || env.home.join(".cline").exists()
 }
 
-/// Values of the "Server status" card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerInfo {
-    /// Settings `mcp.enabled`.
     pub mcp_enabled: bool,
-    /// The agent of this data folder holds its single-instance mutex.
     pub agent_running: bool,
-    /// Relay path every client entry names (absolute in the real app).
     pub relay: String,
-    /// Why a new entry would not work (relay missing, no install record), if so.
     pub relay_problem: Option<String>,
 }
 
 impl ServerInfo {
-    /// Canned card for screenshots (`--mock`, `--mock-mcp-home`).
     pub fn mock() -> Self {
         Self {
             mcp_enabled: true,
@@ -81,7 +77,6 @@ impl ServerInfo {
     }
 }
 
-/// Abstraction over `br_mcp_clients` so mock mode never touches real user config files.
 pub trait McpBackend: Send + Sync {
     fn list(&self) -> Vec<ClientStatus>;
     fn add(&self, id: &str) -> Result<Change, ClientError>;
@@ -90,10 +85,6 @@ pub trait McpBackend: Send + Sync {
     fn server(&self) -> ServerInfo;
 }
 
-/// Backend backed by `br_mcp_clients`. `system()` is the real app (sweep 9 D1): the machine's
-/// client configs, the relay of `DataPaths::home()` and the same `BETTERRECALL_HOME` rule as
-/// `betterrecall mcp ...` ([`McpTarget::for_home`]), with the relay checked before Add.
-/// `new`/`from_mock_home` use an injected [`ClientEnv`] and a canned server card.
 pub struct RealMcpBackend {
     env: ClientEnv,
     target: McpTarget,
@@ -101,7 +92,6 @@ pub struct RealMcpBackend {
 }
 
 impl RealMcpBackend {
-    /// The real app's backend, `None` when `USERPROFILE` or `APPDATA` is unset.
     pub fn system() -> Option<Self> {
         let env = ClientEnv::from_system()?;
         Some(Self {
@@ -189,7 +179,6 @@ impl McpBackend for RealMcpBackend {
     }
 }
 
-/// Real-app backend when the user profile folders are unknown: no clients, every action refused.
 struct NoEnvBackend {
     target: McpTarget,
 }
@@ -224,7 +213,6 @@ impl McpBackend for NoEnvBackend {
     }
 }
 
-/// In-memory fake backend with three canned clients for safe mock mode without `--mock-mcp-home`.
 pub struct FakeMcpBackend {
     clients: Mutex<Vec<ClientStatus>>,
     relay: String,
@@ -397,14 +385,10 @@ pub fn build_mock_backend(mock_mcp_home: Option<&Path>) -> Arc<dyn McpBackend> {
     }
 }
 
-/// Which backend the page runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpMode {
-    /// `--mock` without `--mock-mcp-home`: canned rows, nothing touched (screenshots).
     Fake,
-    /// `--mock-mcp-home <dir>`: real file edits inside `<dir>` only.
     MockHome(PathBuf),
-    /// Normal run: the machine's client configs and this data folder's relay (D1).
     System,
 }
 
@@ -417,7 +401,6 @@ impl McpMode {
         }
     }
 
-    /// Mode from this process's command line; an unparsable one stays on the fake backend.
     fn from_process_args(mock_mcp_home: Option<&Path>) -> Self {
         let mock = crate::args::LaunchArgs::try_parse(std::env::args().skip(1))
             .map(|a| a.mock)
@@ -447,7 +430,6 @@ fn format_change_message(change: &Change) -> String {
         ChangeKind::Removed => tr("Removed"),
         ChangeKind::NotPresent => tr("Not configured"),
     };
-    // D5: name a backup only when this change wrote one, or say the kept one is the first edit's.
     format!("{verb}{}", change.backup_note().unwrap_or_default())
 }
 
@@ -508,12 +490,10 @@ enum BusyAction {
 
 pub struct McpView {
     agent: Arc<dyn AgentApi>,
-    /// 0.4.2 item 7: Bypass turn-on dialog, Tools and Approvals expanders.
     bypass: BypassFlow,
     tools_open: bool,
     approvals_open: bool,
     approvals: Vec<McpStandingApproval>,
-    /// Result of the last switch or Remove (error text in red).
     settings_msg: Option<(bool, String)>,
     backend: Arc<dyn McpBackend>,
     clients: Vec<ClientStatus>,
@@ -524,12 +504,11 @@ pub struct McpView {
     refresh_gen: u64,
     tip_visible: bool,
     focus_handle: FocusHandle,
+    presence: PresencePrompt,
+    _presence_enter: Subscription,
 }
 
 impl McpView {
-    /// Picks the backend from the process command line (`--mock`, `--mock-mcp-home`): the real
-    /// clients in a normal run, the fake one only for mock screenshots (D1). `with_mode` takes
-    /// the mode directly.
     pub fn new(
         agent: Arc<dyn AgentApi>,
         mock_mcp_home: Option<&Path>,
@@ -550,13 +529,19 @@ impl McpView {
         let backend = build_backend(&mode);
         let (clients, target_hints, server) = collect_clients_and_hints(backend.as_ref());
         let focus_handle = cx.focus_handle();
-        // Sweep 10 L6: no pipe round trip on the GPUI thread while the main window opens; the
-        // page loads its approvals when it is opened (`refresh`). The mock answers in memory.
         let approvals = if agent.is_live() {
             Default::default()
         } else {
             agent.mcp_approvals().unwrap_or_default()
         };
+        let presence = PresencePrompt::new(window, cx);
+        let presence_enter = presence.subscribe_enter(
+            |v: &mut Self| &mut v.presence,
+            agent.clone(),
+            Self::presence_done,
+            window,
+            cx,
+        );
         Self {
             bypass: BypassFlow::new(window, cx),
             agent,
@@ -573,14 +558,25 @@ impl McpView {
             refresh_gen: 0,
             tip_visible: show_tip,
             focus_handle,
+            presence,
+            _presence_enter: presence_enter,
         }
+    }
+
+    fn presence_done(
+        &mut self,
+        res: Result<(), String>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_msg = res.err().map(|e| (true, e));
+        cx.notify();
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
     }
 
-    /// Re-read the client list whenever the MCP page is opened so external edits are reflected.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.busy_action.is_some() {
             return;
@@ -651,8 +647,6 @@ impl McpView {
                         this.row_messages.insert(id, (true, e.to_string()));
                     }
                 }
-                // If the clicked secondary Remove button disappeared (or primary slot is gone),
-                // move focus to the page handle so keyboard users keep a focus position.
                 let has_primary = this.clients.iter().find(|c| c.id == id).is_some_and(|c| {
                     add_or_update_label(c).is_some()
                         || (matches!(c.kind, ClientKind::File { .. })
@@ -681,7 +675,6 @@ impl McpView {
         self.run_change(id, slot, |b, id| b.remove(id), window, cx);
     }
 
-    /// Saves one MCP switch now (no Save button on this page). Bypass on goes through the dialog.
     fn set_switch(&mut self, key: String, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if key == bypass::MCP_KEY && on {
             self.bypass.open(bypass::MCP_KEY, self.agent.as_ref());
@@ -695,17 +688,15 @@ impl McpView {
             cx.notify();
             return;
         }
-        let agent = self.agent.clone();
-        cx.spawn_in(window, async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.set_bool_setting(&key, on) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.settings_msg = res.err().map(|e| (true, e.message));
-                cx.notify();
-            });
-        })
-        .detach();
+        PresencePrompt::set_bool_with_presence(
+            |v: &mut Self| &mut v.presence,
+            self.agent.clone(),
+            key,
+            on,
+            Self::presence_done,
+            window,
+            cx,
+        );
     }
 
     fn confirm_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -781,7 +772,6 @@ const GLYPH_PERMISSIONS: &str = "\u{E8D7}";
 const GLYPH_PHOTO: &str = "\u{EB9F}";
 const GLYPH_WARNING: &str = "\u{E7BA}";
 
-/// Group headers of the Tools expander (plan 7.3 table).
 const TOOL_GROUPS: [(&str, &str, &str); 4] = [
     ("read", "Read", "Search and read text. Never asks."),
     ("images", "Images", "Send redacted screenshots. Always asks, even with Bypass on."),
@@ -789,7 +779,6 @@ const TOOL_GROUPS: [(&str, &str, &str); 4] = [
     ("settings", "Settings", "Change allowed settings. Asks every time."),
 ];
 
-/// Second line of a tool row: its name and when it asks.
 pub(crate) fn tool_caption(d: &br_contracts::mcp_tools::McpToolDef) -> String {
     use br_contracts::mcp_tools::McpApproval;
     let rule = match d.approval {
@@ -801,7 +790,6 @@ pub(crate) fn tool_caption(d: &br_contracts::mcp_tools::McpToolDef) -> String {
     format!("{}: {rule}", d.name)
 }
 
-/// True when the edition or Windows build turns this MCP switch off (`mcp.fullImages`, a tool).
 pub(crate) fn edition_blocked(key: &str, s: &crate::mock::Settings) -> bool {
     if let Some(tool) = key.strip_prefix("mcp.tools.") {
         return br_contracts::edition::tool_feature(tool)
@@ -810,14 +798,12 @@ pub(crate) fn edition_blocked(key: &str, s: &crate::mock::Settings) -> bool {
     crate::views::edition::key_reason(key, s).is_some()
 }
 
-/// "Choose which tools AI clients can use. 9 of 17 on."
 pub(crate) fn tools_summary(m: &crate::mock::McpSettings) -> String {
     let all = br_contracts::mcp_tools::MCP_TOOLS;
     let on = all.iter().filter(|d| m.tool_on(d.name)).count();
     trf("Choose which tools AI clients can use. {0} of {1} on.", &[&on, &all.len()])
 }
 
-/// A WinUI `SettingsCard`: icon, header and description, control on the right.
 fn settings_card(
     t: &FluentTheme,
     card: gpui::Div,
@@ -841,13 +827,11 @@ fn settings_card(
                     .child(body(tr(header)).text_color(t.text_primary))
                     .child(caption(desc).text_color(t.text_secondary)),
             )
-            // Sweep 13 Part D: the toggle shrank and long descriptions ran under it.
             .child(div().flex_shrink_0().child(control)),
     )
     .into_any_element()
 }
 
-/// A row inside an expander: text aligned with the header text, control on the right.
 fn expander_item(
     t: &FluentTheme,
     header: String,
@@ -888,8 +872,6 @@ fn expander_shell(t: &FluentTheme) -> gpui::Div {
 impl Render for McpView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        // Sweep 11: a lock ends every standing approval in the agent; drop the shown copy too
-        // (the page reloads the real list when it is opened again).
         if self.agent.status().locked && !self.approvals.is_empty() {
             self.approvals.clear();
         }
@@ -906,6 +888,16 @@ impl Render for McpView {
                 this.bypass.close(window, cx);
                 cx.notify();
             }),
+        );
+        let presence_dialog = self.presence.render(
+            "mcp-presence-dlg",
+            "mcp-presence-box",
+            |v: &mut Self| &mut v.presence,
+            self.agent.clone(),
+            Self::presence_done,
+            &t,
+            window,
+            cx,
         );
 
         let server_row = |label: &'static str, value: String| {
@@ -984,9 +976,6 @@ impl Render for McpView {
                                     h_flex()
                                         .gap(px(8.0))
                                         .items_center()
-                                        // V37: one accent button per screen; every client row has
-                                        // its own Add, so they are standard buttons (like list
-                                        // rows in Windows Settings).
                                         .children(add_label.map(|label| {
                                             FluentButton::new(("mcp-primary", idx))
                                                 .disabled(primary_disabled || primary_loading)
@@ -1130,6 +1119,7 @@ impl Render for McpView {
             .size_full()
             .child(bypass::page_frame(&t, bypass_on, page))
             .children(dialog)
+            .children(presence_dialog)
     }
 }
 
@@ -1143,7 +1133,6 @@ impl McpView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let weak = cx.entity().downgrade();
-        // BetterRecall Lite (or an old Windows) turns some tools off for good (plan 0.4.2 item 9).
         let gated = edition_blocked(&key, &self.agent.settings());
         FluentToggleSwitch::new(id, on && !gated)
             .disabled(gated)
@@ -1188,7 +1177,6 @@ impl McpView {
             .into_any_element()
     }
 
-    /// MCP server, Bypass, full images, Tools and Approvals (plan 0.4.2 item 7, WinUI reference).
     fn render_settings(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let s = self.agent.settings();
         let m = &s.mcp;
@@ -1226,7 +1214,6 @@ impl McpView {
             self.switch("mcp-set-full", "mcp.fullImages".into(), m.full_images, "Full-size images", cx),
         ));
 
-        // Tools expander.
         let mut tools = expander_shell(t).child(self.expander_header(
             t,
             "mcp-tools-header",
@@ -1267,7 +1254,6 @@ impl McpView {
         }
         out.push(tools.into_any_element());
 
-        // Approvals expander.
         let mut approvals = expander_shell(t).child(self.expander_header(
             t,
             "mcp-approvals-header",

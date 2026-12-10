@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `UnlockPanel.xaml(.cs)` port — shared between `MainShell` (over data pages
 //! when locked or when Unlock is clicked) and `LauncherWindow` (leaving Close uncovered, S8-9).
@@ -26,19 +26,15 @@ use crate::mock::{AgentApi, EffectiveUnlockMode, effective_unlock_mode};
 
 pub type UnlockCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Which field an error is about; it is shown under that field (sweep 12 V35).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ErrField {
-    /// Not about one field: shown at the bottom of the panel.
     Panel,
     Code,
     New,
     Confirm,
-    /// The unlock password / passphrase box.
     Secret,
 }
 
-/// Field an agent or UI error from the new-password form belongs to, from its text.
 fn error_field(msg: &str) -> ErrField {
     let m = msg.to_ascii_lowercase();
     if m.contains("recovery code") {
@@ -52,13 +48,10 @@ fn error_field(msg: &str) -> ErrField {
     }
 }
 
-/// Top of the lock panel from the window height: the same in every state and on every page
-/// (sweep 12 V15: centring it moved it with the status bar, the error bar and the reset form).
 pub fn panel_top(viewport_h: f32) -> f32 {
     (viewport_h * 0.18).clamp(24.0, 160.0)
 }
 
-/// Body line under "BetterRecall is locked": what to do, not a restatement of the title.
 fn body_line(mode: EffectiveUnlockMode, hello_missing: bool) -> &'static str {
     match mode {
         EffectiveUnlockMode::Password => {
@@ -88,22 +81,15 @@ fn secret_hint(mode: EffectiveUnlockMode) -> &'static str {
 pub struct UnlockPanelView {
     agent: Arc<dyn AgentApi>,
     pass_input: Entity<InputState>,
-    /// New password and its confirmation: first-password setup (no Hello, no password) and
-    /// Forgot password.
     new_input: Entity<InputState>,
     confirm_input: Entity<InputState>,
-    /// Recovery code for Forgot password on a PC without Windows Hello.
     code_input: Entity<InputState>,
-    /// Forgot password panel open (password mode only).
     reset_open: bool,
-    /// A recovery code exists (fetched off the UI thread in `refresh`).
     recovery_set: bool,
     error: Option<String>,
-    /// The field `error` is about.
     err_field: ErrField,
     busy: bool,
     last_mode: Option<EffectiveUnlockMode>,
-    /// Language the placeholders were set in; they are set again when it changes.
     last_lang: &'static str,
     on_unlocked: UnlockCallback,
     on_wipe_requested: Option<UnlockCallback>,
@@ -193,6 +179,7 @@ impl UnlockPanelView {
             self.recovery_set = self.agent.recovery_status().set;
         }
         self.reset_open = false;
+        // PRIVACY: Wipe password, new-password, and recovery-code inputs on refresh so secrets never linger in UI state.
         for inp in [&self.new_input, &self.confirm_input, &self.code_input] {
             inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
         }
@@ -245,8 +232,6 @@ impl UnlockPanelView {
         self.err_field = field;
     }
 
-    /// Opens Forgot password with the focus in its first field: the recovery code when it is
-    /// asked for (no Windows Hello), New password otherwise (sweep 12 V35).
     fn open_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_open = true;
         self.error = None;
@@ -264,9 +249,13 @@ impl UnlockPanelView {
             return;
         }
         let secret = self.pass_input.read(cx).value().to_string();
-        if secret.is_empty() {
+        let s = self.agent.settings();
+        let dev = br_contracts::developer::active_with(s.developer.mode, br_contracts::developer::machine_flag_present());
+        let needs_secret = s.security.require_unlock && !dev;
+        if secret.is_empty() && needs_secret {
             return;
         }
+        // PRIVACY: Clear the password field before spawning unlock so the secret is not left in UI state.
         self.pass_input
             .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
         self.busy = true;
@@ -275,7 +264,7 @@ impl UnlockPanelView {
         let agent = self.agent.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
-                .background_spawn(async move { agent.unlock(Some(&secret)) })
+                .background_spawn(async move { agent.unlock((!secret.is_empty()).then_some(secret.as_str())) })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.busy = false;
@@ -295,7 +284,6 @@ impl UnlockPanelView {
         .detach();
     }
 
-    /// First password (no Hello, no password) or Forgot password, depending on the state.
     fn submit_new_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -310,6 +298,7 @@ impl UnlockPanelView {
             return;
         }
         let hello = self.agent.password_status().hello_available;
+        // PRIVACY: Fail closed on password reset without Windows Hello; a recovery code is required.
         let code = (!setup && !hello).then_some(code);
         if code.as_deref().is_some_and(str::is_empty) {
             self.set_error(tr("Enter your recovery code.").to_string(), ErrField::Code);
@@ -355,7 +344,6 @@ impl UnlockPanelView {
     }
 }
 
-/// UI-side check before the agent sees the new password.
 fn new_password_problem(next: &str, confirm: &str) -> Option<&'static str> {
     let n = next.chars().count();
     if !(6..=256).contains(&n) {
@@ -394,7 +382,6 @@ impl Render for UnlockPanelView {
 
         let body_text = body_line(mode, hello_missing);
 
-        // No Hello and no password: the first password is set right here (agent `password setup`).
         let setup_mode = hello_missing && !pw_status.set;
         let reset_mode = mode == EffectiveUnlockMode::Password && self.reset_open;
         let body_text = if reset_mode {
@@ -427,7 +414,6 @@ impl Render for UnlockPanelView {
         );
         let top = panel_top(f32::from(window.viewport_size().height));
 
-        // Opaque SolidBackgroundFillColorBaseBrush so nothing captured shows through while locked.
         div()
             .id("unlock-panel-root")
             .track_focus(&self.focus_handle)
@@ -583,11 +569,10 @@ impl Render for UnlockPanelView {
                                         ),
                                     )
                                 })
-                                // Sweep 12 retest U17: no Windows Hello talk on a PC without Hello.
                                 .when(show_less_secure && pw_status.hello_available, |p| {
                                     p.child(
                                         caption(
-                                            tr("Unlocking with a password is less secure than Windows Hello: anyone who learns it can open your history on this PC. You can switch back in Settings > Security."),
+                                            tr("Unlocking with a password is less secure than Windows Hello: anyone who learns it can open your history on this PC. You can switch back in Settings > Privacy & Security > Security."),
                                         )
                                         .text_color(t.text_secondary),
                                     )
@@ -646,7 +631,6 @@ mod tests {
 
     #[test]
     fn panel_top_is_one_value_per_window_height() {
-        // Same window: same top, whatever the state (status bar, error, reset form).
         assert_eq!(panel_top(800.0), panel_top(800.0));
         assert!(panel_top(200.0) >= 24.0);
         assert!(panel_top(2000.0) <= 160.0);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Sweep 6 G3 ported tests for `ApiKeyStore`, `CloudDescriber`, and `describe preview`/`send`.
 
@@ -25,7 +25,6 @@ fn api_key_encrypted_never_returned_and_legacy_provider_binding() {
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
 
-    // Legacy provider inference from key prefix.
     assert_eq!(
         Some(AiDefaults::CLAUDE),
         ApiKeyStore::legacy_provider("sk-ant-api03-abcdef")
@@ -40,19 +39,15 @@ fn api_key_encrypted_never_returned_and_legacy_provider_binding() {
     );
     assert_eq!(None, ApiKeyStore::legacy_provider("unknown-shape-key"));
 
-    // B9: Claude sk-ant- key must NEVER be treated as OpenAI.
     assert_ne!(
         Some(AiDefaults::OPEN_AI),
         ApiKeyStore::legacy_provider("sk-ant-12345")
     );
 
-    // Invalid key containing whitespace is refused with ERR_API_KEY_RULE.
     let (ok, _, err) = f.call(&mut ui_s, "ai setkey has space");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_API_KEY_RULE, err.unwrap());
 
-    // `ai setkey` stores key DPAPI-encrypted on disk, never returned by `ai`, `settings get`,
-    // `settings.json`, or `audit`.
     let secret = "AIzaSy-SUPER-SECRET-KEY-98765";
     let (ok, st, _) = f.call(&mut ui_s, &format!("ai setkey {secret}"));
     assert!(ok);
@@ -80,7 +75,6 @@ fn api_key_encrypted_never_returned_and_legacy_provider_binding() {
     assert!(audit.iter().any(|a| a.verb == "ai setkey"));
     assert!(!serde_json::to_string(&audit).unwrap().contains(secret));
 
-    // Bound to provider AND endpoint: changing either hides the key.
     let ai_gemini = f.current_settings().ai;
     assert_eq!(Some(secret.to_string()), f.ai_key.read(&ai_gemini));
     let mut ai_claude = ai_gemini.clone();
@@ -90,14 +84,11 @@ fn api_key_encrypted_never_returned_and_legacy_provider_binding() {
     ai_other_ep.endpoint = "http://127.0.0.1:9999".to_string();
     assert!(f.ai_key.read(&ai_other_ep).is_none());
 
-    // `ai clearkey` deletes the key file.
     let (ok, st, _) = f.call(&mut ui_s, "ai clearkey");
     assert!(ok);
     assert_eq!(false, st.unwrap()["keySet"]);
     assert!(!DataPaths::ai_key_file(f.home.path()).exists());
 
-    // Legacy BRA1 file on disk (no explicit binding): Claude `sk-ant-` key reads ONLY under Claude
-    // (never OpenAI or Gemini), and an unknown-shape legacy key reads under NO provider.
     let write_legacy_bra1 = |raw: &str| {
         let blob = ApiKeyStore::protect(raw.as_bytes()).expect("dpapi protect");
         let mut file = Vec::with_capacity(4 + blob.len());
@@ -149,8 +140,6 @@ fn describe_gates_preview_expiry_settings_changed_locked_purged_and_cross_connec
         .add_audio_capture(&audio(Utc::now(), "speech without image", "teams.exe"))
         .unwrap();
 
-    // Item 38: every provider path points at the local fake server before the first call, so
-    // even a regression in the off gate cannot reach a real provider host.
     f.set_settings(json!({
         "ai": {
             "enabled": false,
@@ -160,12 +149,10 @@ fn describe_gates_preview_expiry_settings_changed_locked_purged_and_cross_connec
         }
     }));
 
-    // Off -> ERR_AI_OFF.
     let (ok, _, err) = f.call(&mut ui_s, &format!("describe preview {id}"));
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_AI_OFF, err.unwrap());
 
-    // On, Gemini pointing at local FakeHttpServer (never real Google endpoint), no key -> ERR_NO_API_KEY.
     f.set_settings(json!({
         "ai": {
             "enabled": true,
@@ -178,19 +165,16 @@ fn describe_gates_preview_expiry_settings_changed_locked_purged_and_cross_connec
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_NO_API_KEY, err.unwrap());
 
-    // Set key -> unknown token rejected.
     let (ok, _, _) = f.call(&mut ui_s, "ai setkey AIzaSy-test-key");
     assert!(ok);
     let (ok, _, err) = f.call(&mut ui_s, "describe send unknown-tok");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_TOKEN, err.unwrap());
 
-    // Capture without keyframe -> ERR_NO_IMAGE.
     let (ok, _, err) = f.call(&mut ui_s, &format!("describe preview {id_no_img}"));
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_NO_IMAGE, err.unwrap());
 
-    // Preview expires after 121 s.
     let (ok, prev, _) = f.call(&mut ui_s, &format!("describe preview {id}"));
     assert!(ok);
     let tok_exp = prev.unwrap()["token"].as_str().unwrap().to_string();
@@ -199,7 +183,6 @@ fn describe_gates_preview_expiry_settings_changed_locked_purged_and_cross_connec
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_TOKEN, err.unwrap());
 
-    // B2: token created on session A cannot be sent on session B.
     let (ok, prev2, _) = f.call(&mut ui_s, &format!("describe preview {id}"));
     assert!(ok);
     let tok_sess = prev2.unwrap()["token"].as_str().unwrap().to_string();
@@ -207,18 +190,15 @@ fn describe_gates_preview_expiry_settings_changed_locked_purged_and_cross_connec
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_TOKEN, err.unwrap());
 
-    // B18 (model change): changing model after preview refuses send AND uses up the token.
     f.set_settings(json!({"ai": {"model": "gemini-2.5-pro"}}));
     let (ok, _, err) = f.call(&mut ui_s, &format!("describe send {tok_sess}"));
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_DESCRIBE_CHANGED, err.unwrap());
-    // Re-trying even after reverting settings fails with ERR_TOKEN (ticket was consumed).
     f.set_settings(json!({"ai": {"model": "gemini-2.5-flash"}}));
     let (ok, _, err) = f.call(&mut ui_s, &format!("describe send {tok_sess}"));
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_TOKEN, err.unwrap());
 
-    // B18 (provider change): changing provider after preview refuses send AND consumes token.
     let (ok, prev_p, _) = f.call(&mut ui_s, &format!("describe preview {id}"));
     assert!(ok);
     let tok_prov = prev_p.unwrap()["token"].as_str().unwrap().to_string();
@@ -231,7 +211,6 @@ fn describe_gates_preview_expiry_settings_changed_locked_purged_and_cross_connec
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_TOKEN, err.unwrap());
 
-    // B18 (endpoint change): changing endpoint after preview refuses send AND consumes token.
     let (ok, prev_e, _) = f.call(&mut ui_s, &format!("describe preview {id}"));
     assert!(ok);
     let tok_ep = prev_e.unwrap()["token"].as_str().unwrap().to_string();
@@ -244,7 +223,6 @@ fn describe_gates_preview_expiry_settings_changed_locked_purged_and_cross_connec
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_TOKEN, err.unwrap());
 
-    // Locked gate blocks preview and send.
     let (ok, prev3, _) = f.call(&mut ui_s, &format!("describe preview {id}"));
     assert!(ok);
     let tok_lock = prev3.unwrap()["token"].as_str().unwrap().to_string();
@@ -257,7 +235,6 @@ fn describe_gates_preview_expiry_settings_changed_locked_purged_and_cross_connec
     assert_eq!(CommandProcessor::ERR_LOCKED, err.unwrap());
     f.agent.unlocked.store(true, Ordering::Release);
 
-    // B8: purging capture after preview prevents send with ERR_NOT_FOUND.
     let (ok, prev4, _) = f.call(&mut ui_s, &format!("describe preview {id}"));
     assert!(ok);
     let tok_purge = prev4.unwrap()["token"].as_str().unwrap().to_string();
@@ -268,11 +245,9 @@ fn describe_gates_preview_expiry_settings_changed_locked_purged_and_cross_connec
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_NOT_FOUND, err.unwrap());
 
-    // Zero HTTP requests across ALL refusals above.
     assert!(srv.requests().is_empty(), "refusals must not send any HTTP request");
     assert!(srv2.requests().is_empty(), "refusals must not send any HTTP request to srv2");
 
-    // Unchanged preview + send succeeds and records exactly one HTTP request.
     let id_ok = f
         .store
         .add_screen_capture(&screen(Utc::now(), "chrome.exe", "ok", true))
@@ -302,7 +277,6 @@ fn describe_provider_request_shapes_redactor_error_and_unreachable() {
         .unwrap();
     f.store.set_embedding(&id, &vec_seeded(2), &vec_info()).unwrap();
 
-    // 1) Gemini: path, PROMPT, inlineData with redacted bytes, x-goog-api-key, audit sha256, single-use token.
     f.set_settings(json!({
         "ai": {
             "enabled": true,
@@ -326,7 +300,6 @@ fn describe_provider_request_shapes_redactor_error_and_unreachable() {
     assert!(ok);
     assert_eq!("A browser window", res.unwrap()["text"]);
 
-    // Token is single-use.
     let (ok, _, err) = f.call(&mut ui_s, &format!("describe send {tok}"));
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_TOKEN, err.unwrap());
@@ -348,7 +321,6 @@ fn describe_provider_request_shapes_redactor_error_and_unreachable() {
             .any(|a| a.verb == "describe gemini" && a.result_count == 1 && a.query_sha256 == expected_sha)
     );
 
-    // 2) OpenAI-compatible: works WITHOUT an API key (local server), then WITH Bearer key.
     f.set_settings(json!({
         "ai": {
             "enabled": true,
@@ -382,7 +354,6 @@ fn describe_provider_request_shapes_redactor_error_and_unreachable() {
         srv.requests().last().unwrap().header("authorization")
     );
 
-    // 3) Claude: headers (x-api-key + anthropic-version), max_tokens, image-then-text content order.
     f.set_settings(json!({
         "ai": {
             "enabled": true,
@@ -414,7 +385,6 @@ fn describe_provider_request_shapes_redactor_error_and_unreachable() {
     assert_eq!("image", content[0]["type"]);
     assert_eq!("text", content[1]["type"]);
 
-    // 4) Provider error reply scrubs key and audits result_count=0.
     srv.set_status(401);
     srv.set_response_body(
         json!({"error": {"message": "bad key sk-ant-test-key rejected"}}).to_string(),
@@ -430,7 +400,6 @@ fn describe_provider_request_shapes_redactor_error_and_unreachable() {
     let audit = f.store.read_audit(20).unwrap();
     assert!(audit.iter().any(|a| a.verb == "describe claude" && a.result_count == 0));
 
-    // 5) Unreachable localhost port with a bound listener that immediately closes incoming streams -> ERR_PROVIDER_UNREACHABLE.
     let held_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let closed_port = held_listener.local_addr().unwrap().port();
     let _closer = std::thread::spawn(move || {
@@ -456,7 +425,6 @@ fn describe_provider_request_shapes_redactor_error_and_unreachable() {
 
 #[test]
 fn cloud_describer_parse_text_and_error_text_shapes() {
-    // Gemini parts concatenation.
     assert_eq!(
         Some("Hello world".to_string()),
         CloudDescriber::parse_text(
@@ -464,7 +432,6 @@ fn cloud_describer_parse_text_and_error_text_shapes() {
             r#"{"candidates":[{"content":{"parts":[{"text":"Hello "},{"text":"world"}]}}]}"#
         )
     );
-    // OpenAI string content and array content.
     assert_eq!(
         Some("Simple".to_string()),
         CloudDescriber::parse_text(
@@ -479,7 +446,6 @@ fn cloud_describer_parse_text_and_error_text_shapes() {
             r#"{"choices":[{"message":{"content":[{"type":"text","text":"Part1"},{"type":"text","text":"Part2"}]}}]}"#
         )
     );
-    // Claude skips non-text blocks.
     assert_eq!(
         Some("Shown".to_string()),
         CloudDescriber::parse_text(
@@ -487,11 +453,9 @@ fn cloud_describer_parse_text_and_error_text_shapes() {
             r#"{"content":[{"type":"thinking","text":"hidden"},{"type":"text","text":"Shown"}]}"#
         )
     );
-    // Unknown shape returns None.
     assert_eq!(None, CloudDescriber::parse_text(AiDefaults::GEMINI, "{}"));
     assert_eq!(None, CloudDescriber::parse_text(AiDefaults::OPEN_AI, "not json"));
 
-    // error_text scrubs API key, strips control chars, caps length, handles array error wrapper.
     let scrubbed = CloudDescriber::error_text(
         401,
         r#"[{"error":{"message":"invalid key SECRET123\n\tbad"}}]"#,
@@ -514,8 +478,6 @@ fn api_key_clear_reports_error_and_audits_zero_when_locked_s4_18() {
     let key_file = DataPaths::ai_key_file(f.home.path());
     assert!(key_file.exists());
 
-    // Hold the key file open without FILE_SHARE_DELETE so remove_file fails (std now deletes
-    // read-only files on Windows, so the read-only attribute cannot force the failure).
     let hold = {
         use std::os::windows::fs::OpenOptionsExt;
         fs::OpenOptions::new().read(true).share_mode(0x1).open(&key_file).unwrap()
@@ -532,7 +494,6 @@ fn api_key_clear_reports_error_and_audits_zero_when_locked_s4_18() {
             .any(|a| a.verb == "ai clearkey" && a.result_count == 0)
     );
 
-    // Release the handle so a second clearkey succeeds.
     drop(hold);
     let (ok, _, _) = f.call(&mut ui_s, "ai clearkey");
     assert!(ok);

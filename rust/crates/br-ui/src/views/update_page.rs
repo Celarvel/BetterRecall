@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `UpdatePage` port (`src/BetterRecall.UI/Views/UpdatePage.xaml(.cs)`):
 //! Installed version, Check for updates, Last checked, status headline, Download & install
@@ -25,6 +25,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
+use crate::views::release_notes::{NotesLine, notes_lines};
 use crate::views::settings_schema::format_decimal_size;
 use crate::views::templates::TransferRate;
 
@@ -36,7 +37,6 @@ pub struct UpdateView {
     checking: bool,
     result_banner: Option<(InfoBarSeverity, String)>,
     confirm_install: bool,
-    /// Live download + install (`UpdateDownloadService` + `ApplyAfterDownloadAsync`): progress, smoothed speed, cancel.
     downloading: bool,
     applying: bool,
     polling: bool,
@@ -46,6 +46,7 @@ pub struct UpdateView {
     on_settings_changed: SettingsChangedCallback,
     focus_handle: FocusHandle,
     embedded: bool,
+    notes_dialog: Option<Vec<NotesLine>>,
 }
 
 impl UpdateView {
@@ -70,11 +71,10 @@ impl UpdateView {
             on_settings_changed,
             focus_handle: cx.focus_handle().tab_stop(true),
             embedded: false,
+            notes_dialog: None,
         }
     }
 
-    /// Renders without its own outer page title, scroll container, cards, or inline dialog overlay
-    /// (for embedding inside the About page's Version card).
     pub fn with_embedded(mut self, embedded: bool) -> Self {
         self.embedded = embedded;
         self
@@ -89,13 +89,95 @@ impl UpdateView {
         cx.notify();
     }
 
+    pub fn has_dialog(&self) -> bool {
+        self.is_confirming_install() || self.notes_dialog.is_some()
+    }
+
+    pub fn close_dialog(&mut self, cx: &mut Context<Self>) {
+        self.notes_dialog = None;
+        self.cancel_install_confirm(cx);
+    }
+
+    pub fn render_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        match self.render_install_dialog(t, cx) {
+            Some(el) => Some(el),
+            None => self.render_notes_dialog(t, cx),
+        }
+    }
+
+    fn open_changelog(&mut self, cx: &mut Context<Self>) {
+        let dir = self.agent.ui_exe_dir();
+        self.notes_dialog = Some(notes_lines(
+            dir.as_deref(),
+            tr("Release notes are not included in this install."),
+        ));
+        cx.notify();
+    }
+
+    fn render_notes_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lines = self.notes_dialog.as_ref()?;
+        let mut body_col = v_flex()
+            .id("update-release-notes-body")
+            .w_full()
+            .max_h(px(420.0))
+            .overflow_y_scroll()
+            .gap(px(4.0));
+        for line in lines {
+            body_col = match line {
+                NotesLine::Heading(text) => body_col.child(
+                    body_strong(text.clone())
+                        .text_color(t.text_primary)
+                        .mt(px(4.0)),
+                ),
+                NotesLine::Bullet { depth, text } => body_col.child(
+                    h_flex()
+                        .w_full()
+                        .items_start()
+                        .gap(px(6.0))
+                        .pl(px(8.0 + 16.0 * (*depth).min(4) as f32))
+                        .child(body("\u{2022}").text_color(t.text_primary))
+                        .child(body(text.clone()).text_color(t.text_primary).flex_1().min_w_0()),
+                ),
+                NotesLine::Text(text) => {
+                    body_col.child(body(text.clone()).text_color(t.text_primary))
+                }
+                NotesLine::Blank => body_col.child(div().h(px(4.0))),
+            };
+        }
+        Some(render_content_dialog(
+            "update-release-notes",
+            trf("What's new in {0}", &[&env!("CARGO_PKG_VERSION")]),
+            body_col.into_any_element(),
+            tr("View on GitHub"),
+            tr("Close"),
+            false,
+            false,
+            t,
+            cx.listener(|this, _, _, cx| {
+                let url = installed_notes_url();
+                if notes_url_allowed(&url)
+                    && let Err(e) = crate::links::open_url(&url, false) {
+                        this.result_banner = Some((
+                            InfoBarSeverity::Error,
+                            trf("Could not open the changelog: {0}", &[&e]),
+                        ));
+                    }
+                this.notes_dialog = None;
+                cx.notify();
+            }),
+            cx.listener(|this, _, _, cx| {
+                this.notes_dialog = None;
+                cx.notify();
+            }),
+        ))
+    }
+
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.status = self.agent.update_status();
         cx.notify();
         if !self.agent.is_live() {
             return;
         }
-        // LoadStatusAsync: fresh status from the agent, then keep polling while an install runs.
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let st = cx
@@ -111,7 +193,6 @@ impl UpdateView {
         .detach();
     }
 
-    /// Takes a new status: an `error` state shows its message (`UpdateLogic.Classify`), `applying` starts the poll.
     fn set_status(&mut self, st: UpdateStatus, cx: &mut Context<Self>) {
         if st.state == "error"
             && let Some(err) = st.error.as_deref().filter(|e| !e.trim().is_empty())
@@ -125,10 +206,6 @@ impl UpdateView {
         }
     }
 
-    /// The agent reports work this page is not running itself: an install, or a download or check
-    /// that is still winding down after Cancel (it reports `idle` a moment later). Until it does,
-    /// "Download and install" stays disabled, so keep polling (0.4.3: the button stayed grey after
-    /// Cancel until you left the page and came back).
     fn agent_busy_elsewhere(&self) -> bool {
         matches!(self.status.state.as_str(), "applying" | "downloading" | "checking")
             && !self.downloading
@@ -136,8 +213,6 @@ impl UpdateView {
             && !self.checking
     }
 
-    /// PollWhileApplyingAsync: status once a second for up to 30 s while the agent installs, or
-    /// while a cancelled download or check winds down.
     fn poll_while_applying(&mut self, cx: &mut Context<Self>) {
         if self.polling || !self.agent.is_live() {
             return;
@@ -176,8 +251,6 @@ impl UpdateView {
         .detach();
     }
 
-    /// Download_Click after the dialog: download with progress (skipped by the agent client when the installer for
-    /// this version is already on disk), then `update apply`, which re-verifies and starts the installer.
     fn start_live_install(&mut self, cx: &mut Context<Self>) {
         if self.downloading || self.applying {
             return;
@@ -205,7 +278,6 @@ impl UpdateView {
                 let now = std::time::Instant::now();
                 let alive = weak.update(cx, |this, cx| {
                     rate.sample(now, p.done_bytes, &mut this.bytes_per_second);
-                    // The download is over once "done" arrives; what follows is the apply request.
                     if p.phase == "done" {
                         this.downloading = false;
                         this.applying = true;
@@ -256,7 +328,6 @@ impl UpdateView {
         }
     }
 
-    /// "x of y MB, z MB/s" (`UpdateLogic.FormatProgress`), or the checking / verifying line with an indeterminate bar.
     fn progress_line(&self) -> (Option<f32>, String) {
         let Some(p) = self.progress.as_ref() else {
             return (None, tr("Checking for updates\u{2026}").to_string());
@@ -281,7 +352,6 @@ impl UpdateView {
     }
 
     fn check_now(&mut self, cx: &mut Context<Self>) {
-        // Sweep 10 L8: one check at a time; the button shows the ring and stays disabled.
         if self.checking {
             return;
         }
@@ -291,7 +361,6 @@ impl UpdateView {
             self.finish_check(res, cx);
             return;
         }
-        // The check goes to the release server: keep the UI thread free while it runs.
         self.checking = true;
         cx.notify();
         let agent = self.agent.clone();
@@ -317,7 +386,6 @@ impl UpdateView {
     }
 
     fn toggle_auto(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // B5: the settings round trip runs off the GPUI thread.
         let agent = self.agent.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
@@ -434,10 +502,8 @@ impl Render for UpdateView {
         let downloading = self.downloading;
         let progress_line = in_progress.then(|| self.progress_line());
         let can_download = !busy && st.available && st.can_install;
-        let has_notes = st.available
-            && st.notes_url.as_deref().is_some_and(|u| {
-                u.starts_with("https://github.com/Celarvel/BetterRecall/releases/")
-            });
+        let has_notes = st.available && st.notes_url.as_deref().is_some_and(notes_url_allowed);
+        let latest_for_notes = st.latest_version.clone().unwrap_or_default();
 
         let installed_signer = st
             .installed_signed_by
@@ -535,7 +601,6 @@ impl Render for UpdateView {
                                                 .label(tr("Cancel"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     if let Some(c) = this.download_cancel.take() {
-                                                        // The stream ends and reports the cancel itself.
                                                         c.cancel();
                                                         cx.notify();
                                                     }
@@ -545,8 +610,7 @@ impl Render for UpdateView {
                             ),
                     )
                 })
-                .when(show_download || has_notes, |d| {
-                    d.child(
+                .child(
                         h_flex()
                             .gap(px(12.0))
                             .items_center()
@@ -564,7 +628,10 @@ impl Render for UpdateView {
                             })
                             .when(has_notes, |row| {
                                 row.child(
-                                    FluentHyperlinkButton::new("update-notes-link", tr("Release notes"))
+                                    FluentHyperlinkButton::new(
+                                        "update-notes-link",
+                                        trf("What's new in {0}", &[&latest_for_notes]),
+                                    )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if let Some(url) = this.status.notes_url.clone() {
                                                 if this.agent.is_live() {
@@ -584,9 +651,15 @@ impl Render for UpdateView {
                                             }
                                         })),
                                 )
-                            }),
-                    )
-                });
+                            })
+                            .child(
+                                FluentButton::new("update-changelog-btn")
+                                    .label(tr("Changelog"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_changelog(cx);
+                                    })),
+                            ),
+                );
 
         let weak_auto = cx.entity().downgrade();
         let auto_body = v_flex()
@@ -639,7 +712,7 @@ impl Render for UpdateView {
         let status_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(status_body);
         let auto_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(auto_body);
 
-        let dialog_overlay = self.render_install_dialog(&t, cx);
+        let dialog_overlay = self.render_dialog(&t, cx);
 
         div()
             .id("update-page")
@@ -647,9 +720,8 @@ impl Render for UpdateView {
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key.as_str() == "escape" && this.confirm_install {
-                    this.confirm_install = false;
-                    cx.notify();
+                if ev.keystroke.key.as_str() == "escape" && this.has_dialog() {
+                    this.close_dialog(cx);
                     cx.stop_propagation();
                 }
             }))
@@ -696,4 +768,42 @@ impl Render for UpdateView {
 
 fn format_trust_date(raw: &str) -> &str {
     raw.split('T').next().unwrap_or(raw)
+}
+
+const RELEASES_PREFIX: &str = "https://github.com/Celarvel/BetterRecall/releases/";
+
+pub fn notes_url_allowed(url: &str) -> bool {
+    url.starts_with(RELEASES_PREFIX) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+pub fn installed_notes_url() -> String {
+    format!("{RELEASES_PREFIX}tag/v{}", env!("CARGO_PKG_VERSION"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_notes_url_uses_tag_and_passes_prefix_check() {
+        let url = installed_notes_url();
+        assert_eq!(
+            url,
+            format!(
+                "https://github.com/Celarvel/BetterRecall/releases/tag/v{}",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert!(notes_url_allowed(&url));
+    }
+
+    #[test]
+    fn notes_url_allowed_rejects_other_hosts() {
+        assert!(!notes_url_allowed("https://github.com/evil/BetterRecall/releases/tag/v1"));
+        assert!(!notes_url_allowed("https://example.com/Celarvel/BetterRecall/releases/"));
+        assert!(!notes_url_allowed("http://github.com/Celarvel/BetterRecall/releases/tag/v1"));
+        assert!(!notes_url_allowed("https://github.com/Celarvel/BetterRecall/releases/tag/v1 x"));
+        assert!(!notes_url_allowed(""));
+        assert!(notes_url_allowed("https://github.com/Celarvel/BetterRecall/releases/tag/v0.4.6"));
+    }
 }

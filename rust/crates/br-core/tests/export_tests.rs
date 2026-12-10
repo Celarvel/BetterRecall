@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Capture export and export journal tests (`CaptureExporter`, `ExportJournal`).
 
@@ -166,8 +166,6 @@ fn paging_covers_more_rows_than_one_timeline_page() {
     assert_eq!(r.images, 0);
 }
 
-/// Regressions B12, C1 (image + JSON phases), B1 (gate lock), and C4 (cancellation before move):
-/// every abort trigger fails with the expected error and leaves neither the target zip nor `.partial`.
 #[test]
 fn export_aborts_when_purged_locked_or_cancelled() {
     enum AbortCase {
@@ -300,7 +298,6 @@ fn export_aborts_when_purged_locked_or_cancelled() {
     }
 }
 
-/// Regression B12.
 #[test]
 fn unrelated_purge_does_not_abort_an_export() {
     let t = TempStore::new();
@@ -340,7 +337,6 @@ fn unrelated_purge_does_not_abort_an_export() {
     assert!(path.exists());
 }
 
-/// Regression C3.
 #[test]
 fn leftover_export_partial_is_deleted_at_sweep() {
     let h = TempHome::new(None);
@@ -362,7 +358,6 @@ fn leftover_export_partial_is_deleted_at_sweep() {
     assert!(!journal.exists());
 }
 
-/// Regression C3.
 #[test]
 fn capture_export_lists_its_partial_while_it_runs() {
     let t = TempStore::new();
@@ -401,7 +396,6 @@ fn capture_export_lists_its_partial_while_it_runs() {
     assert!(!ExportJournal::path_for(t.home.path()).exists());
 }
 
-/// Regression C3.
 #[test]
 fn failed_export_leaves_a_file_it_did_not_create() {
     let t = TempStore::new();
@@ -415,7 +409,6 @@ fn failed_export_leaves_a_file_it_did_not_create() {
     let theirs = out.path().join("users.zip.partial");
     fs::write(&theirs, [9u8, 9]).expect("w");
     {
-        // Hold FILE_SHARE_READ only so share_mode(0) write open fails.
         let _lock = OpenOptions::new()
             .read(true)
             .share_mode(1)

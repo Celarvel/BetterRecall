@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 Typography Ramp:
 //! - Caption:     12 / 16 Regular, Segoe UI Variable Text
 //! - Body:        14 / 20 Regular, Segoe UI Variable Text
-//! - BodyStrong:  14 / 20 SemiBold, Segoe UI Variable Text
-//! - BodyLarge:   18 / 24 Regular, Segoe UI Variable Text
-//! - Subtitle:    20 / 28 SemiBold, Segoe UI Variable Text
-//! - Title:       28 / 36 SemiBold, Segoe UI Variable Display
-//! - TitleLarge:  40 / 52 SemiBold, Segoe UI Variable Display
-//! - Display:     68 / 92 SemiBold, Segoe UI Variable Display
 
 use gpui::{Div, FontWeight, ParentElement as _, SharedString, Styled, div, px};
 
@@ -35,9 +29,6 @@ pub struct TypeSpec {
 }
 
 impl TypeStyle {
-    /// WinUI 3 Typography Ramp matching measured DirectWrite line heights on Windows 11
-    /// (`BodyTextBlockStyle` 14px natural line height = 19px, `Caption` 12px = 16px,
-    /// `Subtitle` 20px = 27px, `Title` 28px = 38px).
     pub const fn spec(self) -> TypeSpec {
         match self {
             Self::Caption => TypeSpec {
@@ -74,7 +65,6 @@ impl TypeStyle {
     }
 }
 
-/// Apply a WinUI 3 typography ramp style to any GPUI styled element.
 pub fn apply_type_style<E: Styled>(el: E, style: TypeStyle) -> E {
     let s = style.spec();
     el.font_family(SharedString::new_static(s.font_family))

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Shared blocking HTTPS model downloader and pinned catalog (`br-fetch`, stage I3).
 

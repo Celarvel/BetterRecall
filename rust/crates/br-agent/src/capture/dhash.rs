@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! 64-bit difference hash (`DHash`) and per-monitor `DedupFilter` (`Capture\DHash.cs`).
+//! 64-bit difference hash (`DHash`) and per-monitor `DedupFilter`.
 
 use crate::capture::change_map::{CapturePolicy, ChangeMap, ChangeResult, KeepReason};
 use crate::capture::output_capture::KeyframeRequest;
 
-/// 64-bit difference hash over a 9x8 grayscale box-averaged thumbnail.
 pub struct DHash;
 
 impl DHash {
-    /// Computes dHash over 32-bit BGRA pixels (`stride` in bytes).
     pub fn compute(bgra: &[u8], width: i32, height: i32, stride: i32) -> Result<u64, String> {
         if width < 9 || height < 8 {
             return Err("Image too small for dHash.".to_string());
@@ -59,7 +57,6 @@ impl DHash {
     }
 }
 
-/// Per-monitor state of the last stored keyframe: dHash, app + title context, and change map.
 #[derive(Default)]
 pub struct DedupFilter {
     last_hash: Option<u64>,

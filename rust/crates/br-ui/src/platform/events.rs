@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -90,6 +90,7 @@ impl OwnedHandle {
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() && !self.0.0.is_null() {
+            // SAFETY: self.0 is an owned Win32 kernel handle checked non-null and non-invalid above, closed once on drop.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -102,6 +103,7 @@ struct OwnedLocalAcl(*mut ACL);
 impl Drop for OwnedLocalAcl {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: self.0 was allocated by SetEntriesInAclW, checked non-null above, and freed once with LocalFree.
             unsafe {
                 let _ = LocalFree(Some(HLOCAL(self.0.cast::<c_void>())));
             }
@@ -109,23 +111,24 @@ impl Drop for OwnedLocalAcl {
     }
 }
 
-/// Build a `SECURITY_ATTRIBUTES` whose DACL grants `access_mask` exclusively to the
-/// current process's user SID, then invoke `f` while the descriptor and ACL remain alive.
+// PRIVACY: restrict UI mutexes and events to the current user SID so other local accounts cannot signal or hijack this instance.
 fn with_user_only_sa<T>(
     access_mask: u32,
     f: impl FnOnce(&SECURITY_ATTRIBUTES) -> Result<T, String>,
 ) -> Result<T, String> {
     let mut raw_token = HANDLE::default();
+    // SAFETY: GetCurrentProcess returns the valid pseudo-handle and raw_token is a valid out-pointer wrapped in OwnedHandle.
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) }
         .map_err(|e| format!("OpenProcessToken: {e}"))?;
     let token = OwnedHandle(raw_token);
 
     let mut needed = 0u32;
+    // SAFETY: token.raw() is open with TOKEN_QUERY and passing None queries the required TokenUser buffer size.
     let _ = unsafe { GetTokenInformation(token.raw(), TokenUser, None, 0, &mut needed) };
-    // Use a `u64`-backed buffer so casting to `TOKEN_USER` meets pointer/struct alignment.
     let word_count = (needed as usize).div_ceil(size_of::<u64>()).max(8);
     let mut buf = vec![0u64; word_count];
     let buf_bytes = (buf.len() * size_of::<u64>()) as u32;
+    // SAFETY: token.raw() is open and buf is 8-byte aligned with buf_bytes writable bytes.
     unsafe {
         GetTokenInformation(
             token.raw(),
@@ -138,6 +141,7 @@ fn with_user_only_sa<T>(
     .map_err(|e| format!("GetTokenInformation(TokenUser): {e}"))?;
     drop(token);
 
+    // SAFETY: GetTokenInformation(TokenUser) succeeded into the 8-byte-aligned buf, whose prefix is a valid TOKEN_USER.
     let token_user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
     let user_sid = token_user.User.Sid;
 
@@ -155,6 +159,7 @@ fn with_user_only_sa<T>(
     };
 
     let mut dacl_ptr: *mut ACL = ptr::null_mut();
+    // SAFETY: ea references the valid user_sid inside buf and dacl_ptr is a valid out-pointer freed by _dacl_guard.
     let acl_err = unsafe { SetEntriesInAclW(Some(&[ea]), None, &mut dacl_ptr) };
     if acl_err.0 != 0 {
         return Err(format!("SetEntriesInAclW failed: {}", acl_err.0));
@@ -163,8 +168,10 @@ fn with_user_only_sa<T>(
 
     let mut sd = SECURITY_DESCRIPTOR::default();
     let p_sd = PSECURITY_DESCRIPTOR((&mut sd as *mut SECURITY_DESCRIPTOR).cast::<c_void>());
+    // SAFETY: p_sd points to the stack-allocated SECURITY_DESCRIPTOR for the requested revision.
     unsafe { InitializeSecurityDescriptor(p_sd, SECURITY_DESCRIPTOR_REVISION) }
         .map_err(|e| format!("InitializeSecurityDescriptor: {e}"))?;
+    // SAFETY: p_sd is initialized above and dacl_ptr remains valid under _dacl_guard for the duration of f(&sa).
     unsafe { SetSecurityDescriptorDacl(p_sd, true, Some(dacl_ptr), false) }
         .map_err(|e| format!("SetSecurityDescriptorDacl: {e}"))?;
 
@@ -177,19 +184,17 @@ fn with_user_only_sa<T>(
     f(&sa)
 }
 
-/// Holds the process-wide single-instance mutex until dropped.
 pub struct SingleInstanceGuard {
     _handle: OwnedHandle,
 }
 
-/// Acquire the per-home single-instance mutex with a current-user-only DACL.
-/// If another instance already holds it, forward `forward_args` (or signal `ShowLauncher`
-/// on fallback / empty args) and return `None`.
 pub fn acquire_single_instance(names: &EventNames, forward_args: &[String]) -> Option<SingleInstanceGuard> {
     let wide = to_wide(&names.mutex_name);
     let created = with_user_only_sa(MUTEX_ALL_ACCESS.0, |sa| {
+        // SAFETY: sa points to the live user-only security descriptor and wide is NUL-terminated UTF-16 alive across the call.
         let handle = unsafe { CreateMutexW(Some(sa), false, PCWSTR(wide.as_ptr())) }
             .map_err(|e| format!("CreateMutexW({}): {e}", names.mutex_name))?;
+        // SAFETY: GetLastError reads thread-local Win32 error state set by CreateMutexW immediately above.
         let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         Ok((OwnedHandle(handle), already_exists))
     });
@@ -230,7 +235,9 @@ fn try_forward_activation(pipe_name: &str, args: &[String]) -> bool {
 
 fn signal_existing_launcher(event_name: &str) {
     let wide = to_wide(event_name);
+    // SAFETY: wide is a NUL-terminated UTF-16 event name alive across the call.
     if let Ok(evt) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide.as_ptr())) } {
+        // SAFETY: evt is an owned event handle opened with EVENT_MODIFY_STATE and closed once here.
         unsafe {
             let _ = SetEvent(evt);
             let _ = CloseHandle(evt);
@@ -238,14 +245,14 @@ fn signal_existing_launcher(event_name: &str) {
     }
 }
 
-/// Create a named event whose DACL grants `SYNCHRONIZE | EVENT_MODIFY_STATE` to the
-/// current user SID only, matching `LauncherSignal.cs`. Returns `(handle, already_exists)`.
 fn create_user_only_event(name: &str, manual_reset: bool) -> Result<(OwnedHandle, bool), String> {
     let wide_name = to_wide(name);
     with_user_only_sa(SYNCHRONIZE.0 | EVENT_MODIFY_STATE.0, |sa| {
+        // SAFETY: sa points to the live user-only security descriptor and wide_name is NUL-terminated UTF-16 alive across the call.
         let handle =
             unsafe { CreateEventW(Some(sa), manual_reset, false, PCWSTR(wide_name.as_ptr())) }
                 .map_err(|e| format!("CreateEventW({name}): {e}"))?;
+        // SAFETY: GetLastError reads thread-local Win32 error state set by CreateEventW immediately above.
         let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         Ok((OwnedHandle(handle), already_exists))
     })
@@ -262,7 +269,6 @@ impl SendHandle {
     }
 }
 
-/// Background thread listening on `ShowLauncher`, `Quit`, and the activation-forwarding pipe.
 pub struct EventListener {
     stop_event: SendHandle,
     thread: Option<JoinHandle<()>>,
@@ -272,14 +278,14 @@ pub struct EventListener {
 impl EventListener {
     pub fn start(names: &EventNames, tx: async_channel::Sender<AppSignal>) -> Result<Self, String> {
         let (show_evt, _) = create_user_only_event(&names.show_launcher_event, false)?;
-        // Auto-reset so a signaled Quit event is consumed once; also clear any stale signal
-        // if an existing kernel object was opened while this instance owns the mutex.
         let (quit_evt, quit_already_exists) = create_user_only_event(&names.quit_event, false)?;
         if quit_already_exists {
+            // SAFETY: quit_evt.raw() is a valid owned event handle created above.
             unsafe {
                 let _ = ResetEvent(quit_evt.raw());
             }
         }
+        // SAFETY: unnamed manual-reset stop event with default security attributes.
         let stop_evt = OwnedHandle(
             unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
                 .map_err(|e| format!("CreateEventW(stop): {e}"))?,
@@ -295,6 +301,7 @@ impl EventListener {
             .spawn(move || {
                 let handles = [show_s.as_handle(), quit_s.as_handle(), stop_s.as_handle()];
                 loop {
+                    // SAFETY: all three handles are valid open events kept alive until this thread exits (show/quit closed below, stop closed after join in Drop).
                     let res = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
                     if res == WAIT_OBJECT_0 {
                         let _ = tx_events.try_send(AppSignal::ShowLauncher);
@@ -305,6 +312,7 @@ impl EventListener {
                         break;
                     }
                 }
+                // SAFETY: show_s and quit_s ownership transferred into this thread via into_raw and closed once on exit.
                 unsafe {
                     let _ = CloseHandle(show_s.as_handle());
                     let _ = CloseHandle(quit_s.as_handle());
@@ -314,7 +322,6 @@ impl EventListener {
 
         let activation_server = start_activation_pipe(&names.activation_pipe, tx);
 
-        // Ownership transferred to the background thread (`show_evt`, `quit_evt`) and `Self` (`stop_evt`).
         let _ = show_evt.into_raw();
         let _ = quit_evt.into_raw();
         let _ = stop_evt.into_raw();
@@ -332,10 +339,10 @@ fn start_activation_pipe(
     tx: async_channel::Sender<AppSignal>,
 ) -> Option<PipeServer> {
     let self_exe = std::env::current_exe().ok()?.to_string_lossy().into_owned();
-    // Only another copy of this same exe may forward its arguments here.
     let server = PipeServer::new(
         pipe_name,
         PipeKind::Ui,
+        // PRIVACY: accept activation arguments only from another instance of this exact UI executable.
         move |peer_exe| ProcessInfo::same_path(peer_exe, Some(&self_exe)),
         move |conn, ct| {
             let mut reader = PipeLineReader::new(conn.stream, 4096);
@@ -359,12 +366,14 @@ impl Drop for EventListener {
         if let Some(srv) = self.activation_server.take() {
             srv.stop();
         }
+        // SAFETY: stop_event is a valid owned event handle kept open until after the listener thread joins below.
         unsafe {
             let _ = SetEvent(self.stop_event.as_handle());
         }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        // SAFETY: the listener thread has joined so no waiters remain on stop_event; close it once here.
         unsafe {
             let _ = CloseHandle(self.stop_event.as_handle());
         }

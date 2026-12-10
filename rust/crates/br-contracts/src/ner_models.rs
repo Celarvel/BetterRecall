@@ -1,20 +1,100 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Which NER model file belongs on this PC (`model.int8.onnx` on the CPU, `model.onnx` on an
-//! iGPU/GPU). Pure rules shared by Setup, the agent and the worker.
+//! iGPU/GPU).
 
-/// Full NER graph (used on iGPU/GPU, or on the CPU when the INT8 mix is not on disk).
 pub const FULL_FILE: &str = "model.onnx";
-/// CPU INT8 mix of the NER graph.
 pub const CPU_FILE: &str = "model.int8.onnx";
 
-/// `inference.nerPrecision` values (0.4.5-beta.part3.hf1): `auto` keeps the device rule
-/// (INT8 on the CPU, Full on an iGPU/GPU), `full` uses `model.onnx` everywhere, `int8` uses
-/// `model.int8.onnx` and runs NER on the CPU (the INT8 mix is an ONNX Runtime CPU graph).
 pub const NER_PRECISIONS: [&str; 3] = ["auto", "full", "int8"];
 
-/// [`device_setting`] with `inference.nerPrecision` applied: `int8` always runs on the CPU.
+pub const BENCH_TEXT: &str =
+    "Please call Maria Gonzalez at maria.gonzalez@example.com about the March invoice.";
+pub const BENCH_SPANS: [&str; 2] = ["Maria Gonzalez", "maria.gonzalez@example.com"];
+pub const NER_BENCH_DEVICES: [&str; 3] = ["cpu", "igpu", "gpu"];
+pub const NER_PICK_DEVICES: [&str; 4] = ["cpu", "igpu", "gpu", "npu"];
+
+pub fn bench_precision(file_is_cpu: bool) -> &'static str {
+    if file_is_cpu { "int8" } else { "full" }
+}
+
+pub fn spans_found(text: &str, wanted: &[&str], found: &[(i32, i32)]) -> bool {
+    let u16_index = |byte: usize| text[..byte].encode_utf16().count() as i32;
+    wanted.iter().all(|w| {
+        text.find(w).is_some_and(|b| {
+            let start = u16_index(b);
+            let end = start + w.encode_utf16().count() as i32;
+            found.iter().any(|&(s, len)| s < end && s + len > start)
+        })
+    })
+}
+
+pub fn pick_candidate(r: &crate::NerBenchRow) -> crate::model_pick::PickCandidate {
+    crate::model_pick::PickCandidate {
+        class: "ner".to_string(),
+        precision: Some(if r.precision == "int8" { "int8" } else { "fp32" }.to_string()),
+        device: r.device.clone(),
+        class_rank: 1,
+        cost: r.ms,
+        mem_mb: r.mem_mb,
+        ok: r.ok,
+        headroom_ok: true,
+        capped: false,
+    }
+}
+
+pub fn mark_pick(rows: &mut [crate::NerBenchRow]) -> Option<usize> {
+    mark_pick_in(rows, f64::INFINITY)
+}
+
+pub fn mark_pick_in(rows: &mut [crate::NerBenchRow], budget_mb: f64) -> Option<usize> {
+    let cands: Vec<_> = rows.iter().map(pick_candidate).collect();
+    let picked = crate::model_pick::pick_in_budget(&cands, crate::model_pick::NER_MS, budget_mb);
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.picked = Some(i) == picked;
+        r.meets_target = r.ok && crate::model_pick::meets_target(r.ms, crate::model_pick::NER_MS);
+    }
+    picked
+}
+
+pub fn apply_pick(
+    precision: &str,
+    ocr_device: &str,
+    inference_device: &str,
+    pick: Option<&crate::model_pick::ModelPick>,
+) -> (String, bool, crate::model_pick::PickSource) {
+    use crate::model_pick::PickSource;
+    let p = precision.trim();
+    if p != "auto" {
+        return (
+            device_setting_for(ocr_device, inference_device, p).to_string(),
+            p != "full",
+            PickSource::User,
+        );
+    }
+    let cpu_only = matches!(inference_device.trim(), "cpu" | "npu") || ocr_device.trim() == "cpu";
+    match pick {
+        Some(k) if NER_PICK_DEVICES.contains(&k.device.as_str()) && !(cpu_only && k.device != "cpu") => (
+            k.device.clone(),
+            k.precision.as_deref() == Some("int8"),
+            PickSource::Auto,
+        ),
+        _ => (device_setting_for(ocr_device, inference_device, p).to_string(), true, PickSource::Auto),
+    }
+}
+
+pub fn pick_file(precision: &str, pick: &crate::model_pick::ModelPick) -> Option<&'static str> {
+    if precision.trim() != "auto" || !NER_PICK_DEVICES.contains(&pick.device.as_str()) {
+        return None;
+    }
+    Some(if pick.precision.as_deref() == Some("int8") {
+        CPU_FILE
+    } else {
+        FULL_FILE
+    })
+}
+
 pub fn device_setting_for(ocr_device: &str, inference_device: &str, precision: &str) -> &'static str {
     if precision.trim() == "int8" {
         return "cpu";
@@ -22,7 +102,6 @@ pub fn device_setting_for(ocr_device: &str, inference_device: &str, precision: &
     device_setting(ocr_device, inference_device)
 }
 
-/// True when this PC uses the CPU INT8 file (`model.int8.onnx`) for these settings.
 pub fn uses_cpu_file(ocr_device: &str, inference_device: &str, precision: &str) -> bool {
     match precision.trim() {
         "full" => false,
@@ -31,14 +110,10 @@ pub fn uses_cpu_file(ocr_device: &str, inference_device: &str, precision: &str) 
     }
 }
 
-/// Every NER model file that settings choose between in the `ner` component.
 pub fn choice_files() -> [&'static str; 2] {
     [FULL_FILE, CPU_FILE]
 }
 
-/// Device setting for `PiiNer`: CPU by default (runs on every OCR frame when any redaction
-/// category is on, and must stay off the Intel iGPU during GPU yield), or an explicit
-/// `igpu`/`gpu` choice on `ocr.device` when `inference.device` is not pinning models off GPU.
 pub fn device_setting(ocr_device: &str, inference_device: &str) -> &'static str {
     if matches!(inference_device.trim(), "cpu" | "npu") {
         return "cpu";
@@ -50,15 +125,10 @@ pub fn device_setting(ocr_device: &str, inference_device: &str) -> &'static str 
     }
 }
 
-/// True when NER runs on the CPU for these settings (`ocr.device` and `inference.device`).
 pub fn runs_on_cpu(ocr_device: &str, inference_device: &str) -> bool {
     device_setting(ocr_device, inference_device) == "cpu"
 }
 
-/// Which of [`choice_files`] a PC keeps (and downloads): the file for the device NER runs on
-/// (`model.int8.onnx` on the CPU, `model.onnx` on an iGPU/GPU), plus the other one while the
-/// wanted file is not on disk yet and the other is already on disk (so NER keeps working until
-/// the wanted file downloads, without ever downloading both on a fresh install).
 pub fn keep_files(ner_on_cpu: bool, on_disk: impl Fn(&str) -> bool) -> Vec<&'static str> {
     let (wanted, other) = if ner_on_cpu {
         (CPU_FILE, FULL_FILE)
@@ -75,6 +145,91 @@ pub fn keep_files(ner_on_cpu: bool, on_disk: impl Fn(&str) -> bool) -> Vec<&'sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bench_pick_prefers_full_within_150_ms_and_spans_match_by_overlap() {
+        let row = |p: &str, d: &str, ms: f64| crate::NerBenchRow {
+            precision: p.to_string(),
+            device: d.to_string(),
+            ms,
+            ok: true,
+            ..Default::default()
+        };
+        let mut rows = vec![row("int8", "cpu", 40.0), row("full", "cpu", 120.0), row("full", "igpu", 30.0)];
+        assert_eq!(Some(2), mark_pick(&mut rows));
+        rows[2].ok = false;
+        assert_eq!(Some(1), mark_pick(&mut rows));
+        rows[1].ms = 400.0;
+        assert_eq!(Some(0), mark_pick(&mut rows));
+        let name = BENCH_TEXT.find("Maria").unwrap() as i32;
+        let mail = BENCH_TEXT.find("maria.").unwrap() as i32;
+        assert!(spans_found(BENCH_TEXT, &BENCH_SPANS, &[(name, 5), (mail + 3, 4)]));
+        assert!(!spans_found(BENCH_TEXT, &BENCH_SPANS, &[(name, 5)]));
+    }
+
+    #[test]
+    fn gpu_pick_gives_way_to_cpu_device_settings() {
+        let gpu = crate::model_pick::ModelPick::of(
+            crate::model_pick::KIND_NER,
+            &pick_candidate(&crate::NerBenchRow {
+                precision: "full".to_string(),
+                device: "gpu".to_string(),
+                ms: 30.0,
+                ok: true,
+                ..Default::default()
+            }),
+            crate::model_pick::NER_MS,
+            crate::model_pick::PickKey::default(),
+            String::new(),
+        );
+        assert_eq!("gpu", apply_pick("auto", "auto", "auto", Some(&gpu)).0);
+        assert_eq!("cpu", apply_pick("auto", "npu", "npu", Some(&gpu)).0, "GPU yield");
+        assert_eq!("cpu", apply_pick("auto", "cpu", "cpu", Some(&gpu)).0);
+        assert_eq!("cpu", apply_pick("auto", "cpu", "auto", Some(&gpu)).0);
+    }
+
+    #[test]
+    fn apply_pick_follows_the_pick_for_auto_only() {
+        let pick = crate::model_pick::ModelPick::of(
+            crate::model_pick::KIND_NER,
+            &pick_candidate(&crate::NerBenchRow {
+                precision: "full".to_string(),
+                device: "igpu".to_string(),
+                ms: 30.0,
+                ok: true,
+                ..Default::default()
+            }),
+            crate::model_pick::NER_MS,
+            Default::default(),
+            String::new(),
+        );
+        use crate::model_pick::PickSource;
+        assert_eq!(("igpu".to_string(), false, PickSource::Auto), apply_pick("auto", "auto", "auto", Some(&pick)));
+        assert_eq!(("cpu".to_string(), true, PickSource::Auto), apply_pick("auto", "auto", "auto", None));
+        assert_eq!(("cpu".to_string(), true, PickSource::User), apply_pick("int8", "igpu", "auto", Some(&pick)));
+    }
+
+    #[test]
+    fn amd_npu_pick_is_applied_and_selects_the_full_file() {
+        let npu = crate::model_pick::ModelPick::of(
+            crate::model_pick::KIND_NER,
+            &pick_candidate(&crate::NerBenchRow {
+                precision: "full".to_string(),
+                device: "npu".to_string(),
+                ms: 20.0,
+                ok: true,
+                ..Default::default()
+            }),
+            crate::model_pick::NER_MS,
+            Default::default(),
+            String::new(),
+        );
+        assert_eq!("npu", apply_pick("auto", "auto", "auto", Some(&npu)).0);
+        assert_eq!("cpu", apply_pick("auto", "cpu", "auto", Some(&npu)).0);
+        assert_eq!("cpu", apply_pick("auto", "auto", "npu", Some(&npu)).0);
+        assert_eq!(Some(FULL_FILE), pick_file("auto", &npu));
+        assert!(!NER_BENCH_DEVICES.contains(&"npu"));
+    }
 
     #[test]
     fn precision_rules() {
@@ -104,20 +259,14 @@ mod tests {
 
     #[test]
     fn keep_files_cpu_and_gpu_and_transition() {
-        // Fresh install on CPU: only model.int8.onnx.
         assert_eq!(vec![CPU_FILE], keep_files(true, |_| false));
-        // Fresh install on iGPU/GPU: only model.onnx.
         assert_eq!(vec![FULL_FILE], keep_files(false, |_| false));
-        // CPU with model.int8.onnx already on disk (and model.onnx too): only model.int8.onnx.
         assert_eq!(vec![CPU_FILE], keep_files(true, |_| true));
-        // iGPU with model.onnx already on disk (and model.int8.onnx too): only model.onnx.
         assert_eq!(vec![FULL_FILE], keep_files(false, |_| true));
-        // CPU, wanted model.int8.onnx missing but model.onnx on disk: keep both until download.
         assert_eq!(
             vec![CPU_FILE, FULL_FILE],
             keep_files(true, |f| f == FULL_FILE)
         );
-        // iGPU, wanted model.onnx missing but model.int8.onnx on disk: keep both until download.
         assert_eq!(
             vec![FULL_FILE, CPU_FILE],
             keep_files(false, |f| f == CPU_FILE)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Cloud chat service: approval cards, `search_history` tool, budget & audit, rollback (`ChatService.cs`).
 
@@ -34,7 +34,6 @@ pub type AuditFn = Arc<dyn Fn(&str, i32, &str) + Send + Sync>;
 pub type ProviderFactoryFn =
     Arc<dyn Fn(&str) -> Result<Arc<dyn ChatProvider>, String> + Send + Sync>;
 
-/// Everything a chat turn reads or calls (`ChatDeps`).
 pub struct ChatDeps {
     pub settings: Arc<dyn Fn() -> Settings + Send + Sync>,
     pub store: Arc<dyn Fn() -> Option<Arc<EncryptedStore>> + Send + Sync>,
@@ -106,7 +105,6 @@ struct RunningEntry {
     cited: Vec<String>,
     cancel: Arc<CancelSource>,
     purged: Arc<AtomicBool>,
-    /// `ServiceState::stop_gen` when the turn started; a newer value means stop_all ran (S4-2).
     stop_gen: u64,
 }
 
@@ -134,11 +132,9 @@ struct ServiceState {
     next_run_id: u64,
     purge_gen: u64,
     stop: CancelSource,
-    /// Bumped under the gate by stop_all, so a turn can see a stop before its token fires.
     stop_gen: u64,
 }
 
-/// Cloud chat service (`ChatService.cs`).
 pub struct ChatService {
     d: ChatDeps,
     gate: Mutex<ServiceState>,
@@ -218,7 +214,6 @@ impl ChatService {
         }
     }
 
-    /// E1: Shorten or configure idle timeout for testing
     pub fn set_idle_timeout_for_test(&self, dur: Duration) {
         self.idle_timeout_ms
             .store(dur.as_millis() as u64, Ordering::Release);
@@ -235,8 +230,6 @@ impl ChatService {
     fn now(&self) -> DateTime<Utc> {
         self.d.http.now()
     }
-
-    // ---- saved chats ----
 
     pub fn list(&self, limit: i32) -> Vec<ChatSummary> {
         let s = self.settings();
@@ -315,8 +308,9 @@ impl ChatService {
             .unwrap_or(0) as i32
     }
 
-    /// Panic, purge all, `ai.chatHistory` off: forget approvals, pending turns and unsaved chats.
+    // PRIVACY: clear in-RAM chat history, pending turns, and share approvals on lock or purge, then cancel in-flight requests outside gate.
     pub fn clear(&self) {
+        // LOCK: release gate before calling stop_all() so cancelling in-flight requests cannot deadlock on gate.
         {
             let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
             st.approved.clear();
@@ -326,14 +320,11 @@ impl ChatService {
         self.stop_all();
     }
 
-    /// Lock: every chat asks again before it shares captures.
     pub fn forget_approvals(&self) {
         let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         st.approved.clear();
     }
 
-    /// After a purge: drops unsaved chats and pending approvals citing deleted captures, and stops
-    /// running turns citing them.
     pub fn forget_captures(
         &self,
         gone: impl Fn(&str) -> bool,
@@ -406,7 +397,6 @@ impl ChatService {
         }
     }
 
-    /// Panic, lock, or AI off: cancels every running turn and drops pending approvals.
     pub fn stop_all(&self) {
         let old = {
             let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -416,8 +406,6 @@ impl ChatService {
         };
         old.cancel();
     }
-
-    // ---- turns ----
 
     pub fn send(
         &self,
@@ -808,8 +796,6 @@ impl ChatService {
                 Ok(r) => r,
                 Err(e) => {
                     if halt.is_cancelled() || outer_ct.is_cancelled() {
-                        // S4-1: a stop can land after the POST went out; audit whenever the
-                        // request may have been transmitted (v1-design: every request audited).
                         audit_send(&mut turn, 0);
                     }
                     if halt.is_cancelled() && !outer_ct.is_cancelled() {
@@ -837,7 +823,6 @@ impl ChatService {
             let stream_to = CancelSource::with_timeout(ct, Self::STREAM_TIMEOUT);
             let stream_ct = stream_to.token();
             let body = resp.body;
-            // E1: Read body on dedicated thread with <= 250 ms wake and idle timeout
             let mut channel_reader =
                 SseReader::channel_reader(body, stream_ct.clone(), self.idle_timeout());
             let mut on_text = |t: &str| {
@@ -851,7 +836,6 @@ impl ChatService {
             let result = match provider.read_stream(&mut channel_reader, &mut on_text, &stream_ct) {
                 Ok(r) => r,
                 Err(SseReadError::Cancelled) => {
-                    // S4-1: headers arrived, so the request was sent: audit and count it.
                     let _ = store.add_ai_usage(&AiBudget::today(self.now()), 1, 0);
                     audit_send(&mut turn, 0);
                     if halt.is_cancelled() && !outer_ct.is_cancelled() {
@@ -946,7 +930,6 @@ impl ChatService {
                 return;
             }
 
-            // Tool calls: run searches locally and decide what may be sent.
             let calls = result.calls;
             let mut plans: Vec<Option<SharePlan>> = Vec::with_capacity(calls.len());
             let rank = AiShare::rank(Some(&ai.share)).max(0);
@@ -992,7 +975,6 @@ impl ChatService {
                 plans.push(Some(plan));
             }
 
-            // S4-2: Lock, Panic, AI off or purge may have landed while tools ran.
             if halt.is_cancelled()
                 || outer_ct.is_cancelled()
                 || !self.settings().ai.enabled
@@ -1028,7 +1010,6 @@ impl ChatService {
                 }
             }
 
-            // A refusal note (empty ref) carries no user data, so it needs no card.
             let shares_data = plans
                 .iter()
                 .flatten()
@@ -1044,7 +1025,6 @@ impl ChatService {
                 (app, uns)
             };
 
-            // 0.4.2 item 7.2: Bypass Permissions skips the card, except when images would leave.
             let has_images = plans
                 .iter()
                 .flatten()
@@ -1057,7 +1037,7 @@ impl ChatService {
                     .flat_map(|p| &p.hits)
                     .filter(|h| !h.ref_id.is_empty())
                     .count();
-                (self.d.audit)("chat bypass", n as i32, "");
+                (turn.audit)("chat bypass", n as i32, "");
             }
             if !bypass && shares_data && (!approved || !unseen.is_empty()) {
                 let mut token_bytes = [0u8; 16];
@@ -1096,7 +1076,6 @@ impl ChatService {
                 let expires = self.now() + ChronoDuration::seconds(Self::APPROVAL_LIFETIME_SECS);
                 {
                     let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-                    // S4-2: recheck under the gate stop_all takes, so no approval outlives a stop.
                     let start_gen = st
                         .running
                         .iter()
@@ -1136,7 +1115,6 @@ impl ChatService {
             }
 
             append_results(&mut turn, provider.as_ref(), &calls, Some(&plans));
-            // Update running entry's cited IDs so concurrent purges see newly shared captures.
             {
                 let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(r) = st.running.iter_mut().find(|r| r.id == run_id) {
@@ -1146,7 +1124,6 @@ impl ChatService {
         }
     }
 
-    /// Longest period one chat tool call may cover.
     const PERIOD_MAX_HOURS: i64 = 24;
     const IMAGES_PER_CALL: usize = 20;
     const EXTRA_TOOLS: [&'static str; 3] = ["app_timeline", "get_transcript", "get_images"];
@@ -1171,8 +1148,6 @@ impl ChatService {
         .expect("valid tool schema")
     }
 
-    /// Local tools beyond search, by share level: app_timeline always, get_transcript with text,
-    /// get_images with text and images and a redactor that checks images.
     pub fn extra_tool_specs(&self, ai: &br_contracts::AiSettings) -> Vec<ToolSpec> {
         let rank = AiShare::rank(Some(&ai.share)).max(0);
         let mut out = vec![ToolSpec {
@@ -1180,7 +1155,6 @@ impl ChatService {
             description: "Which app and window the user had in front, from when to when, in a period of at most 24 hours. Returns spans as [S1], [S2].".to_string(),
             parameters: Self::period_params(json!({ "app": { "type": "string", "description": "Optional: only apps whose name contains this." } })),
         }];
-        // Sweep 10 L5: Lite has no audio, so no transcripts (as on MCP).
         let lite = br_contracts::Edition::parse(&(self.d.settings)().inference.edition)
             == br_contracts::Edition::Lite;
         if rank >= 1 && !lite {
@@ -1206,7 +1180,6 @@ impl ChatService {
         out
     }
 
-    /// Thumbnail for chat, or the stored keyframe (up to 2048 px) with `ai.fullImages`.
     fn chat_image(
         &self,
         store: &EncryptedStore,
@@ -1226,8 +1199,6 @@ impl ChatService {
         self.d.thumbnailer.get_thumb(id, w, ct)
     }
 
-    /// Plan for app_timeline, get_transcript or get_images: the same share gate and approval card
-    /// as search, with hits built from the period instead of a query.
     fn period_tool_plan(
         &self,
         store: &EncryptedStore,
@@ -1270,7 +1241,7 @@ impl ChatService {
                 if !app_filter.is_empty() {
                     spans.retain(|s| s.app.to_lowercase().contains(&app_filter));
                 }
-                spans.truncate(40);
+                spans.truncate(ChatShareGate::MAX_HITS as usize);
                 let hits = spans
                     .into_iter()
                     .map(|sp| {
@@ -1300,7 +1271,7 @@ impl ChatService {
                 let hits = lines
                     .into_iter()
                     .filter(|l| src.is_empty() || src == "all" || l.source == src)
-                    .take(40)
+                    .take(ChatShareGate::MAX_HITS as usize)
                     .map(|l| SearchHit {
                         id: l.id,
                         ts: l.ts,
@@ -1355,7 +1326,7 @@ impl ChatService {
         let mut plan = ChatShareGate::build(ShareGateInput {
             hits: &hits,
             share: &ai.share,
-            max_hits: 40,
+            max_hits: ChatShareGate::MAX_HITS,
             max_images,
             detail: &detail_fn,
             thumb: &thumb_fn,
@@ -1376,7 +1347,6 @@ impl ChatService {
         plan
     }
 
-    /// True once stop_all ran after this turn started (its token may not have fired yet).
     fn stopped_since_start(&self, run_id: u64) -> bool {
         let st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         st.running
@@ -1476,8 +1446,6 @@ impl ChatService {
         };
         let ai = self.settings().ai;
         if ai.chat_history {
-            // S4-5: once saved, drop any copy kept from before chatHistory was turned on, or it
-            // shadows the saved chat (load and list read memory first). A failed save keeps it.
             match store.save_chat(&rec) {
                 Ok(_) => {
                     let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -1544,6 +1512,7 @@ impl Drop for BusyGuard<'_> {
     }
 }
 
+// PRIVACY: standing chat share approval only applies when the target endpoint and share level do not exceed what the user approved.
 fn approved_locked(st: &ServiceState, chat_id: &str, rank: i32, endpoint: &str) -> bool {
     st.approved
         .get(chat_id)

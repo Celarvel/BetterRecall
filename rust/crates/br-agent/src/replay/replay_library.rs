@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Saved replay clip library: encrypted/plain writes, listing, mvhd duration, export, delete (`Replay\ReplayLibrary.cs`).
+//! Saved replay clip library: encrypted/plain writes, listing, mvhd duration, export, delete.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -20,7 +20,6 @@ use crate::util::AgentLog;
 type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
 type BoolProvider = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// Writable encrypted blob stream (`BlobWriter` or test fake).
 pub trait ReplayBlobWriter: Write + Send {
     fn finish_blob(self: Box<Self>) -> io::Result<()>;
 }
@@ -31,7 +30,6 @@ impl ReplayBlobWriter for BlobWriter {
     }
 }
 
-/// Cipher abstraction for [`ReplayLibrary`] (implemented for [`BlobCipher`] and test fakes).
 pub trait ReplayBlobCipher: Send + Sync {
     fn open_write(&self, path: &Path) -> Result<Box<dyn ReplayBlobWriter>, String>;
     fn open_read(&self, path: &Path) -> Result<Box<dyn Read + Send>, String>;
@@ -51,13 +49,13 @@ impl ReplayBlobCipher for BlobCipher {
     }
 }
 
-/// Saved replay clips: `replays\<ts>.mp4.enc` (AES-256-GCM via [`BlobCipher`]) or plain `<ts>.mp4`.
 pub struct ReplayLibrary {
     home: PathBuf,
     settings: SettingsProvider,
     cipher: Option<Arc<dyn ReplayBlobCipher>>,
     durations: Mutex<HashMap<PathBuf, (u64, i32)>>,
     reserved: Mutex<HashSet<String>>,
+    // LOCK: Lock order is purge_lock before purge_cts; purge_epoch and purge_lock fence in-flight saves and exports against purge-all.
     purge_epoch: AtomicI32,
     purge_cts: Mutex<CancelSource>,
     purge_lock: Mutex<()>,
@@ -66,9 +64,7 @@ pub struct ReplayLibrary {
 }
 
 impl ReplayLibrary {
-    /// Millisecond-resolution clip id format (`yyyyMMdd'T'HHmmssfff'Z'`).
     pub const TIME_FORMAT: &'static str = "%Y%m%dT%H%M%S%3fZ";
-    /// Legacy one-second resolution clip id format (`yyyyMMdd'T'HHmmss'Z'`).
     pub const LEGACY_TIME_FORMAT: &'static str = "%Y%m%dT%H%M%SZ";
 
     pub fn new(
@@ -118,7 +114,6 @@ impl ReplayLibrary {
             .is_some_and(|f| f())
     }
 
-    /// Purge all: running decrypted exports stop and delete their output; saves in flight see a new epoch.
     pub fn on_purge_all(&self) {
         let _g = self.purge_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.purge_epoch.fetch_add(1, Ordering::AcqRel);
@@ -129,7 +124,6 @@ impl ReplayLibrary {
         old.cancel();
     }
 
-    /// A user purge reached the replay ring: saves in flight discard their clip.
     pub fn discard_saves_in_flight(&self) {
         let _g = self.purge_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.purge_epoch.fetch_add(1, Ordering::AcqRel);
@@ -168,7 +162,6 @@ impl ReplayLibrary {
         None
     }
 
-    /// Returns an id for a clip saved at `ts` that no clip, partial file, or in-progress save uses.
     pub fn unique_id(&self, ts: DateTime<Utc>) -> String {
         let mut res = self.reserved.lock().unwrap_or_else(|e| e.into_inner());
         let mut i = 0i64;
@@ -195,7 +188,6 @@ impl ReplayLibrary {
         false
     }
 
-    /// Deletes `*.partial` files left by a failed or interrupted save (start only).
     pub fn delete_partials(&self) -> usize {
         let mut n = 0usize;
         let targets = [
@@ -233,8 +225,6 @@ impl ReplayLibrary {
         n
     }
 
-    /// Writes a clip through `save` into `path + ".partial"` (encrypted or plain), then renames
-    /// it to `path`. A failed save or concurrent purge deletes the partial instead of renaming.
     pub fn write_clip(
         &self,
         path: &Path,
@@ -285,7 +275,9 @@ impl ReplayLibrary {
                 return Err(AgentError::Cancelled);
             }
 
+            // LOCK: Hold purge_lock across the purge_epoch check and final rename so a concurrent purge-all cannot race a clip onto disk.
             let _g = self.purge_lock.lock().unwrap_or_else(|e| e.into_inner());
+            // PRIVACY: Discard the clip and delete its partial file if a purge ran during the save.
             if self.purge_epoch() != epoch || self.is_purging() {
                 return Err(AgentError::InvalidOperation(
                     "A purge ran during the replay save; the clip was discarded.".to_string(),
@@ -393,7 +385,6 @@ impl ReplayLibrary {
         }
     }
 
-    /// Walks top-level boxes to `moov`/`mvhd`. Reads at most the first 64 KiB.
     pub fn read_mvhd_duration_ms<R: Read + ?Sized>(s: &mut R) -> i32 {
         let mut buf = vec![0u8; 65536];
         let mut n = 0usize;
@@ -483,6 +474,7 @@ impl ReplayLibrary {
     }
 
     pub fn export(&self, id: &str, target: &Path, ct: &CancelToken) -> Result<(), AgentError> {
+        // LOCK: Acquire purge_lock before purge_cts to capture the purge cancellation token, then release before disk I/O.
         let purge = {
             let _g = self.purge_lock.lock().unwrap_or_else(|e| e.into_inner());
             self.purge_cts
@@ -571,6 +563,7 @@ impl ReplayLibrary {
             drop(src);
 
             {
+                // LOCK: Hold purge_lock across the final purge/lock checks and move_replace so purge-all cannot miss the exported file.
                 let _g = self.purge_lock.lock().unwrap_or_else(|e| e.into_inner());
                 if ct.is_cancelled() {
                     return Err(AgentError::Cancelled);
@@ -581,6 +574,7 @@ impl ReplayLibrary {
                         "Purge all is running.".to_string(),
                     ));
                 }
+                // PRIVACY: Refuse to finalize export if the store locked while decrypting.
                 if self.is_locked() {
                     return Err(AgentError::InvalidOperation("Store is locked.".to_string()));
                 }
@@ -588,6 +582,7 @@ impl ReplayLibrary {
                     .map_err(|e| AgentError::Other(e.to_string()))?;
             }
             ExportJournal::remove(Some(&self.home), &partial);
+            // PRIVACY: Delete the exported clip immediately if the store locked right after move_replace.
             if self.is_locked() {
                 let _ = fs::remove_file(&full);
                 return Err(AgentError::InvalidOperation("Store is locked.".to_string()));

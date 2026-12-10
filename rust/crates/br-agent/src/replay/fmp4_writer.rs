@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Fragmented MP4 (ISO/IEC 14496-12) muxer (`Replay\Fmp4Writer.cs`).
+//! Fragmented MP4 (ISO/IEC 14496-12) muxer.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -9,7 +9,7 @@ use std::io::Write;
 use zeroize::Zeroize;
 
 use crate::replay::bitstream::{AnnexB, Av1, VideoCodec};
-use crate::replay::packet_ring::RingSnapshot;
+use crate::replay::packet_ring::{LockedScratch, RingPacket, RingSnapshot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackKind {
@@ -25,8 +25,6 @@ pub struct VideoFormat {
     pub config: Vec<u8>,
 }
 
-/// One track to mux. Video: `codec` is `av01`/`hev1`/`avc1`, `config` is `av1C`/`hvcC`/`avcC`.
-/// Audio: `codec` is `mp4a`, `config` is `AudioSpecificConfig`.
 pub struct MuxTrack<'a> {
     pub kind: TrackKind,
     pub codec: String,
@@ -37,7 +35,7 @@ pub struct MuxTrack<'a> {
     pub channels: i32,
     pub config: Vec<u8>,
     pub default_duration_100ns: i64,
-    pub samples: &'a RingSnapshot,
+    pub samples: &'a dyn PacketSource,
     pub formats: Option<HashMap<i32, VideoFormat>>,
     pub fps: i32,
 }
@@ -53,6 +51,33 @@ struct TrackPlan<'a> {
     times: Vec<i64>,
     durations: Vec<u32>,
     cursor: usize,
+}
+
+pub trait PacketSource {
+    fn packets(&self) -> &[RingPacket];
+    fn read_into(&self, pk: &[RingPacket], out: &mut LockedScratch) -> Result<(), String>;
+    fn lock_memory(&self) -> bool {
+        false
+    }
+    fn fragment_done(&self, _last: &RingPacket) {}
+}
+
+impl PacketSource for RingSnapshot {
+    fn packets(&self) -> &[RingPacket] {
+        RingSnapshot::packets(self)
+    }
+
+    fn read_into(&self, pk: &[RingPacket], out: &mut LockedScratch) -> Result<(), String> {
+        let total: usize = pk.iter().map(|p| p.length).sum();
+        out.prepare(total);
+        let dst = out.bytes_mut();
+        let mut pos = 0usize;
+        for &p in pk {
+            dst[pos..pos + p.length].copy_from_slice(self.data(p));
+            pos += p.length;
+        }
+        Ok(())
+    }
 }
 
 pub struct Fmp4Writer;
@@ -87,7 +112,6 @@ impl Fmp4Writer {
         map
     }
 
-    /// Writes a fragmented MP4 to `output`. Returns the duration in milliseconds.
     pub fn write<W: Write + ?Sized>(output: &mut W, tracks: &[MuxTrack<'_>]) -> Result<i32, String> {
         if tracks.is_empty() {
             return Err("No tracks.".to_string());
@@ -238,6 +262,7 @@ impl Fmp4Writer {
             .max()
             .unwrap_or(0);
         let mut scratch = vec![0u8; (max_sample * 2 + 64).max(1)];
+        let mut frag_data = LockedScratch::new(tracks.iter().any(|t| t.samples.lock_memory()));
 
         let res = (|| -> Result<(), String> {
             for s in 0..bounds.len() {
@@ -263,7 +288,7 @@ impl Fmp4Writer {
                     if to == from {
                         continue;
                     }
-                    write_plan_runs(output, p, from, to, &mut sequence, &mut scratch)?;
+                    write_plan_runs(output, p, from, to, &mut sequence, &mut scratch, &mut frag_data)?;
                     p.cursor = to;
                 }
             }
@@ -271,13 +296,14 @@ impl Fmp4Writer {
                 if p.cursor < p.indices.len() {
                     let from = p.cursor;
                     let to = p.indices.len();
-                    write_plan_runs(output, p, from, to, &mut sequence, &mut scratch)?;
+                    write_plan_runs(output, p, from, to, &mut sequence, &mut scratch, &mut frag_data)?;
                     p.cursor = to;
                 }
             }
             Ok(())
         })();
         scratch.zeroize();
+        frag_data.wipe();
         res?;
         Ok(duration_ms.min(i32::MAX as i64) as i32)
     }
@@ -290,6 +316,7 @@ fn write_plan_runs<W: Write + ?Sized>(
     to: usize,
     sequence: &mut u32,
     scratch: &mut [u8],
+    frag_data: &mut LockedScratch,
 ) -> Result<(), String> {
     if p.track.kind == TrackKind::Video {
         let pk = p.track.samples.packets();
@@ -300,12 +327,12 @@ fn write_plan_runs<W: Write + ?Sized>(
             while run_end < to && pk[p.indices[run_end]].format == fmt {
                 run_end += 1;
             }
-            write_fragment(output, p, run_start, run_end, *sequence, scratch)?;
+            write_fragment(output, p, run_start, run_end, *sequence, scratch, frag_data)?;
             *sequence += 1;
             run_start = run_end;
         }
     } else {
-        write_fragment(output, p, from, to, *sequence, scratch)?;
+        write_fragment(output, p, from, to, *sequence, scratch, frag_data)?;
         *sequence += 1;
     }
     Ok(())
@@ -318,9 +345,18 @@ fn write_fragment<W: Write + ?Sized>(
     to: usize,
     sequence: u32,
     scratch: &mut [u8],
+    frag_data: &mut LockedScratch,
 ) -> Result<(), String> {
     let pk = p.track.samples.packets();
     let n = to - from;
+    let frag: Vec<RingPacket> = (from..to).map(|i| pk[p.indices[i]]).collect();
+    p.track.samples.read_into(&frag, frag_data)?;
+    let mut spans = Vec::with_capacity(n);
+    let mut pos = 0usize;
+    for q in &frag {
+        spans.push((pos, q.length));
+        pos += q.length;
+    }
     let mut sizes = vec![0usize; n];
     let frag_codec = if p.track.kind == TrackKind::Video {
         Some(p.format_map[&pk[p.indices[from]].format].codec)
@@ -328,11 +364,8 @@ fn write_fragment<W: Write + ?Sized>(
         None
     };
     for (i, sz) in sizes.iter_mut().enumerate() {
-        *sz = transform(
-            frag_codec,
-            p.track.samples.data(pk[p.indices[from + i]]),
-            scratch,
-        )?;
+        let (o, l) = spans[i];
+        *sz = transform(frag_codec, &frag_data.bytes()[o..o + l], scratch)?;
     }
 
     let mut moof = BoxBuilder::new();
@@ -353,7 +386,7 @@ fn write_fragment<W: Write + ?Sized>(
     let trun_start = moof.begin_full(b"trun", 0, TRUN_FLAGS);
     moof.u32(n as u32);
     let data_offset_pos = moof.position();
-    moof.u32(0); // patched
+    moof.u32(0);
     for (i, &sz) in sizes.iter().enumerate() {
         let pkt = pk[p.indices[from + i]];
         moof.u32(p.durations[from + i]);
@@ -382,15 +415,14 @@ fn write_fragment<W: Write + ?Sized>(
     output
         .write_all(&hdr)
         .map_err(|e| format!("write mdat hdr: {e}"))?;
-    for i in 0..n {
-        let len = transform(
-            frag_codec,
-            p.track.samples.data(pk[p.indices[from + i]]),
-            scratch,
-        )?;
+    for &(o, l) in &spans {
+        let len = transform(frag_codec, &frag_data.bytes()[o..o + l], scratch)?;
         output
             .write_all(&scratch[..len])
             .map_err(|e| format!("write mdat data: {e}"))?;
+    }
+    if let Some(last) = frag.last() {
+        p.track.samples.fragment_done(last);
     }
     Ok(())
 }
@@ -529,7 +561,7 @@ fn trak(b: &mut BoxBuilder, p: &TrackPlan<'_>, duration_ms: i64) {
         x.u32(0);
         x.u32(p.timescale as u32);
         x.u32(0);
-        x.u16(0x55C4); // 'und'
+        x.u16(0x55C4);
         x.u16(0);
     });
     b.full_box(b"hdlr", 0, 0, |x| {
@@ -662,7 +694,6 @@ fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
     o
 }
 
-/// Big-endian ISOBMFF box builder for metadata boxes.
 pub struct BoxBuilder {
     buf: Vec<u8>,
 }

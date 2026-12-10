@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `ChatPage.xaml(.cs)` port:
 //! 3-column Ask page with saved chats sidebar (260px, 200px below 900px),
@@ -31,7 +31,8 @@ use crate::mock::{
     DescribePreview, format_date_time_g, friendly_server_error, provider_display_name,
 };
 use crate::views::templates::{
-    CaptureImageSource, SharedImage, decode_wire_image, flush_retired_images_later,
+    CaptureImageSource, LiveImage, SharedImage, decode_wire_image, flush_retired_images_later,
+    spawn_live_image_fetch,
 };
 use crate::views::chat_view::ChatView;
 use crate::i18n::{tr, trf};
@@ -39,7 +40,6 @@ use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, re
 use crate::views::settings::SettingsNavigateCb;
 use crate::views::templates::ThumbnailCache;
 
-/// `Not found.` from `chat get`: raw (mock) or already mapped by `AgentError::from_wire` (live).
 fn is_not_found(err: &AgentError) -> bool {
     matches!(err.kind, AgentErrorKind::Server | AgentErrorKind::None)
         && (err.message == AgentErrors::NOT_FOUND
@@ -51,8 +51,6 @@ enum ChatDialog {
     Rename { id: String },
     DeleteOne { id: String },
     DeleteAll,
-    /// Preview (provider, model, the exact image) and an explicit Send; nothing leaves the PC before Send.
-    /// A1: `image` is decoded once when the dialog opens and freed with it.
     DescribeConfirm { preview: Box<DescribePreview>, image: Option<SharedImage> },
 }
 
@@ -62,6 +60,8 @@ struct ChatContextMenu {
     x: f32,
     y: f32,
 }
+
+const CHAT_DETAIL_OVERLAY_W: f32 = 900.0;
 
 pub struct ChatPageView {
     agent: Arc<dyn AgentApi>,
@@ -75,12 +75,9 @@ pub struct ChatPageView {
     thumbs: ThumbnailCache,
     context_menu: Option<ChatContextMenu>,
     dialog: Option<ChatDialog>,
-    /// Bumped when the page is left or locked: a Describe preview that finishes after it is
-    /// discarded, not shown (sweep 9 review 2).
     describe_seq: u64,
     rename_input: Entity<InputState>,
     focus_handle: FocusHandle,
-    /// Sweep 8 S8-7: a chat delete or Delete all that the agent refused.
     delete_error: Option<String>,
 }
 
@@ -165,6 +162,7 @@ impl ChatPageView {
         self.chat_view.update(cx, |v, cx| v.reset(window, cx));
         self.detail.clear();
         self.detail_open = false;
+        self.release_detail_keyframe();
         self.selected_id = None;
         self.context_menu = None;
         self.close_dialog();
@@ -172,8 +170,7 @@ impl ChatPageView {
         flush_retired_images_later(cx);
     }
 
-    /// B3/A3: locked: the open chat, its citations and thumbnails, the saved-chat list and any
-    /// dialog leave memory (WinUI dropped the page); the unlock reloads the list.
+    // PRIVACY: clear saved chats and thumbnails on lock so locked history cannot stay visible.
     pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.on_leave(window, cx);
         self.saved = Vec::new();
@@ -182,15 +179,13 @@ impl ChatPageView {
         cx.notify();
     }
 
-    /// Close any dialog; a Describe dialog closed without Send ends its agent session (A4).
     fn close_dialog(&mut self) {
+        // PRIVACY: cancel the pending cloud describe ticket when closing the confirmation dialog so no preview stays shareable.
         if let Some(ChatDialog::DescribeConfirm { preview, .. }) = self.dialog.take() {
             self.agent.describe_cancel(&preview.token);
         }
     }
 
-    /// B5: run a chat delete / clear off the GPUI thread, then reload the saved list.
-    /// Runs a delete in the background, shows its error (sweep 8 S8-7), then reloads the list.
     fn run_then_reload_list(
         &mut self,
         work: impl FnOnce() -> Result<(), crate::mock::AgentError> + Send + 'static,
@@ -223,7 +218,6 @@ impl ChatPageView {
     }
 
     fn apply_list(&mut self, res: Result<Vec<ChatSummary>, crate::mock::AgentError>, cx: &mut Context<Self>) {
-        // WinUI `ReloadListAsync`: a failed load keeps the list already shown.
         let Ok(list) = res else {
             if !self.agent.is_live() {
                 self.saved.clear();
@@ -250,7 +244,6 @@ impl ChatPageView {
             }
             return;
         }
-        // A fetch that returns late must not replace a chat opened since (sweep 3 C7).
         let ticket = self.chat_view.update(cx, |v, _| v.begin_open());
         let agent = self.agent.clone();
         let id = id.to_string();
@@ -267,7 +260,6 @@ impl ChatPageView {
                             this.selected_id = Some(id);
                         }
                     }
-                    // Deleted elsewhere (WinUI `SelectionChanged` NotFound): drop it and reload the list.
                     Err(err) if is_not_found(&err) => {
                         if this.chat_view.read(cx).chat_id() == Some(id.as_str()) {
                             this.chat_view.update(cx, |v, cx| v.reset(window, cx));
@@ -285,7 +277,6 @@ impl ChatPageView {
         .detach();
     }
 
-    /// A `removed` stream event: the chat resets when a capture it cites goes, and the shown source detail closes.
     pub fn on_removed(&mut self, e: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
         let matches = crate::agent::removed_match(e);
         if self.detail.item.as_ref().is_some_and(|d| {
@@ -293,6 +284,7 @@ impl ChatPageView {
         }) {
             self.detail.clear();
             self.detail_open = false;
+            self.release_detail_keyframe();
         }
         if self.chat_view.update(cx, |v, cx| v.apply_removed(e, cx)) {
             self.selected_id = None;
@@ -323,8 +315,6 @@ impl ChatPageView {
                 this.detail.describe_busy = false;
                 match res {
                     Ok((preview, image)) => {
-                        // Sweep 9 review 2: page left or locked while the preview ran: drop the
-                        // screenshot and end the agent session instead of showing it.
                         if seq != this.describe_seq || this.agent.status().locked {
                             this.agent.describe_cancel(&preview.token);
                             return;
@@ -350,7 +340,6 @@ impl ChatPageView {
     }
 
     fn confirm_describe(&mut self, preview: DescribePreview, cx: &mut Context<Self>) {
-        // Send uses the session (closed after the reply), so this is not a cancel.
         self.dialog = None;
         flush_retired_images_later(cx);
         self.detail.describe_busy = true;
@@ -361,7 +350,6 @@ impl ChatPageView {
             let res = cx.background_spawn(async move { agent.describe_send(&token) }).await;
             let _ = weak.update(cx, |this, cx| {
                 this.detail.describe_busy = false;
-                // Selection moved on: the answer belongs to another capture.
                 if this.detail.item.as_ref().map(|i| i.id.as_str()) != Some(preview.capture_id.as_str()) {
                     cx.notify();
                     return;
@@ -395,6 +383,10 @@ impl ChatPageView {
         cx.notify();
     }
 
+    fn release_detail_keyframe(&mut self) {
+        self.thumbs.release_keyframes_outside(&std::collections::HashSet::new());
+    }
+
     fn open_source_detail(&mut self, src: ChatSource, cx: &mut Context<Self>) {
         let now = self.agent.now();
         let meta = crate::mock::CaptureMeta {
@@ -413,16 +405,30 @@ impl ChatPageView {
         };
         let item = CaptureItem::from_meta(&meta, now);
         if !self.agent.is_live() {
-            let (text, err) = match self.agent.get_capture(&item.id) {
-                Ok(d) => (d.text, None),
-                Err(e) => (String::new(), Some(e.message)),
+            let (text, fg_app, err) = match self.agent.get_capture(&item.id) {
+                Ok(d) => (d.text, d.fg_app, None),
+                Err(e) => (String::new(), String::new(), Some(e.message)),
             };
             self.detail.set_item(Some(item), text, err);
+            self.detail.fg_app = fg_app;
             self.detail_open = true;
             cx.notify();
             return;
         }
         let id = item.id.clone();
+        let keep: std::collections::HashSet<String> =
+            [ThumbnailCache::keyframe_key(&id)].into_iter().collect();
+        self.thumbs.release_keyframes_outside(&keep);
+        if !item.is_audio() {
+            spawn_live_image_fetch(
+                &self.agent,
+                &mut self.thumbs,
+                LiveImage::Keyframe,
+                id.clone(),
+                cx,
+                |v: &mut Self| &mut v.thumbs,
+            );
+        }
         self.detail.set_item(Some(item), String::new(), None);
         self.detail_open = true;
         cx.notify();
@@ -434,11 +440,13 @@ impl ChatPageView {
                 let Some(shown) = this.detail.item.clone().filter(|i| i.id == id) else {
                     return;
                 };
-                let (text, err) = match res {
-                    Ok(d) => (d.text, None),
-                    Err(e) => (String::new(), Some(e.message)),
+                let (text, fg_app, err) = match res {
+                    Ok(d) => (d.text, d.fg_app, None),
+                    Err(e) => (String::new(), String::new(), Some(e.message)),
                 };
                 this.detail.set_item(Some(shown), text, err);
+                this.detail.fg_app = fg_app;
+
                 cx.notify();
             });
         })
@@ -494,7 +502,6 @@ impl ChatPageView {
                         if next.is_empty() {
                             return;
                         }
-                        // B5: the rename round trip runs off the GPUI thread.
                         let agent = this.agent.clone();
                         let id = id.clone();
                         cx.spawn(async move |weak, cx| {
@@ -631,6 +638,12 @@ impl Render for ChatPageView {
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let narrow = viewport_w < 1160.0;
         let sidebar_w = if narrow { 200.0 } else { 260.0 };
+        let detail_overlay = viewport_w < CHAT_DETAIL_OVERLAY_W;
+        let detail_w = if detail_overlay {
+            (viewport_w - 24.0).clamp(260.0, 380.0)
+        } else {
+            380.0
+        };
         let ai_on = self.agent.settings().ai.enabled;
         let hover_bg = t.subtle_fill_secondary;
         let sel_bg = t.subtle_fill_secondary;
@@ -711,7 +724,6 @@ impl Render for ChatPageView {
             })
             .collect();
 
-        // Left sidebar (ChatPage.xaml: Width=260, Padding=12, RowSpacing=10)
         let sidebar = v_flex()
             .w(px(sidebar_w))
             .h_full()
@@ -775,7 +787,6 @@ impl Render for ChatPageView {
                     })),
             );
 
-        // Middle column: Ask title + ChatView
         let middle = v_flex()
             .flex_1()
             .min_w_0()
@@ -789,17 +800,16 @@ impl Render for ChatPageView {
             )
             .child(div().flex_1().min_w_0().min_h_0().child(self.chat_view.clone()));
 
-        // Optional right DetailPane (380px)
         let detail_pane = self.detail_open.then(|| {
-            let detail_img = self.detail.item.as_ref().and_then(|item| {
-                (!item.is_audio()).then(|| {
-                    self.thumbs.resolve(
-                        self.assets_dir.as_deref(),
-                        &item.id,
-                        &item.app,
-                        &item.title,
-                    )
-                })
+            let is_live = self.agent.is_live();
+            let detail_img = self.detail.item.as_ref().filter(|i| !i.is_audio()).and_then(|item| {
+                self.thumbs.resolve_keyframe_nonblocking(
+                    is_live,
+                    self.assets_dir.as_deref(),
+                    &item.id,
+                    &item.app,
+                    &item.title,
+                )
             });
             let on_nav = self.on_navigate.clone();
             let weak_desc = cx.entity().downgrade();
@@ -828,15 +838,18 @@ impl Render for ChatPageView {
                 &self.detail,
                 detail_img,
                 show_describe,
-                380.0,
+                detail_w,
                 &t,
                 callbacks,
             );
 
             v_flex()
-                .w(px(380.0))
+                .w(px(detail_w))
                 .h_full()
                 .flex_shrink_0()
+                .when(detail_overlay, |d| {
+                    d.absolute().top(px(0.0)).right(px(0.0)).bottom(px(0.0))
+                })
                 .bg(t.layer_fill_default)
                 .border_l_1()
                 .border_color(t.card_stroke_default)
@@ -850,6 +863,7 @@ impl Render for ChatPageView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.detail.clear();
                                 this.detail_open = false;
+                                this.release_detail_keyframe();
                                 cx.notify();
                             })),
                     ),
@@ -909,7 +923,6 @@ impl Render for ChatPageView {
         });
 
         let dialog_overlay = self.render_dialog(&t, window, cx);
-        // 0.4.2 item 7.2: red border and banner while chat Bypass Permissions is on.
         let bypass_on = self.agent.settings().ai.bypass_permissions;
         let bypass_banner = bypass_on.then(|| {
             let weak = cx.entity().downgrade();
@@ -989,6 +1002,7 @@ impl Render for ChatPageView {
                     })
                     .child(
                     h_flex()
+                        .relative()
                         .flex_1()
                         .w_full()
                         .min_w_0()

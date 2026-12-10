@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Ported `ChatProviderTests.cs` + Sweep3K linear-time stream test + BatchH B7 SSE/error-cap/retry-hint tests.
 
@@ -522,7 +522,6 @@ fn chat_providers_for_returns_correct_instances_and_errors_on_unknown() {
     assert!(err.contains("mistral"));
 }
 
-/// Regression B7: SSE reader handles comments, multi-line data, CRLF/CR endings, and trailing events.
 #[test]
 fn sse_reader_multi_line_comments_trailing_event_without_blank_line() {
     let cases: [(&str, Vec<(&str, &str)>); 2] = [
@@ -551,7 +550,6 @@ fn sse_reader_multi_line_comments_trailing_event_without_blank_line() {
     }
 }
 
-/// Regression B7.
 #[test]
 fn sse_reader_refuses_an_endless_line_and_an_endless_event() {
     let long_line = format!("data: {}\n\n", "a".repeat(SseReader::MAX_LINE_CHARS + 10));
@@ -574,7 +572,6 @@ fn sse_reader_refuses_an_endless_line_and_an_endless_event() {
     assert!(matches!(err2, SseReadError::Stream(_)));
 }
 
-/// Regression B7.
 #[test]
 fn error_bodies_are_read_capped() {
     let big = "x".repeat(200_000);
@@ -583,7 +580,6 @@ fn error_bodies_are_read_capped() {
     assert_eq!(ProviderHttp::MAX_ERROR_BODY_BYTES, capped.len());
 }
 
-/// Regression B7.
 #[test]
 fn huge_retry_hints_do_not_overflow() {
     let now = Utc::now();
@@ -594,8 +590,6 @@ fn huge_retry_hints_do_not_overflow() {
     assert!(f.retry_at.unwrap().signed_duration_since(now).num_hours() <= 24);
 }
 
-/// Regression B10: ~4 MiB of 100-byte deltas (with a thinking block and no stop on the text block)
-/// must parse in linear time well under 4 s; quadratic string concatenation would blow the bound.
 #[test]
 fn long_streams_parse_in_linear_time_with_the_same_content() {
     let provider = ClaudeChat;
@@ -673,7 +667,6 @@ fn maps_status_and_body_and_scrubs_key() {
         .code
     );
 
-    // Key never appears in error message.
     let f = ProviderErrors::from_http(
         401,
         r#"{"error":{"message":"invalid key sk-test-secret-999"}}"#,
@@ -685,7 +678,6 @@ fn maps_status_and_body_and_scrubs_key() {
     assert!(!f.message.contains("sk-test-secret-999"));
     assert!(f.message.contains("***"));
 
-    // Stream errors map like HTTP.
     let sf = ProviderErrors::from_stream(
         &ProviderStreamError::new("overloaded_error", "busy"),
         "m",
@@ -694,14 +686,12 @@ fn maps_status_and_body_and_scrubs_key() {
     );
     assert_eq!("overloaded", sf.code);
 
-    // Low quota warning below 10%.
     let hdrs = vec![
         ("anthropic-ratelimit-requests-remaining".into(), "5".into()),
         ("anthropic-ratelimit-requests-limit".into(), "100".into()),
     ];
     assert!(ProviderErrors::low_quota_warning(&hdrs).is_some());
 
-    // B17: CloudDescriber error never shows a key prefix.
     let long_key = "SECRET-KEY-1234567890-ABCDEF";
     let err_body = format!(r#"{{"error":{{"message":"{} {long_key} bad"}}}}"#, "x".repeat(190));
     let msg = CloudDescriber::error_text(401, &err_body, Some(long_key));
@@ -754,7 +744,6 @@ fn provider_http_retries_twice_then_fails_and_no_retry_for_auth_or_long_wait() {
     assert_eq!("rate", err.0.code);
     assert_eq!(3, calls.load(Ordering::Acquire));
 
-    // Auth error does not retry.
     let calls2 = Arc::new(AtomicI32::new(0));
     let c2 = calls2.clone();
     let t2 = Arc::new(MockTransport::new(move |_, _, _| {
@@ -775,7 +764,6 @@ fn provider_http_retries_twice_then_fails_and_no_retry_for_auth_or_long_wait() {
     assert_eq!("auth", err2.0.code);
     assert_eq!(1, calls2.load(Ordering::Acquire));
 
-    // Offline reported.
     let t3 = Arc::new(MockTransport::new(|_, _, _| {
         Err(TransportError::Offline("conn refused".into()))
     }));
@@ -792,7 +780,6 @@ fn provider_http_retries_twice_then_fails_and_no_retry_for_auth_or_long_wait() {
         .expect_err("offline");
     assert_eq!("offline", err3.0.code);
 
-    // Loopback endpoints.
     assert!(ProviderHttp::is_loopback("http://127.0.0.1:8080/v1"));
     assert!(ProviderHttp::is_loopback("http://localhost:11434/v1"));
     assert!(ProviderHttp::is_loopback("http://[::1]:8080/v1"));
@@ -822,7 +809,6 @@ fn build_request_gemini_does_not_double_models_prefix_s4_8() {
 #[test]
 fn retry_after_clamps_huge_integers_and_http_dates_s4_13() {
     let now = Utc::now();
-    // Huge integer seconds that previously panicked ChronoDuration::seconds.
     let huge = ProviderErrors::retry_after(
         &[("Retry-After".to_string(), "99999999999999999".to_string())],
         now,
@@ -830,7 +816,6 @@ fn retry_after_clamps_huge_integers_and_http_dates_s4_13() {
     .expect("clamped huge int");
     assert_eq!(now + ChronoDuration::days(1), huge);
 
-    // Negative integer seconds clamps to now.
     let neg = ProviderErrors::retry_after(
         &[("Retry-After".to_string(), "-99999999999999999".to_string())],
         now,
@@ -838,7 +823,6 @@ fn retry_after_clamps_huge_integers_and_http_dates_s4_13() {
     .expect("clamped negative int");
     assert_eq!(now, neg);
 
-    // Far-future HTTP-date clamps to now + 1 day.
     let far_future = (now + ChronoDuration::days(30)).to_rfc2822();
     let clamped_future = ProviderErrors::retry_after(
         &[("Retry-After".to_string(), far_future)],
@@ -847,7 +831,6 @@ fn retry_after_clamps_huge_integers_and_http_dates_s4_13() {
     .expect("clamped future date");
     assert_eq!(now + ChronoDuration::days(1), clamped_future);
 
-    // Past HTTP-date clamps to now.
     let past = (now - ChronoDuration::hours(2)).to_rfc2822();
     let clamped_past = ProviderErrors::retry_after(
         &[("Retry-After".to_string(), past)],
@@ -895,7 +878,6 @@ fn from_stream_maps_gemini_status_codes_s4_17() {
 
 #[test]
 fn ureq_send_and_describe_body_honour_cancel_and_timeout_s4_6() {
-    // 1) UreqTransport::send cancels promptly while waiting for headers from a stalling server.
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().unwrap();
     let (done_tx, done_rx) = mpsc::channel::<()>();
@@ -927,7 +909,6 @@ fn ureq_send_and_describe_body_honour_cancel_and_timeout_s4_6() {
         "cancel waited too long: {elapsed:?}"
     );
 
-    // 2) CloudDescriber::describe cancels promptly when the response body stalls.
     struct BlockingReader {
         rx: mpsc::Receiver<()>,
     }
@@ -976,7 +957,6 @@ fn ureq_send_and_describe_body_honour_cancel_and_timeout_s4_6() {
         "describe body cancel waited too long: {elapsed2:?}"
     );
 
-    // 3) CloudDescriber::describe maps body read TimedOut to DescribeError::Timeout.
     struct TimedOutReader;
     impl Read for TimedOutReader {
         fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {

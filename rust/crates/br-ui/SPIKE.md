@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
-<!-- Copyright (c) BetterRecall contributors -->
+<!-- Copyright (c) Celarvel -->
 
 # BetterRecall GPUI-CE 0.3.0 Spike (`br-ui`)
 

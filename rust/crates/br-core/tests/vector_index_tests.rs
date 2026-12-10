@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! RAM binary vector index tests (`BinaryVectorIndex`).
 
@@ -13,7 +13,6 @@ use chrono::{Duration as ChronoDuration, Utc};
 
 use common::{TempHome, screen, vec_info, vec_seeded};
 
-/// Regression B19.
 #[test]
 fn purged_rows_leave_no_bits_or_names_in_the_ram_index() {
     let index = Arc::new(BinaryVectorIndex::new());
@@ -56,7 +55,6 @@ fn purged_rows_leave_no_bits_or_names_in_the_ram_index() {
     assert!(!index.has_stale_bits(vec_seeded(42).len()));
 }
 
-/// Regression B19.
 #[test]
 fn compaction_clears_the_tail() {
     let index = BinaryVectorIndex::new();
@@ -71,4 +69,14 @@ fn compaction_clears_the_tail() {
     assert!(!index.has_stale_bits(64));
     assert_eq!(index.name_counts().0, 7);
     assert_eq!(index.scan(&v, VectorFilter::ALL, 1).len(), 1);
+}
+
+#[test]
+fn filter_all_includes_replay_frames() {
+    let index = BinaryVectorIndex::new();
+    let v = vec![1.0f32; 64];
+    for kind in 0..3 {
+        index.upsert(i64::from(kind) + 1, &v, 1, kind, "app", "");
+    }
+    assert_eq!(index.scan(&v, VectorFilter::ALL, 10).len(), 3);
 }

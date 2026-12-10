@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Startup registry registration and UI launcher (`Shell.cs`).
 
@@ -31,17 +31,14 @@ impl StartupRegistration {
     const APP_KEY: &'static str = r"Software\BetterRecall";
     const VALUE_NAME: &'static str = "BetterRecall";
 
-    /// True when `install_dir` holds the installer's `.install` marker and `home` is the default data folder.
     pub fn is_installed(install_dir: &Path, home: &Path) -> bool {
         Self::is_installed_with_default_check(install_dir, DataPaths::is_default_home(home))
     }
 
-    /// Testable seam for [`Self::is_installed`] with an injected default-home flag.
     pub fn is_installed_with_default_check(install_dir: &Path, is_default_home: bool) -> bool {
         is_default_home && install_dir.join(InstallLayout::INSTALL_MARKER).is_file()
     }
 
-    /// What autostart runs: `<install>\BetterRecall.Agent.exe`.
     pub fn autostart_exe(install_dir: &Path) -> PathBuf {
         InstallLayout::full(install_dir, InstallLayout::AGENT_EXE)
     }
@@ -66,6 +63,7 @@ impl StartupRegistration {
         let key_w = to_wide_z(Self::RUN_KEY);
         let val_w = to_wide_z(Self::VALUE_NAME);
         let mut hkey = HKEY::default();
+        // SAFETY: key_w is NUL-terminated UTF-16 alive for the call and hkey is a valid out-pointer closed below.
         if unsafe {
             RegOpenKeyExW(
                 HKEY_CURRENT_USER,
@@ -77,6 +75,7 @@ impl StartupRegistration {
         }
         .is_ok()
         {
+            // SAFETY: hkey was opened above, val_w is NUL-terminated UTF-16 alive for the call, and hkey is closed once here.
             unsafe {
                 let _ = RegDeleteValueW(hkey, PCWSTR(val_w.as_ptr()));
                 let _ = RegCloseKey(hkey);
@@ -88,21 +87,18 @@ impl StartupRegistration {
         reg_get_string(HKEY_CURRENT_USER, Self::RUN_KEY, Self::VALUE_NAME).is_some()
     }
 
-    /// The edition Setup chose (plan 0.4.2 item 9). `None` when Setup left none. Sweep 10 L
-    /// (A8): read and clear are separate, so the value is deleted only once it was applied.
     pub fn read_setup_edition() -> Option<String> {
         let name = br_contracts::edition::SETUP_EDITION_VALUE;
         let value = reg_get_string(HKEY_CURRENT_USER, Self::APP_KEY, name)?;
         Some(value.trim().to_ascii_lowercase())
     }
 
-    /// Deletes Setup's edition choice once applied, so a later Settings change is not undone at
-    /// the next start.
     pub fn clear_setup_edition() {
         let name = br_contracts::edition::SETUP_EDITION_VALUE;
         let key_w = to_wide_z(Self::APP_KEY);
         let val_w = to_wide_z(name);
         let mut hkey = HKEY::default();
+        // SAFETY: key_w is NUL-terminated UTF-16 alive for the call and hkey is a valid out-pointer closed below.
         if unsafe {
             RegOpenKeyExW(
                 HKEY_CURRENT_USER,
@@ -114,6 +110,7 @@ impl StartupRegistration {
         }
         .is_ok()
         {
+            // SAFETY: hkey was opened above, val_w is NUL-terminated UTF-16 alive for the call, and hkey is closed once here.
             unsafe {
                 let _ = RegDeleteValueW(hkey, PCWSTR(val_w.as_ptr()));
                 let _ = RegCloseKey(hkey);
@@ -129,8 +126,11 @@ impl UiLauncher {
         Self::allow_running_ui(install_dir);
         let ev_name = PipeNames::show_launcher_event_for(home);
         let ev_w = to_wide_z(&ev_name);
+        // SAFETY: ev_w is NUL-terminated UTF-16 alive for the call and the returned handle is closed below.
         if let Ok(ev) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(ev_w.as_ptr())) } {
+            // SAFETY: ev is a valid owned event handle opened with EVENT_MODIFY_STATE.
             let ok = unsafe { SetEvent(ev) }.is_ok();
+            // SAFETY: ev was opened above and is closed once here.
             unsafe {
                 let _ = CloseHandle(ev);
             }
@@ -146,8 +146,6 @@ impl UiLauncher {
             AgentLog::warn("UI exe not found");
             return false;
         }
-        // Sweep 9 F1: the agent checked the folder once at its own start; the UI exe can change
-        // later. A release build starts it only while it still matches the signed manifest.
         if !br_core::install_integrity::verify_install_file(install_dir, InstallLayout::UI_EXE) {
             br_core::install_integrity::show_failure_dialog_async(
                 br_core::install_integrity::failure_message_for(InstallLayout::UI_EXE),
@@ -159,6 +157,7 @@ impl UiLauncher {
             .current_dir(DataPaths::ensure_run_dir(&DataPaths::home()));
         match cmd.spawn() {
             Ok(child) => {
+                // SAFETY: AllowSetForegroundWindow takes only a PID value with no pointer preconditions.
                 unsafe {
                     let _ = AllowSetForegroundWindow(child.id());
                 }
@@ -184,6 +183,7 @@ impl UiLauncher {
             if let Some(path) = get_process_image_path(pid) {
                 let full = full_path(Path::new(&path)).unwrap_or_else(|_| PathBuf::from(&path));
                 if full.to_string_lossy().eq_ignore_ascii_case(&exe_str) {
+                    // SAFETY: AllowSetForegroundWindow takes only a PID value with no pointer preconditions.
                     unsafe {
                         let _ = AllowSetForegroundWindow(pid);
                     }
@@ -197,6 +197,7 @@ pub(crate) fn reg_get_string(root: HKEY, subkey: &str, value_name: &str) -> Opti
     let key_w = to_wide_z(subkey);
     let val_w = to_wide_z(value_name);
     let mut hkey = HKEY::default();
+    // SAFETY: key_w is NUL-terminated UTF-16 alive for the call and hkey is a valid out-pointer closed below.
     unsafe {
         RegOpenKeyExW(
             root,
@@ -211,6 +212,7 @@ pub(crate) fn reg_get_string(root: HKEY, subkey: &str, value_name: &str) -> Opti
 
     let mut ty = REG_VALUE_TYPE::default();
     let mut bytes = 0u32;
+    // SAFETY: hkey is open, val_w is NUL-terminated UTF-16, and passing None queries type and required byte length into ty and bytes.
     let query_res = unsafe {
         RegQueryValueExW(
             hkey,
@@ -222,12 +224,14 @@ pub(crate) fn reg_get_string(root: HKEY, subkey: &str, value_name: &str) -> Opti
         )
     };
     if query_res.is_err() || ty != REG_SZ || bytes < 2 {
+        // SAFETY: hkey was opened by RegOpenKeyExW above and is closed once on this early-exit path.
         unsafe {
             let _ = RegCloseKey(hkey);
         }
         return None;
     }
     let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+    // SAFETY: hkey is open, val_w is NUL-terminated UTF-16, and buf has at least bytes writable bytes matching the length pointer.
     let ok = unsafe {
         RegQueryValueExW(
             hkey,
@@ -239,6 +243,7 @@ pub(crate) fn reg_get_string(root: HKEY, subkey: &str, value_name: &str) -> Opti
         )
     }
     .is_ok();
+    // SAFETY: hkey was opened by RegOpenKeyExW above and is closed once here.
     unsafe {
         let _ = RegCloseKey(hkey);
     }
@@ -253,6 +258,7 @@ pub(crate) fn reg_get_dword(root: HKEY, subkey: &str, value_name: &str) -> Optio
     let key_w = to_wide_z(subkey);
     let val_w = to_wide_z(value_name);
     let mut hkey = HKEY::default();
+    // SAFETY: key_w is NUL-terminated UTF-16 alive for the call and hkey is a valid out-pointer closed below.
     unsafe {
         RegOpenKeyExW(
             root,
@@ -266,6 +272,7 @@ pub(crate) fn reg_get_dword(root: HKEY, subkey: &str, value_name: &str) -> Optio
     .ok()?;
     let mut val = 0u32;
     let mut bytes = std::mem::size_of::<u32>() as u32;
+    // SAFETY: hkey is open, val_w is NUL-terminated UTF-16, and val has size_of::<u32>() writable bytes matching bytes.
     let ok = unsafe {
         RegQueryValueExW(
             hkey,
@@ -277,6 +284,7 @@ pub(crate) fn reg_get_dword(root: HKEY, subkey: &str, value_name: &str) -> Optio
         )
     }
     .is_ok();
+    // SAFETY: hkey was opened by RegOpenKeyExW above and is closed once here.
     unsafe {
         let _ = RegCloseKey(hkey);
     }
@@ -288,6 +296,7 @@ fn reg_set_string(root: HKEY, subkey: &str, value_name: &str, value: &str) -> Re
     let val_w = to_wide_z(value_name);
     let data_w = to_wide_z(value);
     let mut hkey = HKEY::default();
+    // SAFETY: key_w is NUL-terminated UTF-16 alive for the call and hkey is a valid out-pointer closed below.
     unsafe {
         RegCreateKeyExW(
             root,
@@ -304,10 +313,13 @@ fn reg_set_string(root: HKEY, subkey: &str, value_name: &str, value: &str) -> Re
     .ok()
     .map_err(|e| format!("RegCreateKeyExW: {e}"))?;
 
+    // SAFETY: data_w is an initialized Vec<u16> of data_w.len() elements, so reinterpreting it as data_w.len() * 2 u8 bytes is valid for reading.
     let bytes = unsafe {
         std::slice::from_raw_parts(data_w.as_ptr().cast::<u8>(), data_w.len() * 2)
     };
+    // SAFETY: hkey is open with KEY_SET_VALUE, val_w is NUL-terminated UTF-16, and bytes covers the NUL-terminated UTF-16 REG_SZ payload.
     let res = unsafe { RegSetValueExW(hkey, PCWSTR(val_w.as_ptr()), Some(0), REG_SZ, Some(bytes)) };
+    // SAFETY: hkey was opened by RegCreateKeyExW above and is closed once here.
     unsafe {
         let _ = RegCloseKey(hkey);
     }

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Prototype for option (a)/(c): turn the YOLOv8-format NSFW detector output into redaction boxes
 # (decode + class-aware NMS + map back to keyframe pixels) and check that the boxes land on the
 # pasted image in screenshot composites, and how many boxes safe screens get.

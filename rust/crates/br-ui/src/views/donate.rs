@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! The donation prompt (0.4.4): a note from Celarvel with Donate and Close. It opens by itself
-//! once after onboarding and once after each update, unless "Don't show this again" is ticked;
-//! the Donate button in About and the app icon on Home always open it.
+//! The donation prompt (0.4.4): a note from Celarvel with Donate and Close.
 
 use gpui::{
     AnyElement, App, ClickEvent, FocusHandle, InteractiveElement as _,
@@ -29,13 +27,10 @@ pub const PARAGRAPHS: [&str; 5] = [
 
 pub const HIDE_LABEL: &str = "Don't show this again";
 
-/// Whether the prompt opens by itself at start: onboarding has been done at least once, the
-/// user has not hidden it, and it has not opened by itself on this version yet.
 pub fn should_auto_show(hidden: bool, shown: &str, onboarded: &str, current: &str) -> bool {
     !hidden && !onboarded.is_empty() && shown != current
 }
 
-/// Focus handles of the prompt: the checkbox, Donate and Close (Tab cycles in that order).
 pub struct DonateFocus {
     pub check: FocusHandle,
     pub buttons: (FocusHandle, FocusHandle),
@@ -52,14 +47,12 @@ impl DonateFocus {
         }
     }
 
-    /// One of the prompt's three controls has focus.
     pub fn contains(&self, window: &Window) -> bool {
         self.check.is_focused(window)
             || self.buttons.0.is_focused(window)
             || self.buttons.1.is_focused(window)
     }
 
-    /// The next stop for Tab (`back` = Shift+Tab); Close when none of them has focus.
     pub fn next(&self, window: &Window, back: bool) -> FocusHandle {
         let order = [&self.check, &self.buttons.0, &self.buttons.1];
         let at = order.iter().position(|h| h.is_focused(window));
@@ -121,15 +114,10 @@ mod tests {
 
     #[test]
     fn opens_by_itself_once_per_version_after_onboarding() {
-        // A new install before onboarding: never.
         assert!(!should_auto_show(false, "", "", "0.4.4"));
-        // Onboarding done, never shown: yes.
         assert!(should_auto_show(false, "", "0.4.4", "0.4.4"));
-        // Shown on this version: not again.
         assert!(!should_auto_show(false, "0.4.4", "0.4.4", "0.4.4"));
-        // An update: yes once more.
         assert!(should_auto_show(false, "0.4.3", "0.4.3", "0.4.4"));
-        // Hidden: never.
         assert!(!should_auto_show(true, "", "0.4.4", "0.4.4"));
         assert!(!should_auto_show(true, "0.4.3", "0.4.3", "0.4.4"));
     }

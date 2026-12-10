@@ -19,7 +19,7 @@ Complete 5-phase GPUI port of `src/BetterRecall.UI` (`rust/crates/br-ui`) in moc
 | **Consent / First-run** (`consent`, `firstrun`) | Matches | `--mock-firstrun` opens `ConsentPage` (`"Before BetterRecall starts"`), hiding NavView and StatusBar; post-consent benchmark offer routes to `Bench` (`run`) or `Home`. |
 | **Locked / Password / UnlockPanel** (`locked`, `password`, Launcher locked) | Matches + **S8-9** | Shared `UnlockPanelView` covers data pages and Launcher body (keeping Launcher's top-right Close button uncovered and first in Tab order, **S8-9**); Home remains visible with `"Unlock"` button matching WinUI. |
 | **Storage warning** (`storage`) | Matches | Top `StorageBar` warning `InfoBar` with `"Storage settings"` action button and dismiss button. |
-| **Settings (16 groups + narrow)** (`settings_*`, `settings_narrow`) | Matches (layout width note) | Settings group container widths are **fixed per-group values measured from WinUI** (WinUI `PageStackStyle` with `HorizontalAlignment="Left"` sizes to content), so they will drift if strings change. `Path` `Browse` fills a mock path (no WinRT `FolderPicker`). |
+| **Settings (0.4.6: Windows 11 Settings frame)** (`settings_*`, `settings_narrow`) | Deviates on purpose (user decision 2026-12-08) | The Settings frame, left category nav, breadcrumb header, category pages with sub-category cards and "Find a setting" follow the Windows 11 Settings app, not WinUI `SettingsPage`. The pages inside Settings (Models, Benchmark, About, ...) keep their WinUI look. Five categories (Y-Q1); metrics to confirm against Windows 11 Settings screenshots at 100 % scale. `Path` `Browse` fills a mock path (no WinRT `FolderPicker`). |
 | **Settings — Models** (`settings_models`) | Matches (enhanced mock) | WinUI's `MockAgent.cs` lacked `models` verbs (showing `"Unknown command"`); GPUI's `MockAgent` implements them so the real `ModelsPage.xaml` cards and download dialogs render cleanly. |
 | **Settings — Update** (`settings_update`) | Matches (enhanced mock) | WinUI's `MockAgent.cs` lacked `update` verbs; GPUI's `MockAgent` implements `update_status`/`update_check` so the real `UpdatePage.xaml` cards render cleanly. |
 | **Shortcuts** (`shortcuts`) | Matches | Shortcut recorder validates modifiers and clashes locally without registering system-wide Win32 hotkeys in mock mode. |
@@ -50,7 +50,7 @@ Complete 5-phase GPUI port of `src/BetterRecall.UI` (`rust/crates/br-ui`) in moc
 
 ---
 
-## Settings Group Width Note
+## Settings Group Width Note (stale since 0.4.6: `fluent/page.rs` replaced fixed widths; Settings follows Windows 11 Settings)
 In WinUI 3, `SettingsPage.xaml`'s `PageStackStyle` sets `HorizontalAlignment="Left"` and `MaxWidth="1000"` (`Padding="24,20,24,32"`), causing each group's stack to shrink-wrap to its widest row. In GPUI (`src/views/settings.rs`), each group uses a **fixed per-group `max_w` measured from the WinUI reference captures** (`appearance: 689`, `capture: 954`, `keyframes: 856`, `replay: 965`, `audio: 558`, `privacy: 982`, `ocr: 990`, `index: 986`, `inference: 998`, `governance: 530`, `security: 987`, `ipc: 960`, `storage: 944`, `retention: 972`, `log: 314`, `ai: 985`) with `.w_full().max_w(...)` so narrow viewports still shrink smoothly. Because these widths are fixed per group rather than dynamically sized to text width, they will drift if localized strings or labels change.
 
 ## Motion (0.4.3)

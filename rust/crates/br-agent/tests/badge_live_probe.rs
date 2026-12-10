@@ -8,6 +8,7 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 #[ignore]
 fn probe_listed_windows() {
     let list = std::env::var("BR_PROBE_HWNDS").unwrap_or_default();
+    // SAFETY: initializes COM as MTA on this manual test thread for UI Automation.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }

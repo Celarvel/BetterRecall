@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::io::Cursor;
 
@@ -9,7 +9,6 @@ use crate::engine::ImageInput;
 use crate::models::manifest::{ImagePreprocessSpec, VisionGraph};
 use crate::protocol::WorkerError;
 
-/// 8-bit RGB, row-major, no padding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RgbImage {
     pub width: i32,
@@ -30,7 +29,6 @@ impl Drop for RgbImage {
     }
 }
 
-/// Patch form tensors for a Gemma 4 / EmbeddingGemma 2 vision pass.
 #[derive(Debug, Clone)]
 pub struct PatchInput {
     pub patches: Vec<f32>,
@@ -46,7 +44,6 @@ pub struct ImagePipeline;
 impl ImagePipeline {
     pub const MAX_PIXELS: i64 = 64 * 1024 * 1024;
 
-    /// Request image to RGB. Alpha is dropped (like PIL `convert("RGB")`). Bad bytes throw `BadRequest`.
     pub fn decode(img: &ImageInput<'_>) -> Result<RgbImage, WorkerError> {
         if img.format == "bgra8" {
             return decode_bgra8(img);
@@ -86,7 +83,6 @@ impl ImagePipeline {
         })
     }
 
-    /// Copies a rectangle out of a packed RGB image.
     pub fn crop(img: &RgbImage, x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage, WorkerError> {
         if x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > img.width || y + h > img.height {
             return Err(WorkerError::Internal(format!(
@@ -112,7 +108,6 @@ impl ImagePipeline {
         })
     }
 
-    /// Resize + rescale + normalise into a `[1,3,H,W]` float tensor (CHW).
     pub fn to_tensor(
         img: &RgbImage,
         height: i32,
@@ -158,7 +153,6 @@ impl ImagePipeline {
         t
     }
 
-    /// `transformers` `get_aspect_ratio_preserving_size` (Gemma 4).
     pub fn aspect_size(
         height: i32,
         width: i32,
@@ -185,7 +179,6 @@ impl ImagePipeline {
         Ok((th, tw))
     }
 
-    /// Patch form input, same as the Gemma 4 image processor.
     pub fn to_patches(img: &RgbImage, v: &VisionGraph) -> Result<PatchInput, WorkerError> {
         let p = v.patch_size;
         let m = v.patch_budget();
@@ -242,9 +235,6 @@ impl ImagePipeline {
         })
     }
 
-    /// PIL-compatible separable resample (`Image.resize` with `BICUBIC` a=-0.5 or `BILINEAR`):
-    /// the filter support widens with the downscale factor (antialias), horizontal pass first,
-    /// rounding to 8 bit between passes.
     pub fn resize(img: &RgbImage, width: i32, height: i32, resample: &str) -> RgbImage {
         if img.width == width && img.height == height {
             return img.clone();
@@ -385,6 +375,5 @@ fn pass(
 }
 
 fn clip(v: f64) -> u8 {
-    // Rust `f64::round` uses round-half-away-from-zero, matching C# `MidpointRounding.AwayFromZero`.
     v.round().clamp(0.0, 255.0) as u8
 }

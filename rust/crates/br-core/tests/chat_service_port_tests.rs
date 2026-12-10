@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Sweep 6 G3 ported tests for `ChatShareGate`, `ProviderErrors`, `ProviderHttp`,
 //! `AiBudget`, `ChatService`, and `CommandProcessor` `chat` verbs.
@@ -150,9 +150,32 @@ impl ChatHarness {
 }
 
 #[test]
+fn chat_share_gate_caps_period_tools_at_20() {
+    let hits: Vec<_> = (0..45)
+        .map(|i| sample_hit(&format!("s_{i}"), CaptureKind::Screen))
+        .collect();
+    let build = |max_hits: i32| {
+        ChatShareGate::build(ShareGateInput {
+            hits: &hits,
+            share: AiShare::METADATA,
+            max_hits,
+            max_images: 0,
+            detail: &|_| None,
+            thumb: &|_, _, _| None,
+            image_redactor: None,
+            text_redactor: &BasicTextRedactor,
+            ct: &CancelToken::none(),
+        })
+        .hits
+        .len()
+    };
+    assert_eq!(20, build(ChatShareGate::MAX_HITS));
+    assert_eq!(20, build(100));
+    assert_eq!(8, build(8));
+}
+
+#[test]
 fn chat_share_gate_metadata_text_redactor_mix_and_stored_text() {
-    // 1) Mixed redactor: first capture redacted=true, second capture redacted=false -> only first
-    // gets image and plan.images_unavailable is true.
     struct AlternatingRedactor(AtomicI32);
     impl DescribeRedactor for AlternatingRedactor {
         fn redact(
@@ -193,6 +216,7 @@ fn chat_share_gate_metadata_text_redactor_mix_and_stored_text() {
                 site: "example.com".into(),
                 replay_id: None,
                 replay_offset_ms: None,
+                fg_app: String::new(),
             })
         },
         thumb: &|id, w, _| {
@@ -216,7 +240,6 @@ fn chat_share_gate_metadata_text_redactor_mix_and_stored_text() {
     assert!(!plan.hits[0].text.contains("mypass123"));
     assert!(plan.hits[0].text.contains("[redacted]"));
 
-    // 2) Text-only share uses stored detail text and makes 0 image-redactor calls.
     let red_count = AlternatingRedactor(AtomicI32::new(0));
     let plan_txt = ChatShareGate::build(ShareGateInput {
         hits: std::slice::from_ref(&h1),
@@ -236,6 +259,7 @@ fn chat_share_gate_metadata_text_redactor_mix_and_stored_text() {
                 site: "example.com".into(),
                 replay_id: None,
                 replay_offset_ms: None,
+                fg_app: String::new(),
             })
         },
         thumb: &|id, w, _| {
@@ -255,7 +279,6 @@ fn chat_share_gate_metadata_text_redactor_mix_and_stored_text() {
     assert!(plan_txt.hits[0].text.contains("Stored OCR text only"));
     assert!(plan_txt.hits[0].image.is_none());
 
-    // 3) PassThroughRedactor (redacts_images() == false) sends NO images even on textImages.
     let plan_pt = ChatShareGate::build(ShareGateInput {
         hits: &[h1],
         share: AiShare::TEXT_IMAGES,
@@ -285,7 +308,6 @@ fn provider_errors_16_row_table_billing_retry_after_stream_policy_low_quota_and_
         .unwrap()
         .with_timezone(&Utc);
 
-    // 16-row classification table matching ChatTests.cs.
     let cases: &[(u16, &str, &str)] = &[
         (401, r#"{"error":{"type":"authentication_error","message":"bad key"}}"#, "auth"),
         (400, r#"{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}"#, "auth"),
@@ -309,7 +331,6 @@ fn provider_errors_16_row_table_billing_retry_after_stream_policy_low_quota_and_
         assert_eq!(want_code, f.code, "status={status} body={body}");
     }
 
-    // Retry-After header parsing & clamping.
     let f_ra = ProviderErrors::from_http(
         429,
         "{}",
@@ -323,12 +344,10 @@ fn provider_errors_16_row_table_billing_retry_after_stream_policy_low_quota_and_
         Some(Duration::from_secs(12)),
         ProviderErrors::retry_delay(&f_ra, 0, now)
     );
-    // Retry delay > MAX_RETRY_WAIT (20s) returns None (do not stall UI).
     let f_long = ChatFailure::new("rate", "wait", Some(now + ChronoDuration::seconds(60)));
     assert!(ProviderErrors::retry_delay(&f_long, 0, now).is_none());
     assert!(ProviderErrors::retry_delay(&f_ra, ProviderErrors::MAX_RETRIES, now).is_none());
 
-    // Stream errors map to expected codes.
     assert_eq!(
         "overloaded",
         ProviderErrors::from_stream(&ProviderStreamError::new("overloaded_error", "busy"), "m", now, None).code
@@ -342,7 +361,6 @@ fn provider_errors_16_row_table_billing_retry_after_stream_policy_low_quota_and_
         ProviderErrors::from_stream(&ProviderStreamError::new("authentication_error", "bad"), "m", now, None).code
     );
 
-    // Low quota warning triggers below 10% remaining, stays None at >= 10%.
     let low_hdrs = vec![
         ("x-ratelimit-limit-requests".to_string(), "100".to_string()),
         ("x-ratelimit-remaining-requests".to_string(), "5".to_string()),
@@ -354,7 +372,6 @@ fn provider_errors_16_row_table_billing_retry_after_stream_policy_low_quota_and_
     ];
     assert!(ProviderErrors::low_quota_warning(&ok_hdrs).is_none());
 
-    // AiBudget warning at >= 80% and stop at 100% for both requests and tokens.
     let u_ok = AiUsage {
         day: "2026-11-10".into(),
         requests: 7,
@@ -416,7 +433,6 @@ fn provider_http_retries_server_error_recovery_and_no_retry_cases() {
     assert_eq!(1, retries);
     assert_eq!(2, tr.recorded().len());
 
-    // Non-retryable 401 fails immediately with 0 retries.
     tr.push_status(401, r#"{"error":{"message":"bad key"}}"#, Vec::new());
     let mut retries2 = 0;
     let mut hook2 = |_: &ChatFailure, _: Duration| retries2 += 1;
@@ -451,7 +467,6 @@ fn chat_service_first_share_same_chat_new_chat_deny_and_share_levels() {
         .unwrap()
         .insert("invoice".to_string(), vec_seeded(1));
 
-    // Share level = metadata: approval card item hides title (`""`) and omits title text.
     h.settings.lock().unwrap().ai.share = AiShare::METADATA.to_string();
     h.provider.push(ScriptProvider::search("invoice", 1));
     h.provider.push(ScriptProvider::answer("Metadata answer", "end"));
@@ -476,7 +491,6 @@ fn chat_service_first_share_same_chat_new_chat_deny_and_share_levels() {
     assert!(evs_meta_ok.iter().any(|e| e.event_type == "done"));
     assert_eq!(2, h.transport.recorded().len());
 
-    // Approval at metadata does NOT cover higher share level (text): must ask again!
     h.settings.lock().unwrap().ai.share = AiShare::TEXT.to_string();
     h.provider.push(ScriptProvider::search("invoice", 1));
     h.provider.push(ScriptProvider::answer("Found Acme invoice", "end"));
@@ -491,14 +505,12 @@ fn chat_service_first_share_same_chat_new_chat_deny_and_share_levels() {
     assert!(evs_text_ok.iter().any(|e| e.event_type == "text" && e.text.as_deref() == Some("Found Acme invoice")));
     assert!(evs_text_ok.iter().any(|e| e.event_type == "done"));
 
-    // Follow-up in the SAME chat at the SAME share level citing the SAME approved capture skips approval!
     h.provider.push(ScriptProvider::search("invoice", 1));
     h.provider.push(ScriptProvider::answer("Same invoice again", "end"));
     let evs3 = h.send(Some(&chat_id), "check again");
     assert!(!evs3.iter().any(|e| e.event_type == "approval"));
     assert!(evs3.iter().any(|e| e.event_type == "done"));
 
-    // A NEW chat must ask for approval again.
     h.provider.push(ScriptProvider::search("invoice", 1));
     let evs_new = h.send(None, "new chat invoice");
     let tok_deny = evs_new
@@ -509,7 +521,6 @@ fn chat_service_first_share_same_chat_new_chat_deny_and_share_levels() {
         .clone()
         .unwrap();
 
-    // Deny tells model the user declined and sends no capture details.
     h.provider.push(ScriptProvider::answer("Okay, skipped.", "end"));
     let evs_denied = h.deny(&tok_deny);
     assert!(evs_denied.iter().any(|e| e.event_type == "done"));
@@ -556,8 +567,6 @@ fn chat_service_budget_retries_auth_offline_low_quota_order_and_rollback() {
     let h = ChatHarness::new(None);
     h.settings.lock().unwrap().ai.daily_requests = 5;
 
-    // 1) G5 Quota_warning_comes_before_the_answer: low-quota header emits `warning` (code="ratelimit")
-    // BEFORE any `text` event.
     h.transport.push_ok(
         "",
         vec![
@@ -580,7 +589,6 @@ fn chat_service_budget_retries_auth_offline_low_quota_order_and_rollback() {
         "ratelimit warning ({warn_idx}) must precede text ({text_idx})"
     );
 
-    // 2) Retries on 503 then succeeds, emitting a retry warning event.
     h.transport
         .push_status(503, r#"{"error":{"message":"temp"}}"#, Vec::new());
     h.transport.push_ok("", Vec::new());
@@ -589,8 +597,6 @@ fn chat_service_budget_retries_auth_offline_low_quota_order_and_rollback() {
     assert!(evs.iter().any(|e| e.event_type == "warning" && e.code.as_deref() == Some("retry")));
     assert!(evs.iter().any(|e| e.event_type == "done"));
 
-    // 3) Repeated 429 rate-limit exhausts retries, emits final `rate` error with `retry_at`,
-    // and does not save the failed chat.
     let chats_before_rate = h.service.list(50).len();
     for _ in 0..=ProviderErrors::MAX_RETRIES {
         h.transport.push_status(
@@ -613,7 +619,6 @@ fn chat_service_budget_retries_auth_offline_low_quota_order_and_rollback() {
     assert_eq!(Some(now + ChronoDuration::seconds(5)), rate_err.retry_at);
     assert_eq!(chats_before_rate, h.service.list(50).len());
 
-    // 4) 401 auth error scrubs the API key from the error event, does not retry, and rolls back.
     let chats_before = h.service.list(50).len();
     let reqs_before_auth = h.transport.recorded().len();
     h.transport.push_status(
@@ -634,12 +639,10 @@ fn chat_service_budget_retries_auth_offline_low_quota_order_and_rollback() {
     assert_eq!(reqs_before_auth + 1, h.transport.recorded().len(), "auth must not retry");
     assert_eq!(chats_before, h.service.list(50).len());
 
-    // 5) Offline transport emits offline error.
     h.transport.push_err(|| TransportError::Offline("down".into()));
     let evs = h.send(None, "offline test");
     assert!(evs.iter().any(|e| e.event_type == "error" && e.code.as_deref() == Some("offline")));
 
-    // 6) Exhaust daily request budget -> blocked before hitting HTTP transport.
     let today = AiBudget::today(*h.now.lock().unwrap());
     h.store.add_ai_usage(&today, 5, 0).unwrap();
     let reqs_before = h.transport.recorded().len();
@@ -663,7 +666,6 @@ fn chat_service_refusal_truncation_rounds_too_many_calls_locked_and_validation()
         .unwrap()
         .insert("token-expiry-doc".into(), vec_seeded(77));
 
-    // Validation: empty, > 4000 chars, unknown chat id, bad token.
     let evs = h.send(None, "   ");
     assert!(evs.iter().any(|e| e.event_type == "error" && e.code.as_deref() == Some("bad_request")));
     let big = "a".repeat(ChatService::MAX_QUESTION_CHARS + 1);
@@ -674,7 +676,6 @@ fn chat_service_refusal_truncation_rounds_too_many_calls_locked_and_validation()
     let evs_bad_tok = h.approve("no-such-token", &[]);
     assert!(evs_bad_tok.iter().any(|e| e.event_type == "error" && e.code.as_deref() == Some("token")));
 
-    // Approval token expires after APPROVAL_LIFETIME_SECS + 1 with only 1 HTTP request recorded.
     let reqs_before_exp = h.transport.recorded().len();
     h.provider.push(ScriptProvider::search("token-expiry-doc", 1));
     let evs_exp = h.send(None, "find expiry doc");
@@ -691,17 +692,14 @@ fn chat_service_refusal_truncation_rounds_too_many_calls_locked_and_validation()
     assert!(evs_exp_res.iter().any(|e| e.event_type == "error" && e.code.as_deref() == Some("token")));
     assert_eq!(reqs_before_exp + 1, h.transport.recorded().len());
 
-    // Refusal stop_reason with empty text emits an error with code="refused".
     h.provider.push(ScriptProvider::answer("", "refusal"));
     let evs = h.send(None, "refuse me");
     assert!(evs.iter().any(|e| e.event_type == "error" && e.code.as_deref() == Some("refused")));
 
-    // max_tokens stop_reason emits a truncation warning.
     h.provider.push(ScriptProvider::answer("Cut off", "max_tokens"));
     let evs = h.send(None, "truncate me");
     assert!(evs.iter().any(|e| e.event_type == "warning" && e.code.as_deref() == Some("truncated")));
 
-    // Too many calls in one round: only MAX_CALLS_PER_ROUND searches run and excess get "Too many searches".
     let h_calls = ChatHarness::new(None);
     h_calls
         .provider
@@ -719,7 +717,6 @@ fn chat_service_refusal_truncation_rounds_too_many_calls_locked_and_validation()
     );
     assert_eq!("done", evs_cap.last().unwrap().event_type);
 
-    // Round limit: MAX_ROUNDS consecutive tool-call rounds emits warning with code="rounds".
     let h_rounds = ChatHarness::new(None);
     for _ in 0..ChatService::MAX_ROUNDS {
         h_rounds
@@ -735,7 +732,6 @@ fn chat_service_refusal_truncation_rounds_too_many_calls_locked_and_validation()
     );
     assert_eq!("done", evs_rounds.last().unwrap().event_type);
 
-    // Mid-stream ProviderStreamError emits error event.
     let h_err = ChatHarness::new(None);
     h_err
         .provider
@@ -764,7 +760,6 @@ fn chat_service_later_searches_removed_capture_history_off_and_model_change() {
     h.embedder.map.lock().unwrap().insert("alpha".into(), vec_seeded(1));
     h.embedder.map.lock().unwrap().insert("beta".into(), vec_seeded(2));
 
-    // Turn 1: search alpha -> approve id1.
     h.provider.push(ScriptProvider::search_in("alpha", "app1.exe"));
     h.provider.push(ScriptProvider::answer("Saw alpha", "end"));
     let evs = h.send(None, "alpha?");
@@ -773,8 +768,6 @@ fn chat_service_later_searches_removed_capture_history_off_and_model_change() {
     let evs_a0 = h.approve(&tok, &[]);
     assert!(evs_a0.iter().any(|e| e.event_type == "done"));
 
-    // B19 (within ONE turn): round 1 searches approved id1 (no card), round 2 searches unreviewed id2
-    // -> MUST ask approval listing ONLY id2 with MORE_CAPTURES_NOTE, and NO body has "beta project" before approve!
     h.provider.push(ScriptProvider::search_in("alpha", "app1.exe"));
     h.provider.push(ScriptProvider::search_in("beta", "app2.exe"));
     h.provider.push(ScriptProvider::answer("Declined beta", "end"));
@@ -799,7 +792,6 @@ fn chat_service_later_searches_removed_capture_history_off_and_model_change() {
             .all(|r| !r.body.contains("beta project")),
         "unapproved beta project leaked before approval"
     );
-    // Deny round-2 approval -> "beta project" stays absent from ALL request bodies.
     let evs_declined = h.deny(app_b19.token.as_deref().unwrap());
     assert!(evs_declined.iter().any(|e| e.event_type == "done"));
     assert!(
@@ -810,9 +802,6 @@ fn chat_service_later_searches_removed_capture_history_off_and_model_change() {
         "declined beta project leaked into request body"
     );
 
-    // B19 approve variant: round 1 approves alpha, round 2 unreviewed beta asks approval.
-    // After approval, last body contains "beta project" and turn ends done.
-    // Re-running both searches in a later turn asks NO approval and ends done.
     let h_b19 = ChatHarness::new(None);
     let b_id1 = h_b19.store.add_screen_capture(&screen(t, "app1.exe", "alpha project", false)).unwrap();
     let b_id2 = h_b19.store.add_screen_capture(&screen(t, "app2.exe", "beta project", false)).unwrap();
@@ -845,7 +834,6 @@ fn chat_service_later_searches_removed_capture_history_off_and_model_change() {
         "approved beta project must be in last request body"
     );
 
-    // A later turn that re-runs both searches asks no approval and ends done.
     h_b19.provider.push(ScriptProvider::search_in("alpha", "app1.exe"));
     h_b19.provider.push(ScriptProvider::search_in("beta", "app2.exe"));
     h_b19.provider.push(ScriptProvider::answer("Both already approved", "end"));
@@ -853,9 +841,6 @@ fn chat_service_later_searches_removed_capture_history_off_and_model_change() {
     assert!(!evs3_b.iter().any(|e| e.event_type == "approval"));
     assert_eq!("done", evs3_b.last().unwrap().event_type);
 
-    // S3 B3 + S3 B2: first search of a later turn finds unreviewed id2 -> remove id2 on card ->
-    // id2 stays excluded across TWO subsequent turns WITHOUT showing a card; after forget_approvals()
-    // a fresh card offers id2 again!
     h.provider.push(ScriptProvider::search_in("beta", "app2.exe"));
     h.provider.push(ScriptProvider::answer("Beta removed", "end"));
     let evs2 = h.send(Some(&chat_id), "now beta?");
@@ -908,8 +893,6 @@ fn chat_service_later_searches_removed_capture_history_off_and_model_change() {
         .expect("forget_approvals must re-offer id2 on a fresh card");
     assert!(app_reoffer.items.as_ref().unwrap().iter().any(|i| i.id == id2));
 
-    // B5: Model change starts fresh with warning code="fresh" + FRESH_NOTE, and new request body
-    // lacks both the old question ("alpha?") and the old capture text ("alpha project").
     h.settings.lock().unwrap().ai.model = "gemini-2.5-pro".to_string();
     h.provider.push(ScriptProvider::answer("Fresh model reply", "end"));
     let evs_fresh = h.send(Some(&chat_id), "after model change");
@@ -928,7 +911,6 @@ fn chat_service_later_searches_removed_capture_history_off_and_model_change() {
     assert!(!last_body.contains("alpha project"), "fresh transcript leaked old capture");
     assert!(last_body.contains("after model change"), "fresh transcript must contain current prompt");
 
-    // chatHistory=false keeps chats in RAM (list/get/rename/delete work) without persisting to DB.
     h.settings.lock().unwrap().ai.chat_history = false;
     h.provider.push(ScriptProvider::answer("Ephemeral", "end"));
     let evs_mem = h.send(None, "in memory only");
@@ -952,7 +934,6 @@ fn chat_service_purge_drops_pending_resume_rechecks_unsaved_and_running_turn() {
     h.store.set_embedding(&id, &vec_seeded(10), &vec_info()).unwrap();
     h.embedder.map.lock().unwrap().insert("purge-target".into(), vec_seeded(10));
 
-    // 1) B4 #1: Purge drops pending approval token citing deleted capture and sends nothing more.
     h.provider.push(ScriptProvider::search("purge-target", 1));
     let evs = h.send(None, "find purge-target");
     let tok = evs.iter().find(|e| e.event_type == "approval").unwrap().token.clone().unwrap();
@@ -962,7 +943,6 @@ fn chat_service_purge_drops_pending_resume_rechecks_unsaved_and_running_turn() {
     assert!(evs_after.iter().any(|e| e.event_type == "error" && e.code.as_deref() == Some("token")));
     assert_eq!(reqs_before, h.transport.recorded().len(), "refused approve must not send HTTP");
 
-    // 2) B4 #3: Purge drops unsaved (in-memory) chats by id AND by time window, keeping other chats.
     h.settings.lock().unwrap().ai.chat_history = false;
     h.provider.push(ScriptProvider::answer("Unrelated chat", "end"));
     let evs_other = h.send(None, "unrelated");
@@ -980,7 +960,6 @@ fn chat_service_purge_drops_pending_resume_rechecks_unsaved_and_running_turn() {
     assert!(h.service.get(&mem_id).is_none());
     assert!(h.service.get(&other_id).is_some(), "unrelated in-memory chat must be kept");
 
-    // Time-window drop on in-memory chat while keeping a chat outside the window.
     *h.now.lock().unwrap() += ChronoDuration::hours(2);
     let win_t = *h.now.lock().unwrap();
     h.provider.push(ScriptProvider::answer("In window", "end"));
@@ -994,7 +973,6 @@ fn chat_service_purge_drops_pending_resume_rechecks_unsaved_and_running_turn() {
     assert!(h.service.get(&win_id).is_none(), "in-window unsaved chat must be dropped");
     assert!(h.service.get(&other_id).is_some(), "out-of-window unsaved chat must stay");
 
-    // 3) Clear_forgets_approvals_and_pending_tokens: service.clear() voids pending tokens and approvals.
     h.settings.lock().unwrap().ai.chat_history = true;
     h.provider.push(ScriptProvider::search("purge-target", 1));
     h.provider.push(ScriptProvider::answer("Approved once", "end"));
@@ -1015,7 +993,6 @@ fn chat_service_purge_drops_pending_resume_rechecks_unsaved_and_running_turn() {
     let evs_reask = h.send(Some(&cid_c), "after clear");
     assert!(evs_reask.iter().any(|e| e.event_type == "approval"), "after clear, chat must ask again");
 
-    // 4) B4 #4: Purge stops a running turn citing the purged capture with error code="stopped" and saves nothing.
     h.provider.push(ScriptProvider::search("purge-target", 1));
     let evs = h.send(None, "running cite");
     let run_chat_id = evs.iter().find(|e| e.event_type == "start").unwrap().chat_id.clone().unwrap();
@@ -1063,7 +1040,6 @@ fn chat_service_purge_drops_pending_resume_rechecks_unsaved_and_running_turn() {
     );
     *h.provider.on_stream.lock().unwrap() = None;
 
-    // 5) B4 #2: Store purge WITHOUT calling forget_captures — resume rechecks store and never sends deleted capture!
     let h5 = ChatHarness::new(None);
     let id_recheck = h5
         .store
@@ -1087,7 +1063,6 @@ fn chat_service_purge_drops_pending_resume_rechecks_unsaved_and_running_turn() {
         .token
         .clone()
         .unwrap();
-    // Purge in store directly — do NOT call forget_captures().
     h5.store.purge(&PurgeScope::for_id(&id_recheck)).unwrap();
     let evs_rc_app = h5.approve(&tok_rc, &[]);
     assert!(evs_rc_app.iter().any(|e| e.event_type == "done"));
@@ -1112,7 +1087,6 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
     let f = PortFixture::with_opts(PortFixtureOpts::default());
     let mut ui_s = PortFixture::ui();
 
-    // Seed an embedded capture so Gemini tool calls can cite it.
     let cap_id = f
         .store
         .add_screen_capture(&screen(
@@ -1131,8 +1105,6 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
         .unwrap()
         .insert("invoice".into(), vec_seeded(42));
 
-    // Item 38: point the provider at the local fake server before the first chat verb, so even a
-    // regression in the off gate cannot reach a real provider host.
     f.set_settings(json!({
         "ai": {
             "enabled": false,
@@ -1142,12 +1114,10 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
         }
     }));
 
-    // AI off refuses chat send.
     let evs = f.call_stream(&mut ui_s, r#"chat send {"text":"hi"}"#, &CancelToken::none());
     assert!(!evs[0].0);
     assert_eq!(CommandProcessor::ERR_AI_OFF, evs[0].2.as_deref().unwrap());
 
-    // Configure Gemini against local FakeHttpServer.
     let api_key = "AIzaSy-e2e-SECRET-KEY";
     f.set_settings(json!({
         "ai": {
@@ -1161,7 +1131,6 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
     let (ok, _, _) = f.call(&mut ui_s, &format!("ai setkey {api_key}"));
     assert!(ok);
 
-    // 1) Gemini end-to-end with tool call + thoughtSignature `sig1` + approve + header key check.
     let sse_call = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"search_history\",\"args\":{\"query\":\"invoice\"}},\"thoughtSignature\":\"sig1\"}]},\"finishReason\":\"STOP\"}]}\n\n";
     let sse_ans = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Found Invoice 42\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":5}}\n\n";
     srv.push_response(200, "text/event-stream", Vec::new(), sse_call);
@@ -1207,7 +1176,6 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
         d.as_ref()
             .is_some_and(|v| v["type"] == "text" && v["text"] == "Found Invoice 42")
     }));
-    // Key absent from every stream line, request URL, and audit log; present in x-goog-api-key header; sig1 echoed back.
     for (_, d, e) in evs.iter().chain(evs_app.iter()) {
         assert!(!d.as_ref().map(|v| v.to_string()).unwrap_or_default().contains(api_key));
         assert!(!e.as_deref().unwrap_or_default().contains(api_key));
@@ -1226,7 +1194,6 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
     let audit_str = serde_json::to_string(&audit_entries).unwrap();
     assert!(!audit_str.contains(api_key));
 
-    // Chat is now approved; list/get/rename work.
     let (ok, detail, _) = f.call(&mut ui_s, &format!("chat get {chat_id}"));
     assert!(ok);
     let detail = detail.unwrap();
@@ -1241,13 +1208,10 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
     assert!(ok);
     assert_eq!("My Chat", detail2.unwrap()["chat"]["title"]);
 
-    // AI usage requests is 2 after the initial turn.
     let (ok, ai_st, _) = f.call(&mut ui_s, "ai");
     assert!(ok);
     assert_eq!(2, ai_st.unwrap()["usage"]["requests"].as_i64().unwrap());
 
-    // 2) B8 (`Lock_forgets_chat_approvals`): agent status lock event clears chat approvals;
-    // next `chat send` on the same chat asks for approval again.
     f.agent.status.lock().unwrap().locked = true;
     f.agent.raise_status();
     let (ok, d_after_lock, _) = f.call(&mut ui_s, &format!("chat get {chat_id}"));
@@ -1280,8 +1244,6 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
     assert!(ok);
     assert_eq!(true, d_reapp.unwrap()["approved"]);
 
-    // 3) A8 (`Changing_the_endpoint_asks_for_approval_and_the_key_again`):
-    // switching ai.endpoint to srv2 drops approval and key binding without hitting any server.
     let reqs_before_ep = srv.requests().len();
     f.set_settings(json!({"ai": {"endpoint": srv2.base_url()}}));
     let (ok, d_ep, _) = f.call(&mut ui_s, &format!("chat get {chat_id}"));
@@ -1297,7 +1259,6 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
     assert_eq!(reqs_before_ep, srv.requests().len());
     assert!(srv2.requests().is_empty());
 
-    // Restore endpoint to srv1 and test locked gate on chat verbs.
     f.set_settings(json!({"ai": {"endpoint": srv.base_url()}}));
     f.agent.unlocked.store(false, Ordering::Release);
     let (ok, _, err) = f.call(&mut ui_s, "chat list");
@@ -1308,15 +1269,12 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
     assert_eq!(CommandProcessor::ERR_LOCKED, evs_lock[0].2.as_deref().unwrap());
     f.agent.unlocked.store(true, Ordering::Release);
 
-    // 4) A7 (`Panic_deletes_saved_chats_and_approvals`): saved chat exists, lock + raise_panic -> store.chats() empty.
     assert!(!f.store.chats(50).unwrap().is_empty());
     f.agent.unlocked.store(false, Ordering::Release);
     f.agent.raise_panic();
     assert!(f.store.chats(50).unwrap().is_empty(), "panic must delete saved chats");
     f.agent.unlocked.store(true, Ordering::Release);
 
-    // 5) A7 (`Ai_off_drops_a_turn_waiting_for_approval`): pending approval + ai off/on -> approve fails,
-    // only 1 HTTP request sent, store.chats() stays empty.
     let reqs_before_off = srv.requests().len();
     srv.push_response(200, "text/event-stream", Vec::new(), sse_call);
     let evs_wait = f.call_stream(&mut ui_s, r#"chat send {"text":"pending turn"}"#, &CancelToken::none());
@@ -1345,7 +1303,6 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
     assert_eq!(chats_before_off, f.store.chats(50).unwrap().len());
     assert!(f.store.chats(50).unwrap().is_empty());
 
-    // 6) chat delete then chat get = ERR_NOT_FOUND, plus its audit row.
     srv.push_response(200, "text/event-stream", Vec::new(), sse_ans);
     let evs_del = f.call_stream(&mut ui_s, r#"chat send {"text":"for delete"}"#, &CancelToken::none());
     let del_chat_id = evs_del
@@ -1360,7 +1317,6 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
     let audit_after_del = f.store.read_audit(50).unwrap();
     assert!(audit_after_del.iter().any(|a| a.verb == "chat delete"));
 
-    // Cover C# Auth_error's audit row ("chat gemini", 0) with a 401 in the verb test.
     srv.push_response(
         401,
         "application/json",

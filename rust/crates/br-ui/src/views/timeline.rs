@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `TimelinePage` port (`src/BetterRecall.UI/Views/TimelinePage.xaml(.cs)`):
 //! Day picker toolbar, 24-hour activity histogram + slider + "Whole day" toggle,
 //! CaptureTileTemplate grid, right-hand `DetailPane` with responsive breakpoints
-//! (380px wide, 280px medium, overlay with close button below 720px), keyboard navigation,
-//! context menu, Describe & Delete dialogs, and locked state.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -49,21 +47,21 @@ use crate::views::templates::{
     wire_image_to_png,
 };
 use crate::views::tile_window::{ScrollVelocity, TileWindows, row_items, scroll_to_row, tile_windows};
+use crate::views::viewer::{
+    ViewerCallbacks, ViewerInput, ViewerKey, ViewerState, opens_viewer, render_capture_viewer,
+    viewer_key, viewer_step,
+};
 
 pub type TimelineNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
+pub type FullWindowCb = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+pub type UnlockRequestCb = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Captures fetched per request (the agent's cap).
 const PAGE_ITEMS: usize = 5000;
-/// 0.4.5 part 2: a day loads page after page, newest first, up to this many captures (it was
-/// one page: on a busy day the morning was missing from the grid and the hour bars).
 const MAX_DAY_ITEMS: usize = 50_000;
-/// Thumbnail fetches in flight at once; the tiles nearest the viewport go first.
 const MAX_THUMB_FETCHES: usize = 12;
-/// `CaptureTileTemplate` height.
 const TILE_H: f32 = 180.0;
 const DETAIL_WIDE_BREAKPOINT: f32 = 900.0;
 const DETAIL_OVERLAY_BREAKPOINT: f32 = 720.0;
-/// `CaptureTileTemplate` height (180) plus the grid gap (4).
 const TILE_ROW_H: f32 = 184.0;
 
 #[derive(Debug, Clone)]
@@ -81,18 +79,15 @@ enum TimelineDialog {
         body: String,
         scope: PurgeScope,
         label: String,
-        /// Rows the dialog shows; Delete purges with a fresh token only if no more match now.
         rows: usize,
         round: u8,
     },
     DescribeConfirm {
         preview: DescribePreview,
-        /// A1: decoded once when the dialog opens; dropping the dialog frees its atlas tiles.
         image: Option<SharedImage>,
     },
 }
 
-/// Pure hour-histogram and filtering helper (matches `TimelineViewModel` in `ViewModels.cs`).
 pub(crate) fn compute_hour_counts(items: &[CaptureItem]) -> [usize; 24] {
     let mut counts = [0usize; 24];
     for item in items {
@@ -104,7 +99,6 @@ pub(crate) fn compute_hour_counts(items: &[CaptureItem]) -> [usize; 24] {
     counts
 }
 
-/// Pure: how many of `items` fall in `selected_hour` (local), or all of them.
 pub(crate) fn count_items_in_hour(items: &[CaptureItem], selected_hour: Option<u32>) -> usize {
     match selected_hour {
         None => items.len(),
@@ -115,8 +109,6 @@ pub(crate) fn count_items_in_hour(items: &[CaptureItem], selected_hour: Option<u
     }
 }
 
-/// Pure: appends a page of `incoming` (newest first, older than everything in `items` except
-/// captures at `items`' oldest time, which a page boundary can return again) to `items`.
 pub(crate) fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureItem>) {
     let Some(oldest) = items.last().map(|i| i.ts) else {
         items.extend(incoming);
@@ -174,6 +166,7 @@ pub struct TimelineView {
     assets_dir: Option<PathBuf>,
     thumbs: ThumbnailCache,
     on_navigate: TimelineNavigateCb,
+    on_unlock: Option<UnlockRequestCb>,
     day: NaiveDate,
     cal_open: bool,
     cal_year: i32,
@@ -192,53 +185,34 @@ pub struct TimelineView {
     truncated: bool,
     card_menu: Option<CardMenuState>,
     dialog: Option<TimelineDialog>,
-    /// Bumped when the page's data is dropped (leave, Lock): a Describe preview that finishes
-    /// after it is discarded, not shown (sweep 9 review 2).
     describe_seq: u64,
     last_grid_cols: usize,
     day_seq: u64,
     detail_seq: u64,
     grid_scroll: gpui::ScrollHandle,
-    /// A5: save dialog open (a second Ctrl+S waits for it).
     save_picker_open: bool,
-    /// A5: result of the last Save as, shown in an InfoBar above the grid.
     save_result: Option<(InfoBarSeverity, String)>,
-    /// 0.4.2 item 7.4: MCP capture pauses of the day, marked above the grid.
     pauses: Vec<br_contracts::PauseSpan>,
     focus_handle: FocusHandle,
-    /// 0.4.4 item 6: type, app, website and text filters (kept when the day changes).
     filter: TimelineFilter,
-    /// The filter ComboBox whose list is open.
     filter_open: Option<FilterBox>,
-    /// Window bounds of the filter ComboBoxes (recorded at prepaint) to anchor their lists.
     filter_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<FilterBox, gpui::Bounds<gpui::Pixels>>>>,
-    /// The text filter box, made on the first render (it needs the window).
     filter_input: Option<(gpui::Entity<InputState>, gpui::Subscription)>,
-    /// Language the filter placeholder was set in; it is set again when it changes.
     last_lang: &'static str,
-    /// 0.4.5 part 2: scroll speed for the thumbnail look-ahead.
     scroll_velocity: ScrollVelocity,
-    /// Grid columns in the last frame (windowing and arrow keys).
     grid_cols: usize,
-    /// Bumped whenever `all_items` changes; keys `facet_cache`.
     items_rev: u64,
-    /// Older pages of the day are still loading.
     loading_more: bool,
-    /// A7: a page 2+ load failed; keep what arrived and show an error instead of the 50,000 cap.
     load_more_failed: bool,
-    /// Captures of the period (hour or day) before the filters, for "x of y".
     period_total: usize,
-    /// App and website ComboBox choices: counting every capture each frame made scrolling a
-    /// big day stutter.
     facet_cache: std::cell::RefCell<std::collections::HashMap<FilterBox, FacetEntry>>,
+    viewer: Option<ViewerState>,
+    on_full_window: Option<FullWindowCb>,
 }
 
-/// What the cached filter choices were built from.
 type FacetKey = (u64, String, String, &'static str);
-/// Cached (label, value) choices of one filter ComboBox.
 type FacetEntry = (FacetKey, Vec<(String, String)>);
 
-/// 0.4.4 item 6: the Timeline's filter ComboBoxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum FilterBox {
     Type,
@@ -260,6 +234,7 @@ impl TimelineView {
             assets_dir,
             thumbs: ThumbnailCache::default(),
             on_navigate,
+            on_unlock: None,
             day: today,
             cal_open: false,
             cal_year: today.year(),
@@ -299,6 +274,8 @@ impl TimelineView {
             save_picker_open: false,
             save_result: None,
             focus_handle,
+            viewer: None,
+            on_full_window: None,
         };
         view.load_day(cx);
         view
@@ -306,6 +283,353 @@ impl TimelineView {
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    pub fn set_on_unlock(&mut self, cb: UnlockRequestCb) {
+        self.on_unlock = Some(cb);
+    }
+
+    pub fn set_on_full_window(&mut self, cb: FullWindowCb) {
+        self.on_full_window = Some(cb);
+    }
+
+    fn report_full_window(&self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(cb) = self.on_full_window.clone() {
+            cb(on, window, cx);
+        }
+    }
+
+    fn open_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked
+            || self.viewer.is_some()
+            || matches!(
+                self.agent.connection_state(),
+                AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
+            )
+        {
+            return;
+        }
+        let Some(idx) = self.selected_index() else {
+            return;
+        };
+        clear_timeline_popups(&mut self.cal_open, &mut self.filter_open, &mut self.card_menu);
+        let mut state = ViewerState::new(cx.focus_handle().tab_stop(true));
+        state.last_index = idx;
+        window.focus(&state.focus, cx);
+        self.viewer = Some(state);
+        self.fetch_viewer_info(cx);
+        cx.notify();
+    }
+
+    fn fetch_viewer_info(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.detail.item.as_ref().map(|i| i.id.clone()) else {
+            return;
+        };
+        let Some(v) = self.viewer.as_mut() else {
+            return;
+        };
+        v.info_seq = v.info_seq.wrapping_add(1);
+        v.info = None;
+        let seq = v.info_seq;
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.capture_info(&id) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(v) = this.viewer.as_mut()
+                    && v.info_seq == seq
+                {
+                    v.info = res.ok().flatten();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer.take() else {
+            return;
+        };
+        if v.os_fullscreen_by_viewer && window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        if v.full_window {
+            self.report_full_window(false, window, cx);
+        }
+        let keep: std::collections::HashSet<String> = self
+            .selected_id
+            .iter()
+            .map(|id| ThumbnailCache::keyframe_key(id.as_str()))
+            .collect();
+        self.thumbs.unpin_keyframes_outside(&keep);
+        if self.thumbs.release_keyframes_outside(&keep) {
+            flush_retired_images_later(cx);
+        }
+        if let Some(idx) = self.selected_index() {
+            self.scroll_index_into_view(idx);
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn viewer_go(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.visible.len();
+        let Some(cur) = self.selected_index() else {
+            return;
+        };
+        let Some(next) = viewer_step(cur, len, key) else {
+            return;
+        };
+        self.select_index(next, cx);
+        self.scroll_index_into_view(next);
+        let ahead = match key {
+            "left" | "end" => next.checked_sub(1),
+            _ => (next + 1 < len).then_some(next + 1),
+        };
+        let prefetch = ahead
+            .and_then(|i| self.visible.get(i))
+            .filter(|i| i.has_image())
+            .map(|i| i.id.clone());
+        if let Some(ref id) = prefetch {
+            self.schedule_keyframe_fetch(id.clone(), cx);
+        }
+        let mut keep = std::collections::HashSet::new();
+        if let Some(id) = self.selected_id.as_ref() {
+            keep.insert(ThumbnailCache::keyframe_key(id));
+        }
+        if let Some(id) = prefetch.as_ref() {
+            keep.insert(ThumbnailCache::keyframe_key(id));
+        }
+        self.thumbs.unpin_keyframes_outside(&keep);
+        if self.thumbs.release_keyframes_outside(&keep) {
+            flush_retired_images_later(cx);
+        }
+        if let Some(v) = self.viewer.as_mut() {
+            v.prefetched = prefetch;
+            v.last_index = next;
+            v.result = None;
+            window.focus(&v.focus, cx);
+        }
+        self.fetch_viewer_info(cx);
+        cx.notify();
+    }
+
+    fn viewer_toggle_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer.as_mut() else {
+            return;
+        };
+        let on = !v.full_window;
+        v.set_full_window(on);
+        if !on && v.os_fullscreen_by_viewer {
+            v.os_fullscreen_by_viewer = false;
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+        }
+        self.report_full_window(on, window, cx);
+        cx.notify();
+    }
+
+    fn viewer_os_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer.as_mut() else {
+            return;
+        };
+        if !window.is_fullscreen() {
+            window.toggle_fullscreen();
+            v.os_fullscreen_by_viewer = true;
+            if !v.full_window {
+                v.set_full_window(true);
+                self.report_full_window(true, window, cx);
+            }
+        } else if v.os_fullscreen_by_viewer {
+            window.toggle_fullscreen();
+            v.os_fullscreen_by_viewer = false;
+        }
+        cx.notify();
+    }
+
+    fn viewer_item(&self) -> Option<CaptureItem> {
+        self.selected_index().and_then(|i| self.visible.get(i).cloned())
+    }
+
+    fn viewer_key_action(&mut self, k: ViewerKey, window: &mut Window, cx: &mut Context<Self>) {
+        match k {
+            ViewerKey::Escape => {
+                let leave_fullscreen = self
+                    .viewer
+                    .as_ref()
+                    .is_some_and(|v| v.os_fullscreen_by_viewer)
+                    && window.is_fullscreen();
+                if leave_fullscreen {
+                    window.toggle_fullscreen();
+                    if let Some(v) = self.viewer.as_mut() {
+                        v.os_fullscreen_by_viewer = false;
+                    }
+                    cx.notify();
+                } else {
+                    self.close_viewer(window, cx);
+                }
+            }
+            ViewerKey::Step(key) => self.viewer_go(key, window, cx),
+            ViewerKey::ToggleFull => self.viewer_toggle_full(window, cx),
+            ViewerKey::OsFullscreen => self.viewer_os_fullscreen(window, cx),
+            ViewerKey::ToggleDetails => {
+                if let Some(v) = self.viewer.as_mut() {
+                    v.details_open = !v.details_open;
+                    cx.notify();
+                }
+            }
+            ViewerKey::CopyImage => {
+                if let Some(item) = self.viewer_item() {
+                    self.copy_item(&item, cx);
+                }
+            }
+            ViewerKey::CopyText => self.viewer_copy_text(cx),
+            ViewerKey::Save => {
+                if let Some(item) = self.viewer_item().filter(|i| i.has_image()) {
+                    self.save_item_copy(&item, cx);
+                }
+            }
+            ViewerKey::Delete => {
+                if let Some(item) = self.viewer_item() {
+                    self.open_delete_dialog(PurgeScope::Id(item.id), String::new(), cx);
+                }
+            }
+            ViewerKey::Swallow => {}
+        }
+    }
+
+    fn viewer_copy_text(&mut self, cx: &mut Context<Self>) {
+        let text = self.detail.detail_text.clone();
+        if text.trim().is_empty() {
+            return;
+        }
+        let res = clipboard::copy_text_excluded(&text);
+        if let Some(v) = self.viewer.as_mut() {
+            v.result = Some(match res {
+                Ok(()) => (
+                    InfoBarSeverity::Success,
+                    tr("Copied. It stays out of clipboard history.").to_string(),
+                ),
+                Err(e) => (InfoBarSeverity::Error, trf("Copy failed: {0}", &[&e])),
+            });
+        }
+        cx.notify();
+    }
+
+    fn reconcile_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer.as_ref() else {
+            return;
+        };
+        if self.locked || v.close_requested || self.visible.is_empty() {
+            self.close_viewer(window, cx);
+            return;
+        }
+        if self.selected_id.is_none() {
+            let last = v.last_index;
+            match crate::views::viewer::next_after_removal(last, self.visible.len()) {
+                Some(idx) => {
+                    self.select_index(idx, cx);
+                    if let Some(v) = self.viewer.as_mut() {
+                        v.last_index = idx;
+                    }
+                    self.fetch_viewer_info(cx);
+                }
+                None => self.close_viewer(window, cx),
+            }
+        } else if let Some(idx) = self.selected_index()
+            && let Some(v) = self.viewer.as_mut()
+        {
+            v.last_index = idx;
+        }
+    }
+
+    fn render_viewer(&mut self, vp: (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let state = self.viewer.as_ref()?;
+        let t = FluentTheme::of(cx);
+        let is_live = self.agent.is_live();
+        let image = self
+            .detail
+            .item
+            .as_ref()
+            .filter(|i| i.has_image())
+            .and_then(|i| {
+                self.thumbs.resolve_keyframe_nonblocking(
+                    is_live,
+                    self.assets_dir.as_deref(),
+                    &i.id,
+                    &i.app,
+                    &i.title,
+                )
+            });
+        let pos = (
+            self.selected_index().map(|i| i + 1).unwrap_or(0),
+            self.visible.len(),
+        );
+        let weak = cx.entity().downgrade();
+        let act = |f: fn(&mut Self, &mut Window, &mut Context<Self>)| -> crate::views::viewer::ViewerAction {
+            let weak = weak.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |this, cx| f(this, window, cx));
+            })
+        };
+        let on_nav = self.on_navigate.clone();
+        let weak_replay = weak.clone();
+        let weak_desc = weak.clone();
+        let weak_close_desc = weak.clone();
+        let cb = ViewerCallbacks {
+            on_close: act(|this, window, cx| this.close_viewer(window, cx)),
+            on_prev: act(|this, window, cx| this.viewer_go("left", window, cx)),
+            on_next: act(|this, window, cx| this.viewer_go("right", window, cx)),
+            on_toggle_full: act(|this, window, cx| this.viewer_toggle_full(window, cx)),
+            on_toggle_details: act(|this, window, cx| {
+                this.viewer_key_action(ViewerKey::ToggleDetails, window, cx)
+            }),
+            on_toggle_actual: act(|this, _window, cx| {
+                if let Some(v) = this.viewer.as_mut() {
+                    v.actual_size = !v.actual_size;
+                    cx.notify();
+                }
+            }),
+            on_copy_image: act(|this, window, cx| this.viewer_key_action(ViewerKey::CopyImage, window, cx)),
+            on_copy_text: act(|this, window, cx| this.viewer_key_action(ViewerKey::CopyText, window, cx)),
+            on_save: act(|this, window, cx| this.viewer_key_action(ViewerKey::Save, window, cx)),
+            on_delete: act(|this, window, cx| this.viewer_key_action(ViewerKey::Delete, window, cx)),
+            on_close_result: act(|this, _window, cx| {
+                if let Some(v) = this.viewer.as_mut() {
+                    v.result = None;
+                    cx.notify();
+                }
+            }),
+            detail: DetailCallbacks {
+                on_open_replay: Rc::new(move |replay_id, offset_ms, window, cx| {
+                    let _ = weak_replay.update(cx, |this, cx| this.close_viewer(window, cx));
+                    on_nav(Page::Replays, Some(format!("{replay_id}@{offset_ms}")), window, cx);
+                }),
+                on_describe: Rc::new(move |capture_id, _window, cx| {
+                    let _ = weak_desc.update(cx, |this, cx| this.open_describe_dialog(&capture_id, cx));
+                }),
+                on_close_describe: Rc::new(move |_, _window, cx| {
+                    let _ = weak_close_desc.update(cx, |this, cx| {
+                        this.detail.describe_banner = None;
+                        cx.notify();
+                    });
+                }),
+            },
+        };
+        let input = ViewerInput {
+            state,
+            detail: &self.detail,
+            image,
+            pos,
+            ai_enabled: self.agent.settings().ai.enabled,
+            viewport: vp,
+            scale: window.scale_factor(),
+            can_save: true,
+        };
+        Some(render_capture_viewer(input, &t, cb))
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -316,16 +640,12 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// Close any dialog; a Describe dialog closed without Send ends its agent session (A4).
     fn close_dialog(&mut self) {
         if let Some(TimelineDialog::DescribeConfirm { preview, .. }) = self.dialog.take() {
             self.agent.describe_cancel(&preview.token);
         }
     }
 
-    /// WinUI `TimelinePage.Unloaded` (`_vm.Clear(); _detail.Clear()`) and `UpdateLock` dropping the
-    /// page: the day's items, the detail, decoded thumbnails/keyframes and any open dialog leave
-    /// memory, and loads still in flight are discarded. The day picked stays.
     pub fn drop_data(&mut self, cx: &mut Context<Self>) {
         self.close_dialog();
         self.describe_seq = self.describe_seq.wrapping_add(1);
@@ -345,25 +665,28 @@ impl TimelineView {
         self.detail.clear();
         self.error_message = None;
         self.save_result = None;
+        self.viewer = None;
         self.thumbs.clear();
         flush_retired_images_later(cx);
         cx.notify();
     }
 
-    /// Page left (navigation or window hidden).
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
         self.drop_data(cx);
     }
 
-    /// B3/A3: BetterRecall locked (Lock, Panic, session lock): drop everything decrypted.
+    // PRIVACY: drop cached timeline items, detail, and thumbnails on lock so locked history cannot remain visible.
     pub fn on_lock(&mut self, cx: &mut Context<Self>) {
         self.drop_data(cx);
         self.locked = true;
     }
 
+    // PRIVACY: evict purged captures and cached thumbnails from memory as soon as the agent reports a removal.
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
-        // WinUI TimelinePage.OnRemoved: too many to list reloads the day.
         if ev.truncated {
+            if let Some(v) = self.viewer.as_mut() {
+                v.close_requested = true;
+            }
             self.reload(cx);
             return;
         }
@@ -372,6 +695,9 @@ impl TimelineView {
             self.thumbs.invalidate_capture(id);
         }
         flush_retired_images_later(cx);
+        if self.detail.item.as_ref().is_some_and(|d| matches(&d.id, d.ts)) {
+            self.selected_id = None;
+        }
         if self
             .detail
             .item
@@ -451,8 +777,6 @@ impl TimelineView {
         self.load_more_failed = false;
         self.truncated = false;
 
-        // 0.4.5 part 2: page after page, newest first, until the day is complete (or
-        // MAX_DAY_ITEMS); each page shows as it arrives.
         let (from, to) = local_day_utc_bounds(self.day);
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
@@ -495,7 +819,6 @@ impl TimelineView {
         .detach();
     }
 
-    /// One page of the day arrived; returns where the next page ends, if one is due.
     fn take_page(
         &mut self,
         res: Result<Vec<crate::mock::CaptureMeta>, crate::mock::AgentError>,
@@ -520,9 +843,6 @@ impl TimelineView {
                     append_page(&mut self.all_items, page);
                 }
                 self.items_rev = self.items_rev.wrapping_add(1);
-                // The next page ends just after the oldest capture so far (`to` is exclusive),
-                // so captures sharing that millisecond are not skipped; `append_page` drops the
-                // ones already shown.
                 let next_to = self
                     .all_items
                     .last()
@@ -544,7 +864,6 @@ impl TimelineView {
             Err(err) => {
                 self.loading_more = false;
                 if !first {
-                    // A7: keep what arrived, but report the load failure rather than the 50,000 cap.
                     self.load_more_failed = true;
                     return None;
                 }
@@ -565,7 +884,6 @@ impl TimelineView {
         }
     }
 
-    /// `visible` again after more of the day arrived; the open detail stays as it is.
     fn refresh_visible(&mut self) {
         self.visible = filter_items_by_hour(&self.filter.apply(&self.all_items), self.selected_hour);
         self.period_total = count_items_in_hour(&self.all_items, self.selected_hour);
@@ -650,6 +968,7 @@ impl TimelineView {
                 match res {
                     Ok(detail) => {
                         this.detail.detail_text = detail.text;
+                        this.detail.fg_app = detail.fg_app;
                         this.detail.error_message = None;
                     }
                     Err(err) => {
@@ -710,17 +1029,23 @@ impl TimelineView {
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                match payload {
-                    Payload::Text(text) => {
-                        let _ = clipboard::copy_text_excluded(&text);
-                    }
-                    Payload::Png(Some(png)) => {
-                        let _ = clipboard::copy_png_excluded(&png);
-                    }
+                let res = match payload {
+                    Payload::Text(text) => clipboard::copy_text_excluded(&text),
+                    Payload::Png(Some(png)) => clipboard::copy_png_excluded(&png),
                     Payload::Png(None) => {
                         this.error_message =
                             Some(tr("No image available for this capture.").to_string());
+                        Err(tr("No image available for this capture.").to_string())
                     }
+                };
+                if let Some(v) = this.viewer.as_mut() {
+                    v.result = Some(match res {
+                        Ok(()) => (
+                            InfoBarSeverity::Success,
+                            tr("Copied. It stays out of clipboard history.").to_string(),
+                        ),
+                        Err(e) => (InfoBarSeverity::Error, trf("Copy failed: {0}", &[&e])),
+                    });
                 }
                 cx.notify();
             });
@@ -728,9 +1053,6 @@ impl TimelineView {
         .detach();
     }
 
-    /// A5: "Save as..." / Ctrl+S opens the save dialog (suggested name, the shell's Pictures
-    /// folder; the dialog asks before replacing a file). Cancel writes nothing. The result shows
-    /// in an InfoBar, with the launcher's "not encrypted" notice on success.
     fn save_item_copy(&mut self, item: &CaptureItem, cx: &mut Context<Self>) {
         if self.save_picker_open {
             return;
@@ -742,8 +1064,6 @@ impl TimelineView {
         let assets_dir = self.assets_dir.clone();
         let agent = self.agent.clone();
         let filename = format!("betterrecall-{id}.png");
-        // No Pictures folder: Downloads, then the profile folder (sweep 9 review 8: never an
-        // empty folder; never a silent %TEMP% write).
         let dir = crate::platform::save_dialog_dir();
         let picked = cx.prompt_for_new_path(&dir, Some(&filename));
         self.save_picker_open = true;
@@ -761,10 +1081,8 @@ impl TimelineView {
                     });
                     return;
                 }
-                // Cancelled: nothing is written.
                 _ => return,
             };
-            // The dialog's overwrite prompt saw the name typed; an added extension is checked here.
             if path.extension().is_none() {
                 path.set_extension("png");
                 if path.exists() {
@@ -806,6 +1124,9 @@ impl TimelineView {
                         trf("Could not save {0}: {1}", &[&shown, &e]),
                     ),
                 });
+                if let Some(v) = this.viewer.as_mut() {
+                    v.result = this.save_result.clone();
+                }
                 cx.notify();
             });
         })
@@ -824,7 +1145,6 @@ impl TimelineView {
                     Ok((scope, preview)) => {
                         let count = preview.rows.unwrap_or(1);
                         let (title_s, body_s) = delete_texts(&scope, &label, count);
-                        // Sweep 12 Dc11: the 30 s preview token is not kept; Delete asks a fresh one.
                         this.dialog = Some(TimelineDialog::DeleteConfirm {
                             title: title_s,
                             body: body_s,
@@ -863,7 +1183,6 @@ impl TimelineView {
                 let res = match fresh {
                     FreshPurge::Done(r) => r,
                     FreshPurge::More(more) => {
-                        // More captures match now: confirm that count before anything is deleted.
                         if round < PURGE_CONFIRM_ROUNDS {
                             let (title, body) = delete_texts(&scope, &label, more);
                             this.dialog = Some(TimelineDialog::DeleteConfirm {
@@ -913,13 +1232,10 @@ impl TimelineView {
             let _ = weak.update(cx, |this, cx| {
                 match res {
                     Ok((preview, image)) => {
-                        // Sweep 9 review 2: page dropped or locked while the preview ran: drop
-                        // the screenshot and end the agent session instead of showing it.
                         if seq != this.describe_seq || this.locked || this.agent.status().locked {
                             this.agent.describe_cancel(&preview.token);
                             return;
                         }
-                        // A newer preview already replaced the old agent session; nothing to cancel.
                         this.dialog = Some(TimelineDialog::DescribeConfirm { preview, image });
                     }
                     Err((err, id)) => {
@@ -938,7 +1254,6 @@ impl TimelineView {
     }
 
     fn confirm_describe(&mut self, preview: &DescribePreview, cx: &mut Context<Self>) {
-        // Send uses the session (closed after the reply), so this is not a cancel.
         self.dialog = None;
         flush_retired_images_later(cx);
         self.detail.describe_busy = true;
@@ -1002,16 +1317,16 @@ impl TimelineView {
         let Some(item) = self.visible.get(idx) else {
             return 0;
         };
-        let mut n = 1; // Copy
+        let mut n = 1;
         if item.has_image() {
-            n += 1; // Save as
+            n += 1;
         }
-        n += 1; // Delete
+        n += 1;
         if !item.app.is_empty() {
-            n += 1; // Delete all from app
+            n += 1;
         }
         if item.has_site() {
-            n += 1; // Delete all from site
+            n += 1;
         }
         n
     }
@@ -1057,9 +1372,6 @@ impl TimelineView {
         }
     }
 
-    // ---------------- 0.4.4 item 6: filters ----------------
-
-    /// Filters changed: recount the hours and refill the grid.
     fn refilter(&mut self, cx: &mut Context<Self>) {
         self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
         self.apply_hour_filter(cx);
@@ -1293,7 +1605,6 @@ impl TimelineView {
         if let Some(ref err) = self.error_message {
             return err.clone();
         }
-        // 0.4.4 item 6: with filters on, how many of the period's captures they keep.
         if self.filter.is_active() && !self.all_items.is_empty() {
             let text = filtered_count_text(self.visible.len(), self.period_total);
             return match self.selected_hour {
@@ -1522,10 +1833,8 @@ impl TimelineView {
         }
     }
 
-    /// Grid columns from the last layout (before the first one, the estimate from the window).
     fn measured_grid_cols(&self) -> usize {
         let width = f32::from(self.grid_scroll.bounds().size.width);
-        // Tiles are 232 wide with a 4 px gap inside 8 px right padding.
         if width > 0.0 {
             (((width - 8.0 + 4.0) / 236.0).floor() as usize).max(1)
         } else {
@@ -1533,7 +1842,6 @@ impl TimelineView {
         }
     }
 
-    /// Scrolls the grid so tile `idx` is fully shown (arrow keys, Home, End).
     fn scroll_index_into_view(&mut self, idx: usize) {
         let cols = self.grid_cols.max(1);
         let y = -f32::from(self.grid_scroll.offset().y);
@@ -1543,9 +1851,6 @@ impl TimelineView {
         }
     }
 
-    /// A2 / 0.4.5 part 2: thumbnails for the fetch window are pinned and fetched, nearest the
-    /// viewport first, at most MAX_THUMB_FETCHES at once; decoded ones outside the keep window
-    /// are dropped (scrolled far away) and fetched again when they come back.
     fn update_thumb_windows(&mut self, win: &TileWindows, cols: usize, cx: &mut Context<Self>) {
         let len = self.visible.len();
         let fetch = row_items(&win.fetch, cols, len);
@@ -1579,6 +1884,9 @@ impl TimelineView {
             pinned.insert(ThumbnailCache::keyframe_key(&item.id));
             kept.insert(ThumbnailCache::thumb_key(&item.id));
         }
+        if let Some(id) = self.viewer.as_ref().and_then(|v| v.prefetched.as_ref()) {
+            pinned.insert(ThumbnailCache::keyframe_key(id));
+        }
         self.thumbs.set_pinned(pinned);
         if self.thumbs.release_thumbs_outside(&kept) {
             flush_retired_images_later(cx);
@@ -1605,6 +1913,14 @@ impl TimelineView {
                 self.close_dialog();
                 flush_retired_images_later(cx);
                 cx.notify();
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        if self.viewer.is_some() {
+            if let Some(k) = viewer_key(key, ctrl, shift, ev.keystroke.modifiers.alt) {
+                self.viewer_key_action(k, window, cx);
                 cx.stop_propagation();
             }
             return;
@@ -1709,6 +2025,12 @@ impl TimelineView {
             return;
         }
 
+        if key == "enter" && !ctrl && self.selected_index().is_some() {
+            self.open_viewer(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+
         if self.visible.is_empty() {
             return;
         }
@@ -1735,12 +2057,22 @@ impl TimelineView {
 
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.reconcile_viewer(window, cx);
         let t = FluentTheme::of(cx);
         let today = self.agent.now().with_timezone(&Local).date_naive();
+
         let ai_enabled = self.agent.settings().ai.enabled;
         let models_missing = self.agent.models_list().search_models_missing();
+        let index_queue_text = {
+            let st = self.agent.status();
+            let offline = matches!(
+                self.agent.connection_state(),
+                AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
+            );
+            (!offline && crate::mock::types::index_queue_banner_visible(&st))
+                .then(|| crate::mock::types::index_queue_banner_text(&st))
+        };
 
-        // Estimate available page content width (from viewport minus expanded/compact nav pane).
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let content_w = if viewport_w >= 1008.0 {
             (viewport_w - 261.0).max(320.0)
@@ -1762,7 +2094,6 @@ impl Render for TimelineView {
         let left_w = (content_w - side_detail_w - 32.0).max(232.0);
         self.last_grid_cols = ((left_w + 4.0) / 236.0).floor().max(1.0) as usize;
 
-        // Locked view
         if self.locked {
             return v_flex()
                 .id("timeline-locked")
@@ -1793,29 +2124,16 @@ impl Render for TimelineView {
                             FluentButton::new("timeline-unlock-btn")
                                 .accent()
                                 .label(tr("Unlock"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let agent = this.agent.clone();
-                                    cx.spawn(async move |weak, cx| {
-                                        let res = cx
-                                            .background_spawn(
-                                                async move { agent.unlock(Some("mock")) },
-                                            )
-                                            .await;
-                                        let _ = weak.update(cx, |this, cx| {
-                                            if res.is_ok() {
-                                                this.load_day(cx);
-                                            }
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(cb) = this.on_unlock.clone() {
+                                        cb(window, cx);
+                                    }
                                 })),
                         ),
                 )
                 .into_any_element();
         }
 
-        // Row 1: Day toolbar (PrevDay, DayPicker, NextDay, Today, Busy, MessageText)
         let prev_day = self.day - chrono::Duration::days(1);
         let next_day = self.day + chrono::Duration::days(1);
         let toolbar = h_flex()
@@ -1849,7 +2167,6 @@ impl Render for TimelineView {
                 })),
             )
             .child(
-                // Match WinUI TimelinePage: NextDay stays enabled on today (clicking is a safe no-op).
                 FluentButton::new("timeline-next-day")
                     .accessible_name(tr("Next day"))
                     .size(px(38.0), px(27.0))
@@ -1867,7 +2184,6 @@ impl Render for TimelineView {
                     })),
             )
             .child(
-                // WinUI Grid.Column="4" reserves 20x20 for ProgressRing even while inactive.
                 div()
                     .w(px(20.0))
                     .h(px(20.0))
@@ -1880,9 +2196,6 @@ impl Render for TimelineView {
                     }),
             )
             .child(
-                // Sweep 13 Part D: one line cut "Nothing indexed in this period yet. 1 capt..."
-                // short next to the date controls. Three lines fit every message down to a
-                // 1000 px window (Part E: two lines still cut off there).
                 body(self.message_text())
                     .text_color(t.text_secondary)
                     .flex_1()
@@ -1892,7 +2205,6 @@ impl Render for TimelineView {
                     .text_ellipsis(),
             );
 
-        // Row 2: 24-hour histogram + Whole day toggle + 24-step slider with bottom ticks
         let max_count = self.hour_counts.iter().copied().max().unwrap_or(1).max(1);
         let selected_hour = self.selected_hour;
         let hour_bars = h_flex()
@@ -1981,9 +2293,6 @@ impl Render for TimelineView {
                     })),
             );
 
-        // Row 3: the CaptureTileTemplate grid. 0.4.5 part 2: only the rows near the viewport
-        // are built (more ahead the faster it scrolls); the rest of the grid is two spacers,
-        // so a day of 50,000 captures lays out like one screen.
         let is_live = self.agent.is_live();
         let cols = self.measured_grid_cols();
         self.grid_cols = cols;
@@ -2026,9 +2335,13 @@ impl Render for TimelineView {
                 thumb,
                 is_sel,
                 &t,
-                cx.listener(move |this, _, window, cx| {
+                cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                     this.select_index(idx, cx);
-                    window.focus(&this.focus_handle, cx);
+                    if opens_viewer(ev.click_count(), ev.is_right_click()) {
+                        this.open_viewer(window, cx);
+                    } else {
+                        window.focus(&this.focus_handle, cx);
+                    }
                 }),
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                     this.open_card_menu(idx, ev.position, false, cx);
@@ -2115,10 +2428,33 @@ impl Render for TimelineView {
                     ),
                 )
             })
+            .when_some(index_queue_text, |d, msg| {
+                let on_capture = self.on_navigate.clone();
+                let on_perf = self.on_navigate.clone();
+                d.child(
+                    div().pr(px(24.0)).child(
+                        FluentInfoBar::new(
+                            "timeline-index-queue-bar",
+                            InfoBarSeverity::Warning,
+                            tr("Long index queue"),
+                            msg,
+                        )
+                        .closable(false)
+                        .available_width((left_w - 24.0).max(200.0))
+                        .action(tr("Capture settings"), move |_, window, cx| {
+                            on_capture(Page::Settings, Some("capture".to_string()), window, cx)
+                        })
+                        .secondary_action(tr("Performance mode"), move |_, window, cx| {
+                            on_perf(Page::Settings, Some("performance".to_string()), window, cx)
+                        }),
+                    ),
+                )
+            })
             .when_some(self.save_result.clone(), |d, (sev, msg)| {
                 d.child(
                     div().pr(px(24.0)).child(
                         FluentInfoBar::new("timeline-save-bar", sev, "", msg)
+
                             .closable(true)
                             .available_width((left_w - 24.0).max(200.0))
                             .on_close(cx.listener(|this, _, _, cx| {
@@ -2130,7 +2466,6 @@ impl Render for TimelineView {
             })
             .child(grid_scroll);
 
-        // Right-hand DetailPane
         let detail_img = self
             .detail
             .item
@@ -2189,7 +2524,6 @@ impl Render for TimelineView {
 
         let show_overlay_detail = is_overlay_detail && self.selected_id.is_some();
 
-        // Calendar popup overlay
         let cal_overlay = self.cal_open.then(|| {
             let cy = self.cal_year;
             let cm = self.cal_month;
@@ -2237,6 +2571,12 @@ impl Render for TimelineView {
 
         let menu_overlay = self.render_card_menu(&t, cx);
         let filter_overlay = self.render_filter_popup(&t, cx);
+        let viewer_vp = if self.viewer.as_ref().is_some_and(|v| v.full_window) {
+            (viewport_w, f32::from(window.viewport_size().height))
+        } else {
+            (content_w, f32::from(window.viewport_size().height))
+        };
+        let viewer_overlay = self.render_viewer(viewer_vp, window, cx);
         let dialog_overlay = self.render_dialog(&t, cx);
 
         div()
@@ -2265,7 +2605,6 @@ impl Render for TimelineView {
                     }),
             )
             .when(show_overlay_detail, |d| {
-                // Re-render detail inside narrow overlay with top-right CloseDetail button.
                 let overlay_img = self
                     .detail
                     .item
@@ -2354,13 +2693,13 @@ impl Render for TimelineView {
             .when_some(cal_overlay, |d, el| d.child(el))
             .when_some(menu_overlay, |d, el| d.child(el))
             .when_some(filter_overlay, |d, el| d.child(el))
+            .when_some(viewer_overlay, |d, el| d.child(el))
             .when_some(dialog_overlay, |d, el| d.child(el))
             .into_any_element()
+
     }
 }
 
-/// Header count for a whole day. The status bar counts every capture kept, so this one says it
-/// counts one day (sweep 12 V23: "113 captures" here beside "115 captures" there).
 fn day_count_text(count: usize, is_today: bool) -> String {
     let n = count as i64;
     if is_today {
@@ -2370,7 +2709,6 @@ fn day_count_text(count: usize, is_today: bool) -> String {
     }
 }
 
-/// A4: close calendar, filter dropdown and card menu together on day change, leave or lock.
 fn clear_timeline_popups(
     cal_open: &mut bool,
     filter_open: &mut Option<FilterBox>,
@@ -2381,7 +2719,6 @@ fn clear_timeline_popups(
     *card_menu = None;
 }
 
-/// A7: toolbar count text distinguishing a failed page 2+ load from the 50,000 cap and in-progress paging.
 fn day_summary_text(
     count: usize,
     is_today: bool,
@@ -2423,7 +2760,6 @@ fn day_summary_text(
     }
 }
 
-/// Title and text of the Delete dialog for `count` captures of `scope`.
 fn delete_texts(scope: &PurgeScope, label: &str, count: usize) -> (String, String) {
     match scope {
         PurgeScope::Id(_) => (
@@ -2452,7 +2788,6 @@ mod tests {
     #[test]
     fn append_page_drops_captures_repeated_at_the_page_boundary() {
         let agent = MockAgent::new(MockOptions::default());
-        // Any mock capture serves as a template; early in the local day "today" may have none yet.
         let today = agent.now().with_timezone(&Local).date_naive();
         let (_, to) = local_day_utc_bounds(today);
         let from = to - chrono::Duration::days(7);
@@ -2464,7 +2799,6 @@ mod tests {
             it.ts = now - chrono::Duration::seconds(secs);
             it
         };
-        // Page 1 ends with two captures at the same time; page 2 repeats one of them.
         let mut items = vec![mk("a", 1), mk("b", 5), mk("c", 5)];
         append_page(&mut items, vec![mk("c", 5), mk("d", 5), mk("e", 9)]);
         let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
@@ -2532,8 +2866,6 @@ mod tests {
     }
 }
 
-/// "by Claude Desktop, 14:05 to 14:35; by Cursor, 16:00 to 16:10" for the spans that overlap the
-/// shown day (and hour, when one is picked); `None` when none do.
 pub(crate) fn pause_marker_text(
     spans: &[br_contracts::PauseSpan],
     day: NaiveDate,

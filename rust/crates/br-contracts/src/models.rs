@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -11,8 +12,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 use crate::json::{dotnet_base64, dotnet_float, utc_timestamp};
-
-// ---- UI, public IPC, and Core domain models (src/BetterRecall.Contracts/Models.cs) ----
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -32,7 +31,6 @@ pub enum SearchMode {
     Vector,
 }
 
-/// Row metadata. Never carries text or pixels.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureMeta {
@@ -54,7 +52,6 @@ pub struct CaptureMeta {
     pub replay_offset_ms: Option<i32>,
 }
 
-/// Screen capture handed from the agent to the store.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewScreenCapture {
@@ -88,7 +85,6 @@ pub struct NewScreenCapture {
     pub ocr_rev: Option<String>,
 }
 
-/// Store files on disk and the free pages inside them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageUse {
@@ -102,7 +98,6 @@ impl StorageUse {
     }
 }
 
-/// `export`: time window and optional app, written as a zip of decrypted images plus `captures.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportRequest {
@@ -127,7 +122,6 @@ pub struct ExportResult {
     pub bytes: i64,
 }
 
-/// Frame sampled from a saved replay, handed from the agent to the store (kind replay).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewReplayFrame {
@@ -153,7 +147,6 @@ pub struct NewReplayFrame {
     pub captured_at: Option<DateTime<Utc>>,
 }
 
-/// Speech segment after transcription.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewAudioCapture {
@@ -164,9 +157,10 @@ pub struct NewAudioCapture {
     pub text: String,
     pub language: String,
     pub app: String,
+    #[serde(default)]
+    pub fg_app: String,
 }
 
-/// Work the scheduler hands to the worker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingJob {
@@ -182,6 +176,10 @@ pub struct PendingJob {
     pub image_mime: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fresh: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub near_dup: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,18 +188,13 @@ pub struct EmbeddingInfo {
     pub model_id: String,
     pub revision: String,
     pub dim: i32,
-    /// Optional identity of the text tower (manifest `textRevision`): when equal to the previous
-    /// space's text identity, existing text vectors stay valid and only image vectors re-embed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_revision: Option<String>,
-    /// True when the active embedder is text-only (Lite) or embeds screens by text rather than
-    /// images: with a matching `text_revision`, no vectors need re-embedding.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text_only: bool,
 }
 
 impl EmbeddingInfo {
-    /// Identity of the text tower: `text_revision` when set and non-empty, else `revision`.
     pub fn text_identity(&self) -> &str {
         self.text_revision
             .as_deref()
@@ -209,7 +202,6 @@ impl EmbeddingInfo {
             .unwrap_or(&self.revision)
     }
 
-    /// True when `self` declares a `text_revision` that matches `old`'s text tower identity.
     pub fn shares_text_tower(&self, old: &Self) -> bool {
         self.text_revision
             .as_deref()
@@ -285,6 +277,10 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+fn is_zero_i64(n: &i64) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResponse {
@@ -298,7 +294,6 @@ pub struct SearchResponse {
     pub has_more: bool,
 }
 
-/// Result of `get`: hit plus full stored text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureDetail {
@@ -318,9 +313,34 @@ pub struct CaptureDetail {
     pub replay_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_offset_ms: Option<i32>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fg_app: String,
 }
 
-/// Bytes serialise as the JSON field `"base64"`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureInfo {
+    pub id: String,
+    #[serde(default)]
+    pub exe: String,
+    #[serde(default)]
+    pub monitor: i32,
+    #[serde(default)]
+    pub width: i32,
+    #[serde(default)]
+    pub height: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_pct: Option<f64>,
+    #[serde(default)]
+    pub is_switch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_rev: Option<String>,
+    #[serde(default)]
+    pub image_mime: String,
+    #[serde(default)]
+    pub image_bytes: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThumbData {
@@ -351,6 +371,8 @@ pub struct StoreStats {
     )]
     pub newest: Option<DateTime<Utc>>,
     pub pending_embeddings: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub pending_new: i64,
     pub vectors: i64,
 }
 
@@ -359,6 +381,14 @@ pub struct StoreStats {
 pub struct AudioState {
     pub system: bool,
     pub mic: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_output_device: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_mic_device: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dropping: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub models_missing: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -367,7 +397,6 @@ pub struct QueueState {
     pub pending: i32,
 }
 
-/// 0.4.5: background re-OCR and re-embedding of older captures after a model update.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReindexStatus {
@@ -384,7 +413,70 @@ pub struct ReindexStatus {
     pub state: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReplayTextReason {
+    Failing,
+    Starting,
+    Behind,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayTextStatus {
+    pub reason: ReplayTextReason,
+    pub unchecked_secs: i64,
+    pub screens: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureRecheck {
+    pub borderless: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureDrops {
+    pub unchecked: i64,
+    pub ocr_timeouts: i64,
+    pub nsfw: i64,
+    pub worker_busy: i64,
+    pub superseded: i64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub guard: BTreeMap<String, i64>,
+    #[serde(with = "utc_timestamp")]
+    pub since: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexQueueStatus {
+    pub waiting_new: i64,
+    pub backlog: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs_per_min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_secs: Option<i64>,
+    pub long: bool,
+}
+
+pub const INDEX_QUEUE_LONG_SECS: i64 = 600;
+pub const INDEX_QUEUE_CLEAR_SECS: i64 = 300;
+pub const INDEX_QUEUE_LONG_COUNT: i64 = 500;
+
+pub fn index_queue_long(waiting_new: i64, wait_secs: Option<i64>, was_long: bool) -> bool {
+    if wait_secs.is_some_and(|s| s > INDEX_QUEUE_LONG_SECS) || waiting_new > INDEX_QUEUE_LONG_COUNT {
+        return true;
+    }
+    if !was_long {
+        return false;
+    }
+    let time_clear = wait_secs.is_none_or(|s| s < INDEX_QUEUE_CLEAR_SECS);
+    !(time_clear && waiting_new < INDEX_QUEUE_LONG_COUNT / 2)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStatus {
     pub capturing: bool,
@@ -421,17 +513,82 @@ pub struct AgentStatus {
     pub pause_detail: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub wrong_account: bool,
-    /// True while `<home>\developer-mode-used` exists (Developer Mode was used on this PC).
     #[serde(default, skip_serializing_if = "is_false")]
     pub developer_mode_used: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reindex: Option<ReindexStatus>,
-    /// 0.4.5: BetterRecall is giving the GPU to these programs (`governance.gpuYield`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_yield: Option<crate::gpu_yield::GpuYieldStatus>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ocr_not_installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_drops: Option<CaptureDrops>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_text: Option<ReplayTextStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wgc_border: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_queue: Option<IndexQueueStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw_engine: Option<NsfwEngineStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amd_ep: Option<AmdEpStatus>,
 }
 
-/// Stream event (`subscribe` and `subscribe captures`): captures left the store.
+pub const AMD_EP_DOWNLOADING: &str = "downloading";
+pub const AMD_EP_DOWNLOADED: &str = "downloaded";
+pub const AMD_EP_READY: &str = "ready";
+pub const AMD_EP_FAILED: &str = "failed";
+pub const AMD_EP_UNAVAILABLE: &str = "unavailable";
+pub const AMD_EP_UNSUPPORTED: &str = "unsupported";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmdEpStatus {
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl AmdEpStatus {
+    pub fn new(state: &str, detail: Option<String>) -> Self {
+        Self {
+            state: state.to_string(),
+            detail,
+        }
+    }
+
+    pub fn load(path: &std::path::Path) -> Option<Self> {
+        let bytes = std::fs::read(path).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NsfwEngineStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<bool>,
+}
+
+impl NsfwEngineStatus {
+    pub fn from_hello(h: &WorkerHello) -> Option<Self> {
+        let s = Self {
+            level: h.nsfw_level.clone(),
+            precision: h.nsfw_precision.clone(),
+            device: h.nsfw_device.clone(),
+            head: h.nsfw_head,
+        };
+        (s != Self::default()).then_some(s)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemovedEvent {
@@ -475,7 +632,6 @@ pub struct PurgeResult {
     pub undeleted: Option<i32>,
 }
 
-/// `{"items":[...]}` replies (`timeline`, `audit`, `replay list`, `history`, `chat list`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemsReply<T> {
@@ -496,7 +652,6 @@ pub struct FacetsReply {
     pub sites: Vec<FacetCount>,
 }
 
-/// A stretch when an MCP client paused capture: the timeline shows it as a marked gap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PauseSpan {
@@ -569,21 +724,15 @@ pub struct RecoveryStatus {
     pub retry_after_s: i32,
 }
 
-/// `os-integrity` UI verb reply: last OS Integrity report with ignore state.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OsIntegrityState {
-    /// `security.osIntegrity`.
     pub enabled: bool,
-    /// A check is running now.
     pub running: bool,
-    /// UTC start of the last run (`YYYY-MM-DDTHH:MM:SSZ`), absent before the first run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_run: Option<String>,
     pub elapsed_ms: u64,
-    /// One row per check, in table order.
     pub rows: Vec<OsIntegrityRow>,
-    /// Open (not ignored) findings by severity.
     pub critical_open: u32,
     pub warning_open: u32,
     pub info_open: u32,
@@ -592,14 +741,10 @@ pub struct OsIntegrityState {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OsIntegrityRow {
-    /// Check id, e.g. `winlogon`.
     pub check: String,
     pub title: String,
-    /// `critical` | `warning` | `info` (the check's own severity).
     pub severity: String,
-    /// `clean` | `findings` | `notChecked` | `notPresent`.
     pub state: String,
-    /// Why the check did not run (`notChecked`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub findings: Vec<OsIntegrityFinding>,
@@ -611,9 +756,7 @@ pub struct OsIntegrityFinding {
     pub severity: String,
     pub title: String,
     pub detail: String,
-    /// Value fingerprint used by `os-integrity ignore`.
     pub fingerprint: String,
-    /// What the user can do themselves; BetterRecall only checks, it never changes Windows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manual: Option<String>,
     pub ignored: bool,
@@ -791,8 +934,6 @@ pub struct DescribeResult {
     pub took_ms: i64,
 }
 
-// ---- Full benchmark and recommendations ----
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuInfo {
@@ -890,6 +1031,8 @@ pub struct Recommendation {
     pub current: String,
     pub reason: String,
     pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub needs_confirm: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -907,12 +1050,9 @@ pub struct BenchReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<SearchBench>,
     pub recommendations: Vec<Recommendation>,
-    /// 0.4.5: CPU thread counts timed on a CPU without efficiency cores, and Auto's pick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_threads: Option<crate::cpu_threads::CpuThreadsBench>,
 }
-
-// ---- MCP tool list message types (matching BetterRecall.Mcp.McpServer ToolsJson) ----
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -945,7 +1085,6 @@ pub struct McpOutputSchema {
     pub required: Option<Vec<String>>,
 }
 
-/// Order-preserving JSON object for MCP `outputSchema.properties`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct McpOutputProperties(pub Vec<(String, McpOutputProperty)>);
 
@@ -1006,7 +1145,6 @@ pub struct McpInputSchema {
     pub additional_properties: bool,
 }
 
-/// Order-preserving JSON object for MCP `inputSchema.properties`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct McpSchemaProperties(pub Vec<(String, McpSchemaProperty)>);
 
@@ -1051,7 +1189,6 @@ pub struct McpSchemaProperty {
     pub items: Option<McpSchemaItems>,
     #[serde(rename = "enum", default, skip_serializing_if = "Option::is_none")]
     pub enum_values: Option<Vec<String>>,
-    /// Optional: several 0.4.x tool properties carry no description (sweep 12 purge port).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1079,8 +1216,6 @@ pub struct McpToolAnnotations {
     pub read_only_hint: bool,
     pub open_world_hint: bool,
 }
-
-// ---- Interfaces.cs shared value types ----
 
 #[derive(Debug, Error)]
 #[error("Capture at {} is inside a purged window.", utc_timestamp::format_utc(.0))]
@@ -1176,9 +1311,6 @@ pub struct CoreHostOptions {
     pub install_dir: PathBuf,
 }
 
-// ---- worker protocol payloads (docs/v1-design.md section 4) ----
-
-/// Worker hello reply payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerHello {
@@ -1195,22 +1327,29 @@ pub struct WorkerHello {
     pub nsfw_device: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_device: Option<String>,
-    /// 0.4.4: `false` when `inference.laptopMode` keeps image embedding off this PC
-    /// (`npuElseWindowsOcr` without an NPU): the agent embeds screens by their OCR text. Absent
-    /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_embedding: Option<bool>,
-    /// 0.4.5: stable id of the primary OCR text recogniser (`"<rec file>@<12-hex sha256>"`).
-    /// Absent when OCR models are missing or ONNX OCR is not active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_model: Option<String>,
-    /// Optional text-tower identity (`manifest.textRevision`) when only the vision tower changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw_precision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw_head: Option<bool>,
 }
 
-/// Entity found by the NER model in an OCR line: UTF-16 Start and Length in the line text.
-/// Label: person | address | location.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingSwitchEstimate {
+    pub captures: i64,
+    pub eta_s: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OcrEntity {
@@ -1221,7 +1360,6 @@ pub struct OcrEntity {
     pub score: f32,
 }
 
-/// One recognised text line in keyframe pixels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OcrLine {
@@ -1237,7 +1375,6 @@ pub struct OcrLine {
     pub entities: Option<Vec<OcrEntity>>,
 }
 
-/// OCR reply: lines top to bottom, the engine that read them ("onnx" | "windows") and the time taken.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OcrResult {
@@ -1249,7 +1386,6 @@ pub struct OcrResult {
     pub entities_missing: bool,
 }
 
-/// One timestamped segment in a speech transcript.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptSegment {
@@ -1258,7 +1394,6 @@ pub struct TranscriptSegment {
     pub text: String,
 }
 
-/// Speech transcription result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscribeResult {
@@ -1267,9 +1402,10 @@ pub struct TranscribeResult {
     pub language: String,
     pub segments: Vec<TranscriptSegment>,
     pub ms: i64,
+    #[serde(default)]
+    pub speech_ms: i64,
 }
 
-/// One device benchmark row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchDevice {
@@ -1298,9 +1434,14 @@ pub struct BenchDevice {
     pub adapter: Option<String>,
     #[serde(default)]
     pub adapter_auto: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub mem_mb: Option<f64>,
 }
 
-/// Per device and image-token budget, measured by the worker bench.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenBench {
@@ -1310,7 +1451,33 @@ pub struct TokenBench {
     pub image_ms: f64,
 }
 
-/// Result of the `bench` worker op.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NsfwBenchRow {
+    pub device: String,
+    pub ep: String,
+    pub precision: String,
+    pub ok: bool,
+    #[serde(serialize_with = "dotnet_float::ser_f64")]
+    pub ms: f64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub diff: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub chosen: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub mem_mb: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchResult {
@@ -1320,9 +1487,95 @@ pub struct BenchResult {
     pub tokens: Option<Vec<TokenBench>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen_adapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw: Option<Vec<NsfwBenchRow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr: Option<Vec<OcrBenchRow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whisper: Option<Vec<WhisperBenchRow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ner: Option<Vec<NerBenchRow>>,
 }
 
-/// Request header for the worker pipe. Unused fields stay None.
+pub const OCR_BENCH_BR: &str = "br";
+pub const OCR_BENCH_WINDOWS: &str = "windows";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrBenchRow {
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precision: Option<String>,
+    pub device: String,
+    #[serde(serialize_with = "dotnet_float::ser_f64")]
+    pub ms: f64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub mem_mb: Option<f64>,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub languages_covered: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub meets_target: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub picked: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NerBenchRow {
+    pub precision: String,
+    pub device: String,
+    #[serde(serialize_with = "dotnet_float::ser_f64")]
+    pub ms: f64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub mem_mb: Option<f64>,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub meets_target: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub picked: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperBenchRow {
+    pub model: String,
+    pub device: String,
+    #[serde(serialize_with = "dotnet_float::ser_f64")]
+    pub rtf: f64,
+    #[serde(serialize_with = "dotnet_float::ser_f64")]
+    pub ms: f64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub mem_mb: Option<f64>,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub checked: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub meets_target: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub picked: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerRequest {
@@ -1357,18 +1610,42 @@ pub struct WorkerRequest {
     )]
     pub nsfw: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nsfw_grid: Option<i32>,
+    pub entities: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_boxes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_explore: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NsfwScores {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         serialize_with = "dotnet_float::ser_opt_f64"
     )]
-    pub nsfw_detector: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entities: Option<bool>,
+    pub head_yes: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub head_border: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub filter_nsfw: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub filter_border: Option<f64>,
 }
 
-/// Response header for the worker pipe.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerResponse {
@@ -1394,20 +1671,19 @@ pub struct WorkerResponse {
     pub bench: Option<BenchResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr: Option<OcrResult>,
-    // embed_image, embed_text, bench (sweep 4 A-M3): the embedder that served the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
-    /// `benchThreads` (0.4.5): `None` on a hybrid CPU or when nothing could be timed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_threads: Option<crate::cpu_threads::CpuThreadsBench>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw_scores: Option<NsfwScores>,
 }
 
 impl WorkerResponse {
-    /// Constructs a successful response header with optional fields cleared.
     pub fn ok(id: i64) -> Self {
         Self {
             id,
@@ -1424,10 +1700,10 @@ impl WorkerResponse {
             revision: None,
             device: None,
             cpu_threads: None,
+            nsfw_scores: None,
         }
     }
 
-    /// Constructs a failure response header with an error string.
     pub fn err(id: i64, error: impl Into<String>) -> Self {
         Self {
             id,
@@ -1444,25 +1720,19 @@ impl WorkerResponse {
             revision: None,
             device: None,
             cpu_threads: None,
+            nsfw_scores: None,
         }
     }
 }
 
-/// Reply to the UI-pipe `ocr retry` verb (0.4.3): text recognition is tried again at once.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OcrRetry {
-    /// True when the failure state was cleared and the next keyframe tests text recognition again.
     pub retried: bool,
-    /// Model components text recognition needs that are not installed (`ocr`, `ner`). A missing
-    /// `ocr` means a retry cannot help: the warning stays until the model is downloaded.
     #[serde(default)]
     pub models_missing: Vec<String>,
 }
 
-// ---- models page (R7, stage I4) ----
-
-/// One model component entry returned by the UI-pipe `models list` verb.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelComponent {
@@ -1472,9 +1742,10 @@ pub struct ModelComponent {
     pub sets: Vec<String>,
     pub bytes: u64,
     pub state: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub update_pending: bool,
 }
 
-/// Reply to the UI-pipe `models list` verb.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsList {
@@ -1484,30 +1755,25 @@ pub struct ModelsList {
     pub components: Vec<ModelComponent>,
     pub full_bytes: u64,
     pub minimal_bytes: u64,
-    /// Bytes still to download for BetterRecall Lite's set (plan 0.4.2 item 9).
     #[serde(default)]
     pub lite_bytes: u64,
+    #[serde(default)]
+    pub variant_bytes: u64,
     pub free_bytes: u64,
     pub downloading: bool,
-    /// 0.4.3: model files the worker wanted but this PC left out (`cache\models-needed.json`),
-    /// still not on disk. `models download needed` fetches them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needed: Vec<NeededModel>,
 }
 
-/// One component in [`ModelsList::needed`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NeededModel {
     pub id: String,
     pub title: String,
-    /// Files to fetch; all of the component's when it is not installed at all.
     pub files: Vec<String>,
     pub bytes: u64,
 }
 
-/// One streamed line of `models download <target>`.
-/// `phase`: `"checking" | "downloading" | "done" | "cancelled" | "offline" | "failed"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsProgress {
@@ -1520,9 +1786,6 @@ pub struct ModelsProgress {
     pub error: Option<String>,
 }
 
-// ---- update page (R8, stage I5) ----
-
-/// Reply to the UI-pipe `update status`, `update check`, and `update apply` verbs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatus {
@@ -1567,8 +1830,6 @@ pub struct UpdateStatus {
     pub latest_signed_by: Option<String>,
 }
 
-/// One streamed line of `update download`.
-/// `phase`: `"checking" | "downloading" | "verifying" | "done" | "cancelled" | "offline" | "failed"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateProgress {

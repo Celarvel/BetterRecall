@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Canvas layout, scaling, rate selection, and dirty-rect mapping (`Replay\ReplayLayout.cs`).
+//! Canvas layout, scaling, rate selection, and dirty-rect mapping.
 
 use br_contracts::ReplaySettings;
 
@@ -55,13 +55,7 @@ pub struct ReplayRate;
 
 impl ReplayRate {
     pub fn normalize_refresh(hz: i32) -> i32 {
-        if hz <= 1 {
-            return 60;
-        }
-        if ReplaySettings::FPS_CHOICES.contains(&(hz + 1)) {
-            return hz + 1;
-        }
-        hz
+        crate::capture::gpu_devices::normalize_refresh(hz)
     }
 
     pub fn effective(requested_fps: i32, max_refresh_hz: i32) -> i32 {
@@ -79,7 +73,6 @@ impl ReplayRate {
     }
 }
 
-/// Monitor placement in desktop pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonitorPlacement {
     pub index: i32,
@@ -89,14 +82,12 @@ pub struct MonitorPlacement {
     pub height: i32,
 }
 
-/// Destination rectangle for one monitor in canvas pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonitorDest {
     pub index: i32,
     pub rect: Rect,
 }
 
-/// Composited canvas layout for one or more monitors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanvasLayout {
     pub width: i32,
@@ -179,7 +170,6 @@ impl CanvasLayout {
     }
 }
 
-/// Maps a source-local dirty rect to even-aligned destination pixels (`DirtyMapper.ToDest`).
 pub fn dirty_to_dest(
     dirty: Rect,
     src_w: i32,

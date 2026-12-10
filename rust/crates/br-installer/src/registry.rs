@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! HKCU Uninstall, Run, and InstallPath registry entries (prefixed by `ctx.reg_prefix`).
 
@@ -28,13 +28,9 @@ use crate::running::{normalized_dir_prefix, path_is_under_prefix};
 pub const UNINSTALL_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BetterRecall";
 pub const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-/// Task Manager's Startup apps on/off state for the Run value.
 pub const STARTUP_APPROVED_RUN_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-/// Tray icon promotion state, one subkey per icon with its `ExecutablePath`.
 pub const NOTIFY_ICON_SUBKEY: &str = r"Control Panel\NotifyIconSettings";
-/// Keys where Windows records an executable by path in the value name (display name cache,
-/// Program Compatibility Assistant, app-switch and launch counters).
 pub const TRACE_VALUE_SUBKEYS: [&str; 6] = [
     r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache",
     r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store",
@@ -43,9 +39,7 @@ pub const TRACE_VALUE_SUBKEYS: [&str; 6] = [
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppLaunch",
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppBadgeUpdated",
 ];
-/// `FOLDERID_LocalAppData`, the form Windows uses for paths in some of those values.
 const LOCAL_APP_DATA_GUID: &str = "{f1b32785-6fba-4fcf-9d55-7b8e7f157091}";
-// F4: HKCU RunOnce subkey for delayed cleanup.
 pub const RUNONCE_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
 pub const CLEANUP_VALUE_NAME: &str = "BetterRecallCleanup";
 pub const APP_SUBKEY: &str = r"Software\BetterRecall";
@@ -54,10 +48,8 @@ pub const MODEL_MODE_VALUE: &str = "ModelMode";
 pub const DISPLAY_NAME: &str = "BetterRecall";
 pub const PUBLISHER: &str = "Celarvel";
 pub const URL_INFO_ABOUT: &str = "https://celarvel.com";
-/// Uninstall `HelpLink`: where users report problems.
 pub const HELP_LINK: &str = "https://github.com/Celarvel/BetterRecall/issues";
 
-/// Writes the Uninstall key, Run value, and `Software\BetterRecall\InstallPath` under `HKCU\<reg_prefix>`.
 pub fn register(ctx: &Ctx, version: &str) -> Result<(), InstallError> {
     let install_str = ctx.install_dir.to_string_lossy().into_owned();
     let agent_exe = ctx.install_dir.join(InstallLayout::AGENT_EXE);
@@ -102,25 +94,19 @@ pub fn register(ctx: &Ctx, version: &str) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Writes `ModelMode` (`full`, `minimal`, or `later`) as `REG_SZ` under `HKCU\<reg_prefix>\Software\BetterRecall`.
 pub fn write_model_mode(ctx: &Ctx, mode: ModelMode) -> Result<(), InstallError> {
     write_reg_sz(&ctx.reg_key(APP_SUBKEY), MODEL_MODE_VALUE, mode.as_str())
 }
 
-/// Reads `ModelMode` from `HKCU\<reg_prefix>\Software\BetterRecall`, returning `None` if absent or invalid.
 pub fn read_model_mode(ctx: &Ctx) -> Option<ModelMode> {
     let raw = read_reg_sz(&ctx.reg_key(APP_SUBKEY), MODEL_MODE_VALUE).ok()??;
     ModelMode::parse(&raw)
 }
 
-/// Writes `SetupEdition` (`lite` or `full`) as `REG_SZ` under `HKCU\<reg_prefix>\Software\BetterRecall`
-/// (plan 0.4.2 item 9). The agent copies it into `inference.edition` at its next start and
-/// deletes it; Setup never edits `settings.json`.
 pub fn write_setup_edition(ctx: &Ctx, edition: Edition) -> Result<(), InstallError> {
     write_reg_sz(&ctx.reg_key(APP_SUBKEY), SETUP_EDITION_VALUE, edition.as_str())
 }
 
-/// Reads a `SetupEdition` the agent has not picked up yet; `None` if absent or not `lite`/`full`.
 pub fn read_setup_edition(ctx: &Ctx) -> Option<Edition> {
     let raw = read_reg_sz(&ctx.reg_key(APP_SUBKEY), SETUP_EDITION_VALUE).ok()??;
     let raw = raw.trim();
@@ -131,18 +117,17 @@ pub fn read_setup_edition(ctx: &Ctx) -> Option<Edition> {
     }
 }
 
-/// Writes `BetterRecallCleanup` command into `HKCU\<reg_prefix>\Software\Microsoft\Windows\CurrentVersion\RunOnce` (F4).
 pub fn write_run_once_cleanup(ctx: &Ctx, command: &str) -> Result<(), InstallError> {
     write_reg_sz(&ctx.reg_key(RUNONCE_SUBKEY), CLEANUP_VALUE_NAME, command)
 }
 
-/// Deletes an entire HKCU subkey if it has no values and no subkeys left (C8).
 pub fn delete_key_if_empty(subkey: &str) -> Result<(), InstallError> {
     let Some(hkey) = open_key_opt(subkey, KEY_READ)? else {
         return Ok(());
     };
     let mut subkeys = 0u32;
     let mut values = 0u32;
+    // SAFETY: hkey.0 is an open registry key handle and subkeys and values are valid out-pointers.
     let err = unsafe {
         RegQueryInfoKeyW(
             hkey.0,
@@ -162,6 +147,7 @@ pub fn delete_key_if_empty(subkey: &str) -> Result<(), InstallError> {
     drop(hkey);
     if err.is_ok() && subkeys == 0 && values == 0 {
         let wide = to_wide_nul(subkey);
+        // SAFETY: wide is a NUL-terminated UTF-16 subkey path alive across the call.
         let del_err = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr())) };
         if del_err.is_err() && del_err != ERROR_FILE_NOT_FOUND && del_err != ERROR_PATH_NOT_FOUND {
             return Err(reg_err(format!("deleting empty registry key HKCU\\{subkey}"), del_err));
@@ -170,12 +156,9 @@ pub fn delete_key_if_empty(subkey: &str) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Removes the Uninstall key, the `InstallPath`, `ModelMode` and `SetupEdition` values, and the `Run` value only
-/// if it points into `ctx.install_dir`.
 pub fn unregister(ctx: &Ctx) -> Result<(), InstallError> {
     delete_key_tree(&ctx.reg_key(UNINSTALL_SUBKEY))?;
 
-    // 0.4.3: the whole key goes (install path, model mode, edition and anything added later).
     delete_key_tree(&ctx.reg_key(APP_SUBKEY))?;
 
     let run_key = ctx.reg_key(RUN_SUBKEY);
@@ -189,7 +172,6 @@ pub fn unregister(ctx: &Ctx) -> Result<(), InstallError> {
             run_value_left = true;
         }
     }
-    // Task Manager's enabled/disabled flag for that Run value.
     if !run_value_left
         && let Some(hkey) = open_key_opt(&ctx.reg_key(STARTUP_APPROVED_RUN_SUBKEY), KEY_SET_VALUE)?
     {
@@ -199,10 +181,7 @@ pub fn unregister(ctx: &Ctx) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// 0.4.3: removes what Windows recorded about BetterRecall's executables (display name cache,
-/// compatibility assistant, app-switch counters, tray icon state). Only entries naming a file
-/// under the install folder, or the setup and uninstall copies, are removed. Best effort: returns
-/// how many entries went.
+// PRIVACY: uninstall clears Windows shell, AppCompat, and NotifyIcon registry traces pointing at BetterRecall binaries.
 pub fn remove_shell_traces(ctx: &Ctx, local_app_data: &Path) -> usize {
     let mut removed = 0;
     for sub in TRACE_VALUE_SUBKEYS {
@@ -233,9 +212,6 @@ pub fn remove_shell_traces(ctx: &Ctx, local_app_data: &Path) -> usize {
     removed
 }
 
-/// Whether a path-like registry entry names a BetterRecall executable: a file under
-/// `install_dir` (also in the `{LocalAppData GUID}\...` form), or a setup or uninstall copy
-/// (`BetterRecall-Setup-*.exe`, `BetterRecall-uninstall-*.exe`) anywhere.
 pub fn is_trace_of(entry: &str, install_dir: &Path, local_app_data: &Path) -> bool {
     let entry = entry.to_lowercase();
     let dir = install_dir
@@ -255,7 +231,6 @@ pub fn is_trace_of(entry: &str, install_dir: &Path, local_app_data: &Path) -> bo
     {
         return true;
     }
-    // Value names may end in ".FriendlyAppName" / ".ApplicationCompany" (MuiCache).
     let file = entry.rsplit('\\').next().unwrap_or("");
     (file.starts_with("betterrecall-setup-") || file.starts_with("betterrecall-uninstall-"))
         && file.contains(".exe")
@@ -266,6 +241,7 @@ fn enum_value_names(hkey: HKEY) -> Vec<String> {
     let mut buf = vec![0u16; 32768];
     for index in 0.. {
         let mut len = buf.len() as u32;
+        // SAFETY: hkey is an open registry key handle and buf has len writable UTF-16 code units.
         let err = unsafe {
             RegEnumValueW(
                 hkey,
@@ -291,6 +267,7 @@ fn enum_subkey_names(hkey: HKEY) -> Vec<String> {
     let mut buf = vec![0u16; 256];
     for index in 0.. {
         let mut len = buf.len() as u32;
+        // SAFETY: hkey is an open registry key handle and buf has len writable UTF-16 code units.
         let err = unsafe {
             RegEnumKeyExW(
                 hkey,
@@ -311,9 +288,9 @@ fn enum_subkey_names(hkey: HKEY) -> Vec<String> {
     names
 }
 
-/// Deletes an entire HKCU subkey tree if it exists.
 pub fn delete_key_tree(subkey: &str) -> Result<(), InstallError> {
     let wide = to_wide_nul(subkey);
+    // SAFETY: wide is a NUL-terminated UTF-16 subkey path alive across the call.
     let err = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr())) };
     if err.is_ok() || err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
         Ok(())
@@ -322,7 +299,6 @@ pub fn delete_key_tree(subkey: &str) -> Result<(), InstallError> {
     }
 }
 
-/// Reads a `REG_SZ` value under `HKCU\<subkey>`, returning `None` if the key or value does not exist.
 pub fn read_reg_sz(subkey: &str, name: &str) -> Result<Option<String>, InstallError> {
     let Some(hkey) = open_key_opt(subkey, KEY_READ)? else {
         return Ok(None);
@@ -330,7 +306,6 @@ pub fn read_reg_sz(subkey: &str, name: &str) -> Result<Option<String>, InstallEr
     query_reg_sz_opt(hkey.0, name)
 }
 
-/// Reads a `REG_DWORD` value under `HKCU\<subkey>`, returning `None` if the key or value does not exist.
 pub fn read_reg_dword(subkey: &str, name: &str) -> Result<Option<u32>, InstallError> {
     let Some(hkey) = open_key_opt(subkey, KEY_READ)? else {
         return Ok(None);
@@ -339,6 +314,7 @@ pub fn read_reg_dword(subkey: &str, name: &str) -> Result<Option<u32>, InstallEr
     let mut ty = REG_VALUE_TYPE(0);
     let mut val = 0u32;
     let mut len = std::mem::size_of::<u32>() as u32;
+    // SAFETY: hkey.0 is open, wide_name is NUL-terminated UTF-16, and val has len writable bytes for a u32.
     let err = unsafe {
         RegQueryValueExW(
             hkey.0,
@@ -364,7 +340,6 @@ pub fn read_reg_dword(subkey: &str, name: &str) -> Result<Option<u32>, InstallEr
     Ok(Some(val))
 }
 
-/// Writes a `REG_SZ` value under `HKCU\<subkey>`, creating the key if needed.
 pub fn write_reg_sz(subkey: &str, name: &str, value: &str) -> Result<(), InstallError> {
     let hkey = create_key(subkey)?;
     set_reg_sz(hkey.0, name, value)
@@ -414,6 +389,7 @@ fn dir_size_bytes(dir: &Path) -> u64 {
 fn create_key(subkey: &str) -> Result<OwnedKey, InstallError> {
     let wide = to_wide_nul(subkey);
     let mut hkey = HKEY::default();
+    // SAFETY: wide is a NUL-terminated UTF-16 subkey path alive across the call and hkey is a valid out-pointer.
     let err = unsafe {
         RegCreateKeyExW(
             HKEY_CURRENT_USER,
@@ -442,6 +418,7 @@ fn open_key_opt(
 ) -> Result<Option<OwnedKey>, InstallError> {
     let wide = to_wide_nul(subkey);
     let mut hkey = HKEY::default();
+    // SAFETY: wide is a NUL-terminated UTF-16 subkey path alive across the call and hkey is a valid out-pointer.
     let err = unsafe {
         RegOpenKeyExW(
             HKEY_CURRENT_USER,
@@ -466,9 +443,11 @@ fn open_key_opt(
 fn set_reg_sz(hkey: HKEY, name: &str, value: &str) -> Result<(), InstallError> {
     let wide_name = to_wide_nul(name);
     let wide_val = to_wide_nul(value);
+    // SAFETY: wide_val is an initialized contiguous Vec<u16> of wide_val.len() * 2 bytes, read-only for the slice lifetime.
     let bytes = unsafe {
         std::slice::from_raw_parts(wide_val.as_ptr().cast::<u8>(), wide_val.len() * 2)
     };
+    // SAFETY: hkey is open with write access, wide_name is NUL-terminated UTF-16, and bytes is the NUL-terminated UTF-16 value.
     let err = unsafe {
         RegSetValueExW(
             hkey,
@@ -487,6 +466,7 @@ fn set_reg_sz(hkey: HKEY, name: &str, value: &str) -> Result<(), InstallError> {
 fn set_reg_dword(hkey: HKEY, name: &str, value: u32) -> Result<(), InstallError> {
     let wide_name = to_wide_nul(name);
     let bytes = value.to_le_bytes();
+    // SAFETY: hkey is open with write access, wide_name is NUL-terminated UTF-16, and bytes holds the 4-byte DWORD.
     let err = unsafe {
         RegSetValueExW(
             hkey,
@@ -506,6 +486,7 @@ fn query_reg_sz_opt(hkey: HKEY, name: &str) -> Result<Option<String>, InstallErr
     let wide_name = to_wide_nul(name);
     let mut ty = REG_VALUE_TYPE(0);
     let mut byte_len = 0u32;
+    // SAFETY: hkey is open, wide_name is NUL-terminated UTF-16, and ty and byte_len are valid out-pointers.
     let err = unsafe {
         RegQueryValueExW(
             hkey,
@@ -528,6 +509,7 @@ fn query_reg_sz_opt(hkey: HKEY, name: &str) -> Result<Option<String>, InstallErr
     let u16_len = (byte_len as usize).div_ceil(2);
     let mut buf = vec![0u16; u16_len];
     let mut actual = (buf.len() * 2) as u32;
+    // SAFETY: hkey is open, wide_name is NUL-terminated UTF-16, and buf has actual writable bytes.
     let err = unsafe {
         RegQueryValueExW(
             hkey,
@@ -553,6 +535,7 @@ fn query_reg_sz_opt(hkey: HKEY, name: &str) -> Result<Option<String>, InstallErr
 
 fn delete_value_opt(hkey: HKEY, name: &str) -> Result<(), InstallError> {
     let wide_name = to_wide_nul(name);
+    // SAFETY: hkey is open with KEY_SET_VALUE and wide_name is NUL-terminated UTF-16 alive across the call.
     let err = unsafe { RegDeleteValueW(hkey, PCWSTR(wide_name.as_ptr())) };
     if err.is_ok() || err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
         Ok(())
@@ -574,6 +557,7 @@ struct OwnedKey(HKEY);
 impl Drop for OwnedKey {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: self.0 is an owned open registry key handle, verified non-invalid above and closed once on drop.
             unsafe {
                 let _ = RegCloseKey(self.0);
             }

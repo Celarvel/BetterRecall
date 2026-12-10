@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Safe wrapper over dynamically loaded `sqlite3mc.dll` (SQLite3MultipleCiphers).
 
@@ -55,7 +55,6 @@ impl SqliteError {
     }
 }
 
-/// Parameter value bound to a prepared statement.
 #[derive(Debug, Clone, Copy)]
 pub enum Value<'a> {
     Null,
@@ -114,23 +113,20 @@ where
     }
 }
 
-/// Owned SQLite3MC database connection.
 pub struct Connection {
     api: &'static SqliteApi,
     db: *mut Sqlite3,
 }
 
-// SAFETY: SQLite connections are opened with `SQLITE_OPEN_FULLMUTEX` and externally synchronized by the store.
+// SAFETY: Connection owns the sqlite3 handle opened with SQLITE_OPEN_FULLMUTEX and has no thread-local state, so moving it across threads is sound.
 unsafe impl Send for Connection {}
 
 impl Connection {
-    /// Opens or creates a database file at `path` in read-write mode.
     pub fn open(path: &Path) -> Result<Self, SqliteError> {
         let s = path.to_string_lossy();
         Self::open_str(&s, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX)
     }
 
-    /// Opens a fresh throwaway in-memory database.
     pub fn open_in_memory() -> Result<Self, SqliteError> {
         Self::open_str(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX)
     }
@@ -139,10 +135,12 @@ impl Connection {
         let api = ffi::api().map_err(SqliteError::Load)?;
         let c_path = CString::new(path).map_err(|_| SqliteError::NulByte)?;
         let mut db: *mut Sqlite3 = ptr::null_mut();
+        // SAFETY: c_path is NUL-terminated UTF-8 and db is a valid stack out-pointer; handle is closed on error or Drop.
         let rc = unsafe { (api.open_v2)(c_path.as_ptr(), &mut db, flags, ptr::null()) };
         if rc != SQLITE_OK {
             let err = if !db.is_null() {
                 let e = read_error(api, db, rc);
+                // SAFETY: db is non-null from sqlite3_open_v2 and is closed once here before returning Err.
                 unsafe {
                     (api.close_v2)(db);
                 }
@@ -159,18 +157,16 @@ impl Connection {
         Ok(Self { api, db })
     }
 
-    /// Executes one or more semicolon-separated SQL statements with no bound parameters.
     pub fn exec_batch(&self, sql: &str) -> Result<(), SqliteError> {
         let c_sql = CString::new(sql).map_err(|_| SqliteError::NulByte)?;
         self.exec_batch_cstr(c_sql.as_ptr())
     }
 
-    /// Like [`Self::exec_batch`], but zeroes the temporary NUL-terminated SQL buffer before
-    /// freeing it (e.g. for `PRAGMA key="x'...'"`).
     pub fn exec_batch_sensitive(&self, sql: &str) -> Result<(), SqliteError> {
         if sql.as_bytes().contains(&0) {
             return Err(SqliteError::NulByte);
         }
+        // PRIVACY: sensitive SQL (such as PRAGMA key) is copied into a Zeroizing buffer so key bytes are wiped on drop.
         let mut buf = zeroize::Zeroizing::new(Vec::with_capacity(sql.len() + 1));
         buf.extend_from_slice(sql.as_bytes());
         buf.push(0);
@@ -179,15 +175,19 @@ impl Connection {
 
     fn exec_batch_cstr(&self, c_sql: *const std::ffi::c_char) -> Result<(), SqliteError> {
         let mut errmsg: *mut std::ffi::c_char = ptr::null_mut();
+        // SAFETY: self.db is an open sqlite3 handle, c_sql is NUL-terminated UTF-8 from the caller, and errmsg is freed below if set.
         let rc = unsafe { (self.api.exec)(self.db, c_sql, None, ptr::null_mut(), &mut errmsg) };
         if rc != SQLITE_OK {
             let msg = if !errmsg.is_null() {
+                // SAFETY: sqlite3_exec allocated a NUL-terminated error message string in errmsg.
                 let s = unsafe { CStr::from_ptr(errmsg) }.to_string_lossy().into_owned();
+                // SAFETY: errmsg was allocated by SQLite and is freed exactly once here.
                 unsafe { (self.api.free)(errmsg.cast::<c_void>()) };
                 s
             } else {
                 read_errmsg(self.api, self.db)
             };
+            // SAFETY: self.db is a live sqlite3 connection handle.
             let ext = unsafe { (self.api.extended_errcode)(self.db) };
             return Err(SqliteError::Sqlite {
                 code: rc,
@@ -196,15 +196,16 @@ impl Connection {
             });
         }
         if !errmsg.is_null() {
+            // SAFETY: errmsg was allocated by SQLite and is freed exactly once here.
             unsafe { (self.api.free)(errmsg.cast::<c_void>()) };
         }
         Ok(())
     }
 
-    /// Prepares a single SQL statement.
     pub fn prepare(&self, sql: &str) -> Result<Statement<'_>, SqliteError> {
         let bytes = sql.as_bytes();
         let mut stmt: *mut Sqlite3Stmt = ptr::null_mut();
+        // SAFETY: self.db is open, bytes points to sql.len() valid UTF-8 bytes, and stmt is finalized by Statement::drop.
         let rc = unsafe {
             (self.api.prepare_v2)(
                 self.db,
@@ -225,14 +226,12 @@ impl Connection {
         })
     }
 
-    /// Executes a parameterized SQL statement to completion and returns `sqlite3_changes`.
     pub fn execute(&self, sql: &str, params: &[(&str, Value<'_>)]) -> Result<usize, SqliteError> {
         let mut stmt = self.prepare(sql)?;
         stmt.bind_all(params)?;
         stmt.execute()
     }
 
-    /// Runs a query and returns column 0 of the first row as `Option<i64>` (`None` if no row or NULL).
     pub fn query_scalar_i64(
         &self,
         sql: &str,
@@ -249,7 +248,6 @@ impl Connection {
         Ok(Some(stmt.get_i64(0)?))
     }
 
-    /// Runs a query and returns column 0 of the first row as `Option<String>` (`None` if no row or NULL).
     pub fn query_scalar_string(
         &self,
         sql: &str,
@@ -264,14 +262,17 @@ impl Connection {
     }
 
     pub fn changes(&self) -> usize {
+        // SAFETY: self.db is a live sqlite3 connection handle.
         unsafe { (self.api.changes)(self.db).max(0) as usize }
     }
 
     pub fn last_insert_rowid(&self) -> i64 {
+        // SAFETY: self.db is a live sqlite3 connection handle.
         unsafe { (self.api.last_insert_rowid)(self.db) }
     }
 
     pub fn busy_timeout(&self, ms: i32) -> Result<(), SqliteError> {
+        // SAFETY: self.db is a live sqlite3 connection handle.
         let rc = unsafe { (self.api.busy_timeout)(self.db, ms as c_int) };
         if rc != SQLITE_OK {
             return Err(read_error(self.api, self.db, rc));
@@ -279,12 +280,11 @@ impl Connection {
         Ok(())
     }
 
-    /// Returns `true` when the connection is in autocommit mode (i.e. not inside an open transaction).
     pub fn is_autocommit(&self) -> bool {
+        // SAFETY: self.db is a live sqlite3 connection handle.
         unsafe { (self.api.get_autocommit)(self.db) != 0 }
     }
 
-    /// Begins a transaction that automatically rolls back on drop unless `commit` is called.
     pub fn begin_transaction(&self) -> Result<Transaction<'_>, SqliteError> {
         self.exec_batch("BEGIN")?;
         Ok(Transaction {
@@ -297,6 +297,7 @@ impl Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         if !self.db.is_null() {
+            // SAFETY: Connection exclusively owns self.db and closes it once on drop; all Statements borrowing it have already dropped.
             unsafe {
                 let _ = (self.api.close_v2)(self.db);
             }
@@ -305,7 +306,6 @@ impl Drop for Connection {
     }
 }
 
-/// Scoped transaction on a `Connection`. Rolls back on drop if not committed.
 pub struct Transaction<'conn> {
     conn: &'conn Connection,
     committed: bool,
@@ -332,7 +332,6 @@ impl Drop for Transaction<'_> {
     }
 }
 
-/// Prepared SQLite statement bound to a `Connection`.
 pub struct Statement<'conn> {
     api: &'static SqliteApi,
     db: *mut Sqlite3,
@@ -343,6 +342,7 @@ pub struct Statement<'conn> {
 impl Statement<'_> {
     pub fn bind_named(&mut self, name: &str, val: Value<'_>) -> Result<(), SqliteError> {
         let c_name = CString::new(name).map_err(|_| SqliteError::NulByte)?;
+        // SAFETY: self.stmt is a live prepared statement and c_name is NUL-terminated UTF-8.
         let idx = unsafe { (self.api.bind_parameter_index)(self.stmt, c_name.as_ptr()) };
         if idx == 0 {
             return Err(SqliteError::MissingParameter(name.to_string()));
@@ -352,10 +352,15 @@ impl Statement<'_> {
 
     pub fn bind_index(&mut self, idx: i32, val: Value<'_>) -> Result<(), SqliteError> {
         let rc = match val {
+            // SAFETY: self.stmt is a live prepared statement owned by self.
             Value::Null => unsafe { (self.api.bind_null)(self.stmt, idx as c_int) },
+            // SAFETY: self.stmt is a live prepared statement owned by self.
             Value::Int(v) => unsafe { (self.api.bind_int)(self.stmt, idx as c_int, v as c_int) },
+            // SAFETY: self.stmt is a live prepared statement owned by self.
             Value::Int64(v) => unsafe { (self.api.bind_int64)(self.stmt, idx as c_int, v) },
+            // SAFETY: self.stmt is a live prepared statement owned by self.
             Value::Real(v) => unsafe { (self.api.bind_double)(self.stmt, idx as c_int, v) },
+            // SAFETY: self.stmt is live, s points to s.len() valid UTF-8 bytes, and SQLITE_TRANSIENT copies the buffer immediately.
             Value::Text(s) => unsafe {
                 (self.api.bind_text)(
                     self.stmt,
@@ -365,6 +370,7 @@ impl Statement<'_> {
                     sqlite_transient(),
                 )
             },
+            // SAFETY: self.stmt is live, ptr is non-null and valid for b.len() bytes, and SQLITE_TRANSIENT copies the buffer immediately.
             Value::Blob(b) => unsafe {
                 let ptr = if b.is_empty() {
                     ptr::NonNull::<u8>::dangling().as_ptr().cast::<c_void>()
@@ -394,6 +400,7 @@ impl Statement<'_> {
     }
 
     pub fn reset(&mut self) -> Result<(), SqliteError> {
+        // SAFETY: self.stmt is a live prepared statement owned by self.
         let rc = unsafe { (self.api.reset)(self.stmt) };
         if rc != SQLITE_OK {
             return Err(read_error(self.api, self.db, rc));
@@ -402,6 +409,7 @@ impl Statement<'_> {
     }
 
     pub fn clear_bindings(&mut self) -> Result<(), SqliteError> {
+        // SAFETY: self.stmt is a live prepared statement owned by self.
         let rc = unsafe { (self.api.clear_bindings)(self.stmt) };
         if rc != SQLITE_OK {
             return Err(read_error(self.api, self.db, rc));
@@ -409,8 +417,8 @@ impl Statement<'_> {
         Ok(())
     }
 
-    /// Steps the statement: `Ok(true)` on `SQLITE_ROW`, `Ok(false)` on `SQLITE_DONE`.
     pub fn step(&mut self) -> Result<bool, SqliteError> {
+        // SAFETY: self.stmt is a live prepared statement owned by self.
         let rc = unsafe { (self.api.step)(self.stmt) };
         match rc {
             SQLITE_ROW => Ok(true),
@@ -419,13 +427,14 @@ impl Statement<'_> {
         }
     }
 
-    /// Steps to completion (`SQLITE_DONE`) and returns `sqlite3_changes`.
     pub fn execute(&mut self) -> Result<usize, SqliteError> {
         while self.step()? {}
+        // SAFETY: self.db is borrowed alive for 'conn via Statement.
         Ok(unsafe { (self.api.changes)(self.db).max(0) as usize })
     }
 
     pub fn column_type(&self, col: i32) -> i32 {
+        // SAFETY: self.stmt is a live prepared statement owned by self.
         unsafe { (self.api.column_type)(self.stmt, col as c_int) }
     }
 
@@ -434,6 +443,7 @@ impl Statement<'_> {
     }
 
     pub fn get_i32(&self, col: i32) -> Result<i32, SqliteError> {
+        // SAFETY: self.stmt is a live prepared statement positioned on a row.
         Ok(unsafe { (self.api.column_int)(self.stmt, col as c_int) })
     }
 
@@ -446,10 +456,12 @@ impl Statement<'_> {
     }
 
     pub fn get_i64(&self, col: i32) -> Result<i64, SqliteError> {
+        // SAFETY: self.stmt is a live prepared statement positioned on a row.
         Ok(unsafe { (self.api.column_int64)(self.stmt, col as c_int) })
     }
 
     pub fn get_f64(&self, col: i32) -> Result<f64, SqliteError> {
+        // SAFETY: self.stmt is a live prepared statement positioned on a row.
         Ok(unsafe { (self.api.column_double)(self.stmt, col as c_int) })
     }
 
@@ -462,14 +474,17 @@ impl Statement<'_> {
     }
 
     pub fn get_string(&self, col: i32) -> Result<String, SqliteError> {
+        // SAFETY: self.stmt is a live prepared statement positioned on a row.
         let len = unsafe { (self.api.column_bytes)(self.stmt, col as c_int) };
         if len <= 0 {
             return Ok(String::new());
         }
+        // SAFETY: self.stmt is a live prepared statement positioned on a row.
         let ptr = unsafe { (self.api.column_text)(self.stmt, col as c_int) };
         if ptr.is_null() {
             return Ok(String::new());
         }
+        // SAFETY: ptr is non-null and SQLite keeps the column buffer valid for len bytes until the statement is stepped or reset.
         let bytes = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
         std::str::from_utf8(bytes)
             .map(ToOwned::to_owned)
@@ -484,8 +499,6 @@ impl Statement<'_> {
         }
     }
 
-    /// Reads a BLOB column. Returns `TypeMismatch` if the stored SQLite value is not `SQLITE_BLOB`
-    /// (matches C# `(byte[])rd.GetValue(col)` throwing on non-blob values).
     pub fn get_blob(&self, col: i32) -> Result<Vec<u8>, SqliteError> {
         let ty = self.column_type(col);
         if ty != SQLITE_BLOB {
@@ -495,14 +508,17 @@ impl Statement<'_> {
                 actual: ty,
             });
         }
+        // SAFETY: self.stmt is a live prepared statement positioned on a row with BLOB column col.
         let len = unsafe { (self.api.column_bytes)(self.stmt, col as c_int) };
         if len <= 0 {
             return Ok(Vec::new());
         }
+        // SAFETY: self.stmt is a live prepared statement positioned on a row with BLOB column col.
         let ptr = unsafe { (self.api.column_blob)(self.stmt, col as c_int) };
         if ptr.is_null() {
             return Ok(Vec::new());
         }
+        // SAFETY: ptr is non-null and SQLite keeps the BLOB buffer valid for len bytes until the statement is stepped or reset.
         let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len as usize) };
         Ok(bytes.to_vec())
     }
@@ -511,6 +527,7 @@ impl Statement<'_> {
 impl Drop for Statement<'_> {
     fn drop(&mut self) {
         if !self.stmt.is_null() {
+            // SAFETY: Statement exclusively owns self.stmt and finalizes it once on drop.
             unsafe {
                 let _ = (self.api.finalize)(self.stmt);
             }
@@ -520,20 +537,24 @@ impl Drop for Statement<'_> {
 }
 
 fn read_errmsg(api: &SqliteApi, db: *mut Sqlite3) -> String {
+    // SAFETY: db is a live sqlite3 connection handle owned by the caller.
     let ptr = unsafe { (api.errmsg)(db) };
     if ptr.is_null() {
         String::new()
     } else {
+        // SAFETY: sqlite3_errmsg returns a NUL-terminated UTF-8 C string valid until the next SQLite API call on db.
         unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
     }
 }
 
 fn read_error(api: &SqliteApi, db: *mut Sqlite3, rc: c_int) -> SqliteError {
     let code = if rc == SQLITE_OK {
+        // SAFETY: db is a live sqlite3 connection handle owned by the caller.
         unsafe { (api.errcode)(db) }
     } else {
         rc
     };
+    // SAFETY: db is a live sqlite3 connection handle owned by the caller.
     let extended_code = unsafe { (api.extended_errcode)(db) };
     let message = read_errmsg(api, db);
     SqliteError::Sqlite {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Read-only Windows implementation of [`SystemProvider`] requiring no elevation.
 
@@ -90,24 +90,19 @@ use crate::provider::{
     ScheduledTaskEntry, ServiceEntry, SigState, SystemProvider, WmiConsumer,
 };
 
-/// Real Windows provider using Win32 and COM APIs without elevation.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WindowsProvider;
 
 impl WindowsProvider {
-    /// Creates a new real Windows provider.
     pub const fn new() -> Self {
         Self
     }
 }
 
-/// Days between OLE Automation DATE epoch (`1899-12-30`) and Unix epoch (`1970-01-01`).
 const OLE_TO_UNIX_DAYS: i64 = 25_569;
 
-/// Maximum folder recursion depth when walking Task Scheduler folders.
 const MAX_TASK_FOLDER_DEPTH: usize = 32;
 
-/// Maximum WUA history entries inspected to find the latest successful install.
 const MAX_WUA_HISTORY_SCAN: i32 = 50;
 
 struct ComGuard {
@@ -116,13 +111,13 @@ struct ComGuard {
 
 impl ComGuard {
     fn init_mta() -> Result<Self, ProviderError> {
+        // SAFETY: CoInitializeEx takes no pointers and initializes COM in MTA mode on this thread.
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if hr == S_OK || hr == S_FALSE {
             Ok(Self {
                 should_uninit: true,
             })
         } else if hr == RPC_E_CHANGED_MODE {
-            // Calling thread already initialized COM in STA; do not uninitialize it.
             Ok(Self {
                 should_uninit: false,
             })
@@ -138,6 +133,7 @@ impl ComGuard {
 impl Drop for ComGuard {
     fn drop(&mut self) {
         if self.should_uninit {
+            // SAFETY: should_uninit is true only when CoInitializeEx succeeded on this thread, balancing the refcount once.
             unsafe { CoUninitialize() };
         }
     }
@@ -148,6 +144,7 @@ pub(crate) struct OwnedHkey(pub(crate) HKEY);
 impl Drop for OwnedHkey {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: self.0 is an owned open registry key handle, checked non-invalid above and closed once on drop.
             unsafe {
                 let _ = RegCloseKey(self.0);
             }
@@ -160,6 +157,7 @@ struct OwnedHandle(HANDLE);
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: self.0 is an owned Win32 kernel handle, checked non-invalid above and closed once on drop.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -172,6 +170,7 @@ struct OwnedNetBuf(*mut u8);
 impl Drop for OwnedNetBuf {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: self.0 was allocated by a NetApi32 call, checked non-null above, and freed once on drop.
             unsafe {
                 let _ = NetApiBufferFree(Some(self.0.cast::<c_void>()));
             }
@@ -184,6 +183,7 @@ struct OwnedSecurityDescriptor(PSECURITY_DESCRIPTOR);
 impl Drop for OwnedSecurityDescriptor {
     fn drop(&mut self) {
         if !self.0.0.is_null() {
+            // SAFETY: self.0.0 was allocated by GetNamedSecurityInfoW, checked non-null above, and freed once with LocalFree.
             unsafe {
                 let _ = LocalFree(Some(HLOCAL(self.0.0)));
             }
@@ -196,6 +196,7 @@ struct OwnedCatAdmin(isize);
 impl Drop for OwnedCatAdmin {
     fn drop(&mut self) {
         if self.0 != 0 {
+            // SAFETY: self.0 is a non-zero catalog admin handle from CryptCATAdminAcquireContext(2), released once on drop.
             unsafe {
                 let _ = CryptCATAdminReleaseContext(self.0, 0);
             }
@@ -211,6 +212,7 @@ struct OwnedCatInfo {
 impl Drop for OwnedCatInfo {
     fn drop(&mut self) {
         if self.admin != 0 && self.info != 0 {
+            // SAFETY: admin and info are valid non-zero handles from CryptCATAdminEnumCatalogFromHash, released before admin drops.
             unsafe {
                 let _ = CryptCATAdminReleaseCatalogContext(self.admin, self.info, 0);
             }
@@ -233,6 +235,7 @@ fn pwstr_to_string(ptr: PWSTR) -> String {
     if ptr.is_null() {
         return String::new();
     }
+    // SAFETY: ptr is non-null and points to a NUL-terminated UTF-16 string owned by a live NetApi32 buffer.
     unsafe {
         let mut len = 0usize;
         while *ptr.0.add(len) != 0 {
@@ -262,6 +265,7 @@ fn map_com_err(ctx: &str, err: &windows::core::Error) -> ProviderError {
 fn open_hklm_64(subkey: &str) -> Result<Option<OwnedHkey>, ProviderError> {
     let key_w = to_wide_z(subkey);
     let mut hkey = HKEY::default();
+    // SAFETY: key_w is a NUL-terminated UTF-16 subkey path alive across the call and hkey is a valid out-pointer.
     let err = unsafe {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
@@ -313,6 +317,7 @@ pub(crate) fn query_reg_raw(
     let val_w = to_wide_z(value);
     let mut val_type = REG_VALUE_TYPE::default();
     let mut len = 0u32;
+    // SAFETY: hkey is open, val_w is NUL-terminated UTF-16, and val_type and len are valid out-pointers.
     let err = unsafe {
         RegQueryValueExW(
             hkey,
@@ -331,6 +336,7 @@ pub(crate) fn query_reg_raw(
     }
     let mut buf = vec![0u8; len as usize];
     let mut read_len = len;
+    // SAFETY: hkey is open, val_w is NUL-terminated UTF-16, and buf has read_len writable bytes.
     let err2 = unsafe {
         RegQueryValueExW(
             hkey,
@@ -355,6 +361,7 @@ fn cert_simple_name(cert: *const CERT_CONTEXT) -> String {
     if cert.is_null() {
         return String::new();
     }
+    // SAFETY: cert is non-null and points to a valid CERT_CONTEXT owned by the open WinVerifyTrust state.
     let len = unsafe {
         CertGetNameStringW(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, None, None)
     };
@@ -362,6 +369,7 @@ fn cert_simple_name(cert: *const CERT_CONTEXT) -> String {
         return String::new();
     }
     let mut buf = vec![0u16; len as usize];
+    // SAFETY: cert is valid and buf is sized to len UTF-16 code units as returned by the query above.
     let written = unsafe {
         CertGetNameStringW(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, None, Some(&mut buf))
     };
@@ -376,26 +384,30 @@ fn classify_verified_signer(state_data: HANDLE) -> SigState {
     if state_data.is_invalid() {
         return SigState::Unsigned;
     }
+    // SAFETY: state_data is a valid handle produced by a successful WinVerifyTrust(WTD_STATEACTION_VERIFY) call.
     let prov_data = unsafe { WTHelperProvDataFromStateData(state_data) };
     if prov_data.is_null() {
         return SigState::Unsigned;
     }
+    // SAFETY: prov_data is a non-null CRYPT_PROVIDER_DATA pointer valid until WTD_STATEACTION_CLOSE.
     let signer = unsafe { WTHelperGetProvSignerFromChain(prov_data, 0, false, 0) };
     if signer.is_null() {
         return SigState::Unsigned;
     }
+    // SAFETY: signer is non-null and points to a valid CRYPT_PROVIDER_SGNR inside prov_data.
     let chain_len = unsafe { (*signer).csCertChain };
     if chain_len == 0 {
         return SigState::Unsigned;
     }
+    // SAFETY: signer is valid and csCertChain > 0 so certificate index 0 exists in the chain.
     let leaf = unsafe { WTHelperGetProvCertFromChain(signer, 0) };
     let leaf_name = if !leaf.is_null() {
+        // SAFETY: leaf is checked non-null and points to a valid CRYPT_PROVIDER_CERT inside prov_data.
         cert_simple_name(unsafe { (*leaf).pCert })
     } else {
         String::new()
     };
-    // Sweep 12 Ec4: the root must be one of Microsoft's product roots (checked by Windows'
-    // MICROSOFT_ROOT chain policy), not any trusted root with "Microsoft" in its name.
+    // SAFETY: signer is non-null and valid for the lifetime of state_data.
     let chain = unsafe { (*signer).pChainContext };
     let root_is_ms = !chain.is_null() && {
         let para = CERT_CHAIN_POLICY_PARA {
@@ -406,6 +418,7 @@ fn classify_verified_signer(state_data: HANDLE) -> SigState {
             cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32,
             ..Default::default()
         };
+        // SAFETY: chain is non-null and valid inside state_data; para and status have matching cbSize.
         let ok = unsafe {
             CertVerifyCertificateChainPolicy(
                 CERT_CHAIN_POLICY_MICROSOFT_ROOT,
@@ -419,8 +432,6 @@ fn classify_verified_signer(state_data: HANDLE) -> SigState {
     signer_state(leaf_name, root_is_ms)
 }
 
-/// Microsoft-signed only when the leaf names Microsoft and the chain ends in a Microsoft product
-/// root (`root_is_ms_product`).
 fn signer_state(leaf_name: String, root_is_ms_product: bool) -> SigState {
     let leaf_lower = leaf_name.to_ascii_lowercase();
     let leaf_is_ms =
@@ -436,6 +447,7 @@ fn signer_state(leaf_name: String, root_is_ms_product: bool) -> SigState {
 
 fn run_wintrust_verify(wt_data: &mut WINTRUST_DATA) -> Option<SigState> {
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    // SAFETY: action is a valid GUID and wt_data has cbStruct set with pointers valid for this call.
     let status = unsafe {
         WinVerifyTrust(
             HWND::default(),
@@ -450,6 +462,7 @@ fn run_wintrust_verify(wt_data: &mut WINTRUST_DATA) -> Option<SigState> {
     };
 
     wt_data.dwStateAction = WTD_STATEACTION_CLOSE;
+    // SAFETY: releases the state handle allocated by the WTD_STATEACTION_VERIFY call above.
     let _ = unsafe {
         WinVerifyTrust(
             HWND::default(),
@@ -484,6 +497,7 @@ fn verify_embedded_signature(path_w: &[u16]) -> Option<SigState> {
 }
 
 fn open_read_handle(path_w: &[u16]) -> Result<OwnedHandle, WIN32_ERROR> {
+    // SAFETY: path_w is a NUL-terminated UTF-16 path alive across the call.
     let res = unsafe {
         CreateFileW(
             PCWSTR(path_w.as_ptr()),
@@ -508,9 +522,11 @@ fn verify_catalog_signature(path_w: &[u16], use_sha256: bool) -> Option<SigState
     let file_handle = open_read_handle(path_w).ok()?;
     let mut hcatadmin = 0isize;
     let acquired = if use_sha256 {
+        // SAFETY: hcatadmin is a valid out-pointer and the algorithm string is a static NUL-terminated literal.
         unsafe { CryptCATAdminAcquireContext2(&mut hcatadmin, None, w!("SHA256"), None, None) }
             .is_ok()
     } else {
+        // SAFETY: hcatadmin is a valid out-pointer and optional subsystem parameters are null.
         unsafe { CryptCATAdminAcquireContext(&mut hcatadmin, None, None) }.is_ok()
     };
     if !acquired {
@@ -520,6 +536,7 @@ fn verify_catalog_signature(path_w: &[u16], use_sha256: bool) -> Option<SigState
 
     let mut hash_len = 0u32;
     let sized = if use_sha256 {
+        // SAFETY: hcatadmin and file_handle.0 are valid open handles; passing None queries required hash_len.
         unsafe {
             CryptCATAdminCalcHashFromFileHandle2(
                 hcatadmin,
@@ -531,6 +548,7 @@ fn verify_catalog_signature(path_w: &[u16], use_sha256: bool) -> Option<SigState
         }
         .is_ok()
     } else {
+        // SAFETY: file_handle.0 is a valid open file handle; passing None queries required hash_len.
         let _ = unsafe {
             CryptCATAdminCalcHashFromFileHandle(file_handle.0, &mut hash_len, None, None)
         };
@@ -542,6 +560,7 @@ fn verify_catalog_signature(path_w: &[u16], use_sha256: bool) -> Option<SigState
 
     let mut hash = vec![0u8; hash_len as usize];
     let hashed = if use_sha256 {
+        // SAFETY: hcatadmin and file_handle.0 are open and hash has hash_len writable bytes.
         unsafe {
             CryptCATAdminCalcHashFromFileHandle2(
                 hcatadmin,
@@ -553,6 +572,7 @@ fn verify_catalog_signature(path_w: &[u16], use_sha256: bool) -> Option<SigState
         }
         .is_ok()
     } else {
+        // SAFETY: file_handle.0 is open and hash has hash_len writable bytes.
         unsafe {
             CryptCATAdminCalcHashFromFileHandle(
                 file_handle.0,
@@ -568,6 +588,7 @@ fn verify_catalog_signature(path_w: &[u16], use_sha256: bool) -> Option<SigState
     }
     hash.truncate(hash_len as usize);
 
+    // SAFETY: hcatadmin is an open catalog admin handle and hash is a valid byte slice of the file digest.
     let hcatinfo = unsafe { CryptCATAdminEnumCatalogFromHash(hcatadmin, &hash, None, None) };
     if hcatinfo == 0 {
         return None;
@@ -581,6 +602,7 @@ fn verify_catalog_signature(path_w: &[u16], use_sha256: bool) -> Option<SigState
         cbStruct: std::mem::size_of::<CATALOG_INFO>() as u32,
         ..Default::default()
     };
+    // SAFETY: hcatinfo is a valid catalog context handle and cat_info.cbStruct matches sizeof(CATALOG_INFO).
     if unsafe { CryptCATCatalogInfoFromContext(hcatinfo, &mut cat_info, 0) }.is_err() {
         return None;
     }
@@ -622,6 +644,7 @@ fn verify_catalog_signature(path_w: &[u16], use_sha256: bool) -> Option<SigState
 fn localized_admins_group_name() -> Option<String> {
     let mut sid_len = 68u32;
     let mut sid_buf = vec![0u8; sid_len as usize];
+    // SAFETY: sid_buf is writable with sid_len bytes and sid_len is a valid in/out size pointer.
     unsafe {
         CreateWellKnownSid(
             WinBuiltinAdministratorsSid,
@@ -635,6 +658,7 @@ fn localized_admins_group_name() -> Option<String> {
     let mut name_len = 0u32;
     let mut dom_len = 0u32;
     let mut use_kind = SID_NAME_USE::default();
+    // SAFETY: psid points to the valid SID in sid_buf and all out-pointers are valid stack locals.
     let _ = unsafe {
         LookupAccountSidW(
             PCWSTR::null(),
@@ -651,6 +675,7 @@ fn localized_admins_group_name() -> Option<String> {
     }
     let mut name_buf = vec![0u16; name_len as usize];
     let mut dom_buf = vec![0u16; dom_len.max(1) as usize];
+    // SAFETY: psid is valid in sid_buf and name_buf and dom_buf hold at least name_len and dom_len UTF-16 units.
     unsafe {
         LookupAccountSidW(
             PCWSTR::null(),
@@ -672,6 +697,7 @@ fn local_admin_usernames() -> Option<HashSet<String>> {
     let mut buf: *mut u8 = std::ptr::null_mut();
     let mut entries_read = 0u32;
     let mut total_entries = 0u32;
+    // SAFETY: group_w is NUL-terminated UTF-16 alive across the call and buf, entries_read, and total_entries are valid out-pointers.
     let status = unsafe {
         NetLocalGroupGetMembers(
             PCWSTR::null(),
@@ -690,6 +716,7 @@ fn local_admin_usernames() -> Option<HashSet<String>> {
     }
     let mut set = HashSet::new();
     if !buf.is_null() && entries_read > 0 {
+        // SAFETY: NetLocalGroupGetMembers level 1 succeeded with non-null buf containing entries_read LOCALGROUP_MEMBERS_INFO_1 elements, alive under _guard.
         let entries = unsafe {
             std::slice::from_raw_parts(
                 buf.cast::<LOCALGROUP_MEMBERS_INFO_1>(),
@@ -708,11 +735,13 @@ fn local_admin_usernames() -> Option<HashSet<String>> {
 fn is_user_priv_admin(username: &str) -> bool {
     let user_w = to_wide_z(username);
     let mut buf: *mut u8 = std::ptr::null_mut();
+    // SAFETY: user_w is NUL-terminated UTF-16 alive across the call and buf is a valid out-pointer.
     let status = unsafe { NetUserGetInfo(PCWSTR::null(), PCWSTR(user_w.as_ptr()), 1, &mut buf) };
     let _guard = OwnedNetBuf(buf);
     if status != NERR_Success || buf.is_null() {
         return false;
     }
+    // SAFETY: NetUserGetInfo level 1 succeeded with non-null aligned USER_INFO_1 buffer alive under _guard.
     let info = unsafe { &*buf.cast::<USER_INFO_1>() };
     info.usri1_priv == USER_PRIV_ADMIN
 }
@@ -735,26 +764,34 @@ fn walk_task_folder(
         return;
     }
 
+    // SAFETY: COM is initialized on this thread by the caller, and folder and tasks are valid Task Scheduler COM interfaces.
     if let Ok(tasks) = unsafe { folder.GetTasks(TASK_ENUM_HIDDEN.0) }
+        // SAFETY: same live objects and thread as the call above.
         && let Ok(count) = unsafe { tasks.Count() }
     {
         for idx in 1..=count {
+            // SAFETY: tasks is a valid IRegisteredTaskCollection and idx is a 1-based index within 1..=count.
             let Ok(task) = (unsafe { tasks.get_Item(&VARIANT::from(idx)) }) else {
                 continue;
             };
+            // SAFETY: task is a valid COM interface returned by get_Item on this COM-initialized thread.
             let enabled = unsafe { task.Enabled() }
                 .map(|b| b == VARIANT_TRUE)
                 .unwrap_or(false);
+            // SAFETY: task is a valid COM interface returning an owned BSTR.
             let task_path = unsafe { task.Path() }
                 .map(|b| b.to_string())
                 .unwrap_or_default();
+            // SAFETY: task is a valid COM interface returning an owned ITaskDefinition.
             let Ok(def) = (unsafe { task.Definition() }) else {
                 continue;
             };
+            // SAFETY: def is a valid ITaskDefinition COM interface on this thread.
             let Ok(principal) = (unsafe { def.Principal() }) else {
                 continue;
             };
             let mut user_id = BSTR::new();
+            // SAFETY: principal is a valid IPrincipal interface and user_id is a valid BSTR out-pointer.
             if unsafe { principal.UserId(&mut user_id) }.is_err() {
                 continue;
             }
@@ -762,18 +799,22 @@ fn walk_task_folder(
             if !is_system_principal(&principal_str) {
                 continue;
             }
+            // SAFETY: def is a valid ITaskDefinition interface returning an owned IActionCollection.
             let Ok(actions) = (unsafe { def.Actions() }) else {
                 continue;
             };
             let mut action_count = 0i32;
+            // SAFETY: actions is a valid IActionCollection interface and action_count is a valid out-pointer.
             if unsafe { actions.Count(&mut action_count) }.is_err() {
                 continue;
             }
             for a_idx in 1..=action_count {
+                // SAFETY: actions is valid and a_idx is a 1-based index within 1..=action_count.
                 let Ok(action) = (unsafe { actions.get_Item(a_idx) }) else {
                     continue;
                 };
                 let mut atype = windows::Win32::System::TaskScheduler::TASK_ACTION_TYPE::default();
+                // SAFETY: action is a valid IAction interface and atype is a valid out-pointer.
                 if unsafe { action.Type(&mut atype) }.is_err() || atype != TASK_ACTION_EXEC {
                     continue;
                 }
@@ -782,7 +823,9 @@ fn walk_task_folder(
                 };
                 let mut cmd_bstr = BSTR::new();
                 let mut args_bstr = BSTR::new();
+                // SAFETY: exec is a valid IExecAction interface and cmd_bstr is a valid BSTR out-pointer.
                 let _ = unsafe { exec.Path(&mut cmd_bstr) };
+                // SAFETY: exec is a valid IExecAction interface and args_bstr is a valid BSTR out-pointer.
                 let _ = unsafe { exec.Arguments(&mut args_bstr) };
                 out.push(ScheduledTaskEntry {
                     path: task_path.clone(),
@@ -795,10 +838,13 @@ fn walk_task_folder(
         }
     }
 
+    // SAFETY: folder and subfolders are valid Task Scheduler COM interfaces on this COM-initialized thread.
     if let Ok(subfolders) = unsafe { folder.GetFolders(0) }
+        // SAFETY: same live objects and thread as the call above.
         && let Ok(count) = unsafe { subfolders.Count() }
     {
         for idx in 1..=count {
+            // SAFETY: subfolders is a valid ITaskFolderCollection and idx is within 1..=count.
             if let Ok(sub) = unsafe { subfolders.get_Item(&VARIANT::from(idx)) } {
                 walk_task_folder(&sub, depth + 1, out);
             }
@@ -807,9 +853,11 @@ fn walk_task_folder(
 }
 
 fn connect_wmi(namespace: &str) -> Result<IWbemServices, ProviderError> {
+    // SAFETY: COM is initialized on this thread by the caller and WbemLocator is an in-proc COM class.
     let locator: IWbemLocator =
         unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }
             .map_err(|e| map_com_err("WbemLocator", &e))?;
+    // SAFETY: locator is a valid IWbemLocator interface and all BSTR arguments are valid for the call.
     let services = unsafe {
         locator.ConnectServer(
             &BSTR::from(namespace),
@@ -823,6 +871,7 @@ fn connect_wmi(namespace: &str) -> Result<IWbemServices, ProviderError> {
     }
     .map_err(|e| map_com_err(namespace, &e))?;
 
+    // SAFETY: services is a valid WMI COM proxy and all security parameters are valid constants or null.
     unsafe {
         CoSetProxyBlanket(
             &services,
@@ -842,10 +891,12 @@ fn connect_wmi(namespace: &str) -> Result<IWbemServices, ProviderError> {
 
 fn wmi_get_string(obj: &IWbemClassObject, name: PCWSTR) -> String {
     let mut val = VARIANT::default();
+    // SAFETY: obj is a valid IWbemClassObject, name is a NUL-terminated UTF-16 literal, and val is a valid VARIANT out-pointer.
     if unsafe { obj.Get(name, 0, &mut val, None, None) }.is_err() {
         return String::new();
     }
     if val.vt() == VT_BSTR {
+        // SAFETY: val.vt() was checked equal to VT_BSTR, so the bstrVal union variant is active and valid.
         unsafe { val.Anonymous.Anonymous.Anonymous.bstrVal.to_string() }
     } else {
         String::new()
@@ -854,6 +905,7 @@ fn wmi_get_string(obj: &IWbemClassObject, name: PCWSTR) -> String {
 
 fn wmi_get_bool(obj: &IWbemClassObject, name: PCWSTR) -> Option<bool> {
     let mut val = VARIANT::default();
+    // SAFETY: obj is a valid IWbemClassObject, name is a NUL-terminated UTF-16 literal, and val is a valid VARIANT out-pointer.
     if unsafe { obj.Get(name, 0, &mut val, None, None) }.is_err() {
         return None;
     }
@@ -862,6 +914,7 @@ fn wmi_get_bool(obj: &IWbemClassObject, name: PCWSTR) -> Option<bool> {
 
 fn wmi_get_u32(obj: &IWbemClassObject, name: PCWSTR) -> Option<u32> {
     let mut val = VARIANT::default();
+    // SAFETY: obj is a valid IWbemClassObject, name is a NUL-terminated UTF-16 literal, and val is a valid VARIANT out-pointer.
     if unsafe { obj.Get(name, 0, &mut val, None, None) }.is_err() {
         return None;
     }
@@ -870,10 +923,9 @@ fn wmi_get_u32(obj: &IWbemClassObject, name: PCWSTR) -> Option<u32> {
         .or_else(|| i32::try_from(&val).ok().map(|v| v as u32))
 }
 
-/// Returns `Some(true)` if Defender is active AV, `Some(false)` if a third-party AV is active instead,
-/// or `None` when `root\SecurityCenter2` is not available (e.g. Windows Server).
 fn security_center_defender_is_active() -> Option<bool> {
     let services = connect_wmi(r"ROOT\SecurityCenter2").ok()?;
+    // SAFETY: services is a valid IWbemServices interface with proxy blanket set and the WQL BSTRs are valid.
     let enumerator = unsafe {
         services.ExecQuery(
             &BSTR::from("WQL"),
@@ -889,6 +941,7 @@ fn security_center_defender_is_active() -> Option<bool> {
     loop {
         let mut objs = [None];
         let mut returned = 0u32;
+        // SAFETY: enumerator is a valid IEnumWbemClassObject and objs and returned are valid out-pointers for 1 element.
         let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned) };
         if hr.is_err() || returned == 0 {
             break;
@@ -896,7 +949,6 @@ fn security_center_defender_is_active() -> Option<bool> {
         if let Some(obj) = objs[0].take() {
             let name = wmi_get_string(&obj, w!("displayName")).to_ascii_lowercase();
             let state = wmi_get_u32(&obj, w!("productState")).unwrap_or(0);
-            // Bits 12..16 hold the scanner state; 0x1 indicates real-time protection enabled.
             let enabled = ((state >> 12) & 0xF) == 0x1;
             let is_defender =
                 name.contains("windows defender") || name.contains("microsoft defender");
@@ -984,6 +1036,7 @@ impl SystemProvider for WindowsProvider {
         let mut buf = vec![0u16; 256];
         loop {
             let mut len = buf.len() as u32;
+            // SAFETY: hkey.0 is an open registry key handle and buf has len writable UTF-16 code units.
             let err = unsafe {
                 RegEnumKeyExW(
                     hkey.0,
@@ -1024,6 +1077,7 @@ impl SystemProvider for WindowsProvider {
             let mut name_len = name_buf.len() as u32;
             let mut data_len = data_buf.len() as u32;
             let mut val_type = 0u32;
+            // SAFETY: hkey.0 is an open registry key handle and name_buf and data_buf hold name_len UTF-16 units and data_len bytes.
             let err = unsafe {
                 RegEnumValueW(
                     hkey.0,
@@ -1100,11 +1154,13 @@ impl SystemProvider for WindowsProvider {
     fn original_filename(&self, path: &Path) -> Result<Option<String>, ProviderError> {
         let path_w = path_to_wide_z(path);
         let mut dummy = 0u32;
+        // SAFETY: path_w is NUL-terminated UTF-16 alive across the call and dummy is a valid out-pointer.
         let size = unsafe { GetFileVersionInfoSizeW(PCWSTR(path_w.as_ptr()), Some(&mut dummy)) };
         if size == 0 {
             return Ok(None);
         }
         let mut buf = vec![0u8; size as usize];
+        // SAFETY: path_w is NUL-terminated UTF-16 and buf has size writable bytes matching GetFileVersionInfoSizeW.
         unsafe {
             GetFileVersionInfoW(
                 PCWSTR(path_w.as_ptr()),
@@ -1118,6 +1174,7 @@ impl SystemProvider for WindowsProvider {
         let mut candidates: Vec<(u16, u16)> = Vec::new();
         let mut trans_ptr: *mut c_void = std::ptr::null_mut();
         let mut trans_len = 0u32;
+        // SAFETY: buf holds a valid version-info block populated by GetFileVersionInfoW and trans_ptr/trans_len are valid out-pointers.
         if unsafe {
             VerQueryValueW(
                 buf.as_ptr().cast::<c_void>(),
@@ -1131,12 +1188,12 @@ impl SystemProvider for WindowsProvider {
             && trans_len >= 4
         {
             let count = (trans_len as usize) / 4;
+            // SAFETY: VerQueryValueW returned a non-null 32-bit-aligned pointer inside buf with at least count * 4 bytes.
             let pairs = unsafe { std::slice::from_raw_parts(trans_ptr.cast::<[u16; 2]>(), count) };
             for pair in pairs {
                 candidates.push((pair[0], pair[1]));
             }
         }
-        // Standard English Unicode / Windows-1252 / neutral fallbacks.
         candidates.push((0x0409, 0x04B0));
         candidates.push((0x0409, 0x04E4));
         candidates.push((0x0409, 0x0000));
@@ -1146,6 +1203,7 @@ impl SystemProvider for WindowsProvider {
             let query_w = to_wide_z(&query);
             let mut val_ptr: *mut c_void = std::ptr::null_mut();
             let mut val_len = 0u32;
+            // SAFETY: buf holds the version-info block, query_w is NUL-terminated UTF-16, and val_ptr/val_len are valid out-pointers.
             if unsafe {
                 VerQueryValueW(
                     buf.as_ptr().cast::<c_void>(),
@@ -1158,6 +1216,7 @@ impl SystemProvider for WindowsProvider {
                 && !val_ptr.is_null()
                 && val_len > 0
             {
+                // SAFETY: VerQueryValueW returned a non-null aligned UTF-16 pointer inside buf of val_len u16 code units.
                 let slice =
                     unsafe { std::slice::from_raw_parts(val_ptr.cast::<u16>(), val_len as usize) };
                 let trimmed = slice
@@ -1178,6 +1237,7 @@ impl SystemProvider for WindowsProvider {
         let mut buf: *mut u8 = std::ptr::null_mut();
         let mut entries_read = 0u32;
         let mut total_entries = 0u32;
+        // SAFETY: server name is null for local machine and buf, entries_read, and total_entries are valid out-pointers.
         let status = unsafe {
             NetUserEnum(
                 PCWSTR::null(),
@@ -1199,6 +1259,7 @@ impl SystemProvider for WindowsProvider {
         }
 
         let admins = local_admin_usernames();
+        // SAFETY: NetUserEnum level 20 succeeded with non-null aligned buf holding entries_read USER_INFO_20 structs, alive under _guard.
         let raw = unsafe {
             std::slice::from_raw_parts(buf.cast::<USER_INFO_20>(), entries_read as usize)
         };
@@ -1256,12 +1317,15 @@ impl SystemProvider for WindowsProvider {
 
     fn system_scheduled_tasks(&self) -> Result<Vec<ScheduledTaskEntry>, ProviderError> {
         let _com = ComGuard::init_mta()?;
+        // SAFETY: COM is initialized on this thread by _com and TaskScheduler is an in-proc COM class.
         let service: ITaskService =
             unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| map_com_err("TaskScheduler", &e))?;
         let empty = VARIANT::default();
+        // SAFETY: service is a valid ITaskService interface and empty VARIANTs select the local machine.
         unsafe { service.Connect(&empty, &empty, &empty, &empty) }
             .map_err(|e| map_com_err("ITaskService::Connect", &e))?;
+        // SAFETY: service is connected and the root path BSTR is valid for the call.
         let root = unsafe { service.GetFolder(&BSTR::from(r"\")) }
             .map_err(|e| map_com_err("ITaskService::GetFolder", &e))?;
         let mut out = Vec::new();
@@ -1272,6 +1336,7 @@ impl SystemProvider for WindowsProvider {
     fn wmi_command_line_consumers(&self) -> Result<Vec<WmiConsumer>, ProviderError> {
         let _com = ComGuard::init_mta()?;
         let services = connect_wmi(r"ROOT\subscription")?;
+        // SAFETY: services is a valid IWbemServices interface with proxy blanket set and the WQL BSTRs are valid.
         let enumerator = unsafe {
             services.ExecQuery(
                 &BSTR::from("WQL"),
@@ -1288,6 +1353,7 @@ impl SystemProvider for WindowsProvider {
         loop {
             let mut objs = [None];
             let mut returned = 0u32;
+            // SAFETY: enumerator is a valid IEnumWbemClassObject and objs and returned are valid out-pointers for 1 element.
             let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned) };
             if hr.is_err() {
                 if hr == E_ACCESSDENIED || hr.0 == WBEM_E_ACCESS_DENIED.0 {
@@ -1324,9 +1390,11 @@ impl SystemProvider for WindowsProvider {
             }));
         }
 
+        // SAFETY: COM is initialized on this thread by _com and WbemLocator is an in-proc COM class.
         let locator: IWbemLocator =
             unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| map_com_err("WbemLocator", &e))?;
+        // SAFETY: locator is a valid IWbemLocator interface and all BSTR arguments are valid for the call.
         let services = match unsafe {
             locator.ConnectServer(
                 &BSTR::from(r"ROOT\Microsoft\Windows\Defender"),
@@ -1342,6 +1410,7 @@ impl SystemProvider for WindowsProvider {
             Err(e) if e.code().0 == WBEM_E_INVALID_NAMESPACE.0 => return Ok(None),
             Err(e) => return Err(map_com_err(r"ROOT\Microsoft\Windows\Defender", &e)),
         };
+        // SAFETY: services is a valid WMI COM proxy and all security parameters are valid constants or null.
         unsafe {
             CoSetProxyBlanket(
                 &services,
@@ -1356,6 +1425,7 @@ impl SystemProvider for WindowsProvider {
         }
         .map_err(|e| map_com_err("CoSetProxyBlanket(Defender)", &e))?;
 
+        // SAFETY: services is a valid IWbemServices interface with proxy blanket set and the WQL BSTRs are valid.
         let enumerator = unsafe {
             services.ExecQuery(
                 &BSTR::from("WQL"),
@@ -1370,6 +1440,7 @@ impl SystemProvider for WindowsProvider {
 
         let mut objs = [None];
         let mut returned = 0u32;
+        // SAFETY: enumerator is a valid IEnumWbemClassObject and objs and returned are valid out-pointers for 1 element.
         let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned) };
         if hr.is_err() {
             return Err(ProviderError::Unavailable(format!(
@@ -1394,15 +1465,19 @@ impl SystemProvider for WindowsProvider {
 
     fn firewall_profiles(&self) -> Result<FirewallProfiles, ProviderError> {
         let _com = ComGuard::init_mta()?;
+        // SAFETY: COM is initialized on this thread by _com and NetFwPolicy2 is an in-proc COM class.
         let policy: INetFwPolicy2 =
             unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| map_com_err("NetFwPolicy2", &e))?;
+        // SAFETY: policy is a valid INetFwPolicy2 COM interface on this thread.
         let domain = unsafe { policy.get_FirewallEnabled(NET_FW_PROFILE2_DOMAIN) }
             .map_err(|e| map_com_err("FirewallEnabled(Domain)", &e))?
             == VARIANT_TRUE;
+        // SAFETY: policy is a valid INetFwPolicy2 COM interface on this thread.
         let private = unsafe { policy.get_FirewallEnabled(NET_FW_PROFILE2_PRIVATE) }
             .map_err(|e| map_com_err("FirewallEnabled(Private)", &e))?
             == VARIANT_TRUE;
+        // SAFETY: policy is a valid INetFwPolicy2 COM interface on this thread.
         let public = unsafe { policy.get_FirewallEnabled(NET_FW_PROFILE2_PUBLIC) }
             .map_err(|e| map_com_err("FirewallEnabled(Public)", &e))?
             == VARIANT_TRUE;
@@ -1415,6 +1490,7 @@ impl SystemProvider for WindowsProvider {
 
     fn firmware_type(&self) -> Result<FirmwareKind, ProviderError> {
         let mut ft = FIRMWARE_TYPE::default();
+        // SAFETY: ft is a valid stack out-pointer for GetFirmwareType.
         unsafe { GetFirmwareType(&mut ft) }
             .map_err(|e| ProviderError::Unavailable(format!("GetFirmwareType: {e}")))?;
         Ok(match ft {
@@ -1472,26 +1548,34 @@ impl SystemProvider for WindowsProvider {
 
     fn last_update_date(&self) -> Result<Option<DateYmd>, ProviderError> {
         let _com = ComGuard::init_mta()?;
+        // SAFETY: COM is initialized on this thread by _com and UpdateSession is an in-proc COM class.
         let session: IUpdateSession =
             unsafe { CoCreateInstance(&UpdateSession, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| map_com_err("UpdateSession", &e))?;
+        // SAFETY: session is a valid IUpdateSession COM interface on this thread.
         let searcher = unsafe { session.CreateUpdateSearcher() }
             .map_err(|e| map_com_err("CreateUpdateSearcher", &e))?;
+        // SAFETY: searcher is a valid IUpdateSearcher COM interface on this thread.
         let total = unsafe { searcher.GetTotalHistoryCount() }
             .map_err(|e| map_com_err("GetTotalHistoryCount", &e))?;
         if total <= 0 {
             return Ok(None);
         }
         let scan = total.min(MAX_WUA_HISTORY_SCAN);
+        // SAFETY: searcher is valid and 0..scan is within 0..total.
         let history = unsafe { searcher.QueryHistory(0, scan) }
             .map_err(|e| map_com_err("QueryHistory", &e))?;
+        // SAFETY: history is a valid IUpdateHistoryEntryCollection COM interface.
         let count = unsafe { history.Count() }.map_err(|e| map_com_err("History::Count", &e))?;
         let mut latest: Option<DateYmd> = None;
         for idx in 0..count {
+            // SAFETY: history is valid and idx is within 0..count.
             let Ok(entry) = (unsafe { history.get_Item(idx) }) else {
                 continue;
             };
+            // SAFETY: entry is a valid IUpdateHistoryEntry COM interface.
             let op = unsafe { entry.Operation() }.ok();
+            // SAFETY: same live objects and thread as the call above.
             let res = unsafe { entry.ResultCode() }.ok();
             if op != Some(uoInstallation) {
                 continue;
@@ -1499,6 +1583,7 @@ impl SystemProvider for WindowsProvider {
             if res != Some(orcSucceeded) && res != Some(orcSucceededWithErrors) {
                 continue;
             }
+            // SAFETY: entry is a valid IUpdateHistoryEntry COM interface returning an OLE DATE f64.
             if let Ok(ole_date) = unsafe { entry.Date() }
                 && let Some(ymd) = ole_date_to_ymd(ole_date)
                 && latest.is_none_or(|cur| ymd > cur)
@@ -1524,6 +1609,7 @@ impl SystemProvider for WindowsProvider {
     fn system32_dir(&self) -> Result<PathBuf, ProviderError> {
         let mut buf = vec![0u16; 260];
         loop {
+            // SAFETY: buf is a valid mutable UTF-16 slice passed to GetSystemDirectoryW.
             let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) };
             if len == 0 {
                 return Err(ProviderError::Io("GetSystemDirectoryW failed".to_string()));
@@ -1537,7 +1623,6 @@ impl SystemProvider for WindowsProvider {
     }
 
     fn is_user_writable_dir(&self, path: &Path) -> Result<bool, ProviderError> {
-        // Walk up to the nearest existing directory so non-existent leaf directories still get checked.
         let mut target = path;
         while !target.exists() {
             match target.parent() {
@@ -1548,6 +1633,7 @@ impl SystemProvider for WindowsProvider {
 
         let target_w = path_to_wide_z(target);
         let mut sd = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: target_w is NUL-terminated UTF-16 alive across the call and sd is a valid out-pointer freed by _sd_guard.
         let err = unsafe {
             GetNamedSecurityInfoW(
                 PCWSTR(target_w.as_ptr()),
@@ -1568,6 +1654,7 @@ impl SystemProvider for WindowsProvider {
         let _sd_guard = OwnedSecurityDescriptor(sd);
 
         let mut raw_tok = HANDLE::default();
+        // SAFETY: GetCurrentProcess returns the valid pseudo-handle and raw_tok is a valid out-pointer closed by _raw_guard.
         unsafe {
             OpenProcessToken(
                 GetCurrentProcess(),
@@ -1578,10 +1665,9 @@ impl SystemProvider for WindowsProvider {
         .map_err(|e| ProviderError::Unavailable(format!("OpenProcessToken: {e}")))?;
         let _raw_guard = OwnedHandle(raw_tok);
 
-        // "User-writable" means writable by a standard user: with UAC off (or an elevated caller)
-        // the token holds Administrators, which can write System32. Make Administrators deny-only.
         let mut admin_sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
         let mut admin_len = SECURITY_MAX_SID_SIZE;
+        // SAFETY: admin_sid has SECURITY_MAX_SID_SIZE writable bytes and admin_len is a valid in/out pointer.
         unsafe {
             CreateWellKnownSid(
                 WinBuiltinAdministratorsSid,
@@ -1596,6 +1682,7 @@ impl SystemProvider for WindowsProvider {
             Attributes: 0,
         }];
         let mut std_tok = HANDLE::default();
+        // SAFETY: raw_tok is open, disable holds a valid SID pointing into admin_sid, and std_tok is closed by _std_guard.
         unsafe {
             CreateRestrictedToken(
                 raw_tok,
@@ -1610,6 +1697,7 @@ impl SystemProvider for WindowsProvider {
         let _std_guard = OwnedHandle(std_tok);
 
         let mut imp_tok = HANDLE::default();
+        // SAFETY: std_tok is an open token handle and imp_tok is a valid out-pointer closed by _imp_guard.
         unsafe { DuplicateToken(std_tok, SecurityImpersonation, &mut imp_tok) }
             .map_err(|e| ProviderError::Unavailable(format!("DuplicateToken: {e}")))?;
         let _imp_guard = OwnedHandle(imp_tok);
@@ -1621,12 +1709,14 @@ impl SystemProvider for WindowsProvider {
             GenericAll: FILE_ALL_ACCESS.0,
         };
         let mut desired = FILE_ADD_FILE.0 | FILE_WRITE_DATA.0;
+        // SAFETY: desired and mapping are valid stack references for MapGenericMask.
         unsafe { MapGenericMask(&mut desired, &mapping) };
 
         let mut priv_set = PRIVILEGE_SET::default();
         let mut priv_len = std::mem::size_of::<PRIVILEGE_SET>() as u32;
         let mut granted = 0u32;
         let mut access_status = BOOL(0);
+        // SAFETY: sd and imp_tok are valid handles alive under their guards, and all out-pointers are valid stack locals.
         unsafe {
             AccessCheck(
                 sd,

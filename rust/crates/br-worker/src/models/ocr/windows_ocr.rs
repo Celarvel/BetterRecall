@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,20 +20,19 @@ use crate::protocol::WorkerError;
 
 struct MtaCookie(#[allow(dead_code)] CO_MTA_USAGE_COOKIE);
 
-// SAFETY: CO_MTA_USAGE_COOKIE is an opaque process-wide handle never dereferenced or decremented.
+// SAFETY: CO_MTA_USAGE_COOKIE is an opaque process-wide handle stored in a static OnceLock and never mutated or freed.
 unsafe impl Send for MtaCookie {}
+// SAFETY: CO_MTA_USAGE_COOKIE is never dereferenced after creation and only keeps the process MTA alive.
 unsafe impl Sync for MtaCookie {}
 
 static MTA_COOKIE: OnceLock<Option<MtaCookie>> = OnceLock::new();
 static MTA_INIT_CALLED: AtomicBool = AtomicBool::new(false);
 static PROFILE_LANGUAGES: OnceLock<Result<Vec<String>, String>> = OnceLock::new();
 
-/// Keeps the process-wide COM/WinRT MTA alive for the worker's entire lifetime so cached
-/// activation factories are not invalidated when short-lived threads exit.
-/// Logs one info line on failure and continues (`ensure_winrt_mta` stays as a second guard).
 pub fn keep_process_mta_alive() -> bool {
     MTA_INIT_CALLED.store(true, Ordering::Release);
     MTA_COOKIE
+        // SAFETY: CoIncrementMTAUsage has no preconditions and returns an opaque cookie kept alive for process lifetime.
         .get_or_init(|| match unsafe { CoIncrementMTAUsage() } {
             Ok(cookie) => Some(MtaCookie(cookie)),
             Err(e) => {
@@ -46,20 +45,19 @@ pub fn keep_process_mta_alive() -> bool {
         .is_some()
 }
 
-/// True once [`keep_process_mta_alive`] has run in this process.
 pub fn process_mta_init_called() -> bool {
     MTA_INIT_CALLED.load(Ordering::Acquire)
 }
 
-/// Initialises the process-wide MTA and resolves + caches Windows user profile languages once on
-/// the main worker thread before any model work or background preload thread starts.
 pub fn init_winrt_for_worker() {
     keep_process_mta_alive();
     let _ = user_profile_languages();
 }
 
-fn ensure_winrt_mta() {
+pub(crate) fn ensure_winrt_mta() {
+    keep_process_mta_alive();
     thread_local! {
+        // SAFETY: RoInitialize(RO_INIT_MULTITHREADED) is called once per thread with no pointer arguments.
         static INIT: bool = unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() };
     }
     INIT.with(|_| {});
@@ -75,23 +73,18 @@ fn query_user_profile_languages() -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Returns the cached Windows user profile language tags (best effort for `ocr.languages = auto`).
-/// Resolved once per process via [`init_winrt_for_worker`] (or on first call) so preload and
-/// request threads never touch `GlobalizationPreferences` directly.
 pub fn user_profile_languages() -> Result<Vec<String>, String> {
     PROFILE_LANGUAGES
         .get_or_init(query_user_profile_languages)
         .clone()
 }
 
-/// `ocr.engine = windows`: `Windows.Media.Ocr`, built into Windows and offline.
 pub struct WindowsOcr {
     engine: OcrEngine,
     pub language: String,
 }
 
 impl WindowsOcr {
-    /// 0.4.5: an installed Windows OCR pack reads `code` (a BCP-47 tag such as `vi-VN`).
     pub fn supports(code: &str) -> bool {
         ensure_winrt_mta();
         Language::CreateLanguage(&HSTRING::from(code))
@@ -99,7 +92,6 @@ impl WindowsOcr {
             .is_some_and(|lang| OcrEngine::IsLanguageSupported(&lang).unwrap_or(false))
     }
 
-    /// `None` when no requested language and no profile language has an installed OCR pack.
     pub fn try_create(languages: &[String]) -> Option<Self> {
         ensure_winrt_mta();
         for code in languages {
@@ -141,13 +133,12 @@ impl WindowsOcr {
             let s = max as f64 / img.width.max(img.height) as f64;
             let dw = 1.max((img.width as f64 * s) as i32);
             let dh = 1.max((img.height as f64 * s) as i32);
-            // E2: zeroize downscaled copy on drop.
             let small = crate::ZeroOnDrop::new(ImagePipeline::resize(img, dw, dh, "bilinear"));
             return Ok(scale_lines(self.read(&small)?, 1.0 / s));
         }
 
         let n = (img.width * img.height) as usize;
-        // E2: zeroize BGRA pixel copy on drop (replaces plain fill(0) which the compiler may elide).
+        // PRIVACY: zeroize the BGRA pixel buffer immediately after copying it into the WinRT DataWriter.
         let mut bgra = crate::ZeroOnDrop::new(vec![0u8; n * 4]);
         for i in 0..n {
             bgra[i * 4] = img.rgb[i * 3 + 2];
@@ -222,7 +213,6 @@ impl WindowsOcr {
         Ok(lines)
     }
 
-    /// Line from Windows words using UTF-16 code unit cut offsets matching Contracts/UI.
     pub fn from_words(text: &str, words: &[(&str, i32, i32, i32, i32)]) -> Option<OcrLine> {
         let u16_len = text.encode_utf16().count();
         if u16_len == 0 || words.is_empty() {

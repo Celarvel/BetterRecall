@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Sweep 6 G3 ported tests for `CommandProcessor` verbs, search, purge, settings,
 //! history, facets, export, timeline, replay, audit, and unreadable-settings recovery.
@@ -57,8 +57,6 @@ fn ping_version_trim_semver_and_unknown_verbs_per_pipe() {
     assert!(!ok);
     assert!(err.as_deref().unwrap().contains("Unknown command"));
 
-    // Public pipe does not expose UI-only verbs (0.4.5: lock, replay save/list and pauses
-    // moved to the public pipe for add-ons).
     for v in [
         "unlock",
         "consent",
@@ -87,7 +85,6 @@ fn ping_version_trim_semver_and_unknown_verbs_per_pipe() {
         );
     }
 
-    // MCP pipe only exposes ping, version, status, search, get (not help/thumb/pause/purge/UI).
     let (ok, _, _) = f.call(&mut mcp_s, "ping");
     assert!(ok);
     let (ok, _, _) = f.call(&mut mcp_s, "version");
@@ -108,7 +105,6 @@ fn ping_version_trim_semver_and_unknown_verbs_per_pipe() {
         }
     }
 
-    // Help lists public verbs on public pipe and includes UI verbs on UI pipe.
     let (ok, d_pub, _) = f.call(&mut pub_s, "help");
     assert!(ok);
     let pub_verbs: Vec<String> = d_pub.unwrap()["verbs"]
@@ -137,7 +133,6 @@ fn search_result_shape_weak_threshold_ocr_filters_and_audit_hash() {
     let f = PortFixture::new();
     let base = Utc::now() - ChronoDuration::minutes(10);
 
-    // 1) Screen capture with OCR text and vector.
     let v1 = vec_seeded(11);
     let mut s1 = screen(base, "chrome.exe", "Dashboard", true);
     s1.site = "docs.example.com".to_string();
@@ -145,7 +140,6 @@ fn search_result_shape_weak_threshold_ocr_filters_and_audit_hash() {
     let id1 = f.store.add_screen_capture(&s1).unwrap();
     f.store.set_embedding(&id1, &v1, &vec_info()).unwrap();
 
-    // 2) Audio capture.
     let v2 = vec_seeded(22);
     let id2 = f
         .store
@@ -167,7 +161,6 @@ fn search_result_shape_weak_threshold_ocr_filters_and_audit_hash() {
     let mut pub_s = PortFixture::pub_sess();
     let mut ui_s = PortFixture::ui();
 
-    // OCR text match returns snippet containing the OCR text and textMatch=true.
     let (ok, data, _) = f.call(&mut pub_s, "search zebra-token-99");
     assert!(ok);
     let data = data.unwrap();
@@ -179,7 +172,6 @@ fn search_result_shape_weak_threshold_ocr_filters_and_audit_hash() {
     assert!(first["snippet"].as_str().unwrap().contains("zebra-token-99"));
     assert_eq!("docs.example.com", first["site"]);
 
-    // JSON search with kind & app filters.
     let (ok, data, _) = f.call(
         &mut pub_s,
         r#"search {"q":"Standup","kind":["audio"],"app":"teams.exe","mode":"text"}"#,
@@ -190,7 +182,6 @@ fn search_result_shape_weak_threshold_ocr_filters_and_audit_hash() {
     assert_eq!(id2, results[0]["id"]);
     assert_eq!("audio", results[0]["kind"]);
 
-    // Pure vector search with orthogonal query marks weak results (cosine below threshold).
     let (ok, data, _) = f.call(
         &mut pub_s,
         r#"search {"q":"unrelated query","mode":"vector"}"#,
@@ -200,7 +191,6 @@ fn search_result_shape_weak_threshold_ocr_filters_and_audit_hash() {
     assert!(!results.is_empty());
     assert_eq!(true, results[0]["weak"]);
 
-    // Audit row records keyed query hash (not plaintext) and result count.
     let expected_hash = f.p.query_hash("zebra-token-99");
     assert_ne!(expected_hash, CommandProcessor::sha256_hex("zebra-token-99"));
     let (ok, audit, _) = f.call(&mut ui_s, "audit 20");
@@ -215,7 +205,6 @@ fn search_result_shape_weak_threshold_ocr_filters_and_audit_hash() {
     let serialized = serde_json::to_string(&items).unwrap();
     assert!(!serialized.contains("zebra-token-99"));
 
-    // Public search respects maxResults cap (set to 1; defaultResults must be <= maxResults).
     f.set_settings(json!({"ipc": {"maxResults": 1, "defaultResults": 1}}));
     let (ok, data, _) = f.call(&mut pub_s, r#"search {"q":"unrelated query","limit":10}"#);
     assert!(ok);
@@ -227,39 +216,30 @@ fn public_errors_all_19_cases() {
     let f = PortFixture::new();
     let mut s = PortFixture::pub_sess();
 
-    // 1. empty
     let (ok, _, e) = f.call(&mut s, "");
     assert!(!ok);
     assert_eq!("Unknown command ''.", e.unwrap());
-    // 2. unknown
     let (ok, _, e) = f.call(&mut s, "bogus");
     assert!(!ok);
     assert!(e.unwrap().contains("Unknown command"));
-    // 3. search no args
     let (ok, _, e) = f.call(&mut s, "search");
     assert!(!ok);
     assert_eq!(CommandProcessor::USAGE_SEARCH, e.unwrap());
-    // 4. search invalid JSON
     let (ok, _, e) = f.call(&mut s, "search {bad");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_JSON, e.unwrap());
-    // 5. search empty q
     let (ok, _, e) = f.call(&mut s, r#"search {"q":"  "}"#);
     assert!(!ok);
     assert_eq!("Invalid q.", e.unwrap());
-    // 6. search bad mode
     let (ok, _, e) = f.call(&mut s, r#"search {"q":"a","mode":"magic"}"#);
     assert!(!ok);
     assert_eq!("Invalid mode.", e.unwrap());
-    // 7. search bad kind
     let (ok, _, e) = f.call(&mut s, r#"search {"q":"a","kind":["video"]}"#);
     assert!(!ok);
     assert_eq!("Invalid kind.", e.unwrap());
-    // 8. search bad limit
     let (ok, _, e) = f.call(&mut s, r#"search {"q":"a","limit":0}"#);
     assert!(!ok);
     assert_eq!("Invalid limit.", e.unwrap());
-    // 9. search bad from/to range
     let (ok, _, e) = f.call(
         &mut s,
         r#"search {"q":"a","from":"2026-11-10T12:00:00Z","to":"2026-11-10T11:00:00Z"}"#,
@@ -269,27 +249,21 @@ fn public_errors_all_19_cases() {
     let (ok, _, e) = f.call(&mut s, r#"search {"q":"a","to":12}"#);
     assert!(!ok);
     assert_eq!("Invalid to.", e.unwrap());
-    // 10. get missing arg
     let (ok, _, e) = f.call(&mut s, "get");
     assert!(!ok);
     assert_eq!(CommandProcessor::USAGE_GET, e.unwrap());
-    // 11. get not found
     let (ok, _, e) = f.call(&mut s, "get s_nope");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_NOT_FOUND, e.unwrap());
-    // 12. thumb off on public
     let (ok, _, e) = f.call(&mut s, "thumb s_1");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_THUMBS_OFF, e.unwrap());
-    // 13. pause off on public
     let (ok, _, e) = f.call(&mut s, "pause 60");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_CONTROL_OFF, e.unwrap());
-    // 14. resume off on public
     let (ok, _, e) = f.call(&mut s, "resume");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_CONTROL_OFF, e.unwrap());
-    // 15. purge off on public: allowControl checked first, then allowPurge.
     let (ok, _, e) = f.call(&mut s, "purge last 60");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_CONTROL_OFF, e.unwrap());
@@ -298,11 +272,9 @@ fn public_errors_all_19_cases() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_PURGE_OFF, e.unwrap());
     f.set_settings(json!({"ipc": {"allowControl": false}}));
-    // 16. subscribe bad arg
     let (ok, _, e) = f.call(&mut s, "subscribe bogus");
     assert!(!ok);
     assert_eq!(CommandProcessor::USAGE_SUBSCRIBE, e.unwrap());
-    // 17. extra malformed search/get cases from Public_errors (19 rows) + locked subscribe captures
     for (cmd, want) in [
         (r#"search {"q":5}"#, "Invalid q."),
         (r#"search {"q":"a","limit":"3"}"#, "Invalid limit."),
@@ -315,7 +287,6 @@ fn public_errors_all_19_cases() {
         assert!(!ok, "expected failure for {cmd}");
         assert_eq!(want, e.unwrap(), "cmd={cmd}");
     }
-    // 18. store locked (blocks search and subscribe captures)
     f.agent.unlocked.store(false, Ordering::Release);
     let (ok, _, e) = f.call(&mut s, "search hello");
     assert!(!ok);
@@ -324,7 +295,6 @@ fn public_errors_all_19_cases() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_LOCKED, e.unwrap());
     f.agent.unlocked.store(true, Ordering::Release);
-    // 19. store not open
     f.store_open.store(false, Ordering::Release);
     let (ok, _, e) = f.call(&mut s, "search hello");
     assert!(!ok);
@@ -346,13 +316,11 @@ fn rate_limit_window_resets_and_ui_never_limited() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_RATE, err.unwrap());
 
-    // UI session is never rate-limited.
     for _ in 0..10 {
         let (ok, _, _) = f.call(&mut ui_s, r#"search {"q":"hello","mode":"text"}"#);
         assert!(ok);
     }
 
-    // Advancing clock past 60 s resets the public session window.
     f.advance(ChronoDuration::seconds(61));
     let (ok, _, _) = f.call(&mut pub_s, r#"search {"q":"hello","mode":"text"}"#);
     assert!(ok);
@@ -370,27 +338,23 @@ fn embedder_text_mode_skips_embedder_and_degraded_flags() {
         .unwrap();
     let mut s = PortFixture::ui();
 
-    // Text mode never calls the embedder and reports no `degraded`.
     let (ok, data, _) = f.call(&mut s, r#"search {"q":"alpha","mode":"text"}"#);
     assert!(ok);
     let data = data.unwrap();
     assert_eq!(0, f.embedder.calls.load(Ordering::Acquire));
     assert!(data.get("degraded").is_none());
 
-    // Cold + failed embedder -> degraded = "vector-unavailable".
     f.embedder.warm.store(false, Ordering::Release);
     f.embedder.fail.store(true, Ordering::Release);
     let (ok, data, _) = f.call(&mut s, "search alpha");
     assert!(ok);
     assert_eq!("vector-unavailable", data.unwrap()["degraded"]);
 
-    // Warm + failed embedder -> degraded = "vector-unavailable".
     f.embedder.warm.store(true, Ordering::Release);
     let (ok, data, _) = f.call(&mut s, "search alpha");
     assert!(ok);
     assert_eq!("vector-unavailable", data.unwrap()["degraded"]);
 
-    // Cold + slow embedder exceeds cold wait -> degraded = "vector".
     f.embedder.fail.store(false, Ordering::Release);
     f.embedder.warm.store(false, Ordering::Release);
     f.p.set_cold_embed_wait_for_test(Duration::from_millis(80));
@@ -417,6 +381,7 @@ fn fit_detail_cuts_multibyte_utf8_to_budget() {
         site: String::new(),
         replay_id: None,
         replay_offset_ms: None,
+        fg_app: String::new(),
     };
     let fitted = CommandProcessor::fit_detail(&d, 4096);
     assert!(
@@ -435,7 +400,6 @@ fn thumb_width_edges_default_usage_and_ui_bypass() {
     let mut pub_s = PortFixture::pub_sess();
     let mut ui_s = PortFixture::ui();
 
-    // Public denied when allowThumbnails=false, UI bypasses.
     let (ok, _, err) = f.call(&mut pub_s, "thumb s_1");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_THUMBS_OFF, err.unwrap());
@@ -446,7 +410,6 @@ fn thumb_width_edges_default_usage_and_ui_bypass() {
     assert_eq!(320, data["width"]);
     assert_eq!("AQID", data["base64"]);
 
-    // Enable public thumbnails and check edges & usage.
     f.set_settings(json!({"ipc": {"allowThumbnails": true}}));
     let (ok, data, _) = f.call(&mut pub_s, "thumb s_1 640");
     assert!(ok);
@@ -533,7 +496,6 @@ fn purge_last_confirm_covers_captures_stored_after_preview() {
     assert!(ok);
     let token = preview.unwrap()["confirm"].as_str().unwrap().to_string();
 
-    // Capture arrives after preview and before confirm.
     f.advance(ChronoDuration::seconds(5));
     let t1 = *f.now.lock().unwrap();
     let id_after = f
@@ -554,7 +516,6 @@ fn purge_two_step_tokens_usage_expiry_single_use_and_d13_overflow() {
     let mut pub_s = PortFixture::pub_sess();
     let mut ui_s = PortFixture::ui();
 
-    // Public purge requires both allowPurge and allowControl.
     f.set_settings(json!({"ipc": {"allowPurge": true, "allowControl": false}}));
     let (ok, _, err) = f.call(&mut pub_s, "purge all");
     assert!(!ok);
@@ -574,7 +535,6 @@ fn purge_two_step_tokens_usage_expiry_single_use_and_d13_overflow() {
         .unwrap();
     f.store.set_embedding(&id2, &vec_seeded(2), &vec_info()).unwrap();
 
-    // Usage errors (exact USAGE_PURGE on public pipe).
     for bad in [
         "purge",
         "purge bogus",
@@ -603,12 +563,10 @@ fn purge_two_step_tokens_usage_expiry_single_use_and_d13_overflow() {
     assert!(!ok);
     assert_eq!("Invalid from.", err.unwrap());
 
-    // Public pipe cannot use `purge all`.
     let (ok, _, err) = f.call(&mut pub_s, "purge all");
     assert!(!ok);
     assert_eq!(CommandProcessor::USAGE_PURGE, err.unwrap());
 
-    // Two-step token works once, returns preview `rows`, then invalid on reuse.
     let (ok, p1, _) = f.call(&mut pub_s, &format!("purge id {id1}"));
     assert!(ok);
     let p1 = p1.unwrap();
@@ -621,7 +579,6 @@ fn purge_two_step_tokens_usage_expiry_single_use_and_d13_overflow() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_TOKEN, err.unwrap());
 
-    // Token expires after 31 s (30 s lifetime) and cannot be confirmed from another connection.
     let (ok, p2, _) = f.call(&mut pub_s, &format!("purge id {id2}"));
     assert!(ok);
     let p2 = p2.unwrap();
@@ -637,8 +594,6 @@ fn purge_two_step_tokens_usage_expiry_single_use_and_d13_overflow() {
     assert_eq!(CommandProcessor::ERR_TOKEN, err.unwrap());
     assert!(f.store.get(&id2).unwrap().is_some());
 
-    // D13: integer overflow on `purge last` seconds is rejected cleanly with "Invalid seconds.",
-    // and exe/url normalization works.
     let (ok, _, err) = f.call(&mut ui_s, "purge last 999999999999999999999");
     assert!(!ok);
     assert_eq!("Invalid seconds.", err.unwrap());
@@ -650,8 +605,6 @@ fn purge_two_step_tokens_usage_expiry_single_use_and_d13_overflow() {
     assert!(ok);
     assert!(f.store.get(&id2).unwrap().is_none());
 
-    // D13 normalization end-to-end:
-    // 1) purge app claude.exe hitting row stored as "claude"
     let id_c1 = f.store.add_screen_capture(&screen(t, "claude", "c1", false)).unwrap();
     let (ok, p_c1, _) = f.call(&mut ui_s, "purge app claude.exe");
     assert!(ok);
@@ -661,7 +614,6 @@ fn purge_two_step_tokens_usage_expiry_single_use_and_d13_overflow() {
     assert!(f.call(&mut ui_s, &format!("purge confirm {tok_c1}")).0);
     assert!(f.store.get(&id_c1).unwrap().is_none());
 
-    // 2) purge app chrome hitting row stored as "chrome.exe"
     let id_c2 = f.store.add_screen_capture(&screen(t, "chrome.exe", "c2", false)).unwrap();
     let (ok, p_c2, _) = f.call(&mut ui_s, "purge app chrome");
     assert!(ok);
@@ -671,7 +623,6 @@ fn purge_two_step_tokens_usage_expiry_single_use_and_d13_overflow() {
     assert!(f.call(&mut ui_s, &format!("purge confirm {tok_c2}")).0);
     assert!(f.store.get(&id_c2).unwrap().is_none());
 
-    // 3) purge site https://www.google.com/path hitting row with site "google.com"
     let mut s_site = screen(t, "browser.exe", "c3", false);
     s_site.site = "google.com".to_string();
     let id_c3 = f.store.add_screen_capture(&s_site).unwrap();
@@ -689,12 +640,10 @@ fn purge_all_no_rows_in_preview_and_expires_after_61s() {
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
 
-    // Without a recent unlock, `purge all` returns ERR_UNLOCK_REQUIRED.
     let (ok, _, err) = f.call(&mut ui_s, "purge all");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
 
-    // After unlock, `purge all` returns a confirm token with no `rows` field.
     let (ok, _, _) = f.call(&mut ui_s, "unlock");
     assert!(ok);
     let (ok, preview, _) = f.call(&mut ui_s, "purge all");
@@ -703,7 +652,6 @@ fn purge_all_no_rows_in_preview_and_expires_after_61s() {
     assert!(preview.get("rows").is_none());
     let tok_expired = preview["confirm"].as_str().unwrap().to_string();
 
-    // After 61 s both the token and the recent-unlock window expire.
     f.advance(ChronoDuration::seconds(61));
     let (ok, _, err) = f.call(&mut ui_s, &format!("purge confirm {tok_expired}"));
     assert!(!ok);
@@ -734,14 +682,12 @@ fn settings_get_set_validation_batch4_bad_settings_reserved_pipes_and_chat_bound
     let initial = initial.unwrap();
     assert_eq!(30, initial["retention"]["days"]);
 
-    // Valid partial merge preserves unrelated keys (G5: SettingsSet_MergesAndValidates).
     let (ok, updated, _) = f.call(&mut ui_s, r#"settings set {"retention":{"days":14}}"#);
     assert!(ok);
     let updated = updated.unwrap();
     assert_eq!(14, updated["retention"]["days"]);
     assert_eq!(initial["capture"]["intervalMs"], updated["capture"]["intervalMs"]);
 
-    // Reserved pipe names rejected.
     for pipe in [
         r"\\.\pipe\BetterRecall.ui",
         "BetterRecall.ui",
@@ -758,7 +704,6 @@ fn settings_get_set_validation_batch4_bad_settings_reserved_pipes_and_chat_bound
         assert!(err.is_some());
     }
 
-    // Exact syntax/usage errors on settings verb.
     let (ok, _, err) = f.call(&mut ui_s, "settings bogus");
     assert!(!ok);
     assert_eq!(CommandProcessor::USAGE_SETTINGS, err.unwrap());
@@ -769,7 +714,6 @@ fn settings_get_set_validation_batch4_bad_settings_reserved_pipes_and_chat_bound
     assert!(!ok);
     assert_eq!("Invalid retention.days.", err.unwrap());
 
-    // Batch 4 bad settings: out-of-range values rejected and previous settings kept intact.
     let bad_patches = [
         json!({"capture": {"intervalMs": 100}}),
         json!({"retention": {"days": 0}}),
@@ -787,7 +731,6 @@ fn settings_get_set_validation_batch4_bad_settings_reserved_pipes_and_chat_bound
     }
     assert_eq!(14, f.current_settings().retention.days);
 
-    // G5 ChatSettingsTests.Ranges_match_the_agent: UI SettingsSchema bounds vs SettingsStore::validate.
     let bounds: [(&str, i64, i64); 4] = [
         ("chatMaxHits", 1, 20),
         ("chatMaxImages", 0, 8),
@@ -807,7 +750,6 @@ fn settings_get_set_validation_batch4_bad_settings_reserved_pipes_and_chat_bound
         }
     }
 
-    // Also verify SettingsStore::validate directly.
     let mut s = f.current_settings();
     s.ai.chat_max_hits = 21;
     assert!(SettingsStore::validate(&s).is_some());
@@ -849,7 +791,6 @@ fn timeline_keyframe_audit_replay_usage_and_order_and_replay_search() {
         .unwrap();
     f.store.set_embedding(&id_out, &vec_seeded(3), &vec_info()).unwrap();
 
-    // Add a replay frame inside the timeline range (G5: Replay_matches_carry_replay_and_offset_and_skip_timeline).
     let rf_vec = vec_seeded(55);
     let rf_id = f
         .store
@@ -872,7 +813,6 @@ fn timeline_keyframe_audit_replay_usage_and_order_and_replay_search() {
         .set_embedding(&rf_id, &rf_vec, &vec_info())
         .unwrap();
 
-    // G5: Timeline_NewestFirst_WithinRange + skips replay frames.
     let from = (t0 + ChronoDuration::minutes(5)).to_rfc3339();
     let to = (t0 + ChronoDuration::minutes(25)).to_rfc3339();
     let (ok, tl, _) = f.call(&mut ui_s, &format!("timeline {from} {to} 10"));
@@ -882,7 +822,6 @@ fn timeline_keyframe_audit_replay_usage_and_order_and_replay_search() {
     assert_eq!(id2, items[0]["id"], "newest first");
     assert_eq!(id1, items[1]["id"]);
 
-    // Search returns the replay frame with replayId and replayOffsetMs.
     f.embedder
         .map
         .lock()
@@ -895,13 +834,11 @@ fn timeline_keyframe_audit_replay_usage_and_order_and_replay_search() {
     assert_eq!("rep-99", rf_hit["replayId"]);
     assert_eq!(42_500, rf_hit["replayOffsetMs"]);
 
-    // Keyframe returns stored image bytes.
     let (ok, kf, _) = f.call(&mut ui_s, &format!("keyframe {id1}"));
     assert!(ok);
     let kf_data: ThumbData = serde_json::from_value(kf.unwrap()).unwrap();
     assert_eq!(FAKE_WEBP, kf_data.bytes.as_slice());
 
-    // Usage & validation checks for timeline, keyframe, audit, replay.
     let (ok, _, err) = f.call(&mut ui_s, "timeline");
     assert!(!ok);
     assert_eq!(CommandProcessor::USAGE_TIMELINE, err.unwrap());
@@ -934,7 +871,6 @@ fn timeline_keyframe_audit_replay_usage_and_order_and_replay_search() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_NOT_FOUND, err.unwrap());
 
-    // Replay save, list, export, delete flow.
     let (ok, saved, _) = f.call(&mut ui_s, "replay save");
     assert!(ok);
     assert_eq!("r1", saved.unwrap()["id"]);
@@ -989,7 +925,6 @@ fn history_facets_site_search_and_export_guards_and_zip() {
     let id2 = f.store.add_screen_capture(&s2).unwrap();
     f.store.set_embedding(&id2, &vec_seeded(2), &vec_info()).unwrap();
 
-    // Facets list apps & sites with exact counts.
     let (ok, facets, _) = f.call(&mut ui_s, "facets");
     assert!(ok);
     let facets = facets.unwrap();
@@ -999,7 +934,6 @@ fn history_facets_site_search_and_export_guards_and_zip() {
     assert!(apps.iter().any(|a| a["name"] == "code.exe" && a["count"] == 1));
     assert!(sites.iter().any(|s| s["name"] == "github.com" && s["count"] == 1));
 
-    // Site-filtered search (exact host, `www.` normalization, and invalid site rejection).
     let (ok, sr, _) = f.call(&mut ui_s, r#"search {"q":"PR","site":"github.com","mode":"text"}"#);
     assert!(ok);
     let hits = sr.unwrap()["results"].as_array().unwrap().clone();
@@ -1016,7 +950,6 @@ fn history_facets_site_search_and_export_guards_and_zip() {
     assert!(!ok);
     assert_eq!("Invalid site.", err.unwrap());
 
-    // History add, list, delete, clear, usage, and privacy.searchHistory=false clearing & stopping saves.
     let (ok, _, _) = f.call(&mut ui_s, "history add invoice");
     assert!(ok);
     let (ok, _, _) = f.call(&mut ui_s, "history add roadmap");
@@ -1030,7 +963,6 @@ fn history_facets_site_search_and_export_guards_and_zip() {
     assert!(ok);
     assert_eq!(1, list.unwrap()["items"].as_array().unwrap().len());
 
-    // Turning privacy.searchHistory=false deletes saved history and prevents new entries.
     let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"privacy":{"searchHistory":false}}"#);
     assert!(ok, "disabling searchHistory should succeed: {err:?}");
     assert!(
@@ -1058,7 +990,6 @@ fn history_facets_site_search_and_export_guards_and_zip() {
     assert!(!ok);
     assert_eq!(CommandProcessor::USAGE_HISTORY, err.unwrap());
 
-    // Export guards: empty, bad JSON, bad range, non-abs/non-zip path, locked pre-check.
     let (ok, _, err) = f.call(&mut ui_s, "export");
     assert!(!ok);
     assert_eq!(CommandProcessor::USAGE_EXPORT, err.unwrap());
@@ -1112,7 +1043,6 @@ fn history_facets_site_search_and_export_guards_and_zip() {
     assert!(!zip_path.exists());
     f.agent.unlocked.store(true, Ordering::Release);
 
-    // Dry-run export counts rows without writing a file.
     let (ok, dry, _) = f.call(
         &mut ui_s,
         &format!(
@@ -1129,7 +1059,6 @@ fn history_facets_site_search_and_export_guards_and_zip() {
     assert_eq!(2, dry.unwrap()["count"]);
     assert!(!zip_path.exists());
 
-    // Real export creates a valid zip containing captures.json and image entries, and writes an audit row.
     let (ok, real, _) = f.call(
         &mut ui_s,
         &format!(
@@ -1216,7 +1145,6 @@ fn audit_query_hash_keyed_and_cleared_by_window_and_site_purge() {
     let id1 = f.store.add_screen_capture(&s1).unwrap();
     f.store.set_embedding(&id1, &vec_seeded(3), &vec_info()).unwrap();
 
-    // Sweep 3J B9: seed search history term + 3 searches (2 site-related, 1 unrelated).
     let (ok, _, _) = f.call(&mut ui_s, "history add secretbank statements");
     assert!(ok);
     let (ok, _, _) = f.call(&mut pub_s, r#"search {"q":"secretbank","mode":"text"}"#);
@@ -1234,7 +1162,6 @@ fn audit_query_hash_keyed_and_cleared_by_window_and_site_purge() {
     assert!(rows_before.iter().any(|r| r.query_sha256 == h_phrase));
     assert!(rows_before.iter().any(|r| r.query_sha256 == h_invoice));
 
-    // Purge by site clears the 2 matching term hashes (setting them blank) while keeping "invoice".
     let (ok, prev, _) = f.call(&mut ui_s, "purge site secretbank.example");
     assert!(ok);
     let tok = prev.unwrap()["confirm"].as_str().unwrap().to_string();
@@ -1266,7 +1193,6 @@ fn audit_query_hash_keyed_and_cleared_by_window_and_site_purge() {
         "site purge must drop saved searches naming the site's terms"
     );
 
-    // Search inside a time window; purge last clears that window's audit hashes too.
     let (ok, _, _) = f.call(&mut pub_s, r#"search {"q":"window-secret","mode":"text"}"#);
     assert!(ok);
     let h_win = f.p.query_hash("window-secret");
@@ -1289,12 +1215,10 @@ fn unreadable_settings_refuse_saves_consent_and_reset_audit_and_lock() {
     assert!(f.settings.load_error().is_some());
     let mut ui_s = PortFixture::ui();
 
-    // Settings set refuses while unreadable.
     let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"retention":{"days":7}}"#);
     assert!(!ok);
     assert!(err.unwrap().contains("settings.json"));
 
-    // Consent refuses while unreadable and NEVER calls agent.consent().
     f.agent.calls.lock().unwrap().clear();
     let (ok, _, err) = f.call(&mut ui_s, "consent");
     assert!(!ok);
@@ -1304,8 +1228,6 @@ fn unreadable_settings_refuse_saves_consent_and_reset_audit_and_lock() {
         "agent.consent() must not be called while settings.json is unreadable"
     );
 
-    // Reset works even while locked when settings.json is unreadable (Sweep 4U S6 + D4),
-    // clears load_error, and writes an audit row with pipe=="ui".
     f.agent.unlocked.store(false, Ordering::Release);
     let (ok, data, err) = f.call(&mut ui_s, "settings reset");
     assert!(ok, "reset while locked when unreadable must succeed: {err:?}");
@@ -1319,7 +1241,6 @@ fn unreadable_settings_refuse_saves_consent_and_reset_audit_and_lock() {
         "settings reset audit row must record pipe='ui': {audit:?}"
     );
 
-    // When healthy: reset while locked returns ERR_LOCKED; reset while unlocked returns ERR_NOTHING_TO_RESET.
     let (ok, _, err) = f.call(&mut ui_s, "settings reset");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_LOCKED, err.unwrap());
@@ -1359,8 +1280,6 @@ impl Thumbnailer for BlockingTranscodeThumbs {
 
 #[test]
 fn purge_all_during_capture_export_and_replay_save_or_export() {
-    // Part 1 (BC_S2): CoreHost purge_all running while an export is mid-write aborts the export
-    // with ERR_PURGED_DURING and leaves no zip file behind.
     let h = TempHome::new(Some("dpapi"));
     let host = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -1409,7 +1328,6 @@ fn purge_all_during_capture_export_and_replay_save_or_export() {
         Envelope::parse(&r.line).unwrap()
     });
 
-    // Wait until the export is inside transcode(), then run purge_all in parallel and release.
     {
         let (m, cv) = &*entered;
         let g = m.lock().unwrap();
@@ -1418,7 +1336,6 @@ fn purge_all_during_capture_export_and_replay_save_or_export() {
             .unwrap();
         assert!(*g, "export never reached transcode");
     }
-    // Register an on_purged listener to ensure purge_all has fired "all" before releasing transcode.
     let purged_all_seen = Arc::new((Mutex::new(false), Condvar::new()));
     let pa_seen_clone = purged_all_seen.clone();
     host.store().unwrap().on_purged(move |notice| {
@@ -1431,7 +1348,6 @@ fn purge_all_during_capture_export_and_replay_save_or_export() {
 
     let host_pa = host.clone();
     let pa_thread = thread::spawn(move || host_pa.purge_all(&CancelToken::none()));
-    // Wait until purge_all starts closing/notifying with reason="all", then let transcode return.
     {
         let (m, cv) = &*purged_all_seen;
         let g = m.lock().unwrap();
@@ -1456,9 +1372,6 @@ fn purge_all_during_capture_export_and_replay_save_or_export() {
     assert!(!zip_path.exists(), "aborted export must not leave a zip");
     host.shutdown();
 
-    // Part 2 (P_purge_all_during_a_replay_save_or_export): replay save/export refuses cleanly
-    // with REPLAY_PURGE_REFUSALS while purge_all is running or ran during save, and distinct from
-    // "Replay is off.".
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
     for msg in CommandProcessor::REPLAY_PURGE_REFUSALS {
@@ -1471,8 +1384,6 @@ fn purge_all_during_capture_export_and_replay_save_or_export() {
         assert_ne!("Replay is off.", err.as_deref().unwrap());
     }
 
-    // Hold `replay save` in flight, fire `on_store_purged(all)`, then release returning
-    // AgentError::NotFound so notice decides answer -> maps to ERR_PURGED_DURING.
     let save_started = Arc::new((Mutex::new(false), Condvar::new()));
     let save_release = Arc::new((Mutex::new(false), Condvar::new()));
     let ss_bg = save_started.clone();
@@ -1521,8 +1432,6 @@ fn purge_all_during_capture_export_and_replay_save_or_export() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_PURGED_DURING, err.unwrap());
 
-    // Hold `replay export` in flight, fire `on_store_purged(all)`, then release returning
-    // `AgentError::NotFound` -> epoch bump must turn NotFound into ERR_PURGED_DURING.
     let export_started = Arc::new((Mutex::new(false), Condvar::new()));
     let export_release = Arc::new((Mutex::new(false), Condvar::new()));
     let es_bg = export_started.clone();
@@ -1573,10 +1482,53 @@ fn purge_all_during_capture_export_and_replay_save_or_export() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_PURGED_DURING, err.unwrap());
 
-    // Without a purge notice, `AgentError::NotFound` answers ERR_NOT_FOUND.
     let mut ui_s2 = PortFixture::ui();
     *f.agent.on_export_replay.lock().unwrap() = Some(Box::new(|_, _, _| Err(AgentError::NotFound)));
     let (ok, _, err) = f.call(&mut ui_s2, &format!("replay export r1 {}", dst.display()));
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_NOT_FOUND, err.unwrap());
+}
+
+#[test]
+fn turning_audio_on_without_models_is_refused() {
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    f.agent.audio_models.store(false, Ordering::Release);
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
+    for patch in [r#"{"audio":{"system":true}}"#, r#"{"audio":{"mic":true}}"#] {
+        let (ok, _, err) = f.call(&mut ui_s, &format!("settings set {patch}"));
+        assert!(!ok, "{patch} must be refused");
+        assert_eq!(Some(CommandProcessor::ERR_AUDIO_MODELS), err.as_deref());
+    }
+    let (_, s, _) = f.call(&mut ui_s, "settings get");
+    let s = s.unwrap();
+    assert_eq!(false, s["audio"]["system"]);
+    assert_eq!(false, s["audio"]["mic"]);
+}
+
+#[test]
+fn turning_audio_off_without_models_is_allowed() {
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
+    let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"audio":{"system":true,"mic":true}}"#);
+    assert!(ok, "{err:?}");
+    f.agent.audio_models.store(false, Ordering::Release);
+    let (ok, s, err) = f.call(&mut ui_s, r#"settings set {"audio":{"system":false,"mic":false}}"#);
+    assert!(ok, "turning audio off is never blocked: {err:?}");
+    let s = s.unwrap();
+    assert_eq!(false, s["audio"]["system"]);
+    assert_eq!(false, s["audio"]["mic"]);
+    let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"retention":{"days":14}}"#);
+    assert!(ok, "{err:?}");
+}
+
+#[test]
+fn audio_on_with_models_is_saved() {
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
+    let (ok, s, err) = f.call(&mut ui_s, r#"settings set {"audio":{"mic":true}}"#);
+    assert!(ok, "{err:?}");
+    assert_eq!(true, s.unwrap()["audio"]["mic"]);
 }

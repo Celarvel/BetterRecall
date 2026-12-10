@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Wire-format request builders and response converters between `br_contracts` and `br-ui` models.
 
@@ -12,12 +12,10 @@ use serde_json::{Map, Value};
 
 use crate::mock::types as ui;
 
-/// Formats `dt` as UTC `yyyy-MM-ddTHH:mm:ssZ` matching `AgentApi.Iso`.
 pub fn iso_utc(dt: DateTime<Utc>) -> String {
     dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-/// Collapses line breaks to spaces and trims, matching `AgentApi.OneLine`.
 pub fn one_line(s: &str) -> String {
     s.split(['\r', '\n'])
         .filter(|part| !part.is_empty())
@@ -47,7 +45,6 @@ struct WireSearchReq<'a> {
     mode: Option<&'static str>,
 }
 
-/// Builds the `search {...}` line matching `AgentApi.BuildSearchLine`.
 pub fn build_search_line(q: &ui::SearchQuery) -> String {
     let app = q.app.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let site = q.site.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -150,13 +147,11 @@ pub fn passphrase_verify_line(passphrase: &str) -> String {
     )
 }
 
-/// Builds a partial nested JSON object for a single dotted setting key (`capture.enabled` -> `{"capture":{"enabled":true}}`).
 pub fn single_setting_json(dotted_key: &str, val: Value) -> Option<Value> {
     let parts: Vec<&str> = dotted_key.split('.').collect();
     if parts.len() < 2 || parts.iter().any(|p| p.is_empty()) {
         return None;
     }
-    // `mcp.tools.get_images` nests one level deeper than `section.field`.
     let mut v = val;
     for p in parts.iter().rev() {
         let mut m = Map::new();
@@ -166,7 +161,6 @@ pub fn single_setting_json(dotted_key: &str, val: Value) -> Option<Value> {
     Some(v)
 }
 
-/// Computes the partial JSON diff from `original` to `edited` matching `SettingsDiff.Diff`.
 pub fn settings_diff_value(original: &Value, edited: &Value) -> Value {
     match (original, edited) {
         (Value::Object(orig), Value::Object(edit)) => {
@@ -191,7 +185,6 @@ pub fn settings_diff_value(original: &Value, edited: &Value) -> Value {
     }
 }
 
-/// Builds `"settings set {...}"` from a diff `Value`, returning `None` if empty or `Err` if too large.
 pub fn settings_diff_request_line(diff: &Value) -> Result<Option<String>, &'static str> {
     let Some(obj) = diff.as_object() else {
         return Ok(None);
@@ -207,7 +200,6 @@ pub fn settings_diff_request_line(diff: &Value) -> Result<Option<String>, &'stat
     }
 }
 
-/// Parses `ThumbData` accepting both `"base64"` (Contracts) and `"bytes"` (research 7.6), matching `Responses.Thumb`.
 pub fn parse_thumb_data(d: &Value) -> Result<c::ThumbData, ()> {
     let obj = d.as_object().ok_or(())?;
     let id = obj
@@ -262,6 +254,10 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         audio: ui::AudioState {
             system: s.audio.system,
             mic: s.audio.mic,
+            no_output_device: s.audio.no_output_device,
+            no_mic_device: s.audio.no_mic_device,
+            dropping: s.audio.dropping,
+            models_missing: s.audio.models_missing,
         },
         queue: ui::QueueState {
             pending: s.queue.pending,
@@ -286,6 +282,11 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         developer_mode_used: s.developer_mode_used,
         reindex: s.reindex,
         gpu_yield: s.gpu_yield,
+        capture_drops: s.capture_drops,
+        replay_text: s.replay_text,
+        index_queue: s.index_queue,
+        nsfw_engine: s.nsfw_engine,
+        amd_ep: s.amd_ep,
     }
 }
 
@@ -319,6 +320,7 @@ pub fn to_ui_capture_detail(d: c::CaptureDetail) -> ui::CaptureDetail {
         site: d.site,
         replay_id: d.replay_id,
         replay_offset_ms: d.replay_offset_ms,
+        fg_app: d.fg_app,
     }
 }
 
@@ -538,6 +540,7 @@ pub fn to_ui_bench_result(b: c::BenchResult) -> ui::BenchResult {
                 model: d.model,
                 compile_ms: d.compile_ms,
                 adapter: d.adapter,
+                mem_mb: d.mem_mb,
             })
             .collect(),
         tokens: b
@@ -550,6 +553,10 @@ pub fn to_ui_bench_result(b: c::BenchResult) -> ui::BenchResult {
                 image_ms: t.image_ms,
             })
             .collect(),
+        nsfw: b.nsfw.unwrap_or_default(),
+        ocr: b.ocr.unwrap_or_default(),
+        whisper: b.whisper.unwrap_or_default(),
+        ner: b.ner.unwrap_or_default(),
     }
 }
 
@@ -634,6 +641,7 @@ pub fn to_ui_bench_report(r: c::BenchReport) -> ui::BenchReport {
                 current: rec.current,
                 reason: rec.reason,
                 args: rec.args,
+                needs_confirm: rec.needs_confirm,
             })
             .collect(),
     }
@@ -654,11 +662,13 @@ pub fn to_ui_models_list(m: c::ModelsList) -> ui::ModelsList {
                 sets: comp.sets,
                 bytes: comp.bytes.min(i64::MAX as u64) as i64,
                 state: comp.state,
+                update_pending: comp.update_pending,
             })
             .collect(),
         full_bytes: m.full_bytes.min(i64::MAX as u64) as i64,
         minimal_bytes: m.minimal_bytes.min(i64::MAX as u64) as i64,
         lite_bytes: m.lite_bytes.min(i64::MAX as u64) as i64,
+        variant_bytes: m.variant_bytes.min(i64::MAX as u64) as i64,
         free_bytes: m.free_bytes.min(i64::MAX as u64) as i64,
         downloading: m.downloading,
         needed: m

@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Exact WinUI 3 theme tokens taken from Microsoft.UI.Xaml `generic.xaml` (Windows App SDK 2.6.5)
 //! for Dark (`Default`), Light (`Light`), and High Contrast (`HighContrast`).
 
 use gpui::{App, Global, Hsla, Rgba, rgb_to_hsla};
 
-/// Convert `#RRGGBB` + `alpha` (0..=255) into GPUI `Hsla`.
 pub fn argb(a: u8, r: u8, g: u8, b: u8) -> Hsla {
     rgb_to_hsla(Rgba::new(
         f32::from(r) / 255.0,
@@ -16,7 +15,6 @@ pub fn argb(a: u8, r: u8, g: u8, b: u8) -> Hsla {
     ))
 }
 
-/// Parse `#AARRGGBB` (32-bit hex) into GPUI `Hsla`.
 pub fn hex_argb(v: u32) -> Hsla {
     argb(
         ((v >> 24) & 0xFF) as u8,
@@ -26,7 +24,6 @@ pub fn hex_argb(v: u32) -> Hsla {
     )
 }
 
-/// Text color for a fill: black on light fills, white on dark ones (WCAG relative luminance above 0.5).
 pub fn text_on(fill: Hsla) -> Hsla {
     if luminance(fill) > 0.5 {
         hex_argb(0xFF000000)
@@ -35,7 +32,6 @@ pub fn text_on(fill: Hsla) -> Hsla {
     }
 }
 
-/// WCAG relative luminance of an opaque color.
 pub fn luminance(c: Hsla) -> f32 {
     let c = gpui::hsla_to_rgba(c);
     let lin = |v: f32| {
@@ -48,19 +44,13 @@ pub fn luminance(c: Hsla) -> f32 {
     0.2126 * lin(c.red) + 0.7152 * lin(c.green) + 0.0722 * lin(c.blue)
 }
 
-/// WCAG contrast ratio of two opaque colors (1.0..=21.0).
 pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
-/// Destructive button fill in the Windows Dark and Light themes: WinUI's light-theme critical red.
-/// The dark-theme critical color (#FF99A4) is a text color; white on it is 2:1.
 pub const DANGER_FILL: u32 = 0xFFC42B1C;
 
-/// Destructive button states from one opaque fill: the label is black or white (whichever has the
-/// higher contrast on the fill), and hover / pressed shade the fill away from the label so contrast only grows.
-/// Returns `(rest, hover, pressed, text)`.
 pub fn danger_states(fill: Hsla) -> (Hsla, Hsla, Hsla, Hsla) {
     let (black, white) = (hex_argb(0xFF000000), hex_argb(0xFFFFFFFF));
     let text = if contrast_ratio(fill, black) > contrast_ratio(fill, white) { black } else { white };
@@ -73,7 +63,6 @@ pub fn danger_states(fill: Hsla) -> (Hsla, Hsla, Hsla, Hsla) {
     (fill, shade(0.1), shade(0.2), text)
 }
 
-/// Apply an opacity multiplier to an `Hsla` color.
 pub fn with_opacity(mut c: Hsla, opacity: f32) -> Hsla {
     c.alpha = (c.alpha * opacity).clamp(0.0, 1.0);
     c
@@ -86,7 +75,6 @@ pub enum ThemeVariant {
     HighContrast,
 }
 
-/// The 7-step Windows accent palette matching `SystemAccentColorLight3..Dark3`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AccentPalette {
     pub light3: Hsla,
@@ -99,7 +87,6 @@ pub struct AccentPalette {
 }
 
 impl Default for AccentPalette {
-    /// Standard Windows 11 default blue accent ramp (`#0078D4`).
     fn default() -> Self {
         Self {
             light3: hex_argb(0xFF99EBFF),
@@ -114,8 +101,6 @@ impl Default for AccentPalette {
 }
 
 impl AccentPalette {
-    /// Read the active Windows accent ramp from
-    /// `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent\AccentPalette`.
     #[cfg(windows)]
     pub fn from_system() -> Self {
         use std::ffi::c_void;
@@ -126,6 +111,8 @@ impl AccentPalette {
 
         let mut buf = [0u8; 32];
         let mut size = buf.len() as u32;
+        // SAFETY: HKEY_CURRENT_USER and wide string literals are valid Win32 inputs; buf is a
+        //  writable 32-byte stack array and size carries its exact byte capacity.
         let status = unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -161,7 +148,6 @@ impl AccentPalette {
     }
 }
 
-/// System colors read via `GetSysColor` for WinUI High Contrast themes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HighContrastColors {
     pub window: Hsla,
@@ -198,6 +184,7 @@ impl HighContrastColors {
         };
 
         let sys = |index: SYS_COLOR_INDEX| -> Hsla {
+            // SAFETY: GetSysColor is a read-only GDI lookup valid for any SYS_COLOR_INDEX constant.
             let colorref = unsafe { GetSysColor(index) };
             let r = (colorref & 0xFF) as u8;
             let g = ((colorref >> 8) & 0xFF) as u8;
@@ -223,14 +210,11 @@ impl HighContrastColors {
     }
 }
 
-/// Complete WinUI 3 Fluent Design token set for Dark, Light, and High Contrast modes.
 #[derive(Debug, Clone)]
 pub struct FluentTheme {
     pub variant: ThemeVariant,
-    /// Flat colors (Catppuccin): the window paints `window_bg` itself instead of letting Mica show through.
     pub flat: bool,
 
-    // ---- Text fills ----
     pub text_primary: Hsla,
     pub text_secondary: Hsla,
     pub text_tertiary: Hsla,
@@ -247,7 +231,6 @@ pub struct FluentTheme {
     pub text_on_accent_disabled: Hsla,
     pub text_on_accent_selected: Hsla,
 
-    // ---- Control fills ----
     pub control_fill_default: Hsla,
     pub control_fill_secondary: Hsla,
     pub control_fill_tertiary: Hsla,
@@ -260,35 +243,27 @@ pub struct FluentTheme {
 
     pub control_alt_fill_secondary: Hsla,
 
-    // ---- Subtle fills ----
     pub subtle_fill_transparent: Hsla,
     pub subtle_fill_secondary: Hsla,
     pub subtle_fill_tertiary: Hsla,
     pub subtle_fill_disabled: Hsla,
 
-    // ---- Accent fills ----
     pub accent_fill_default: Hsla,
     pub accent_fill_secondary: Hsla,
     pub accent_fill_tertiary: Hsla,
     pub accent_fill_disabled: Hsla,
     pub accent_selected_text_bg: Hsla,
 
-    // ---- Surface / Layer / Card / Solid background ----
     pub card_bg_default: Hsla,
     pub layer_fill_default: Hsla,
     pub solid_bg_base: Hsla,
     pub solid_bg_secondary: Hsla,
     pub solid_bg_tertiary: Hsla,
     pub solid_bg_quarternary: Hsla,
-    /// `AcrylicInAppFillColorDefaultBrush` tint/opacity (source chip pill over thumbnails).
     pub acrylic_in_app_fill_default: Hsla,
-    /// `SmokeFillColorDefaultBrush` modal dialog scrim.
     pub smoke_fill_default: Hsla,
-    /// Outer window background: transparent in Dark/Light so DWM Mica shows through,
-    /// opaque `SystemColorWindowColor` in High Contrast.
     pub window_bg: Hsla,
 
-    // ---- Strokes & Elevation borders ----
     pub control_stroke_default: Hsla,
     pub card_stroke_default: Hsla,
     pub surface_stroke_default: Hsla,
@@ -296,22 +271,17 @@ pub struct FluentTheme {
     pub divider_stroke_default: Hsla,
     pub control_strong_stroke_default: Hsla,
 
-    /// ControlElevationBorderBrush: top edge vs bottom edge (WinUI 3 light-from-above bezel).
     pub control_elevation_top: Hsla,
     pub control_elevation_bottom: Hsla,
-    /// AccentControlElevationBorderBrush: top edge vs bottom edge.
     pub accent_elevation_top: Hsla,
     pub accent_elevation_bottom: Hsla,
-    /// TextControlElevationBorderBrush: sides/top vs bottom edge at rest.
     pub text_control_border_default: Hsla,
     pub text_control_border_bottom_rest: Hsla,
     pub text_control_border_bottom_focused: Hsla,
 
-    // ---- Focus visual (two-ring keyboard focus) ----
     pub focus_stroke_outer: Hsla,
     pub focus_stroke_inner: Hsla,
 
-    // ---- Semantic / System fills ----
     pub system_success: Hsla,
     pub system_caution: Hsla,
     pub system_critical: Hsla,
@@ -323,14 +293,11 @@ pub struct FluentTheme {
     pub system_critical_bg: Hsla,
     pub system_attention_bg: Hsla,
 
-    // ---- Destructive button (one rule for every theme: an opaque red fill whose label is at least
-    // 4.5:1 at rest, hover and pressed; see `danger_states`) ----
     pub danger_fill: Hsla,
     pub danger_fill_hover: Hsla,
     pub danger_fill_pressed: Hsla,
     pub text_on_danger: Hsla,
 
-    // ---- Control-specific overrides (primarily for High Contrast fidelity) ----
     pub subtle_button_bg: Hsla,
     pub subtle_button_border: Hsla,
     pub nav_content_bg: Hsla,
@@ -360,7 +327,6 @@ pub struct FluentTheme {
     pub toggle_knob_on_hover: Hsla,
     pub toggle_knob_on_disabled: Hsla,
 
-    // ---- Title bar caption buttons (WindowHelpers.ApplyTheme) ----
     pub caption_fg: Hsla,
     pub caption_inactive_fg: Hsla,
     pub caption_hover_bg: Hsla,
@@ -373,9 +339,6 @@ pub struct FluentTheme {
 impl Global for FluentTheme {}
 
 impl FluentTheme {
-    /// The WinUI 3 Dark (`Default`) palette from `generic.xaml`, except accent fills (buttons, toggles,
-    /// selection): they use the Windows accent color itself (`base`) instead of WinUI's lighter `Light2`
-    /// step (user, 2026-11-30). Accent text keeps `Light3`/`Light2` so links stay readable on dark.
     pub fn dark(accent: AccentPalette) -> Self {
         let danger = danger_states(hex_argb(DANGER_FILL));
         let accent_default = accent.base;
@@ -463,10 +426,8 @@ impl FluentTheme {
             divider_stroke_default: hex_argb(0x15FFFFFF),
             control_strong_stroke_default,
 
-            // Dark ControlElevationBorderBrush: top=Secondary (#18FFFFFF), bottom=Default (#12FFFFFF)
             control_elevation_top: control_stroke_secondary,
             control_elevation_bottom: control_stroke_default,
-            // Dark AccentControlElevationBorderBrush (ScaleY=-1): top=OnAccentDefault, bottom=OnAccentSecondary
             accent_elevation_top: control_stroke_on_accent_default,
             accent_elevation_bottom: control_stroke_on_accent_secondary,
             text_control_border_default: control_stroke_default,
@@ -531,7 +492,6 @@ impl FluentTheme {
         }
     }
 
-    /// Construct the exact WinUI 3 Light palette from `generic.xaml`.
     pub fn light(accent: AccentPalette) -> Self {
         let danger = danger_states(hex_argb(DANGER_FILL));
         let accent_default = accent.dark1;
@@ -619,7 +579,6 @@ impl FluentTheme {
             divider_stroke_default: hex_argb(0x0F000000),
             control_strong_stroke_default,
 
-            // Light ControlElevationBorderBrush (ScaleY=-1): top=Default (#0F000000), bottom=Secondary (#29000000)
             control_elevation_top: control_stroke_default,
             control_elevation_bottom: control_stroke_secondary,
             accent_elevation_top: control_stroke_on_accent_default,
@@ -686,7 +645,6 @@ impl FluentTheme {
         }
     }
 
-    /// Construct the WinUI 3 High Contrast palette using Windows `GetSysColor` entries.
     pub fn high_contrast(hc: HighContrastColors) -> Self {
         let transparent = hex_argb(0x00000000);
 
@@ -772,13 +730,11 @@ impl FluentTheme {
             system_critical_bg: hc.window,
             system_attention_bg: hc.window,
 
-            // High Contrast: the system highlight pair, like the accent button.
             danger_fill: hc.highlight,
             danger_fill_hover: hc.highlight,
             danger_fill_pressed: hc.highlight,
             text_on_danger: hc.highlight_text,
 
-            // App.xaml HighContrast SubtleButtonStyle: visible button edge
             subtle_button_bg: hc.button_face,
             subtle_button_border: hc.button_text,
             nav_content_bg: hc.window,
@@ -832,12 +788,10 @@ impl FluentTheme {
         self.variant == ThemeVariant::HighContrast
     }
 
-    /// The window roots paint `window_bg` (High Contrast, flat themes); otherwise they stay clear for Mica.
     pub fn paints_window_bg(&self) -> bool {
         self.flat || self.is_high_contrast()
     }
 
-    /// Read the active `FluentTheme` global, falling back to Dark default if not yet installed.
     pub fn of(cx: &App) -> Self {
         cx.try_global::<Self>()
             .cloned()
@@ -879,7 +833,6 @@ mod tests {
 
     #[test]
     fn destructive_buttons_read_in_dark_and_light() {
-        // V1: white on #FF99A4 was 2.03:1. Every state must be 4.5:1 or more in both Windows themes.
         for t in [
             FluentTheme::dark(AccentPalette::default()),
             FluentTheme::light(AccentPalette::default()),

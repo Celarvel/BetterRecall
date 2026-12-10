@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Ported `BenchmarkTests.cs`: 250k × 768-d search latency and binary-prefilter recall benchmark.
-//! Marked `#[ignore]` because inserting 250k rows takes minutes.
 
 mod common;
 
@@ -24,7 +23,6 @@ fn search_latency_at_250k_rows() {
     let start_ts = Utc::now() - ChronoDuration::days(30);
     let apps = ["chrome.exe", "code.exe", "teams.exe", "outlook.exe", "slack.exe"];
 
-    // Plant 20 known query vectors + near matches for recall verification.
     let mut planted_queries = Vec::new();
     for q_idx in 0..20 {
         let qv = vec_seeded(10_000 + q_idx);
@@ -55,7 +53,6 @@ fn search_latency_at_250k_rows() {
     }
     let _insert_ms = t_ins.elapsed().as_millis();
 
-    // Reopen from disk to measure cold index load + live count.
     t.reopen();
     assert_eq!(TOTAL, t.store().index().count());
 
@@ -64,7 +61,6 @@ fn search_latency_at_250k_rows() {
         samples[samples.len() / 2]
     };
 
-    // Binary scan median < 100 ms.
     let mut scan_times = Vec::new();
     let mut hits_found = 0usize;
     for (q_idx, qv) in &planted_queries {
@@ -72,7 +68,6 @@ fn search_latency_at_250k_rows() {
         let cands = t.store().index().scan(qv, VectorFilter::ALL, 400);
         scan_times.push(sw.elapsed().as_secs_f64() * 1000.0);
         assert!(!cands.is_empty());
-        // Check recall of the planted near-match in top-400 binary candidates.
         let want_rid = (*q_idx as i64) + 1;
         if cands.iter().any(|c| c.rid == want_rid) {
             hits_found += 1;
@@ -85,7 +80,6 @@ fn search_latency_at_250k_rows() {
     let recall = (hits_found as f64) / (planted_queries.len() as f64);
     assert!(recall >= 0.90, "binary prefilter recall {recall:.2} < 0.90");
 
-    // Vector, Hybrid, Text, and filtered search medians < 100 ms.
     for (mode, app_filter) in [
         (SearchMode::Vector, None),
         (SearchMode::Hybrid, None),

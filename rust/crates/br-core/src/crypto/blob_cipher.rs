@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -18,11 +18,6 @@ use crate::win32;
 
 type KeyProvider = Arc<dyn Fn() -> Result<Zeroizing<Vec<u8>>, CryptoError> + Send + Sync>;
 
-/// AES-256-GCM file encryption in 64 KiB chunks. Key = HKDF(data key, `"betterrecall-blob"`).
-///
-/// File format: header `"BRB1"` | version `1` | 3 reserved zero bytes | 12-byte random file nonce,
-/// then chunks of ciphertext + 16-byte tag. Chunk nonce = file nonce XOR big-endian chunk index in
-/// the last 8 bytes. AAD = header | final flag (`0` or `1`).
 #[derive(Clone)]
 pub struct BlobCipher {
     key_provider: KeyProvider,
@@ -46,6 +41,7 @@ impl BlobCipher {
         Self::new(move || vault.derive("betterrecall-blob"))
     }
 
+    // PRIVACY: Opens blob files with exclusive sharing and encrypts every 64 KiB chunk with AES-256-GCM using a fresh per-file nonce.
     pub fn open_write(&self, path: &Path) -> Result<BlobWriter, CryptoError> {
         let resolved = full_path(path).unwrap_or_else(|_| path.to_path_buf());
         if let Some(dir) = resolved.parent() {
@@ -81,6 +77,7 @@ impl BlobCipher {
         BlobReader::new(fs, key)
     }
 
+    // PRIVACY: XORs the chunk index into the per-file nonce so chunks cannot be reordered or duplicated without failing authentication.
     pub fn chunk_nonce(file_nonce: &[u8; 12], index: i64) -> [u8; 12] {
         let mut nonce = *file_nonce;
         let idx = index.to_be_bytes();
@@ -90,6 +87,7 @@ impl BlobCipher {
         nonce
     }
 
+    // PRIVACY: Binds the file header and final-chunk flag into GCM AAD so truncation or header tampering fails decryption.
     pub fn aad(header: &[u8; Self::HEADER_BYTES], is_final: bool) -> [u8; Self::HEADER_BYTES + 1] {
         let mut aad = [0u8; Self::HEADER_BYTES + 1];
         aad[..Self::HEADER_BYTES].copy_from_slice(header);
@@ -149,7 +147,6 @@ impl BlobWriter {
         Ok(())
     }
 
-    /// Emits the final authenticated chunk and flushes to disk.
     pub fn finish(mut self) -> io::Result<()> {
         if !self.done {
             self.done = true;
@@ -186,6 +183,7 @@ impl Write for BlobWriter {
     }
 }
 
+// PRIVACY: Zeroizes the staging plaintext buffer after each chunk and on drop so unencrypted capture data does not remain in RAM.
 impl Drop for BlobWriter {
     fn drop(&mut self) {
         if !self.done {
@@ -304,6 +302,7 @@ impl Read for BlobReader {
     }
 }
 
+// PRIVACY: Zeroizes the decrypted plaintext buffer on drop so sensitive content read from blobs is wiped from RAM.
 impl Drop for BlobReader {
     fn drop(&mut self) {
         self.plain.zeroize();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -12,7 +12,6 @@ use crate::hosting::{Log, WorkerSettings};
 use crate::protocol::errors::{WorkerError, WorkerErrors};
 use crate::vectors::VectorMath;
 
-/// One decoded response: header plus optional payload.
 #[derive(Debug, Clone)]
 pub struct WorkerReply {
     pub header: WorkerResponse,
@@ -20,7 +19,6 @@ pub struct WorkerReply {
     pub shutdown: bool,
 }
 
-/// Validates one request, calls the engine, and maps errors to the section 4 error strings.
 pub struct RequestHandler<'a> {
     engine: &'a dyn IWorkerEngine,
     settings: Box<dyn Fn() -> WorkerSettings + Send + Sync + 'a>,
@@ -42,7 +40,6 @@ impl<'a> RequestHandler<'a> {
         }
     }
 
-    /// True while the engine still loads models in the background after hello.
     pub fn engine_loading(&self) -> bool {
         self.engine.loading()
     }
@@ -67,7 +64,12 @@ impl<'a> RequestHandler<'a> {
         }
 
         let sw = Instant::now();
-        match self.dispatch(&req, payload, sw) {
+        let result = if matches!(req.op.as_str(), "bench" | "benchThreads") {
+            self.dispatch(&req, payload, sw)
+        } else {
+            crate::memory::op_scope(|| self.dispatch(&req, payload, sw))
+        };
+        match result {
             Ok(reply) => {
                 Log::debug(&format!(
                     "op={} id={} ok={} in={}B ms={:.1}",
@@ -108,8 +110,6 @@ impl<'a> RequestHandler<'a> {
         }
     }
 
-    /// A missing model fails every request of its op (one per keyframe for ocr): logged once per op and model
-    /// per worker start, not once per request (sweep 3 D19). Other failures are always logged.
     pub fn should_log_failure(&self, op: &str, message: &str) -> bool {
         if !message.starts_with("Model not installed") {
             return true;
@@ -142,26 +142,12 @@ impl<'a> RequestHandler<'a> {
                 {
                     return Err(WorkerError::bad_request("nsfw range"));
                 }
-                if let Some(g) = r.nsfw_grid
-                    && !(1..=3).contains(&g)
-                {
-                    return Err(WorkerError::bad_request("nsfw grid"));
-                }
-                if let Some(dt) = r.nsfw_detector
-                    && (dt.is_nan() || dt <= 0.0 || dt > 1.0)
-                {
-                    return Err(WorkerError::bad_request("nsfw detector range"));
-                }
-                let result = self.engine.embed_image(
-                    &image,
-                    r.nsfw,
-                    r.nsfw_grid.unwrap_or(1),
-                    r.nsfw_detector,
-                )?;
+                let result = self.engine.embed_image(&image, r.nsfw)?;
                 if let Some(dropped) = result.dropped {
                     let mut resp = WorkerResponse::ok(r.id);
                     resp.ms = Some(ms(sw));
                     resp.dropped = Some(dropped);
+                    resp.nsfw_scores = result.nsfw_scores;
                     return Ok(WorkerReply {
                         header: self.served(resp),
                         payload: Vec::new(),
@@ -173,9 +159,31 @@ impl<'a> RequestHandler<'a> {
                 let mut resp = WorkerResponse::ok(r.id);
                 resp.dim = Some(v.len() as i32);
                 resp.ms = Some(ms(sw));
+                resp.nsfw_scores = result.nsfw_scores;
                 Ok(WorkerReply {
                     header: self.served(resp),
                     payload: BinaryFrame::floats_to_bytes(&v),
+                    shutdown: false,
+                })
+            }
+            "nsfw_check" => {
+                let image = Self::validate_image(r, payload)?;
+                let Some(t) = r.nsfw else {
+                    return Err(WorkerError::bad_request("nsfw threshold missing"));
+                };
+                if t.is_nan() || t <= 0.0 || t > 1.0 {
+                    return Err(WorkerError::bad_request("nsfw range"));
+                }
+                let verdict = self.engine.nsfw_check(&image, t)?;
+                let mut resp = WorkerResponse::ok(r.id);
+                resp.ms = Some(ms(sw));
+                resp.nsfw_scores = verdict.scores;
+                if verdict.dropped {
+                    resp.dropped = Some("nsfw".to_string());
+                }
+                Ok(WorkerReply {
+                    header: self.served(resp),
+                    payload: Vec::new(),
                     shutdown: false,
                 })
             }
@@ -221,7 +229,6 @@ impl<'a> RequestHandler<'a> {
                 if !Self::is_language(&lang) {
                     return Err(WorkerError::bad_request("language"));
                 }
-                // E2: zeroize decoded PCM buffer on drop (including early error returns).
                 let mut pcm = crate::ZeroOnDrop::new(Vec::with_capacity(payload.len() / 4));
                 for chunk in payload.as_chunks::<4>().0 {
                     let x = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
@@ -242,7 +249,12 @@ impl<'a> RequestHandler<'a> {
             }
             "ocr" => {
                 let image = Self::validate_image(r, payload)?;
-                let mut result = self.engine.ocr(&image, r.entities == Some(true))?;
+                let mut result = self.engine.ocr_with_limits(
+                    &image,
+                    r.entities == Some(true),
+                    r.retry_boxes,
+                    r.max_explore,
+                )?;
                 result.ms = ms(sw);
                 let mut resp = WorkerResponse::ok(r.id);
                 resp.ms = Some(ms(sw));
@@ -284,8 +296,6 @@ impl<'a> RequestHandler<'a> {
         }
     }
 
-    /// Stamps the embedder that served the request (A-M3): the agent files the vector under it
-    /// and follows a model or device switch that came without a new hello.
     fn served(&self, mut r: WorkerResponse) -> WorkerResponse {
         if let Some(e) = self.engine.embedder() {
             r.model = Some(e.model);
@@ -344,13 +354,10 @@ impl<'a> RequestHandler<'a> {
         })
     }
 
-    /// `"auto"`, or a code Whisper has a language token for (`WhisperLanguages`):
-    /// an unknown code is a bad request, not a `"Device failed"` from the Whisper runtime.
     pub fn is_language(lang: &str) -> bool {
         WhisperLanguages::is_valid(lang)
     }
 
-    /// Best-effort `id` from a JSON header that failed to deserialize as a whole.
     pub fn try_read_id(header: &[u8]) -> i64 {
         let mut p = 0usize;
         skip_ws(header, &mut p);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! E2: RAII wrapper that zeroizes sensitive worker buffers (frames, crops, tensors, PCM) on drop.
 
@@ -7,7 +7,6 @@ use std::ops::{Deref, DerefMut};
 
 use zeroize::Zeroize;
 
-/// Zeroizes its inner value on drop, including on early `?` returns and error paths.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ZeroOnDrop<T: Zeroize>(pub T);
 
@@ -17,6 +16,7 @@ impl<T: Zeroize> ZeroOnDrop<T> {
     }
 }
 
+// PRIVACY: ZeroOnDrop wipes sensitive frame, audio, and tensor buffers on every exit path, including errors and panics.
 impl<T: Zeroize> Drop for ZeroOnDrop<T> {
     fn drop(&mut self) {
         self.0.zeroize();
@@ -64,7 +64,6 @@ mod tests {
 
     #[test]
     fn frame_read_payload_is_zero_on_drop_e2() {
-        // Compile-time check that FrameRead::Frame carries ZeroOnDrop<Vec<u8>> for header & payload.
         let ctor: fn(ZeroOnDrop<Vec<u8>>, ZeroOnDrop<Vec<u8>>) -> FrameRead = FrameRead::Frame;
         let frame = ctor(
             ZeroOnDrop::new(b"{}".to_vec()),

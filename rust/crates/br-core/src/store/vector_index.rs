@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! In-RAM binary vector index (sign-bit Hamming scan + float prefix cosine).
 
@@ -7,8 +7,6 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 use std::sync::RwLock;
 
-/// Filter for the first-stage scan. `app_id` / `site_id` `-1` means any; `-2` matches nothing.
-/// `kind_mask` bit 0 screen, bit 1 audio, bit 2 replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VectorFilter {
     pub from_ms: i64,
@@ -22,7 +20,7 @@ impl VectorFilter {
     pub const ALL: Self = Self {
         from_ms: i64::MIN,
         to_ms: i64::MAX,
-        kind_mask: 3,
+        kind_mask: 7,
         app_id: -1,
         site_id: -1,
     };
@@ -38,7 +36,6 @@ impl VectorFilter {
     }
 }
 
-/// Candidate from the binary scan: store row id, Hamming distance, bits compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VectorCandidate {
     pub rid: i64,
@@ -46,11 +43,10 @@ pub struct VectorCandidate {
     pub dim: i32,
 }
 
-/// First-stage vector search.
 pub trait VectorIndex: Send + Sync {
     fn count(&self) -> usize;
     fn upsert(&self, rid: i64, vector: &[f32], ts_ms: i64, kind: i32, app_lower: &str, site: &str);
-    #[allow(clippy::too_many_arguments)] // one field per index column, as in C#
+    #[allow(clippy::too_many_arguments)]
     fn upsert_bits(
         &self,
         rid: i64,
@@ -65,11 +61,13 @@ pub trait VectorIndex: Send + Sync {
     }
     fn remove(&self, rid: i64);
     fn clear(&self);
-    /// Top-N rows by Hamming distance between sign bits; each row compared over `min(query dim, row dim)`.
     fn scan(&self, query: &[f32], filter: VectorFilter, top_n: usize) -> Vec<VectorCandidate>;
     fn app_id(&self, app_lower: &str) -> i32;
     fn site_id(&self, _site: &str) -> i32 {
         -2
+    }
+    fn memory_bytes(&self) -> usize {
+        0
     }
 }
 
@@ -178,8 +176,8 @@ impl IndexState {
             return;
         };
         seg.alive[slot] = false;
-        // A purged row's sign signature does not stay in RAM until compaction (B19).
         let start = slot * seg.words;
+        // PRIVACY: overwrite removed vector bits and timestamp with zeros so purged entries leave no embedding data in RAM.
         seg.bits[start..start + seg.words].fill(0);
         seg.ts[slot] = 0;
         let app_id = seg.app[slot];
@@ -219,7 +217,6 @@ fn compact_segment(seg: &mut Segment, where_map: &mut HashMap<i64, (usize, usize
     seg.dead = 0;
 }
 
-/// In-RAM binary copy (one sign bit per dimension) per row, grouped by row dim.
 pub struct BinaryVectorIndex {
     lock: RwLock<IndexState>,
 }
@@ -237,13 +234,36 @@ impl BinaryVectorIndex {
         }
     }
 
-    /// Tests: app and site names currently held.
+    pub fn memory_bytes(&self) -> usize {
+        let st = self.lock.read().expect("vector index read lock");
+        let segs: usize = st
+            .segments
+            .values()
+            .map(|s| {
+                s.bits.capacity() * std::mem::size_of::<u64>()
+                    + s.ts.capacity() * std::mem::size_of::<i64>()
+                    + s.rid.capacity() * std::mem::size_of::<i64>()
+                    + s.kind.capacity()
+                    + s.app.capacity() * std::mem::size_of::<i32>()
+                    + s.site.capacity() * std::mem::size_of::<i32>()
+                    + s.alive.capacity() * std::mem::size_of::<bool>()
+            })
+            .sum();
+        let names: usize = st
+            .apps
+            .keys()
+            .chain(st.sites.keys())
+            .map(String::capacity)
+            .sum();
+        let map_bytes = st.where_map.capacity() * std::mem::size_of::<(i64, usize, usize)>();
+        segs + names + map_bytes
+    }
+
     pub fn name_counts(&self) -> (usize, usize) {
         let st = self.lock.read().expect("vector index read lock");
         (st.apps.len(), st.sites.len())
     }
 
-    /// Tests: true when any bit word of the segment of this dim beyond its live rows, or of a dead row, is set.
     pub fn has_stale_bits(&self, dim: usize) -> bool {
         let st = self.lock.read().expect("vector index read lock");
         let Some(seg) = st.segments.get(&dim) else {
@@ -261,7 +281,6 @@ impl BinaryVectorIndex {
         false
     }
 
-    /// Sign bits of `v[0..dim)`, little-endian bit order within each 64-bit word.
     pub fn sign_bits(v: &[f32], words: &mut [u64]) {
         words.fill(0);
         for (i, &x) in v.iter().enumerate() {
@@ -281,7 +300,6 @@ impl BinaryVectorIndex {
         out
     }
 
-    /// Cosine of the first `dim` components of `a` and `b`, each renormalised over that prefix.
     pub fn prefix_cosine(a: &[f32], b: &[f32], dim: usize) -> f32 {
         let a = &a[..dim];
         let b = &b[..dim];
@@ -305,7 +323,6 @@ struct HeapItem(VectorCandidate);
 
 impl Ord for HeapItem {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Max-heap by distance so `peek()` returns the worst (largest) distance in top-N.
         self.0
             .distance
             .cmp(&other.0.distance)
@@ -409,6 +426,10 @@ impl VectorIndex for BinaryVectorIndex {
         st.site_refs.clear();
         st.next_app = 0;
         st.next_site = 0;
+    }
+
+    fn memory_bytes(&self) -> usize {
+        Self::memory_bytes(self)
     }
 
     fn scan(&self, query: &[f32], filter: VectorFilter, top_n: usize) -> Vec<VectorCandidate> {
@@ -520,4 +541,21 @@ fn hamming(a: &[u64], b: &[u64], words: usize) -> i32 {
         j += 1;
     }
     d as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_bytes_grows_with_rows() {
+        let idx = BinaryVectorIndex::new();
+        let empty = idx.memory_bytes();
+        let v = vec![1.0f32; 768];
+        for i in 1..=2000 {
+            idx.upsert(i, &v, i * 1000, 0, "app.exe", "example.com");
+        }
+        let after = idx.memory_bytes();
+        assert!(after > empty, "expected {after} > {empty}");
+    }
 }

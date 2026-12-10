@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::collections::VecDeque;
 use std::os::windows::ffi::OsStrExt;
@@ -52,13 +52,66 @@ pub struct PlayerSnapshot {
     pub has_audio: bool,
     pub notice: Option<String>,
     pub error: Option<String>,
+    pub released: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DecodeCmd {
     Play,
     Pause,
     Seek(i64),
+    Release,
     Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlayState {
+    Playing,
+    Paused,
+    Eof,
+    Released { eof: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlayAction {
+    None,
+    Resume,
+    Pause,
+    Restart,
+    SeekTo(i64),
+    Release,
+    Reopen { at_ms: i64, play: bool },
+}
+
+const KEPT_POSITION: i64 = -1;
+
+fn on_cmd(state: PlayState, cmd: DecodeCmd) -> (PlayState, PlayAction) {
+    use PlayState::{Eof, Paused, Playing, Released};
+    match (state, cmd) {
+        (_, DecodeCmd::Stop) => (state, PlayAction::None),
+        (Playing, DecodeCmd::Play) => (Playing, PlayAction::None),
+        (Paused, DecodeCmd::Play) => (Playing, PlayAction::Resume),
+        (Eof, DecodeCmd::Play) => (Playing, PlayAction::Restart),
+        (Released { eof }, DecodeCmd::Play) => (
+            Playing,
+            PlayAction::Reopen {
+                at_ms: if eof { 0 } else { KEPT_POSITION },
+                play: true,
+            },
+        ),
+        (Playing, DecodeCmd::Pause) => (Paused, PlayAction::Pause),
+        (Paused | Eof | Released { .. }, DecodeCmd::Pause) => (state, PlayAction::None),
+        (Playing, DecodeCmd::Seek(t)) => (Playing, PlayAction::SeekTo(t)),
+        (Paused | Eof, DecodeCmd::Seek(t)) => (Paused, PlayAction::SeekTo(t)),
+        (Released { .. }, DecodeCmd::Seek(t)) => (Paused, PlayAction::Reopen { at_ms: t.max(0), play: false }),
+        (Released { .. }, DecodeCmd::Release) => (state, PlayAction::None),
+        (Eof, DecodeCmd::Release) => (Released { eof: true }, PlayAction::Release),
+        (Playing | Paused, DecodeCmd::Release) => (Released { eof: false }, PlayAction::Release),
+    }
+}
+
+fn eof_release_due(queue_len: usize, since_eof: Duration) -> bool {
+    queue_len == 0 || since_eof >= Duration::from_secs(1)
 }
 
 struct SharedState {
@@ -69,7 +122,6 @@ struct SharedState {
     stop: AtomicBool,
 }
 
-/// Media Foundation + WASAPI replay player running decode on a dedicated thread.
 pub struct MediaPlayer {
     shared: Arc<SharedState>,
     cmd_tx: mpsc::Sender<DecodeCmd>,
@@ -123,6 +175,14 @@ impl MediaPlayer {
         let _ = self.cmd_tx.send(DecodeCmd::Seek(ms.max(0)));
     }
 
+    pub fn release(&self) {
+        let _ = self.cmd_tx.send(DecodeCmd::Release);
+    }
+
+    pub fn is_released(&self) -> bool {
+        self.shared.snapshot.lock().map(|s| s.released).unwrap_or(false)
+    }
+
     pub fn set_volume(&self, volume: f32) {
         self.shared
             .volume_bits
@@ -141,8 +201,8 @@ impl MediaPlayer {
             .unwrap_or_default()
     }
 
-    /// Pop the next frame due at or before the current master clock, dropping late frames.
     pub fn take_due_frame(&self) -> Option<DecodedFrame> {
+        // LOCK: read and release snapshot before locking frames, and release frames before updating snapshot; decode_loop nests frames -> snapshot, never snapshot -> frames.
         let (clock_ms, is_eof) = self
             .shared
             .snapshot
@@ -204,10 +264,13 @@ fn run_decode_thread(
         return;
     }
 
+    // SAFETY: initializes COM in MTA mode on this dedicated decode thread, balanced by CoUninitialize below.
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    // SAFETY: initializes Media Foundation for this thread, balanced by MFShutdown below.
     if let Err(e) = unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) } {
         set_error(&shared, format!("MFStartup failed: {e}"));
         if com_ok {
+            // SAFETY: com_ok is true only when CoInitializeEx succeeded above, balancing the refcount once.
             unsafe { CoUninitialize() };
         }
         return;
@@ -218,6 +281,7 @@ fn run_decode_thread(
         set_error(&shared, e);
     }
 
+    // SAFETY: all Media Foundation COM objects were dropped when decode_loop returned; balances MFStartup and CoInitializeEx.
     unsafe {
         let _ = MFShutdown();
         if com_ok {
@@ -226,13 +290,13 @@ fn run_decode_thread(
     }
 }
 
-/// `video_processing`: let Media Foundation convert to RGB32 (its video processor keeps a pool of full-size 32-bit
-/// frames, 15-33 MB each at replay resolutions). Off for the NV12 path, which takes the decoder's own output.
 fn create_source_reader(path: &Path, video_processing: bool) -> Result<IMFSourceReader, String> {
     let mut attrs = None;
+    // SAFETY: MF is initialized on this thread and attrs is a valid out-pointer for IMFAttributes.
     unsafe { MFCreateAttributes(&mut attrs, 2) }
         .map_err(|e| format!("MFCreateAttributes: {e}"))?;
     let attrs = attrs.ok_or_else(|| "MFCreateAttributes returned None".to_string())?;
+    // SAFETY: attrs is a valid IMFAttributes COM interface on this MF-initialized thread.
     unsafe {
         if video_processing {
             attrs
@@ -250,6 +314,7 @@ fn create_source_reader(path: &Path, video_processing: bool) -> Result<IMFSource
         .chain(Some(0))
         .collect();
 
+    // SAFETY: wide is NUL-terminated UTF-16 alive across the call and attrs is a valid IMFAttributes interface.
     unsafe { MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), &attrs) }
         .map_err(|e| format!("MFCreateSourceReaderFromURL({}): {e}", path.display()))
 }
@@ -259,7 +324,6 @@ struct VideoFormat {
     width: u32,
     height: u32,
     stride: i32,
-    /// NV12 (decoder output: Y plane then interleaved UV at half resolution) or RGB32 (video processor output).
     nv12: bool,
     crop_x: u32,
     crop_y: u32,
@@ -268,11 +332,13 @@ struct VideoFormat {
 }
 
 fn read_video_format(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat, String> {
+    // SAFETY: reader is a valid IMFSourceReader COM interface on this MF-initialized thread.
     let current = unsafe {
         reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)
     }
     .map_err(|e| format!("GetCurrentMediaType(video): {e}"))?;
 
+    // SAFETY: current is a valid IMFMediaType COM interface on this thread.
     let frame_size = unsafe { current.GetUINT64(&MF_MT_FRAME_SIZE) }
         .map_err(|e| format!("GetUINT64(MF_MT_FRAME_SIZE): {e}"))?;
     let width = (frame_size >> 32) as u32;
@@ -281,6 +347,7 @@ fn read_video_format(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat
         return Err(crate::i18n::tr("Video stream reported 0x0 frame size").into());
     }
 
+    // SAFETY: current is a valid IMFMediaType COM interface on this thread.
     let stride = unsafe { current.GetUINT32(&MF_MT_DEFAULT_STRIDE) }
         .map(|v| v as i32)
         .unwrap_or(if nv12 { width as i32 } else { (width * 4) as i32 });
@@ -288,6 +355,7 @@ fn read_video_format(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat
     let (mut crop_x, mut crop_y, mut crop_w, mut crop_h) = (0u32, 0u32, width, height);
     let mut area_bytes = [0u8; std::mem::size_of::<MFVideoArea>()];
     let mut blob_len = 0u32;
+    // SAFETY: current is valid, area_bytes is a writable byte buffer sized for MFVideoArea, and blob_len is a valid out-pointer.
     if unsafe {
         current.GetBlob(
             &MF_MT_MINIMUM_DISPLAY_APERTURE,
@@ -298,6 +366,7 @@ fn read_video_format(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat
     .is_ok()
         && blob_len as usize >= std::mem::size_of::<MFVideoArea>()
     {
+        // SAFETY: MFVideoArea is plain data and GetBlob wrote at least sizeof(MFVideoArea) initialized bytes into area_bytes.
         let area: MFVideoArea =
             unsafe { std::ptr::read_unaligned(area_bytes.as_ptr().cast::<MFVideoArea>()) };
         let ox = area.OffsetX.value.max(0) as u32;
@@ -325,9 +394,11 @@ fn read_video_format(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat
 }
 
 fn configure_video_stream(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat, String> {
+    // SAFETY: MF is initialized on this thread; MFCreateMediaType returns an owned IMFMediaType.
     let out_type: IMFMediaType =
         unsafe { MFCreateMediaType() }.map_err(|e| format!("MFCreateMediaType(video): {e}"))?;
     let subtype = if nv12 { &MFVideoFormat_NV12 } else { &MFVideoFormat_RGB32 };
+    // SAFETY: out_type and reader are valid COM interfaces on this MF-initialized thread.
     unsafe {
         out_type
             .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
@@ -352,8 +423,6 @@ fn configure_video_stream(reader: &IMFSourceReader, nv12: bool) -> Result<VideoF
     read_video_format(reader, nv12)
 }
 
-/// Opens the file for NV12 output straight from the decoder; when the decoder cannot give NV12, reopens it with the
-/// video processor for RGB32 (the previous path).
 fn open_video(path: &Path) -> Result<(IMFSourceReader, VideoFormat), String> {
     let reader = create_source_reader(path, false)?;
     match configure_video_stream(&reader, true) {
@@ -367,7 +436,38 @@ fn open_video(path: &Path) -> Result<(IMFSourceReader, VideoFormat), String> {
     }
 }
 
+type OpenedReader = (IMFSourceReader, VideoFormat, Option<WasapiPlayer>, i64);
+
+fn open_reader(path: &Path, nv12: Option<bool>) -> Result<OpenedReader, String> {
+    let (reader, fmt) = match nv12 {
+        Some(false) => {
+            let reader = create_source_reader(path, true)?;
+            let fmt = configure_video_stream(&reader, false)?;
+            (reader, fmt)
+        }
+        _ => open_video(path)?,
+    };
+    let duration_ms = read_duration_ms(&reader);
+    let audio = configure_audio_stream(&reader);
+    if audio.is_none() {
+        deselect_audio_stream(&reader);
+    }
+    Ok((reader, fmt, audio, duration_ms))
+}
+
+fn log_release(reason: &str) {
+    if br_core::Log::level() != br_core::LogLevel::Debug {
+        return;
+    }
+    let u = br_contracts::usage::sample_process(std::process::id());
+    br_core::Log::debug(&format!(
+        "player released ({reason}) ws={} private={}",
+        u.ws_mb, u.private_mb
+    ));
+}
+
 fn deselect_audio_stream(reader: &IMFSourceReader) {
+    // SAFETY: reader is a valid IMFSourceReader COM interface on this MF-initialized thread.
     unsafe {
         let _ = reader.SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, false);
     }
@@ -377,6 +477,7 @@ fn configure_audio_stream(reader: &IMFSourceReader) -> Option<WasapiPlayer> {
     let wasapi = WasapiPlayer::open().ok()?;
     let fmt = wasapi.format;
 
+    // SAFETY: MF is initialized on this thread; MFCreateMediaType returns an owned IMFMediaType.
     let out_type: IMFMediaType = unsafe { MFCreateMediaType() }.ok()?;
     let subtype = if fmt.is_float {
         &MFAudioFormat_Float
@@ -385,6 +486,7 @@ fn configure_audio_stream(reader: &IMFSourceReader) -> Option<WasapiPlayer> {
     };
     let avg_bytes = fmt.sample_rate.saturating_mul(u32::from(fmt.block_align));
 
+    // SAFETY: out_type and reader are valid COM interfaces on this MF-initialized thread.
     let ok = unsafe {
         out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).is_ok()
             && out_type.SetGUID(&MF_MT_SUBTYPE, subtype).is_ok()
@@ -416,6 +518,7 @@ fn configure_audio_stream(reader: &IMFSourceReader) -> Option<WasapiPlayer> {
 }
 
 fn read_duration_ms(reader: &IMFSourceReader) -> i64 {
+    // SAFETY: reader is a valid IMFSourceReader COM interface on this thread; returned PROPVARIANT is cleared below.
     let Ok(mut prop) = (unsafe {
         reader.GetPresentationAttribute(
             MF_SOURCE_READER_MEDIASOURCE.0 as u32,
@@ -424,6 +527,7 @@ fn read_duration_ms(reader: &IMFSourceReader) -> i64 {
     }) else {
         return 0;
     };
+    // SAFETY: inner.vt is checked before reading the matching uhVal or hVal union field, and PropVariantClear frees prop once.
     let val_100ns = unsafe {
         let inner = &prop.Anonymous.Anonymous;
         let v = if inner.vt == VT_UI8 {
@@ -460,11 +564,11 @@ fn seek_reader(reader: &IMFSourceReader, target_ms: i64) -> Result<(), String> {
             }),
         },
     };
+    // SAFETY: reader is a valid IMFSourceReader and prop is a plain VT_I8 PROPVARIANT requiring no heap cleanup.
     unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &prop) }
         .map_err(|e| format!("SetCurrentPosition({target_ms}ms): {e}"))
 }
 
-/// NV12 to BGRA for the shown crop, BT.709 limited range (what the agent's H.264/HEVC/AV1 replays use).
 fn nv12_to_render_image(src: &[u8], fmt: VideoFormat) -> Option<Arc<RenderImage>> {
     let dst = nv12_to_bgra(src, fmt)?;
     let img_buf: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_raw(fmt.crop_w, fmt.crop_h, dst)?;
@@ -492,7 +596,6 @@ fn nv12_to_bgra(src: &[u8], fmt: VideoFormat) -> Option<Vec<u8>> {
         let out = &mut dst[row * cw * 4..(row + 1) * cw * 4];
         for col in 0..cw {
             let fx = cx + col;
-            // BT.709 limited range, 8-bit fixed point (x256).
             let c = i32::from(yrow[fx]) - 16;
             let d = i32::from(uvrow[fx & !1]) - 128;
             let e = i32::from(uvrow[(fx & !1) + 1]) - 128;
@@ -537,7 +640,6 @@ fn rgb32_to_render_image(src: &[u8], fmt: VideoFormat) -> Option<Arc<RenderImage
         let srow = &src[src_offset..src_offset + out_row_bytes];
         let drow = &mut dst[y * out_row_bytes..(y + 1) * out_row_bytes];
         drow.copy_from_slice(srow);
-        // MFVideoFormat_RGB32 leaves the 4th byte as 0 (XRGB); force alpha = 0xFF for GPUI BGRA.
         for px in drow.as_chunks_mut::<4>().0 {
             px[3] = 0xFF;
         }
@@ -554,21 +656,21 @@ fn decode_loop(
     shared: &Arc<SharedState>,
     cmd_rx: &mpsc::Receiver<DecodeCmd>,
 ) -> Result<(), String> {
-    let (reader, mut video_fmt) = open_video(path)?;
-    let duration_ms = read_duration_ms(&reader);
-    let mut audio = configure_audio_stream(&reader);
-    if audio.is_none() {
-        deselect_audio_stream(&reader);
-    }
+    let (first_reader, mut video_fmt, mut audio, mut duration_ms) = open_reader(path, None)?;
+    let mut reader = Some(first_reader);
 
     let mut playing = true;
     let mut eof = false;
+    let mut eof_at = Instant::now();
+    let mut released: Option<bool> = None;
     let mut audio_eof = audio.is_none();
     let mut mono_base_ms = clamp_offset_ms(start_offset_ms, duration_ms);
     let mut mono_start = Instant::now();
 
-    if mono_base_ms > 0 {
-        let _ = seek_reader(&reader, mono_base_ms);
+    if mono_base_ms > 0
+        && let Some(ref r) = reader
+    {
+        let _ = seek_reader(r, mono_base_ms);
     }
     if let Some(ref a) = audio {
         a.flush(mono_base_ms);
@@ -590,45 +692,71 @@ fn decode_loop(
     let mut consecutive_convert_errors: u32 = 0;
 
     while !shared.stop.load(Ordering::Relaxed) {
+        let mut cmds: Vec<DecodeCmd> = Vec::new();
+        if released.is_some() {
+            match cmd_rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(cmd) => cmds.push(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else if eof {
+            let qlen = shared.frames.lock().map(|q| q.len()).unwrap_or(0);
+            if eof_release_due(qlen, eof_at.elapsed()) {
+                cmds.push(DecodeCmd::Release);
+            }
+        }
         while let Ok(cmd) = cmd_rx.try_recv() {
-            match cmd {
-                DecodeCmd::Play => {
-                    if !playing {
-                        playing = true;
-                        mono_start = Instant::now();
-                        if let Some(ref a) = audio {
-                            a.set_playing(true);
-                        }
-                        if eof {
-                            eof = false;
-                            audio_eof = audio.is_none();
-                            mono_base_ms = 0;
-                            let _ = seek_reader(&reader, 0);
-                            if let Some(ref a) = audio {
-                                a.flush(0);
-                            }
-                            if let Ok(mut snap) = shared.snapshot.lock() {
-                                snap.eof = false;
-                            }
-                        }
+            cmds.push(cmd);
+        }
+        for cmd in cmds {
+            if cmd == DecodeCmd::Stop {
+                shared.stop.store(true, Ordering::Relaxed);
+                continue;
+            }
+            let state = match released {
+                Some(e) => PlayState::Released { eof: e },
+                None if eof => PlayState::Eof,
+                None if playing => PlayState::Playing,
+                None => PlayState::Paused,
+            };
+            let (next, action) = on_cmd(state, cmd);
+            match action {
+                PlayAction::None => {}
+                PlayAction::Resume => {
+                    mono_start = Instant::now();
+                    if let Some(ref a) = audio {
+                        a.set_playing(true);
                     }
                 }
-                DecodeCmd::Pause => {
-                    if playing {
-                        mono_base_ms = current_clock_ms(audio.as_ref(), mono_base_ms, mono_start, true);
-                        playing = false;
-                        if let Some(ref a) = audio {
-                            a.set_playing(false);
-                        }
+                PlayAction::Pause => {
+                    mono_base_ms = current_clock_ms(audio.as_ref(), mono_base_ms, mono_start, true);
+                    if let Some(ref a) = audio {
+                        a.set_playing(false);
                     }
                 }
-                DecodeCmd::Seek(target) => {
+                PlayAction::Restart => {
+                    audio_eof = audio.is_none();
+                    mono_base_ms = 0;
+                    mono_start = Instant::now();
+                    if let Some(ref r) = reader {
+                        let _ = seek_reader(r, 0);
+                    }
+                    if let Some(ref a) = audio {
+                        a.set_playing(true);
+                        a.flush(0);
+                    }
+                    if let Ok(mut snap) = shared.snapshot.lock() {
+                        snap.eof = false;
+                    }
+                }
+                PlayAction::SeekTo(target) => {
                     let clamped = clamp_offset_ms(target, duration_ms);
                     if let Ok(mut q) = shared.frames.lock() {
                         q.clear();
                     }
-                    let _ = seek_reader(&reader, clamped);
-                    eof = false;
+                    if let Some(ref r) = reader {
+                        let _ = seek_reader(r, clamped);
+                    }
                     audio_eof = audio.is_none();
                     mono_base_ms = clamped;
                     mono_start = Instant::now();
@@ -641,10 +769,61 @@ fn decode_loop(
                         snap.queue_len = 0;
                     }
                 }
-                DecodeCmd::Stop => {
-                    shared.stop.store(true, Ordering::Relaxed);
+                PlayAction::Release => {
+                    let kept = current_clock_ms(audio.as_ref(), mono_base_ms, mono_start, state == PlayState::Playing);
+                    mono_base_ms = if duration_ms > 0 { kept.min(duration_ms) } else { kept };
+                    if let Ok(mut q) = shared.frames.lock() {
+                        q.clear();
+                    }
+                    audio = None;
+                    audio_eof = true;
+                    reader = None;
+                    if let Ok(mut snap) = shared.snapshot.lock() {
+                        snap.released = true;
+                        snap.playing = false;
+                        snap.queue_len = 0;
+                        snap.decoded_fps = 0.0;
+                    }
+                    log_release(if state == PlayState::Eof { "eof" } else { "leave" });
+                }
+                PlayAction::Reopen { at_ms, play } => {
+                    let (r, fmt, a, dur) = open_reader(path, Some(video_fmt.nv12))?;
+                    video_fmt = fmt;
+                    if dur > 0 {
+                        duration_ms = dur;
+                    }
+                    let target = clamp_offset_ms(
+                        if at_ms == KEPT_POSITION { mono_base_ms } else { at_ms },
+                        duration_ms,
+                    );
+                    if target > 0 {
+                        let _ = seek_reader(&r, target);
+                    }
+                    if let Some(ref a) = a {
+                        a.flush(target);
+                        a.set_playing(play);
+                    }
+                    audio_eof = a.is_none();
+                    audio = a;
+                    reader = Some(r);
+                    mono_base_ms = target;
+                    mono_start = Instant::now();
+                    if let Ok(mut snap) = shared.snapshot.lock() {
+                        snap.released = false;
+                        snap.eof = false;
+                        snap.position_ms = target;
+                        snap.duration_ms = duration_ms;
+                        snap.has_audio = audio.is_some();
+                        snap.queue_len = 0;
+                    }
                 }
             }
+            playing = next == PlayState::Playing;
+            eof = next == PlayState::Eof;
+            released = match next {
+                PlayState::Released { eof: e } => Some(e),
+                _ => None,
+            };
         }
         if shared.stop.load(Ordering::Relaxed) {
             break;
@@ -662,7 +841,9 @@ fn decode_loop(
             mono_start = Instant::now();
             audio = None;
             audio_eof = true;
-            deselect_audio_stream(&reader);
+            if let Some(ref r) = reader {
+                deselect_audio_stream(r);
+            }
             if let Ok(mut snap) = shared.snapshot.lock() {
                 snap.has_audio = false;
                 snap.notice = Some(crate::i18n::tr("Audio device lost; playing without sound").into());
@@ -677,17 +858,21 @@ fn decode_loop(
                 clock_ms
             };
             snap.playing = playing;
-            snap.eof = eof;
+            snap.eof = eof || released == Some(true);
         }
 
+        if released.is_some() {
+            continue;
+        }
         if !playing || eof {
             thread::sleep(Duration::from_millis(12));
             continue;
         }
+        let Some(ref rd) = reader else {
+            thread::sleep(Duration::from_millis(12));
+            continue;
+        };
 
-        // Read each stream on its own: audio while its buffer is below ~250 ms, video only while the
-        // 3-frame queue has room. Reading MF_SOURCE_READER_ANY_STREAM let audio demand push video far
-        // ahead of the clock, so queued frames were evicted before they were ever due.
         let vq_len = shared.frames.lock().map(|q| q.len()).unwrap_or(0);
         let audio_low = !audio_eof
             && audio.as_ref().is_some_and(|a| {
@@ -712,8 +897,9 @@ fn decode_loop(
         let mut ts_100ns = 0i64;
         let mut sample = None;
 
+        // SAFETY: rd is a valid IMFSourceReader on this MF-initialized thread and all out-pointers are valid stack locals.
         let read_res = unsafe {
-            reader.ReadSample(
+            rd.ReadSample(
                 stream,
                 0,
                 None,
@@ -727,7 +913,7 @@ fn decode_loop(
         }
 
         if is_video && (flags & (MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32)) != 0 {
-            video_fmt = read_video_format(&reader, video_fmt.nv12)?;
+            video_fmt = read_video_format(rd, video_fmt.nv12)?;
         }
 
         if (flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32)) != 0 {
@@ -744,6 +930,7 @@ fn decode_loop(
                 };
             }
             eof = true;
+            eof_at = Instant::now();
             playing = false;
             if let Some(ref a) = audio {
                 a.set_playing(false);
@@ -766,14 +953,17 @@ fn decode_loop(
             continue;
         };
 
+        // SAFETY: sample is a valid IMFSample COM interface returned by ReadSample above.
         let Ok(buffer) = (unsafe { sample.ConvertToContiguousBuffer() }) else {
             continue;
         };
         let mut ptr = std::ptr::null_mut();
         let mut cur_len = 0u32;
+        // SAFETY: buffer is a valid IMFMediaBuffer; Lock pins ptr for cur_len readable bytes until Unlock below.
         if unsafe { buffer.Lock(&mut ptr, None, Some(&mut cur_len)) }.is_err() {
             continue;
         }
+        // SAFETY: buffer.Lock succeeded, guaranteeing ptr is readable for cur_len bytes until buffer.Unlock is called.
         let bytes = unsafe { std::slice::from_raw_parts(ptr, cur_len as usize) };
 
         if is_video {
@@ -789,9 +979,9 @@ fn decode_loop(
                 fps_window_start = Instant::now();
             }
 
-            // Drop late frames before converting/allocating when far behind master clock.
             let now_ms = current_clock_ms(audio.as_ref(), mono_base_ms, mono_start, playing);
             if pts_ms + 50 < now_ms {
+                // SAFETY: pairs with buffer.Lock above; bytes is no longer used after this unlock.
                 unsafe {
                     let _ = buffer.Unlock();
                 }
@@ -806,12 +996,14 @@ fn decode_loop(
             } else {
                 rgb32_to_render_image(bytes, video_fmt)
             };
+            // SAFETY: pairs with buffer.Lock above; bytes is no longer used after conversion finishes.
             unsafe {
                 let _ = buffer.Unlock();
             }
 
             if let Some(image) = rendered {
                 consecutive_convert_errors = 0;
+                // LOCK: lock order is frames before snapshot (never take frames while holding snapshot).
                 if let Ok(mut q) = shared.frames.lock() {
                     while q.len() >= MAX_QUEUED_FRAMES {
                         q.pop_front();
@@ -838,6 +1030,7 @@ fn decode_loop(
             if let Some(ref a) = audio {
                 a.push_bytes(bytes);
             }
+            // SAFETY: pairs with buffer.Lock above; bytes is no longer used after push_bytes copies it.
             unsafe {
                 let _ = buffer.Unlock();
             }
@@ -884,6 +1077,72 @@ mod tests {
 }
 
 #[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    #[test]
+    fn eof_releases_reader() {
+        assert_eq!(
+            on_cmd(PlayState::Eof, DecodeCmd::Release),
+            (PlayState::Released { eof: true }, PlayAction::Release)
+        );
+        assert!(eof_release_due(0, Duration::ZERO));
+        assert!(!eof_release_due(2, Duration::from_millis(100)));
+        assert!(eof_release_due(2, Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn play_after_eof_reopens_at_zero() {
+        assert_eq!(
+            on_cmd(PlayState::Released { eof: true }, DecodeCmd::Play),
+            (PlayState::Playing, PlayAction::Reopen { at_ms: 0, play: true })
+        );
+        assert_eq!(on_cmd(PlayState::Eof, DecodeCmd::Play), (PlayState::Playing, PlayAction::Restart));
+    }
+
+    #[test]
+    fn seek_after_release_reopens_at_target() {
+        for eof in [false, true] {
+            assert_eq!(
+                on_cmd(PlayState::Released { eof }, DecodeCmd::Seek(4_200)),
+                (PlayState::Paused, PlayAction::Reopen { at_ms: 4_200, play: false })
+            );
+        }
+    }
+
+    #[test]
+    fn release_keeps_position() {
+        for state in [PlayState::Playing, PlayState::Paused] {
+            assert_eq!(
+                on_cmd(state, DecodeCmd::Release),
+                (PlayState::Released { eof: false }, PlayAction::Release)
+            );
+        }
+        assert_eq!(
+            on_cmd(PlayState::Released { eof: false }, DecodeCmd::Play),
+            (PlayState::Playing, PlayAction::Reopen { at_ms: KEPT_POSITION, play: true })
+        );
+        let r = PlayState::Released { eof: false };
+        assert_eq!(on_cmd(r, DecodeCmd::Pause), (r, PlayAction::None));
+        assert_eq!(on_cmd(r, DecodeCmd::Release), (r, PlayAction::None));
+    }
+
+    #[test]
+    fn plain_transitions_match_the_old_loop() {
+        assert_eq!(on_cmd(PlayState::Paused, DecodeCmd::Play), (PlayState::Playing, PlayAction::Resume));
+        assert_eq!(on_cmd(PlayState::Playing, DecodeCmd::Pause), (PlayState::Paused, PlayAction::Pause));
+        assert_eq!(
+            on_cmd(PlayState::Eof, DecodeCmd::Seek(10)),
+            (PlayState::Paused, PlayAction::SeekTo(10))
+        );
+        assert_eq!(
+            on_cmd(PlayState::Playing, DecodeCmd::Seek(10)),
+            (PlayState::Playing, PlayAction::SeekTo(10))
+        );
+    }
+}
+
+#[cfg(test)]
 mod nv12_tests {
     use super::*;
 
@@ -893,7 +1152,6 @@ mod nv12_tests {
 
     #[test]
     fn nv12_converts_black_white_and_grey_with_bt709_limited_range() {
-        // 4x2 frame, stride 4: Y = 16 (black), 235 (white), 126 (mid grey); neutral chroma.
         let mut src = vec![16u8, 235, 126, 126, 16, 235, 126, 126];
         src.extend_from_slice(&[128, 128, 128, 128]);
         let out = nv12_to_bgra(&src, fmt(4, 2, 4)).unwrap();
@@ -907,7 +1165,6 @@ mod nv12_tests {
 
     #[test]
     fn nv12_red_has_red_dominant() {
-        // BT.709 limited red: Y 63, Cb 102, Cr 240.
         let src = vec![63u8, 63, 63, 63, 102, 240];
         let out = nv12_to_bgra(&src, fmt(2, 2, 2)).unwrap();
         assert!(out[2] > 240 && out[1] < 20 && out[0] < 20, "{:?}", &out[0..4]);

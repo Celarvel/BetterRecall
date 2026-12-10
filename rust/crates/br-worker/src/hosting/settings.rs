@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -12,23 +12,23 @@ use serde_json::Value;
 
 use crate::hosting::Log;
 
-/// The worker's view of `settings.json` (sweep 4 C5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerSettings {
     pub fake: bool,
     pub device: String,
+    pub runtime: String,
     pub model_dir: PathBuf,
     pub image_tokens: i32,
-    /// True when the input had `inference.imageTokens == 0` (Automatic) before fallback to 140.
     pub image_tokens_auto: bool,
     pub idle_exit_s: i32,
     pub dim: i32,
     pub audio_language: String,
-    pub eco_qos: bool,
+    pub whisper_model: String,
     pub memory_isolation: bool,
     pub log_level: String,
     pub nsfw_filter: bool,
-    pub nsfw_detector: bool,
+    pub nsfw_level: String,
+    pub nsfw_precision: String,
     pub nsfw_device: String,
     pub nsfw_gpu_adapter: String,
     pub gpu_adapter: String,
@@ -36,20 +36,26 @@ pub struct WorkerSettings {
     pub ocr_engine: String,
     pub ocr_languages: String,
     pub ocr_device: String,
-    /// `inference.laptopMode` (0.4.4), a valid value or the default.
     pub laptop_mode: String,
-    /// `inference.cpuThreads` (0.4.5): 0 (Auto) or 1..=`CPU_THREADS_MAX`; out of range is Auto.
     pub cpu_threads: i32,
-    /// 0.4.5-beta.part2 `ocr.model` (a `br_contracts::ocr_models::OCR_MODELS` value).
     pub ocr_model: String,
-    /// 0.4.5-beta.part2 `ocr.precision` (a `br_contracts::ocr_models::OCR_PRECISIONS` value).
     pub ocr_precision: String,
-    /// `inference.edition` is `lite` (`ocr.model` `auto` then means BetterRecall OCR Lite).
     pub lite_edition: bool,
-    /// `inference.embeddingPrecision` (`auto` | `fp16` | `int8`).
     pub embedding_precision: String,
-    /// 0.4.5-beta.part3.hf1 `inference.nerPrecision` (`auto` | `full` | `int8`).
+    pub embedding_model: String,
     pub ner_precision: String,
+    pub residency_enabled: bool,
+    pub amd_experimental: bool,
+    pub worker_eco_qos: bool,
+    pub worker_priority: br_contracts::WorkerPriority,
+    pub worker_memory_low: bool,
+    pub cpu_threads_rule: br_contracts::ThreadsRule,
+    pub ocr_precision_best: bool,
+    pub capture_monitors: i32,
+    pub capture_interval_ms: i32,
+    pub whisper_cap: br_contracts::WhisperRule,
+    pub perf_mode: br_contracts::performance::PerfMode,
+    pub audio_on: bool,
 }
 
 impl WorkerSettings {
@@ -59,10 +65,8 @@ impl WorkerSettings {
     pub const DEVICE_VALUES: [&'static str; 4] = ["auto", "npu", "gpu", "cpu"];
     pub const NSFW_DEVICE_VALUES: [&'static str; 5] = ["auto", "npu", "igpu", "gpu", "cpu"];
 
-    /// Cap on the agent's settings input (the agent has the same cap). Typical size is under 1 KB.
     pub const MAX_AGENT_INPUT_BYTES: usize = 64 * 1024;
 
-    /// Loads `settings.json` from `home`, falling back to defaults on missing/unreadable files.
     pub fn load(home: &Path) -> Self {
         let file = DataPaths::settings_file(home);
         let s = if file.exists() {
@@ -88,8 +92,6 @@ impl WorkerSettings {
         Self::from(&s, home)
     }
 
-    /// Reads the agent's settings from `input` to EOF: UTF-8 text, or `Err(reason)` when missing,
-    /// larger than `MAX_AGENT_INPUT_BYTES`, not valid UTF-8, or unreadable.
     pub fn read_agent_input<R: Read>(input: &mut R) -> Result<String, String> {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
@@ -112,15 +114,45 @@ impl WorkerSettings {
         String::from_utf8(buf).map_err(|_| "InvalidUtf8".to_string())
     }
 
-    /// Parses the agent's partial settings JSON object (SF1: fails closed on non-objects or bad JSON;
-    /// a key of the wrong type keeps its default as in `parse`).
     pub fn try_from_json(json: &str, home: &Path) -> Result<Self, String> {
+        let obj = parse_jsonc_object(json)?;
         let s = Self::parse(json)?;
-        Ok(Self::from(&s, home))
+        let mut out = Self::from(&s, home);
+        if let Some(Value::Object(perf)) = obj.get("perf") {
+            if let Some(v) = perf.get("workerEcoQos").and_then(Value::as_bool) {
+                out.worker_eco_qos = v;
+            }
+            if let Some(v) = perf.get("workerPriority").and_then(Value::as_str) {
+                out.worker_priority = br_contracts::WorkerPriority::parse(v);
+            }
+            if let Some(v) = perf.get("workerMemoryLow").and_then(Value::as_bool) {
+                out.worker_memory_low = v;
+            }
+            if let Some(v) = perf.get("cpuThreadsRule").and_then(Value::as_str) {
+                out.cpu_threads_rule = br_contracts::ThreadsRule::parse(v);
+            }
+            if let Some(v) = perf.get("ocrPrecisionBest").and_then(Value::as_bool) {
+                out.ocr_precision_best = v;
+            }
+            if let Some(v) = perf.get("whisperCap").and_then(Value::as_str) {
+                out.whisper_cap = br_contracts::WhisperRule::parse(v);
+            }
+            if let Some(v) = perf.get("audio").and_then(Value::as_bool) {
+                out.audio_on = v;
+            }
+            if let Some(v) = perf.get("mode").and_then(Value::as_str) {
+                out.perf_mode = br_contracts::performance::PerfMode::parse(v);
+            }
+            if let Some(v) = perf.get("captureMonitors").and_then(Value::as_i64) {
+                out.capture_monitors = i32::try_from(v).unwrap_or(1).max(1);
+            }
+            if let Some(v) = perf.get("captureIntervalMs").and_then(Value::as_i64) {
+                out.capture_interval_ms = i32::try_from(v).unwrap_or(out.capture_interval_ms);
+            }
+        }
+        Ok(out)
     }
 
-    /// Reads `settings.json` leniently: strips a UTF-8 BOM, `//` and `/* */` comments, and trailing commas;
-    /// keys of the wrong type keep only that key's default. Returns `Err` when the text is not a JSON object.
     pub fn parse(json: &str) -> Result<Settings, String> {
         let obj = parse_jsonc_object(json)?;
         if let Ok(whole) = serde_json::from_value::<Settings>(Value::Object(obj.clone())) {
@@ -147,18 +179,25 @@ impl WorkerSettings {
                 "log" => merge_section("log", sec_map, &mut out.log, warn),
                 "ocr" => merge_section("ocr", sec_map, &mut out.ocr, warn),
                 "developer" => merge_section("developer", sec_map, &mut out.developer, warn),
+                "capture" => merge_section("capture", sec_map, &mut out.capture, warn),
+                "performance" => merge_section("performance", sec_map, &mut out.performance, warn),
                 _ => {}
             }
         }
         Ok(out)
     }
 
-    /// Projects `Settings` into validated `WorkerSettings` with fallback defaults.
     pub fn from(s: &Settings, home: &Path) -> Self {
         let inf = &s.inference;
         let device_norm = inf.device.trim().to_ascii_lowercase();
         let device = if Self::DEVICE_VALUES.contains(&device_norm.as_str()) {
             device_norm
+        } else {
+            "auto".to_string()
+        };
+        let rt_norm = inf.runtime.trim().to_ascii_lowercase();
+        let runtime = if br_contracts::settings::INFERENCE_RUNTIMES.contains(&rt_norm.as_str()) {
+            rt_norm
         } else {
             "auto".to_string()
         };
@@ -183,8 +222,27 @@ impl WorkerSettings {
         } else {
             lang_norm
         };
+        let wm_norm = s.audio.whisper_model.trim().to_ascii_lowercase();
+        let whisper_model = if br_contracts::settings::WHISPER_MODELS.contains(&wm_norm.as_str()) {
+            wm_norm
+        } else {
+            "auto".to_string()
+        };
 
         let pv = &s.privacy;
+        let nsfw_level_norm = pv.nsfw_level.trim().to_ascii_lowercase();
+        let nsfw_level = if br_contracts::nsfw::NSFW_LEVELS.contains(&nsfw_level_norm.as_str()) {
+            nsfw_level_norm
+        } else {
+            "strongest".to_string()
+        };
+        let nsfw_prec_norm = pv.nsfw_precision.trim().to_ascii_lowercase();
+        let nsfw_precision = if br_contracts::nsfw::NSFW_PRECISIONS.contains(&nsfw_prec_norm.as_str())
+        {
+            nsfw_prec_norm
+        } else {
+            "auto".to_string()
+        };
         let nsfw_dev_norm = pv.nsfw_device.trim().to_ascii_lowercase();
         let nsfw_device = if Self::NSFW_DEVICE_VALUES.contains(&nsfw_dev_norm.as_str()) {
             nsfw_dev_norm
@@ -245,17 +303,19 @@ impl WorkerSettings {
         Self {
             fake,
             device,
+            runtime,
             model_dir,
             image_tokens,
             image_tokens_auto,
             idle_exit_s,
             dim,
             audio_language,
-            eco_qos: s.governance.eco_qos,
+            whisper_model,
             memory_isolation: s.security.memory_isolation,
             log_level: s.log.level.to_ascii_lowercase(),
             nsfw_filter: pv.nsfw_filter,
-            nsfw_detector: pv.nsfw_detector,
+            nsfw_level,
+            nsfw_precision,
             nsfw_device,
             nsfw_gpu_adapter,
             gpu_adapter,
@@ -283,6 +343,13 @@ impl WorkerSettings {
             } else {
                 "auto".to_string()
             },
+            embedding_model: if br_contracts::embedding_models::EMBEDDING_MODELS
+                .contains(&inf.embedding_model.trim())
+            {
+                inf.embedding_model.trim().to_string()
+            } else {
+                "auto".to_string()
+            },
             ner_precision: if br_contracts::ner_models::NER_PRECISIONS
                 .contains(&inf.ner_precision.trim())
             {
@@ -292,6 +359,39 @@ impl WorkerSettings {
             },
             laptop_mode,
             cpu_threads,
+            residency_enabled: inf.residency_enabled,
+            amd_experimental: inf.amd_experimental,
+            worker_eco_qos: s.budget.worker_eco_qos,
+            worker_priority: s.budget.worker_priority,
+            worker_memory_low: s.budget.worker_memory_low,
+            cpu_threads_rule: s.budget.cpu_threads_rule,
+            ocr_precision_best: s.budget.ocr_precision_best,
+            capture_monitors: br_contracts::model_pick::captured_monitors(
+                &(0..display_count()).collect::<Vec<i32>>(),
+                &s.capture.monitors,
+            ),
+            capture_interval_ms: s.capture.interval_ms,
+            whisper_cap: s.budget.whisper_rule,
+            perf_mode: s.budget.mode,
+            audio_on: s.audio.system || s.audio.mic,
         }
     }
+}
+
+fn display_count() -> i32 {
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    unsafe extern "system" fn count(_: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: EnumDisplayMonitors passes the valid stack &mut i32 from display_count and invokes count synchronously on this thread.
+        unsafe {
+            *(data.0 as *mut i32) += 1;
+        }
+        windows::core::BOOL(1)
+    }
+    let mut n = 0i32;
+    // SAFETY: n stays alive on the stack for the synchronous EnumDisplayMonitors enumeration.
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(count), LPARAM(&mut n as *mut i32 as isize));
+    }
+    n.max(1)
 }

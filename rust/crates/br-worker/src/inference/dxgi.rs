@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 
 use crate::hosting::Log;
 
-/// One DXGI adapter. `index` is the `IDXGIFactory1::EnumAdapters1` index, which ONNX Runtime's
-/// DirectML EP takes as `device_id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DxgiAdapter {
     pub index: i32,
@@ -18,7 +16,7 @@ pub struct DxgiAdapter {
 }
 
 impl DxgiAdapter {
-    pub const FLAG_SOFTWARE: u32 = 2; // DXGI_ADAPTER_FLAG_SOFTWARE
+    pub const FLAG_SOFTWARE: u32 = 2;
     pub const VENDOR_INTEL: u32 = 0x8086;
     pub const VENDOR_MICROSOFT: u32 = 0x1414;
 
@@ -34,19 +32,15 @@ impl DxgiAdapter {
                 .contains("basic render")
     }
 
-    /// Intel with under 512 MB dedicated memory: an integrated GPU (Arc discrete cards have GBs).
     pub fn is_intel_integrated(&self) -> bool {
         self.vendor_id == Self::VENDOR_INTEL
             && self.dedicated_video_memory < 512 * 1024 * 1024
     }
 }
 
-/// DXGI adapter enumeration for DirectML device selection.
 pub struct DxgiAdapters;
 
 impl DxgiAdapters {
-    /// `"auto"`: the first adapter that is not software, not Basic Render Driver, and not an Intel
-    /// integrated GPU. Otherwise the first adapter whose description contains the setting (case-insensitive).
     pub fn pick(setting: Option<&str>, adapters: &[DxgiAdapter]) -> Option<DxgiAdapter> {
         let s = setting.map(str::trim).unwrap_or("");
         if s.is_empty() || s.eq_ignore_ascii_case("auto") {
@@ -62,9 +56,10 @@ impl DxgiAdapters {
             .cloned()
     }
 
-    /// Every adapter in `EnumAdapters1` order; empty when DXGI is unavailable.
     pub fn enumerate() -> Vec<DxgiAdapter> {
         let mut list = Vec::new();
+        // SAFETY: CreateDXGIFactory1 is a Win32 DXGI entry point with no preconditions;
+        //  the returned IDXGIFactory1 COM pointer is managed by the windows crate wrapper.
         let factory: IDXGIFactory1 = match unsafe { CreateDXGIFactory1() } {
             Ok(f) => f,
             Err(e) => {
@@ -73,9 +68,13 @@ impl DxgiAdapters {
             }
         };
         for i in 0..64u32 {
+            // SAFETY: factory is a valid IDXGIFactory1 COM interface; EnumAdapters1 returns
+            //  DXGI_ERROR_NOT_FOUND once i reaches the end of the adapter list.
             let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else {
                 break;
             };
+            // SAFETY: adapter is a valid IDXGIAdapter1 returned by EnumAdapters1; GetDesc1
+            //  writes into a stack-allocated DXGI_ADAPTER_DESC1.
             let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
                 continue;
             };

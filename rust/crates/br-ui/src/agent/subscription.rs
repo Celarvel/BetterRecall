@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Second connection that sends `"subscribe"` and streams status and removed events,
 //! reconnecting with exponential backoff (`StatusSubscription.cs`).
@@ -16,7 +16,6 @@ use crate::agent::client::{PipeTrust, RawAgentResult};
 use crate::agent::convert;
 use crate::mock::{AgentErrorKind, types as ui};
 
-// 0.4.5: the status variant grew with the re-index fields; events are rare, so no boxing.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum SubscriptionEvent {
@@ -32,7 +31,6 @@ struct SleepState {
     stopped: bool,
 }
 
-/// Background subscription loop over a dedicated `PipeClient` (`StatusSubscription.cs`).
 pub struct StatusSubscription {
     pipe_name: String,
     trust: PipeTrust,
@@ -108,6 +106,7 @@ impl StatusSubscription {
     }
 
     pub fn stop(&self) {
+        // LOCK: cancel and wake the backoff condvar before taking the thread handle and joining outside the lock.
         if let Some(cs) = self
             .cancel
             .lock()

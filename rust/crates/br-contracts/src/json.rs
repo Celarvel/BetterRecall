@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::io;
 
@@ -7,7 +7,6 @@ use serde::Serialize;
 use serde_json::ser::{CharEscape, Formatter};
 use serde_json::{Map, Serializer, Value};
 
-/// Serializes finite integer-valued floats without `.0` (matching `System.Text.Json` / `ContractsJson`).
 pub mod dotnet_float {
     use serde::Serializer;
 
@@ -55,7 +54,6 @@ pub mod dotnet_float {
     }
 }
 
-/// Standard base64 serialization for `byte[]` fields (matching `System.Text.Json`).
 pub mod dotnet_base64 {
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -155,7 +153,6 @@ pub mod dotnet_base64 {
     }
 }
 
-/// ISO 8601 UTC timestamp serialization matching `UtcTimestampConverter` (`yyyy-MM-dd'T'HH:mm:ss.FFF'Z'`).
 pub mod utc_timestamp {
     use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Utc};
     use serde::{Deserialize, Deserializer, Serializer};
@@ -228,10 +225,8 @@ pub mod utc_timestamp {
     }
 }
 
-/// Formatter matching .NET `System.Text.Json` with `JavaScriptEncoder.Default` (compact).
 pub struct DotNetFormatter;
 
-/// Pretty formatter matching .NET `System.Text.Json` with `WriteIndented = true` (2-space indent, `\r\n`, `JavaScriptEncoder.Default`).
 pub struct DotNetPrettyFormatter {
     indent: usize,
     has_value: bool,
@@ -440,7 +435,6 @@ impl Formatter for DotNetPrettyFormatter {
     }
 }
 
-/// Serializes `value` identically to .NET `ContractsJson` / `CoreJson` (compact, camelCase, nulls omitted, `JavaScriptEncoder.Default`).
 pub fn to_json_string<T: Serialize>(value: &T) -> serde_json::Result<String> {
     let mut buf = Vec::with_capacity(128);
     let mut ser = Serializer::with_formatter(&mut buf, DotNetFormatter);
@@ -448,7 +442,6 @@ pub fn to_json_string<T: Serialize>(value: &T) -> serde_json::Result<String> {
     Ok(String::from_utf8(buf).expect("serde_json emits valid UTF-8"))
 }
 
-/// Serializes `value` identically to .NET `PrettySettingsJson` (indented 2 spaces, `\r\n`, `JavaScriptEncoder.Default`).
 pub fn to_pretty_json_string<T: Serialize>(value: &T) -> serde_json::Result<String> {
     let mut buf = Vec::with_capacity(512);
     let mut ser = Serializer::with_formatter(&mut buf, DotNetPrettyFormatter::new());
@@ -456,14 +449,12 @@ pub fn to_pretty_json_string<T: Serialize>(value: &T) -> serde_json::Result<Stri
     Ok(String::from_utf8(buf).expect("serde_json emits valid UTF-8"))
 }
 
-/// Strips UTF-8 BOM, `//` line comments, `/* ... */` block comments, and trailing commas outside strings.
 pub fn strip_jsonc(input: &str) -> String {
     let s = input.strip_prefix('\u{FEFF}').unwrap_or(input);
     let no_comments = strip_comments(s);
     strip_trailing_commas(&no_comments)
 }
 
-/// Parses JSONC text into a root JSON object map, failing on invalid JSON or non-object roots.
 pub fn parse_jsonc_object(input: &str) -> Result<Map<String, Value>, String> {
     let cleaned = strip_jsonc(input);
     let value: Value = serde_json::from_str(&cleaned).map_err(|e| format!("JsonException: {e}"))?;
@@ -473,7 +464,6 @@ pub fn parse_jsonc_object(input: &str) -> Result<Map<String, Value>, String> {
     }
 }
 
-/// Merges `incoming` keys one by one into `target`, calling `on_bad_key(section_name, key)` for keys whose type fails deserialization.
 pub fn merge_section<T>(
     section_name: &str,
     incoming: Map<String, Value>,
@@ -546,7 +536,6 @@ fn strip_comments(s: &str) -> String {
                     i += 1;
                 }
                 if !closed {
-                    // Leave invalid unclosed block comment token so serde_json fails cleanly.
                     out.push_str("/*");
                     break;
                 }

@@ -1,9 +1,4 @@
 //! Zeroed byte storage for C structs that the code fills by offset (S1-5).
-//!
-//! A plain `[u8; N]` has alignment 1, so typed writes through `cast::<c_int>()` and passing it
-//! to a DLL as a struct pointer are undefined behaviour. This wrapper is 16-byte aligned, which
-//! covers every C struct used this way (avifRGBImage, JxlBasicInfo, JxlColorEncoding,
-//! mfxVideoParam).
 
 #[derive(Clone, Copy)]
 #[repr(C, align(16))]
@@ -41,6 +36,7 @@ mod tests {
     fn buffer_is_16_byte_aligned_and_zeroed() {
         let b = AlignedBuf::<40>::new();
         assert_eq!(0, b.as_ptr() as usize % 16);
+        // SAFETY: b owns a zero-initialized 40-byte array, so b.as_ptr() is valid for 40 byte reads.
         assert!(unsafe { std::slice::from_raw_parts(b.as_ptr(), 40) }.iter().all(|&x| x == 0));
     }
 }

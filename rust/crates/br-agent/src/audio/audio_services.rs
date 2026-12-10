@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! LoopbackHub, AudioReplayEncoder, TranscriptSource, AudioGuardTimeline, and Transcriber (`Audio\AudioServices.cs`).
 
@@ -13,6 +13,7 @@ use br_core::{CancelSource, CancelToken, EncryptedStore, StoreError};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
 use crate::audio::aac_encoder::AacEncoder;
+use crate::audio::session_meter::SessionMeter;
 use crate::audio::speech_segmenter::{Pcm, Resampler, SpeechSegment, SpeechSegmenter};
 use crate::audio::wasapi::{
     CaptureStream, PcmFormat, PcmHandler, WasapiCapture, wave_format_float32, wave_format_pcm16,
@@ -36,8 +37,6 @@ struct HubState {
     restarts: i32,
 }
 
-/// One process-loopback stream (48 kHz stereo 16-bit, own process tree excluded) shared by the
-/// replay and system transcripts. Restarts with backoff when the stream ends (A13).
 pub struct LoopbackHub {
     open: OpenStreamFn,
     state: Mutex<HubState>,
@@ -126,15 +125,14 @@ impl LoopbackHub {
                 Ok(id)
             }
         };
+        // LOCK: drop `state` before stopping a dead capture stream because `stop()` joins the WASAPI thread that locks `state` in `dispatch()`.
         if let Some(d) = dead {
             d.stop();
         }
         res
     }
 
-    /// Called from status tick: restarts an ended stream once backoff allows.
     pub fn check_health(self: &Arc<Self>, now_ms: i64) -> bool {
-        // D1: recover if a panic poisoned the state mutex instead of staying "busy" forever.
         let Some(mut g) = crate::util::try_lock_recover(&self.state, "loopback_hub") else {
             return false;
         };
@@ -169,6 +167,7 @@ impl LoopbackHub {
         {
             g.restart.succeeded();
         }
+        // LOCK: drop `state` before stopping the old capture stream to avoid deadlocking with `dispatch()`.
         drop(g);
         if let Some(d) = dead {
             d.stop();
@@ -186,12 +185,14 @@ impl LoopbackHub {
                 None
             }
         };
+        // LOCK: drop `state` before calling `stop()` because the capture thread acquires `state` inside `dispatch()`.
         if let Some(c) = stop {
             c.stop();
         }
     }
 
     fn dispatch(&self, data: &[u8], frames: usize, qpc: i64, silent: bool) {
+        // LOCK: clone subscriber handles and drop `state` before invoking callbacks so subscribers can safely re-enter `LoopbackHub`.
         let subs: Vec<PcmHandler> = self
             .state
             .lock()
@@ -227,7 +228,6 @@ impl Drop for LoopbackHub {
 
 type BoolProvider = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// Desktop audio for the replay: AAC into a RAM ring with QPC timestamps (`AudioReplayEncoder`).
 pub struct AudioReplayEncoder {
     aac: Arc<AacEncoder>,
     ring: Arc<PacketRing>,
@@ -342,7 +342,6 @@ impl AudioReplayEncoder {
         self.silent_packets.load(Ordering::Acquire)
     }
 
-    /// The packet goes into the ring as silence: no sound, near silence, or muted by the guard (D1). Pure.
     pub fn quiet(silent: bool, muted: bool, data: &[u8]) -> bool {
         silent || muted || Self::is_near_silent_16(data)
     }
@@ -351,7 +350,6 @@ impl AudioReplayEncoder {
         data.iter().all(|&b| b == 0)
     }
 
-    /// Peak below about -54 dBFS on 16-bit PCM: dither and idle-device noise.
     pub fn is_near_silent_16(data: &[u8]) -> bool {
         for chunk in data.as_chunks::<2>().0 {
             let v = i16::from_le_bytes([chunk[0], chunk[1]]);
@@ -377,7 +375,6 @@ impl Drop for AudioReplayEncoder {
     }
 }
 
-/// Guard verdicts over time for one audio source (A-H2).
 #[derive(Default)]
 pub struct AudioGuardTimeline {
     entries: Vec<(i64, AudioVerdict)>,
@@ -413,14 +410,14 @@ impl AudioGuardTimeline {
         }
     }
 
-    /// Blocked when any verdict in `[start, end]` blocks, Unknown when one is still unresolved,
-    /// else Allowed with the app in front for most of the span.
     pub fn check(&self, start: i64, end: i64) -> AudioVerdict {
+        // PRIVACY: fail closed as Blocked when the guard timeline has no coverage for the start of the audio span.
         if self.entries.is_empty() || start < self.entries[0].0 - Self::START_SLACK_100NS {
             return AudioVerdict {
                 gate: AudioGate::Blocked,
                 app: String::new(),
                 epoch: 0,
+                hwnd: 0,
             };
         }
         let mut i = 0usize;
@@ -439,6 +436,7 @@ impl AudioGuardTimeline {
                     gate: AudioGate::Blocked,
                     app: v.app,
                     epoch: 0,
+                    hwnd: 0,
                 };
             }
             if v.gate == AudioGate::Unknown {
@@ -465,6 +463,7 @@ impl AudioGuardTimeline {
             gate,
             app,
             epoch: 0,
+            hwnd: 0,
         }
     }
 
@@ -477,18 +476,93 @@ impl AudioGuardTimeline {
             if v.gate == AudioGate::Unknown {
                 continue;
             }
-            return if v.epoch == u.epoch {
-                v.clone()
+            // PRIVACY: an Unknown verdict may only resolve from a later verdict for the same window or epoch; otherwise fail closed as Blocked.
+            return if v.epoch == u.epoch || (u.hwnd != 0 && v.hwnd == u.hwnd) {
+                AudioVerdict {
+                    epoch: u.epoch,
+                    ..v.clone()
+                }
             } else {
                 AudioVerdict {
                     gate: AudioGate::Blocked,
                     app: u.app.clone(),
                     epoch: u.epoch,
+                    hwnd: u.hwnd,
                 }
             };
         }
         u.clone()
     }
+
+    pub fn spans(&self, start: i64, end: i64) -> Vec<GuardSpan> {
+        let mut out: Vec<GuardSpan> = Vec::new();
+        if end <= start {
+            return out;
+        }
+        let mut push = |from: i64, to: i64, gate: AudioGate, app: String| {
+            if to <= from {
+                return;
+            }
+            if let Some(last) = out.last_mut()
+                && last.gate == gate
+                && last.app == app
+                && last.to >= from
+            {
+                last.to = last.to.max(to);
+                return;
+            }
+            out.push(GuardSpan {
+                from,
+                to,
+                gate,
+                app,
+            });
+        };
+        // PRIVACY: empty or pre-coverage intervals fail closed as Blocked so unguarded audio is never transcribed.
+        if self.entries.is_empty() {
+            push(start, end, AudioGate::Blocked, String::new());
+            return out;
+        }
+        let first_at = self.entries[0].0;
+        let mut cur = start;
+        if start < first_at - Self::START_SLACK_100NS {
+            let to = end.min(first_at);
+            push(start, to, AudioGate::Blocked, String::new());
+            cur = to;
+        }
+        let mut i = 0usize;
+        while i + 1 < self.entries.len() && self.entries[i + 1].0 <= cur {
+            i += 1;
+        }
+        while cur < end && i < self.entries.len() {
+            let to = if i + 1 < self.entries.len() {
+                end.min(self.entries[i + 1].0)
+            } else {
+                end
+            };
+            let v = self.resolve(i);
+            push(cur, to, v.gate, v.app);
+            cur = cur.max(to);
+            i += 1;
+        }
+        out
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct GuardSplit {
+    pub whole: Option<String>,
+    pub pieces: Vec<SpeechSegment>,
+    pub blocked_spans: i64,
+    pub blocked_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardSpan {
+    pub from: i64,
+    pub to: i64,
+    pub gate: AudioGate,
+    pub app: String,
 }
 
 type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
@@ -497,6 +571,83 @@ type GuardProvider = Arc<dyn Fn() -> AudioVerdict + Send + Sync>;
 struct QueueInner {
     items: VecDeque<SpeechSegment>,
     closed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AudioLossWindow {
+    buckets: [LossBucket; LOSS_WINDOW_MINUTES],
+    head_minute: i64,
+}
+
+const LOSS_WINDOW_MINUTES: usize = 10;
+
+#[derive(Debug, Default, Clone, Copy)]
+struct LossBucket {
+    produced_ms: i64,
+    dropped_ms: i64,
+}
+
+impl Default for AudioLossWindow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AudioLossWindow {
+    pub const MINUTES: usize = LOSS_WINDOW_MINUTES;
+    pub const MIN_PRODUCED_MS: i64 = 60_000;
+    pub const ON_SHARE: f64 = 0.20;
+    pub const OFF_SHARE: f64 = 0.10;
+
+    pub fn new() -> Self {
+        Self { buckets: [LossBucket::default(); Self::MINUTES], head_minute: i64::MIN }
+    }
+
+    fn advance(&mut self, now_ms: i64) {
+        let minute = now_ms.div_euclid(60_000);
+        if self.head_minute == i64::MIN || minute - self.head_minute >= Self::MINUTES as i64 {
+            self.buckets = [LossBucket::default(); Self::MINUTES];
+        } else if minute > self.head_minute {
+            for m in (self.head_minute + 1)..=minute {
+                self.buckets[m.rem_euclid(Self::MINUTES as i64) as usize] = LossBucket::default();
+            }
+        } else {
+            return;
+        }
+        self.head_minute = minute;
+    }
+
+    fn bucket(&mut self, now_ms: i64) -> &mut LossBucket {
+        self.advance(now_ms);
+        let idx = self.head_minute.rem_euclid(Self::MINUTES as i64) as usize;
+        &mut self.buckets[idx]
+    }
+
+    pub fn note_produced(&mut self, now_ms: i64, ms: i64) {
+        self.bucket(now_ms).produced_ms += ms.max(0);
+    }
+
+    pub fn note_dropped(&mut self, now_ms: i64, ms: i64) {
+        self.bucket(now_ms).dropped_ms += ms.max(0);
+    }
+
+    pub fn share(&mut self, now_ms: i64) -> Option<f64> {
+        self.advance(now_ms);
+        let produced: i64 = self.buckets.iter().map(|b| b.produced_ms).sum();
+        let dropped: i64 = self.buckets.iter().map(|b| b.dropped_ms).sum();
+        if produced < Self::MIN_PRODUCED_MS {
+            return None;
+        }
+        Some((dropped as f64 / produced as f64).min(1.0))
+    }
+
+    pub fn dropping_next(prev: bool, share: Option<f64>) -> bool {
+        match share {
+            None => false,
+            Some(p) if prev => p >= Self::OFF_SHARE,
+            Some(p) => p >= Self::ON_SHARE,
+        }
+    }
 }
 
 struct TranscriptInner {
@@ -509,9 +660,9 @@ struct TranscriptInner {
     evict_warn_at: i64,
 }
 
-/// Speech transcripts for one source (`"system"` or `"mic"`): 16 kHz mono, energy gate and segmenter.
 pub struct TranscriptSource {
     source: String,
+    settings: SettingsProvider,
     paused: BoolProvider,
     guard: GuardProvider,
     queue: Mutex<QueueInner>,
@@ -524,15 +675,21 @@ pub struct TranscriptSource {
     has_buffered: AtomicBool,
     segments_count: AtomicI64,
     evicted: AtomicI64,
+    dropped_ms: AtomicI64,
+    loss: Mutex<AudioLossWindow>,
+    dropping: AtomicBool,
+    model_missing_logged: AtomicBool,
+    session_meter: Mutex<Option<Arc<SessionMeter>>>,
     disposed: AtomicBool,
 }
 
-/// Error returned by [`TranscriptSource::recv_timeout`] when the queue is closed and empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueueClosed;
 
 impl TranscriptSource {
     pub const QUEUE_SEGMENTS: usize = 8;
+    pub const QUEUE_MAX_AUDIO_MS: i64 = 120_000;
+    pub const QUEUE_MAX_SEGMENTS: usize = 64;
     pub const GUARD_PAD_100NS: i64 = 2_500_000;
 
     fn alloc(
@@ -543,9 +700,10 @@ impl TranscriptSource {
         guard: GuardProvider,
         resampler: Option<Resampler>,
     ) -> Arc<Self> {
-        let settings_max = settings;
+        let settings_max = settings.clone();
         Arc::new(Self {
             source: source.to_string(),
+            settings,
             paused,
             guard,
             queue: Mutex::new(QueueInner {
@@ -571,8 +729,33 @@ impl TranscriptSource {
             has_buffered: AtomicBool::new(false),
             segments_count: AtomicI64::new(0),
             evicted: AtomicI64::new(0),
+            dropped_ms: AtomicI64::new(0),
+            loss: Mutex::new(AudioLossWindow::new()),
+            dropping: AtomicBool::new(false),
+            model_missing_logged: AtomicBool::new(false),
+            session_meter: Mutex::new(None),
             disposed: AtomicBool::new(false),
         })
+    }
+
+    pub fn set_session_meter(&self, meter: Arc<SessionMeter>) {
+        let old = self
+            .session_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(meter);
+        if let Some(m) = old {
+            m.stop();
+        }
+    }
+
+    pub fn sound_label(&self, start_qpc: i64, end_qpc: i64) -> Option<String> {
+        self.session_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|m| m.loudest_app(start_qpc, end_qpc))
+            .filter(|a| !a.is_empty())
     }
 
     pub fn new(
@@ -610,7 +793,6 @@ impl TranscriptSource {
         Ok(ts)
     }
 
-    /// Creates a detached source for unit tests (no WASAPI device opened).
     pub fn new_detached(
         source: &str,
         settings: SettingsProvider,
@@ -639,6 +821,49 @@ impl TranscriptSource {
 
     pub fn evicted(&self) -> i64 {
         self.evicted.load(Ordering::Acquire)
+    }
+
+    pub fn dropped_ms(&self) -> i64 {
+        self.dropped_ms.load(Ordering::Acquire)
+    }
+
+    pub fn note_dropped_at(&self, now_ms: i64, ms: i64) {
+        let ms = ms.max(0);
+        self.dropped_ms.fetch_add(ms, Ordering::AcqRel);
+        self.loss.lock().unwrap_or_else(|e| e.into_inner()).note_dropped(now_ms, ms);
+    }
+
+    pub fn loss_share_at(&self, now_ms: i64) -> Option<f64> {
+        self.loss.lock().unwrap_or_else(|e| e.into_inner()).share(now_ms)
+    }
+
+    pub fn note_model_missing(&self) -> bool {
+        !self.model_missing_logged.swap(true, Ordering::AcqRel)
+    }
+
+    pub fn dropping(&self) -> bool {
+        self.dropping.load(Ordering::Acquire)
+    }
+
+    pub fn update_dropping_at(&self, now_ms: i64) -> Option<bool> {
+        let share = self.loss_share_at(now_ms);
+        let prev = self.dropping();
+        let next = !self.disposed.load(Ordering::Acquire)
+            && AudioLossWindow::dropping_next(prev, share);
+        if next == prev {
+            return None;
+        }
+        self.dropping.store(next, Ordering::Release);
+        if next {
+            AgentLog::warn(&format!(
+                "audio {}: {:.0} % of speech dropped in the last 10 min, the worker transcribes too slowly",
+                self.source,
+                share.unwrap_or(0.0) * 100.0
+            ));
+        } else {
+            AgentLog::info(&format!("audio {}: drop rate back to normal", self.source));
+        }
+        Some(next)
     }
 
     pub fn clear_gen(&self) -> i32 {
@@ -679,6 +904,30 @@ impl TranscriptSource {
             .note(qpc_100ns, v);
     }
 
+    pub fn guard_spans_for(&self, s: &SpeechSegment) -> Vec<GuardSpan> {
+        let start = s.start_qpc_100ns - Self::GUARD_PAD_100NS;
+        let end = s.start_qpc_100ns + (s.duration_ms as i64) * 10_000 + Self::GUARD_PAD_100NS;
+        let mut spans = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.guard_timeline.spans(start, end)
+        };
+        // PRIVACY: overlay denied-app audio sessions as Blocked even when the denied app is not in the foreground.
+        let denied = self
+            .session_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|m| m.denied_spans(start, end))
+            .unwrap_or_default();
+        spans.extend(denied.into_iter().map(|(from, to, app)| GuardSpan {
+            from,
+            to,
+            gate: AudioGate::Blocked,
+            app,
+        }));
+        spans
+    }
+
     pub fn guard_for(&self, s: &SpeechSegment) -> AudioVerdict {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.guard_timeline.check(
@@ -687,7 +936,6 @@ impl TranscriptSource {
         )
     }
 
-    /// Feeds PCM directly (used by WASAPI callback and tests).
     pub fn on_pcm(&self, data: &[u8], frames: usize, qpc: i64, silent: bool) {
         if (self.paused)() {
             if self.has_buffered.load(Ordering::Acquire) {
@@ -725,40 +973,71 @@ impl TranscriptSource {
                 Pcm::wipe(&mut inner_ref.buf);
             }
         }
+        // LOCK: release `inner` before calling `enqueue_segment()` (which takes `queue` then `inner`) to preserve lock order (`inner` before `queue`).
         for seg in produced {
             self.enqueue_segment(seg);
         }
     }
 
-    /// Enqueues a segment directly (used by `on_pcm`, `flush`, and tests).
     pub fn enqueue_segment(&self, seg: SpeechSegment) {
         let _ = self.enqueue_segment_for_test(seg);
     }
 
-    /// Enqueues a segment and, if an oldest segment was evicted, returns it after zeroization
-    /// along with its original sample count (for tests).
     pub fn enqueue_segment_for_test(&self, seg: SpeechSegment) -> Option<(SpeechSegment, usize)> {
+        self.enqueue_segment_at(seg, tick_count64())
+    }
+
+    pub fn enqueue_segment_at(
+        &self,
+        seg: SpeechSegment,
+        now_ms: i64,
+    ) -> Option<(SpeechSegment, usize)> {
         self.segments_count.fetch_add(1, Ordering::AcqRel);
+        let produced_ms = seg.duration_ms.max(0) as i64;
         let evicted = {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             if q.closed {
+                // PRIVACY: zeroize rejected PCM samples when the queue is closed so audio does not linger in heap memory.
                 let mut s = seg;
                 s.zeroize_samples();
                 return None;
             }
-            let ev = if q.items.len() >= Self::QUEUE_SEGMENTS {
-                q.items.pop_front()
-            } else {
-                None
-            };
+            let mut queued_ms: i64 = q.items.iter().map(|s| s.duration_ms.max(0) as i64).sum();
+            let new_ms = seg.duration_ms.max(0) as i64;
+            let mut ev = Vec::new();
+            let cap = (self.settings)().budget.transcribe_queue.max(1);
+            while !q.items.is_empty()
+                && (queued_ms + new_ms > Self::QUEUE_MAX_AUDIO_MS || q.items.len() >= cap)
+            {
+                if let Some(old) = q.items.pop_front() {
+                    queued_ms -= old.duration_ms.max(0) as i64;
+                    ev.push(old);
+                }
+            }
             q.items.push_back(seg);
             self.queue_cv.notify_one();
             ev
         };
-        if let Some(mut old) = evicted {
+        self.loss
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note_produced(now_ms, produced_ms);
+        let dropped = evicted.len() as i64;
+        if dropped > 0 {
+            let ms: i64 = evicted.iter().map(|s| s.duration_ms.max(0) as i64).sum();
+            self.note_dropped_at(now_ms, ms);
+        }
+        let mut first: Option<(SpeechSegment, usize)> = None;
+        for mut old in evicted {
             let orig_len = old.samples.len();
+            // PRIVACY: zeroize evicted PCM samples before dropping them when the transcribe queue overflows.
             old.zeroize_samples();
-            let n = self.evicted.fetch_add(1, Ordering::AcqRel) + 1;
+            if first.is_none() {
+                first = Some((old, orig_len));
+            }
+        }
+        if let Some((old, orig_len)) = first {
+            let n = self.evicted.fetch_add(dropped, Ordering::AcqRel) + dropped;
             let now = tick_count64();
             let should_warn = {
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -771,9 +1050,12 @@ impl TranscriptSource {
             };
             if should_warn {
                 AgentLog::warn(&format!(
-                    "transcribe {}: the worker is behind, {} segments wait and the oldest was dropped ({n} so far)",
+                    "transcribe {}: the worker is behind, {} s of audio wait and the oldest was dropped ({n} so far{})",
                     self.source,
-                    Self::QUEUE_SEGMENTS
+                    Self::QUEUE_MAX_AUDIO_MS / 1000,
+                    self.loss_share_at(now_ms)
+                        .map(|p| format!(", {:.0} % of speech in the last 10 min", p * 100.0))
+                        .unwrap_or_default()
                 ));
             }
             return Some((old, orig_len));
@@ -781,8 +1063,6 @@ impl TranscriptSource {
         None
     }
 
-    /// Waits up to `timeout` for a segment; returns `Ok(Some(seg))`, `Ok(None)` on timeout,
-    /// or `Err(QueueClosed)` when the queue is closed and empty.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Option<SpeechSegment>, QueueClosed> {
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(seg) = q.items.pop_front() {
@@ -807,6 +1087,24 @@ impl TranscriptSource {
         }
     }
 
+    pub fn peek_front_meta(&self) -> Option<(i64, i32)> {
+        self.queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .items
+            .front()
+            .map(|s| (s.start_qpc_100ns, s.duration_ms))
+    }
+
+    pub fn try_recv_if(&self, take: impl FnOnce(i64, i32) -> bool) -> Option<SpeechSegment> {
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let ok = q
+            .items
+            .front()
+            .is_some_and(|s| take(s.start_qpc_100ns, s.duration_ms));
+        if ok { q.items.pop_front() } else { None }
+    }
+
     pub fn try_recv(&self) -> Option<SpeechSegment> {
         self.queue
             .lock()
@@ -821,6 +1119,7 @@ impl TranscriptSource {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             self.flush_locked(&mut g, &mut produced);
         }
+        // LOCK: release `inner` before calling `enqueue_segment()` (which takes `queue` then `inner`) to preserve lock order (`inner` before `queue`).
         for seg in produced {
             self.enqueue_segment(seg);
         }
@@ -842,8 +1141,8 @@ impl TranscriptSource {
         self.has_buffered.store(false, Ordering::Release);
     }
 
-    /// Panic or purge reaching replay window: drops buffered & queued audio and cancels waits.
     pub fn clear(&self) {
+        // LOCK: bump `clear_gen` and rotate `clear_cts` under `inner` so in-flight transcribes observe cancellation, then cancel outside the lock.
         let old = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             self.clear_gen.fetch_add(1, Ordering::AcqRel);
@@ -851,9 +1150,18 @@ impl TranscriptSource {
         };
         old.cancel();
         self.wipe();
+        if let Some(m) = self
+            .session_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            m.clear();
+        }
     }
 
     fn wipe(&self) {
+        // LOCK: acquire `inner` before `queue`; never hold `queue` when acquiring `inner`.
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.segmenter.clear();
         Pcm::wipe(&mut g.buf);
@@ -862,6 +1170,7 @@ impl TranscriptSource {
         }
         {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            // PRIVACY: zeroize every queued PCM segment during clear, panic, purge, or shutdown.
             while let Some(mut s) = q.items.pop_front() {
                 s.zeroize_samples();
             }
@@ -872,6 +1181,14 @@ impl TranscriptSource {
     pub fn stop(&self) {
         if self.disposed.swap(true, Ordering::AcqRel) {
             return;
+        }
+        if let Some(m) = self
+            .session_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            m.stop();
         }
         if let (Some(hub), Some(id)) = (
             self.hub.as_ref(),
@@ -900,7 +1217,6 @@ impl Drop for TranscriptSource {
     }
 }
 
-/// Minimal store surface for [`Transcriber`] (implemented for [`EncryptedStore`] and fakes).
 pub trait AudioStore: Send + Sync {
     fn add_audio_capture(&self, cap: &NewAudioCapture) -> Result<String, AudioStoreError>;
 }
@@ -929,7 +1245,6 @@ impl AudioStore for EncryptedStore {
     }
 }
 
-/// Transcription backend (implemented for [`WorkerClient`] and test fakes).
 pub trait TranscribeBackend: Send + Sync {
     fn transcribe(
         &self,
@@ -958,6 +1273,7 @@ struct HeldTranscript {
     raw: String,
     language: String,
     app: String,
+    fg_app: String,
     clear_gen: i32,
     end_qpc: i64,
     due_at: i64,
@@ -1004,10 +1320,8 @@ impl HeldSlot {
 type AudioStoreProvider = Arc<dyn Fn() -> Option<Arc<dyn AudioStore>> + Send + Sync>;
 type RetryDelayFn = Arc<dyn Fn(i32) -> Duration + Send + Sync>;
 type HeldSlotMap = HashMap<usize, (Arc<TranscriptSource>, Arc<HeldSlot>)>;
-/// Character-index span pair `(first_spans, second_spans)` returned by [`Transcriber::boundary_spans`].
 pub type BoundarySpanPair = (Vec<(usize, usize)>, Vec<(usize, usize)>);
 
-/// Sends speech segments to the worker and stores redacted transcripts (`Transcriber`).
 pub struct Transcriber {
     worker: Arc<dyn TranscribeBackend>,
     store: AudioStoreProvider,
@@ -1020,16 +1334,44 @@ pub struct Transcriber {
     retried: AtomicI64,
     gave_up: AtomicI64,
     blocked: AtomicI64,
+    blocked_spans: AtomicI64,
+    blocked_ms: AtomicI64,
+    fake_logged: AtomicBool,
+    filler: AtomicI64,
+    short: AtomicI64,
 }
+
+pub const FILLER_OUTPUTS: &[&str] = &[
+    "you",
+    "thank you",
+    "thanks",
+    "thank you very much",
+    "thanks for watching",
+    "thank you for watching",
+    "bye",
+    "what",
+    "okay",
+    "ok",
+    "so",
+    "oh",
+    "uh",
+    "um",
+    "hmm",
+    "music",
+    "subtitles by the amara org community",
+];
 
 impl Transcriber {
     pub const MAX_ATTEMPTS: i32 = 7;
     pub const HOLD_MS: i64 = 4000;
     pub const JOIN_GAP_100NS: i64 = 30_000_000;
     pub const MAX_HOLD_MS: i64 = 120_000;
-    /// How long a segment waits before asking again while the worker loads Whisper in the
-    /// background (0.4.4-beta.hotfix1). Loading does not count as a failed try.
     pub const LOADING_WAIT: Duration = Duration::from_secs(5);
+    pub const MIN_TRANSCRIBE_MS: i32 = 1_500;
+    pub const FILLER_MAX_DURATION_MS: i32 = 5_000;
+    pub const FILLER_MAX_SPEECH_MS: i64 = 2_000;
+    pub const COALESCE_GAP_100NS: i64 = 100_000_000;
+    pub const COALESCE_SILENCE_SAMPLES: usize = 4_800;
 
     pub fn new(
         worker: Arc<dyn TranscribeBackend>,
@@ -1052,6 +1394,11 @@ impl Transcriber {
             retried: AtomicI64::new(0),
             gave_up: AtomicI64::new(0),
             blocked: AtomicI64::new(0),
+            blocked_spans: AtomicI64::new(0),
+            blocked_ms: AtomicI64::new(0),
+            fake_logged: AtomicBool::new(false),
+            filler: AtomicI64::new(0),
+            short: AtomicI64::new(0),
         }
     }
 
@@ -1075,12 +1422,181 @@ impl Transcriber {
         self.gave_up.load(Ordering::Acquire)
     }
 
+    pub fn blocked_spans(&self) -> i64 {
+        self.blocked_spans.load(Ordering::Acquire)
+    }
+
+    pub fn blocked_ms(&self) -> i64 {
+        self.blocked_ms.load(Ordering::Acquire)
+    }
+
+    pub fn split_by_guard(seg: &mut SpeechSegment, spans: &[GuardSpan]) -> GuardSplit {
+        let start = seg.start_qpc_100ns;
+        let n = seg.samples.len();
+        let idx = |t: i64| -> usize {
+            (((t - start).max(0) as i128 * 16_000 / 10_000_000) as usize).min(n)
+        };
+        let end = start + (n as i64) * 10_000_000 / 16_000;
+        // PRIVACY: treat both Blocked and unresolved Unknown guard spans (padded by GUARD_PAD_100NS) as blocked so guarded audio fails closed.
+        let mut raw: Vec<(i64, i64)> = spans
+            .iter()
+            .filter(|s| s.gate != AudioGate::Allowed)
+            .map(|s| {
+                (
+                    (s.from - TranscriptSource::GUARD_PAD_100NS).max(start),
+                    (s.to + TranscriptSource::GUARD_PAD_100NS).min(end),
+                )
+            })
+            .filter(|(a, b)| b > a)
+            .collect();
+        raw.sort_unstable();
+        let mut blocked: Vec<(i64, i64)> = Vec::new();
+        for (a, b) in raw {
+            match blocked.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => blocked.push((a, b)),
+            }
+        }
+        if blocked.is_empty() {
+            let mut apps = spans
+                .iter()
+                .filter(|s| s.to > start && s.from < end)
+                .map(|s| s.app.as_str());
+            let first = apps.next().unwrap_or("");
+            if apps.all(|a| a == first) {
+                return GuardSplit {
+                    whole: Some(first.to_string()),
+                    ..GuardSplit::default()
+                };
+            }
+        }
+        let mut out = GuardSplit::default();
+        for &(a, b) in &blocked {
+            let (ia, ib) = (idx(a), idx(b));
+            // PRIVACY: zero blocked PCM intervals in place before extracting any allowed pieces.
+            seg.samples[ia..ib].fill(0.0);
+            out.blocked_spans += 1;
+            out.blocked_ms += (ib - ia) as i64 * 1000 / 16_000;
+        }
+        for s in spans.iter().filter(|s| s.gate == AudioGate::Allowed) {
+            let mut cur = s.from.max(start);
+            let to = s.to.min(end);
+            for &(a, b) in blocked.iter().chain(std::iter::once(&(i64::MAX, i64::MAX))) {
+                if cur >= to {
+                    break;
+                }
+                if b <= cur {
+                    continue;
+                }
+                let piece_end = a.min(to);
+                if piece_end > cur {
+                    let (ia, ib) = (idx(cur), idx(piece_end));
+                    if ib > ia {
+                        let mut samples = Vec::with_capacity(ib - ia);
+                        samples.extend_from_slice(&seg.samples[ia..ib]);
+                        out.pieces.push(SpeechSegment {
+                            samples,
+                            start_qpc_100ns: start + (ia as i64) * 10_000_000 / 16_000,
+                            duration_ms: ((ib - ia) as i64 * 1000 / 16_000) as i32,
+                            app: s.app.clone(),
+                        });
+                    }
+                }
+                cur = cur.max(b);
+            }
+        }
+        out
+    }
+
+    fn wait_guard_spans(
+        &self,
+        src: &TranscriptSource,
+        seg: &SpeechSegment,
+        ct: &CancelToken,
+    ) -> Vec<GuardSpan> {
+        let mut spans = src.guard_spans_for(seg);
+        let until = tick_count64() + self.guard_wait.as_millis() as i64;
+        while spans.iter().any(|s| s.gate == AudioGate::Unknown) && tick_count64() < until {
+            if ct.wait_timeout(Duration::from_millis(100)) {
+                break;
+            }
+            spans = src.guard_spans_for(seg);
+        }
+        spans
+    }
+
     pub fn blocked(&self) -> i64 {
         self.blocked.load(Ordering::Acquire)
     }
 
-    /// Stores every held transcript now (session end, shutdown).
+    pub fn filler(&self) -> i64 {
+        self.filler.load(Ordering::Acquire)
+    }
+
+    pub fn short(&self) -> i64 {
+        self.short.load(Ordering::Acquire)
+    }
+
+    pub fn join_pieces(pieces: &[&SpeechSegment]) -> Vec<f32> {
+        let total: usize = pieces.iter().map(|p| p.samples.len()).sum::<usize>()
+            + pieces.len().saturating_sub(1) * Self::COALESCE_SILENCE_SAMPLES;
+        let mut out = Vec::with_capacity(total);
+        for (i, p) in pieces.iter().enumerate() {
+            if i > 0 {
+                out.resize(out.len() + Self::COALESCE_SILENCE_SAMPLES, 0.0);
+            }
+            out.extend_from_slice(&p.samples);
+        }
+        out
+    }
+
+    fn take_batch(&self, src: &TranscriptSource, first: SpeechSegment) -> Vec<SpeechSegment> {
+        let max_ms = ((self.settings)().audio.max_segment_s.clamp(5, 30) as i64) * 1000;
+        let mut total = first.duration_ms.max(0) as i64;
+        let mut prev_end = first.start_qpc_100ns + (first.duration_ms as i64) * 10_000;
+        let mut batch = vec![first];
+        loop {
+            let (pe, tot) = (prev_end, total);
+            let Some(next) = src.try_recv_if(move |start, dur| {
+                start - pe <= Self::COALESCE_GAP_100NS && tot + dur.max(0) as i64 <= max_ms
+            }) else {
+                break;
+            };
+            total += next.duration_ms.max(0) as i64;
+            prev_end = next.start_qpc_100ns + (next.duration_ms as i64) * 10_000;
+            batch.push(next);
+        }
+        batch
+    }
+
+    pub fn too_short_to_send(duration_ms: i32) -> bool {
+        duration_ms < Self::MIN_TRANSCRIBE_MS
+    }
+
+    pub fn normalize_transcript(text: &str) -> String {
+        const STRIP: &[char] = &[
+            '.', ',', '!', '?', '\u{2026}', '"', '\'', '(', ')', '[', ']', '\u{266A}',
+        ];
+        let lower = text.trim().to_lowercase();
+        let cleaned: String = lower
+            .chars()
+            .map(|c| if STRIP.contains(&c) { ' ' } else { c })
+            .collect();
+        cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    pub fn is_filler(text: &str, duration_ms: i32, speech_ms: i64) -> bool {
+        let short =
+            duration_ms < Self::FILLER_MAX_DURATION_MS || speech_ms < Self::FILLER_MAX_SPEECH_MS;
+        if !short {
+            return false;
+        }
+        let norm = Self::normalize_transcript(text);
+        norm.is_empty() || FILLER_OUTPUTS.contains(&norm.as_str())
+    }
+
     pub fn flush_held(&self) {
+        // LOCK: snapshot `slots` and drop the map lock before taking each slot and writing to the store.
         let pairs: Vec<(Arc<TranscriptSource>, Arc<HeldSlot>)> = self
             .slots
             .lock()
@@ -1095,7 +1611,6 @@ impl Transcriber {
         }
     }
 
-    /// Blocking consumer loop for one [`TranscriptSource`].
     pub fn run(&self, src: Arc<TranscriptSource>, ct: &CancelToken) {
         let key = Arc::as_ptr(&src) as usize;
         let slot = {
@@ -1138,7 +1653,8 @@ impl Transcriber {
 
             match src.recv_timeout(wait) {
                 Ok(Some(seg)) => {
-                    self.process_segment(&src, seg, &slot, ct);
+                    let batch = self.take_batch(&src, seg);
+                    self.process_batch(&src, batch, &slot, ct);
                 }
                 Ok(None) => continue,
                 Err(QueueClosed) => {
@@ -1157,10 +1673,10 @@ impl Transcriber {
             .remove(&key);
     }
 
-    fn process_segment(
+    fn process_batch(
         &self,
         src: &TranscriptSource,
-        mut seg: SpeechSegment,
+        batch: Vec<SpeechSegment>,
         slot: &HeldSlot,
         ct: &CancelToken,
     ) {
@@ -1172,8 +1688,16 @@ impl Transcriber {
         let _g2 = cleared.on_cancel(move || c2.cancel());
         let tok = combined.token();
 
-        'handle: {
-            let verdict = self.wait_guard(src, &seg, &tok);
+        let mut pieces: Vec<(SpeechSegment, Option<AudioVerdict>)> =
+            Vec::with_capacity(batch.len());
+        let mut spent: Vec<SpeechSegment> = Vec::new();
+        let mut cancelled = false;
+        for mut seg in batch {
+            if cancelled {
+                pieces.push((seg, None));
+                continue;
+            }
+            let spans = self.wait_guard_spans(src, &seg, &tok);
             if tok.is_cancelled() {
                 if cleared.is_cancelled() && !ct.is_cancelled() {
                     AgentLog::debug(&format!(
@@ -1181,93 +1705,221 @@ impl Transcriber {
                         src.source()
                     ));
                 }
-                break 'handle;
+                cancelled = true;
+                pieces.push((seg, None));
+                continue;
             }
-            if verdict.gate != AudioGate::Allowed {
+            let split = Self::split_by_guard(&mut seg, &spans);
+            if let Some(app) = split.whole {
+                let verdict = AudioVerdict {
+                    gate: AudioGate::Allowed,
+                    app,
+                    ..AudioVerdict::default()
+                };
+                pieces.push((seg, Some(verdict)));
+                continue;
+            }
+            if split.pieces.is_empty() {
                 self.blocked.fetch_add(1, Ordering::AcqRel);
                 AgentLog::debug(&format!(
-                    "transcribe {}: segment spoken while the guard kept audio out ({:?}), dropped",
-                    src.source(),
-                    verdict.gate
+                    "transcribe {}: segment spoken while the guard kept audio out, dropped",
+                    src.source()
                 ));
-                break 'handle;
+                pieces.push((seg, None));
+                continue;
             }
-            let res = match self.transcribe_with_retry(src, &seg, clear_gen, &tok) {
-                Ok(Some(r)) => r,
-                Ok(None) => break 'handle,
-                Err(e) => {
-                    if cleared.is_cancelled() && !ct.is_cancelled() {
-                        AgentLog::debug(&format!(
-                            "transcribe {}: segment cleared (panic or purge) while it waited",
-                            src.source()
-                        ));
-                    } else if !ct.is_cancelled() {
-                        AgentLog::warn_err(&format!("transcribe {}", src.source()), &e);
-                    }
-                    break 'handle;
-                }
-            };
-            if !res.speech || res.text.trim().is_empty() {
-                break 'handle;
+            self.blocked_spans
+                .fetch_add(split.blocked_spans, Ordering::AcqRel);
+            self.blocked_ms.fetch_add(split.blocked_ms, Ordering::AcqRel);
+            AgentLog::debug(&format!(
+                "transcribe {}: {} ms kept out of a segment by the guard, {} piece(s) kept",
+                src.source(),
+                split.blocked_ms,
+                split.pieces.len()
+            ));
+            for mut piece in split.pieces {
+                let verdict = AudioVerdict {
+                    gate: AudioGate::Allowed,
+                    app: std::mem::take(&mut piece.app),
+                    ..AudioVerdict::default()
+                };
+                pieces.push((piece, Some(verdict)));
             }
-            let end = seg.start_qpc_100ns + (seg.duration_ms as i64) * 10_000;
-            let now_ms = tick_count64();
-            let mut cur = HeldTranscript {
-                ts: Self::qpc_to_wall(seg.start_qpc_100ns),
-                duration_ms: seg.duration_ms,
-                raw: res.text.trim().to_string(),
-                language: res.language,
-                app: verdict.app,
-                clear_gen,
-                end_qpc: end,
-                due_at: now_ms + self.hold_for_ms,
-                held_at: now_ms,
-                forced: Vec::new(),
-            };
-            if let Some(mut held) = slot.take() {
-                if held.clear_gen == clear_gen
-                    && seg.start_qpc_100ns - held.end_qpc <= Self::JOIN_GAP_100NS
-                {
-                    let opts = RedactionOptions::from_privacy(&(self.settings)().privacy);
-                    let (a, b) = Self::boundary_spans(&held.raw, &cur.raw, opts);
-                    held.forced.extend(a);
-                    cur.forced.extend(b);
-                }
-                self.store_held(src, held);
-            }
-            slot.put(cur);
+            spent.push(seg);
         }
-        seg.zeroize_samples();
+
+        let labels: Vec<Option<String>> = pieces
+            .iter()
+            .map(|(p, v)| {
+                v.as_ref().map(|v| {
+                    let end = p.start_qpc_100ns + (p.duration_ms as i64) * 10_000;
+                    src.sound_label(p.start_qpc_100ns, end)
+                        .unwrap_or_else(|| v.app.clone())
+                })
+            })
+            .collect();
+        let mut i = 0;
+        while !cancelled && i < pieces.len() {
+            let Some(verdict) = pieces[i].1.clone() else {
+                i += 1;
+                continue;
+            };
+            let mut j = i + 1;
+            while j < pieces.len() && labels[j].is_some() && labels[j] == labels[i] {
+                j += 1;
+            }
+            let start = pieces[i].0.start_qpc_100ns;
+            let last = &pieces[j - 1].0;
+            let end = last.start_qpc_100ns + (last.duration_ms as i64) * 10_000;
+            let duration_ms = ((end - start) / 10_000).clamp(0, i32::MAX as i64) as i32;
+            let sent_ms: i64 = pieces[i..j]
+                .iter()
+                .map(|p| p.0.samples.len() as i64 * 1000 / 16_000)
+                .sum();
+            if Self::too_short_to_send(sent_ms.clamp(0, i32::MAX as i64) as i32) {
+                self.short.fetch_add(1, Ordering::AcqRel);
+                AgentLog::debug(&format!(
+                    "transcribe {}: segment under {} ms, not sent",
+                    src.source(),
+                    Self::MIN_TRANSCRIBE_MS
+                ));
+            } else if j - i == 1 {
+                self.send_group(
+                    src,
+                    &pieces[i].0.samples,
+                    start,
+                    duration_ms,
+                    verdict,
+                    clear_gen,
+                    &cleared,
+                    &tok,
+                    slot,
+                    ct,
+                );
+            } else {
+                let mut joined = {
+                    let refs: Vec<&SpeechSegment> = pieces[i..j].iter().map(|p| &p.0).collect();
+                    Self::join_pieces(&refs)
+                };
+                self.send_group(
+                    src,
+                    &joined,
+                    start,
+                    duration_ms,
+                    verdict,
+                    clear_gen,
+                    &cleared,
+                    &tok,
+                    slot,
+                    ct,
+                );
+                Pcm::wipe(&mut joined);
+            }
+            if tok.is_cancelled() {
+                cancelled = true;
+            }
+            i = j;
+        }
+        // PRIVACY: zeroize all PCM buffers once transcription finishes or is cancelled so audio does not linger in RAM.
+        for (mut seg, _) in pieces {
+            seg.zeroize_samples();
+        }
+        for mut seg in spent {
+            seg.zeroize_samples();
+        }
     }
 
-    fn wait_guard(
+    #[allow(clippy::too_many_arguments)]
+    fn send_group(
         &self,
         src: &TranscriptSource,
-        seg: &SpeechSegment,
+        samples: &[f32],
+        start_qpc: i64,
+        duration_ms: i32,
+        verdict: AudioVerdict,
+        clear_gen: i32,
+        cleared: &CancelToken,
+        tok: &CancelToken,
+        slot: &HeldSlot,
         ct: &CancelToken,
-    ) -> AudioVerdict {
-        let mut v = src.guard_for(seg);
-        let until = tick_count64() + self.guard_wait.as_millis() as i64;
-        while v.gate == AudioGate::Unknown && tick_count64() < until {
-            if ct.wait_timeout(Duration::from_millis(100)) {
-                break;
+    ) {
+        let res = match self.transcribe_with_retry(src, samples, clear_gen, tok) {
+            Ok(Some(r)) => {
+                src.model_missing_logged.store(false, Ordering::Release);
+                r
             }
-            v = src.guard_for(seg);
+            Ok(None) => return,
+            Err(e) => {
+                let model_missing = e.contains("Model not installed");
+                if model_missing && !ct.is_cancelled() && !src.note_model_missing() {
+                    AgentLog::debug(&format!(
+                        "transcribe {}: speech models not installed, segment dropped",
+                        src.source()
+                    ));
+                } else if cleared.is_cancelled() && !ct.is_cancelled() {
+                    AgentLog::debug(&format!(
+                        "transcribe {}: segment cleared (panic or purge) while it waited",
+                        src.source()
+                    ));
+                } else if !ct.is_cancelled() {
+                    AgentLog::warn_err(&format!("transcribe {}", src.source()), &e);
+                }
+                return;
+            }
+        };
+        if !res.speech || res.text.trim().is_empty() {
+            return;
         }
-        v
+        let speech_ms = if res.speech_ms > 0 { res.speech_ms } else { i64::MAX };
+        if Self::is_filler(&res.text, duration_ms, speech_ms) {
+            self.filler.fetch_add(1, Ordering::AcqRel);
+            AgentLog::debug(&format!(
+                "transcribe {}: filler output on a short clip, dropped",
+                src.source()
+            ));
+            return;
+        }
+        let end = start_qpc + (duration_ms as i64) * 10_000;
+        let now_ms = tick_count64();
+        let mut cur = HeldTranscript {
+            ts: Self::qpc_to_wall(start_qpc),
+            duration_ms,
+            raw: res.text.trim().to_string(),
+            language: res.language,
+            app: src
+                .sound_label(start_qpc, end)
+                .unwrap_or_else(|| verdict.app.clone()),
+            fg_app: verdict.app,
+            clear_gen,
+            end_qpc: end,
+            due_at: now_ms + self.hold_for_ms,
+            held_at: now_ms,
+            forced: Vec::new(),
+        };
+        if let Some(mut held) = slot.take() {
+            if held.clear_gen == clear_gen && start_qpc - held.end_qpc <= Self::JOIN_GAP_100NS {
+                // PRIVACY: scan across adjacent segment boundaries so sensitive tokens split between two clips are still redacted before either is stored.
+                let opts = RedactionOptions::from_privacy(&(self.settings)().privacy);
+                let (a, b) = Self::boundary_spans(&held.raw, &cur.raw, opts);
+                held.forced.extend(a);
+                cur.forced.extend(b);
+            }
+            self.store_held(src, held);
+        }
+        slot.put(cur);
     }
 
     fn transcribe_with_retry(
         &self,
         src: &TranscriptSource,
-        seg: &SpeechSegment,
+        samples: &[f32],
         clear_gen: i32,
         ct: &CancelToken,
     ) -> Result<Option<TranscribeResult>, String> {
         let mut attempt = 1;
         loop {
             let lang = (self.settings)().audio.language;
-            match self.worker.transcribe(&seg.samples, src.source(), &lang, ct) {
+            match self.worker.transcribe(samples, src.source(), &lang, ct) {
                 Ok(r) => return Ok(Some(r)),
                 Err(e) if e.model_loading() => {
                     AgentLog::debug(&format!(
@@ -1308,6 +1960,7 @@ impl Transcriber {
                 }
                 Err(e) => {
                     self.gave_up.fetch_add(1, Ordering::AcqRel);
+                    src.note_dropped_at(tick_count64(), samples.len() as i64 / 16);
                     return Err(format!(
                         "segment dropped after {} tries: {}",
                         Self::MAX_ATTEMPTS,
@@ -1319,13 +1972,24 @@ impl Transcriber {
     }
 
     fn store_held(&self, src: &TranscriptSource, h: HeldTranscript) {
+        // PRIVACY: drop held transcripts if `clear_gen` advanced during a panic or purge while the clip waited.
         if src.clear_gen() != h.clear_gen {
             AgentLog::debug(&format!("transcribe {}: held transcript cleared", src.source()));
+            return;
+        }
+        if br_contracts::developer::effective_fake_inference(
+            &(self.settings)(),
+            br_integrity::is_release_build(),
+        ) {
+            if !self.fake_logged.swap(true, Ordering::AcqRel) {
+                AgentLog::info("fake inference: transcripts not stored");
+            }
             return;
         }
         let Some(store) = (self.store)() else {
             return;
         };
+        // PRIVACY: redact the transcript (including cross-boundary spans) before writing to the store.
         let opts = RedactionOptions::from_privacy(&(self.settings)().privacy);
         let text = Self::redact(&h.raw, opts, Some(&h.forced));
         if text.is_empty() {
@@ -1338,9 +2002,11 @@ impl Transcriber {
             text,
             language: h.language,
             app: h.app,
+            fg_app: h.fg_app,
         };
         match store.add_audio_capture(&cap) {
             Ok(_) => (self.stored)(),
+            // PRIVACY: honor the store purge fence by dropping segments whose timestamp falls inside a purged window.
             Err(AudioStoreError::PurgedWindow) => {
                 AgentLog::debug(&format!(
                     "transcribe {}: segment inside a purged window dropped",
@@ -1353,7 +2019,6 @@ impl Transcriber {
         }
     }
 
-    /// Transcript text with the text detectors' spans and `forced` spans left out. Pure.
     pub fn redact(raw: &str, o: RedactionOptions, forced: Option<&[(usize, usize)]>) -> String {
         let mut spans = Redactor::transcript_spans(raw, o);
         if let Some(extra) = forced
@@ -1365,7 +2030,6 @@ impl Transcriber {
         Redactor::remove(raw, &spans)
     }
 
-    /// Spans of two neighbouring transcripts found in their joined text, split back onto each (A-M7). Pure.
     pub fn boundary_spans(
         first: &str,
         second: &str,
@@ -1387,7 +2051,6 @@ impl Transcriber {
         (a, b)
     }
 
-    /// Maps a QPC time (100 ns) to wall clock using the current offset.
     pub fn qpc_to_wall(qpc_100ns: i64) -> DateTime<Utc> {
         let now = OutputCapture::qpc_100ns(qpc());
         let delta_ns = (now - qpc_100ns).saturating_mul(100);

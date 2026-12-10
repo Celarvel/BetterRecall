@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Settings recommendations from a full benchmark (v1-design section 10).
-//! Pure: same report and settings, same output.
-
-use std::collections::HashSet;
 
 use br_contracts::{
     BenchDevice, BenchReport, EncoderBench, HardwareInfo, IMAGE_TOKEN_FALLBACK, Recommendation,
@@ -12,6 +9,21 @@ use br_contracts::{
 };
 
 pub struct Recommender;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RecLimits {
+    pub cpu_limit_pct: Option<f64>,
+    pub realtime_share: f64,
+}
+
+impl Default for RecLimits {
+    fn default() -> Self {
+        Self {
+            cpu_limit_pct: Some(Recommender::CPU_LIMIT_PERCENT),
+            realtime_share: Recommender::REALTIME_SHARE,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EncoderProbe {
@@ -34,28 +46,46 @@ impl Recommender {
     pub const R_UNSUPPORTED: &'static str = "R_replay_unsupported";
     pub const R_DIM: &'static str = "R_dim_ram";
     pub const R_BATTERY: &'static str = "R_battery";
+    pub const R_RUNTIME: &'static str = "R_runtime_fastest";
+    pub const R_FAMILY_SIGLIP: &'static str = "R_family_siglip";
+    pub const R_FAMILY_AUTO: &'static str = "R_family_auto";
+    pub const R_OCR_WINDOWS: &'static str = "R_ocr_windows";
+    pub const R_OCR_ONNX: &'static str = "R_ocr_onnx";
+    pub const R_OCR_ONNX_LANG: &'static str = "R_ocr_onnx_languages";
+    pub const R_OCR_DEVICE: &'static str = "R_ocr_device";
+    pub const R_WHISPER_DOWNLOAD: &'static str = "R_whisper_download";
+    pub const R_WHISPER_FASTER: &'static str = "R_whisper_faster";
 
     pub const DUTY_LIMIT: f64 = 0.5;
     pub const REALTIME_SHARE: f64 = 0.5;
     pub const HIGH_FPS_SHARE: f64 = 0.25;
-    /// Replay's CPU budget on a still screen: 1% of the whole processor (0.4.4-beta user
-    /// decision; it was 1% of one core, which no encoder meets, so every PC got the lowest fps).
     pub const CPU_LIMIT_PERCENT: f64 = 1.0;
     pub const LOW_RAM_MB: i64 = 8 * 1024;
 
     const TOKEN_CHOICES: [i32; 3] = [280, 140, 70];
-    const INTERVAL_CHOICES: [i32; 4] = [2000, 3000, 5000, 10000];
+    const INTERVAL_CHOICES: [i32; 6] = [2000, 3000, 5000, 10000, 15000, 20000];
     const BASE_FPS: [i32; 4] = [60, 30, 24, 15];
     const CODECS: [&'static str; 3] = ["av1", "hevc", "h264"];
     const LOWER_RESOLUTIONS: [(&'static str, i32); 3] =
         [("1440p", 1440), ("1080p", 1080), ("720p", 720)];
 
     pub fn recommend(report: &BenchReport, settings: &Settings) -> Vec<Recommendation> {
+        Self::recommend_with(report, settings, RecLimits::default())
+    }
+
+    pub fn recommend_with(
+        report: &BenchReport,
+        settings: &Settings,
+        limits: RecLimits,
+    ) -> Vec<Recommendation> {
         let mut list = Vec::new();
         let hw = &report.hardware;
 
         inference_rules(report, settings, &mut list);
-        let replay_supported = replay_rules(report, settings, &mut list);
+        interval_rules(report, settings, &mut list);
+        ocr_rules(report, settings, &mut list);
+        whisper_rules(report, settings, &mut list);
+        let replay_supported = replay_rules(report, settings, limits, &mut list);
 
         if hw.ram_mb > 0
             && hw.ram_mb < Self::LOW_RAM_MB
@@ -98,10 +128,6 @@ impl Recommender {
         list
     }
 
-    /// Resolves `inference.imageTokens`: an explicit budget (`70`, `140`, `280`) stays as-is;
-    /// `0` (Automatic) picks the largest budget within [`Self::DUTY_LIMIT`] from `report`'s token
-    /// rows for the device image embedding runs on (else `70`), or `140` when there is no
-    /// benchmark or no usable rows for that device. Pure.
     pub fn resolve_image_tokens(settings: &Settings, report: Option<&BenchReport>) -> i32 {
         if matches!(settings.inference.image_tokens, 70 | 140 | 280) {
             return settings.inference.image_tokens;
@@ -139,8 +165,6 @@ impl Recommender {
         Self::pick_image_tokens(tok_rows, device, kps)
     }
 
-    /// Picks the largest budget (`280`, `140`, `70`) within [`Self::DUTY_LIMIT`] from `tok_rows`
-    /// for `device` (else `70`), or `140` when `tok_rows` has no usable rows for `device`. Pure.
     pub fn pick_image_tokens(tok_rows: &[TokenBench], device: &str, kps: f64) -> i32 {
         let rows: Vec<&TokenBench> = tok_rows
             .iter()
@@ -164,45 +188,27 @@ impl Recommender {
         70
     }
 
-    /// Keyframes per second the embedder must absorb: `monitors * 0.3 / (intervalMs / 1000.0)`.
     pub fn expected_keyframes_per_second(monitors: i32, interval_ms: i32) -> f64 {
-        f64::from(monitors.max(1)) * 0.3 / (f64::from(interval_ms) / 1000.0)
+        br_contracts::model_pick::keyframes_per_second(monitors, interval_ms)
     }
 
-    /// Embed duty cycle (`0..1`) for one image costing `image_ms` at the given keyframe rate.
     pub fn duty(image_ms: f64, keyframes_per_second: f64) -> f64 {
         image_ms / 1000.0 * keyframes_per_second
     }
 
     pub fn captured_monitors(hw: &HardwareInfo, s: &Settings) -> i32 {
-        let all = (hw.monitors.len() as i32).max(1);
-        let chosen = &s.capture.monitors;
-        if chosen.is_empty() {
-            return all;
-        }
-        let distinct: HashSet<i32> = chosen.iter().copied().collect();
-        let n = if !hw.monitors.is_empty() {
-            distinct
-                .iter()
-                .filter(|&&i| hw.monitors.iter().any(|m| m.index == i))
-                .count() as i32
-        } else {
-            distinct.len() as i32
-        };
-        n.max(1)
+        let attached: Vec<i32> = hw.monitors.iter().map(|m| m.index).collect();
+        br_contracts::model_pick::captured_monitors(&attached, &s.capture.monitors)
     }
 
-    /// Frame period in ms.
     pub fn period_ms(fps: i32) -> f64 {
         1000.0 / f64::from(fps)
     }
 
-    /// Realtime rule: P95 encode time under `share * frame period`.
     pub fn realtime(p95_ms: f64, fps: i32, share: f64) -> bool {
         p95_ms > 0.0 && p95_ms < share * Self::period_ms(fps)
     }
 
-    /// `pixels * fps * bpp / 1000`, clamped to `500..=50000`, rounded to 500.
     pub fn bitrate_kbps(width: i32, height: i32, fps: i32, codec: &str) -> i32 {
         let bpp = match codec {
             "av1" => 0.035,
@@ -214,8 +220,6 @@ impl Recommender {
         rounded.clamp(500, 50_000)
     }
 
-    /// Encoder cost at a size and fps. Exact bench row when present (a failed row fails);
-    /// otherwise estimated from the nearest measured row of the same adapter, codec and layout.
     pub fn cost(
         rows: &[EncoderBench],
         adapter: &str,
@@ -251,8 +255,6 @@ impl Recommender {
         if ok.is_empty() {
             return None;
         }
-        // S4-11 / N-1: a failed row blocks only the same or a lower fps at that height. A failed
-        // max-Hz row (120/144 Hz monitors) says nothing about 60, 30 or 15 fps.
         if same.iter().any(|e| !e.ok && e.height == height && e.fps <= fps) {
             return None;
         }
@@ -283,9 +285,6 @@ impl Recommender {
             .map(|e| (e.width, e.height))
     }
 
-    /// Encoder adapters in preference order (0.4.5): the GPU driving the most monitors first, so
-    /// frames are encoded where they are drawn; integrated first on a tie. Was integrated first,
-    /// which sent every frame of a dedicated-GPU monitor through system memory.
     pub fn adapter_order(r: &BenchReport) -> Vec<String> {
         let mut names = Vec::new();
         for e in &r.encoders {
@@ -311,6 +310,83 @@ impl Recommender {
             mb.cmp(&ma).then_with(|| ib.cmp(&ia)).then_with(|| a.cmp(b))
         });
         names
+    }
+}
+
+fn ocr_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
+    use br_contracts::ocr_models::{device_choice, engine_choice};
+    let Some(rows) = r.inference.as_ref().and_then(|i| i.ocr.as_ref()) else {
+        return;
+    };
+    let kps = Recommender::expected_keyframes_per_second(
+        Recommender::captured_monitors(&r.hardware, s),
+        s.capture.interval_ms,
+    );
+    let ms = |v: f64| format!("{v:.0}");
+    let engine = engine_choice(rows, kps, &s.ocr.engine);
+    if let Some((value, br_ms, win_ms)) = engine {
+        let covered = rows
+            .iter()
+            .any(|w| w.engine == br_contracts::OCR_BENCH_WINDOWS && w.languages_covered);
+        let reason = match value {
+            "windows" => Recommender::R_OCR_WINDOWS,
+            _ if !covered => Recommender::R_OCR_ONNX_LANG,
+            _ => Recommender::R_OCR_ONNX,
+        };
+        add_str(
+            list,
+            "ocr.engine",
+            value,
+            &s.ocr.engine,
+            reason,
+            &[win_ms.map_or_else(String::new, ms), ms(br_ms)],
+        );
+    }
+    let windows_next = engine.is_some_and(|(v, _, _)| v == "windows")
+        || (s.ocr.engine == "windows" && engine.is_none());
+    if !windows_next
+        && s.ocr.device != "auto"
+        && let Some(best) = device_choice(rows, &s.ocr.device)
+    {
+        add_str(
+            list,
+            "ocr.device",
+            &best.device,
+            &s.ocr.device,
+            Recommender::R_OCR_DEVICE,
+            &[best.device.to_ascii_uppercase(), ms(best.ms)],
+        );
+    }
+}
+
+fn whisper_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
+    use br_contracts::whisper_models as wm;
+    if !(s.audio.system || s.audio.mic) {
+        return;
+    }
+    let Some(rows) = r.inference.as_ref().and_then(|i| i.whisper.as_ref()) else {
+        return;
+    };
+    let Some((model, slow)) = wm::download_offer(rows, s.budget.whisper_rule) else {
+        return;
+    };
+    let mb = wm::download_mb(model).to_string();
+    let (reason, args) = match slow {
+        None => (Recommender::R_WHISPER_DOWNLOAD, vec![model.to_string(), mb]),
+        Some(row) => (
+            Recommender::R_WHISPER_FASTER,
+            vec![
+                row.model.clone(),
+                format!("{:.1}", row.rtf * wm::BENCH_CLIP_S),
+                model.to_string(),
+                mb,
+            ],
+        ),
+    };
+    let before = list.len();
+    add_str(list, "audio.whisperModel", model, &s.audio.whisper_model, reason, &args);
+    if let Some(rec) = list.get_mut(before) {
+        rec.needs_confirm = true;
     }
 }
 
@@ -395,8 +471,31 @@ fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>
         &device,
         &s.inference.device,
         Recommender::R_DEVICE,
-        &[shown, fmt_ms(target.map_or(0.0, |t| t.image_ms))],
+        &[shown.clone(), fmt_ms(target.map_or(0.0, |t| t.image_ms))],
     );
+
+    if let Some(t) = target {
+        let runtime = if is_auto_pick { Some("auto") } else { runtime_of_ep(&t.ep) };
+        let pair = br_contracts::settings::InferenceSettings {
+            runtime: runtime.unwrap_or("auto").to_string(),
+            device: device.clone(),
+            ..Default::default()
+        };
+        if let Some(rt) = runtime
+            && br_contracts::settings::valid_runtime_pair(&pair)
+        {
+            add_str(
+                list,
+                "inference.runtime",
+                rt,
+                &s.inference.runtime,
+                Recommender::R_RUNTIME,
+                &[shown, t.ep.clone()],
+            );
+        }
+    }
+
+    family_rules(&passing, kps, s, list);
 
     if let Some(t) = target
         && let Some(ref name) = t.adapter
@@ -495,11 +594,41 @@ fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>
             ],
         );
     }
+}
+
+fn interval_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
+    let Some(ref inf) = r.inference else {
+        return;
+    };
+    let on_chosen = |device: &str| is_ci(device, &inf.chosen);
+    let token_ms = inf.tokens.as_ref().and_then(|rows| {
+        rows.iter()
+            .filter(|t| t.image_ms > 0.0 && on_chosen(&t.device))
+            .find(|t| t.image_tokens == 70)
+            .map(|t| t.image_ms)
+    });
+    let device_ms = inf
+        .devices
+        .iter()
+        .filter(|d| d.ok && d.image_ms > 0.0 && on_chosen(&d.device))
+        .map(|d| d.image_ms)
+        .fold(None, |a: Option<f64>, v| Some(a.map_or(v, |m| m.min(v))));
+    let image_ms = token_ms.or(device_ms).unwrap_or(0.0);
+    let ocr_ms = inf
+        .ocr
+        .as_ref()
+        .and_then(|rows| rows.iter().find(|o| o.ok && o.picked).map(|o| o.ms))
+        .unwrap_or(0.0);
+    let per_frame_ms = image_ms + ocr_ms;
+    if per_frame_ms <= 0.0 {
+        return;
+    }
+    let monitors = Recommender::captured_monitors(&r.hardware, s);
     let interval = Recommender::INTERVAL_CHOICES
         .iter()
         .copied()
         .find(|&i| {
-            Recommender::duty(t70.image_ms, Recommender::expected_keyframes_per_second(monitors, i))
+            Recommender::duty(per_frame_ms, Recommender::expected_keyframes_per_second(monitors, i))
                 <= Recommender::DUTY_LIMIT
         })
         .unwrap_or(*Recommender::INTERVAL_CHOICES.last().unwrap());
@@ -513,11 +642,60 @@ fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>
             Recommender::R_INTERVAL,
             &[
                 interval.to_string(),
-                fmt_ms(t70.image_ms),
+                fmt_ms(per_frame_ms),
                 fmt_num(k),
-                fmt_pct(Recommender::duty(t70.image_ms, k)),
+                fmt_pct(Recommender::duty(per_frame_ms, k)),
             ],
         );
+    }
+}
+
+fn runtime_of_ep(ep: &str) -> Option<&'static str> {
+    if is_ci(ep, "OpenVINO") {
+        Some("openvino")
+    } else if is_ci(ep, "DirectML") {
+        Some("directml")
+    } else if is_ci(ep, "CPU") {
+        Some("ort")
+    } else {
+        None
+    }
+}
+
+fn family_rules(passing: &[&BenchDevice], kps: f64, s: &Settings, list: &mut Vec<Recommendation>) {
+    use br_contracts::embedding_models::family_of_component;
+    let fastest_of = |fam: &str| {
+        passing
+            .iter()
+            .copied()
+            .filter(|d| d.model.as_deref().and_then(family_of_component) == Some(fam))
+            .filter(|d| Recommender::duty(d.image_ms, kps) <= Recommender::DUTY_LIMIT)
+            .min_by(|a, b| a.image_ms.total_cmp(&b.image_ms))
+    };
+    let current = s.inference.embedding_model.as_str();
+    let (value, reason, d) = if let Some(d) = fastest_of("betterrecall") {
+        ("auto", Recommender::R_FAMILY_AUTO, d)
+    } else if let Some(d) = fastest_of("siglip2") {
+        ("siglip2", Recommender::R_FAMILY_SIGLIP, d)
+    } else {
+        return;
+    };
+    if value == current || (value == "auto" && current == "betterrecall") {
+        return;
+    }
+    let space = |f: &str| if f == "siglip2" { "siglip2" } else { "betterrecall" };
+    let mut rec_list = Vec::new();
+    add_str(
+        &mut rec_list,
+        "inference.embeddingModel",
+        value,
+        current,
+        reason,
+        &[d.device.to_ascii_uppercase(), fmt_ms(d.image_ms)],
+    );
+    for mut r in rec_list {
+        r.needs_confirm = space(value) != space(current);
+        list.push(r);
     }
 }
 
@@ -532,7 +710,12 @@ fn scaled(native: (i32, i32), height: i32) -> (i32, i32) {
     }
 }
 
-fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) -> bool {
+fn replay_rules(
+    r: &BenchReport,
+    s: &Settings,
+    limits: RecLimits,
+    list: &mut Vec<Recommendation>,
+) -> bool {
     let rows = &r.encoders;
     if rows.is_empty() {
         add_bool(
@@ -571,7 +754,7 @@ fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) -
         if adapters.iter().any(|a| {
             Recommender::CODECS
                 .iter()
-                .any(|c| passes(a, c, layout, size, 15, Recommender::REALTIME_SHARE))
+                .any(|c| passes(a, c, layout, size, 15, limits.realtime_share))
         }) {
             any_720 = true;
             break;
@@ -611,7 +794,7 @@ fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) -
             let size = if res == "native" { nat } else { scaled(nat, h) };
             for adapter in &adapters {
                 if let Some(&codec) = Recommender::CODECS.iter().find(|&&c| {
-                    passes(adapter, c, layout, size, base_fps, Recommender::REALTIME_SHARE)
+                    passes(adapter, c, layout, size, base_fps, limits.realtime_share)
                 }) {
                     emit_replay(
                         list,
@@ -624,6 +807,7 @@ fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) -
                         size,
                         max_refresh,
                         r.hardware.threads,
+                        limits,
                     );
                     return true;
                 }
@@ -645,6 +829,7 @@ fn emit_replay(
     size: (i32, i32),
     max_refresh: i32,
     logical: i32,
+    limits: RecLimits,
 ) {
     let mut candidates: Vec<(i32, f64)> = Vec::new();
     if max_refresh >= 120 {
@@ -655,19 +840,18 @@ fn emit_replay(
             .max()
             .unwrap_or(0);
         if hi >= 120 {
-            candidates.push((hi, Recommender::HIGH_FPS_SHARE));
+            candidates.push((hi, Recommender::HIGH_FPS_SHARE.min(limits.realtime_share)));
         }
     }
     for f in Recommender::BASE_FPS {
         if f <= max_refresh {
-            candidates.push((f, Recommender::REALTIME_SHARE));
+            candidates.push((f, limits.realtime_share));
         }
     }
     if candidates.is_empty() {
-        candidates.push((15, Recommender::REALTIME_SHARE));
+        candidates.push((15, limits.realtime_share));
     }
 
-    // The bench measures CPU in % of one core; the budget is a share of the whole processor.
     let whole_cpu = |p: &EncoderProbe| p.cpu / f64::from(logical.max(1));
     let mut pick: Option<(i32, EncoderProbe)> = None;
     let mut current: Option<(i32, EncoderProbe)> = None;
@@ -683,11 +867,14 @@ fn emit_replay(
             current = Some((fps, p));
         }
         lowest = Some((fps, p));
-        if pick.is_none() && whole_cpu(&p) < Recommender::CPU_LIMIT_PERCENT {
+        if pick.is_none()
+            && limits
+                .cpu_limit_pct
+                .is_none_or(|cap| whole_cpu(&p) < cap)
+        {
             pick = Some((fps, p));
         }
     }
-    // Nothing within the budget: keep the user's fps when it keeps up, else the cheapest.
     let Some((best_fps, probe)) = pick.or(current).or(lowest) else {
         return;
     };
@@ -785,17 +972,14 @@ fn contains_ci(haystack: &str, needle: &str) -> bool {
         .contains(&needle.to_ascii_lowercase())
 }
 
-/// Formats like C# `v.ToString("0.#", CultureInfo.InvariantCulture)`.
 fn fmt_ms(v: f64) -> String {
     fmt_fixed_trim(v, 1)
 }
 
-/// Formats like C# `v.ToString("0.###", CultureInfo.InvariantCulture)`.
 fn fmt_num(v: f64) -> String {
     fmt_fixed_trim(v, 3)
 }
 
-/// Formats like C# `(v * 100).ToString("0.#", CultureInfo.InvariantCulture)`.
 fn fmt_pct(v: f64) -> String {
     fmt_fixed_trim(v * 100.0, 1)
 }
@@ -831,6 +1015,7 @@ fn add_int(
             current: current.to_string(),
             reason: reason.to_string(),
             args: args.to_vec(),
+            needs_confirm: false,
         });
     }
 }
@@ -850,6 +1035,7 @@ fn add_bool(
             current: if current { "true" } else { "false" }.to_string(),
             reason: reason.to_string(),
             args: args.to_vec(),
+            needs_confirm: false,
         });
     }
 }
@@ -869,6 +1055,7 @@ fn add_str(
             current: to_json_string(&current).unwrap_or_else(|_| format!("\"{current}\"")),
             reason: reason.to_string(),
             args: args.to_vec(),
+            needs_confirm: false,
         });
     }
 }

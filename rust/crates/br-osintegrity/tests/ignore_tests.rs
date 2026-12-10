@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Ignore list: persisted per value, comes back when the value changes, Ignore all, pruning.
 
@@ -40,13 +40,11 @@ fn ignore_is_per_value_and_survives_reload() {
     let reloaded = IgnoreList::load(&path);
     assert!(reloaded.is_ignored(&f1), "restart keeps the ignore");
 
-    // Another value for the same setting is a new finding.
     let r2 = run_all(&shell(r"explorer.exe, C:\Temp\two.exe"), Duration::from_secs(10));
     let f2 = findings(&r2).next().expect("finding").clone();
     assert_ne!(f1.value_fingerprint, f2.value_fingerprint);
     assert!(!reloaded.is_ignored(&f2));
 
-    // Stop ignoring.
     let mut l = reloaded;
     assert!(l.remove(f1.check.as_str(), &f1.value_fingerprint.to_uppercase()));
     assert!(!l.is_ignored(&f1));
@@ -78,17 +76,14 @@ fn ignore_all_prune_and_bad_input() {
     list.save(&path).unwrap();
     assert_eq!(total, IgnoreList::load(&path).len());
 
-    // Once the system is clean, a full report drops the stale entries.
     let clean = run_all(&FakeProvider::clean(), Duration::from_secs(10));
     list.prune_to(&clean);
     assert!(list.is_empty());
 
-    // Unknown check ids and malformed fingerprints are refused.
     assert!(!list.add("no-such-check", &"a".repeat(64)));
     assert!(!list.add("winlogon", "abc"));
     assert!(!list.add("winlogon", &"g".repeat(64)));
 
-    // A damaged file loads as empty.
     fs::write(&path, b"{ not json").unwrap();
     assert!(IgnoreList::load(&path).is_empty());
 }

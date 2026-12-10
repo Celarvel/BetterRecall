@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """EmbeddingGemma 2 (text + vision towers) -> OpenVINO IR for the BetterRecall worker, plus a manifest.
 
 Layout written to <models>/embeddinggemma-2/:

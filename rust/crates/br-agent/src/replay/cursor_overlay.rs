@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Mouse pointer probe and NV12 cursor painter (`Replay\CursorOverlay.cs`).
+//! Mouse pointer probe and NV12 cursor painter.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -18,7 +18,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::native::Rect;
 use crate::replay::canvas_blit::Nv12Mut;
 
-/// Mouse pointer state in desktop (physical) pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CursorState {
     pub visible: bool,
@@ -34,9 +33,12 @@ impl CursorState {
         y: 0,
         handle: 0,
     };
+
+    pub fn changes_picture(prev: Self, next: Self) -> bool {
+        prev != next && (prev.visible || next.visible)
+    }
 }
 
-/// Cursor image pre-converted to BT.709 limited-range YUV with straight alpha; `invert` marks XOR pixels.
 #[derive(Debug, Clone)]
 pub struct CursorShape {
     pub width: i32,
@@ -51,7 +53,6 @@ pub struct CursorShape {
 }
 
 impl CursorShape {
-    /// Builds a shape from two BGRA renders of the cursor: over black and over white.
     pub fn from_renders(
         on_black: &[u8],
         on_white: &[u8],
@@ -112,7 +113,6 @@ impl CursorShape {
     }
 }
 
-/// Reads the system pointer through GDI and caches rendered shapes by cursor handle.
 pub struct CursorProbe;
 
 impl CursorProbe {
@@ -126,6 +126,7 @@ impl CursorProbe {
             cbSize: std::mem::size_of::<CURSORINFO>() as u32,
             ..Default::default()
         };
+        // SAFETY: ci is a valid CURSORINFO with cbSize set to size_of::<CURSORINFO>().
         if unsafe { GetCursorInfo(&mut ci) }.is_err()
             || (ci.flags.0 & CURSOR_SHOWING.0) == 0
             || ci.hCursor.is_invalid()
@@ -158,6 +159,7 @@ impl CursorProbe {
 fn render_cursor(h_cursor: isize) -> Option<CursorShape> {
     let icon = HICON(h_cursor as *mut c_void);
     let mut ii = ICONINFO::default();
+    // SAFETY: ii is a valid writable ICONINFO; GetIconInfo validates the cursor handle.
     if unsafe { GetIconInfo(icon, &mut ii) }.is_err() {
         return None;
     }
@@ -168,6 +170,7 @@ fn render_cursor(h_cursor: isize) -> Option<CursorShape> {
             HGDIOBJ(ii.hbmMask.0)
         };
         let mut bm = BITMAP::default();
+        // SAFETY: basis is a live HBITMAP from GetIconInfo and bm is a valid BITMAP buffer of exact size.
         let got = unsafe {
             GetObjectW(
                 basis,
@@ -198,6 +201,7 @@ fn render_cursor(h_cursor: isize) -> Option<CursorShape> {
             ii.yHotspot as i32,
         ))
     })();
+    // SAFETY: GetIconInfo transfers ownership of non-null hbmColor and hbmMask; each is deleted once here.
     unsafe {
         if !ii.hbmColor.is_invalid() && !ii.hbmColor.0.is_null() {
             let _ = DeleteObject(HGDIOBJ(ii.hbmColor.0));
@@ -210,6 +214,7 @@ fn render_cursor(h_cursor: isize) -> Option<CursorShape> {
 }
 
 fn render_over(h_cursor: HICON, w: i32, h: i32, fill: u8) -> Option<Vec<u8>> {
+    // SAFETY: Passing None creates a screen-compatible memory DC; handle validity is checked immediately.
     let dc = unsafe { CreateCompatibleDC(None) };
     if dc.is_invalid() || dc.0.is_null() {
         return None;
@@ -227,9 +232,11 @@ fn render_over(h_cursor: HICON, w: i32, h: i32, fill: u8) -> Option<Vec<u8>> {
         ..Default::default()
     };
     let mut bits: *mut c_void = std::ptr::null_mut();
+    // SAFETY: dc is a valid memory DC, bi has an initialized header, and bits is a valid out-pointer.
     let dib = match unsafe { CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) } {
         Ok(b) if !b.is_invalid() && !bits.is_null() => b,
         _ => {
+            // SAFETY: dc is owned by this function and has no caller-selected GDI objects.
             unsafe {
                 let _ = DeleteDC(dc);
             }
@@ -237,6 +244,7 @@ fn render_over(h_cursor: HICON, w: i32, h: i32, fill: u8) -> Option<Vec<u8>> {
         }
     };
     let byte_len = (w as usize) * (h as usize) * 4;
+    // SAFETY: dib is a 32-bpp w*h DIB section so bits covers byte_len writable bytes; old is restored before deleting dib and dc.
     unsafe {
         let old = SelectObject(dc, HGDIOBJ(dib.0));
         std::ptr::write_bytes(bits.cast::<u8>(), fill, byte_len);
@@ -254,7 +262,6 @@ fn render_over(h_cursor: HICON, w: i32, h: i32, fill: u8) -> Option<Vec<u8>> {
     }
 }
 
-/// Parameters for [`CursorPainter::draw`].
 #[derive(Debug, Clone, Copy)]
 pub struct CursorDrawParams {
     pub cx: f64,
@@ -264,7 +271,6 @@ pub struct CursorDrawParams {
     pub clip: Rect,
 }
 
-/// Draws the pointer into an NV12 canvas and restores pixels underneath before the next update.
 #[derive(Default)]
 pub struct CursorPainter {
     patch: Rect,
@@ -281,24 +287,17 @@ impl CursorPainter {
         self.has_patch
     }
 
-    /// Restores the canvas under the last drawn pointer.
-    ///
-    /// # Safety
-    /// `nv12` must point to a valid NV12 buffer matching the previous `draw` call.
     pub unsafe fn restore(&mut self, nv12: Nv12Mut) {
         if !self.has_patch {
             return;
         }
+        // SAFETY: Caller guarantees nv12 matches the dimensions used when self.patch was saved into self.saved.
         unsafe {
             copy_patch(nv12, self.patch, &mut self.saved, false);
         }
         self.has_patch = false;
     }
 
-    /// Draws `s` scaled by `(sx, sy)` with its hotspot at canvas point `(cx, cy)`, clipped to `clip`.
-    ///
-    /// # Safety
-    /// `nv12` must point to a valid NV12 buffer covering `params.clip`.
     pub unsafe fn draw(&mut self, nv12: Nv12Mut, s: &CursorShape, params: CursorDrawParams) {
         let CursorDrawParams {
             cx,
@@ -323,6 +322,7 @@ impl CursorPainter {
         if self.saved.len() < need {
             self.saved.resize(need, 0);
         }
+        // SAFETY: Caller guarantees nv12 covers even-aligned params.clip; self.patch lies inside clip and self.saved has need bytes.
         unsafe {
             copy_patch(
                 Nv12Mut {
@@ -337,6 +337,7 @@ impl CursorPainter {
         }
         self.has_patch = true;
 
+        // SAFETY: Caller guarantees nv12 holds pitch * plane_height Y bytes followed by UV.
         let uv_base = unsafe { nv12.ptr.add(nv12.pitch * nv12.plane_height) };
         let mut by = t;
         while by < b {
@@ -357,8 +358,10 @@ impl CursorPainter {
                         continue;
                     }
                     let i = (iy * s.width + ix) as usize;
+                    // SAFETY: x in [l, r) and y in [t, b) lie inside even-aligned clip bounds of the writable Y plane.
                     let py = unsafe { nv12.ptr.add((y as usize) * nv12.pitch + (x as usize)) };
                     if s.invert[i] {
+                        // SAFETY: py points to a valid writable Y byte within the caller-owned NV12 buffer.
                         unsafe {
                             *py = 251u8.wrapping_sub(*py);
                         }
@@ -368,6 +371,7 @@ impl CursorPainter {
                     if a == 0 {
                         continue;
                     }
+                    // SAFETY: py points to a valid writable Y byte within the caller-owned NV12 buffer.
                     unsafe {
                         let cur = *py as i32;
                         *py = ((s.y[i] as i32 * a + cur * (255 - a) + 127) / 255) as u8;
@@ -377,10 +381,12 @@ impl CursorPainter {
                     v_sum += s.v[i] as i32 * a;
                 }
                 if a_sum > 0 {
+                    // SAFETY: bx and by are even coordinates in [l, r) x [t, b), so (by/2, bx) is an in-bounds UV pair.
                     let uv = unsafe {
                         uv_base.add(((by / 2) as usize) * nv12.pitch + (bx as usize))
                     };
                     let ab = a_sum / 4;
+                    // SAFETY: uv and uv+1 are writable interleaved U and V bytes for the 2x2 block at (bx, by).
                     unsafe {
                         let cur_u = *uv as i32;
                         let cur_v = *uv.add(1) as i32;
@@ -401,6 +407,7 @@ unsafe fn copy_patch(nv12: Nv12Mut, r: Rect, buf: &mut [u8], save: bool) {
     let left = r.left as usize;
     let mut o = 0usize;
     for y in (r.top as usize)..(r.bottom as usize) {
+        // SAFETY: Caller guarantees even-aligned r lies in nv12, buf has w*h*3/2 bytes, and buf does not overlap nv12.
         unsafe {
             let line = nv12.ptr.add(y * nv12.pitch + left);
             if save {
@@ -411,8 +418,10 @@ unsafe fn copy_patch(nv12: Nv12Mut, r: Rect, buf: &mut [u8], save: bool) {
         }
         o += w;
     }
+    // SAFETY: Caller guarantees nv12 holds pitch * plane_height Y bytes followed by UV.
     let uv_base = unsafe { nv12.ptr.add(nv12.pitch * nv12.plane_height) };
     for y in ((r.top / 2) as usize)..((r.bottom / 2) as usize) {
+        // SAFETY: Caller guarantees UV rows for r lie in nv12 and buf has enough remaining bytes without overlapping nv12.
         unsafe {
             let line = uv_base.add(y * nv12.pitch + left);
             if save {

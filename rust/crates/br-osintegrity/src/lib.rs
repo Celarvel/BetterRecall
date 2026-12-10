@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Read-only Windows OS Integrity checks for BetterRecall.
-//!
-//! Scans a fixed set of persistence points and security settings without elevation, network access,
-//! or logging. Detection only: nothing here changes Windows; each finding carries manual steps.
 
 pub mod checks;
 pub mod fake;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Sweep 6 G3 ported tests for read-gate locking, guarded settings, Hello/password/passphrase
 //! unlock flows, rate-limit error text format, forgot-passphrase purge, and `unlockNeeds`.
@@ -40,18 +40,17 @@ fn read_gate_closes_all_data_verbs_and_store_not_open_vs_locked() {
         path: r"C:\r1.mp4.enc".into(),
     });
 
-    // Lock the read gate.
     f.agent.unlocked.store(false, Ordering::Release);
     let mut ui_s = PortFixture::ui();
     let mut pub_s = PortFixture::pub_sess();
     f.set_settings(json!({"ipc": {"allowThumbnails": true, "allowPurge": true}}));
 
-    // D1: all data verbs return ERR_LOCKED while locked.
     for cmd in [
         "search private",
         &format!("get {id}"),
         &format!("thumb {id}"),
         &format!("keyframe {id}"),
+        &format!("info {id}"),
         &format!(
             "timeline {} {}",
             (t - ChronoDuration::minutes(5)).to_rfc3339(),
@@ -85,7 +84,6 @@ fn read_gate_closes_all_data_verbs_and_store_not_open_vs_locked() {
     assert!(ok_del, "replay delete must succeed after unlock");
     assert!(f.agent.replays.lock().unwrap().is_empty());
 
-    // B11: purge confirm issued before lock is rejected after lock, row stays, purge all != ERR_LOCKED.
     f.agent.unlocked.store(true, Ordering::Release);
     let (ok, prev, _) = f.call(&mut ui_s, &format!("purge id {id}"));
     assert!(ok);
@@ -103,7 +101,6 @@ fn read_gate_closes_all_data_verbs_and_store_not_open_vs_locked() {
     assert_ne!(CommandProcessor::ERR_LOCKED, err.as_deref().unwrap());
     assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
 
-    // D3: locked gate blocks public purge even when allowControl + allowPurge are true, leaking no rows.
     f.agent.unlocked.store(true, Ordering::Release);
     f.set_settings(json!({"ipc": {"allowControl": true, "allowPurge": true}}));
     f.agent.unlocked.store(false, Ordering::Release);
@@ -112,7 +109,6 @@ fn read_gate_closes_all_data_verbs_and_store_not_open_vs_locked() {
     assert_eq!(CommandProcessor::ERR_LOCKED, err.unwrap());
     assert!(data.is_none(), "locked public purge must not leak preview rows");
 
-    // Plain `subscribe` and `status` remain open while locked.
     let (ok, sub_d, _) = f.call(&mut ui_s, "subscribe");
     assert!(ok);
     assert_eq!(true, sub_d.unwrap()["subscribed"]);
@@ -120,7 +116,6 @@ fn read_gate_closes_all_data_verbs_and_store_not_open_vs_locked() {
     assert!(ok);
     assert_eq!(true, sub_pub.unwrap()["subscribed"]);
 
-    // D12: locked status keeps store.rows for UI, zeroes/nulls sensitive fields for Public.
     {
         let mut st = f.agent.status.lock().unwrap();
         st.locked = true;
@@ -140,7 +135,6 @@ fn read_gate_closes_all_data_verbs_and_store_not_open_vs_locked() {
     assert_eq!(true, st_pub["locked"]);
     assert!(st_pub["store"].get("newest").is_none() || st_pub["store"]["newest"].is_null());
 
-    // D4: even with requireUnlock=false, locking the agent still closes data verbs on UI.
     f.agent.unlocked.store(true, Ordering::Release);
     f.set_settings(json!({"security": {"requireUnlock": false}}));
     f.agent.unlocked.store(false, Ordering::Release);
@@ -148,8 +142,6 @@ fn read_gate_closes_all_data_verbs_and_store_not_open_vs_locked() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_LOCKED, err.unwrap());
 
-    // D1: with the read gate open and store_open=false (loaded key, not waiting for passphrase),
-    // search, guarded settings set, and UI timeline all return ERR_NOT_OPEN.
     f.agent.unlocked.store(true, Ordering::Release);
     f.store_open.store(false, Ordering::Release);
     let (ok, _, err) = f.call(&mut ui_s, "search private");
@@ -176,7 +168,6 @@ fn guarded_settings_table_all_groups_model_dir_and_unguarded_exceptions() {
     let mut ui_s = PortFixture::ui();
     f.agent.unlocked.store(false, Ordering::Release);
 
-    // All 12 guarded setting groups plus inference.modelDir are rejected while locked.
     let guarded_patches = [
         json!({"security": {"requireUnlock": false}}),
         json!({"ai": {"enabled": true}}),
@@ -209,8 +200,6 @@ fn guarded_settings_table_all_groups_model_dir_and_unguarded_exceptions() {
         );
     }
 
-    // Duplicate-key JSON: serde_json::from_str::<Value> keeps the LAST duplicate key ("inference":{}),
-    // so neither touches_guarded_settings nor try_update sees modelDir — verify modelDir is NOT changed.
     let model_dir_before = f.current_settings().inference.model_dir;
     let (ok_dup, _, _) = f.call(
         &mut ui_s,
@@ -219,14 +208,12 @@ fn guarded_settings_table_all_groups_model_dir_and_unguarded_exceptions() {
     assert!(ok_dup);
     assert_eq!(model_dir_before, f.current_settings().inference.model_dir);
 
-    // Unguarded settings (e.g. ui.theme) succeed while locked.
     let unguarded = json!({"ui": {"theme": "dark"}});
     assert!(!CommandProcessor::touches_guarded_settings(&unguarded));
     let (ok, _, err) = f.call(&mut ui_s, &format!("settings set {unguarded}"));
     assert!(ok, "unguarded setting should pass while locked: {err:?}");
     assert_eq!("dark", f.current_settings().ui.theme);
 
-    // `replay save` is allowed while locked (saves rolling buffer without reading store).
     let (ok, saved, err) = f.call(&mut ui_s, "replay save");
     assert!(ok, "replay save should work while locked: {err:?}");
     assert_eq!("r1", saved.unwrap()["id"]);
@@ -251,8 +238,6 @@ impl Thumbnailer for DeferredLockThumbs {
 
 #[test]
 fn lock_during_embed_wait_and_mid_export_and_replay_export_aborts() {
-    // Part 1 (S4 B9): locking the read gate while search waits on a slow embedder makes search
-    // return ERR_LOCKED instead of leaking rows.
     let f = PortFixture::new();
     let t = Utc::now() - ChronoDuration::minutes(5);
     let id = f
@@ -307,7 +292,6 @@ fn lock_during_embed_wait_and_mid_export_and_replay_export_aborts() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_LOCKED, err.unwrap());
 
-    // Part 2 (S5 B1): locking mid-export aborts the export with ERR_LOCKED and removes the zip.
     let agent_holder: Arc<Mutex<Option<Arc<common::a3::FakeAgent>>>> = Arc::new(Mutex::new(None));
     let f2 = PortFixture::with_opts(PortFixtureOpts {
         thumbnailer: Some(Arc::new(DeferredLockThumbs(agent_holder.clone()))),
@@ -343,8 +327,6 @@ fn lock_during_embed_wait_and_mid_export_and_replay_export_aborts() {
         "aborted export must not leave a .partial file"
     );
 
-    // Part 3 (S5 B1): replay export refuses while locked, returns ERR_LOCKED when AgentError::Locked,
-    // and cancels an in-flight replay export with ERR_LOCKED when another UI session issues `lock`.
     let mp4 = f2.home.path().join("clip.mp4");
     let (ok, _, err) = f2.call(&mut ui_s2, &format!("replay export r1 {}", mp4.display()));
     assert!(!ok);
@@ -398,7 +380,6 @@ fn unlock_lock_consent_panic_bench_and_hello_cancel_and_no_opengate() {
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
 
-    // Lock then unlock with Hello cancelled.
     f.agent.unlocked.store(false, Ordering::Release);
     f.agent.unlock_result.store(false, Ordering::Release);
     let (ok, _, err) = f.call(&mut ui_s, "unlock");
@@ -406,7 +387,6 @@ fn unlock_lock_consent_panic_bench_and_hello_cancel_and_no_opengate() {
     assert_eq!(CommandProcessor::ERR_UNLOCK_CANCELLED, err.unwrap());
     assert!(!f.agent.unlocked.load(Ordering::Acquire));
 
-    // Hello succeeds: unlocked=true, calls "unlock", never calls "opengate".
     f.agent.calls.lock().unwrap().clear();
     f.agent.unlock_result.store(true, Ordering::Release);
     let (ok, data, _) = f.call(&mut ui_s, "unlock");
@@ -416,21 +396,17 @@ fn unlock_lock_consent_panic_bench_and_hello_cancel_and_no_opengate() {
     assert!(calls.contains(&"unlock".to_string()));
     assert!(!calls.contains(&"opengate".to_string()));
 
-    // Consent returns null and calls agent.consent().
     let (ok, data, _) = f.call(&mut ui_s, "consent");
     assert!(ok);
     assert!(data.is_none() || data == Some(Value::Null));
 
-    // Panic calls agent.panic().
     let (ok, _, _) = f.call(&mut ui_s, "panic");
     assert!(ok);
 
-    // Bench returns chosen device.
     let (ok, data, _) = f.call(&mut ui_s, "bench");
     assert!(ok);
     assert_eq!("CPU", data.unwrap()["chosen"]);
 
-    // Lock calls agent.lock().
     let (ok, _, _) = f.call(&mut ui_s, "lock");
     assert!(ok);
     assert!(!f.agent.unlocked.load(Ordering::Acquire));
@@ -441,22 +417,57 @@ fn unlock_lock_consent_panic_bench_and_hello_cancel_and_no_opengate() {
 }
 
 #[test]
+fn lock_panic_and_relock_end_the_unlock_and_presence_window() {
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    f.agent.unlock_result.store(true, Ordering::Release);
+
+    assert!(f.call(&mut ui_s, "unlock").0);
+    let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"privacy":{"searchHistory":false}}"#);
+    assert!(ok, "{err:?}");
+    let (ok, _, err) = f.call(&mut ui_s, "purge all");
+    assert!(ok, "purge all right after unlock: {err:?}");
+
+    assert!(f.call(&mut ui_s, "lock").0);
+    let (ok, _, err) = f.call(&mut ui_s, "purge all");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
+
+    assert!(f.call(&mut ui_s, "unlock").0);
+    assert!(f.call(&mut ui_s, "panic").0);
+    let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"privacy":{"searchHistory":true}}"#);
+    assert!(!ok);
+    assert!(
+        err.unwrap()
+            .starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED)
+    );
+    let (ok, _, err) = f.call(&mut ui_s, "purge all");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
+
+    assert!(f.call(&mut ui_s, "unlock").0);
+    f.agent.raise_status();
+    f.agent.unlocked.store(false, Ordering::Release);
+    f.agent.raise_status();
+    let (ok, _, err) = f.call(&mut ui_s, "purge all");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
+}
+
+#[test]
 fn password_method_guard_unlock_change_clear_first_gate_and_rate_limit() {
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
 
-    // Switching to unlockMethod=password before setting a password fails.
     let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"security":{"unlockMethod":"password"}}"#);
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_NO_PASSWORD, err.unwrap());
 
-    // First password requires open read gate when Hello exists.
     f.agent.unlocked.store(false, Ordering::Release);
     let (ok, _, err) = f.call(&mut ui_s, r#"password set {"new":"secret-pw-1"}"#);
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
 
-    // Open gate -> short password rejected -> valid password succeeds.
     f.agent.unlocked.store(true, Ordering::Release);
     let (ok, _, err) = f.call(&mut ui_s, r#"password set {"new":"12345"}"#);
     assert!(!ok);
@@ -468,11 +479,9 @@ fn password_method_guard_unlock_change_clear_first_gate_and_rate_limit() {
     assert!(ok);
     assert_eq!(true, st.unwrap()["set"]);
 
-    // Now switching unlockMethod=password succeeds.
     let (ok, _, _) = f.call(&mut ui_s, r#"settings set {"security":{"unlockMethod":"password"}}"#);
     assert!(ok);
 
-    // Lock, then unlock with password opens gate WITHOUT calling Hello (`opengate`, not `unlock`).
     f.agent.unlocked.store(false, Ordering::Release);
     f.agent.calls.lock().unwrap().clear();
     let (ok, data, _) = f.call(&mut ui_s, "unlock secret-pw-1");
@@ -482,7 +491,6 @@ fn password_method_guard_unlock_change_clear_first_gate_and_rate_limit() {
     assert!(calls.contains(&"opengate".to_string()));
     assert!(!calls.contains(&"unlock".to_string()));
 
-    // Audit records "unlock password" with empty query_sha256 and never leaks the secret password.
     let audit = f.store.read_audit(20).unwrap();
     let unlock_rows: Vec<_> = audit.iter().filter(|a| a.verb == "unlock password").collect();
     assert!(unlock_rows.iter().any(|a| a.result_count == 1));
@@ -492,8 +500,6 @@ fn password_method_guard_unlock_change_clear_first_gate_and_rate_limit() {
     );
     assert!(!serde_json::to_string(&audit).unwrap().contains("secret-pw-1"));
 
-    // Change password requires current password (missing or wrong -> ERR_WRONG_PASSWORD),
-    // enforces password rule on new, and rejects bad subcommands with USAGE_PASSWORD.
     let (ok, _, err) = f.call(&mut ui_s, r#"password set {"new":"silent-overwrite"}"#);
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_WRONG_PASSWORD, err.unwrap());
@@ -522,13 +528,10 @@ fn password_method_guard_unlock_change_clear_first_gate_and_rate_limit() {
     );
     assert!(ok);
 
-    // Clear password refuses while unlockMethod=password is in use.
     let (ok, _, err) = f.call(&mut ui_s, r#"password clear {"current":"secret-pw-2"}"#);
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_PASSWORD_IN_USE, err.unwrap());
 
-    // Rate-limit on wrong unlock attempts keeps exact format "Too many attempts. Try again in N s."
-    // (G3 extra rule: UI parses N from this exact sentence).
     f.agent.unlocked.store(false, Ordering::Release);
     let mut rate_err = String::new();
     for _ in 0..8 {
@@ -554,8 +557,6 @@ fn password_method_guard_unlock_change_clear_first_gate_and_rate_limit() {
     assert!(n > 0, "N must be positive: {n}");
     assert_eq!(CommandProcessor::err_too_many(n), rate_err);
 
-    // During lockout, even the RIGHT password is refused with too-many, gate stays shut,
-    // `password` reports retryAfterS > 0, and audit has a result_count==0 wrong-password row with empty hash.
     let (ok, _, err) = f.call(&mut ui_s, "unlock secret-pw-2");
     assert!(!ok);
     assert!(err.unwrap().starts_with(CommandProcessor::ERR_TOO_MANY_PREFIX));
@@ -571,7 +572,6 @@ fn password_method_guard_unlock_change_clear_first_gate_and_rate_limit() {
     );
     assert!(unlock_rows2.iter().all(|a| a.query_sha256.is_empty()));
 
-    // Advance past wait, unlock, switch back to hello, then clear needs current password.
     f.advance(ChronoDuration::seconds(i64::from(n) + 2));
     let (ok, _, _) = f.call(&mut ui_s, "unlock secret-pw-2");
     assert!(ok);
@@ -592,17 +592,14 @@ fn passphrase_rewrap_hello_gate_spaces_short_rule_b7_b16_and_b4_inline_verify() 
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
 
-    // Switch keyProtection to passphrase while unlocked -> vault will rewrap on next unlock with passphrase.
     let (ok, _, _) = f.call(&mut ui_s, r#"settings set {"security":{"keyProtection":"passphrase"}}"#);
     assert!(ok);
 
-    // Short passphrase rejected with ERR_PASSPHRASE_RULE.
     f.agent.unlocked.store(false, Ordering::Release);
     let (ok, _, err) = f.call(&mut ui_s, "unlock short");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_PASSPHRASE_RULE, err.unwrap());
 
-    // Sweep 2 B6: Rewrap requires Hello gate first; if Hello cancels, key stays dpapi and key file bytes are unchanged.
     let key_file_path = DataPaths::key_file(f.home.path());
     let key_bytes_before = fs::read(&key_file_path).unwrap();
     f.agent.unlock_result.store(false, Ordering::Release);
@@ -612,15 +609,12 @@ fn passphrase_rewrap_hello_gate_spaces_short_rule_b7_b16_and_b4_inline_verify() 
     assert_eq!(KeyVault::MODE_DPAPI, f.vault.protection());
     assert_eq!(key_bytes_before, fs::read(&key_file_path).unwrap());
 
-    // B16: Passphrase with spaces succeeds when Hello succeeds and rewraps key to passphrase mode.
     f.agent.unlock_result.store(true, Ordering::Release);
     let (ok, data, _) = f.call(&mut ui_s, "unlock my long passphrase with spaces");
     assert!(ok);
     assert_eq!(true, data.unwrap()["unlocked"]);
     assert_eq!(KeyVault::MODE_PASSPHRASE, f.vault.protection());
 
-    // After rewrap, a fresh vault over the same home cannot load silently, refuses an intruder
-    // passphrase, and opens with the real passphrase.
     {
         let s_fresh = f.settings.clone();
         let fresh_vault = KeyVault::new(f.home.path(), move || s_fresh.current(), None, false);
@@ -631,8 +625,6 @@ fn passphrase_rewrap_hello_gate_spaces_short_rule_b7_b16_and_b4_inline_verify() 
         assert!(fresh_vault.key_loaded());
     }
 
-    // Switching keyProtection back to dpapi requires passphrase verification in this session;
-    // lock + unlock with password (not passphrase) blocks keyProtection change until B4 inline verify.
     let (ok, _, _) = f.call(&mut ui_s, r#"password set {"new":"pw-123456"}"#);
     assert!(ok);
     let (ok, _, _) = f.call(&mut ui_s, r#"settings set {"security":{"unlockMethod":"password"}}"#);
@@ -641,12 +633,10 @@ fn passphrase_rewrap_hello_gate_spaces_short_rule_b7_b16_and_b4_inline_verify() 
     let (ok, _, _) = f.call(&mut ui_s, "unlock pw-123456");
     assert!(ok);
 
-    // Changing keyProtection without passphrase verification fails with ERR_PASSPHRASE_NEEDED.
     let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"security":{"keyProtection":"dpapi"}}"#);
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_PASSPHRASE_NEEDED, err.unwrap());
 
-    // B4: `passphrase verify` rejects wrong passphrase, accepts right passphrase, then allows keyProtection change.
     let (ok, _, err) = f.call(&mut ui_s, r#"passphrase verify {"passphrase":"wrong-passphrase"}"#);
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_WRONG_PASSPHRASE, err.unwrap());
@@ -660,9 +650,6 @@ fn passphrase_rewrap_hello_gate_spaces_short_rule_b7_b16_and_b4_inline_verify() 
     let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"security":{"keyProtection":"dpapi"}}"#);
     assert!(ok, "after passphrase verify, changing keyProtection should pass: {err:?}");
 
-    // Unlock_with_passphrase_unwraps_the_key: fresh passphrase vault with leading & trailing spaces;
-    // bare `unlock` keeps key_loaded()==false, wrong/trimmed passphrases fail with ERR_WRONG_PASSPHRASE,
-    // exact leading+trailing spaces unwrap the key.
     let f_sp = PortFixture::with_opts(PortFixtureOpts {
         key_protection: "passphrase",
         load_silent: false,
@@ -724,7 +711,6 @@ fn passphrase_rewrap_hello_gate_spaces_short_rule_b7_b16_and_b4_inline_verify() 
 
 #[test]
 fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
-    // Part 1 (T5): full no-Hello lifecycle + locked-settings exception table.
     let f = PortFixture::with_opts(PortFixtureOpts {
         hello_available: false,
         ..Default::default()
@@ -733,14 +719,10 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
     f.agent.unlocked.store(false, Ordering::Release);
     f.agent.unlock_result.store(false, Ordering::Release);
 
-    // No password set yet -> `unlock` answers ERR_NO_PASSWORD.
     let (ok, _, err) = f.call(&mut ui_s, "unlock");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_NO_PASSWORD, err.unwrap());
 
-    // Locked-settings exception table while locked with no Hello & no password:
-    // method + another key -> ERR_LOCKED; method alone without password -> ERR_NO_PASSWORD;
-    // unlockMethod stays "hello" after every refusal.
     for (patch, want) in [
         (
             r#"{"security":{"unlockMethod":"password","requireUnlock":false}}"#,
@@ -761,24 +743,18 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
         assert_eq!("hello", f.current_settings().security.unlock_method);
     }
 
-    // `password set` succeeds while locked when Hello is unavailable.
     let (ok, _, err) = f.call(&mut ui_s, r#"password set {"new":"fallback-pw"}"#);
     assert!(ok, "no-Hello password set while locked should pass: {err:?}");
 
-    // Bare `unlock` tells user to use password (ERR_HELLO_MISSING).
     let (ok, _, err) = f.call(&mut ui_s, "unlock");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_HELLO_MISSING, err.unwrap());
 
-    // Wrong password rejected with ERR_WRONG_PASSWORD.
     let (ok, _, err) = f.call(&mut ui_s, "unlock wrong-fallback-pw");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_WRONG_PASSWORD, err.unwrap());
     assert!(!f.agent.unlocked.load(Ordering::Acquire));
 
-    // T5_hello_method_takes_the_password_when_hello_is_missing: the right password unlocks
-    // although unlockMethod is "hello", and the audit names the no-Hello path once. (The "no Hello
-    // prompt" guard is the unlockMethod=password case below, as in C# T5_no_hello_defaults.)
     let (ok, data, _) = f.call(&mut ui_s, "unlock fallback-pw");
     assert!(ok);
     assert_eq!(true, data.unwrap()["unlocked"]);
@@ -790,13 +766,11 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
         .count();
     assert_eq!(1, no_hello_count);
 
-    // Re-lock: switching unlockMethod to "password" alone while locked with no Hello succeeds!
     f.agent.unlocked.store(false, Ordering::Release);
     let (ok, _, err) = f.call(&mut ui_s, r#"settings set {"security":{"unlockMethod":"password"}}"#);
     assert!(ok, "no-Hello method switch while locked should pass: {err:?}");
     assert_eq!("password", f.current_settings().security.unlock_method);
 
-    // Now unlock with unlockMethod=password opens with ZERO `unlock` agent calls (opengate only).
     f.agent.calls.lock().unwrap().clear();
     let (ok, data, _) = f.call(&mut ui_s, "unlock fallback-pw");
     assert!(ok);
@@ -805,7 +779,6 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
     assert!(!calls.contains(&"unlock".to_string()), "must not prompt Hello: {calls:?}");
     assert!(calls.contains(&"opengate".to_string()));
 
-    // With Hello available + password set, locked method switch is STILL refused with ERR_LOCKED.
     let f_hello = PortFixture::new();
     let mut ui_h = PortFixture::ui();
     f_hello.password.set("pw-123456").unwrap();
@@ -818,9 +791,6 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
     assert_eq!(CommandProcessor::ERR_LOCKED, err.unwrap());
     assert_eq!("hello", f_hello.current_settings().security.unlock_method);
 
-    // Part 2 (B15): damaged unlock.bin falls back to Windows Hello when Hello works, allows `purge all`,
-    // and when Hello is later unavailable + unlock.bin deleted, returns ERR_NO_PASSWORD and allows
-    // switching unlockMethod back to "hello" while locked.
     let f2 = PortFixture::new();
     let mut ui_s2 = PortFixture::ui();
     f2.password.set("good-pw-1").unwrap();
@@ -840,7 +810,6 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
     assert!(ok, "purge all should be reachable after Hello fallback: {err:?}");
     assert!(prev.unwrap()["confirm"].as_str().is_some());
 
-    // Lock, disable Hello, delete unlock.bin -> unlock fails with ERR_NO_PASSWORD, method switch ok.
     f2.agent.unlocked.store(false, Ordering::Release);
     f2.agent.unlock_result.store(false, Ordering::Release);
     f2.vault.set_hello_available_for_test(false);
@@ -853,8 +822,6 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
     assert!(ok, "method switch to hello while locked with no-unlock-path should pass: {err:?}");
     assert_eq!("hello", f2.current_settings().security.unlock_method);
 
-    // Part 3 (Sweep 3J B7): switching to passphrase+password before setting passphrase is refused
-    // with ERR_PASSPHRASE_FIRST in both directions, leaving settings unchanged until rewrap completes.
     let f3 = PortFixture::new();
     let mut ui_s3 = PortFixture::ui();
     f3.password.set("pw-123456").unwrap();
@@ -867,7 +834,6 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
     assert_eq!(CommandProcessor::ERR_PASSPHRASE_FIRST, err.unwrap());
     assert_eq!("dpapi", f3.current_settings().security.key_protection);
 
-    // Switch back to hello -> setting keyProtection=passphrase alone succeeds.
     let (ok, _, _) = f3.call(&mut ui_s3, r#"settings set {"security":{"unlockMethod":"hello"}}"#);
     assert!(ok);
     let (ok, _, _) = f3.call(
@@ -875,7 +841,6 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
         r#"settings set {"security":{"keyProtection":"passphrase"}}"#,
     );
     assert!(ok);
-    // Switching unlockMethod=password while key file is still dpapi is refused with ERR_PASSPHRASE_FIRST.
     let (ok, _, err) = f3.call(
         &mut ui_s3,
         r#"settings set {"security":{"unlockMethod":"password"}}"#,
@@ -883,7 +848,6 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_PASSPHRASE_FIRST, err.unwrap());
     assert_eq!("hello", f3.current_settings().security.unlock_method);
-    // Passphrase unlock rewraps the key -> now switching unlockMethod=password succeeds.
     f3.agent.unlocked.store(false, Ordering::Release);
     let (ok, _, err) = f3.call(&mut ui_s3, "unlock my-rewrapped-passphrase-123");
     assert!(ok, "passphrase rewrap unlock should pass: {err:?}");
@@ -895,9 +859,6 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
     assert!(ok, "method switch after rewrap should pass: {err:?}");
     assert_eq!("password", f3.current_settings().security.unlock_method);
 
-    // Part 4 (Sweep 5U B3 stuck setup): no Hello, dpapi key loaded, 6-char password, settings
-    // `keyProtection:passphrase, unlockMethod:hello`, locked -> unlockNeeds="password", 6-char
-    // password opens, vault stays dpapi, `keyProtection:auto` saves.
     let f4 = PortFixture::new();
     let mut ui_s4 = PortFixture::ui();
     f4.password.set("pw1234").unwrap();
@@ -915,8 +876,6 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
     let (ok, _, err) = f4.call(&mut ui_s4, r#"settings set {"security":{"keyProtection":"auto"}}"#);
     assert!(ok, "keyProtection:auto should save after escaping stuck setup: {err:?}");
 
-    // Part 5 (Sweep 3J B14 short unlock password): legacy state (dpapi key, keyProtection=passphrase,
-    // unlockMethod=password, 6-char password "abc123") -> `unlock abc123` succeeds without passphrase rule.
     let f5 = PortFixture::new();
     let mut ui_s5 = PortFixture::ui();
     f5.password.set("abc123").unwrap();
@@ -929,7 +888,6 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
 
 #[test]
 fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
-    // Passphrase key not loaded (store waiting for passphrase), Hello unavailable.
     let f = PortFixture::with_opts(PortFixtureOpts {
         key_protection: "passphrase",
         hello_available: false,
@@ -937,11 +895,9 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
         store_open: false,
         ..Default::default()
     });
-    // Create a wrapped passphrase key on disk, then simulate a fresh boot with key unloaded.
     assert!(f.vault.unlock_with_passphrase("original-passphrase-123"));
     let home_path = f.home.path().to_path_buf();
 
-    // Fresh KeyVault over the same home has key_loaded() == false and needs_passphrase() == true.
     let settings2 = Arc::new(br_core::SettingsStore::load(&home_path));
     let s_clone = settings2.clone();
     let vault2 = Arc::new(KeyVault::new(
@@ -954,7 +910,6 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     assert!(!vault2.try_load_silent().unwrap());
     assert!(vault2.needs_passphrase());
 
-    // Build CommandProcessor wired to vault2, store closed, Hello unavailable.
     let agent = Arc::new(common::a3::FakeAgent::new());
     agent.unlocked.store(false, Ordering::Release);
     agent.unlock_result.store(false, Ordering::Release);
@@ -993,7 +948,6 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     proc.set_now_for_test(move || *now2_proc.lock().unwrap());
     let mut ui_s = PortFixture::ui();
 
-    // D1: needs-passphrase vault + store closed + gate open -> search returns ERR_LOCKED (not ERR_NOT_OPEN).
     agent.unlocked.store(true, Ordering::Release);
     let r = proc.handle(&mut ui_s, "search anything", &CancelToken::none());
     let (ok, _, err) = Envelope::parse(&r.line).unwrap();
@@ -1001,19 +955,16 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     assert_eq!(CommandProcessor::ERR_LOCKED, err.unwrap());
     agent.unlocked.store(false, Ordering::Release);
 
-    // No-Hello path: `purge all` BEFORE empty unlock is rejected with ERR_UNLOCK_REQUIRED.
     let r = proc.handle(&mut ui_s, "purge all", &CancelToken::none());
     let (ok, _, err) = Envelope::parse(&r.line).unwrap();
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
 
-    // Empty unlock records the no-Hello purge window even though no password is set.
     let r = proc.handle(&mut ui_s, "unlock", &CancelToken::none());
     let (ok, _, err) = Envelope::parse(&r.line).unwrap();
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_NO_PASSWORD, err.unwrap());
 
-    // Hello fix 8: without an unlock password the no-Hello window needs the typed DELETE.
     let r = proc.handle(&mut ui_s, "purge all", &CancelToken::none());
     let (ok, _, err) = Envelope::parse(&r.line).unwrap();
     assert!(!ok);
@@ -1023,7 +974,6 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     assert!(!ok, "DELETE is case-sensitive");
     assert_eq!(CommandProcessor::USAGE_PURGE_UI, err.unwrap());
 
-    // Now `purge all DELETE` + `purge confirm` works while store is waiting for forgotten passphrase.
     let r = proc.handle(&mut ui_s, "purge all DELETE", &CancelToken::none());
     let (ok, prev, err) = Envelope::parse(&r.line).unwrap();
     assert!(ok, "purge all DELETE should be allowed after empty unlock: {err:?}");
@@ -1034,7 +984,6 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     assert_eq!(5, res.unwrap()["purged"]);
     assert_eq!(1, pa_calls.load(Ordering::Acquire));
 
-    // After 61 s the no-Hello purge window expires and `purge all` requires unlock again.
     *now2.lock().unwrap() += ChronoDuration::seconds(61);
     let r = proc.handle(&mut ui_s, "purge all", &CancelToken::none());
     let (ok, _, err) = Envelope::parse(&r.line).unwrap();
@@ -1045,10 +994,6 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
 
-    // Hello-available forgotten-passphrase path (Sweep 5U B2 + Sweep 2 Keylocked_hello_without_passphrase):
-    // purge all = ERR_UNLOCK_REQUIRED first, replay save = ERR_LOCKED, empty unlock ok with unlocked:false
-    // & Hello called & gate kept closed, status locked + unlockNeeds:"passphrase", search = ERR_LOCKED,
-    // purge all + confirm runs once.
     vault2.set_hello_available_for_test(true);
     agent.unlocked.store(false, Ordering::Release);
     agent.unlock_result.store(true, Ordering::Release);
@@ -1093,8 +1038,6 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     assert!(ok, "purge confirm should pass: {err:?}");
     assert_eq!(1, pa_calls.load(Ordering::Acquire));
 
-    // B1_B6: wrapped key, gate open (requireUnlock=false, agent.unlocked=true), store closed:
-    // UI and public status both say locked=true, timeline = ERR_LOCKED, passphrase unlock -> unlockNeeds:"none".
     assert!(
         settings2
             .try_update(&json!({"security": {"keyProtection": "auto", "requireUnlock": false}}))
@@ -1116,7 +1059,6 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     assert_eq!(true, st_pub["locked"]);
     assert!(st_pub.get("unlockNeeds").is_none());
 
-    // An empty unlock (the old Hello button) opens no data: still locked, still asking for the passphrase.
     let r = proc.handle(&mut ui_s, "unlock", &CancelToken::none());
     let (ok, d, _) = Envelope::parse(&r.line).unwrap();
     assert!(ok);
@@ -1154,8 +1096,6 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     assert_eq!("none", st_open["unlockNeeds"]);
     assert!(vault2.key_loaded());
 
-    // Sweep 8 S3-1: keyProtection auto keeps the key passphrase-wrapped (D3). After a lock the UI
-    // must ask for the passphrase, not Hello (an empty Hello unlock would loop on unlocked:false).
     assert!(
         settings2
             .try_update(&json!({"security": {"requireUnlock": true, "unlockMethod": "hello"}}))
@@ -1173,7 +1113,6 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     );
     agent.unlocked.store(true, Ordering::Release);
 
-    // Keylost vault (`store.db` present on disk, NO key file): UI status gives unlockNeeds:"hello".
     let lost_home = common::TempHome::new(Some("passphrase"));
     fs::write(DataPaths::store_db(lost_home.path()), b"placeholder-db").unwrap();
     let _ = fs::remove_file(DataPaths::key_file(lost_home.path()));
@@ -1213,8 +1152,6 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     assert!(ok);
     assert_eq!("hello", st_lost.unwrap()["unlockNeeds"]);
 
-    // Damaged key file on disk: rejected by KeyVault, and at the verb level `unlock some passphrase`
-    // uses Hello only (agent `unlock` called) and allows `purge all` + confirm.
     fs::write(DataPaths::key_file(&home_path), b"BRK-damaged").unwrap();
     assert!(!vault2.unlock_with_passphrase("original-passphrase-123"));
     let dmg_settings = Arc::new(br_core::SettingsStore::load(&home_path));
@@ -1269,7 +1206,6 @@ fn unlock_needs_status_table_follows_method_password_and_hello() {
     let mut ui_s = PortFixture::ui();
     let mut pub_s = PortFixture::pub_sess();
 
-    // Unlocked -> "none"; public `status` must NOT carry `unlockNeeds`.
     let (ok, st, _) = f.call(&mut ui_s, "status");
     assert!(ok);
     assert_eq!("none", st.unwrap()["unlockNeeds"]);
@@ -1280,7 +1216,6 @@ fn unlock_needs_status_table_follows_method_password_and_hello() {
         "public status must never expose unlockNeeds"
     );
 
-    // Locked with unlockMethod=hello & Hello available -> "hello".
     f.agent.unlocked.store(false, Ordering::Release);
     let (ok, st, _) = f.call(&mut ui_s, "status");
     assert!(ok);
@@ -1289,14 +1224,12 @@ fn unlock_needs_status_table_follows_method_password_and_hello() {
     assert!(ok);
     assert!(st_pub_l.unwrap().get("unlockNeeds").is_none());
 
-    // Locked with unlockMethod=hello, Hello missing, NO password -> "hello".
     f.vault.set_hello_available_for_test(false);
     let (ok, st, _) = f.call(&mut ui_s, "status");
     assert!(ok);
     assert_eq!("hello", st.unwrap()["unlockNeeds"]);
     f.vault.set_hello_available_for_test(true);
 
-    // Locked with unlockMethod=password & password set -> "password".
     f.password.set("pw-123456").unwrap();
     f.agent.unlocked.store(true, Ordering::Release);
     f.set_settings(json!({"security": {"unlockMethod": "password"}}));
@@ -1305,15 +1238,12 @@ fn unlock_needs_status_table_follows_method_password_and_hello() {
     assert!(ok);
     assert_eq!("password", st.unwrap()["unlockNeeds"]);
 
-    // Locked with unlockMethod=hello, Hello missing, password set -> "password" fallback.
     f.set_settings(json!({"security": {"unlockMethod": "hello"}}));
     f.vault.set_hello_available_for_test(false);
     let (ok, st, _) = f.call(&mut ui_s, "status");
     assert!(ok);
     assert_eq!("password", st.unwrap()["unlockNeeds"]);
 
-    // Locked with keyProtection=passphrase & key loaded but not passphrase-wrapped yet (Hello
-    // back, no password) -> "newpassphrase": the passphrase is chosen at this unlock (V30).
     f.password.clear().unwrap();
     f.vault.set_hello_available_for_test(true);
     f.set_settings(json!({"security": {"keyProtection": "passphrase"}}));

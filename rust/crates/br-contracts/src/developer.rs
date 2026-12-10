@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Developer Mode helpers shared across BetterRecall crates.
 
@@ -12,19 +12,14 @@ use crate::json::{dotnet_base64, parse_jsonc_object};
 use crate::layout::DataPaths;
 use crate::settings::Settings;
 
-/// Registry subkey under `HKLM` that gates Developer Mode at the machine level (requires UAC to
-/// create; user has ReadKey + Delete only).
 pub const MACHINE_FLAG_SUBKEY: &str = r"SOFTWARE\Celarvel\BetterRecall\DeveloperMode";
 
-/// DWORD value name inside [`MACHINE_FLAG_SUBKEY`] (must equal `1`).
 pub const MACHINE_FLAG_VALUE: &str = "On";
 
 thread_local! {
     static MACHINE_FLAG_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-/// Runs `f` with [`machine_flag_present`] returning `flag` on the current thread without touching
-/// `HKLM`. Restores the previous override on return or panic.
 pub fn with_machine_flag_override<T>(flag: bool, f: impl FnOnce() -> T) -> T {
     struct Reset(Option<bool>);
     impl Drop for Reset {
@@ -37,22 +32,35 @@ pub fn with_machine_flag_override<T>(flag: bool, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Pure check for whether Developer Mode is enabled in `s` (setting only; see [`active`]).
+pub fn dev_build() -> bool {
+    matches!(option_env!("BR_DEV_BUILD"), Some("1"))
+}
+
+// PRIVACY: dev builds (build_installer.py --dev) count as the machine flag and turn on Developer
+// Mode, Debug logs and capture of BetterRecall's own windows at every agent start.
+pub fn apply_dev_build(s: &mut Settings) -> bool {
+    let before = s.clone();
+    s.developer.mode = true;
+    s.log.level = "debug".to_string();
+    s.security.exclude_own_windows = false;
+    *s != before
+}
+
 pub fn mode_on(s: &Settings) -> bool {
     s.developer.mode
 }
 
-/// Pure combination of the setting and the machine flag: Developer Mode is active only when both
-/// are true.
+// PRIVACY: developer mode requires both the user setting and the admin-written HKLM flag.
 pub fn active_with(mode: bool, flag: bool) -> bool {
     mode && flag
 }
 
-/// True when `HKLM\SOFTWARE\Celarvel\BetterRecall\DeveloperMode` exists and its `On` DWORD equals
-/// `1`. Returns `false` on any error (missing key, access denied, wrong type, non-Windows).
 pub fn machine_flag_present() -> bool {
     if let Some(v) = MACHINE_FLAG_OVERRIDE.with(Cell::get) {
         return v;
+    }
+    if dev_build() {
+        return true;
     }
     read_machine_flag_from_registry()
 }
@@ -76,6 +84,7 @@ fn read_machine_flag_from_registry() -> bool {
         .collect();
 
     let mut hkey = HKEY::default();
+    // SAFETY: subkey_w is NUL-terminated UTF-16 and hkey is a valid stack out-pointer.
     let open_err = unsafe {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
@@ -92,6 +101,7 @@ fn read_machine_flag_from_registry() -> bool {
     let mut val_type = REG_VALUE_TYPE::default();
     let mut data = [0u8; 4];
     let mut len = data.len() as u32;
+    // SAFETY: hkey is an open registry handle, value_w is NUL-terminated UTF-16, and data/len match the 4-byte buffer.
     let query_err = unsafe {
         RegQueryValueExW(
             hkey,
@@ -102,6 +112,7 @@ fn read_machine_flag_from_registry() -> bool {
             Some(&mut len),
         )
     };
+    // SAFETY: hkey was opened by RegOpenKeyExW above and is closed exactly once here.
     let _ = unsafe { RegCloseKey(hkey) };
 
     query_err == ERROR_SUCCESS
@@ -115,8 +126,6 @@ fn read_machine_flag_from_registry() -> bool {
     false
 }
 
-/// Deletes `HKLM\SOFTWARE\Celarvel\BetterRecall\DeveloperMode` using `RegDeleteKeyW` (allowed by
-/// the user's `Delete` ACL right without elevation). Missing key is treated as `Ok(())`.
 #[cfg(windows)]
 pub fn delete_machine_flag() -> std::io::Result<()> {
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
@@ -127,6 +136,7 @@ pub fn delete_machine_flag() -> std::io::Result<()> {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
+    // SAFETY: subkey_w is a NUL-terminated UTF-16 subkey name under HKEY_LOCAL_MACHINE.
     let err = unsafe { RegDeleteKeyW(HKEY_LOCAL_MACHINE, PCWSTR(subkey_w.as_ptr())) };
     if err == ERROR_SUCCESS || err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
         Ok(())
@@ -135,29 +145,23 @@ pub fn delete_machine_flag() -> std::io::Result<()> {
     }
 }
 
-/// Deletes `HKLM\SOFTWARE\Celarvel\BetterRecall\DeveloperMode` (no-op on non-Windows).
 #[cfg(not(windows))]
 pub fn delete_machine_flag() -> std::io::Result<()> {
     Ok(())
 }
 
-/// True when Developer Mode is active: `developer.mode` is true AND the machine flag exists.
 pub fn active(s: &Settings) -> bool {
     active_with(mode_on(s), machine_flag_present())
 }
 
-/// Pure check for effective `security.requireUnlock` given an explicit machine flag state.
 pub fn effective_require_unlock_with(s: &Settings, flag: bool) -> bool {
     !active_with(mode_on(s), flag) && s.security.require_unlock
 }
 
-/// Effective `security.requireUnlock`: false while Developer Mode is active, without modifying
-/// the stored setting.
 pub fn effective_require_unlock(s: &Settings) -> bool {
     !active(s) && s.security.require_unlock
 }
 
-/// Validates that `sid` strictly matches `^S-1-5-21(-\d+){4}$` (ASCII digits only).
 pub fn is_valid_user_sid(sid: &str) -> bool {
     let Some(rest) = sid.strip_prefix("S-1-5-21-") else {
         return false;
@@ -172,12 +176,6 @@ pub fn is_valid_user_sid(sid: &str) -> bool {
     count == 4
 }
 
-/// Builds the elevated PowerShell script that creates
-/// `HKLM:\SOFTWARE\Celarvel\BetterRecall\DeveloperMode`, sets `On`=1 (DWORD), disables
-/// inheritance, and sets the ACL: SYSTEM and BUILTIN\Administrators FullControl; `user_sid`
-/// ReadKey + Delete only (no SetValue, no CreateSubKey).
-///
-/// Refuses any SID that does not match `^S-1-5-21(-\d+){4}$`.
 pub fn build_enable_flag_script(user_sid: &str) -> Result<String, &'static str> {
     if !is_valid_user_sid(user_sid) {
         return Err("invalid user SID");
@@ -204,7 +202,6 @@ pub fn build_enable_flag_script(user_sid: &str) -> Result<String, &'static str> 
     ))
 }
 
-/// Encodes `script` as UTF-16LE base64 for PowerShell `-EncodedCommand`.
 pub fn encode_powershell_command(script: &str) -> String {
     let mut bytes = Vec::with_capacity(script.len() * 2);
     for unit in script.encode_utf16() {
@@ -213,29 +210,27 @@ pub fn encode_powershell_command(script: &str) -> String {
     dotnet_base64::encode(&bytes)
 }
 
-/// Effective fake-inference flag.
-///
-/// In dev/test builds (`!release_build`), `inference.fake` alone enables fake inference. In
-/// release builds (`release_build`), fake inference requires both `developer.mode` and
-/// `inference.fake`; Developer Mode alone never turns on fake inference, and a stored
-/// `inference.fake=true` is ignored while Developer Mode is off.
 pub fn effective_fake_inference(s: &Settings, release_build: bool) -> bool {
+    effective_fake_inference_with(s, release_build, machine_flag_present())
+}
+
+// PRIVACY: release builds ignore inference.fake unless developer mode is active.
+pub fn effective_fake_inference_with(s: &Settings, release_build: bool, flag: bool) -> bool {
     if release_build {
-        mode_on(s) && s.inference.fake
+        active_with(mode_on(s), flag) && s.inference.fake
     } else {
         s.inference.fake
     }
 }
 
-/// True when a release build ignores a stored `inference.fake=true` because Developer Mode is off
-/// (callers log one warning line).
 pub fn ignored_stored_fake(s: &Settings, release_build: bool) -> bool {
-    release_build && !mode_on(s) && s.inference.fake
+    ignored_stored_fake_with(s, release_build, machine_flag_present())
 }
 
-/// Small lenient reader of `<home>\settings.json` -> `developer.mode` for early startup and
-/// integrity checks (no key needed; forgeable by same-user code by design, signalled by the
-/// Developer Mode / damaged-files banners).
+pub fn ignored_stored_fake_with(s: &Settings, release_build: bool, flag: bool) -> bool {
+    release_build && !active_with(mode_on(s), flag) && s.inference.fake
+}
+
 pub fn read_mode_from_home(home: &Path) -> bool {
     let path = DataPaths::settings_file(home);
     let Ok(text) = fs::read_to_string(&path) else {
@@ -250,13 +245,11 @@ pub fn read_mode_from_home(home: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// True while `<home>\developer-mode-used` exists (Developer Mode was turned on at least once
-/// since the last full data deletion).
 pub fn taint_file_exists(home: &Path) -> bool {
     DataPaths::developer_mode_used_file(home).is_file()
 }
 
-/// Appends one UTC timestamp line to `<home>\developer-mode-used`, creating the file on first use.
+// PRIVACY: enabling developer mode writes a persistent taint marker to the data folder.
 pub fn record_taint(home: &Path, utc_line: &str) -> std::io::Result<()> {
     fs::create_dir_all(home)?;
     let path = DataPaths::developer_mode_used_file(home);
@@ -264,8 +257,6 @@ pub fn record_taint(home: &Path, utc_line: &str) -> std::io::Result<()> {
     writeln!(f, "{utc_line}")
 }
 
-/// Pure transition helper: turning `developer.mode` from `false` to `true` weakens protection;
-/// turning it from `true` to `false` (or leaving it unchanged) does not.
 pub fn developer_mode_weakened(before: &Settings, after: &Settings) -> bool {
     !mode_on(before) && mode_on(after)
 }
@@ -329,9 +320,7 @@ mod tests {
         assert!(effective_require_unlock_with(&s, true));
 
         s.developer.mode = true;
-        // Setting on without machine flag: unlock stays required.
         assert!(effective_require_unlock_with(&s, false));
-        // Both setting on and machine flag present: unlock relaxed, stored setting unchanged.
         assert!(!effective_require_unlock_with(&s, true));
         assert!(s.security.require_unlock, "stored setting stays true");
 
@@ -384,7 +373,6 @@ mod tests {
         assert!(!script.contains("CreateSubKey"));
         assert!(script.contains(&format!("SecurityIdentifier('{sid}')")));
 
-        // EncodedCommand is UTF-16LE base64 of the exact script.
         let b64 = encode_powershell_command(&script);
         let decoded_bytes = dotnet_base64::decode(&b64).unwrap();
         assert_eq!(decoded_bytes.len() % 2, 0);
@@ -398,32 +386,49 @@ mod tests {
     #[test]
     fn release_build_rule_for_inference_fake() {
         let mut s = Settings::default();
-        // Both off: fake inference off in both dev/test and release builds.
-        assert!(!effective_fake_inference(&s, false));
-        assert!(!effective_fake_inference(&s, true));
-        assert!(!ignored_stored_fake(&s, false));
-        assert!(!ignored_stored_fake(&s, true));
+        assert!(!effective_fake_inference_with(&s, false, true));
+        assert!(!effective_fake_inference_with(&s, true, true));
+        assert!(!ignored_stored_fake_with(&s, false, true));
+        assert!(!ignored_stored_fake_with(&s, true, true));
 
-        // Stored inference.fake=true only: active in dev/test builds, ignored in release builds.
         s.inference.fake = true;
-        assert!(effective_fake_inference(&s, false));
-        assert!(!effective_fake_inference(&s, true));
-        assert!(!ignored_stored_fake(&s, false));
-        assert!(ignored_stored_fake(&s, true));
+        assert!(effective_fake_inference_with(&s, false, true));
+        assert!(!effective_fake_inference_with(&s, true, true));
+        assert!(!ignored_stored_fake_with(&s, false, true));
+        assert!(ignored_stored_fake_with(&s, true, true));
 
-        // Both developer.mode=true and inference.fake=true: active in both builds.
         s.developer.mode = true;
-        assert!(effective_fake_inference(&s, false));
-        assert!(effective_fake_inference(&s, true));
-        assert!(!ignored_stored_fake(&s, false));
-        assert!(!ignored_stored_fake(&s, true));
+        assert!(effective_fake_inference_with(&s, false, true));
+        assert!(effective_fake_inference_with(&s, true, true));
+        assert!(!ignored_stored_fake_with(&s, false, true));
+        assert!(!ignored_stored_fake_with(&s, true, true));
 
-        // Developer Mode on alone (inference.fake=false): fake inference stays off in both builds.
         s.inference.fake = false;
-        assert!(!effective_fake_inference(&s, false));
-        assert!(!effective_fake_inference(&s, true));
-        assert!(!ignored_stored_fake(&s, false));
-        assert!(!ignored_stored_fake(&s, true));
+        assert!(!effective_fake_inference_with(&s, false, true));
+        assert!(!effective_fake_inference_with(&s, true, true));
+        assert!(!ignored_stored_fake_with(&s, false, true));
+        assert!(!ignored_stored_fake_with(&s, true, true));
+    }
+
+    #[test]
+    fn fake_needs_machine_flag_in_release() {
+        let mut s = Settings::default();
+        s.developer.mode = true;
+        s.inference.fake = true;
+        assert!(!effective_fake_inference_with(&s, true, false));
+        assert!(effective_fake_inference_with(&s, true, true));
+        assert!(effective_fake_inference_with(&s, false, false));
+        assert!(effective_fake_inference_with(&s, false, true));
+    }
+
+    #[test]
+    fn ignored_stored_fake_when_flag_missing() {
+        let mut s = Settings::default();
+        s.developer.mode = true;
+        s.inference.fake = true;
+        assert!(ignored_stored_fake_with(&s, true, false));
+        assert!(!ignored_stored_fake_with(&s, true, true));
+        assert!(!ignored_stored_fake_with(&s, false, false));
     }
 
     #[test]
@@ -465,5 +470,17 @@ mod tests {
         assert_eq!(lines, vec!["2026-12-05T10:00:00Z", "2026-12-05T11:00:00Z"]);
 
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn dev_build_turns_on_developer_mode_debug_logs_and_own_window_capture() {
+        let mut s = Settings::default();
+        assert!(apply_dev_build(&mut s));
+        assert!(s.developer.mode);
+        assert_eq!(s.log.level, "debug");
+        assert!(!s.security.exclude_own_windows);
+        assert!(validate_settings(&s).is_none());
+        assert!(!apply_dev_build(&mut s));
+        assert!(!dev_build(), "tests run on a normal build");
     }
 }

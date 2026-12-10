@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Storage safeguard (`StorageGuard.cs`).
 
@@ -22,7 +22,6 @@ pub struct StorageDecision {
     pub why: &'static str,
 }
 
-/// Minimal store surface for [`StorageGuard`].
 pub trait StorageStore: Send + Sync {
     fn get_storage_use(&self) -> StorageUse;
     fn delete_for_space(&self, batch: i32) -> i32;
@@ -72,7 +71,6 @@ impl StorageGuard {
         self.paused.load(Ordering::Acquire)
     }
 
-    /// Margin above the limits: 1 GB, at most a twentieth of `storage.maxGb`.
     pub fn margin(s: &StorageSettings) -> i64 {
         Self::GB.min((s.max_gb as i64) * Self::GB / 20)
     }
@@ -114,8 +112,6 @@ impl StorageGuard {
         let mut disk = (self.disk_free)();
         let mut deleted = 0i32;
 
-        // S2-8: while paused, delete down to the same margin that ends the pause, or a store
-        // inside that band never shrinks (it cannot grow while paused) and the pause holds forever.
         let gate = if self.paused() { margin } else { 0 };
         if s.overwrite && (Self::low_disk(&s, disk, u, gate) || Self::over_size(&s, u, gate)) {
             let for_disk = Self::store_covers_shortfall(&s, disk, u, margin);
@@ -156,7 +152,6 @@ impl StorageGuard {
         }
     }
 
-    /// Free bytes of the volume holding `path`, or `None` when unknown (network paths).
     pub fn free_bytes_of(path: &Path) -> Option<i64> {
         let full = full_path(path).ok()?;
         let s = full.to_string_lossy();
@@ -170,6 +165,7 @@ impl StorageGuard {
         };
         let w = to_wide_z(&root);
         let mut free_avail = 0u64;
+        // SAFETY: w is NUL-terminated UTF-16 alive for the call, free_avail is a valid writable u64, and Win32 retains neither pointer.
         if unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free_avail), None, None) }
             .is_ok()
         {

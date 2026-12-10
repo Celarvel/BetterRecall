@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Overlapped Win32 named-pipe handle wrapper with instant cancellation, timeouts, and buffered line reading.
 
@@ -26,16 +26,20 @@ use crate::win32::win32_to_io;
 
 struct EventHandle(HANDLE);
 
+// SAFETY: Win32 event handles are kernel objects valid to transfer between threads.
 unsafe impl Send for EventHandle {}
+// SAFETY: SetEvent and wait calls on a Win32 event handle are thread-safe while EventHandle is alive.
 unsafe impl Sync for EventHandle {}
 
 impl EventHandle {
     fn new_manual() -> io::Result<Self> {
+        // SAFETY: CreateEventW creates a new unnamed manual-reset event owned by EventHandle.
         let h = unsafe { CreateEventW(None, true, false, None) }.map_err(win32_to_io)?;
         Ok(Self(h))
     }
 
     fn signal(&self) {
+        // SAFETY: self.0 is a live Win32 event handle owned by self.
         unsafe {
             let _ = SetEvent(self.0);
         }
@@ -45,6 +49,7 @@ impl EventHandle {
 impl Drop for EventHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: EventHandle exclusively owns self.0 and closes it once on drop.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -58,14 +63,15 @@ struct PipeInner {
     close_event: EventHandle,
 }
 
+// SAFETY: Win32 named pipe handles are kernel objects valid to transfer between threads.
 unsafe impl Send for PipeInner {}
+// SAFETY: overlapped I/O, CancelIoEx, and PeekNamedPipe on a shared pipe handle are kernel-synchronized, and Drop closes the handle only when the last Arc drops.
 unsafe impl Sync for PipeInner {}
 
 impl Drop for PipeInner {
     fn drop(&mut self) {
         if !self.handle.is_invalid() {
-            // No DisconnectNamedPipe: it discards unread data, so a client would lose the last line
-            // ("Client not allowed.", "Line exceeds 4096 bytes."). Closing the handle keeps it readable.
+            // SAFETY: PipeInner is behind Arc and Drop runs only after all clones and active I/O calls have finished.
             unsafe {
                 let _ = CloseHandle(self.handle);
             }
@@ -73,21 +79,12 @@ impl Drop for PipeInner {
     }
 }
 
-/// Shareable overlapped Win32 named-pipe handle.
-///
-/// Cloning returns a handle to the same underlying pipe so another thread can call [`Self::close`]
-/// (e.g. `PipeServer::drop_where` or `PipeServer::stop`) or read concurrently with writes.
 #[derive(Clone)]
 pub struct PipeStream {
     inner: Arc<PipeInner>,
 }
 
 impl PipeStream {
-    /// Wraps an already-opened overlapped Win32 pipe handle.
-    ///
-    /// # Safety
-    /// `handle` must be a valid Win32 pipe handle opened with `FILE_FLAG_OVERLAPPED`, owned
-    /// exclusively by the caller (it will be closed when the last `PipeStream` clone is dropped).
     pub unsafe fn from_raw_handle(handle: HANDLE) -> io::Result<Self> {
         Ok(Self {
             inner: Arc::new(PipeInner {
@@ -110,14 +107,12 @@ impl PipeStream {
         self.inner.closed.load(Ordering::Acquire)
     }
 
-    /// True once the client end has gone away (closed or its process died), checked without
-    /// reading: `PeekNamedPipe` fails with a broken-pipe error then. Unread data does not count.
     pub fn peer_gone(&self) -> bool {
         if self.is_closed() {
             return true;
         }
         let mut avail = 0u32;
-        // SAFETY: valid pipe handle owned by `inner`; no buffer, only the byte count is asked for.
+        // SAFETY: self.inner.handle is kept open by self's Arc and avail is a valid stack out-pointer.
         let res = unsafe { PeekNamedPipe(self.inner.handle, None, 0, None, Some(&mut avail), None) };
         match res {
             Ok(()) => false,
@@ -127,17 +122,16 @@ impl PipeStream {
         }
     }
 
-    /// Aborts all in-flight overlapped I/O on this pipe and marks it closed.
     pub fn close(&self) {
         if !self.inner.closed.swap(true, Ordering::AcqRel) {
             self.inner.close_event.signal();
+            // SAFETY: self.inner.handle stays open until the last Arc drops, so cancelling pending I/O is sound.
             unsafe {
                 let _ = CancelIoEx(self.inner.handle, None);
             }
         }
     }
 
-    /// Waits for a client to connect (`ConnectNamedPipe` overlapped).
     pub fn wait_for_connection(&self, ct: &CancelToken) -> io::Result<()> {
         if self.is_closed() || ct.is_cancelled() {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
@@ -148,6 +142,7 @@ impl PipeStream {
             hEvent: io_ev.0,
             ..Default::default()
         };
+        // SAFETY: self.inner.handle is open, ov and io_ev stay pinned on the stack until wait_overlapped completes or cancels the I/O.
         match unsafe { ConnectNamedPipe(self.inner.handle, Some(&mut ov)) } {
             Ok(()) => Ok(()),
             Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => Ok(()),
@@ -159,8 +154,6 @@ impl PipeStream {
         }
     }
 
-    /// Reads up to `buf.len()` bytes with optional timeout and cancellation.
-    /// Returns `Ok(0)` on clean EOF / broken pipe.
     pub fn read(&self, buf: &mut [u8], timeout: Option<Duration>, ct: &CancelToken) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -174,9 +167,11 @@ impl PipeStream {
             hEvent: io_ev.0,
             ..Default::default()
         };
+        // SAFETY: self.inner.handle is open, and buf, ov, and io_ev remain alive until overlapped I/O completes or is cancelled.
         match unsafe { ReadFile(self.inner.handle, Some(buf), None, Some(&mut ov)) } {
             Ok(()) => {
                 let mut n = 0u32;
+                // SAFETY: ReadFile initiated overlapped I/O using ov on this live handle and n is a valid stack out-pointer.
                 match unsafe { GetOverlappedResult(self.inner.handle, &ov, &mut n, true) } {
                     Ok(()) => Ok(n as usize),
                     Err(e) if is_eof_win32(&e) => Ok(0),
@@ -195,7 +190,6 @@ impl PipeStream {
         }
     }
 
-    /// Writes all bytes in `buf` with optional timeout and cancellation.
     pub fn write_all(&self, mut buf: &[u8], timeout: Option<Duration>, ct: &CancelToken) -> io::Result<()> {
         while !buf.is_empty() {
             if self.is_closed() || ct.is_cancelled() {
@@ -207,9 +201,11 @@ impl PipeStream {
                 hEvent: io_ev.0,
                 ..Default::default()
             };
+            // SAFETY: self.inner.handle is open, and buf, ov, and io_ev remain alive until overlapped I/O completes or is cancelled.
             let written = match unsafe { WriteFile(self.inner.handle, Some(buf), None, Some(&mut ov)) } {
                 Ok(()) => {
                     let mut n = 0u32;
+                    // SAFETY: WriteFile initiated overlapped I/O using ov on this live handle and n is a valid stack out-pointer.
                     unsafe { GetOverlappedResult(self.inner.handle, &ov, &mut n, true) }
                         .map_err(win32_to_io)?;
                     n as usize
@@ -227,7 +223,6 @@ impl PipeStream {
         Ok(())
     }
 
-    /// Writes one UTF-8 line terminated with `\n`.
     pub fn write_line(&self, line: &str, timeout: Option<Duration>, ct: &CancelToken) -> io::Result<()> {
         let mut bytes = Vec::with_capacity(line.len() + 1);
         bytes.extend_from_slice(line.as_bytes());
@@ -251,17 +246,21 @@ impl PipeStream {
             Some(d) => d.as_millis().min((u32::MAX - 1) as u128) as u32,
             None => INFINITE,
         };
+        // SAFETY: all three handles in handles are live Win32 event handles owned for the duration of this wait.
         let wait = unsafe { WaitForMultipleObjects(&handles, false, wait_ms) };
         if wait == WAIT_OBJECT_0 {
             let mut n = 0u32;
+            // SAFETY: io_ev was signaled for ov on this live handle; waiting for completion ensures the kernel no longer touches ov or the caller's buffer.
             unsafe { GetOverlappedResult(self.inner.handle, ov, &mut n, true) }
                 .map_err(win32_to_io)?;
             Ok(n)
         } else {
+            // SAFETY: self.inner.handle is open and ov points to the pending overlapped operation being cancelled.
             unsafe {
                 let _ = CancelIoEx(self.inner.handle, Some(ov));
             }
             let mut n = 0u32;
+            // SAFETY: waiting on GetOverlappedResult after CancelIoEx guarantees the kernel releases ov and the caller's buffer before this function returns.
             match unsafe { GetOverlappedResult(self.inner.handle, ov, &mut n, true) } {
                 Ok(()) => Ok(n),
                 Err(e) if e.code() == ERROR_OPERATION_ABORTED.to_hresult() => {
@@ -277,7 +276,6 @@ impl PipeStream {
     }
 }
 
-/// Buffered line reader over [`PipeStream`] supporting timeouts, cancellation, BOM and `\r` stripping.
 pub struct PipeLineReader {
     stream: PipeStream,
     buf: Vec<u8>,
@@ -299,8 +297,6 @@ impl PipeLineReader {
         &self.stream
     }
 
-    /// Reads one line of at most `max_bytes`. Strips `\r` and a leading UTF-8 BOM.
-    /// Returns `Ok(None)` at clean EOF.
     pub fn read_line(
         &mut self,
         max_bytes: usize,
@@ -356,6 +352,6 @@ fn is_eof_win32(e: &windows::core::Error) -> bool {
 fn is_eof_io(e: &io::Error) -> bool {
     matches!(
         e.raw_os_error(),
-        Some(109) | Some(233) | Some(38) // ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED | ERROR_HANDLE_EOF
+        Some(109) | Some(233) | Some(38)
     )
 }

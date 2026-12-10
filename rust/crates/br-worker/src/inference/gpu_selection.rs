@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use crate::inference::dxgi::DxgiAdapter;
 use crate::inference::{DeviceInfo, DeviceKind};
 
-/// Which GPU the embedder uses when `inference.device` is `"gpu"` (`inference.gpuAdapter`),
-/// and the GPU list of the benchmark.
 pub struct GpuSelection;
 
 impl GpuSelection {
@@ -19,7 +17,6 @@ impl GpuSelection {
         }
     }
 
-    /// The GPU `"auto"` means: the main backend's first GPU (OpenVINO Intel GPU, or DirectML default).
     pub fn auto(main: &[DeviceInfo]) -> Option<DeviceInfo> {
         main.iter().find(|d| d.kind == DeviceKind::Gpu).cloned()
     }
@@ -38,7 +35,6 @@ impl GpuSelection {
         !a.is_software() && !a.is_basic_render()
     }
 
-    /// The OpenVINO GPU that is the same physical device as an Intel DXGI adapter.
     pub fn open_vino_twin(a: &DxgiAdapter, main: &[DeviceInfo]) -> Option<DeviceInfo> {
         if a.vendor_id != DxgiAdapter::VENDOR_INTEL {
             return None;
@@ -61,8 +57,6 @@ impl GpuSelection {
             })
     }
 
-    /// Every GPU once: the main backend's OpenVINO GPUs, then a DirectML device per hardware adapter
-    /// without an OpenVINO twin.
     pub fn all(main: &[DeviceInfo], adapters: &[DxgiAdapter], dml: bool) -> Vec<DeviceInfo> {
         let mut list: Vec<DeviceInfo> = main
             .iter()
@@ -86,7 +80,6 @@ impl GpuSelection {
         list
     }
 
-    /// Resolves `inference.gpuAdapter` to a device plus an optional warning when falling back to auto.
     pub fn resolve(
         setting: Option<&str>,
         main: &[DeviceInfo],

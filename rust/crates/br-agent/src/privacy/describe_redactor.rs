@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Cloud describe image redaction hook (`Privacy\DescribeRedactor.cs`).
 
@@ -22,7 +22,6 @@ type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
 type BlobStoreProvider = Arc<dyn Fn() -> Option<Arc<dyn KeyframeBlobStore>> + Send + Sync>;
 type OcrWaitProvider = Arc<dyn Fn() -> Duration + Send + Sync>;
 
-/// Runs OCR and `privacy.redact*` detectors on an image about to leave the PC for cloud describe/chat.
 pub struct AgentDescribeRedactor {
     reader: Arc<dyn KeyframeReader>,
     settings: SettingsProvider,
@@ -66,11 +65,10 @@ impl AgentDescribeRedactor {
         self
     }
 
-    /// Scales boxes on a `fw x fh` image onto a `w x h` copy, rounded outwards and grown by the
-    /// resize filter's reach (`ceil(1 / scale)` px, at least 1; S12), clipped to the image. Pure.
     pub fn scale_boxes(boxes: &[PixelBox], fw: i32, fh: i32, w: i32, h: i32) -> Vec<PixelBox> {
         let sx = w as f64 / fw as f64;
         let sy = h as f64 / fh as f64;
+        // PRIVACY: Expand scaled boxes outward by at least one source pixel so downscaling never exposes masked text edges.
         let gx = ((1.0 / sx).ceil() as i32).max(1);
         let gy = ((1.0 / sy).ceil() as i32).max(1);
         let mut out = Vec::with_capacity(boxes.len());
@@ -86,8 +84,6 @@ impl AgentDescribeRedactor {
         out
     }
 
-    /// Returns `(Some(bgra), fw, fh, true)` when the stored keyframe is larger than `w x h`,
-    /// `(None, 0, 0, true)` when not larger or absent, or `(None, 0, 0, false)` when unreadable.
     fn full_size(&self, capture_id: &str, w: i32, h: i32) -> (Option<Vec<u8>>, i32, i32, bool) {
         let Some(ref store_fn) = self.store else {
             return (None, 0, 0, true);
@@ -134,7 +130,6 @@ impl DescribeRedactor for AgentDescribeRedactor {
     ) -> Result<OutgoingImage, DescribeError> {
         let s = (self.settings)();
         let red = RedactionOptions::from_privacy(&s.privacy);
-        // Own a fresh copy before any work/early return (A2).
         let mut owned = image.bytes.clone();
         if !red.any_text() {
             return Ok(OutgoingImage {
@@ -143,6 +138,7 @@ impl DescribeRedactor for AgentDescribeRedactor {
                 ..image
             });
         }
+        // PRIVACY: Mark redacted=false when OCR is disabled so the cloud share gate treats the image as unchecked.
         if !s.ocr.enabled {
             return Ok(OutgoingImage {
                 bytes: owned,
@@ -170,7 +166,7 @@ impl DescribeRedactor for AgentDescribeRedactor {
             .filter(|&aw| aw > self.min_wait)
             .unwrap_or(self.min_wait);
 
-        // Start the worker first, outside the OCR wait (TH2 / S9).
+        // PRIVACY: Fail closed on OCR timeout or failure and zeroize raw buffers so unchecked images are never sent to cloud.
         let ahead = match ready_with_timeout(&*self.reader, self.start_wait, ct) {
             Ok(a) => a,
             Err(ReadyErr::Cancelled) => {
@@ -269,6 +265,7 @@ impl DescribeRedactor for AgentDescribeRedactor {
             }
         };
 
+        // PRIVACY: Mark image unchecked if NER entities were requested but unavailable, or if full-res keyframe decode failed.
         let checked_all = !(red.entities() && ocr.entities_missing) && full_read;
         if !checked_all {
             AgentLog::warn(&format!(
@@ -299,9 +296,11 @@ impl DescribeRedactor for AgentDescribeRedactor {
         } else {
             r.boxes
         };
+        // SAFETY: pixels holds w*h*4 initialized BGRA bytes from decode_bgra with stride = w*4; boxes are clipped to (w, h).
         unsafe {
             RedactionMasks::fill(pixels.as_mut_ptr(), w, h, stride, &boxes);
         }
+        // SAFETY: pixels holds w*h*4 initialized BGRA bytes with stride = w*4, and encode_bgra does not retain the pointer.
         let encoded = unsafe { ImageCodec::encode_bgra(pixels.as_ptr(), w, h, stride, "webp", Self::QUALITY) };
         pixels.zeroize();
         if let Some(ref mut f) = full {

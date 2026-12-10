@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! BetterRecall Lite (plan 0.4.2 item 9): a text-only embedder folder `embeddinggemma-2-lite` with the same model id
-//! and revision as the full EmbeddingGemma 2. Synthetic graphs from the test data, no real weights.
+//! and revision as the full EmbeddingGemma 2.
 
 mod common;
 
@@ -21,14 +21,13 @@ use br_worker::models::manifest::{
 };
 use br_worker::protocol::WorkerError;
 use common::{
-    ScopedDir, bgra, copy_model_file, dev, install_embedding_gemma, test_settings, write_manifest,
+    ScopedDir, bgra, copy_model_file, dev, install_embedding_gemma, install_nsfw, test_settings,
+    write_manifest,
 };
 
 const LITE_ID: &str = "synthetic/embeddinggemma-2";
 const LITE_REV: &str = "syn1";
 
-/// Lite folder in the shape `Scripts\models\export_lite.py` writes: text entries keep the IR name and the
-/// `onnx` map points them at the int8 `text.onnx`; no vision graphs, no IR files.
 fn install_lite(model_dir: &Path) {
     let dir = ModelCatalog::dir(model_dir, ModelCatalog::EMBEDDING_GEMMA_LITE);
     let files = vec![
@@ -80,8 +79,6 @@ fn install_lite(model_dir: &Path) {
     write_manifest(&dir, &m);
 }
 
-/// Main backend like OpenVINO on an Intel PC: it lists an NPU and a CPU but must never be asked to load the
-/// Lite graph (int8 ONNX runs on ONNX Runtime).
 struct RefusingMainBackend {
     devices: Vec<DeviceInfo>,
 }
@@ -156,7 +153,6 @@ fn text_only_manifest_loads_into_embedder() {
     assert_eq!(0, e.image_tokens());
     assert!(e.budgets().is_empty());
     e.load_all(true, true).expect("load text only");
-    // ONNX Runtime ignores static shapes: both text lengths share one session.
     assert_eq!(1, e.session_keys().len());
 
     let short = e.embed_text("quarterly sales", TextKind::Query).unwrap();
@@ -173,7 +169,6 @@ fn text_only_manifest_loads_into_embedder() {
         rgb: vec![128; 4 * 4 * 3],
     };
     let err = e.embed_image(&img, None).unwrap_err();
-    // Sweep 10 M1: "model not installed", so the agent waits instead of failing the screen.
     assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
     assert_eq!("Model not installed: image embedder.", err.wire_message());
     assert!(e.embed_image(&img, Some(70)).is_err());
@@ -204,7 +199,13 @@ fn lite_hello_reports_the_full_space_and_only_lite_components() {
     install_lite(&dir.path().join("models"));
     let engine = lite_engine(&dir, "auto");
     let hello = engine.hello(768).expect("hello");
-    assert_eq!(vec![ModelCatalog::OCR.to_string()], hello.missing);
+    assert_eq!(
+        vec![
+            ModelCatalog::OCR.to_string(),
+            ModelCatalog::NSFW_FILTER.to_string(),
+        ],
+        hello.missing
+    );
     assert_eq!("CPU", hello.device);
     assert_eq!("CPU", hello.ep);
     assert_eq!(LITE_ID, hello.model);
@@ -236,10 +237,7 @@ fn lite_embed_image_is_model_not_installed_and_keeps_the_embedder() {
         stride: 32,
         bytes: &px,
     };
-    // Before the embedder is loaded: refused ahead of the NSFW gate, which Lite does not have.
-    let err = engine
-        .embed_image(&img, Some(0.8), 1, Some(0.5))
-        .unwrap_err();
+    let err = engine.embed_image(&img, Some(0.8)).unwrap_err();
     assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
     assert!(engine.embedder().is_none());
 
@@ -250,7 +248,7 @@ fn lite_embed_image_is_model_not_installed_and_keeps_the_embedder() {
             .is_empty()
     );
     for _ in 0..3 {
-        let err = engine.embed_image(&img, None, 1, None).unwrap_err();
+        let err = engine.embed_image(&img, None).unwrap_err();
         assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
     }
     assert!(engine.failed_devices().is_empty());
@@ -282,7 +280,6 @@ fn lite_bench_measures_text_on_the_cpu_and_the_cache_is_reused() {
         );
         assert!(res.tokens.is_none());
 
-        // A new worker with the same settings loads the cached choice.
         let again = lite_engine(&dir, device);
         assert_eq!("CPU", again.hello(768).unwrap().device);
         assert!(
@@ -314,7 +311,7 @@ fn full_install_still_reports_every_component_missing() {
     );
     let hello = engine.hello(768).unwrap();
     assert!(hello.missing.contains(&ModelCatalog::SIGLIP.to_string()));
-    assert!(hello.missing.contains(&ModelCatalog::NSFW.to_string()));
+    assert!(hello.missing.contains(&ModelCatalog::NSFW_FILTER.to_string()));
     assert!(
         !hello
             .missing
@@ -325,4 +322,86 @@ fn full_install_still_reports_every_component_missing() {
         ModelCatalog::EMBEDDING_GEMMA,
         engine.bench().unwrap().devices[0].model.as_deref().unwrap()
     );
+}
+
+#[test]
+fn lite_loads_lite_embedder_even_with_full_installed() {
+    let dir = ScopedDir::new("lite-edition-pick");
+    let models = dir.path().join("models");
+    install_lite(&models);
+    install_embedding_gemma(&models, None);
+    let picked = ModelCatalog::load_embedder_for(&models, true).expect("lite picked");
+    assert_eq!(ModelCatalog::EMBEDDING_GEMMA_LITE, picked.name);
+    assert!(picked.is_text_only());
+    let picked = ModelCatalog::load_embedder_for(&models, false).expect("full picked");
+    assert_eq!(ModelCatalog::EMBEDDING_GEMMA, picked.name);
+    assert!(!picked.is_text_only());
+}
+
+#[test]
+fn lite_without_lite_embedder_uses_full_text_only() {
+    let dir = ScopedDir::new("lite-edition-full-only");
+    let models = dir.path().join("models");
+    install_embedding_gemma(&models, None);
+    let picked = ModelCatalog::load_embedder_for(&models, true).expect("full text tower");
+    assert_eq!(ModelCatalog::EMBEDDING_GEMMA, picked.name);
+    assert!(picked.vision.is_empty());
+    assert!(ModelCatalog::text_only_for(&models, true));
+    assert!(!ModelCatalog::text_only_for(&models, false));
+}
+
+#[test]
+fn embed_image_refused_in_lite_with_full_installed() {
+    let dir = ScopedDir::new("lite-edition-no-image");
+    install_embedding_gemma(&dir.path().join("models"), None);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.edition = "lite".to_string();
+        x.privacy.nsfw_filter = true;
+    });
+    let e = RealEngine::with_backends(
+        s,
+        dir.path().to_path_buf(),
+        Arc::new(RefusingMainBackend::new()),
+        Arc::new(OnnxBackend::new(true).unwrap()),
+    );
+    let px = bgra(8, 8, 10, 20, 30);
+    let img = ImageInput {
+        format: "bgra8",
+        width: 8,
+        height: 8,
+        stride: 32,
+        bytes: &px,
+    };
+    let err = e.embed_image(&img, Some(0.8)).unwrap_err();
+    assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
+    assert!(e.embedder().is_none());
+}
+
+#[test]
+fn lite_worker_answers_nsfw_check_and_refuses_embed_image() {
+    let dir = ScopedDir::new("lite-nsfw-check");
+    let models = dir.path().join("models");
+    install_lite(&models);
+    install_nsfw(&models);
+    let e = lite_engine(&dir, "cpu");
+
+    let red = bgra(224, 224, 255, 0, 0);
+    let blue = bgra(224, 224, 0, 0, 255);
+    let img_red = ImageInput {
+        format: "bgra8",
+        width: 224,
+        height: 224,
+        stride: 224 * 4,
+        bytes: &red,
+    };
+    let img_blue = ImageInput {
+        format: "bgra8",
+        width: 224,
+        height: 224,
+        stride: 224 * 4,
+        bytes: &blue,
+    };
+    assert!(e.nsfw_check(&img_red, 0.8).unwrap().dropped);
+    assert!(!e.nsfw_check(&img_blue, 0.8).unwrap().dropped);
+    assert!(e.embed_image(&img_blue, Some(0.8)).is_err());
 }

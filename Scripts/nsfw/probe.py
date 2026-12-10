@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Option (c) prototype, step 2: logistic-regression head on the image vectors, 5-fold CV grouped by
 # source image, compared with today's gate on the same rows.
 # usage: python -I -X utf8 probe.py vec140.npz det_1280.csv cls_1280.csv

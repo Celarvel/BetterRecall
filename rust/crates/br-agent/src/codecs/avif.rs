@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Dynamic FFI binding for `avif.dll` (libavif 1.4: aom encoder, dav1d decoder, libyuv; `Native\Avif.cs`).
+//! Dynamic FFI binding for `avif.dll` (libavif 1.4: aom encoder, dav1d decoder, libyuv).
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::sync::OnceLock;
@@ -17,8 +17,6 @@ const PIXEL_YUV420: c_int = 3;
 const RGB_FORMAT_BGRA: c_int = 4;
 const RGB_IMAGE_SIZE: usize = 64;
 
-// avifRGBImage offsets (libavif 1.4 x64): width 0, height 4, depth 8, format 12,
-// ignoreAlpha 28, maxThreads 40, pixels 48, rowBytes 56.
 const RGB_DEPTH: usize = 8;
 const RGB_FORMAT: usize = 12;
 const RGB_IGNORE_ALPHA: usize = 28;
@@ -26,12 +24,10 @@ const RGB_MAX_THREADS: usize = 40;
 const RGB_PIXELS: usize = 48;
 const RGB_ROW_BYTES: usize = 56;
 
-// avifEncoder offsets: codecChoice 0, maxThreads 4, speed 8, ..., quality 32.
 const ENC_MAX_THREADS: usize = 4;
 const ENC_SPEED: usize = 8;
 const ENC_QUALITY: usize = 32;
 
-// avifDecoder offsets: codecChoice 0, maxThreads 4.
 const DEC_MAX_THREADS: usize = 4;
 
 #[repr(C)]
@@ -74,7 +70,9 @@ struct AvifApi {
     decoder_read_memory: FnDecoderReadMemory,
 }
 
+// SAFETY: `AvifApi` holds immutable C function pointers and the `Library` handle loaded once into a static OnceLock.
 unsafe impl Send for AvifApi {}
+// SAFETY: all resolved libavif entry points are thread-safe when invoked on separate image/encoder/decoder instances.
 unsafe impl Sync for AvifApi {}
 
 static API: OnceLock<Result<AvifApi, String>> = OnceLock::new();
@@ -121,6 +119,7 @@ struct ImageGuard<'a>(&'a AvifApi, *mut c_void);
 impl Drop for ImageGuard<'_> {
     fn drop(&mut self) {
         if !self.1.is_null() {
+            // SAFETY: `self.1` is an owned non-null `avifImage*` created by `avifImageCreate*`.
             unsafe { (self.0.image_destroy)(self.1) };
         }
     }
@@ -130,6 +129,7 @@ struct EncoderGuard<'a>(&'a AvifApi, *mut c_void);
 impl Drop for EncoderGuard<'_> {
     fn drop(&mut self) {
         if !self.1.is_null() {
+            // SAFETY: `self.1` is an owned non-null `avifEncoder*` created by `avifEncoderCreate`.
             unsafe { (self.0.encoder_destroy)(self.1) };
         }
     }
@@ -139,6 +139,7 @@ struct DecoderGuard<'a>(&'a AvifApi, *mut c_void);
 impl Drop for DecoderGuard<'_> {
     fn drop(&mut self) {
         if !self.1.is_null() {
+            // SAFETY: `self.1` is an owned non-null `avifDecoder*` created by `avifDecoderCreate`.
             unsafe { (self.0.decoder_destroy)(self.1) };
         }
     }
@@ -148,12 +149,12 @@ struct RwDataGuard<'a>(&'a AvifApi, RwData);
 impl Drop for RwDataGuard<'_> {
     fn drop(&mut self) {
         if !self.1.data.is_null() {
+            // SAFETY: `self.1` was populated by `avifEncoderWrite` and is freed once here on drop.
             unsafe { (self.0.rw_data_free)(&mut self.1) };
         }
     }
 }
 
-/// Parameters for [`Avif::encode`].
 #[derive(Debug, Clone, Copy)]
 pub struct AvifEncodeParams<'a> {
     pub width: i32,
@@ -165,7 +166,6 @@ pub struct AvifEncodeParams<'a> {
     pub tune_content: Option<&'a str>,
 }
 
-/// Dynamic binding to `avif.dll`.
 pub struct Avif;
 
 impl Avif {
@@ -177,12 +177,6 @@ impl Avif {
         API.get().and_then(|r| r.as_ref().err().cloned())
     }
 
-    /// 8-bit 4:2:0 AVIF from BGRA (alpha ignored). `quality` is libavif's 0..100; `speed` 0..10.
-    /// `threads`: 0 = default (half logical CPUs, at most 4); 1 keeps work on calling thread.
-    /// `tune_content`: libaom `tune-content` (`None` leaves libaom's own screen-content detection).
-    ///
-    /// # Safety
-    /// `bgra` must point to at least `height * stride` readable bytes with `width * 4 <= stride`.
     pub unsafe fn encode(bgra: *const u8, params: AvifEncodeParams<'_>) -> Result<Vec<u8>, String> {
         let AvifEncodeParams {
             width,
@@ -200,6 +194,7 @@ impl Avif {
         let t = if threads > 0 { threads } else { default_threads() };
         let image = ImageGuard(
             a,
+            // SAFETY: `width` and `height` are positive and `a.image_create` is a valid libavif function pointer.
             unsafe { (a.image_create)(width as c_uint, height as c_uint, 8, PIXEL_YUV420) },
         );
         if image.1.is_null() {
@@ -207,6 +202,7 @@ impl Avif {
         }
 
         let mut rgb = AlignedBuf::<RGB_IMAGE_SIZE>::new();
+        // SAFETY: `rgb` is a 16-byte aligned 64-byte buffer matching libavif 1.4 `avifRGBImage` layout, `image.1` is valid, and caller upholds `bgra` is readable for `height * stride` bytes.
         unsafe {
             (a.rgb_set_defaults)(rgb.as_mut_ptr(), image.1);
             *rgb.as_mut_ptr().add(RGB_FORMAT).cast::<c_int>() = RGB_FORMAT_BGRA;
@@ -219,10 +215,12 @@ impl Avif {
             }
         }
 
+        // SAFETY: `a.encoder_create` is a valid libavif entry point taking no arguments.
         let enc = EncoderGuard(a, unsafe { (a.encoder_create)() });
         if enc.1.is_null() {
             return Err("avifEncoderCreate failed.".to_string());
         }
+        // SAFETY: `enc.1` is a valid `avifEncoder*` and offsets match libavif 1.4 `avifEncoder` layout.
         unsafe {
             *enc.1.cast::<u8>().add(ENC_MAX_THREADS).cast::<c_int>() = t;
             *enc.1.cast::<u8>().add(ENC_SPEED).cast::<c_int>() = speed.clamp(0, 10);
@@ -239,36 +237,43 @@ impl Avif {
                 size: 0,
             },
         );
+        // SAFETY: `enc.1`, `image.1`, and `&mut output.1` are valid libavif pointers.
         let status = unsafe { (a.encoder_write)(enc.1, image.1, &mut output.1) };
         if status != RESULT_OK || output.1.data.is_null() {
             return Err("AVIF encode failed.".to_string());
         }
+        // SAFETY: `avifEncoderWrite` succeeded with non-null `data` valid for `size` bytes until `output` drops.
         let slice = unsafe { std::slice::from_raw_parts(output.1.data, output.1.size) };
         Ok(slice.to_vec())
     }
 
-    /// Decodes AVIF to BGRA (stride `width * 4`). Caller should zeroize the returned buffer after use.
     pub fn decode(data: &[u8]) -> Result<(Vec<u8>, i32, i32), String> {
         let a = api().map_err(|_| "AVIF codec unavailable.".to_string())?;
+        // SAFETY: `a.decoder_create` is a valid libavif entry point.
         let dec = DecoderGuard(a, unsafe { (a.decoder_create)() });
+        // SAFETY: `a.image_create_empty` is a valid libavif entry point.
         let image = ImageGuard(a, unsafe { (a.image_create_empty)() });
         if dec.1.is_null() || image.1.is_null() {
             return Err("avifDecoderCreate failed.".to_string());
         }
         let t = default_threads();
+        // SAFETY: `dec.1` and `image.1` are live libavif objects, `DEC_MAX_THREADS` matches libavif 1.4 `avifDecoder`, and `data` is a valid slice.
         unsafe {
             *dec.1.cast::<u8>().add(DEC_MAX_THREADS).cast::<c_int>() = t;
             if (a.decoder_read_memory)(dec.1, image.1, data.as_ptr(), data.len()) != RESULT_OK {
                 return Err("AVIF decode failed.".to_string());
             }
         }
+        // SAFETY: `image.1` is a decoded `avifImage*` whose first two `u32` fields are `width` and `height`.
         let width = unsafe { *image.1.cast::<c_uint>() } as i32;
+        // SAFETY: offset 4 of `avifImage` is the `height: u32` field in libavif 1.4.
         let height = unsafe { *image.1.cast::<u8>().add(4).cast::<c_uint>() } as i32;
         if width <= 0 || height <= 0 || (width as i64) * (height as i64) > 64 * 1024 * 1024 {
             return Err("AVIF size.".to_string());
         }
         let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
         let mut rgb = AlignedBuf::<RGB_IMAGE_SIZE>::new();
+        // SAFETY: `rgb` matches libavif 1.4 `avifRGBImage`, `image.1` is decoded, and `pixels` owns `width * height * 4` writable BGRA bytes.
         let status = unsafe {
             (a.rgb_set_defaults)(rgb.as_mut_ptr(), image.1);
             *rgb.as_mut_ptr().add(RGB_DEPTH).cast::<c_uint>() = 8;
@@ -279,6 +284,7 @@ impl Avif {
             (a.yuv_to_rgb)(image.1, rgb.as_mut_ptr())
         };
         if status != RESULT_OK {
+            // PRIVACY: zeroize partially written screen pixels on failed AVIF colour conversion.
             pixels.zeroize();
             return Err("AVIF colour conversion failed.".to_string());
         }
@@ -294,6 +300,7 @@ fn set_option(a: &AvifApi, enc: *mut c_void, key: &str, value: &str) -> Result<(
     }
     k[..key.len()].copy_from_slice(key.as_bytes());
     v[..value.len()].copy_from_slice(value.as_bytes());
+    // SAFETY: `enc` is a valid `avifEncoder*` and `k`/`v` are NUL-terminated C strings.
     let rc = unsafe { (a.set_codec_option)(enc, k.as_ptr().cast(), v.as_ptr().cast()) };
     if rc != RESULT_OK {
         return Err(format!("AVIF option {key}={value} rejected."));

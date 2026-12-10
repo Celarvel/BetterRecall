@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use gpui::{App, ColorExt as _, Global, SharedString, px};
 use gpui_component::{Theme, ThemeMode};
@@ -14,14 +14,11 @@ use crate::fluent::typography::FONT_TEXT;
 pub struct NativeThemeInfo {
     pub is_dark: bool,
     pub high_contrast: bool,
-    /// Theme name when it is not a Windows one ("Catppuccin Mocha").
     pub label: Option<&'static str>,
 }
 
 impl Global for NativeThemeInfo {}
 
-/// The `ui.theme` + `ui.catppuccinAccent` pair last applied, so an OS theme change re-applies the user's choice
-/// instead of always switching to the system theme.
 #[derive(Debug, Clone, Default)]
 struct ThemeChoice {
     mode: String,
@@ -30,8 +27,6 @@ struct ThemeChoice {
 
 impl Global for ThemeChoice {}
 
-/// Read the active OS theme via `native-theme` + Win32 accent/high-contrast colors,
-/// install `FluentTheme`, and sync `gpui_component::Theme` so legacy/component widgets match.
 pub fn apply_system_theme(cx: &mut App) {
     let (is_dark, high_contrast, mono_family) = match SystemTheme::from_system() {
         Ok(sys) => {
@@ -51,8 +46,6 @@ pub fn apply_system_theme(cx: &mut App) {
     apply_fluent_mode(is_dark, high_contrast, mono_family, cx);
 }
 
-/// Apply the user's `ui.theme` setting (`"system"`, `"light"`, `"dark"`, `"catppuccin-<flavor>"`) with the
-/// Catppuccin accent `accent` (ignored by the Windows themes).
 pub fn apply_theme_setting(mode: &str, accent: &str, cx: &mut App) {
     cx.set_global(ThemeChoice {
         mode: mode.to_string(),
@@ -101,19 +94,16 @@ fn install_fluent(
         ThemeMode::Light
     };
 
-    // Switch base mode first (Theme::update replaces colors if mode changes inside it).
     Theme::change(target_mode, None, cx);
 
     Theme::update(cx, |theme| {
         theme.font_family = font_family.clone();
         theme.mono_font_family = mono_family;
         theme.font_size = px(14.0);
-        // WinUI 3 radii: 4px controls, 8px cards/dialogs.
         theme.radius = px(4.0);
         theme.radius_lg = px(8.0);
 
         let c = &mut theme.colors;
-        // Transparent in Dark/Light so Root lets DWM Mica show through; opaque in High Contrast and Catppuccin.
         c.background = fluent.window_bg;
         c.foreground = fluent.text_primary;
         c.border = fluent.card_stroke_default;
@@ -227,7 +217,6 @@ fn install_fluent(
         high_contrast,
         label,
     });
-    // U1: the window frame and Mica follow the app theme, not the Windows app mode.
     crate::platform::set_dark_frame_all(is_dark);
 }
 
@@ -235,8 +224,6 @@ fn app_is_dark(cx: &App) -> bool {
     cx.try_global::<NativeThemeInfo>().is_some_and(|t| t.is_dark)
 }
 
-/// U1: give a new window the app theme's frame and Mica, and keep it after a Windows light/dark switch
-/// (GPUI resets the frame to the Windows mode right after its appearance callback, so re-apply a tick later).
 pub fn follow_app_theme(window: &mut gpui::Window, cx: &mut App) {
     if let Some(hwnd) = crate::platform::hwnd_from_window(window) {
         crate::platform::set_dark_frame(hwnd, app_is_dark(cx));
@@ -262,8 +249,6 @@ struct ThemeWatcherGuard(#[allow(dead_code)] native_theme::watch::ThemeSubscript
 
 impl Global for ThemeWatcherGuard {}
 
-/// Start the `native-theme` OS watcher and re-apply theme + system motion live on change.
-/// Stores the subscription in GPUI globals so it stays alive independently of other tasks.
 pub fn start_theme_watcher(cx: &mut App) {
     let (tx, rx) = async_channel::bounded::<()>(4);
     let sub = match native_theme::watch::on_theme_change(move |_event| {
@@ -281,7 +266,6 @@ pub fn start_theme_watcher(cx: &mut App) {
         while rx.recv().await.is_ok() {
             cx.update(|cx| {
                 native_theme::detect::invalidate_caches();
-                // Only "system" follows the OS; an explicit choice keeps its colors (the accent may still change).
                 let choice = cx.try_global::<ThemeChoice>().cloned().unwrap_or_default();
                 apply_choice(&choice.mode, &choice.accent, cx);
                 crate::motion::refresh_from_system(cx);

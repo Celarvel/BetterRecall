@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Ported replay tests: PacketRingTests, Fmp4WriterTests, ReplayLayoutTests, ReplaySamplerTests,
 //! CanvasBlitTests, CursorPainterTests, and replay cases from Sweep2F, Sweep3J, Sweep4P, Sweep4U,
@@ -19,7 +19,7 @@ use br_agent::capture::{AdapterInfo, GpuDevices, OutputInfo};
 use br_agent::host::{AgentHost, AgentOptions};
 use br_agent::native::Rect;
 use br_agent::replay::{
-    AnnexB, Av1, CanvasBlit, CanvasLayout, CursorDrawParams, CursorPainter, CursorShape,
+    AnnexB, Av1, CanvasBlit, CanvasLayout, CursorDrawParams, CursorPainter, CursorShape, CursorState,
     DirtyMapper, EncoderPlan, EncoderWatchdog, Fmp4Writer, FramePacer, MonitorPlacement, MuxTrack,
     Nv12Mut, Nv12Ref, PacketRing, ReplayBlobCipher, ReplayBlobWriter, ReplayEngine,
     ReplayEngineConfig, ReplayLibrary,
@@ -38,9 +38,15 @@ fn packet(len: usize, fill: u8) -> Vec<u8> {
     vec![fill; len]
 }
 
-// =========================================================================
-// PacketRingTests
-// =========================================================================
+#[test]
+fn hiding_the_cursor_changes_the_picture() {
+    let shown = CursorState { visible: true, x: 10, y: 10, handle: 1 };
+    let hidden = CursorState { visible: false, ..shown };
+    assert!(CursorState::changes_picture(shown, hidden));
+    assert!(CursorState::changes_picture(hidden, shown));
+    assert!(!CursorState::changes_picture(shown, shown));
+    assert!(!CursorState::changes_picture(CursorState::HIDDEN, hidden));
+}
 
 #[test]
 fn cut_starts_at_last_keyframe_at_or_before_request() {
@@ -134,10 +140,6 @@ fn rejects_oversized_packet() {
     let ring = PacketRing::new(1 << 20, Duration::from_secs(10), false).unwrap();
     assert!(!ring.write(&vec![0u8; (1 << 20) + 1], 0, true, 0));
 }
-
-// =========================================================================
-// Minimal ISO BMFF box parser + Fmp4WriterTests
-// =========================================================================
 
 struct Mp4Box {
     ty: String,
@@ -401,7 +403,7 @@ fn annex_b_to_length_prefixed_and_avcc() {
     let sps: &[u8] = &[0x67, 0x64, 0x00, 0x28, 0xAC, 0xD9];
     let pps: &[u8] = &[0x68, 0xEB, 0xE3];
     let idr: &[u8] = &[0x65, 0x88, 0x84, 0x00];
-    let mut au = vec![0, 0, 0, 1, 0x09, 0xF0]; // AUD, dropped
+    let mut au = vec![0, 0, 0, 1, 0x09, 0xF0];
     au.extend_from_slice(&[0, 0, 0, 1]);
     au.extend_from_slice(sps);
     au.extend_from_slice(&[0, 0, 1]);
@@ -422,10 +424,6 @@ fn annex_b_to_length_prefixed_and_avcc() {
     assert_eq!(0xFF, avcc[4]);
     assert_eq!(0xE1, avcc[5]);
 }
-
-// =========================================================================
-// ReplayLayoutTests
-// =========================================================================
 
 #[test]
 fn replay_scaling_fit_options() {
@@ -509,7 +507,6 @@ fn canvas_layout_computations() {
     assert_eq!(720, layout_e.height);
     assert_eq!(Rect::new(0, 0, 1280, 720), layout_e.for_monitor(0).unwrap().rect);
 
-    // Merged from bench_tests::canvas_layout_per_monitor_scaling:
     let layout_scale =
         CanvasLayout::compute(&[m(0, 0, 0, 2560, 1440)], Some("scale"), 75, 7680, 4320).unwrap();
     assert_eq!(1920, layout_scale.width);
@@ -730,10 +727,6 @@ fn packet_ring_preserves_format_and_reports_in_use() {
     assert!(ring.formats_in_use().contains(&7));
 }
 
-// =========================================================================
-// ReplaySamplerTests + Sweep2F carry-in test
-// =========================================================================
-
 fn t0() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 11, 12, 10, 0, 0).unwrap()
 }
@@ -750,7 +743,66 @@ fn make_sample(ts: DateTime<Utc>, mon: i32, mark: u8) -> Sample {
         bytes: vec![mark, mark, mark],
         mime: "image/webp".to_string(),
         grabbed: None,
+        masks_age_ms: None,
     }
+}
+
+#[test]
+fn stale_mask_samples_are_not_exported_while_text_redaction_is_on() {
+    let fresh = Sample {
+        masks_age_ms: Some(3_000),
+        ..make_sample(t0(), 0, 1)
+    };
+    let stale = Sample {
+        masks_age_ms: Some(7_000),
+        ..make_sample(t0(), 1, 2)
+    };
+    let read_now = Sample {
+        masks_age_ms: Some(0),
+        ..make_sample(t0(), 2, 3)
+    };
+    let no_text = make_sample(t0(), 3, 4);
+    assert!(ReplaySampler::masks_fresh(&fresh, 5, true));
+    assert!(!ReplaySampler::masks_fresh(&stale, 5, true));
+    assert!(ReplaySampler::masks_fresh(&stale, 5, false));
+    assert!(ReplaySampler::masks_fresh(&no_text, 5, true));
+
+    let all = vec![fresh, stale, read_now, no_text];
+    let kept = ReplaySampler::drop_stale_masks(all.clone(), 5, true);
+    assert_eq!(vec![0, 2, 3], kept.iter().map(|s| s.monitor).collect::<Vec<_>>());
+    assert_eq!(4, ReplaySampler::drop_stale_masks(all, 5, false).len());
+}
+
+#[test]
+fn index_replay_frames_skips_samples_with_stale_masks() {
+    let now = t0() + ChronoDuration::seconds(60);
+    let sampler = ReplaySampler::with_clock(Arc::new(move || now));
+    let start = now - ChronoDuration::seconds(20);
+    let at = |sec: i64| start + ChronoDuration::seconds(sec);
+    sampler.add(Sample { masks_age_ms: Some(0), ..make_sample(at(1), 0, 1) }, 130);
+    sampler.add(Sample { masks_age_ms: Some(9_000), ..make_sample(at(2), 1, 2) }, 130);
+    sampler.add(Sample { masks_age_ms: Some(4_000), ..make_sample(at(3), 2, 3) }, 130);
+    sampler.add(make_sample(at(4), 3, 4), 130);
+
+    let mut s = Settings::default();
+    s.ocr.enabled = true;
+    s.privacy.redact_passwords = true;
+    s.replay.sample_seconds = 5;
+    let kept = AgentHost::replay_index_samples(&sampler, start, now, &s);
+    assert_eq!(
+        vec![0, 2, 3],
+        kept.iter().map(|x| x.monitor).collect::<Vec<_>>()
+    );
+
+    s.privacy.redact_passwords = false;
+    s.privacy.redact_cards = false;
+    s.privacy.redact_ids = false;
+    s.privacy.redact_birth_dates = false;
+    s.privacy.redact_emails = false;
+    s.privacy.redact_phones = false;
+    s.privacy.redact_names = false;
+    s.privacy.redact_addresses = false;
+    assert_eq!(4, AgentHost::replay_index_samples(&sampler, start, now, &s).len());
 }
 
 #[test]
@@ -781,6 +833,7 @@ fn add_copies_bytes_and_clear_zeroes() {
     assert_eq!(2, *orig_len);
     assert!(buf.is_empty());
     assert!(buf.capacity() >= *orig_len);
+    // SAFETY: `buf` has capacity >= `*orig_len` and `clear_for_test()` zeroed all `*orig_len` bytes before `clear()`.
     unsafe {
         assert_eq!(&[0u8, 0u8], std::slice::from_raw_parts(buf.as_ptr(), *orig_len));
     }
@@ -861,6 +914,7 @@ fn carry_in_sample_keeps_its_grab_time_for_the_fence() {
             bytes: vec![1, 2, 3],
             mime: "image/webp".to_string(),
             grabbed: None,
+            masks_age_ms: None,
         },
         130,
     );
@@ -886,15 +940,12 @@ fn carry_in_sample_keeps_its_grab_time_for_the_fence() {
             bytes: vec![4],
             mime: "image/webp".to_string(),
             grabbed: None,
+            masks_age_ms: None,
         },
         130,
     );
     assert!(sampler.take(start, now, 5).iter().all(|s| s.grabbed.is_none()));
 }
-
-// =========================================================================
-// CanvasBlitTests & CursorPainterTests
-// =========================================================================
 
 #[test]
 fn dirty_region_update() {
@@ -903,6 +954,7 @@ fn dirty_region_update() {
     let (src_pitch, src_plane_h) = (16usize, 8usize);
     let source = vec![0x55u8; src_pitch * 12];
 
+    // SAFETY: `source` (16x12) and `canvas` (64x48) are distinct NV12 buffers large enough for their pitches and plane heights (3/2 * plane_height).
     unsafe {
         CanvasBlit::copy_rect(
             Nv12Ref {
@@ -943,6 +995,7 @@ fn dirty_region_update() {
 fn fill_black_updates_rect_and_empty_rect_does_nothing() {
     let (pitch, plane_h) = (64usize, 32usize);
     let mut canvas = vec![0xAAu8; pitch * 48];
+    // SAFETY: `canvas` owns `pitch * plane_h * 3 / 2` writable NV12 bytes and the rect is in bounds.
     unsafe {
         CanvasBlit::fill_black(
             Nv12Mut {
@@ -970,6 +1023,7 @@ fn fill_black_updates_rect_and_empty_rect_does_nothing() {
         }
     }
     let before = canvas.clone();
+    // SAFETY: `canvas` owns `pitch * plane_h * 3 / 2` writable NV12 bytes; empty/inverted rects are no-ops.
     unsafe {
         for r in [
             Rect::new(0, 0, 0, 0),
@@ -993,6 +1047,7 @@ fn fill_black_updates_rect_and_empty_rect_does_nothing() {
 fn clear_sets_all_y_to_16_and_all_uv_to_128() {
     let (pitch, plane_h, width) = (64usize, 32usize, 64usize);
     let mut canvas = vec![0u8; pitch * 48];
+    // SAFETY: `canvas` owns `pitch * plane_h * 3 / 2` writable NV12 bytes with `width <= pitch`.
     unsafe {
         CanvasBlit::clear(
             Nv12Mut {
@@ -1064,6 +1119,7 @@ fn draw_then_restore_gives_back_the_canvas() {
     let mut c = random_canvas(pitch, h);
     let before = c.clone();
     let mut p = CursorPainter::new();
+    // SAFETY: `c` owns `pitch * h * 3 / 2` writable NV12 bytes matching `clip` and `Nv12Mut`.
     unsafe {
         p.draw(
             Nv12Mut {
@@ -1100,6 +1156,7 @@ fn draw_is_clipped_to_the_monitor() {
     let mut c = random_canvas(pitch, h);
     let before = c.clone();
     let mut p = CursorPainter::new();
+    // SAFETY: `c` owns `pitch * h * 3 / 2` writable NV12 bytes matching `Nv12Mut` and `clip` bounds.
     unsafe {
         p.draw(
             Nv12Mut {
@@ -1126,10 +1183,6 @@ fn draw_is_clipped_to_the_monitor() {
     assert_eq!(before, c);
 }
 
-// =========================================================================
-// Sweep3J: A10, A11
-// =========================================================================
-
 #[test]
 fn a10_late_packet_of_the_old_session_is_dropped_after_clear() {
     let seq = av1_seq_header_obu();
@@ -1150,13 +1203,208 @@ fn a10_late_packet_of_the_old_session_is_dropped_after_clear() {
 #[test]
 fn a11_locked_bytes_cover_rings_and_snapshot() {
     let ring = ReplayEngine::ring_capacity(8000, 120);
-    assert!(ReplayEngine::locked_bytes(8000, 120, 4) >= ring * 4 * 2);
+    assert_eq!(
+        ring * 4 + (16 << 20) + (8 << 20),
+        ReplayEngine::locked_bytes(8000, 120, 4)
+    );
     assert!(ReplayEngine::locked_bytes(8000, 120, 1) > ReplayEngine::locked_bytes(8000, 30, 1));
 }
 
-// =========================================================================
-// ReliabilitySweep2: Watchdog, ReplayLibrary ids & partials
-// =========================================================================
+#[test]
+fn start_capture_reserve_skips_ring_when_replay_off() {
+    let mut s = Settings::default();
+    s.replay.enabled = false;
+    s.audio.system = false;
+    s.audio.mic = false;
+    assert_eq!(0, ReplayEngine::reserve_bytes(&s, 3, &Default::default()));
+    s.audio.system = true;
+    assert_eq!(br_agent::replay::replay_engine::AUDIO_RING_BYTES, ReplayEngine::reserve_bytes(&s, 3, &Default::default()));
+    s.replay.enabled = true;
+    s.replay.bitrate_kbps = 6000;
+    s.replay.seconds = 120;
+    s.replay.layout = "composited".to_string();
+    assert_eq!(ReplayEngine::locked_bytes(6000, 120, 1), ReplayEngine::reserve_bytes(&s, 3, &Default::default()));
+}
+
+#[test]
+fn start_capture_reserve_counts_monitors_only_per_monitor() {
+    let mut s = Settings::default();
+    s.replay.enabled = true;
+    s.replay.bitrate_kbps = 2000;
+    s.replay.seconds = 60;
+    s.replay.layout = "perMonitor".to_string();
+    assert_eq!(ReplayEngine::locked_bytes(2000, 60, 3), ReplayEngine::reserve_bytes(&s, 3, &Default::default()));
+    s.replay.layout = "composited".to_string();
+    assert_eq!(ReplayEngine::locked_bytes(2000, 60, 1), ReplayEngine::reserve_bytes(&s, 3, &Default::default()));
+}
+
+#[test]
+fn lite_builds_no_ring_and_reserves_nothing() {
+    let mut stored = Settings::default();
+    stored.inference.edition = "lite".to_string();
+    stored.replay.enabled = true;
+    let e = br_contracts::edition::effective_settings(&stored, 26100);
+    assert!(!e.replay.enabled);
+    assert!(!e.audio.system && !e.audio.mic);
+    assert_eq!(0, ReplayEngine::reserve_bytes(&e, 4, &Default::default()));
+}
+
+#[test]
+fn working_set_floor_follows_locked_bytes_down() {
+    use br_agent::security::MemoryIsolation;
+    let (min_hi, max_hi) = MemoryIsolation::floor_sizes(300 << 20);
+    let (min_lo, max_lo) = MemoryIsolation::floor_sizes(8 << 20);
+    assert_eq!((300 + 96) << 20, min_hi);
+    assert_eq!(min_hi + (512 << 20), max_hi);
+    assert!(min_lo < min_hi && max_lo < max_hi);
+    assert_eq!(MemoryIsolation::floor_sizes(0), MemoryIsolation::floor_sizes(-5));
+    assert_eq!(96 << 20, MemoryIsolation::floor_sizes(0).0);
+}
+
+#[test]
+fn ring_budget_clamps_bitrate() {
+    let budget = ReplayEngine::ring_budget_bytes(false);
+    assert!(budget.is_some());
+    assert_eq!(6000, ReplayEngine::budget_kbps(6000, 120, 1, budget));
+    let k = ReplayEngine::budget_kbps(35_000, 120, 3, budget);
+    assert!((500..35_000).contains(&k));
+    assert!(ReplayEngine::ring_capacity(k, 120) * 3 <= budget.unwrap());
+    assert!(ReplayEngine::ring_capacity(k + 10, 120) * 3 > budget.unwrap());
+    assert_eq!(None, ReplayEngine::ring_budget_bytes(true));
+    assert_eq!(35_000, ReplayEngine::budget_kbps(35_000, 120, 3, None));
+    assert_eq!(500, ReplayEngine::budget_kbps(50_000, 3600, 8, budget));
+}
+
+#[test]
+fn reserve_bytes_follow_the_ring_budget() {
+    let mut s = Settings::default();
+    s.replay.enabled = true;
+    s.replay.bitrate_kbps = 35_000;
+    s.replay.seconds = 120;
+    s.replay.layout = "perMonitor".to_string();
+    let k = ReplayEngine::budget_kbps(35_000, 120, 3, ReplayEngine::ring_budget_bytes(false));
+    assert_eq!(ReplayEngine::locked_bytes(k, 120, 3), ReplayEngine::reserve_bytes(&s, 3, &Default::default()));
+    s.performance.mode = "fullSteam".to_string();
+    assert!(ReplayEngine::mode_uncapped(&s, &Default::default()));
+    assert_eq!(ReplayEngine::locked_bytes(35_000, 120, 3), ReplayEngine::reserve_bytes(&s, 3, &Default::default()), "no ring cap above Normal");
+    s.performance.mode = "normal".to_string();
+    assert!(!ReplayEngine::mode_uncapped(&s, &Default::default()));
+    s.performance.mode = "fullSteam".to_string();
+    s.performance.battery_mode = "normal".to_string();
+    let on_battery = br_contracts::performance::PerfContext {
+        has_battery: true,
+        on_battery: true,
+        ..Default::default()
+    };
+    assert!(!ReplayEngine::mode_uncapped(&s, &on_battery), "on battery the battery mode decides");
+    assert_eq!(
+        ReplayEngine::locked_bytes(k, 120, 3),
+        ReplayEngine::reserve_bytes(&s, 3, &on_battery)
+    );
+}
+
+fn n3_video_ring(window: Duration, capacity: usize, seconds: i64) -> PacketRing {
+    let seq = av1_seq_header_obu();
+    let ring = PacketRing::new(capacity, window, false).unwrap();
+    for i in 0..seconds * 10 {
+        let key = i % 10 == 0;
+        ring.write(&make_av1_frame(&seq, key, i as u8), 1000 * SEC + i * SEC / 10, key, 0);
+    }
+    ring
+}
+
+#[test]
+fn pinned_packets_survive_time_eviction() {
+    let seq = av1_seq_header_obu();
+    let ring = n3_video_ring(Duration::from_secs(5), 1 << 20, 10);
+    let view = br_agent::replay::RingView::new(&ring, i64::MIN);
+    let index: Vec<br_agent::replay::RingPacket> = br_agent::replay::PacketSource::packets(&view).to_vec();
+    assert!(!index.is_empty());
+    for i in 100..150i64 {
+        let key = i % 10 == 0;
+        ring.write(&make_av1_frame(&seq, key, i as u8), 1000 * SEC + i * SEC / 10, key, 0);
+    }
+    let mut out = br_agent::replay::LockedScratch::new(false);
+    assert!(ring.read_into(&index[..10], &mut out).is_ok());
+    assert_eq!(index[..10].iter().map(|p| p.length).sum::<usize>(), out.bytes().len());
+    drop(view);
+    ring.write(&make_av1_frame(&seq, true, 1), 1000 * SEC + 150 * SEC / 10, true, 0);
+    assert!(ring.read_into(&index[..10], &mut out).is_err());
+}
+
+#[test]
+fn read_into_fails_after_capacity_eviction() {
+    let ring = PacketRing::new(1 << 20, Duration::ZERO, false).unwrap();
+    let big = vec![7u8; 300 * 1024];
+    for i in 0..3i64 {
+        assert!(ring.write(&big, i * SEC, true, 0));
+    }
+    let (index, _pin) = ring.index(i64::MIN);
+    assert!(!index.is_empty());
+    for i in 3..8i64 {
+        assert!(ring.write(&big, i * SEC, true, 0));
+    }
+    let mut out = br_agent::replay::LockedScratch::new(false);
+    assert_eq!(
+        Err(br_agent::replay::RingMoved),
+        ring.read_into(&index[..1], &mut out)
+    );
+}
+
+#[test]
+fn read_into_fails_after_panic_clear() {
+    let ring = n3_video_ring(Duration::ZERO, 1 << 20, 3);
+    let (index, _pin) = ring.index(i64::MIN);
+    ring.clear();
+    let mut out = br_agent::replay::LockedScratch::new(false);
+    assert!(ring.read_into(&index[..1], &mut out).is_err());
+    let seq = av1_seq_header_obu();
+    ring.write(&make_av1_frame(&seq, true, 9), 2000 * SEC, true, 0);
+    assert!(ring.read_into(&index[..1], &mut out).is_err());
+}
+
+#[test]
+fn ring_view_mux_equals_snapshot_mux() {
+    let seq = av1_seq_header_obu();
+    let ring = n3_video_ring(Duration::ZERO, 1 << 20, 3);
+    let snap = ring.snapshot(0);
+    let view = br_agent::replay::RingView::new(&ring, 0);
+    fn mux(seq: &[u8], samples: &dyn br_agent::replay::PacketSource) -> Vec<u8> {
+        let tracks = vec![MuxTrack {
+            kind: TrackKind::Video,
+            codec: "av01".to_string(),
+            video_codec: Some(VideoCodec::Av1),
+            width: 1280,
+            height: 720,
+            sample_rate: 0,
+            channels: 0,
+            config: Av1::build_av1c(seq).unwrap(),
+            default_duration_100ns: SEC / 10,
+            samples,
+            formats: None,
+            fps: 0,
+        }];
+        let mut data = Vec::new();
+        Fmp4Writer::write(&mut data, &tracks).unwrap();
+        data
+    }
+    let a = mux(&seq, &snap);
+    let b = mux(&seq, &view);
+    assert!(!a.is_empty());
+    assert_eq!(a, b);
+}
+
+#[test]
+fn scratch_is_zeroed_on_wipe() {
+    let ring = n3_video_ring(Duration::ZERO, 1 << 20, 1);
+    let (index, _pin) = ring.index(i64::MIN);
+    let mut out = br_agent::replay::LockedScratch::new(false);
+    ring.read_into(&index, &mut out).unwrap();
+    assert!(!out.all_zero_for_test());
+    out.wipe();
+    assert!(out.all_zero_for_test());
+    assert!(out.bytes().is_empty());
+}
 
 #[test]
 fn watchdog_reports_an_encoder_error_at_once() {
@@ -1199,7 +1447,6 @@ fn watchdog_ignores_a_pause_without_attempts() {
     w.attempt(61_000);
     assert!(w.check(61_000, 2, None).is_none());
 
-    // Sweep 8 S1-17: the check right after a pause runs before that tick's attempt.
     let mut w = EncoderWatchdog::new(0, 3000);
     for t in (0..1000).step_by(100) {
         w.attempt(t);
@@ -1264,10 +1511,6 @@ fn partial_replay_files_are_deleted_on_start_and_clips_kept() {
     assert_eq!(vec!["20261115T102032Z.mp4".to_string()], remaining);
     assert_eq!(1, lib.list().len());
 }
-
-// =========================================================================
-// Sweep4P, Sweep4U, Sweep5U: ReplayLibrary purge/cancel/lock fences
-// =========================================================================
 
 struct PlainWriter(File);
 impl Write for PlainWriter {
@@ -1348,7 +1591,6 @@ impl ReplayBlobCipher for SlowCipher {
         Err("unsupported".to_string())
     }
     fn open_read(&self, path: &Path) -> Result<Box<dyn Read + Send>, String> {
-        // First open is duration probe in `list()`; return empty immediately.
         if self.open_calls.fetch_add(1, Ordering::AcqRel) == 0 {
             return Ok(Box::new(Cursor::new(Vec::<u8>::new())));
         }
@@ -1762,10 +2004,6 @@ fn b1_replay_library_aborts_and_deletes_partial_when_gate_locks_mid_export() {
     assert!(!dir.path().join("out").join("locked.mp4.partial").exists());
 }
 
-// =========================================================================
-// EncoderPlan unit tests
-// =========================================================================
-
 #[test]
 fn encoder_plan_orders_codecs_apis_and_adapters() {
     assert_eq!(
@@ -1824,7 +2062,6 @@ fn encoder_plan_orders_codecs_apis_and_adapters() {
         std::slice::from_ref(&out),
         Some("auto"),
     );
-    // 0.4.5: the GPU driving the captured monitor encodes.
     assert_eq!(vec![nvidia.clone(), intel.clone()], auto);
 
     let named = EncoderPlan::adapter_order(
@@ -1833,6 +2070,47 @@ fn encoder_plan_orders_codecs_apis_and_adapters() {
         Some("rtx"),
     );
     assert_eq!(vec![nvidia, intel], named);
+}
+
+#[test]
+fn adapter_order_uses_effective_adapter_of_output() {
+    let intel = AdapterInfo {
+        luid: 1,
+        vendor_id: GpuDevices::VENDOR_INTEL,
+        name: "Intel UHD".to_string(),
+        software: false,
+        integrated: true,
+        vram_mb: 0,
+        device_id: 0,
+    };
+    let nvidia = AdapterInfo {
+        luid: 2,
+        vendor_id: GpuDevices::VENDOR_NVIDIA,
+        name: "NVIDIA RTX 4050".to_string(),
+        software: false,
+        integrated: false,
+        vram_mb: 6144,
+        device_id: 0,
+    };
+    let out = OutputInfo {
+        index: 0,
+        device_name: "D0".to_string(),
+        adapter_luid: 1,
+        vendor_id: GpuDevices::VENDOR_NVIDIA,
+        adapter_name: nvidia.name.clone(),
+        left: 0,
+        top: 0,
+        width: 1920,
+        height: 1080,
+        monitor: 0,
+        refresh_hz: 60,
+    };
+    let order = EncoderPlan::adapter_order(
+        &[nvidia.clone(), intel.clone()],
+        std::slice::from_ref(&out),
+        Some("auto"),
+    );
+    assert_eq!(vec![intel, nvidia], order);
 }
 
 #[test]
@@ -1903,7 +2181,6 @@ fn encoder_plan_candidates_selection_order() {
 
     let candidates_a =
         EncoderPlan::candidates(&adapters, &outputs, Some("auto"), Some("auto"), available_a);
-    // 0.4.5: NVIDIA drives two monitors, AMD one, Intel none.
     let expected_a = [
         (2i64, VideoCodec::Hevc, "mf"),
         (2, VideoCodec::H264, "mf"),
@@ -2045,6 +2322,7 @@ fn replay_disable_clears_streams_and_refuses_save() {
         resolution: "source".to_string(),
         scale_percent: 100,
         lock_memory: false,
+        uncapped: false,
     });
     let mut out = Vec::new();
     let res = eng.save(&mut out, None, 30);
@@ -2052,8 +2330,6 @@ fn replay_disable_clears_streams_and_refuses_save() {
     assert_eq!(eng.ring_bytes(), 0);
 }
 
-// A1: paused replay holding packets and samples from 10 min ago + range purge of that time
-// clears both ring and samples so replay save writes nothing from the purged range.
 #[test]
 fn a1_paused_replay_range_purge_clears_ring_and_samples() {
     use br_agent::capture::{CaptureService, GpuDeviceCache, OutputCapture};
@@ -2134,10 +2410,10 @@ fn a1_paused_replay_range_purge_clears_ring_and_samples() {
         bytes: vec![0xAB; 64],
         mime: "image/webp".to_string(),
         grabbed: None,
+        masks_age_ms: None,
     });
     assert_eq!(1, agent.sampler_for_test().count());
 
-    // Range purge covering 10 minutes ago while replay is paused.
     agent.on_purged(&PurgeNotice {
         reason: "purge".to_string(),
         ids: Vec::new(),
@@ -2162,7 +2438,6 @@ fn a1_paused_replay_range_purge_clears_ring_and_samples() {
         "replay save after purge must write nothing from the purged range"
     );
 
-    // Non-overlapping purge still drops stale replay samples older than the ring window while paused.
     agent.sampler_for_test().push_for_test(Sample {
         ts: ten_min_ago,
         monitor: 0,
@@ -2174,6 +2449,7 @@ fn a1_paused_replay_range_purge_clears_ring_and_samples() {
         bytes: vec![0xCD; 64],
         mime: "image/webp".to_string(),
         grabbed: None,
+        masks_age_ms: None,
     });
     assert_eq!(1, agent.sampler_for_test().count());
     agent.on_purged(&PurgeNotice {
@@ -2194,7 +2470,6 @@ fn a1_paused_replay_range_purge_clears_ring_and_samples() {
     core.shutdown();
 }
 
-/// Sweep 8 S1-7: the default replay ring is reused across a rebuild (capacity is rounded to 1 MiB).
 #[test]
 fn rebuilt_ring_with_same_settings_keeps_its_shape_s1_7() {
     let want = br_agent::replay::ReplayEngine::ring_capacity(8000, 120) as usize;
@@ -2206,8 +2481,6 @@ fn rebuilt_ring_with_same_settings_keeps_its_shape_s1_7() {
     assert!(!ring.same_shape(want * 2, Duration::from_secs(120), false));
 }
 
-/// Sweep 8 S1-2: after a pause longer than the window, the pre-pause GOP is evicted and a saved
-/// clip starts at the first keyframe after the pause.
 #[test]
 fn pre_pause_gop_is_not_kept_after_a_long_pause_s1_2() {
     let ring = PacketRing::new(1 << 20, Duration::from_secs(10), false).unwrap();
@@ -2223,8 +2496,6 @@ fn pre_pause_gop_is_not_kept_after_a_long_pause_s1_2() {
     assert_eq!(resume, snap.packets()[0].pts);
 }
 
-/// Sweep 8 S1-12: `ReplayLibrary::export` started during `purge all` returns a purge refusal
-/// matching `CommandProcessor::REPLAY_PURGE_REFUSALS` instead of `AgentError::NotFound`.
 #[test]
 fn export_during_purge_all_returns_purge_refusal_s1_12() {
     let dir = TempDir::new("s1_12");
@@ -2249,7 +2520,6 @@ fn export_during_purge_all_returns_purge_refusal_s1_12() {
     assert!(!target.exists());
 }
 
-/// Sweep 8 S1-16: transient open failure in `ReplayLibrary::duration` must not permanently cache 0 ms.
 #[test]
 fn duration_not_cached_on_transient_open_failure_s1_16() {
     struct FlakyCipher {
@@ -2269,7 +2539,6 @@ fn duration_not_cached_on_transient_open_failure_s1_16() {
         }
     }
 
-    // Minimal `moov` containing a version-0 `mvhd` with timescale=1000, duration=5000 (5000 ms).
     let mut mvhd = vec![0u8; 32];
     mvhd[0..4].copy_from_slice(&(32u32).to_be_bytes());
     mvhd[4..8].copy_from_slice(b"mvhd");
@@ -2292,17 +2561,14 @@ fn duration_not_cached_on_transient_open_failure_s1_16() {
         Some(cipher.clone()),
     );
 
-    // First read fails transiently -> returns 0, does not cache.
     let first = lib.find(&id).expect("clip listed");
     assert_eq!(0, first.duration_ms);
     assert_eq!(1, cipher.calls.load(Ordering::Acquire));
 
-    // Second read succeeds -> returns 5000 ms and caches it.
     let second = lib.find(&id).expect("clip listed");
     assert_eq!(5000, second.duration_ms);
     assert_eq!(2, cipher.calls.load(Ordering::Acquire));
 
-    // Third read hits the cache -> no extra open_read call.
     let third = lib.find(&id).expect("clip listed");
     assert_eq!(5000, third.duration_ms);
     assert_eq!(2, cipher.calls.load(Ordering::Acquire));

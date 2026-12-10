@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -28,29 +28,23 @@ type SettingsFn = Arc<dyn Fn() -> Settings + Send + Sync>;
 type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 type SidFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
-/// Injectable TPM key provider (real Win32 NCrypt PCP in production, fake in unit tests).
 pub trait TpmProvider: Send + Sync {
     fn provider_available(&self) -> bool;
     fn ensure_key(&self, name: &str) -> Result<(), i32>;
     fn encrypt(&self, name: &str, plain: &[u8]) -> Result<Vec<u8>, i32>;
     fn decrypt(&self, name: &str, wrapped: &[u8]) -> Result<Vec<u8>, i32>;
     fn delete_key(&self, name: &str) -> Result<(), i32>;
-    /// 0.4.5: true when the data key can be sealed in the TPM (TBS opens, storage key answers).
     fn seal_available(&self) -> bool {
         false
     }
-    /// 0.4.5: seals `plain` as a TPM 2.0 sealed data object; returns the blob for the key file.
     fn seal(&self, _plain: &[u8]) -> Result<Vec<u8>, i32> {
         Err(win32::NTE_BAD_KEYSET)
     }
-    /// 0.4.5: loads and unseals a blob from [`Self::seal`].
     fn unseal(&self, _blob: &[u8]) -> Result<Vec<u8>, i32> {
         Err(win32::NTE_BAD_KEYSET)
     }
 }
 
-/// Real Windows TPM implementation: Platform Crypto Provider RSA key (mode 1, before 0.4.5) and
-/// TBS sealed data object (mode 4).
 pub struct Win32TpmProvider;
 
 impl TpmProvider for Win32TpmProvider {
@@ -80,13 +74,11 @@ impl TpmProvider for Win32TpmProvider {
     }
 }
 
-/// Injectable DPAPI provider (real Win32 DPAPI in production, fake in unit tests).
 pub trait DpapiProvider: Send + Sync {
     fn protect(&self, data: &[u8], description: &str) -> Result<Vec<u8>, u32>;
     fn unprotect(&self, blob: &[u8]) -> Result<Vec<u8>, u32>;
 }
 
-/// Real Windows CurrentUser DPAPI implementation.
 pub struct Win32DpapiProvider;
 
 impl DpapiProvider for Win32DpapiProvider {
@@ -98,13 +90,11 @@ impl DpapiProvider for Win32DpapiProvider {
     }
 }
 
-/// Injectable Windows Hello consent provider (real WinRT `UserConsentVerifier` in production).
 pub trait HelloProvider: Send + Sync {
     fn check_availability(&self) -> HelloVerifyResult;
     fn verify(&self, hwnd: isize, message: &str, cancel: Option<&AtomicBool>) -> HelloVerifyResult;
 }
 
-/// Real WinRT Windows Hello provider.
 pub struct Win32HelloProvider;
 
 impl HelloProvider for Win32HelloProvider {
@@ -145,12 +135,6 @@ impl HelloProvider for FixedHelloProvider {
     }
 }
 
-/// Random 256-bit data key, wrapped in `keys\datakey.bin` by one of three modes:
-/// `tpm` (0.4.5: TPM 2.0 sealed data object under the Windows storage key, file mode byte 4;
-/// before: RSA-2048, non-exportable, Microsoft Platform Crypto Provider, OAEP-SHA1, mode byte 1,
-/// resealed at the next load),
-/// `passphrase` (Argon2id 64 MiB, 3 passes, 4 lanes, AES-256-GCM wrap), or `dpapi` (CurrentUser).
-/// File layout: `"BRK1"`, mode byte (`1`/`2`/`3`/`4`), mode payload.
 pub struct KeyVault {
     key_file: PathBuf,
     recovery_file: PathBuf,
@@ -182,8 +166,6 @@ struct VaultState {
     pass_failures: i32,
     pass_locked_until_ms: i64,
     tpm_transient_attempts: u32,
-    /// S4-3: destroy_key could not shred the key file (held open by AV/backup).
-    /// The old wrap must never be loaded again; retry the shred before any load.
     doomed: bool,
     now: ClockFn,
 }
@@ -209,8 +191,6 @@ enum UnwrapTpmErr {
 
 impl KeyVault {
     const MODE_INVALID: &'static str = "invalid";
-    /// C5: the key file exists but could not be read (sharing violation, access denied, AV scan).
-    /// Re-read on the next use; never reported as a lost key.
     const MODE_UNREADABLE: &'static str = "unreadable";
     pub const MODE_TPM: &'static str = "tpm";
     pub const MODE_PASSPHRASE: &'static str = "passphrase";
@@ -218,20 +198,16 @@ impl KeyVault {
 
     pub const TPM_PROVIDER: &'static str = "Microsoft Platform Crypto Provider";
     pub const LEGACY_TPM_KEY_NAME: &'static str = "BetterRecall.DataKeyWrap";
-    /// Maximum consecutive transient TPM unwrap attempts before declaring `keylost` (5 tries ~2.5 min).
     pub const TPM_TRANSIENT_MAX_RETRIES: u32 = 5;
-    /// Message reported when `keys\owner.sid` belongs to a different Windows account.
     pub const ERR_WRONG_ACCOUNT: &'static str =
         "This BetterRecall data belongs to another Windows account.";
 
     const MAGIC: [u8; 4] = *b"BRK1";
-    /// 0.4.5: key file mode byte of a TPM sealed data key (mode name stays `tpm`).
     const SEALED_BYTE: u8 = 4;
     const RECOVERY_MAGIC: [u8; 4] = *b"BRR1";
     const RECOVERY_FILE_LEN: usize = 4 + 12 + 16 + 12 + 32 + 16 + 4 + 8;
     const THROTTLE_MAGIC: [u8; 4] = *b"BRT1";
     const THROTTLE_FILE_LEN: usize = 4 + 4 + 8;
-    /// 32-character unambiguous base32 alphabet (no 0, 1, I, O).
     const RECOVERY_ALPHABET: &'static [u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     const RECOVERY_GROUPS: usize = 6;
     const RECOVERY_GROUP_LEN: usize = 5;
@@ -275,7 +251,6 @@ impl KeyVault {
                 .spawn(move || {
                     let mut ok = hp.check_availability().is_verified();
                     if !ok {
-                        // Hello service may start slightly after logon autostart: retry once.
                         thread::sleep(hello_retry_delay);
                         ok = hp.check_availability().is_verified();
                     }
@@ -317,7 +292,6 @@ impl KeyVault {
         }
     }
 
-    /// Formats the user-facing TPM `keylost` message with the HRESULT code.
     pub fn tpm_key_lost_message(hr: i32) -> String {
         format!(
             "The TPM no longer has the key that protects your data (code 0x{:08X}).",
@@ -325,12 +299,10 @@ impl KeyVault {
         )
     }
 
-    /// Sets the clock used by passphrase and recovery-code rate limiting (tests).
     pub fn set_now_for_test(&self, now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static) {
         self.gate.lock().expect("vault gate").now = Arc::new(now);
     }
 
-    /// Sets Windows Hello availability for tests built with `probe_hello = false`.
     pub fn set_hello_available_for_test(&self, available: bool) {
         *self.hello.lock().unwrap_or_else(|e| e.into_inner()) =
             Arc::new(FixedHelloProvider::new(available));
@@ -338,22 +310,18 @@ impl KeyVault {
         self.hello_checked.store(true, Ordering::Release);
     }
 
-    /// Installs a custom [`TpmProvider`] (tests).
     pub fn set_tpm_provider_for_test(&self, provider: Arc<dyn TpmProvider>) {
         *self.tpm.lock().unwrap_or_else(|e| e.into_inner()) = provider;
     }
 
-    /// Installs a custom [`DpapiProvider`] (tests).
     pub fn set_dpapi_provider_for_test(&self, provider: Arc<dyn DpapiProvider>) {
         *self.dpapi.lock().unwrap_or_else(|e| e.into_inner()) = provider;
     }
 
-    /// Installs a custom [`HelloProvider`] (tests).
     pub fn set_hello_provider_for_test(&self, provider: Arc<dyn HelloProvider>) {
         *self.hello.lock().unwrap_or_else(|e| e.into_inner()) = provider;
     }
 
-    /// Overrides the current Windows user SID provider (tests).
     pub fn set_sid_provider_for_test(
         &self,
         sid: impl Fn() -> Option<String> + Send + Sync + 'static,
@@ -361,7 +329,6 @@ impl KeyVault {
         *self.sid_fn.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(sid);
     }
 
-    /// Overrides the delay before retrying a permanent unwrap failure (tests).
     pub fn set_keylost_retry_delay_for_test(&self, delay: Duration) {
         *self
             .keylost_retry_delay
@@ -369,7 +336,6 @@ impl KeyVault {
             .unwrap_or_else(|e| e.into_inner()) = delay;
     }
 
-    /// Overrides the delay before retrying a failed logon Hello probe (tests).
     pub fn set_hello_retry_delay_for_test(&self, delay: Duration) {
         *self
             .hello_retry_delay
@@ -377,7 +343,6 @@ impl KeyVault {
             .unwrap_or_else(|e| e.into_inner()) = delay;
     }
 
-    /// Overrides Argon2id parameters for fast unit tests.
     pub fn set_argon_params_for_test(&self, mem_kib: i32, passes: i32, lanes: i32) {
         *self
             .argon_override
@@ -421,13 +386,11 @@ impl KeyVault {
         self.hello_checked.load(Ordering::Acquire)
     }
 
-    /// Marks Windows Hello as unavailable immediately (e.g. when a prompt reports unavailable).
     pub fn set_hello_unavailable(&self) {
         self.hello_available.store(false, Ordering::Release);
         self.hello_checked.store(true, Ordering::Release);
     }
 
-    /// Re-probes Windows Hello availability synchronously and updates cached state.
     pub fn reprobe_hello_detailed(&self) -> HelloVerifyResult {
         let res = self.hello_provider().check_availability();
         self.hello_available
@@ -436,12 +399,10 @@ impl KeyVault {
         res
     }
 
-    /// Re-probes Windows Hello availability synchronously.
     pub fn reprobe_hello(&self) -> bool {
         self.reprobe_hello_detailed().is_verified()
     }
 
-    /// Runs the logon probe sequence: probe once, and on failure wait `hello_retry_delay` and retry once.
     pub fn probe_hello_with_logon_retry(&self) -> bool {
         let hp = self.hello_provider();
         let mut ok = hp.check_availability().is_verified();
@@ -460,7 +421,6 @@ impl KeyVault {
         ok
     }
 
-    /// Re-probes Windows Hello on a background thread (safe to call from Win32 message loops).
     pub fn reprobe_hello_async(
         self: &Arc<Self>,
         on_done: Option<Arc<dyn Fn(bool) + Send + Sync>>,
@@ -476,27 +436,22 @@ impl KeyVault {
             });
     }
 
-    /// True when the daily/startup TPM round-trip check failed while the data key is still in RAM.
     pub fn tpm_key_at_risk(&self) -> bool {
         self.tpm_key_at_risk.load(Ordering::Acquire)
     }
 
-    /// True once when `keyProtection: auto` fell back to DPAPI at first-run key creation.
     pub fn dpapi_fallback_notice(&self) -> bool {
         self.dpapi_fallback_notice.load(Ordering::Acquire)
     }
 
-    /// Clears the one-time DPAPI fallback notice after the user dismisses it.
     pub fn dismiss_dpapi_fallback_notice(&self) {
         self.dpapi_fallback_notice.store(false, Ordering::Release);
     }
 
-    /// True when the last key load failed because `keys\owner.sid` belongs to another Windows account.
     pub fn wrong_account(&self) -> bool {
         self.wrong_account.load(Ordering::Acquire)
     }
 
-    /// Mode of the key file when it exists, else the mode a new key would use.
     pub fn protection(&self) -> &'static str {
         let mut st = self.gate.lock().expect("vault gate");
         let _ = self.refresh_unreadable_locked(&mut st);
@@ -509,7 +464,6 @@ impl KeyVault {
         self.gate.lock().expect("vault gate").key.is_some()
     }
 
-    /// Blocks until the data key is loaded (or `destroy_key` wakes waiters) or `timeout` elapses.
     pub fn wait_loaded(&self, timeout: Duration) -> bool {
         let mut st = self.gate.lock().expect("vault gate");
         if st.key.is_some() {
@@ -528,7 +482,6 @@ impl KeyVault {
         }
     }
 
-    /// True when the key file is passphrase-wrapped, or no key exists and passphrase mode is configured.
     pub fn needs_passphrase(&self) -> bool {
         let mut st = self.gate.lock().expect("vault gate");
         if st.key.is_some() {
@@ -550,7 +503,6 @@ impl KeyVault {
         effective == Some(Self::MODE_PASSPHRASE)
     }
 
-    /// Seconds until the next passphrase try is accepted, `0` when tries are open.
     pub fn passphrase_retry_after_seconds(&self) -> i32 {
         let mut st = self.gate.lock().expect("vault gate");
         if cap_pass_lockout_locked(&mut st) {
@@ -564,7 +516,6 @@ impl KeyVault {
         }
     }
 
-    /// The next `unlock_with_passphrase` would set a new passphrase (create the key, or re-wrap a tpm/dpapi key).
     pub fn would_set_passphrase(&self) -> bool {
         let st = self.gate.lock().expect("vault gate");
         if st.key.is_some() {
@@ -575,14 +526,12 @@ impl KeyVault {
         }
     }
 
-    /// Rule for a passphrase that creates the key or re-wraps it (B14).
     pub fn valid_new_passphrase(p: &str) -> bool {
         let len = p.encode_utf16().count();
         (Self::PASSPHRASE_MIN_LENGTH..=Self::PASSPHRASE_MAX_LENGTH).contains(&len)
             && !p.trim().is_empty()
     }
 
-    /// TPM key name for a data folder: `"BetterRecall.DataKeyWrap."` + 16 uppercase hex of SHA-256 over full upper-case path.
     pub fn tpm_key_name_for(home: &Path) -> String {
         let full = full_path(home).unwrap_or_else(|_| home.to_path_buf());
         let trimmed = full
@@ -598,7 +547,6 @@ impl KeyVault {
         format!("{}.{hex}", Self::LEGACY_TPM_KEY_NAME)
     }
 
-    /// The TPM key this folder may delete: only its own name, never the legacy shared name.
     pub fn owned_tpm_key(own_name: &str) -> Option<&str> {
         if own_name == Self::LEGACY_TPM_KEY_NAME {
             None
@@ -607,7 +555,6 @@ impl KeyVault {
         }
     }
 
-    /// TPM key name stored in a tpm-mode key file; `None` for other modes or a short file.
     pub fn tpm_name_in_file(file: &[u8]) -> Option<String> {
         if file.len() < 7 || file[..4] != Self::MAGIC || file[4] != 1 {
             return None;
@@ -623,8 +570,6 @@ impl KeyVault {
         win32::tpm_transient(hr)
     }
 
-    /// Generates a random 150-bit unambiguous Base32 recovery code formatted as
-    /// `XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`.
     pub fn generate_recovery_code() -> String {
         const TOTAL: usize = KeyVault::RECOVERY_GROUPS * KeyVault::RECOVERY_GROUP_LEN;
         let mut rand_buf = [0u8; TOTAL];
@@ -640,7 +585,6 @@ impl KeyVault {
         out
     }
 
-    /// Strips hyphens and whitespace and uppercases a recovery code for verification.
     pub fn normalize_recovery_code(input: &str) -> String {
         input
             .chars()
@@ -649,13 +593,11 @@ impl KeyVault {
             .collect()
     }
 
-    /// True when a valid recovery wrap exists in `keys\recovery.bin`.
     pub fn has_recovery_code(&self) -> bool {
         let _st = self.gate.lock().expect("vault gate");
         read_recovery_record(&self.recovery_file).is_some()
     }
 
-    /// Seconds until the next recovery-code try is accepted, `0` when tries are open.
     pub fn recovery_retry_after_seconds(&self) -> i32 {
         let st = self.gate.lock().expect("vault gate");
         let Some(mut rec) = read_recovery_record(&self.recovery_file) else {
@@ -676,8 +618,6 @@ impl KeyVault {
         }
     }
 
-    /// Creates (or replaces) the optional recovery wrap `keys\recovery.bin` for the loaded data key.
-    /// Returns the formatted recovery code once.
     pub fn create_recovery_code(&self) -> Result<String, CryptoError> {
         let st = self.gate.lock().expect("vault gate");
         let Some(ref key) = st.key else {
@@ -725,7 +665,6 @@ impl KeyVault {
         Ok(code)
     }
 
-    /// Shreds and removes `keys\recovery.bin`.
     pub fn remove_recovery_code(&self) -> Result<(), CryptoError> {
         let _st = self.gate.lock().expect("vault gate");
         shred_file(&self.recovery_file)?;
@@ -733,16 +672,12 @@ impl KeyVault {
         Ok(())
     }
 
-    /// Checks a recovery code without touching the loaded key or the key file (unlock password
-    /// reset). Shares the throttle and failure count with `unlock_with_recovery_code`.
     pub fn check_recovery_code(&self, code: &str) -> Result<bool, CryptoError> {
         let st = self.gate.lock().expect("vault gate");
         let now = (st.now)();
         Ok(self.recovery_unwrap_counted(now, code)?.is_some())
     }
 
-    /// Throttled unwrap of `keys\recovery.bin`: counts and persists failures, clears them on
-    /// success. `None` while throttled, for a wrong code or with no recovery file.
     fn recovery_unwrap_counted(
         &self,
         now: DateTime<Utc>,
@@ -795,8 +730,6 @@ impl KeyVault {
         Ok(Some(key))
     }
 
-    /// Unwraps the data key using `keys\recovery.bin`, restoring access and re-wrapping with the
-    /// current primary method when possible. Wrong attempts are throttled and persisted.
     pub fn unlock_with_recovery_code(&self, code: &str) -> Result<bool, CryptoError> {
         let mut st = self.gate.lock().expect("vault gate");
         let now = (st.now)();
@@ -804,7 +737,6 @@ impl KeyVault {
             return Ok(false);
         };
 
-        // Attempt to re-wrap under the current primary method when possible.
         let configured = (self.settings)().security.key_protection;
         let mut final_mode = st.file_mode.unwrap_or(Self::MODE_DPAPI);
         match configured.as_str() {
@@ -829,11 +761,9 @@ impl KeyVault {
                 ),
             },
             Self::MODE_PASSPHRASE => {
-                // Keep existing passphrase file if intact; cannot re-wrap without a new passphrase.
                 final_mode = st.file_mode.unwrap_or(Self::MODE_PASSPHRASE);
             }
             _ => {
-                // auto: try TPM first, then DPAPI.
                 let tpm = self.tpm_provider();
                 if tpm.ensure_key(&self.tpm_key_name).is_ok()
                     && self.write_wrapped(&key, Self::MODE_TPM, None).is_ok()
@@ -858,8 +788,6 @@ impl KeyVault {
         Ok(true)
     }
 
-    /// Verifies that the persisted TPM key can still unwrap `keys\datakey.bin` and matches the
-    /// in-RAM data key. Sets `tpm_key_at_risk` on failure and clears it on success.
     pub fn check_tpm_health(&self) -> bool {
         let st = self.gate.lock().expect("vault gate");
         if st.key.is_none() || st.file_mode != Some(Self::MODE_TPM) {
@@ -913,7 +841,6 @@ impl KeyVault {
         }
     }
 
-    /// Re-wraps the in-RAM data key directly to a passphrase (used by the TPM-key-at-risk rescue flow).
     pub fn rewrap_to_passphrase(&self, passphrase: &str) -> Result<(), CryptoError> {
         if !Self::valid_new_passphrase(passphrase) {
             return Err(CryptoError::InvalidArgument(
@@ -943,8 +870,6 @@ impl KeyVault {
         Ok(())
     }
 
-    /// Loads the key without any prompt: unwraps a tpm or dpapi file, or creates a new key when none exists
-    /// and the configured mode is not passphrase. Returns `Ok(false)` when a passphrase is needed.
     pub fn try_load_silent(&self) -> Result<bool, CryptoError> {
         let mut st = self.gate.lock().expect("vault gate");
         if st.key.is_some() {
@@ -994,7 +919,6 @@ impl KeyVault {
                             return Err(handle_tpm_transient(&mut st, hr));
                         }
                         Err(UnwrapTpmErr::Permanent(_hr)) => {
-                            // Fix 7: retry permanent unwrap once before declaring keylost.
                             if !retry_delay.is_zero() {
                                 thread::sleep(retry_delay);
                             }
@@ -1022,7 +946,6 @@ impl KeyVault {
                     match unwrap_dpapi(dpapi.as_ref(), &bytes, iso) {
                         Ok(k) => k,
                         Err(CryptoError::KeyLost(_)) => {
-                            // Fix 7: retry DPAPI unwrap once before declaring keylost.
                             if !retry_delay.is_zero() {
                                 thread::sleep(retry_delay);
                             }
@@ -1044,8 +967,6 @@ impl KeyVault {
                 {
                     match self.write_wrapped(k, Self::MODE_TPM, None) {
                         Ok(()) => {
-                            // The old key is kept: a copied data folder (backup, move that keeps the
-                            // original) still needs it, and its name cannot tell a copy from a rename.
                             Log::info("data key re-wrapped under this folder's TPM key");
                         }
                         Err(e) => Log::warn_err(
@@ -1156,7 +1077,6 @@ impl KeyVault {
         true
     }
 
-    /// Re-wraps a loaded key when `security.keyProtection` names `tpm` or `dpapi` and the file uses another mode.
     pub fn migrate_if_needed(&self) {
         let mut st = self.gate.lock().expect("vault gate");
         self.migrate_if_needed_locked(&mut st);
@@ -1220,10 +1140,7 @@ impl KeyVault {
         res
     }
 
-    /// Overwrites and deletes `keys\datakey.bin`, `keys\recovery.bin`, `keys\owner.sid`, and
-    /// `keys\passphrase-throttle.bin`, deletes this folder's own TPM key, and zeroes key memory.
-    /// The key leaves RAM and the TPM even when the file cannot be shredded (S4-3); the file error is
-    /// returned afterwards and the vault refuses to load that file until a later shred succeeds.
+    // PRIVACY: shred key files and delete the TPM key immediately; if datakey.bin is busy, mark doomed so future operations retry shredding.
     pub fn destroy_key(&self) -> Result<(), CryptoError> {
         let mut st = self.gate.lock().expect("vault gate");
         let file_result = self.shred_key_file();
@@ -1257,7 +1174,6 @@ impl KeyVault {
         }
     }
 
-    /// Overwrite then delete the key file, retrying for about 2 s while another process holds it.
     fn shred_key_file(&self) -> io::Result<()> {
         shred_file_with_retries(&self.key_file, 20)
     }
@@ -1266,7 +1182,6 @@ impl KeyVault {
         shred_file(&self.key_file)
     }
 
-    /// S4-3: a key file that destroy_key could not shred is never loaded; shred it now or fail.
     fn retry_doomed_locked(&self, st: &mut VaultState) -> Result<(), CryptoError> {
         if !st.doomed {
             return Ok(());
@@ -1278,7 +1193,6 @@ impl KeyVault {
         Ok(())
     }
 
-    /// HKDF-SHA256 subkey of the data key. Fails when the key is not loaded.
     pub fn derive(&self, label: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
         let st = self.gate.lock().expect("vault gate");
         let Some(ref k) = st.key else {
@@ -1289,7 +1203,6 @@ impl KeyVault {
         k.derive(label, 32)
     }
 
-    /// Lengths and parameters of a key file payload fit its mode.
     pub fn payload_valid(file: &[u8], mode: &str) -> bool {
         let p = &file[file.len().min(5)..];
         match mode {
@@ -1329,7 +1242,6 @@ impl KeyVault {
         }
     }
 
-    /// Argon2id KDF (RFC 9106 v1.3, 32-byte output).
     pub fn argon(
         passphrase: &str,
         salt: &[u8],
@@ -1347,8 +1259,6 @@ impl KeyVault {
         Ok(out)
     }
 
-    /// C5: re-reads a key file that could not be read before. A read failure now is an
-    /// `Io` error (store open retries as `storeerror`), never `KeyLost`.
     fn refresh_unreadable_locked(&self, st: &mut VaultState) -> Result<(), CryptoError> {
         if st.file_mode != Some(Self::MODE_UNREADABLE) {
             return Ok(());
@@ -1454,7 +1364,6 @@ impl KeyVault {
         self.resolve_new_mode_detailed(configured, probe).0
     }
 
-    /// Returns `(chosen_mode, fell_back_from_auto_to_dpapi)`.
     fn resolve_new_mode_detailed(&self, configured: &str, probe: bool) -> (&'static str, bool) {
         match configured {
             Self::MODE_TPM => return (Self::MODE_TPM, false),
@@ -1541,8 +1450,6 @@ impl KeyVault {
         Ok(())
     }
 
-    /// Returns `(mode byte, payload)`: a verified TPM sealed blob (byte 4) when the TPM can
-    /// seal, else the RSA PCP wrap (byte 1) as before 0.4.5.
     fn wrap_tpm(&self, key: &SecureKey) -> Result<(u8, Vec<u8>), CryptoError> {
         let tpm = self.tpm_provider();
         if tpm.seal_available() {
@@ -1568,8 +1475,6 @@ impl KeyVault {
         Ok((1, payload))
     }
 
-    /// 0.4.5: a loaded RSA-wrapped (mode byte 1) key file is resealed in the TPM, and the RSA
-    /// key is deleted only after the new file is in place. Any failure keeps the old file.
     fn reseal_rsa_file_locked(&self, st: &VaultState) {
         if st.file_mode != Some(Self::MODE_TPM) {
             return;
@@ -1598,8 +1503,6 @@ impl KeyVault {
     }
 }
 
-/// Seals `k` and unseals the blob again before it is used: a blob is only written when the
-/// TPM has shown it gives the same key back.
 fn seal_verified(tpm: &dyn TpmProvider, k: &[u8]) -> Result<Vec<u8>, i32> {
     let blob = tpm.seal(k)?;
     let back = Zeroizing::new(tpm.unseal(&blob)?);
@@ -1835,9 +1738,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 enum ModeReadError {
-    /// The file could not be read now; may succeed later.
     Io(io::Error),
-    /// The file was read and its contents are not a valid key file.
     Damaged(&'static str),
 }
 
@@ -1862,7 +1763,6 @@ fn read_file_mode(key_file: &Path) -> Result<Option<&'static str>, ModeReadError
     Ok(Some(mode))
 }
 
-/// C5: only a file that was read and is bad counts as damaged; a read failure is retried later.
 fn mode_from_read(r: Result<Option<&'static str>, ModeReadError>) -> Option<&'static str> {
     match r {
         Ok(m) => m,

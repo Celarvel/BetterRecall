@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Command processor for the UI, public IPC, and MCP pipes (`CommandProcessor.cs` + `CommandProcessor.Chat.cs`).
 
@@ -46,10 +46,8 @@ use crate::store::{CaptureExporter, EncryptedStore, StoreError};
 use crate::traits::{AgentControl, AgentError, EmbedError, QueryEmbedder, Thumbnailer};
 use crate::win32;
 
-/// A line read on the helper thread, handed back with its reader.
 type PendingRead = (PipeLineReader, Result<Option<String>, LineError>);
 
-/// Holds the UI side of the read gate open in the background while a long UI request runs.
 struct UiBusyGuard<'a>(&'a dyn AgentControl);
 
 impl<'a> UiBusyGuard<'a> {
@@ -65,9 +63,6 @@ impl Drop for UiBusyGuard<'_> {
     }
 }
 
-/// Sweep 13 N17: one br-ui status stream. br-ui keeps one open while it runs, so the last one
-/// closing means br-ui quit, crashed or was killed: the UI side of the gate goes to background,
-/// as when its windows lose focus, so the next br-ui does not open unlocked.
 struct UiStreamGuard<'a> {
     count: &'a AtomicUsize,
     agent: &'a dyn AgentControl,
@@ -89,7 +84,6 @@ impl Drop for UiStreamGuard<'_> {
     }
 }
 
-/// Sets the flag when dropped: the long request it guards has ended (sweep 8 S3-11).
 struct SetOnDrop(Arc<AtomicBool>);
 
 impl Drop for SetOnDrop {
@@ -98,20 +92,14 @@ impl Drop for SetOnDrop {
     }
 }
 
-/// Per-connection state: who is connected, purge tokens, describe tokens.
 pub struct ClientSession {
     pub kind: PipeKind,
     pub pid: i32,
     pub image: String,
     purge_tokens: HashMap<String, PurgeTicket>,
-    /// MCP handshake name (`client` verb): a claim only.
     pub(crate) mcp_claim: Option<String>,
-    /// Verified MCP client, resolved on the first call that needs approval.
     pub(crate) mcp_client: Option<McpClientInfo>,
-    /// Key of this connection's describe tickets in [`CommandProcessor`] (sweep 9 A4: the tickets
-    /// live in the processor so Lock, Panic and expiry can drop them while the connection idles).
     id: u64,
-    /// This connection's pipe, so a long wait (an MCP approval prompt) can see the client hang up.
     pub(crate) peer: Option<PipeStream>,
 }
 
@@ -165,7 +153,6 @@ struct DescribeTicket {
     capture_id: String,
     image: OutgoingImage,
     expires: DateTime<Utc>,
-    /// Monotonic drop time for the expiry sweeper (TTL plus one second).
     drop_at: Instant,
     provider: String,
     endpoint: String,
@@ -186,12 +173,8 @@ impl DescribeTicket {
     }
 }
 
-/// Describe tickets of every open connection, keyed by [`ClientSession`] id, then token.
 type DescribeTickets = Arc<Mutex<HashMap<u64, HashMap<String, DescribeTicket>>>>;
 
-/// Drops every describe ticket (zeroizing its image) on Lock and Panic. Bumps `epoch` under the
-/// tickets mutex, so a preview that passed its lock check before this clear and inserts after it
-/// sees the bump and refuses (sweep 9 review 2).
 fn clear_describe_tickets(tickets: &DescribeTickets, epoch: &AtomicU64) {
     let all = {
         let mut g = tickets.lock().unwrap_or_else(|e| e.into_inner());
@@ -201,8 +184,6 @@ fn clear_describe_tickets(tickets: &DescribeTickets, epoch: &AtomicU64) {
     drop(all);
 }
 
-/// Drops (zeroizes) every ticket whose `drop_at` has passed and returns the earliest `drop_at`
-/// still held, or `None` when no ticket is left (sweep 9 review 6: one sweeper thread).
 fn sweep_expired_tickets(
     all: &mut HashMap<u64, HashMap<String, DescribeTicket>>,
     now: Instant,
@@ -218,11 +199,6 @@ fn sweep_expired_tickets(
     next
 }
 
-/// Starts the single describe-ticket sweeper when it is not running. It sleeps until the earliest
-/// ticket's `drop_at`, drops expired tickets, and ends when none is left (a later preview starts
-/// it again). Call after inserting a ticket: the sweeper clears `running` under the tickets mutex
-/// only when the map is empty, so a ticket inserted before that is seen, and one inserted after
-/// finds `running` false and starts a new sweeper.
 fn ensure_describe_sweeper(tickets: &DescribeTickets, running: &Arc<AtomicBool>) {
     if running.swap(true, Ordering::AcqRel) {
         return;
@@ -259,7 +235,6 @@ fn ensure_describe_sweeper(tickets: &DescribeTickets, running: &Arc<AtomicBool>)
     }
 }
 
-/// Removes one connection's tickets when the connection ends.
 struct SessionTicketsGuard<'a> {
     tickets: &'a DescribeTickets,
     id: u64,
@@ -285,7 +260,6 @@ pub enum Subscription {
 
 pub type StreamProducer = Box<dyn FnOnce(&mut dyn FnMut(String)) + Send>;
 
-/// One response line, plus optional subscription switch, close flag, or multi-line stream producer.
 pub struct Reply {
     pub line: String,
     pub subscribe: Subscription,
@@ -303,8 +277,6 @@ impl Reply {
         }
     }
 
-    /// Sweep 9 O5 (recheck): like [`Self::ok`] for replies that carry image bytes; the JSON
-    /// buffer is wiped once the line is built (the line is wiped after it is written).
     pub fn ok_wiped(mut json: String) -> Self {
         let r = Self::ok_ref(&json);
         json.zeroize();
@@ -329,7 +301,6 @@ impl Reply {
         }
     }
 
-    /// Multi-line stream reply (no first line, no subscription, keep pipe open).
     pub fn stream(f: impl FnOnce(&mut dyn FnMut(String)) + Send + 'static) -> Self {
         Self {
             line: String::new(),
@@ -339,7 +310,6 @@ impl Reply {
         }
     }
 
-    /// Error line, then close the connection.
     pub fn err_close(msg: &str) -> Self {
         Self {
             line: Envelope::error(msg),
@@ -350,7 +320,6 @@ impl Reply {
     }
 }
 
-/// Wraps `emit_line` so each event goes out as an `Envelope::ok` line (serialize errors dropped, as before).
 fn envelope_emitter<T: serde::Serialize, F: FnMut(String) + ?Sized>(
     emit_line: &mut F,
 ) -> impl FnMut(T) + '_ {
@@ -366,7 +335,6 @@ pub type PurgeAllFn = Arc<dyn Fn(&CancelToken) -> i32 + Send + Sync>;
 pub type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 pub type MonotonicClockFn = Arc<dyn Fn() -> Instant + Send + Sync>;
 
-/// Everything the command processor reads or calls (`CommandDeps`).
 pub struct CommandDeps {
     pub settings: Arc<SettingsStore>,
     pub store: StoreFn,
@@ -387,16 +355,16 @@ pub struct CommandDeps {
 }
 
 type RemovedHandler = Arc<dyn Fn(&PurgeNotice) + Send + Sync>;
+type EpochStamp = Mutex<(DateTime<Utc>, u64)>;
 
-/// Verbs, usage strings and errors of research 7.6 and v1-design section 5.
 pub struct CommandProcessor {
     d: CommandDeps,
     mcp_gate: Arc<McpGate>,
     connect_audit: AuditThrottle,
-    last_unlock: Mutex<DateTime<Utc>>,
-    last_presence: Mutex<DateTime<Utc>>,
-    last_no_hello_purge: Mutex<DateTime<Utc>>,
-    last_no_hello_purge_pw: Mutex<DateTime<Utc>>,
+    last_unlock: EpochStamp,
+    last_presence: EpochStamp,
+    last_no_hello_purge: EpochStamp,
+    last_no_hello_purge_pw: EpochStamp,
     now: Mutex<ClockFn>,
     status_heartbeat_ms: AtomicI64,
     idle_timeout_override_ms: AtomicI64,
@@ -411,15 +379,10 @@ pub struct CommandProcessor {
     lock_cts: Arc<Mutex<CancelSource>>,
     unlocked_with_passphrase: AtomicBool,
     active_exports: AtomicUsize,
-    /// Open br-ui status streams (sweep 13 N17).
     ui_status_streams: AtomicUsize,
     describe_tickets: DescribeTickets,
-    /// Bumped by every [`clear_describe_tickets`] (Lock, Panic, UI relock).
     describe_epoch: Arc<AtomicU64>,
-    /// 0.4.3: bumped when the pipes lock too (Lock, Panic, Win+L, the pipe window running out),
-    /// not when only the UI relocks. Voids open MCP prompts.
     pipe_lock_epoch: Arc<AtomicU64>,
-    /// True while the describe-ticket sweeper thread runs.
     describe_sweeper: Arc<AtomicBool>,
     _guards: Vec<ListenerGuard>,
 }
@@ -431,7 +394,6 @@ impl CommandProcessor {
     pub const UI_MAX_RESULTS: i32 = 500;
     pub const MAX_REMOVED_IDS: usize = 500;
     pub const COLD_EMBED_WAIT: Duration = Duration::from_secs(3);
-    /// Lifetime of a describe preview ticket.
     pub const DESCRIBE_TICKET_TTL: Duration = Duration::from_secs(120);
 
     pub const USAGE_SEARCH: &'static str = "Usage: search <text> | search <json>";
@@ -447,15 +409,16 @@ impl CommandProcessor {
     pub const USAGE_SUBSCRIBE: &'static str = "Usage: subscribe [captures]";
     pub const USAGE_THUMB: &'static str = "Usage: thumb <id> [width]";
     pub const USAGE_KEYFRAME: &'static str = "Usage: keyframe <id>";
+    pub const USAGE_INFO: &'static str = "Usage: info <id>";
     pub const USAGE_TIMELINE: &'static str = "Usage: timeline <from> <to> [limit]";
     pub const USAGE_SETTINGS: &'static str =
-        "Usage: settings get | settings set <json> | settings reset";
+        "Usage: settings get | settings effective | settings set <json> | settings reset";
     pub const ERR_NOTHING_TO_RESET: &'static str =
         "settings.json loaded; there is nothing to reset.";
     pub const USAGE_REPLAY: &'static str =
         "Usage: replay save | replay list | replay export <id> <path> | replay delete <id>";
     pub const USAGE_AUDIT: &'static str = "Usage: audit [limit]";
-    pub const USAGE_BENCH: &'static str = "Usage: bench | bench full | bench last";
+    pub const USAGE_BENCH: &'static str = "Usage: bench | bench full | bench last | bench cancel";
     pub const USAGE_EXPORT: &'static str = "Usage: export <json>";
     pub const USAGE_LOGS_EXPORT: &'static str = "Usage: logs-export <json>";
     pub const ERR_LOCKED: &'static str = "Store is locked.";
@@ -485,12 +448,12 @@ impl CommandProcessor {
     pub const USAGE_MODELS: &'static str =
         "Usage: models list | models download <full|minimal|lite|<id>> | models remove <id>";
     pub const ERR_MODELS_BUSY: &'static str = "A model download is already running.";
+    pub const ERR_AUDIO_MODELS: &'static str = "Audio models are not installed.";
     pub const USAGE_UPDATE: &'static str =
         "Usage: update status | update check | update download | update apply";
     pub const ERR_UPDATE_BUSY: &'static str = "An update download is already running.";
     pub const ERR_UPDATE_RUNNING_FOR_MODELS: &'static str = "An update download is running.";
     pub const ERR_MODELS_RUNNING_FOR_UPDATE: &'static str = "A model download is running.";
-    /// Sweep 8 S2-9 part 3: `models download` while the agent is starting the update installer.
     pub const ERR_UPDATE_APPLYING_FOR_MODELS: &'static str =
         "An update is being installed. Download the models after BetterRecall restarts.";
     pub const ERR_WRONG_PASSWORD: &'static str = "Wrong password.";
@@ -518,6 +481,7 @@ impl CommandProcessor {
     pub const USAGE_RECOVERY: &'static str =
         "Usage: recovery | recovery create | recovery remove | recovery unlock <json>";
     pub const USAGE_NOTICE: &'static str = "Usage: notice dismiss <code>";
+    pub const USAGE_CAPTURE: &'static str = "Usage: capture recheck";
     pub const USAGE_OCR: &'static str = "Usage: ocr retry";
     pub const USAGE_REINDEX: &'static str = "Usage: reindex start|stop";
     pub const USAGE_OS_INTEGRITY: &'static str = "Usage: os-integrity | os-integrity run | os-integrity ignore <check> <fingerprint> | os-integrity unignore <check> <fingerprint> | os-integrity ignore-all";
@@ -557,7 +521,6 @@ impl CommandProcessor {
         "pause",
         "resume",
         "purge",
-        // 0.4.5: for add-ons (docs/addons.md).
         "gpu",
         "lock",
         "replay",
@@ -568,7 +531,7 @@ impl CommandProcessor {
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 28] = [
+    const UI_ONLY_VERBS: [&'static str; 32] = [
         "unlock",
         "confirm-presence",
         "hello-owner",
@@ -576,8 +539,10 @@ impl CommandProcessor {
         "presence",
         "consent",
         "settings",
+        "performance",
         "timeline",
         "keyframe",
+        "info",
         "panic",
         "audit",
         "bench",
@@ -587,8 +552,10 @@ impl CommandProcessor {
         "passphrase",
         "recovery",
         "notice",
+        "capture",
         "ocr",
         "reindex",
+        "embedding-switch-estimate",
         "ai",
         "describe",
         "export",
@@ -612,7 +579,6 @@ impl CommandProcessor {
         "audio",
         "keyframes",
     ];
-    // Sweep 10 L1: the edition changes the privacy filters in force (Lite turns some off).
     const GUARDED_SETTING_KEYS: [(&'static str, &'static str); 2] =
         [("inference", "modelDir"), ("inference", "edition")];
     const SENDABLE_MIMES: [&'static str; 4] =
@@ -650,8 +616,6 @@ impl CommandProcessor {
         let pipe_epoch_status = pipe_lock_epoch.clone();
         let pipe_epoch_panic = pipe_lock_epoch.clone();
         let agent_for_status = deps.agent.clone();
-        // Sweep 10 M9: every lock source (hotkey, tray, Win+L, idle) and every panic source ends
-        // temporary MCP image grants, not only the pipe verbs.
         let mcp_gate = Arc::new(McpGate::new(deps.home.as_deref()));
         let gate_status = mcp_gate.clone();
         let gate_panic = mcp_gate.clone();
@@ -688,13 +652,9 @@ impl CommandProcessor {
         });
 
         let chat_for_status = chat.clone();
-        // Sweep 12 Cc2: the pipes lock on their own timer (`security.unlockTimeoutMin`), apart
-        // from the UI; act once on each open -> locked change of the pipes.
         let pipes_were_open = AtomicBool::new(agent_for_status.is_unlocked_for_pipes());
         guards.push(deps.agent.on_status_changed(Arc::new(move |st| {
             if st.locked {
-                // The UI relocked (0.4.3: maybe only because it went to the background): drop
-                // what the UI holds.
                 clear_describe_tickets(&tickets_status, &epoch_status);
                 if let Some(ref c) = chat_for_status {
                     c.stop_all();
@@ -703,7 +663,6 @@ impl CommandProcessor {
             }
             let pipes_open = agent_for_status.is_unlocked_for_pipes();
             if !pipes_open && pipes_were_open.swap(false, Ordering::AcqRel) {
-                // The pipes locked: end MCP work and temporary grants.
                 pipe_epoch_status.fetch_add(1, Ordering::AcqRel);
                 cancel_lock_cts(&lock_cts_status);
                 gate_status.clear_temporary();
@@ -741,12 +700,11 @@ impl CommandProcessor {
         Self {
             d: deps,
             mcp_gate,
-            // B4: monotonic clock so backward wall-clock steps do not suppress connect audits.
             connect_audit: AuditThrottle::new(Duration::from_secs(60), 30, 512),
-            last_unlock: Mutex::new(DateTime::<Utc>::MIN_UTC),
-            last_presence: Mutex::new(DateTime::<Utc>::MIN_UTC),
-            last_no_hello_purge: Mutex::new(DateTime::<Utc>::MIN_UTC),
-            last_no_hello_purge_pw: Mutex::new(DateTime::<Utc>::MIN_UTC),
+            last_unlock: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
+            last_presence: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
+            last_no_hello_purge: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
+            last_no_hello_purge_pw: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
             now: Mutex::new(Arc::new(Utc::now)),
             status_heartbeat_ms: AtomicI64::new(60_000),
             idle_timeout_override_ms: AtomicI64::new(0),
@@ -770,7 +728,6 @@ impl CommandProcessor {
         }
     }
 
-    /// Number of describe tickets held for all connections (tests).
     pub fn describe_ticket_count(&self) -> usize {
         self.describe_tickets
             .lock()
@@ -788,7 +745,6 @@ impl CommandProcessor {
         *self.now.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(now);
     }
 
-    /// B3: Injectable monotonic clock seam for rate limiter tests.
     pub fn set_monotonic_now_for_test(&self, now: impl Fn() -> Instant + Send + Sync + 'static) {
         *self.monotonic_now.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(now);
     }
@@ -807,19 +763,16 @@ impl CommandProcessor {
             .store(dur.as_millis() as i64, Ordering::Release);
     }
 
-    /// For tests: override the non-UI pipe idle-connection timeout (`None` uses `ipc.idleTimeoutS`).
     pub fn set_idle_timeout_for_test(&self, dur: Option<Duration>) {
         let ms = dur.map(|d| d.as_millis().max(1) as i64).unwrap_or(0);
         self.idle_timeout_override_ms.store(ms, Ordering::Release);
     }
 
-    /// For tests: override `COLD_EMBED_WAIT` when waiting on a cold query embedder.
     pub fn set_cold_embed_wait_for_test(&self, dur: Duration) {
         self.cold_embed_wait_ms
             .store(dur.as_millis().max(1) as i64, Ordering::Release);
     }
 
-    /// E1: For tests: override chat service idle timeout.
     pub fn set_chat_idle_timeout_for_test(&self, dur: Duration) {
         if let Some(ref c) = self.chat {
             c.set_idle_timeout_for_test(dur);
@@ -835,12 +788,10 @@ impl CommandProcessor {
         self.d.settings.current()
     }
 
-    /// Settings as modules run them (edition and OS floors applied; see `SettingsStore::effective`).
     fn live(&self) -> Settings {
         self.d.settings.effective()
     }
 
-    /// Rows left the store for any reason (`ICoreHost.Purged`).
     pub fn on_store_purged(&self, n: &PurgeNotice) {
         if n.reason == "all" {
             self.purge_all_epoch.fetch_add(1, Ordering::AcqRel);
@@ -892,7 +843,6 @@ impl CommandProcessor {
         if let Some(pos) = n.rfind(['\\', '/']) {
             n = &n[pos + 1..];
         }
-        // X1: never slice inside a multi-byte character.
         if let Some(stem) = br_contracts::strip_suffix_ci(n, ".exe") {
             n = stem;
         }
@@ -928,9 +878,6 @@ impl CommandProcessor {
         a.to_string()
     }
 
-    // ---- connection loop ----
-
-    /// Request loop for one trust-checked connection, including subscribe streams and idle timeout.
     pub fn serve(&self, conn: PipeConnection, ct: &CancelToken) {
         let mut session = ClientSession::new(
             conn.kind,
@@ -943,8 +890,6 @@ impl CommandProcessor {
             id: session.id,
         };
         let key = format!("{}|{}", session.pipe_label(), session.image);
-        // Sweep 12 Fc5: the MCP server's idle `tools` poll (every 5 s, one connection each) is
-        // not a connect worth an audit row; MCP connections are audited at their first other verb.
         let audit_connect = |session: &ClientSession| {
             let merged = self.connect_audit.admit(&key, self.monotonic_now());
             if merged > 0 {
@@ -1012,9 +957,6 @@ impl CommandProcessor {
             }
 
             let reply = if Self::is_long_running(conn.kind, &line) {
-                // Sweep 12 Ac1: work the user started finishes before a background relock.
-                // Sweep 13 N6: only work that reads the history holds the UI open; a model or
-                // update download or a benchmark does not keep the history unlocked.
                 let _busy = Self::holds_ui(&line).then(|| UiBusyGuard::new(self.d.agent.as_ref()));
                 let req_cts = Arc::new(CancelSource::linked(ct));
                 let req_ct = req_cts.token();
@@ -1033,8 +975,6 @@ impl CommandProcessor {
                         if eof_or_err {
                             req_cts_bg.cancel();
                         } else {
-                            // Sweep 8 S3-11: a pipelined next line ends the read, not the watch:
-                            // a client that hangs up while the request runs still cancels it.
                             while !done_bg.load(Ordering::Acquire) && !req_cts_bg.is_cancelled() {
                                 if stream_bg.peer_gone() {
                                     req_cts_bg.cancel();
@@ -1066,7 +1006,6 @@ impl CommandProcessor {
             }
             let mut reply = reply;
             let written = stream.write_line(&reply.line, None, ct);
-            // Sweep 9 O5 (recheck): a reply can carry image bytes or text; not left in freed memory.
             reply.line.zeroize();
             if written.is_err() {
                 return;
@@ -1077,9 +1016,6 @@ impl CommandProcessor {
         }
     }
 
-    /// Writes a multi-line reply as the producer emits it. Returns `false` when the client went
-    /// away; the producer is then cancelled through `cancel` before it is joined (sweep 8 S3-11
-    /// recheck: the join waited for a producer nobody had stopped).
     pub fn run_stream(
         stream: &PipeStream,
         producer: StreamProducer,
@@ -1116,10 +1052,6 @@ impl CommandProcessor {
         ok
     }
 
-    /// Verbs that may run for minutes (UI pipe only). Closing the pipe cancels them.
-    /// Sweep 13 N6: the long UI requests that read the history (export, chat, search, describe)
-    /// and so hold the UI side of the gate open until they end. Downloads, update checks and
-    /// benchmarks run long too but read nothing from the history. Pure.
     pub fn holds_ui(line: &str) -> bool {
         let parts: Vec<&str> = line.split_whitespace().collect();
         let verb = parts.first().map(|v| v.to_ascii_lowercase()).unwrap_or_default();
@@ -1175,7 +1107,6 @@ impl CommandProcessor {
             && parts[1].eq_ignore_ascii_case("full")
     }
 
-    /// One-way stream after `subscribe` (research 7.7). Input is ignored; 64 queued messages disconnect.
     pub fn stream_subscription(
         &self,
         stream: &PipeStream,
@@ -1316,7 +1247,6 @@ impl CommandProcessor {
             return;
         }
 
-        // Drain input until client closes pipe.
         let drain_stream = stream.clone();
         let drain_cts = cts.clone();
         let drain_ct = sub_ct.clone();
@@ -1378,9 +1308,6 @@ impl CommandProcessor {
         }
     }
 
-    // ---- dispatch ----
-
-    /// Handles one request line. Never panics.
     pub fn handle(&self, session: &mut ClientSession, line: &str, ct: &CancelToken) -> Reply {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.dispatch(session, line, ct)
@@ -1408,6 +1335,9 @@ impl CommandProcessor {
         let verb = verb_raw.to_ascii_lowercase();
         if !Self::allowed(s.kind, &verb) {
             return Reply::err(&format!("Unknown command '{verb_raw}'."));
+        }
+        if s.kind == PipeKind::Ui {
+            self.d.agent.ui_client_seen(s.pid);
         }
         let args: Vec<&str> = rest.split_whitespace().collect();
         match verb.as_str() {
@@ -1473,18 +1403,16 @@ impl CommandProcessor {
                 self.lock_now();
                 Reply::ok("null".to_string())
             }
-            // 0.4.3: br-ui's windows in front, behind, or in use (drives the UI relock timers).
             "presence" => match args.as_slice() {
                 [p] if ["foreground", "background", "activity"]
                     .contains(&p.to_ascii_lowercase().as_str()) =>
                 {
+                    self.d.agent.note_ui_pid(s.pid);
                     self.d.agent.ui_presence(&p.to_ascii_lowercase());
                     Reply::ok("null".to_string())
                 }
                 _ => Reply::err(Self::USAGE_PRESENCE),
             },
-            // 0.4.4: the UI window that owns the next Windows Hello prompt (the agent checks it
-            // belongs to this client's process).
             "hello-owner" => match args.as_slice() {
                 [h] => match h.parse::<isize>() {
                     Ok(hwnd) if hwnd != 0 => {
@@ -1499,14 +1427,17 @@ impl CommandProcessor {
             "consent" => self.consent_verb(s),
             "panic" => {
                 self.d.agent.panic();
+                self.pipe_lock_epoch.fetch_add(1, Ordering::AcqRel);
                 self.mcp_gate.clear_temporary();
                 Reply::ok("null".to_string())
             }
             "bench" => self.bench(s, &args, ct),
             "settings" => self.settings_verb(s, rest),
+            "performance" => self.performance_verb(&args),
             "timeline" => self.timeline(s, &args),
             "pauses" => self.pauses(s, &args),
             "keyframe" => self.keyframe(s, &args),
+            "info" => self.capture_info(s, &args),
             "replay" => self.replay(s, rest, ct),
             "audit" => self.audit_verb(s, &args),
             "facets" => self.facets(s, &args),
@@ -1515,8 +1446,12 @@ impl CommandProcessor {
             "passphrase" => self.passphrase_verb(s, raw_rest(line)),
             "recovery" => self.recovery_verb(s, raw_rest(line)),
             "notice" => self.notice_verb(&args),
+            "capture" => self.capture_verb(&args),
             "ocr" => self.ocr_verb(&args),
             "reindex" => self.reindex_verb(&args),
+            "embedding-switch-estimate" => {
+                self.embedding_switch_estimate_verb(&args)
+            }
             "ai" => self.ai_verb(s, raw_rest(line)),
             "describe" => self.describe(s, &args, ct),
             "export" => self.export(s, rest, ct),
@@ -1551,7 +1486,6 @@ impl CommandProcessor {
         if ui || (ipc.allow_control && ipc.allow_purge) {
             list.push("purge".to_string());
         }
-        // 0.4.5 add-on verbs (actions inside them need ipc.allowControl).
         for v in ["gpu", "lock", "replay", "pauses"] {
             list.push(v.to_string());
         }
@@ -1566,8 +1500,6 @@ impl CommandProcessor {
         }
         list
     }
-
-    // ---- gate, audit ----
 
     pub fn is_locked(&self, kind: PipeKind) -> bool {
         self.lock_error(kind).is_some()
@@ -1637,7 +1569,8 @@ impl CommandProcessor {
         }
     }
 
-    /// Locks the history and drops what a lock must drop (also the MCP `lock` tool).
+    // PRIVACY: locking cancels in-flight pipe reads, invalidates all cloud describe tickets, and clears temporary MCP image grants.
+    // LOCK: bump pipe_lock_epoch and describe_epoch so any concurrent check-then-use across unlock/approval fails closed.
     fn lock_now(&self) {
         self.d.agent.lock();
         self.unlocked_with_passphrase
@@ -1675,6 +1608,7 @@ impl CommandProcessor {
         let Ok(mut key) = self.d.keys.derive("betterrecall-audit-query") else {
             return String::new();
         };
+        // PRIVACY: hash search queries with a keyed HMAC derived from the data key and zeroize the derived key immediately.
         let mac = win32::hmac_sha256(&key, q.as_bytes());
         key.zeroize();
         hex_lower(&mac)
@@ -1687,8 +1621,6 @@ impl CommandProcessor {
             self.settings().ipc.max_response_bytes.max(0) as usize
         }
     }
-
-    // ---- search ----
 
     pub fn parse_search(
         rest: &str,
@@ -1883,7 +1815,6 @@ impl CommandProcessor {
         None
     }
 
-    // B3: Use monotonic clock so backward wall-clock step does not pin search rate limit
     fn rate_limited(&self, s: &ClientSession) -> bool {
         if s.kind == PipeKind::Ui {
             return false;
@@ -2008,8 +1939,6 @@ impl CommandProcessor {
         Reply::ok(CoreJson::to_string(&resp).unwrap())
     }
 
-    // ---- get, thumb, keyframe, timeline ----
-
     fn get_capture(&self, s: &ClientSession, args: &[&str]) -> Reply {
         if args.len() != 1 {
             return Reply::err(Self::USAGE_GET);
@@ -2084,6 +2013,27 @@ impl CommandProcessor {
         Reply::ok(CoreJson::to_string(&thumb).unwrap())
     }
 
+    fn capture_info(&self, s: &ClientSession, args: &[&str]) -> Reply {
+        if args.len() != 1 {
+            return Reply::err(Self::USAGE_INFO);
+        }
+        if let Some(locked) = self.lock_error(s.kind) {
+            return Reply::err(locked);
+        }
+        let Some(store) = (self.d.store)() else {
+            return Reply::err(self.not_open_error());
+        };
+        let info = match store.get_info(args[0]) {
+            Ok(v) => v,
+            Err(_) => return Reply::err(Self::ERR_INTERNAL),
+        };
+        self.audit(s, "info", i32::from(info.is_some()), "");
+        let Some(info) = info else {
+            return Reply::err(Self::ERR_NOT_FOUND);
+        };
+        Reply::ok(CoreJson::to_string(&info).unwrap())
+    }
+
     fn keyframe(&self, s: &ClientSession, args: &[&str]) -> Reply {
         if args.len() != 1 {
             return Reply::err(Self::USAGE_KEYFRAME);
@@ -2108,8 +2058,6 @@ impl CommandProcessor {
         reply
     }
 
-    /// 0.4.4 item 7: writes the logs bundle (`{"path": "...tar.gz", "ui": "<UI diagnostics>"}`).
-    /// Logs hold no captured content, so this works while locked too.
     fn logs_export(&self, rest: &str) -> Reply {
         #[derive(serde::Deserialize)]
         struct Req {
@@ -2265,7 +2213,6 @@ impl CommandProcessor {
         Reply::ok(CoreJson::to_string(&ItemsReply { items }).unwrap())
     }
 
-    /// `pauses <from> <to>`: MCP capture pauses overlapping the window, for the timeline gap marker.
     fn pauses(&self, s: &ClientSession, args: &[&str]) -> Reply {
         const USAGE: &str = "Usage: pauses <from> <to>";
         let [a, b] = args else {
@@ -2386,8 +2333,6 @@ impl CommandProcessor {
         }
     }
 
-    // ---- subscribe, pause ----
-
     fn subscribe(&self, s: &ClientSession, args: &[&str]) -> Reply {
         if args.is_empty() {
             return Reply {
@@ -2451,11 +2396,6 @@ impl CommandProcessor {
         Reply::ok("null".to_string())
     }
 
-    // ---- gpu (0.4.5) ----
-
-    /// `gpu`: whether BetterRecall gives the GPU away now and to whom. `gpu yield <seconds>
-    /// [name]` asks it to (an add-on about to load models), `gpu release` ends that request;
-    /// both need `ipc.allowControl` on the public pipe.
     fn gpu_verb(&self, s: &ClientSession, args: &[&str]) -> Reply {
         let control_off = s.kind == PipeKind::Public && !self.settings().ipc.allow_control;
         match args {
@@ -2501,8 +2441,6 @@ impl CommandProcessor {
         };
         Reply::ok(CoreJson::to_string(&reply).unwrap())
     }
-
-    // ---- purge ----
 
     fn new_purge_token(&self, s: &mut ClientSession, scope: Option<PurgeScope>) -> String {
         let now = self.now();
@@ -2655,24 +2593,15 @@ impl CommandProcessor {
                 }
                 let now = self.now();
                 let pw = self.d.password.as_deref();
-                let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
+                let last_u = self.stamp(&self.last_unlock);
                 let recent_unlock =
                     now.signed_duration_since(last_u) <= ChronoDuration::seconds(60);
-                let last_nh = *self
-                    .last_no_hello_purge
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let last_nh = self.stamp(&self.last_no_hello_purge);
                 let recent_nh = now.signed_duration_since(last_nh) <= ChronoDuration::seconds(60);
-                let last_nh_pw = *self
-                    .last_no_hello_purge_pw
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let last_nh_pw = self.stamp(&self.last_no_hello_purge_pw);
                 let recent_nh_pw =
                     now.signed_duration_since(last_nh_pw) <= ChronoDuration::seconds(60);
 
-                // Sweep 12 V30: without Windows Hello, a wipe from the lock page must work with
-                // the store open or closed and with a forgotten password too. The UI opens the
-                // window with an empty `unlock` and must then send the typed DELETE.
                 let locked_wipe = self.hello_missing() && recent_nh;
                 if args.len() == 1 {
                     let pw_authed_nh = self.hello_missing() && recent_nh_pw;
@@ -2691,7 +2620,6 @@ impl CommandProcessor {
                     let Some(pw) = pw.filter(|p| p.is_set()) else {
                         return Reply::err(Self::ERR_NO_PASSWORD);
                     };
-                    // Extract exact password after `all password ` preserving spaces.
                     let after_all = split_verb(raw_rest).1;
                     let after_pw_kw = after_all
                         .find(char::is_whitespace)
@@ -2714,10 +2642,7 @@ impl CommandProcessor {
                             };
                         }
                         PasswordCheck::Ok => {
-                            *self
-                                .last_no_hello_purge_pw
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner()) = now;
+                            self.set_stamp(&self.last_no_hello_purge_pw, now);
                         }
                     }
                 } else {
@@ -2809,8 +2734,6 @@ impl CommandProcessor {
         )
     }
 
-    // ---- unlock ----
-
     fn unlock(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {
         let keys = &self.d.keys;
         let was_unlocked = self.d.agent.is_unlocked();
@@ -2819,7 +2742,6 @@ impl CommandProcessor {
         let mut passphrase_checked = false;
 
         let uses_pw = self.uses_password();
-        // Fix 5: re-probe Windows Hello availability before each unlock.
         if !uses_pw {
             let _ = keys.reprobe_hello();
         }
@@ -2864,7 +2786,7 @@ impl CommandProcessor {
                     return self.open_verified(s, "unlock passphrase");
                 }
             }
-        } else if uses_pw {
+        } else if uses_pw && !(rest.is_empty() && !br_contracts::developer::effective_require_unlock(&self.settings())) {
             let check = self
                 .d
                 .password
@@ -2943,11 +2865,12 @@ impl CommandProcessor {
         }
         self.unlocked_with_passphrase
             .store(passphrase_checked || rewrap, Ordering::Release);
-        *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
+        self.set_stamp(&self.last_unlock, self.now());
 
         if (key_needs || require_passphrase) && rest.is_empty() {
             if !was_unlocked && self.d.agent.is_unlocked() {
                 self.d.agent.lock();
+                self.set_stamp(&self.last_unlock, self.now());
             }
             return Self::unlock_reply(false, None);
         }
@@ -2969,12 +2892,7 @@ impl CommandProcessor {
         let pw = self.d.password.as_deref();
         let pw_set = pw.is_some_and(UnlockPassword::is_set);
         if rest.is_empty() {
-            // An empty unlock without Hello opens the 60 s window for a wipe with the typed
-            // DELETE, also with a password set (forgotten) or the store open (sweep 12 V30).
-            *self
-                .last_no_hello_purge
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = self.now();
+            self.set_stamp(&self.last_no_hello_purge, self.now());
             return if pw_set {
                 Reply::err(Self::ERR_HELLO_MISSING)
             } else {
@@ -2995,8 +2913,6 @@ impl CommandProcessor {
             && self.d.keys.key_loaded()
             && self.d.keys.would_set_passphrase()
         {
-            // Sweep 12 V30 (`unlockNeeds: newpassphrase`): no Hello and no password, so the
-            // passphrase chosen here wraps the key and unlocks, like `password setup`.
             if !self.d.keys.unlock_with_passphrase(rest) {
                 self.audit(s, "unlock passphrase (new)", 0, "");
                 return Reply::err(Self::ERR_INTERNAL);
@@ -3034,13 +2950,11 @@ impl CommandProcessor {
 
     fn open_verified(&self, s: &ClientSession, what: &str) -> Reply {
         self.d.agent.open_read_gate();
-        *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
+        self.set_stamp(&self.last_unlock, self.now());
         self.audit(s, what, 1, "");
         let until = self.d.agent.get_status().unlocked_until;
         Self::unlock_reply(true, until)
     }
-
-    // ---- password, passphrase ----
 
     fn password_verb(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {
         let pw = self.d.password.as_deref();
@@ -3104,15 +3018,10 @@ impl CommandProcessor {
                 }
 
                 if clear {
-                    // With Windows Hello the method must be switched first. Without Hello the
-                    // password is the only method and the dropdown offers nothing else (sweep 12
-                    // V2): the verified current password allows the removal, and the method goes
-                    // back to the default, so the lock screen offers `password setup` next time.
                     let in_use = self.uses_password();
                     if in_use && !self.hello_missing() {
                         return Reply::err(Self::ERR_PASSWORD_IN_USE);
                     }
-                    // E2: return error reply and audit 0 if delete fails
                     if let Err(e) = pw.clear() {
                         Log::warn_err("password clear failed", &e.to_string());
                         self.audit(s, "password clear", 0, "");
@@ -3134,7 +3043,6 @@ impl CommandProcessor {
                 if !UnlockPassword::valid_new(next) {
                     return Reply::err(Self::ERR_PASSWORD_RULE);
                 }
-                // E2: return error reply and audit 0 if write fails
                 if let Err(e) = pw.set(next) {
                     Log::warn_err("password set failed", &e.to_string());
                     self.audit(s, "password set", 0, "");
@@ -3147,9 +3055,6 @@ impl CommandProcessor {
         }
     }
 
-    /// No Windows Hello and no unlock password: nothing can prove who is at the PC, so the lock
-    /// screen (or onboarding) sets the first password, makes it the unlock method and unlocks in
-    /// one step. Refused once a password exists or while Hello works.
     fn password_setup(&self, s: &ClientSession, json: &str) -> Reply {
         let Some(pw) = self.d.password.as_deref() else {
             return Reply::err(Self::ERR_NO_PASSWORD);
@@ -3184,8 +3089,6 @@ impl CommandProcessor {
         self.finish_password_unlock(s, false, "unlock password (setup)")
     }
 
-    /// Forgotten unlock password: a new one after Windows Hello or the recovery code (`code`)
-    /// confirms the user. Unlocks on success, like the unlock it replaces.
     fn password_reset(&self, s: &ClientSession, json: &str, ct: &CancelToken) -> Reply {
         let Some(pw) = self.d.password.as_deref() else {
             return Reply::err(Self::ERR_NO_PASSWORD);
@@ -3250,8 +3153,6 @@ impl CommandProcessor {
         self.finish_password_unlock(s, false, "unlock password (reset)")
     }
 
-    /// Opens the read gate after a password setup or reset, unless the data key still needs
-    /// its passphrase (the lock screen then asks for it).
     fn finish_password_unlock(&self, s: &ClientSession, by_passphrase: bool, what: &str) -> Reply {
         if self.key_needs_passphrase() || !self.d.keys.key_loaded() {
             return Self::unlock_reply(false, None);
@@ -3297,7 +3198,6 @@ impl CommandProcessor {
             }
             let patch = serde_json::json!({ "security": { "keyProtection": "passphrase" } });
             if let Some(e) = self.d.settings.try_update(&patch) {
-                // The key file is already passphrase-wrapped; a tpm setting would migrate it back.
                 Log::warn_err("passphrase rescue: keyProtection not saved", &e);
             }
             self.unlocked_with_passphrase.store(true, Ordering::Release);
@@ -3418,9 +3318,6 @@ impl CommandProcessor {
         }
     }
 
-    /// OS Integrity (0.4.2 item 1): read the last report, run now, ignore / stop ignoring.
-    /// Detection only: no sub-verb changes Windows.
-    /// Changing the ignore list needs the UI unlocked; reading and running do not (system data only).
     fn os_integrity_verb(&self, s: &ClientSession, args: &[&str], ct: &CancelToken) -> Reply {
         let sub = args
             .first()
@@ -3469,7 +3366,24 @@ impl CommandProcessor {
         Reply::ok("null".to_string())
     }
 
-    /// `ocr retry` (0.4.3): the warning banners' Retry. Not gated on unlock: it reads no data.
+    fn capture_verb(&self, args: &[&str]) -> Reply {
+        if args.len() != 1 || !args[0].eq_ignore_ascii_case("recheck") {
+            return Reply::err(Self::USAGE_CAPTURE);
+        }
+        match self.d.agent.capture_recheck() {
+            Ok(r) => {
+                self.d.agent.on_warnings_changed();
+                Reply::ok(CoreJson::to_string(&r).unwrap())
+            }
+            Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+            Err(AgentError::NotSupported) => Reply::err("Not supported."),
+            Err(e) => {
+                Log::error_err("capture recheck failed", &e.to_string());
+                Reply::err(Self::ERR_INTERNAL)
+            }
+        }
+    }
+
     fn ocr_verb(&self, args: &[&str]) -> Reply {
         if args.len() != 1 || !args[0].eq_ignore_ascii_case("retry") {
             return Reply::err(Self::USAGE_OCR);
@@ -3488,7 +3402,6 @@ impl CommandProcessor {
         }
     }
 
-    /// `reindex start|stop` (0.4.5): starts or stops background re-OCR and re-embedding.
     fn reindex_verb(&self, args: &[&str]) -> Reply {
         if args.len() != 1 {
             return Reply::err(Self::USAGE_REINDEX);
@@ -3511,7 +3424,20 @@ impl CommandProcessor {
         }
     }
 
-    // ---- ai, describe ----
+    fn embedding_switch_estimate_verb(&self, args: &[&str]) -> Reply {
+        if args.len() != 1 {
+            return Reply::err("Usage: embedding-switch-estimate <family>");
+        }
+        match self.d.agent.embedding_switch_estimate(args[0]) {
+            Ok(r) => Reply::ok(CoreJson::to_string(&r).unwrap()),
+            Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+            Err(AgentError::NotSupported) => Reply::err("Not supported."),
+            Err(e) => {
+                Log::error_err("embedding-switch-estimate verb failed", &e.to_string());
+                Reply::err(Self::ERR_INTERNAL)
+            }
+        }
+    }
 
     fn ai_state(&self) -> AiStatus {
         let a = self.settings().ai;
@@ -3598,7 +3524,6 @@ impl CommandProcessor {
                 if key_needed && ai_key.read(&ai).is_none() {
                     return Reply::err(Self::ERR_NO_API_KEY);
                 }
-                // Read before the lock check: a Lock/Panic clear after this point bumps it.
                 let epoch = self.describe_epoch.load(Ordering::Acquire);
                 if let Some(locked) = self.lock_error(s.kind) {
                     return Reply::err(locked);
@@ -3640,9 +3565,6 @@ impl CommandProcessor {
                         return Reply::err(&e.to_string());
                     }
                 };
-                // Sweep 9 review 2: Lock/Panic during the keyframe fetch or redaction. A clear
-                // since `epoch` was read means a lock happened; the re-check catches a lock whose
-                // clear has not run yet. Either way the redacted image is dropped (zeroized).
                 if let Some(locked) = self.lock_error(s.kind) {
                     let mut outgoing = outgoing;
                     outgoing.bytes.zeroize();
@@ -3700,9 +3622,6 @@ impl CommandProcessor {
                     },
                 );
                 drop(all_tickets);
-                // Sweep 9 A4: a cancelled preview's connection can idle for hours; drop the
-                // ticket at its expiry instead of at the next describe on this connection. One
-                // sweeper thread serves every ticket (review 6: no thread per preview).
                 ensure_describe_sweeper(&self.describe_tickets, &self.describe_sweeper);
                 self.audit(s, "describe preview", 1, "");
                 let mut preview = preview;
@@ -3776,8 +3695,6 @@ impl CommandProcessor {
         }
     }
 
-    // ---- settings ----
-
     pub fn touches_guarded_settings(root: &Value) -> bool {
         let Some(obj) = root.as_object() else {
             return false;
@@ -3800,19 +3717,32 @@ impl CommandProcessor {
         false
     }
 
-    /// True when Developer Mode is active, or when an unlock or `confirm-presence` succeeded
-    /// within the last 60 s.
+    fn set_stamp(&self, m: &EpochStamp, at: DateTime<Utc>) {
+        let epoch = self.pipe_lock_epoch.load(Ordering::SeqCst);
+        *m.lock().unwrap_or_else(|e| e.into_inner()) = (at, epoch);
+    }
+
+    fn stamp(&self, m: &EpochStamp) -> DateTime<Utc> {
+        let (at, epoch) = *m.lock().unwrap_or_else(|e| e.into_inner());
+        if epoch == self.pipe_lock_epoch.load(Ordering::SeqCst) {
+            at
+        } else {
+            DateTime::<Utc>::MIN_UTC
+        }
+    }
+
     fn fresh_presence(&self) -> bool {
         if br_contracts::developer::active(&self.settings()) {
             return true;
         }
-        let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
-        let last_p = *self.last_presence.lock().unwrap_or_else(|e| e.into_inner());
+        let last_u = self.stamp(&self.last_unlock);
+        let last_p = self.stamp(&self.last_presence);
         let latest = last_u.max(last_p);
         latest != DateTime::<Utc>::MIN_UTC
             && self.now().signed_duration_since(latest) <= ChronoDuration::seconds(60)
     }
 
+    // PRIVACY: confirm-presence is accepted only over the trusted UI pipe and gates weakening privacy settings for 60 seconds.
     fn confirm_presence_verb(
         &self,
         s: &ClientSession,
@@ -3841,7 +3771,7 @@ impl CommandProcessor {
                     };
                 }
                 PasswordCheck::Ok => {
-                    *self.last_presence.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
+                    self.set_stamp(&self.last_presence, self.now());
                     self.audit(s, "confirm-presence password", 1, "");
                     return Reply::ok("null".to_string());
                 }
@@ -3854,7 +3784,7 @@ impl CommandProcessor {
                 .agent
                 .verify_user_message(Self::PRESENCE_HELLO_MESSAGE, ct);
             if res.is_verified() {
-                *self.last_presence.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
+                self.set_stamp(&self.last_presence, self.now());
                 self.audit(s, "confirm-presence hello", 1, "");
                 return Reply::ok("null".to_string());
             }
@@ -3870,7 +3800,7 @@ impl CommandProcessor {
             return Reply::err(Self::ERR_HELLO_MISSING);
         }
         if self.d.agent.is_unlocked() && !self.key_needs_passphrase() {
-            *self.last_presence.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
+            self.set_stamp(&self.last_presence, self.now());
             Log::info(
                 "confirm-presence: no Hello or password on this PC; accepted from unlocked UI pipe",
             );
@@ -3935,10 +3865,95 @@ impl CommandProcessor {
         None
     }
 
+    fn turns_audio_on(current: &br_contracts::Settings, merged: &br_contracts::Settings) -> bool {
+        (merged.audio.system && !current.audio.system) || (merged.audio.mic && !current.audio.mic)
+    }
+
+    fn performance_verb(&self, args: &[&str]) -> Reply {
+        if args.first().copied() != Some("estimate") || args.len() != 1 {
+            return Reply::err("Usage: performance estimate");
+        }
+        let since_ms = (Utc::now() - ChronoDuration::hours(24)).timestamp_millis();
+        let recent = (self.d.store)()
+            .and_then(|st| st.recent_bytes(since_ms).ok())
+            .unwrap_or_default();
+        let stored = self.d.settings.current();
+        let eff = self.d.settings.effective_of(&stored);
+        let mut per_mode = serde_json::Map::new();
+        for mode in br_contracts::performance::PerfMode::ALL {
+            if let Some(bytes) = br_contracts::performance::estimate_per_day(&recent, &eff, mode) {
+                per_mode.insert(
+                    mode.as_str().to_string(),
+                    Value::Number(serde_json::Number::from(bytes)),
+                );
+            }
+        }
+        let hwcheck_weak = self
+            .d
+            .home
+            .as_ref()
+            .map(|h| DataPaths::hwcheck_cache(h))
+            .and_then(|p| fs::read(p).ok())
+            .and_then(|b| {
+                serde_json::from_slice::<br_contracts::performance::HwCheckVerdict>(&b).ok()
+            })
+            .is_some_and(|v| v.weak);
+        let bench_duty = self.load_report().and_then(|rep| {
+            let inf = rep.inference.as_ref()?;
+            let dev = inf
+                .devices
+                .iter()
+                .filter(|d| {
+                    d.ok && d.image_ms > 0.0
+                        && d.device == inf.chosen
+                        && (inf.chosen_adapter.is_none() || d.adapter == inf.chosen_adapter)
+                })
+                .find(|d| d.model.as_deref() == Some("embeddinggemma-2"))
+                .or_else(|| {
+                    inf.devices.iter().find(|d| {
+                        d.ok && d.image_ms > 0.0
+                            && d.device == inf.chosen
+                            && (inf.chosen_adapter.is_none() || d.adapter == inf.chosen_adapter)
+                    })
+                })?;
+            let kps = Recommender::expected_keyframes_per_second(
+                Recommender::captured_monitors(&rep.hardware, &eff),
+                eff.capture.interval_ms,
+            );
+            Some(Recommender::duty(dev.image_ms, kps))
+        });
+        let payload = serde_json::json!({
+            "perMode": per_mode,
+            "hours": recent.hours_covered,
+            "captures": recent.captures,
+            "hwcheckWeak": hwcheck_weak,
+            "benchDuty": bench_duty,
+        });
+        Reply::ok(CoreJson::to_string(&payload).unwrap())
+    }
+
     fn settings_verb(&self, session: &ClientSession, rest: &str) -> Reply {
         let (sub, json) = split_verb(rest);
         match sub.to_ascii_lowercase().as_str() {
             "get" if json.is_empty() => Reply::ok(CoreJson::to_string(&self.settings()).unwrap()),
+            "effective" if json.is_empty() => {
+                let stored = self.d.settings.current();
+                let ctx = self.d.settings.perf_context();
+                let eff = self.d.settings.effective_of(&stored);
+                let active = br_contracts::performance::active_mode(&stored.performance, &ctx);
+                let mut sources = serde_json::Map::new();
+                for (k, _v, src) in br_contracts::performance::sources(&stored, &eff, &ctx) {
+                    sources.insert(k, Value::String(src.api_str()));
+                }
+                let payload = serde_json::json!({
+                    "settings": eff,
+                    "sources": sources,
+                    "activeMode": active.as_str(),
+                    "onBattery": ctx.on_battery,
+                    "hasBattery": ctx.has_battery,
+                });
+                Reply::ok(CoreJson::to_string(&payload).unwrap())
+            }
             "reset" if json.is_empty() => {
                 if self.d.settings.load_error().is_none() {
                     return Reply::err(
@@ -3981,6 +3996,9 @@ impl CommandProcessor {
                     Ok(pair) => pair,
                     Err(err) => return Reply::err(&err),
                 };
+                if Self::turns_audio_on(&current, &merged) && !self.d.agent.audio_models_ready() {
+                    return Reply::err(Self::ERR_AUDIO_MODELS);
+                }
                 let weakened = br_contracts::weakened_keys(&current, &merged);
                 if !weakened.is_empty() && !self.fresh_presence() {
                     return Reply::err(&Self::err_presence_required(&weakened));
@@ -4069,15 +4087,11 @@ impl CommandProcessor {
         }
     }
 
-    // ---- replay ----
-
     fn replay(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {
         let (sub, tail) = split_verb(rest);
         let args: Vec<&str> = tail.split_whitespace().collect();
         let purge_epoch = self.purge_all_epoch.load(Ordering::Acquire);
         let sub_lower = sub.to_ascii_lowercase();
-        // 0.4.5: the public pipe may save (with ipc.allowControl) and list; export and delete
-        // stay with the app.
         if s.kind == PipeKind::Public {
             if !args.is_empty() || !matches!(sub_lower.as_str(), "save" | "list") {
                 return Reply::err(Self::USAGE_REPLAY_PUBLIC);
@@ -4158,7 +4172,6 @@ impl CommandProcessor {
             Err(AgentError::InvalidOperation(ref m)) if m == Self::ERR_LOCKED => {
                 Reply::err(Self::ERR_LOCKED)
             }
-            // B2: user disabled instant replay; return the refusal text without an error log.
             Err(AgentError::InvalidOperation(ref m)) if m == Self::ERR_REPLAY_OFF => {
                 Log::info(&format!("replay {sub_lower}: instant replay is off"));
                 Reply::err(Self::ERR_REPLAY_OFF)
@@ -4170,8 +4183,6 @@ impl CommandProcessor {
             }
         }
     }
-
-    // ---- bench ----
 
     fn bench(&self, s: &ClientSession, args: &[&str], ct: &CancelToken) -> Reply {
         if args.is_empty() {
@@ -4200,7 +4211,13 @@ impl CommandProcessor {
                     report.search = Some(search);
                 }
                 report.took_ms = report.took_ms.max(sw.elapsed().as_millis() as i64);
-                report.recommendations = Recommender::recommend(&report, &self.settings());
+                let eff_s = self.live();
+                let rec_limits = crate::recommender::RecLimits {
+                    cpu_limit_pct: eff_s.budget.rec_cpu_limit_pct,
+                    realtime_share: eff_s.budget.rec_realtime_share,
+                };
+                report.recommendations =
+                    Recommender::recommend_with(&report, &eff_s, rec_limits);
                 self.save_report(&report);
                 Reply::ok(CoreJson::to_string(&report).unwrap())
             }
@@ -4208,6 +4225,10 @@ impl CommandProcessor {
                 Some(r) => Reply::ok(CoreJson::to_string(&r).unwrap()),
                 None => Reply::err(Self::ERR_NOT_FOUND),
             },
+            "cancel" => {
+                self.d.agent.bench_cancel();
+                Reply::ok("null".to_string())
+            }
             _ => Reply::err(Self::USAGE_BENCH),
         }
     }
@@ -4342,8 +4363,6 @@ impl CommandProcessor {
             }
         }
     }
-
-    // ---- chat verb (CommandProcessor.Chat.cs) ----
 
     fn chat_verb(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {
         let Some(ref chat) = self.chat else {
@@ -4492,8 +4511,6 @@ impl CommandProcessor {
         }
     }
 
-    // ---- models verb (R7, stage I4) ----
-
     fn models_verb(&self, args: &[&str], ct: &CancelToken) -> Reply {
         if args.is_empty() {
             return Reply::err(Self::USAGE_MODELS);
@@ -4556,8 +4573,6 @@ impl CommandProcessor {
             _ => Reply::err(Self::USAGE_MODELS),
         }
     }
-
-    // ---- update verb (R8, stage I5) ----
 
     fn update_verb(&self, args: &[&str], ct: &CancelToken) -> Reply {
         if args.len() != 1 {
@@ -4638,13 +4653,10 @@ fn cancel_lock_cts(lock_cts: &Mutex<CancelSource>) {
     old.cancel();
 }
 
-/// 0.4.3: the UI pipe follows the UI relock timers; other pipes need the pipe window only when
-/// `ipc.requireUnlocked` is on.
 fn unlocked_for(kind: PipeKind, s: &Settings, agent: &dyn AgentControl) -> bool {
     if kind == PipeKind::Ui {
         agent.is_unlocked()
     } else {
-        // Sweep 12 Fc1: `ipc.requireUnlocked` off skips the unlock timeout, not a Lock or Panic.
         !agent.is_user_locked() && (!s.ipc.require_unlocked || agent.is_unlocked_for_pipes())
     }
 }
@@ -4690,9 +4702,6 @@ fn status_for_parts(
     }
     st.unlock_needs = None;
     st.reindex = None;
-    // 0.4.3: MCP and CLI see their own window, not the UI's relock state. Sweep 13 N23: the
-    // same test the pipe's tools pass (with `ipc.requireUnlocked` off they answer outside the
-    // unlock window, so status says unlocked too).
     st.locked = key_locked || !unlocked_for(kind, s, agent);
     if st.locked {
         st.unlocked_until = None;
@@ -4704,19 +4713,11 @@ fn status_for_parts(
     st
 }
 
-/// Whether the unlock must take the key passphrase. The key file decides: a passphrase-wrapped
-/// key always needs it. `security.keyProtection: passphrase` over a key that is not wrapped yet
-/// means "set the passphrase at the next unlock", which only works with Windows Hello (the
-/// rewrap runs after Hello). Without Hello that setting cannot take effect, so it must not make
-/// the lock page ask for a passphrase that was never set (sweep 12 V30).
 fn passphrase_in_effect(file_mode: &str, setting: &str, hello_missing: bool) -> bool {
     file_mode == KeyVault::MODE_PASSPHRASE
         || (setting == KeyVault::MODE_PASSPHRASE && !hello_missing)
 }
 
-/// `keyProtection: passphrase` over a key that is not passphrase-wrapped yet: the next unlock
-/// sets the passphrase. With Hello the rewrap follows Hello; without Hello only while no unlock
-/// password exists, as for `password setup` (nothing else can prove who is at the PC).
 fn new_passphrase_pending(
     file_mode: &str,
     setting: &str,
@@ -4754,9 +4755,6 @@ fn unlock_needs_parts(
     {
         return "password";
     }
-    // S3-1: match `unlock`'s require_passphrase: a key still wrapped by a passphrase (D3 keeps it
-    // when keyProtection goes to auto) needs the passphrase, not Hello or the unlock password.
-    // Sweep 12 V30: the key file decides; a passphrase only in the setting is one to choose.
     if keys.key_loaded() {
         if keys.protection() == KeyVault::MODE_PASSPHRASE {
             return "passphrase";
@@ -4891,7 +4889,6 @@ mod describe_ticket_tests {
         }
     }
 
-    /// Review 6: the sweeper drops only expired tickets and reports the next deadline.
     #[test]
     fn sweep_drops_expired_and_returns_next_deadline() {
         let now = Instant::now();
@@ -4918,7 +4915,6 @@ mod describe_ticket_tests {
         assert!(all.is_empty());
     }
 
-    /// Review 2: a clear bumps the epoch under the tickets mutex.
     #[test]
     fn clear_bumps_epoch_and_drops_all() {
         let tickets: DescribeTickets = Arc::new(Mutex::new(HashMap::new()));
@@ -4934,7 +4930,6 @@ mod describe_ticket_tests {
         assert!(tickets.lock().unwrap().is_empty());
     }
 
-    /// Review 6: the sweeper runs once, drops an expired ticket and stops when none is left.
     #[test]
     fn sweeper_drops_expired_ticket_then_stops() {
         let tickets: DescribeTickets = Arc::new(Mutex::new(HashMap::new()));

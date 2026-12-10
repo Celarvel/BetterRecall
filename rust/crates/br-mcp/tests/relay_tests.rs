@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -18,7 +18,6 @@ use br_mcp::{
 };
 use serde_json::Value;
 
-/// In-memory byte pipe connecting a writer to a blocking reader.
 struct PipeBuf {
     data: VecDeque<u8>,
     closed: bool,
@@ -116,7 +115,6 @@ impl ChildWaiter for ChannelWaiter {
     }
 }
 
-/// Spawns an in-process fake MCP server driven by `handler(line) -> (Option<reply>, Option<exit_code>)`.
 fn script_child<F>(mut handler: F) -> ChildHandles
 where
     F: FnMut(&str) -> (Option<String>, Option<i32>) + Send + 'static,
@@ -207,7 +205,6 @@ fn message_id_tells_requests_from_responses() {
         message_id(&bom, true),
         Some(("n:1".to_string(), "1".to_string()))
     );
-    // Non-string method is rejected for both request and response.
     assert_eq!(
         message_id(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":5}\n", true),
         None
@@ -311,7 +308,6 @@ fn unanswered_requests_are_resent_after_exit_75_and_notifications_are_not() {
     let r1 = read_json_line(&mut client_reader);
     assert_eq!(r1["id"].as_i64(), Some(1));
 
-    // Send a notification then a request that causes child 1 to exit 75.
     writeln!(
         client_w,
         r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
@@ -327,7 +323,6 @@ fn unanswered_requests_are_resent_after_exit_75_and_notifications_are_not() {
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.restarts, 1);
 
-    // Child 2 saw ONLY request id 2, NOT id 1 and NOT the notification.
     let saw = second_saw.lock().unwrap();
     assert_eq!(saw.len(), 1);
     assert!(saw[0].contains(r#""id":2"#));
@@ -387,7 +382,6 @@ fn restart_waits_while_setup_mutex_exists() {
         })
     });
 
-    // Let the first server start before the "installer" takes the mutex.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while *started_count.lock().unwrap() == 0 {
         assert!(std::time::Instant::now() < deadline, "first server never started");
@@ -396,7 +390,6 @@ fn restart_waits_while_setup_mutex_exists() {
     mutex_held.store(true, Ordering::Release);
     writeln!(client_w, r#"{{"jsonrpc":"2.0","id":10,"method":"ping"}}"#).unwrap();
 
-    // Wait until the relay has polled mutex_exists at least twice after child 1 exited.
     let poll_deadline = std::time::Instant::now() + Duration::from_secs(5);
     while wait_polls.load(Ordering::Acquire) < 2 {
         assert!(
@@ -405,7 +398,6 @@ fn restart_waits_while_setup_mutex_exists() {
         );
         thread::sleep(Duration::from_millis(10));
     }
-    // Still waiting for mutex to clear: second server has not started yet.
     assert_eq!(*started_count.lock().unwrap(), 1);
 
     mutex_held.store(false, Ordering::Release);
@@ -488,8 +480,6 @@ fn non_75_exit_restarts_when_mutex_appeared_recently() {
                     let mf = Arc::clone(&mutex_in_child);
                     let obs = Arc::clone(&mutex_observed_child);
                     Ok(script_child(move |_| {
-                        // Simulate installer holding mutex until the relay observes it,
-                        // then terminating the server with a non-75 exit code.
                         mf.store(true, Ordering::Release);
                         let deadline = std::time::Instant::now() + Duration::from_secs(5);
                         while !obs.load(Ordering::Acquire) {
@@ -555,7 +545,6 @@ fn piped_requests_before_eof_are_answered_even_if_child_starts_slowly_s6_2() {
     let (relay_out, client_r) = mem_pipe();
     let mut client_reader = io::BufReader::new(client_r);
 
-    // Client writes two requests and immediately closes stdin before the relay starts any child.
     writeln!(client_w, r#"{{"jsonrpc":"2.0","id":1,"method":"ping"}}"#).unwrap();
     writeln!(client_w, r#"{{"jsonrpc":"2.0","id":2,"method":"ping"}}"#).unwrap();
     drop(client_w);
@@ -570,12 +559,10 @@ fn piped_requests_before_eof_are_answered_even_if_child_starts_slowly_s6_2() {
             install_dir: PathBuf::from(r"C:\fake\install"),
             mutex_exists: || false,
             start_child: move |_: &Path| {
-                // Delay startup so stdin thread definitely hits EOF before child stdin attaches.
                 thread::sleep(Duration::from_millis(80));
                 let mut g = generation.lock().unwrap();
                 *g += 1;
                 if *g == 1 {
-                    // Child 1 answers id 1 then exits 75 before answering id 2.
                     Ok(script_child(|line| {
                         let v: Value = serde_json::from_str(line).unwrap();
                         let id = v["id"].as_i64().unwrap();
@@ -625,7 +612,6 @@ fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
     let mut client_reader = io::BufReader::new(client_r);
 
     let generation = Arc::new(Mutex::new(0usize));
-    // Sweep 12 Fc4: the `initialize` params child 2 receives from the relay.
     let reinit_seen = Arc::new(Mutex::new(None::<Value>));
     let reinit_record = Arc::clone(&reinit_seen);
     let relay_thread = thread::spawn(move || {
@@ -650,7 +636,6 @@ fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
                         *record.lock().unwrap() = Some(v["params"].clone());
                     }
                     if cur == 1 && v.get("id").and_then(Value::as_i64) == Some(2) {
-                        // Simulate upgrade exit 75 right when tools/list arrives on child 1.
                         return (None, Some(InstallLayout::MCP_RESTART_EXIT_CODE));
                     }
                     (srv.handle(line), None)
@@ -660,7 +645,6 @@ fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
         })
     });
 
-    // Negotiate legacy 2024-11-05 on child 1.
     writeln!(
         client_w,
         r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05","capabilities":{{}},"clientInfo":{{"name":"t","version":"1"}}}}}}"#
@@ -670,19 +654,15 @@ fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
     assert_eq!(init["id"].as_i64(), Some(1));
     assert_eq!(init["result"]["protocolVersion"].as_str(), Some("2024-11-05"));
 
-    // Request 2 triggers exit 75 on child 1 and is answered by child 2: must omit outputSchema
-    // and must NOT leak any duplicate initialize response to the client.
     writeln!(
         client_w,
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#
     )
     .unwrap();
-    // Sweep 12 Fc4: before the answer, the client is told to list the tools again.
     let changed = read_json_line(&mut client_reader);
     assert_eq!(changed["method"], "notifications/tools/list_changed");
     let list = read_json_line(&mut client_reader);
     assert_eq!(list["id"].as_i64(), Some(2));
-    // The restarted server got the client's own name, not the relay's.
     let params = reinit_seen
         .lock()
         .unwrap()
@@ -697,7 +677,6 @@ fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
         );
     }
 
-    // Request 3 (tools/call on child 2) must omit structuredContent.
     writeln!(
         client_w,
         r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"search_history","arguments":{{"q":"hello"}}}}}}"#
@@ -713,7 +692,6 @@ fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
     assert_eq!(outcome.restarts, 1);
 }
 
-// Sweep 9 D3: the relay reads the install record next to itself before the registry.
 #[test]
 fn install_record_next_to_relay_wins_over_registry() {
     assert_eq!(
@@ -772,7 +750,6 @@ fn install_record_next_to_relay_wins_over_registry() {
     let _ = std::fs::remove_dir_all(&bin);
 }
 
-// Sweep 12 Fc4: the relay's re-initialize keeps the client's params, with the negotiated version.
 #[test]
 fn reinit_request_replays_the_client_params() {
     let client = serde_json::json!({
@@ -796,7 +773,6 @@ fn reinit_request_replays_the_client_params() {
     assert_eq!("2025-06-18", fallback["params"]["protocolVersion"]);
 }
 
-// Sweep 13 N24: a modern client sends no `initialize`, yet still hears about a restart.
 #[test]
 fn modern_client_without_initialize_is_told_to_list_again_after_restart() {
     let (mut client_w, relay_in) = mem_pipe();
@@ -837,7 +813,6 @@ fn modern_client_without_initialize_is_told_to_list_again_after_restart() {
     let first = read_json_line(&mut client_reader);
     assert_eq!(first["id"].as_i64(), Some(1));
 
-    // Request 2 makes child 1 exit 75; child 2 answers it after the client is told to list again.
     writeln!(client_w, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{{meta}}}}}"#).unwrap();
     let changed = read_json_line(&mut client_reader);
     assert_eq!(changed["method"], "notifications/tools/list_changed");

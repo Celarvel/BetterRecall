@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 mod common;
 
@@ -115,7 +115,6 @@ fn purging_a_capture_removes_chats_that_cite_it() {
             "chrome.exe",
             true,
         );
-        // Chat timestamp is now (outside the purged range when by_range == true).
         t.store().save_chat(&citing_chat("c_cite", &cap, Utc::now())).expect("save");
         t.store().save_chat(&citing_chat("c_other", &other, Utc::now())).expect("save");
         let scope = if by_range {
@@ -189,8 +188,6 @@ fn usage_accumulates_per_day_and_survives_reopen() {
     assert_eq!(t.store().ai_usage("2026-11-11").expect("u"), (1, 1));
     assert!(t.store().get_chat("c1").expect("g").is_some());
 }
-
-// ---- Sweep2Tests.StorePurgeReachTests ----
 
 const TOKEN: &str = "zqxjvbtoken";
 

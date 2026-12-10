@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! PCM zeroization helpers, 16 kHz mono resampler, and energy-gated speech segmenter (`Audio\SpeechSegmenter.cs`).
 
@@ -10,15 +10,15 @@ use zeroize::Zeroize;
 
 use crate::audio::wasapi::PcmFormat;
 
-/// Raw PCM vec helpers that zero vacated capacity/elements (CA-S2).
 pub struct Pcm;
 
 impl Pcm {
-    /// Zeroes the whole backing buffer (including spare capacity), then empties the vec.
     pub fn wipe(v: &mut Vec<f32>) {
+        // PRIVACY: zeroize the full Vec capacity, not just len, so spoken audio cannot linger in spare heap memory.
         v.zeroize();
         let cap = v.capacity();
         if cap > 0 {
+            // SAFETY: `v` owns an aligned allocation of `cap` `f32` elements; zero bytes are a valid `f32`.
             unsafe {
                 std::ptr::write_bytes(v.as_mut_ptr(), 0, cap);
             }
@@ -26,7 +26,6 @@ impl Pcm {
         v.clear();
     }
 
-    /// Removes the first `n` elements and zeroes the vacated tail.
     pub fn remove_head(v: &mut Vec<f32>, n: usize) {
         if n == 0 {
             return;
@@ -36,18 +35,20 @@ impl Pcm {
         v.drain(..n);
         let now = v.len();
         if old > now {
+            // PRIVACY: zeroize the vacated tail slots after draining so consumed PCM does not remain in heap memory.
+            // SAFETY: `old <= v.capacity()` and `now < old`, so `as_mut_ptr().add(now)` is in bounds for `old - now` `f32` elements.
             unsafe {
                 std::ptr::write_bytes(v.as_mut_ptr().add(now), 0, old - now);
             }
         }
     }
 
-    /// Appends `data`, explicitly zeroing the old backing buffer if reallocation is needed.
     pub fn append(v: &mut Vec<f32>, data: &[f32]) {
         if v.len() + data.len() > v.capacity() {
             let new_cap = (v.capacity() * 2).max(v.len() + data.len());
             let mut next = Vec::with_capacity(new_cap);
             next.extend_from_slice(v);
+            // PRIVACY: wipe the old backing buffer before dropping it on reallocation so PCM does not linger on the heap.
             Self::wipe(v);
             *v = next;
         }
@@ -55,7 +56,6 @@ impl Pcm {
     }
 }
 
-/// Converts interleaved PCM to 16 kHz mono float32 (`Audio.Resampler`).
 pub struct Resampler {
     in_rate: i32,
     channels: i32,
@@ -84,7 +84,6 @@ impl Resampler {
         Pcm::wipe(&mut self.mono);
     }
 
-    /// Appends resampled output for this chunk to `output`. Leftover input carries to the next call.
     pub fn process(&mut self, data: &[u8], frames: usize, silent: bool, output: &mut Vec<f32>) {
         let ch = self.channels.max(1) as usize;
         for f in 0..frames {
@@ -149,7 +148,6 @@ impl Resampler {
     }
 }
 
-/// One finished speech segment in 16 kHz mono float32.
 #[derive(Debug, Clone)]
 pub struct SpeechSegment {
     pub samples: Vec<f32>,
@@ -166,8 +164,6 @@ impl SpeechSegment {
 
 type MaxSegmentFn = Arc<dyn Fn() -> i32 + Send + Sync>;
 
-/// Energy pre-gate and segmenter on 16 kHz mono float: 20 ms frames, adaptive noise floor,
-/// segments end after 600 ms of silence or at `max_segment_s`.
 pub struct SpeechSegmenter {
     max_segment_s: MaxSegmentFn,
     pending: Vec<f32>,
@@ -185,10 +181,10 @@ pub struct SpeechSegmenter {
 
 impl SpeechSegmenter {
     pub const RATE: i32 = 16_000;
-    pub const FRAME_SAMPLES: usize = (Self::RATE / 50) as usize; // 320 (20 ms)
-    const PRE_ROLL_FRAMES: usize = 10; // 200 ms
-    const END_SILENCE_FRAMES: i32 = 30; // 600 ms
-    const MIN_SPEECH_FRAMES: i32 = 15; // 300 ms
+    pub const FRAME_SAMPLES: usize = (Self::RATE / 50) as usize;
+    const PRE_ROLL_FRAMES: usize = 10;
+    const END_SILENCE_FRAMES: i32 = 100;
+    const MIN_SPEECH_FRAMES: i32 = 15;
 
     pub fn new(max_segment_s: MaxSegmentFn) -> Self {
         Self {
@@ -249,6 +245,7 @@ impl SpeechSegmenter {
             self.stream_pos += Self::FRAME_SAMPLES as i64;
         }
         Pcm::remove_head(&mut self.pending, offset);
+        // PRIVACY: wipe the stack frame buffer before returning so spoken PCM does not linger on the stack.
         frame.zeroize();
     }
 
@@ -278,7 +275,8 @@ impl SpeechSegmenter {
             if !speech {
                 return;
             }
-            let mut seg = Vec::with_capacity((Self::RATE * 4) as usize);
+            let cap = ((self.max_segment_s)().clamp(5, 30) * Self::RATE) as usize;
+            let mut seg = Vec::with_capacity(cap);
             self.seg_start =
                 self.stream_pos - (self.pre_roll.len() as i64 - 1) * Self::FRAME_SAMPLES as i64;
             for f in &self.pre_roll {
@@ -307,15 +305,19 @@ impl SpeechSegmenter {
 
         if self.silence_run >= Self::END_SILENCE_FRAMES {
             let drop_frames = (self.silence_run - Self::PRE_ROLL_FRAMES as i32) as usize;
-            let keep = seg_len.saturating_sub(drop_frames * Self::FRAME_SAMPLES);
-            self.emit(keep.max(Self::FRAME_SAMPLES), output);
-            if let Some(mut s) = self.seg.take() {
-                Pcm::wipe(&mut s);
+            let keep = seg_len
+                .saturating_sub(drop_frames * Self::FRAME_SAMPLES)
+                .max(Self::FRAME_SAMPLES)
+                .min(seg_len);
+            if let Some(seg) = self.seg.as_mut() {
+                seg[keep..].fill(0.0);
+                seg.truncate(keep);
             }
+            self.emit(keep, output);
             return;
         }
 
-        let max = ((self.max_segment_s)().max(5) * Self::RATE) as usize;
+        let max = ((self.max_segment_s)().clamp(5, 30) * Self::RATE) as usize;
         if seg_len >= max {
             let cut = if self.last_quiet_frame_end > (max * 2 / 3) as isize {
                 self.last_quiet_frame_end as usize
@@ -375,9 +377,6 @@ impl SpeechSegmenter {
         self.clear_pre_roll();
     }
 
-    /// For tests: runs `clear()`, then returns true if nothing is buffered and the pending
-    /// buffer's whole allocation is zero. Clearing first matters: `Pcm::wipe` writes zeros over
-    /// the full capacity, so only then is every byte read here initialized.
     pub fn buffered_pcm_zeroed_for_test(&mut self) -> bool {
         self.clear();
         if self.seg.is_some() || !self.pending.is_empty() || !self.pre_roll.is_empty() {
@@ -387,6 +386,7 @@ impl SpeechSegmenter {
         if cap == 0 {
             return true;
         }
+        // SAFETY: `self.clear()` just wiped all `cap` elements with zero bytes, so the allocation is non-null, aligned, and initialized for `cap` `f32` values.
         unsafe { std::slice::from_raw_parts(self.pending.as_ptr(), cap) }
             .iter()
             .all(|&x| x == 0.0)

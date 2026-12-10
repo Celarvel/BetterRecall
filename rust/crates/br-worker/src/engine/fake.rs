@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::time::Instant;
 
@@ -9,14 +9,12 @@ use br_contracts::{
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::engine::{EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, TextKind};
+use crate::engine::{
+    EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, NsfwVerdict, TextKind,
+};
 use crate::protocol::WorkerError;
 use crate::vectors::VectorMath;
 
-/// `inference.fake`: no model files, deterministic output.
-/// Text: bag of hashed lower-case words plus a small kind-specific offset.
-/// Images: hash of the pixels' bytes and shape.
-/// Transcribe: echo of size and source, `speech` when RMS > 1e-3.
 pub struct FakeEngine;
 
 impl FakeEngine {
@@ -25,7 +23,6 @@ impl FakeEngine {
     pub const REVISION: &'static str = "fake-1";
     const KIND_WEIGHT: f32 = 0.12;
 
-    /// Splits NFKC-normalized text into lower-cased alphanumeric word runs.
     pub fn words(text: &str) -> Vec<String> {
         let mut out = Vec::new();
         let mut cur = String::new();
@@ -44,7 +41,6 @@ impl FakeEngine {
         out
     }
 
-    /// 768 floats in `[-1, 1)` from a seed, via SHA-256 in counter mode.
     pub fn hash_vector(seed: &[u8]) -> Vec<f32> {
         let mut v = vec![0.0f32; Self::NATIVE_DIM];
         let mut block = Vec::with_capacity(seed.len() + 4);
@@ -85,6 +81,10 @@ impl IWorkerEngine for FakeEngine {
             image_embedding: None,
             ocr_model: None,
             text_revision: None,
+            nsfw_level: None,
+            nsfw_precision: None,
+            embedding_model: Some("betterrecall".to_string()),
+            nsfw_head: None,
         })
     }
 
@@ -92,8 +92,6 @@ impl IWorkerEngine for FakeEngine {
         &self,
         image: &ImageInput<'_>,
         _nsfw_threshold: Option<f64>,
-        _nsfw_grid: i32,
-        _nsfw_detector: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
         let mut h = Sha256::new();
         h.update(format!("img|{}|{}x{}|", image.format, image.width, image.height).as_bytes());
@@ -103,6 +101,18 @@ impl IWorkerEngine for FakeEngine {
         Ok(ImageEmbedding {
             vector: Some(v),
             dropped: None,
+            nsfw_scores: None,
+        })
+    }
+
+    fn nsfw_check(
+        &self,
+        _image: &ImageInput<'_>,
+        _threshold: f64,
+    ) -> Result<NsfwVerdict, WorkerError> {
+        Ok(NsfwVerdict {
+            dropped: false,
+            scores: None,
         })
     }
 
@@ -161,6 +171,7 @@ impl IWorkerEngine for FakeEngine {
                 language: lang,
                 segments: Vec::new(),
                 ms: sw.elapsed().as_millis() as i64,
+                speech_ms: 0,
             });
         }
         let mut hasher = Sha256::new();
@@ -183,6 +194,7 @@ impl IWorkerEngine for FakeEngine {
                 text,
             }],
             ms: sw.elapsed().as_millis() as i64,
+            speech_ms: ms as i64,
         })
     }
 
@@ -202,9 +214,14 @@ impl IWorkerEngine for FakeEngine {
                 compile_ms: None,
                 adapter: None,
                 adapter_auto: false,
+                mem_mb: None,
             }],
             tokens: None,
             chosen_adapter: None,
+            nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         })
     }
 
@@ -216,7 +233,6 @@ impl IWorkerEngine for FakeEngine {
         })
     }
 
-    /// One line `"fake ocr WxH"` at the top left, 10 px per character; entities: none.
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
         let text = format!("fake ocr {}x{}", image.width, image.height);
         let len = text.chars().count() as i32;

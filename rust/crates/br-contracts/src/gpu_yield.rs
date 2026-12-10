@@ -1,34 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.5 GPU yield (`governance.gpuYield`): while another program runs AI work on the graphics
-//! card (CUDA, DirectML, OpenVINO and similar runtimes), BetterRecall gives it the GPU. Its own
-//! models move to the NPU, else the CPU (the worker restarts with every model device set to
-//! `npu`, which tries the NPU and falls back to the CPU), so their video memory is freed. In
-//! `pause` indexing also waits until the program is gone. Pure rules; the agent probes the PC.
+//! card (CUDA, DirectML, OpenVINO and similar runtimes), BetterRecall gives it the GPU.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::settings::Settings;
 
-/// `governance.gpuYield` values, in Settings order.
 pub const GPU_YIELD_MODES: [&str; 3] = ["cpu", "pause", "off"];
 
-/// `governance.gpuYield`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpuYieldMode {
-    /// Models move to the NPU, else the CPU; indexing goes on.
     #[default]
     Cpu,
-    /// Models move to the NPU, else the CPU, and indexing waits.
     Pause,
-    /// Never yield on its own (an `gpu yield` request over IPC still does).
     Off,
 }
 
 impl GpuYieldMode {
-    /// Unknown values read as the default.
     pub fn parse(s: &str) -> Self {
         match s.trim() {
             "pause" => Self::Pause,
@@ -46,27 +37,20 @@ impl GpuYieldMode {
     }
 }
 
-/// A program BetterRecall gives the GPU to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuProgram {
     pub pid: u32,
-    /// Executable file name (`python.exe`), or the name an IPC client gave.
     pub name: String,
-    /// Dedicated video memory it holds, in MB (0 when unknown).
     pub vram_mb: u64,
-    /// The AI runtime it loaded (`CUDA`, `DirectML`, `OpenVINO`, ...), or `ipc`.
     pub runtime: String,
 }
 
-/// `status.gpuYield`, present while BetterRecall yields the GPU.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuYieldStatus {
-    /// `governance.gpuYield` at the time (`cpu` or `pause`; `off` when only an IPC request yields).
     pub mode: String,
     pub programs: Vec<GpuProgram>,
-    /// An IPC `gpu yield` request is in force until then.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -75,13 +59,10 @@ pub struct GpuYieldStatus {
     pub requested_until: Option<DateTime<Utc>>,
 }
 
-/// Reply of the `gpu` IPC verb.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuReply {
-    /// BetterRecall's models are off the GPU now.
     pub yielding: bool,
-    /// `governance.gpuYield`.
     pub mode: String,
     pub programs: Vec<GpuProgram>,
     #[serde(
@@ -92,8 +73,6 @@ pub struct GpuReply {
     pub requested_until: Option<DateTime<Utc>>,
 }
 
-/// Module file names (lower case) that mark a process as running an AI runtime on a GPU, with
-/// the runtime they belong to. A prefix entry ends in `*`.
 pub const AI_RUNTIME_MODULES: &[(&str, &str)] = &[
     ("nvcuda.dll", "CUDA"),
     ("cudart64_*", "CUDA"),
@@ -113,7 +92,6 @@ pub const AI_RUNTIME_MODULES: &[(&str, &str)] = &[
     ("ggml-vulkan*", "Vulkan (llama.cpp)"),
 ];
 
-/// The AI runtime among `modules` (file names, any case), if any.
 pub fn ai_runtime_of<'a, I: IntoIterator<Item = &'a str>>(modules: I) -> Option<&'static str> {
     for m in modules {
         let lower = m.to_ascii_lowercase();
@@ -130,38 +108,32 @@ pub fn ai_runtime_of<'a, I: IntoIterator<Item = &'a str>>(modules: I) -> Option<
     None
 }
 
-/// A program with an AI runtime counts once it holds this much video memory...
 pub const VRAM_MIN_MB: u64 = 512;
-/// ...or keeps a compute engine this busy (percent).
 pub const COMPUTE_MIN_PERCENT: f64 = 10.0;
 
-/// Whether a program with an AI runtime loaded is using the GPU enough to yield to.
 pub fn uses_gpu(vram_mb: u64, compute_percent: f64) -> bool {
     vram_mb >= VRAM_MIN_MB || compute_percent >= COMPUTE_MIN_PERCENT
 }
 
-/// `pid_1234_luid_0x..._phys_0[_eng_3_engtype_Compute]` (PDH `GPU Engine` and
-/// `GPU Process Memory` instance names): the PID.
 pub fn pdh_instance_pid(name: &str) -> Option<u32> {
     let rest = name.strip_prefix("pid_")?;
     let end = rest.find('_').unwrap_or(rest.len());
     rest[..end].parse().ok()
 }
 
-/// The engine type of a `GPU Engine` instance (`3D`, `Compute`, `Cuda`, `VideoDecode`, ...).
 pub fn pdh_instance_engtype(name: &str) -> Option<&str> {
     name.rsplit_once("_engtype_").map(|(_, t)| t)
 }
 
-/// Engine types that carry compute work (CUDA, DirectML and OpenCL queues).
 pub fn is_compute_engine(engtype: &str) -> bool {
     let t = engtype.to_ascii_lowercase();
     t.starts_with("compute") || t.starts_with("cuda")
 }
 
-/// The settings handed to the worker while yielding: each model device that may use a GPU
-/// becomes `npu` (the NPU, else the CPU). `cpu` stays.
 pub fn worker_settings_while_yielding(s: &mut Settings) {
+    if s.inference.device != "cpu" {
+        s.inference.runtime = "auto".to_string();
+    }
     for d in [
         &mut s.inference.device,
         &mut s.privacy.nsfw_device,
@@ -173,11 +145,6 @@ pub fn worker_settings_while_yielding(s: &mut Settings) {
     }
 }
 
-/// Yield state with a hold and a growing cooldown, so a program that loads and unloads models
-/// in bursts cannot drive a worker restart loop. Starting is immediate (the other program gets
-/// the GPU at once); ending needs [`Self::HOLD_MS`] without a sighting and at least the current
-/// cooldown since the start. A start within [`Self::REARM_MS`] of the last end doubles the
-/// cooldown (up to [`Self::MAX_COOLDOWN_MS`]); a quiet [`Self::REARM_MS`] resets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct YieldHold {
     pub active: bool,
@@ -205,7 +172,6 @@ impl YieldHold {
     pub const MAX_COOLDOWN_MS: i64 = 30 * 60_000;
     pub const REARM_MS: i64 = 10 * 60_000;
 
-    /// Records one sample; returns `Some(new state)` when it changed.
     pub fn sample(&mut self, now_ms: i64, seen: bool) -> Option<bool> {
         if seen {
             self.last_seen_ms = Some(now_ms);
@@ -233,7 +199,6 @@ impl YieldHold {
         None
     }
 
-    /// `governance.gpuYield` `off`: ends at once (a later start counts as a fresh one).
     pub fn force_off(&mut self) -> Option<bool> {
         let was = self.active;
         *self = Self::default();
@@ -309,6 +274,13 @@ mod tests {
                 d.ocr.device.as_str()
             )
         );
+
+        let mut dm = Settings::default();
+        dm.inference.device = "gpu".into();
+        dm.inference.runtime = "directml".into();
+        worker_settings_while_yielding(&mut dm);
+        assert_eq!("npu", dm.inference.device);
+        assert_eq!("auto", dm.inference.runtime);
     }
 
     #[test]
@@ -317,7 +289,6 @@ mod tests {
         assert_eq!(None, h.sample(0, false));
         assert_eq!(Some(true), h.sample(1_000, true));
         assert_eq!(None, h.sample(6_000, true));
-        // Quiet for a minute, but the 2-minute cooldown since the start is not up yet.
         assert_eq!(None, h.sample(70_000, false));
         assert_eq!(None, h.sample(120_000, false));
         assert_eq!(Some(false), h.sample(121_000, false));
@@ -338,13 +309,12 @@ mod tests {
                 }
             }
             on_times.push(now - start);
-            now += 5_000; // the program loads again 5 s later
+            now += 5_000;
         }
         assert_eq!(120_000, on_times[0]);
         assert_eq!(240_000, on_times[1]);
         assert_eq!(480_000, on_times[2]);
         assert_eq!(YieldHold::MAX_COOLDOWN_MS, *on_times.last().unwrap());
-        // Five at most, then at least 30 minutes each: no restart loop.
         now += YieldHold::REARM_MS;
         assert_eq!(Some(true), h.sample(now, true));
         assert_eq!(YieldHold::BASE_COOLDOWN_MS, h.cooldown_ms);

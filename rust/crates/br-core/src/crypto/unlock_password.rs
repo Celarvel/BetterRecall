@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -25,10 +25,6 @@ pub enum PasswordCheck {
 
 type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
-/// Unlock password for `security.unlockMethod = password`: a read gate like Windows Hello, not an encryption key.
-///
-/// `keys\unlock.bin` holds `"BRU1"`, Argon2id parameters (64 MiB, 3 passes, 4 lanes), a 16-byte salt,
-/// the 32-byte hash, the count of wrong tries in a row, and the lockout timestamp (ms since Unix epoch).
 pub struct UnlockPassword {
     file: PathBuf,
     now: ClockFn,
@@ -53,7 +49,6 @@ impl UnlockPassword {
     pub const MIN_LENGTH: usize = 6;
     pub const MAX_LENGTH: usize = 256;
     pub const FREE_TRIES: i32 = 5;
-    /// Longest wait: also the cap on a stored wait, so a clock stepped back cannot extend the lockout (B15).
     pub const MAX_WAIT_SECONDS: i32 = 900;
 
     const MAGIC: [u8; 4] = *b"BRU1";
@@ -85,7 +80,6 @@ impl UnlockPassword {
         self.read().is_some()
     }
 
-    /// Seconds until the next try is accepted, `0` when tries are open.
     pub fn retry_after_seconds(&self) -> i32 {
         let _g = self.gate.lock().expect("unlock password gate");
         let Some(r) = self.read() else {
@@ -105,7 +99,7 @@ impl UnlockPassword {
         (Self::MIN_LENGTH..=Self::MAX_LENGTH).contains(&len) && !password.trim().is_empty()
     }
 
-    /// Checks a password, counting wrong tries. Throttled tries are refused without running Argon2id.
+    // PRIVACY: Enforces persistent exponential backoff after failed password guesses and compares Argon2id digests in constant time.
     pub fn verify(&self, password: Option<&str>) -> PasswordCheck {
         let _g = self.gate.lock().expect("unlock password gate");
         let Some(r) = self.read() else {
@@ -146,7 +140,8 @@ impl UnlockPassword {
         PasswordCheck::Wrong
     }
 
-    /// Sets a new password (fresh salt, counter cleared).
+    // PRIVACY: Stores only a salted Argon2id hash (never the plaintext password) and zeroizes intermediate digest buffers.
+    // LOCK: Runs Argon2id hashing outside gate so expensive KDF work does not stall concurrent password status checks.
     pub fn set(&self, password: &str) -> Result<(), CryptoError> {
         if !Self::valid_new(password) {
             return Err(CryptoError::InvalidArgument(
@@ -171,7 +166,6 @@ impl UnlockPassword {
                 locked_until_ms: 0,
             })
         };
-        // E2b: zeroize Argon2 hash copy on error path too before propagating error
         hash_arr.zeroize();
         res?;
         Log::info("unlock password set");
@@ -195,6 +189,7 @@ impl UnlockPassword {
         Ok(())
     }
 
+    // PRIVACY: Caps stored lockout timestamps to MAX_WAIT_SECONDS ahead of now so clock skew cannot permanently lock the user out.
     fn capped(&self, mut r: Record) -> Record {
         let cap = ((self.now)() + Duration::seconds(Self::MAX_WAIT_SECONDS as i64))
             .timestamp_millis();

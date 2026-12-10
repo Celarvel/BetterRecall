@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Custom 48px-tall WinUI 3 TitleBar matching `MainWindow.xaml` (`TitleBarHeightOption.Tall`)
 //! and `WindowHelpers.ApplyTheme` caption button styling.
@@ -17,7 +17,6 @@ use super::tokens::FluentTheme;
 use super::typography::caption;
 use crate::motion;
 
-/// Exact WinUI 3 `TitleBarHeightOption.Tall` height (48 DIPs).
 pub const FLUENT_TITLE_BAR_HEIGHT: f32 = 48.0;
 
 #[derive(IntoElement)]
@@ -94,11 +93,6 @@ impl RenderOnce for FluentTitleBar {
                 .child(glyph_icon(glyph, 10.0))
         };
 
-        // MainWindow.xaml:
-        // <Grid x:Name="TitleBarArea" Padding="16,0,0,0" ColumnSpacing="10">
-        //   <FontIcon Glyph="&#xE81C;" FontSize="16" VerticalAlignment="Center" />
-        //   <TextBlock x:Name="TitleText" Style="{StaticResource CaptionTextBlockStyle}" />
-        // </Grid>
         h_flex()
             .id("fluent-title-bar")
             .w_full()

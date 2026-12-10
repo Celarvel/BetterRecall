@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Head training data (section 7.2 of docs\model-finetune-version1.md, section 18): BetterRecall image
 # vectors (embed_vectors.Embedder, the worker's image path) of training sources placed on 1920x1080
 # screens with the detector composites' layouts (build_composites.py), JPEG 35-95, keyframe cap 1280.

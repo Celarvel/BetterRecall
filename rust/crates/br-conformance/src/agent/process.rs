@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Process helpers by pid (`ProcessTree.cs`), plus the named quit event and mutex the tests use.
 
@@ -17,7 +17,6 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::PCWSTR;
 
-/// One entry of a process snapshot.
 #[derive(Debug, Clone)]
 pub struct ProcEntry {
     pub pid: u32,
@@ -27,6 +26,7 @@ pub struct ProcEntry {
 
 fn snapshot() -> Vec<ProcEntry> {
     let mut list = Vec::new();
+    // SAFETY: TH32CS_SNAPPROCESS with pid 0 takes no pointers and returns a new owned snapshot handle.
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return list;
     };
@@ -34,6 +34,7 @@ fn snapshot() -> Vec<ProcEntry> {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
+    // SAFETY: snap is a valid Toolhelp snapshot handle and pe.dwSize matches sizeof(PROCESSENTRY32W).
     if unsafe { Process32FirstW(snap, &mut pe) }.is_ok() {
         loop {
             let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
@@ -42,11 +43,13 @@ fn snapshot() -> Vec<ProcEntry> {
                 parent_pid: pe.th32ParentProcessID,
                 exe_name: String::from_utf16_lossy(&pe.szExeFile[..len]),
             });
+            // SAFETY: snap is a valid Toolhelp snapshot handle and pe is initialized with dwSize.
             if unsafe { Process32NextW(snap, &mut pe) }.is_err() {
                 break;
             }
         }
     }
+    // SAFETY: snap is an owned snapshot handle from CreateToolhelp32Snapshot and is not used again.
     unsafe {
         let _ = CloseHandle(snap);
     }
@@ -76,12 +79,14 @@ pub fn descendant_pids(root_pid: u32) -> Vec<u32> {
     result
 }
 
-/// True when the process exited within `timeout_ms` (or no longer exists).
 pub fn wait_for_exit_by_pid(pid: u32, timeout_ms: u32) -> bool {
+    // SAFETY: OpenProcess takes plain integer flags and a pid and returns a new owned handle on success.
     let Ok(h) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
         return true;
     };
+    // SAFETY: h is a valid process handle opened with PROCESS_SYNCHRONIZE above.
     let exited = unsafe { WaitForSingleObject(h, timeout_ms) } == WAIT_OBJECT_0;
+    // SAFETY: h is an owned process handle from OpenProcess and is not used after closing.
     unsafe {
         let _ = CloseHandle(h);
     }
@@ -93,7 +98,9 @@ pub fn is_alive(pid: u32) -> bool {
 }
 
 pub fn kill_pid(pid: u32) {
+    // SAFETY: OpenProcess takes plain integer flags and a pid and returns a new owned handle on success.
     if let Ok(h) = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) } {
+        // SAFETY: h is an owned process handle opened with PROCESS_TERMINATE and closed once here.
         unsafe {
             let _ = TerminateProcess(h, 1);
             let _ = CloseHandle(h);
@@ -105,20 +112,21 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-/// Sets the agent's scoped quit event for `home`; false when no agent created it.
 pub fn signal_quit_event(home: &Path) -> bool {
     let name = wide(&PipeNames::agent_quit_event_for(home));
+    // SAFETY: name is a NUL-terminated UTF-16 event name alive for the duration of the call.
     let Ok(h) = (unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) }) else {
         return false;
     };
+    // SAFETY: h is a valid event handle opened with EVENT_MODIFY_STATE above.
     let ok = unsafe { SetEvent(h) }.is_ok();
+    // SAFETY: h is an owned event handle from OpenEventW and is not used after closing.
     unsafe {
         let _ = CloseHandle(h);
     }
     ok
 }
 
-/// A named mutex held open (not owned) until dropped: its existence is the signal.
 pub struct NamedMutex {
     handle: HANDLE,
     pub created_new: bool,
@@ -127,7 +135,9 @@ pub struct NamedMutex {
 impl NamedMutex {
     pub fn create(name: &str) -> Self {
         let w = wide(name);
+        // SAFETY: w is a NUL-terminated UTF-16 mutex name alive for the duration of the call.
         let handle = unsafe { CreateMutexW(None, false, PCWSTR(w.as_ptr())) }.expect("create named mutex");
+        // SAFETY: GetLastError reads thread-local Win32 error state set by CreateMutexW immediately above.
         let created_new = unsafe { GetLastError() } != ERROR_ALREADY_EXISTS;
         Self { handle, created_new }
     }
@@ -135,6 +145,7 @@ impl NamedMutex {
 
 impl Drop for NamedMutex {
     fn drop(&mut self) {
+        // SAFETY: self.handle is an owned mutex handle from CreateMutexW, closed once on drop.
         unsafe {
             let _ = CloseHandle(self.handle);
         }

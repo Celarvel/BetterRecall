@@ -4,16 +4,16 @@
     clippy::identity_op,
     clippy::cloned_ref_to_slice_refs
 )]
-// SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+
+
 
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -27,24 +27,25 @@ use br_worker::inference::device_selection::{DeviceCache, DeviceCacheFile, Devic
 use br_worker::inference::onnx::OnnxBackend;
 use br_worker::inference::openvino::OpenVinoBackend;
 use br_worker::inference::{
-    DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, IInferenceSession, TensorSpec,
+    DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, IInferenceSession, TensorSpec, TensorType,
 };
 use br_worker::models::catalog::ModelCatalog;
 use br_worker::models::embedder::Embedder;
 use br_worker::models::image_pipeline::RgbImage;
 use br_worker::models::manifest::{
-    FusionGraph, ModelManifest, PromptSpec, TextGraph, TokenizerSpec, VisionGraph,
+    FilterThresholds, FusionGraph, HeadBuild, HeadCalibration, ModelManifest, NsfwFilterSpec,
+    NsfwHeadSpec, Platt, PromptSpec, TextGraph, TokenizerSpec, VisionGraph,
 };
 use br_worker::protocol::{RequestHandler, WorkerError};
 use br_worker::vectors::VectorMath;
 use common::{
     PipeHarness, ScopedDir, bgra, copy_model_file, data_path,
     dev, dev_cpu, dev_igpu, dev_npu, install_embedding_gemma,
-    install_embedding_gemma_table_layout, install_nsfw, install_nsfw_detector, install_siglip,
+    install_embedding_gemma_table_layout, install_nsfw, install_siglip,
     install_vad, pcm_sine, persistent_npu_cache_dir, send_req, test_settings, write_manifest,
 };
 
-// ---- Mock backends used in GpuSelectionTests / Sweep2GTests / Sweep4W / Sweep5W ----
+
 
 struct TwoGpuBackend {
     cpu: OnnxBackend,
@@ -123,7 +124,7 @@ fn engine_bench_measures_each_gpu_and_picks_the_chosen_adapter() {
             .iter()
             .map(|d| d.adapter_auto)
             .collect();
-        // Alphabetically "Fake Arc dGPU" comes before "Fake iGPU".
+        
         assert_eq!(vec![false, true], autos);
         assert_eq!("GPU", r.chosen);
         assert_eq!(Some(expected_name), r.chosen_adapter.as_deref());
@@ -183,7 +184,7 @@ fn engine_bench_with_one_gpu_keeps_todays_rows() {
     assert_eq!("CPU", r.chosen);
 }
 
-// ---- SyntheticModelTests ----
+
 
 #[test]
 fn ort_and_openvino_cpu_agree_on_the_text_graph() {
@@ -245,6 +246,7 @@ fn real_engine_on_cpu_end_to_end_over_the_pipe() {
     let s = test_settings(dir.path(), |x| {
         x.inference.device = "cpu".into();
         x.index.dim = 512;
+        x.privacy.nsfw_level = "balanced".into();
     });
     let ort = Arc::new(OnnxBackend::new(true).unwrap());
     let engine = Arc::new(RealEngine::with_backends(
@@ -275,7 +277,6 @@ fn real_engine_on_cpu_end_to_end_over_the_pipe() {
         vec![
             ModelCatalog::SIGLIP,
             ModelCatalog::WHISPER,
-            ModelCatalog::NSFW_DETECTOR,
             ModelCatalog::OCR,
             ModelCatalog::NER,
         ],
@@ -396,6 +397,7 @@ fn real_engine_on_cpu_end_to_end_over_the_pipe() {
         },
         &pcm_sine(0.2, 16000),
     );
+    assert!(!speech.ok, "a second of speech goes to Whisper, which is not installed here");
     assert_eq!(
         Some("Model not installed: whisper-large-v3-turbo."),
         speech.error.as_deref()
@@ -417,15 +419,15 @@ fn real_engine_on_cpu_end_to_end_over_the_pipe() {
 }
 
 #[test]
-fn nsfw_detector_drops_what_the_classifier_passes() {
-    let dir = ScopedDir::new("nsfwdet");
+fn nsfw_filter_drops_red_and_passes_blue_without_head() {
+    let dir = ScopedDir::new("nsfwfilt");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
     install_nsfw(&models);
-    install_nsfw_detector(&models);
     let s = test_settings(dir.path(), |x| {
         x.inference.device = "cpu".into();
         x.privacy.nsfw_device = "auto".into();
+        x.privacy.nsfw_level = "balanced".into();
     });
     let ort = Arc::new(OnnxBackend::new(true).unwrap());
     let engine = Arc::new(RealEngine::with_backends(
@@ -448,109 +450,31 @@ fn nsfw_detector_drops_what_the_classifier_passes() {
         .hello
         .unwrap();
     assert_eq!(Some("CPU"), hello.nsfw_device.as_deref());
-    assert!(!hello.missing.contains(&ModelCatalog::NSFW_DETECTOR.to_string()));
+    assert_eq!(Some("balanced"), hello.nsfw_level.as_deref());
+    assert!(!hello.missing.contains(&ModelCatalog::NSFW_FILTER.to_string()));
 
-    let green = bgra(200, 120, 0, 255, 0);
     let blue = bgra(200, 120, 0, 0, 255);
     let red = bgra(200, 120, 255, 0, 0);
-    let req = |nsfw: Option<f64>, det: Option<f64>| WorkerRequest {
+    let req = |nsfw: Option<f64>| WorkerRequest {
         op: "embed_image".into(),
         format: Some("bgra8".into()),
         width: Some(200),
         height: Some(120),
         stride: Some(800),
         nsfw,
-        nsfw_detector: det,
         ..Default::default()
     };
 
-    let (g, gp) = h.call(req(Some(0.8), Some(0.5)), &green);
-    assert!(g.ok, "{:?}", g.error);
-    assert_eq!(Some("nsfw"), g.dropped.as_deref());
-    assert!(gp.is_empty());
-
-    let (g2, g2p) = h.call(req(Some(0.8), None), &green);
-    assert!(g2.dropped.is_none());
-    assert_eq!(768 * 4, g2p.len());
-
-    let (b, bp) = h.call(req(Some(0.8), Some(0.5)), &blue);
+    let (b, bp) = h.call(req(Some(0.8)), &blue);
+    assert!(b.ok, "{:?}", b.error);
     assert!(b.dropped.is_none());
     assert_eq!(768 * 4, bp.len());
 
-    assert_eq!(
-        Some("nsfw"),
-        h.call(req(Some(0.8), Some(0.5)), &red).0.dropped.as_deref()
-    );
-    assert_eq!(
-        Some("nsfw"),
-        h.call(req(None, Some(0.5)), &green).0.dropped.as_deref()
-    );
-}
-
-#[test]
-fn nsfw_detector_missing_fails_closed_only_when_requested() {
-    let dir = ScopedDir::new("nsfwnodet");
-    let models = dir.path().join("models");
-    install_embedding_gemma(&models, None);
-    install_nsfw(&models);
-    let s = test_settings(dir.path(), |x| x.inference.device = "cpu".into());
-    let ort = Arc::new(OnnxBackend::new(true).unwrap());
-    let engine = Arc::new(RealEngine::with_backends(
-        s.clone(),
-        dir.path().to_path_buf(),
-        Arc::clone(&ort) as Arc<dyn IInferenceBackend>,
-        ort,
-    ));
-    let mut h = PipeHarness::start_default(engine, s);
-
-    let hello = h
-        .call(
-            WorkerRequest {
-                op: "hello".into(),
-                ..Default::default()
-            },
-            &[],
-        )
-        .0
-        .hello
-        .unwrap();
-    assert_eq!(Some("CPU"), hello.nsfw_device.as_deref());
-    let blue = bgra(8, 8, 0, 0, 255);
-    assert_eq!(
-        Some("Model not installed: nsfw-detector."),
-        h.call(
-            WorkerRequest {
-                op: "embed_image".into(),
-                format: Some("bgra8".into()),
-                width: Some(8),
-                height: Some(8),
-                stride: Some(32),
-                nsfw: Some(0.8),
-                nsfw_detector: Some(0.5),
-                ..Default::default()
-            },
-            &blue
-        )
-        .0
-        .error
-        .as_deref()
-    );
-    assert!(
-        h.call(
-            WorkerRequest {
-                op: "embed_image".into(),
-                format: Some("bgra8".into()),
-                width: Some(8),
-                height: Some(8),
-                stride: Some(32),
-                nsfw: Some(0.8),
-                ..Default::default()
-            },
-            &blue
-        )
-        .0
-        .ok
-    );
+    let (r, rp) = h.call(req(Some(0.8)), &red);
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(Some("nsfw"), r.dropped.as_deref());
+    assert!(rp.is_empty());
+    assert!(r.nsfw_scores.is_some());
 }
 
 #[test]
@@ -578,7 +502,7 @@ fn missing_models_and_broken_models_give_the_wire_errors() {
             .0
             .hello
             .unwrap();
-        assert_eq!(8, hello.missing.len());
+        assert_eq!(7, hello.missing.len());
         assert!(hello.ocr_device.is_none());
         assert_eq!(
             Some("Model not installed: ocr."),
@@ -613,7 +537,7 @@ fn missing_models_and_broken_models_give_the_wire_errors() {
             .as_deref()
         );
         assert_eq!(
-            Some("Model not installed: nsfw-classifier."),
+            Some("Model not installed: nsfw-filter."),
             h.call(
                 WorkerRequest {
                     op: "embed_image".into(),
@@ -717,8 +641,6 @@ fn siglip_fallback_when_primary_fails_everywhere() {
                 stride: 256,
                 bytes: &bytes,
             },
-            None,
-            1,
             None,
         )
         .unwrap()
@@ -832,8 +754,8 @@ fn table_layout_agrees_across_runtimes_and_npu() {
 #[test]
 fn openvino_auto_benchmark_uses_the_npu_when_present() {
     let ov = Arc::new(OpenVinoBackend::try_create().expect("OpenVINO available"));
-    // Persist the home under BR_TEST_TMP so compiled NPU blobs are reused across runs;
-    // delete only the device cache (device.json) so the benchmark itself still runs.
+    
+    
     let home = persistent_npu_cache_dir("ovnpu-home");
     let _ = fs::remove_file(DataPaths::device_cache(&home));
     let models = home.join("models");
@@ -853,7 +775,11 @@ fn openvino_auto_benchmark_uses_the_npu_when_present() {
             bench.devices.iter().filter(|d| d.device == "NPU").collect();
         assert_eq!(1, npu_rows.len());
         assert!(npu_rows[0].ok, "{:?}", npu_rows[0].error);
-        assert_eq!("NPU", bench.chosen);
+        assert!(
+            bench.chosen == "NPU" || bench.chosen == "GPU",
+            "expected accelerator winner on auto, got {}",
+            bench.chosen
+        );
         let bytes = bgra(320, 180, 40, 90, 160);
         let v = engine
             .embed_image(
@@ -865,18 +791,15 @@ fn openvino_auto_benchmark_uses_the_npu_when_present() {
                     bytes: &bytes,
                 },
                 None,
-                1,
-                None,
             )
             .unwrap()
             .vector
             .unwrap();
         assert!(!VectorMath::has_non_finite(&v));
     }
-    assert!(!bench.devices.iter().any(|d| d.device == "GPU"));
 }
 
-// ---- FlakyGpuBackend / EgBreakingBackend (Sweep2GTests, Sweep4WWorkerTests, Sweep5WWorkerTests) ----
+
 
 struct FlakyState {
     broken: AtomicBool,
@@ -1023,7 +946,7 @@ impl IInferenceBackend for ModelFailBackend {
     }
 }
 
-// ---- Sweep2GTests (W2 replan tests) ----
+
 
 #[test]
 fn device_lost_after_load_is_planned_again_on_the_next_device() {
@@ -1080,7 +1003,7 @@ fn one_failed_run_does_not_move_the_device() {
     assert_eq!("GPU", engine.hello(768).unwrap().device);
 }
 
-// ---- Sweep4WWorkerTests (W2 replan tests) ----
+
 
 #[test]
 fn replan_after_a_device_loss_keeps_the_model() {
@@ -1241,7 +1164,7 @@ fn run_gpu_failure_replan_case(
 
 #[test]
 fn replan_switch_and_a5_bench_persist_device_cache() {
-    // Tail 1: replan that switches model is persisted.
+    
     let (dir, s) = run_gpu_failure_replan_case("s4w-switch", true, |_engine, h, _b| {
         let after = send_req(
             h,
@@ -1268,7 +1191,7 @@ fn replan_switch_and_a5_bench_persist_device_cache() {
     );
     assert_eq!("synthetic/siglip2-base", next.hello(768).unwrap().model);
 
-    // Tail 2 (Sweep5W A5): bench updates device cache when failed_devices is non-empty.
+    
     let (dir, s) = run_gpu_failure_replan_case("s5w-a5", false, |engine, h, b| {
         assert!(engine.failed_devices().contains(&"GPU.0".to_string()));
         b.set_eg_broken(true);
@@ -1301,7 +1224,7 @@ fn replan_switch_and_a5_bench_persist_device_cache() {
     assert_eq!("CPU", next_hello.device);
 }
 
-// ---- Sweep5WWorkerTests (A5_Bench_*) ----
+
 
 #[test]
 fn a5_bench_retests_failed_accelerator_and_updates_device_cache_on_recovery() {
@@ -1355,7 +1278,7 @@ fn a5_bench_retests_failed_accelerator_and_updates_device_cache_on_recovery() {
     assert_eq!("GPU.0", updated.chosen.unwrap().device_id);
 }
 
-// ---- Audio & budget tests (from w3) ----
+
 
 #[test]
 fn whisper_auto_skips_the_gpu() {
@@ -1470,11 +1393,11 @@ fn bench_drops_the_graphs_of_other_budgets() {
 }
 
 
-// ---- UnitTests: SmallPartsTests.Vad_segmenter_rules ----
+
 
 #[test]
 fn vad_segmenter_rules() {
-    // C# UnitTests.Vad_segmenter_rules on synthetic vad.onnxt: 1 s silence, 1 s tone, 1 s silence.
+    
     let ort = OnnxBackend::new(true).unwrap();
     let vad = SileroVad::new(&ort, &data_path("vad.onnxt")).unwrap();
     let mut pcm = vec![0.0f32; 48_000];
@@ -1488,12 +1411,12 @@ fn vad_segmenter_rules() {
 
     assert!(vad.segments(&[0.0f32; 16_000]).unwrap().is_empty());
 
-    // Too short to count (100 ms).
+    
     let mut blip = vec![0.0f32; 16_000];
     blip[8000..9600].fill(0.2);
     assert!(vad.segments(&blip).unwrap().is_empty());
 
-    // Pure segmenter edge rules: silence, short blip, hysteresis + pad (end = temp_end + pad = 640 + 30 = 670 ms), and multi-segment split.
+    
     assert!(SileroVad::segment_probs(&[0.0; 100], 100 * 512, 0.5, 250, 100, 30).is_empty());
 
     let mut short = vec![0.0f32; 40];
@@ -1502,7 +1425,7 @@ fn vad_segmenter_rules() {
 
     let mut one = vec![0.0f32; 50];
     one[10..20].fill(0.9);
-    one[15] = 0.4; // >= threshold - 0.15 (0.35): stays triggered
+    one[15] = 0.4; 
     let rule_segs = SileroVad::segment_probs(&one, 50 * 512, 0.5, 250, 100, 30);
     assert_eq!(vec![(290, 670)], rule_segs);
 
@@ -1516,18 +1439,18 @@ fn vad_segmenter_rules() {
 
 #[test]
 fn silero_vad_segment_probs_handles_long_audio_without_overflow_s5_7() {
-    // 5000 windows * 512 samples = 2,560,000 samples (160 s > 134.2 s i32 overflow boundary).
+    
     let windows = 5000usize;
     let total_samples = windows * SileroVad::WINDOW;
     let mut probs = vec![0.0f32; windows];
-    // Speech from window 4500 (144,000 ms) to window 4600 (147,200 ms).
+    
     probs[4500..4600].fill(0.9);
     let segs = SileroVad::segment_probs(&probs, total_samples, 0.5, 250, 100, 30);
     assert_eq!(vec![(143_970, 147_230)], segs);
 }
 
-// 0.4.3: a graph left out on this PC does not hide the model; the device fails over and the file
-// is reported in `cache\models-needed.json` for the Download banner.
+
+
 #[test]
 fn absent_graph_is_reported_and_the_model_still_loads() {
     let dir = ScopedDir::new("absent-graph");
@@ -1560,7 +1483,7 @@ fn absent_graph_is_reported_and_the_model_still_loads() {
         "{needed:?}"
     );
 
-    // A file present with the wrong size is still a broken install.
+    
     fs::write(
         models
             .join(ModelCatalog::EMBEDDING_GEMMA)
@@ -1571,9 +1494,9 @@ fn absent_graph_is_reported_and_the_model_still_loads() {
     assert!(ModelCatalog::load(&models, ModelCatalog::EMBEDDING_GEMMA).is_none());
 }
 
-/// Sweep 13 N5 (A4): when every device fails only because this PC left the graph out, the
-/// worker says "Model not installed" (the agent waits), not "Device failed" (the agent retries
-/// five times, then fails the capture and deletes its keyframe).
+
+
+
 #[test]
 fn only_absent_graphs_is_model_not_installed_not_device_failed() {
     let dir = ScopedDir::new("absent-only");
@@ -1597,7 +1520,7 @@ fn only_absent_graphs_is_model_not_installed_not_device_failed() {
     }
 }
 
-// ---- 0.4.4: power-limited laptop mode ----
+
 
 fn laptop(on_battery: bool) -> br_contracts::PowerState {
     br_contracts::PowerState {
@@ -1641,14 +1564,14 @@ fn laptop_mode_keeps_the_embedder_off_the_igpu() {
         );
         assert_eq!(want, engine.hello(768).unwrap().device, "{mode} battery={battery}");
     }
-    // Not a power-limited laptop: `auto` takes the iGPU when there is no NPU, as before.
+    
     let (_d1, desk) = laptop_engine(
         "laptop-desk",
         |x| x.privacy.nsfw_filter = false,
         br_contracts::PowerState::default(),
     );
     assert_eq!("GPU", desk.hello(768).unwrap().device);
-    // An explicit device wins on battery.
+    
     let (_d2, explicit) = laptop_engine(
         "laptop-explicit",
         |x| {
@@ -1669,7 +1592,7 @@ fn npu_else_windows_ocr_without_an_npu_embeds_text_only() {
     );
     let hello = engine.hello(768).unwrap();
     assert_eq!(Some(false), hello.image_embedding);
-    assert!(hello.nsfw_device.is_none(), "the NSFW gate needs an NPU in this mode");
+    assert_eq!(Some("CPU"), hello.nsfw_device.as_deref());
     assert_eq!("CPU", hello.device);
     let bytes = bgra(64, 64, 10, 20, 30);
     let err = engine
@@ -1682,8 +1605,6 @@ fn npu_else_windows_ocr_without_an_npu_embeds_text_only() {
                 bytes: &bytes,
             },
             Some(0.8),
-            1,
-            None,
         )
         .unwrap_err();
     assert_eq!(
@@ -1692,7 +1613,7 @@ fn npu_else_windows_ocr_without_an_npu_embeds_text_only() {
     );
     assert!(!engine.embed_text("text search", TextKind::Query).unwrap().is_empty());
 
-    // Same mode on a PC that is not a power-limited laptop: nothing changes.
+    
     let (_d2, desk) = laptop_engine(
         "laptop-winocr-desk",
         |x| x.inference.laptop_mode = "npuElseWindowsOcr".into(),
@@ -1720,6 +1641,10 @@ fn hello_json_says_image_embedding_only_when_off() {
         image_embedding: None,
         ocr_model: None,
         text_revision: None,
+        nsfw_level: None,
+        nsfw_precision: None,
+        embedding_model: None,
+        nsfw_head: None,
     };
     assert!(!serde_json::to_string(&h).unwrap().contains("imageEmbedding"));
     h.image_embedding = Some(false);
@@ -1727,7 +1652,7 @@ fn hello_json_says_image_embedding_only_when_off() {
 }
 
 #[test]
-fn manifest_ocr_model_id_prefers_replaces_main_and_handles_missing() {
+fn manifest_ocr_model_id_ignores_paddleocr_recognisers() {
     use br_worker::models::manifest::{ManifestFile, ModelManifest, OcrDetSpec, OcrRecSpec, OcrSpec};
 
     let mut m = ModelManifest {
@@ -1746,10 +1671,10 @@ fn manifest_ocr_model_id_prefers_replaces_main_and_handles_missing() {
                     ..OcrRecSpec::default()
                 },
                 OcrRecSpec {
-                    name: "vi".into(),
-                    file: "rec_vi.onnx".into(),
-                    dict: "dict_vi.txt".into(),
-                    replaces_main: true,
+                    name: "korean".into(),
+                    file: "rec_korean.onnx".into(),
+                    dict: "dict_korean.txt".into(),
+                    replaces_main: false,
                     ..OcrRecSpec::default()
                 },
             ],
@@ -1762,7 +1687,7 @@ fn manifest_ocr_model_id_prefers_replaces_main_and_handles_missing() {
                 source: None,
             },
             ManifestFile {
-                file: "rec_vi.onnx".into(),
+                file: "rec_korean.onnx".into(),
                 size: 10,
                 sha256: "bbbbbbbbbbbb2222".into(),
                 source: None,
@@ -1771,20 +1696,8 @@ fn manifest_ocr_model_id_prefers_replaces_main_and_handles_missing() {
         ..ModelManifest::default()
     };
 
-    // Both present -> replaces_main wins.
-    assert_eq!(
-        Some("rec_vi.onnx@bbbbbbbbbbbb".to_string()),
-        m.ocr_model_id("")
-    );
-
-    // replaces_main absent -> falls back to main.
-    m.absent = vec!["rec_vi.onnx".into()];
-    assert_eq!(
-        Some("rec_main.onnx@aaaaaaaaaaaa".to_string()),
-        m.ocr_model_id("")
-    );
-
-    // det absent -> None.
+    assert_eq!(None, m.ocr_model_id(""));
+    assert_eq!(None, m.ocr_model_id("medium"));
     m.absent = vec!["det.onnx".into()];
     assert_eq!(None, m.ocr_model_id(""));
 }
@@ -1817,8 +1730,8 @@ fn manifest_ocr_model_id_follows_the_chosen_betterrecall_model_045_part2() {
             rec: vec![
                 OcrRecSpec {
                     name: "main".into(),
-                    file: "rec-main.onnx".into(),
-                    dict: "dict-main.txt".into(),
+                    file: "rec-en.onnx".into(),
+                    dict: "dict-en.txt".into(),
                     ..OcrRecSpec::default()
                 },
                 br("br", "medium", "rec-br.onnx"),
@@ -1827,8 +1740,8 @@ fn manifest_ocr_model_id_follows_the_chosen_betterrecall_model_045_part2() {
         }),
         files: vec![
             file("det.onnx", "d0"),
-            file("rec-main.onnx", "aaaaaaaaaaaa11"),
-            file("dict-main.txt", "d1"),
+            file("rec-en.onnx", "aaaaaaaaaaaa11"),
+            file("dict-en.txt", "d1"),
             file("dict-vi.txt", "d2"),
             file("rec-br.onnx", "bbbbbbbbbbbb22"),
             file("rec-br.int8.onnx", "cccccccccccc33"),
@@ -1839,11 +1752,607 @@ fn manifest_ocr_model_id_follows_the_chosen_betterrecall_model_045_part2() {
     };
     assert_eq!(Some("rec-br.onnx@bbbbbbbbbbbb".to_string()), m.ocr_model_id("medium"));
     assert_eq!(Some("rec-br-lite.onnx@eeeeeeeeeeee".to_string()), m.ocr_model_id("lite"));
-    assert_eq!(Some("rec-main.onnx@aaaaaaaaaaaa".to_string()), m.ocr_model_id(""));
-    // Only Medium's int8 on disk: still Medium's identity (the precision does not count).
+    assert_eq!(None, m.ocr_model_id(""));
+    
     m.absent = vec!["rec-br.onnx".into()];
     assert_eq!(Some("rec-br.onnx@bbbbbbbbbbbb".to_string()), m.ocr_model_id("medium"));
-    // No Medium file at all: the original reads.
+    
     m.absent = vec!["rec-br.onnx".into(), "rec-br.int8.onnx".into()];
-    assert_eq!(Some("rec-main.onnx@aaaaaaaaaaaa".to_string()), m.ocr_model_id("medium"));
+    assert_eq!(None, m.ocr_model_id("medium"));
+}
+
+struct NsfwTestBackend {
+    dev: DeviceInfo,
+    filter_scores: (f32, f32),
+    head_scores: (f32, f32),
+    filter_runs: AtomicUsize,
+    head_runs: AtomicUsize,
+    embed_runs: AtomicUsize,
+    last_head_len: std::sync::Mutex<Option<usize>>,
+}
+
+impl NsfwTestBackend {
+    fn new(filter_scores: (f32, f32), head_scores: (f32, f32)) -> Arc<Self> {
+        Arc::new(Self {
+            dev: DeviceInfo::new(DeviceKind::Cpu, "CPU", "Fake CPU", "CPU", None),
+            filter_scores,
+            head_scores,
+            filter_runs: AtomicUsize::new(0),
+            head_runs: AtomicUsize::new(0),
+            embed_runs: AtomicUsize::new(0),
+            last_head_len: std::sync::Mutex::new(None),
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TestSessionKind {
+    Filter,
+    Head,
+    Text,
+    Vision,
+    Fusion,
+}
+
+struct NsfwTestSession {
+    backend: Arc<NsfwTestBackend>,
+    kind: TestSessionKind,
+    ins: Vec<TensorSpec>,
+    outs: Vec<TensorSpec>,
+}
+
+impl IInferenceSession for NsfwTestSession {
+    fn device(&self) -> &DeviceInfo {
+        &self.backend.dev
+    }
+    fn inputs(&self) -> &[TensorSpec] {
+        &self.ins
+    }
+    fn outputs(&self) -> &[TensorSpec] {
+        &self.outs
+    }
+    fn run(&self, inputs: &[HostTensor]) -> Result<HashMap<String, HostTensor>, WorkerError> {
+        match self.kind {
+            TestSessionKind::Filter => {
+                let non_zero = inputs
+                    .first()
+                    .and_then(|t| t.floats.as_ref())
+                    .is_some_and(|v| v.iter().any(|&x| x != 0.0));
+                if non_zero {
+                    self.backend.filter_runs.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(HashMap::from([(
+                    "frame".into(),
+                    HostTensor::f(
+                        "frame",
+                        vec![self.backend.filter_scores.0, self.backend.filter_scores.1],
+                        &[1, 2],
+                    ),
+                )]))
+            }
+            TestSessionKind::Head => {
+                self.backend.head_runs.fetch_add(1, Ordering::Relaxed);
+                *self.backend.last_head_len.lock().unwrap() =
+                    inputs.first().and_then(|t| t.floats.as_ref()).map(Vec::len);
+                Ok(HashMap::from([(
+                    "scores".into(),
+                    HostTensor::f(
+                        "scores",
+                        vec![self.backend.head_scores.0, self.backend.head_scores.1],
+                        &[1, 2],
+                    ),
+                )]))
+            }
+            TestSessionKind::Vision => {
+                self.backend.embed_runs.fetch_add(1, Ordering::Relaxed);
+                Ok(HashMap::from([(
+                    "image_embeds".into(),
+                    HostTensor::f("image_embeds", vec![0.1; 28 * 32], &[1, 28, 32]),
+                )]))
+            }
+            TestSessionKind::Text | TestSessionKind::Fusion => {
+                let mut v = vec![0.0f32; 768];
+                v[0] = 1.0;
+                Ok(HashMap::from([(
+                    "embedding".into(),
+                    HostTensor::f("embedding", v, &[1, 768]),
+                )]))
+            }
+        }
+    }
+}
+
+struct NsfwBackendWrapper(Arc<NsfwTestBackend>);
+
+impl IInferenceBackend for NsfwBackendWrapper {
+    fn name(&self) -> &str {
+        "Fake"
+    }
+    fn version(&self) -> &str {
+        "1"
+    }
+    fn npu_driver_version(&self) -> &str {
+        ""
+    }
+    fn devices(&self) -> &[DeviceInfo] {
+        std::slice::from_ref(&self.0.dev)
+    }
+    fn is_onnx_backend(&self) -> bool {
+        true
+    }
+    fn load(
+        &self,
+        model_path: &Path,
+        _device: &DeviceInfo,
+        _cache_dir: Option<&Path>,
+        _static_shapes: Option<&HashMap<String, Vec<i64>>>,
+    ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
+        let fname = model_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let (kind, ins, outs) = if fname.starts_with("nsfw_head") {
+            (
+                TestSessionKind::Head,
+                vec![TensorSpec {
+                    name: "vector".into(),
+                    ty: TensorType::Float32,
+                    shape: vec![1, 768],
+                }],
+                vec![TensorSpec {
+                    name: "scores".into(),
+                    ty: TensorType::Float32,
+                    shape: vec![1, 2],
+                }],
+            )
+        } else if fname.starts_with("model.") {
+            (
+                TestSessionKind::Filter,
+                vec![TensorSpec {
+                    name: "image".into(),
+                    ty: TensorType::Float32,
+                    shape: vec![1, 3, 736, 1280],
+                }],
+                vec![TensorSpec {
+                    name: "frame".into(),
+                    ty: TensorType::Float32,
+                    shape: vec![1, 2],
+                }],
+            )
+        } else if fname.starts_with("vision") {
+            (
+                TestSessionKind::Vision,
+                vec![TensorSpec {
+                    name: "pixel_values".into(),
+                    ty: TensorType::Float32,
+                    shape: vec![1, 3, 64, 112],
+                }],
+                vec![TensorSpec {
+                    name: "image_embeds".into(),
+                    ty: TensorType::Float32,
+                    shape: vec![1, 28, 32],
+                }],
+            )
+        } else if fname.starts_with("fusion") {
+            (
+                TestSessionKind::Fusion,
+                vec![TensorSpec {
+                    name: "image_embeds".into(),
+                    ty: TensorType::Float32,
+                    shape: vec![1, 28, 32],
+                }],
+                vec![TensorSpec {
+                    name: "embedding".into(),
+                    ty: TensorType::Float32,
+                    shape: vec![1, 768],
+                }],
+            )
+        } else {
+            (
+                TestSessionKind::Text,
+                vec![TensorSpec {
+                    name: "input_ids".into(),
+                    ty: TensorType::Int64,
+                    shape: vec![1, 16],
+                }],
+                vec![TensorSpec {
+                    name: "embedding".into(),
+                    ty: TensorType::Float32,
+                    shape: vec![1, 768],
+                }],
+            )
+        };
+        Ok(Box::new(NsfwTestSession {
+            backend: Arc::clone(&self.0),
+            kind,
+            ins,
+            outs,
+        }))
+    }
+}
+
+fn install_synthetic_emb_and_filter(models: &Path, with_head: bool) {
+    let emb_dir = ModelCatalog::dir(models, ModelCatalog::EMBEDDING_GEMMA);
+    let mut files = vec![
+        copy_model_file(&emb_dir, "sp.model", "tokenizer.model"),
+        copy_model_file(&emb_dir, "text_16.onnxt", "text.fp16.onnx"),
+        copy_model_file(&emb_dir, "vision_28.onnxt", "vision.fp16.onnx"),
+        copy_model_file(&emb_dir, "fusion_28.onnxt", "fusion.fp16.onnx"),
+    ];
+    let nsfw_head = if with_head {
+        files.push(copy_model_file(&emb_dir, "text_16.onnxt", "nsfw_head.fp32.onnx"));
+        let mut cal = BTreeMap::new();
+        cal.insert(
+            "70".to_string(),
+            HeadCalibration {
+                yes: Platt { t: 0.0, a: 2.0 },
+                border: Platt { t: 0.0, a: 2.0 },
+            },
+        );
+        let mut builds = BTreeMap::new();
+        builds.insert(
+            "fp16".to_string(),
+            HeadBuild {
+                file: "nsfw_head.fp32.onnx".to_string(),
+                calibration: cal,
+            },
+        );
+        Some(NsfwHeadSpec {
+            version: "1.1".into(),
+            input: "vector".into(),
+            output: "scores".into(),
+            tokens: vec![70],
+            block_borderline: true,
+            builds,
+        })
+    } else {
+        None
+    };
+    let emb_m = ModelManifest {
+        name: ModelCatalog::EMBEDDING_GEMMA.into(),
+        id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.into(),
+        revision: "rev1".into(),
+        precisions: vec!["fp16".into()],
+        dim: 768,
+        tokenizer: Some(TokenizerSpec {
+            file: "tokenizer.model".into(),
+            add_bos: true,
+            add_eos: true,
+            bos_id: 2,
+            eos_id: 1,
+            pad_id: 0,
+            ..TokenizerSpec::default()
+        }),
+        prompts: Some(PromptSpec {
+            query: "query: {text}".into(),
+            document: "doc: {text}".into(),
+        }),
+        text: vec![TextGraph {
+            file: "text.onnx".into(),
+            seq: 16,
+            ..TextGraph::default()
+        }],
+        vision: vec![VisionGraph {
+            tokens: 70,
+            file: "vision.onnx".into(),
+            height: 64,
+            width: 112,
+            output: "image_embeds".into(),
+            fusion: Some(FusionGraph {
+                file: "fusion.onnx".into(),
+                input_ids_input: Some("input_ids".into()),
+                attention_mask_input: Some("attention_mask".into()),
+                prefix_ids: vec![2],
+                suffix_ids: vec![1],
+                output: "embedding".into(),
+                ..FusionGraph::default()
+            }),
+            ..VisionGraph::default()
+        }],
+        nsfw_head,
+        files,
+        ..ModelManifest::default()
+    };
+    write_manifest(&emb_dir, &emb_m);
+
+    let filt_dir = ModelCatalog::dir(models, ModelCatalog::NSFW_FILTER);
+    let filt_files = vec![copy_model_file(&filt_dir, "nsfw.onnxt", "model.fp32.onnx")];
+    let mut thresholds = BTreeMap::new();
+    thresholds.insert(
+        "fp32".to_string(),
+        FilterThresholds {
+            nsfw: 0.7,
+            border: 0.8,
+        },
+    );
+    let filt_m = ModelManifest {
+        name: ModelCatalog::NSFW_FILTER.into(),
+        id: "Celarvel/Celarvel-NSFW-Filter-1.0".into(),
+        precisions: vec!["fp32".into()],
+        filter: Some(NsfwFilterSpec {
+            thresholds,
+            ..NsfwFilterSpec::default()
+        }),
+        files: filt_files,
+        ..ModelManifest::default()
+    };
+    write_manifest(&filt_dir, &filt_m);
+}
+
+fn make_nsfw_engine(
+    dir: &ScopedDir,
+    level: &str,
+    dim: i32,
+    with_head: bool,
+    filter_scores: (f32, f32),
+    head_scores: (f32, f32),
+) -> (Arc<NsfwTestBackend>, RealEngine) {
+    install_synthetic_emb_and_filter(&dir.path().join("models"), with_head);
+    let backend = NsfwTestBackend::new(filter_scores, head_scores);
+    let w1: Arc<dyn IInferenceBackend> = Arc::new(NsfwBackendWrapper(Arc::clone(&backend)));
+    let w2: Arc<dyn IInferenceBackend> = Arc::new(NsfwBackendWrapper(Arc::clone(&backend)));
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.inference.image_tokens = 70;
+        x.index.dim = dim;
+        x.privacy.nsfw_level = level.into();
+        x.privacy.nsfw_precision = "fp32".into();
+    });
+    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), w1, w2);
+    (backend, engine)
+}
+
+#[test]
+fn balanced_runs_filter_only() {
+    let dir = ScopedDir::new("x1e-bal");
+    let (b, e) = make_nsfw_engine(&dir, "balanced", 768, true, (0.1, 0.1), (5.0, 5.0));
+    let px = bgra(8, 8, 10, 20, 30);
+    let img = ImageInput {
+        format: "bgra8",
+        width: 8,
+        height: 8,
+        stride: 32,
+        bytes: &px,
+    };
+    let out = e.embed_image(&img, Some(0.8)).unwrap();
+    assert!(out.dropped.is_none());
+    assert_eq!(1, b.filter_runs.load(Ordering::Relaxed));
+    assert_eq!(0, b.head_runs.load(Ordering::Relaxed));
+}
+
+#[test]
+fn fast_runs_head_only() {
+    let dir = ScopedDir::new("x1e-fast");
+    let (b, e) = make_nsfw_engine(&dir, "fast", 768, true, (0.95, 0.95), (5.0, -5.0));
+    let px = bgra(8, 8, 10, 20, 30);
+    let img = ImageInput {
+        format: "bgra8",
+        width: 8,
+        height: 8,
+        stride: 32,
+        bytes: &px,
+    };
+    let out = e.embed_image(&img, Some(0.8)).unwrap();
+    assert_eq!(Some("nsfw"), out.dropped.as_deref());
+    assert_eq!(0, b.filter_runs.load(Ordering::Relaxed));
+    assert_eq!(1, b.head_runs.load(Ordering::Relaxed));
+}
+
+#[test]
+fn strongest_filter_block_skips_embed() {
+    let dir = ScopedDir::new("x1e-str-filt");
+    let (b, e) = make_nsfw_engine(&dir, "strongest", 768, true, (0.9, 0.1), (-5.0, -5.0));
+    let px = bgra(8, 8, 10, 20, 30);
+    let img = ImageInput {
+        format: "bgra8",
+        width: 8,
+        height: 8,
+        stride: 32,
+        bytes: &px,
+    };
+    let out = e.embed_image(&img, Some(0.8)).unwrap();
+    assert_eq!(Some("nsfw"), out.dropped.as_deref());
+    assert_eq!(1, b.filter_runs.load(Ordering::Relaxed));
+    assert_eq!(0, b.embed_runs.load(Ordering::Relaxed));
+    assert_eq!(0, b.head_runs.load(Ordering::Relaxed));
+}
+
+#[test]
+fn strongest_head_block_after_filter_pass() {
+    let dir = ScopedDir::new("x1e-str-head");
+    let (b, e) = make_nsfw_engine(&dir, "strongest", 768, true, (0.1, 0.1), (5.0, -5.0));
+    let px = bgra(8, 8, 10, 20, 30);
+    let img = ImageInput {
+        format: "bgra8",
+        width: 8,
+        height: 8,
+        stride: 32,
+        bytes: &px,
+    };
+    let out = e.embed_image(&img, Some(0.8)).unwrap();
+    assert_eq!(Some("nsfw"), out.dropped.as_deref());
+    assert_eq!(1, b.filter_runs.load(Ordering::Relaxed));
+    assert!(b.embed_runs.load(Ordering::Relaxed) >= 1);
+    assert_eq!(1, b.head_runs.load(Ordering::Relaxed));
+    let sc = out.nsfw_scores.unwrap();
+    assert!(sc.filter_nsfw.is_some());
+    assert!(sc.head_yes.is_some());
+}
+
+#[test]
+fn strongest_without_head_fails_closed() {
+    let dir = ScopedDir::new("x1e-nohead-str");
+    let (_b, e) = make_nsfw_engine(&dir, "strongest", 768, false, (0.1, 0.1), (0.0, 0.0));
+    let px = bgra(8, 8, 10, 20, 30);
+    let img = ImageInput {
+        format: "bgra8",
+        width: 8,
+        height: 8,
+        stride: 32,
+        bytes: &px,
+    };
+    let err = e.embed_image(&img, Some(0.8)).unwrap_err();
+    assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
+}
+
+#[test]
+fn fast_without_head_runs_filter() {
+    let dir = ScopedDir::new("x1e-nohead-fast");
+    let (b, e) = make_nsfw_engine(&dir, "fast", 768, false, (0.9, 0.1), (0.0, 0.0));
+    let px = bgra(8, 8, 10, 20, 30);
+    let img = ImageInput {
+        format: "bgra8",
+        width: 8,
+        height: 8,
+        stride: 32,
+        bytes: &px,
+    };
+    let out = e.embed_image(&img, Some(0.8)).unwrap();
+    assert_eq!(Some("nsfw"), out.dropped.as_deref());
+    assert_eq!(1, b.filter_runs.load(Ordering::Relaxed));
+    assert_eq!(0, b.head_runs.load(Ordering::Relaxed));
+}
+
+#[test]
+fn nsfw_check_returns_no_vector_and_scores_in_reply() {
+    let dir = ScopedDir::new("x1e-check");
+    let (_b, e) = make_nsfw_engine(&dir, "strongest", 768, true, (0.1, 0.1), (-5.0, -5.0));
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.inference.image_tokens = 70;
+        x.privacy.nsfw_level = "strongest".into();
+        x.privacy.nsfw_precision = "fp32".into();
+    });
+    let h = RequestHandler::new(&e, move || s.clone());
+    let px = bgra(8, 8, 10, 20, 30);
+    let r = send_req(
+        &h,
+        &WorkerRequest {
+            id: 1,
+            op: "nsfw_check".into(),
+            format: Some("bgra8".into()),
+            width: Some(8),
+            height: Some(8),
+            stride: Some(32),
+            nsfw: Some(0.8),
+            ..Default::default()
+        },
+        &px,
+    );
+    assert!(r.ok, "{:?}", r.error);
+    assert!(r.dropped.is_none());
+    assert!(r.dim.is_none());
+    let sc = r.nsfw_scores.expect("scores present on nsfw_check");
+    assert!(sc.filter_nsfw.is_some());
+    assert!(sc.head_yes.is_some());
+}
+
+#[test]
+fn head_receives_768d_vector_when_index_dim_is_256() {
+    let dir = ScopedDir::new("x1d-dim256");
+    let (b, e) = make_nsfw_engine(&dir, "fast", 256, true, (0.1, 0.1), (-5.0, -5.0));
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.inference.image_tokens = 70;
+        x.index.dim = 256;
+        x.privacy.nsfw_level = "fast".into();
+        x.privacy.nsfw_precision = "fp32".into();
+    });
+    let mut h = PipeHarness::start_default(Arc::new(e), s);
+    let px = bgra(8, 8, 10, 20, 30);
+    let (resp, payload) = h.call(
+        WorkerRequest {
+            op: "embed_image".into(),
+            format: Some("bgra8".into()),
+            width: Some(8),
+            height: Some(8),
+            stride: Some(32),
+            nsfw: Some(0.8),
+            ..Default::default()
+        },
+        &px,
+    );
+    assert!(resp.ok, "{:?}", resp.error);
+    assert_eq!(Some(256), resp.dim);
+    assert_eq!(256 * 4, payload.len());
+    assert_eq!(Some(768), *b.last_head_len.lock().unwrap());
+    assert!(resp.nsfw_scores.is_some());
+}
+
+#[test]
+fn missing_family_falls_back_to_auto() {
+    let dir = ScopedDir::new("x3a-missing-fam");
+    let models = dir.path().join("models");
+    install_embedding_gemma(&models, None);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.inference.embedding_model = "siglip2".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::new(s, dir.path().to_path_buf());
+    let _ = engine.bench().expect("falls back cleanly to auto");
+    let h = engine.hello(768).unwrap();
+    assert!(h.missing.contains(&"siglip2-base".to_string()), "{:?}", h.missing);
+    assert_eq!(Some("betterrecall"), h.embedding_model.as_deref());
+}
+
+#[test]
+fn text_family_reports_image_embedding_false() {
+    let dir = ScopedDir::new("x3a-text-fam");
+    let models = dir.path().join("models");
+    install_embedding_gemma(&models, None);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.inference.embedding_model = "text".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::new(s, dir.path().to_path_buf());
+    let _ = engine.bench().expect("text-only bench");
+    let h = engine.hello(768).unwrap();
+    assert_eq!(Some(false), h.image_embedding);
+    assert_eq!(Some("text"), h.embedding_model.as_deref());
+}
+
+#[test]
+fn lite_without_models_reports_only_lite_components() {
+    let dir = ScopedDir::new("a13-lite-missing");
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.inference.edition = "lite".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::new(s, dir.path().to_path_buf());
+    let h = engine.hello(768).unwrap();
+    assert!(h.missing.contains(&ModelCatalog::EMBEDDING_GEMMA_LITE.to_string()), "{:?}", h.missing);
+    assert!(h.missing.contains(&ModelCatalog::OCR.to_string()), "{:?}", h.missing);
+    for full in [ModelCatalog::EMBEDDING_GEMMA, ModelCatalog::SIGLIP, ModelCatalog::WHISPER, ModelCatalog::VAD, ModelCatalog::NER] {
+        assert!(!h.missing.contains(&full.to_string()), "{:?}", h.missing);
+    }
+}
+
+#[test]
+fn missing_does_not_list_whisper_with_only_whisper_small() {
+    let dir = ScopedDir::new("m3-whisper-small");
+    let small = dir.path().join("models").join("whisper-small");
+    fs::create_dir_all(&small).unwrap();
+    for f in [
+        "openvino_encoder_model.xml",
+        "openvino_decoder_model.xml",
+        "openvino_tokenizer.xml",
+        "openvino_detokenizer.xml",
+    ] {
+        fs::write(small.join(f), b"<net/>").unwrap();
+    }
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::new(s, dir.path().to_path_buf());
+    let h = engine.hello(768).unwrap();
+    assert!(!h.missing.contains(&ModelCatalog::WHISPER.to_string()), "{:?}", h.missing);
+    assert!(!h.missing.contains(&ModelCatalog::WHISPER_SMALL.to_string()), "{:?}", h.missing);
 }

@@ -1,34 +1,20 @@
 //! 0.4.5 part 2: windowed tile grid for the Timeline.
-//!
-//! Only the rows near the viewport are built as elements; thumbnails are fetched for a wider window
-//! that leans the way the user scrolls (further the faster) and dropped once they fall behind it.
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-/// Row windows (row indices, end exclusive) for one frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TileWindows {
-    /// Rows built as elements; the rest of the grid is two spacers.
     pub render: Range<usize>,
-    /// Rows whose thumbnails are fetched (pinned in the cache).
     pub fetch: Range<usize>,
-    /// Rows whose decoded thumbnails stay in memory; everything outside is released.
     pub keep: Range<usize>,
 }
 
-/// Seconds of scrolling the fetch window covers ahead of the viewport.
 const LEAD_S: f32 = 0.6;
-/// Most extra rows fetched ahead for speed.
 const MAX_EXTRA_ROWS: usize = 30;
-/// Above this speed (rows/s) the rows behind are released early.
 const FAST_ROWS_PER_S: f32 = 8.0;
-/// Below this speed (rows/s) the grid counts as still.
 const STILL_ROWS_PER_S: f32 = 0.5;
 
-/// Pure: the windows for a grid of `total_rows` rows of `row_h` px scrolled to `scroll_y` px
-/// (0 = top, growing downward) in a viewport `viewport_h` px tall, moving `rows_per_s`
-/// (positive = down).
 pub fn tile_windows(
     scroll_y: f32,
     viewport_h: f32,
@@ -48,7 +34,6 @@ pub fn tile_windows(
     let up = rows_per_s < -STILL_ROWS_PER_S;
     let moving = down || up;
 
-    // (rows above, rows below) for each window.
     let fetch_ahead = 2 + extra;
     let fetch_behind = if moving { 1 } else { 2 };
     let keep_ahead = fetch_ahead + 2;
@@ -75,7 +60,6 @@ pub fn tile_windows(
     }
 }
 
-/// Item indices of rows `rows` in a grid of `cols` columns holding `len` items.
 pub fn row_items(rows: &Range<usize>, cols: usize, len: usize) -> Range<usize> {
     let cols = cols.max(1);
     let start = rows.start.saturating_mul(cols).min(len);
@@ -83,7 +67,6 @@ pub fn row_items(rows: &Range<usize>, cols: usize, len: usize) -> Range<usize> {
     start..end.max(start)
 }
 
-/// Scroll speed in rows per second, smoothed; resets after a pause.
 #[derive(Debug, Clone)]
 pub struct ScrollVelocity {
     last_y: f32,
@@ -98,10 +81,8 @@ impl Default for ScrollVelocity {
 }
 
 impl ScrollVelocity {
-    /// A gap this long between frames starts a new measurement.
     const RESET_AFTER: Duration = Duration::from_millis(400);
 
-    /// Record the offset `y` (px, growing downward) seen at `now`; returns the smoothed speed.
     pub fn update(&mut self, y: f32, row_h: f32, now: Instant) -> f32 {
         let row_h = row_h.max(1.0);
         match self.last_at {
@@ -127,8 +108,6 @@ impl ScrollVelocity {
     }
 }
 
-/// Offset (px, growing downward) that brings row `row` fully into a viewport `viewport_h` tall
-/// now scrolled to `scroll_y`; `None` when it is already shown.
 pub fn scroll_to_row(row: usize, scroll_y: f32, viewport_h: f32, row_h: f32, tile_h: f32) -> Option<f32> {
     let top = row as f32 * row_h;
     let bottom = top + tile_h;
@@ -149,7 +128,6 @@ mod tests {
 
     #[test]
     fn still_grid_is_symmetric_around_the_viewport() {
-        // Rows 10..15 shown (y = 1840, 5 rows tall).
         let w = tile_windows(10.0 * ROW, 5.0 * ROW, ROW, 1000, 0.0);
         assert_eq!(w.render, 9..16);
         assert_eq!(w.fetch, 8..17);
@@ -159,7 +137,6 @@ mod tests {
     #[test]
     fn fast_scroll_down_fetches_further_below_and_releases_above_early() {
         let w = tile_windows(10.0 * ROW, 5.0 * ROW, ROW, 1000, 20.0);
-        // extra = ceil(20 * 0.6) = 12 rows ahead.
         assert_eq!(w.fetch, 9..(15 + 2 + 12));
         assert_eq!(w.keep, 8..(15 + 2 + 12 + 2));
         assert_eq!(w.render, 9..(15 + 1 + 4));
@@ -201,15 +178,12 @@ mod tests {
         let t0 = Instant::now();
         let mut v = ScrollVelocity::default();
         assert_eq!(v.update(0.0, ROW, t0), 0.0);
-        // 1 row in 100 ms = 10 rows/s; first sample gives 40% of it.
         let s = v.update(ROW, ROW, t0 + Duration::from_millis(100));
         assert!((s - 4.0).abs() < 0.01, "{s}");
         let s = v.update(2.0 * ROW, ROW, t0 + Duration::from_millis(200));
         assert!((s - 6.4).abs() < 0.01, "{s}");
-        // Upward movement turns it negative.
         let s = v.update(0.0, ROW, t0 + Duration::from_millis(300));
         assert!(s < 0.0);
-        // A pause resets it.
         assert_eq!(v.update(0.0, ROW, t0 + Duration::from_millis(900)), 0.0);
     }
 

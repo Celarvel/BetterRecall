@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 pub mod agent_host;
 pub mod agent_state;
 pub mod bench;
 pub mod capture_app;
+pub mod capture_load_run;
 pub mod dev_self_test;
 pub mod diag_log;
 pub mod diagnostics;
@@ -20,11 +21,13 @@ pub mod os_integrity;
 pub mod panic_press;
 pub mod shell;
 pub mod storage_guard;
+pub mod ui_tether;
 pub mod update;
 
 pub use agent_host::{AgentHost, AgentOptions};
 pub use agent_state::{PauseController, ReadGate, UNLOCK_GRACE_MS, UiPresence, UiRelock};
 pub use bench::{AgentBenchTarget, BenchError, BenchRunner, BenchTarget, EncoderBenchSpec, EncoderOption};
+pub use capture_load_run::CaptureLoadRun;
 pub use dev_self_test::DevSelfTest;
 pub use diagnostics::Diagnostics;
 pub use hardware_probe::{HardwareProbe, OutputDesc};

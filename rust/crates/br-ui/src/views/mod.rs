@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 pub mod about;
 pub mod bypass;
@@ -14,15 +14,19 @@ pub mod detail_pane;
 pub mod diagnostics;
 pub mod donate;
 pub mod edition;
+pub mod engine_choice;
 pub mod help;
 pub mod home;
 pub mod launcher;
 pub mod mcp;
 pub mod models_page;
 pub mod onboarding;
+pub mod onboarding_art;
 pub mod player;
 pub mod presence;
+pub mod protections;
 pub mod reindex;
+pub mod release_notes;
 pub mod replays;
 pub mod settings;
 pub mod settings_schema;
@@ -34,5 +38,6 @@ pub mod timeline;
 pub mod timeline_filter;
 pub mod tip;
 pub mod unlock;
+pub mod viewer;
 pub mod os_integrity_page;
 pub mod update_page;

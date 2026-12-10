@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Encrypted store, binary vector index, ULID ids, export journal, and zip capture exporter.
 
@@ -29,7 +29,6 @@ pub use export_journal::ExportJournal;
 pub use ids::Ids;
 pub use vector_index::{BinaryVectorIndex, VectorCandidate, VectorFilter, VectorIndex};
 
-/// Unified error type for store, SQLite3MC, and export operations.
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error(transparent)]
@@ -68,15 +67,15 @@ impl StoreError {
     }
 }
 
-/// A mutual-exclusion lock that also supports bounded `try_lock_for(Duration)`.
 pub(crate) struct TimedMutex<T> {
     locked: Mutex<bool>,
     cv: Condvar,
     data: UnsafeCell<T>,
 }
 
-// SAFETY: Access to `data` is serialized by `locked`.
+// SAFETY: TimedMutex exclusively owns T and exposes it only through the internal Mutex<bool> lock protocol.
 unsafe impl<T: Send> Send for TimedMutex<T> {}
+// SAFETY: concurrent access to data is serialized by locked/cv so only one TimedMutexGuard exists at a time.
 unsafe impl<T: Send> Sync for TimedMutex<T> {}
 
 pub(crate) struct TimedMutexGuard<'a, T> {
@@ -126,14 +125,14 @@ impl<T> TimedMutex<T> {
 impl<T> Deref for TimedMutexGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
-        // SAFETY: Guard holds exclusive ownership of the lock.
+        // SAFETY: holding TimedMutexGuard guarantees exclusive access to self.mutex.data.
         unsafe { &*self.mutex.data.get() }
     }
 }
 
 impl<T> DerefMut for TimedMutexGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        // SAFETY: Guard holds exclusive ownership of the lock.
+        // SAFETY: holding TimedMutexGuard guarantees exclusive mutable access to self.mutex.data.
         unsafe { &mut *self.mutex.data.get() }
     }
 }

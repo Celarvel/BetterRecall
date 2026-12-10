@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Sweep 6 G3 agent status contract tests:
 //! - `pause` sets `userPaused` in status and `resume` clears it (br-agent).
-//! - A storage-paused agent reports `paused` with reason `storage` (br-agent).
-//! - `AgentHost` + `CommandProcessor` report `unlockNeeds` transitions across password/passphrase/none.
 
 mod common;
 
@@ -98,7 +96,6 @@ fn pause_sets_user_paused_and_resume_clears_it() {
     assert!(!st0.paused);
     assert!(!st0.user_paused);
 
-    // Direct AgentControl user pause sets user_paused=true; resume clears it.
     agent.pause(Some(Duration::from_secs(60)), "user");
     let st1 = agent.get_status();
     assert!(st1.paused);
@@ -110,7 +107,6 @@ fn pause_sets_user_paused_and_resume_clears_it() {
     assert!(!st2.paused);
     assert!(!st2.user_paused);
 
-    // Over CommandProcessor UI verbs: `pause 60` sets `userPaused: true`, `resume` clears it.
     let mut ui = ClientSession::new(PipeKind::Ui, 1, r"C:\app\BetterRecall.UI.exe");
     let r = proc.handle(&mut ui, "pause 60", &CancelToken::none());
     assert!(Envelope::parse(&r.line).unwrap().0);
@@ -140,8 +136,6 @@ fn storage_paused_status_mapping_reports_paused_with_reason_storage() {
     let dir = TempDir::new("storage-paused");
     let (core, agent, proc) = make_agent(&dir);
 
-    // Note: The real trigger (AgentHost::storage_check) is private and not driven here without a seam.
-    // Apply the storage pause to verify status mapping through AgentControl and CommandProcessor.
     agent.pause_controller().set("storage", None);
 
     let st = agent.get_status();
@@ -150,7 +144,6 @@ fn storage_paused_status_mapping_reports_paused_with_reason_storage() {
     assert!(!st.user_paused);
     assert_eq!(Some("storage".to_string()), st.pause_reason);
 
-    // Status verb over CommandProcessor reports paused=true, pauseReason="storage", userPaused=false.
     let mut ui = ClientSession::new(PipeKind::Ui, 1, r"C:\app\BetterRecall.UI.exe");
     let r = proc.handle(&mut ui, "status", &CancelToken::none());
     let (ok, d, _) = Envelope::parse(&r.line).unwrap();
@@ -170,12 +163,10 @@ fn agent_status_over_command_processor_reports_unlock_needs_transitions() {
     let (core, agent, proc) = make_agent(&dir);
     let mut ui = ClientSession::new(PipeKind::Ui, 1, r"C:\app\BetterRecall.UI.exe");
 
-    // Open gate first -> unlockNeeds="none".
     agent.open_read_gate();
     let (_, d, _) = Envelope::parse(&proc.handle(&mut ui, "status", &CancelToken::none()).line).unwrap();
     assert_eq!("none", d.unwrap()["unlockNeeds"]);
 
-    // Configure password + unlockMethod=password, then lock -> unlockNeeds="password".
     let (ok, _, _) = Envelope::parse(
         &proc
             .handle(&mut ui, r#"password set {"new":"agent-pw-123"}"#, &CancelToken::none())
@@ -192,7 +183,6 @@ fn agent_status_over_command_processor_reports_unlock_needs_transitions() {
     let (_, d, _) = Envelope::parse(&proc.handle(&mut ui, "status", &CancelToken::none()).line).unwrap();
     assert_eq!("password", d.unwrap()["unlockNeeds"]);
 
-    // Unlock with password -> unlockNeeds="none".
     let (ok, _, _) = Envelope::parse(
         &proc
             .handle(&mut ui, "unlock agent-pw-123", &CancelToken::none())
@@ -205,4 +195,38 @@ fn agent_status_over_command_processor_reports_unlock_needs_transitions() {
 
     agent.shutdown();
     core.shutdown();
+}
+
+#[test]
+fn amd_driver_state_from_the_worker_shows_only_while_the_setting_is_on() {
+    let write_status = |home: &std::path::Path, json: &[u8]| {
+        let path = br_contracts::DataPaths::amd_ep_status(home);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, json).unwrap();
+        path
+    };
+
+    let off = TempDir::new("amd-ep-status-off");
+    write_status(off.path(), br#"{"state":"downloading"}"#);
+    let (_core, agent, _proc) = make_agent(&off);
+    assert!(agent.get_status().amd_ep.is_none());
+    agent.shutdown();
+
+    let on = TempDir::new("amd-ep-status-on");
+    std::fs::write(
+        br_contracts::DataPaths::settings_file(on.path()),
+        br#"{"inference":{"amdExperimental":true}}"#,
+    )
+    .unwrap();
+    let path = write_status(on.path(), br#"{"state":"downloading"}"#);
+    let (_core, agent, _proc) = make_agent(&on);
+    let st = agent.get_status().amd_ep.expect("amd status");
+    assert_eq!(br_contracts::AMD_EP_DOWNLOADING, st.state);
+    write_status(on.path(), br#"{"state":"failed","detail":"WinMLEpEnsureReady 0x80070005"}"#);
+    let st = agent.get_status().amd_ep.expect("amd status");
+    assert_eq!(br_contracts::AMD_EP_FAILED, st.state);
+    assert_eq!(Some("WinMLEpEnsureReady 0x80070005"), st.detail.as_deref());
+    std::fs::remove_file(&path).unwrap();
+    assert!(agent.get_status().amd_ep.is_none());
+    agent.shutdown();
 }

@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Port of tests/BetterRecall.Worker.Tests/EndToEndTests.cs: runs the built BetterRecall.Worker.exe
-//! from the layout (`BR_LAYOUT_DIR`). The positive cases stage `<install>\BetterRecall.Agent.exe`
-//! (br-fake-agent under that name) and `<install>\worker\` (a copy of the built worker), so the
-//! worker's server-image check passes for the right reason. Skips with a message when no layout.
+//! from the layout (`BR_LAYOUT_DIR`).
 
 use std::fs;
 use std::io::Write;
@@ -27,12 +25,10 @@ fn stage(tag: &str, layout: &Path, files: WorkerFiles) -> StagedInstall {
     StagedInstall::stage(tag, &worker_dir, Path::new(FAKE_AGENT), files).expect("stage install")
 }
 
-/// The worker exe straight from the layout (read-only use: it writes only under `--home`).
 fn direct_worker_exe(layout: &Path) -> PathBuf {
     InstallLayout::full(layout, InstallLayout::WORKER_EXE)
 }
 
-/// Runs the staged fake agent and returns the lines of its out file.
 fn run_agent(
     install: &StagedInstall,
     home: &Path,
@@ -45,7 +41,6 @@ fn run_agent(
         .arg(home)
         .arg(out)
         .args(extra)
-        // Keeps anything that falls back to the default data folder inside the test home.
         .env(DataPaths::HOME_ENV, home);
     let mut agent = ChildGuard::new(cmd.spawn().expect("start fake agent"));
     assert!(
@@ -98,7 +93,6 @@ fn worker_exe_fake_mode_end_to_end_with_hardening() {
     let scratch = scoped("e2e");
     let root = scratch.path();
 
-    // Seed 16 old logs + an oversized (10 MiB) today log so startup exercises C8 pruning & rotation.
     let home = root.join("home");
     write_settings(&home, |s| {
         s.inference.fake = true;
@@ -142,8 +136,13 @@ fn worker_exe_fake_mode_end_to_end_with_hardening() {
     assert_eq!("exit=0", lines[6]);
 
     let files = worker_logs(&home);
-    assert_eq!(14, files.len(), "{files:#?}");
+    assert!(files.len() <= 2, "{files:#?}");
     assert!(!oldest.expect("oldest log").exists());
+    for i in 1..=16 {
+        let old_date = before + TimeDelta::days(-30 + i);
+        let old = logs_dir.join(format!("worker-{}.log", old_date.format("%Y%m%d")));
+        assert!(!old.exists(), "log older than 3 days kept: {}", old.display());
+    }
     let active = if Local::now().date_naive() == before.date_naive() {
         let prefix = format!("worker-{today}-");
         let rotated: Vec<&PathBuf> = files
@@ -168,7 +167,6 @@ fn worker_exe_fake_mode_end_to_end_with_hardening() {
     assert!(text.contains("hardening applied=["), "{text}");
     assert!(!text.contains("hello world"), "content in logs: {text}");
 
-    // Sweep 4 C5 + A-M3: agent settings on stdin win over settings.json, and bench/embed replies name the embedder.
     let space_home = root.join("home-space");
     write_settings(&space_home, |s| {
         s.inference.fake = false;
@@ -176,7 +174,7 @@ fn worker_exe_fake_mode_end_to_end_with_hardening() {
         s.security.memory_isolation = false;
     });
     let agent_keys =
-        r#"{"inference":{"fake":true},"index":{"dim":512},"security":{"memoryIsolation":false}}"#;
+        r#"{"inference":{"fake":true},"index":{"dim":512},"security":{"memoryIsolation":false},"log":{"level":"info"}}"#;
     let space = run_agent(
         &install,
         &space_home,
@@ -191,23 +189,21 @@ fn worker_exe_fake_mode_end_to_end_with_hardening() {
         space[1].contains(r#""model":"fake/embeddinggemma-2""#),
         "{}",
         space[1]
-    ); // bench
+    );
     assert!(space[1].contains(r#""device":"CPU""#), "{}", space[1]);
     assert!(
         space[2].contains(r#""model":"fake/embeddinggemma-2""#),
         "{}",
         space[2]
-    ); // embed_text
+    );
     assert!(space[2].contains(r#""revision":"fake-1""#), "{}", space[2]);
-    assert!(space[2].ends_with("payload=2048"), "{}", space[2]); // 512 floats
+    assert!(space[2].ends_with("payload=2048"), "{}", space[2]);
     assert_eq!("exit=0", space[4]);
     let space_log = single_log_text(&space_home);
     assert!(space_log.contains("start settings=agent "), "{space_log}");
     assert!(space_log.contains(" fake=True "), "{space_log}");
 }
 
-/// SF1 (review): --settings-stdin with input that is missing, not JSON or too large: the real
-/// worker exe exits with 2 (bad arguments or settings) instead of running on defaults.
 fn bad_settings_input(kind: &str) {
     let layout = require_layout!();
     let scratch = scoped("s4w-bad");
@@ -228,7 +224,7 @@ fn bad_settings_input(kind: &str) {
         _ => Vec::new(),
     };
     if let Some(mut stdin) = worker.child().stdin.take() {
-        let _ = stdin.write_all(&input); // the worker may already have exited
+        let _ = stdin.write_all(&input);
     }
     let st = worker
         .wait_timeout(Duration::from_secs(30))
@@ -254,9 +250,6 @@ fn worker_exe_exits_on_bad_settings_input_huge() {
     bad_settings_input("huge");
 }
 
-/// Real mode in the real exe with memory isolation on: OpenVINO, ONNX Runtime and the image
-/// decoders must still load under the mitigation policies (child processes blocked, strict
-/// handles, DLL search limited to app dir + System32).
 #[test]
 fn worker_exe_real_mode_loads_runtimes_under_hardening() {
     let layout = require_layout!();
@@ -267,6 +260,8 @@ fn worker_exe_real_mode_loads_runtimes_under_hardening() {
         s.inference.fake = false;
         s.security.memory_isolation = true;
         s.index.dim = 768;
+        s.log.level = "info".into();
+        s.privacy.nsfw_level = "balanced".into();
     });
     let models = home.join("models");
     install_embedding_gemma(&models);

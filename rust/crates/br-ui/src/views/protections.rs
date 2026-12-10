@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! What protects the history on this PC, from the effective settings (0.4.6 S10).
+
+use br_contracts::edition::Feature;
+
+use crate::i18n::{tr, trf};
+use crate::mock::Settings;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtectionLine {
+    pub id: &'static str,
+    pub text: String,
+    pub settings_key: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProtectionContext {
+    pub dev_active: bool,
+    pub ocr_ready: bool,
+    pub hello_available: bool,
+}
+
+pub fn ocr_ready(s: &Settings, models: &crate::mock::ModelsList) -> bool {
+    s.ocr.enabled
+        && (s.ocr.engine == "windows"
+            || models.components.iter().any(|c| c.id == "ocr" && c.state == "complete"))
+}
+
+// PRIVACY: Report only enforced protections; omit unlock in dev mode, redaction without OCR, and local-only if AI/MCP is on.
+pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionLine> {
+    let mut out = Vec::new();
+    let mut push = |id: &'static str, text: String, settings_key: &'static str| {
+        out.push(ProtectionLine { id, text, settings_key });
+    };
+    let lite_ok = |f: Feature| crate::views::edition::is_on(f, s);
+
+    let unlock = !ctx.dev_active && s.security.require_unlock;
+    if unlock {
+        let with = if s.security.unlock_method == "hello" && ctx.hello_available {
+            tr("Windows Hello")
+        } else {
+            tr("your password")
+        };
+        let minutes = s.security.background_relock_min;
+        let mut text = if minutes <= 0 {
+            trf(
+                "Your history is encrypted on this PC and opens with {0}. It locks again as soon as you close BetterRecall.",
+                &[&with],
+            )
+        } else {
+            trf(
+                "Your history is encrypted on this PC and opens with {0}. It locks again {1} minutes after you close BetterRecall.",
+                &[&with, &minutes],
+            )
+        };
+        if s.security.lock_on_session_lock {
+            text.push(' ');
+            text.push_str(tr("It also locks when Windows locks."));
+        }
+        push("unlock", text, "security.requireUnlock");
+    } else {
+        push("encrypted", tr("Your history is encrypted on this PC.").to_string(), "security.requireUnlock");
+    }
+
+    if s.security.exclude_own_windows && lite_ok(Feature::ExcludeOwnWindows) {
+        push(
+            "hidden-windows",
+            tr("BetterRecall windows are hidden from screenshots, recordings and screen sharing; they show as empty.").to_string(),
+            "security.excludeOwnWindows",
+        );
+    }
+
+    let redact = [
+        s.privacy.redact_passwords,
+        s.privacy.redact_cards,
+        s.privacy.redact_ids,
+        s.privacy.redact_birth_dates,
+        s.privacy.redact_emails,
+        s.privacy.redact_phones,
+        s.privacy.redact_names && lite_ok(Feature::NameRedaction),
+        s.privacy.redact_addresses && lite_ok(Feature::NameRedaction),
+    ];
+    if ctx.ocr_ready && redact.iter().any(|on| *on) {
+        push(
+            "redaction",
+            tr("Passwords, card numbers and the other kinds of text you chose are blacked out before anything is saved. Screens that cannot be checked are not saved.").to_string(),
+            "privacy.redactPasswords",
+        );
+    }
+
+    if !s.privacy.deny_processes.is_empty() || !s.privacy.deny_title_patterns.is_empty() {
+        push(
+            "excluded",
+            trf(
+                "Apps and windows on the exclusion list are never captured ({0} apps, {1} window titles).",
+                &[&s.privacy.deny_processes.len(), &s.privacy.deny_title_patterns.len()],
+            ),
+            "privacy.denyProcesses",
+        );
+    }
+    if s.privacy.browser_badge_detection {
+        push(
+            "private-windows",
+            tr("Private browser windows are recognized by their badge and skipped.").to_string(),
+            "privacy.browserBadgeDetection",
+        );
+    }
+
+    if s.privacy.nsfw_filter && lite_ok(Feature::NsfwFilter) {
+        push("nsfw", tr("Explicit images are filtered out.").to_string(), "privacy.nsfwFilter");
+    }
+
+    if !s.ai.enabled && !s.mcp.enabled {
+        push(
+            "local-only",
+            tr("Nothing leaves this PC unless you turn on cloud describe or the MCP server.").to_string(),
+            "ai.enabled",
+        );
+    }
+
+    if !s.hotkeys.panic.trim().is_empty() {
+        let text = if s.privacy.panic_purge_minutes > 0 {
+            trf(
+                "Panic key {0} locks at once; pressed again within 10 seconds, it deletes the last {1} minutes.",
+                &[&s.hotkeys.panic, &s.privacy.panic_purge_minutes],
+            )
+        } else {
+            trf("Panic key {0} locks at once.", &[&s.hotkeys.panic])
+        };
+        push("panic", text, "hotkeys.panic");
+    }
+    out
+}
+
+
+pub fn redaction_limits_bar(id: &'static str) -> crate::fluent::controls::FluentInfoBar {
+    crate::fluent::controls::FluentInfoBar::new(
+        id,
+        crate::fluent::controls::InfoBarSeverity::Informational,
+        tr("Hiding private details is not perfect"),
+        tr("BetterRecall hides the private details it recognizes, but it can miss some and hide harmless text by mistake. Pause BetterRecall before you type passwords or do anything sensitive."),
+    )
+    .closable(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(lines: &[ProtectionLine]) -> Vec<&'static str> {
+        lines.iter().map(|l| l.id).collect()
+    }
+
+    fn ready() -> ProtectionContext {
+        ProtectionContext { dev_active: false, ocr_ready: true, hello_available: true }
+    }
+
+    #[test]
+    fn lines_follow_effective_settings() {
+        let mut s = Settings::default();
+        let full = ids(&protection_lines(&s, ready()));
+        s.inference.edition = "lite".to_string();
+        let lite = ids(&protection_lines(&s, ready()));
+        assert!(lite.contains(&"nsfw"), "{lite:?}");
+        s.inference.edition = "full".to_string();
+        s.security.exclude_own_windows = false;
+        assert!(!ids(&protection_lines(&s, ready())).contains(&"hidden-windows"));
+        s.privacy.nsfw_filter = false;
+        assert!(!ids(&protection_lines(&s, ready())).contains(&"nsfw"));
+        for l in protection_lines(&Settings::default(), ready()) {
+            assert!(
+                crate::views::settings_schema::sub_of_key(l.settings_key).is_some(),
+                "{}",
+                l.settings_key
+            );
+        }
+        assert!(full.contains(&"encrypted") || full.contains(&"unlock"));
+    }
+
+    #[test]
+    fn unlock_line_absent_in_developer_mode() {
+        let mut s = Settings::default();
+        s.security.require_unlock = true;
+        let on = ids(&protection_lines(&s, ready()));
+        assert!(on.contains(&"unlock") && !on.contains(&"encrypted"));
+        let dev = ProtectionContext { dev_active: true, ..ready() };
+        let off = ids(&protection_lines(&s, dev));
+        assert!(!off.contains(&"unlock") && off.contains(&"encrypted"));
+    }
+
+    #[test]
+    fn unlock_line_names_the_method_and_session_lock() {
+        let mut s = Settings::default();
+        s.security.require_unlock = true;
+        s.security.unlock_method = "hello".to_string();
+        s.security.background_relock_min = 5;
+        s.security.lock_on_session_lock = true;
+        let line = protection_lines(&s, ready()).into_iter().find(|l| l.id == "unlock").unwrap();
+        assert!(line.text.contains("Windows Hello") && line.text.contains('5'), "{}", line.text);
+        assert!(line.text.contains("Windows locks"), "{}", line.text);
+        let no_hello = ProtectionContext { hello_available: false, ..ready() };
+        let line = protection_lines(&s, no_hello).into_iter().find(|l| l.id == "unlock").unwrap();
+        assert!(!line.text.contains("Windows Hello"), "{}", line.text);
+    }
+
+    #[test]
+    fn redaction_line_needs_ocr() {
+        let mut s = Settings::default();
+        s.privacy.redact_passwords = true;
+        assert!(ids(&protection_lines(&s, ready())).contains(&"redaction"));
+        let no_ocr = ProtectionContext { ocr_ready: false, ..ready() };
+        assert!(!ids(&protection_lines(&s, no_ocr)).contains(&"redaction"));
+    }
+
+    #[test]
+    fn nothing_leaves_line_only_when_ai_and_mcp_off() {
+        let mut s = Settings::default();
+        assert!(ids(&protection_lines(&s, ready())).contains(&"local-only"));
+        s.mcp.enabled = true;
+        assert!(!ids(&protection_lines(&s, ready())).contains(&"local-only"));
+        s.mcp.enabled = false;
+        s.ai.enabled = true;
+        assert!(!ids(&protection_lines(&s, ready())).contains(&"local-only"));
+    }
+
+    #[test]
+    fn panic_line_mentions_purge_minutes_only_when_set() {
+        let mut s = Settings::default();
+        s.hotkeys.panic = "Ctrl+Alt+P".to_string();
+        s.privacy.panic_purge_minutes = 0;
+        let l = protection_lines(&s, ready()).into_iter().find(|l| l.id == "panic").unwrap();
+        assert!(!l.text.contains("deletes"), "{}", l.text);
+        s.privacy.panic_purge_minutes = 15;
+        let l = protection_lines(&s, ready()).into_iter().find(|l| l.id == "panic").unwrap();
+        assert!(l.text.contains("15"), "{}", l.text);
+        s.hotkeys.panic = String::new();
+        assert!(!ids(&protection_lines(&s, ready())).contains(&"panic"));
+    }
+}

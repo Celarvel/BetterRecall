@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Apply the label review saved by make_review.py's page (decisions.json: {path: new group or "drop"}).
 # Moves each file inside its own source folder (<base>\<group>\), dropped files to _rejected\<base>\<group>\,
 # fixes that folder's manifest.csv, and rewrites the head vectors' meta to match (dropped sources' vectors

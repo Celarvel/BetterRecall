@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Label review for the NSFW head (docs\model-finetune-version1.md, section 18): scores every training source
 # out of fold (5-fold grouped by file, MLP 768-256-1 on the embed_train.py vectors, mean logit over the
 # source's screens), then writes a local review page that lists each group most-suspicious first:

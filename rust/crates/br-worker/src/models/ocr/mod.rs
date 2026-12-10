@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
+pub mod bench;
 pub mod ocr_math;
 pub mod paddle_ocr;
 pub mod windows_ocr;

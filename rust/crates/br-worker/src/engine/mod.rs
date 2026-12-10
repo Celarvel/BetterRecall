@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
+pub mod balance;
 pub mod fake;
 pub mod real;
+pub mod residency;
 
 use std::path::Path;
 
-use br_contracts::{BenchResult, CpuThreadsBench, OcrResult, TranscribeResult, WorkerHello};
+use br_contracts::{
+    BenchResult, CpuThreadsBench, NsfwScores, OcrResult, TranscribeResult, WorkerHello,
+};
 
 use crate::hosting::WorkerSettings;
 use crate::protocol::WorkerError;
@@ -20,7 +24,6 @@ pub enum TextKind {
     Document,
 }
 
-/// Decoded request image before preprocessing. Bytes are the request payload.
 #[derive(Debug, Clone, Copy)]
 pub struct ImageInput<'a> {
     pub format: &'a str,
@@ -30,14 +33,19 @@ pub struct ImageInput<'a> {
     pub bytes: &'a [u8],
 }
 
-/// Vector at the model's native dimension (768). `None` when the NSFW gate dropped the image.
 #[derive(Debug, Clone)]
 pub struct ImageEmbedding {
     pub vector: Option<Vec<f32>>,
     pub dropped: Option<String>,
+    pub nsfw_scores: Option<NsfwScores>,
 }
 
-/// Identity of the embedder that served a request (sweep 4 A-M3).
+#[derive(Debug, Clone, Copy)]
+pub struct NsfwVerdict {
+    pub dropped: bool,
+    pub scores: Option<NsfwScores>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmbedderIdentity {
     pub model: String,
@@ -45,7 +53,6 @@ pub struct EmbedderIdentity {
     pub device: String,
 }
 
-/// Inference interface used by `RequestHandler`. Calls are serialized by `WorkerLoop`.
 pub trait IWorkerEngine: Sync {
     fn hello(&self, dim: i32) -> Result<WorkerHello, WorkerError>;
 
@@ -53,9 +60,13 @@ pub trait IWorkerEngine: Sync {
         &self,
         image: &ImageInput<'_>,
         nsfw_threshold: Option<f64>,
-        nsfw_grid: i32,
-        nsfw_detector: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError>;
+
+    fn nsfw_check(
+        &self,
+        image: &ImageInput<'_>,
+        threshold: f64,
+    ) -> Result<NsfwVerdict, WorkerError>;
 
     fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError>;
 
@@ -68,26 +79,44 @@ pub trait IWorkerEngine: Sync {
 
     fn bench(&self) -> Result<BenchResult, WorkerError>;
 
-    /// 0.4.5 `benchThreads`: times CPU embedding at a few thread counts on a CPU without
-    /// efficiency cores and stores Auto's pick. `None` where it does not apply (hybrid CPU, fake
-    /// engine, nothing timed).
+    fn bench_with_options(
+        &self,
+        setup: bool,
+        mut on_partial: Option<&mut dyn FnMut(&BenchResult)>,
+    ) -> Result<BenchResult, WorkerError> {
+        let _ = setup;
+        let res = self.bench()?;
+        if let Some(cb) = on_partial.as_mut() {
+            cb(&res);
+        }
+        Ok(res)
+    }
+
     fn bench_threads(&self) -> Result<Option<CpuThreadsBench>, WorkerError> {
         Ok(None)
     }
 
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError>;
 
+    fn ocr_with_limits(
+        &self,
+        image: &ImageInput<'_>,
+        entities: bool,
+        _retry_boxes: Option<u32>,
+        _max_explore: Option<u32>,
+    ) -> Result<OcrResult, WorkerError> {
+        self.ocr(image, entities)
+    }
+
     fn embedder(&self) -> Option<EmbedderIdentity> {
         None
     }
 
-    /// True while models hello started are still loading in the background (0.4.4).
     fn loading(&self) -> bool {
         false
     }
 }
 
-/// Factory returning `FakeEngine` when `settings.fake` is true, else `RealEngine`.
 pub struct EngineFactory;
 
 impl EngineFactory {

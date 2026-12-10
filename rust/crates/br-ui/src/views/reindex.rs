@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.5: "Update older captures" prompt, shared Home/Settings progress card, ETA and state text.
 
@@ -19,8 +19,6 @@ use crate::mock::{ReindexStatus, format_int_commas};
 
 pub type ActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Prompt visibility rule: shown when an offer exists, no run is active, and the user has not
-/// clicked "Later" in this app session. Pure.
 pub fn reindex_prompt_visible(status: Option<&ReindexStatus>, dismissed: bool) -> bool {
     if dismissed {
         return false;
@@ -31,26 +29,26 @@ pub fn reindex_prompt_visible(status: Option<&ReindexStatus>, dismissed: bool) -
     !rx.active && (rx.offer_ocr + rx.offer_embed) > 0
 }
 
-/// Builds the InfoBar body from whichever offer counts are non-zero. Pure.
 pub fn reindex_prompt_message(rx: &ReindexStatus) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(3);
     if rx.offer_ocr > 0 {
-        parts.push(trf(
+        parts.push(trn(
+            rx.offer_ocr,
+            "1 older capture can be read again with the new text model.",
             "{0} older captures can be read again with the new text model.",
-            &[&format_int_commas(rx.offer_ocr)],
         ));
     }
     if rx.offer_embed > 0 {
-        parts.push(trf(
+        parts.push(trn(
+            rx.offer_embed,
+            "1 older capture can be updated for search.",
             "{0} older captures can be updated for search.",
-            &[&format_int_commas(rx.offer_embed)],
         ));
     }
     parts.push(tr("It runs in the background and waits while the PC is busy or on battery.").to_string());
     parts.join(" ")
 }
 
-/// Human-readable remaining time for the reindex progress card. Pure.
 pub fn format_eta(secs: i64) -> String {
     if secs < 60 {
         return tr("under a minute").to_string();
@@ -69,7 +67,6 @@ pub fn format_eta(secs: i64) -> String {
     trn(secs / 86_400, "1 day", "{0} days")
 }
 
-/// Status line for an active reindex run. Pure.
 pub fn reindex_status_line(rx: &ReindexStatus) -> &'static str {
     match (rx.state.as_deref(), rx.phase.as_deref()) {
         (Some("running"), Some("ocr")) => tr("Reading text again"),
@@ -82,7 +79,6 @@ pub fn reindex_status_line(rx: &ReindexStatus) -> &'static str {
     }
 }
 
-/// Progress count line: "{done} of {total}", plus " · about {eta} left" when running with ETA. Pure.
 pub fn reindex_progress_line(rx: &ReindexStatus) -> String {
     let base = trf(
         "{0} of {1}",
@@ -98,7 +94,6 @@ pub fn reindex_progress_line(rx: &ReindexStatus) -> String {
     }
 }
 
-/// Shared card rendered on Home (when active) and in Settings > Search and index (always).
 #[allow(clippy::too_many_arguments)]
 pub fn render_reindex_card(
     id_prefix: &'static str,
@@ -172,7 +167,6 @@ pub fn render_reindex_card(
             .into_any_element();
     }
 
-    // Settings inactive state.
     let offers = status.map(|r| r.offer_ocr + r.offer_embed).unwrap_or(0);
     let has_offers = offers > 0;
     let desc = if has_offers {

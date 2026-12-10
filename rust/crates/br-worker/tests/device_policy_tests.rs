@@ -1,6 +1,4 @@
-#![allow(clippy::too_many_arguments, clippy::identity_op, clippy::cloned_ref_to_slice_refs)] // test helpers and readable index math
-// SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+#![allow(clippy::too_many_arguments, clippy::identity_op, clippy::cloned_ref_to_slice_refs)]
 
 mod common;
 
@@ -9,7 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use br_contracts::{BenchDevice, BenchResult};
-use br_worker::engine::RealEngine;
+use br_worker::engine::{IWorkerEngine, RealEngine};
 use br_worker::hosting::FullSpeed;
 use br_worker::inference::compile_cache::{CompileCache, CompileCacheUse};
 use br_worker::inference::device_selection::{
@@ -18,17 +16,13 @@ use br_worker::inference::device_selection::{
 use br_worker::inference::dxgi::{DxgiAdapter, DxgiAdapters};
 use br_worker::inference::gpu_selection::GpuSelection;
 use br_worker::inference::nsfw_plan::NsfwDevicePlan;
+use br_worker::inference::nsfw_precision::{NsfwCache, NsfwCacheFile, NsfwCacheKey, NsfwChosen};
 use br_worker::inference::onnx::OnnxBackend;
 use br_worker::inference::openvino::OpenVinoBackend;
 use br_worker::inference::{DeviceInfo, DeviceKind, IInferenceBackend};
-use br_worker::models::image_pipeline::RgbImage;
-use br_worker::models::manifest::{ClassifierSpec, DetectorSpec, ModelManifest};
-use br_worker::models::nsfw_classifier::NsfwClassifier;
-use br_worker::models::nsfw_detector::NsfwDetector;
+use br_worker::models::manifest::ModelManifest;
 use br_worker::protocol::WorkerError;
 use common::{ScopedDir, adapter, dev};
-
-// ---- UnitTests: NsfwGateTests ----
 
 #[test]
 fn device_order_matches_setting_and_available_devices() {
@@ -201,133 +195,52 @@ fn dxgi_enumerate_does_not_throw() {
 }
 
 #[test]
-fn block_score_is_max_of_block_rows() {
-    let mut o = [
-        900.0f32, 900.0, 900.0, 900.0, // cx
-        900.0, 900.0, 900.0, 900.0, // cy
-        900.0, 900.0, 900.0, 900.0, // w
-        900.0, 900.0, 900.0, 900.0, // h
-        0.9, 0.1, 0.2, 0.3, // label 0
-        0.1, 0.6, 0.2, 0.05, // label 1
-        0.2, 0.3, 0.7, 0.1, // label 2
-    ];
-    assert!(
-        (NsfwDetector::block_score(&o, 7, 4, &[5]).unwrap() - 0.6).abs() < 1e-6,
-        "single row"
-    );
-    assert!(
-        (NsfwDetector::block_score(&o, 7, 4, &[5, 6]).unwrap() - 0.7).abs() < 1e-6,
-        "max of rows"
-    );
-    assert!((NsfwDetector::block_score(&o, 7, 4, &[]).unwrap() - 0.0).abs() < 1e-6);
-    assert!((NsfwDetector::block_score(&o, 7, 4, &[5, 99]).unwrap() - 0.6).abs() < 1e-6);
-    o[4 * 4 + 4 + 2] = f32::NAN;
-    assert!(NsfwDetector::block_score(&o, 7, 4, &[5]).unwrap().is_nan());
-    assert!(matches!(
-        NsfwDetector::block_score(&o[..10], 7, 4, &[5]),
-        Err(WorkerError::DeviceFailed(_))
-    ));
-}
-
-#[test]
-fn block_rows_follow_labels() {
-    let spec = DetectorSpec {
-        labels: common::NUDENET_LABELS.iter().map(|s| (*s).to_string()).collect(),
-        block_labels: vec![
-            "FEMALE_GENITALIA_COVERED".to_string(),
-            "BUTTOCKS_COVERED".to_string(),
-            "NOPE".to_string(),
-        ],
-        ..DetectorSpec::default()
+fn nsfw_cache_key_changes_with_manifest_hash_and_precision() {
+    let dir = ScopedDir::new("nsfw-cache");
+    let path = dir.path().join("nsfw.json");
+    let k1 = NsfwCacheKey {
+        runtime: "OpenVINO".into(),
+        runtime_version: "2026.4".into(),
+        npu_driver: "32.0".into(),
+        model_hash: "aaaa".into(),
+        setting: NsfwCacheKey::setting_of("auto", "auto", "auto"),
     };
-    assert_eq!(vec![4usize, 21usize], NsfwDetector::block_rows(&spec));
-}
-
-#[test]
-fn letterbox_pads_bottom_and_right_with_black() {
-    let wide = RgbImage {
-        width: 4,
-        height: 2,
-        rgb: vec![200u8; 4 * 2 * 3],
+    let file = NsfwCacheFile {
+        key: Some(k1.clone()),
+        chosen: Some(NsfwChosen {
+            device_id: "NPU".into(),
+            ep: "OpenVINO".into(),
+            precision: "fp16".into(),
+            ms: 25.0,
+            mem_mb: None,
+        }),
+        rows: Vec::new(),
+        written_utc: "2026-12-09T00:00:00Z".into(),
+        pick: Some(br_contracts::model_pick::ModelPick {
+            kind: br_contracts::model_pick::KIND_NSFW.into(),
+            class: "balanced".into(),
+            precision: Some("fp16".into()),
+            device: "NPU".into(),
+            ms_or_rtf: 25.0,
+            mem_mb: None,
+            meets_target: true,
+            key: Default::default(),
+            measured_utc: String::new(),
+        }),
     };
-    let t = NsfwDetector::letterbox(&wide, 4);
-    assert_eq!(3 * 16, t.len());
-    for c in 0..3 {
-        for y in 0..4 {
-            for x in 0..4 {
-                let want = if y < 2 { 200.0 / 255.0 } else { 0.0 };
-                assert!((t[c * 16 + y * 4 + x] - want).abs() < 1e-5);
-            }
-        }
-    }
+    NsfwCache::write(&path, &file).unwrap();
+    let back = NsfwCache::read(&path, &k1).expect("nsfw cache with pick");
+    assert_eq!(Some("fp16"), back.pick.as_ref().and_then(|p| p.precision.as_deref()));
+    let old: NsfwCacheFile = serde_json::from_str(r#"{"rows":[],"writtenUtc":""}"#).unwrap();
+    assert!(old.pick.is_none(), "old nsfw.json without a pick still reads");
 
-    let tall = RgbImage {
-        width: 2,
-        height: 4,
-        rgb: vec![255u8; 2 * 4 * 3],
-    };
-    let t = NsfwDetector::letterbox(&tall, 4);
-    for y in 0..4 {
-        for x in 0..4 {
-            let want = if x < 2 { 1.0f32 } else { 0.0 };
-            assert!((t[16 + y * 4 + x] - want).abs() < 1e-5);
-        }
-    }
+    let mut k_hash = k1.clone();
+    k_hash.model_hash = "bbbb".into();
+    assert!(NsfwCache::read(&path, &k_hash).is_none());
 
-    let big = RgbImage {
-        width: 8,
-        height: 4,
-        rgb: vec![100u8; 8 * 4 * 3],
-    };
-    let t = NsfwDetector::letterbox(&big, 4);
-    for x in 0..4 {
-        assert!((t[x] - 100.0 / 255.0).abs() < 1e-5);
-        assert!((t[3 * 4 + x] - 0.0).abs() < 1e-5);
-    }
-}
-
-#[test]
-fn classifier_file_per_device() {
-    let spec = ClassifierSpec {
-        file: "model_int8.onnx".to_string(),
-        accelerator_file: Some("model_fp32.onnx".to_string()),
-        ..ClassifierSpec::default()
-    };
-    assert_eq!(
-        "model_int8.onnx",
-        NsfwClassifier::file_for(&spec, DeviceKind::Cpu)
-    );
-    assert_eq!(
-        "model_fp32.onnx",
-        NsfwClassifier::file_for(&spec, DeviceKind::Npu)
-    );
-    assert_eq!(
-        "model_fp32.onnx",
-        NsfwClassifier::file_for(&spec, DeviceKind::Gpu)
-    );
-    let cpu_only = ClassifierSpec {
-        file: "model_int8.onnx".to_string(),
-        ..ClassifierSpec::default()
-    };
-    assert_eq!(
-        "model_int8.onnx",
-        NsfwClassifier::file_for(&cpu_only, DeviceKind::Npu)
-    );
-}
-
-#[test]
-fn manifest_detector_section_round_trips() {
-    let json = r#"{"name":"nsfw-detector","detector":{"file":"model.onnx","input":"images","output":"output0","size":640,"labels":["A","B"],"blockLabels":["B"]},"classifier":{"file":"model_int8.onnx","acceleratorFile":"model_fp32.onnx"},"embeddings":{"dType":"bf16"}}"#;
-    let m: ModelManifest = serde_json::from_str(json).expect("parse manifest");
-    assert_eq!(640, m.detector.as_ref().unwrap().size);
-    assert_eq!(vec!["B"], m.detector.as_ref().unwrap().block_labels);
-    assert_eq!(
-        Some("model_fp32.onnx"),
-        m.classifier.as_ref().unwrap().accelerator_file.as_deref()
-    );
-    assert_eq!("bf16", m.embeddings.as_ref().unwrap().dtype);
-    let m2: ModelManifest = serde_json::from_str(r#"{"classifier":{"file":"x"}}"#).unwrap();
-    assert!(m2.classifier.unwrap().accelerator_file.is_none());
+    let mut k_prec = k1;
+    k_prec.setting = NsfwCacheKey::setting_of("auto", "auto", "int8");
+    assert!(NsfwCache::read(&path, &k_prec).is_none());
 }
 
 #[test]
@@ -342,8 +255,6 @@ fn manifest_onnx_map_picks_the_onnx_twin_only_on_onnx_runtime() {
     assert_eq!("vision_140.xml", m.file_for("vision_140.xml", true));
     assert_eq!("text.xml", ModelManifest::default().file_for("text.xml", true));
 }
-
-// ---- UnitTests: DevicePolicyTests ----
 
 fn outcome(
     d: &DeviceInfo,
@@ -367,6 +278,8 @@ fn outcome(
         text_device: text_dev.cloned(),
         compile_cached: false,
         precision: None,
+        mem_mb: None,
+        vram_mb: 0.0,
     }
 }
 
@@ -390,26 +303,29 @@ fn allowed_devices_respects_setting_and_resolved_gpu() {
     ));
 
     for (setting, has_npu, has_gpu, resolved, expected) in [
-        ("auto", true, true, None, "NPU,CPU"),
-        ("auto", false, true, None, "GPU.0,CPU"),
+        ("auto", true, true, None, "NPU,GPU.0,DML:1,CPU"),
+        ("auto", false, true, None, "GPU.0,DML:1,CPU"),
         ("auto", false, false, None, "CPU"),
         ("npu", true, true, None, "NPU,CPU"),
         ("npu", false, true, None, "CPU"),
         ("gpu", true, true, None, "GPU.0,CPU"),
         ("cpu", true, true, None, "CPU"),
         ("gpu", true, true, Some(&rtx), "DML:1,CPU"),
-        ("auto", true, true, Some(&rtx), "NPU,CPU"),
+        ("auto", true, true, Some(&rtx), "NPU,GPU.0,DML:1,CPU"),
         ("cpu", true, true, Some(&rtx), "CPU"),
     ] {
         let mut avail = Vec::new();
         if has_npu {
             avail.push(npu.clone());
         }
+        let mut gpus = Vec::new();
         if has_gpu {
             avail.push(gpu.clone());
+            gpus.push(gpu.clone());
+            gpus.push(rtx.clone());
         }
         avail.push(cpu.clone());
-        let ids: Vec<String> = DevicePolicy::allowed(setting, &avail, resolved)
+        let ids: Vec<String> = DevicePolicy::allowed(setting, &avail, resolved, &gpus)
             .into_iter()
             .map(|d| d.id)
             .collect();
@@ -448,7 +364,6 @@ fn choose_fastest_passing_primary() {
             .device
             .id
     );
-    // Passing NPU wins even when CPU is faster (keep CPU free).
     o[0].image_ms = 10.0;
     o[0].text_ms = 1.0;
     assert_eq!(
@@ -567,8 +482,6 @@ fn choose_siglip_on_npu_when_primary_vision_fails_there() {
     assert!(DevicePolicy::choose(&[o[1].clone(), o[3].clone()], "embeddinggemma-2", "siglip2-base").is_none());
 }
 
-// ---- UnitTests: DeviceCacheTests ----
-
 #[test]
 fn roundtrip_and_invalidation() {
     let dir = ScopedDir::new("devcache");
@@ -580,6 +493,7 @@ fn roundtrip_and_invalidation() {
         model_hash: "abc+def".to_string(),
         setting: "auto".to_string(),
         image_tokens: 140,
+        policy: DeviceCacheKey::POLICY_VERSION,
     };
     assert!(DeviceCache::read(&path, &key).is_none());
     let file = DeviceCacheFile {
@@ -607,12 +521,18 @@ fn roundtrip_and_invalidation() {
                 compile_ms: None,
                 adapter: None,
                 adapter_auto: false,
+                mem_mb: None,
             }],
             tokens: None,
             chosen_adapter: None,
+            nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         written_utc: "2026-01-01T00:00:00Z".to_string(),
         fp16_cpu_ref: None,
+        pick: None,
     };
     DeviceCache::write(&path, &file).expect("write device cache");
     let back = DeviceCache::read(&path, &key).expect("read cache back");
@@ -693,6 +613,7 @@ fn key_ids_change_with_every_part_and_adapter_setting() {
         model_hash: "abc+def".to_string(),
         setting: "auto".to_string(),
         image_tokens: 140,
+        policy: DeviceCacheKey::POLICY_VERSION,
     };
     let ids: HashSet<String> = [
         key.clone(),
@@ -718,6 +639,7 @@ fn key_ids_change_with_every_part_and_adapter_setting() {
         DeviceCacheKey {
             setting: "cpu".to_string(),
             image_tokens: 70,
+            policy: 0,
             ..key.clone()
         }
         .compiled_id()
@@ -731,7 +653,6 @@ fn key_ids_change_with_every_part_and_adapter_setting() {
         .id()
     );
 
-    // Non-auto GPU adapter is folded into setting_of and changes the cache key id.
     assert_eq!("gpu", DeviceCacheKey::setting_of("gpu", "auto"));
     assert_eq!("auto", DeviceCacheKey::setting_of("auto", "AUTO"));
     assert_eq!("gpu|RTX 3050", DeviceCacheKey::setting_of("gpu", " RTX 3050 "));
@@ -742,6 +663,7 @@ fn key_ids_change_with_every_part_and_adapter_setting() {
         model_hash: "h".to_string(),
         setting: DeviceCacheKey::setting_of("gpu", "auto"),
         image_tokens: 140,
+        policy: DeviceCacheKey::POLICY_VERSION,
     };
     assert_ne!(
         k.id(),
@@ -841,8 +763,6 @@ fn bench_device_reports_model_split_and_compile_fields() {
     assert!(cached.compile_ms.is_none());
     assert_eq!(Some("siglip2-base"), cached.model.as_deref());
 }
-
-// ---- GpuSelectionTests ----
 
 fn dev_id(d: Option<&DeviceInfo>) -> String {
     match d {
@@ -992,13 +912,13 @@ fn bench_devices_add_every_other_gpu_only_with_several_gpus() {
     let (ov_main, dxgi) = gpu_selection_fixture();
     let igpu = ov_main[1].clone();
     let gpus = GpuSelection::all(&ov_main, &dxgi[..3], true);
-    let allowed = DevicePolicy::allowed("auto", &ov_main, None);
+    let allowed = DevicePolicy::allowed("auto", &ov_main, None, &gpus);
     let ids = |v: Vec<DeviceInfo>| v.into_iter().map(|d| d.id).collect::<Vec<_>>().join(",");
     assert_eq!(
-        "NPU,CPU,GPU.0,DML:0,DML:1",
+        "NPU,GPU.0,DML:0,DML:1,CPU",
         ids(DevicePolicy::bench_devices(&allowed, &gpus))
     );
-    let gpu_allowed = DevicePolicy::allowed("gpu", &ov_main, Some(&gpus[2]));
+    let gpu_allowed = DevicePolicy::allowed("gpu", &ov_main, Some(&gpus[2]), &gpus);
     assert_eq!(
         "DML:1,CPU,GPU.0,DML:0",
         ids(DevicePolicy::bench_devices(&gpu_allowed, &gpus))
@@ -1062,8 +982,6 @@ fn onnx_runtime_refuses_openvino_ir_with_a_clear_message() {
 }
 
 
-// ---- First-compile markers and the full-speed guard ----
-
 fn shapes(items: &[(&str, &[i64])]) -> std::collections::HashMap<String, Vec<i64>> {
     items.iter().map(|(k, v)| (k.to_string(), v.to_vec())).collect()
 }
@@ -1085,6 +1003,10 @@ fn compile_marker_names_graph_device_and_shapes() {
     assert_ne!(a, CompileCache::marker(dir, model, "CPU", Some(&s64)));
     let vision = CompileCache::marker(dir, Path::new("C:/m/embeddinggemma-2/vision_140.xml"), "GPU.0", None);
     assert_eq!("vision_140-GPU.0.compiled", vision.file_name().unwrap().to_string_lossy());
+    let blob = CompileCache::blob(dir, model, "GPU.0", Some(&s64));
+    assert_eq!(a.with_extension("blob"), blob);
+    assert_eq!(blob, CompileCache::blob(dir, model, "GPU.0", Some(&s64_again)));
+    assert_ne!(blob, CompileCache::blob(dir, model, "GPU.0", Some(&s256)));
     assert_eq!(
         "embeddinggemma-2/text.xml [attention_mask=1x64, inputs_embeds=1x64x512]",
         CompileCache::graph_label(model, Some(&s64))
@@ -1113,7 +1035,6 @@ fn full_speed_lifts_on_the_first_guard_and_restores_on_the_last() {
     assert_eq!(None, FullSpeed::transition(1, true));
     assert_eq!(None, FullSpeed::transition(2, false));
     assert_eq!(Some(true), FullSpeed::transition(1, false));
-    // Hardening never ran in this process: the guards only count.
     let before = FullSpeed::depth();
     {
         let _a = FullSpeed::begin("test a");
@@ -1122,8 +1043,6 @@ fn full_speed_lifts_on_the_first_guard_and_restores_on_the_last() {
     }
     assert_eq!(before, FullSpeed::depth());
 }
-
-// ---- 0.4.4: CPU topology (no hybrid-CPU assumption) ----
 
 fn topo(classes: &[u8]) -> br_worker::hosting::CpuTopology {
     br_worker::hosting::CpuTopology::from_classes(classes, 8)
@@ -1135,23 +1054,19 @@ fn prop<'a>(p: &'a [(&'static str, String)], key: &str) -> Option<&'a str> {
 
 #[test]
 fn cpu_topology_counts_efficiency_classes() {
-    // Core Ultra 7 265K: 8 P-cores (class 1), 12 E-cores (class 0).
     let mut hybrid = vec![1u8; 8];
     hybrid.extend([0u8; 12]);
     let t = topo(&hybrid);
     assert!(t.hybrid());
     assert_eq!((20, 12, 2), (t.logical, t.efficiency, t.classes));
     assert_eq!("cpu: hybrid, 20 logical, 12 efficiency", t.log_line());
-    // Meteor Lake style: three classes; the lowest one counts as efficiency.
     let mtl = topo(&[2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]);
     assert!(mtl.hybrid());
     assert_eq!(2, mtl.efficiency);
-    // Ryzen and older Intel: one class.
     let ryzen = topo(&[0u8; 16]);
     assert!(!ryzen.hybrid());
     assert_eq!((16, 0), (ryzen.logical, ryzen.efficiency));
     assert_eq!("cpu: uniform, 16 logical, 0 efficiency", ryzen.log_line());
-    // Probe failed: uniform with the fallback count.
     let unknown = topo(&[]);
     assert!(!unknown.hybrid());
     assert_eq!(8, unknown.logical);
@@ -1161,11 +1076,8 @@ fn cpu_topology_counts_efficiency_classes() {
 fn background_threads_follow_the_topology() {
     let mut hybrid = vec![1u8; 8];
     hybrid.extend([0u8; 12]);
-    // 0.4.4-beta.hotfix1: every efficiency core (12 of 20 here; 0.4.4-beta used 4).
     assert_eq!(12, topo(&hybrid).background_threads());
-    // Hybrid with only two efficiency cores (the lowest class): those two.
     assert_eq!(2, topo(&[2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]).background_threads());
-    // Uniform: a quarter of the logical processors, at least two, no cap of four.
     assert_eq!(2, topo(&[0u8; 4]).background_threads());
     assert_eq!(2, topo(&[0u8; 8]).background_threads());
     assert_eq!(4, topo(&[0u8; 16]).background_threads());
@@ -1173,28 +1085,21 @@ fn background_threads_follow_the_topology() {
     assert_eq!(2, topo(&[0u8; 1]).background_threads());
 }
 
-// ---- 0.4.5: `inference.cpuThreads` ----
-
 #[test]
 fn cpu_threads_setting_and_auto_resolve_per_cpu() {
     use br_worker::hosting::ThreadSource;
     let mut hybrid = vec![1u8; 8];
     hybrid.extend([0u8; 12]);
     let uniform = topo(&[0u8; 16]);
-    // Auto on a hybrid CPU: every efficiency core; a benchmark result is not used there.
     assert_eq!((12, ThreadSource::AutoHybrid), topo(&hybrid).resolve_threads(0, None));
     assert_eq!((12, ThreadSource::AutoHybrid), topo(&hybrid).resolve_threads(0, Some(3)));
-    // Auto on a uniform CPU: the benchmark's pick, else a quarter of the logical processors.
     assert_eq!((6, ThreadSource::AutoBench), uniform.resolve_threads(0, Some(6)));
     assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(0, None));
-    // A pick outside 1..=logical (another PC's file) is ignored.
     assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(0, Some(0)));
     assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(0, Some(32)));
-    // A user value wins on any CPU, capped at the logical processors.
     assert_eq!((3, ThreadSource::Setting), topo(&hybrid).resolve_threads(3, None));
     assert_eq!((10, ThreadSource::Setting), uniform.resolve_threads(10, Some(6)));
     assert_eq!((16, ThreadSource::Setting), uniform.resolve_threads(64, None));
-    // A negative value (never valid) is Auto.
     assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(-1, None));
 }
 
@@ -1206,7 +1111,6 @@ fn ecore_only_unless_the_user_wants_more_threads_than_efficiency_cores() {
     assert!(h.ecore_only_with(12));
     assert!(h.ecore_only_with(4));
     assert!(!h.ecore_only_with(16));
-    // Two efficiency cores: Auto's 2 to 4 threads keep ECORE_ONLY as in 0.4.4.
     let two = topo(&[2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]);
     assert!(two.ecore_only_with(two.background_threads()));
     assert!(!topo(&[0u8; 16]).ecore_only_with(4));
@@ -1240,7 +1144,6 @@ fn openvino_cpu_props_use_ecore_only_on_hybrid_cpus_only() {
     assert_eq!(None, prop(&u, "SCHEDULING_CORE_TYPE"));
     assert_eq!(Some("3"), prop(&u, "INFERENCE_NUM_THREADS"));
     assert_eq!(Some("NO"), prop(&u, "ENABLE_CPU_PINNING"));
-    // Accelerators never get CPU thread settings.
     for kind in [DeviceKind::Npu, DeviceKind::Gpu] {
         let a = OpenVinoBackend::properties_for_cpu(kind, None, &topo(&hybrid));
         assert_eq!(None, prop(&a, "SCHEDULING_CORE_TYPE"));
@@ -1277,6 +1180,36 @@ fn cpu_topology_probe_reads_this_pc() {
 }
 
 #[test]
+fn lite_precision_takes_the_smaller_build_while_it_is_fast_enough() {
+    use br_worker::inference::device_selection::PrecisionCandidate;
+
+    let cand = |p: &str, ms: f64, mem: f64| PrecisionCandidate {
+        precision: p.into(),
+        ok: true,
+        total_ms: ms,
+        cosine: 0.99,
+        error: None,
+        mem_mb: Some(mem),
+    };
+    let cpu = vec![cand("fp16", 300.0, 560.0), cand("int8", 420.0, 300.0)];
+    let (c, _) = DevicePolicy::choose_precision_small_first("auto", &cpu, 600.0, 2000.0).unwrap();
+    assert_eq!("int8", c.precision);
+
+    let (c, _) = DevicePolicy::choose_precision_small_first("auto", &cpu, 600.0, 350.0).unwrap();
+    assert_eq!("fp16", c.precision);
+
+    let (c, _) = DevicePolicy::choose_precision_small_first("fp16", &cpu, 600.0, 2000.0).unwrap();
+    assert_eq!("fp16", c.precision);
+
+    let unknown = vec![
+        PrecisionCandidate { mem_mb: None, ..cand("fp16", 300.0, 0.0) },
+        PrecisionCandidate { mem_mb: None, ..cand("int8", 420.0, 0.0) },
+    ];
+    let (c, _) = DevicePolicy::choose_precision_small_first("auto", &unknown, 600.0, 2000.0).unwrap();
+    assert_eq!("int8", c.precision);
+}
+
+#[test]
 fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
     use br_worker::inference::device_selection::PrecisionCandidate;
 
@@ -1284,7 +1217,6 @@ fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
     assert!(!DevicePolicy::accept_precision(0.949, false));
     assert!(!DevicePolicy::accept_precision(0.99, true));
 
-    // Both pass: auto picks the faster one (int8 at 25 ms < fp16 at 40 ms).
     let both_pass = vec![
         PrecisionCandidate {
             precision: "fp16".into(),
@@ -1292,6 +1224,7 @@ fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
             total_ms: 40.0,
             cosine: 1.0,
             error: None,
+            mem_mb: None,
         },
         PrecisionCandidate {
             precision: "int8".into(),
@@ -1299,13 +1232,13 @@ fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
             total_ms: 25.0,
             cosine: 0.985,
             error: None,
+            mem_mb: None,
         },
     ];
     let (chosen, fell_back) = DevicePolicy::choose_precision("auto", &both_pass).unwrap();
     assert_eq!("int8", chosen.precision);
     assert!(!fell_back);
 
-    // Faster int8 fails self-test: auto picks passing fp16.
     let int8_bad = vec![
         PrecisionCandidate {
             precision: "fp16".into(),
@@ -1313,6 +1246,7 @@ fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
             total_ms: 40.0,
             cosine: 1.0,
             error: None,
+            mem_mb: None,
         },
         PrecisionCandidate {
             precision: "int8".into(),
@@ -1320,6 +1254,7 @@ fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
             total_ms: 15.0,
             cosine: 0.91,
             error: Some("cosine 0.9100 below 0.95".into()),
+            mem_mb: None,
         },
     ];
     let (chosen, fell_back) = DevicePolicy::choose_precision("auto", &int8_bad).unwrap();
@@ -1338,6 +1273,7 @@ fn precision_resolve_forced_falls_back_when_failing() {
             total_ms: 0.0,
             cosine: f64::NAN,
             error: Some("output contains NaN".into()),
+            mem_mb: None,
         },
         PrecisionCandidate {
             precision: "fp16".into(),
@@ -1345,13 +1281,13 @@ fn precision_resolve_forced_falls_back_when_failing() {
             total_ms: 35.0,
             cosine: 0.999,
             error: None,
+            mem_mb: None,
         },
     ];
     let (chosen, fell_back) = DevicePolicy::choose_precision("int8", &cands).unwrap();
     assert_eq!("fp16", chosen.precision);
     assert!(fell_back);
 
-    // Forced fp16 passes -> no fallback.
     let (chosen, fell_back) = DevicePolicy::choose_precision("fp16", &cands).unwrap();
     assert_eq!("fp16", chosen.precision);
     assert!(!fell_back);
@@ -1372,11 +1308,9 @@ fn openvino_onnx_path_uses_null_weights_and_per_budget_compile_cache_markers() {
     fs::write(&xml, b"xml").unwrap();
     fs::write(&bin, b"bin").unwrap();
 
-    // OpenVINO reads `.onnx` directly with a null weights pointer, and `.xml` with its `.bin`.
     assert_eq!(None, OpenVinoBackend::weights_path_for(&onnx));
     assert_eq!(Some(bin), OpenVinoBackend::weights_path_for(&xml));
 
-    // One `vision.onnx` reshapes to each budget's `maxPatches` and gets a distinct cache marker.
     let cache = tmp.path().join("compiled");
     let mut markers = HashSet::new();
     for (tokens, max_patches) in [(70, 630), (140, 1260), (280, 2520)] {
@@ -1403,4 +1337,314 @@ fn openvino_onnx_path_uses_null_weights_and_per_budget_compile_cache_markers() {
         assert!(markers.insert(m), "budget {tokens} must have a distinct marker");
     }
     assert_eq!(3, markers.len());
+}
+
+#[test]
+fn auto_with_npu_lists_npu_then_every_gpu_then_cpu() {
+    let (ov_main, dxgi) = gpu_selection_fixture();
+    let gpus = GpuSelection::all(&ov_main, &dxgi[..3], true);
+    let ids: Vec<String> = DevicePolicy::allowed("auto", &ov_main, None, &gpus)
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!("NPU,GPU.0,DML:0,DML:1,CPU", ids.join(","));
+}
+
+#[test]
+fn choose_picks_fastest_passing_gpu_on_auto() {
+    let uhd = dev(DeviceKind::Gpu, "GPU.0", "Intel UHD Graphics", "OpenVINO", Some(true));
+    let rtx = GpuSelection::dml(&adapter(1, "NVIDIA GeForce RTX 4050", 6u64 << 30, 0, 0x10DE));
+    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
+    let outcomes = [
+        outcome(&uhd, "embeddinggemma-2", true, 3994.0, 20.0, 0.9999, None, None),
+        outcome(&rtx, "embeddinggemma-2", true, 386.0, 5.0, 0.9999, None, None),
+        outcome(&cpu, "embeddinggemma-2", true, 5000.0, 30.0, 0.9999, None, None),
+    ];
+    let chosen = DevicePolicy::choose(&outcomes, "embeddinggemma-2", "siglip-2").expect("winner");
+    assert_eq!("DML:1", chosen.device.id);
+}
+
+#[test]
+fn cache_key_policy_change_misses_old_entries() {
+    let dir = ScopedDir::new("policy-cache");
+    let path = dir.path().join("device.json");
+    let old_json = serde_json::json!({
+        "key": {
+            "runtime": "OpenVINO",
+            "runtimeVersion": "2026.4.1-22982",
+            "npuDriver": "1005540",
+            "modelHash": "abc+def",
+            "setting": "auto",
+            "imageTokens": 140
+        },
+        "chosen": {
+            "device": "GPU",
+            "deviceId": "GPU.0",
+            "ep": "OpenVINO",
+            "model": "embeddinggemma-2"
+        },
+        "writtenUtc": "2026-01-01T00:00:00Z"
+    });
+    fs::write(&path, serde_json::to_vec_pretty(&old_json).unwrap()).unwrap();
+
+    let key = DeviceCacheKey {
+        runtime: "OpenVINO".to_string(),
+        runtime_version: "2026.4.1-22982".to_string(),
+        npu_driver: "1005540".to_string(),
+        model_hash: "abc+def".to_string(),
+        setting: "auto".to_string(),
+        image_tokens: 140,
+        policy: DeviceCacheKey::POLICY_VERSION,
+    };
+    assert!(DeviceCache::read(&path, &key).is_none());
+
+    let old_key = DeviceCacheKey { policy: 0, ..key.clone() };
+    assert_ne!(old_key.id(), key.id());
+    assert_eq!(old_key.compiled_id(), key.compiled_id());
+}
+
+#[test]
+fn bench_devices_is_identity_on_auto() {
+    let (ov_main, dxgi) = gpu_selection_fixture();
+    let gpus = GpuSelection::all(&ov_main, &dxgi[..3], true);
+    let allowed = DevicePolicy::allowed("auto", &ov_main, None, &gpus);
+    assert_eq!(allowed, DevicePolicy::bench_devices(&allowed, &gpus));
+}
+
+struct NpuFailForGemmaBackend {
+    cpu: OnnxBackend,
+    devices: Vec<DeviceInfo>,
+}
+
+impl NpuFailForGemmaBackend {
+    fn new() -> Self {
+        Self {
+            cpu: OnnxBackend::new(true).expect("OnnxBackend"),
+            devices: vec![
+                dev(DeviceKind::Npu, "NPU", "Fake NPU", "OpenVINO", None),
+                dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None),
+            ],
+        }
+    }
+}
+
+impl IInferenceBackend for NpuFailForGemmaBackend {
+    fn name(&self) -> &str {
+        "FakeOV"
+    }
+    fn version(&self) -> &str {
+        "1"
+    }
+    fn npu_driver_version(&self) -> &str {
+        "1"
+    }
+    fn devices(&self) -> &[DeviceInfo] {
+        &self.devices
+    }
+    fn load(
+        &self,
+        model_path: &Path,
+        device: &DeviceInfo,
+        _cache_dir: Option<&Path>,
+        static_shapes: Option<&std::collections::HashMap<String, Vec<i64>>>,
+    ) -> Result<Box<dyn br_worker::inference::IInferenceSession>, WorkerError> {
+        let s = model_path.to_string_lossy();
+        if device.kind == DeviceKind::Npu && s.contains("embeddinggemma-2") {
+            return Err(WorkerError::DeviceFailed("gemma fails on NPU".into()));
+        }
+        let cpu_dev = self.cpu.devices().last().unwrap();
+        self.cpu.load(model_path, cpu_dev, None, static_shapes)
+    }
+}
+
+#[test]
+fn explicit_betterrecall_never_takes_siglip() {
+    let dir = ScopedDir::new("x3a-betterrecall");
+    let models = dir.path().join("models");
+    common::install_embedding_gemma(&models, None);
+    common::install_siglip(&models);
+
+    let s = common::test_settings(dir.path(), |x| {
+        x.inference.embedding_model = "betterrecall".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::with_backends(
+        s,
+        dir.path().to_path_buf(),
+        std::sync::Arc::new(NpuFailForGemmaBackend::new()),
+        std::sync::Arc::new(OnnxBackend::new(true).unwrap()),
+    );
+    let r = engine.bench().expect("bench");
+    assert!(!r.devices.iter().any(|d| d.model.as_deref() == Some("siglip2-base")));
+    assert_eq!("CPU", r.chosen);
+    let h = engine.hello(768).unwrap();
+    assert_eq!(Some("betterrecall"), h.embedding_model.as_deref());
+    assert!(h.model.contains("BetterRecall") || h.model.contains("embeddinggemma"), "{}", h.model);
+}
+
+#[test]
+fn explicit_siglip_is_primary() {
+    let dir = ScopedDir::new("x3a-siglip");
+    let models = dir.path().join("models");
+    common::install_embedding_gemma(&models, None);
+    common::install_siglip(&models);
+
+    let s = common::test_settings(dir.path(), |x| {
+        x.inference.embedding_model = "siglip2".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::with_backends(
+        s,
+        dir.path().to_path_buf(),
+        std::sync::Arc::new(NpuFailForGemmaBackend::new()),
+        std::sync::Arc::new(OnnxBackend::new(true).unwrap()),
+    );
+    let r = engine.bench().expect("bench");
+    assert_eq!("NPU", r.chosen);
+    assert!(!r.devices.iter().any(|d| d.model.as_deref() == Some("embeddinggemma-2")));
+    let h = engine.hello(768).unwrap();
+    assert_eq!(Some("siglip2"), h.embedding_model.as_deref());
+    assert!(h.model.contains("siglip2"), "{}", h.model);
+}
+
+#[test]
+fn runtime_filters_devices() {
+    let npu = dev(DeviceKind::Npu, "NPU", "Intel NPU", "OpenVINO", None);
+    let igpu = dev(DeviceKind::Gpu, "GPU.0", "Intel iGPU", "OpenVINO", Some(true));
+    let ov_cpu = dev(DeviceKind::Cpu, "CPU", "Intel CPU", "OpenVINO", None);
+    let ort_cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "CPU", None);
+    let dml = dev(DeviceKind::Gpu, "DML:1", "RTX 3050", "DirectML", None);
+    let all = [npu, igpu, ov_cpu, ort_cpu, dml.clone()];
+
+    let ov_npu = DevicePolicy::allowed_for_runtime("openvino", "npu", &all, None, &[]);
+    assert_eq!(
+        vec![("NPU", "OpenVINO"), ("CPU", "OpenVINO")],
+        ov_npu
+            .iter()
+            .map(|d| (d.id.as_str(), d.ep.as_str()))
+            .collect::<Vec<_>>()
+    );
+
+    let ort = DevicePolicy::allowed_for_runtime("ort", "cpu", &all, None, &[]);
+    assert_eq!(vec![("CPU", "CPU")], ort.iter().map(|d| (d.id.as_str(), d.ep.as_str())).collect::<Vec<_>>());
+
+    let dml_list = DevicePolicy::allowed_for_runtime("directml", "gpu", &all, Some(&dml), &[]);
+    assert_eq!(
+        vec![("DML:1", "DirectML")],
+        dml_list
+            .iter()
+            .map(|d| (d.id.as_str(), d.ep.as_str()))
+            .collect::<Vec<_>>()
+    );
+
+    let auto_npu = DevicePolicy::allowed_for_runtime("auto", "npu", &all, None, &[]);
+    assert!(auto_npu.iter().any(|d| d.ep == "OpenVINO"));
+}
+
+#[test]
+fn nsfw_bench_rows_mark_the_cached_choice() {
+    use br_worker::models::nsfw_gate::mark_chosen;
+    let row = |device: &str, precision: &str| br_contracts::NsfwBenchRow {
+        device: device.to_string(),
+        ep: "OpenVINO".to_string(),
+        precision: precision.to_string(),
+        ok: true,
+        ms: 10.0,
+        diff: None,
+        error: None,
+        chosen: false,
+        mem_mb: None,
+    };
+    let mut rows = vec![row("NPU", "fp16"), row("NPU", "int8"), row("CPU", "fp16")];
+    let chosen = NsfwChosen {
+        device_id: "npu0".to_string(),
+        ep: "OpenVINO".to_string(),
+        precision: "fp16".to_string(),
+        ms: 10.0,
+        mem_mb: None,
+    };
+    mark_chosen(&mut rows, Some(&chosen), Some("NPU"));
+    assert_eq!(vec![true, false, false], rows.iter().map(|r| r.chosen).collect::<Vec<_>>());
+    mark_chosen(&mut rows, None, Some("NPU"));
+    assert!(rows[0].chosen);
+}
+
+#[test]
+fn embedder_choice_applies_the_memory_budget() {
+    let gpu = dev(DeviceKind::Gpu, "GPU.0", "Intel(R) Graphics", "OpenVINO", None);
+    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
+    let with_mem = |d: &DeviceInfo, model: &str, ms: f64, mem: f64| BenchOutcome {
+        mem_mb: Some(mem),
+        vram_mb: 0.0,
+        ..outcome(d, model, true, ms, 10.0, 1.0, None, None)
+    };
+    let o = vec![
+        with_mem(&cpu, "embeddinggemma-2", 900.0, 1_200.0),
+        with_mem(&gpu, "embeddinggemma-2", 300.0, 4_200.0),
+    ];
+    let full = br_contracts::model_pick::worker_share_for(false, 15_000.0);
+    let lite = br_contracts::model_pick::worker_share_for(true, 15_000.0);
+    let pick = |budget: f64| {
+        DevicePolicy::choose_in_budget(&o, "embeddinggemma-2", "siglip2-base", budget)
+            .unwrap()
+            .device
+            .id
+            .clone()
+    };
+    assert_eq!("CPU", pick(full));
+    assert_eq!("GPU.0", pick(f64::INFINITY));
+    assert_eq!("CPU", pick(lite), "every row over: the smallest one is picked");
+    assert_eq!(
+        "GPU.0",
+        DevicePolicy::choose(&o, "embeddinggemma-2", "siglip2-base").unwrap().device.id
+    );
+
+    let prec = |p: &str, ms: f64, mem: f64| br_worker::inference::device_selection::PrecisionCandidate {
+        precision: p.into(),
+        ok: true,
+        total_ms: ms,
+        cosine: 1.0,
+        error: None,
+        mem_mb: Some(mem),
+    };
+    let cands = vec![prec("fp16", 40.0, 2_600.0), prec("int8", 60.0, 900.0)];
+    let (c, _) = DevicePolicy::choose_precision_in_budget("auto", &cands, full).unwrap();
+    assert_eq!("int8", c.precision);
+    let (c, _) = DevicePolicy::choose_precision_in_budget("auto", &cands, 500.0).unwrap();
+    assert_eq!("int8", c.precision);
+    let (c, _) = DevicePolicy::choose_precision_in_budget("auto", &cands, f64::INFINITY).unwrap();
+    assert_eq!("fp16", c.precision);
+}
+
+#[test]
+fn graph_inputs_match_by_name_then_by_unique_rank_and_type() {
+    use br_worker::inference::{HostTensor, TensorSpec, TensorType, match_input};
+    let spec = |name: &str, ty: TensorType, shape: &[i64]| TensorSpec {
+        name: name.to_string(),
+        ty,
+        shape: shape.to_vec(),
+    };
+    let named = [
+        spec("attention_mask", TensorType::Int64, &[1, 512]),
+        spec("inputs_embeds", TensorType::Float32, &[1, 512, 768]),
+    ];
+    let embeds = HostTensor::f("inputs_embeds", vec![0.0; 4], &[1, 2, 2]);
+    let mask = HostTensor::l("attention_mask", vec![1, 1], &[1, 2]);
+    assert_eq!(Some(1), match_input(&named, &embeds));
+    assert_eq!(Some(0), match_input(&named, &mask));
+
+    let renamed = [
+        spec("in0", TensorType::Float16, &[1, 512, 768]),
+        spec("in1", TensorType::Int64, &[1, 512]),
+    ];
+    assert_eq!(Some(0), match_input(&renamed, &embeds));
+    assert_eq!(Some(1), match_input(&renamed, &mask));
+
+    let ambiguous = [
+        spec("a", TensorType::Float32, &[1, 2, 2]),
+        spec("b", TensorType::Float32, &[1, 2, 2]),
+    ];
+    assert_eq!(None, match_input(&ambiguous, &embeds));
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.4 item 7: the "Export logs" bundle.
 
@@ -14,7 +14,6 @@ use br_core::log_export::{
 };
 use flate2::read::GzDecoder;
 
-/// Reads (name, data) entries back from a ustar stream, checking each header's checksum.
 fn untar(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -75,7 +74,6 @@ fn logs_are_grouped_by_component_and_fenced_safely() {
     );
     assert!(md.starts_with("# Agent log\n"));
     assert!(md.contains("- agent-1.log ("));
-    // The block's fence is longer than the backticks in the log.
     assert!(md.contains("````text\nline ``` inside\nnext\n````\n"), "{md}");
     assert!(component_markdown("Setup", &[]).contains("No log files."));
 }

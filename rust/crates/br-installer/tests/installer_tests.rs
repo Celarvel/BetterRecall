@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Integration tests for `br-installer` (stage I1).
-//! Every test runs in a unique subfolder under `BR_TEST_TMP` and a unique
-//! `HKCU\Software\BetterRecallTests\<unique>` prefix, cleaned up on drop.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -93,9 +91,8 @@ impl TestEnv {
 impl Drop for TestEnv {
     fn drop(&mut self) {
         let _ = delete_key_tree(&self.reg_prefix);
-        // The shared parent goes too once the last test's subtree is gone (RegDeleteKeyW refuses
-        // a key that still has subkeys, so a running test keeps it).
         let parent: Vec<u16> = "Software\\BetterRecallTests\0".encode_utf16().collect();
+        // SAFETY: parent is a NUL-terminated UTF-16 subkey path alive across the call.
         unsafe {
             let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(parent.as_ptr()));
         }
@@ -157,7 +154,6 @@ fn has_prefix_dir(parent: &Path, prefix: &str) -> bool {
     })
 }
 
-// 1. Trailer round trip, flipped payload byte, truncated file, wrong magic.
 #[test]
 fn trailer_round_trip_and_corruption_checks() {
     let env = TestEnv::new("trailer");
@@ -173,7 +169,6 @@ fn trailer_round_trip_and_corruption_checks() {
     assert_eq!(stub_len(&trailer), stub.len() as u64);
     verify(&exe, &trailer).expect("verify ok");
 
-    // Flip one payload byte -> damaged error.
     let flipped = env.root.join("flipped.exe");
     let mut bytes = fs::read(&exe).expect("read exe");
     bytes[trailer.offset as usize] ^= 0x01;
@@ -181,13 +176,11 @@ fn trailer_round_trip_and_corruption_checks() {
     let err = verify(&flipped, &trailer).expect_err("flipped byte must fail verify");
     assert!(matches!(err, InstallError::Payload(_)));
 
-    // Truncated file (< 64 bytes).
     let truncated = env.root.join("truncated.exe");
     fs::write(&truncated, &bytes[..32]).expect("write truncated");
     let err = read_trailer(&truncated).expect_err("truncated file must fail");
     assert!(matches!(err, InstallError::Payload(_)));
 
-    // Wrong magic.
     let bad_magic = env.root.join("bad-magic.exe");
     let mut magic_bytes = fs::read(&exe).expect("read exe");
     let magic_pos = magic_bytes.len() - TRAILER_LEN as usize;
@@ -196,7 +189,6 @@ fn trailer_round_trip_and_corruption_checks() {
     let err = read_trailer(&bad_magic).expect_err("wrong magic must fail");
     assert!(matches!(err, InstallError::Payload(_)));
 
-    // Non-zero padding.
     let bad_pad = env.root.join("bad-pad.exe");
     let mut pad_bytes = fs::read(&exe).expect("read exe");
     *pad_bytes.last_mut().unwrap() = 1;
@@ -205,7 +197,6 @@ fn trailer_round_trip_and_corruption_checks() {
     assert!(matches!(err, InstallError::Payload(_)));
 }
 
-// 2. Zip traversal (`..\evil.txt`) and absolute entry fail extract and leave no staging folder.
 #[test]
 fn unsafe_zip_entries_fail_and_clean_staging() {
     let env = TestEnv::new("traversal");
@@ -231,7 +222,6 @@ fn unsafe_zip_entries_fail_and_clean_staging() {
     }
 }
 
-// 3. Fresh install: files in place, `.install` marker correct, `BetterRecall-Setup.exe` == stub bytes.
 #[test]
 fn fresh_install_places_files_marker_and_stub() {
     let env = TestEnv::new("fresh");
@@ -274,7 +264,6 @@ fn fresh_install_places_files_marker_and_stub() {
     assert_eq!(installed_setup, stub);
 }
 
-// 4. Upgrade replaces old install completely; no `.BetterRecall.old-*` or staging folder remains.
 #[test]
 fn upgrade_replaces_old_install_and_cleans_up() {
     let env = TestEnv::new("upgrade");
@@ -314,7 +303,6 @@ fn upgrade_replaces_old_install_and_cleans_up() {
     assert!(!has_prefix_dir(&env.root, STAGING_PREFIX));
 }
 
-// 5. Rollback: open file without FILE_SHARE_DELETE fails swap with InUse; old untouched, staging gone.
 #[test]
 fn locked_file_in_old_install_fails_swap_with_in_use() {
     let env = TestEnv::new("rollback");
@@ -326,7 +314,6 @@ fn locked_file_in_old_install_fails_swap_with_in_use() {
     );
     install(&env.ctx, &v1, &InstallOpts::default()).expect("install v1");
 
-    // Hold a file in the old install open without FILE_SHARE_DELETE (share_mode = 0).
     let locked_path = env.ctx.install_dir.join(InstallLayout::AGENT_EXE);
     let _lock = OpenOptions::new()
         .read(true)
@@ -354,16 +341,10 @@ fn locked_file_in_old_install_fails_swap_with_in_use() {
     assert!(!has_prefix_dir(&env.root, OLD_PREFIX));
 }
 
-// N2 (sweep 6): an upgrade refused because the old install is in use restarts the agent that
-// was running instead of leaving BetterRecall stopped.
 #[test]
 fn n2_refused_upgrade_restarts_the_running_agent() {
     use windows::Win32::System::Threading::CreateEventW;
     let env = TestEnv::new("n2-restart");
-    // Stage a real small Windows executable as BetterRecall.Agent.exe so RestartAgentGuard's
-    // CreateProcessW actually launches it (fake bytes would fail with ERROR_BAD_EXE_FORMAT).
-    // Lock a sibling file instead of the agent exe so swap_into_place fails with InUse while
-    // BetterRecall.Agent.exe remains executable.
     let ping_bytes = fs::read(r"C:\Windows\System32\PING.EXE").expect("read PING.EXE");
     let v1 = env.build_installer(
         "v1",
@@ -376,11 +357,11 @@ fn n2_refused_upgrade_restarts_the_running_agent() {
     );
     install(&env.ctx, &v1, &InstallOpts::default()).expect("install v1");
 
-    // An agent "runs" for this data folder: its scoped quit event exists.
     let name: Vec<u16> = br_contracts::PipeNames::agent_quit_event_for(&env.ctx.home)
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: name is a NUL-terminated UTF-16 event name alive across the call.
     let ev = unsafe { CreateEventW(None, true, false, PCWSTR(name.as_ptr())) }.expect("quit event");
 
     let agent_path = env.ctx.install_dir.join(InstallLayout::AGENT_EXE);
@@ -394,6 +375,7 @@ fn n2_refused_upgrade_restarts_the_running_agent() {
     );
     let err = install(&env.ctx, &v2, &InstallOpts::default()).expect_err("in use");
     drop(lock);
+    // SAFETY: ev is an owned event handle from CreateEventW above and is not used after closing.
     unsafe {
         let _ = windows::Win32::Foundation::CloseHandle(ev);
     }
@@ -414,7 +396,6 @@ fn n2_refused_upgrade_restarts_the_running_agent() {
     assert_eq!(fs::read(&agent_path).expect("old agent"), ping_bytes);
 }
 
-// 6. Registry values written exactly as listed; unregister removes them; unrelated Run value survives.
 #[test]
 fn registry_register_and_unregister_preserves_other_run_value() {
     let env = TestEnv::new("registry");
@@ -500,7 +481,6 @@ fn registry_register_and_unregister_preserves_other_run_value() {
     assert_eq!(read_reg_sz(&app_key, "InstallPath").unwrap(), None);
     assert_eq!(read_reg_sz(&run_key, "BetterRecall").unwrap(), None);
 
-    // A Run value pointing elsewhere must survive unregister.
     let other_run = r#""C:\OtherFolder\BetterRecall.exe""#;
     write_reg_sz(&run_key, "BetterRecall", other_run).expect("write other run");
     unregister(&env.ctx).expect("unregister with foreign Run");
@@ -510,7 +490,6 @@ fn registry_register_and_unregister_preserves_other_run_value() {
     );
 }
 
-// 7. Downgrade refused by default, allowed with allow_downgrade; 0.3.0-dev < 0.3.0 < 0.3.1.
 #[test]
 fn downgrade_refused_unless_allowed_and_version_ordering() {
     assert_eq!(compare_versions("0.3.0-dev", "0.3.0"), Ordering::Less);
@@ -560,7 +539,6 @@ fn downgrade_refused_unless_allowed_and_version_ordering() {
     );
 }
 
-// 8. Not enough space with an injected free-space value.
 #[test]
 fn not_enough_space_rejected_before_extract() {
     let env = TestEnv::new("space");
@@ -583,7 +561,6 @@ fn not_enough_space_rejected_before_extract() {
     assert!(matches!(err, InstallError::NotEnoughSpace { .. }));
 }
 
-// 9. Shortcut created in test start-menu folder pointing at agent exe; removed by remove_shortcut.
 #[test]
 fn shortcut_create_read_and_remove() {
     let env = TestEnv::new("shortcut");
@@ -607,30 +584,25 @@ fn shortcut_create_read_and_remove() {
 
     remove_shortcut(&env.ctx).expect("remove_shortcut");
     assert!(!lnk.exists());
-    // Idempotent when already removed.
     remove_shortcut(&env.ctx).expect("remove_shortcut idempotent");
 }
 
-// 10. pick_processes_to_end: tree membership, other session, sibling prefix, outside image, no agent pid.
 #[test]
 fn pick_processes_to_end_filters_correctly() {
     let install_dir = Path::new(r"C:\Users\alice\AppData\Local\Programs\BetterRecall");
     let procs = vec![
-        // Agent itself (root of tree).
         ProcInfo {
             pid: 100,
             parent_pid: 1,
             session: 1,
             image: Some(install_dir.join("BetterRecall.Agent.exe")),
         },
-        // Worker child in install_dir.
         ProcInfo {
             pid: 101,
             parent_pid: 100,
             session: 1,
             image: Some(install_dir.join(r"worker\BetterRecall.Worker.exe")),
         },
-        // Grandchild in install_dir (different case).
         ProcInfo {
             pid: 102,
             parent_pid: 101,
@@ -639,28 +611,24 @@ fn pick_processes_to_end_filters_correctly() {
                 r"c:\users\alice\appdata\local\programs\betterrecall\ui\BetterRecall.UI.exe",
             )),
         },
-        // Child whose image is outside install_dir -> must be excluded.
         ProcInfo {
             pid: 103,
             parent_pid: 100,
             session: 1,
             image: Some(PathBuf::from(r"C:\Windows\System32\cmd.exe")),
         },
-        // Child with no readable image -> must be excluded.
         ProcInfo {
             pid: 104,
             parent_pid: 100,
             session: 1,
             image: None,
         },
-        // Child in another session -> must be excluded.
         ProcInfo {
             pid: 105,
             parent_pid: 100,
             session: 2,
             image: Some(install_dir.join("BetterRecall.Agent.exe")),
         },
-        // Sibling folder with shared prefix (`BetterRecall2`) -> must be excluded.
         ProcInfo {
             pid: 106,
             parent_pid: 100,
@@ -669,7 +637,6 @@ fn pick_processes_to_end_filters_correctly() {
                 r"C:\Users\alice\AppData\Local\Programs\BetterRecall2\BetterRecall.Agent.exe",
             )),
         },
-        // Unrelated process running from install_dir (not in agent's tree).
         ProcInfo {
             pid: 200,
             parent_pid: 1,
@@ -681,12 +648,10 @@ fn pick_processes_to_end_filters_correctly() {
     let with_agent = pick_processes_to_end(&procs, Some(100), install_dir, 1);
     assert_eq!(with_agent, vec![100, 101, 102]);
 
-    // Without an agent pid, select only processes in this session whose image is under install_dir.
     let without_agent = pick_processes_to_end(&procs, None, install_dir, 1);
     assert_eq!(without_agent, vec![100, 101, 102, 200]);
 }
 
-// 11. Ctx::for_test panics for a prefix outside Software\BetterRecallTests\ and for the default home.
 #[test]
 #[should_panic(expected = "invalid Ctx::for_test parameters")]
 fn ctx_for_test_panics_on_bad_reg_prefix() {
@@ -698,14 +663,12 @@ fn ctx_for_test_panics_on_bad_reg_prefix() {
 #[should_panic(expected = "default BetterRecall data folder")]
 fn ctx_for_test_panics_on_default_home() {
     let default_home = Ctx::production().home;
-    // Only if BETTERRECALL_HOME is not overriding default_home; compute %LOCALAPPDATA%\BetterRecall directly.
     let local_app = std::env::var_os("LOCALAPPDATA")
         .map(|v| PathBuf::from(v).join("BetterRecall"))
         .unwrap_or(default_home);
     let _ = Ctx::for_test(&local_app, r"Software\BetterRecallTests\should-panic");
 }
 
-// 12. Uninstall removes folder, registry entries, and shortcut, and leaves test home in place.
 #[test]
 fn uninstall_cleans_install_reg_and_shortcut_but_keeps_home() {
     let env = TestEnv::new("uninstall");
@@ -749,7 +712,6 @@ fn uninstall_cleans_install_reg_and_shortcut_but_keeps_home() {
         None
     );
 
-    // Test home folder and its data remain intact.
     assert!(env.ctx.home.exists());
     assert_eq!(fs::read(&user_note).expect("home file preserved"), b"user data");
     assert!(env.ctx.home.join(r"logs\setup.log").exists());
@@ -765,6 +727,22 @@ fn close_running_on_idle_test_home_returns_quickly() {
         "close_running took too long on idle home: {:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn installed_setup_copy_without_payload_opens_modify() {
+    use br_installer::cli::{Action, installed_copy_modifies};
+    let dir = std::env::temp_dir().join(format!("br-inst-copy-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("BetterRecall-Setup.exe");
+    fs::write(&exe, b"MZ no payload here").unwrap();
+    let a = installed_copy_modifies(parse_args(Vec::<String>::new()).unwrap(), Some(&exe));
+    assert_eq!(a.action, Action::Modify);
+    let u = installed_copy_modifies(parse_args(["/uninstall"]).unwrap(), Some(&exe));
+    assert_eq!(u.action, Action::Uninstall);
+    let unknown = installed_copy_modifies(parse_args(Vec::<String>::new()).unwrap(), None);
+    assert_eq!(unknown.action, Action::Install);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -805,7 +783,6 @@ fn cli_parse_args_handles_flags_and_errors() {
     let err = parse_args(["--dev-root", r"K:\scratch\test"]).expect_err("missing dev-reg-prefix");
     assert_eq!(err.exit_code(), 2);
 
-    // I2 flags: /models=full|minimal|later and /deletedata.
     let m = parse_args(["/S", "/models=Full"]).expect("parse /models=Full");
     assert_eq!(m.model_mode, Some(ModelMode::Full));
     assert!(!m.delete_data);
@@ -819,7 +796,6 @@ fn cli_parse_args_handles_flags_and_errors() {
     let err = parse_args(["/deletedata"]).expect_err("/deletedata without /uninstall");
     assert_eq!(err.exit_code(), exit_code::USAGE);
 
-    // 0.4.3: /keepmodels keeps the downloaded models; only with /uninstall /deletedata.
     let k = parse_args(["/uninstall", "/S", "/deletedata", "/keepmodels"]).expect("/keepmodels");
     assert!(k.delete_data && k.keep_models);
     let err = parse_args(["/uninstall", "/S", "/keepmodels"]).expect_err("/keepmodels alone");
@@ -829,9 +805,6 @@ fn cli_parse_args_handles_flags_and_errors() {
     assert_eq!(err.exit_code(), exit_code::USAGE);
 }
 
-// --- I2 integration tests ---
-
-// 14. Cancel during extraction: Cancelled, no staging folder, existing install untouched.
 #[test]
 fn cancel_during_extraction_cleans_staging_and_leaves_existing_install_untouched() {
     struct CancelOnBytes {
@@ -888,8 +861,6 @@ fn cancel_during_extraction_cleans_staging_and_leaves_existing_install_untouched
     );
 }
 
-// 15. Delete-data uninstall removes only allowlisted entries; preserves app\ and unknown files;
-// removes home itself when only allowlisted entries were present.
 #[test]
 fn uninstall_delete_data_removes_only_allowlisted_entries() {
     let populate_listed = |home: &Path| {
@@ -904,7 +875,6 @@ fn uninstall_delete_data_removes_only_allowlisted_entries() {
         fs::write(home.join("agent.pid"), b"12345").expect("write agent.pid");
     };
 
-    // Case A: listed entries + app\x.exe + notes.txt -> listed gone, app\ and notes.txt kept, home kept.
     let env_keep = TestEnv::new("deldata-keep");
     fs::create_dir_all(&env_keep.ctx.home).expect("create home");
     populate_listed(&env_keep.ctx.home);
@@ -956,7 +926,6 @@ fn uninstall_delete_data_removes_only_allowlisted_entries() {
         b"user-notes"
     );
 
-    // Case B: only listed entries -> home folder itself is removed.
     let env_empty = TestEnv::new("deldata-empty");
     fs::create_dir_all(&env_empty.ctx.home).expect("create home");
     populate_listed(&env_empty.ctx.home);
@@ -981,7 +950,6 @@ fn uninstall_delete_data_removes_only_allowlisted_entries() {
     );
 }
 
-// 16. Delete-data guard refuses drive root, user profile, and %LOCALAPPDATA%.
 #[test]
 fn validate_delete_data_home_refuses_protected_roots() {
     let err = validate_delete_data_home(Path::new(r"C:\")).expect_err("drive root must fail");
@@ -1003,7 +971,6 @@ fn validate_delete_data_home_refuses_protected_roots() {
     }
 }
 
-// 17. Progress: bytes reaches total once, steps arrive in order.
 #[test]
 fn progress_bytes_reach_total_once_and_steps_arrive_in_order() {
     struct Recorder {
@@ -1075,7 +1042,6 @@ fn progress_bytes_reach_total_once_and_steps_arrive_in_order() {
     assert_eq!(bytes.last(), Some(&(expected_total, expected_total)));
 }
 
-// 18. License text reading from payload zip (present and missing).
 #[test]
 fn read_license_text_handles_present_and_missing() {
     let env = TestEnv::new("license");
@@ -1100,8 +1066,6 @@ fn read_license_text_handles_present_and_missing() {
     assert_eq!(read_license_text(&without_lic).expect("no license"), None);
 }
 
-// 19. End-to-end through the built br-installer.exe: silent install, silent modify, silent uninstall
-// with /deletedata and temp relaunch under --dev-root and --dev-reg-prefix.
 #[test]
 fn e2e_built_exe_silent_install_modify_and_uninstall() {
     let env = TestEnv::new("e2e");
@@ -1119,7 +1083,6 @@ fn e2e_built_exe_silent_install_modify_and_uninstall() {
     );
     append_payload(bin_exe, &zip_path, &built_setup).expect("append_payload to built exe");
 
-    // 1. Silent install with /norun /models=minimal against a closed local port (offline -> exit 0).
     let closed_port = closed_loopback_port();
     let test_cat_path = env.root.join("tiny-catalog.json");
     fs::write(&test_cat_path, tiny_catalog_json()).expect("write tiny catalog");
@@ -1145,10 +1108,8 @@ fn e2e_built_exe_silent_install_modify_and_uninstall() {
     assert!(env.ctx.install_dir.join(SETUP_EXE).exists());
     assert_eq!(read_model_mode(&env.ctx), Some(ModelMode::Minimal));
 
-    // Seed fake data in test home to confirm /deletedata cleans it.
     fs::write(env.ctx.home.join("settings.json"), b"{}").expect("write settings.json");
 
-    // 2. Silent modify via installed BetterRecall-Setup.exe -> ModelMode = full (against closed local port).
     let installed_setup = env.ctx.install_dir.join(SETUP_EXE);
     let status = Command::new(&installed_setup)
         .args([
@@ -1170,7 +1131,6 @@ fn e2e_built_exe_silent_install_modify_and_uninstall() {
     assert_eq!(status.code(), Some(exit_code::OK));
     assert_eq!(read_model_mode(&env.ctx), Some(ModelMode::Full));
 
-    // 3. Silent uninstall with /deletedata via installed BetterRecall-Setup.exe (relaunches from <root>\temp).
     let status = Command::new(&installed_setup)
         .args([
             "/uninstall",
@@ -1186,7 +1146,6 @@ fn e2e_built_exe_silent_install_modify_and_uninstall() {
         .expect("run installed setup /uninstall");
     assert_eq!(status.code(), Some(exit_code::OK));
 
-    // Poll up to 30 s for the relaunched temp copy to finish deleting install_dir and registry entries.
     let deadline = Instant::now() + Duration::from_secs(30);
     let uninstall_key = env.ctx.reg_key(UNINSTALL_SUBKEY);
     let app_key = env.ctx.reg_key(APP_SUBKEY);
@@ -1213,8 +1172,6 @@ fn e2e_built_exe_silent_install_modify_and_uninstall() {
         "relaunch should have used ctx.temp_dir (<root>\\temp)"
     );
 }
-
-// --- I3 local HTTP server & model download integration tests ---
 
 fn sha256_hex(data: &[u8]) -> String {
     let digest = Sha256::digest(data);
@@ -1397,8 +1354,6 @@ fn start_tiny_model_server() -> (TinyHttpServer, Catalog) {
     (server, cat)
 }
 
-// 20. Install with minimal against local test server downloads models and records mode;
-//     modify full -> minimal removes the full-only component; modify -> later keeps models.
 #[test]
 fn i3_install_minimal_and_modify_full_to_minimal_removes_full_only() {
     let env = TestEnv::new("i3-models");
@@ -1437,7 +1392,6 @@ fn i3_install_minimal_and_modify_full_to_minimal_removes_full_only() {
     assert!(models_dir.join("comp-min").join("weights.bin").exists());
     assert!(!models_dir.join("comp-full").exists());
 
-    // Modify to Full downloads comp-full.
     let out = modify_with_progress(
         &env.ctx,
         &ModifyOpts {
@@ -1458,7 +1412,6 @@ fn i3_install_minimal_and_modify_full_to_minimal_removes_full_only() {
     assert_eq!(read_model_mode(&env.ctx), Some(ModelMode::Full));
     assert!(models_dir.join("comp-full").join("manifest.json").exists());
 
-    // Modify from Full to Minimal removes comp-full and keeps comp-min.
     let out = modify_with_progress(
         &env.ctx,
         &ModifyOpts {
@@ -1479,7 +1432,6 @@ fn i3_install_minimal_and_modify_full_to_minimal_removes_full_only() {
     assert!(!models_dir.join("comp-full").exists());
     assert!(models_dir.join("comp-min").join("manifest.json").exists());
 
-    // Modify to Later downloads nothing and removes nothing.
     let out = modify_with_progress(
         &env.ctx,
         &ModifyOpts {
@@ -1500,7 +1452,6 @@ fn i3_install_minimal_and_modify_full_to_minimal_removes_full_only() {
     assert!(models_dir.join("comp-min").join("manifest.json").exists());
 }
 
-// 21. Offline gives ModelsResult::Offline (silent e2e offline exit 0 is covered by e2e_built_exe_silent_install_modify_and_uninstall).
 #[test]
 fn i3_offline_returns_offline() {
     let env = TestEnv::new("i3-offline");
@@ -1508,7 +1459,6 @@ fn i3_offline_returns_offline() {
     let (raw_cat, _) = tiny_catalog_data();
     let offline_cat = raw_cat.with_base_url_for_test(format!("http://127.0.0.1:{closed_port}/"));
 
-    // Library path.
     let exe = env.build_installer(
         "setup",
         b"MZ-STUB",
@@ -1539,12 +1489,10 @@ fn i3_offline_returns_offline() {
     assert_eq!(read_model_mode(&env.ctx), Some(ModelMode::Minimal));
 }
 
-// 22. Silent e2e verify failure returns exit code 9 (InstallError::Models) with app still installed.
 #[test]
 fn i3_silent_e2e_verify_failure_exits_9_with_app_installed() {
     let env = TestEnv::new("i3-verify-fail");
     let (raw_cat, mut files) = tiny_catalog_data();
-    // Corrupt weights.bin bytes on the server so SHA-256 verification fails.
     files.insert("/comp-min/weights.bin".to_string(), b"CORRUPTED-WEIGHTS!!!".to_vec());
     let server = TinyHttpServer::start(files);
 
@@ -1582,7 +1530,6 @@ fn i3_silent_e2e_verify_failure_exits_9_with_app_installed() {
     assert_eq!(read_model_mode(&env.ctx), Some(ModelMode::Minimal));
 }
 
-// 23. Install-time free space check adds model bytes when a model set is chosen.
 #[test]
 fn i3_install_space_check_includes_model_bytes() {
     let env = TestEnv::new("i3-space");
@@ -1594,12 +1541,10 @@ fn i3_install_space_check_includes_model_bytes() {
     );
     let (mut cat, _) = tiny_catalog_data();
     cat.components[0].bytes = 100_000;
-    // Sweep 13 N11: the check counts the files this PC downloads, so the files carry the size.
     for f in &mut cat.components[0].files {
         f.size = 100_000;
     }
 
-    // 50_000 bytes is plenty for the 5-byte payload, but not enough once model bytes are added.
     let err = install_with_space(
         &env.ctx,
         &exe,
@@ -1617,8 +1562,6 @@ fn i3_install_space_check_includes_model_bytes() {
     assert!(matches!(err, InstallError::NotEnoughSpace { .. }));
 }
 
-// --- I7 integrity verification tests ---
-
 const FAR: &str = "2099-01-01T00:00:00Z";
 
 fn root_of(chain: &TestChain) -> TrustRoot {
@@ -1626,8 +1569,6 @@ fn root_of(chain: &TestChain) -> TrustRoot {
     TrustRoot::new(t.to_vec(), sig.to_vec())
 }
 
-/// Installer whose payload is signed by `key`; `trust_versions` (from, to) of `chain` ship at the
-/// payload root like `br-sign pack --trust` puts them there.
 #[allow(clippy::too_many_arguments)]
 fn build_signed_installer(
     env: &TestEnv,
@@ -1649,7 +1590,6 @@ fn build_signed_installer(
         }
         fs::write(&full, data).expect("write layout file");
     }
-    // Include BetterRecall-Setup.exe in the manifest (it is copied after swap, not in the zip).
     fs::write(layout_dir.join(SETUP_EXE), stub_bytes).expect("write stub in layout");
 
     let manifest = br_integrity::build_manifest(&layout_dir, version).expect("build_manifest");
@@ -1701,7 +1641,6 @@ const AGENT_FILES: &[(&str, &[u8])] = &[
     (InstallLayout::WORKER_EXE, b"worker-signed"),
 ];
 
-// K2: a payload signed by a key the newest trust revokes is refused.
 #[test]
 fn k2_payload_signed_by_revoked_key_refused() {
     let env = TestEnv::new("k2-revoked");
@@ -1718,7 +1657,6 @@ fn k2_payload_signed_by_revoked_key_refused() {
     assert!(!env.ctx.install_dir.exists());
 }
 
-// K2: trust already stored on this PC counts too: an older payload cannot undo a revocation.
 #[test]
 fn k2_stored_revocation_beats_older_payload_trust() {
     let env = TestEnv::new("k2-stored-revoked");
@@ -1734,7 +1672,6 @@ fn k2_stored_revocation_beats_older_payload_trust() {
     assert!(matches!(err, InstallError::Integrity(_)));
 }
 
-// K2: a retired key still installs (old installers keep working).
 #[test]
 fn k2_payload_signed_by_retired_key_accepted() {
     let env = TestEnv::new("k2-retired");
@@ -1752,8 +1689,6 @@ fn k2_payload_signed_by_retired_key_accepted() {
     install_with_trust(&env, &exe, &v1).expect("retired signer installs");
 }
 
-// K2: trust in the payload newer than the embedded v1 is used (a key only v2 lists signs the
-// payload) and is stored under <home>\cache\updates\trust\ for later starts.
 #[test]
 fn k2_payload_trust_newer_than_embedded_is_used_and_stored() {
     let env = TestEnv::new("k2-newer");
@@ -1762,7 +1697,6 @@ fn k2_payload_trust_newer_than_embedded_is_used_and_stored() {
     let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
     let v1 = root_of(&chain);
 
-    // Without the payload trust, B is unknown.
     let exe = build_signed_installer(
         &env, "no-trust", b"MZ-STUB", "0.4.2", AGENT_FILES, false, &b, None,
     );
@@ -1778,7 +1712,6 @@ fn k2_payload_trust_newer_than_embedded_is_used_and_stored() {
     let stored = br_contracts::DataPaths::trust_dir(&env.ctx.home);
     assert!(stored.join("trust-2.json").is_file());
     assert!(stored.join("trust-2.sig.json").is_file());
-    // The installed folder still passes the startup check with the stored trust.
     match br_integrity::check_install_in(
         &env.ctx.install_dir,
         &env.ctx.home,
@@ -1790,8 +1723,6 @@ fn k2_payload_trust_newer_than_embedded_is_used_and_stored() {
     }
 }
 
-// 24. Signed installer passes staging + stub verification; tampered staged file fails with Integrity (exit 10)
-//     and leaves no staging folder; tampered install refuses modify but allows uninstall.
 #[test]
 fn i7_integrity_staging_modify_and_uninstall_behaviour() {
     let env = TestEnv::new("i7-integrity");
@@ -1801,7 +1732,6 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
     let chain = TestChain::new(&[(&key, "Jane Doe (@jdoe)")], FAR);
     let v1 = root_of(&chain);
 
-    // A. Tampered staged file fails with InstallError::Integrity (exit code 10) and cleans staging.
     let bad_exe = build_signed_installer(
         &env,
         "tampered",
@@ -1829,7 +1759,6 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
     assert!(!has_prefix_dir(&env.root, STAGING_PREFIX));
     assert!(!env.ctx.install_dir.exists());
 
-    // B. Clean signed payload installs successfully (verifying staging and copied BetterRecall-Setup.exe).
     let good_exe = build_signed_installer(
         &env,
         "good",
@@ -1854,7 +1783,6 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
     .expect("clean signed install must pass");
     assert!(env.ctx.install_dir.join(SETUP_EXE).exists());
 
-    // C. Tamper an installed file -> modify refuses with Integrity (exit 10), uninstall still succeeds.
     fs::write(
         env.ctx.install_dir.join(InstallLayout::AGENT_EXE),
         b"agent-tampered",
@@ -1895,9 +1823,6 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
     assert!(!env.ctx.install_dir.exists());
 }
 
-// --- I5 silent upgrade model-mode preservation tests ---
-
-// 25. Silent upgrade without /models= keeps Full in the registry and fetches nothing.
 #[test]
 fn i5_silent_upgrade_without_models_keeps_full_and_fetches_nothing() {
     let env = TestEnv::new("i5-silent-upgrade");
@@ -1906,7 +1831,6 @@ fn i5_silent_upgrade_without_models_keeps_full_and_fetches_nothing() {
     let cat_path = env.root.join("tiny-catalog.json");
     fs::write(&cat_path, serde_json::to_string(&raw_cat).unwrap()).expect("write catalog");
 
-    // Seed an existing 0.3.0-dev install with ModelMode::Full recorded in the registry.
     let v1 = env.build_installer(
         "v1",
         b"MZ-STUB-V1",
@@ -1928,7 +1852,6 @@ fn i5_silent_upgrade_without_models_keeps_full_and_fetches_nothing() {
     .expect("seed v1");
     assert_eq!(read_model_mode(&env.ctx), Some(ModelMode::Full));
 
-    // Upgrade silently to 0.3.0 without /models=, passing a dev catalog pointing at the local server.
     let v2 = env.build_installer(
         "v2",
         b"MZ-STUB-V2",
@@ -1969,7 +1892,6 @@ fn i5_silent_upgrade_without_models_keeps_full_and_fetches_nothing() {
     );
 }
 
-// 26. Fresh silent install without /models= records Later and fetches nothing.
 #[test]
 fn i5_fresh_silent_install_without_models_records_later() {
     let env = TestEnv::new("i5-silent-fresh");
@@ -2002,10 +1924,6 @@ fn i5_fresh_silent_install_without_models_records_later() {
     assert_eq!(read_model_mode(&env.ctx), Some(ModelMode::Later));
 }
 
-// --- I6b relay, CLI shim, and launcher-era cleanup tests ---
-
-// 27. Install places MCP relay and CLI shim; in-use relay is renamed aside and swept on next install;
-//     uninstall removes both and prunes empty <home>\app\bin and <home>\app.
 #[test]
 fn i6b_relay_and_cli_shim_install_in_use_sweep_and_uninstall() {
     use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
@@ -2026,12 +1944,9 @@ fn i6b_relay_and_cli_shim_install_in_use_sweep_and_uninstall() {
     let relay = br_installer::relay_path(&env.ctx.home);
     let shim = br_installer::cli_shim_path(&env.ctx.home);
     assert_eq!(fs::read(&relay).expect("relay v1"), b"mcp-v1");
-    // Sweep 9 D2 (shims.rs): `%~dp0`-relative from `<root>\home\app\bin` to `<root>\install`.
     let expected_shim = "@\"%~dp0..\\..\\..\\install\\betterrecall.exe\" %*\r\n";
     assert_eq!(fs::read(&shim).expect("shim v1"), expected_shim.as_bytes());
 
-    // Hold the relay open with FILE_SHARE_READ | FILE_SHARE_DELETE (allows rename, blocks overwrite),
-    // simulating a running MCP relay session during an upgrade.
     let share = (FILE_SHARE_READ | FILE_SHARE_DELETE).0;
     let lock = OpenOptions::new()
         .read(true)
@@ -2054,7 +1969,6 @@ fn i6b_relay_and_cli_shim_install_in_use_sweep_and_uninstall() {
     let old1 = br_installer::bin_dir(&env.ctx.home).join("betterrecall-mcp.exe.old-1");
     assert!(old1.is_file(), "in-use relay must be renamed to .old-1");
 
-    // Release the old relay handle; next install sweeps the stale .old-1 file.
     drop(lock);
     let v3 = env.build_installer(
         "v3",
@@ -2070,7 +1984,6 @@ fn i6b_relay_and_cli_shim_install_in_use_sweep_and_uninstall() {
     assert!(!old1.exists(), "stale .old-1 must be swept on next install");
     assert_eq!(fs::read(&relay).expect("relay v3"), b"mcp-v3");
 
-    // Uninstall removes relay, CLI shim, and empty <home>\app\bin and <home>\app.
     uninstall(&env.ctx, &UninstallOpts::default()).expect("uninstall");
     assert!(!relay.exists());
     assert!(!shim.exists());
@@ -2078,8 +1991,6 @@ fn i6b_relay_and_cli_shim_install_in_use_sweep_and_uninstall() {
     assert!(!br_installer::app_dir(&env.ctx.home).exists());
 }
 
-// 28. Launcher-era cleanup removes version folders, bin\current, bin\BetterRecall.exe, and .tmp-*
-//     while leaving non-matching folders and user data files untouched, and skipping in-use files.
 #[test]
 fn i6b_launcher_era_cleanup_removes_old_binaries_and_keeps_data() {
     let env = TestEnv::new("i6b-cleanup");
@@ -2108,7 +2019,6 @@ fn i6b_launcher_era_cleanup_removes_old_binaries_and_keeps_data() {
     let settings_file = env.ctx.home.join("settings.json");
     fs::write(&settings_file, b"{}").unwrap();
 
-    // Hold locked_file open with share_mode(0) so deletion fails and must be skipped, not abort install.
     let _lock = OpenOptions::new()
         .read(true)
         .share_mode(0)
@@ -2153,8 +2063,6 @@ fn i6b_launcher_era_cleanup_removes_old_binaries_and_keeps_data() {
     );
 }
 
-// C1 (sweep 5): a launcher-era folder that a running program was started from is left alone
-// (not half-deleted under it); it is removed on a later install once nothing runs from it.
 #[test]
 fn c1_launcher_cleanup_skips_a_folder_a_running_program_uses() {
     let env = TestEnv::new("c1-cleanup-running");
@@ -2196,7 +2104,6 @@ fn c1_launcher_cleanup_skips_a_folder_a_running_program_uses() {
     }
 }
 
-// B1: a Modify that downloads models does not hold SETUP_MUTEX during the download.
 #[test]
 fn b1_modify_does_not_hold_setup_mutex_during_download() {
     let env = TestEnv::new("b1-mutex");
@@ -2208,7 +2115,6 @@ fn b1_modify_does_not_hold_setup_mutex_during_download() {
     );
     let (_server, catalog) = start_tiny_model_server();
 
-    // First install with Minimal models
     install(
         &env.ctx,
         &exe,
@@ -2223,7 +2129,6 @@ fn b1_modify_does_not_hold_setup_mutex_during_download() {
     )
     .expect("install minimal");
 
-    // Progress probe to check mutex state during DownloadingModels step
     struct Probe<'a> {
         home: &'a Path,
         step_seen: Arc<AtomicBool>,
@@ -2239,29 +2144,33 @@ fn b1_modify_does_not_hold_setup_mutex_during_download() {
             if s == Step::DownloadingModels {
                 self.step_seen.store(true, AtomicOrdering::SeqCst);
 
-                // Verify SETUP_MUTEX is free (we can acquire it without ERROR_ALREADY_EXISTS)
                 let mutex_name = PipeNames::setup_mutex_for(self.home);
                 let wide_m: Vec<u16> = mutex_name.encode_utf16().chain(Some(0)).collect();
+                // SAFETY: wide_m is a NUL-terminated UTF-16 mutex name alive across the call.
                 let handle_m = unsafe { CreateMutexW(None, false, PCWSTR(wide_m.as_ptr())) };
+                // SAFETY: GetLastError reads thread-local Win32 error state set by CreateMutexW above.
                 let last_m = unsafe { GetLastError() };
                 if last_m != ERROR_ALREADY_EXISTS {
                     self.setup_mutex_free.store(true, AtomicOrdering::SeqCst);
                 }
                 if let Ok(h) = handle_m {
+                    // SAFETY: h is an owned mutex handle from CreateMutexW above and is not used again.
                     unsafe {
                         let _ = CloseHandle(h);
                     }
                 }
 
-                // Verify SETUP_LOCK is held (CreateMutexW reports ERROR_ALREADY_EXISTS)
                 let lock_name = PipeNames::setup_lock_for(self.home);
                 let wide_l: Vec<u16> = lock_name.encode_utf16().chain(Some(0)).collect();
+                // SAFETY: wide_l is a NUL-terminated UTF-16 mutex name alive across the call.
                 let handle_l = unsafe { CreateMutexW(None, false, PCWSTR(wide_l.as_ptr())) };
+                // SAFETY: GetLastError reads thread-local Win32 error state set by CreateMutexW above.
                 let last_l = unsafe { GetLastError() };
                 if last_l == ERROR_ALREADY_EXISTS {
                     self.setup_lock_held.store(true, AtomicOrdering::SeqCst);
                 }
                 if let Ok(h) = handle_l {
+                    // SAFETY: h is an owned mutex handle from CreateMutexW above and is not used again.
                     unsafe {
                         let _ = CloseHandle(h);
                     }
@@ -2309,7 +2218,6 @@ fn b1_modify_does_not_hold_setup_mutex_during_download() {
     );
 }
 
-// C3 (+F1): simulated in-use folder -> exit InUse, Uninstall key + Run value + shortcut still present, agent restart attempted.
 #[test]
 fn c3_uninstall_in_use_leaves_registry_and_shortcut_and_attempts_restart() {
     let env = TestEnv::new("c3-inuse");
@@ -2330,23 +2238,23 @@ fn c3_uninstall_in_use_leaves_registry_and_shortcut_and_attempts_restart() {
     assert!(read_reg_sz(&env.ctx.reg_key(UNINSTALL_SUBKEY), "DisplayName").unwrap().is_some());
     assert!(read_reg_sz(&env.ctx.reg_key(RUN_SUBKEY), "BetterRecall").unwrap().is_some());
 
-    // An agent "runs" for this data folder: its scoped quit event exists.
     let name: Vec<u16> = br_contracts::PipeNames::agent_quit_event_for(&env.ctx.home)
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: name is a NUL-terminated UTF-16 event name alive across the call.
     let ev = unsafe { windows::Win32::System::Threading::CreateEventW(None, true, false, PCWSTR(name.as_ptr())) }
         .expect("quit event");
 
-    // Lock a file inside install_dir without FILE_SHARE_DELETE so folder rename fails with InUse.
     let lock_target = env.ctx.install_dir.join("sibling.dll");
     let _lock_file = OpenOptions::new()
         .read(true)
-        .share_mode(1) // FILE_SHARE_READ only (no FILE_SHARE_DELETE)
+        .share_mode(1)
         .open(&lock_target)
         .expect("lock sibling file");
 
     let res = uninstall_with_progress(&env.ctx, &UninstallOpts::default(), &br_installer::NoProgress);
+    // SAFETY: ev is an owned event handle from CreateEventW above and is not used after closing.
     unsafe {
         let _ = CloseHandle(ev);
     }
@@ -2356,7 +2264,6 @@ fn c3_uninstall_in_use_leaves_registry_and_shortcut_and_attempts_restart() {
     };
     assert!(matches!(err, InstallError::InUse { .. }), "expected InUse error, got {err:?}");
 
-    // Registration, shortcut and Run value must remain untouched
     assert!(
         read_reg_sz(&env.ctx.reg_key(UNINSTALL_SUBKEY), "DisplayName").unwrap().is_some(),
         "Uninstall key must remain present"
@@ -2367,7 +2274,6 @@ fn c3_uninstall_in_use_leaves_registry_and_shortcut_and_attempts_restart() {
     );
     assert!(shortcut_path(&env.ctx).exists(), "shortcut must remain present");
 
-    // Agent restart must have been attempted (logged)
     let log_path = env.ctx.home.join(r"logs\setup.log");
     assert!(log_path.is_file(), "setup.log must exist");
     let log_content = fs::read_to_string(&log_path).expect("read setup.log");
@@ -2377,7 +2283,6 @@ fn c3_uninstall_in_use_leaves_registry_and_shortcut_and_attempts_restart() {
     );
 }
 
-// C5: stale-copy sweep (pattern match, keeps own file, ignores other names).
 #[test]
 fn c5_stale_uninstall_temp_copy_sweep() {
     let env = TestEnv::new("c5-sweep");
@@ -2396,7 +2301,6 @@ fn c5_stale_uninstall_temp_copy_sweep() {
     fs::write(&other_file, b"other").unwrap();
     fs::write(&non_digit, b"nondigit").unwrap();
 
-    // Verify pattern matching helper directly
     assert!(is_uninstall_temp_file_name("BetterRecall-uninstall-123.exe"));
     assert!(is_uninstall_temp_file_name("BetterRecall-uninstall-456.exe"));
     assert!(!is_uninstall_temp_file_name("other-file.exe"));
@@ -2412,8 +2316,6 @@ fn c5_stale_uninstall_temp_copy_sweep() {
     assert!(non_digit.exists(), "non-matching file must be kept");
 }
 
-// C6, changed by sweep 9 E2: Modify -> Minimal keeps a Full-only component the user added on the
-// Models page while the stored mode was Minimal (only models Setup put there are removed).
 #[test]
 fn c6_modify_to_minimal_frees_full_models_when_prev_mode_not_full() {
     let env = TestEnv::new("c6-models");
@@ -2425,7 +2327,6 @@ fn c6_modify_to_minimal_frees_full_models_when_prev_mode_not_full() {
     );
     let (_server, catalog) = start_tiny_model_server();
 
-    // Install with Minimal
     install(
         &env.ctx,
         &exe,
@@ -2443,17 +2344,14 @@ fn c6_modify_to_minimal_frees_full_models_when_prev_mode_not_full() {
     let models_dir = resolve_models_dir(&env.ctx.home);
     assert!(models_dir.join("comp-min").join("manifest.json").exists());
 
-    // Manually place full-only component on disk as if downloaded via Models page
     let comp_full_dir = models_dir.join("comp-full");
     fs::create_dir_all(&comp_full_dir).unwrap();
     fs::write(comp_full_dir.join("manifest.json"), b"{\"files\":[]}").unwrap();
     fs::write(comp_full_dir.join("weights.bin"), b"full-weights").unwrap();
     assert!(comp_full_dir.exists());
 
-    // Stored mode is Minimal (NOT Full)
     assert_eq!(read_model_mode(&env.ctx), Some(ModelMode::Minimal));
 
-    // Modify -> Minimal keeps comp-full: the user added it under a Minimal choice.
     let out = modify_with_progress(
         &env.ctx,
         &ModifyOpts {
@@ -2476,12 +2374,10 @@ fn c6_modify_to_minimal_frees_full_models_when_prev_mode_not_full() {
     assert!(models_dir.join("comp-min").join("manifest.json").exists());
 }
 
-// C6: Wizard on upgrade defaults the model choice to the stored ModelMode.
 #[test]
 fn c6_wizard_upgrade_defaults_to_stored_model_mode() {
     use br_installer::wizard::model::{WizardInit, WizardModel};
 
-    // Upgrade with stored Full mode
     let init_full = WizardInit {
         action: Action::Install,
         existing_model_mode: Some(ModelMode::Full),
@@ -2494,7 +2390,6 @@ fn c6_wizard_upgrade_defaults_to_stored_model_mode() {
     let model_full = WizardModel::new(init_full);
     assert_eq!(model_full.model_mode, ModelMode::Full, "stored Full mode must be default on upgrade");
 
-    // Fresh install (no existing mode) falls back to Minimal
     let init_none = WizardInit {
         action: Action::Install,
         existing_model_mode: None,
@@ -2507,7 +2402,6 @@ fn c6_wizard_upgrade_defaults_to_stored_model_mode() {
     let model_none = WizardModel::new(init_none);
     assert_eq!(model_none.model_mode, ModelMode::Minimal, "fresh install must default to Minimal");
 
-    // Explicit CLI mode overrides stored mode
     let init_cli = WizardInit {
         action: Action::Install,
         existing_model_mode: Some(ModelMode::Full),
@@ -2521,13 +2415,11 @@ fn c6_wizard_upgrade_defaults_to_stored_model_mode() {
     assert_eq!(model_cli.model_mode, ModelMode::Later, "CLI flag overrides stored mode");
 }
 
-// C8: delete-data uninstall removes settings.json.bad, exports.pending, updates dir, and old relay copies.
 #[test]
 fn c8_delete_home_data_removes_bad_pending_updates_and_old_relay_files() {
     let env = TestEnv::new("c8-deldata");
     fs::create_dir_all(&env.ctx.home).unwrap();
 
-    // Create the extra C8 state files
     let bad_settings = env.ctx.home.join("settings.json.bad");
     let exports_pending = env.ctx.home.join("exports.pending");
     fs::write(&bad_settings, b"bad-json").unwrap();
@@ -2542,7 +2434,6 @@ fn c8_delete_home_data_removes_bad_pending_updates_and_old_relay_files() {
     let old_relay = bin_dir.join("betterrecall-mcp.exe.old-1");
     fs::write(&old_relay, b"old-relay").unwrap();
 
-    // Standard items
     fs::write(env.ctx.home.join("settings.json"), b"{}").unwrap();
     fs::write(env.ctx.home.join("store.db"), b"store").unwrap();
 
@@ -2572,13 +2463,11 @@ fn c8_delete_home_data_removes_bad_pending_updates_and_old_relay_files() {
     assert!(!env.ctx.home.join("store.db").exists());
 }
 
-// C8: After unregister, delete Software\BetterRecall if it has no values and no subkeys left.
 #[test]
 fn c8_unregister_deletes_empty_app_key() {
     let env = TestEnv::new("c8-reg");
     let app_key = env.ctx.reg_key(APP_SUBKEY);
 
-    // Case 1: only InstallPath and ModelMode values present -> key is removed
     write_reg_sz(&app_key, "InstallPath", "C:\\fake").unwrap();
     write_reg_sz(&app_key, "ModelMode", "minimal").unwrap();
     assert!(read_reg_sz(&app_key, "InstallPath").unwrap().is_some());
@@ -2590,7 +2479,6 @@ fn c8_unregister_deletes_empty_app_key() {
         "empty app key must be removed"
     );
 
-    // Case 2 (0.4.3): an extra value no longer keeps the key; uninstall leaves nothing behind.
     write_reg_sz(&app_key, "InstallPath", "C:\\fake").unwrap();
     write_reg_sz(&app_key, "UserSetting", "custom").unwrap();
 
@@ -2603,7 +2491,6 @@ fn c8_unregister_deletes_empty_app_key() {
     );
 }
 
-// F2: free-space check counts only components of the set not already installed and complete.
 #[test]
 fn f2_free_space_check_counts_only_uninstalled_model_components() {
     let env = TestEnv::new("f2-space");
@@ -2622,10 +2509,8 @@ fn f2_free_space_check_counts_only_uninstalled_model_components() {
     let comp_min_dir = models_dir.join("comp-min");
     fs::create_dir_all(&comp_min_dir).unwrap();
 
-    // Create exact matching manifest so br_fetch::installed_state marks comp-min as Complete
     fs::write(comp_min_dir.join("manifest.json"), &files["/comp-min/manifest.json"]).unwrap();
 
-    // Verify it is recognized as Complete by installed_state
     let states = br_fetch::installed_state(&models_dir, &catalog);
     assert_eq!(
         states.iter().find(|(id, _)| id == "comp-min").map(|(_, st)| *st),
@@ -2642,7 +2527,7 @@ fn f2_free_space_check_counts_only_uninstalled_model_components() {
     };
 
     let res = install_with_space(&env.ctx, &exe, &opts, |_| {
-        Ok(10) // refuse with NotEnoughSpace
+        Ok(10)
     });
     let err = match res {
         Err(e) => e,
@@ -2650,8 +2535,6 @@ fn f2_free_space_check_counts_only_uninstalled_model_components() {
     };
 
     if let InstallError::NotEnoughSpace { needed, .. } = err {
-        // Full set has comp-min + comp-full.
-        // Because comp-min is already complete, extra_model_bytes must only count comp-full!
         let full_comp = catalog.component("comp-full").unwrap();
         let app_manifest = br_installer::read_setup_manifest(&exe, &br_installer::read_trailer(&exe).unwrap()).unwrap();
         let expected_needed = app_manifest.bytes
@@ -2663,7 +2546,6 @@ fn f2_free_space_check_counts_only_uninstalled_model_components() {
     }
 }
 
-// F4: per-user uninstall falls back to HKCU RunOnce cleanup when MoveFileEx fails.
 #[test]
 fn f4_uninstall_falls_back_to_runonce_cleanup_for_old_folder() {
     let env = TestEnv::new("f4-runonce");
@@ -2675,12 +2557,10 @@ fn f4_uninstall_falls_back_to_runonce_cleanup_for_old_folder() {
     );
     install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
 
-    // Put an old install folder left behind with a locked file
     let parent = env.ctx.install_dir.parent().unwrap();
     let old_dir = parent.join(".BetterRecall.old-1234567890abcdef");
     fs::create_dir_all(&old_dir).unwrap();
 
-    // Lock a file inside old_dir without FILE_SHARE_DELETE so remove_dir_all fails
     let locked_path = old_dir.join("locked.txt");
     fs::write(&locked_path, b"lock-me").unwrap();
     let _lock = OpenOptions::new()
@@ -2692,7 +2572,6 @@ fn f4_uninstall_falls_back_to_runonce_cleanup_for_old_folder() {
     let reboot_required = schedule_old_folder_cleanup(&env.ctx, &old_dir);
     assert!(reboot_required, "reboot_required must be true when RunOnce is scheduled");
 
-    // Verify RunOnce value was written under dev registry prefix
     let runonce_key = env.ctx.reg_key(RUNONCE_SUBKEY);
     let val = read_reg_sz(&runonce_key, CLEANUP_VALUE_NAME).unwrap();
     assert!(val.is_some(), "RunOnce BetterRecallCleanup value must be written");
@@ -2704,7 +2583,6 @@ fn f4_uninstall_falls_back_to_runonce_cleanup_for_old_folder() {
     assert!(val_str.contains(".BetterRecall.old-1234567890abcdef"));
 }
 
-// N3: Exit 6 (NotEnoughSpace) logs needed and available bytes and the drive.
 #[test]
 fn n3_not_enough_space_logs_drive_needed_and_available() {
     let env = TestEnv::new("n3-space");
@@ -2730,7 +2608,6 @@ fn n3_not_enough_space_logs_drive_needed_and_available() {
     assert!(log.contains("drive"), "log must mention drive: {log}");
 }
 
-// N4: Exit 7 (AlreadyRunning) logs `setup already running (mutex held)`.
 #[test]
 fn n4_already_running_logs_setup_already_running() {
     let env = TestEnv::new("n4-mutex");
@@ -2741,9 +2618,9 @@ fn n4_already_running_logs_setup_already_running() {
         &[(InstallLayout::AGENT_EXE, b"agent")],
     );
 
-    // Pre-acquire SETUP_LOCK to simulate another installer running
     let lock_name = PipeNames::setup_lock_for(&env.ctx.home);
     let wide: Vec<u16> = lock_name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
     let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.expect("create lock mutex");
 
     let res = install(&env.ctx, &exe, &InstallOpts::default());
@@ -2753,6 +2630,7 @@ fn n4_already_running_logs_setup_already_running() {
     };
     assert!(matches!(err, InstallError::AlreadyRunning));
 
+    // SAFETY: handle is an owned mutex handle from CreateMutexW above and is not used again.
     unsafe {
         let _ = CloseHandle(handle);
     }
@@ -2766,7 +2644,6 @@ fn n4_already_running_logs_setup_already_running() {
     );
 }
 
-// C1 installer half: writes DataPaths::updates_dir(home).join("last-install.json") on success and failure.
 #[test]
 fn c1_installer_writes_last_install_report() {
     let env = TestEnv::new("c1-report");
@@ -2777,7 +2654,6 @@ fn c1_installer_writes_last_install_report() {
         &[(InstallLayout::AGENT_EXE, b"agent")],
     );
 
-    // Run successful install
     install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
 
     let report_path = DataPaths::updates_dir(&env.ctx.home).join("last-install.json");
@@ -2788,7 +2664,6 @@ fn c1_installer_writes_last_install_report() {
     assert_eq!(parsed["exitCode"], 0);
     assert!(parsed["utc"].as_str().is_some_and(|s| s.contains('T') && s.ends_with('Z')));
 
-    // Run failed install (NotEnoughSpace, exit 6)
     let err = install_with_space(&env.ctx, &exe, &InstallOpts::default(), |_| Ok(0))
         .expect_err("zero free space must fail");
     assert!(matches!(err, InstallError::NotEnoughSpace { .. }));
@@ -2799,9 +2674,6 @@ fn c1_installer_writes_last_install_report() {
     assert_eq!(parsed_fail["exitCode"], 6);
 }
 
-// --- Sweep 7 tests (C1, C2, F4, F1, N1, N2) ---
-
-// C1: a refused install (downgrade or damaged payload) never acquires SETUP_MUTEX.
 #[test]
 fn c1_refused_install_never_acquires_setup_mutex() {
     use br_installer::{TestHookEvent, TestHookGuard};
@@ -2815,7 +2687,6 @@ fn c1_refused_install_never_acquires_setup_mutex() {
     );
     install(&env.ctx, &v2, &InstallOpts::default()).expect("install v2");
 
-    // 1. Downgrade refusal (exit 4) must never acquire SETUP_MUTEX.
     let v1 = env.build_installer(
         "v1",
         b"MZ-STUB",
@@ -2832,7 +2703,6 @@ fn c1_refused_install_never_acquires_setup_mutex() {
     );
     drop(guard);
 
-    // 2. Damaged payload (exit 5) must never acquire SETUP_MUTEX.
     let damaged = env.root.join("damaged.exe");
     let mut bytes = fs::read(&v2).expect("read v2");
     let trailer = read_trailer(&v2).expect("trailer");
@@ -2849,8 +2719,6 @@ fn c1_refused_install_never_acquires_setup_mutex() {
     );
 }
 
-// C1: install with models starts the agent and releases SETUP_MUTEX before downloading models,
-// and restarts the agent afterwards only when models were downloaded and start_after is true.
 #[test]
 fn c1_install_downloads_models_after_start_with_mutex_released() {
     use br_installer::{TestHookEvent, TestHookGuard};
@@ -2873,13 +2741,16 @@ fn c1_install_downloads_models_after_start_with_mutex_released() {
             if step == Step::DownloadingModels {
                 let name = PipeNames::setup_mutex_for(self.home);
                 let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+                // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
                 let h = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) };
+                // SAFETY: GetLastError reads thread-local Win32 error state set by CreateMutexW above.
                 let last = unsafe { GetLastError() };
                 if last != ERROR_ALREADY_EXISTS {
                     self.mutex_free_during_download
                         .store(true, AtomicOrdering::SeqCst);
                 }
                 if let Ok(handle) = h {
+                    // SAFETY: handle is an owned mutex handle from CreateMutexW above and is not used again.
                     unsafe {
                         let _ = CloseHandle(handle);
                     }
@@ -2892,8 +2763,6 @@ fn c1_install_downloads_models_after_start_with_mutex_released() {
         }
     }
 
-    // With start_after=true (stubbed via TestHookGuard): start happens before download,
-    // SETUP_MUTEX is released during download, then a single restart happens after download.
     let mut ctx = env.ctx.clone();
     ctx.start_after = true;
     let mutex_free = Arc::new(AtomicBool::new(false));
@@ -2945,7 +2814,6 @@ fn c1_install_downloads_models_after_start_with_mutex_released() {
         first_start < first_release && first_release < dl_pos,
         "expected StartAgent < ReleaseSetupMutex < DownloadModels, got: {events:?}"
     );
-    // Post-download restart because files were downloaded and agent was started.
     let start_count = events
         .iter()
         .filter(|e| **e == TestHookEvent::StartAgent)
@@ -2956,7 +2824,6 @@ fn c1_install_downloads_models_after_start_with_mutex_released() {
     );
     drop(guard);
 
-    // With dev root / start_after=false: no start and no post-download restart.
     let env2 = TestEnv::new("c1-norun");
     let exe2 = env2.build_installer(
         "setup",
@@ -2985,8 +2852,6 @@ fn c1_install_downloads_models_after_start_with_mutex_released() {
     );
 }
 
-// C2 / sweep 9 E2: a Full-only component added on the Models page does not turn the stored
-// "minimal" into Full; silent /modify without /models= keeps the stored mode and removes nothing.
 #[test]
 fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
     use br_installer::cli::dispatch_silent_for_exe;
@@ -2999,7 +2864,6 @@ fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
     let cat_path = env.root.join("tiny-cat.json");
     fs::write(&cat_path, serde_json::to_string(&raw_cat).unwrap()).expect("write cat");
 
-    // Before install: no models on disk and no registry -> Later.
     assert_eq!(effective_model_mode(&env.ctx, Some(&catalog)), ModelMode::Later);
 
     let exe = env.build_installer(
@@ -3027,8 +2891,6 @@ fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
         ModelMode::Minimal
     );
 
-    // Place a complete Full-only component on disk (as Models page leaves it) while
-    // registry ModelMode stays stale at "minimal".
     let models_dir = resolve_models_dir(&env.ctx.home);
     let comp_full_dir = models_dir.join("comp-full");
     fs::create_dir_all(&comp_full_dir).unwrap();
@@ -3044,7 +2906,6 @@ fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
         "E2: the stored ModelMode wins over a user-added Full-only component"
     );
 
-    // Silent /S /modify without /models= must use effective mode (Full) and remove nothing.
     let args = parse_args([
         "/S",
         "/modify",
@@ -3076,7 +2937,6 @@ fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
         "ModelMode registry value keeps the user's choice"
     );
 
-    // E2: an explicit /modify /models=minimal keeps the user-added Full-only model too.
     let args = parse_args([
         "/S",
         "/modify",
@@ -3098,8 +2958,6 @@ fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
     );
 }
 
-// Sweep 9 E2: without a stored ModelMode the disk decides, and only a complete Full set is Full;
-// Modify to Minimal from a stored Full removes the Full-only models Setup put there.
 #[test]
 fn e2_mode_from_disk_only_without_stored_mode() {
     use br_installer::{detect_existing_model_mode, full_only_to_remove_on_modify};
@@ -3124,8 +2982,62 @@ fn e2_mode_from_disk_only_without_stored_mode() {
     assert!(full_only_to_remove_on_modify(Some(ModelMode::Later), &models_dir, &raw_cat).is_empty());
 }
 
-// F4: uninstall cancelled before close exits 8 and leaves the install folder and data intact;
-// cancelled after close restarts the agent and still leaves the install folder intact.
+#[test]
+fn setup_preselects_full_once_every_full_model_is_installed() {
+    use br_installer::{detect_existing_model_mode, preselected_model_mode};
+
+    let env = TestEnv::new("e2-stored-min");
+    let (raw_cat, files) = tiny_catalog_data();
+    let models_dir = resolve_models_dir(&env.ctx.home);
+    br_installer::registry::write_model_mode(&env.ctx, ModelMode::Minimal).unwrap();
+    assert_eq!(preselected_model_mode(&env.ctx, Some(&raw_cat)), Some(ModelMode::Minimal));
+    for (url_path, bytes) in &files {
+        let rel = url_path.trim_start_matches('/');
+        let dest = models_dir.join(rel.replace('/', "\\"));
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, bytes).unwrap();
+    }
+    assert_eq!(
+        preselected_model_mode(&env.ctx, Some(&raw_cat)),
+        Some(ModelMode::Full),
+        "the app switched to Full after a Minimal install: Setup preselects Full"
+    );
+    assert_eq!(
+        detect_existing_model_mode(&env.ctx, Some(&raw_cat)),
+        Some(ModelMode::Minimal),
+        "the stored mode still decides what Modify removes"
+    );
+}
+
+#[test]
+fn setup_preselects_full_when_the_audio_models_were_never_fetched() {
+    use br_installer::preselected_model_mode;
+
+    let env = TestEnv::new("e2-full-no-audio");
+    let (raw_cat, files) = tiny_catalog_data();
+    let mut cat = raw_cat.clone();
+    cat.components.push(Component {
+        id: "comp-audio".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 0,
+        files: Vec::new(),
+    });
+    let models_dir = resolve_models_dir(&env.ctx.home);
+    br_installer::registry::write_model_mode(&env.ctx, ModelMode::Minimal).unwrap();
+    assert_eq!(preselected_model_mode(&env.ctx, Some(&cat)), Some(ModelMode::Minimal));
+    for (url_path, bytes) in &files {
+        let rel = url_path.trim_start_matches('/');
+        let dest = models_dir.join(rel.replace('/', "\\"));
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, bytes).unwrap();
+    }
+    assert_eq!(
+        preselected_model_mode(&env.ctx, Some(&cat)),
+        Some(ModelMode::Full),
+        "one Full-only model installed by the app is enough: audio models come only when audio is on"
+    );
+}
+
 #[test]
 fn f4_uninstall_cancel_stops_before_removal() {
     use br_installer::{TestHookEvent, TestHookGuard};
@@ -3151,7 +3063,6 @@ fn f4_uninstall_cancel_stops_before_removal() {
         }
     }
 
-    // 1. Cancel set before the close step -> exit 8, install folder and data intact.
     let err = uninstall_with_progress(
         &env.ctx,
         &UninstallOpts {
@@ -3166,7 +3077,6 @@ fn f4_uninstall_cancel_stops_before_removal() {
     assert!(env.ctx.install_dir.exists(), "install_dir must stay");
     assert!(marker.exists(), "user data must stay");
 
-    // 2. Cancel triggered during Step::Closing -> exit 8, install folder intact, agent restarted.
     struct CancelOnClosing {
         flag: AtomicBool,
     }
@@ -3186,6 +3096,7 @@ fn f4_uninstall_cancel_stops_before_removal() {
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: ev_name is a NUL-terminated UTF-16 event name alive across the call.
     let ev =
         unsafe { CreateEventW(None, true, false, PCWSTR(ev_name.as_ptr())) }.expect("quit event");
     let guard = TestHookGuard::install(true);
@@ -3201,6 +3112,7 @@ fn f4_uninstall_cancel_stops_before_removal() {
         },
     )
     .expect_err("must cancel after close");
+    // SAFETY: ev is an owned event handle from CreateEventW above and is not used after closing.
     unsafe {
         let _ = CloseHandle(ev);
     }
@@ -3214,9 +3126,6 @@ fn f4_uninstall_cancel_stops_before_removal() {
     );
 }
 
-// Checkpoint 5b C2 (replaces F4 for Modify): after the point of no return only "Stop download"
-// can end the download early; it stops the models, and Modify to Minimal still removes the
-// Full-only components so the files match the saved mode.
 #[test]
 fn cp5b_modify_stop_still_removes_full_only_models() {
     let env = TestEnv::new("f4-mod-cancel");
@@ -3245,7 +3154,6 @@ fn cp5b_modify_stop_still_removes_full_only_models() {
     let comp_full_dir = models_dir.join("comp-full");
     fs::create_dir_all(&comp_full_dir).unwrap();
     fs::write(comp_full_dir.join("manifest.json"), b"{\"files\":[]}").unwrap();
-    // Sweep 9 E2: Setup removes Full-only models only when it put them there (stored mode Full).
     br_installer::write_model_mode(&env.ctx, ModelMode::Full).expect("stored mode full");
 
     struct CancelOnDownload {
@@ -3292,8 +3200,6 @@ fn cp5b_modify_stop_still_removes_full_only_models() {
     );
 }
 
-// F1: Modify with 0 downloads records no close; Minimal-with-removal plus downloads records
-// exactly one close/start pair.
 #[test]
 fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
     use br_installer::{TestHookEvent, TestHookGuard};
@@ -3321,12 +3227,11 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
     )
     .expect("install minimal");
 
-    // 1. Modify Minimal -> Minimal (0 downloads, 0 removals) while agent mutex exists:
-    // must NOT close the app at all.
     let agent_mutex_name: Vec<u16> = PipeNames::agent_mutex_for(&env.ctx.home)
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: agent_mutex_name is a NUL-terminated UTF-16 mutex name alive across the call.
     let agent_mutex = unsafe { CreateMutexW(None, false, PCWSTR(agent_mutex_name.as_ptr())) }
         .expect("agent mutex");
 
@@ -3341,6 +3246,7 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
         &br_installer::NoProgress,
     )
     .expect("modify minimal noop");
+    // SAFETY: agent_mutex is an owned mutex handle from CreateMutexW above and is not used again.
     unsafe {
         let _ = CloseHandle(agent_mutex);
     }
@@ -3358,20 +3264,18 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
     );
     drop(guard);
 
-    // 2. Minimal-with-removal + downloads: remove comp-min so it downloads, place comp-full
-    // so it is removed; simulate running agent -> exactly 1 close and 1 start.
     let models_dir = resolve_models_dir(&env.ctx.home);
     fs::remove_dir_all(models_dir.join("comp-min")).expect("remove comp-min");
     let comp_full_dir = models_dir.join("comp-full");
     fs::create_dir_all(&comp_full_dir).unwrap();
     fs::write(comp_full_dir.join("manifest.json"), b"{\"files\":[]}").unwrap();
-    // Sweep 9 E2: Setup removes Full-only models only when it put them there (stored mode Full).
     br_installer::write_model_mode(&env.ctx, ModelMode::Full).expect("stored mode full");
 
     let ev_name: Vec<u16> = PipeNames::agent_quit_event_for(&env.ctx.home)
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: ev_name is a NUL-terminated UTF-16 event name alive across the call.
     let ev =
         unsafe { CreateEventW(None, true, false, PCWSTR(ev_name.as_ptr())) }.expect("quit event");
 
@@ -3388,6 +3292,7 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
         &br_installer::NoProgress,
     )
     .expect("modify minimal with removal and download");
+    // SAFETY: ev is an owned event handle from CreateEventW above and is not used after closing.
     unsafe {
         let _ = CloseHandle(ev);
     }
@@ -3419,7 +3324,6 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
     );
 }
 
-// N1: a damaged payload run logs the exit code (5) and error text in setup.log.
 #[test]
 fn n1_damaged_payload_logs_exit_code_in_setup_log() {
     let env = TestEnv::new("n1-log");
@@ -3450,7 +3354,6 @@ fn n1_damaged_payload_logs_exit_code_in_setup_log() {
     );
 }
 
-// N2: delete-data on a dev home with an extra unknown file reports data_folder_kept = Some(home).
 #[test]
 fn n2_delete_data_with_unknown_file_reports_folder_kept() {
     use br_installer::wizard::model::format_finish_outcome;
@@ -3499,9 +3402,6 @@ fn n2_delete_data_with_unknown_file_reports_folder_kept() {
     );
 }
 
-// Checkpoint 5 C3: "Stop download" during an install stops only the models: the app is
-// installed, the run reports Installed { models: Cancelled } (exit 0), and the chosen model mode
-// is kept (the Finish page says the choice was saved and the Models page resumes it).
 #[test]
 fn cp5_stop_download_keeps_install_and_chosen_mode() {
     let env = TestEnv::new("cp5-stop");
@@ -3559,8 +3459,6 @@ fn cp5_stop_download_keeps_install_and_chosen_mode() {
     assert!(env.ctx.install_dir.join(InstallLayout::AGENT_EXE).exists());
 }
 
-// Checkpoint 5 C1: a cancel that arrives after the point of no return is ignored; the run
-// completes and still downloads the models (no silent "download stopped").
 #[test]
 fn cp5_cancel_after_commit_is_ignored() {
     use br_installer::progress::{CancelGate, Press};
@@ -3625,8 +3523,6 @@ fn cp5_cancel_after_commit_is_ignored() {
     );
 }
 
-// Checkpoint 5b C4: a Stop after some components finished still restarts the agent the install
-// started, so the worker loads the finished components without waiting for the next restart.
 #[test]
 fn cp5b_stop_after_a_component_finished_restarts_agent() {
     use br_installer::{TestHookEvent, TestHookGuard};
@@ -3689,8 +3585,6 @@ fn cp5b_stop_after_a_component_finished_restarts_agent() {
     assert_eq!(starts, 2, "start after install + restart for the finished component: {:?}", guard.events());
 }
 
-/// Sweep 8 S7-11: `/modify /S /norun` that only downloads must not stop a running agent
-/// (it would never be started again).
 #[test]
 fn s7_11_modify_norun_download_only_does_not_close_agent() {
     use br_installer::{TestHookEvent, TestHookGuard};
@@ -3723,6 +3617,7 @@ fn s7_11_modify_norun_download_only_does_not_close_agent() {
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: agent_mutex_name is a NUL-terminated UTF-16 mutex name alive across the call.
     let agent_mutex = unsafe { CreateMutexW(None, false, PCWSTR(agent_mutex_name.as_ptr())) }
         .expect("agent mutex");
 
@@ -3739,6 +3634,7 @@ fn s7_11_modify_norun_download_only_does_not_close_agent() {
         &br_installer::NoProgress,
     )
     .expect("modify norun");
+    // SAFETY: agent_mutex is an owned mutex handle from CreateMutexW above and is not used again.
     unsafe {
         let _ = CloseHandle(agent_mutex);
     }
@@ -3751,7 +3647,6 @@ fn s7_11_modify_norun_download_only_does_not_close_agent() {
     );
 }
 
-// Sweep 8 S7-8: partial component space check subtracts verified files and `.part` lengths.
 #[test]
 fn partial_component_space_check_subtracts_existing_and_part_s7_8() {
     let env = TestEnv::new("s7-8-partial");
@@ -3793,7 +3688,6 @@ fn partial_component_space_check_subtracts_existing_and_part_s7_8() {
     let models_dir = resolve_models_dir(&env.ctx.home);
     let comp_dir = models_dir.join("comp-big");
     fs::create_dir_all(&comp_dir).unwrap();
-    // Put a 3500-byte .part file on disk so only 500 + manifest.len() bytes remain.
     fs::write(comp_dir.join("weights.bin.part"), &weights[..3500]).unwrap();
     assert_eq!(
         br_fetch::installed_state(&models_dir, &cat),
@@ -3828,7 +3722,6 @@ fn partial_component_space_check_subtracts_existing_and_part_s7_8() {
     }
 }
 
-// Sweep 8 S7-9: delete-data uninstall removes capture-monitors.txt(.tmp) and removes empty home.
 #[test]
 fn delete_home_data_removes_capture_monitors_txt_s7_9() {
     let env = TestEnv::new("s7-9-monitors");
@@ -3869,7 +3762,6 @@ fn delete_home_data_removes_capture_monitors_txt_s7_9() {
     assert!(!env.ctx.home.exists(), "empty home must be removed");
 }
 
-// Sweep 8 S7-10: Offline between components after one completed still restarts the agent.
 #[test]
 fn offline_after_completed_component_restarts_agent_s7_10() {
     use br_installer::{TestHookEvent, TestHookGuard};
@@ -3911,7 +3803,6 @@ fn offline_after_completed_component_restarts_agent_s7_10() {
                 }
             }
             if path == "/comp-min/manifest.json" {
-                // Close listening socket before replying so comp-full gets ConnectionRefused -> Offline.
                 listener_opt.take();
             }
             if let Some(data) = files.get(&path) {
@@ -3971,7 +3862,6 @@ fn offline_after_completed_component_restarts_agent_s7_10() {
     );
 }
 
-// Sweep 8 S7-14: a refused AlreadyRunning instance must not overwrite last-install.json.
 #[test]
 fn already_running_does_not_overwrite_last_install_s7_14() {
     let env = TestEnv::new("s7-14-lock");
@@ -3990,10 +3880,12 @@ fn already_running_does_not_overwrite_last_install_s7_14() {
 
     let lock_name = PipeNames::setup_lock_for(&env.ctx.home);
     let wide: Vec<u16> = lock_name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
     let handle =
         unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.expect("create lock mutex");
 
     let err = install(&env.ctx, &exe, &InstallOpts::default()).expect_err("must fail AlreadyRunning");
+    // SAFETY: handle is an owned mutex handle from CreateMutexW above and is not used again.
     unsafe {
         let _ = CloseHandle(handle);
     }
@@ -4002,8 +3894,6 @@ fn already_running_does_not_overwrite_last_install_s7_14() {
     let after = fs::read_to_string(&report_path).expect("read report after AlreadyRunning");
     assert_eq!(after, before, "AlreadyRunning must not clobber last-install.json");
 }
-
-// --- Plan 0.4.2 item 9: Lite edition ---
 
 #[test]
 fn lite_cli_parses_edition_and_dev_windows_build() {
@@ -4019,7 +3909,6 @@ fn lite_cli_parses_edition_and_dev_windows_build() {
     .expect("parse");
     assert_eq!(b.edition, Some(Edition::Full));
     assert_eq!(b.dev_windows_build, Some(19045));
-    // Sweep 10 L16: not in a release install.
     let err = parse_args(["/S", "/dev-windows-build=19045"]).expect_err("dev flag alone");
     assert!(err.to_string().contains("--dev-root"), "{err}");
     let c = parse_args(["/S"]).expect("parse no edition");
@@ -4052,7 +3941,6 @@ fn lite_setup_edition_registry_round_trip_and_unregister() {
     );
     write_setup_edition(&env.ctx, Edition::Full).expect("write full");
     assert_eq!(read_setup_edition(&env.ctx), Some(Edition::Full));
-    // Anything else is not a pending edition.
     write_reg_sz(&env.ctx.reg_key(APP_SUBKEY), "SetupEdition", "pro").unwrap();
     assert_eq!(read_setup_edition(&env.ctx), None);
     write_setup_edition(&env.ctx, Edition::Lite).unwrap();
@@ -4084,7 +3972,6 @@ fn lite_silent_install_refuses_old_windows_and_full_on_windows_10() {
         "0.4.2",
         &[(InstallLayout::AGENT_EXE, b"agent-v1")],
     );
-    // Below the Lite floor: refused, nothing installed.
     let args = lite_silent_args(&env, &["/dev-windows-build=18363"]);
     let err = br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &v1)
         .expect_err("refused below 19041");
@@ -4095,7 +3982,6 @@ fn lite_silent_install_refuses_old_windows_and_full_on_windows_10() {
     let log = fs::read_to_string(log_path).unwrap_or_default();
     assert!(log.contains("install refused"), "{log}");
 
-    // Full on Windows 10: refused with a clear message.
     let args = lite_silent_args(&env, &["/dev-windows-build=19045", "/edition=full"]);
     let err = br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &v1)
         .expect_err("full refused on 19045");
@@ -4103,7 +3989,6 @@ fn lite_silent_install_refuses_old_windows_and_full_on_windows_10() {
     assert!(err.to_string().contains("Windows 11"), "{err}");
     assert!(read_install_marker(&env.ctx.install_dir).is_none());
 
-    // Windows 10 without /edition=: Lite.
     let args = lite_silent_args(&env, &["/dev-windows-build=19045"]);
     br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &v1).expect("lite install");
     assert_eq!(read_setup_edition(&env.ctx), Some(br_contracts::Edition::Lite));
@@ -4125,7 +4010,6 @@ fn lite_silent_fresh_install_writes_edition_and_upgrade_keeps_it() {
     br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &v1).expect("fresh lite");
     assert_eq!(read_setup_edition(&env.ctx), Some(Edition::Lite));
 
-    // The agent consumes the value at its next start and records the edition in settings.json.
     delete_reg_value(&env.ctx.reg_key(APP_SUBKEY), "SetupEdition");
     fs::create_dir_all(&env.ctx.home).unwrap();
     fs::write(
@@ -4135,7 +4019,6 @@ fn lite_silent_fresh_install_writes_edition_and_upgrade_keeps_it() {
     .unwrap();
     assert_eq!(br_installer::edition::installed_edition(&env.ctx), Edition::Lite);
 
-    // Upgrade without /edition=: the value is not written again.
     let v2 = env.build_installer(
         "v2",
         b"MZ-STUB-V2",
@@ -4150,7 +4033,6 @@ fn lite_silent_fresh_install_writes_edition_and_upgrade_keeps_it() {
     let log = fs::read_to_string(log_path).unwrap_or_default();
     assert!(log.contains("edition=lite kept"), "{log}");
 
-    // An explicit /edition= on an upgrade is written.
     let args = lite_silent_args(&env, &["/dev-windows-build=26100", "/edition=full"]);
     br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &v2).expect("upgrade to full");
     assert_eq!(read_setup_edition(&env.ctx), Some(Edition::Full));
@@ -4163,6 +4045,7 @@ fn delete_reg_value(subkey: &str, name: &str) {
     let key: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
     let val: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let mut hkey = HKEY::default();
+    // SAFETY: key and val are NUL-terminated UTF-16 buffers alive across the calls, and hkey is closed before returning.
     unsafe {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
@@ -4185,7 +4068,6 @@ fn lite_install_downloads_only_the_lite_set() {
 
     let env = TestEnv::new("lite-models");
     let (server, mut cat) = start_tiny_model_server();
-    // comp-min joins the Lite set; comp-full stays Full only.
     cat.components[0].sets.push("lite".to_string());
     let models_dir = resolve_models_dir(&env.ctx.home);
     let exe = env.build_installer(
@@ -4227,12 +4109,11 @@ fn lite_install_downloads_only_the_lite_set() {
     let log_path = env.ctx.home.join("logs").join("setup.log");
     let log = fs::read_to_string(log_path).unwrap_or_default();
     assert!(
-        log.contains("hwcheck stage 2 skipped: the Lite set has no image model"),
-        "{log}"
+        !log.contains("hwcheck stage 2"),
+        "Setup runs no model bench by default: {log}"
     );
 }
 
-// 0.4.3: "Delete my data, keep the downloaded models" leaves only the models folder.
 #[test]
 fn uninstall_delete_data_keep_models_keeps_only_models() {
     let env = TestEnv::new("keep-models");
@@ -4276,7 +4157,6 @@ fn uninstall_delete_data_keep_models_keeps_only_models() {
     assert!(!DataPaths::settings_file(&home).exists());
 }
 
-// 0.4.3: the default data folder is swept whole; a kept models folder (even nested) survives.
 #[test]
 fn sweep_home_removes_all_but_the_kept_models() {
     use br_installer::install::{home_has_other_than, sweep_home};
@@ -4304,7 +4184,6 @@ fn sweep_home_removes_all_but_the_kept_models() {
     assert!(!home_has_other_than(&home, None));
 }
 
-// 0.4.3: Windows' per-executable traces of BetterRecall go; other apps' entries stay.
 #[test]
 fn uninstall_removes_shell_traces_and_the_whole_app_key() {
     use br_installer::registry::{NOTIFY_ICON_SUBKEY, STARTUP_APPROVED_RUN_SUBKEY, TRACE_VALUE_SUBKEYS};

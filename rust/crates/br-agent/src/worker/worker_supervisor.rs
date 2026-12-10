@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Worker process supervision: private named pipe, PID verification, hello, backoff, liveness,
 //! idle exit, and graceful settings-change restarts (`WorkerSupervisor.cs`).
@@ -39,17 +39,12 @@ use crate::worker::kill_on_close_job::KillOnCloseJob;
 use crate::worker::vc_runtime::VcRuntime;
 use crate::worker::worker_connection::{PipeWorkerStream, WorkerConnection, WorkerError};
 
-/// Error text while an edition prune holds the worker (sweep 11 U10: not an OCR failure).
 pub const MODELS_REMOVED_PAUSE: &str = "Worker paused while models are removed.";
 
-/// Starts and stops the worker process. Abstracted so tests can run a fake worker in-process.
 pub trait WorkerLauncher: Send + Sync {
-    /// Starts a worker that connects to `pipe_name`. Returns its process id.
     fn start(&self, pipe_name: &str, home: &Path) -> Result<u32, WorkerError>;
     fn kill(&self, pid: u32);
     fn has_exited(&self, pid: u32) -> bool;
-    /// Exit code of a started worker that has exited, `None` while it runs or when unknown
-    /// (sweep 9 F2: exit 86 means the worker refused its install integrity check).
     fn exit_code(&self, _pid: u32) -> Option<i32> {
         None
     }
@@ -63,7 +58,6 @@ static WORKER_JOB: LazyLock<Option<KillOnCloseJob>> = LazyLock::new(|| {
     j
 });
 
-/// Snapshot of the last launched worker command line (for tests verifying no settings leak onto argv).
 #[derive(Debug, Clone)]
 pub struct LastLaunchInfo {
     pub program: PathBuf,
@@ -74,7 +68,6 @@ pub struct LastLaunchInfo {
 pub type SettingsJsonProvider = Arc<dyn Fn() -> String + Send + Sync>;
 pub type ClockFn = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-/// Real process launcher for `worker\BetterRecall.Worker.exe`.
 pub struct ProcessWorkerLauncher {
     worker_exe: PathBuf,
     eco_qos: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -145,7 +138,6 @@ impl WorkerLauncher for ProcessWorkerLauncher {
             args.push("--settings-stdin".to_string());
         }
 
-        // Reap exited old children.
         {
             let mut procs = self.processes.lock().unwrap_or_else(|e| e.into_inner());
             procs.retain(|_, child| !matches!(child.try_wait(), Ok(Some(_))));
@@ -177,14 +169,17 @@ impl WorkerLauncher for ProcessWorkerLauncher {
         let pid = child.id();
         let raw_handle = HANDLE(child.as_raw_handle());
 
+        // SAFETY: child stays alive through this call, so raw_handle is valid and WORKER_JOB outlives the assignment.
         if let Some(ref job) = *WORKER_JOB
+            // SAFETY: raw_handle is the live process handle of child and WORKER_JOB stays open for the process lifetime.
             && !unsafe { job.assign(raw_handle) }
         {
             AgentLog::warn("worker not in the job object: it could outlive the agent");
         }
         if (self.eco_qos)() {
+            // SAFETY: raw_handle is a valid live process handle owned by child for the duration of the call.
             unsafe {
-                Governance::apply_eco_qos(raw_handle, true);
+                Governance::apply_eco_qos(raw_handle, false);
             }
         }
 
@@ -282,7 +277,6 @@ impl SharedStart {
     }
 }
 
-/// Configuration knobs for [`WorkerSupervisor`] (matching C# init properties).
 pub struct SupervisorOptions {
     pub connect_timeout: Duration,
     pub hello_timeout: Duration,
@@ -291,12 +285,8 @@ pub struct SupervisorOptions {
     pub liveness_clock: Option<ClockFn>,
     pub check_clock: Option<ClockFn>,
     pub start_timer: bool,
-    /// Base restart backoff in milliseconds (default 1000; overridable for tests).
     pub backoff_base_ms: i64,
-    /// Show the "files were changed or are damaged" box once when a worker exits 86 (off in tests).
     pub integrity_dialog: bool,
-    /// Sweep 13 N15: how long [`WorkerSupervisor::hold_stopped`] waits for a start under way
-    /// before it stops that worker (default 30 s; shorter in tests).
     pub hold_wait: Duration,
 }
 
@@ -338,14 +328,10 @@ struct SupervisorInner {
     timer_stop: Mutex<bool>,
     timer_cv: Condvar,
     integrity_failed: AtomicBool,
-    /// Sweep 10 L10: while > 0 no worker starts (model cleanup holds the models folder).
     holds: AtomicI32,
-    /// Serializes `shutdown()` so callers waiting for GPU release wait until the worker exits.
     shutdown_gate: Mutex<()>,
 }
 
-/// Owns the worker process: private pipe (DACL current user only, NETWORK denied), launch with
-/// `--pipe`/`--home`, client PID check, hello, restart with backoff after crash, shutdown when idle.
 pub struct WorkerSupervisor {
     inner: Arc<SupervisorInner>,
     timer_thread: Mutex<Option<JoinHandle<()>>>,
@@ -439,7 +425,6 @@ impl WorkerSupervisor {
         sup
     }
 
-    /// SDDL for the private worker pipe: owner current user, protected DACL, Deny NETWORK, Allow current user.
     pub fn pipe_sddl(sid: &str) -> String {
         format!("O:{sid}D:P(D;;GA;;;NU)(A;;GA;;;{sid})")
     }
@@ -471,13 +456,27 @@ impl WorkerSupervisor {
     }
 
     pub fn is_running(&self) -> bool {
+        self.connection().is_some()
+    }
+
+    pub fn connection(&self) -> Option<Arc<WorkerConnection>> {
         self.inner
             .start_gate
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .conn
             .as_ref()
-            .is_some_and(|c| !c.is_closed())
+            .filter(|c| !c.is_closed())
+            .cloned()
+    }
+
+    pub fn is_starting(&self) -> bool {
+        let st = self
+            .inner
+            .start_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        st.in_flight.is_some() && st.conn.as_ref().is_none_or(|c| c.is_closed())
     }
 
     pub fn pid(&self) -> u32 {
@@ -500,8 +499,6 @@ impl WorkerSupervisor {
             .is_some()
     }
 
-    /// Sweep 9 F2: a worker refused to start because the install folder failed its integrity
-    /// check (exit 86). No further worker is started until the agent restarts.
     pub fn integrity_failed(&self) -> bool {
         self.inner.integrity_failed.load(Ordering::Acquire)
     }
@@ -510,15 +507,12 @@ impl WorkerSupervisor {
         self.inner.failures.store(0, Ordering::Release);
     }
 
-    /// The user asked to try again (0.4.3 OCR Retry): the next request starts the worker at once
-    /// instead of waiting out the restart backoff. A failed install integrity check stays.
     pub fn clear_backoff(&self) {
         self.inner.failures.store(0, Ordering::Release);
         self.inner.next_attempt_ticks.store(0, Ordering::Release);
     }
 
-    /// Starts the worker when not running. Shared start runs under the supervisor's lifetime
-    /// (never cancelled by a caller's `ct`; `ct` only ends this caller's wait).
+    // LOCK: Release start_gate before waiting on SharedStart so concurrent callers can join in_flight without holding start_gate across pipe I/O.
     pub fn ensure(self: &Arc<Self>, ct: &CancelToken) -> Result<Arc<WorkerConnection>, WorkerError> {
         let shared = {
             let mut st = self
@@ -563,12 +557,6 @@ impl WorkerSupervisor {
                     .name("BetterRecall.WorkerStart".to_string())
                     .spawn(move || {
                         let mut res = sup.start_shared();
-                        // Sweep 12 Cc4: a hold taken while this start ran (it waits for it) means
-                        // the models folder is going: do not publish the worker. Sweep 13 N15:
-                        // closing the pipe does not end the process; stop it and wait, so the
-                        // prune that follows does not race its unloading. Done outside the start
-                        // gate: the pipe's close handler takes that lock. A hold taken after this
-                        // check finds the worker published and stops it itself.
                         if let Ok(ref conn) = res
                             && sup.inner.holds.load(Ordering::Acquire) > 0
                         {
@@ -683,8 +671,6 @@ impl WorkerSupervisor {
             st.pid = pid;
         }
 
-        // Wait for connection with connect_timeout linked to ct. Sweep 9 F2: a worker that exits
-        // before connecting ends the wait at once, and exit 86 stops all further starts.
         let exit_watch = ExitWatch::start(self.inner.launcher.clone(), pid, ct);
         let watch_ct = exit_watch.token();
         let conn_res = wait_with_timeout(self.inner.opts.connect_timeout, &watch_ct, |t| {
@@ -697,8 +683,6 @@ impl WorkerSupervisor {
                 self.note_integrity_failure();
                 return Err(WorkerError::Transport(integrity_message()));
             }
-            // Sweep 9 review 1: exit 87 = the check could not read a file (antivirus holding a
-            // DLL, a read failing mid-update). Not proof of damage: normal retry with backoff.
             if exit_code == Some(br_core::install_integrity::INTEGRITY_IO_EXIT_CODE) {
                 return Err(WorkerError::Transport(
                     "Worker could not read its install files (exit code 87); retrying.".to_string(),
@@ -712,6 +696,7 @@ impl WorkerSupervisor {
             return Err(WorkerError::Transport("Worker start timed out.".to_string()));
         }
 
+        // PRIVACY: Reject any worker pipe client whose PID does not match the spawned worker process.
         if self.inner.opts.verify_client_pid && client_pid(&server) != pid {
             cleanup(&server, pid, &self.inner.launcher);
             return Err(WorkerError::Transport(
@@ -790,6 +775,7 @@ impl WorkerSupervisor {
         Ok(conn)
     }
 
+    // LOCK: Clone and drop hello_listeners before invoking callbacks so listeners cannot deadlock on supervisor locks.
     fn raise_hello(&self, hello: &WorkerHello) {
         let listeners: Vec<HelloCallback> = self
             .inner
@@ -820,7 +806,6 @@ impl WorkerSupervisor {
             AgentLog::info("worker pipe closed");
         }
         if conn.recycled() {
-            // already counted
         } else if crashed
             && !self.inner.disposed.load(Ordering::Acquire)
             && !conn.shutting_down()
@@ -848,7 +833,6 @@ impl WorkerSupervisor {
             .spawn(move || conn_bg.dispose());
     }
 
-    /// Updates `Hello` and notifies listeners when a reply reports a changed model/revision/device.
     pub fn note_embedder(&self, r: &WorkerResponse) {
         let (Some(model), Some(revision)) = (r.model.as_deref(), r.revision.as_deref()) else {
             return;
@@ -898,9 +882,6 @@ impl WorkerSupervisor {
         self.check_idle();
     }
 
-    /// Stops any running or starting worker promptly so the next request starts a fresh one
-    /// with updated settings (e.g. `gpu-yield` freeing VRAM without waiting for a backlog to
-    /// drain or the 5 s idle tick). Also waits for any in-flight `shutdown()` to finish.
     pub fn restart_now(self: &Arc<Self>, why: &str) {
         if self.inner.disposed.load(Ordering::Acquire) {
             return;
@@ -930,8 +911,6 @@ impl WorkerSupervisor {
         }
     }
 
-    /// Schedules [`Self::restart_now`] on a background thread (marks `restart_for` first so a
-    /// concurrent synchronous `restart_now` knows a restart is pending).
     pub fn request_restart_now(self: &Arc<Self>, why: &str) {
         if self.inner.disposed.load(Ordering::Acquire) {
             return;
@@ -974,6 +953,7 @@ impl WorkerSupervisor {
         }
         let grace = now_ms < self.inner.grace_until_ms.load(Ordering::Acquire);
 
+        // LOCK: Lock order is start_gate before restart_for; drop start_gate before spawning recycle or shutdown threads.
         let c = {
             let st = self
                 .inner
@@ -1063,7 +1043,6 @@ impl WorkerSupervisor {
         c.dispose();
     }
 
-    /// Stops this worker without counting a failure (no backoff): e.g. cancelled bench.
     pub fn abort(&self, c: &Arc<WorkerConnection>, why: &str) {
         let pid = {
             let mut st = self
@@ -1087,9 +1066,7 @@ impl WorkerSupervisor {
         c.dispose();
     }
 
-    /// Stops the worker and keeps it stopped until the returned guard drops (sweep 10 L10:
-    /// an edition prune deletes model folders the worker would open). Waits for a start
-    /// already under way so it cannot slip in after the stop.
+    // LOCK: Increment holds before waiting for any in-flight start so ensure() refuses new starts while the hold is active.
     pub fn hold_stopped(&self) -> WorkerHold<'_> {
         self.inner.holds.fetch_add(1, Ordering::AcqRel);
         let hold = WorkerHold { inner: &self.inner };
@@ -1105,8 +1082,6 @@ impl WorkerSupervisor {
         while busy() && waited.elapsed() < self.inner.opts.hold_wait {
             thread::sleep(Duration::from_millis(100));
         }
-        // Sweep 13 N15: a start still under way (its hello can load models for minutes) is
-        // stopped rather than left opening files the caller is about to delete.
         if busy() {
             let pid = self
                 .inner
@@ -1125,13 +1100,10 @@ impl WorkerSupervisor {
         hold
     }
 
-    /// True while a [`Self::hold_stopped`] guard keeps the worker stopped (models being removed).
     pub fn is_held(&self) -> bool {
         self.inner.holds.load(Ordering::Acquire) > 0
     }
 
-    /// Sweep 13 N15: kills worker `pid` (a no-op for 0 or an exited one) and waits up to 2 s
-    /// for it to end.
     fn stop_process(&self, pid: u32) {
         if pid == 0 || self.inner.launcher.has_exited(pid) {
             return;
@@ -1145,6 +1117,7 @@ impl WorkerSupervisor {
         }
     }
 
+    // LOCK: Take shutdown_gate before start_gate, then release start_gate before blocking pipe I/O or waiting for worker exit.
     pub fn shutdown(&self) {
         let _sd = self
             .inner
@@ -1230,13 +1203,13 @@ impl Drop for WorkerSupervisor {
     }
 }
 
-/// Creates a private single-instance overlapped named pipe for the worker with user-only DACL
-/// and explicit NETWORK deny.
 pub fn create_worker_pipe(name: &str) -> io::Result<PipeStream> {
     let sid = PipeNames::user_sid()?;
+    // PRIVACY: Restrict the worker named pipe DACL to the current user and deny network logons.
     let sddl = WorkerSupervisor::pipe_sddl(&sid);
     let sddl_w = to_wide_z(&sddl);
     let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: sddl_w is NUL-terminated UTF-16 alive for the call and sd is a valid out-pointer freed below via LocalFree.
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             PCWSTR(sddl_w.as_ptr()),
@@ -1257,6 +1230,7 @@ pub fn create_worker_pipe(name: &str) -> io::Result<PipeStream> {
     let full_w = to_wide_z(&full_name);
     let open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE;
     let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+    // SAFETY: full_w is NUL-terminated UTF-16 and sa points to the live security descriptor sd for the duration of the call.
     let handle = unsafe {
         CreateNamedPipeW(
             PCWSTR(full_w.as_ptr()),
@@ -1269,17 +1243,20 @@ pub fn create_worker_pipe(name: &str) -> io::Result<PipeStream> {
             Some(&sa),
         )
     };
+    // SAFETY: sd was allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW and is freed once here.
     unsafe {
         let _ = LocalFree(Some(HLOCAL(sd.0)));
     }
     if handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: handle is an owned valid named pipe handle returned by CreateNamedPipeW and transferred exclusively to PipeStream.
     unsafe { PipeStream::from_raw_handle(handle) }
 }
 
 fn client_pid(server: &PipeStream) -> u32 {
     let mut pid = 0u32;
+    // SAFETY: server.raw_handle() is a live connected pipe handle owned by server and pid is a valid writable u32.
     if unsafe { GetNamedPipeClientProcessId(server.raw_handle(), &mut pid) }.is_ok() {
         pid
     } else {
@@ -1287,12 +1264,10 @@ fn client_pid(server: &PipeStream) -> u32 {
     }
 }
 
-/// Runs `op` with a child `CancelToken` cancelled when either `parent` cancels or `timeout` elapses.
 fn integrity_message() -> String {
     br_core::install_integrity::failure_message_for(br_contracts::InstallLayout::WORKER_EXE)
 }
 
-/// Polls a started worker for an early exit while the supervisor waits for its pipe connection.
 struct ExitWatch {
     source: Arc<CancelSource>,
     code: Arc<Mutex<Option<i32>>>,
@@ -1338,7 +1313,6 @@ impl ExitWatch {
         self.source.token()
     }
 
-    /// Stops polling and returns the exit code seen, if the worker exited.
     fn finish(mut self) -> Option<i32> {
         {
             let (lock, cv) = &*self.done;
@@ -1394,7 +1368,6 @@ fn wait_with_timeout<T, E>(
     res
 }
 
-/// Keeps the worker stopped while alive (see [`WorkerSupervisor::hold_stopped`]).
 pub struct WorkerHold<'a> {
     inner: &'a SupervisorInner,
 }
@@ -1405,8 +1378,6 @@ impl Drop for WorkerHold<'_> {
     }
 }
 
-/// Writable per-user working directory for the worker process, outside the install tree so
-/// GPU compiler dump files (e.g. Intel `kernel.errors.txt`) never land in the signed folder.
 pub fn worker_work_dir(home: &Path) -> PathBuf {
     DataPaths::ensure_run_dir(home)
 }

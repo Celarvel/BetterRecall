@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
@@ -17,8 +17,6 @@ use windows::core::PCWSTR;
 
 use crate::models::manifest::EmbeddingTableSpec;
 
-/// Token embedding table read through a memory map: only the rows a request touches become resident.
-/// bf16 rows are widened exactly to float32, then multiplied by `Scale`.
 pub struct EmbeddingTable {
     file: HANDLE,
     mapping: HANDLE,
@@ -30,8 +28,9 @@ pub struct EmbeddingTable {
     pub scale: f32,
 }
 
-// Read-only memory mapping never mutates; sharing across threads under `IWorkerEngine: Sync` is sound.
+// SAFETY: EmbeddingTable owns a read-only file mapping and its handles are safe to transfer between threads.
 unsafe impl Send for EmbeddingTable {}
+// SAFETY: the mapped view is immutable (PAGE_READONLY / FILE_MAP_READ) and never unmapped while &self is borrowed.
 unsafe impl Sync for EmbeddingTable {}
 
 impl EmbeddingTable {
@@ -70,6 +69,7 @@ impl EmbeddingTable {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
+        // SAFETY: wide is NUL-terminated UTF-16; returned file handle is closed on error or Drop.
         let file = unsafe {
             CreateFileW(
                 PCWSTR(wide.as_ptr()),
@@ -82,19 +82,21 @@ impl EmbeddingTable {
             )
         }
         .map_err(|e| format!("open embedding table: {e}"))?;
-        // Sweep 8 S5-11 (recheck): the size is checked again on the opened handle (it is shared
-        // for reading only, so it cannot change now); the path check above can be raced.
         let mut opened_len = 0i64;
+        // SAFETY: file is an open handle and opened_len is a valid stack out-pointer.
         if unsafe { GetFileSizeEx(file, &mut opened_len) }.is_err() || opened_len != expect {
+            // SAFETY: file is owned here and closed once on error before returning.
             unsafe {
                 let _ = CloseHandle(file);
             }
             return Err("embedding table size does not match the manifest".to_string());
         }
 
+        // SAFETY: file is an open read-only file handle; returned mapping handle is closed on error or Drop.
         let mapping = match unsafe { CreateFileMappingW(file, None, PAGE_READONLY, 0, 0, None) } {
             Ok(h) => h,
             Err(e) => {
+                // SAFETY: file is owned here and closed once on error before returning.
                 unsafe {
                     let _ = CloseHandle(file);
                 }
@@ -102,8 +104,10 @@ impl EmbeddingTable {
             }
         };
 
+        // SAFETY: mapping is a live read-only mapping handle; returned view is unmapped on Drop.
         let view = unsafe { MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0) };
         if view.Value.is_null() {
+            // SAFETY: mapping and file are owned here and closed once on error before returning.
             unsafe {
                 let _ = CloseHandle(mapping);
                 let _ = CloseHandle(file);
@@ -126,7 +130,6 @@ impl EmbeddingTable {
         })
     }
 
-    /// Writes the rows of `ids` into `dst` (`ids.len() * self.dim` floats).
     pub fn gather(&self, ids: &[i64], dst: &mut [f32]) -> Result<(), String> {
         let dim = self.dim as usize;
         if dst.len() < ids.len() * dim {
@@ -135,7 +138,7 @@ impl EmbeddingTable {
         if self.len == 0 {
             return Err("token id outside the embedding table".to_string());
         }
-        // SAFETY: `self.view.Value` is a valid read-only mapping of `self.len` bytes alive for `&self`.
+        // SAFETY: self.len > 0 guarantees view.Value is a live read-only mapping of at least self.len bytes.
         let bytes = unsafe { std::slice::from_raw_parts(self.view.Value as *const u8, self.len) };
         let scale = self.scale;
         let elem = if self.bf16 { 2 } else { 4 };
@@ -165,16 +168,19 @@ impl EmbeddingTable {
 impl Drop for EmbeddingTable {
     fn drop(&mut self) {
         if !self.view.Value.is_null() {
+            // SAFETY: view was mapped by MapViewOfFile and is unmapped once before closing handles.
             unsafe {
                 let _ = UnmapViewOfFile(self.view);
             }
         }
         if !self.mapping.is_invalid() && !self.mapping.0.is_null() {
+            // SAFETY: mapping was created by CreateFileMappingW and is closed once on drop.
             unsafe {
                 let _ = CloseHandle(self.mapping);
             }
         }
         if !self.file.is_invalid() && !self.file.0.is_null() {
+            // SAFETY: file was opened by CreateFileW and is closed once on drop.
             unsafe {
                 let _ = CloseHandle(self.file);
             }

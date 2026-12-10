@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::path::PathBuf;
 
@@ -9,7 +9,6 @@ use crate::mock::MockOptions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    // WinUI 3 MainWindow pages
     Home,
     Timeline,
     Chat,
@@ -20,7 +19,6 @@ pub enum Page {
     Shortcuts,
     Consent,
     Settings,
-    // Existing br-ui extra views (kept reachable via --page)
     Player,
     Mcp,
     About,
@@ -48,14 +46,11 @@ impl Page {
         })
     }
 
-    /// Parse `--page <name[:group]>`, matching `MainWindow.xaml.cs` + br-ui extra page names.
     pub fn parse_spec(spec: &str) -> (Self, Option<String>) {
         let spec = spec.trim().trim_matches('"');
         let mut parts = spec.splitn(2, ':');
         let key = parts.next().unwrap_or("").to_ascii_lowercase();
         let page = Self::from_nav_id(&key).unwrap_or(Self::Home);
-        // N3: a replay link carries a case-sensitive clip id (`20261129T110628323Z@5000`);
-        // only page names and groups (settings:storage, danger:wipe) are case-insensitive.
         let sub = parts.next().filter(|s| !s.is_empty()).map(|s| {
             if page == Self::Replays {
                 s.to_owned()
@@ -63,7 +58,6 @@ impl Page {
                 s.to_ascii_lowercase()
             }
         });
-        // `settings:update` alias: Update moved into the About page.
         if page == Self::Settings && sub.as_deref() == Some("update") {
             return (Self::About, None);
         }
@@ -80,31 +74,22 @@ pub enum MotionArg {
 
 #[derive(Debug, Clone)]
 pub struct LaunchArgs {
-    // WinUI AppArgs flags
     pub mock: bool,
     pub mock_capturable: bool,
-    /// `--mock-capture-flip`: starts excluded from capture, clears the exclusion 6 s after start
-    /// (repro for the 0.4.2-Prerelease black capture box).
     pub mock_capture_flip: bool,
     pub mock_locked: bool,
     pub mock_password: bool,
     pub mock_passphrase: bool,
     pub mock_firstrun: bool,
     pub mock_storage: bool,
-    /// `--mock-reindex`: starts mock with a reindex offer (0.4.5).
     pub mock_reindex: bool,
-    /// `--mock-key-state <at-risk|dpapi|keylost|wrong-account|recovery-set>`: key protection states
-    /// for screenshots (Hello/TPM fixes, 0.4.2).
+    pub mock_index_queue: bool,
+    pub mock_bench_running: bool,
     pub mock_key_state: Option<String>,
-    /// `--mock-os-integrity <on|clean>`: OS Integrity switched on with sample findings / nothing found.
     pub mock_os_integrity: Option<String>,
-    /// `--mock-ocr <failing|no-models|ner>`: text recognition warning banners with Retry (0.4.3).
     pub mock_ocr: Option<String>,
-    /// `--mock-onboarding <1-8|new>`: open onboarding at that page, or "What's new" after an
-    /// upgrade from 0.4.1 (plan 0.4.2 item 4 screenshots).
+    pub mock_capture_border: Option<String>,
     pub mock_onboarding: Option<String>,
-    /// `--mock-edition lite|full` and `--mock-build <n>`: BetterRecall Lite and the Windows build
-    /// floors (plan 0.4.2 item 9 screenshots).
     pub mock_edition: Option<String>,
     pub mock_build: Option<u32>,
     pub mock_query: Option<String>,
@@ -115,7 +100,6 @@ pub struct LaunchArgs {
     pub page_explicit: bool,
     pub settings_group: Option<String>,
     pub replay_link: Option<String>,
-    // br-ui extra flags
     pub stats: bool,
     pub video: Option<PathBuf>,
     pub offset_ms: u64,
@@ -125,10 +109,8 @@ pub struct LaunchArgs {
     pub mock_mcp_home: Option<PathBuf>,
     pub mock_days_used: u32,
     pub mock_tips: bool,
-    /// `--mock-theme <ui.theme>` / `--mock-accent <name>`: seed the mock settings' theme (screenshots).
     pub mock_theme: Option<String>,
     pub mock_accent: Option<String>,
-    /// `--mock-lang <ui.language>`: seed the mock settings' UI language (screenshots).
     pub mock_lang: Option<String>,
 }
 
@@ -144,9 +126,12 @@ impl Default for LaunchArgs {
             mock_firstrun: false,
             mock_storage: false,
             mock_reindex: false,
+            mock_index_queue: false,
+            mock_bench_running: false,
             mock_key_state: None,
             mock_os_integrity: None,
             mock_ocr: None,
+            mock_capture_border: None,
             mock_onboarding: None,
             mock_edition: None,
             mock_build: None,
@@ -186,17 +171,26 @@ impl LaunchArgs {
             storage_paused: self.mock_storage,
             key_state: self.mock_key_state.clone(),
             os_integrity: self.mock_os_integrity.clone(),
-            onboarded: (self.mock_onboarding.as_deref() == Some("new")).then(|| "0.4.1".to_string()),
+            onboarded: match self.mock_onboarding.as_deref() {
+                Some("new") => Some("0.4.1".to_string()),
+                Some(_) => Some(String::new()),
+                None => None,
+            },
             edition: self.mock_edition.clone(),
             ocr: self.mock_ocr.clone(),
+            capture_border: self.mock_capture_border.clone(),
             reindex: self.mock_reindex,
+            index_queue: self.mock_index_queue,
+            bench_running: self.mock_bench_running,
         }
     }
 }
 
-pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:group]|player|mcp|about|help] \
+pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:category|group|key]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner] [--mock-onboarding 1-8|new] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+    [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] 
+[--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner|behind|starting] [--mock-capture-border allowed|off-device|off-user|off-desktop|off-policy]
+ [--mock-onboarding 1-8|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>] [--mock-lang <code>]";
 
@@ -270,12 +264,21 @@ impl LaunchArgs {
                     args.mock = true;
                     args.mock_reindex = true;
                 }
+                "--mock-index-queue" => {
+                    args.mock = true;
+                    args.mock_index_queue = true;
+                }
+                "--mock-bench-running" => {
+                    args.mock = true;
+                    args.mock_bench_running = true;
+                }
                 "--mock-onboarding" => {
                     args.mock = true;
                     let val = next_value("--mock-onboarding", &mut it)?;
-                    let page_ok = val.parse::<usize>().is_ok_and(|n| (1..=8).contains(&n));
+                    let pages = crate::views::onboarding::MOCK_PAGES.len();
+                    let page_ok = val.parse::<usize>().is_ok_and(|n| (1..=pages).contains(&n));
                     if !page_ok && val != "new" {
-                        return Err(format!("--mock-onboarding expects 1-8 or new (got '{val}')"));
+                        return Err(format!("--mock-onboarding expects 1-{pages} or new (got '{val}')"));
                     }
                     args.mock_onboarding = Some(val);
                 }
@@ -310,12 +313,25 @@ impl LaunchArgs {
                 "--mock-ocr" => {
                     args.mock = true;
                     let val = next_value("--mock-ocr", &mut it)?;
-                    if !matches!(val.as_str(), "failing" | "no-models" | "ner") {
+                    if !matches!(val.as_str(), "failing" | "no-models" | "ner" | "behind" | "starting") {
                         return Err(format!(
-                            "--mock-ocr expects failing, no-models or ner (got '{val}')"
+                            "--mock-ocr expects failing, no-models, ner, behind or starting (got '{val}')"
                         ));
                     }
                     args.mock_ocr = Some(val);
+                }
+                "--mock-capture-border" => {
+                    args.mock = true;
+                    let val = next_value("--mock-capture-border", &mut it)?;
+                    if !matches!(
+                        val.as_str(),
+                        "allowed" | "off-device" | "off-user" | "off-desktop" | "off-policy"
+                    ) {
+                        return Err(format!(
+                            "--mock-capture-border expects allowed, off-device, off-user, off-desktop or off-policy (got '{val}')"
+                        ));
+                    }
+                    args.mock_capture_border = Some(val);
                 }
                 "--mock-key-state" => {
                     args.mock = true;
@@ -357,7 +373,6 @@ impl LaunchArgs {
                 "--mock-query" => {
                     args.mock = true;
                     let raw = next_value("--mock-query", &mut it)?;
-                    // Matches WinUI AppArgs.cs: e.Current.Trim().Trim('"')
                     args.mock_query = Some(raw.trim().trim_matches('"').trim().to_string());
                 }
                 "--replays" => {
@@ -374,6 +389,16 @@ impl LaunchArgs {
                 "--stats" => args.stats = true,
                 "--mock-no-shell" => args.mock_no_shell = true,
                 "--mock-tips" => args.mock_tips = true,
+                "--mock-page" => {
+                    args.mock = true;
+                    let val = next_value("--mock-page", &mut it)?;
+                    let (page, param) = crate::views::settings_schema::parse_page_route(&val)
+                        .ok_or_else(|| format!("--mock-page: unknown route '{val}'"))?;
+                    args.page = page;
+                    args.page_explicit = true;
+                    args.settings_group = if page == Page::Settings { param } else { None };
+                    args.replay_link = None;
+                }
                 "--page" => {
                     let val = next_value("--page", &mut it)?;
                     let (page, group) = Page::parse_spec(&val);
@@ -422,9 +447,6 @@ impl LaunchArgs {
     }
 }
 
-/// Return `--assets <dir>` when explicitly provided and valid.
-/// By default in mock mode returns `None`, matching WinUI `MockAgent.cs` (which has no
-/// embedded `demo/index.json` and renders deterministic `RenderFallback` window thumbnails).
 pub fn resolve_demo_assets_dir(explicit: Option<&PathBuf>) -> Option<PathBuf> {
     explicit.filter(|dir| dir.is_dir()).cloned()
 }
@@ -465,12 +487,26 @@ mod tests {
         assert_eq!(rl.replay_link.as_deref(), Some("r_001@45000"));
         assert_eq!(rl.settings_group, None);
 
-        // N3: the clip id keeps its case; the page name and settings group do not.
         let up = parse_slice(&["--page", "Replays:20261129T110628323Z@5000"]).unwrap();
         assert_eq!(up.page, Page::Replays);
         assert_eq!(up.replay_link.as_deref(), Some("20261129T110628323Z@5000"));
         let sg_up = parse_slice(&["--page", "Settings:Storage"]).unwrap();
         assert_eq!(sg_up.settings_group.as_deref(), Some("storage"));
+
+        let sk = parse_slice(&["--page", "settings:privacy.nsfwFilter"]).unwrap();
+        assert_eq!(sk.page, Page::Settings);
+        assert_eq!(sk.settings_group.as_deref(), Some("privacy.nsfwfilter"));
+
+        let mp = parse_slice(&["--mock-page", "settings/privacy-security/redaction"]).unwrap();
+        assert!(mp.mock && mp.page_explicit);
+        assert_eq!((mp.page, mp.settings_group.as_deref()), (Page::Settings, Some("redaction")));
+        let mb = parse_slice(&["--mock-page", "settings/diagnostic-feedback/bench"]).unwrap();
+        assert_eq!((mb.page, mb.settings_group), (Page::Bench, None));
+        assert!(parse_slice(&["--mock-page", "settings/nowhere"]).is_err());
+        assert!(parse_slice(&["--mock-onboarding", "8"]).is_ok());
+        assert!(parse_slice(&["--mock-onboarding", "9"]).is_err());
+        let br = parse_slice(&["--mock-bench-running"]).unwrap();
+        assert!(br.mock && br.mock_options().bench_running);
 
         let su = parse_slice(&["--page", "settings:update"]).unwrap();
         assert_eq!(su.page, Page::About);
@@ -506,6 +542,11 @@ mod tests {
         assert_eq!(o.mock_options().ocr.as_deref(), Some("no-models"));
         assert!(parse_slice(&["--mock-ocr", "broken"]).is_err());
         assert!(parse_slice(&["--mock-ocr"]).is_err());
+
+        let b = parse_slice(&["--mock-capture-border", "off-desktop"]).unwrap();
+        assert!(b.mock);
+        assert_eq!(b.mock_options().capture_border.as_deref(), Some("off-desktop"));
+        assert!(parse_slice(&["--mock-capture-border", "on"]).is_err());
 
         let f = parse_slice(&["--mock-query", "invoice", "--mock-menu"]).unwrap();
         assert!(f.mock && f.mock_menu);

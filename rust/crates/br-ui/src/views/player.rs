@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! WinUI 3 `MediaPlayerElement` / `MediaTransportControls` replay player view.
-//! Preserves the existing GPUI Media Foundation + WASAPI player engine (`platform::video`),
-//! audio clock seek generations, `request_animation_frame()` vsync pull, `on_enter`/`on_leave`,
-//! and F2/`--stats` instrumentation while matching WinUI's Fluent transport bar layout.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -44,7 +41,6 @@ struct MockPlayback {
     preview: Option<CaptureImageSource>,
 }
 
-/// Frame poll period while no clip is loaded (Dc17).
 const PLAYER_IDLE_TICK: Duration = Duration::from_millis(200);
 
 pub struct PlayerView {
@@ -71,6 +67,7 @@ pub struct PlayerView {
     on_full_window: Option<FullWindowCallback>,
     on_close_request: Option<PlayerCloseCallback>,
     focus_handle: FocusHandle,
+    parked: bool,
 }
 
 impl PlayerView {
@@ -84,15 +81,13 @@ impl PlayerView {
     ) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
 
-        // Poll decoded frames at ~60Hz on the UI thread, dropping old RenderImages from GPU memory.
-        // Sweep 12 Dc17: with nothing loaded the loop idles at 5 Hz instead of 60 Hz.
         cx.spawn_in(window, async move |weak, cx| {
             let mut wait = PLAYER_IDLE_TICK;
             loop {
                 cx.background_executor().timer(wait).await;
                 let Ok(loaded) = weak.update_in(cx, |this, window, cx| {
                     this.tick(window, cx);
-                    this.player.is_some() || this.mock_play.is_some()
+                    this.player.as_ref().is_some_and(|p| !p.is_released()) || this.mock_play.is_some()
                 }) else {
                     break;
                 };
@@ -125,6 +120,7 @@ impl PlayerView {
             on_full_window: None,
             on_close_request: None,
             focus_handle,
+            parked: false,
         }
     }
 
@@ -154,8 +150,6 @@ impl PlayerView {
         }
     }
 
-    /// Open a replay clip (real MP4 on disk via MF+WASAPI, or mock replay playback when the
-    /// mock path does not exist on disk).
     pub fn open_replay(
         &mut self,
         path: Option<PathBuf>,
@@ -167,7 +161,7 @@ impl PlayerView {
     ) {
         self.player = None;
         self.mock_play = None;
-        // A1: the last frame of the previous clip leaves the GPU atlas too.
+        self.parked = false;
         if let Some(old) = self.current_frame.take() {
             crate::views::templates::retire_render_image(old);
             crate::views::templates::flush_retired_images_later(cx);
@@ -228,9 +222,8 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// Start playback lazily the first time the Player page is shown.
-    /// Does not auto-resume if the player was previously paused on page leave.
     pub fn on_enter(&mut self, cx: &mut Context<Self>) {
+        self.parked = false;
         if self.player.is_none()
             && self.mock_play.is_none()
             && let Some(path) = self.video_path.clone()
@@ -244,11 +237,16 @@ impl PlayerView {
         }
     }
 
-    /// Pause playback when leaving the Player page (resuming is an explicit user action).
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
         if let Some(ref player) = self.player {
             player.pause();
+            player.release();
+            self.parked = true;
             self.snapshot.playing = false;
+            if let Some(old) = self.current_frame.take() {
+                crate::views::templates::retire_render_image(old);
+                crate::views::templates::flush_retired_images_later(cx);
+            }
             cx.notify();
         } else if let Some(ref mut mock) = self.mock_play {
             mock.playing = false;
@@ -265,6 +263,7 @@ impl PlayerView {
         let clamped = crate::platform::video::clamp_offset_ms(target_ms, self.snapshot.duration_ms);
         if let Some(ref player) = self.player {
             player.seek_ms(clamped);
+            self.parked = false;
             self.snapshot.position_ms = clamped;
             cx.notify();
         } else if let Some(ref mut mock) = self.mock_play {
@@ -347,7 +346,9 @@ impl PlayerView {
             || snap.error != self.snapshot.error;
         self.snapshot = snap;
 
-        if let Some(frame) = player.take_due_frame() {
+        if !self.parked
+            && let Some(frame) = player.take_due_frame()
+        {
             if let Some(old) = self.current_frame.replace(frame.image) {
                 let _ = window.drop_image(old);
             }
@@ -383,6 +384,7 @@ impl PlayerView {
                 player.pause();
             } else {
                 player.play();
+                self.parked = false;
             }
             cx.notify();
         } else if let Some(ref mut mock) = self.mock_play {
@@ -405,8 +407,6 @@ impl PlayerView {
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // While playing, pull frames on every vsync: the 16 ms timer alone rounds up to the
-        // 15.6 ms system tick (about 32 Hz), which halved 60 fps clips.
         if self.snapshot.playing {
             self.tick(window, cx);
             window.request_animation_frame();
@@ -505,9 +505,6 @@ impl Render for PlayerView {
                 .into_any_element()
         };
 
-        // WinUI 3 MediaTransportControls bottom bar (generic.xaml):
-        // Row 1: elapsed time + FluentSlider seek bar + duration time
-        // Row 2: SkipBack (-10s), Play/Pause, SkipForward (+30s) | Volume/Mute + slider + FullWindow
         let effective_vol = if self.muted { 0.0 } else { self.volume };
         let vol_glyph = if self.muted || self.volume <= 0.001 {
             MUTE
@@ -626,7 +623,7 @@ impl Render for PlayerView {
                             )
                             .child(
                                 FluentButton::new("player-skip-forward")
-                .accessible_name(tr("Forward 10 seconds"))
+                .accessible_name(tr("Forward 30 seconds"))
                                     .subtle()
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))

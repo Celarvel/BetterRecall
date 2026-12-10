@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Hardware inventory probe (`HardwareProbe.cs`).
 
@@ -30,7 +30,6 @@ pub const VENDOR_AMD: u32 = 0x1002;
 pub const VENDOR_NVIDIA: u32 = 0x10DE;
 const VENDOR_MICROSOFT: u32 = 0x1414;
 
-/// Output description passed into [`HardwareProbe::collect`].
 #[derive(Debug, Clone)]
 pub struct OutputDesc {
     pub index: i32,
@@ -78,12 +77,14 @@ impl HardwareProbe {
         }
     }
 
-    /// Returns the PDH LUID token (`luid_0xHIGH_0xLOW`) of the first Intel DXGI adapter, if any.
     pub fn intel_igpu_pdh_token() -> Option<String> {
+        // SAFETY: CreateDXGIFactory1 takes no borrowed pointers and returns an owned IDXGIFactory1 COM object.
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
         let mut idx = 0u32;
+        // SAFETY: factory is a live IDXGIFactory1 and idx enumerates adapters until DXGI_ERROR_NOT_FOUND.
         while let Ok(adapter) = unsafe { factory.EnumAdapters1(idx) } {
             idx += 1;
+            // SAFETY: adapter is a live IDXGIAdapter1 returned by EnumAdapters1.
             let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
                 continue;
             };
@@ -99,15 +100,16 @@ impl HardwareProbe {
         None
     }
 
-    /// 0.4.4 laptop mode: a DXGI adapter that is not integrated, software or Basic Render (more
-    /// than 1 GB dedicated memory, `br_contracts::is_discrete_adapter`).
     pub fn discrete_gpu_present() -> bool {
+        // SAFETY: CreateDXGIFactory1 takes no borrowed pointers and returns an owned IDXGIFactory1 COM object.
         let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
             return false;
         };
         let mut idx = 0u32;
+        // SAFETY: factory is a live IDXGIFactory1 and idx enumerates adapters until DXGI_ERROR_NOT_FOUND.
         while let Ok(adapter) = unsafe { factory.EnumAdapters1(idx) } {
             idx += 1;
+            // SAFETY: adapter is a live IDXGIAdapter1 returned by EnumAdapters1.
             let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
                 continue;
             };
@@ -138,11 +140,13 @@ impl HardwareProbe {
             .map(|n| n.get() as i32)
             .unwrap_or(1);
         let mut len = 0u32;
+        // SAFETY: Passing None queries the required buffer size into the valid stack u32 len.
         let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut len) };
         if len == 0 {
             return fallback;
         }
         let mut buf = vec![0u8; len as usize];
+        // SAFETY: buf has len writable heap bytes and len is a valid in/out byte length pointer.
         let ok = unsafe {
             GetLogicalProcessorInformationEx(
                 RelationProcessorCore,
@@ -174,6 +178,7 @@ impl HardwareProbe {
             dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
             ..Default::default()
         };
+        // SAFETY: mem is a valid writable MEMORYSTATUSEX with dwLength initialized to size_of::<MEMORYSTATUSEX>().
         if unsafe { GlobalMemoryStatusEx(&mut mem) }.is_ok() {
             (mem.ullTotalPhys / (1024 * 1024)) as i64
         } else {
@@ -183,6 +188,7 @@ impl HardwareProbe {
 
     pub fn probe_battery() -> bool {
         let mut st = SYSTEM_POWER_STATUS::default();
+        // SAFETY: st is a valid writable stack SYSTEM_POWER_STATUS out-pointer.
         if unsafe { GetSystemPowerStatus(&mut st) }.is_ok() {
             st.BatteryFlag != 128 && st.BatteryFlag != 255
         } else {
@@ -191,13 +197,16 @@ impl HardwareProbe {
     }
 
     pub fn probe_gpus() -> Vec<GpuInfo> {
+        // SAFETY: CreateDXGIFactory1 takes no borrowed pointers and returns an owned IDXGIFactory1 COM object.
         let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
             return Vec::new();
         };
         let mut list = Vec::new();
         let mut idx = 0u32;
+        // SAFETY: factory is a live IDXGIFactory1 and idx enumerates adapters until DXGI_ERROR_NOT_FOUND.
         while let Ok(adapter) = unsafe { factory.EnumAdapters1(idx) } {
             idx += 1;
+            // SAFETY: adapter is a live IDXGIAdapter1 returned by EnumAdapters1.
             let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
                 continue;
             };
@@ -221,12 +230,11 @@ impl HardwareProbe {
                 v => format!("0x{v:X}"),
             };
             let vram_mb = (desc.DedicatedVideoMemory / (1024 * 1024)) as i64;
-            // Sweep 12 Bc4: same rule as the live encoder order (software adapters were skipped
-            // above).
             let integrated =
                 crate::capture::gpu_devices::is_integrated_adapter(desc.DedicatedVideoMemory as u64, false);
             let luid = ((desc.AdapterLuid.HighPart as i64) << 32)
                 | (desc.AdapterLuid.LowPart as i64);
+            // SAFETY: adapter is a live IDXGIAdapter1 and IDXGIDevice::IID is a valid static interface GUID.
             let driver = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
                 .map(|umd| {
                     let v = umd as u64;
@@ -263,15 +271,17 @@ impl HardwareProbe {
     }
 
     pub fn probe_npu() -> Option<NpuInfo> {
-        // Compute Accelerator device class GUID: {f01a9d53-3ff6-48d2-9f97-c8a7004be10c}
         let guid = GUID::from_u128(0xf01a9d53_3ff6_48d2_9f97_c8a7004be10c);
+        // SAFETY: guid is a valid device class GUID and the returned HDEVINFO is destroyed below on every path.
         let set = unsafe { SetupDiGetClassDevsW(Some(&guid), None, None, DIGCF_PRESENT) }.ok()?;
         let mut data = SP_DEVINFO_DATA {
             cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
             ..Default::default()
         };
+        // SAFETY: set is an open HDEVINFO and data has cbSize initialized to size_of::<SP_DEVINFO_DATA>().
         let found = unsafe { SetupDiEnumDeviceInfo(set, 0, &mut data) }.is_ok();
         if !found {
+            // SAFETY: set was returned by SetupDiGetClassDevsW and is destroyed once on this early-exit path.
             unsafe {
                 let _ = SetupDiDestroyDeviceInfoList(set);
             }
@@ -281,6 +291,7 @@ impl HardwareProbe {
             .or_else(|| get_dev_prop(set, &data, SPDRP_DEVICEDESC))
             .unwrap_or_default();
         let driver_key = get_dev_prop(set, &data, SPDRP_DRIVER);
+        // SAFETY: set was returned by SetupDiGetClassDevsW and is destroyed once here after property reads finish.
         unsafe {
             let _ = SetupDiDestroyDeviceInfoList(set);
         }
@@ -308,11 +319,13 @@ fn get_dev_prop(
 ) -> Option<String> {
     let mut buf = vec![0u8; 512];
     let mut req = 0u32;
+    // SAFETY: set and dev are valid SetupAPI handles/info from probe_npu, and buf/req are valid writable outputs.
     let ok = unsafe {
         SetupDiGetDeviceRegistryPropertyW(set, dev, prop, None, Some(&mut buf), Some(&mut req))
     };
     if ok.is_err() && req > 512 {
         buf.resize(req as usize, 0);
+        // SAFETY: buf was resized to req bytes and set, dev, and req remain valid for the retry call.
         unsafe {
             SetupDiGetDeviceRegistryPropertyW(set, dev, prop, None, Some(&mut buf), Some(&mut req))
         }
@@ -333,8 +346,6 @@ fn get_dev_prop(
     )
 }
 
-/// `ProductName` still says "Windows 10" on Windows 11 (sweep 13 Part D: `diag system` read
-/// "Windows 10" on a Windows 11 build). Build 22000 and later is Windows 11. Pure.
 pub fn windows_name(product: &str, build: u32) -> String {
     match product.strip_prefix("Windows 10") {
         Some(rest) if build >= 22000 => format!("Windows 11{rest}"),

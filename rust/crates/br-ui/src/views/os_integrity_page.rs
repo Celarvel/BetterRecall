@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Settings > OS Integrity (0.4.2 item 1): the Recommended on/off switch, Check now, findings with
 //! their manual steps and Ignore, Ignore all, "not checked" rows, and the Ignored list with Stop
-//! ignoring. Detection only (0.4.3): BetterRecall never changes Windows settings or asks for admin.
+//! ignoring.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,18 +22,16 @@ use crate::fluent::controls::{
 };
 use crate::fluent::page::{page_column, row_width};
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf};
 use crate::mock::AgentApi;
 
 pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Red banner / page headline text for an open critical finding (plan 0.4.2 item 1).
 pub const CRITICAL_TITLE: &str = "Someone may be able to open your BetterRecall data";
 
 const INTRO: &str = "Looks for common Windows backdoors and weak security settings that would let another person or program read your BetterRecall data. It reads a fixed list of places; it does not scan your files. Read-only, no admin rights, no network. Runs when BetterRecall starts and once a day. A finding only warns; it never locks BetterRecall or pauses capture.";
 
-/// Shown at the top of the page: there is no Fix button any more (0.4.3, detection only).
 pub const CHECK_ONLY: &str = "BetterRecall only checks; it does not change Windows settings.";
 
 pub struct OsIntegrityView {
@@ -50,7 +48,6 @@ impl OsIntegrityView {
         on_settings_changed: SettingsChangedCallback,
         _cx: &mut Context<Self>,
     ) -> Self {
-        // Sweep 10 L6: loaded off the GPUI thread when the page opens (`reload`).
         let state = if agent.is_live() {
             OsIntegrityState::default()
         } else {
@@ -79,7 +76,6 @@ impl OsIntegrityView {
         .detach();
     }
 
-    /// Runs one agent call off the UI thread, then takes the new state or shows the error.
     fn call(
         &mut self,
         f: impl FnOnce(&dyn AgentApi) -> Result<OsIntegrityState, crate::mock::AgentError>
@@ -125,7 +121,6 @@ impl OsIntegrityView {
                         this.state.enabled = next;
                         (this.on_settings_changed)(window, cx);
                         if next {
-                            // The agent runs the check when the switch turns on; show it soon.
                             this.call(|a| a.os_integrity_run(), cx);
                         }
                     }
@@ -206,14 +201,6 @@ impl Render for OsIntegrityView {
         let bar_w = row_width(crate::views::settings::settings_page_width(viewport_w));
         let mut cards: Vec<AnyElement> = Vec::new();
 
-        cards.push(
-            title(tr("OS Integrity"))
-                .text_color(t.text_primary)
-                .min_h(px(38.0))
-                .mb(px(12.0))
-                .into_any_element(),
-        );
-
         if let Some((sev, msg)) = self.banner.clone() {
             cards.push(
                 FluentInfoBar::new("osi-result", sev, "", msg)
@@ -231,9 +218,6 @@ impl Render for OsIntegrityView {
             fluent_card(&t)
                 .py(px(12.0))
                 .px(px(16.0))
-                // V19: laid out like every settings row: text on the left (title, then the
-                // descriptions 2 px apart), the switch in the right column; "Recommended" in plain
-                // accent text as on the onboarding cards.
                 .child(
                     h_flex()
                         .w_full()
@@ -272,7 +256,6 @@ impl Render for OsIntegrityView {
                 .into_any_element(),
         );
 
-        // Status line and actions.
         let last = match (&st.last_run, st.running || self.busy) {
             (_, true) => tr("Checking…").to_string(),
             (Some(when), false) => trf("Last check: {0}", &[&last_check_text(when)]),
@@ -330,7 +313,6 @@ impl Render for OsIntegrityView {
             );
         }
 
-        // Open findings, most severe first.
         let mut open: Vec<(OsIntegrityRow, OsIntegrityFinding)> = self
             .open_findings()
             .map(|(r, f)| (r.clone(), f.clone()))
@@ -355,7 +337,6 @@ impl Render for OsIntegrityView {
             );
         }
 
-        // Checks that could not run on this PC or in the time budget.
         let not_checked: Vec<&OsIntegrityRow> =
             st.rows.iter().filter(|r| r.state == "notChecked").collect();
         if !not_checked.is_empty() {
@@ -388,7 +369,6 @@ impl Render for OsIntegrityView {
             );
         }
 
-        // Ignored findings with Stop ignoring.
         let ignored: Vec<(String, OsIntegrityFinding)> = st
             .rows
             .iter()
@@ -447,7 +427,6 @@ impl Render for OsIntegrityView {
     }
 }
 
-/// U24: the agent's ISO 8601 UTC time as local `M/d/yyyy h:mm AM/PM`; unparsable text stays as is.
 fn last_check_text(iso: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(iso)
         .map(|t| crate::mock::types::format_date_time_g(t.with_timezone(&chrono::Utc)))

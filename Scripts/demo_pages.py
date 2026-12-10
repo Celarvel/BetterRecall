@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Generate self-contained HTML pages and 960x540 PNG screenshots for MockAgent demo captures.
 
 One HTML page is generated per window title in MockAgent.Apps (assets/demo/src/<slug>.html),

@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Release key trust chain verification, canonical trust/signature formats, and ECDSA P-256
-//! signing helpers for BetterRecall (stage K1). Implements the offline root-of-trust model
-//! (threshold root keys signing monotonic trust files that list active, retired, and revoked
-//! release keys with per-maintainer owners and channel limits) without network or OS APIs;
-//! see `docs\key-trust.md` and `docs\v0.4.2-plan.md` sections 5-6.
+//! signing helpers for BetterRecall (stage K1).
 
 mod base64;
 mod canonical;
@@ -27,21 +24,14 @@ use sha2::{Digest, Sha256};
 
 pub use time::parse_rfc3339_utc;
 
-/// Classical trust file format (ECDSA P-256 only), read by every version.
 pub const TRUST_FORMAT: u32 = 1;
-/// 0.4.5 hybrid trust file format (`trust-pq-N.json`): every key also has an ML-DSA-65 half and
-/// every signature needs both halves.
 pub const TRUST_FORMAT_PQ: u32 = 2;
-/// Release signature threshold currently enforced (`release.threshold` exists for future multi-sig).
 pub const RELEASE_THRESHOLD_V1: u32 = 1;
-/// Maximum number of release keys that may be `active` at the same time.
 pub const MAX_ACTIVE_RELEASE_KEYS: usize = 8;
-/// Raw ECDSA P-256 IEEE P1363 signature length (`r || s`).
 pub const SIGNATURE_LEN: usize = 64;
 
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
-/// Error returned by trust parsing, validation, chain verification, or signature checks.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TrustError {
     #[error("too few valid signatures: need {need}, got {got}")]
@@ -72,7 +62,6 @@ pub enum TrustError {
     BadFormat(String),
 }
 
-/// Root key threshold and active root key IDs in a [`TrustFile`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RootSet {
@@ -80,14 +69,12 @@ pub struct RootSet {
     pub keys: Vec<String>,
 }
 
-/// Release signing policy in a [`TrustFile`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReleasePolicy {
     pub threshold: u32,
 }
 
-/// Key role inside [`TrustFile::keys`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
@@ -104,7 +91,6 @@ impl fmt::Display for Role {
     }
 }
 
-/// Lifecycle state of a release key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KeyStatus {
@@ -123,7 +109,6 @@ impl fmt::Display for KeyStatus {
     }
 }
 
-/// Required reason recorded when a release key is revoked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RevokeReason {
@@ -140,7 +125,6 @@ impl fmt::Display for RevokeReason {
     }
 }
 
-/// One key entry inside [`TrustFile::keys`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeyEntry {
@@ -162,13 +146,11 @@ pub struct KeyEntry {
     pub added: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<Vec<String>>,
-    /// 0.4.5: base64 ML-DSA-65 public key; required in format 2, absent in format 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mldsa65: Option<String>,
 }
 
 impl KeyEntry {
-    /// Returns whether this release key may sign updates for `channel` (`"dev"` or `"stable"`).
     pub fn allows_channel(&self, channel: &str) -> bool {
         if channel != "dev" && channel != "stable" {
             return false;
@@ -180,7 +162,6 @@ impl KeyEntry {
     }
 }
 
-/// Signed trust document (`trust-N.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrustFile {
@@ -192,40 +173,28 @@ pub struct TrustFile {
     pub keys: BTreeMap<String, KeyEntry>,
 }
 
-/// Signature envelope (`trust-N.sig.json`, `integrity.sig.json`, `update.sig.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SigFile {
     pub signatures: Vec<SigEntry>,
 }
 
-/// One ECDSA P-256 signature entry inside [`SigFile`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SigEntry {
     pub keyid: String,
-    /// Base64-encoded raw 64-byte IEEE P1363 signature (`r || s`).
     pub sig: String,
-    /// 0.4.5: base64 ML-DSA-65 signature over the same bytes (hybrid `*.pq.sig.json` and
-    /// `trust-pq-N.sig.json` only; never in the classical files 0.4.4 and older read).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mldsa65: Option<String>,
 }
 
-/// Verification context that decides which release key statuses, channels, and expiry rules apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Purpose {
-    /// Startup install integrity check (`integrity.json`): accepts `active` and `retired`;
-    /// accepts `revoked` with `revoked_warning: true`.
     Startup,
-    /// Installer payload check: accepts `active` and `retired`; rejects `revoked`.
     Installer,
-    /// Update feed check (`update.json`): accepts `active` only, rejects expired trust, and
-    /// requires the key's `channels` to allow `channel`.
     Update { channel: String },
 }
 
-/// Signer metadata returned when [`VerifiedTrust::check_release_signature`] accepts a signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedBy {
     pub keyid: String,
@@ -234,7 +203,6 @@ pub struct SignedBy {
     pub revoked_warning: bool,
 }
 
-/// Highest verified trust file from a chain together with its expiry status at check time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedTrust {
     pub trust: TrustFile,
@@ -242,14 +210,12 @@ pub struct VerifiedTrust {
 }
 
 impl TrustFile {
-    /// Parses UTF-8 JSON bytes (rejecting a UTF-8 BOM and unknown `format`) and runs [`Self::validate`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, TrustError> {
         let trust: Self = parse_json_no_bom(bytes, "trust file must not have a UTF-8 BOM")?;
         trust.validate()?;
         Ok(trust)
     }
 
-    /// Validates all structural, key-ID, role, status, channel, and threshold invariants.
     pub fn validate(&self) -> Result<(), TrustError> {
         if self.format != TRUST_FORMAT && self.format != TRUST_FORMAT_PQ {
             return Err(TrustError::BadFormat(format!(
@@ -423,8 +389,6 @@ impl TrustFile {
         Ok(())
     }
 
-    /// Serializes as canonical compact UTF-8 JSON with object keys sorted at every level,
-    /// no BOM, and a single trailing `\n`.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, TrustError> {
         self.validate()?;
         canonical::to_canonical_json_bytes(self)
@@ -432,19 +396,16 @@ impl TrustFile {
 }
 
 impl SigFile {
-    /// Parses a JSON signature file (UTF-8, no BOM).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, TrustError> {
         parse_json_no_bom(bytes, "signature file must not have a UTF-8 BOM")
     }
 
-    /// Serializes as canonical compact UTF-8 JSON with sorted keys and a trailing `\n`.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, TrustError> {
         canonical::to_canonical_json_bytes(self)
     }
 }
 
 impl VerifiedTrust {
-    /// Looks up a release key by `keyid`, returning its status and entry (root keys return `None`).
     pub fn release_key_status(&self, keyid: &str) -> Option<(KeyStatus, &KeyEntry)> {
         let entry = self.trust.keys.get(keyid)?;
         if entry.role != Role::Release {
@@ -453,8 +414,6 @@ impl VerifiedTrust {
         entry.status.map(|status| (status, entry))
     }
 
-    /// Checks a release signature (`integrity.sig.json` or `update.sig.json`) over `bytes`
-    /// according to the accept/reject rules for `purpose`.
     pub fn check_release_signature(
         &self,
         bytes: &[u8],
@@ -549,8 +508,6 @@ impl VerifiedTrust {
     }
 }
 
-/// Computes the lowercase hex SHA-256 key ID of a P-256 SubjectPublicKeyInfo PEM public key
-/// (identical to `br-sign keygen`'s fingerprint).
 pub fn keyid(spki_pem: &str) -> Result<String, TrustError> {
     let vk = VerifyingKey::from_public_key_pem(spki_pem.trim())
         .map_err(|e| TrustError::BadFormat(format!("invalid public key PEM: {e}")))?;
@@ -560,11 +517,6 @@ pub fn keyid(spki_pem: &str) -> Result<String, TrustError> {
     Ok(sha256_hex_lower(der.as_bytes()))
 }
 
-/// Verifies that `sig` contains at least `trusted.root.threshold` distinct valid signatures
-/// over `file_bytes` from `trusted.root.keys`.
-///
-/// Duplicate `keyid`s in `sig` are counted once; signatures from keys outside `trusted.root.keys`
-/// (including non-root keys or removed root keys) are ignored.
 pub fn verify_root(
     file_bytes: &[u8],
     sig: &SigFile,
@@ -602,11 +554,6 @@ pub fn verify_root(
     Ok(())
 }
 
-/// Verifies the next trust file in a chain against `prev`.
-///
-/// Enforces `next.version == prev.version + 1`, valid format/invariants on `next`, threshold
-/// signatures from `prev`'s root set, and — when the root set or threshold changed — also
-/// threshold signatures from `next`'s root set.
 pub fn verify_next(
     prev: &TrustFile,
     next_bytes: &[u8],
@@ -635,8 +582,7 @@ pub fn verify_next(
     Ok(next)
 }
 
-/// Walks a trust chain starting from the embedded version 1 trust file and its signature,
-/// returning the newest verified trust file and whether it is expired at `now`.
+// PRIVACY: always anchor trust verification at the embedded v1 root and validate every signed rotation step in sequence.
 pub fn verify_chain(
     embedded_v1_bytes: &[u8],
     embedded_v1_sig: &SigFile,
@@ -664,9 +610,6 @@ pub fn verify_chain(
     })
 }
 
-/// Picks the newer of a verified stored trust file and the verified embedded trust file.
-///
-/// Never accepts a stored file whose version is lower than or equal to `embedded`'s version.
 pub fn newer_of(stored: Option<VerifiedTrust>, embedded: VerifiedTrust) -> VerifiedTrust {
     match stored {
         Some(s) if s.trust.version > embedded.trust.version => s,
@@ -674,8 +617,6 @@ pub fn newer_of(stored: Option<VerifiedTrust>, embedded: VerifiedTrust) -> Verif
     }
 }
 
-/// Signs `bytes` with a PKCS#8 P-256 private key PEM, returning a [`SigEntry`] with key ID and
-/// base64-encoded 64-byte IEEE P1363 signature.
 pub fn sign_bytes(bytes: &[u8], private_pkcs8_pem: &str) -> Result<SigEntry, TrustError> {
     let signing_key = SigningKey::from_pkcs8_pem(private_pkcs8_pem.trim())
         .map_err(|e| TrustError::BadFormat(format!("invalid private key PEM: {e}")))?;
@@ -693,8 +634,6 @@ pub fn sign_bytes(bytes: &[u8], private_pkcs8_pem: &str) -> Result<SigEntry, Tru
     })
 }
 
-/// 0.4.5: hybrid signature entry: the P-256 signature of [`sign_bytes`] plus the ML-DSA-65
-/// signature of the key whose seed is `mldsa_seed`.
 pub fn sign_bytes_hybrid(
     bytes: &[u8],
     private_pkcs8_pem: &str,
@@ -705,7 +644,6 @@ pub fn sign_bytes_hybrid(
     Ok(entry)
 }
 
-/// Adds `entry` to `sig`, replacing any existing signature entry with the same `keyid`.
 pub fn add_signature(sig: &mut SigFile, entry: SigEntry) {
     let mut replaced = false;
     sig.signatures.retain_mut(|existing| {
@@ -736,8 +674,6 @@ fn root_set_differs(a: &RootSet, b: &RootSet) -> bool {
     set_a != set_b
 }
 
-/// One signature entry against one key: the P-256 part always; the ML-DSA-65 part too when the
-/// key has one (format 2), so a hybrid key never accepts a P-256-only signature.
 fn verify_entry(bytes: &[u8], entry: &SigEntry, key: &KeyEntry) -> Result<(), TrustError> {
     verify_p256_sig(bytes, &entry.sig, &key.public)?;
     if let Some(public) = &key.mldsa65 {

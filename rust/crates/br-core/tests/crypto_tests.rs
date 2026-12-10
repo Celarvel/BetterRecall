@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 mod common;
 
@@ -64,8 +64,6 @@ fn settings_fn(s: &Arc<Mutex<Settings>>) -> impl Fn() -> Settings + Send + Sync 
     let c = s.clone();
     move || c.lock().unwrap().clone()
 }
-
-// ---- BlobCipherTests (CryptoTests.cs) ----
 
 #[test]
 fn round_trip() {
@@ -146,8 +144,6 @@ fn chunk_swap_throws() {
     assert!(read_blob(&cipher(key), &p).is_err());
 }
 
-// ---- KeyVaultTests (CryptoTests.cs) ----
-
 #[test]
 fn dpapi_creates_and_reloads_same_key() {
     let h = new_home();
@@ -223,7 +219,6 @@ fn destroy_removes_key_file_and_memory() {
     assert!(matches!(v.derive("x"), Err(CryptoError::InvalidState(_))));
 }
 
-/// Sweep 8 S4-3: a reader holding datakey.bin open (AV, backup) must not keep the old key alive.
 #[test]
 fn destroy_with_key_file_held_open_drops_the_key_and_never_reloads_it() {
     let h = new_home();
@@ -271,8 +266,6 @@ fn damaged_key_file_reports_key_lost_and_purge_replaces_it() {
     }
 }
 
-/// C5: a key file held open without read sharing (AV scan, backup tool at logon) is a
-/// retryable I/O error, never a lost key, and loads once the lock is gone.
 #[test]
 fn locked_key_file_is_io_error_then_loads_after_release() {
     use std::os::windows::fs::OpenOptionsExt;
@@ -307,8 +300,6 @@ fn argon2id_matches_rfc9106_shape_and_is_deterministic() {
     assert_ne!(*a, *KeyVault::argon("pw", &salt2, 8192, 1, 1).unwrap());
     assert_ne!(*a, *KeyVault::argon("pw", &salt, 8192, 2, 1).unwrap());
     assert_eq!(32, a.len());
-    // Known answer (Argon2id v0x13, "pw", 16 zero bytes, 8192 KiB, 1 pass, 1 lane, 32 bytes),
-    // computed independently with argon2-cffi.
     let hex: String = a.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(
         "5eac64aaaa7e1585a5159ab311bb2070591a10337cb4c0a5165bacecc6a67635",
@@ -408,8 +399,6 @@ fn tpm_wrap_round_trip_when_enabled() {
     assert!(!win32::tpm_key_exists(&name).unwrap());
 }
 
-// ---- Batch4Tests.cs (UnlockPasswordTests) ----
-
 #[test]
 fn set_verify_and_clear() {
     let h = new_home();
@@ -496,8 +485,6 @@ fn new_password_rule() {
     assert!(!UnlockPassword::valid_new("      "));
 }
 
-// ---- Sweep2GTests.cs ----
-
 #[test]
 fn passphrase_tries_are_throttled_like_the_unlock_password() {
     let h = new_home();
@@ -538,7 +525,6 @@ fn key_vault_passphrase_lockout_caps_on_backward_clock_step_s4_15() {
         assert!(!vault.unlock_with_passphrase(&format!("wrong {i}")));
     }
     assert_eq!(30, vault.passphrase_retry_after_seconds());
-    // Step system clock backward by 3 hours: lockout must be capped at MAX_WAIT_SECONDS (900 s).
     *now.lock().unwrap() -= ChronoDuration::hours(3);
     assert_eq!(
         UnlockPassword::MAX_WAIT_SECONDS,
@@ -549,8 +535,6 @@ fn key_vault_passphrase_lockout_caps_on_backward_clock_step_s4_15() {
     assert_eq!(0, vault.passphrase_retry_after_seconds());
     assert!(vault.unlock_with_passphrase("correct horse"));
 }
-
-// ---- Sweep2Tests.cs ----
 
 #[test]
 fn missing_key_file_next_to_data_is_lost_and_no_new_key_is_written() {
@@ -620,15 +604,11 @@ fn payload_checks_per_mode() {
         &f(2, &[0u8; 50]),
         KeyVault::MODE_PASSPHRASE
     ));
-    // Hello fix 1: only listed busy/retry codes are transient; TPM_E_COMMAND_BLOCKED is permanent.
     assert!(KeyVault::tpm_transient(0x8028_0800_u32 as i32));
     assert!(!KeyVault::tpm_transient(0x8028_0400_u32 as i32));
     assert!(!KeyVault::tpm_transient(0x8009_0005_u32 as i32));
 }
 
-// ---- Sweep3ICoreTests.cs ----
-
-/// Regression B15.
 #[test]
 fn lockout_survives_no_clock_step_back() {
     let h = new_home();
@@ -655,9 +635,6 @@ fn lockout_survives_no_clock_step_back() {
     assert_eq!(PasswordCheck::Ok, pw.verify(Some("open sesame")));
 }
 
-// ---- Sweep3JCoreTests.cs ----
-
-/// Regression B14.
 #[test]
 fn short_passphrase_neither_creates_nor_rewraps_the_key() {
     let h = new_home();
@@ -684,7 +661,6 @@ fn short_passphrase_neither_creates_nor_rewraps_the_key() {
     assert!(!KeyVault::valid_new_passphrase("        "));
 }
 
-/// RFC 4231 test cases 2 and 6 (short key, key longer than the block).
 #[test]
 fn hmac_sha256_matches_rfc_4231() {
     let hex = |b: [u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
@@ -718,12 +694,10 @@ fn api_key_store_and_legacy_provider_binding() {
     ks.set("AIza-fake-test-key", &ai).unwrap();
     assert_eq!(Some("AIza-fake-test-key".to_string()), ks.read(&ai));
 
-    // Changing provider invalidates read.
     let mut claude_ai = ai.clone();
     claude_ai.provider = AiDefaults::CLAUDE.to_string();
     assert!(ks.read(&claude_ai).is_none());
 
-    // Legacy BRA1 file only matches matching prefix on default endpoint.
     let blob = ApiKeyStore::protect(b"AIzaLegacyTestKey").unwrap();
     let mut raw = b"BRA1".to_vec();
     raw.extend_from_slice(&blob);

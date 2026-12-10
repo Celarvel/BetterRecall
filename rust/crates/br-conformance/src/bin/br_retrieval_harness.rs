@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Retrieval benchmark harness (port of Scripts/retrieval/agent). Copied into an install folder as
-//! `BetterRecall.Agent.exe` next to `worker\`, it starts the real worker, embeds every image and
-//! query of a `render.py` set and writes the vectors as JSON for `Scripts/retrieval/score.py`.
-//!
-//! `br-retrieval-harness <home> <imgDir> <out.json>`
-//!
-//! Output: `{"device","model","helloMs","imageMs":[..],"queryMs":[..],"images":{name:[f32..]},"queries":{text:[f32..]}}`.
+//! Retrieval benchmark harness (port of Scripts/retrieval/agent).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,7 +14,6 @@ use serde::Serialize;
 use serde::ser::SerializeMap;
 use serde_json::Value;
 
-/// A JSON object that keeps insertion order (a later duplicate key replaces the value in place).
 #[derive(Default)]
 struct Ordered(Vec<(String, Vec<f32>)>);
 
@@ -170,7 +163,6 @@ fn main() {
         queries.insert(t, v);
         query_ms.push(ms);
     }
-    // Shutdown: the reply (or the pipe closing first) does not matter.
     id += 1;
     let _ = server.send(
         &WorkerRequest {

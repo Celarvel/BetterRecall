@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Line client for the agent's public, UI and MCP pipes (`PipeClient.cs`), on `br_core::PipeClient`:
 //! the same connect and server trust check the shipped clients use.
@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use br_core::{CancelToken, PipeConnectResult};
 
-/// Reads and writes give up after this long, so a hung agent fails the test instead of the run.
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct PipeClient {
@@ -17,7 +16,6 @@ pub struct PipeClient {
 }
 
 impl PipeClient {
-    /// Connects to `pipe_name` and checks the server is `expected_server_image` in this session.
     pub fn connect(
         pipe_name: &str,
         expected_server_image: &Path,
@@ -36,7 +34,6 @@ impl PipeClient {
         self.inner.server_pid()
     }
 
-    /// Sends one request line and reads one response line. `None` when the server closed the pipe.
     pub fn request(&mut self, line: &str) -> Option<String> {
         let clean = line.replace(['\r', '\n'], " ");
         match self.inner.request_timeout(&clean, IO_TIMEOUT, &CancelToken::none()) {
@@ -46,7 +43,6 @@ impl PipeClient {
         }
     }
 
-    /// Reads one line. `None` when the server closed the pipe.
     pub fn read_line(&mut self) -> Option<String> {
         match self.inner.read_line_timeout(IO_TIMEOUT, &CancelToken::none()) {
             Ok(r) => r,
@@ -62,7 +58,6 @@ impl Drop for PipeClient {
     }
 }
 
-/// A write to a pipe the server already closed fails (no data), which the C# client also read as EOF.
 fn is_closed(e: &std::io::Error) -> bool {
     matches!(
         e.kind(),

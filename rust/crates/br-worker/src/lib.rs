@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! BetterRecall worker process (stage W1: host, pipe protocol, and fake engine).
 
@@ -16,17 +16,16 @@ pub mod zero;
 
 pub use zero::ZeroOnDrop;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use br_contracts::DataPaths;
+use br_contracts::{BenchResult, DataPaths};
 
 use crate::args::WorkerArgs;
-use crate::engine::EngineFactory;
+use crate::engine::{EngineFactory, IWorkerEngine};
 use crate::hosting::{Log, ProcessHardening, WorkerSettings};
 use crate::protocol::{AgentPipe, LoopExit, RequestHandler, WorkerLoop};
 
-/// Executes `init_mta` strictly before `first_model_step`.
 pub fn run_with_mta_init<T>(
     init_mta: impl FnOnce(),
     first_model_step: impl FnOnce() -> T,
@@ -35,7 +34,6 @@ pub fn run_with_mta_init<T>(
     first_model_step()
 }
 
-/// Initialises the process-wide WinRT MTA and profile-language cache, then runs `build_engine`.
 pub fn start_engine_with_mta<T>(build_engine: impl FnOnce() -> T) -> T {
     run_with_mta_init(
         crate::models::ocr::windows_ocr::init_winrt_for_worker,
@@ -43,15 +41,6 @@ pub fn start_engine_with_mta<T>(build_engine: impl FnOnce() -> T) -> T {
     )
 }
 
-/// Entry point for `BetterRecall.Worker.exe`.
-///
-/// Exit codes:
-/// - `0`: normal exit (shutdown, idle, or clean pipe close)
-/// - `2`: bad arguments or settings
-/// - `3`: pipe connect failed
-/// - `4`: pipe server is not the expected agent
-/// - `5`: protocol error
-/// - `6`: `--bench-once` failed (no device passed, or the result could not be written)
 pub fn run() -> i32 {
     let raw_args: Vec<String> = std::env::args().collect();
     if raw_args.get(1).map(String::as_str) == Some(BENCH_ONCE_FLAG) {
@@ -63,7 +52,6 @@ pub fn run() -> i32 {
     let home = parsed.home.clone();
     let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
 
-    // Logging first, so a settings.json parse warning is written; then again at the configured level.
     Log::init(Some(DataPaths::logs_dir(&home)), "info");
     let settings = if parsed.settings_from_stdin {
         let mut stdin = std::io::stdin().lock();
@@ -109,10 +97,18 @@ pub fn run() -> i32 {
         settings.nsfw_device,
     ));
     Log::info(&crate::hosting::CpuTopology::current().log_line());
-    crate::hosting::CpuTopology::apply_setting(settings.cpu_threads, &home);
+    crate::hosting::CpuTopology::apply_setting_with_rule(
+        settings.cpu_threads,
+        settings.cpu_threads_rule,
+        &home,
+    );
 
-    ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
-    if !settings.fake {
+    ProcessHardening::apply(
+        settings.memory_isolation,
+        settings.worker_eco_qos,
+        settings.worker_priority,
+    );
+    if !settings.fake && settings.worker_memory_low {
         crate::memory::set_low_memory_priority();
     }
 
@@ -160,12 +156,8 @@ pub fn run() -> i32 {
     }
 }
 
-/// Setup's hardware check, stage 2: `--bench-once <out.json> --home <dir>` runs the engine's
-/// device benchmark on the installed models with the settings in `<home>`, writes the
-/// [`br_contracts::BenchResult`] JSON to `<out.json>` and exits. No pipe and no agent.
 pub const BENCH_ONCE_FLAG: &str = "--bench-once";
 
-/// Parses `<out.json> --home <dir>` (the arguments after [`BENCH_ONCE_FLAG`]).
 pub fn parse_bench_once<S: AsRef<str>>(args: &[S]) -> Option<(PathBuf, PathBuf)> {
     match args {
         [out, flag, home] if flag.as_ref() == "--home" => {
@@ -182,6 +174,30 @@ pub fn parse_bench_once<S: AsRef<str>>(args: &[S]) -> Option<(PathBuf, PathBuf)>
     }
 }
 
+pub fn partial_bench_path(out: &Path) -> PathBuf {
+    out.with_file_name("setup-bench.partial.json")
+}
+
+pub fn bench_once_with(engine: &dyn IWorkerEngine, out: &Path) -> Result<BenchResult, String> {
+    let partial_path = partial_bench_path(out);
+    let _ = std::fs::remove_file(&partial_path);
+    let write_partial = |res: &BenchResult| {
+        if let Ok(json) = br_contracts::to_json_string(res) {
+            let tmp = PathBuf::from(format!("{}.tmp", partial_path.display()));
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &partial_path);
+            }
+        }
+    };
+    let result = engine
+        .bench_with_options(true, Some(&mut |res| write_partial(res)))
+        .map_err(|e| e.to_string())?;
+    let json = br_contracts::to_json_string(&result).map_err(|e| e.to_string())?;
+    std::fs::write(out, json).map_err(|e| format!("could not write the result: {e}"))?;
+    let _ = std::fs::remove_file(&partial_path);
+    Ok(result)
+}
+
 fn bench_once(args: &[String]) -> i32 {
     let Some((out, home)) = parse_bench_once(args) else {
         return 2;
@@ -189,12 +205,12 @@ fn bench_once(args: &[String]) -> i32 {
     let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
     Log::init(Some(DataPaths::logs_dir(&home)), "info");
     let settings = WorkerSettings::load(&home);
-    // Sweep 9 F3 (recheck): Setup's speed check runs this worker too; it gets the same DLL
-    // search hardening as a normal worker before any model runtime loads.
-    // 0.4.5: the same throttling as a running worker, so the device choice uses the speeds
-    // the worker really gets (benched unthrottled, the iGPU looked 4x faster than it ran).
-    ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
-    if !settings.fake {
+    ProcessHardening::apply(
+        settings.memory_isolation,
+        settings.worker_eco_qos,
+        settings.worker_priority,
+    );
+    if !settings.fake && settings.worker_memory_low {
         crate::memory::set_low_memory_priority();
     }
     let tokens_str = br_contracts::format_image_tokens(
@@ -206,22 +222,19 @@ fn bench_once(args: &[String]) -> i32 {
         settings.model_dir.display(),
         settings.device,
     ));
-    crate::hosting::CpuTopology::apply_setting(settings.cpu_threads, &home);
+    crate::hosting::CpuTopology::apply_setting_with_rule(
+        settings.cpu_threads,
+        settings.cpu_threads_rule,
+        &home,
+    );
     let engine = start_engine_with_mta(|| EngineFactory::create(&settings, &home));
-    let result = match engine.bench() {
+    let result = match bench_once_with(&*engine, &out) {
         Ok(r) => r,
         Err(e) => {
             Log::error(&format!("bench-once failed: {e}"));
             return 6;
         }
     };
-    let Ok(json) = br_contracts::to_json_string(&result) else {
-        return 6;
-    };
-    if let Err(e) = std::fs::write(&out, json) {
-        Log::error(&format!("bench-once could not write the result: {e}"));
-        return 6;
-    }
     Log::info(&format!("bench-once chosen={}", result.chosen));
     0
 }

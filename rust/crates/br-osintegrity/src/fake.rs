@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! In-memory fake [`SystemProvider`] for deterministic unit and integration tests.
-//!
-//! Always compiled and publicly exported so downstream crates (`br-agent`, `br-cli`, `br-ui`) can
-//! test OS Integrity wiring without requiring a separate Cargo feature flag.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -23,7 +20,6 @@ enum RegVal {
     Dword(u32),
 }
 
-/// Configurable fake [`SystemProvider`] with a fluent builder API.
 #[derive(Debug, Clone)]
 pub struct FakeProvider {
     system32: PathBuf,
@@ -65,8 +61,6 @@ impl Default for FakeProvider {
 }
 
 impl FakeProvider {
-    /// Returns a clean, up-to-date Windows 11 system where every OS Integrity check passes with
-    /// zero findings.
     pub fn clean() -> Self {
         let mut p = Self {
             system32: PathBuf::from(r"C:\Windows\System32"),
@@ -142,7 +136,6 @@ impl FakeProvider {
             per_read_delay: None,
         };
 
-        // Accessibility binaries: all 7 Microsoft-signed with matching OriginalFilename.
         for exe in [
             "sethc.exe",
             "utilman.exe",
@@ -156,7 +149,6 @@ impl FakeProvider {
             p = p.with_file(&full, SigState::MicrosoftSigned, Some(exe));
         }
 
-        // Winlogon defaults.
         p = p
             .with_reg_string(
                 r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
@@ -169,7 +161,6 @@ impl FakeProvider {
                 r"C:\Windows\system32\userinit.exe,",
             );
 
-        // AppInit_DLLs off.
         p = p
             .with_reg_string(
                 r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows",
@@ -182,7 +173,6 @@ impl FakeProvider {
                 0,
             );
 
-        // LSA packages (stock Microsoft-signed entries).
         p = p
             .with_reg_multi_string(
                 r"SYSTEM\CurrentControlSet\Control\Lsa",
@@ -206,7 +196,6 @@ impl FakeProvider {
             p = p.with_file(&full, SigState::MicrosoftSigned, Some(dll));
         }
 
-        // NetSh helper and Print Monitor (stock MS-signed).
         p = p
             .with_reg_string(r"SOFTWARE\Microsoft\NetSh", "ifmon", "ifmon.dll")
             .with_file(
@@ -225,7 +214,6 @@ impl FakeProvider {
                 Some("localspl.dll"),
             );
 
-        // UAC on, WDigest off, RDP off, SMB1 off, Secure Boot on.
         p = p
             .with_reg_dword(
                 r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
@@ -263,7 +251,6 @@ impl FakeProvider {
                 1,
             );
 
-        // Typical user-writable folders.
         p = p
             .with_user_writable_dir(r"C:\Users\Public")
             .with_user_writable_dir(r"C:\Users\Alice\AppData\Local\Temp")
@@ -287,13 +274,11 @@ impl FakeProvider {
         }
     }
 
-    /// Sets the synthetic UTC date returned by [`SystemProvider::today`].
     pub fn with_today(mut self, today: DateYmd) -> Self {
         self.today = today;
         self
     }
 
-    /// Sets a synthetic registry string value (`REG_SZ`).
     pub fn with_reg_string(mut self, subkey: &str, name: &str, value: &str) -> Self {
         self.ensure_key_ancestors(subkey);
         self.reg_values.insert(
@@ -303,7 +288,6 @@ impl FakeProvider {
         self
     }
 
-    /// Sets a synthetic registry multi-string value (`REG_MULTI_SZ`).
     pub fn with_reg_multi_string(mut self, subkey: &str, name: &str, values: &[&str]) -> Self {
         self.ensure_key_ancestors(subkey);
         self.reg_values.insert(
@@ -313,7 +297,6 @@ impl FakeProvider {
         self
     }
 
-    /// Sets a synthetic registry DWORD value (`REG_DWORD`).
     pub fn with_reg_dword(mut self, subkey: &str, name: &str, value: u32) -> Self {
         self.ensure_key_ancestors(subkey);
         self.reg_values.insert(
@@ -323,20 +306,17 @@ impl FakeProvider {
         self
     }
 
-    /// Removes a synthetic registry value.
     pub fn without_reg_value(mut self, subkey: &str, name: &str) -> Self {
         self.reg_values
             .remove(&(norm_key(subkey), name.to_ascii_lowercase()));
         self
     }
 
-    /// Forces any registry read against `subkey` to return `err`.
     pub fn with_reg_error(mut self, subkey: &str, err: ProviderError) -> Self {
         self.reg_errors.insert(norm_key(subkey), err);
         self
     }
 
-    /// Sets signature state and optional `OriginalFilename` for `path`.
     pub fn with_file(
         mut self,
         path: impl AsRef<Path>,
@@ -350,43 +330,36 @@ impl FakeProvider {
         self
     }
 
-    /// Marks `path` as missing on disk.
     pub fn without_file(mut self, path: impl AsRef<Path>) -> Self {
         self.files.remove(&norm_path(path.as_ref()));
         self
     }
 
-    /// Forces file/signature reads for `path` to fail with `err`.
     pub fn with_file_error(mut self, path: impl AsRef<Path>, err: ProviderError) -> Self {
         self.file_errors.insert(norm_path(path.as_ref()), err);
         self
     }
 
-    /// Marks `dir` (and any subdirectory under it) as user-writable.
     pub fn with_user_writable_dir(mut self, dir: impl AsRef<Path>) -> Self {
         self.user_writable_dirs.insert(norm_path(dir.as_ref()));
         self
     }
 
-    /// Replaces the local accounts result.
     pub fn with_accounts(mut self, accounts: Result<Vec<LocalAccount>, ProviderError>) -> Self {
         self.accounts = accounts;
         self
     }
 
-    /// Replaces the services result.
     pub fn with_services(mut self, services: Result<Vec<ServiceEntry>, ProviderError>) -> Self {
         self.services = services;
         self
     }
 
-    /// Replaces the scheduled tasks result.
     pub fn with_tasks(mut self, tasks: Result<Vec<ScheduledTaskEntry>, ProviderError>) -> Self {
         self.tasks = tasks;
         self
     }
 
-    /// Replaces the WMI `CommandLineEventConsumer` result.
     pub fn with_wmi_consumers(
         mut self,
         consumers: Result<Vec<WmiConsumer>, ProviderError>,
@@ -395,43 +368,36 @@ impl FakeProvider {
         self
     }
 
-    /// Replaces the Defender status result.
     pub fn with_defender(mut self, defender: Result<Option<DefenderStatus>, ProviderError>) -> Self {
         self.defender = defender;
         self
     }
 
-    /// Replaces the Firewall profiles result.
     pub fn with_firewall(mut self, firewall: Result<FirewallProfiles, ProviderError>) -> Self {
         self.firewall = firewall;
         self
     }
 
-    /// Replaces the firmware type result.
     pub fn with_firmware(mut self, firmware: Result<FirmwareKind, ProviderError>) -> Self {
         self.firmware = firmware;
         self
     }
 
-    /// Replaces the OS version result.
     pub fn with_os_version(mut self, info: Result<OsVersionInfo, ProviderError>) -> Self {
         self.os_version = info;
         self
     }
 
-    /// Replaces the last Windows Update date result.
     pub fn with_last_update(mut self, date: Result<Option<DateYmd>, ProviderError>) -> Self {
         self.last_update = date;
         self
     }
 
-    /// Replaces the hosts file content result.
     pub fn with_hosts(mut self, hosts: Result<Option<String>, ProviderError>) -> Self {
         self.hosts = hosts;
         self
     }
 
-    /// Sleeps `delay` on each provider read so tests can deterministically exercise time budgets.
     pub fn with_per_read_delay(mut self, delay: Duration) -> Self {
         self.per_read_delay = Some(delay);
         self

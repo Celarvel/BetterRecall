@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Composition root and `br_core::AgentControl` implementation (`AgentHost.cs`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    AgentStatus, AudioState, BenchReport, BenchResult, CaptureMeta, DataPaths, HotkeySettings,
-    InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PipeNames, PrivacySettings,
-    PurgeNotice, PurgeScope, QueueState, ReplayClip, Settings, StorageSettings, StoreStats,
-    UpdateProgress, UpdateStatus,
+    AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
+    HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PerfMode,
+    PipeNames, PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip,
+    ReplayTextStatus, Settings, StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
 };
 use br_core::{
     AgentControl, AgentError, CancelSource, CancelToken, CoreHost, EncryptedStore,
@@ -28,7 +28,12 @@ use windows::Win32::System::Threading::{
 use windows::core::PCWSTR;
 use zeroize::Zeroize;
 
-use crate::audio::{AudioStore, LoopbackHub, Transcriber, TranscriptSource};
+use crate::audio::audio_devices::{
+    DEVICE_LIST_UNAVAILABLE, DeviceSource, RenderDevices, device_log_due, render_devices,
+};
+use crate::audio::{
+    AudioStore, LoopbackHub, NO_AUDIO_DEVICE, SessionMeter, Transcriber, TranscriptSource,
+};
 use crate::capture::{
     CaptureService, CaptureServiceOptions, ImageCodec, ImageCodecDecoder, KeyframePipeline,
     KeyframeStore, MonitorSelection, WorkerKeyframeReader,
@@ -57,7 +62,7 @@ use crate::scheduling::{
     EmbeddingScheduler, EmbeddingStore, Governance, GovernanceInputs, ReindexRunner, ReindexStore,
     SystemProbe, UserNotificationState,
 };
-use crate::seams::{CaptureSubsystem, KeyframeSubsystem};
+use crate::seams::{CaptureSubsystem, KeyframeDropCounts, KeyframeSubsystem};
 use crate::security::MemoryIsolation;
 use crate::thumbs::{AgentThumbnailer, KeyframeBlobStore};
 use crate::util::{AgentLog, RetryBackoff};
@@ -73,6 +78,36 @@ const HK_PANIC: i32 = 4;
 const HK_TIMELINE: i32 = 5;
 const HK_HOME: i32 = 6;
 const HK_LOCK: i32 = 7;
+
+static STARTED_BY_SETUP: AtomicBool = AtomicBool::new(false);
+
+pub fn mark_started_by_setup() {
+    STARTED_BY_SETUP.store(true, Ordering::Release);
+}
+
+fn version_triple(v: &str) -> Option<(u32, u32, u32)> {
+    let core = v.trim().split(['-', '+']).next()?;
+    let mut it = core.split('.').map(|p| p.parse::<u32>().ok());
+    Some((it.next()??, it.next()??, it.next().flatten().unwrap_or(0)))
+}
+
+pub fn ui_due_at_start(
+    start_minimized: bool,
+    consented: bool,
+    from_setup: bool,
+    onboarded: &str,
+    current: &str,
+) -> bool {
+    if !start_minimized || !consented {
+        return true;
+    }
+    from_setup
+        && match (version_triple(onboarded), version_triple(current)) {
+            (Some(done), Some(cur)) => done < cur,
+            (None, Some(_)) => true,
+            _ => false,
+        }
+}
 
 #[derive(Debug, Clone)]
 pub struct AgentOptions {
@@ -91,13 +126,16 @@ struct QuitEventWatcher {
     thread: Option<JoinHandle<()>>,
 }
 
+// SAFETY: stop_event is an owned Win32 event handle not bound to a thread and closed only after joining thread in stop().
 unsafe impl Send for QuitEventWatcher {}
 
 impl QuitEventWatcher {
     fn start(home: &Path, on_quit: impl FnOnce() + Send + 'static) -> Option<Self> {
         let name = PipeNames::agent_quit_event_for(home);
         let name_w = to_wide_z(&name);
+        // SAFETY: name_w is NUL-terminated UTF-16 alive for the call; ownership of quit_ev transfers to the watcher thread below.
         let quit_ev = unsafe { CreateEventW(None, false, false, PCWSTR(name_w.as_ptr())) }.ok()?;
+        // SAFETY: Creates an anonymous manual-reset Win32 event handle owned by QuitEventWatcher and closed in stop().
         let stop_ev = unsafe { CreateEventW(None, true, false, None) }.ok()?;
         let q_raw = quit_ev.0 as isize;
         let s_raw = stop_ev.0 as isize;
@@ -108,7 +146,9 @@ impl QuitEventWatcher {
                     HANDLE(q_raw as *mut std::ffi::c_void),
                     HANDLE(s_raw as *mut std::ffi::c_void),
                 ];
+                // SAFETY: Both handles are valid open Win32 events; stop() joins this thread before closing stop_ev.
                 let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                // SAFETY: handles[0] (quit_ev) is owned exclusively by this thread and closed once after the wait ends.
                 unsafe {
                     let _ = CloseHandle(handles[0]);
                 }
@@ -126,12 +166,14 @@ impl QuitEventWatcher {
 
     fn stop(&mut self) {
         if !self.stop_event.is_invalid() && !self.stop_event.0.is_null() {
+            // SAFETY: self.stop_event is a valid non-null owned Win32 event handle checked above.
             unsafe {
                 let _ = SetEvent(self.stop_event);
             }
             if let Some(h) = self.thread.take() {
                 let _ = h.join();
             }
+            // SAFETY: The watcher thread has joined so self.stop_event is no longer waited on and is closed once here.
             unsafe {
                 let _ = CloseHandle(self.stop_event);
             }
@@ -156,6 +198,9 @@ struct AudioSourcesState {
     mic_audio: Option<Arc<TranscriptSource>>,
     system_retry: RetryBackoff,
     mic_retry: RetryBackoff,
+    system_no_device: bool,
+    mic_no_device: bool,
+    device_list_note_logged: bool,
 }
 
 struct AutoUpdateHandle {
@@ -176,7 +221,6 @@ impl AutoUpdateHandle {
         if let Some(h) = self.thread.take()
             && h.thread().id() != thread::current().id()
         {
-            // C4: wait for the thread at most 2 s (poll is_finished())
             let start = Instant::now();
             let mut finished = h.is_finished();
             while !finished && start.elapsed() < Duration::from_secs(2) {
@@ -192,6 +236,12 @@ impl AutoUpdateHandle {
     }
 }
 
+pub const QUIT_LOOP_LIMIT_MS: i64 = 15_000;
+
+pub const fn quit_watchdog_due(requested_at_ms: i64, loop_ended: bool, now_ms: i64) -> bool {
+    requested_at_ms > 0 && !loop_ended && now_ms - requested_at_ms >= QUIT_LOOP_LIMIT_MS
+}
+
 #[derive(Default)]
 struct ReindexPushState {
     last_done: i64,
@@ -199,8 +249,63 @@ struct ReindexPushState {
     last_push_ms: i64,
 }
 
-/// Composition root and `AgentControl`: wires `CoreHost`, worker supervision, embedding scheduler,
-/// guardrails, tray/message window, hotkeys, read gate, pause controller, capture, replay, and audio.
+pub fn capture_drops_of(
+    counts: KeyframeDropCounts,
+    nsfw: i64,
+    since: DateTime<Utc>,
+) -> Option<CaptureDrops> {
+    if counts.unchecked <= 0
+        && counts.ocr_timeouts <= 0
+        && nsfw <= 0
+        && counts.worker_busy <= 0
+        && counts.superseded <= 0
+    {
+        return None;
+    }
+    Some(CaptureDrops {
+        unchecked: counts.unchecked,
+        ocr_timeouts: counts.ocr_timeouts,
+        nsfw,
+        worker_busy: counts.worker_busy,
+        superseded: counts.superseded,
+        guard: BTreeMap::new(),
+        since,
+    })
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DropLogSnapshot {
+    pub unchecked: i64,
+    pub ocr_timeouts: i64,
+    pub nsfw: i64,
+    pub worker_busy: i64,
+    pub superseded: i64,
+    pub held_total: i64,
+    pub hold_recovered: i64,
+    pub replay_text_behind_secs: i64,
+    pub near_duplicates: i64,
+}
+
+pub fn capture_drops_log_line(prev: &DropLogSnapshot, cur: &DropLogSnapshot) -> Option<String> {
+    let a = cur.unchecked.saturating_sub(prev.unchecked);
+    let b = cur.ocr_timeouts.saturating_sub(prev.ocr_timeouts);
+    let c = cur.nsfw.saturating_sub(prev.nsfw);
+    let d = cur.worker_busy.saturating_sub(prev.worker_busy);
+    let e = cur.superseded.saturating_sub(prev.superseded);
+    let f = cur.held_total.saturating_sub(prev.held_total);
+    let g = cur.hold_recovered.saturating_sub(prev.hold_recovered);
+    let h = cur
+        .replay_text_behind_secs
+        .saturating_sub(prev.replay_text_behind_secs);
+    let n = cur.near_duplicates.saturating_sub(prev.near_duplicates);
+    if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 && h == 0 && n == 0 {
+        return None;
+    }
+    Some(format!(
+        "capture drops (10 min): unchecked {a}, ocr timeouts {b}, nsfw {c}, worker busy {d}, superseded {e}, held {f}/recovered {g}, replay_text_behind {h} s, near-duplicates while indexing is behind {n}"
+    ))
+}
+
 pub struct AgentHost {
     core: Arc<CoreHost>,
     opt: AgentOptions,
@@ -217,25 +322,25 @@ pub struct AgentHost {
     loopback: Arc<LoopbackHub>,
     transcriber: Mutex<Option<Arc<Transcriber>>>,
     audio_sources: Mutex<AudioSourcesState>,
-    /// Serializes `sync_audio_sources` (S2-4).
+    audio_models_ok: AtomicBool,
+    audio_models_checked_at: AtomicI64,
     audio_sync: Mutex<()>,
     save_lock: Mutex<()>,
     bench_lock: Mutex<()>,
+    bench_cancels: Mutex<Vec<std::sync::Weak<CancelSource>>>,
     last_bench: Arc<Mutex<Option<BenchReport>>>,
     cts: CancelSource,
     window: Mutex<Option<Arc<MessageWindow>>>,
-    /// 0.4.4: br-ui's window in front and the UI's process id (`hello-owner`).
     hello_owner: Mutex<Option<(isize, i32)>>,
-    /// 0.4.4 item 7: over-limit state and the last CPU reading for the resource lines.
+    last_ui_pid: AtomicU32,
+    ui_tether: crate::host::ui_tether::UiTether,
     resource_monitor: Mutex<(
         crate::host::diag_log::ResourceMonitor,
         Option<(u64, std::time::Instant)>,
     )>,
     usage_prev: Mutex<Option<br_contracts::usage::UsageSample>>,
     quit_watcher: Mutex<Option<QuitEventWatcher>>,
-    /// 0.4.4 `inference.laptopMode`: power-limited laptop and the last AC/battery state.
     laptop_power: crate::host::laptop_power::LaptopPower,
-    /// 0.4.5 `governance.gpuYield`: other programs running AI work on the GPU.
     gpu_yield: Arc<crate::host::gpu_yield::GpuYield>,
     guard: Mutex<Option<Arc<GuardrailService>>>,
     scheduler: Mutex<Option<Arc<EmbeddingScheduler>>>,
@@ -249,18 +354,18 @@ pub struct AgentHost {
     retention_skip_logged: AtomicBool,
     hotkeys_failed: Mutex<Option<Vec<String>>>,
     key_lost_detail: Mutex<Option<String>>,
-    /// `(guard_tampered, restored_keys)` for the UI warning banner.
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
     last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
     os_integrity: Arc<OsIntegrityService>,
     mcp_identity: crate::host::mcp_approval::McpIdentity,
     mcp_prompter: crate::host::mcp_approval::McpPrompter,
-    /// Client label of the current MCP pause ("Paused by <client>").
     mcp_paused_by: Mutex<String>,
     last_status_key: Mutex<String>,
     last_reindex_push: Mutex<ReindexPushState>,
     stats_cache: Mutex<Option<(StoreStats, i64)>>,
+    index_queue_long: AtomicBool,
     settings_snapshot: Mutex<Settings>,
+    stored_snapshot: Mutex<Settings>,
     status_listeners: Arc<Mutex<Vec<(u64, StatusListener)>>>,
     capture_listeners: Arc<Mutex<Vec<(u64, CaptureListener)>>>,
     panic_listeners: Arc<Mutex<Vec<(u64, PanicListener)>>>,
@@ -274,9 +379,8 @@ pub struct AgentHost {
     end_session_writer_budget_ms_for_test: AtomicU64,
     models_downloading: Arc<AtomicBool>,
     ocr_choice_gate: Mutex<()>,
-    /// `(was_failing, last_shown)` for the `ocr-failing-dropping` tray balloon.
     ocr_drop_balloon: Mutex<(bool, Option<Instant>)>,
-    /// True when the last tray balloon should open Home instead of Replays on click.
+    capture_stall_balloon: Mutex<(bool, Option<Instant>)>,
     balloon_click_home: AtomicBool,
     ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
     update_downloading: Arc<AtomicBool>,
@@ -288,12 +392,19 @@ pub struct AgentHost {
     purged_guard: Mutex<Option<ListenerGuard>>,
     dev_mode_active: AtomicBool,
     dev_guard_logged: AtomicBool,
+    capture_drops_window: Mutex<(DateTime<Utc>, KeyframeDropCounts, i64)>,
+    last_drops_log: Mutex<(Instant, DropLogSnapshot)>,
+    weak_self: Mutex<Weak<Self>>,
+    quit_requested_at: AtomicI64,
+    loop_ended: AtomicBool,
+    exit_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    last_perf_state: Mutex<PerfSnapshot>,
+    power_hold: Mutex<(bool, Option<(bool, Instant)>)>,
 }
 
+type PerfSnapshot = (PerfMode, bool, Vec<(String, String, String)>);
+
 impl AgentHost {
-    /// Periodic check (15 s): shows a tray balloon on the rising edge of `ocr-failing-dropping`
-    /// and repeats at most every 6 hours while it persists (skipped during fullscreen/quiet states,
-    /// reset when cleared, paused, or OCR is turned off).
     fn check_ocr_drop_balloon(&self) {
         let s = self.settings();
         let paused = self.pause.current().0.is_some();
@@ -328,13 +439,69 @@ impl AgentHost {
                 );
             });
         }
+        self.check_capture_stall_balloon();
     }
 
-    /// Slack on top of `replay.seconds` when deciding whether a purge reaches the replay ring.
+    fn check_capture_stall_balloon(&self) {
+        let s = self.settings();
+        let paused = self.pause.current().0.is_some();
+        let stalled_now = Self::capture_state(
+            self.capture_started.load(Ordering::Acquire),
+            paused,
+            s.capture.enabled,
+            self.capture().is_some_and(|c| c.capture_stalled()),
+        )
+        .1;
+        let quiet = is_balloon_quiet_state(SystemProbe::notification());
+        let show = {
+            let mut st = self
+                .capture_stall_balloon
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let d = capture_stall_balloon_step(Instant::now(), st.1, st.0, stalled_now, quiet);
+            *st = (d.next_was_shown, d.next_stalled_since);
+            d.show
+        };
+        if show
+            && let Some(win) = self
+                .window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        {
+            self.balloon_click_home.store(true, Ordering::Release);
+            AgentLog::info("capture-stalled tray balloon shown");
+            let win2 = win.clone();
+            win.invoke(move || {
+                win2.notify(
+                    "Screen capture stopped",
+                    "Screen capture stopped: Windows gives BetterRecall no images. Open BetterRecall for details.",
+                );
+            });
+        }
+    }
+
     pub const RING_SLACK_SECS: i64 = 60;
 
     pub fn new(core: Arc<CoreHost>, opt: AgentOptions) -> Arc<Self> {
-        let initial_settings = core.settings().effective();
+        let initial_stored = core.settings().current();
+        let ocr_dir = DataPaths::models_dir(&opt.home, &initial_stored).join("ocr");
+        let (installed_ocr, installed_ocr_precisions) = Self::scan_installed_ocr(&ocr_dir);
+        let mut initial_ctx = core.settings().perf_context();
+        initial_ctx.has_battery = HardwareProbe::probe_battery();
+        initial_ctx.on_battery = initial_ctx.has_battery && SystemProbe::on_battery();
+        initial_ctx.installed_ocr = installed_ocr;
+        initial_ctx.installed_ocr_precisions = installed_ocr_precisions;
+        core.settings().set_perf_context(initial_ctx.clone());
+        let initial_settings = core.settings().effective_of(&initial_stored);
+        let initial_perf_mode =
+            br_contracts::performance::active_mode(&initial_stored.performance, &initial_ctx);
+        let initial_on_bat = initial_ctx.has_battery && initial_ctx.on_battery;
+        let initial_perf_sources: Vec<(String, String, String)> =
+            br_contracts::performance::sources(&initial_stored, &initial_settings, &initial_ctx)
+                .into_iter()
+                .map(|(k, v, s)| (k, v, s.diag_label()))
+                .collect();
         let worker_exe = InstallLayout::full(&opt.install_dir, InstallLayout::WORKER_EXE);
         VcRuntime::set_worker_dir(worker_exe.parent().map(PathBuf::from));
 
@@ -348,7 +515,7 @@ impl AgentHost {
         let core_for_json = core.clone();
         let launcher = Arc::new(ProcessWorkerLauncher::new(
             worker_exe,
-            move || settings_for_eco.current().governance.eco_qos,
+            move || settings_for_eco.effective().budget.worker_eco_qos,
             Some(Arc::new(move || {
                 let bench = Self::cached_bench(&last_bench_for_json, &core_for_json);
                 Self::worker_json(
@@ -360,7 +527,7 @@ impl AgentHost {
         ));
         let settings_for_idle = settings_store.clone();
         let supervisor = WorkerSupervisor::new(launcher, opt.home.clone(), move || {
-            settings_for_idle.current().inference.idle_exit_s
+            settings_for_idle.effective().inference.idle_exit_s
         });
         let worker = Arc::new(WorkerClient::new(supervisor.clone()));
         let core_for_thumbs = core.clone();
@@ -385,8 +552,6 @@ impl AgentHost {
         replays.set_purging_all(Some(Arc::new(move || core_for_purging.purging_all())));
         let gate_for_replays = gate.clone();
         let settings_for_locked = settings_store.clone();
-        // 0.4.3: the UI pipe checks its own relock state before it gets here; MCP tools use the
-        // pipe window. Replays are locked when both are closed.
         replays.set_locked(Some(Arc::new(move || {
             let require =
                 br_contracts::developer::effective_require_unlock(&settings_for_locked.current());
@@ -408,7 +573,7 @@ impl AgentHost {
             br_contracts::DataPaths::mcp_relay(&opt.home),
         );
 
-        Arc::new(Self {
+        let host = Arc::new(Self {
             core,
             opt,
             gate,
@@ -423,19 +588,27 @@ impl AgentHost {
             sampler: Arc::new(ReplaySampler::new()),
             loopback: Arc::new(LoopbackHub::new()),
             transcriber: Mutex::new(None),
+            audio_models_ok: AtomicBool::new(true),
+            audio_models_checked_at: AtomicI64::new(i64::MIN),
             audio_sources: Mutex::new(AudioSourcesState {
                 system_audio: None,
                 mic_audio: None,
                 system_retry: RetryBackoff::new(2000, 120_000),
                 mic_retry: RetryBackoff::new(2000, 120_000),
+                system_no_device: false,
+                mic_no_device: false,
+                device_list_note_logged: false,
             }),
             audio_sync: Mutex::new(()),
             save_lock: Mutex::new(()),
             bench_lock: Mutex::new(()),
+            bench_cancels: Mutex::new(Vec::new()),
             last_bench,
             cts: CancelSource::new(),
             window: Mutex::new(None),
             hello_owner: Mutex::new(None),
+            last_ui_pid: AtomicU32::new(0),
+            ui_tether: crate::host::ui_tether::UiTether::new(),
             resource_monitor: Mutex::new(Default::default()),
             usage_prev: Mutex::new(None),
             laptop_power: crate::host::laptop_power::LaptopPower::new(),
@@ -462,7 +635,9 @@ impl AgentHost {
             last_status_key: Mutex::new(String::new()),
             last_reindex_push: Mutex::new(ReindexPushState::default()),
             stats_cache: Mutex::new(None),
+            index_queue_long: AtomicBool::new(false),
             settings_snapshot: Mutex::new(initial_settings),
+            stored_snapshot: Mutex::new(initial_stored),
             status_listeners: Arc::new(Mutex::new(Vec::new())),
             capture_listeners: Arc::new(Mutex::new(Vec::new())),
             panic_listeners: Arc::new(Mutex::new(Vec::new())),
@@ -480,6 +655,7 @@ impl AgentHost {
             models_downloading,
             ocr_choice_gate: Mutex::new(()),
             ocr_drop_balloon: Mutex::new((false, None)),
+            capture_stall_balloon: Mutex::new((false, None)),
             balloon_click_home: AtomicBool::new(false),
             ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
             update_downloading,
@@ -491,13 +667,23 @@ impl AgentHost {
             purged_guard: Mutex::new(None),
             dev_mode_active: AtomicBool::new(false),
             dev_guard_logged: AtomicBool::new(false),
-        })
+            capture_drops_window: Mutex::new((Utc::now(), KeyframeDropCounts::default(), 0)),
+            last_drops_log: Mutex::new((Instant::now(), DropLogSnapshot::default())),
+            weak_self: Mutex::new(Weak::new()),
+            quit_requested_at: AtomicI64::new(0),
+            loop_ended: AtomicBool::new(false),
+            exit_hook: Mutex::new(None),
+            last_perf_state: Mutex::new((
+                initial_perf_mode,
+                initial_on_bat,
+                initial_perf_sources,
+            )),
+            power_hold: Mutex::new((initial_on_bat, None)),
+        });
+        *host.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
+        host
     }
 
-    /// 0.4.4: the window that owns a Windows Hello prompt. br-ui's window in front when it
-    /// reported one that still belongs to its process and is shown, so the prompt opens above it
-    /// (the search window is topmost, and the agent's own window is never in front); else the
-    /// agent's message window.
     fn hello_hwnd(&self) -> isize {
         let own = self
             .window
@@ -572,7 +758,7 @@ impl AgentHost {
     fn on_capture_stored(&self, meta: CaptureMeta) {
         *self.stats_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(sc) = self.scheduler() {
-            sc.signal();
+            sc.signal_fresh();
         }
         let listeners: Vec<CaptureListener> = self
             .capture_listeners
@@ -588,14 +774,81 @@ impl AgentHost {
         }
     }
 
-    pub fn request_quit(&self) {
-        if let Some(w) = self
+    pub fn set_exit_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        *self
+            .exit_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    pub fn request_quit_with_source(&self, source: &str) {
+        AgentLog::info(&format!("quit requested ({source})"));
+        let win = self
             .window
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
+            .clone();
+        if let Some(ref w) = win {
+            let now = tick_count64().max(1);
+            if self
+                .quit_requested_at
+                .compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+                && !self.loop_ended.load(Ordering::Acquire)
+            {
+                let weak = self
+                    .weak_self
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let _ = thread::Builder::new()
+                    .name("BetterRecall.QuitWatchdog".to_string())
+                    .spawn(move || {
+                        loop {
+                            thread::sleep(Duration::from_millis(250));
+                            let Some(h) = weak.upgrade() else { return };
+                            let ended = h.loop_ended.load(Ordering::Acquire);
+                            if ended {
+                                return;
+                            }
+                            let req_at = h.quit_requested_at.load(Ordering::Acquire);
+                            if quit_watchdog_due(req_at, ended, tick_count64()) {
+                                AgentLog::error(
+                                    "quit: message loop did not end within 15 s; forcing shutdown",
+                                );
+                                let h_sd = h.clone();
+                                run_bounded("shutdown", Duration::from_secs(10), move || {
+                                    h_sd.shutdown();
+                                });
+                                let core_sd = h.core.clone();
+                                run_bounded("core shutdown", Duration::from_secs(10), move || {
+                                    core_sd.shutdown();
+                                });
+                                AgentLog::flush();
+                                if let Some(hook) = h
+                                    .exit_hook
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .take()
+                                {
+                                    hook();
+                                }
+                                std::process::exit(0);
+                            }
+                        }
+                    });
+            }
             w.quit();
+        }
+    }
+
+    pub fn request_quit(&self) {
+        self.request_quit_with_source("unknown");
+    }
+
+    pub fn handle_display_change(&self) {
+        if let Some(c) = self.capture() {
+            c.request_rebuild("display change");
         }
     }
 
@@ -625,8 +878,6 @@ impl AgentHost {
             .system_audio = src;
     }
 
-    // ---------------- startup ----------------
-
     pub fn run(self: &Arc<Self>) -> Result<(), String> {
         let s = self.settings();
         AgentLog::set_level(&s.log.level);
@@ -652,17 +903,19 @@ impl AgentHost {
                 "inference.fake=true ignored in release build (turn on Developer Mode to use fake inference)",
             );
         }
-        // Setup's edition choice becomes `inference.edition` (Setup never edits settings.json).
         if StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home)
             && let Some(edition) = StartupRegistration::read_setup_edition()
             && self.apply_setup_edition(&edition)
         {
             StartupRegistration::clear_setup_edition();
         }
-        // Before the worker first starts: finish an edition switch's model cleanup.
         self.prune_stale_models();
-        // 0.4.5 (D1): OCR scripts 0.4.3/0.4.4 pruned come back after an in-app update too
-        // (Setup /S keeps the model mode and downloads nothing).
+        if let Some(target) = self.edition_download_target() {
+            let me = Arc::clone(self);
+            let _ = std::thread::Builder::new()
+                .name("edition-models".into())
+                .spawn(move || me.download_edition_set(target));
+        }
         {
             let me = Arc::clone(self);
             let _ = std::thread::Builder::new()
@@ -672,10 +925,17 @@ impl AgentHost {
                     me.fetch_missing_ocr_scripts();
                 });
         }
+        {
+            let me = Arc::clone(self);
+            let _ = std::thread::Builder::new()
+                .name("nsfw-models".into())
+                .spawn(move || me.run_nsfw_model_fetch());
+        }
         if s.security.memory_isolation {
             MemoryIsolation::apply_early(&self.opt.install_dir);
         }
-        if s.governance.eco_qos {
+        if self.settings().budget.agent_eco_qos {
+            // SAFETY: GetCurrentProcess returns the current-process pseudo-handle with rights to set power throttling on self.
             unsafe {
                 Governance::apply_eco_qos(GetCurrentProcess(), false);
             }
@@ -687,7 +947,7 @@ impl AgentHost {
         let me_quit = Arc::downgrade(self);
         if let Some(watcher) = QuitEventWatcher::start(&self.opt.home, move || {
             if let Some(h) = me_quit.upgrade() {
-                h.request_quit();
+                h.request_quit_with_source("event");
             }
         }) {
             *self.quit_watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(watcher);
@@ -734,10 +994,8 @@ impl AgentHost {
         {
             let me = Arc::downgrade(self);
             window.set_on_display_changed(Arc::new(move || {
-                if let Some(h) = me.upgrade()
-                    && let Some(c) = h.capture()
-                {
-                    c.rebuild();
+                if let Some(h) = me.upgrade() {
+                    h.handle_display_change();
                 }
             }));
         }
@@ -751,19 +1009,36 @@ impl AgentHost {
         }
         {
             let me = Arc::downgrade(self);
+            window.set_on_power_changed(Arc::new(move || {
+                if let Some(h) = me.upgrade() {
+                    h.power_mode_tick();
+                }
+            }));
+        }
+        {
+            let me = Arc::downgrade(self);
             window.set_menu_state(Arc::new(move || {
                 if let Some(h) = me.upgrade() {
                     let (reason, _) = h.pause.current();
+                    let stored = h.core.settings().current();
+                    let ctx = h.core.settings().perf_context();
+                    let active = br_contracts::performance::active_mode(&stored.performance, &ctx);
                     MenuStateSnapshot {
                         status: h.status_line(),
                         paused: matches!(reason.as_deref(), Some("user" | "ipc")),
                         replay_on: h.capture().is_some_and(|c| c.replay_active()),
+                        perf_mode: active.as_str().to_string(),
+                        on_battery: ctx.on_battery,
+                        has_battery: ctx.has_battery,
                     }
                 } else {
                     MenuStateSnapshot {
                         status: "BetterRecall".to_string(),
                         paused: false,
                         replay_on: false,
+                        perf_mode: "normal".to_string(),
+                        on_battery: false,
+                        has_battery: false,
                     }
                 }
             }));
@@ -788,9 +1063,7 @@ impl AgentHost {
         self.replays().delete_partials();
         self.updater.cleanup_on_start();
 
-        let probe = Arc::new(Mutex::new(SystemProbe::new(
-            HardwareProbe::intel_igpu_pdh_token(),
-        )));
+        let probe = Arc::new(Mutex::new(SystemProbe::new()));
         *self.probe.lock().unwrap_or_else(|e| e.into_inner()) = Some(probe.clone());
 
         let core_for_sched = self.core.clone();
@@ -799,6 +1072,7 @@ impl AgentHost {
         let gpu_yield_for_sched = self.gpu_yield.clone();
         let me_for_dim = Arc::downgrade(self);
         let probe_for_sched = probe.clone();
+        let me_for_sched_gpu = Arc::downgrade(self);
         let scheduler = EmbeddingScheduler::with_decoder(
             Arc::new(move || {
                 core_for_sched
@@ -813,21 +1087,18 @@ impl AgentHost {
             }),
             self.worker.clone(),
             Arc::new(move || {
+                let own = Self::own_gpu_pids(&me_for_sched_gpu);
                 let mut p = probe_for_sched.lock().unwrap_or_else(|e| e.into_inner());
                 GovernanceInputs {
                     cpu_percent: p.cpu_percent(),
-                    igpu_percent: p.igpu_percent(),
+                    gpu_percent: p.gpu_percent(&own),
                     on_battery: SystemProbe::on_battery(),
                     notification: SystemProbe::notification(),
                     user_idle_ms: crate::native::idle_milliseconds(),
                 }
             }),
             Arc::new(move || {
-                gpu_yield_for_sched.pausing()
-                    || pause_for_sched.has("consent")
-                    || pause_for_sched.has("keylocked")
-                    || pause_for_sched.has("keylost")
-                    || pause_for_sched.has("storeerror")
+                gpu_yield_for_sched.pausing() || Self::embedding_paused(&pause_for_sched)
             }),
             Some(Arc::new(move || {
                 me_for_dim
@@ -842,6 +1113,7 @@ impl AgentHost {
         let core_for_rx = self.core.clone();
         let me_for_rx_s = Arc::downgrade(self);
         let probe_for_rx = probe.clone();
+        let me_for_rx_gpu = Arc::downgrade(self);
         let pause_for_rx = self.pause.clone();
         let gpu_yield_for_rx = self.gpu_yield.clone();
         let sched_for_rx = Arc::downgrade(&scheduler);
@@ -861,24 +1133,18 @@ impl AgentHost {
             Some(Arc::new(WorkerKeyframeReader::new(self.worker.clone()))),
             Arc::new(ImageCodecDecoder),
             Arc::new(move || {
+                let own = Self::own_gpu_pids(&me_for_rx_gpu);
                 let mut p = probe_for_rx.lock().unwrap_or_else(|e| e.into_inner());
                 GovernanceInputs {
                     cpu_percent: p.cpu_percent(),
-                    igpu_percent: p.igpu_percent(),
+                    gpu_percent: p.gpu_percent(&own),
                     on_battery: SystemProbe::on_battery(),
                     notification: SystemProbe::notification(),
                     user_idle_ms: crate::native::idle_milliseconds(),
                 }
             }),
             Arc::new(move || {
-                gpu_yield_for_rx.pausing()
-                    || pause_for_rx.has("user")
-                    || pause_for_rx.has("ipc")
-                    || pause_for_rx.has("mcp")
-                    || pause_for_rx.has("consent")
-                    || pause_for_rx.has("keylocked")
-                    || pause_for_rx.has("keylost")
-                    || pause_for_rx.has("storeerror")
+                gpu_yield_for_rx.pausing() || Self::reindex_paused(&pause_for_rx)
             }),
             Arc::new(move || {
                 if let Some(sc) = sched_for_rx.upgrade() {
@@ -934,6 +1200,8 @@ impl AgentHost {
             None,
         );
         pipeline.set_sampler(Some(self.sampler.clone()));
+        pipeline.set_budget(&self.settings().budget);
+        pipeline.set_ocr_installed(self.ocr_manifest_present(&self.core.settings().current()));
         *self.keyframes.lock().unwrap_or_else(|e| e.into_inner()) = Some(pipeline.clone());
 
         let core_for_tr = self.core.clone();
@@ -1110,11 +1378,16 @@ impl AgentHost {
         if s.capture.consented {
             self.start_capture();
         }
-        if !s.ui.start_minimized {
+        if ui_due_at_start(
+            s.ui.start_minimized,
+            s.capture.consented,
+            STARTED_BY_SETUP.load(Ordering::Acquire),
+            &s.ui.onboarded,
+            env!("CARGO_PKG_VERSION"),
+        ) {
             UiLauncher::start(&self.opt.install_dir, &["--page", "home"]);
         }
 
-        // Diagnostics CPU mark after 15 s warm-up.
         {
             let stop_pair = self.timer_stop.clone();
             if let Ok(h) = thread::Builder::new()
@@ -1142,6 +1415,7 @@ impl AgentHost {
 
         AgentLog::info("agent running");
         window.run();
+        self.loop_ended.store(true, Ordering::Release);
         AgentLog::info("message loop ended");
         if let Some(w) = self.window.lock().unwrap_or_else(|e| e.into_inner()).take() {
             w.dispose();
@@ -1150,57 +1424,47 @@ impl AgentHost {
     }
 
     fn spawn_periodic_timers(self: &Arc<Self>) {
-        // 0.4.5-beta.part3.hf1: an upgrade from part2 never wrote the NER variant choice,
-        // so the Models page counted (and offered) both variants. Write it once at start.
         let me = self.clone();
         let _ = thread::Builder::new()
             .name("BetterRecall.NerChoiceAtStart".to_string())
             .spawn(move || me.ensure_ner_choice());
         let mut list = self.timers.lock().unwrap_or_else(|e| e.into_inner());
-        // Status tick: 1 s
         list.push(self.spawn_timer(
             "BetterRecall.StatusTimer",
             Duration::from_secs(1),
             Duration::from_secs(1),
             |h| h.status_tick(),
         ));
-        // 0.4.5 GPU yield: 5 s (PDH scan of other programs' GPU use)
         list.push(self.spawn_timer(
             "BetterRecall.GpuYieldTimer",
             Duration::from_secs(5),
             Duration::from_secs(5),
             |h| h.gpu_yield_tick(),
         ));
-        // Maintenance: 1 h
         list.push(self.spawn_timer(
             "BetterRecall.MaintenanceTimer",
             Duration::from_secs(3600),
             Duration::from_secs(3600),
             |h| h.maintenance(),
         ));
-        // OS Integrity: 20 s after start, then hourly; runs only when enabled and 24 h are up.
         list.push(self.spawn_timer(
             "BetterRecall.OsIntegrityTimer",
             Duration::from_secs(20),
             Duration::from_secs(3600),
             |h| h.os_integrity_tick(),
         ));
-        // Storage check: 5 s initial, 30 s period
         list.push(self.spawn_timer(
             "BetterRecall.StorageTimer",
             Duration::from_secs(5),
             Duration::from_secs(30),
             |h| h.storage_check(),
         ));
-        // 0.4.4 item 7: system and configuration once, then resource limits every minute.
         list.push(self.spawn_timer(
             "BetterRecall.DiagTimer",
             Duration::from_secs(10),
             Duration::from_secs(60),
             |h| h.diag_tick(),
         ));
-        // Auto-fetch wanted-but-missing OCR files reported by the worker (e.g. fallback recogniser),
-        // and check whether OCR failures are dropping keyframes so we can alert via tray balloon.
         list.push(self.spawn_timer(
             "BetterRecall.OcrAutoFetchTimer",
             Duration::from_secs(5),
@@ -1210,7 +1474,6 @@ impl AgentHost {
                 h.check_ocr_drop_balloon();
             },
         ));
-        // Periodic per-process usage at Debug level: 60 s (no-op at Info and above).
         list.push(self.spawn_timer(
             "BetterRecall.UsageTimer",
             Duration::from_secs(60),
@@ -1224,6 +1487,7 @@ impl AgentHost {
             return;
         }
         let cur = br_contracts::usage::sample_process(std::process::id());
+        let private_mb = cur.private_mb;
         let mut prev = self.usage_prev.lock().unwrap_or_else(|e| e.into_inner());
         AgentLog::debug(&br_contracts::usage::format_process_usage(
             "agent",
@@ -1231,29 +1495,113 @@ impl AgentHost {
             prev.as_ref(),
         ));
         *prev = Some(cur);
+        drop(prev);
+
+        let thumbs_bytes = self.thumbs.cache().bytes();
+        let thumbs_cap_mb = self.core.settings().current().keyframes.thumb_cache_mb;
+        let (index_rows, index_bytes) = self
+            .store()
+            .map_or((0, 0), |s| (s.index().count(), s.index().memory_bytes()));
+        let (sched_q, sched_bytes) = self
+            .scheduler()
+            .map_or((0, 0), |sc| (sc.queued(), sc.queued_bytes()));
+        let cap_ref = self.capture.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let ring_committed = cap_ref.as_ref().map_or(0, |c| c.replay_ring_bytes());
+        let audio_ring = cap_ref.as_ref().map_or(0, |c| c.audio_ring_bytes());
+        AgentLog::debug(&format!(
+            "agent mem parts: thumbs={thumbs_bytes} (cap {thumbs_cap_mb}) index_rows={index_rows} index_bytes={index_bytes} sched_queue={sched_q}/{sched_bytes} ring_committed={ring_committed} audio_ring={audio_ring} heap_private={private_mb}"
+        ));
     }
 
-    /// 0.4.4 item 7: the first tick logs the system and the whole configuration and takes the
-    /// CPU baseline; every later tick checks the resource limits.
+    fn own_gpu_pids(me: &Weak<Self>) -> Vec<u32> {
+        let mut own = vec![std::process::id()];
+        if let Some(pid) = me.upgrade().and_then(|h| h.memory_report_worker_pid()) {
+            own.push(pid);
+        }
+        own
+    }
+
+    pub(crate) fn memory_report_worker_pid(&self) -> Option<u32> {
+        self.supervisor
+            .is_running()
+            .then(|| self.supervisor.pid())
+            .filter(|&p| p != 0)
+    }
+
+    pub(crate) fn memory_report_ui_pids(&self) -> Vec<u32> {
+        let ui = *self.hello_owner.lock().unwrap_or_else(|e| e.into_inner());
+        let owner = ui
+            .filter(|&(h, p)| p > 0 && window_pid(h) == Some(p as u32))
+            .map(|(_, p)| p as u32);
+        let last = self.last_ui_pid.load(Ordering::Acquire);
+        owner
+            .or_else(|| (last != 0 && is_ui_process(last)).then_some(last))
+            .into_iter()
+            .collect()
+    }
+
     fn diag_tick(self: &Arc<Self>) {
         use crate::host::diag_log;
         let limits = diag_log::ResourceLimits::from_settings(&self.settings());
-        let (first, lines) = {
+        let mem = diag_log::memory_report(
+            self.memory_report_worker_pid(),
+            &self.memory_report_ui_pids(),
+        );
+        let (first, lines, mem_line) = {
             let mut g = self
                 .resource_monitor
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let first = g.1.is_none();
-            let r = diag_log::sample(&self.opt.home, &mut g.1);
+            let r = diag_log::sample(&self.opt.home, &mut g.1, &mem);
+            let now = std::time::Instant::now();
             let lines = if first {
                 Vec::new()
             } else {
-                g.0.check(r, limits, std::time::Instant::now())
+                g.0.check(r, limits, now)
             };
-            (first, lines)
+            (first, lines, g.0.memory_line(&mem, now))
         };
         for l in lines {
             AgentLog::warn(&l);
+        }
+        if let Some(l) = mem_line {
+            AgentLog::info(&l);
+        }
+        let drops_line = {
+            let counts = self
+                .keyframes()
+                .map(|k| k.drop_counts())
+                .unwrap_or_default();
+            let nsfw = self.scheduler().map_or(0, |sc| sc.dropped() as i64);
+            let behind_secs = self
+                .capture()
+                .map_or(0, |c| c.replay_text_behind_secs());
+            let cur = DropLogSnapshot {
+                unchecked: counts.unchecked,
+                ocr_timeouts: counts.ocr_timeouts,
+                nsfw,
+                worker_busy: counts.worker_busy,
+                superseded: counts.superseded,
+                held_total: counts.held_total,
+                hold_recovered: counts.hold_recovered,
+                replay_text_behind_secs: behind_secs,
+                near_duplicates: self.keyframes().map_or(0, |k| k.skipped_behind()),
+            };
+            let mut st = self
+                .last_drops_log
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if st.0.elapsed() >= Duration::from_secs(600) {
+                let line = capture_drops_log_line(&st.1, &cur);
+                *st = (Instant::now(), cur);
+                line
+            } else {
+                None
+            }
+        };
+        if let Some(l) = drops_line {
+            AgentLog::info(&l);
         }
         if first {
             AgentLog::info(&diag_log::system_line(
@@ -1301,7 +1649,6 @@ impl AgentHost {
                     }
                     drop(g2);
                     let Some(h) = weak.upgrade() else { return };
-                    // B2: wrap each tick in catch_unwind, log once per panic, keep timer running
                     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         tick(&h);
                     }));
@@ -1353,11 +1700,8 @@ impl AgentHost {
                         .key_lost_detail
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = None;
-                    // Fix 2: verify the TPM can still unwrap the key at store open.
                     let _ = self.core.keys().check_tpm_health();
                     self.reconcile_settings_guard();
-                    // Sweep 10 L18: a pause does not survive a restart (it lives in memory), so
-                    // neither may its timeline span: end any span still open from before.
                     if let Some(st) = self.core.store()
                         && let Err(e) = st.end_pause_spans(Utc::now())
                     {
@@ -1368,7 +1712,6 @@ impl AgentHost {
                         .last_tpm_health_check
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = Some(Utc::now());
-                    // D5: prewarm worker so first search does not pay 10-15 s cold start.
                     let worker = self.worker.clone();
                     let _ = thread::Builder::new()
                         .name("BetterRecall.Prewarm".to_string())
@@ -1417,35 +1760,29 @@ impl AgentHost {
         let s = self.settings();
         let lock_mem = s.security.memory_isolation;
         if lock_mem {
-            let ring =
-                (s.replay.bitrate_kbps as i64) * 1000 / 8 * (s.replay.seconds as i64 + 2) * 3
-                    + 4 * 1024 * 1024;
-            MemoryIsolation::reserve_working_set(ring);
+            let outputs = if s.replay.enabled && s.replay.layout.eq_ignore_ascii_case("perMonitor") {
+                crate::capture::gpu_devices::GpuDevices::outputs().len() as i32
+            } else {
+                1
+            };
+            MemoryIsolation::set_working_set_floor(crate::replay::ReplayEngine::reserve_bytes(
+                &s,
+                outputs,
+                &self.core.settings().perf_context(),
+            ));
         }
         if let Some(guard) = self.guard() {
-            // 0.4.5: no UI Automation checks of browsers and password fields while nothing is
-            // recorded (screens and replay both paused).
             let me_pg = Arc::downgrade(self);
             guard.set_probes_paused(move || {
                 me_pg.upgrade().is_none_or(|h| {
-                    let st = h.settings();
-                    let screens_off = h.pause.keyframes_paused()
-                        || !st.capture.enabled
-                        || !st.capture.consented;
-                    let replay_off = !st.replay.enabled
-                        || Self::should_pause_replay(
-                            &h.pause,
-                            st.replay.during_fullscreen,
-                            h.store().is_some(),
-                            st.capture.consented,
-                        );
-                    screens_off && replay_off
+                    Self::guard_probes_paused(&h.settings(), &h.pause, h.store().is_some())
                 })
             });
             let me_s = Arc::downgrade(self);
             let me_kf = Arc::downgrade(self);
             let me_rp = Arc::downgrade(self);
             let pause_samples = self.pause.clone();
+            let me_pc = Arc::downgrade(self);
             let cap = CaptureService::with_options(
                 Arc::new(move || me_s.upgrade().map(|h| h.settings()).unwrap_or_default()),
                 Arc::new(move || {
@@ -1474,6 +1811,9 @@ impl AgentHost {
                 CaptureServiceOptions {
                     lock_memory: lock_mem,
                     samples_paused: Some(Arc::new(move || pause_samples.continuous_paused(true))),
+                    perf_context: Some(Arc::new(move || {
+                        me_pc.upgrade().map(|h| h.core.settings().perf_context()).unwrap_or_default()
+                    })),
                     monitor_selection_file: Some(self.opt.home.join(MonitorSelection::FILE_NAME)),
                     loopback: Some(self.loopback.clone()),
                 },
@@ -1514,8 +1854,6 @@ impl AgentHost {
             });
     }
 
-    /// Runs `sync_audio_sources` on its own thread. Use from the Win32 message thread: opening or
-    /// stopping WASAPI can block for seconds (S2-4).
     fn sync_audio_sources_async(self: &Arc<Self>) {
         let me = self.clone();
         let _ = thread::Builder::new()
@@ -1523,9 +1861,6 @@ impl AgentHost {
             .spawn(move || me.sync_audio_sources());
     }
 
-    /// Opens or closes the system and mic transcript sources to match settings. `audio_sync`
-    /// serializes callers; `audio_sources` is held only to read and install, never across the
-    /// blocking WASAPI open and stop calls, so lock, panic and `status` never wait on them (S2-4).
     fn sync_audio_sources(self: &Arc<Self>) {
         if !self.capture_started.load(Ordering::Acquire) {
             return;
@@ -1557,10 +1892,12 @@ impl AgentHost {
             if !want_system {
                 to_stop.extend(st.system_audio.take());
                 st.system_retry.succeeded();
+                st.system_no_device = false;
             }
             if !want_mic {
                 to_stop.extend(st.mic_audio.take());
                 st.mic_retry.succeeded();
+                st.mic_no_device = false;
             }
             (
                 want_system && st.system_audio.is_none() && st.system_retry.due(now),
@@ -1597,6 +1934,26 @@ impl AgentHost {
             let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             match res {
                 Ok(src) => {
+                    let me_p = Arc::downgrade(self);
+                    let own = crate::native::current_process_id();
+                    let me_d = me_p.clone();
+                    src.set_session_meter(SessionMeter::start(
+                        Arc::new(move |pid| {
+                            pid == own
+                                || me_p
+                                    .upgrade()
+                                    .and_then(|h| h.memory_report_worker_pid())
+                                    == Some(pid)
+                        }),
+                        Arc::new(move |exe| {
+                            me_d.upgrade().is_some_and(|h| {
+                                crate::guardrails::GuardrailPolicy::is_denied_process(
+                                    exe,
+                                    &h.settings().privacy.deny_processes,
+                                )
+                            })
+                        }),
+                    ));
                     start(&src, "BetterRecall.TranscribeSystem");
                     st.system_audio = Some(src);
                     st.system_retry.succeeded();
@@ -1616,10 +1973,23 @@ impl AgentHost {
                     start(&src, "BetterRecall.TranscribeMic");
                     st.mic_audio = Some(src);
                     st.mic_retry.succeeded();
+                    if let Some(msg) = device_log_due(DeviceSource::Mic, st.mic_no_device, false) {
+                        AgentLog::info(msg);
+                    }
+                    st.mic_no_device = false;
                 }
                 Err(e) => {
                     let next_s = st.mic_retry.failed(now) / 1000;
-                    AgentLog::warn_err(&format!("microphone (retry in {next_s} s)"), &e);
+                    if e == NO_AUDIO_DEVICE {
+                        if let Some(msg) =
+                            device_log_due(DeviceSource::Mic, st.mic_no_device, true)
+                        {
+                            AgentLog::info(msg);
+                        }
+                        st.mic_no_device = true;
+                    } else {
+                        AgentLog::warn_err(&format!("microphone (retry in {next_s} s)"), &e);
+                    }
                 }
             }
         }
@@ -1637,20 +2007,71 @@ impl AgentHost {
     }
 
     fn audio_state(&self) -> AudioState {
-        let (system_src, mic_src, mic_lost) = {
-            let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
+        let (system_src, mic_src, mic_lost, no_output, no_mic) = {
+            let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
+            if st.system_audio.is_some() {
+                let devices = render_devices();
+                if devices == RenderDevices::Unavailable && !st.device_list_note_logged {
+                    st.device_list_note_logged = true;
+                    AgentLog::info(DEVICE_LIST_UNAVAILABLE);
+                }
+                let none = devices.count() == Some(0);
+                if let Some(msg) = device_log_due(DeviceSource::System, st.system_no_device, none)
+                {
+                    AgentLog::info(msg);
+                }
+                st.system_no_device = none;
+            } else {
+                st.system_no_device = false;
+            }
             (
                 st.system_audio.is_some(),
                 st.mic_audio.is_some(),
                 st.mic_audio.as_ref().is_some_and(|m| m.mic_lost()),
+                st.system_no_device,
+                st.mic_no_device,
             )
         };
-        // Loopback state read outside the audio_sources lock.
-        Self::audio_state_of(system_src, self.loopback.running(), mic_src, mic_lost)
+        let mut a = Self::audio_state_with_devices(
+            system_src,
+            self.loopback.running(),
+            mic_src,
+            mic_lost,
+            no_output,
+            no_mic,
+        );
+        a.dropping = self.open_audio_sources().iter().any(|s| s.dropping());
+        a.models_missing = !self.audio_models_ready_cached();
+        a
     }
 
-    /// A13: system audio is on only while its loopback capture runs (not while it waits to
-    /// restart); the mic is on only while open and not lost.
+    fn audio_models_ready_cached(&self) -> bool {
+        let now = tick_count64();
+        let at = self.audio_models_checked_at.load(Ordering::Acquire);
+        if at != i64::MIN && now.saturating_sub(at) < 60_000 {
+            return self.audio_models_ok.load(Ordering::Acquire);
+        }
+        self.audio_models_ready()
+    }
+
+    pub fn audio_state_with_devices(
+        system_src: bool,
+        loopback_running: bool,
+        mic_src: bool,
+        mic_lost: bool,
+        no_output_device: bool,
+        no_mic_device: bool,
+    ) -> AudioState {
+        let base = Self::audio_state_of(system_src, loopback_running, mic_src, mic_lost);
+        AudioState {
+            system: base.system && !no_output_device,
+            mic: base.mic && !no_mic_device,
+            no_output_device,
+            no_mic_device,
+            ..AudioState::default()
+        }
+    }
+
     pub fn audio_state_of(
         system_src: bool,
         loopback_running: bool,
@@ -1660,6 +2081,7 @@ impl AgentHost {
         AudioState {
             system: system_src && loopback_running,
             mic: mic_src && !mic_lost,
+            ..AudioState::default()
         }
     }
 
@@ -1714,6 +2136,20 @@ impl AgentHost {
         self.loopback.stop();
     }
 
+    pub fn replay_index_samples(
+        sampler: &ReplaySampler,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        s: &Settings,
+    ) -> Vec<crate::replay::Sample> {
+        let sample_seconds = s.replay.sample_seconds.clamp(2, 60);
+        ReplaySampler::drop_stale_masks(
+            sampler.take(start, end, sample_seconds),
+            sample_seconds,
+            CaptureService::text_masks_needed(s),
+        )
+    }
+
     fn index_replay_frames(&self, id: &str, end: DateTime<Utc>, duration_ms: i32) {
         let s = self.settings();
         if !s.replay.searchable {
@@ -1723,9 +2159,7 @@ impl AgentHost {
             return;
         };
         let start = end - ChronoDuration::milliseconds(duration_ms as i64);
-        let samples = self
-            .sampler
-            .take(start, end, s.replay.sample_seconds.clamp(2, 60));
+        let samples = Self::replay_index_samples(&self.sampler, start, end, &s);
         let mut n = 0usize;
         for mut f in ReplaySampler::to_frames(id, start, duration_ms, &samples) {
             match store.add_replay_frame(&f) {
@@ -1743,7 +2177,32 @@ impl AgentHost {
         AgentLog::info(&format!("replay {id}: {n} frames queued for search"));
     }
 
-    /// Pure replay pause decision (`AgentHost.ShouldPauseReplay`).
+    pub const EMBEDDING_PAUSE_REASONS: [&'static str; 6] =
+        ["consent", "keylocked", "keylost", "storeerror", "panic", "bench"];
+    pub const REINDEX_PAUSE_REASONS: [&'static str; 3] = ["user", "ipc", "mcp"];
+
+    pub fn embedding_paused(pause: &PauseController) -> bool {
+        Self::EMBEDDING_PAUSE_REASONS.iter().any(|r| pause.has(r))
+    }
+
+    pub fn reindex_paused(pause: &PauseController) -> bool {
+        Self::embedding_paused(pause) || Self::REINDEX_PAUSE_REASONS.iter().any(|r| pause.has(r))
+    }
+
+    pub fn guard_probes_paused(st: &Settings, pause: &PauseController, store_open: bool) -> bool {
+        let screens_off =
+            pause.keyframes_paused() || !st.capture.enabled || !st.capture.consented;
+        let replay_off = !st.replay.enabled
+            || Self::should_pause_replay(
+                pause,
+                st.replay.during_fullscreen,
+                store_open,
+                st.capture.consented,
+            );
+        let audio_on = (st.audio.system || st.audio.mic) && !pause.continuous_paused(true);
+        screens_off && replay_off && !audio_on
+    }
+
     pub fn should_pause_replay(
         pause: &PauseController,
         during_fullscreen: bool,
@@ -1753,7 +2212,6 @@ impl AgentHost {
         pause.continuous_paused(during_fullscreen) || !store_open || !consented
     }
 
-    /// Pure audio sync decision (`AgentHost.AudioNeedsSync`).
     pub fn audio_needs_sync(
         want_system: bool,
         system_open: bool,
@@ -1764,7 +2222,6 @@ impl AgentHost {
         mic_lost || (want_mic && !mic_open) || (want_system && !system_open)
     }
 
-    /// Pure decision: `ocr.enabled` or a `privacy.redact*` text detector went from off to on.
     pub fn text_detection_turned_on(old: &Settings, s: &Settings) -> bool {
         let any_text = |p: &PrivacySettings| {
             p.redact_passwords
@@ -1839,11 +2296,10 @@ impl AgentHost {
         };
     }
 
-    // ---------------- events ----------------
-
     fn on_settings_changed(self: &Arc<Self>, s: Settings) {
-        // Modules run with the edition and OS floors applied; the stored values stay as they are.
-        let s = br_contracts::edition::effective_settings(&s, br_core::win32::windows_build());
+        let stored = s;
+        let ctx = self.core.settings().perf_context();
+        let s = self.core.settings().effective_of(&stored);
         let old = {
             let mut snap = self
                 .settings_snapshot
@@ -1851,10 +2307,47 @@ impl AgentHost {
                 .unwrap_or_else(|e| e.into_inner());
             std::mem::replace(&mut *snap, s.clone())
         };
+        let old_stored = {
+            let mut snap = self
+                .stored_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *snap, stored.clone())
+        };
         AgentLog::set_level(&s.log.level);
-        // 0.4.4 item 7: what changed, key by key.
         for l in crate::host::diag_log::config_changes(&old, &s) {
             AgentLog::info(&l);
+        }
+        self.record_settings_needs(&s);
+        let active_mode = br_contracts::performance::active_mode(&stored.performance, &ctx);
+        let on_bat = ctx.has_battery && ctx.on_battery;
+        let next_sources: Vec<(String, String, String)> =
+            br_contracts::performance::sources(&stored, &s, &ctx)
+                .into_iter()
+                .map(|(k, v, src)| (k, v, src.diag_label()))
+                .collect();
+        {
+            let mut prev = self
+                .last_perf_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if prev.0 != active_mode || prev.1 != on_bat {
+                AgentLog::info(&format!(
+                    "performance: mode {} ({}), {} custom keys",
+                    active_mode.as_str(),
+                    if on_bat { "on battery" } else { "plugged in" },
+                    stored.performance.custom.len()
+                ));
+            }
+            for entry in &next_sources {
+                if !prev.2.contains(entry) {
+                    AgentLog::info(&format!(
+                        "diag perf: {}={} ({})",
+                        entry.0, entry.1, entry.2
+                    ));
+                }
+            }
+            *prev = (active_mode, on_bat, next_sources);
         }
 
         if let Some(win) = self
@@ -1872,16 +2365,26 @@ impl AgentHost {
                 if !hotkeys_equal(&old_hk, &next.hotkeys) {
                     me.register_hotkeys();
                 }
-                if next.capture.consented && !old_consented {
+                let need_start_capture = next.capture.consented && !old_consented;
+                if need_start_capture {
                     me.pause.clear("consent");
-                    me.start_capture();
                 }
-                if old_monitors != next.capture.monitors {
-                    if let Some(c) = me.capture() {
-                        c.rebuild();
-                    }
-                } else if let Some(c) = me.capture() {
-                    c.apply_settings();
+                let monitors_changed = old_monitors != next.capture.monitors;
+                if monitors_changed && let Some(c) = me.capture() {
+                    c.request_rebuild("monitors setting");
+                }
+                if need_start_capture || !monitors_changed {
+                    let me_apply = me.clone();
+                    let _ = thread::Builder::new()
+                        .name("BetterRecall.CaptureApply".to_string())
+                        .spawn(move || {
+                            if need_start_capture {
+                                me_apply.start_capture();
+                            }
+                            if !monitors_changed && let Some(c) = me_apply.capture() {
+                                c.apply_settings();
+                            }
+                        });
                 }
                 me.sync_audio_sources_async();
                 me.raise_status(true);
@@ -1926,20 +2429,31 @@ impl AgentHost {
         {
             rx.on_space_changed();
         }
-        // 0.4.5-beta.part2: another OCR recogniser, precision, or NER device: keep the chosen
-        // files (the Models page downloads them) and remove the ones no longer chosen.
-        if old.ocr.model != s.ocr.model
-            || old.ocr.precision != s.ocr.precision
-            || old.ocr.device != s.ocr.device
-            || old.inference.device != s.inference.device
-            || old.inference.edition != s.inference.edition
-            || old.inference.embedding_precision != s.inference.embedding_precision
-            || old.inference.ner_precision != s.inference.ner_precision
+        if s.budget.agent_eco_qos != old.budget.agent_eco_qos {
+            // SAFETY: GetCurrentProcess returns the current-process pseudo-handle with rights to set power throttling on self.
+            unsafe {
+                Governance::set_process_eco_qos(GetCurrentProcess(), s.budget.agent_eco_qos);
+            }
+        }
+        if let Some(kf) = self.keyframes() {
+            kf.set_budget(&s.budget);
+        }
+        if old_stored.ocr.model != stored.ocr.model
+            || old_stored.ocr.precision != stored.ocr.precision
+            || old_stored.ocr.device != stored.ocr.device
+            || old_stored.inference.device != stored.inference.device
+            || old_stored.inference.edition != stored.inference.edition
+            || old_stored.inference.embedding_precision != stored.inference.embedding_precision
+            || old_stored.inference.embedding_model != stored.inference.embedding_model
+            || old_stored.inference.ner_precision != stored.inference.ner_precision
         {
             let me = self.clone();
             let _ = thread::Builder::new()
                 .name("BetterRecall.OcrChoice".to_string())
                 .spawn(move || me.apply_ocr_choice());
+        }
+        if old.inference.model_dir != s.inference.model_dir {
+            self.refresh_ocr_installed();
         }
         if old.update.auto != s.update.auto {
             self.sync_auto_updater();
@@ -1947,7 +2461,6 @@ impl AgentHost {
     }
 
     fn storage_check(&self) {
-        // D1: recover if a previous panic poisoned the gate instead of skipping every future tick.
         let Some(_gate) = crate::util::try_lock_recover(&self.storage_gate, "storage_gate") else {
             return;
         };
@@ -2034,7 +2547,6 @@ impl AgentHost {
     }
 
     fn save_replay_from_hotkey(self: &Arc<Self>) {
-        // D2: refuse when replay is disabled
         if !self.settings().replay.enabled {
             AgentLog::warn("replay hotkey: Instant replay is off.");
             return;
@@ -2059,8 +2571,6 @@ impl AgentHost {
             .spawn(move || me.panic());
     }
 
-    /// Panic hotkey: the first press locks at once; deleting the last minutes needs a second
-    /// press within [`PanicPresses::WINDOW`]. The tray menu item stays one click (`panic_off_loop`).
     fn panic_hotkey(self: &Arc<Self>) {
         let s = self.settings();
         let minutes = s.privacy.panic_purge_minutes.max(0);
@@ -2153,10 +2663,9 @@ impl AgentHost {
         self.panic_tip(&format!("BetterRecall: {}", self.status_line()));
     }
 
-    /// Everything a panic does except deleting: stop capture, clear memory, lock.
+    // PRIVACY: Pause capture, wipe in-RAM rings/samples/thumbs/scheduler/audio, lock the read gate, and disable AI/MCP bypass permissions on panic.
     fn panic_lock(&self) {
         let sw = Instant::now();
-        // Sweep 12 Bc2: pause first, so nothing new is taken while the queues are cleared.
         self.pause.set("panic", None);
         if let Some(c) = self.capture() {
             c.panic();
@@ -2169,9 +2678,6 @@ impl AgentHost {
         self.thumbs.clear_cache();
         self.clear_audio();
         self.gate.lock_by_user();
-        // Sweep 10 M3: capture stays stopped until the user unlocks (spec 0.4.2 item 8); the
-        // pause is set at the top.
-        // 0.4.2 item 7.2: a panic turns Bypass Permissions off until the user turns it on again.
         let s = self.settings();
         if s.ai.bypass_permissions || s.mcp.bypass_permissions {
             let patch = serde_json::json!({
@@ -2200,7 +2706,6 @@ impl AgentHost {
         self.raise_status(true);
     }
 
-    /// Deletes the last `minutes` minutes; 0 deletes nothing.
     fn panic_purge(&self, minutes: i32) -> usize {
         if minutes <= 0 {
             return 0;
@@ -2229,8 +2734,26 @@ impl AgentHost {
             TrayCommand::Settings => {
                 UiLauncher::start(&self.opt.install_dir, &["--settings"]);
             }
-            TrayCommand::Quit => self.request_quit(),
+            TrayCommand::Quit => self.request_quit_with_source("tray"),
             TrayCommand::Status => {}
+            other => {
+                if let Some(mode) = other.perf_mode() {
+                    let ctx = self.core.settings().perf_context();
+                    let field = if ctx.has_battery && ctx.on_battery {
+                        "batteryMode"
+                    } else {
+                        "mode"
+                    };
+                    let patch = serde_json::json!({
+                        "performance": {
+                            field: mode.as_str(),
+                        }
+                    });
+                    if let Some(err) = self.core.settings().try_update(&patch) {
+                        AgentLog::warn(&format!("tray performance mode update failed: {err}"));
+                    }
+                }
+            }
         }
     }
 
@@ -2253,9 +2776,12 @@ impl AgentHost {
                 self.session_locked.store(false, Ordering::Release);
                 self.pause.clear("lock");
                 if let Some(c) = self.capture() {
-                    c.retry_duplication_now();
+                    if code == WTS_SESSION_UNLOCK {
+                        c.retry_duplication_now();
+                    } else {
+                        c.request_rebuild("session connect");
+                    }
                 }
-                // Fix 5: Hello can differ per session (remote desktop has no camera or reader).
                 let keys = self.core.keys().clone();
                 let _ = thread::Builder::new()
                     .name("BetterRecall.HelloReprobe".to_string())
@@ -2271,9 +2797,6 @@ impl AgentHost {
         self.raise_status(true);
     }
 
-    /// Pure decision: whether a purge reaches the live replay buffers (`AgentHost.ReachesRing`).
-    /// A1: considers what replay actually holds (oldest packet in the ring and oldest replay
-    /// sample) in addition to the wall-clock window, so range purges while paused still clear.
     pub fn reaches_ring(
         n: &PurgeNotice,
         now: DateTime<Utc>,
@@ -2298,6 +2821,7 @@ impl AgentHost {
         n.to.is_some_and(|to| to >= edge) || n.newest.is_some_and(|newest| newest >= edge)
     }
 
+    // PRIVACY: Clear thumbnails, pending embeddings, and (when the purge reaches the replay window) replay rings, samples, audio, and in-flight saves so purged data leaves RAM.
     pub fn on_purged(&self, n: &PurgeNotice) {
         self.thumbs.clear_cache();
         if n.reason == "all" {
@@ -2333,7 +2857,6 @@ impl AgentHost {
                 n.reason
             ));
         } else {
-            // A1: drop replay samples that aged out of the ring window while paused.
             self.sampler.trim(replay_seconds);
         }
     }
@@ -2351,7 +2874,6 @@ impl AgentHost {
         Self::cached_bench(&self.last_bench, &self.core)
     }
 
-    /// Raw `inference.imageTokens` setting and its resolved concrete budget (`70`/`140`/`280`).
     pub fn resolved_image_tokens(&self) -> (i32, i32) {
         let s = self.settings();
         let bench = self.current_bench();
@@ -2376,8 +2898,6 @@ impl AgentHost {
         }
     }
 
-    /// The worker's `--settings-stdin` JSON; while yielding the GPU its model devices are
-    /// NPU-else-CPU (0.4.5 `governance.gpuYield`). Automatic (`0`) image tokens are resolved here.
     fn worker_json(s: &Settings, bench: Option<&BenchReport>, yielding: bool) -> String {
         if yielding {
             let mut y = s.clone();
@@ -2388,15 +2908,14 @@ impl AgentHost {
         }
     }
 
-    /// 0.4.5 `governance.gpuYield`, every 5 s: a yield that starts or ends restarts the worker
-    /// when that moves a model (some device could use a GPU), and indexing picks up again.
     fn gpu_yield_tick(&self) {
         self.gpu_yield_tick_inner(false);
     }
 
     fn gpu_yield_tick_inner(&self, sync_stop: bool) {
         let s = self.settings();
-        let Some(c) = self.gpu_yield.tick(&s, Utc::now()) else {
+        let fullscreen = crate::scheduling::fullscreen::foreground_fullscreen_pid();
+        let Some(c) = self.gpu_yield.tick(&s, Utc::now(), fullscreen) else {
             return;
         };
         AgentLog::info(&self.gpu_yield.describe(c, &s));
@@ -2422,9 +2941,6 @@ impl AgentHost {
         self.raise_status(false);
     }
 
-    /// 0.4.5 `gpu yield <seconds> [name]` / `gpu release` (IPC): an add-on asks for the GPU.
-    /// Waits for any GPU-holding worker to stop before returning so VRAM is free when `gpu yield`
-    /// replies `yielding: true`.
     pub fn request_gpu(&self, seconds: Option<u64>, by: &str) {
         match seconds {
             Some(sec) => self.gpu_yield.request(
@@ -2446,25 +2962,69 @@ impl AgentHost {
         }
     }
 
-    /// 0.4.4 laptop mode, every status tick: image embedding waits on battery, the keyframe
-    /// interval doubles, and in `igpuOnAcOnly` an AC/battery change restarts the worker.
+    pub fn power_mode_tick(self: &Arc<Self>) {
+        let has_battery = HardwareProbe::probe_battery();
+        let raw_on_battery = has_battery && SystemProbe::on_battery();
+        self.power_mode_tick_at(has_battery, raw_on_battery, Instant::now());
+    }
+
+    pub fn power_mode_tick_at(self: &Arc<Self>, has_battery: bool, raw_on_battery: bool, now: Instant) {
+        const POWER_SWITCH_HOLD: Duration = Duration::from_secs(30);
+        let applied_on_battery = {
+            let mut hold = self
+                .power_hold
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let cur = hold.0;
+            if raw_on_battery == cur {
+                hold.1 = None;
+                cur
+            } else {
+                match hold.1 {
+                    Some((pending, since)) if pending == raw_on_battery => {
+                        if now.duration_since(since) >= POWER_SWITCH_HOLD {
+                            hold.0 = raw_on_battery;
+                            hold.1 = None;
+                            raw_on_battery
+                        } else {
+                            cur
+                        }
+                    }
+                    _ => {
+                        hold.1 = Some((raw_on_battery, now));
+                        cur
+                    }
+                }
+            }
+        };
+        let mut ctx = self.core.settings().perf_context();
+        ctx.has_battery = has_battery;
+        ctx.on_battery = has_battery && applied_on_battery;
+        if self.core.settings().set_perf_context(ctx.clone()) {
+            let stored = self.core.settings().current();
+            let mode = br_contracts::performance::active_mode(&stored.performance, &ctx);
+            AgentLog::info(&format!(
+                "power: {} -> mode {}",
+                if ctx.has_battery && ctx.on_battery {
+                    "battery"
+                } else {
+                    "plugged in"
+                },
+                mode.as_str()
+            ));
+            self.on_settings_changed(stored);
+        }
+    }
+
     fn laptop_power_tick(&self, s: &Settings) {
-        let (plan, t) = self.laptop_power.tick(s);
+        let (_plan, t) = self.laptop_power.tick(s);
         if t.restart_worker {
             self.supervisor.request_restart("power");
-        }
-        if let Some(sc) = self.scheduler() {
-            sc.set_defer_images(plan.defer_image_embedding);
-        }
-        if let Some(rx) = self.reindex() {
-            rx.set_defer_images(plan.defer_image_embedding);
-        }
-        if let Some(c) = self.capture() {
-            c.set_keyframe_interval_factor(plan.keyframe_interval_factor);
         }
     }
 
     fn status_tick(self: &Arc<Self>) {
+        self.power_mode_tick();
         let s = self.settings();
         self.laptop_power_tick(&s);
         let n = SystemProbe::notification();
@@ -2480,6 +3040,14 @@ impl AgentHost {
             self.sync_audio_sources();
         }
         let _ = self.loopback.check_health(tick_count64());
+        let now_ms = tick_count64();
+        let mut dropping_changed = false;
+        for src in self.open_audio_sources() {
+            dropping_changed |= src.update_dropping_at(now_ms).is_some();
+        }
+        if dropping_changed {
+            self.raise_status(true);
+        }
 
         let store_open = self.store().is_some();
         Self::sync_key_lock_pause(&self.pause, store_open, self.core.keys().needs_passphrase());
@@ -2529,6 +3097,16 @@ impl AgentHost {
             if !VcRuntime::present() {
                 return "Capturing (search off: install the Microsoft Visual C++ 2015-2022 Redistributable, x64)".to_string();
             }
+            if Self::capture_state(
+                true,
+                false,
+                s.capture.enabled,
+                self.capture().is_some_and(|c| c.capture_stalled()),
+            )
+            .1
+            {
+                return "Not capturing: no images from the screen".to_string();
+            }
             if s.ocr.enabled && self.keyframes().is_some_and(|k| k.ocr_failing()) {
                 return if ocr_failure_drops_keyframes(&s) {
                     "Not saving new screens: text recognition failing".to_string()
@@ -2560,6 +3138,7 @@ impl AgentHost {
             "lock" => "Paused: session locked".to_string(),
             "panic" => "Paused after panic: unlock to resume".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
+            "bench" => "Paused: testing this PC".to_string(),
             "storage" => "Paused: storage limit".to_string(),
             "mcp" => {
                 let by = self
@@ -2592,8 +3171,6 @@ impl AgentHost {
             .as_ref()
             .map(|w| w.join(","))
             .unwrap_or_default();
-        // Sweep 12 Cc2: the pipes' own unlock window is part of the key, so its expiry (seen by
-        // the 30 s storage tick) raises a status change even while the UI side stays put.
         let pipes_open = self.is_unlocked_for_pipes();
         let now_ms = tick_count64();
         let reindex_key = {
@@ -2643,7 +3220,7 @@ impl AgentHost {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -2652,7 +3229,9 @@ impl AgentHost {
             st.device,
             st.queue.pending,
             st.audio,
-            st.user_paused
+            st.user_paused,
+            st.wgc_border,
+            st.amd_ep
         );
         {
             let mut last = self
@@ -2687,7 +3266,6 @@ impl AgentHost {
         }
     }
 
-    /// Fix 2: TPM round-trip check once a day while the store is open (also at store open).
     fn daily_tpm_check(&self) {
         if self.store().is_none() {
             return;
@@ -2733,7 +3311,6 @@ impl AgentHost {
         }
     }
 
-    /// Retention and thinning wait while `settings.json` is unreadable (S11).
     pub fn retention_allowed(settings: Option<&SettingsStore>, skip_logged: &mut bool) -> bool {
         let ok = settings.is_none_or(|s| s.load_error().is_none());
         if !ok && !*skip_logged {
@@ -2753,9 +3330,6 @@ impl AgentHost {
         br_integrity::startup_key_revoked() || self.updater.installed_key_revoked()
     }
 
-    /// `(capturing, capture-stalled warning)` for the status. Capture that runs while no output
-    /// delivers frames is not "Capturing" (sweep 12 V14: the status said Capturing for minutes
-    /// while every duplication lost access before its first frame). Pure.
     pub fn capture_state(
         started: bool,
         paused: bool,
@@ -2854,6 +3428,7 @@ impl AgentHost {
         self.raise_status(true);
     }
 
+    // PRIVACY: Reconcile privacy settings against the HMAC-protected guard file and restore out-of-app weakenings unless Developer Mode is active.
     fn reconcile_settings_guard(&self) {
         if br_contracts::developer::active(&self.settings()) {
             if !self.dev_guard_logged.swap(true, Ordering::AcqRel) {
@@ -2990,15 +3565,53 @@ impl AgentHost {
         }
     }
 
-    fn warnings(&self) -> Option<Vec<String>> {
+    fn open_audio_sources(&self) -> Vec<Arc<TranscriptSource>> {
+        let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
+        st.system_audio.iter().chain(st.mic_audio.iter()).cloned().collect()
+    }
+
+    pub fn capture_drops_status(&self) -> (Option<CaptureDrops>, DateTime<Utc>) {
+        let counts = self
+            .keyframes()
+            .map(|k| k.drop_counts())
+            .unwrap_or_default();
+        let nsfw = self.scheduler().map_or(0, |sc| sc.dropped() as i64);
+        let now = Utc::now();
+        let mut w = self
+            .capture_drops_window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if now - w.0 >= ChronoDuration::hours(24) {
+            *w = (now, counts, nsfw);
+        }
+        let delta = KeyframeDropCounts {
+            unchecked: counts.unchecked.saturating_sub(w.1.unchecked),
+            ocr_timeouts: counts.ocr_timeouts.saturating_sub(w.1.ocr_timeouts),
+            worker_busy: counts.worker_busy.saturating_sub(w.1.worker_busy),
+            superseded: counts.superseded.saturating_sub(w.1.superseded),
+            held_total: counts.held_total.saturating_sub(w.1.held_total),
+            hold_recovered: counts.hold_recovered.saturating_sub(w.1.hold_recovered),
+        };
+        let delta_nsfw = nsfw.saturating_sub(w.2);
+        (capture_drops_of(delta, delta_nsfw, w.0), w.0)
+    }
+
+    pub fn replay_text_behind_secs(&self) -> i64 {
+        self.capture()
+            .map_or(0, |c| c.replay_text_behind_secs())
+    }
+
+    fn warnings_with(&self, replay_text: Option<&ReplayTextStatus>) -> Option<Vec<String>> {
         let mut list = Vec::new();
+        if self.open_audio_sources().iter().any(|s| s.dropping()) {
+            list.push("audio-dropping".to_string());
+        }
         if self.core.settings().load_error().is_some() {
             list.push("settings-unreadable".to_string());
         }
         if !VcRuntime::present() {
             list.push("vc-runtime-missing".to_string());
         }
-        // Sweep 9 F2: a worker refused to start on its install integrity check (exit 86).
         if self.supervisor.integrity_failed() {
             list.push("files-damaged".to_string());
         }
@@ -3008,30 +3621,28 @@ impl AgentHost {
         if self.release_key_revoked() {
             list.push("release-key-revoked".to_string());
         }
-        // Sweep 11 U10 (recheck): while models are removed the worker is held on purpose; the
-        // masks stay closed, but that is no "cannot check screen text" problem to report.
-        if !self.supervisor.is_held() && self.capture().is_some_and(|c| c.replay_text_unchecked()) {
-            list.push("replay-text-unchecked".to_string());
+        if !self.supervisor.is_held()
+            && let Some(rt) = replay_text
+        {
+            list.push(CaptureService::replay_text_warning_code(rt.reason).to_string());
         }
-        if Self::capture_state(
-            self.capture_started.load(Ordering::Acquire),
-            self.pause.current().0.is_some(),
-            self.settings().capture.enabled,
-            self.capture().is_some_and(|c| c.capture_stalled()),
-        )
-        .1
-        {
-            list.push("capture-stalled".to_string());
-        } else if Self::capture_state(
-            self.capture_started.load(Ordering::Acquire),
-            self.pause.current().0.is_some(),
-            self.settings().capture.enabled,
-            false,
-        )
-        .0 && self.capture().is_some_and(|c| c.some_outputs_stalled())
-        {
-            // Sweep 13 N10: one screen gets no images while the others do.
-            list.push("capture-output-stalled".to_string());
+        let capture_running =
+            self.capture_started.load(Ordering::Acquire) && self.pause.current().0.is_none() && self.settings().capture.enabled;
+        if capture_running {
+            if let Some(code) = self.capture().and_then(|c| c.wgc_blocked_warning()) {
+                list.push(code.to_string());
+            } else if self.capture().is_some_and(|c| c.capture_stalled()) {
+                list.push(
+                    self.capture()
+                        .map_or("capture-stalled", |c| c.current_stall_code())
+                        .to_string(),
+                );
+            } else if self.capture().is_some_and(|c| c.some_outputs_stalled()) {
+                list.push("capture-output-stalled".to_string());
+            }
+            if self.capture().is_some_and(|c| c.any_wgc_active()) {
+                list.push("capture-wgc".to_string());
+            }
         }
         let s = self.settings();
         if s.ocr.enabled {
@@ -3085,8 +3696,19 @@ impl AgentHost {
         st
     }
 
-    /// The user resumes everything; a script resumes script and MCP pauses; an MCP client
-    /// resumes only MCP pauses (it never lifts a pause the user chose).
+    fn index_queue(&self, stats: &StoreStats) -> Option<br_contracts::IndexQueueStatus> {
+        let rate = self.scheduler().and_then(|s| s.jobs_per_min());
+        let was = self.index_queue_long.load(Ordering::Acquire);
+        let (status, long) = crate::scheduling::index_queue_status(
+            i64::from(stats.pending_embeddings),
+            stats.pending_new,
+            rate,
+            was,
+        );
+        self.index_queue_long.store(long, Ordering::Release);
+        status
+    }
+
     pub fn clear_for_resume(pause: &PauseController, reason: &str) {
         match reason {
             "mcp" => {}
@@ -3099,9 +3721,6 @@ impl AgentHost {
         pause.clear("mcp");
     }
 
-    // ---------------- shutdown ----------------
-
-    /// Stops pipes and capture/keyframe/scheduler writers concurrently once (C4).
     pub fn stop_session_writers(&self) {
         let should_run = {
             let mut st = self.stop_writers.lock().unwrap_or_else(|e| e.into_inner());
@@ -3172,8 +3791,6 @@ impl AgentHost {
         }
     }
 
-    /// Logoff work, bounded like the C# agent so a stuck writer cannot hold up the session end: writers and pipes
-    /// get 2.5 s, held transcripts 0.5 s, the checkpoint 1.5 s. A step that overruns keeps running on its own thread.
     pub fn end_session_shutdown(self: &Arc<Self>) {
         self.cts.cancel();
         {
@@ -3211,7 +3828,7 @@ impl AgentHost {
         AgentLog::info("session ending: stopping pipes and writers, checkpointing the store");
         self.end_session_shutdown();
         AgentLog::flush();
-        self.request_quit();
+        self.request_quit_with_source("end_session");
     }
 
     pub fn set_on_stop_pipes_for_test(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
@@ -3221,7 +3838,6 @@ impl AgentHost {
             .unwrap_or_else(|e| e.into_inner()) = hook;
     }
 
-    /// Overrides the end-session writer stop budget (default 2500 ms; for tests).
     pub fn set_end_session_writer_budget_for_test(&self, budget: Duration) {
         self.end_session_writer_budget_ms_for_test
             .store(budget.as_millis().max(1) as u64, Ordering::Release);
@@ -3241,7 +3857,6 @@ impl AgentHost {
             .unwrap_or_else(|e| e.into_inner()) = hook;
     }
 
-    /// Tests: whether an update download still counts as running.
     #[doc(hidden)]
     pub fn update_downloading_for_test(&self) -> bool {
         self.update_downloading.load(Ordering::Acquire)
@@ -3255,11 +3870,21 @@ impl AgentHost {
         &self.updater
     }
 
+    fn bench_cancel_source(&self) -> Arc<CancelSource> {
+        let local = Arc::new(CancelSource::new());
+        let mut list = self
+            .bench_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        list.retain(|w| w.strong_count() > 0);
+        list.push(Arc::downgrade(&local));
+        local
+    }
+
     pub fn is_busy_for_auto_update(&self) -> bool {
         self.models_downloading.load(Ordering::Acquire)
             || self.update_downloading.load(Ordering::Acquire)
             || self.core.is_export_running()
-            // D1: recover poisoned bench_lock so a panicked benchmark does not block auto-updates forever.
             || crate::util::try_lock_recover(&self.bench_lock, "bench_lock").is_none()
     }
 
@@ -3319,7 +3944,7 @@ impl AgentHost {
                     let was_revoked = h.release_key_revoked();
                     let _ = h.updater.auto_step(Utc::now(), idle_ms, busy, auto_on, &ct);
                     if h.release_key_revoked() != was_revoked {
-                        let _ = h.update_status();
+                        h.raise_status(true);
                     }
                     wait = AUTO_WAKE_INTERVAL;
                 }
@@ -3363,9 +3988,6 @@ impl AgentHost {
         self.stop_auto_updater();
     }
 
-    /// Writes the edition Setup chose into the settings and the running snapshot.
-    /// `true` when Setup's choice is settled (applied, or unknown and dropped); `false` keeps
-    /// it for the next start (settings.json unreadable now).
     pub fn apply_setup_edition(&self, edition: &str) -> bool {
         if !br_contracts::edition::EDITIONS.contains(&edition) {
             AgentLog::warn(&format!("setup edition '{edition}' ignored"));
@@ -3384,14 +4006,29 @@ impl AgentHost {
         true
     }
 
-    /// Text-recognition model components that are not fully installed: `ocr`, and `ner` while
-    /// name or address redaction is on (0.4.3 OCR Retry).
+    pub fn audio_models_ready(&self) -> bool {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return true;
+        };
+        let live = self.core.settings().effective();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live);
+        let states = br_fetch::installed_state(&models_dir, &catalog);
+        let installed = |id: &str| {
+            states
+                .iter()
+                .any(|(cid, st)| cid == id && *st == br_fetch::ComponentState::Complete)
+        };
+        let needed = crate::host::models::audio_components(&live, &installed);
+        let ok = crate::host::models::audio_models_ready_in(&states, &needed);
+        self.audio_models_ok.store(ok, Ordering::Release);
+        self.audio_models_checked_at.store(tick_count64(), Ordering::Release);
+        ok
+    }
+
     fn text_models_missing(&self) -> Vec<String> {
         let Ok((catalog, _)) = self.effective_catalog() else {
             return Vec::new();
         };
-        // Sweep 10 M13: the settings the agent runs with (Lite turns name redaction off), and
-        // the Windows OCR engine needs no OCR model.
         let live = self.core.settings().effective();
         let models_dir = DataPaths::models_dir(&self.opt.home, &live);
         let entities = crate::privacy::RedactionOptions::from_privacy(&live.privacy).entities();
@@ -3406,8 +4043,6 @@ impl AgentHost {
             .collect()
     }
 
-    /// Sweep 10 R1: in Full, screens Lite stored without a vector (no text) get embedded by the
-    /// image model. Runs at store open and after a switch to Full.
     fn queue_vectorless_screens_in_full(&self) {
         let edition = br_contracts::Edition::parse(&self.core.settings().current().inference.edition);
         if edition != br_contracts::Edition::Full {
@@ -3429,9 +4064,6 @@ impl AgentHost {
         }
     }
 
-    /// Deletes models the edition no longer uses (plan 0.4.2 item 9). The worker is stopped
-    /// first so no file is open; it starts again on the next request. A failure is retried at
-    /// the next agent start.
     pub fn prune_stale_models(&self) {
         let Ok((catalog, _)) = self.effective_catalog() else {
             return;
@@ -3439,8 +4071,6 @@ impl AgentHost {
         let stored = self.core.settings().current();
         let edition = br_contracts::Edition::parse(&stored.inference.edition);
         let models_dir = DataPaths::models_dir(&self.opt.home, &stored);
-        // 0.4.3: what the last benchmark and loads showed this PC does not use, and what earlier
-        // versions left behind.
         self.prune_after_bench(&models_dir, &catalog);
         let stale = crate::host::models::stale_components(&models_dir, &catalog, edition);
         if stale.is_empty() || self.models_downloading.load(Ordering::Acquire) {
@@ -3461,13 +4091,144 @@ impl AgentHost {
         }
     }
 
-    /// 0.4.3 post-benchmark pruning. SigLIP 2 goes when the benchmark (`cache\device.json`)
-    /// chose another model; of the NSFW classifier and OCR, the graphs and dictionaries the
-    /// worker did not load (`cache\models-used.json`) go. Each is written to `selection.json`
-    /// so no download brings it back unasked; when the worker later wants one, the Models page
-    /// offers it. Then [`Self::tidy_models`] deletes.
-    /// 0.4.5 (D1): with OCR installed, downloads the recognisers missing from its folder
-    /// (verified files are skipped). Quiet: no UI stream, a log line either way.
+    fn edition_download_target(&self) -> Option<&'static str> {
+        static TRIED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return None;
+        };
+        let stored = self.core.settings().current();
+        let edition = br_contracts::Edition::parse(&stored.inference.edition);
+        let models_dir = DataPaths::models_dir(&self.opt.home, &stored);
+        if !crate::host::models::edition_set_pending(&models_dir, &catalog, edition) {
+            return None;
+        }
+        let target = edition.as_str();
+        if self.models_downloading.load(Ordering::Acquire)
+            || self.update_downloading.load(Ordering::Acquire)
+        {
+            AgentLog::info(&format!(
+                "edition {target}: model set incomplete, a download is running; not fetching now"
+            ));
+            return None;
+        }
+        let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+        if tried.contains(&target) {
+            return None;
+        }
+        tried.push(target);
+        AgentLog::info(&format!("edition {target}: model set incomplete, fetching it"));
+        Some(target)
+    }
+
+    fn download_edition_set(&self, target: &str) {
+        let ct = self.cts.token();
+        for _ in 0..30 {
+            match self.models_download(target, &mut |_| {}, &CancelToken::none()) {
+                Ok(()) => {
+                    AgentLog::info(&format!("edition {target}: model set fetched"));
+                    return;
+                }
+                Err(AgentError::InvalidOperation(ref m))
+                    if m == br_core::CommandProcessor::ERR_MODELS_BUSY =>
+                {
+                    if ct.wait_timeout(Duration::from_secs(10)) {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    AgentLog::warn(&format!("edition {target}: model set not fetched: {e}"));
+                    return;
+                }
+            }
+        }
+        AgentLog::warn(&format!(
+            "edition {target}: model set not fetched: another model download kept running"
+        ));
+    }
+
+    pub fn fetch_nsfw_models(&self) -> bool {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return true;
+        };
+        let live = self.core.settings().current();
+        let eff = br_contracts::edition::effective_settings(&live, br_core::win32::windows_build());
+        if !eff.privacy.nsfw_filter {
+            return true;
+        }
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live);
+        let states: std::collections::HashMap<String, br_fetch::ComponentState> =
+            br_fetch::installed_state(&models_dir, &catalog)
+                .into_iter()
+                .collect();
+        let mut targets: Vec<&'static str> = Vec::new();
+        if catalog.component(br_contracts::nsfw::FILTER_COMPONENT).is_some()
+            && states.get(br_contracts::nsfw::FILTER_COMPONENT)
+                != Some(&br_fetch::ComponentState::Complete)
+        {
+            targets.push(br_contracts::nsfw::FILTER_COMPONENT);
+        }
+        if states.get("embeddinggemma-2") == Some(&br_fetch::ComponentState::Partial)
+            && let Some(comp) = catalog.component("embeddinggemma-2")
+        {
+            let sel = br_fetch::Selection::load(&models_dir);
+            let comp_dir = models_dir.join("embeddinggemma-2");
+            let wanted: Vec<&str> = comp
+                .files
+                .iter()
+                .filter(|f| sel.wants_file("embeddinggemma-2", f))
+                .map(|f| f.path.as_str())
+                .filter(|p| !comp_dir.join(p).is_file())
+                .collect();
+            let only_head_or_manifest = !wanted.is_empty()
+                && wanted
+                    .iter()
+                    .all(|p| *p == "manifest.json" || p.starts_with("nsfw_head."));
+            if only_head_or_manifest {
+                targets.push("embeddinggemma-2");
+            }
+        }
+        if targets.is_empty() {
+            return true;
+        }
+        AgentLog::info(&format!(
+            "models: fetching explicit-image filter models: {}",
+            targets.join(", ")
+        ));
+        let mut all_ok = true;
+        for id in targets {
+            match self.models_download(id, &mut |_| {}, &self.cts.token()) {
+                Ok(()) => AgentLog::info(&format!("models: {id} fetched")),
+                Err(e) => {
+                    AgentLog::warn(&format!("models: {id} not fetched: {e}"));
+                    all_ok = false;
+                }
+            }
+        }
+        all_ok
+    }
+
+    fn run_nsfw_model_fetch(&self) {
+        let ct = self.cts.token();
+        if ct.is_cancelled() || self.fetch_nsfw_models() {
+            return;
+        }
+        for mins in [1u64, 5, 15] {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(mins * 60);
+            while std::time::Instant::now() < deadline {
+                if ct.is_cancelled() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            if !self.core.settings().current().capture.enabled {
+                return;
+            }
+            if self.fetch_nsfw_models() {
+                return;
+            }
+        }
+    }
+
     pub fn fetch_missing_ocr_scripts(&self) {
         let Ok((catalog, _)) = self.effective_catalog() else {
             return;
@@ -3497,9 +4258,6 @@ impl AgentHost {
         }
     }
 
-    /// Checks `models-needed.json` and, if the worker reported missing `ocr` files that are
-    /// allowed for automatic download and not yet attempted in this agent run, marks that set
-    /// as tried and returns it.
     fn plan_auto_fetch_ocr(&self) -> Option<Vec<String>> {
         let needed_path = DataPaths::models_needed(&self.opt.home);
         if !needed_path.is_file() {
@@ -3542,8 +4300,6 @@ impl AgentHost {
         Some(files)
     }
 
-    /// Downloads only the reported missing `ocr` files through the same path as
-    /// `models_download("needed")`, leaving other components in `models-needed.json` untouched.
     fn download_needed_ocr(&self, files: &[String]) {
         if self.update_downloading.load(Ordering::Acquire) || self.updater.is_applying() {
             return;
@@ -3587,6 +4343,7 @@ impl AgentHost {
             update_downloading_flag: Some(&self.update_downloading),
             update_applying: Some(&|| self.updater.is_applying()),
             needed: Some(&needed_ids),
+            audio: &[],
         };
         let ct = self.cts.token();
         let res = crate::host::models::download_models(&ctx, "needed", &mut |_| {}, &ct, || {
@@ -3636,6 +4393,10 @@ impl AgentHost {
     }
 
     #[doc(hidden)]
+    pub fn record_settings_needs_for_test(&self) {
+        self.record_settings_needs(&self.core.settings().effective());
+    }
+
     pub fn auto_fetch_ocr_now_for_test(&self) -> bool {
         let Some(files) = self.plan_auto_fetch_ocr() else {
             return false;
@@ -3644,15 +4405,55 @@ impl AgentHost {
         true
     }
 
-    /// 0.4.5-beta.part2: which of the OCR choice files this PC keeps for the settings `s`.
-    fn ocr_keep(models_dir: &std::path::Path, s: &Settings) -> Vec<&'static str> {
+    fn intel_npu_gpu() -> (bool, bool) {
         static HW: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
-        let &(intel_npu, intel_gpu) = HW.get_or_init(|| {
+        *HW.get_or_init(|| {
             let gpu = crate::host::hardware_probe::HardwareProbe::probe_gpus()
                 .iter()
                 .any(|g| g.vendor.eq_ignore_ascii_case("intel"));
             (crate::host::hardware_probe::HardwareProbe::probe_npu().is_some(), gpu)
-        });
+        })
+    }
+
+    fn settings_needs_now(&self, s: &Settings) -> Option<br_contracts::ModelFileList> {
+        let (catalog, _) = self.effective_catalog().ok()?;
+        let models_dir = DataPaths::models_dir(&self.opt.home, s);
+        let (intel_npu, intel_gpu) = if s.ocr.enabled && s.ocr.model.trim() != "auto" {
+            Self::intel_npu_gpu()
+        } else {
+            (false, false)
+        };
+        let mut out = crate::host::models::settings_needs(&models_dir, &catalog, s);
+        let runtime = crate::host::models::runtime_setting_needs(
+            &models_dir,
+            &catalog,
+            s,
+            intel_npu,
+            intel_gpu,
+        );
+        for (id, files) in &runtime.components {
+            let files: Vec<&str> = files.iter().map(String::as_str).collect();
+            out.add(id, &files);
+        }
+        Some(out)
+    }
+
+    fn record_settings_needs(&self, s: &Settings) {
+        let Some(needs) = self.settings_needs_now(s) else {
+            return;
+        };
+        let path = DataPaths::models_needed(&self.opt.home);
+        for (id, files) in &needs.components {
+            let files: Vec<&str> = files.iter().map(String::as_str).collect();
+            if let Err(e) = br_contracts::ModelFileList::record(&path, id, &files) {
+                AgentLog::warn(&format!("models-needed.json: {e}"));
+                return;
+            }
+        }
+    }
+
+    fn ocr_keep(&self, models_dir: &std::path::Path, s: &Settings) -> Vec<&'static str> {
+        let (intel_npu, intel_gpu) = Self::intel_npu_gpu();
         let lite = s.inference.edition.trim() == "lite";
         let wanted = br_contracts::ocr_models::wanted_files(
             &s.ocr.model,
@@ -3663,13 +4464,49 @@ impl AgentHost {
             intel_gpu,
         );
         let dir = models_dir.join("ocr");
-        br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| dir.join(f).is_file())
+        let used = br_contracts::ModelFileList::load(&DataPaths::models_used(&self.opt.home));
+        let loaded = used.components.get("ocr");
+        let model = br_contracts::ocr_models::OcrModel::resolve(&s.ocr.model, lite);
+        let any_wanted_loaded = |l: &std::collections::BTreeSet<String>| {
+            l.is_empty() || wanted.iter().any(|w| *w != model.dict() && l.contains(*w))
+        };
+        let mut keep = br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| {
+            let rec_wanted = wanted.contains(&f) && f != model.dict();
+            dir.join(f).is_file() && (!rec_wanted || loaded.is_some_and(any_wanted_loaded))
+        });
+        for f in br_contracts::ocr_models::choice_files() {
+            let in_use = loaded.is_some_and(|l| l.contains(f));
+            if in_use && dir.join(f).is_file() && !keep.contains(&f) {
+                keep.push(f);
+            }
+        }
+        let pick = br_contracts::model_pick::read_pick_of_kind(
+            &DataPaths::ocr_cache(&self.opt.home),
+            br_contracts::model_pick::KIND_OCR,
+        );
+        if let Some(files) = pick.and_then(|p| {
+            br_contracts::ocr_models::pick_files(&s.ocr.model, &s.ocr.precision, &s.ocr.device, lite, &p)
+        }) {
+            for f in files {
+                if dir.join(f).is_file() && !keep.contains(&f) {
+                    keep.push(f);
+                }
+            }
+        }
+        for f in crate::host::models::ocr_pick_files(&self.opt.home, lite) {
+            if dir.join(f).is_file() && !keep.contains(&f) {
+                keep.push(f);
+            }
+        }
+        keep
     }
 
-    /// Which of the NER model variant files this PC keeps for the settings `s`. A file counts as
-    /// on disk only when its size matches the catalog entry for `ner/<file>` (so an older stock
-    /// `model.onnx` on an upgrade does not cause a CPU PC to keep and re-download the new one).
+    fn measured_kinds(&self, models_dir: &std::path::Path) -> Vec<String> {
+        crate::host::models::benchmarked_kinds(&self.opt.home, models_dir)
+    }
+
     fn ner_keep(
+        &self,
         models_dir: &std::path::Path,
         catalog: &br_fetch::Catalog,
         s: &Settings,
@@ -3681,7 +4518,7 @@ impl AgentHost {
         );
         let dir = models_dir.join("ner");
         let comp = catalog.component("ner");
-        br_contracts::ner_models::keep_files(on_cpu, |f| {
+        let on_disk = |f: &str| {
             let Some(expected) = comp
                 .and_then(|c| c.files.iter().find(|cf| cf.path == f))
                 .map(|cf| cf.size)
@@ -3691,7 +4528,19 @@ impl AgentHost {
             std::fs::metadata(dir.join(f))
                 .map(|m| m.is_file() && m.len() == expected)
                 .unwrap_or(false)
-        })
+        };
+        let mut keep = br_contracts::ner_models::keep_files(on_cpu, on_disk);
+        let pick = br_contracts::model_pick::read_pick_of_kind(
+            &DataPaths::ner_cache(&self.opt.home),
+            br_contracts::model_pick::KIND_NER,
+        );
+        if let Some(f) = pick.and_then(|p| br_contracts::ner_models::pick_file(&s.inference.ner_precision, &p))
+            && on_disk(f)
+            && !keep.contains(&f)
+        {
+            keep.push(f);
+        }
+        keep
     }
 
     fn embedding_keep(
@@ -3707,7 +4556,6 @@ impl AgentHost {
             br_contracts::embedding_models::COMPONENT_FULL
         };
         let comp = catalog.component(comp_id)?;
-        // Only apply precision selection when the catalog ships the multi-precision ONNX files.
         let has_precisions = comp.files.iter().any(|f| f.path == "text.fp16.onnx");
         if !has_precisions {
             return None;
@@ -3731,12 +4579,66 @@ impl AgentHost {
         Some((comp_id, keep))
     }
 
-    /// 0.4.5-beta.part2: after an OCR, NER, or embedding precision setting change, writes the
-    /// choices into `selection.json` and removes variant files no longer chosen. Serialized with
-    /// `models_download` via `ocr_choice_gate` so a settings change right before or during
-    /// `models download` never races `ModelsDirLock` or leaves the old variant behind.
+    fn ocr_manifest_present(&self, s: &Settings) -> bool {
+        DataPaths::models_dir(&self.opt.home, s)
+            .join("ocr")
+            .join("manifest.json")
+            .is_file()
+    }
+
+    fn scan_installed_ocr(ocr_dir: &std::path::Path) -> (Vec<String>, Vec<String>) {
+        let mut models = Vec::new();
+        let mut precisions = Vec::new();
+        for m in [
+            br_contracts::ocr_models::OcrModel::Lite,
+            br_contracts::ocr_models::OcrModel::Medium,
+        ] {
+            if m.precisions().iter().any(|&p| ocr_dir.join(m.file(p)).is_file()) {
+                models.push(m.as_str().to_string());
+            }
+        }
+        for p in [
+            br_contracts::ocr_models::OcrPrecision::Int8,
+            br_contracts::ocr_models::OcrPrecision::Fp16,
+            br_contracts::ocr_models::OcrPrecision::Fp32,
+        ] {
+            let has_p = [
+                br_contracts::ocr_models::OcrModel::Lite,
+                br_contracts::ocr_models::OcrModel::Medium,
+            ]
+            .iter()
+            .any(|m| ocr_dir.join(m.file(p)).is_file());
+            if has_p {
+                precisions.push(p.as_str().to_string());
+            }
+        }
+        (models, precisions)
+    }
+
+    fn refresh_ocr_installed(&self) {
+        let s = self.core.settings().current();
+        let ocr_dir = DataPaths::models_dir(&self.opt.home, &s).join("ocr");
+        let present = ocr_dir.join("manifest.json").is_file();
+        if let Some(kp) = self.keyframes() {
+            kp.set_ocr_installed(present);
+        }
+        let (installed_ocr, installed_ocr_precisions) = Self::scan_installed_ocr(&ocr_dir);
+        let mut ctx = self.core.settings().perf_context();
+        ctx.installed_ocr = installed_ocr;
+        ctx.installed_ocr_precisions = installed_ocr_precisions;
+        if self.core.settings().set_perf_context(ctx)
+            && let Some(me) = self
+                .weak_self
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .upgrade()
+        {
+            me.on_settings_changed(self.core.settings().current());
+        }
+    }
+
     pub fn apply_ocr_choice(&self) {
-        let _gate = self
+        let gate = self
             .ocr_choice_gate
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -3745,19 +4647,29 @@ impl AgentHost {
         };
         let s = self.core.settings().current();
         let models_dir = DataPaths::models_dir(&self.opt.home, &s);
-        let keep = Self::ocr_keep(&models_dir, &s);
-        let ner_keep = Self::ner_keep(&models_dir, &catalog, &s);
+        let measured = self.measured_kinds(&models_dir);
+        let was_measured = |kind: &str| measured.iter().any(|k| k == kind);
+        let keep = self.ocr_keep(&models_dir, &s);
+        let ner_keep = self.ner_keep(&models_dir, &catalog, &s);
         let lite = s.inference.edition.trim() == "lite";
-        let emb_keep = Self::embedding_keep(&models_dir, &catalog, &s, lite, None);
+        let emb_keep = Self::embedding_keep(&models_dir, &catalog, &s, lite, None)
+            .filter(|_| was_measured(br_contracts::model_pick::KIND_EMBEDDER));
         if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
-            sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
-            sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &ner_keep);
+            if was_measured(br_contracts::model_pick::KIND_OCR) {
+                sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
+            }
+            if was_measured(br_contracts::model_pick::KIND_NER) {
+                sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &ner_keep);
+            }
             if let Some((cid, ref files)) = emb_keep {
                 sel.keep_only_in(
                     cid,
                     &br_contracts::embedding_models::choice_files(lite),
                     files,
                 );
+            }
+            if s.inference.embedding_model.trim() == "siglip2" {
+                sel.include(&catalog, br_fetch::selection::SIGLIP, None);
             }
         }) {
             AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
@@ -3769,12 +4681,23 @@ impl AgentHost {
             ner_keep.join(", ")
         ));
         self.tidy_models(&models_dir, &catalog);
+        let ocr_dir = models_dir.join("ocr");
+        let missing: Vec<&str> =
+            keep.iter().copied().filter(|f| !ocr_dir.join(f).is_file()).collect();
+        drop(gate);
+        if !missing.is_empty() && ocr_dir.join("manifest.json").is_file() {
+            AgentLog::info(&format!("models: fetching chosen OCR files: {}", missing.join(", ")));
+            match self.models_download("ocr", &mut |_| {}, &CancelToken::none()) {
+                Ok(()) => AgentLog::info("models: chosen OCR files fetched"),
+                Err(e) => AgentLog::warn(&format!("models: chosen OCR files not fetched: {e}")),
+            }
+        }
+        if let Some(target) = self.edition_download_target() {
+            self.download_edition_set(target);
+        }
+        self.refresh_ocr_installed();
     }
 
-    /// 0.4.5-beta.part3.hf1: writes the NER variant this PC uses into `selection.json` when
-    /// it holds no NER choice yet (an install upgraded from 0.4.5-beta.part2 or older). Only the
-    /// NER entry changes and nothing is removed, so the embedding precision the benchmark pruned
-    /// and the OCR choice stay as they are.
     pub fn ensure_ner_choice(&self) {
         let _gate = self
             .ocr_choice_gate
@@ -3794,7 +4717,13 @@ impl AgentHost {
         {
             return;
         }
-        let ner_keep = Self::ner_keep(&models_dir, &catalog, &s);
+        if !crate::host::models::benchmarked_kinds(&self.opt.home, &models_dir)
+            .iter()
+            .any(|k| k == br_contracts::model_pick::KIND_NER)
+        {
+            return;
+        }
+        let ner_keep = self.ner_keep(&models_dir, &catalog, &s);
         if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
             sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &ner_keep);
         }) {
@@ -3809,6 +4738,11 @@ impl AgentHost {
             return;
         }
         let home = &self.opt.home;
+        let measured = crate::host::models::benchmarked_kinds(home, models_dir);
+        if measured.is_empty() {
+            return;
+        }
+        let was_measured = |kind: &str| measured.iter().any(|k| k == kind);
         let device_cache = DataPaths::device_cache(home);
         let device_cache_json = std::fs::read_to_string(&device_cache)
             .ok()
@@ -3820,9 +4754,6 @@ impl AgentHost {
             .as_ref()
             .and_then(|v| v["chosen"]["precision"].as_str())
             .and_then(br_contracts::embedding_models::EmbeddingPrecision::parse);
-        // Sweep 13 N1: a benchmark older than the SigLIP 2 install never had SigLIP 2 to choose
-        // (Setup's stage 2 writes device.json, then downloads SigLIP 2 on an NPU failure; a user
-        // download comes later too), so it says nothing against keeping it.
         let siglip_manifest = models_dir
             .join(br_fetch::selection::SIGLIP)
             .join("manifest.json");
@@ -3834,58 +4765,88 @@ impl AgentHost {
         let chosen = chosen.filter(|_| bench_saw_siglip);
         let used = br_contracts::ModelFileList::load(&DataPaths::models_used(home));
         let cur = self.core.settings().current();
-        let ocr_keep = Self::ocr_keep(models_dir, &cur);
-        let ner_keep = Self::ner_keep(models_dir, catalog, &cur);
+        let ocr_keep = self.ocr_keep(models_dir, &cur);
+        let ner_keep = self.ner_keep(models_dir, catalog, &cur);
         let lite = cur.inference.edition.trim() == "lite";
         let emb_keep = Self::embedding_keep(models_dir, catalog, &cur, lite, chosen_precision);
-        // Sweep 13 N12: changed under the selection lock (Setup may write it at the same time).
+        let whisper_keep = crate::host::models::whisper_keep(home, catalog);
         let res = br_fetch::Selection::update(models_dir, |sel| {
-            // 0.4.5-beta.part2: only the OCR recogniser `ocr.model`/`ocr.precision` choose, and
-            // only the NER variant for the NER device setting.
-            sel.keep_only_in(
-                "ocr",
-                &br_contracts::ocr_models::choice_files(),
-                &ocr_keep,
-            );
-            sel.keep_only_in(
-                "ner",
-                &br_contracts::ner_models::choice_files(),
-                &ner_keep,
-            );
-            if let Some((cid, ref files)) = emb_keep {
+            if was_measured(br_contracts::model_pick::KIND_OCR) {
+                sel.keep_only_in(
+                    "ocr",
+                    &br_contracts::ocr_models::choice_files(),
+                    &ocr_keep,
+                );
+            }
+            if was_measured(br_contracts::model_pick::KIND_NER) {
+                sel.keep_only_in(
+                    "ner",
+                    &br_contracts::ner_models::choice_files(),
+                    &ner_keep,
+                );
+            }
+            if was_measured(br_contracts::model_pick::KIND_WHISPER)
+                && let Some(ref keep) = whisper_keep
+            {
+                for c in catalog.components.iter().filter(|c| c.id.starts_with("whisper-")) {
+                    if !keep.contains(&c.id) && models_dir.join(&c.id).is_dir() {
+                        sel.exclude(&c.id, None);
+                    }
+                }
+            }
+            if was_measured(br_contracts::model_pick::KIND_EMBEDDER)
+                && let Some((cid, ref files)) = emb_keep
+            {
                 sel.keep_only_in(
                     cid,
                     &br_contracts::embedding_models::choice_files(lite),
                     files,
                 );
             }
-            if let Some(model) = chosen
+            if cur.inference.embedding_model.trim() != "siglip2"
+                && let Some(model) = chosen
                 && !model.is_empty()
                 && model != br_fetch::selection::SIGLIP
                 && models_dir.join(br_fetch::selection::SIGLIP).is_dir()
             {
                 sel.exclude(br_fetch::selection::SIGLIP, None);
             }
-            // 0.4.5 (user decision D1): every OCR recogniser stays installed; only the NSFW
-            // precision this PC does not load is pruned.
-            for id in ["nsfw-classifier"] {
-                let (Some(files), Some(comp)) = (used.components.get(id), catalog.component(id))
-                else {
-                    continue;
-                };
-                if files.is_empty() {
-                    continue;
-                }
-                let drop: Vec<String> = comp
-                    .files
-                    .iter()
-                    .map(|f| f.path.clone())
-                    .filter(|p| {
-                        (p.ends_with(".onnx") || p.ends_with(".txt")) && !files.contains(p)
-                    })
-                    .collect();
-                if !drop.is_empty() {
-                    sel.exclude(id, Some(&drop));
+            let nsfw_want = cur.privacy.nsfw_precision.trim();
+            let nsfw_pending = !was_measured(br_contracts::model_pick::KIND_NSFW)
+                || matches!(nsfw_want, "fp32" | "fp16" | "int8")
+                && !models_dir
+                    .join(br_contracts::nsfw::FILTER_COMPONENT)
+                    .join(br_contracts::nsfw::filter_file(nsfw_want))
+                    .is_file();
+            if !nsfw_pending {
+                for id in [br_contracts::nsfw::FILTER_COMPONENT] {
+                    let (Some(files), Some(comp)) = (used.components.get(id), catalog.component(id))
+                    else {
+                        continue;
+                    };
+                    if files.is_empty() {
+                        continue;
+                    }
+                    let picked = crate::host::models::nsfw_pick_file(home);
+                    let drop: Vec<String> = comp
+                        .files
+                        .iter()
+                        .map(|f| f.path.clone())
+                        .filter(|p| {
+                            let fname = std::path::Path::new(p)
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or(p.as_str());
+                            fname.starts_with("model.")
+                                && p.ends_with(".onnx")
+                                && !files.contains(p)
+                                && picked.as_deref() != Some(fname)
+                                && picked.as_deref() != Some(p.as_str())
+                        })
+                        .collect();
+                    if !drop.is_empty() {
+                        sel.exclude(id, Some(&drop));
+                    }
                 }
             }
         });
@@ -3896,9 +4857,6 @@ impl AgentHost {
         self.tidy_models(models_dir, catalog);
     }
 
-    /// Deletes models of earlier versions and files `selection.json` leaves out, with the worker
-    /// held stopped and the folder locked; nothing happens (no worker stop) when there is
-    /// nothing to delete. A failure is retried at the next start.
     fn tidy_models(&self, models_dir: &std::path::Path, catalog: &br_fetch::Catalog) {
         if self.models_downloading.load(Ordering::Acquire) {
             return;
@@ -3942,10 +4900,11 @@ impl AgentHost {
             Ok(_) => {}
             Err(e) => AgentLog::warn(&format!("models: pruning failed: {e}")),
         }
+        drop(_lock);
+        drop(_hold);
+        self.refresh_ocr_installed();
     }
 
-    /// Deletes model components with the worker held stopped and the models folder locked
-    /// (sweep 10 L10: no worker restart and no download while the folders go).
     fn remove_models_held(
         &self,
         models_dir: &std::path::Path,
@@ -3958,7 +4917,10 @@ impl AgentHost {
             Ok(None) => return Err("the models folder is busy".to_string()),
             Err(e) => return Err(format!("models folder lock failed: {e}")),
         };
-        br_fetch::remove_components_from_catalog(models_dir, catalog, ids).map_err(|e| e.to_string())
+        let out = br_fetch::remove_components_from_catalog(models_dir, catalog, ids)
+            .map_err(|e| e.to_string());
+        self.refresh_ocr_installed();
+        out
     }
 
     fn effective_catalog(&self) -> Result<(br_fetch::Catalog, bool), AgentError> {
@@ -3980,6 +4942,8 @@ impl AgentHost {
     }
 
     pub fn shutdown(&self) {
+        let ui_pid = self.ui_tether.release();
+        let ui_signalled = crate::host::ui_tether::UiTether::signal_ui_quit(&self.opt.home);
         if let Some(mut w) = self
             .quit_watcher
             .lock()
@@ -4024,6 +4988,14 @@ impl AgentHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
         *self.purged_guard.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if ui_signalled
+            && !crate::host::ui_tether::UiTether::wait_gone(
+                ui_pid,
+                crate::host::ui_tether::UI_QUIT_WAIT,
+            )
+        {
+            AgentLog::warn("UI still running after the quit signal; it ends with the agent");
+        }
     }
 }
 
@@ -4034,14 +5006,23 @@ impl AgentControl for AgentHost {
         let mcp_paused = reason.as_deref() == Some("mcp");
         let s = self.settings();
         let stats = self.store_stats();
+        let index_queue = self.index_queue(&stats);
         let device = if self.supervisor.is_running() {
             self.supervisor
                 .hello()
                 .map(|h| h.device)
                 .unwrap_or_else(|| "none".to_string())
+        } else if self.supervisor.is_starting() {
+            "starting".to_string()
         } else {
             "none".to_string()
         };
+        let replay_text = if !self.supervisor.is_held() {
+            self.capture().and_then(|c| c.replay_text())
+        } else {
+            None
+        };
+        let warnings = self.warnings_with(replay_text.as_ref());
         AgentStatus {
             capturing: Self::capture_state(
                 self.capture_started.load(Ordering::Acquire),
@@ -4067,9 +5048,9 @@ impl AgentControl for AgentHost {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
-            warnings: self.warnings(),
+            warnings,
             user_paused: self.pause.has("user") || self.pause.has("ipc") || self.pause.has("mcp"),
-            unlock_needs: None, // filled in by CommandProcessor for UI pipe
+            unlock_needs: None,
             pause_detail: if self.pause.has("keylost") {
                 self.key_lost_detail
                     .lock()
@@ -4090,6 +5071,24 @@ impl AgentControl for AgentHost {
             },
             reindex: self.reindex().and_then(|r| r.status()),
             gpu_yield: self.gpu_yield.status(&s),
+            ocr_not_installed: s.ocr.enabled
+                && self.keyframes().is_some_and(|k| k.ocr_not_installed()),
+            capture_drops: self.capture_drops_status().0,
+            replay_text,
+            wgc_border: self
+                .capture()
+                .and_then(|c| c.wgc_border_status().map(str::to_string)),
+            index_queue,
+            nsfw_engine: self
+                .supervisor()
+                .hello()
+                .as_ref()
+                .and_then(br_contracts::NsfwEngineStatus::from_hello),
+            amd_ep: if s.inference.amd_experimental {
+                br_contracts::AmdEpStatus::load(&DataPaths::amd_ep_status(&self.opt.home))
+            } else {
+                None
+            },
         }
     }
 
@@ -4109,7 +5108,6 @@ impl AgentControl for AgentHost {
         let now = Utc::now();
         let until = duration.map(|d| now + ChronoDuration::from_std(d).unwrap_or_default());
         self.pause.set(r, until);
-        // 0.4.2 item 7.4: the timeline marks the gap an MCP client leaves.
         if r == "mcp"
             && let Some(st) = self.store()
             && let Err(e) = st.add_pause_span(
@@ -4183,6 +5181,10 @@ impl AgentControl for AgentHost {
         self.unlock_detailed(ct).is_verified()
     }
 
+    fn audio_models_ready(&self) -> bool {
+        AgentHost::audio_models_ready(self)
+    }
+
     fn diag_report(&self) -> String {
         use crate::host::diag_log;
         let mut out = diag_log::system_line(
@@ -4194,23 +5196,86 @@ impl AgentControl for AgentHost {
             out.push_str(&l);
             out.push('\n');
         }
+        out.push_str("Performance:\n");
+        for l in diag_log::performance_lines(
+            &self.core.settings().current(),
+            &self.settings(),
+            &self.core.settings().perf_context(),
+        ) {
+            out.push_str(&l);
+            out.push('\n');
+        }
         out.push('\n');
         out.push_str(&crate::host::diagnostics::Diagnostics::report(self));
+        let now_ms = tick_count64();
+        let tr = self.transcriber.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for src in self.open_audio_sources() {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&format!(
+                "audio {}: segments {}, queue dropped {}, dropped audio {} s, last 10 min dropped {}",
+                src.source(),
+                src.segments(),
+                src.evicted(),
+                src.dropped_ms() / 1000,
+                src.loss_share_at(now_ms)
+                    .map_or_else(|| "n/a".to_string(), |p| format!("{:.0} %", p * 100.0)),
+            ));
+            if let Some(tr) = tr.as_ref() {
+                out.push_str(&format!(
+                    ", transcriber gave up {}, blocked {}",
+                    tr.gave_up(),
+                    tr.blocked()
+                ));
+            }
+            out.push('\n');
+        }
         out
     }
 
     fn set_hello_owner(&self, hwnd: isize, client_pid: i32) {
-        // Only a window of the connected UI process may own the prompt.
         if client_pid > 0 && window_pid(hwnd) == Some(client_pid as u32) {
             *self.hello_owner.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd, client_pid));
         }
+    }
+
+    fn note_ui_pid(&self, pid: i32) {
+        if pid > 0 {
+            self.last_ui_pid.store(pid as u32, Ordering::Release);
+        }
+    }
+
+    fn ui_client_seen(&self, pid: i32) {
+        let Ok(pid) = u32::try_from(pid) else {
+            return;
+        };
+        if pid == 0
+            || self.ui_tether.tracked() == pid
+            || self.quit_requested_at.load(Ordering::Acquire) != 0
+            || !is_ui_process(pid)
+        {
+            return;
+        }
+        let weak = self
+            .weak_self
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        self.ui_tether.attach(pid, move |pid, code| {
+            AgentLog::info(&format!(
+                "UI pid {pid} ended (exit code {code}); quitting with it"
+            ));
+            if let Some(h) = weak.upgrade() {
+                h.request_quit_with_source("UI ended");
+            }
+        });
     }
 
     fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
         let s = self.settings();
         if !br_contracts::developer::effective_require_unlock(&s) {
             self.gate.release_user_lock();
-            // Sweep 12 Cc3: with no unlock required, the Unlock after a panic is what resumes.
             if !self.core.keys().needs_passphrase() {
                 self.pause.clear("panic");
             }
@@ -4270,7 +5335,6 @@ impl AgentControl for AgentHost {
     }
 
     fn on_key_recovered(&self) {
-        // The recovery code loaded the data key into RAM; open the store with it.
         match self.core.open_store_if_loaded(&self.cts.token()) {
             Ok(true) => {
                 self.pause.clear("keylost");
@@ -4297,6 +5361,14 @@ impl AgentControl for AgentHost {
         self.raise_status(true);
     }
 
+    fn capture_recheck(&self) -> Result<br_contracts::CaptureRecheck, AgentError> {
+        let borderless = self
+            .capture()
+            .map(|c| c.recheck_borderless())
+            .unwrap_or_else(|| "unknown".to_string());
+        Ok(br_contracts::CaptureRecheck { borderless })
+    }
+
     fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
         let models_missing = self.text_models_missing();
         if models_missing.iter().any(|m| m == "ocr") {
@@ -4306,14 +5378,10 @@ impl AgentControl for AgentHost {
         if let Some(k) = self.keyframes() {
             k.retry_ocr();
         }
-        // 0.4.4: sample every output again now (as turning text detection on does), so a screen
-        // whose picture has not changed since the last failure is read again too.
         if let Some(c) = self.capture() {
             c.retry_all();
         }
         self.supervisor.clear_backoff();
-        // A worker that failed to load a model keeps failing: restart it once idle (it starts
-        // again on the next request), unless a model download is about to restart it anyway.
         if !self.models_downloading.load(Ordering::Acquire) {
             if let Some(ref hook) = *self
                 .on_worker_restart_for_test
@@ -4346,6 +5414,47 @@ impl AgentControl for AgentHost {
         Ok(st)
     }
 
+    fn embedding_switch_estimate(
+        &self,
+        family: &str,
+    ) -> Result<br_contracts::EmbeddingSwitchEstimate, AgentError> {
+        let norm = family.trim();
+        if !br_contracts::embedding_models::EMBEDDING_MODELS.contains(&norm) {
+            return Err(AgentError::InvalidOperation(
+                "Unknown embedding model family.".to_string(),
+            ));
+        }
+        let Some(store) = self.store() else {
+            return Ok(br_contracts::EmbeddingSwitchEstimate {
+                captures: 0,
+                eta_s: 0,
+            });
+        };
+        let to_siglip = norm == "siglip2";
+        let (images, text) = store
+            .count_switch_captures(to_siglip)
+            .map_err(|e| AgentError::InvalidOperation(e.to_string()))?;
+        let (img_ms, txt_ms) = Self::cached_bench(&self.last_bench, &self.core)
+            .and_then(|r| r.inference)
+            .and_then(|inf| {
+                let row = inf
+                    .devices
+                    .iter()
+                    .find(|d| d.ok && d.device == inf.chosen)
+                    .or_else(|| inf.devices.iter().find(|d| d.ok))?;
+                Some((row.image_ms.max(0.0), row.text_ms.max(0.0)))
+            })
+            .unwrap_or((150.0, 20.0));
+        let captures = images + text;
+        let total_ms = if norm == "text" {
+            captures as f64 * txt_ms
+        } else {
+            images as f64 * img_ms + text as f64 * txt_ms
+        };
+        let eta_s = (total_ms / 1000.0).ceil() as i64;
+        Ok(br_contracts::EmbeddingSwitchEstimate { captures, eta_s })
+    }
+
     fn mcp_client(&self, server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {
         self.mcp_identity.resolve(server_pid)
     }
@@ -4366,20 +5475,12 @@ impl AgentControl for AgentHost {
         }
         let mut shot = crate::host::capture_app::capture_app(app, &s.privacy)
             .map_err(AgentError::InvalidOperation)?;
-        // Sweep 12 Fc6: the same NSFW check stored captures get, before the image leaves.
         let p = &s.privacy;
+        // PRIVACY: Enforce the explicit-image filter before returning a live MCP capture and zeroize the image bytes on refusal or error.
         let gate = crate::host::capture_app::nsfw_gate(p.nsfw_filter, || {
-            let detector = p.nsfw_detector.then_some(p.nsfw_detector_threshold);
             self.worker
-                .embed_image(
-                    &shot.bytes,
-                    &shot.mime,
-                    Some(p.nsfw_threshold),
-                    p.nsfw_grid,
-                    detector,
-                    ct,
-                )
-                .map(|r| r.dropped_nsfw)
+                .nsfw_check(&shot.bytes, &shot.mime, p.nsfw_threshold, ct)
+                .map(|r| r.dropped)
                 .map_err(|e| e.to_string())
         });
         if let Err(why) = gate {
@@ -4457,10 +5558,14 @@ impl AgentControl for AgentHost {
         self.raise_status(true);
     }
 
+    // PRIVACY: Lock the read gate and flush thumbnails, replay samples, and held keyframes from RAM.
     fn lock(&self) {
         self.gate.lock_by_user();
         self.thumbs.clear_cache();
         self.sampler.clear();
+        if let Some(k) = self.keyframes() {
+            k.clear_hold("lock");
+        }
         self.raise_status(true);
     }
 
@@ -4479,7 +5584,6 @@ impl AgentControl for AgentHost {
     }
 
     fn save_replay(&self, ct: &CancelToken) -> Result<ReplayClip, AgentError> {
-        // D2: refuse when replay is disabled
         if !self.settings().replay.enabled {
             return Err(AgentError::InvalidOperation(
                 "Instant replay is off.".to_string(),
@@ -4488,6 +5592,7 @@ impl AgentControl for AgentHost {
         let capture = self
             .capture()
             .ok_or_else(|| AgentError::InvalidOperation("Replay is not running.".to_string()))?;
+        // LOCK: Serialize replay saves via save_lock so concurrent saves do not collide on export scratch or clip IDs.
         let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let replays = self.replays();
         let ts = Utc::now();
@@ -4552,7 +5657,6 @@ impl AgentControl for AgentHost {
         Ok(())
     }
 
-    /// Tray menu Panic (one click): lock and delete the last `panicPurgeMinutes` at once.
     fn panic(&self) {
         let sw = Instant::now();
         self.panic_lock();
@@ -4572,11 +5676,22 @@ impl AgentControl for AgentHost {
     }
 
     fn bench(&self, ct: &CancelToken) -> Result<BenchResult, AgentError> {
+        // LOCK: Non-blocking try-lock on bench_lock ensures only one benchmark runs at a time while holding pause reason "bench".
+        let Some(_bench_guard) = crate::util::try_lock_recover(&self.bench_lock, "bench_lock")
+        else {
+            return Err(AgentError::InvalidOperation(
+                "A benchmark is already running.".to_string(),
+            ));
+        };
+        let _paused = self.pause.hold("bench");
+        let local = self.bench_cancel_source();
+        let l2 = local.clone();
+        let _link = ct.on_cancel(move || l2.cancel());
+        let ct = &local.token();
         let res = self.worker.bench(ct).map_err(|e| match e {
             WorkerError::Cancelled => AgentError::Cancelled,
             other => AgentError::Other(other.message().to_string()),
         })?;
-        // 0.4.3: the benchmark wrote `cache\device.json`; prune what this PC does not use.
         self.prune_stale_models();
         let mut updated = self.current_bench().unwrap_or_else(|| BenchReport {
             ts: Utc::now(),
@@ -4598,13 +5713,18 @@ impl AgentControl for AgentHost {
         let capture = self
             .capture()
             .ok_or_else(|| AgentError::InvalidOperation("Capture is not running.".to_string()))?;
-        // D1: recover poisoned bench_lock instead of rejecting every future benchmark as busy.
+        // LOCK: Non-blocking try-lock on bench_lock ensures only one benchmark runs at a time while holding pause reason "bench".
         let Some(_bench_guard) = crate::util::try_lock_recover(&self.bench_lock, "bench_lock")
         else {
             return Err(AgentError::InvalidOperation(
                 "A benchmark is already running.".to_string(),
             ));
         };
+        let _paused = self.pause.hold("bench");
+        let local = self.bench_cancel_source();
+        let l2 = local.clone();
+        let _link = ct.on_cancel(move || l2.cancel());
+        let ct = &local.token();
         let worker = self.worker.clone();
         let threads_worker = self.worker.clone();
         let settings_store = self.core.settings().clone();
@@ -4640,17 +5760,33 @@ impl AgentControl for AgentHost {
             report.took_ms,
             report.encoders.len()
         ));
-        // 0.4.3: the benchmark wrote `cache\device.json`; prune what this PC does not use.
         self.prune_stale_models();
         self.apply_bench_report(report.clone());
         Ok(report)
+    }
+
+    fn bench_cancel(&self) {
+        // LOCK: Drain bench_cancels before calling cancel() so cancellation callbacks cannot re-enter bench_cancels.
+        let list = std::mem::take(
+            &mut *self
+                .bench_cancels
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        let mut n = 0;
+        for c in list.iter().filter_map(std::sync::Weak::upgrade) {
+            c.cancel();
+            n += 1;
+        }
+        if n > 0 {
+            AgentLog::info("benchmark cancelled");
+        }
     }
 
     fn models_list(&self) -> Result<ModelsList, AgentError> {
         let (catalog, _) = self.effective_catalog()?;
         let live_settings = self.core.settings().current();
         let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
-        // Sweep 9 E1: also busy while Setup downloads into the same folder.
         let downloading = self.models_downloading.load(Ordering::Acquire)
             || br_fetch::models_download_running(&models_dir);
         let needed = crate::host::models::needed_for_edition(
@@ -4659,12 +5795,11 @@ impl AgentControl for AgentHost {
             br_contracts::Edition::parse(&live_settings.inference.edition)
                 == br_contracts::Edition::Lite,
         );
-        Ok(crate::host::models::list_models(
-            &models_dir,
-            &catalog,
-            downloading,
-            &needed,
-        ))
+        let lite = br_contracts::Edition::parse(&live_settings.inference.edition)
+            == br_contracts::Edition::Lite;
+        let mut list = crate::host::models::list_models(&models_dir, &catalog, downloading, &needed);
+        list.variant_bytes = crate::host::models::variant_missing_bytes(&models_dir, &catalog, lite);
+        Ok(list)
     }
 
     fn models_download(
@@ -4684,10 +5819,6 @@ impl AgentControl for AgentHost {
             ));
         }
         let (catalog, is_test) = self.effective_catalog()?;
-        // B3: serialize with any in-flight `apply_ocr_choice` so `selection.json` and the
-        // models folder lock never race, and read `live_settings` under the gate so the
-        // download matches the final OCR choice. Skip when another download is already active
-        // so `download_models` fails fast instead of blocking.
         let _ocr_gate = if !target.eq_ignore_ascii_case("needed")
             && !self.models_downloading.load(Ordering::Acquire)
         {
@@ -4700,29 +5831,43 @@ impl AgentControl for AgentHost {
             None
         };
         let live_settings = self.core.settings().current();
-        // Sweep 10 M13: in Lite a single component outside the Lite set would be deleted again
-        // at the next start; refuse it (whole sets stay allowed: the Full switch downloads
-        // "full" after it saved the edition).
-        if br_contracts::Edition::parse(&live_settings.inference.edition)
-            == br_contracts::Edition::Lite
-            && let Some(c) = catalog.component(target)
-            && !c.sets.iter().any(|s| s == br_fetch::ModelSet::Lite.as_str())
-        {
+        let lite_edition = br_contracts::Edition::parse(&live_settings.inference.edition)
+            == br_contracts::Edition::Lite;
+        let not_lite = |id: &str| {
+            catalog
+                .component(id)
+                .is_some_and(|c| !c.sets.iter().any(|s| s == br_fetch::ModelSet::Lite.as_str()))
+        };
+        if lite_edition && (target.eq_ignore_ascii_case("audio") || not_lite(target)) {
             return Err(AgentError::InvalidOperation(
                 "Not in BetterRecall Lite.".to_string(),
             ));
         }
         let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
-        // 0.4.3: an explicit download takes what it names back into `selection.json`: a single
-        // component wholly, `needed` the files the worker asked for. A set keeps what was pruned.
+        let audio_ids = {
+            let eff = self.core.settings().effective();
+            let states = br_fetch::installed_state(&models_dir, &catalog);
+            let installed = |id: &str| {
+                states
+                    .iter()
+                    .any(|(cid, st)| cid == id && *st == br_fetch::ComponentState::Complete)
+            };
+            crate::host::models::audio_components(&eff, &installed)
+        };
         let needed_path = DataPaths::models_needed(&self.opt.home);
-        // Sweep 13 N4: Lite never fetches a "needed" model outside its set.
-        let needed_list = crate::host::models::needed_for_edition(
+        let mut needed_list = crate::host::models::needed_for_edition(
             br_contracts::ModelFileList::load(&needed_path),
             &catalog,
-            br_contracts::Edition::parse(&live_settings.inference.edition)
-                == br_contracts::Edition::Lite,
+            lite_edition,
         );
+        if target.eq_ignore_ascii_case("needed")
+            && let Some(from_settings) = self.settings_needs_now(&self.core.settings().effective())
+        {
+            for (id, files) in &from_settings.components {
+                let files: Vec<&str> = files.iter().map(String::as_str).collect();
+                needed_list.add(id, &files);
+            }
+        }
         let needed_ids: Vec<String> = if target.eq_ignore_ascii_case("needed") {
             crate::host::models::needed_models(&models_dir, &catalog, &needed_list)
                 .into_iter()
@@ -4733,7 +5878,6 @@ impl AgentControl for AgentHost {
         };
         if target.eq_ignore_ascii_case("needed") && needed_ids.is_empty() {
             let _ = std::fs::remove_file(&needed_path);
-            // Sweep 13 N19: nothing left to fetch still ends the stream, or the page spins.
             emit(ModelsProgress {
                 phase: "done".to_string(),
                 done_bytes: 0,
@@ -4743,8 +5887,30 @@ impl AgentControl for AgentHost {
             });
             return Ok(());
         }
-        // Sweep 13 N12: changed under the selection lock.
+        let ctx = crate::host::models::DownloadContext {
+            models_dir: &models_dir,
+            catalog: &catalog,
+            fast_retries: is_test,
+            downloading_flag: &self.models_downloading,
+            update_downloading_flag: Some(&self.update_downloading),
+            update_applying: Some(&|| self.updater.is_applying()),
+            needed: Some(&needed_ids),
+            audio: &audio_ids,
+        };
+        let variants = target.eq_ignore_ascii_case("variants");
+        let components = if variants {
+            crate::host::models::variant_components(&models_dir, &catalog, lite_edition)
+        } else {
+            crate::host::models::resolve_download(&ctx, target)?
+        };
+        let claim = crate::host::models::claim_download(&ctx)?;
         br_fetch::Selection::update(&models_dir, |sel| {
+            if variants {
+                for c in &components {
+                    sel.include(&catalog, &c.id, None);
+                }
+                return;
+            }
             if target.eq_ignore_ascii_case("needed") {
                 for id in &needed_ids {
                     let files: Vec<String> = needed_list
@@ -4756,25 +5922,34 @@ impl AgentControl for AgentHost {
                         files.is_empty() || !models_dir.join(id).join("manifest.json").is_file();
                     sel.include(&catalog, id, if whole { None } else { Some(&files) });
                 }
+            } else if target.eq_ignore_ascii_case("audio") {
+                for id in &audio_ids {
+                    sel.include(&catalog, id, None);
+                }
             } else if catalog.component(target).is_some() {
                 sel.include(&catalog, target, None);
             }
-            // 0.4.5-beta.part2: a whole-component or set download brings only the OCR recogniser
-            // and NER variant the settings choose (a "needed" download brings what the worker asked for).
             if !target.eq_ignore_ascii_case("needed") {
-                sel.keep_only_in(
-                    "ocr",
-                    &br_contracts::ocr_models::choice_files(),
-                    &Self::ocr_keep(&models_dir, &live_settings),
-                );
-                sel.keep_only_in(
-                    "ner",
-                    &br_contracts::ner_models::choice_files(),
-                    &Self::ner_keep(&models_dir, &catalog, &live_settings),
-                );
+                let measured = self.measured_kinds(&models_dir);
+                let was_measured = |kind: &str| measured.iter().any(|k| k == kind);
+                if was_measured(br_contracts::model_pick::KIND_OCR) {
+                    sel.keep_only_in(
+                        "ocr",
+                        &br_contracts::ocr_models::choice_files(),
+                        &self.ocr_keep(&models_dir, &live_settings),
+                    );
+                }
+                if was_measured(br_contracts::model_pick::KIND_NER) {
+                    sel.keep_only_in(
+                        "ner",
+                        &br_contracts::ner_models::choice_files(),
+                        &self.ner_keep(&models_dir, &catalog, &live_settings),
+                    );
+                }
                 let lite = live_settings.inference.edition.trim() == "lite";
-                if let Some((cid, ref files)) =
-                    Self::embedding_keep(&models_dir, &catalog, &live_settings, lite, None)
+                if was_measured(br_contracts::model_pick::KIND_EMBEDDER)
+                    && let Some((cid, ref files)) =
+                        Self::embedding_keep(&models_dir, &catalog, &live_settings, lite, None)
                 {
                     sel.keep_only_in(
                         cid,
@@ -4785,35 +5960,17 @@ impl AgentControl for AgentHost {
             }
         })
         .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;
-        // Sweep 13 N16: what the worker loaded before says nothing about files taken back in now;
-        // without this an agent restart before the worker loads them prunes them again.
         {
             let used_path = DataPaths::models_used(&self.opt.home);
             let mut used = br_contracts::ModelFileList::load(&used_path);
-            let taken: Vec<&str> = if target.eq_ignore_ascii_case("needed") {
-                needed_ids.iter().map(String::as_str).collect()
-            } else {
-                vec![target]
-            };
             let mut changed = false;
-            for id in taken {
+            for id in components.iter().map(|c| c.id.as_str()) {
                 changed |= used.components.remove(id).is_some();
             }
             if changed && let Err(e) = used.save(&used_path) {
                 AgentLog::warn(&format!("models-used.json: {e}"));
             }
         }
-        let ctx = crate::host::models::DownloadContext {
-            models_dir: &models_dir,
-            catalog: &catalog,
-            fast_retries: is_test,
-            downloading_flag: &self.models_downloading,
-            update_downloading_flag: Some(&self.update_downloading),
-            update_applying: Some(&|| self.updater.is_applying()),
-            needed: Some(&needed_ids),
-        };
-        // Sweep 11: the UI reads the model list as soon as it sees "done", so "done" is held back
-        // until the edition prune below has run (the Models page showed pruned models before).
         let mut held_done: Option<ModelsProgress> = None;
         let res = {
             let mut relay = |p: ModelsProgress| {
@@ -4823,7 +5980,7 @@ impl AgentControl for AgentHost {
                     emit(p);
                 }
             };
-            crate::host::models::download_models(&ctx, target, &mut relay, ct, || {
+            crate::host::models::download_claimed(&ctx, target, &components, claim, &mut relay, ct, || {
                 if let Some(ref hook) = *self
                     .on_worker_restart_for_test
                     .lock()
@@ -4834,40 +5991,42 @@ impl AgentControl for AgentHost {
                 self.supervisor.request_restart("models");
             })
         };
-        // An offline or cancelled download also ends Ok: the list goes only once all of it is in.
         if target.eq_ignore_ascii_case("needed")
             && crate::host::models::needed_models(&models_dir, &catalog, &needed_list).is_empty()
         {
             let _ = std::fs::remove_file(&needed_path);
         }
         if res.is_ok() {
-            // An edition switch deletes the other edition's models once its own set is in.
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
                 self.prune_stale_models();
-            } else if target.eq_ignore_ascii_case("ocr") {
-                // B3: refresh selection.json now that the chosen recogniser is on disk, then
-                // prune the previous recogniser before reporting "done".
+            } else if target.eq_ignore_ascii_case("ocr")
+                && self.measured_kinds(&models_dir).iter().any(|k| k == br_contracts::model_pick::KIND_OCR)
+            {
                 let cur = self.core.settings().current();
-                let keep = Self::ocr_keep(&models_dir, &cur);
+                let keep = self.ocr_keep(&models_dir, &cur);
                 if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
                     sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
                 }) {
                     AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
                 }
                 self.tidy_models(&models_dir, &catalog);
-            } else if target.eq_ignore_ascii_case("ner") {
-                // Refresh selection.json now that the chosen NER variant is on disk, then prune
-                // the previous variant before reporting "done".
+            } else if target.eq_ignore_ascii_case("ner")
+                && self.measured_kinds(&models_dir).iter().any(|k| k == br_contracts::model_pick::KIND_NER)
+            {
                 let cur = self.core.settings().current();
-                let keep = Self::ner_keep(&models_dir, &catalog, &cur);
+                let keep = self.ner_keep(&models_dir, &catalog, &cur);
                 if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
                     sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &keep);
                 }) {
                     AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
                 }
                 self.tidy_models(&models_dir, &catalog);
-            } else if target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_FULL)
-                || target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE)
+            } else if (target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_FULL)
+                || target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE))
+                && self
+                    .measured_kinds(&models_dir)
+                    .iter()
+                    .any(|k| k == br_contracts::model_pick::KIND_EMBEDDER)
             {
                 let cur = self.core.settings().current();
                 let lite = target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE);
@@ -4893,7 +6052,9 @@ impl AgentControl for AgentHost {
         if let Some(p) = held_done {
             emit(p);
         }
+        self.audio_models_checked_at.store(i64::MIN, Ordering::Release);
         res?;
+        self.refresh_ocr_installed();
         Ok(())
     }
 
@@ -4922,7 +6083,10 @@ impl AgentControl for AgentHost {
             return Err(AgentError::InvalidOperation("This model is not installed.".to_string()));
         }
         match self.remove_models_held(&models_dir, &catalog, &[id]) {
-            Ok(()) => AgentLog::info(&format!("models remove: {id}")),
+            Ok(()) => {
+                self.audio_models_checked_at.store(i64::MIN, Ordering::Release);
+                AgentLog::info(&format!("models remove: {id}"));
+            }
             Err(e) => {
                 AgentLog::warn(&format!("models remove {id} failed: {e}"));
                 return Err(AgentError::InvalidOperation(format!(
@@ -4945,7 +6109,7 @@ impl AgentControl for AgentHost {
             .updater
             .check(self.core.settings().current().update.auto, ct);
         if self.release_key_revoked() != was_revoked {
-            let _ = self.update_status();
+            self.raise_status(true);
         }
         res
     }
@@ -5017,8 +6181,6 @@ fn hotkeys_equal(a: &HotkeySettings, b: &HotkeySettings) -> bool {
         && a.lock == b.lock
 }
 
-/// Runs `f` on its own thread and waits at most `limit`, like C# `Task.Run(f).Wait(limit)`: logoff and quit must not
-/// wait on a stuck step, which keeps running and is logged.
 pub(crate) fn run_bounded(name: &'static str, limit: Duration, f: impl FnOnce() + Send + 'static) {
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let spawned = thread::Builder::new()
@@ -5042,7 +6204,6 @@ pub(crate) fn run_bounded(name: &'static str, limit: Duration, f: impl FnOnce() 
     }
 }
 
-/// The UI relock timers from settings (0.4.3).
 fn ui_relock(s: &br_contracts::Settings) -> UiRelock {
     UiRelock {
         foreground_min: s.security.foreground_relock_min,
@@ -5050,7 +6211,6 @@ fn ui_relock(s: &br_contracts::Settings) -> UiRelock {
     }
 }
 
-/// 0.4.4: process id of a window's thread, `None` for no window.
 fn window_pid(hwnd: isize) -> Option<u32> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
@@ -5058,20 +6218,28 @@ fn window_pid(hwnd: isize) -> Option<u32> {
         return None;
     }
     let mut pid = 0u32;
+    // SAFETY: pid is a valid writable stack u32 and GetWindowThreadProcessId validates hwnd.
     let tid = unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut std::ffi::c_void), Some(&mut pid)) };
     (tid != 0 && pid != 0).then_some(pid)
 }
 
-/// 0.4.4: the window is shown and not minimized.
 fn window_shown(hwnd: isize) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
     let h = HWND(hwnd as *mut std::ffi::c_void);
+    // SAFETY: Win32 visibility queries validate h and safely return false if the window has closed.
     unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
 }
 
-/// 0.4.4: the Hello prompt's owner: the UI's reported window while `ui_pid_of` still finds it in
-/// the UI's process, otherwise `own`. Pure.
+fn is_ui_process(pid: u32) -> bool {
+    crate::native::get_process_image_path_and_creation(pid).is_some_and(|(path, _)| {
+        std::path::Path::new(&path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("BetterRecall.UI.exe"))
+    })
+}
+
 pub fn pick_hello_owner(
     ui: Option<(isize, i32)>,
     ui_pid_of: impl Fn(isize) -> Option<u32>,
@@ -5083,8 +6251,6 @@ pub fn pick_hello_owner(
     }
 }
 
-/// True when any on-screen text redaction rule is on, so privacy fails closed and drops keyframes
-/// while OCR is failing.
 pub fn ocr_failure_drops_keyframes(s: &Settings) -> bool {
     s.privacy.redact_passwords
         || s.privacy.redact_cards
@@ -5096,8 +6262,6 @@ pub fn ocr_failure_drops_keyframes(s: &Settings) -> bool {
         || s.privacy.redact_addresses
 }
 
-/// Warning code for OCR failure: `"ocr-failing-dropping"` when keyframes are dropped to protect
-/// privacy, `"ocr-failing"` when keyframes are still saved without text.
 pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
     if ocr_failure_drops_keyframes(s) {
         "ocr-failing-dropping"
@@ -5106,11 +6270,8 @@ pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
     }
 }
 
-/// Minimum interval between repeated tray balloons while `ocr-failing-dropping` persists.
 pub const OCR_DROP_BALLOON_REPEAT: Duration = Duration::from_secs(6 * 3600);
 
-/// True when Windows is in a fullscreen, presentation, busy, or quiet-time state where tray
-/// balloons should wait.
 pub fn is_balloon_quiet_state(state: UserNotificationState) -> bool {
     matches!(
         state,
@@ -5121,7 +6282,6 @@ pub fn is_balloon_quiet_state(state: UserNotificationState) -> bool {
     )
 }
 
-/// Result of one pure OCR-dropping tray balloon step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OcrDropBalloonDecision {
     pub show: bool,
@@ -5129,7 +6289,6 @@ pub struct OcrDropBalloonDecision {
     pub next_last_shown: Option<Instant>,
 }
 
-/// Pure edge + 6-hour repeat state transition for the `ocr-failing-dropping` tray balloon.
 pub fn ocr_drop_balloon_step(
     now: Instant,
     last_shown: Option<Instant>,
@@ -5157,6 +6316,44 @@ pub fn ocr_drop_balloon_step(
             show: false,
             next_was_failing: was_failing,
             next_last_shown: last_shown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureStallBalloonDecision {
+    pub show: bool,
+    pub next_was_shown: bool,
+    pub next_stalled_since: Option<Instant>,
+}
+
+pub fn capture_stall_balloon_step(
+    now: Instant,
+    stalled_since: Option<Instant>,
+    was_shown: bool,
+    currently_stalled: bool,
+    quiet: bool,
+) -> CaptureStallBalloonDecision {
+    if !currently_stalled {
+        return CaptureStallBalloonDecision {
+            show: false,
+            next_was_shown: false,
+            next_stalled_since: None,
+        };
+    }
+    let since = stalled_since.unwrap_or(now);
+    let due = now.saturating_duration_since(since) >= Duration::from_secs(60);
+    if due && !was_shown && !quiet {
+        CaptureStallBalloonDecision {
+            show: true,
+            next_was_shown: true,
+            next_stalled_since: Some(since),
+        }
+    } else {
+        CaptureStallBalloonDecision {
+            show: false,
+            next_was_shown: was_shown,
+            next_stalled_since: Some(since),
         }
     }
 }
@@ -5206,41 +6403,35 @@ mod ocr_alert_tests {
     fn ocr_drop_balloon_edge_six_hour_repeat_reset_and_quiet() {
         let t0 = Instant::now();
 
-        // Quiet on rising edge: suppressed and keeps was_failing=false so it fires once quiet ends.
         let d0 = ocr_drop_balloon_step(t0, None, true, false, true);
         assert!(!d0.show);
         assert!(!d0.next_was_failing);
         assert_eq!(d0.next_last_shown, None);
 
-        // Rising edge when not quiet: fires immediately.
         let t1 = t0 + Duration::from_secs(15);
         let d1 = ocr_drop_balloon_step(t1, d0.next_last_shown, true, d0.next_was_failing, false);
         assert!(d1.show);
         assert!(d1.next_was_failing);
         assert_eq!(d1.next_last_shown, Some(t1));
 
-        // Still failing before 6 hours: does not repeat.
         let t2 = t1 + OCR_DROP_BALLOON_REPEAT - Duration::from_secs(1);
         let d2 = ocr_drop_balloon_step(t2, d1.next_last_shown, true, d1.next_was_failing, false);
         assert!(!d2.show);
         assert!(d2.next_was_failing);
         assert_eq!(d2.next_last_shown, Some(t1));
 
-        // At 6 hours while quiet: deferred, keeping old last_shown.
         let t3 = t1 + OCR_DROP_BALLOON_REPEAT;
         let d3 = ocr_drop_balloon_step(t3, d2.next_last_shown, true, d2.next_was_failing, true);
         assert!(!d3.show);
         assert!(d3.next_was_failing);
         assert_eq!(d3.next_last_shown, Some(t1));
 
-        // Quiet ends: repeat fires and updates last_shown.
         let t4 = t3 + Duration::from_secs(60);
         let d4 = ocr_drop_balloon_step(t4, d3.next_last_shown, true, d3.next_was_failing, false);
         assert!(d4.show);
         assert!(d4.next_was_failing);
         assert_eq!(d4.next_last_shown, Some(t4));
 
-        // Clears (or paused / OCR off): resets state so a subsequent failure alerts immediately.
         let t5 = t4 + Duration::from_secs(30);
         let d5 = ocr_drop_balloon_step(t5, d4.next_last_shown, false, d4.next_was_failing, false);
         assert!(!d5.show);

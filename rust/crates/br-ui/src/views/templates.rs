@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Shared capture card / tile templates ported from `Views/Templates.xaml` (`CaptureTileTemplate`)
 //! and `Views/LauncherWindow.xaml` (`ResultCardTemplate`), plus demo/fallback thumbnail resolution.
@@ -25,15 +25,8 @@ use crate::fluent::typography::{FONT_TEXT, caption};
 use crate::i18n::tr;
 use crate::mock::{AgentApi, CaptureItem, demo_image_filename_for_title, render_fallback_bgra};
 
-/// A decoded capture image painted through the GPU sprite atlas (A1).
-///
-/// GPUI-CE 0.3.0 never evicts `RenderImage` tiles from the atlas on its own; they go only through
-/// `drop_image`. When the last holder of a shared image lets go (cache eviction, `clear`, a closed
-/// dialog, a reset chat), `Drop` queues the pixels here and the next [`flush_retired_images`]
-/// removes their tiles from every window.
 pub struct AtlasImage(Arc<RenderImage>);
 
-/// Shared handle to an [`AtlasImage`]; clone it freely, the atlas is freed after the last clone.
 pub type SharedImage = Arc<AtlasImage>;
 
 static RETIRED_IMAGES: Mutex<Vec<Arc<RenderImage>>> = Mutex::new(Vec::new());
@@ -43,7 +36,6 @@ impl AtlasImage {
         Arc::new(Self(image))
     }
 
-    /// The GPUI image to paint (valid while this `AtlasImage` lives).
     pub fn render_image(&self) -> Arc<RenderImage> {
         self.0.clone()
     }
@@ -61,7 +53,6 @@ impl Drop for AtlasImage {
     }
 }
 
-/// Queue a `RenderImage` that nothing paints any more; [`flush_retired_images`] frees its atlas tiles.
 pub fn retire_render_image(image: Arc<RenderImage>) {
     RETIRED_IMAGES
         .lock()
@@ -73,20 +64,16 @@ fn take_retired_images() -> Vec<Arc<RenderImage>> {
     std::mem::take(&mut *RETIRED_IMAGES.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// Free the atlas tiles of every retired image in all windows. `window` is the window being
-/// updated right now (it is not in `App`'s window list during its update), if any.
 pub fn flush_retired_images(mut window: Option<&mut Window>, cx: &mut App) {
     for image in take_retired_images() {
         cx.drop_image(image, window.as_deref_mut());
     }
 }
 
-/// [`flush_retired_images`] after the current update ends (callable from any update, no window needed).
 pub fn flush_retired_images_later(cx: &mut App) {
     cx.defer(|cx| flush_retired_images(None, cx));
 }
 
-/// Resolved image source for a capture thumbnail or keyframe.
 #[derive(Clone)]
 pub enum CaptureImageSource {
     File(PathBuf),
@@ -104,11 +91,6 @@ impl CaptureImageSource {
 
 const LIVE_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
 
-/// Cache of fallback `RenderImage` bitmaps (mock mode) and LRU-bounded decoded images (live pipe mode).
-///
-/// A2: entries the page shows right now are pinned ([`ThumbnailCache::set_pinned`]); eviction only
-/// takes unpinned entries, so a shown tile is never evicted and fetched again in a loop. When the
-/// pinned set alone is over the byte bound the cache grows past it instead of evicting.
 #[derive(Default)]
 pub struct ThumbnailCache {
     fallbacks: HashMap<String, SharedImage>,
@@ -135,9 +117,12 @@ impl ThumbnailCache {
         self.live_generation = self.live_generation.wrapping_add(1);
     }
 
-    /// Keys (`t:<id>` / `k:<id>`) the page shows now; eviction leaves them in place (A2).
     pub fn set_pinned(&mut self, keys: HashSet<String>) {
         self.pinned = keys;
+    }
+
+    pub fn unpin_keyframes_outside(&mut self, keep: &HashSet<String>) {
+        self.pinned.retain(|k| !k.starts_with("k:") || keep.contains(k));
     }
 
     pub fn thumb_key(id: &str) -> String {
@@ -185,10 +170,6 @@ impl ThumbnailCache {
         CaptureImageSource::Fallback(img)
     }
 
-    /// Resolve an image for card/tile or detail view without blocking on the pipe.
-    /// In mock mode (`!is_live`), delegates to `resolve()` for pixel-exact output.
-    /// In live mode, returns `Some` only if already decoded in memory (use `claim_thumb`/`claim_keyframe`
-    /// to schedule a background pipe fetch).
     pub fn resolve_thumb_nonblocking(
         &mut self,
         is_live: bool,
@@ -221,26 +202,29 @@ impl ThumbnailCache {
         if let Some((Some(img), _)) = self.live_entries.get(&key) {
             return Some(CaptureImageSource::Fallback(img.clone()));
         }
-        // Fallback to thumb while full keyframe is in flight if already cached.
         let tkey = format!("t:{id}");
         self.live_entries
             .get(&tkey)
             .and_then(|(img, _)| img.as_ref().map(|i| CaptureImageSource::Fallback(i.clone())))
     }
 
-    /// Fetches still in flight.
     pub fn pending_count(&self) -> usize {
         self.live_pending.len()
     }
 
-    /// 0.4.5 part 2: drops decoded thumbnails (`t:` keys) that are neither in `keep` nor pinned,
-    /// so tiles scrolled far away leave memory (and the GPU atlas once retired images are
-    /// flushed). Returns whether anything was dropped.
     pub fn release_thumbs_outside(&mut self, keep: &HashSet<String>) -> bool {
+        self.release_outside("t:", keep)
+    }
+
+    pub fn release_keyframes_outside(&mut self, keep: &HashSet<String>) -> bool {
+        self.release_outside("k:", keep)
+    }
+
+    fn release_outside(&mut self, prefix: &str, keep: &HashSet<String>) -> bool {
         let drop: Vec<String> = self
             .live_entries
             .keys()
-            .filter(|k| k.starts_with("t:") && !keep.contains(*k) && !self.pinned.contains(*k))
+            .filter(|k| k.starts_with(prefix) && !keep.contains(*k) && !self.pinned.contains(*k))
             .cloned()
             .collect();
         if drop.is_empty() {
@@ -300,7 +284,6 @@ impl ThumbnailCache {
             self.live_bytes = self.live_bytes.saturating_sub(old_cost);
             self.live_order.retain(|k| k != &key);
         }
-        // Oldest unpinned first; pinned (shown) entries stay even when that leaves the cache over the bound.
         while self.live_bytes + cost > max_bytes {
             let Some(pos) = self.live_order.iter().position(|k| !self.pinned.contains(k)) else {
                 break;
@@ -327,7 +310,6 @@ impl ThumbnailCache {
     }
 }
 
-/// Decode encoded image bytes (WebP / PNG / JPEG) into a GPUI `RenderImage` (BGRA8) and byte size.
 pub fn decode_wire_image(bytes: &[u8]) -> Option<(SharedImage, usize)> {
     let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
     let raw: &mut [u8] = &mut rgba;
@@ -339,10 +321,6 @@ pub fn decode_wire_image(bytes: &[u8]) -> Option<(SharedImage, usize)> {
     Some((img, byte_len))
 }
 
-/// First index range of a wrapping tile grid shown in a scroll viewport, plus `margin_rows` rows
-/// above and below (A2: only these tiles fetch thumbnails). `scroll_y` is the scrolled distance
-/// (positive, px); `viewport_h` 0 (not laid out yet) counts as one 1200 px screen.
-/// Re-encode wire image bytes (WebP / PNG / JPEG) as uncompressed PNG bytes for clipboard/Save As.
 pub fn wire_image_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
     let (w, h) = (rgba.width(), rgba.height());
@@ -353,7 +331,6 @@ pub fn wire_image_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(encode_bgra_as_png(rgba.as_raw(), w, h))
 }
 
-/// Pick a deterministic demo PNG from `assets\demo` by index (used for mock replay preview).
 pub fn demo_image_path_for_index(assets_dir: &Path, idx: usize) -> Option<PathBuf> {
     const DEMO_FILES: [&str; 6] = [
         "code-agentclient.png",
@@ -367,7 +344,6 @@ pub fn demo_image_path_for_index(assets_dir: &Path, idx: usize) -> Option<PathBu
     candidate.is_file().then_some(candidate)
 }
 
-/// Read PNG bytes for a capture (demo PNG if present, otherwise encoded fallback PNG).
 pub fn capture_png_bytes(
     assets_dir: Option<&Path>,
     id: &str,
@@ -392,15 +368,13 @@ fn build_fallback_render_image(id: &str, app: &str, w: u32, h: u32) -> SharedIma
     AtlasImage::new(Arc::new(RenderImage::new(smallvec![Frame::new(buf)])))
 }
 
-/// Minimal dependency-free RGB PNG encoder (uncompressed zlib stored blocks) for fallback
-/// clipboard copy and Save As when `assets\demo` is not present.
 pub fn encode_bgra_as_png(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
     let w = width as usize;
     let h = height as usize;
     let row_bytes = 1 + w * 3;
     let mut raw = Vec::with_capacity(row_bytes * h);
     for y in 0..h {
-        raw.push(0); // filter: None
+        raw.push(0);
         for x in 0..w {
             let i = (y * w + x) * 4;
             let b = bgra.get(i).copied().unwrap_or(0);
@@ -412,10 +386,9 @@ pub fn encode_bgra_as_png(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
         }
     }
 
-    // Wrap raw scanlines in valid zlib stored blocks (no external deflate crate required).
     let mut zlib = Vec::with_capacity(raw.len() + (raw.len() / 65_535 + 1) * 5 + 6);
-    zlib.push(0x78); // CMF: deflate, 32K window
-    zlib.push(0x01); // FLG: no dict, check bits valid
+    zlib.push(0x78);
+    zlib.push(0x01);
     let mut offset = 0usize;
     while offset < raw.len() {
         let end = (offset + 65_535).min(raw.len());
@@ -435,8 +408,8 @@ pub fn encode_bgra_as_png(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
     let mut ihdr = [0u8; 13];
     ihdr[0..4].copy_from_slice(&width.to_be_bytes());
     ihdr[4..8].copy_from_slice(&height.to_be_bytes());
-    ihdr[8] = 8; // 8-bit
-    ihdr[9] = 2; // RGB
+    ihdr[8] = 8;
+    ihdr[9] = 2;
     write_png_chunk(&mut png, b"IHDR", &ihdr);
     write_png_chunk(&mut png, b"IDAT", &zlib);
     write_png_chunk(&mut png, b"IEND", &[]);
@@ -479,10 +452,6 @@ fn write_png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
-/// Render a launcher `ResultCardTemplate` (`LauncherWindow.xaml` lines 13-58):
-/// `264×178`, `CornerRadius=8`, `"Found <query>  ·  <ago>"` header + `"..."` button,
-/// `142px` thumbnail row (`Margin="6,0,6,6"`, `CornerRadius=6`) with audio snippet or image,
-/// optional `"Weak match"` badge, and bottom-left source chip pill.
 #[allow(clippy::too_many_arguments)]
 pub fn render_result_card(
     flat_idx: usize,
@@ -496,7 +465,6 @@ pub fn render_result_card(
 ) -> AnyElement {
     let hover_bg = t.control_fill_secondary;
 
-    // Single StyledText run preserves exact spaces ("Found <query>  ·  <ago>") matching WinUI <Run> elements.
     let prefix = tr("Found ");
     let sep = "  ·  ";
     let header_str = format!("{prefix}{}{sep}{}", item.query, item.ago);
@@ -664,8 +632,6 @@ pub fn render_result_card(
 
     thumb_box = thumb_box.child(badge_chip);
 
-    // Crisp 2px accent border when selected, 1px card stroke + 1px inner pad when unselected:
-    // zero layout shift and no shadow bleed through the translucent card background.
     v_flex()
         .id(("result-card", flat_idx))
         .w(px(264.0))
@@ -690,8 +656,6 @@ pub fn render_result_card(
         .into_any_element()
 }
 
-/// Shared `CaptureTileTemplate` from `Views/Templates.xaml` (`232×178` min, `CornerRadius=6`)
-/// used by Timeline and other capture grids.
 pub fn render_capture_tile(
     idx: usize,
     item: &CaptureItem,
@@ -802,8 +766,6 @@ pub enum LiveImage {
     Keyframe,
 }
 
-/// Claims and fetches one live thumbnail (320 px) or keyframe off-thread, then stores it in the
-/// view's cache (accessor `cache`) and repaints. No-op when the agent is not live or already claimed.
 pub fn spawn_live_image_fetch<V: 'static>(
     agent: &Arc<dyn AgentApi>,
     thumbs: &mut ThumbnailCache,
@@ -847,7 +809,6 @@ pub fn spawn_live_image_fetch<V: 'static>(
     .detach();
 }
 
-/// Download speed EWMA shared by the Update and Models pages.
 pub struct TransferRate {
     last_bytes: u64,
     last_at: std::time::Instant,
@@ -867,7 +828,6 @@ impl TransferRate {
         }
     }
 
-    /// Folds one progress sample taken at `now` into `bps` (skips samples < 100 ms apart or going backwards).
     pub fn sample(&mut self, now: std::time::Instant, done_bytes: u64, bps: &mut f64) {
         let dt = now.duration_since(self.last_at).as_secs_f64();
         if dt >= 0.1 && done_bytes >= self.last_bytes {
@@ -915,8 +875,6 @@ mod tests {
         );
     }
 
-    /// A2: with more tiles than the byte bound, the shown (pinned) tiles stay cached, so a render
-    /// that asks for them again schedules no fetch and the evict -> refetch loop cannot start.
     #[test]
     fn pinned_entries_are_never_evicted_and_not_refetched() {
         let mut cache = ThumbnailCache::default();
@@ -925,7 +883,6 @@ mod tests {
         for id in &shown {
             fetch(&mut cache, id, 10, 40);
         }
-        // Off-screen tiles fetched after (a scroll that went past them) evict each other, not the shown ones.
         for i in 0..20 {
             fetch(&mut cache, &format!("o{i}"), 10, 40);
         }
@@ -948,22 +905,19 @@ mod tests {
         for id in &shown {
             assert!(!cache.claim_thumb_fetch(id));
         }
-        // Unpinning lets the next insert bring the cache back under the bound.
         cache.set_pinned(HashSet::new());
         fetch(&mut cache, "late", 10, 30);
         assert!(cache.live_bytes() <= 30);
     }
 
-    /// A1: dropping the last holder (eviction, clear) queues the image for `drop_image`.
     #[test]
     fn evicted_and_cleared_images_are_retired_for_atlas_release() {
         let _ = take_retired_images();
         let mut cache = ThumbnailCache::default();
         fetch(&mut cache, "a", 10, 10);
-        fetch(&mut cache, "b", 10, 10); // evicts "a"
+        fetch(&mut cache, "b", 10, 10);
         let shown = cache.resolve_thumb_nonblocking(true, None, "b", "", "");
         cache.clear_live();
-        // "b" is still held by `shown`: only "a" is retired so far (other tests may add theirs).
         let retired_before = take_retired_images().len();
         assert!(retired_before >= 1);
         drop(shown);
@@ -990,9 +944,67 @@ mod tests {
         assert!(cache.has_live("t:a"));
         assert!(cache.has_live("t:b"));
         assert!(!cache.has_live("t:c"));
-        // Keyframes are left to the byte bound.
         assert!(cache.has_live("k:a"));
         assert_eq!(cache.live_bytes(), 300);
         assert!(!cache.release_thumbs_outside(&keep));
     }
+
+    fn fetch_keyframe(cache: &mut ThumbnailCache, id: &str, cost: usize) {
+        assert!(cache.claim_keyframe_fetch(id), "{id} should be fetchable");
+        let g = cache.live_generation();
+        cache.finish_live_fetch_bounded(
+            ThumbnailCache::keyframe_key(id),
+            g,
+            Some((tiny_image(), cost)),
+            1 << 30,
+        );
+    }
+
+    #[test]
+    fn release_keyframes_outside_keeps_pinned_and_listed() {
+        let mut cache = ThumbnailCache::default();
+        for id in ["a", "b", "c", "d"] {
+            fetch_keyframe(&mut cache, id, 100);
+        }
+        cache.set_pinned(HashSet::from([ThumbnailCache::keyframe_key("b")]));
+        let keep = HashSet::from([
+            ThumbnailCache::keyframe_key("a"),
+            ThumbnailCache::keyframe_key("c"),
+        ]);
+        assert!(cache.release_keyframes_outside(&keep));
+        assert!(cache.has_live("k:a") && cache.has_live("k:b") && cache.has_live("k:c"));
+        assert!(!cache.has_live("k:d"));
+        assert_eq!(cache.live_bytes(), 300);
+        assert!(!cache.release_keyframes_outside(&keep));
+    }
+
+    #[test]
+    fn unpinning_before_release_drops_the_previous_viewer_keyframe() {
+        let mut cache = ThumbnailCache::default();
+        for id in ["a", "b"] {
+            fetch_keyframe(&mut cache, id, 100);
+        }
+        cache.set_pinned(HashSet::from([
+            ThumbnailCache::keyframe_key("a"),
+            ThumbnailCache::keyframe_key("b"),
+            ThumbnailCache::thumb_key("a"),
+        ]));
+        let keep = HashSet::from([ThumbnailCache::keyframe_key("a")]);
+        cache.unpin_keyframes_outside(&keep);
+        assert!(cache.release_keyframes_outside(&keep));
+        assert!(cache.has_live("k:a") && !cache.has_live("k:b"));
+        assert!(cache.pinned.contains("t:a"));
+    }
+
+    #[test]
+    fn release_keyframes_outside_leaves_thumbs() {
+        let mut cache = ThumbnailCache::default();
+        fetch(&mut cache, "a", 10, 1 << 30);
+        fetch_keyframe(&mut cache, "a", 100);
+        assert!(cache.release_keyframes_outside(&HashSet::new()));
+        assert!(cache.has_live("t:a"));
+        assert!(!cache.has_live("k:a"));
+        assert_eq!(cache.live_bytes(), 10);
+    }
+
 }

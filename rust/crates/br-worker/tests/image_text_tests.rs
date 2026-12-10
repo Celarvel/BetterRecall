@@ -1,10 +1,7 @@
-#![allow(clippy::too_many_arguments, clippy::identity_op, clippy::cloned_ref_to_slice_refs)] // test helpers and readable index math
-// SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+#![allow(clippy::too_many_arguments, clippy::identity_op, clippy::cloned_ref_to_slice_refs)]
 
 mod common;
 
-use std::collections::HashSet;
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -12,14 +9,11 @@ use std::path::PathBuf;
 use br_worker::engine::ImageInput;
 use br_worker::models::image_pipeline::{ImagePipeline, RgbImage};
 use br_worker::models::manifest::{ImagePreprocessSpec, TokenizerSpec, VisionGraph};
-use br_worker::models::nsfw_classifier::NsfwClassifier;
 use br_worker::models::tokenizer::GemmaTokenizer;
 use br_worker::protocol::WorkerError;
 use common::data_path;
 use image::{ImageFormat, Rgb, RgbImage as ImgRgb};
 use serde::Deserialize;
-
-// ---- UnitTests: SmallPartsTests (W2 parts) ----
 
 #[test]
 fn tokenizer_matches_python_sentencepiece() {
@@ -192,53 +186,6 @@ fn decode_png_and_webp_through_image() {
 }
 
 #[test]
-fn nsfw_softmax() {
-    assert!((NsfwClassifier::block_probability(&[0.0, 0.0], &[1]) - 0.5).abs() < 1e-6);
-    assert!(NsfwClassifier::block_probability(&[0.0, 10.0], &[1]) > 0.9999);
-}
-
-#[test]
-fn nsfw_grid_tiles_and_small_frame_fallbacks() {
-    // Grid 2: quadrants + centre
-    let t2 = NsfwClassifier::tiles(1920, 1080, 224, 224, 2);
-    assert_eq!(
-        vec![
-            (0, 0, 960, 540),
-            (960, 0, 960, 540),
-            (0, 540, 960, 540),
-            (960, 540, 960, 540),
-            (480, 270, 960, 540),
-        ],
-        t2
-    );
-    for (x, y, w, h) in NsfwClassifier::tiles(1281, 1025, 224, 224, 2) {
-        assert!(w == 640 && h == 512 && x + w <= 1281 && y + h <= 1025);
-    }
-
-    // Grid 3: 9 distinct ninths inside frame
-    let t3 = NsfwClassifier::tiles(1920, 1080, 224, 224, 3);
-    assert_eq!(9, t3.len());
-    assert_eq!((1280, 720, 640, 360), *t3.last().unwrap());
-    let uniq: HashSet<(i32, i32, i32, i32)> = t3.into_iter().collect();
-    assert_eq!(9, uniq.len());
-
-    // Small-frame fallbacks & grid=1
-    for (w, h, grid, expected_len) in [
-        (1920, 1080, 1, 0),
-        (600, 600, 3, 5),
-        (447, 447, 3, 0),
-        (400, 1080, 2, 0),
-        (448, 448, 2, 5),
-    ] {
-        assert_eq!(
-            expected_len,
-            NsfwClassifier::tiles(w, h, 224, 224, grid).len(),
-            "w={w} h={h} grid={grid}"
-        );
-    }
-}
-
-#[test]
 fn crop_copies_rectangle() {
     let rgb: Vec<u8> = (0..(4 * 3 * 3) as u8).collect();
     let img = RgbImage {
@@ -253,8 +200,6 @@ fn crop_copies_rectangle() {
     );
     assert!(ImagePipeline::crop(&img, 3, 0, 2, 1).is_err());
 }
-
-// ---- UnitTests: PatchFormTests ----
 
 #[test]
 fn aspect_size_matches_transformers() {

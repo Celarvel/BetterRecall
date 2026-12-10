@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Worker-side settings diff and partial JSON extraction (`WorkerSettingsDiff.cs`).
 
@@ -10,9 +10,9 @@ use serde_json::{Map, Value};
 pub struct WorkerSettingsDiff;
 
 impl WorkerSettingsDiff {
-    /// Pinned list of keys handed to the worker over `--settings-stdin` and watched for restarts.
     pub const KEY_NAMES: &'static [&'static str] = &[
         "inference.device",
+        "inference.runtime",
         "inference.gpuAdapter",
         "inference.modelDir",
         "inference.imageTokens",
@@ -23,11 +23,13 @@ impl WorkerSettingsDiff {
         "inference.cpuThreads",
         "index.dim",
         "audio.language",
+        "audio.whisperModel",
         "governance.ecoQos",
         "security.memoryIsolation",
         "log.level",
         "privacy.nsfwFilter",
-        "privacy.nsfwDetector",
+        "privacy.nsfwLevel",
+        "privacy.nsfwPrecision",
         "privacy.nsfwDevice",
         "privacy.nsfwGpuAdapter",
         "ocr.enabled",
@@ -36,26 +38,35 @@ impl WorkerSettingsDiff {
         "ocr.device",
         "ocr.model",
         "ocr.precision",
-        // 0.4.5-beta.part2: `ocr.model` `auto` follows the edition.
         "inference.edition",
         "inference.embeddingPrecision",
+        "inference.embeddingModel",
         "inference.nerPrecision",
+        "inference.residencyEnabled",
+        "inference.amdExperimental",
+        "perf.workerEcoQos",
+        "perf.workerPriority",
+        "perf.workerMemoryLow",
+        "perf.cpuThreadsRule",
+        "perf.ocrPrecisionBest",
+        "perf.whisperCap",
+        "perf.mode",
+        "perf.audio",
     ];
 
-    /// Returns a copy of `s` with Automatic (`0`) `inference.imageTokens` resolved to a concrete
-    /// budget (`70`, `140` or `280`) from `bench`.
     pub fn resolved(s: &Settings, bench: Option<&BenchReport>) -> Settings {
         let mut out = s.clone();
-        out.inference.image_tokens = Recommender::resolve_image_tokens(s, bench);
+        if s.inference.image_tokens == 0 {
+            out.inference.image_tokens = Recommender::resolve_image_tokens(s, bench)
+                .max(s.budget.image_tokens_floor);
+        }
         out
     }
 
-    /// The first worker-side key that differs, or `None` when the running worker is still current.
     pub fn changed(a: &Settings, b: &Settings) -> Option<&'static str> {
         Self::changed_with_bench(a, b, None)
     }
 
-    /// Like [`Self::changed`], resolving Automatic (`0`) `inference.imageTokens` against `bench`.
     pub fn changed_with_bench(
         a: &Settings,
         b: &Settings,
@@ -70,12 +81,11 @@ impl WorkerSettingsDiff {
             .map(|v| v as _)
     }
 
-    /// The worker keys of `s` as a partial `settings.json` object for `--settings-stdin`.
     pub fn json(s: &Settings) -> String {
         Self::json_with_bench(s, None)
     }
 
-    /// Like [`Self::json`], resolving Automatic (`0`) `inference.imageTokens` against `bench`.
+    // PRIVACY: Forward only the explicit KEY_NAMES allowlist to the worker so cloud keys and unrelated settings stay in the agent.
     pub fn json_with_bench(s: &Settings, bench: Option<&BenchReport>) -> String {
         let resolved = Self::resolved(s, bench);
         let full = serde_json::to_value(&resolved).unwrap_or(Value::Object(Map::new()));
@@ -84,6 +94,9 @@ impl WorkerSettingsDiff {
             let Some((section, name)) = key.split_once('.') else {
                 continue;
             };
+            if section == "perf" {
+                continue;
+            }
             let Some(val) = full.get(section).and_then(|sec| sec.get(name)) else {
                 continue;
             };
@@ -94,6 +107,57 @@ impl WorkerSettingsDiff {
                 map.insert(name.to_string(), val.clone());
             }
         }
+        let mut perf = Map::new();
+        perf.insert(
+            "workerEcoQos".to_string(),
+            Value::Bool(resolved.budget.worker_eco_qos),
+        );
+        perf.insert(
+            "workerPriority".to_string(),
+            Value::String(resolved.budget.worker_priority.as_str().to_string()),
+        );
+        perf.insert(
+            "workerMemoryLow".to_string(),
+            Value::Bool(resolved.budget.worker_memory_low),
+        );
+        perf.insert(
+            "cpuThreadsRule".to_string(),
+            Value::String(resolved.budget.cpu_threads_rule.as_str().to_string()),
+        );
+        perf.insert(
+            "ocrPrecisionBest".to_string(),
+            Value::Bool(resolved.budget.ocr_precision_best),
+        );
+        perf.insert(
+            "whisperCap".to_string(),
+            Value::String(resolved.budget.whisper_rule.as_str().to_string()),
+        );
+        perf.insert(
+            "mode".to_string(),
+            Value::String(resolved.budget.mode.as_str().to_string()),
+        );
+        perf.insert(
+            "audio".to_string(),
+            Value::Bool(resolved.audio.system || resolved.audio.mic),
+        );
+        let attached: Vec<i32> = match bench {
+            Some(b) if !b.hardware.monitors.is_empty() => {
+                b.hardware.monitors.iter().map(|m| m.index).collect()
+            }
+            _ => (0..crate::native::monitor_count()).collect(),
+        };
+        perf.insert(
+            "captureMonitors".to_string(),
+            Value::from(br_contracts::model_pick::captured_monitors(
+                &attached,
+                &resolved.capture.monitors,
+            )),
+        );
+        perf.insert(
+            "captureIntervalMs".to_string(),
+            Value::from(resolved.capture.interval_ms),
+        );
+        out.insert("perf".to_string(), Value::Object(perf));
         serde_json::to_string(&Value::Object(out)).unwrap_or_else(|_| "{}".to_string())
     }
 }
@@ -101,6 +165,7 @@ impl WorkerSettingsDiff {
 fn get_key(s: &Settings, key: &str) -> String {
     match key {
         "inference.device" => s.inference.device.clone(),
+        "inference.runtime" => s.inference.runtime.clone(),
         "inference.gpuAdapter" => s.inference.gpu_adapter.clone(),
         "inference.modelDir" => s.inference.model_dir.clone(),
         "inference.imageTokens" => s.inference.image_tokens.to_string(),
@@ -111,11 +176,13 @@ fn get_key(s: &Settings, key: &str) -> String {
         "inference.cpuThreads" => s.inference.cpu_threads.to_string(),
         "index.dim" => s.index.dim.to_string(),
         "audio.language" => s.audio.language.clone(),
+        "audio.whisperModel" => s.audio.whisper_model.clone(),
         "governance.ecoQos" => s.governance.eco_qos.to_string(),
         "security.memoryIsolation" => s.security.memory_isolation.to_string(),
         "log.level" => s.log.level.clone(),
         "privacy.nsfwFilter" => s.privacy.nsfw_filter.to_string(),
-        "privacy.nsfwDetector" => s.privacy.nsfw_detector.to_string(),
+        "privacy.nsfwLevel" => s.privacy.nsfw_level.clone(),
+        "privacy.nsfwPrecision" => s.privacy.nsfw_precision.clone(),
         "privacy.nsfwDevice" => s.privacy.nsfw_device.clone(),
         "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter.clone(),
         "ocr.enabled" => s.ocr.enabled.to_string(),
@@ -126,7 +193,42 @@ fn get_key(s: &Settings, key: &str) -> String {
         "ocr.precision" => s.ocr.precision.clone(),
         "inference.edition" => s.inference.edition.clone(),
         "inference.embeddingPrecision" => s.inference.embedding_precision.clone(),
+        "inference.embeddingModel" => s.inference.embedding_model.clone(),
         "inference.nerPrecision" => s.inference.ner_precision.clone(),
+        "inference.residencyEnabled" => s.inference.residency_enabled.to_string(),
+        "inference.amdExperimental" => s.inference.amd_experimental.to_string(),
+        "perf.workerEcoQos" => s.budget.worker_eco_qos.to_string(),
+        "perf.workerPriority" => s.budget.worker_priority.as_str().to_string(),
+        "perf.workerMemoryLow" => s.budget.worker_memory_low.to_string(),
+        "perf.cpuThreadsRule" => s.budget.cpu_threads_rule.as_str().to_string(),
+        "perf.ocrPrecisionBest" => s.budget.ocr_precision_best.to_string(),
+        "perf.whisperCap" => s.budget.whisper_rule.as_str().to_string(),
+        "perf.mode" => s.budget.mode.as_str().to_string(),
+        "perf.audio" => (s.audio.system || s.audio.mic).to_string(),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use br_contracts::{PerfContext, PerfMode, performance};
+
+    use super::*;
+
+    #[test]
+    fn mode_switch_restarts_only_for_restart_keys() {
+        let mut high = Settings::default();
+        high.performance.mode = PerfMode::High.as_str().to_string();
+        performance::apply(&mut high, &PerfContext::default());
+
+        let mut highest = Settings::default();
+        highest.performance.mode = PerfMode::Highest.as_str().to_string();
+        performance::apply(&mut highest, &PerfContext::default());
+
+        assert!(WorkerSettingsDiff::changed(&high, &highest).is_some());
+
+        let mut interval_only = high.clone();
+        interval_only.capture.interval_ms = 5_000;
+        assert_eq!(None, WorkerSettingsDiff::changed(&high, &interval_only));
     }
 }

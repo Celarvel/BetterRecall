@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Draws the feature tour on the Progress page: the slide's title and text, its GIF (decoded
-//! with WIC, scaled to the picture box) and a counter. Slides move on by themselves.
-//!
-//! GIFs must be recorded as full frames (no partial-rectangle optimisation), 10 fps.
+//! with WIC, scaled to the picture box) and a counter.
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -33,7 +31,6 @@ use windows::core::BOOL;
 use crate::wizard::ids::{IDC_TOUR_COUNTER, IDC_TOUR_IMAGE, IDC_TOUR_TEXT, IDC_TOUR_TITLE};
 use crate::wizard::tour::{TOUR_DIR, TOUR_JSON, TourDeck, TourState, parse_tour};
 
-/// Most frames kept per slide (12 s at 10 fps).
 const MAX_FRAMES: u32 = 120;
 const CONTROLS: [u16; 4] = [IDC_TOUR_IMAGE, IDC_TOUR_TITLE, IDC_TOUR_TEXT, IDC_TOUR_COUNTER];
 
@@ -45,9 +42,9 @@ pub struct TourPlayer {
     frame_size: (i32, i32),
 }
 
-/// Windows "Animation effects" off counts as Limited Motion: slides show their first frame.
 fn animations_off() -> bool {
     let mut on = BOOL(1);
+    // SAFETY: &mut on is a valid aligned BOOL pointer matching SPI_GETCLIENTAREAANIMATION.
     let ok = unsafe {
         SystemParametersInfoW(
             SPI_GETCLIENTAREAANIMATION,
@@ -60,10 +57,8 @@ fn animations_off() -> bool {
 }
 
 impl TourPlayer {
-    /// The deck from the payload, or `None` when it is missing or invalid (no tour then).
     pub fn load(exe: &Path) -> Option<Self> {
         let json = crate::payload::read_payload_entry(exe, TOUR_JSON).ok()??;
-        // A deck that fails its checks is simply not shown.
         let deck = parse_tour(&String::from_utf8(json).ok()?).ok()?;
         let state = TourState::new(deck.slides.len(), deck.slide_ms, animations_off());
         Some(Self {
@@ -77,7 +72,9 @@ impl TourPlayer {
 
     pub fn show(&mut self, page: HWND, visible: bool) {
         for id in CONTROLS {
+            // SAFETY: page is a live dialog HWND passed from the UI thread.
             if let Ok(h) = unsafe { GetDlgItem(Some(page), i32::from(id)) } {
+                // SAFETY: h is a valid child control HWND returned by GetDlgItem.
                 let _ = unsafe { ShowWindow(h, if visible { SW_SHOW } else { SW_HIDE }) };
             }
         }
@@ -88,7 +85,6 @@ impl TourPlayer {
         }
     }
 
-    /// Called every `FRAME_MS` by the page timer.
     pub fn on_timer(&mut self, page: HWND) {
         let t = self.state.tick(crate::wizard::tour::FRAME_MS);
         if t.slide {
@@ -103,13 +99,11 @@ impl TourPlayer {
         set_text(page, IDC_TOUR_TITLE, &slide.title);
         set_text(page, IDC_TOUR_TEXT, &slide.text);
         set_text(page, IDC_TOUR_COUNTER, &self.state.counter());
-        // The picture's window text is its screen-reader name.
         set_text(page, IDC_TOUR_IMAGE, &slide.alt);
         self.free_frames();
         let (w, h) = control_size(page, IDC_TOUR_IMAGE);
         let name = format!("{TOUR_DIR}/{}", slide.image);
         let max = if self.state.still { 1 } else { MAX_FRAMES };
-        // A missing or unreadable GIF leaves a text-only slide.
         if let Ok(Some(bytes)) = crate::payload::read_payload_entry(&self.exe, &name)
             && let Ok((frames, size)) = decode_gif(&bytes, w, h, max)
         {
@@ -122,13 +116,14 @@ impl TourPlayer {
 
     fn free_frames(&mut self) {
         for b in self.frames.drain(..) {
+            // SAFETY: Each drained HBITMAP is owned by self.frames and not selected into any DC.
             let _ = unsafe { DeleteObject(HGDIOBJ(b.0)) };
         }
     }
 
-    /// `WM_DRAWITEM` for the picture box: the current frame, centred on the window colour.
     pub fn draw(&self, dis: &DRAWITEMSTRUCT) {
         let rc = dis.rcItem;
+        // SAFETY: dis.hDC is the valid WM_DRAWITEM DC and bg is a cached or system brush.
         unsafe {
             let bg = crate::wizard::dark::background_brush()
                 .unwrap_or_else(|| GetSysColorBrush(COLOR_WINDOW));
@@ -154,6 +149,7 @@ impl Drop for TourPlayer {
 }
 
 fn blit(dc: HDC, bmp: HBITMAP, x: i32, y: i32, w: i32, h: i32) {
+    // SAFETY: dc is a valid WM_DRAWITEM DC and bmp is owned by self.frames; old is restored before DeleteDC.
     unsafe {
         let mem = CreateCompatibleDC(Some(dc));
         let old = SelectObject(mem, HGDIOBJ(bmp.0));
@@ -165,6 +161,7 @@ fn blit(dc: HDC, bmp: HBITMAP, x: i32, y: i32, w: i32, h: i32) {
 
 fn set_text(page: HWND, id: u16, text: &str) {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: page is a live dialog HWND and wide is a NUL-terminated UTF-16 buffer alive for the call.
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::SetDlgItemTextW(
             page,
@@ -175,14 +172,18 @@ fn set_text(page: HWND, id: u16, text: &str) {
 }
 
 fn invalidate(page: HWND, id: u16) {
+    // SAFETY: page is a live dialog HWND on the UI thread.
     if let Ok(h) = unsafe { GetDlgItem(Some(page), i32::from(id)) } {
+        // SAFETY: h is a valid child control HWND returned by GetDlgItem.
         let _ = unsafe { InvalidateRect(Some(h), None, false) };
     }
 }
 
 fn control_size(page: HWND, id: u16) -> (u32, u32) {
     let mut rc = RECT::default();
+    // SAFETY: page is a live dialog HWND on the UI thread.
     if let Ok(h) = unsafe { GetDlgItem(Some(page), i32::from(id)) } {
+        // SAFETY: h is a valid child HWND from GetDlgItem and &mut rc is a stack RECT.
         let _ = unsafe { GetClientRect(h, &mut rc) };
     }
     (
@@ -191,7 +192,6 @@ fn control_size(page: HWND, id: u16) -> (u32, u32) {
     )
 }
 
-/// The size that fits `src` into `box_` keeping its aspect.
 pub fn fit(src: (u32, u32), box_: (u32, u32)) -> (u32, u32) {
     let (sw, sh) = (src.0.max(1) as u64, src.1.max(1) as u64);
     let (bw, bh) = (box_.0.max(1) as u64, box_.1.max(1) as u64);
@@ -202,15 +202,14 @@ pub fn fit(src: (u32, u32), box_: (u32, u32)) -> (u32, u32) {
     }
 }
 
-/// Decodes up to `max` frames of a GIF, each scaled to fit `w` x `h`, into 32-bit DIBs.
 fn decode_gif(
     bytes: &[u8],
     w: u32,
     h: u32,
     max: u32,
 ) -> windows::core::Result<(Vec<HBITMAP>, (i32, i32))> {
+    // SAFETY: Runs on the STA UI thread; bytes outlives the WIC stream and px has size stride * th.
     unsafe {
-        // The wizard thread may already be in an apartment; either way WIC works.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -266,11 +265,14 @@ fn dib_from(px: &[u8], w: i32, h: i32) -> Option<HBITMAP> {
         ..Default::default()
     };
     let mut bits: *mut c_void = std::ptr::null_mut();
+    // SAFETY: info has valid BITMAPINFOHEADER size/dimensions and &mut bits receives the pixel buffer.
     let bmp = unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
     if bits.is_null() {
+        // SAFETY: bmp is an owned HBITMAP from CreateDIBSection not selected into any DC.
         let _ = unsafe { DeleteObject(HGDIOBJ(bmp.0)) };
         return None;
     }
+    // SAFETY: bits is non-null GDI memory of w * h * 4 bytes (== px.len()), disjoint from px.
     unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), bits.cast::<u8>(), px.len()) };
     Some(bmp)
 }

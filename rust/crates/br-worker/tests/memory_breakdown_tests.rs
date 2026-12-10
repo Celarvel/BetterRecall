@@ -1,20 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Per-step worker memory breakdown with real models (ignored by default).
-//!
-//! Run with:
-//! - `BR_MEM_MODELS`: existing models root directory (not copied)
-//! - `BR_MEM_DEVICE`: optional `inference.device` (default `auto`)
-//! - `BR_MEM_OCR_DEVICE`: optional `ocr.device` (default `auto`)
-//! - `BR_MEM_OUT`: optional path to write all measured rows as JSON
 
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use br_contracts::Settings;
 use br_worker::engine::{IWorkerEngine, ImageInput, RealEngine, TextKind};
@@ -24,7 +19,13 @@ use br_worker::inference::openvino::OpenVinoBackend;
 use br_worker::inference::{DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, TensorType};
 use br_worker::memory::{process_memory_mb, trim_working_set};
 use br_worker::models::catalog::ModelCatalog;
+use br_worker::models::embedder::{
+    Embedder, OPENVINO_TEXT_LENGTHS, TextLayout, parse_text_lengths, set_text_lengths_for_test,
+};
+use br_worker::models::image_pipeline::ImagePipeline;
 use br_worker::models::manifest::ModelManifest;
+use br_worker::models::tokenizer::GemmaTokenizer;
+use br_worker::vectors::VectorMath;
 use common::ScopedDir;
 use serde::Serialize;
 
@@ -36,6 +37,10 @@ struct MemRow {
     private_mb: i64,
     ws_mb: i64,
     delta_private_mb: i64,
+    gpu_dedicated_mb: i64,
+    gpu_shared_mb: i64,
+    npu_dedicated_mb: i64,
+    npu_shared_mb: i64,
 }
 
 struct RenderedScreen {
@@ -64,7 +69,6 @@ struct ScreenStyle {
     font_size: i32,
 }
 
-/// Renders a synthetic multi-line screenshot into a top-down BGRA buffer using Win32 GDI.
 fn render_screen(
     width: i32,
     height: i32,
@@ -91,6 +95,7 @@ fn render_screen(
 
     impl Drop for GdiCleanup {
         fn drop(&mut self) {
+            // SAFETY: GdiCleanup exclusively owns hdc, hbmp, and hfont and restores prior selections before deleting them on this thread.
             unsafe {
                 if !self.old_font.is_invalid() {
                     SelectObject(self.hdc, self.old_font);
@@ -111,6 +116,7 @@ fn render_screen(
         }
     }
 
+    // SAFETY: GDI DC, 32-bpp DIB section, and font are created on this thread, guarded by GdiCleanup, and flushed before reading bits.
     unsafe {
         let hdc = CreateCompatibleDC(None);
         assert!(!hdc.is_invalid(), "CreateCompatibleDC failed");
@@ -344,12 +350,20 @@ fn record_step(rows: &mut Vec<MemRow>, last_private: &mut Option<i64>, step: &st
     let (ws_mb, private_mb) = process_memory_mb();
     let delta_private_mb = last_private.map_or(0, |prev| private_mb - prev);
     *last_private = Some(private_mb);
-    println!("{step:<28} | {private_mb:>10} | {ws_mb:>10} | {delta_private_mb:>+13}");
+    let dev = br_contracts::usage::sample_gpu_memory(std::process::id());
+    println!(
+        "{step:<28} | {private_mb:>10} | {ws_mb:>10} | {delta_private_mb:>+13} | {}",
+        dev.log_tail()
+    );
     rows.push(MemRow {
         step: step.to_string(),
         private_mb,
         ws_mb,
         delta_private_mb,
+        gpu_dedicated_mb: dev.gpu_dedicated_mb,
+        gpu_shared_mb: dev.gpu_shared_mb,
+        npu_dedicated_mb: dev.npu_dedicated_mb,
+        npu_shared_mb: dev.npu_shared_mb,
     });
 }
 
@@ -379,7 +393,7 @@ fn run_pass(
     record_step(rows, last_private, &format!("{phase}/hello+preload"));
 
     for (idx, screen) in screens.iter().enumerate() {
-        if let Err(e) = engine.embed_image(&screen.as_input(), None, 1, None) {
+        if let Err(e) = engine.embed_image(&screen.as_input(), None) {
             eprintln!("  [note] {phase}/embed_image[{idx}]: {e}");
         }
     }
@@ -414,24 +428,15 @@ fn run_pass(
     record_step(rows, last_private, &format!("{phase}/ner_3_texts"));
 
     let nsfw_thresh = s.privacy.nsfw_filter.then_some(s.privacy.nsfw_threshold);
-    let nsfw_det = (s.privacy.nsfw_filter && s.privacy.nsfw_detector)
-        .then_some(s.privacy.nsfw_detector_threshold);
-    if nsfw_thresh.is_some() || nsfw_det.is_some() {
-        if let Err(e) = engine.embed_image(
-            &screens[0].as_input(),
-            nsfw_thresh,
-            s.privacy.nsfw_grid,
-            nsfw_det,
-        ) {
+    if nsfw_thresh.is_some() {
+        if let Err(e) = engine.embed_image(&screens[0].as_input(), nsfw_thresh) {
             eprintln!("  [note] {phase}/nsfw: {e}");
         }
         record_step(rows, last_private, &format!("{phase}/nsfw"));
     }
 
-    // BR_MEM_SOAK=N (warm pass only): N rounds of image embed + OCR + NER, a row every 50.
     let soak: usize = std::env::var("BR_MEM_SOAK").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     if phase == "warm" && soak > 0 {
-        // Varied sizes and text, as real captures are (OCR shapes differ per size/line width).
         let sizes = [(1280, 720), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (1024, 768), (800, 600), (1440, 900), (3840, 2160), (1920, 1200), (1280, 1024), (2880, 1800)];
         let style = ScreenStyle { bg: [250, 250, 250], fg: [20, 20, 20], accent: Some([40, 90, 160]), grid: false, font_size: 26 };
         let long = "The quarterly review meeting moved to Thursday at 3 pm in room 4B with the finance team";
@@ -446,7 +451,7 @@ fn run_pass(
             .collect();
         for i in 1..=soak {
             let sc = &soak_screens[i % soak_screens.len()];
-            let _ = engine.embed_image(&sc.as_input(), None, 1, None);
+            let _ = engine.embed_image(&sc.as_input(), None);
             let _ = engine.ocr(&sc.as_input(), true);
             if i % 50 == 0 {
                 record_step(rows, last_private, &format!("{phase}/soak_{i}"));
@@ -454,7 +459,6 @@ fn run_pass(
         }
     }
 
-    // BR_MEM_IDLE_S=N (warm pass): stay idle N s so the worker's idle trim can run.
     let idle_s: u64 = std::env::var("BR_MEM_IDLE_S").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     if phase == "warm" && idle_s > 0 {
         std::thread::sleep(Duration::from_secs(idle_s));
@@ -486,7 +490,6 @@ fn breakdown_cold_then_warm() {
         .unwrap_or_else(|| "auto".to_string());
 
     let home = ScopedDir::new("mem-breakdown");
-    // Worker log at Debug: "mem after <step>" and per-run usage lines land in BR_MEM_LOGS (or <home>/logs).
     let logs = std::env::var_os("BR_MEM_LOGS").map(PathBuf::from).unwrap_or_else(|| home.path().join("logs"));
     br_worker::hosting::Log::init(Some(logs), "debug");
     let s = build_settings(&models_dir, &device, &ocr_device);
@@ -502,10 +505,8 @@ fn breakdown_cold_then_warm() {
     let mut rows = Vec::new();
     let mut last_private = None;
 
-    // Cold start: no device cache yet, so device selection benchmarks and writes device.json.
     run_pass("cold", home.path(), &s, &screens, &ner_screens, &mut rows, &mut last_private);
 
-    // Warm start: second engine on the same scratch home (device cache now present).
     run_pass("warm", home.path(), &s, &screens, &ner_screens, &mut rows, &mut last_private);
 
     if let Some(out_os) = std::env::var_os("BR_MEM_OUT")
@@ -580,8 +581,7 @@ fn discover_graphs(models_dir: &Path) -> Vec<GraphEntry> {
         ModelCatalog::SIGLIP,
         ModelCatalog::OCR,
         ModelCatalog::NER,
-        ModelCatalog::NSFW,
-        ModelCatalog::NSFW_DETECTOR,
+        ModelCatalog::NSFW_FILTER,
         ModelCatalog::VAD,
     ];
     let mut out = Vec::new();
@@ -669,26 +669,13 @@ fn representative_shapes(
                 shapes.insert(mask.to_string(), vec![1, max_tok]);
             }
         }
-        ModelCatalog::NSFW => {
-            if let Some(c) = manifest.and_then(|m| m.classifier.as_ref())
-                && !c.input.is_empty()
-                && c.height > 0
-                && c.width > 0
+        ModelCatalog::NSFW_FILTER => {
+            if let Some(f) = manifest.and_then(|m| m.filter.as_ref())
+                && !f.input.is_empty()
             {
                 shapes.insert(
-                    c.input.clone(),
-                    vec![1, 3, i64::from(c.height), i64::from(c.width)],
-                );
-            }
-        }
-        ModelCatalog::NSFW_DETECTOR => {
-            if let Some(d) = manifest.and_then(|m| m.detector.as_ref())
-                && !d.input.is_empty()
-                && d.size > 0
-            {
-                shapes.insert(
-                    d.input.clone(),
-                    vec![1, 3, i64::from(d.size), i64::from(d.size)],
+                    f.input.clone(),
+                    vec![1, 3, i64::from(f.pad[1]), i64::from(f.pad[0])],
                 );
             }
         }
@@ -822,11 +809,12 @@ fn measure_one_graph(
     manifest: Option<&ModelManifest>,
     backend: &dyn IInferenceBackend,
     device: &DeviceInfo,
+    cache_dir: Option<&Path>,
 ) -> GraphRow {
     let needs_static = device.kind != DeviceKind::Cpu;
     let shapes = representative_shapes(entry, manifest, needs_static);
     let (ws0, priv0) = process_memory_mb();
-    let loaded = backend.load(&entry.path, device, None, shapes.as_ref());
+    let loaded = backend.load(&entry.path, device, cache_dir, shapes.as_ref());
     let (ws1, priv1) = process_memory_mb();
     let session = match loaded {
         Ok(s) => s,
@@ -1012,6 +1000,13 @@ fn per_graph_breakdown() {
     );
     println!("{}", "-".repeat(138));
 
+    let ov_import = std::env::var_os("BR_OV_IMPORT").is_some_and(|v| v == "1");
+    let import_cache = if ov_import {
+        Some(ScopedDir::new("ov-import-cache"))
+    } else {
+        None
+    };
+
     let mut rows = Vec::new();
     for entry in &graphs {
         let is_xml = entry
@@ -1024,9 +1019,18 @@ fn per_graph_breakdown() {
             if is_xml && backend.is_onnx_backend() {
                 continue;
             }
-            let row = measure_one_graph(entry, manifest, backend.as_ref(), device);
+            let cdir = import_cache
+                .as_ref()
+                .filter(|_| !backend.is_onnx_backend())
+                .map(|d| d.path.as_path());
+            let row = measure_one_graph(entry, manifest, backend.as_ref(), device, cdir);
             print_graph_row(&row);
             rows.push(row);
+            if cdir.is_some() {
+                let imported = measure_one_graph(entry, manifest, backend.as_ref(), device, cdir);
+                print_graph_row(&imported);
+                rows.push(imported);
+            }
         }
     }
 
@@ -1047,4 +1051,439 @@ fn per_graph_breakdown() {
             );
         });
     }
+}
+
+const LATENCY_WARMUP_RUNS: usize = 3;
+const LATENCY_TIMED_RUNS: usize = 30;
+const SAME_VECTOR_COSINE: f64 = 0.999;
+
+#[derive(Debug, Serialize)]
+struct LatencyRow {
+    layout: String,
+    path: String,
+    tokens: usize,
+    seq_used: i32,
+    p50_ms: f64,
+    p95_ms: f64,
+    private_mb: i64,
+    ws_mb: i64,
+    compile_ms: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct LatencyOut {
+    layout: String,
+    lengths: Vec<i32>,
+    device: String,
+    budget: i32,
+    private_before_mb: i64,
+    private_after_load_mb: i64,
+    ws_after_load_mb: i64,
+    text_compile_ms: f64,
+    vision_compile_ms: f64,
+    rows: Vec<LatencyRow>,
+    vectors: BTreeMap<String, Vec<f32>>,
+}
+
+fn layout_name(lengths: &[i32]) -> String {
+    let mut want = lengths.to_vec();
+    want.sort_unstable();
+    for l in [TextLayout::A, TextLayout::B, TextLayout::C, TextLayout::D] {
+        let mut have = l.lengths().to_vec();
+        have.sort_unstable();
+        if have == want {
+            return format!("{l:?}");
+        }
+    }
+    format!("custom {want:?}")
+}
+
+fn percentile(sorted_ms: &[f64], p: f64) -> f64 {
+    let idx = ((sorted_ms.len() as f64 - 1.0) * p).round() as usize;
+    sorted_ms[idx.min(sorted_ms.len() - 1)]
+}
+
+fn text_of_tokens(tok: &GemmaTokenizer, template: &str, target: usize) -> (String, usize) {
+    const WORDS: &[&str] = &[
+        "quarterly", "sales", "report", "for", "the", "widget", "alpha", "product", "line",
+        "shows", "steady", "growth", "across", "every", "region", "and", "sales", "channel",
+    ];
+    let mut words: Vec<&str> = Vec::new();
+    for i in 0..4096 {
+        words.push(WORDS[i % WORDS.len()]);
+        let text = words.join(" ");
+        let n = tok.encode(&template.replace("{text}", &text), 4096).len();
+        if n >= target {
+            return (text, n);
+        }
+    }
+    panic!("could not build a {target}-token text");
+}
+
+#[test]
+#[ignore = "needs BR_MEM_MODELS"]
+fn text_length_latency() {
+    let models_dir = PathBuf::from(
+        std::env::var_os("BR_MEM_MODELS")
+            .expect("BR_MEM_MODELS must be set to an existing models root"),
+    );
+    assert!(
+        models_dir.is_dir(),
+        "BR_MEM_MODELS is not a directory: {}",
+        models_dir.display()
+    );
+    let target = std::env::var("BR_MEM_GRAPH_DEVICE")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "gpu".to_string());
+    let kind = match target.as_str() {
+        "cpu" => DeviceKind::Cpu,
+        "gpu" => DeviceKind::Gpu,
+        "npu" => DeviceKind::Npu,
+        other => panic!("unsupported BR_MEM_GRAPH_DEVICE={other:?} (expected cpu, gpu, or npu)"),
+    };
+    let lengths = match std::env::var("BR_TEXT_LENGTHS") {
+        Ok(s) => parse_text_lengths(&s)
+            .unwrap_or_else(|| panic!("BR_TEXT_LENGTHS={s:?} is not a comma list of lengths")),
+        Err(_) => OPENVINO_TEXT_LENGTHS.to_vec(),
+    };
+    set_text_lengths_for_test(Some(lengths.clone()));
+    let layout = layout_name(&lengths);
+    let budget = std::env::var("BR_MEM_BUDGET")
+        .ok()
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .unwrap_or(140);
+
+    let ov = OpenVinoBackend::try_create().expect("OpenVINO available");
+    let device = ov
+        .devices()
+        .iter()
+        .find(|d| d.kind == kind)
+        .cloned()
+        .unwrap_or_else(|| panic!("no OpenVINO {target} device"));
+    let ov: Arc<dyn IInferenceBackend> = Arc::new(ov);
+
+    let manifest = ModelCatalog::load_embedder(&models_dir).expect("embedder manifest under BR_MEM_MODELS");
+    let precision = manifest.has_precisions().then(|| "fp16".to_string());
+    let tok_spec = manifest.tokenizer.clone().expect("embedder tokenizer");
+    let tok = GemmaTokenizer::from_file(&manifest.path_of(&tok_spec.file), tok_spec)
+        .expect("load tokenizer");
+    let pad_to_max = manifest.tokenizer.as_ref().is_some_and(|t| t.pad_to_max);
+    let prompts = manifest.prompts.clone().unwrap_or_default();
+
+    trim_working_set("text_length_latency start");
+    let (_, private_before) = process_memory_mb();
+    let mut e = Embedder::with_precision(
+        Arc::clone(&ov),
+        device.clone(),
+        manifest,
+        budget,
+        None,
+        None,
+        precision,
+    )
+    .expect("embedder");
+    let t0 = Instant::now();
+    e.load_all(true, false).expect("compile text lengths");
+    let text_compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let t1 = Instant::now();
+    if e.has_vision() {
+        e.load_all(false, true).expect("compile vision");
+    }
+    let vision_compile_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    let (ws_after_load, private_after_load) = process_memory_mb();
+    let kept = e.text_lengths();
+    println!(
+        "layout {layout}: kept lengths {kept:?} on {} (budget {budget}); text compile {text_compile_ms:.0} ms, vision compile {vision_compile_ms:.0} ms; private {private_before} -> {private_after_load} MB",
+        device.id
+    );
+
+    let seq_for = |n: usize| -> i32 {
+        if pad_to_max {
+            *kept.last().expect("kept lengths")
+        } else {
+            kept.iter()
+                .copied()
+                .find(|&s| s as usize >= n)
+                .unwrap_or_else(|| *kept.last().expect("kept lengths"))
+        }
+    };
+
+    let mut texts: Vec<(String, TextKind, String, usize)> = Vec::new();
+    let (query, _) = text_of_tokens(&tok, "{text}", 12);
+    let query_tokens = tok.encode(&prompts.query.replace("{text}", &query), 4096).len();
+    texts.push(("query".to_string(), TextKind::Query, query, query_tokens));
+    for target in [50usize, 200, 450] {
+        let (doc, n) = text_of_tokens(&tok, &prompts.document, target);
+        assert!(
+            (target..=target + 8).contains(&n),
+            "document text for {target} tokens encodes to {n}"
+        );
+        texts.push((format!("doc{target}"), TextKind::Document, doc, n));
+    }
+
+    let mut rows = Vec::new();
+    let mut vectors: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    let mut time_path = |path: &str,
+                         tokens: usize,
+                         seq_used: i32,
+                         compile_ms: f64,
+                         run: &mut dyn FnMut() -> Vec<f32>| {
+        for _ in 0..LATENCY_WARMUP_RUNS {
+            run();
+        }
+        let mut ms = Vec::with_capacity(LATENCY_TIMED_RUNS);
+        let mut last = Vec::new();
+        for _ in 0..LATENCY_TIMED_RUNS {
+            let t = Instant::now();
+            last = run();
+            ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        ms.sort_by(f64::total_cmp);
+        let (ws, private) = process_memory_mb();
+        let row = LatencyRow {
+            layout: layout.clone(),
+            path: path.to_string(),
+            tokens,
+            seq_used,
+            p50_ms: percentile(&ms, 0.50),
+            p95_ms: percentile(&ms, 0.95),
+            private_mb: private,
+            ws_mb: ws,
+            compile_ms,
+        };
+        println!(
+            "{:<6} | {:<6} | {:>6} | {:>8} | {:>9.1} | {:>9.1} | {:>10} | {:>6} | {:>10.0}",
+            row.layout,
+            row.path,
+            row.tokens,
+            row.seq_used,
+            row.p50_ms,
+            row.p95_ms,
+            row.private_mb,
+            row.ws_mb,
+            row.compile_ms
+        );
+        vectors.insert(path.to_string(), last);
+        rows.push(row);
+    };
+
+    println!(
+        "{:<6} | {:<6} | {:>6} | {:>8} | {:>9} | {:>9} | {:>10} | {:>6} | {:>10}",
+        "layout", "path", "tokens", "seq_used", "p50_ms", "p95_ms", "private_mb", "ws_mb", "compile_ms"
+    );
+    for (path, kind, text, n) in &texts {
+        let seq = seq_for(*n);
+        time_path(path, *n, seq, text_compile_ms, &mut || {
+            e.embed_text(text, *kind).expect("embed text")
+        });
+    }
+    if e.has_vision() {
+        let screens = build_screens();
+        let rgb = ImagePipeline::decode(&screens[0].as_input()).expect("decode rendered screen");
+        let seq = e.fusion_text_seq().unwrap_or(0);
+        let tokens = e.image_tokens() as usize;
+        time_path("image", tokens, seq, vision_compile_ms, &mut || {
+            e.embed_image(&rgb, None).expect("embed image")
+        });
+    }
+    set_text_lengths_for_test(None);
+
+    let out = LatencyOut {
+        layout: layout.clone(),
+        lengths: kept.clone(),
+        device: device.id.clone(),
+        budget,
+        private_before_mb: private_before,
+        private_after_load_mb: private_after_load,
+        ws_after_load_mb: ws_after_load,
+        text_compile_ms,
+        vision_compile_ms,
+        rows,
+        vectors,
+    };
+    if let Some(out_os) = std::env::var_os("BR_MEM_GRAPH_OUT")
+        && !out_os.is_empty()
+    {
+        let out_path = PathBuf::from(out_os);
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).expect("create BR_MEM_GRAPH_OUT parent dir");
+        }
+        let json = serde_json::to_string_pretty(&out).expect("serialize latency JSON");
+        fs::write(&out_path, json).unwrap_or_else(|e| {
+            panic!(
+                "failed to write BR_MEM_GRAPH_OUT at {}: {e}",
+                out_path.display()
+            );
+        });
+    }
+
+    if let Some(ref_os) = std::env::var_os("BR_TEXT_REF")
+        && !ref_os.is_empty()
+    {
+        let ref_path = PathBuf::from(ref_os);
+        let raw = fs::read_to_string(&ref_path)
+            .unwrap_or_else(|e| panic!("read BR_TEXT_REF {}: {e}", ref_path.display()));
+        let reference: serde_json::Value = serde_json::from_str(&raw).expect("parse BR_TEXT_REF");
+        let ref_vectors = reference
+            .get("vectors")
+            .and_then(|v| v.as_object())
+            .expect("BR_TEXT_REF has a vectors object");
+        let mut bad = Vec::new();
+        for (path, v) in &out.vectors {
+            let Some(r) = ref_vectors.get(path).and_then(|x| x.as_array()) else {
+                continue;
+            };
+            let r: Vec<f32> = r.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect();
+            let cos = VectorMath::cosine(v, &r).expect("same vector length");
+            println!("{layout} {path}: cosine vs reference {cos:.6}");
+            if cos < SAME_VECTOR_COSINE {
+                bad.push(format!("{path} {cos:.6}"));
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "layout {layout} vectors differ from the reference (cosine < {SAME_VECTOR_COSINE}): {}; re-embed needed",
+            bad.join(", ")
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs BR_MEM_MODELS and OpenVINO"]
+fn ov_import_roundtrip() {
+    let models_dir = PathBuf::from(
+        std::env::var_os("BR_MEM_MODELS")
+            .expect("BR_MEM_MODELS must be set to an existing models root"),
+    );
+    let target = std::env::var("BR_MEM_GRAPH_DEVICE")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "cpu".to_string());
+    let ov = OpenVinoBackend::try_create().expect("OpenVINO must be available");
+    let dev = ov
+        .devices()
+        .iter()
+        .find(|d| match target.as_str() {
+            "npu" => d.kind == DeviceKind::Npu,
+            "gpu" => d.kind == DeviceKind::Gpu,
+            _ => d.kind == DeviceKind::Cpu,
+        })
+        .cloned()
+        .expect("target OpenVINO device not found");
+    let graphs = discover_graphs(&models_dir);
+    let entry = graphs.first().expect("at least one graph in BR_MEM_MODELS");
+    let manifest = ModelCatalog::load(&models_dir, &entry.component);
+    let shapes = representative_shapes(entry, manifest.as_ref(), dev.kind != DeviceKind::Cpu);
+    let cache = ScopedDir::new("ov-import-roundtrip");
+
+    let s_compile = ov
+        .load(&entry.path, &dev, Some(&cache.path), shapes.as_ref())
+        .expect("compile + export");
+    let feed = zero_feed(entry, s_compile.inputs(), shapes.as_ref());
+    let out1 = s_compile.run(&feed).expect("run compiled");
+    drop(s_compile);
+    trim_working_set("ov_import_roundtrip after compile drop");
+    let (_, priv_before_import) = process_memory_mb();
+
+    let s_import = ov
+        .load(&entry.path, &dev, Some(&cache.path), shapes.as_ref())
+        .expect("import blob");
+    let (_, priv_after_import) = process_memory_mb();
+    let out2 = s_import.run(&feed).expect("run imported");
+    println!("ov_import_roundtrip {} priv before={} MB after={} MB", entry.label, priv_before_import, priv_after_import);
+
+    let (k, t1) = out1.iter().next().expect("at least one output");
+    let t2 = out2.get(k).expect("matching output name");
+    let v1 = t1.floats.as_deref().expect("float output");
+    let v2 = t2.floats.as_deref().expect("float output");
+    let cos = VectorMath::cosine(v1, v2).expect("cosine");
+    assert!(cos >= 0.9999, "cosine {cos} < 0.9999");
+}
+
+#[test]
+#[ignore = "requires GPU + BR_MEM_MODELS; run manually to check OpenVINO GPU pool release"]
+fn gpu_pool_release() {
+    let models_dir = PathBuf::from(
+        std::env::var("BR_MEM_MODELS")
+            .expect("set BR_MEM_MODELS to a directory containing models (e.g. embeddinggemma/siglip2)"),
+    );
+    let target = std::env::var("BR_MEM_DEVICE").unwrap_or_else(|_| "gpu".to_string());
+    let ov = OpenVinoBackend::try_create().expect("OpenVINO must be available");
+    let dev = ov
+        .devices()
+        .iter()
+        .find(|d| match target.as_str() {
+            "npu" => d.kind == DeviceKind::Npu,
+            "gpu" => d.kind == DeviceKind::Gpu,
+            _ => d.kind == DeviceKind::Cpu,
+        })
+        .cloned()
+        .expect("target OpenVINO device not found");
+    let graphs = discover_graphs(&models_dir);
+    let entry = graphs.first().expect("at least one graph in BR_MEM_MODELS");
+    let manifest = ModelCatalog::load(&models_dir, &entry.component);
+    let shapes = representative_shapes(entry, manifest.as_ref(), dev.kind != DeviceKind::Cpu);
+    let cache = ScopedDir::new("m6-gpu-pool-release");
+
+    let (ws_base, priv_base) = process_memory_mb();
+    let gpu_base = br_contracts::usage::sample_gpu_memory(std::process::id());
+    println!(
+        "gpu_pool_release base ({}): ws={}MB priv={}MB{}",
+        entry.label,
+        ws_base,
+        priv_base,
+        gpu_base.log_tail()
+    );
+
+    let s1 = ov
+        .load(&entry.path, &dev, Some(&cache.path), shapes.as_ref())
+        .expect("load session 1");
+    let feed = zero_feed(entry, s1.inputs(), shapes.as_ref());
+    let _out1 = s1.run(&feed).expect("run session 1");
+    let (ws_loaded, priv_loaded) = process_memory_mb();
+    let gpu_loaded = br_contracts::usage::sample_gpu_memory(std::process::id());
+    println!(
+        "gpu_pool_release loaded: ws={}MB priv={}MB{}",
+        ws_loaded,
+        priv_loaded,
+        gpu_loaded.log_tail()
+    );
+
+    drop(s1);
+    trim_working_set("gpu_pool_release after drop 1");
+    let (ws_dropped, priv_dropped) = process_memory_mb();
+    let gpu_dropped = br_contracts::usage::sample_gpu_memory(std::process::id());
+    println!(
+        "gpu_pool_release after drop+trim: ws={}MB priv={}MB{}",
+        ws_dropped,
+        priv_dropped,
+        gpu_dropped.log_tail()
+    );
+    assert!(
+        gpu_dropped.gpu_dedicated_mb <= gpu_loaded.gpu_dedicated_mb,
+        "dedicated GPU memory did not decrease or hold after drop: dropped={} > loaded={}",
+        gpu_dropped.gpu_dedicated_mb,
+        gpu_loaded.gpu_dedicated_mb
+    );
+
+    let s2 = ov
+        .load(&entry.path, &dev, Some(&cache.path), shapes.as_ref())
+        .expect("reload session 2");
+    let out2 = s2.run(&feed).expect("run reloaded session 2");
+    assert!(!out2.is_empty());
+    drop(s2);
+    trim_working_set("gpu_pool_release after drop 2");
+    let (ws_final, priv_final) = process_memory_mb();
+    let gpu_final = br_contracts::usage::sample_gpu_memory(std::process::id());
+    println!(
+        "gpu_pool_release after reload+drop+trim: ws={}MB priv={}MB{}",
+        ws_final,
+        priv_final,
+        gpu_final.log_tail()
+    );
 }

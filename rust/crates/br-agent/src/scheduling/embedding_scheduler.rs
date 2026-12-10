@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Drains `take_pending_embeddings` into the worker under governance (`EmbeddingScheduler.cs`).
 
@@ -9,24 +9,28 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use br_contracts::{CaptureKind, EmbeddingInfo, PendingJob, Settings, WorkerHello};
+use br_contracts::{
+    CaptureKind, EmbeddingInfo, IndexQueueStatus, NsfwScores, PendingJob, Settings, WorkerHello,
+};
 use br_core::{CancelSource, CancelToken, EncryptedStore};
 use zeroize::Zeroize;
 
 use crate::native::tick_count64;
 use crate::scheduling::governance::{Governance, GovernanceInputs};
+use crate::scheduling::reindex::RateTracker;
 use crate::seams::{ImageDecoder, UnavailableImageDecoder, commonly_decodable};
 use crate::util::AgentLog;
-use crate::worker::{WorkerClient, WorkerError};
+use crate::worker::{WorkerClient, WorkerError, WorkerLane};
 
-/// Minimal store surface used by [`EmbeddingScheduler`] (implemented for `EncryptedStore` and test fakes).
 pub trait EmbeddingStore: Send + Sync {
     fn store_identity(&self) -> usize;
     fn ensure_embedding_space(&self, info: &EmbeddingInfo) -> Result<(), String>;
     fn take_pending_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String>;
+    fn take_new_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String> {
+        self.take_pending_embeddings(max)
+    }
     fn set_embedding(&self, id: &str, vector: &[f32], space: &EmbeddingInfo) -> Result<(), String>;
     fn fail_embedding(&self, id: &str, reason: &str) -> Result<(), String>;
-    /// Keeps a screen with nothing to embed, with no vector (sweep 10 M2).
     fn settle_without_vector(&self, id: &str) -> Result<(), String>;
     fn drop_capture(&self, id: &str, reason: &str) -> Result<(), String>;
 }
@@ -42,6 +46,10 @@ impl EmbeddingStore for EncryptedStore {
 
     fn take_pending_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String> {
         self.take_pending_embeddings(max).map_err(|e| e.to_string())
+    }
+
+    fn take_new_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String> {
+        self.take_new_embeddings(max).map_err(|e| e.to_string())
     }
 
     fn set_embedding(&self, id: &str, vector: &[f32], space: &EmbeddingInfo) -> Result<(), String> {
@@ -70,6 +78,7 @@ struct QueueState {
 
 struct WakeState {
     signaled: bool,
+    fresh: bool,
     hello_seq: i64,
     step_hello_seq: i64,
     backing_off: bool,
@@ -106,12 +115,11 @@ struct SchedulerInner {
     dropped: AtomicUsize,
     cts: CancelSource,
     hello_listener_id: AtomicI64,
-    /// 0.4.4: the worker embeds images (hello `imageEmbedding` is not `false`).
     image_embedding: AtomicBool,
-    /// 0.4.4 laptop mode on battery: image embedding waits for AC or an idle user.
+    behind: AtomicBool,
     defer_images: AtomicBool,
-    /// 0.4.5: notified after `ensure_embedding_space` succeeds for a store.
     on_space_ensured: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    rate: Mutex<RateTracker>,
 }
 
 pub struct EmbeddingScheduler {
@@ -122,8 +130,10 @@ pub struct EmbeddingScheduler {
 impl EmbeddingScheduler {
     pub const MAX_TRANSIENT_ATTEMPTS: i32 = 5;
     pub const MAX_CRASH_ATTEMPTS: i32 = 3;
-    /// Next try after the worker answered that the embedder is still loading.
     pub const MODEL_LOADING_RETRY: Duration = Duration::from_secs(15);
+    pub const TAKE_BATCH: usize = 8;
+    pub const MAX_QUEUED: usize = 32;
+    pub const KEYFRAME_FIRST_RETRY: Duration = Duration::from_millis(300);
 
     pub fn new(
         store: StoreProvider,
@@ -168,6 +178,7 @@ impl EmbeddingScheduler {
             }),
             wake: Mutex::new(WakeState {
                 signaled: false,
+                fresh: false,
                 hello_seq: 0,
                 step_hello_seq: 0,
                 backing_off: false,
@@ -186,8 +197,10 @@ impl EmbeddingScheduler {
             cts: CancelSource::new(),
             hello_listener_id: AtomicI64::new(0),
             image_embedding: AtomicBool::new(true),
+            behind: AtomicBool::new(false),
             defer_images: AtomicBool::new(false),
             on_space_ensured: Mutex::new(None),
+            rate: Mutex::new(RateTracker::default()),
         });
 
         let sched = Arc::new(Self {
@@ -220,6 +233,24 @@ impl EmbeddingScheduler {
         self.inner.processed.load(Ordering::Acquire)
     }
 
+    pub fn jobs_per_min(&self) -> Option<f64> {
+        self.inner
+            .rate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rate()
+            .map(|r| r * 60.0)
+    }
+
+    #[doc(hidden)]
+    pub fn record_jobs_done_at(&self, now_ms: i64, n: i64) {
+        self.inner
+            .rate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .on_running_tick(now_ms, n);
+    }
+
     pub fn dropped(&self) -> usize {
         self.inner.dropped.load(Ordering::Acquire)
     }
@@ -231,6 +262,19 @@ impl EmbeddingScheduler {
             .unwrap_or_else(|e| e.into_inner())
             .queue
             .len()
+    }
+
+    pub fn queued_bytes(&self) -> usize {
+        self.inner
+            .qstate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .iter()
+            .map(|j| {
+                j.image.as_ref().map_or(0, Vec::len) + j.text.as_ref().map_or(0, String::len)
+            })
+            .sum()
     }
 
     pub fn attempts(&self, id: &str) -> i32 {
@@ -271,6 +315,16 @@ impl EmbeddingScheduler {
         }
     }
 
+    pub fn signal_fresh(&self) {
+        let mut w = self.inner.wake.lock().unwrap_or_else(|e| e.into_inner());
+        w.fresh = true;
+        if !w.backing_off {
+            w.signaled = true;
+            self.inner.wake_cv.notify_one();
+        }
+    }
+
+    // PRIVACY: Zeroizes every queued image buffer and flags in_flight_dropped so purged or locked captures leave RAM and cannot be requeued.
     pub fn clear(&self) {
         {
             let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
@@ -295,19 +349,18 @@ impl EmbeddingScheduler {
         self.remove_inner(ids, None)
     }
 
-    /// Removes `ids` and returns `(removed_count, removed_jobs_after_zeroize)` for tests.
     pub fn remove_for_test(&self, ids: &HashSet<String>) -> (usize, Vec<PendingJob>) {
         let mut removed = Vec::new();
         let count = self.remove_inner(ids, Some(&mut removed));
         (count, removed)
     }
 
-    /// Snapshots queued jobs for tests.
     pub fn queued_jobs_for_test(&self) -> Vec<PendingJob> {
         let q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
         q.queue.iter().cloned().collect()
     }
 
+    // PRIVACY: Zeroizes purged queued images and marks in_flight_dropped if a purged ID is currently being embedded.
     fn remove_inner(
         &self,
         ids: &HashSet<String>,
@@ -345,8 +398,6 @@ impl EmbeddingScheduler {
         q.queue.extend(jobs);
     }
 
-    /// 0.4.4 laptop mode: image embedding waits for AC or an idle user while `on`. Turning it off
-    /// wakes the loop.
     pub fn set_defer_images(&self, on: bool) {
         let was = self.inner.defer_images.swap(on, Ordering::AcqRel);
         if was && !on {
@@ -362,12 +413,7 @@ impl EmbeddingScheduler {
             .unwrap_or_else(|e| e.into_inner()) = Some(cb);
     }
 
-    /// A screen job goes to the image model (not by its OCR text): Full edition, and the worker
-    /// embeds images.
     fn embeds_image(&self, job: &PendingJob, s: &Settings) -> bool {
-        // Plan 0.4.2 item 9: without image search (Lite) a screen gets a vector of its OCR text,
-        // in the same embedding space as Full's image vectors. 0.4.4: so does a screen on a
-        // laptop whose mode keeps image models off it (hello `imageEmbedding` false).
         job.kind != CaptureKind::Audio
             && br_contracts::edition::is_on(
                 br_contracts::Feature::ImageSearch,
@@ -375,9 +421,13 @@ impl EmbeddingScheduler {
                 0,
             )
             && self.inner.image_embedding.load(Ordering::Acquire)
+            && !(job.near_dup && self.inner.behind.load(Ordering::Acquire))
     }
 
     fn set_decision(&self, d: &str) {
+        if !matches!(d, "ok" | "idle-drain" | "keyframe-first") {
+            self.inner.rate.lock().unwrap_or_else(|e| e.into_inner()).pause();
+        }
         *self
             .inner
             .last_decision
@@ -461,6 +511,7 @@ impl EmbeddingScheduler {
         match store.ensure_embedding_space(info) {
             Ok(()) => {
                 sp.space_store_id = Some(id);
+                // LOCK: Drop space before invoking on_space_ensured so callbacks cannot deadlock on scheduler locks.
                 drop(sp);
                 if let Some(cb) = self
                     .inner
@@ -493,6 +544,7 @@ impl EmbeddingScheduler {
     }
 
     fn settled(&self, id: &str) {
+        self.record_jobs_done_at(tick_count64(), 1);
         self.inner
             .attempts
             .lock()
@@ -553,7 +605,6 @@ impl EmbeddingScheduler {
         }
     }
 
-    /// Runs one scheduler step (public for unit tests matching `StepAsync`).
     pub fn step(&self, ct: &CancelToken) -> Duration {
         let store = (self.inner.store)();
         let Some(store) = store else {
@@ -573,8 +624,28 @@ impl EmbeddingScheduler {
             .unwrap_or_else(|e| e.into_inner())
             .queue
             .is_empty();
+        let fresh_signal = std::mem::take(
+            &mut self
+                .inner
+                .wake
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .fresh,
+        );
+        let fake = br_contracts::developer::effective_fake_inference(
+            &s,
+            br_integrity::is_release_build(),
+        );
+        let take = |n: usize| {
+            if fake {
+                store.take_new_embeddings(n)
+            } else {
+                store.take_pending_embeddings(n)
+            }
+        };
         if !have_work {
-            let jobs = match store.take_pending_embeddings(32) {
+            let batch = Self::TAKE_BATCH.min(Self::MAX_QUEUED);
+            let jobs = match take(batch) {
                 Ok(j) => j,
                 Err(e) => {
                     AgentLog::warn_err("TakePendingEmbeddings", &e);
@@ -582,21 +653,32 @@ impl EmbeddingScheduler {
                 }
             };
             if jobs.is_empty() {
+                self.inner.behind.store(false, Ordering::Release);
+                INDEX_BEHIND.store(false, Ordering::Release);
                 self.set_decision("empty");
                 return Duration::from_secs(30);
             }
+            self.inner.behind.store(jobs.len() >= batch, Ordering::Release);
+            INDEX_BEHIND.store(jobs.len() >= batch, Ordering::Release);
             let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
             q.queue.extend(jobs);
+        } else if fresh_signal && !self.queue_has_fresh() {
+            let room = Self::MAX_QUEUED.saturating_sub(self.queued());
+            let n = Self::TAKE_BATCH.min(room);
+            if n > 0 {
+                match store.take_new_embeddings(n) {
+                    Ok(jobs) => self.enqueue_fresh_first(jobs),
+                    Err(e) => AgentLog::warn_err("TakePendingEmbeddings", &e),
+                }
+            }
         }
 
         let inputs = (self.inner.probe)();
-        let decision = Governance::decide(inputs, &s.governance, &s.capture);
+        let decision = Governance::decide(inputs, &s.governance, &s.capture, &s.budget);
         self.set_decision(decision.reason);
         if !decision.run {
             return decision.next_check;
         }
-        // 0.4.4 laptop mode on battery: image jobs wait for AC or an idle user; text jobs in the
-        // queue still run.
         let hold_images = Governance::defer_image_embedding(
             self.inner.defer_images.load(Ordering::Acquire),
             inputs.user_idle_ms,
@@ -643,6 +725,12 @@ impl EmbeddingScheduler {
                 } else {
                     Some(0)
                 };
+                if let Some(i) = next
+                    && !q.queue[i].fresh && self.inner.worker.keyframe_waiting() {
+                        drop(q);
+                        self.set_decision("keyframe-first");
+                        return Self::KEYFRAME_FIRST_RETRY;
+                    }
                 let Some(j) = next.and_then(|i| q.queue.remove(i)) else {
                     if hold_images && !q.queue.is_empty() {
                         drop(q);
@@ -656,6 +744,7 @@ impl EmbeddingScheduler {
                 j
             };
 
+            // LOCK: qstate is released before worker and store calls; in_flight_dropped fences against concurrent purge or clear.
             if self.dropped_in_flight(&job.id) {
                 self.finish_in_flight(&mut job, false);
                 continue;
@@ -687,8 +776,6 @@ impl EmbeddingScheduler {
                     self.set_decision("model-missing");
                     return Duration::from_secs(600);
                 }
-                // 0.4.4: hello answers before the embedder has loaded; the job waits for it
-                // without counting an attempt.
                 Err(JobErr::Worker(ref e)) if e.model_loading() => {
                     let msg = e.message().to_string();
                     let _ = self.requeue(job);
@@ -768,6 +855,26 @@ impl EmbeddingScheduler {
         decision.next_check
     }
 
+    fn queue_has_fresh(&self) -> bool {
+        self.inner
+            .qstate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .iter()
+            .any(|j| j.fresh)
+    }
+
+    fn enqueue_fresh_first(&self, jobs: Vec<PendingJob>) {
+        let (fresh, rest): (Vec<PendingJob>, Vec<PendingJob>) =
+            jobs.into_iter().partition(|j| j.fresh);
+        let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
+        for j in fresh.into_iter().rev() {
+            q.queue.push_front(j);
+        }
+        q.queue.extend(rest);
+    }
+
     fn dropped_in_flight(&self, id: &str) -> bool {
         let dropped = {
             let q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
@@ -787,6 +894,7 @@ impl EmbeddingScheduler {
                 q.in_flight = None;
             }
         }
+        // PRIVACY: Zeroize completed or dropped job image bytes as soon as the job leaves in-flight.
         if !requeued && let Some(ref mut img) = job.image {
             img.zeroize();
         }
@@ -802,7 +910,44 @@ impl EmbeddingScheduler {
             q.in_flight = None;
         }
         q.queue.push_front(job);
+        debug_assert!(q.queue.len() <= Self::MAX_QUEUED + 1);
         true
+    }
+
+    pub fn lane_for(job: &PendingJob) -> WorkerLane {
+        if job.fresh {
+            WorkerLane::Keyframe
+        } else {
+            WorkerLane::Backlog
+        }
+    }
+
+    fn check_nsfw_only(
+        &self,
+        img: &[u8],
+        mime: &str,
+        threshold: f64,
+        lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<crate::worker::NsfwVerdict, JobErr> {
+        if commonly_decodable(mime) {
+            self.inner
+                .worker
+                .nsfw_check_in(img, mime, threshold, lane, ct)
+                .map_err(JobErr::Worker)
+        } else {
+            let (mut px, w, h) = self
+                .inner
+                .decoder
+                .decode_bgra(img, mime)
+                .map_err(JobErr::Local)?;
+            let res = self
+                .inner
+                .worker
+                .nsfw_check_bgra_in(&px, (w, h), threshold, lane, ct);
+            px.zeroize();
+            res.map_err(JobErr::Worker)
+        }
     }
 
     fn process_job(
@@ -812,25 +957,17 @@ impl EmbeddingScheduler {
         s: &Settings,
         ct: &CancelToken,
     ) -> Result<(), JobErr> {
+        let lane = Self::lane_for(job);
         if self.embeds_image(job, s) {
             let (Some(img), Some(mime)) = (job.image.as_deref(), job.image_mime.as_deref()) else {
                 let _ = store.fail_embedding(&job.id, "no image");
                 return Ok(());
             };
-            let nsfw = if s.privacy.nsfw_filter {
-                Some(s.privacy.nsfw_threshold)
-            } else {
-                None
-            };
-            let detector = if s.privacy.nsfw_filter && s.privacy.nsfw_detector {
-                Some(s.privacy.nsfw_detector_threshold)
-            } else {
-                None
-            };
+            let nsfw = s.privacy.nsfw_filter.then_some(s.privacy.nsfw_threshold);
             let r = if commonly_decodable(mime) {
                 self.inner
                     .worker
-                    .embed_image(img, mime, nsfw, s.privacy.nsfw_grid, detector, ct)
+                    .embed_image_in(img, mime, nsfw, lane, ct)
                     .map_err(JobErr::Worker)?
             } else {
                 let (mut px, w, h) = self
@@ -838,18 +975,13 @@ impl EmbeddingScheduler {
                     .decoder
                     .decode_bgra(img, mime)
                     .map_err(JobErr::Local)?;
-                let res = self.inner.worker.embed_bgra(
-                    &px,
-                    (w, h),
-                    nsfw,
-                    s.privacy.nsfw_grid,
-                    detector,
-                    ct,
-                );
+                let res = self.inner.worker.embed_bgra_in(&px, (w, h), nsfw, lane, ct);
                 px.zeroize();
                 res.map_err(JobErr::Worker)?
             };
             if r.dropped_nsfw {
+                AgentLog::info(&nsfw_drop_line(r.nsfw_scores.as_ref(), s));
+                // PRIVACY: Drop the capture from the store immediately when the NSFW filter rejects it.
                 let _ = store.drop_capture(&job.id, "nsfw");
                 self.inner.dropped.fetch_add(1, Ordering::AcqRel);
                 return Ok(());
@@ -864,16 +996,28 @@ impl EmbeddingScheduler {
                 .map_err(JobErr::Local)?;
             self.inner.processed.fetch_add(1, Ordering::AcqRel);
         } else {
+            if job.kind != CaptureKind::Audio
+                && s.privacy.nsfw_filter
+                && let (Some(img), Some(mime)) = (job.image.as_deref(), job.image_mime.as_deref())
+            {
+                let v = self.check_nsfw_only(img, mime, s.privacy.nsfw_threshold, lane, ct)?;
+                if v.dropped {
+                    AgentLog::info(&nsfw_drop_line(v.scores.as_ref(), s));
+                    // PRIVACY: Drop the capture from the store immediately when the NSFW filter rejects it.
+                    let _ = store.drop_capture(&job.id, "nsfw");
+                    self.inner.dropped.fetch_add(1, Ordering::AcqRel);
+                    return Ok(());
+                }
+            }
             let text = job.text.as_deref().unwrap_or("");
             if text.is_empty() {
-                // Sweep 10 M2: keep the screen (timeline, app and title search) with no vector.
                 let _ = store.settle_without_vector(&job.id);
                 return Ok(());
             }
             let t = self
                 .inner
                 .worker
-                .embed_text_labelled(text, "document", ct)
+                .embed_text_in(text, "document", lane, ct)
                 .map_err(JobErr::Worker)?;
             let space =
                 self.space_for(t.vector.len() as i32, t.model.as_deref(), t.revision.as_deref())?;
@@ -949,6 +1093,52 @@ impl Drop for EmbeddingScheduler {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+static INDEX_BEHIND: AtomicBool = AtomicBool::new(false);
+
+pub fn index_behind() -> bool {
+    INDEX_BEHIND.load(Ordering::Acquire)
+}
+
+pub fn index_queue_status(
+    pending_embeddings: i64,
+    waiting_new: i64,
+    jobs_per_min: Option<f64>,
+    was_long: bool,
+) -> (Option<IndexQueueStatus>, bool) {
+    let waiting_new = waiting_new.max(0);
+    if waiting_new == 0 {
+        return (None, false);
+    }
+    let jobs_per_min = jobs_per_min.filter(|r| r.is_finite() && *r > 0.0);
+    let wait_secs = jobs_per_min.map(|r| (waiting_new as f64 * 60.0 / r).ceil() as i64);
+    let long = br_contracts::index_queue_long(waiting_new, wait_secs, was_long);
+    let status = IndexQueueStatus {
+        waiting_new,
+        backlog: (pending_embeddings - waiting_new).max(0),
+        jobs_per_min,
+        wait_secs,
+        long,
+    };
+    (Some(status), long)
+}
+
+pub fn nsfw_drop_line(scores: Option<&NsfwScores>, s: &Settings) -> String {
+    fn score(v: Option<f64>) -> String {
+        v.map_or_else(|| "not run".to_string(), |x| format!("{x:.3}"))
+    }
+    let p = &s.privacy;
+    format!(
+        "nsfw drop (level {}, precision {}, threshold {:.2}): head yes {}, head border {}, filter nsfw {}, filter border {}",
+        p.nsfw_level,
+        p.nsfw_precision,
+        p.nsfw_threshold,
+        score(scores.and_then(|x| x.head_yes)),
+        score(scores.and_then(|x| x.head_border)),
+        score(scores.and_then(|x| x.filter_nsfw)),
+        score(scores.and_then(|x| x.filter_border)),
+    )
 }
 
 enum JobErr {

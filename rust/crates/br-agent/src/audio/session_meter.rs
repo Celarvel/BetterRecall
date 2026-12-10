@@ -1,0 +1,522 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! 0.4.6 A7: which app made the sound.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{CloseHandle, S_OK};
+use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+use windows::Win32::Media::Audio::{
+    AudioSessionStateActive, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2,
+    IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+    TH32CS_SNAPPROCESS,
+};
+use windows::core::Interface;
+
+use crate::capture::output_capture::OutputCapture;
+use crate::guardrails::WindowInspector;
+use crate::native::qpc;
+use crate::util::AgentLog;
+
+pub const PEAK_FLOOR: f32 = 0.002;
+const METER_EVERY: Duration = Duration::from_millis(100);
+const SESSIONS_EVERY: Duration = Duration::from_secs(2);
+const DEVICES_EVERY: Duration = Duration::from_secs(5);
+
+pub type OwnPids = Arc<dyn Fn(u32) -> bool + Send + Sync>;
+pub type DeniedExe = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+#[derive(Debug, Default)]
+pub struct SoundTimeline {
+    entries: VecDeque<(i64, Option<Arc<str>>)>,
+}
+
+impl SoundTimeline {
+    pub const KEEP_FOR_100NS: i64 = 10 * 60 * 10_000_000;
+    pub const MAX_ENTRIES: usize = 4096;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn note(&mut self, qpc_100ns: i64, app: Option<Arc<str>>) {
+        if self.entries.back().is_some_and(|(_, a)| *a == app) {
+            return;
+        }
+        self.entries.push_back((qpc_100ns, app));
+        while self.entries.len() > 1
+            && (qpc_100ns - self.entries[1].0 > Self::KEEP_FOR_100NS
+                || self.entries.len() > Self::MAX_ENTRIES)
+        {
+            self.entries.pop_front();
+        }
+    }
+
+    pub fn loudest(&self, start: i64, end: i64) -> Option<String> {
+        if end <= start {
+            return None;
+        }
+        let mut time: HashMap<&str, i64> = HashMap::new();
+        for (i, (at, app)) in self.entries.iter().enumerate() {
+            let to = self.entries.get(i + 1).map_or(end, |(n, _)| (*n).min(end));
+            let from = (*at).max(start);
+            if to <= from {
+                continue;
+            }
+            if let Some(a) = app {
+                *time.entry(a).or_insert(0) += to - from;
+            }
+        }
+        time.into_iter()
+            .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
+            .map(|(a, _)| a.to_string())
+    }
+
+    pub fn spans(&self, start: i64, end: i64) -> Vec<(i64, i64, String)> {
+        let mut out: Vec<(i64, i64, String)> = Vec::new();
+        if end <= start {
+            return out;
+        }
+        for (i, (at, app)) in self.entries.iter().enumerate() {
+            let Some(a) = app else {
+                continue;
+            };
+            let to = self.entries.get(i + 1).map_or(end, |(n, _)| (*n).min(end));
+            let from = (*at).max(start);
+            if to > from {
+                out.push((from, to, a.to_string()));
+            }
+        }
+        out
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+pub fn stem(exe: &str) -> String {
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
+    name.strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".EXE"))
+        .unwrap_or(name)
+        .to_string()
+}
+
+pub fn host_label(pid: u32, own_stem: &str, procs: &HashMap<u32, (u32, String)>) -> String {
+    if !own_stem.eq_ignore_ascii_case("msedgewebview2") {
+        return own_stem.to_string();
+    }
+    let mut cur = pid;
+    for _ in 0..16 {
+        let Some(&(parent, _)) = procs.get(&cur) else {
+            break;
+        };
+        if parent == 0 || parent == cur {
+            break;
+        }
+        let Some((_, exe)) = procs.get(&parent) else {
+            break;
+        };
+        let s = stem(exe);
+        if !s.eq_ignore_ascii_case("msedgewebview2") {
+            return s;
+        }
+        cur = parent;
+    }
+    own_stem.to_string()
+}
+
+fn process_snapshot() -> HashMap<u32, (u32, String)> {
+    let mut map = HashMap::new();
+    // SAFETY: TH32CS_SNAPPROCESS takes a valid process-list snapshot with pid 0 ignored.
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return map;
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `snap` is an owned snapshot handle and `entry.dwSize` is initialized to `size_of::<PROCESSENTRY32W>()`.
+    if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
+        loop {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            map.insert(entry.th32ProcessID, (entry.th32ParentProcessID, exe));
+            // SAFETY: `snap` is live and `entry` was initialized by Process32FirstW/Process32NextW.
+            if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    // SAFETY: `snap` is an owned Win32 handle not closed elsewhere.
+    unsafe {
+        let _ = CloseHandle(snap);
+    }
+    map
+}
+
+pub struct SessionMeter {
+    timeline: Mutex<SoundTimeline>,
+    denied: Mutex<SoundTimeline>,
+    stop: AtomicBool,
+    working: AtomicBool,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl SessionMeter {
+    pub fn start(own_pids: OwnPids, denied_exe: DeniedExe) -> Arc<Self> {
+        let me = Arc::new(Self {
+            timeline: Mutex::new(SoundTimeline::new()),
+            denied: Mutex::new(SoundTimeline::new()),
+            stop: AtomicBool::new(false),
+            working: AtomicBool::new(true),
+            thread: Mutex::new(None),
+        });
+        let weak = Arc::downgrade(&me);
+        let h = thread::Builder::new()
+            .name("BetterRecall.AudioSessions".to_string())
+            .spawn(move || run(weak, own_pids, denied_exe))
+            .ok();
+        if h.is_none() {
+            me.working.store(false, Ordering::Release);
+        }
+        *me.thread.lock().unwrap_or_else(|e| e.into_inner()) = h;
+        me
+    }
+
+    pub fn for_test() -> Arc<Self> {
+        Arc::new(Self {
+            timeline: Mutex::new(SoundTimeline::new()),
+            denied: Mutex::new(SoundTimeline::new()),
+            stop: AtomicBool::new(true),
+            working: AtomicBool::new(true),
+            thread: Mutex::new(None),
+        })
+    }
+
+    pub fn note(&self, qpc_100ns: i64, app: Option<&str>) {
+        self.timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note(qpc_100ns, app.map(Arc::from));
+    }
+
+    pub fn note_denied(&self, qpc_100ns: i64, app: Option<&str>) {
+        self.denied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note(qpc_100ns, app.map(Arc::from));
+    }
+
+    pub fn denied_spans(&self, start_qpc: i64, end_qpc: i64) -> Vec<(i64, i64, String)> {
+        if !self.working.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        self.denied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spans(start_qpc, end_qpc)
+    }
+
+    pub fn loudest_app(&self, start_qpc: i64, end_qpc: i64) -> Option<String> {
+        if !self.working.load(Ordering::Acquire) {
+            return None;
+        }
+        self.timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .loudest(start_qpc, end_qpc)
+    }
+
+    pub fn clear(&self) {
+        self.timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.denied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    // LOCK: take the JoinHandle and release `self.thread` before joining so stop() cannot deadlock with thread cleanup.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        let h = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(h) = h
+            && h.thread().id() != thread::current().id()
+        {
+            let _ = h.join();
+        }
+        self.clear();
+    }
+}
+
+impl Drop for SessionMeter {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+struct Session {
+    meter: IAudioMeterInformation,
+    label: Arc<str>,
+    denied: bool,
+}
+
+fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_exe: DeniedExe) {
+    // SAFETY: COM is initialized as MTA on this dedicated polling thread.
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    // SAFETY: COM is initialized as MTA on this thread; MMDeviceEnumerator is a standard in-proc CLSID.
+    let enumerator: windows::core::Result<IMMDeviceEnumerator> =
+        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) };
+    let Ok(enumerator) = enumerator else {
+        AgentLog::info("audio sessions: not available on this PC; sound is labelled by the app in front");
+        if let Some(me) = weak.upgrade() {
+            me.working.store(false, Ordering::Release);
+        }
+        if com_ok {
+            // SAFETY: paired with the successful CoInitializeEx on this thread; no COM objects are live.
+            unsafe { CoUninitialize() };
+        }
+        return;
+    };
+    let mut managers: Vec<IAudioSessionManager2> = Vec::new();
+    let mut sessions: Vec<Session> = Vec::new();
+    let mut labels: HashMap<u32, (Arc<str>, String)> = HashMap::new();
+    let mut last_devices: Option<Instant> = None;
+    let mut last_sessions: Option<Instant> = None;
+    loop {
+        let Some(me) = weak.upgrade() else {
+            break;
+        };
+        if me.stop.load(Ordering::Acquire) {
+            break;
+        }
+        if last_devices.is_none_or(|t| t.elapsed() >= DEVICES_EVERY) {
+            managers = device_managers(&enumerator);
+            last_devices = Some(Instant::now());
+            last_sessions = None;
+        }
+        if last_sessions.is_none_or(|t| t.elapsed() >= SESSIONS_EVERY) {
+            sessions = active_sessions(&managers, &own_pids, &denied_exe, &mut labels);
+            last_sessions = Some(Instant::now());
+        }
+        let mut loudest: Option<(f32, Arc<str>)> = None;
+        let mut denied: Option<Arc<str>> = None;
+        // SAFETY: `s.meter` is a live IAudioMeterInformation created on this MTA thread.
+        sessions.retain(|s| match unsafe { s.meter.GetPeakValue() } {
+            Ok(p) => {
+                if p >= PEAK_FLOOR && loudest.as_ref().is_none_or(|(b, _)| p > *b) {
+                    loudest = Some((p, s.label.clone()));
+                }
+                if p >= PEAK_FLOOR && s.denied && denied.is_none() {
+                    denied = Some(s.label.clone());
+                }
+                true
+            }
+            Err(_) => false,
+        });
+        let now = OutputCapture::qpc_100ns(qpc());
+        me.timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note(now, loudest.map(|(_, l)| l));
+        me.denied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note(now, denied);
+        drop(me);
+        thread::sleep(METER_EVERY);
+    }
+    drop(sessions);
+    drop(managers);
+    drop(enumerator);
+    if com_ok {
+        // SAFETY: paired with CoInitializeEx on this thread after sessions, managers, and enumerator are dropped.
+        unsafe { CoUninitialize() };
+    }
+}
+
+fn device_managers(en: &IMMDeviceEnumerator) -> Vec<IAudioSessionManager2> {
+    let mut out = Vec::new();
+    // SAFETY: `en` is a live IMMDeviceEnumerator owned by this MTA thread.
+    let Ok(devices) = (unsafe { en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }) else {
+        return out;
+    };
+    // SAFETY: `devices` is a valid IMMDeviceCollection returned by EnumAudioEndpoints.
+    let n = unsafe { devices.GetCount() }.unwrap_or(0);
+    for i in 0..n {
+        // SAFETY: `i < n` is within `devices`'s reported count.
+        let Ok(dev) = (unsafe { devices.Item(i) }) else {
+            continue;
+        };
+        // SAFETY: `dev` is a live IMMDevice and CLSCTX_ALL activates IAudioSessionManager2 on this MTA thread.
+        if let Ok(m) = unsafe { dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) } {
+            out.push(m);
+        }
+    }
+    out
+}
+
+fn active_sessions(
+    managers: &[IAudioSessionManager2],
+    own_pids: &OwnPids,
+    denied_exe: &DeniedExe,
+    labels: &mut HashMap<u32, (Arc<str>, String)>,
+) -> Vec<Session> {
+    let mut out = Vec::new();
+    let mut procs: Option<HashMap<u32, (u32, String)>> = None;
+    let mut seen: Vec<u32> = Vec::new();
+    for m in managers {
+        // SAFETY: `m` is a live IAudioSessionManager2 on this MTA thread.
+        let Ok(list) = (unsafe { m.GetSessionEnumerator() }) else {
+            continue;
+        };
+        // SAFETY: `list` is a valid IAudioSessionEnumerator returned by GetSessionEnumerator.
+        let n = unsafe { list.GetCount() }.unwrap_or(0);
+        for i in 0..n {
+            // SAFETY: `i < n` is within `list`'s reported count.
+            let Ok(ctl) = (unsafe { list.GetSession(i) }) else {
+                continue;
+            };
+            let Ok(ctl2) = ctl.cast::<IAudioSessionControl2>() else {
+                continue;
+            };
+            // SAFETY: `ctl2` is a live IAudioSessionControl2 obtained via QueryInterface on this MTA thread.
+            if unsafe { ctl2.IsSystemSoundsSession() } == S_OK {
+                continue;
+            }
+            // SAFETY: `ctl2` is a live IAudioSessionControl2 on this MTA thread.
+            if unsafe { ctl2.GetState() }.ok() != Some(AudioSessionStateActive) {
+                continue;
+            }
+            // SAFETY: `ctl2` is a live IAudioSessionControl2 on this MTA thread.
+            let pid = unsafe { ctl2.GetProcessId() }.unwrap_or(0);
+            if pid == 0 || own_pids(pid) {
+                continue;
+            }
+            let Ok(meter) = ctl.cast::<IAudioMeterInformation>() else {
+                continue;
+            };
+            seen.push(pid);
+            let (label, path) = labels
+                .entry(pid)
+                .or_insert_with(|| {
+                    let path = WindowInspector::process_path(pid);
+                    let s = stem(&path);
+                    let procs = procs.get_or_insert_with(process_snapshot);
+                    (Arc::from(host_label(pid, &s, procs)), path)
+                })
+                .clone();
+            if label.is_empty() {
+                continue;
+            }
+            // PRIVACY: flag denied audio sessions by both exe path and resolved WebView2 host so background denied apps are excluded from transcripts.
+            let denied = denied_exe(&path) || denied_exe(&format!("{label}.exe"));
+            out.push(Session {
+                meter,
+                label,
+                denied,
+            });
+        }
+    }
+    labels.retain(|pid, _| seen.contains(pid));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEC: i64 = 10_000_000;
+
+    #[test]
+    fn sound_timeline_picks_the_app_loudest_for_most_of_the_span() {
+        let mut t = SoundTimeline::new();
+        t.note(0, Some(Arc::from("brave")));
+        t.note(2 * SEC, Some(Arc::from("teams")));
+        t.note(7 * SEC, Some(Arc::from("brave")));
+        assert_eq!(Some("teams".to_string()), t.loudest(SEC, 8 * SEC));
+        assert_eq!(Some("brave".to_string()), t.loudest(0, 2 * SEC));
+    }
+
+    #[test]
+    fn sound_timeline_ignores_silence_time() {
+        let mut t = SoundTimeline::new();
+        t.note(0, None);
+        t.note(5 * SEC, Some(Arc::from("spotify")));
+        t.note(6 * SEC, None);
+        assert_eq!(Some("spotify".to_string()), t.loudest(0, 10 * SEC));
+        assert_eq!(None, t.loudest(0, 4 * SEC));
+    }
+
+    #[test]
+    fn sound_timeline_forgets_after_10_minutes() {
+        let mut t = SoundTimeline::new();
+        t.note(0, Some(Arc::from("old")));
+        t.note(SEC, None);
+        t.note(SoundTimeline::KEEP_FOR_100NS + 2 * SEC, Some(Arc::from("new")));
+        assert_eq!(2, t.len());
+        assert_eq!(None, t.loudest(0, SEC));
+    }
+
+    #[test]
+    fn denied_spans_cover_only_time_a_denied_app_played() {
+        let mut t = SoundTimeline::new();
+        t.note(0, None);
+        t.note(2 * SEC, Some(Arc::from("vault")));
+        t.note(4 * SEC, None);
+        t.note(6 * SEC, Some(Arc::from("vault")));
+        assert_eq!(
+            vec![(2 * SEC, 4 * SEC, "vault".to_string()), (6 * SEC, 7 * SEC, "vault".to_string())],
+            t.spans(SEC, 7 * SEC)
+        );
+        assert!(t.spans(0, 2 * SEC).is_empty());
+    }
+
+    #[test]
+    fn webview2_session_is_labelled_by_its_host_app() {
+        let mut procs = HashMap::new();
+        procs.insert(30, (20, "msedgewebview2.exe".to_string()));
+        procs.insert(20, (10, "msedgewebview2.exe".to_string()));
+        procs.insert(10, (4, "ms-teams.exe".to_string()));
+        procs.insert(4, (0, "explorer.exe".to_string()));
+        assert_eq!("ms-teams", host_label(30, "msedgewebview2", &procs));
+        assert_eq!("chrome", host_label(30, "chrome", &procs));
+        let mut lone = HashMap::new();
+        lone.insert(5, (0, "msedgewebview2.exe".to_string()));
+        assert_eq!("msedgewebview2", host_label(5, "msedgewebview2", &lone));
+    }
+
+    #[test]
+    fn stem_strips_folder_and_exe() {
+        assert_eq!("Teams", stem(r"C:\Apps\Teams.exe"));
+        assert_eq!("brave", stem("brave.exe"));
+        assert_eq!("", stem(""));
+    }
+}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Unit and golden fixture tests for `br-integrity` (stages I7 and K2: trust-chain signatures).
 
@@ -46,7 +46,6 @@ impl Drop for TempDir {
 
 const FAR: &str = "2099-01-01T00:00:00Z";
 
-/// Writes `files` into `dir`, then `integrity.json` + `integrity.sig.json` signed by `key`.
 fn create_signed_layout(dir: &Path, version: &str, files: &[(&str, &[u8])], key: &KeyPair) {
     for (rel, data) in files {
         let full = dir.join(rel);
@@ -67,7 +66,6 @@ fn root_of(chain: &TestChain) -> TrustRoot {
     TrustRoot::new(t.to_vec(), s.to_vec())
 }
 
-/// Chain v1 with one active release key `key`, verified at now.
 fn single_key_trust(key: &KeyPair) -> (TestChain, VerifiedTrust) {
     let chain = TestChain::new(&[(key, "Jane Doe (@jdoe)")], FAR);
     let trust = root_of(&chain).verify_v1(SystemTime::now()).expect("v1 verifies");
@@ -75,7 +73,6 @@ fn single_key_trust(key: &KeyPair) -> (TestChain, VerifiedTrust) {
 }
 
 fn golden_fixture_root() -> PathBuf {
-    // CARGO_MANIFEST_DIR = <repo>/rust/crates/br-integrity
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
@@ -98,7 +95,6 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
     }
 }
 
-// 1. Manifest round trip, deterministic bytes, strict validation.
 #[test]
 fn manifest_round_trip_deterministic_and_strict_validation() {
     let valid_hash = "a".repeat(64);
@@ -129,7 +125,6 @@ fn manifest_round_trip_deterministic_and_strict_validation() {
     let parsed = IntegrityManifest::from_bytes(&bytes1).expect("round trip");
     assert_eq!(parsed, m);
 
-    // BOM rejected.
     let mut with_bom = vec![0xEF, 0xBB, 0xBF];
     with_bom.extend_from_slice(&bytes1);
     assert!(matches!(
@@ -137,7 +132,6 @@ fn manifest_round_trip_deterministic_and_strict_validation() {
         Err(IntegrityError::BadManifest(_))
     ));
 
-    // Bad paths: .., drive, absolute, forward slash, excluded name.
     for bad_path in [
         r"..\evil.dll",
         r"sub\..\evil.dll",
@@ -166,7 +160,6 @@ fn manifest_round_trip_deterministic_and_strict_validation() {
         );
     }
 
-    // Bad hashes: wrong length, uppercase, non-hex.
     for bad_hash in ["abc", &"A".repeat(64), &"g".repeat(64)] {
         let bad = IntegrityManifest {
             format: MANIFEST_FORMAT,
@@ -183,7 +176,6 @@ fn manifest_round_trip_deterministic_and_strict_validation() {
         );
     }
 
-    // Unsorted entries rejected.
     let unsorted = IntegrityManifest {
         format: MANIFEST_FORMAT,
         version: "0.3.0".to_string(),
@@ -205,7 +197,6 @@ fn manifest_round_trip_deterministic_and_strict_validation() {
         Err(IntegrityError::BadManifest(_))
     ));
 
-    // Case-insensitive duplicates rejected.
     let duplicate = IntegrityManifest {
         format: MANIFEST_FORMAT,
         version: "0.3.0".to_string(),
@@ -228,7 +219,6 @@ fn manifest_round_trip_deterministic_and_strict_validation() {
     ));
 }
 
-// 2. check_dir ok, flipped byte, missing file, unlisted root & subfolder, .install allowed, wrong key, flipped sig.
 #[test]
 fn check_dir_detects_all_tampering_and_allows_install_marker() {
     let tmp = TempDir::new("check-dir");
@@ -246,18 +236,15 @@ fn check_dir_detects_all_tampering_and_allows_install_marker() {
     );
     let st = Purpose::Startup;
 
-    // Clean layout passes and names the signer.
     let by = check_dir(&tmp.path, &trust, st.clone()).expect("clean layout ok");
     assert_eq!(by.owner, "Jane Doe (@jdoe)");
     assert_eq!(by.status, KeyStatus::Active);
     assert!(!by.revoked_warning);
 
-    // `.install` marker and root trust files are allowed without being listed.
     fs::write(tmp.path.join(INSTALL_MARKER), "0.3.0-dev\nabc\n3\n").expect("write .install");
     _chain.write(&tmp.path, 1, 1);
     check_dir(&tmp.path, &trust, st.clone()).expect(".install and trust files allowed");
 
-    // Flipped byte -> Changed(path).
     let agent_path = tmp.path.join("BetterRecall.Agent.exe");
     let orig_agent = fs::read(&agent_path).expect("read agent");
     let mut flipped = orig_agent.clone();
@@ -267,14 +254,12 @@ fn check_dir_detects_all_tampering_and_allows_install_marker() {
     assert!(matches!(err, IntegrityError::Changed(ref p) if p == "BetterRecall.Agent.exe"));
     fs::write(&agent_path, &orig_agent).expect("restore agent");
 
-    // Removed file -> Missing(path).
     let worker_rel = r"worker\BetterRecall.Worker.exe";
     let worker_path = tmp.path.join(worker_rel);
     let orig_worker = fs::read(&worker_path).expect("read worker");
     fs::remove_file(&worker_path).expect("remove worker");
     let err = check_dir(&tmp.path, &trust, st.clone()).expect_err("missing file must fail");
     assert!(matches!(err, IntegrityError::Missing(ref p) if p == worker_rel));
-    // Exempting the missing file lets staging check pass; check_single_file detects it missing.
     check_dir_with_exempt(&tmp.path, &trust, st.clone(), &[worker_rel])
         .expect("exempt missing file ok");
     assert!(matches!(
@@ -284,32 +269,27 @@ fn check_dir_detects_all_tampering_and_allows_install_marker() {
     fs::write(&worker_path, &orig_worker).expect("restore worker");
     check_single_file(&tmp.path, &trust, st.clone(), worker_rel).expect("check_single_file ok");
 
-    // Unlisted file at root -> Unlisted("evil.dll").
     let evil_root = tmp.path.join("evil.dll");
     fs::write(&evil_root, b"planted").expect("write evil.dll");
     let err = check_dir(&tmp.path, &trust, st.clone()).expect_err("unlisted root file must fail");
     assert!(matches!(err, IntegrityError::Unlisted(ref p) if p == "evil.dll"));
     fs::remove_file(&evil_root).expect("remove evil.dll");
 
-    // Unlisted file in subfolder -> Unlisted("worker\\evil.dll").
     let evil_sub = tmp.path.join(r"worker\evil.dll");
     fs::write(&evil_sub, b"planted-sub").expect("write sub evil.dll");
     let err = check_dir(&tmp.path, &trust, st.clone()).expect_err("unlisted sub file must fail");
     assert!(matches!(err, IntegrityError::Unlisted(ref p) if p == r"worker\evil.dll"));
     fs::remove_file(&evil_sub).expect("remove sub evil.dll");
 
-    // Key not in the trust file -> BadSignature.
     let (_other_chain, other_trust) = single_key_trust(&KeyPair::generate());
     let err = check_dir(&tmp.path, &other_trust, st.clone()).expect_err("unknown key must fail");
     assert!(matches!(err, IntegrityError::BadSignature(_)));
 
-    // Signature over other bytes -> BadSignature.
     let sig_path = tmp.path.join(INTEGRITY_SIG_JSON);
     let orig_sig = fs::read(&sig_path).expect("read sig");
     fs::write(&sig_path, sign_manifest(b"other bytes\n", &key.priv_pem).unwrap()).unwrap();
     let err = check_dir(&tmp.path, &trust, st.clone()).expect_err("wrong sig must fail");
     assert!(matches!(err, IntegrityError::BadSignature(_)));
-    // Not JSON at all -> BadSignature.
     fs::write(&sig_path, [0u8; 64]).unwrap();
     let err = check_dir(&tmp.path, &trust, st.clone()).expect_err("raw sig must fail");
     assert!(matches!(err, IntegrityError::BadSignature(_)));
@@ -317,7 +297,6 @@ fn check_dir_detects_all_tampering_and_allows_install_marker() {
     check_dir(&tmp.path, &trust, st).expect("restored ok");
 }
 
-// 3. check_install returns Skipped in the test build (no BR_TRUST_ROOT).
 #[test]
 fn check_install_skips_without_trust_root() {
     let tmp = TempDir::new("skip");
@@ -325,7 +304,17 @@ fn check_install_skips_without_trust_root() {
     assert!(br_integrity::embedded_trust_root().is_none());
 }
 
-// 4. Update manifest sign and verify; tampered size or version fails; channel rules.
+#[test]
+fn enforce_without_trust_root_does_not_walk_the_folder() {
+    assert!(br_integrity::embedded_trust_root().is_none());
+    let tmp = TempDir::new("enforce-skip");
+    let dump = tmp.path.join("worker").join("kernel.errors.txt");
+    fs::create_dir_all(dump.parent().unwrap()).unwrap();
+    fs::write(&dump, b"dump").unwrap();
+    br_integrity::enforce_or_exit(&tmp.path, br_integrity::ProgramKind::Headless);
+    assert!(dump.exists());
+}
+
 #[test]
 fn update_manifest_sign_verify_and_tamper_detection() {
     let tmp = TempDir::new("update");
@@ -358,8 +347,6 @@ fn update_manifest_sign_verify_and_tamper_detection() {
     ));
 }
 
-/// K2: startup accepts active and retired keys, accepts a revoked key with the warning flag, and
-/// refuses a key the trust never listed. Stored trust newer than the embedded v1 is used.
 #[test]
 fn startup_active_retired_revoked_unknown() {
     let t = TempDir::new("k2-startup");
@@ -375,7 +362,6 @@ fn startup_active_retired_revoked_unknown() {
     let install_b = t.path.join("install-b");
     create_signed_layout(&install_b, "0.4.2", &[("app.exe", b"b")], &b);
 
-    // v1 only: both active.
     match check_install_in(&install_a, &home, Some(&v1), now) {
         CheckOutcome::Ok(by) => {
             assert_eq!(by.status, KeyStatus::Active);
@@ -385,7 +371,6 @@ fn startup_active_retired_revoked_unknown() {
         o => panic!("expected Ok, got {o:?}"),
     }
 
-    // v2 stored in <home>\cache\updates\trust: A retired, B revoked.
     chain.next(FAR, |tf| {
         set_status(tf, &a.id, KeyStatus::Retired);
         set_status(tf, &b.id, KeyStatus::Revoked);
@@ -407,7 +392,6 @@ fn startup_active_retired_revoked_unknown() {
         o => panic!("revoked must start with warning, got {o:?}"),
     }
 
-    // Unknown key: stop.
     let install_x = t.path.join("install-x");
     create_signed_layout(&install_x, "0.4.2", &[("app.exe", b"x")], &KeyPair::generate());
     assert!(matches!(
@@ -417,7 +401,6 @@ fn startup_active_retired_revoked_unknown() {
     assert_eq!(br_integrity::exit_code_for(&IntegrityError::BadSignature(String::new())), 86);
 }
 
-/// K2: a trust chain shipped in the install root counts too (installer copies it there).
 #[test]
 fn startup_uses_trust_shipped_in_install_root() {
     let t = TempDir::new("k2-root-trust");
@@ -435,7 +418,6 @@ fn startup_uses_trust_shipped_in_install_root() {
     }
 }
 
-/// K2: tampered stored trust is ignored (logged by version) and v1 stays in force.
 #[test]
 fn tampered_stored_trust_is_ignored() {
     let t = TempDir::new("k2-tamper");
@@ -460,7 +442,6 @@ fn tampered_stored_trust_is_ignored() {
     assert!(!log[0].1.contains("BEGIN"), "log must never carry key bytes");
 }
 
-/// K2: a stored chain with a gap (v3 without v2) is ignored.
 #[test]
 fn stored_chain_with_gap_is_ignored() {
     let t = TempDir::new("k2-gap");
@@ -477,13 +458,11 @@ fn stored_chain_with_gap_is_ignored() {
     assert_eq!(vt.trust.version, 1);
     assert_eq!(logged, 1);
 
-    // With v2 present the full chain is used.
     chain.write(&dir, 2, 2);
     let vt = load_trust_from_dir(&v1, Some(&dir), SystemTime::now(), &mut |_, _| {}).unwrap();
     assert_eq!(vt.trust.version, 3);
 }
 
-/// Strict loader used for the installer payload: everything must verify.
 #[test]
 fn load_trust_dir_is_strict() {
     let t = TempDir::new("k2-strict");
@@ -496,7 +475,6 @@ fn load_trust_dir_is_strict() {
     assert!(load_trust_dir(&t.path, SystemTime::now()).is_err());
 }
 
-// 6. Golden fixture: on-disk format (trust-1 + integrity.sig.json) verifies; tamper detected.
 #[test]
 fn golden_fixture_verifies_and_detects_modified_copy() {
     let fixture_root = golden_fixture_root();
@@ -518,8 +496,6 @@ fn golden_fixture_verifies_and_detects_modified_copy() {
     assert!(matches!(err, IntegrityError::Changed(ref p) if p == r"sub\nested.txt"));
 }
 
-/// Maintainer helper to regenerate `tests\fixtures\integrity\` (ignored in normal test runs).
-/// Writes public trust files and the signed layout only; the throwaway private keys stay in memory.
 #[test]
 #[ignore]
 fn regenerate_golden_fixture() {
@@ -556,8 +532,6 @@ fn regenerate_golden_fixture() {
     check_dir(&layout_dir, &trust, Purpose::Startup).expect("verify layout");
 }
 
-// Sweep 9 F4: a copy outside the install folder (the MCP relay in <home>\app\bin) is checked
-// against the signed manifest entry of the file it copies.
 #[test]
 fn copy_outside_root_checked_against_manifest_f4() {
     let t = TempDir::new("f4-copy");
@@ -583,8 +557,6 @@ fn copy_outside_root_checked_against_manifest_f4() {
     ));
 }
 
-/// Sweep 9 review 1: an I/O error exits with its own code so the agent retries the worker; only a
-/// real mismatch uses 86 (which latches the worker off).
 #[test]
 fn io_error_has_its_own_exit_code() {
     use br_integrity::{INTEGRITY_EXIT_CODE, INTEGRITY_IO_EXIT_CODE, exit_code_for};
@@ -605,7 +577,6 @@ fn io_error_has_its_own_exit_code() {
     }
 }
 
-/// Sweep 10 M18: a junk file above a good stored chain keeps the verified prefix.
 #[test]
 fn junk_above_a_good_stored_chain_keeps_the_verified_prefix() {
     let t = TempDir::new("m18-prefix");
@@ -651,7 +622,6 @@ fn remove_known_driver_dumps_cleans_only_kernel_errors_txt() {
     fs::write(&nested_dump, b"intel compiler dump").unwrap();
     fs::write(&deep_dump, b"intel compiler dump").unwrap();
 
-    // Before cleanup, check_dir stays strict and rejects the dump file.
     assert!(matches!(
         check_dir(&tmp.path, &trust, Purpose::Startup),
         Err(IntegrityError::Unlisted(_))
@@ -663,10 +633,8 @@ fn remove_known_driver_dumps_cleans_only_kernel_errors_txt() {
     assert!(!nested_dump.exists());
     assert!(!deep_dump.exists());
 
-    // After cleanup, a tree that only had the dump files verifies clean.
     check_dir(&tmp.path, &trust, Purpose::Startup).expect("tree verifies clean after cleanup");
 
-    // Any other unlisted file is left untouched and still fails verification.
     let other = tmp.path.join("worker").join("other.errors.txt");
     fs::write(&other, b"unexpected").unwrap();
     let removed_again = br_integrity::remove_known_driver_dumps(&tmp.path);

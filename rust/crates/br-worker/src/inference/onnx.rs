@@ -1,22 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use half::f16;
 use ort::environment::Environment;
 use ort::ep;
+use ort::memory::DeviceType;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionInputValue};
-use ort::value::{Tensor, TensorElementType, ValueType};
+use ort::value::{Tensor, TensorElementType, TensorRef, ValueType};
 
 use crate::hosting::{CpuTopology, Log};
+use crate::inference::winml_catalog::{self, CatalogProvider, ReadyState};
 use crate::inference::{
-    DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, IInferenceSession, TensorSpec,
-    TensorType, find_native_dll, load_native_library,
+    DeviceInfo, DeviceKind, EXPERIMENTAL_SUFFIX, HostTensor, IInferenceBackend, IInferenceSession,
+    PLUGIN_EP_PREFIX, TensorSpec, TensorType, find_native_dll, load_native_library,
 };
 use crate::protocol::WorkerError;
 
@@ -34,9 +37,11 @@ fn global_ort() -> Result<&'static OrtRuntime, String> {
             .ok_or_else(|| "onnxruntime.dll not found".to_string())?;
         let preload = load_native_library(&dll)
             .map_err(|e| format!("failed to load onnxruntime.dll: {e}"))?;
+        // SAFETY: OrtGetApiBase is a standard C export of onnxruntime.dll matching this signature; preload stays alive in OrtRuntime.
         let base_getter: libloading::Symbol<'_, unsafe extern "C" fn() -> *const ort::sys::OrtApiBase> =
             unsafe { preload.get(b"OrtGetApiBase") }
                 .map_err(|e| format!("OrtGetApiBase missing: {e}"))?;
+        // SAFETY: OrtGetApiBase returns a static non-null table whose GetVersionString returns a static NUL-terminated C string.
         let version = unsafe {
             let base = base_getter();
             CStr::from_ptr(((*base).GetVersionString)())
@@ -66,8 +71,10 @@ fn query_available_providers() -> ort::Result<Vec<String>> {
     let api = ort::api();
     let mut ptr: *mut *mut core::ffi::c_char = core::ptr::null_mut();
     let mut count: core::ffi::c_int = 0;
+    // SAFETY: api is initialized and ptr/count are valid stack out-pointers freed via ReleaseAvailableProviders below.
     let status = unsafe { (api.GetAvailableProviders)(&mut ptr, &mut count) };
     if !status.0.is_null() {
+        // SAFETY: status.0 is a non-null OrtStatus allocated by GetAvailableProviders and released once here.
         unsafe {
             (api.ReleaseStatus)(status.0);
         }
@@ -76,13 +83,17 @@ fn query_available_providers() -> ort::Result<Vec<String>> {
     let mut out = Vec::new();
     if !ptr.is_null() && count > 0 {
         for i in 0..count as isize {
+            // SAFETY: GetAvailableProviders succeeded and populated count C string pointers starting at ptr.
             let p = unsafe { *ptr.offset(i) };
             if !p.is_null() {
+                // SAFETY: p is a non-null NUL-terminated provider name string valid until ReleaseAvailableProviders.
                 out.push(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
             }
         }
+        // SAFETY: ptr and count match the array returned by GetAvailableProviders and are released once here.
         let rel = unsafe { (api.ReleaseAvailableProviders)(ptr, count) };
         if !rel.0.is_null() {
+            // SAFETY: rel.0 is a non-null OrtStatus allocated by ReleaseAvailableProviders and released once here.
             unsafe {
                 (api.ReleaseStatus)(rel.0);
             }
@@ -91,8 +102,141 @@ fn query_available_providers() -> ort::Result<Vec<String>> {
     Ok(out)
 }
 
-/// ONNX Runtime: CPU always, QNN (NPU) when the QNN provider is present, DirectML (GPU) otherwise.
-/// Used for the embedder on non-Intel machines, for Silero VAD, and for the NSFW gate on the CPU or a DirectML GPU.
+static AMD_ON: AtomicBool = AtomicBool::new(false);
+
+pub fn set_amd_experimental(on: bool) {
+    AMD_ON.store(on, Ordering::Release);
+}
+
+pub fn amd_experimental() -> bool {
+    AMD_ON.load(Ordering::Acquire)
+}
+
+#[derive(Debug, Default)]
+pub struct AmdState {
+    pub providers: Vec<CatalogProvider>,
+    pub registered: Vec<String>,
+    pub devices: Vec<DeviceInfo>,
+    pub errors: Vec<String>,
+}
+
+fn amd_failed() -> &'static Mutex<HashSet<String>> {
+    static FAILED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    FAILED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub fn amd_device_failed(id: &str) -> bool {
+    amd_failed().lock().map(|s| s.contains(id)).unwrap_or(true)
+}
+
+fn mark_amd_failed(device: &DeviceInfo, why: &str) {
+    if let Ok(mut s) = amd_failed().lock()
+        && s.insert(device.id.clone())
+    {
+        Log::warn(&format!(
+            "amd: {} ({}) failed and is off until the worker restarts: {why}",
+            device.name, device.ep
+        ));
+    }
+}
+
+pub fn amd_short_name(provider: &str) -> &str {
+    provider
+        .strip_suffix("ExecutionProvider")
+        .unwrap_or(provider)
+}
+
+pub fn amd_device_id(provider: &str, kind: DeviceKind, hardware_id: u32) -> String {
+    let k = match kind {
+        DeviceKind::Npu => "npu",
+        DeviceKind::Gpu => "gpu",
+        DeviceKind::Cpu => "cpu",
+    };
+    format!("AMD:{}:{k}:{hardware_id}", amd_short_name(provider))
+}
+
+pub fn amd_device_info(
+    provider: &str,
+    kind: DeviceKind,
+    hardware_id: u32,
+    ordinal: usize,
+) -> DeviceInfo {
+    let what = match kind {
+        DeviceKind::Npu => "NPU",
+        DeviceKind::Gpu => "GPU",
+        DeviceKind::Cpu => "CPU",
+    };
+    let n = if ordinal > 0 {
+        format!(" {}", ordinal + 1)
+    } else {
+        String::new()
+    };
+    DeviceInfo::new(
+        kind,
+        amd_device_id(provider, kind, hardware_id),
+        format!("AMD {what}{n}{EXPERIMENTAL_SUFFIX}"),
+        format!("{PLUGIN_EP_PREFIX}{provider}"),
+        None,
+    )
+}
+
+fn device_kind(ty: DeviceType) -> Option<DeviceKind> {
+    match ty {
+        DeviceType::NPU => Some(DeviceKind::Npu),
+        DeviceType::GPU => Some(DeviceKind::Gpu),
+        _ => None,
+    }
+}
+
+fn register_amd(env: &Environment) -> AmdState {
+    let providers = winml_catalog::amd_providers().to_vec();
+    winml_catalog::ensure_ready_in_background(&providers);
+    let mut state = AmdState {
+        providers: providers.clone(),
+        ..AmdState::default()
+    };
+    for p in providers.iter().filter(|p| p.ready == ReadyState::Ready) {
+        if let Err(e) = env.register_ep_library(p.name.clone(), &p.library_path) {
+            let why = format!("{} did not register: {e}", p.name);
+            Log::warn(&format!("amd: {why}"));
+            state.errors.push(why);
+            continue;
+        }
+        state.registered.push(p.name.clone());
+        let mut per_kind: HashMap<DeviceKind, usize> = HashMap::new();
+        for d in env.devices() {
+            if d.ep().ok() != Some(p.name.as_str()) {
+                continue;
+            }
+            let hw = d.hardware_device();
+            let Some(kind) = device_kind(hw.ty()) else {
+                continue;
+            };
+            let ordinal = per_kind.entry(kind).or_insert(0);
+            let info = amd_device_info(&p.name, kind, hw.id(), *ordinal);
+            *ordinal += 1;
+            if !state.devices.iter().any(|x| x.id == info.id) {
+                Log::info(&format!(
+                    "amd: {} {} -> {} {}",
+                    p.name, p.version, info.id, info.name
+                ));
+                state.devices.push(info);
+            }
+        }
+    }
+    state
+}
+
+// PRIVACY: Windows ML AMD provider discovery and Store downloads run only when inference.amdExperimental is enabled.
+pub fn amd_state() -> Option<&'static AmdState> {
+    if !amd_experimental() {
+        return None;
+    }
+    static AMD: OnceLock<AmdState> = OnceLock::new();
+    let rt = global_ort().ok()?;
+    Some(AMD.get_or_init(|| register_amd(&rt.env)))
+}
+
 pub struct OnnxBackend {
     env: Arc<Environment>,
     version: String,
@@ -100,7 +244,6 @@ pub struct OnnxBackend {
 }
 
 impl OnnxBackend {
-    /// `cpu_only`: VAD and the CPU slot of the NSFW gate never touch a GPU or NPU.
     pub fn new(cpu_only: bool) -> Result<Self, WorkerError> {
         let rt = global_ort().map_err(WorkerError::DeviceFailed)?;
         let mut devices = Vec::new();
@@ -124,6 +267,9 @@ impl OnnxBackend {
                 ));
             }
         }
+        if !cpu_only && let Some(amd) = amd_state() {
+            devices.extend(amd.devices.iter().cloned());
+        }
         devices.push(DeviceInfo::new(DeviceKind::Cpu, "CPU", "CPU", "CPU", None));
         Ok(Self {
             env: rt.env.clone(),
@@ -142,7 +288,6 @@ impl OnnxBackend {
         }
     }
 
-    /// `"DML:<n>"` -> `n` (the DXGI `EnumAdapters1` index DirectML takes as `device_id`); `0` for anything else.
     pub fn dml_device_id(id: &str) -> i32 {
         let Some(rest) = id.strip_prefix("DML:") else {
             return 0;
@@ -197,10 +342,9 @@ impl IInferenceBackend for OnnxBackend {
             )));
         }
 
-        // Thread count from `inference.cpuThreads` and the CPU topology; never pinned (no intra-op affinities), EcoQoS
-        // keeps the session in the background on hybrid and uniform CPUs alike.
         let threads = CpuTopology::current().session_threads();
 
+        let opt_level = opt_level_from_env();
         let mut builder = Session::builder(&self.env)
             .map_err(|e| ort_err(device, e))?
             .with_intra_threads(threads)
@@ -209,7 +353,7 @@ impl IInferenceBackend for OnnxBackend {
             .map_err(|e| ort_err(device, e))?
             .with_parallel_execution(false)
             .map_err(|e| ort_err(device, e))?
-            .with_optimization_level(GraphOptimizationLevel::All)
+            .with_optimization_level(opt_level)
             .map_err(|e| ort_err(device, e))?
             .with_config_entry("session.intra_op.allow_spinning", "0")
             .map_err(|e| ort_err(device, e))?;
@@ -238,6 +382,41 @@ impl IInferenceBackend for OnnxBackend {
                     .with_execution_providers([dml])
                     .map_err(|e| ort_err(device, e))?;
             }
+            ep if ep.starts_with(PLUGIN_EP_PREFIX) => {
+                let provider = &ep[PLUGIN_EP_PREFIX.len()..];
+                if amd_device_failed(&device.id) {
+                    return Err(WorkerError::DeviceFailed(format!(
+                        "{} {provider} failed earlier in this run",
+                        device.label()
+                    )));
+                }
+                let picked: Vec<ort::device::Device<'_>> = self
+                    .env
+                    .devices()
+                    .filter(|d| {
+                        let hw = d.hardware_device();
+                        d.ep().ok() == Some(provider)
+                            && device_kind(hw.ty())
+                                .is_some_and(|k| amd_device_id(provider, k, hw.id()) == device.id)
+                    })
+                    .collect();
+                if picked.is_empty() {
+                    let why = format!("{provider} lists no device {}", device.id);
+                    mark_amd_failed(device, &why);
+                    return Err(WorkerError::DeviceFailed(format!(
+                        "{} {why}",
+                        device.label()
+                    )));
+                }
+                builder = match builder.with_devices(picked, None) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        let err = ort_err(device, e);
+                        mark_amd_failed(device, &err.wire_message());
+                        return Err(err);
+                    }
+                };
+            }
             _ => {
                 if crate::memory::lean_memory() {
                     let cpu = ep::CPU::default().with_arena_allocator(false).build();
@@ -252,9 +431,16 @@ impl IInferenceBackend for OnnxBackend {
             }
         }
 
-        let session = builder
-            .commit_from_file(model_path)
-            .map_err(|e| ort_err(device, e))?;
+        let session = match builder.commit_from_file(model_path) {
+            Ok(s) => s,
+            Err(e) => {
+                let err = ort_err(device, e);
+                if device.is_experimental() {
+                    mark_amd_failed(device, &err.wire_message());
+                }
+                return Err(err);
+            }
+        };
 
         let inputs = session
             .inputs()
@@ -348,10 +534,9 @@ impl IInferenceSession for OrtSession {
                 TensorType::Float32 => {
                     let data = t
                         .floats
-                        .as_ref()
-                        .ok_or_else(|| missing_input(&t.name))?
-                        .clone();
-                    Tensor::from_array((dims, data))
+                        .as_deref()
+                        .ok_or_else(|| missing_input(&t.name))?;
+                    TensorRef::from_array_view((dims, data))
                         .map_err(|e| ort_err(&self.device, e))?
                         .into()
                 }
@@ -365,10 +550,9 @@ impl IInferenceSession for OrtSession {
                 TensorType::Int64 => {
                     let data = t
                         .longs
-                        .as_ref()
-                        .ok_or_else(|| missing_input(&t.name))?
-                        .clone();
-                    Tensor::from_array((dims, data))
+                        .as_deref()
+                        .ok_or_else(|| missing_input(&t.name))?;
+                    TensorRef::from_array_view((dims, data))
                         .map_err(|e| ort_err(&self.device, e))?
                         .into()
                 }
@@ -400,7 +584,16 @@ impl IInferenceSession for OrtSession {
         }
 
         let mut sess = self.session.lock().expect("ort session lock");
-        let outputs = sess.run(ort_inputs).map_err(|e| ort_err(&self.device, e))?;
+        let outputs = match sess.run(ort_inputs) {
+            Ok(o) => o,
+            Err(e) => {
+                let err = ort_err(&self.device, e);
+                if self.device.is_experimental() {
+                    mark_amd_failed(&self.device, &err.wire_message());
+                }
+                return Err(err);
+            }
+        };
         let mut map = HashMap::new();
         for (name, val) in outputs.iter() {
             match val.dtype() {
@@ -435,4 +628,55 @@ impl IInferenceSession for OrtSession {
 
 fn missing_input(name: &str) -> WorkerError {
     WorkerError::DeviceFailed(format!("input {name} has the wrong size or type"))
+}
+
+pub fn parse_ort_opt_level(raw: Option<&str>) -> GraphOptimizationLevel {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("basic") | Some("level1") => GraphOptimizationLevel::Level1,
+        Some("disable") | Some("off") | Some("0") => GraphOptimizationLevel::Disable,
+        _ => GraphOptimizationLevel::All,
+    }
+}
+
+fn opt_level_from_env() -> GraphOptimizationLevel {
+    let v = std::env::var("BR_ORT_OPT").ok();
+    parse_ort_opt_level(v.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn amd_devices_are_plugin_devices_named_experimental() {
+        let npu = amd_device_info("VitisAIExecutionProvider", DeviceKind::Npu, 0x17f0, 0);
+        assert_eq!(DeviceKind::Npu, npu.kind);
+        assert_eq!("AMD:VitisAI:npu:6128", npu.id);
+        assert_eq!("AMD NPU (Experimental)", npu.name);
+        assert_eq!("Plugin:VitisAIExecutionProvider", npu.ep);
+        assert!(npu.is_experimental());
+        let gpu2 = amd_device_info("AMDGPUExecutionProvider", DeviceKind::Gpu, 7, 1);
+        assert_eq!("AMD:AMDGPU:gpu:7", gpu2.id);
+        assert_eq!("AMD GPU 2 (Experimental)", gpu2.name);
+        assert!(gpu2.name.ends_with(EXPERIMENTAL_SUFFIX));
+        assert!(!DeviceInfo::new(DeviceKind::Gpu, "DML:0", "GPU", "DirectML", None).is_experimental());
+    }
+
+    #[test]
+    fn amd_is_off_unless_the_setting_turns_it_on() {
+        assert!(!amd_experimental());
+        assert!(amd_state().is_none());
+        assert!(!amd_device_failed("AMD:VitisAI:npu:1"));
+        let d = amd_device_info("VitisAIExecutionProvider", DeviceKind::Npu, 1, 0);
+        mark_amd_failed(&d, "test");
+        assert!(amd_device_failed("AMD:VitisAI:npu:1"));
+    }
+
+    #[test]
+    fn parse_ort_opt_level_maps_env_values() {
+        assert!(matches!(parse_ort_opt_level(None), GraphOptimizationLevel::All));
+        assert!(matches!(parse_ort_opt_level(Some("all")), GraphOptimizationLevel::All));
+        assert!(matches!(parse_ort_opt_level(Some("basic")), GraphOptimizationLevel::Level1));
+        assert!(matches!(parse_ort_opt_level(Some("disable")), GraphOptimizationLevel::Disable));
+    }
 }

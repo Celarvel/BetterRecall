@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,7 +17,7 @@ use crate::fluent::controls::{
 };
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::links;
 use crate::mock::{AgentApi, AgentErrors, friendly_error_text};
@@ -29,14 +29,11 @@ use crate::views::presence::{
 };
 use crate::views::update_page::{SettingsChangedCallback, UpdateView};
 
-/// Countdown duration before "Turn on" is enabled in the Developer Mode confirmation dialog.
 pub const DEV_MODE_COUNTDOWN_SECS: u64 = 10;
 
-/// Error message shown when UAC is declined, fails, or leaves the machine flag absent.
 pub const UAC_DECLINED_TEXT: &str =
     "Developer Mode was not turned on: administrator approval was not given.";
 
-/// Outcome of the Developer Mode enable/disable flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DevModeFlowOutcome {
     Enabled,
@@ -47,9 +44,6 @@ pub enum DevModeFlowOutcome {
     Error(String),
 }
 
-/// Runs the UAC step after `developer.mode=true` has been saved. If UAC is declined, fails, or
-/// the machine flag is still absent afterwards, rolls back `developer.mode=false` (no presence
-/// needed) and returns [`DevModeFlowOutcome::UacDeclined`].
 pub fn finish_enable_developer_mode_uac(
     agent: &dyn AgentApi,
     flag: &dyn DevModeMachineFlag,
@@ -59,13 +53,10 @@ pub fn finish_enable_developer_mode_uac(
         let _ = agent.set_bool_setting("developer.mode", false);
         return DevModeFlowOutcome::UacDeclined(tr(UAC_DECLINED_TEXT).to_string());
     }
-    // Refresh agent status so it observes ACTIVE turning on (taint marker, audit, privacy.log, toast).
     let _ = agent.status();
     DevModeFlowOutcome::Enabled
 }
 
-/// Pure About-page enable flow: presence -> save `developer.mode=true` -> UAC -> confirm flag
-/// (or rollback to `false` with [`UAC_DECLINED_TEXT`]).
 #[cfg(test)]
 pub fn run_enable_developer_mode(
     agent: &dyn AgentApi,
@@ -82,8 +73,6 @@ pub fn run_enable_developer_mode(
     }
 }
 
-/// Pure About-page disable flow: delete machine flag (logging and ignoring failure), turn off
-/// `inference.fake`, then save `developer.mode=false`.
 pub fn run_disable_developer_mode(
     agent: &dyn AgentApi,
     flag: &dyn DevModeMachineFlag,
@@ -100,12 +89,10 @@ pub fn run_disable_developer_mode(
     }
 }
 
-/// Pure visibility rule for the "Fake inference" switch inside the Developer Mode card.
 pub fn fake_switch_visible(dev_mode_active: bool) -> bool {
     dev_mode_active
 }
 
-/// Pure state machine for the "Turn on Developer Mode?" 10-second countdown button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DevModeCountdown {
     total_secs: u64,
@@ -124,17 +111,14 @@ impl DevModeCountdown {
         }
     }
 
-    /// Whole seconds remaining (10 down to 0) after `elapsed`.
     pub fn remaining_secs(&self, elapsed: Duration) -> u64 {
         self.total_secs.saturating_sub(elapsed.as_secs())
     }
 
-    /// True while the "Turn on" button must remain disabled.
     pub fn is_disabled(&self, elapsed: Duration) -> bool {
         self.remaining_secs(elapsed) > 0
     }
 
-    /// Label for the "Turn on" button: `"Turn on (10)"` ... `"Turn on (1)"`, then `"Turn on"`.
     pub fn button_label(&self, elapsed: Duration) -> String {
         let rem = self.remaining_secs(elapsed);
         if rem > 0 {
@@ -145,15 +129,12 @@ impl DevModeCountdown {
     }
 }
 
-/// Pure key handling decision for the Developer Mode confirmation dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DevModeDialogKeyAction {
     Cancel,
     Ignore,
 }
 
-/// Escape always cancels; Enter cancels when Cancel is focused (the default) or while Turn on is
-/// still disabled by the countdown.
 pub fn dev_mode_dialog_key_action(
     key: &str,
     cancel_focused: bool,
@@ -166,7 +147,6 @@ pub fn dev_mode_dialog_key_action(
     }
 }
 
-/// About asks the shell to open the donation prompt.
 pub enum AboutEvent {
     ShowDonate,
 }
@@ -496,7 +476,7 @@ impl Render for AboutView {
             .is_some_and(|e| countdown.is_disabled(e))
             || self.dev_dialog_busy;
 
-        if self.dev_dialog_opened_at.is_some()
+        if dev_dialog_owns_keys(self.dev_dialog_opened_at.is_some(), self.presence_dialog.is_some())
             && !self.dialog_buttons.0.is_focused(window)
             && !self.dialog_buttons.1.is_focused(window)
         {
@@ -535,9 +515,9 @@ impl Render for AboutView {
 
         let bug_report_url =
             links::build_bug_report_url(env!("CARGO_PKG_VERSION"), &self.windows_build);
-        let update_dialog = if self.update_view.read(cx).is_confirming_install() {
+        let update_dialog = if self.update_view.read(cx).has_dialog() {
             self.update_view
-                .update(cx, |u, cx| u.render_install_dialog(&t, cx))
+                .update(cx, |u, cx| u.render_dialog(&t, cx))
         } else {
             None
         };
@@ -549,7 +529,17 @@ impl Render for AboutView {
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
-                if this.dev_dialog_opened_at.is_some() {
+                if this.presence_dialog.is_some() {
+                    if ev.keystroke.key == "escape" {
+                        this.presence_input.update(cx, |i, cx| {
+                            i.set_value(String::new(), window, cx);
+                        });
+                        this.presence_dialog = None;
+                        this.dev_dialog_error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                } else if this.dev_dialog_opened_at.is_some() {
                     let cancel_focused = this.dialog_buttons.1.is_focused(window);
                     if dev_mode_dialog_key_action(
                         &ev.keystroke.key,
@@ -563,10 +553,10 @@ impl Render for AboutView {
                         cx.stop_propagation();
                     }
                 } else if ev.keystroke.key == "escape"
-                    && this.update_view.read(cx).is_confirming_install()
+                    && this.update_view.read(cx).has_dialog()
                 {
                     this.update_view
-                        .update(cx, |u, cx| u.cancel_install_confirm(cx));
+                        .update(cx, |u, cx| u.close_dialog(cx));
                     cx.stop_propagation();
                 }
             }));
@@ -577,6 +567,9 @@ impl Render for AboutView {
                     let Some(opened) = this.dev_dialog_opened_at else {
                         return false;
                     };
+                    if !dev_dialog_owns_keys(true, this.presence_dialog.is_some()) {
+                        return false;
+                    }
                     let (primary, close) = this.dialog_buttons.clone();
                     let disabled =
                         DevModeCountdown::new().is_disabled(opened.elapsed()) || this.dev_dialog_busy;
@@ -602,12 +595,6 @@ impl Render for AboutView {
                     page_column()
                         .gap(px(8.0))
                         .child(
-                            title(tr("About BetterRecall"))
-                                .text_color(t.text_primary)
-                                .min_h(px(38.0))
-                                .mb(px(4.0)),
-                        )
-                        .child(
                             fluent_card(&t).p(px(16.0)).child(
                                 v_flex()
                                     .w_full()
@@ -616,7 +603,6 @@ impl Render for AboutView {
                                         v_flex()
                                             .gap(px(4.0))
                                             .child(
-                                                // Plan 0.4.2 item 9: the edition next to the version.
                                                 body_strong(trf(
                                                     "Version {0} \u{b7} {1}",
                                                     &[
@@ -687,7 +673,6 @@ impl Render for AboutView {
                             bug_report_url,
                             cx,
                         ))
-                        // 0.4.4: the Donate button opens the donation prompt.
                         .child(
                             fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                                 h_flex()
@@ -720,7 +705,6 @@ impl Render for AboutView {
                                     ),
                             ),
                         )
-                        // Developer Mode card
                         .child(
                             fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                                 v_flex()
@@ -849,13 +833,13 @@ impl Render for AboutView {
                 .gap(px(10.0))
                 .child(
                     body(tr(
-                        "Developer Mode turns off protections that get in the way of testing: the unlock password and Windows Hello, confirmation prompts for privacy changes, the check that restores privacy settings changed outside the app, and stopping on damaged or changed program files. It also replaces the AI models with test vectors.",
+                        "Developer Mode turns off protections that get in the way of testing: the unlock password and Windows Hello, confirmation prompts for privacy changes, the check that restores privacy settings changed outside the app, and stopping on damaged or changed program files.",
                     ))
                     .text_color(t.text_primary),
                 )
                 .child(
                     body(tr(
-                        "While it is on, BetterRecall's security, privacy and integrity are not guaranteed. They stay not guaranteed after you turn it off, until you delete all BetterRecall data (Settings > Danger zone, or uninstall with data removal) and reinstall the app.",
+                        "While it is on, BetterRecall's security, privacy and integrity are not guaranteed. They stay not guaranteed after you turn it off, until you delete all BetterRecall data (the Danger zone page, or uninstall with data removal) and reinstall the app.",
                     ))
                     .text_color(t.text_primary),
                 )
@@ -942,8 +926,19 @@ impl Render for AboutView {
     }
 }
 
+fn dev_dialog_owns_keys(dev_dialog_open: bool, presence_dialog_open: bool) -> bool {
+    dev_dialog_open && !presence_dialog_open
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn presence_dialog_takes_keys_and_focus_from_the_dev_dialog() {
+        assert!(super::dev_dialog_owns_keys(true, false));
+        assert!(!super::dev_dialog_owns_keys(true, true));
+        assert!(!super::dev_dialog_owns_keys(false, false));
+    }
+
     use super::*;
 
     #[test]
@@ -967,7 +962,6 @@ mod tests {
 
     #[test]
     fn dialog_escape_and_enter_cancel() {
-        // Escape always cancels.
         assert_eq!(
             dev_mode_dialog_key_action("escape", true, true),
             DevModeDialogKeyAction::Cancel
@@ -976,7 +970,6 @@ mod tests {
             dev_mode_dialog_key_action("escape", false, false),
             DevModeDialogKeyAction::Cancel
         );
-        // Enter cancels when Cancel is focused (default) or while Turn on is disabled.
         assert_eq!(
             dev_mode_dialog_key_action("enter", true, true),
             DevModeDialogKeyAction::Cancel
@@ -989,7 +982,6 @@ mod tests {
             dev_mode_dialog_key_action("enter", false, true),
             DevModeDialogKeyAction::Cancel
         );
-        // When Turn on is enabled and focused (Cancel not focused), Enter does not cancel.
         assert_eq!(
             dev_mode_dialog_key_action("enter", false, false),
             DevModeDialogKeyAction::Ignore
@@ -1017,7 +1009,6 @@ mod tests {
         use crate::mock::{MockAgent, MockOptions};
         use crate::platform::dev_mode::MemoryDevModeMachineFlag;
 
-        // Case 1: UAC declined -> saves false (no presence needed) + UAC_DECLINED_TEXT.
         let agent = MockAgent::new(MockOptions::default());
         let flag = MemoryDevModeMachineFlag::new(false);
         flag.set_fail_uac(true);
@@ -1030,7 +1021,6 @@ mod tests {
         assert!(!agent.settings().developer.mode);
         assert!(!flag.is_present());
 
-        // Case 2: UAC exits ok but flag is still absent -> rolls back to false + message.
         let agent2 = MockAgent::new(MockOptions::default());
         let flag2 = MemoryDevModeMachineFlag::new(false);
         flag2.set_leave_absent_after_uac(true);
@@ -1057,7 +1047,6 @@ mod tests {
         assert!(agent.settings().developer.mode);
         assert!(flag.is_present());
 
-        // Turn off: deletes key and saves developer.mode=false and inference.fake=false (no presence needed).
         agent.set_bool_setting("inference.fake", true).unwrap();
         assert!(agent.settings().inference.fake);
         let off = run_disable_developer_mode(&agent, &flag);
@@ -1066,7 +1055,6 @@ mod tests {
         assert!(!agent.settings().developer.mode);
         assert!(!agent.settings().inference.fake);
 
-        // Even if key delete fails, setting is still saved false so ACTIVE becomes false.
         let out2 = run_enable_developer_mode(&agent, &flag, || agent.confirm_presence(None));
         assert_eq!(out2, DevModeFlowOutcome::Enabled);
         agent.set_bool_setting("inference.fake", true).unwrap();

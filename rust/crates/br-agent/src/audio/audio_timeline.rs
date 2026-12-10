@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Sample clock for the replay audio track (`Audio\AudioTimeline.cs`).
 
-/// Planned action for one captured audio packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TimelineStep {
     pub end_run: bool,
@@ -14,8 +13,6 @@ pub struct TimelineStep {
     pub feed_silent: bool,
 }
 
-/// Sample clock for the replay audio track. A run is a stretch of continuous audio whose time is
-/// `run_start (QPC) + frames_fed / sample_rate`, so AAC packet times never drift from video.
 pub struct AudioTimeline {
     sample_rate: i32,
     run_start: i64,
@@ -27,9 +24,7 @@ pub struct AudioTimeline {
 }
 
 impl AudioTimeline {
-    /// 2 seconds of silence ends the run.
     pub const MAX_SILENCE_100NS: i64 = 20_000_000;
-    /// 2 ms jitter threshold: treat as continuous.
     pub const JITTER_100NS: i64 = 20_000;
 
     pub fn new(sample_rate: i32) -> Self {
@@ -64,12 +59,10 @@ impl AudioTimeline {
         self.trimmed_frames
     }
 
-    /// Time of the next frame to feed, in 100 ns QPC units.
     pub fn expected(&self) -> i64 {
         self.run_start + self.frames_fed * 10_000_000 / self.sample_rate as i64
     }
 
-    /// Plans one captured packet. Call [`Self::commit`] with the step after acting on it.
     pub fn plan(&self, qpc: i64, frames: i32, silent: bool) -> TimelineStep {
         if frames <= 0 {
             return TimelineStep::default();

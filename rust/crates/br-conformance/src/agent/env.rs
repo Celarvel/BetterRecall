@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Temp dirs for the conformance run (`TestEnv.cs`).
 
@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::{Duration, SystemTime};
 
-/// `BR_TEST_TMP\br-conf`, else `K:\scratch\br-conf`, else `<temp>\br-conf`.
 pub fn test_root() -> PathBuf {
     let base = match std::env::var("BR_TEST_TMP") {
         Ok(v) if !v.trim().is_empty() => PathBuf::from(v),
@@ -19,7 +18,6 @@ pub fn test_root() -> PathBuf {
     base.join("br-conf")
 }
 
-/// Random lowercase hex of `len` characters (no crypto needed: names and test passphrases).
 pub(crate) fn random_hex(len: usize) -> String {
     let mut s = String::with_capacity(len + 16);
     while s.len() < len {
@@ -36,7 +34,6 @@ pub(crate) fn random_hex(len: usize) -> String {
     s
 }
 
-/// New empty dir `<root>\<tag>-<12 hex>`. The first call sweeps such dirs older than 30 minutes.
 pub fn new_dir(tag: &str) -> PathBuf {
     static SWEEP: Once = Once::new();
     SWEEP.call_once(|| sweep_stale(Duration::from_secs(30 * 60)));
@@ -55,11 +52,9 @@ pub(crate) fn is_test_dir_name(name: &str) -> bool {
     }
 }
 
-/// A dir deleted (best effort) when dropped, also when the test panics.
 pub struct TempDir(pub PathBuf);
 
 impl TempDir {
-    /// [`new_dir`] wrapped in a guard.
     pub fn new(tag: &str) -> Self {
         Self(new_dir(tag))
     }
@@ -71,7 +66,6 @@ impl Drop for TempDir {
     }
 }
 
-/// Deletes a tree, retrying while files are still held by exiting processes.
 pub fn try_delete_tree(dir: &Path) {
     for _ in 0..20 {
         if !dir.exists() {

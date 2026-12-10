@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Hardware check stage 2: after a fresh model download, Setup runs the installed worker's
 //! device benchmark (`--bench-once`) on the real models and judges the device it chose.
-//!
-//! The measured image embedding time gives the device's real throughput on these graphs
-//! (`TFLOP per image / seconds`). From it: the share of the device the default workload needs,
-//! `keyframes per second * image seconds` plus, with the Full set, Whisper's
-//! [`WHISPER_TFLOPS`] at that throughput. Above [`super::GPU_SHARE`] the PC is weak.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -15,26 +10,17 @@ use std::time::{Duration, Instant};
 
 use br_contracts::{BenchDevice, BenchResult, DataPaths, InstallLayout};
 
-/// Keyframes per second of the default workload: one monitor, `capture.intervalMs` 2000
-/// (`Recommender::expected_keyframes_per_second`).
 pub const KEYFRAMES_PER_SECOND: f64 = 0.15;
-/// Whisper large-v3-turbo on continuous speech, in TFLOP per second.
 pub const WHISPER_TFLOPS: f64 = 0.077;
-/// Longest Setup waits for the benchmark (first-time NPU compiles take tens of seconds). Sweep 9
-/// C2: BetterRecall stays closed and `SETUP_MUTEX` held meanwhile, and the MCP relay waits at most
-/// 600 s for that mutex, so the bench gets 300 s; past that the stage 2 check is skipped.
 pub const BENCH_TIMEOUT: Duration = Duration::from_secs(300);
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Stage 2 result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpeedCheck {
-    /// Device the worker chose (`gpu`, `npu`, `cpu`), with the adapter name when there are several GPUs.
     pub device: String,
     pub model: String,
     pub image_ms: f64,
-    /// Share of the device the default workload needs (`0..`).
     pub share: f64,
     pub weak: bool,
 }
@@ -50,10 +36,28 @@ impl SpeedCheck {
             self.weak
         )
     }
+
+    pub fn to_verdict(&self) -> br_contracts::performance::HwCheckVerdict {
+        br_contracts::performance::HwCheckVerdict {
+            weak: self.weak,
+            share: self.share,
+            device: self.device.clone(),
+            model: self.model.clone(),
+            image_ms: self.image_ms,
+        }
+    }
 }
 
-/// TFLOP per image for the image embedder `model` at `tokens` (dense layers, attention and the
-/// fusion pass; see the module docs of [`super`]).
+pub fn save_verdict(home: &Path, check: &SpeedCheck) {
+    let path = br_contracts::DataPaths::hwcheck_cache(home);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_vec_pretty(&check.to_verdict()) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
 pub fn image_tflop(model: &str, tokens: i32) -> Option<f64> {
     match (model, tokens) {
         ("embeddinggemma-2", 70) => Some(0.25),
@@ -77,8 +81,6 @@ fn chosen_row(bench: &BenchResult) -> Option<&BenchDevice> {
         .copied()
 }
 
-/// Judges the worker's benchmark. `None` when the chosen row or its model is unknown.
-/// 0.4.3: true when the benchmark measured EmbeddingGemma 2 on the NPU and it failed there.
 pub fn npu_rejects_embedder(bench: &BenchResult) -> bool {
     bench.devices.iter().any(|d| {
         d.device.eq_ignore_ascii_case("NPU")
@@ -111,13 +113,20 @@ pub fn evaluate_speed(bench: &BenchResult, tokens: i32, whisper: bool) -> Option
     })
 }
 
-/// The installed worker: `<install>\worker\BetterRecall.Worker.exe`.
 pub fn worker_exe(install_dir: &Path) -> PathBuf {
     install_dir.join(InstallLayout::WORKER_EXE)
 }
 
-/// Runs `worker --bench-once <home>\cache\setup-bench.json --home <home>` and reads the result.
-/// `cancel` (the wizard's "Skip check") kills the worker and ends the check early.
+fn read_passing_partial(partial: &Path) -> Option<BenchResult> {
+    let raw = std::fs::read_to_string(partial).ok()?;
+    let bench: BenchResult = serde_json::from_str(&raw).ok()?;
+    if bench.devices.iter().any(|d| d.ok) {
+        Some(bench)
+    } else {
+        None
+    }
+}
+
 pub fn run_bench(
     worker: &Path,
     home: &Path,
@@ -127,7 +136,9 @@ pub fn run_bench(
     let dir = home.join("cache");
     std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
     let out = dir.join("setup-bench.json");
+    let partial = dir.join("setup-bench.partial.json");
     let _ = std::fs::remove_file(&out);
+    let _ = std::fs::remove_file(&partial);
     let mut child = spawn(worker, &out, home)?;
     let started = Instant::now();
     let status = loop {
@@ -136,17 +147,28 @@ pub fn run_bench(
             Ok(None) if started.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(res) = read_passing_partial(&partial) {
+                    let _ = std::fs::remove_file(&partial);
+                    crate::log::log_line(
+                        home,
+                        &format!("hwcheck stage 2: partial result after {} s", timeout.as_secs()),
+                    );
+                    return Ok(res);
+                }
+                let _ = std::fs::remove_file(&partial);
                 return Err(format!("no result within {} s", timeout.as_secs()));
             }
             Ok(None) if cancel() => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = std::fs::remove_file(&partial);
                 return Err("skipped by the user".to_string());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(250)),
             Err(e) => return Err(format!("waiting for the worker: {e}")),
         }
     };
+    let _ = std::fs::remove_file(&partial);
     if !status.success() {
         return Err(format!("worker exited with {status}"));
     }
@@ -155,8 +177,6 @@ pub fn run_bench(
     serde_json::from_str(&raw).map_err(|e| format!("parsing the result: {e}"))
 }
 
-/// Writable per-user working directory for Setup's worker benchmark, outside the install tree so
-/// GPU compiler dump files (e.g. Intel `kernel.errors.txt`) never land in the signed folder.
 pub(crate) fn bench_work_dir(home: &Path) -> PathBuf {
     DataPaths::ensure_run_dir(home)
 }
@@ -164,7 +184,6 @@ pub(crate) fn bench_work_dir(home: &Path) -> PathBuf {
 fn spawn(worker: &Path, out: &Path, home: &Path) -> Result<Child, String> {
     use std::os::windows::process::CommandExt;
     let mut cmd = Command::new(worker);
-    // Run from a per-user writable folder outside both Setup's download folder and the install tree.
     cmd.current_dir(bench_work_dir(home));
     cmd.arg("--bench-once")
         .arg(out)
@@ -193,6 +212,7 @@ mod tests {
             compile_ms: None,
             adapter: None,
             adapter_auto: false,
+            mem_mb: None,
         }
     }
 
@@ -202,12 +222,15 @@ mod tests {
             devices,
             tokens: None,
             chosen_adapter: None,
+            nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }
     }
 
     #[test]
     fn fast_gpu_passes_with_whisper() {
-        // 0.55 TFLOP in 100 ms: 5.5 TFLOPS effective. 0.15 * 0.1 + 0.077 / 5.5 = 2.9 %.
         let b = bench(
             "gpu",
             vec![
@@ -223,10 +246,8 @@ mod tests {
 
     #[test]
     fn slow_device_is_weak() {
-        // CPU at 1.5 s per image: 0.15 * 1.5 = 22.5 % before Whisper.
         let b = bench("cpu", vec![row("cpu", "embeddinggemma-2", 1500.0, true)]);
         assert!(evaluate_speed(&b, 140, false).unwrap().weak);
-        // 0.6 s: 9 % plus Whisper 0.077 / (0.55 / 0.6) = 8.4 %, 17.4 %: not weak; 1.0 s is.
         let b = bench("cpu", vec![row("cpu", "embeddinggemma-2", 600.0, true)]);
         assert!(!evaluate_speed(&b, 140, true).unwrap().weak);
         let b = bench("cpu", vec![row("cpu", "embeddinggemma-2", 1000.0, true)]);
@@ -289,7 +310,6 @@ mod tests {
         assert!(r.unwrap_err().starts_with("starting "));
     }
 
-    // 0.4.3 two-phase NPU fallback: only an EmbeddingGemma 2 failure on the NPU asks for SigLIP 2.
     #[test]
     fn npu_rejection_of_the_embedder_is_detected() {
         let fail = bench(
@@ -336,5 +356,40 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn run_bench_uses_partial_result_on_timeout() {
+        let root = std::env::var_os("BR_TEST_TMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("br-speed-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let script = root.join("fake-worker.cmd");
+        let cmd_body = "@echo off\r\n> \"%~dp2setup-bench.partial.json\" echo {\"chosen\":\"GPU\",\"devices\":[{\"device\":\"GPU\",\"ep\":\"DirectML\",\"ok\":true,\"imageMs\":120.0,\"textMs\":5.0,\"cosine\":0.9999,\"model\":\"embeddinggemma-2\"}]}\r\nping -n 6 127.0.0.1 >nul 2>&1\r\n";
+        std::fs::write(&script, cmd_body).unwrap();
+
+        let res = run_bench(&script, &home, Duration::from_millis(1200), &|| false)
+            .expect("timeout should return passing partial result");
+        assert_eq!("GPU", res.chosen);
+        assert_eq!(1, res.devices.len());
+        assert!((res.devices[0].image_ms - 120.0).abs() < 1e-6);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn evaluate_speed_on_partial_rows() {
+        let mut rtx = row("GPU", "embeddinggemma-2", 386.0, true);
+        rtx.adapter = Some("NVIDIA GeForce RTX 4050".into());
+        let cpu = row("CPU", "embeddinggemma-2", 1800.0, true);
+        let mut partial = bench("GPU", vec![cpu, rtx]);
+        partial.chosen_adapter = Some("NVIDIA GeForce RTX 4050".into());
+        let check = evaluate_speed(&partial, 140, true).expect("speed verdict");
+        assert_eq!("GPU (NVIDIA GeForce RTX 4050)", check.device);
+        assert!((check.image_ms - 386.0).abs() < 1e-6);
+        assert!(!check.weak);
     }
 }

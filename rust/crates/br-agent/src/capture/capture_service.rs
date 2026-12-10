@@ -1,24 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Per-output capture coordinator, keyframe clock, event triggers, and replay mask merger (`Capture\CaptureService.cs`).
+//! Per-output capture coordinator, keyframe clock, event triggers, and replay mask merger.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use br_contracts::{ReplaySettings, Settings};
+use br_contracts::{ReplaySettings, ReplayTextReason, ReplayTextStatus, Settings};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
 use crate::audio::{AudioReplayEncoder, LoopbackHub};
 use crate::capture::change_map::CapturePolicy;
-use crate::capture::gpu_devices::{GpuDeviceCache, GpuDevices, OutputInfo};
+use crate::capture::gpu_devices::{AdapterInfo, GpuDeviceCache, GpuDevices, OutputInfo};
 use crate::capture::keyframe_pipeline::KeyframePipeline;
 use crate::capture::monitor_selection::MonitorSelection;
-use crate::capture::output_capture::{KeyframeRequest, OutputCapture};
+use crate::capture::output_capture::{BackendKind, DownReason, KeyframeRequest, OutputCapture};
+use crate::capture::wgc_borderless::{Borderless, BorderlessGate};
 use crate::guardrails::{
     AudioGate, GuardReason, GuardSnapshot, GuardrailService, WindowInfo, WindowInspector,
 };
@@ -41,6 +43,7 @@ struct TickState {
     pause_sample_grabs: i64,
     pause_ocr_at_start: i64,
     pause_start_ms: i64,
+    sample_interval_logged_ms: i64,
 }
 
 struct OutputsState {
@@ -48,12 +51,29 @@ struct OutputsState {
     layout_gen: i32,
 }
 
-/// Owns per-output DXGI capture threads, keyframe clock, event triggers, replay engine, and replay audio.
+type RebuildWake = (Mutex<(Option<&'static str>, bool)>, Condvar);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplayTextInput {
+    pub unchecked_ms: i64,
+    pub applies: bool,
+    pub starting: bool,
+    pub reads_working: bool,
+    pub ocr_failing: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplayTextLatch {
+    pub shown: Option<ReplayTextReason>,
+    pub ok_since_ms: Option<i64>,
+}
+
 pub struct CaptureService {
     settings: SettingsProvider,
     keyframes_paused: BoolProvider,
     replay_paused_fn: BoolProvider,
     samples_paused: Option<BoolProvider>,
+    perf_context: Option<PerfContextProvider>,
     guard: Arc<GuardrailService>,
     pipeline: Option<Arc<KeyframePipeline>>,
     redactions: Option<Arc<RedactionMasks>>,
@@ -63,54 +83,109 @@ pub struct CaptureService {
     engine: Mutex<Option<Arc<ReplayEngine>>>,
     audio: Mutex<Option<Arc<AudioReplayEncoder>>>,
     audio_retry: Mutex<RetryBackoff>,
-    /// Serializes `sync_replay_audio` (sweep 12 Bc1).
     audio_sync: Mutex<()>,
-    /// Bc1 recheck: a sync was asked for while another ran; the running one repeats.
     audio_resync: AtomicBool,
     outputs: Mutex<OutputsState>,
     tick_state: Mutex<TickState>,
     pending_trigger_at: AtomicI64,
     replay_paused_cached: AtomicBool,
     skipped_by_guard: AtomicI64,
-    /// 0.4.4: the replay-text warning's diagnostics were logged for this warning period.
-    text_unchecked_logged: AtomicBool,
-    /// 0.4.4 hotfix3: monitors the guardrails keep out of capture (a denied window such as the
-    /// Windows Hello prompt on them, or all of them). They get no text read, so the replay-text
-    /// warning leaves them out.
+    guard_skips: [AtomicU64; GuardReason::COUNT],
+    skip_no_monitor_entry: AtomicU64,
+    skip_denied_visible: AtomicU64,
+    ticks_bench_held: AtomicU64,
+    ocr_ms_estimate: AtomicU64,
+    replay_text_latch: Mutex<(ReplayTextLatch, Option<(ReplayTextReason, i64)>)>,
+    replay_text_behind_ms: AtomicI64,
     guard_held: Mutex<Vec<i32>>,
-    /// 0.4.4-beta: the benchmark's encoder runs hold keyframe capture, so its CPU reading is the
-    /// encoder's and not also the keyframe encodes'.
     bench_hold: AtomicBool,
     last_guard_reason: Mutex<GuardReason>,
     lock_memory: AtomicBool,
-    /// 0.4.4 laptop mode: 2 on battery (the keyframe interval doubles), else 1.
-    keyframe_interval_factor: AtomicU32,
     timer_stop: Arc<(Mutex<bool>, Condvar)>,
     timer_thread: Mutex<Option<JoinHandle<()>>>,
-    // Unused in A5; kept for tick state parity.
-    _last_input_tick_atomic: AtomicU32,
+    adapters: Mutex<Vec<AdapterInfo>>,
+    weak_self: Mutex<Weak<Self>>,
+    rebuild_wake: Arc<RebuildWake>,
+    rebuild_thread: Mutex<Option<JoinHandle<()>>>,
+    rebuild_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    rescan_backoff: Mutex<RetryBackoff>,
+    started_outputs: AtomicBool,
+    zero_outputs_since: AtomicI64,
+    adapter_memo: Arc<Mutex<HashMap<String, i64>>>,
+    borderless: Arc<BorderlessGate>,
 }
 
-/// Optional configuration for [`CaptureService::with_options`].
+pub type PerfContextProvider = Arc<dyn Fn() -> br_contracts::performance::PerfContext + Send + Sync>;
+
 pub struct CaptureServiceOptions {
     pub lock_memory: bool,
     pub samples_paused: Option<BoolProvider>,
+    pub perf_context: Option<PerfContextProvider>,
     pub monitor_selection_file: Option<PathBuf>,
     pub loopback: Option<Arc<LoopbackHub>>,
 }
 
 impl CaptureService {
-    /// Whole-canvas sentinel mask rectangle (`CaptureService.MaskEverything`).
     pub const MASK_EVERYTHING: Rect = MASK_EVERYTHING;
 
-    /// Status warning waits this long so the first read after start does not flash it (S11).
     pub const WARN_AFTER_MS: i64 = 5000;
-    /// While the OCR worker starts and loads its model (it stops after 120 s idle), the warning
-    /// waits this long instead: a cold PaddleOCR start on the NPU easily takes more than 5 s.
     pub const WARN_AFTER_STARTING_MS: i64 = 90_000;
-    /// 0.4.4 hotfix2: while text reads succeed (one within the last minute) a monitor whose read
-    /// waits behind other work is slow, not broken, so the warning waits this long for it.
-    pub const WARN_AFTER_READING_MS: i64 = 30_000;
+    pub const WARN_AFTER_BEHIND_MS: i64 = 60_000;
+    pub const CLEAR_AFTER_OK_MS: i64 = 10_000;
+
+    pub const fn replay_text_warning_code(reason: ReplayTextReason) -> &'static str {
+        match reason {
+            ReplayTextReason::Failing => "replay-text-unchecked",
+            ReplayTextReason::Starting => "replay-text-starting",
+            ReplayTextReason::Behind => "replay-text-behind",
+        }
+    }
+
+    pub fn replay_text_step(
+        prev: ReplayTextLatch,
+        i: ReplayTextInput,
+        now_ms: i64,
+    ) -> ReplayTextLatch {
+        let unchecked = i.applies && i.unchecked_ms > 0;
+        if unchecked {
+            let reason = if i.starting {
+                ReplayTextReason::Starting
+            } else if i.ocr_failing || !i.reads_working {
+                ReplayTextReason::Failing
+            } else {
+                ReplayTextReason::Behind
+            };
+            let due = i.unchecked_ms
+                >= match reason {
+                    ReplayTextReason::Failing => Self::WARN_AFTER_MS,
+                    ReplayTextReason::Starting => Self::WARN_AFTER_STARTING_MS,
+                    ReplayTextReason::Behind => Self::WARN_AFTER_BEHIND_MS,
+                };
+            let shown = if due || prev.shown.is_some() {
+                Some(reason)
+            } else {
+                None
+            };
+            return ReplayTextLatch {
+                shown,
+                ok_since_ms: None,
+            };
+        }
+        match prev.shown {
+            None | Some(ReplayTextReason::Failing) => ReplayTextLatch::default(),
+            Some(r) => {
+                let since = prev.ok_since_ms.unwrap_or(now_ms);
+                if now_ms - since >= Self::CLEAR_AFTER_OK_MS {
+                    ReplayTextLatch::default()
+                } else {
+                    ReplayTextLatch {
+                        shown: Some(r),
+                        ok_since_ms: Some(since),
+                    }
+                }
+            }
+        }
+    }
 
     pub fn new(
         settings: SettingsProvider,
@@ -131,6 +206,7 @@ impl CaptureService {
             CaptureServiceOptions {
                 lock_memory,
                 samples_paused: None,
+                perf_context: None,
                 monitor_selection_file: None,
                 loopback: None,
             },
@@ -147,11 +223,23 @@ impl CaptureService {
         opts: CaptureServiceOptions,
     ) -> Arc<Self> {
         let devices = Arc::new(GpuDeviceCache::new());
+        let wake_weak: Arc<Mutex<Weak<Self>>> = Arc::new(Mutex::new(Weak::new()));
+        let wake_target = wake_weak.clone();
+        let borderless = BorderlessGate::new(Arc::new(move || {
+            if let Some(cs) = wake_target
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .upgrade()
+            {
+                cs.retry_duplication_now();
+            }
+        }));
         let cs = Arc::new(Self {
             settings,
             keyframes_paused,
             replay_paused_fn: replay_paused,
             samples_paused: opts.samples_paused,
+            perf_context: opts.perf_context,
             guard,
             pipeline: pipeline.clone(),
             redactions,
@@ -177,20 +265,37 @@ impl CaptureService {
                 pause_sample_grabs: 0,
                 pause_ocr_at_start: 0,
                 pause_start_ms: 0,
+                sample_interval_logged_ms: 0,
             }),
             pending_trigger_at: AtomicI64::new(0),
             replay_paused_cached: AtomicBool::new(false),
             skipped_by_guard: AtomicI64::new(0),
-            text_unchecked_logged: AtomicBool::new(false),
+            guard_skips: std::array::from_fn(|_| AtomicU64::new(0)),
+            skip_no_monitor_entry: AtomicU64::new(0),
+            skip_denied_visible: AtomicU64::new(0),
+            ticks_bench_held: AtomicU64::new(0),
+            ocr_ms_estimate: AtomicU64::new(0),
+            replay_text_latch: Mutex::new((ReplayTextLatch::default(), None)),
+            replay_text_behind_ms: AtomicI64::new(0),
             guard_held: Mutex::new(Vec::new()),
             bench_hold: AtomicBool::new(false),
             last_guard_reason: Mutex::new(GuardReason::None),
             lock_memory: AtomicBool::new(opts.lock_memory),
-            keyframe_interval_factor: AtomicU32::new(1),
             timer_stop: Arc::new((Mutex::new(false), Condvar::new())),
             timer_thread: Mutex::new(None),
-            _last_input_tick_atomic: AtomicU32::new(0),
+            adapters: Mutex::new(Vec::new()),
+            weak_self: Mutex::new(Weak::new()),
+            rebuild_wake: Arc::new((Mutex::new((None, false)), Condvar::new())),
+            rebuild_thread: Mutex::new(None),
+            rebuild_hook: Mutex::new(None),
+            rescan_backoff: Mutex::new(RetryBackoff::new(5_000, 60_000)),
+            started_outputs: AtomicBool::new(false),
+            zero_outputs_since: AtomicI64::new(0),
+            adapter_memo: Arc::new(Mutex::new(HashMap::new())),
+            borderless,
         });
+        *wake_weak.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&cs);
+        *cs.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&cs);
         let weak_out = Arc::downgrade(&cs);
         let weak_masks = Arc::downgrade(&cs);
         let engine = ReplayEngine::new(
@@ -204,6 +309,12 @@ impl CaptureService {
             p.set_ocr_dropped(Some(Arc::new(move |monitor| {
                 if let Some(c) = weak.upgrade() {
                     c.retry_keyframe(monitor);
+                }
+            })));
+            let weak_ocr = Arc::downgrade(&cs);
+            p.set_ocr_time(Some(Arc::new(move |ms| {
+                if let Some(c) = weak_ocr.upgrade() {
+                    c.note_ocr_ms(ms);
                 }
             })));
         }
@@ -236,18 +347,14 @@ impl CaptureService {
             .clone()
     }
 
-    /// Every output is stalled (no frames, see [`OutputCapture::stalled`]); `false` with no
-    /// outputs. Pure (sweep 12 V14).
     pub fn all_stalled(stalled: &[bool]) -> bool {
         !stalled.is_empty() && stalled.iter().all(|s| *s)
     }
 
-    /// Sweep 13 N10: some outputs deliver no frames while others do. Pure.
     pub fn some_stalled(stalled: &[bool]) -> bool {
         stalled.iter().any(|s| *s) && !Self::all_stalled(stalled)
     }
 
-    /// Indices of the outputs that deliver no frames.
     pub fn stalled_outputs(&self) -> Vec<i32> {
         self.outputs()
             .iter()
@@ -256,22 +363,15 @@ impl CaptureService {
             .collect()
     }
 
-    /// Sweep 13 N10: capture runs, but one or more (not all) outputs deliver no frames.
     pub fn some_outputs_stalled(&self) -> bool {
         let flags: Vec<bool> = self.outputs().iter().map(|o| o.stalled()).collect();
         Self::some_stalled(&flags)
     }
 
-    /// Sweep 13 N10: the replay-text warning is about text; a monitor that gets no images has
-    /// its own warning. On when an unchecked monitor is not a stalled output (or none is
-    /// tracked, which keeps the masks closed). Pure.
     pub fn text_warning_applies(unchecked: &[i32], stalled: &[i32]) -> bool {
         unchecked.is_empty() || unchecked.iter().any(|m| !stalled.contains(m))
     }
 
-    /// 0.4.4 hotfix3: monitors a guard decision keeps out of capture. A denial whose masks are
-    /// refreshed holds only the monitors a denied window is visible on (or that have no guard
-    /// entry); any other denial holds every monitor. Pure.
     pub fn guard_held_monitors(
         allow: bool,
         refreshes_masks: bool,
@@ -286,8 +386,6 @@ impl CaptureService {
             .collect()
     }
 
-    /// Stores the monitors the guardrails hold now; a monitor let back in starts its
-    /// replay-text warning delay again.
     fn set_guard_held(&self, held: Vec<i32>) {
         let mut cur = self.guard_held.lock().unwrap_or_else(|e| e.into_inner());
         if *cur == held {
@@ -301,7 +399,6 @@ impl CaptureService {
         *cur = held;
     }
 
-    /// Monitors the guardrails hold now; see [`Self::guard_held_monitors`].
     pub fn guard_held(&self) -> Vec<i32> {
         self.guard_held
             .lock()
@@ -328,48 +425,128 @@ impl CaptureService {
         ));
     }
 
-    /// 0.4.4 item 2: whether a request skips the "nothing changed" gate. A replay sample for a
-    /// screen whose text masks are unchecked is forced: a still second monitor delivers almost no
-    /// frames (79 an hour on the main PC), so without it the screen is never read again and the
-    /// "Replay cannot check screen text" warning stays on. Pure.
     pub const fn sample_forced(force: bool, sample: bool, unchecked: bool) -> bool {
         force || (sample && unchecked)
     }
 
-    /// Whether masks unchecked for `unchecked_ms` are old enough to warn about. A real user with
-    /// one screen saw "Replay cannot check screen text" with OCR working: every restart of the
-    /// idle-stopped OCR worker marked the screen unchecked, and loading the model took longer
-    /// than the 5 s warning delay. Pure.
-    pub const fn text_warning_due(unchecked_ms: i64, worker_starting: bool, reads_working: bool) -> bool {
-        unchecked_ms
-            >= if worker_starting {
-                Self::WARN_AFTER_STARTING_MS
-            } else if reads_working {
-                Self::WARN_AFTER_READING_MS
-            } else {
-                Self::WARN_AFTER_MS
-            }
+    pub fn stall_code(reasons: &[DownReason], hybrid: bool, wgc_failed: bool) -> &'static str {
+        if hybrid
+            && wgc_failed
+            && reasons.contains(&DownReason::Unsupported)
+        {
+            "capture-stalled-hybrid"
+        } else if !reasons.is_empty()
+            && reasons.iter().all(|r| {
+                matches!(
+                    r,
+                    DownReason::OutputGone | DownReason::AdapterGone | DownReason::NoOutputs
+                )
+            })
+        {
+            "capture-stalled-gone"
+        } else {
+            "capture-stalled"
+        }
     }
 
-    /// Capture runs but no output delivers frames, so nothing new is stored.
+    pub const fn hybrid(display_luid: i64, effective_luid: i64, hardware_adapters: usize) -> bool {
+        (display_luid != 0 && display_luid != effective_luid) || hardware_adapters > 1
+    }
+
+    pub fn current_stall_code(&self) -> &'static str {
+        let outs = self.outputs();
+        if outs.is_empty() {
+            return Self::stall_code(&[DownReason::NoOutputs], false, false);
+        }
+        let hardware = self
+            .adapters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|a| !a.software)
+            .count();
+        let reasons: Vec<DownReason> = outs.iter().map(|o| o.down_reason()).collect();
+        let hybrid = outs.iter().any(|o| {
+            Self::hybrid(o.display_adapter_luid(), o.effective_adapter_luid(), hardware)
+        });
+        let wgc_failed =
+            outs.iter().any(|o| o.wgc_failed()) || self.borderless.state() == Borderless::NoApi;
+        Self::stall_code(&reasons, hybrid, wgc_failed)
+    }
+
+    pub fn any_wgc_active(&self) -> bool {
+        self.outputs()
+            .iter()
+            .any(|o| o.backend_kind() == BackendKind::Wgc)
+    }
+
+    pub fn wgc_blocked_warning(&self) -> Option<&'static str> {
+        self.outputs()
+            .into_iter()
+            .find_map(|o| o.wgc_blocked().and_then(Borderless::warning_code))
+    }
+
+    pub fn wgc_border_status(&self) -> Option<&'static str> {
+        let outs = self.outputs();
+        if outs.iter().any(|o| o.backend_kind() == BackendKind::Wgc) {
+            return Some(Borderless::Allowed.as_str());
+        }
+        outs.into_iter()
+            .find_map(|o| o.wgc_blocked().map(Borderless::as_str))
+    }
+
+    pub fn recheck_borderless(&self) -> String {
+        self.borderless.evaluate().as_str().to_string()
+    }
+
+    pub const fn nothing_to_capture(
+        outputs: usize,
+        started: bool,
+        zero_since: i64,
+        now: i64,
+    ) -> bool {
+        started
+            && outputs == 0
+            && zero_since > 0
+            && now - zero_since >= OutputCapture::DOWN_STALL_MS
+    }
+
     pub fn capture_stalled(&self) -> bool {
-        let flags: Vec<bool> = self.outputs().iter().map(|o| o.stalled()).collect();
+        let outs = self.outputs();
+        let flags: Vec<bool> = outs.iter().map(|o| o.stalled()).collect();
         Self::all_stalled(&flags)
+            || Self::nothing_to_capture(
+                outs.len(),
+                self.started_outputs.load(Ordering::Acquire),
+                self.zero_outputs_since.load(Ordering::Acquire),
+                tick_count64(),
+            )
     }
 
-    /// After a session unlock: try new duplications now instead of waiting out the back-off.
     pub fn retry_duplication_now(&self) {
         for o in self.outputs() {
             o.retry_duplication_now();
         }
     }
 
-    /// Test helper: installs synthetic [`OutputCapture`]s and bumps layout generation.
     pub fn set_outputs_for_test(&self, list: Vec<Arc<OutputCapture>>, bump_gen: bool) {
+        let empty = list.is_empty();
         let mut st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
         st.outputs = list;
         if bump_gen {
             st.layout_gen = st.layout_gen.wrapping_add(1);
+        }
+        drop(st);
+        self.started_outputs.store(true, Ordering::Release);
+        if empty {
+            let _ = self.zero_outputs_since.compare_exchange(
+                0,
+                tick_count64().max(1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        } else {
+            self.zero_outputs_since.store(0, Ordering::Release);
         }
     }
 
@@ -377,19 +554,53 @@ impl CaptureService {
         self.lock_memory.store(on, Ordering::Release);
     }
 
-    /// 0.4.4 laptop mode: the keyframe interval is multiplied by `factor` (2 on battery).
-    pub fn set_keyframe_interval_factor(&self, factor: u32) {
-        self.keyframe_interval_factor
-            .store(factor.max(1), Ordering::Release);
-    }
-
-    /// `capture.intervalMs` (500 ms to 60 s) times the laptop-mode factor. Pure.
-    pub fn keyframe_interval_ms(interval_ms: i32, factor: u32) -> i64 {
-        i64::from(interval_ms.clamp(500, 60_000)) * i64::from(factor.max(1))
+    pub fn keyframe_interval_ms(interval_ms: i32) -> i64 {
+        i64::from(interval_ms.clamp(500, 60_000))
     }
 
     pub fn skipped_by_guard(&self) -> i64 {
         self.skipped_by_guard.load(Ordering::Acquire)
+    }
+
+    pub fn guard_skip_count(&self, reason: GuardReason) -> u64 {
+        self.guard_skips[reason.index()].load(Ordering::Acquire)
+    }
+
+    pub fn skip_no_monitor_entry(&self) -> u64 {
+        self.skip_no_monitor_entry.load(Ordering::Acquire)
+    }
+
+    pub fn skip_denied_visible(&self) -> u64 {
+        self.skip_denied_visible.load(Ordering::Acquire)
+    }
+
+    pub fn ticks_bench_held(&self) -> u64 {
+        self.ticks_bench_held.load(Ordering::Acquire)
+    }
+
+    fn format_guard_skip_reasons(
+        by_reason: &[u64; GuardReason::COUNT],
+        no_monitor_entry: u64,
+        denied_visible: u64,
+    ) -> String {
+        let mut parts: Vec<String> = GuardReason::ALL
+            .iter()
+            .filter_map(|r| {
+                let c = by_reason[r.index()];
+                (c > 0).then(|| format!("{} {c}", r.as_str()))
+            })
+            .collect();
+        if no_monitor_entry > 0 {
+            parts.push(format!("no-monitor-entry {no_monitor_entry}"));
+        }
+        if denied_visible > 0 {
+            parts.push(format!("denied-visible {denied_visible}"));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", parts.join(", "))
+        }
     }
 
     pub fn last_guard_reason(&self) -> GuardReason {
@@ -412,10 +623,66 @@ impl CaptureService {
         }
     }
 
+    pub fn set_rebuild_hook_for_test(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *self
+            .rebuild_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    fn ensure_rebuild_thread(&self) {
+        let mut slot = self
+            .rebuild_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        let weak = self
+            .weak_self
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let wake = self.rebuild_wake.clone();
+        *slot = thread::Builder::new()
+            .name("BetterRecall.CaptureRebuild".to_string())
+            .spawn(move || {
+                loop {
+                    let why = {
+                        let (lock, cv) = &*wake;
+                        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while g.0.is_none() && !g.1 {
+                            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if g.1 {
+                            return;
+                        }
+                        g.0.take()
+                    };
+                    let Some(why) = why else { continue };
+                    let Some(cs) = weak.upgrade() else { return };
+                    AgentLog::info(&format!("capture rebuild: {why}"));
+                    cs.rebuild();
+                }
+            })
+            .ok();
+    }
+
+    pub fn request_rebuild(&self, why: &'static str) {
+        self.ensure_rebuild_thread();
+        let (lock, cv) = &*self.rebuild_wake;
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !g.1 {
+            g.0 = Some(why);
+            cv.notify_all();
+        }
+    }
+
     pub fn start(self: &Arc<Self>) {
         if let Err(e) = MediaFoundationRuntime::ensure_started() {
             AgentLog::warn_err("MediaFoundation startup", &e);
         }
+        self.ensure_rebuild_thread();
         self.rebuild();
         if let Some(eng) = self.engine() {
             eng.start();
@@ -450,15 +717,30 @@ impl CaptureService {
     }
 
     pub fn rebuild(&self) {
+        if let Some(hook) = self
+            .rebuild_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            hook();
+            return;
+        }
+        // LOCK: take old outputs and drop `self.outputs` before stopping their threads so capture callbacks cannot deadlock on `self.outputs`.
         let old: Vec<Arc<OutputCapture>> = {
             let mut st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut st.outputs)
         };
-        for o in old {
-            o.stop();
+        if !old.is_empty() {
+            thread::scope(|sc| {
+                for o in &old {
+                    sc.spawn(move || o.stop());
+                }
+            });
         }
         let s = (self.settings)();
         let all = GpuDevices::outputs();
+        *self.adapters.lock().unwrap_or_else(|e| e.into_inner()) = GpuDevices::adapters();
         let pinned = MonitorSelection::load(self.monitor_selection_file.as_deref());
         let (selected, pin) = MonitorSelection::resolve(
             &s.capture.monitors,
@@ -474,7 +756,7 @@ impl CaptureService {
         for o in selected {
             indices.push(o.index);
             let pipe = self.pipeline.clone();
-            let cap = Arc::new(OutputCapture::new(
+            let cap = Arc::new(OutputCapture::with_adapter_memo_and_borderless(
                 o,
                 self.devices.clone(),
                 Arc::new(move |grab| {
@@ -482,6 +764,8 @@ impl CaptureService {
                         p.post(grab);
                     }
                 }),
+                self.adapter_memo.clone(),
+                self.borderless.clone(),
             ));
             list.push(cap);
         }
@@ -489,6 +773,17 @@ impl CaptureService {
             let mut st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
             st.outputs = list.clone();
             st.layout_gen = st.layout_gen.wrapping_add(1);
+        }
+        self.started_outputs.store(true, Ordering::Release);
+        if list.is_empty() {
+            let _ = self.zero_outputs_since.compare_exchange(
+                0,
+                tick_count64().max(1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        } else {
+            self.zero_outputs_since.store(0, Ordering::Release);
         }
         if let Some(ref p) = self.pipeline {
             p.track_monitors(&indices);
@@ -523,6 +818,10 @@ impl CaptureService {
                 resolution: r.resolution.clone(),
                 scale_percent: r.scale_percent,
                 lock_memory: self.lock_memory.load(Ordering::Acquire),
+                uncapped: ReplayEngine::mode_uncapped(
+                    &s,
+                    &self.perf_context.as_ref().map(|f| f()).unwrap_or_default(),
+                ),
             });
             let rp = (self.replay_paused_fn)();
             self.replay_paused_cached.store(rp, Ordering::Release);
@@ -534,11 +833,6 @@ impl CaptureService {
         }
     }
 
-    /// Sweep 12 Bc1: opening or stopping the WASAPI device can take seconds. It runs outside the
-    /// `audio` lock so panic, lock and forget_recent never wait on it; `audio_sync` keeps two
-    /// syncs from racing. Recheck: a sync that finds another one running does not wait for it
-    /// (panic's settings apply on the message thread waited up to 7 s); it asks the running one
-    /// to sync again with the settings as they are then.
     fn sync_replay_audio(&self, s: &Settings, replay_paused: bool) {
         let _sync = match self.audio_sync.try_lock() {
             Ok(g) => g,
@@ -626,15 +920,12 @@ impl CaptureService {
         }
     }
 
-    /// A-H2 (D1): replay audio is silence while a denied, private, or unscanned window is in front.
     pub fn replay_audio_muted(&self) -> bool {
         self.guard.audio_now().gate != AudioGate::Allowed
     }
 
-    /// Writes the last `replay.seconds` of every pipeline plus desktop audio as fragmented MP4.
     pub fn save_replay(&self, output: &mut dyn Write) -> Result<i32, String> {
         let s = (self.settings)();
-        // D2: refuse when replay is disabled
         if !s.replay.enabled {
             return Err("Instant replay is off.".to_string());
         }
@@ -645,13 +936,15 @@ impl CaptureService {
         eng.save(output, audio_src.as_ref(), s.replay.seconds.clamp(15, 600))
     }
 
-    pub fn replay_ring_bytes(&self) -> usize {
-        let v = self.engine().map_or(0, |e| e.ring_bytes());
-        let a = self.audio().map_or(0, |a| a.ring().committed_bytes());
-        v + a
+    pub fn audio_ring_bytes(&self) -> usize {
+        self.audio().map_or(0, |a| a.ring().committed_bytes())
     }
 
-    /// A1: oldest packet timestamp across all live video and audio replay rings, mapped to UTC.
+    pub fn replay_ring_bytes(&self) -> usize {
+        let v = self.engine().map_or(0, |e| e.ring_bytes());
+        v + self.audio_ring_bytes()
+    }
+
     pub fn oldest_replay_time(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let mut oldest_pts: Option<i64> = None;
         if let Some(pts) = self.engine().and_then(|e| e.oldest_packet_pts()) {
@@ -671,8 +964,6 @@ impl CaptureService {
         *self.engine.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine);
     }
 
-    /// Computes replay masks: denied windows, password fields, keyframe OCR boxes,
-    /// unscanned foreground window, and foreground window while text masks are unchecked (C2).
     pub fn masks(&self) -> Vec<Rect> {
         let snap = self.guard.current(2000);
         let s = (self.settings)();
@@ -690,6 +981,7 @@ impl CaptureService {
         if !unchecked || !Self::text_masks_needed(&s) {
             return masks;
         }
+        // PRIVACY: when text masks are unchecked, fail closed by blacking out the whole desktop if foreground bounds are unavailable, or the foreground window on unchecked monitors.
         let fg = WindowInspector::foreground_root();
         if fg == 0 {
             masks.push(Self::MASK_EVERYTHING);
@@ -731,65 +1023,180 @@ impl CaptureService {
         s.ocr.enabled && RedactionOptions::from_privacy(&s.privacy).any_text()
     }
 
-    /// C2 (D2): replay is recording while text masks have been unchecked for `WARN_AFTER_MS`+.
-    pub fn replay_text_unchecked(&self) -> bool {
+    pub fn replay_text_state_at(&self, now_ms: i64) -> Option<ReplayTextStatus> {
         let s = (self.settings)();
-        let on = s.replay.enabled
+        let enabled = s.replay.enabled
             && !self.replay_paused_cached.load(Ordering::Acquire)
-            && self
-                .pipeline
-                .as_ref()
-                .is_some_and(|p| {
-                    // 0.4.4 hotfix3: a screen the guardrails keep out of capture (the Windows
-                    // Hello prompt is a denied process) gets no text read by design; it is not
-                    // text recognition failing (main PC: the warning came on 36 s after Unlock).
-                    let held = self.guard_held();
-                    let mut skip = self.stalled_outputs();
-                    skip.extend_from_slice(&held);
-                    p.masks_unchecked()
-                        && Self::text_warning_due(
-                            p.unchecked_for_ms_except(&held),
-                            p.worker_starting(),
-                            p.reads_working(),
-                        )
-                        && Self::text_warning_applies(&p.unchecked_monitors(), &skip)
-                })
             && Self::text_masks_needed(&s);
-        // 0.4.4: once per warning period, log why (which monitor never had a text read, and
-        // what its output did), so a warning on a real PC can be traced from the log.
-        if !on {
-            self.text_unchecked_logged.store(false, Ordering::Release);
-        } else if !self.text_unchecked_logged.swap(true, Ordering::AcqRel) {
-            let masks = self
-                .pipeline
-                .as_ref()
-                .map(|p| p.mask_state_text())
-                .unwrap_or_default();
-            let outputs =
-                <Self as crate::seams::CaptureSubsystem>::diagnostics(self).unwrap_or_default();
-            AgentLog::warn(&format!(
-                "replay text unchecked: {masks}; {}",
-                outputs.trim_end().replace('\n', "; ")
-            ));
+        let (input, screens, unchecked_secs) = if enabled
+            && let Some(ref p) = self.pipeline
+        {
+            let held = self.guard_held();
+            let mut skip = self.stalled_outputs();
+            skip.extend_from_slice(&held);
+            let unchecked_monitors = p.unchecked_monitors();
+            let masks_unchecked = p.masks_unchecked();
+            let unchecked_ms = if masks_unchecked {
+                p.unchecked_for_ms_except(&skip)
+            } else {
+                0
+            };
+            let applies = masks_unchecked && Self::text_warning_applies(&unchecked_monitors, &skip);
+            let screens = if masks_unchecked {
+                if unchecked_monitors.is_empty() {
+                    1
+                } else {
+                    unchecked_monitors
+                        .iter()
+                        .filter(|m| !skip.contains(m))
+                        .count() as i32
+                }
+            } else {
+                0
+            };
+            (
+                ReplayTextInput {
+                    unchecked_ms,
+                    applies,
+                    starting: p.worker_starting(),
+                    reads_working: p.reads_working(),
+                    ocr_failing: crate::seams::KeyframeSubsystem::ocr_failing(p.as_ref()),
+                },
+                screens,
+                (unchecked_ms / 1000).max(0),
+            )
+        } else {
+            (ReplayTextInput::default(), 0, 0)
+        };
+
+        enum LogEvent {
+            None,
+            Failing,
+            BehindOrStarting,
+            Cleared(i64),
         }
-        on
+
+        let (shown, log_event) = {
+            let mut st = self
+                .replay_text_latch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let prev = st.0;
+            let next = if enabled {
+                Self::replay_text_step(prev, input, now_ms)
+            } else {
+                ReplayTextLatch::default()
+            };
+            st.0 = next;
+            let ev = if prev.shown != next.shown {
+                if let Some((old_reason, entered_ms)) = st.1.take() {
+                    if old_reason == ReplayTextReason::Behind {
+                        self.replay_text_behind_ms
+                            .fetch_add((now_ms - entered_ms).max(0), Ordering::AcqRel);
+                    }
+                    if next.shown.is_none() {
+                        Some(LogEvent::Cleared(((now_ms - entered_ms).max(0)) / 1000))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let ev = if prev.shown != next.shown
+                && let Some(new_reason) = next.shown
+            {
+                st.1 = Some((new_reason, now_ms));
+                match new_reason {
+                    ReplayTextReason::Failing => LogEvent::Failing,
+                    ReplayTextReason::Behind | ReplayTextReason::Starting => {
+                        LogEvent::BehindOrStarting
+                    }
+                }
+            } else {
+                ev.unwrap_or(LogEvent::None)
+            };
+            (next.shown, ev)
+        };
+
+        match log_event {
+            LogEvent::None => {}
+            LogEvent::Failing => {
+                let masks = self
+                    .pipeline
+                    .as_ref()
+                    .map(|p| p.mask_state_text())
+                    .unwrap_or_default();
+                let outputs =
+                    <Self as crate::seams::CaptureSubsystem>::diagnostics(self).unwrap_or_default();
+                AgentLog::warn(&format!(
+                    "replay text unchecked: {masks}; {}",
+                    outputs.trim_end().replace('\n', "; ")
+                ));
+            }
+            LogEvent::BehindOrStarting => {
+                let (masks, lanes) = self
+                    .pipeline
+                    .as_ref()
+                    .map(|p| (p.mask_state_text(), p.waiting_lanes_summary()))
+                    .unwrap_or_else(|| (String::new(), "none".to_string()));
+                AgentLog::info(&format!(
+                    "replay text behind ({unchecked_secs} s): {masks}; worker waiting {lanes}"
+                ));
+            }
+            LogEvent::Cleared(secs) => {
+                AgentLog::info(&format!("replay text checked again after {secs} s"));
+            }
+        }
+
+        shown.map(|reason| ReplayTextStatus {
+            reason,
+            unchecked_secs,
+            screens,
+        })
     }
 
-    /// 0.4.4: a sample for an output whose text masks are unchecked is forced, so "nothing
-    /// changed on that screen" cannot keep it unchecked (and the replay warning on) for good.
+    pub fn replay_text_state(&self) -> Option<ReplayTextStatus> {
+        self.replay_text_state_at(tick_count64())
+    }
+
+    pub fn replay_text_behind_secs(&self) -> i64 {
+        let base = self.replay_text_behind_ms.load(Ordering::Acquire);
+        let active = {
+            let st = self
+                .replay_text_latch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match st.1 {
+                Some((ReplayTextReason::Behind, entered_ms)) => {
+                    (tick_count64() - entered_ms).max(0)
+                }
+                _ => 0,
+            }
+        };
+        (base + active) / 1000
+    }
+
+    pub fn replay_text_unchecked(&self) -> bool {
+        self.replay_text_state()
+            .is_some_and(|s| s.reason == ReplayTextReason::Failing)
+    }
+
     fn force_for_unchecked(&self, index: i32) -> bool {
         self.pipeline
             .as_ref()
             .is_some_and(|p| p.monitor_unchecked(index))
     }
 
-    /// Pure mask merge (`CaptureService.MergeMasks`).
     pub fn merge_masks(
         snap: &GuardSnapshot,
         passwords: bool,
         redactions: &[Rect],
         unscanned_foreground: Option<Rect>,
     ) -> Vec<Rect> {
+        // PRIVACY: fail closed when the guardrail returned a closed sentinel by masking the entire screen.
         if snap.is_closed_sentinel {
             return vec![Self::MASK_EVERYTHING];
         }
@@ -820,13 +1227,69 @@ impl CaptureService {
             .store(tick_count64() + 600, Ordering::Release);
     }
 
-    /// Holds keyframe capture while the benchmark measures encoders (no captures are stored).
     pub fn set_bench_hold(&self, on: bool) {
         self.bench_hold.store(on, Ordering::Release);
     }
 
+    pub fn tick_rescan(&self) {
+        self.tick_rescan_at(tick_count64());
+    }
+
+    pub fn tick_rescan_at(&self, now: i64) {
+        let outs = self.outputs();
+        if outs.is_empty() {
+            if self.started_outputs.load(Ordering::Acquire) {
+                let _ = self.zero_outputs_since.compare_exchange(
+                    0,
+                    now.max(1),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                let bo = self
+                    .rescan_backoff
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if bo.due(now) {
+                    bo.failed(now);
+                    drop(bo);
+                    self.request_rebuild("no outputs");
+                }
+            }
+            return;
+        }
+        self.zero_outputs_since.store(0, Ordering::Release);
+        let any_rescan = outs.iter().any(|o| o.needs_rescan());
+        let all_up = !any_rescan
+            && outs
+                .iter()
+                .all(|o| !o.stalled() && o.down_reason() == DownReason::None);
+        if all_up {
+            self.rescan_backoff
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .succeeded();
+        }
+        if any_rescan {
+            let bo = self
+                .rescan_backoff
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if bo.due(now) {
+                for o in &outs {
+                    let _ = o.take_needs_rescan();
+                }
+                bo.failed(now);
+                drop(bo);
+                self.request_rebuild("output gone");
+            }
+        }
+    }
+
     fn tick(&self) {
+        self.tick_rescan();
+        // LOCK: `bench_hold` gates capture ticks while a benchmark owns the pipeline/worker.
         if self.bench_hold.load(Ordering::Acquire) {
+            self.ticks_bench_held.fetch_add(1, Ordering::Relaxed);
             return;
         }
         let s = (self.settings)();
@@ -852,6 +1315,7 @@ impl CaptureService {
             let ts = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());
             now - ts.last_sample_tick
         };
+        let sample_interval = self.effective_sample_interval_ms(&s);
         let sample_due = Self::sample_due(
             &s.replay,
             replay_paused,
@@ -859,8 +1323,12 @@ impl CaptureService {
             pipelines,
             since_last_sample,
             kf_paused && Self::text_masks_needed(&s),
+            sample_interval,
         );
         if kf_paused {
+            if let Some(ref p) = self.pipeline {
+                p.clear_hold("paused");
+            }
             if sample_due {
                 {
                     let mut ts = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -872,10 +1340,7 @@ impl CaptureService {
             return;
         }
 
-        let interval = Self::keyframe_interval_ms(
-            s.capture.interval_ms,
-            self.keyframe_interval_factor.load(Ordering::Acquire),
-        );
+        let interval = Self::keyframe_interval_ms(s.capture.interval_ms);
         let (due, trigger) = {
             let mut guard = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());
             let ts = &mut *guard;
@@ -897,7 +1362,7 @@ impl CaptureService {
                 {
                     trigger = true;
                 }
-                if trigger && now - ts.last_event_trigger < 1000 {
+                if trigger && now - ts.last_event_trigger < s.budget.event_gap_ms {
                     trigger = false;
                 }
             }
@@ -929,13 +1394,25 @@ impl CaptureService {
         self.request_keyframes(false, true, sample_due, trigger);
     }
 
-    /// Applies guardrails and posts a [`KeyframeRequest`] to each allowed output.
     pub fn request_keyframes(&self, force: bool, keyframe: bool, sample: bool, trigger: bool) {
-        let s = (self.settings)();
         let snap = self.guard.current_for_keyframe(2000);
+        self.request_keyframes_with_snap(snap, force, keyframe, sample, trigger);
+    }
+
+    pub fn request_keyframes_with_snap(
+        &self,
+        snap: GuardSnapshot,
+        force: bool,
+        keyframe: bool,
+        sample: bool,
+        trigger: bool,
+    ) {
+        let s = (self.settings)();
         self.update_guard_held(&snap);
+        // PRIVACY: refuse keyframe capture when the guardrail snapshot denies capture, or on any monitor missing a guard entry or showing a denied window.
         if !snap.decision.allow {
             self.skipped_by_guard.fetch_add(1, Ordering::Relaxed);
+            self.guard_skips[snap.decision.reason.index()].fetch_add(1, Ordering::Relaxed);
             *self
                 .last_guard_reason
                 .lock()
@@ -955,10 +1432,12 @@ impl CaptureService {
             let key = Self::guard_key(st.layout_gen, o.info().index);
             let Some(mt) = snap.per_monitor.get(&key) else {
                 self.skipped_by_guard.fetch_add(1, Ordering::Relaxed);
+                self.skip_no_monitor_entry.fetch_add(1, Ordering::Relaxed);
                 continue;
             };
             if mt.denied_visible {
                 self.skipped_by_guard.fetch_add(1, Ordering::Relaxed);
+                self.skip_denied_visible.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
             let w: Option<&WindowInfo> = mt.window.as_ref().or_else(|| {
@@ -1010,13 +1489,12 @@ impl CaptureService {
                 bounds,
                 mask_only: false,
                 bench: false,
+                foreground: snap.foreground.as_ref().is_some_and(|f| is_on_monitor(f, info)),
             };
             o.set_pending_keyframe(Some(req));
         }
     }
 
-    /// Pure input-burst state step for `eventTriggers`: tracks `LASTINPUTINFO.dwTime` directly
-    /// so `GetTickCount()` advancing while idle cannot fire a spurious burst.
     pub fn advance_input_burst(
         last_input_tick: &mut u32,
         input_burst: &mut bool,
@@ -1035,7 +1513,6 @@ impl CaptureService {
         }
     }
 
-    /// Denied/private foreground still refreshes replay text masks of other monitors (S2). Pure.
     pub const fn refresh_masks_while_denied(r: GuardReason) -> bool {
         matches!(
             r,
@@ -1084,6 +1561,7 @@ impl CaptureService {
                 bounds,
                 mask_only: true,
                 bench: false,
+                foreground: false,
             }));
         }
     }
@@ -1114,7 +1592,6 @@ impl CaptureService {
         }
     }
 
-    /// Pure replay-sample schedule decision (`CaptureService.SampleDue`).
     pub fn sample_due(
         r: &ReplaySettings,
         replay_paused: bool,
@@ -1122,13 +1599,69 @@ impl CaptureService {
         pipelines: i32,
         since_last_ms: i64,
         mask_refresh: bool,
+        interval_ms: i64,
     ) -> bool {
         r.enabled
             && (r.searchable || mask_refresh)
             && !replay_paused
             && !samples_paused
             && pipelines > 0
-            && since_last_ms >= (r.sample_seconds.clamp(2, 60) as i64) * 1000
+            && since_last_ms >= interval_ms
+    }
+
+    pub fn sample_interval_ms(sample_seconds: i32, ocr_ms: f64, monitors: usize) -> i64 {
+        let base = i64::from(sample_seconds.clamp(2, 60)) * 1000;
+        let ocr_ms = if ocr_ms.is_finite() { ocr_ms.max(0.0) } else { 0.0 };
+        let need = (ocr_ms * monitors.max(1) as f64 * 1.25).ceil() as i64;
+        base.max(need).min(60_000)
+    }
+
+    pub fn ocr_ewma_ms(prev_ms: f64, read_ms: f64) -> f64 {
+        if !read_ms.is_finite() || read_ms < 0.0 {
+            return prev_ms;
+        }
+        if prev_ms <= 0.0 {
+            read_ms
+        } else {
+            prev_ms * 0.7 + read_ms * 0.3
+        }
+    }
+
+    pub fn note_ocr_ms(&self, read_ms: f64) {
+        let prev = f64::from_bits(self.ocr_ms_estimate.load(Ordering::Acquire));
+        let next = Self::ocr_ewma_ms(prev, read_ms);
+        self.ocr_ms_estimate.store(next.to_bits(), Ordering::Release);
+    }
+
+    pub fn ocr_ms_estimate(&self) -> f64 {
+        f64::from_bits(self.ocr_ms_estimate.load(Ordering::Acquire))
+    }
+
+    fn effective_sample_interval_ms(&self, s: &Settings) -> i64 {
+        let monitors = self
+            .outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .outputs
+            .len();
+        let ocr_ms = self.ocr_ms_estimate();
+        let interval = Self::sample_interval_ms(s.replay.sample_seconds, ocr_ms, monitors);
+        let mut ts = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());
+        let logged = ts.sample_interval_logged_ms;
+        if (logged == 0 && interval > i64::from(s.replay.sample_seconds.clamp(2, 60)) * 1000)
+            || (logged != 0 && (interval - logged).abs() > 1000)
+        {
+            ts.sample_interval_logged_ms = interval;
+            drop(ts);
+            AgentLog::info(&format!(
+                "replay samples every {} s (ocr {ocr_ms:.0} ms x {} monitors)",
+                interval / 1000,
+                monitors.max(1)
+            ));
+        } else if logged == 0 {
+            ts.sample_interval_logged_ms = interval;
+        }
+        interval
     }
 
     pub fn retry_all(&self) {
@@ -1139,6 +1672,10 @@ impl CaptureService {
     }
 
     pub fn forget_recent(&self) {
+        // PRIVACY: invalidate pending grabs, wipe replay and audio rings, and flush the keyframe pipeline so recent unredacted frames cannot survive a clear.
+        for o in &self.outputs.lock().unwrap_or_else(|e| e.into_inner()).outputs {
+            o.discard_pending_keyframe();
+        }
         if let Some(eng) = self.engine() {
             eng.panic();
         }
@@ -1148,13 +1685,11 @@ impl CaptureService {
         if let Some(ref p) = self.pipeline {
             p.flush();
         }
-        // Sweep 13 N21: the flushed grabs were the only ones a still screen would send; read
-        // every screen again.
         self.retry_all();
     }
 
     pub fn panic(&self) {
-        // Sweep 12 Bc2: a request queued (or a grab staged) before the press is not stored.
+        // PRIVACY: panic clear discards staged grabs, wipes replay and audio rings, resets dedup, and flushes queued/held keyframes.
         for o in &self.outputs.lock().unwrap_or_else(|e| e.into_inner()).outputs {
             o.discard_pending_keyframe();
         }
@@ -1185,6 +1720,28 @@ impl CaptureService {
     }
 
     pub fn stop(&self) {
+        self.borderless.stop();
+        {
+            let (lock, cv) = &*self.rebuild_wake;
+            lock.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+            cv.notify_all();
+        }
+        if let Some(h) = self
+            .rebuild_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            && h.thread().id() != thread::current().id()
+        {
+            let deadline = std::time::Instant::now()
+                + Duration::from_millis(OutputCapture::STOP_WAIT_MS + 1000);
+            while !h.is_finished() && std::time::Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(25));
+            }
+            if h.is_finished() {
+                let _ = h.join();
+            }
+        }
         {
             let (lock, cv) = &*self.timer_stop;
             *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
@@ -1202,12 +1759,17 @@ impl CaptureService {
         if let Some(eng) = self.engine.lock().unwrap_or_else(|e| e.into_inner()).take() {
             eng.stop();
         }
+        // LOCK: drain and drop `self.outputs` before joining capture threads on shutdown.
         let old: Vec<Arc<OutputCapture>> = {
             let mut st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut st.outputs)
         };
-        for o in old {
-            o.stop();
+        if !old.is_empty() {
+            thread::scope(|sc| {
+                for o in &old {
+                    sc.spawn(move || o.stop());
+                }
+            });
         }
         if let Some(a) = self.audio.lock().unwrap_or_else(|e| e.into_inner()).take() {
             a.stop();
@@ -1217,16 +1779,16 @@ impl CaptureService {
 }
 
 impl CaptureSubsystem for CaptureService {
-    fn start(&self) {
-        // Note: `AgentHost` calls `CaptureService::start(&Arc<Self>)` directly; trait method is no-op fallback.
-    }
-
     fn apply_settings(&self) {
         CaptureService::apply_settings(self);
     }
 
     fn rebuild(&self) {
         CaptureService::rebuild(self);
+    }
+
+    fn request_rebuild(&self, why: &'static str) {
+        CaptureService::request_rebuild(self, why);
     }
 
     fn retry_all(&self) {
@@ -1249,8 +1811,12 @@ impl CaptureSubsystem for CaptureService {
         CaptureService::monitor_bounds(self)
     }
 
-    fn replay_text_unchecked(&self) -> bool {
-        CaptureService::replay_text_unchecked(self)
+    fn replay_text(&self) -> Option<ReplayTextStatus> {
+        CaptureService::replay_text_state(self)
+    }
+
+    fn replay_text_behind_secs(&self) -> i64 {
+        CaptureService::replay_text_behind_secs(self)
     }
 
     fn replay_active(&self) -> bool {
@@ -1261,25 +1827,85 @@ impl CaptureSubsystem for CaptureService {
         self.engine().and_then(|e| e.last_error())
     }
 
+    fn any_wgc_active(&self) -> bool {
+        CaptureService::any_wgc_active(self)
+    }
+
+    fn wgc_blocked_warning(&self) -> Option<&'static str> {
+        CaptureService::wgc_blocked_warning(self)
+    }
+
+    fn wgc_border_status(&self) -> Option<&'static str> {
+        CaptureService::wgc_border_status(self)
+    }
+
+    fn recheck_borderless(&self) -> String {
+        CaptureService::recheck_borderless(self)
+    }
+
     fn diagnostics(&self) -> Option<String> {
         let outs = self.outputs();
-        let mut s = format!(
-            "capture: {} output(s), skipped_by_guard {}\n",
-            outs.len(),
-            self.skipped_by_guard()
+        let by_reason: [u64; GuardReason::COUNT] =
+            std::array::from_fn(|i| self.guard_skips[i].load(Ordering::Acquire));
+        let reasons_part = Self::format_guard_skip_reasons(
+            &by_reason,
+            self.skip_no_monitor_entry(),
+            self.skip_denied_visible(),
         );
+        let mut s = format!(
+            "capture: {} output(s), skipped_by_guard {}{reasons_part}, bench-held {}\n",
+            outs.len(),
+            self.skipped_by_guard(),
+            self.ticks_bench_held()
+        );
+        let adapters = self
+            .adapters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let name_of = |luid: i64| {
+            adapters
+                .iter()
+                .find(|a| a.luid == luid)
+                .map(|a| (a.name.clone(), a.vendor_id))
+        };
         for o in outs {
             let i = o.info();
+            let (adapter, vendor) = name_of(o.effective_adapter_luid())
+                .unwrap_or_else(|| (i.adapter_name.clone(), i.vendor_id));
+            let display = match o.display_adapter_luid() {
+                0 => "unknown".to_string(),
+                l => name_of(l).map_or_else(|| "unknown".to_string(), |(n, _)| n),
+            };
+            let borderless_note = if o.backend_kind() == BackendKind::Wgc {
+                format!(", borderless {}", Borderless::Allowed.as_str())
+            } else if let Some(b) = o.wgc_blocked() {
+                format!(", borderless {}", b.as_str())
+            } else {
+                String::new()
+            };
             s.push_str(&format!(
-                "  output {} ({}x{}): state {}, frames {}, grabs {}, skipped_no_change {}, access_lost {}\n",
+                "  output {} ({}x{}): state {}, backend {}, adapter '{}' (0x{:04X}), display adapter '{}', last error {} 0x{:08X} x{}, frames {}, grabs {}, skipped_no_change {}, access_lost {}, dropped: panic {}, device-changed {}, map-failed {}, rotation {}, bench-orphan {}{borderless_note}\n",
                 i.index,
                 i.width,
                 i.height,
                 o.state(),
+                o.backend_name(),
+                adapter,
+                vendor,
+                display,
+                o.last_reason().name(),
+                o.last_hr() as u32,
+                o.fail_count(),
                 o.frame_count(),
                 o.grab_count(),
                 o.skipped_no_change(),
-                o.access_lost()
+                o.access_lost(),
+                o.drop_panic(),
+                o.drop_device_changed(),
+                o.drop_map_failed(),
+                o.drop_rotation_blocked(),
+                o.drop_bench_orphan()
             ));
         }
         Some(s)

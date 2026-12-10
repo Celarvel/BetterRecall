@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! The data folder's TPM wrapping key. It lives in the Platform Crypto Provider, outside the data
-//! folder, so deleting the folder alone would leave it behind in the TPM.
+//! The data folder's TPM wrapping key.
 
 use std::path::Path;
 
@@ -14,15 +13,10 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::core::PCWSTR;
 
-/// Shared name used before per-folder names; other data folders may still use it, so it is never
-/// deleted (`KeyVault::owned_tpm_key`).
 pub const LEGACY_TPM_KEY_NAME: &str = "BetterRecall.DataKeyWrap";
 
-/// `NTE_BAD_KEYSET`: no key by that name.
 const NTE_BAD_KEYSET: i32 = 0x8009_0016_u32 as i32;
 
-/// Same name as `KeyVault::tpm_key_name_for` in br-core: the legacy name, a dot, and 16
-/// upper-case hex digits of SHA-256 over the full upper-case folder path.
 pub fn tpm_key_name_for(home: &Path) -> String {
     let full = full_path(home).unwrap_or_else(|_| home.to_path_buf());
     let trimmed = full
@@ -34,15 +28,17 @@ pub fn tpm_key_name_for(home: &Path) -> String {
     format!("{LEGACY_TPM_KEY_NAME}.{hex}")
 }
 
-/// Deletes the data folder's TPM key. `Ok(false)` when there was none (or no TPM provider).
+// PRIVACY: Deletes only the SHA-256-scoped TPM wrapping key for this home folder so other keys stay untouched.
 pub fn delete_key_for(home: &Path) -> Result<bool, i32> {
     let name = tpm_key_name_for(home);
     let name_w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let mut prov = NCRYPT_PROV_HANDLE::default();
+    // SAFETY: prov is a valid out-parameter, MS_PLATFORM_CRYPTO_PROVIDER is static UTF-16, and prov is freed below.
     if unsafe { NCryptOpenStorageProvider(&mut prov, MS_PLATFORM_CRYPTO_PROVIDER, 0) }.is_err() {
         return Ok(false);
     }
     let mut key = NCRYPT_KEY_HANDLE::default();
+    // SAFETY: prov is an open provider handle, key is a valid out-parameter, and name_w is NUL-terminated UTF-16.
     let opened = unsafe {
         NCryptOpenKey(
             prov,
@@ -55,11 +51,12 @@ pub fn delete_key_for(home: &Path) -> Result<bool, i32> {
     let result = match opened {
         Err(e) if e.code().0 == NTE_BAD_KEYSET => Ok(false),
         Err(e) => Err(e.code().0),
-        // NCryptDeleteKey frees the handle, success or not.
+        // SAFETY: NCryptOpenKey succeeded so key is valid; NCryptDeleteKey deletes the key and frees the handle.
         Ok(()) => unsafe { NCryptDeleteKey(key, 0) }
             .map(|()| true)
             .map_err(|e| e.code().0),
     };
+    // SAFETY: prov was opened by NCryptOpenStorageProvider above and is freed once here.
     unsafe {
         let _ = NCryptFreeObject(prov.into());
     }

@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
-
-use std::collections::HashSet;
+// Copyright (c) Celarvel
 
 use crate::models::image_pipeline::RgbImage;
-use crate::models::manifest::OcrRecSpec;
 use crate::protocol::WorkerError;
 
-/// Axis-aligned text box in image pixels with the detector's score.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextBox {
     pub x: i32,
@@ -17,8 +13,6 @@ pub struct TextBox {
     pub score: f32,
 }
 
-/// One CTC decode: text, mean probability of its characters and, per UTF-16 unit, the first and last
-/// time step it covered.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CtcResult {
     pub text: String,
@@ -27,24 +21,15 @@ pub struct CtcResult {
     pub step_end: Vec<i32>,
 }
 
-/// Pre- and post-processing of the PaddleOCR detector and recognisers. Pure: no model, testable
-/// with synthetic tensors.
 pub struct OcrMath;
 
-/// 0.4.5: how the first recogniser's read of a box looks, which decides how hard the others try.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Weakness {
-    /// Good read: no other recogniser runs.
     None,
-    /// Low confidence or no letters: only the recognisers that won recently retry it.
     Weak,
-    /// Signs of a script the first recogniser does not read (letters from another script, too
-    /// few characters for the box, Latin look-alikes, very low confidence, or nothing read from a
-    /// wide box): every recogniser may be tried on it.
     Foreign,
 }
 
-/// 0.4.5: Unicode ranges per script recogniser name (as in the OCR manifest).
 const SCRIPT_RANGES: &[(&str, &[(u32, u32)])] = &[
     ("el", &[(0x0370, 0x03FF), (0x1F00, 0x1FFF)]),
     ("cyrillic", &[(0x0400, 0x052F), (0x1C80, 0x1C8F), (0x2DE0, 0x2DFF), (0xA640, 0xA69F)]),
@@ -59,9 +44,8 @@ const SCRIPT_RANGES: &[(&str, &[(u32, u32)])] = &[
 impl OcrMath {
     pub const DEFAULT_MAX_BOXES: usize = 3000;
     pub const REC_BUCKETS: [i32; 7] = [256, 512, 768, 1024, 1536, 2048, 3200];
+    pub const REC_BUCKETS_ACCEL: [i32; 3] = [512, 1280, 3200];
 
-    /// Detector input size: scaled down so its longer side is at most `max_side`, each side
-    /// rounded to a multiple of 32 (at least 32).
     pub fn det_size(w: i32, h: i32, max_side: i32) -> (i32, i32) {
         let s = (max_side as f64 / w.max(h) as f64).min(1.0);
         let dw = ((w as f64 * s / 32.0).round() as i32 * 32).max(32);
@@ -69,7 +53,73 @@ impl OcrMath {
         (dw, dh)
     }
 
-    /// `[1,3,H,W]` BGR tensor, `(x/255 - mean[c]) / std[c]`, `mean` and `std` in BGR order.
+    pub const DET_CANVAS_LANDSCAPE: (i32, i32) = (1920, 1088);
+    pub const DET_CANVAS_PORTRAIT: (i32, i32) = (1088, 1920);
+
+    pub fn det_canvas(w: i32, h: i32) -> ((i32, i32), (i32, i32)) {
+        let (cw, ch) = if h > w {
+            Self::DET_CANVAS_PORTRAIT
+        } else {
+            Self::DET_CANVAS_LANDSCAPE
+        };
+        let w = w.max(1);
+        let h = h.max(1);
+        let s = (cw as f64 / w as f64).min(ch as f64 / h as f64).min(1.0);
+        let dw = ((w as f64 * s / 32.0).round() as i32 * 32).clamp(32, cw);
+        let dh = ((h as f64 * s / 32.0).round() as i32 * 32).clamp(32, ch);
+        ((cw, ch), (dw, dh))
+    }
+
+    pub fn bgr_tensor_padded(
+        img: &RgbImage,
+        canvas_w: i32,
+        canvas_h: i32,
+        mean: &[f32],
+        std: &[f32],
+    ) -> Result<Vec<f32>, WorkerError> {
+        if mean.len() < 3 || std.len() < 3 {
+            return Err(WorkerError::Internal(
+                "ocr detector manifest needs 3-element mean and std".into(),
+            ));
+        }
+        if img.width > canvas_w || img.height > canvas_h || canvas_w <= 0 || canvas_h <= 0 {
+            return Err(WorkerError::Internal("ocr detector image larger than its canvas".into()));
+        }
+        let cw = canvas_w as usize;
+        let plane = cw * canvas_h as usize;
+        let iw = img.width as usize;
+        let ih = img.height as usize;
+        let mut t = vec![0.0f32; 3 * plane];
+        for c in 0..3 {
+            let src = 2 - c;
+            let scale = 1.0f32 / 255.0 / std[c];
+            let bias = -mean[c] / std[c];
+            for y in 0..ih {
+                let row = c * plane + y * cw;
+                for x in 0..iw {
+                    t[row + x] = (img.rgb[(y * iw + x) * 3 + src] as f32) * scale + bias;
+                }
+            }
+        }
+        Ok(t)
+    }
+
+    pub fn crop_map(prob: &[f32], canvas_w: i32, dw: i32, dh: i32) -> Vec<f32> {
+        let cw = canvas_w.max(0) as usize;
+        let dwu = dw.max(0).min(canvas_w.max(0)) as usize;
+        let dhu = dh.max(0) as usize;
+        let mut out = vec![0.0f32; dw.max(0) as usize * dhu];
+        for y in 0..dhu {
+            let start = y * cw;
+            let Some(src) = prob.get(start..start + dwu) else {
+                break;
+            };
+            let dst = y * dw.max(0) as usize;
+            out[dst..dst + dwu].copy_from_slice(src);
+        }
+        out
+    }
+
     pub fn bgr_tensor(img: &RgbImage, mean: &[f32], std: &[f32]) -> Result<Vec<f32>, WorkerError> {
         if mean.len() < 3 || std.len() < 3 {
             return Err(WorkerError::Internal(
@@ -79,7 +129,7 @@ impl OcrMath {
         let plane = (img.width * img.height) as usize;
         let mut t = vec![0.0f32; 3 * plane];
         for c in 0..3 {
-            let src = 2 - c; // channel 0 = B
+            let src = 2 - c;
             let scale = 1.0f32 / 255.0 / std[c];
             let bias = -mean[c] / std[c];
             for i in 0..plane {
@@ -89,8 +139,6 @@ impl OcrMath {
         Ok(t)
     }
 
-    /// DB post-processing with axis-aligned boxes: throws `WorkerError::OcrOverflow` when more than
-    /// `max_boxes` boxes are found so the scan never stops part-way and leaves text unredacted (C17).
     #[allow(clippy::too_many_arguments)]
     pub fn boxes(
         prob: &[f32],
@@ -198,15 +246,18 @@ impl OcrMath {
     }
 
     pub fn rec_bucket(width: i32) -> i32 {
-        for &b in &Self::REC_BUCKETS {
+        Self::rec_bucket_in(width, &Self::REC_BUCKETS)
+    }
+
+    pub fn rec_bucket_in(width: i32, buckets: &[i32]) -> i32 {
+        for &b in buckets {
             if width <= b {
                 return b;
             }
         }
-        Self::REC_BUCKETS[Self::REC_BUCKETS.len() - 1]
+        buckets[buckets.len() - 1]
     }
 
-    /// Batch tensor `[batch,3,height,width]` (zero to the right / extra rows = mid grey after `2x-1`).
     pub fn rec_tensor(
         resized: &[RgbImage],
         height: i32,
@@ -239,8 +290,6 @@ impl OcrMath {
         Ok(t)
     }
 
-    /// Greedy CTC over `[steps, classes]` probabilities: argmax per step, repeats collapsed,
-    /// blank (class 0) dropped. Tracks one step interval per UTF-16 code unit for C#/Contracts parity.
     pub fn ctc(probs: &[f32], steps: usize, classes: usize, table: &[String]) -> CtcResult {
         if classes == 0 {
             return CtcResult {
@@ -299,7 +348,6 @@ impl OcrMath {
         }
     }
 
-    /// Character boundaries in image pixels (`utf16_len + 1` values) with outer cuts pinned to box edges (C1).
     pub fn cuts(
         r: &CtcResult,
         steps: usize,
@@ -340,7 +388,6 @@ impl OcrMath {
         cuts
     }
 
-    /// Class table: `""` (blank), dictionary entries, then `" "`.
     pub fn table(dict: &[String]) -> Vec<String> {
         let mut t = Vec::with_capacity(dict.len() + 2);
         t.push(String::new());
@@ -349,23 +396,12 @@ impl OcrMath {
         t
     }
 
-    /// 0.4.5: a box at least this many times wider than tall is judged by its character count.
     pub const COVERAGE_MIN_RATIO: f32 = 2.5;
-    /// 0.4.5: fewest non-space characters per unit of width/height a correct read has (measured
-    /// on rendered lines in 9 scripts: correct reads never go under 1.2; main on Russian keeps
-    /// only punctuation, main on Korean one Han character).
     pub const COVERAGE_MIN_CHARS: f32 = 0.6;
-    /// 0.4.5: below this confidence a read is weak (only recent winners retry it).
     pub const WEAK_BELOW: f32 = 0.85;
-    /// 0.4.5: below this confidence a read of a box at least twice as wide as tall looks like
-    /// another script (main reads Thai, Tamil, Telugu, Devanagari as Latin or Han garbage at 0.3-0.7).
     pub const FOREIGN_BELOW: f32 = 0.75;
-    /// 0.4.5: a box with nothing read (or no letters) counts only from this width/height up.
     pub const EMPTY_MIN_RATIO: f32 = 1.5;
 
-    /// 0.4.5: false when `text` has too few non-space characters for a `w` x `h` box: the
-    /// recogniser dropped letters its dictionary lacks (main on Cyrillic keeps only the
-    /// punctuation, at high confidence). Short boxes are not judged. Pure.
     pub fn coverage_ok(text: &str, w: i32, h: i32) -> bool {
         if w <= 0 || h <= 0 {
             return true;
@@ -377,7 +413,6 @@ impl OcrMath {
         text.chars().filter(|c| !c.is_whitespace()).count() as f32 >= ratio * Self::COVERAGE_MIN_CHARS
     }
 
-    /// True when `text` holds at least one letter (any script). Pure.
     pub fn has_letters(text: &str) -> bool {
         text.chars().any(char::is_alphabetic)
     }
@@ -390,22 +425,14 @@ impl OcrMath {
             .map(|(name, _)| *name)
     }
 
-    /// 0.4.5: the script recogniser `text` points to, from the first character of a script the
-    /// main recogniser does not cover. Pure.
     pub fn script_hint(text: &str) -> Option<&'static str> {
         text.chars().find_map(Self::script_of)
     }
 
-    /// 0.4.5: true when a read from the recogniser `name` is in that recogniser's own script: at
-    /// least 60% of its letters (and at least one). A script recogniser reading Latin, digits or
-    /// another script is not trusted over the first recogniser. Names without a known script
-    /// (the first recogniser, future ones) always pass. Pure.
     pub fn in_own_script(text: &str, name: &str) -> bool {
         if !SCRIPT_RANGES.iter().any(|(n, _)| *n == name) {
             return true;
         }
-        // Sweep: Latin and Han letters are neutral ("Настройки Windows", Korean with Hanja),
-        // but the own script must still be a good share of the whole line.
         let (mut letters, mut other, mut own) = (0usize, 0usize, 0usize);
         for c in text.chars().filter(|c| c.is_alphabetic()) {
             letters += 1;
@@ -422,11 +449,6 @@ impl OcrMath {
         matches!(c as u32, 0x0041..=0x024F | 0x1E00..=0x1EFF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
     }
 
-    /// 0.4.5: true when a word looks like Cyrillic read as Latin look-alikes ("MockBa",
-    /// "Poccnn"): only look-alike letters, and an upper-case look-alike capital right after a
-    /// lower-case letter. Real camel case ("JavaScript", "iPhone", "McDonald's") uses letters
-    /// outside the set. A false alarm only costs a retry: the first recogniser keeps the box
-    /// unless a script recogniser reads it in its own script with a better score. Pure.
     pub fn lookalike_suspect(text: &str) -> bool {
         const ALL: &str = "aceopxykntmhrbuBHKMTAEOPCX";
         const CAPS: &str = "BHKMTAEOPCX";
@@ -439,12 +461,9 @@ impl OcrMath {
         let camel = words.iter().any(|w| {
             w.len() >= 3 && only_lookalike(w) && w.windows(2).any(|p| p[0].is_lowercase() && CAPS.contains(p[1]))
         });
-        // Sweep: the whole line must look like it ("eBay sale today" is English).
         camel && words.iter().filter(|w| only_lookalike(w)).count() * 10 >= words.len() * 7
     }
 
-    /// 0.4.5: how weak the first recogniser's read (`text`, `confidence`, or none) of a `w` x `h`
-    /// box is. Pure.
     pub fn weakness(read: Option<(&str, f32)>, w: i32, h: i32) -> Weakness {
         let ratio = if h > 0 { w as f32 / h as f32 } else { 0.0 };
         let (text, conf) = match read {
@@ -460,22 +479,16 @@ impl OcrMath {
         if letters && conf < Self::FOREIGN_BELOW && ratio >= 2.0 {
             return Weakness::Foreign;
         }
-        // Sweep: a confident read of digits with enough characters ("2026-12-03", "300") is
-        // left alone; recent script winners must not re-read numbers as letters.
         if conf < Self::WEAK_BELOW {
             return Weakness::Weak;
         }
         Weakness::None
     }
 
-    /// 0.4.5: score of the first recogniser's read: `bonus` added when it is clean (letters, enough
-    /// characters, no foreign-script or look-alike signs), halved when it lacks letters or
-    /// characters, -1 for no read. Pure.
     pub fn main_score(read: Option<(&str, f32)>, w: i32, h: i32, bonus: f32) -> f32 {
         let Some((text, conf)) = read else {
             return -1.0;
         };
-        // Sweep: digits count like letters (a correct "2026" must not lose half its score).
         let full = (Self::has_letters(text) || text.chars().any(|c| c.is_ascii_digit())) && Self::coverage_ok(text, w, h);
         if !full {
             conf * 0.5
@@ -486,8 +499,6 @@ impl OcrMath {
         }
     }
 
-    /// 0.4.5: score of another recogniser's read, or None when it is not in that recogniser's
-    /// script. Halved when it has too few characters for the box. Pure.
     pub fn alt_score(text: &str, conf: f32, name: &str, w: i32, h: i32) -> Option<f32> {
         if text.trim().is_empty() || !Self::in_own_script(text, name) {
             return None;
@@ -495,11 +506,6 @@ impl OcrMath {
         Some(if Self::coverage_ok(text, w, h) { conf } else { conf * 0.5 })
     }
 
-    /// 0.4.5: the order the other recognisers retry a weak box in (indexes into `names`, which
-    /// holds the recognisers after the first): the one `hint` names, then recent winners (most
-    /// recent first), then the rest in manifest order rotated by `offset`; at most `cap`. The
-    /// last slot always goes to the rotation (sweep: three recent winners must not shut out a
-    /// script nobody hinted, such as Cyrillic, which main reads as punctuation). Pure.
     pub fn retry_order(
         names: &[String],
         hint: Option<&str>,
@@ -530,47 +536,6 @@ impl OcrMath {
         }
         out.truncate(cap);
         out
-    }
-
-    /// 0.4.5: every recogniser present, in reading order: the one with `replacesMain` (or else
-    /// the first, "main") first, then those matching a base code of `languages`, then the rest.
-    /// With `replacesMain` present, the first entry ("main") is left out.
-    pub fn pick_recognisers(all: &[OcrRecSpec], languages: &[String]) -> Vec<OcrRecSpec> {
-        let mut picked = Vec::new();
-        if all.is_empty() {
-            return picked;
-        }
-        let first = all.iter().position(|r| r.replaces_main).unwrap_or(0);
-        picked.push(all[first].clone());
-        let codes: HashSet<String> = languages
-            .iter()
-            .filter_map(|l| {
-                let base = l.trim().to_ascii_lowercase();
-                let head = base.split('-').next().unwrap_or("");
-                if head.is_empty() {
-                    None
-                } else {
-                    Some(head.to_string())
-                }
-            })
-            .collect();
-        let rest: Vec<&OcrRecSpec> = all
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != first && *i != 0)
-            .map(|(_, r)| r)
-            .collect();
-        for r in &rest {
-            if r.languages.iter().any(|lang| codes.contains(lang)) {
-                picked.push((*r).clone());
-            }
-        }
-        for r in rest {
-            if !picked.iter().any(|p| p.name == r.name) {
-                picked.push(r.clone());
-            }
-        }
-        picked
     }
 }
 

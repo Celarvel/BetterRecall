@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use gpui::{
     AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
@@ -20,7 +20,6 @@ pub struct DiagnosticsView {
     no_shell: bool,
     windows_build: String,
     status_message: Option<(bool, String)>,
-    /// 0.4.4 item 7: the save dialog or the export is running.
     exporting_logs: bool,
     agent: std::sync::Arc<dyn crate::mock::AgentApi>,
 }
@@ -41,8 +40,6 @@ impl DiagnosticsView {
         }
     }
 
-    /// 0.4.4 item 7: asks where to save, then has the agent write the logs bundle there, with
-    /// this window's diagnostics as `ui.md`.
     fn export_logs(&mut self, cx: &mut Context<Self>) {
         if self.exporting_logs {
             return;
@@ -111,7 +108,6 @@ impl DiagnosticsView {
         .detach();
     }
 
-    /// Sweep 12 Dc10: the agent's real device, capture state, Instant replay and warning codes.
     fn diagnostics_state(&self) -> links::DiagnosticsState {
         use crate::mock::AgentErrorKind;
         let conn = self.agent.connection_state();
@@ -130,12 +126,10 @@ impl DiagnosticsView {
                 &self.agent.settings(),
             ) && self.agent.settings().replay.enabled,
             warnings: st.warnings.clone(),
+            replay_text: st.replay_text.clone(),
         }
     }
 
-    /// Sweep 12 V12: the cached status can lag the agent (a warning such as
-    /// `replay-text-unchecked` that appeared with no status push), so the status is read fresh
-    /// before the warning codes are written.
     fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
         if !self.agent.is_live() {
             self.write_diagnostics(cx);
@@ -156,7 +150,6 @@ impl DiagnosticsView {
     }
 
     fn diagnostics_text(&self, cx: &Context<Self>) -> String {
-        // Bug reports stay English whatever the UI language (sweep).
         crate::i18n::in_english(|| self.diagnostics_text_en(cx))
     }
 
@@ -270,7 +263,6 @@ impl Render for DiagnosticsView {
     }
 }
 
-/// 0.4.4 item 7: the picked name with `.tar.gz` at the end (the dialog may drop or change it).
 pub(crate) fn logs_bundle_path(mut p: std::path::PathBuf) -> std::path::PathBuf {
     let name = p
         .file_name()

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Port of StartupTests.cs.
 
@@ -18,7 +18,6 @@ fn pid_in_file(home: &Path) -> i32 {
         .expect("agent.pid holds a number")
 }
 
-/// `^\d+\.\d+\.\d+`
 fn starts_with_semver(v: &str) -> bool {
     let mut parts = v.splitn(3, '.');
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -35,7 +34,6 @@ fn starts_writes_pid_serves_ping_and_version_and_rejects_second_agent_on_same_ho
     let (agent, server_pid) = h.start_and_connect_ui("ui", None);
     let ui = h.ui();
 
-    // was: Starts_writes_pid_and_ui_pipe_accepts_ping_and_version
     assert_eq!(server_pid, agent.pid_i32());
     assert!(DataPaths::agent_pid_file(&h.home).is_file(), "agent.pid was not created.");
     assert_eq!(pid_in_file(&h.home), agent.pid_i32());
@@ -48,8 +46,7 @@ fn starts_writes_pid_serves_ping_and_version_and_rejects_second_agent_on_same_ho
     assert_eq!(version.protocol, 1);
     assert!(starts_with_semver(&version.app), "{}", version.app);
 
-    // was: Second_agent_on_same_home_exits_and_keeps_first_running
-    let second = h.start_agent(None, &[]); // the harness owns and stops it
+    let second = h.start_agent(None, &[]);
     assert_eq!(second.wait_for_exit(Duration::from_secs(10)), Some(0));
     assert!(!agent.has_exited());
 

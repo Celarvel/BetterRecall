@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::ffi::OsString;
 use std::io;
@@ -31,10 +31,11 @@ use windows::core::{PCWSTR, PWSTR};
 
 use crate::protocol::worker_loop::{FrameRead, PipeIo};
 
-/// Owned Win32 handle wrapper that closes on drop and is safe to share for overlapped pipe I/O.
 pub struct PipeHandle(HANDLE);
 
+// SAFETY: Win32 named pipe handles are kernel objects valid to transfer between threads.
 unsafe impl Send for PipeHandle {}
+// SAFETY: overlapped pipe I/O and PeekNamedPipe are kernel-synchronized and CloseHandle runs only when the owning Arc drops.
 unsafe impl Sync for PipeHandle {}
 
 impl PipeHandle {
@@ -46,6 +47,7 @@ impl PipeHandle {
 impl Drop for PipeHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: PipeHandle exclusively owns self.0 and closes it once when dropped.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -57,6 +59,7 @@ struct EventHandle(HANDLE);
 
 impl EventHandle {
     fn new_manual() -> io::Result<Self> {
+        // SAFETY: CreateEventW creates a new unnamed manual-reset event owned by EventHandle.
         let h = unsafe { CreateEventW(None, true, false, None) }.map_err(win32_to_io)?;
         Ok(Self(h))
     }
@@ -65,6 +68,7 @@ impl EventHandle {
 impl Drop for EventHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: EventHandle exclusively owns self.0 and closes it once on drop.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -72,7 +76,6 @@ impl Drop for EventHandle {
     }
 }
 
-/// Result of verifying the pipe server process image against the expected agent binary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerVerification {
     pub trusted: bool,
@@ -86,14 +89,11 @@ enum ReadStart {
     TimedOut,
 }
 
-/// Client side of the private worker pipe. Connects anonymously (`TokenImpersonationLevel.Anonymous`)
-/// and verifies that the server process is `<install>\BetterRecall.Agent.exe`.
 pub struct AgentPipe {
     handle: Arc<PipeHandle>,
 }
 
 impl AgentPipe {
-    /// Accepts `"BetterRecall.worker.<32 hex>"` with or without the `\\.\pipe\` prefix. `None` when invalid.
     pub fn normalize_name(configured: Option<&str>) -> Option<String> {
         let raw = configured?;
         let trimmed = raw.trim();
@@ -109,7 +109,6 @@ impl AgentPipe {
         }
     }
 
-    /// Install dir = parent of the directory holding the worker exe.
     pub fn install_dir(worker_base_dir: &Path) -> PathBuf {
         let s = worker_base_dir.to_string_lossy();
         let trimmed = s.trim_end_matches(['\\', '/']);
@@ -117,12 +116,10 @@ impl AgentPipe {
         full_path(&parent_join).unwrap_or(parent_join)
     }
 
-    /// Expected agent exe path `<install>\BetterRecall.Agent.exe`.
     pub fn expected_agent_image(worker_base_dir: &Path) -> PathBuf {
         InstallLayout::full(&Self::install_dir(worker_base_dir), InstallLayout::AGENT_EXE)
     }
 
-    /// Connects to `\\.\pipe\<name>` with overlapped I/O and anonymous impersonation level.
     pub fn connect(name: &str, timeout: Duration) -> io::Result<Self> {
         let base = PipeNames::base(name);
         let pipe_path = format!(r"\\.\pipe\{base}");
@@ -133,6 +130,7 @@ impl AgentPipe {
         let deadline = Instant::now() + timeout;
 
         loop {
+            // SAFETY: wide is NUL-terminated UTF-16 and flags restrict pipe impersonation to SECURITY_ANONYMOUS.
             match unsafe {
                 CreateFileW(
                     PCWSTR(wide.as_ptr()),
@@ -159,6 +157,7 @@ impl AgentPipe {
                             .as_millis()
                             .clamp(1, (u32::MAX - 1) as u128)
                             as u32;
+                        // SAFETY: wide is a valid NUL-terminated UTF-16 named pipe path.
                         let _ = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), rem_ms) };
                     } else if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
                         std::thread::sleep(Duration::from_millis(20).min(deadline - now));
@@ -170,26 +169,26 @@ impl AgentPipe {
         }
     }
 
-    /// Wraps an already-opened overlapped pipe handle (used by tests).
     pub fn from_handle(handle: HANDLE) -> Self {
         Self {
             handle: Arc::new(PipeHandle(handle)),
         }
     }
 
-    /// Returns the pipe server process ID (`GetNamedPipeServerProcessId`).
     pub fn server_process_id(&self) -> io::Result<u32> {
         let mut pid = 0u32;
+        // SAFETY: self.handle.0 is an open pipe handle and pid is a valid stack out-pointer.
         unsafe { GetNamedPipeServerProcessId(self.handle.0, &mut pid) }.map_err(win32_to_io)?;
         Ok(pid)
     }
 
-    /// Full image path of a process (`QueryFullProcessImageNameW`), or `None`.
     pub fn image_path(pid: u32) -> Option<String> {
+        // SAFETY: OpenProcess returns a limited-query handle immediately wrapped in PipeHandle.
         let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
         let _guard = PipeHandle(h);
         let mut buf = vec![0u16; 32_768];
         let mut size = buf.len() as u32;
+        // SAFETY: h is open and buf/size describe a valid writable UTF-16 buffer.
         unsafe {
             QueryFullProcessImageNameW(
                 h,
@@ -202,10 +201,9 @@ impl AgentPipe {
         Some(OsString::from_wide(&buf[..size as usize]).to_string_lossy().into_owned())
     }
 
-    /// Resolves junctions/symlinks/SUBST via `GetFinalPathNameByHandleW`, stripping `\\?\` / `\\?\UNC\`.
-    /// Falls back to `full_path` if the file cannot be opened.
     pub fn final_path(path: &Path) -> PathBuf {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: wide is NUL-terminated UTF-16; returned handle is immediately wrapped in PipeHandle.
         let Ok(h) = (unsafe {
             CreateFileW(
                 PCWSTR(wide.as_ptr()),
@@ -222,9 +220,11 @@ impl AgentPipe {
         let _guard = PipeHandle(h);
 
         let mut buf = vec![0u16; 1024];
+        // SAFETY: h is an open file handle and buf is a valid writable u16 slice.
         let mut ret = unsafe { GetFinalPathNameByHandleW(h, &mut buf, FILE_NAME_NORMALIZED) };
         if ret as usize >= buf.len() {
             buf.resize(ret as usize + 1, 0);
+            // SAFETY: h is still open and buf has been resized to fit the full normalized path.
             ret = unsafe { GetFinalPathNameByHandleW(h, &mut buf, FILE_NAME_NORMALIZED) };
         }
         if ret == 0 || ret as usize >= buf.len() {
@@ -233,7 +233,6 @@ impl AgentPipe {
         let s = OsString::from_wide(&buf[..ret as usize])
             .to_string_lossy()
             .into_owned();
-        // Sweep 8 N-1 (as S6-1): `get` so a non-ASCII char across the prefix cannot panic.
         if s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\")) {
             PathBuf::from(format!(r"\\{}", &s[8..]))
         } else if s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\")) {
@@ -243,7 +242,7 @@ impl AgentPipe {
         }
     }
 
-    /// Verifies that the pipe server process image matches `expected_image` (case-insensitive, link-resolved).
+    // PRIVACY: refuse to send or receive frames unless the pipe server resolves to the expected agent executable.
     pub fn verify_server(&self, expected_image: &Path) -> io::Result<ServerVerification> {
         let pid = self.server_process_id()?;
         let actual = Self::image_path(pid);
@@ -264,9 +263,9 @@ impl AgentPipe {
         })
     }
 
-    /// True when the agent has written bytes this end has not read yet (idle-exit race check).
     pub fn has_pending_input(&self) -> bool {
         let mut available = 0u32;
+        // SAFETY: self.handle.0 is an open pipe handle and available is a valid stack out-pointer.
         unsafe { PeekNamedPipe(self.handle.0, None, 0, None, Some(&mut available), None) }.is_ok()
             && available > 0
     }
@@ -281,19 +280,23 @@ impl AgentPipe {
             hEvent: ev.0,
             ..Default::default()
         };
+        // SAFETY: self.handle.0 is open, and buf, ov, and ev remain alive until GetOverlappedResult completes below.
         let res = unsafe { ReadFile(self.handle.0, Some(buf), None, Some(&mut ov)) };
         match res {
             Ok(()) => self.finish_first_overlapped(&ov),
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
                 let ms = timeout.as_millis().min((u32::MAX - 1) as u128) as u32;
+                // SAFETY: ev.0 is a live Win32 event handle owned by this frame.
                 let wait = unsafe { WaitForSingleObject(ev.0, ms) };
                 if wait == WAIT_OBJECT_0 {
                     self.finish_first_overlapped(&ov)
                 } else if wait == WAIT_TIMEOUT {
+                    // SAFETY: self.handle.0 is open and ov points to the pending overlapped read being cancelled.
                     unsafe {
                         let _ = CancelIoEx(self.handle.0, Some(&raw const ov));
                     }
                     let mut n = 0u32;
+                    // SAFETY: waiting on GetOverlappedResult after CancelIoEx guarantees the kernel releases ov and buf before return.
                     match unsafe { GetOverlappedResult(self.handle.0, &ov, &mut n, true) } {
                         Ok(()) => {
                             if n == 0 {
@@ -309,10 +312,12 @@ impl AgentPipe {
                         Err(ce) => Err(FrameError::Io(win32_to_io(ce))),
                     }
                 } else {
+                    // SAFETY: self.handle.0 is open and ov points to the pending overlapped read being cancelled.
                     unsafe {
                         let _ = CancelIoEx(self.handle.0, Some(&raw const ov));
                     }
                     let mut n = 0u32;
+                    // SAFETY: waiting on GetOverlappedResult after CancelIoEx guarantees the kernel releases ov and buf before return.
                     let _ = unsafe { GetOverlappedResult(self.handle.0, &ov, &mut n, true) };
                     Err(FrameError::Io(io::Error::last_os_error()))
                 }
@@ -324,6 +329,7 @@ impl AgentPipe {
 
     fn finish_first_overlapped(&self, ov: &OVERLAPPED) -> Result<ReadStart, FrameError> {
         let mut n = 0u32;
+        // SAFETY: self.handle.0 is open and ov belongs to the in-flight ReadFile started by the caller.
         match unsafe { GetOverlappedResult(self.handle.0, ov, &mut n, true) } {
             Ok(()) => {
                 if n == 0 {
@@ -344,6 +350,7 @@ impl AgentPipe {
                 hEvent: ev.0,
                 ..Default::default()
             };
+            // SAFETY: self.handle.0 is open, and buf, ov, and ev remain alive until GetOverlappedResult completes below.
             let res = unsafe { ReadFile(self.handle.0, Some(buf), None, Some(&mut ov)) };
             match res {
                 Ok(()) => {}
@@ -352,6 +359,7 @@ impl AgentPipe {
                 Err(e) => return Err(FrameError::Io(win32_to_io(e))),
             }
             let mut n = 0u32;
+            // SAFETY: ReadFile initiated overlapped I/O using ov on self.handle.0; blocking here finishes kernel access to buf.
             match unsafe { GetOverlappedResult(self.handle.0, &ov, &mut n, true) } {
                 Ok(()) => {
                     if n == 0 {
@@ -373,6 +381,7 @@ impl AgentPipe {
                 hEvent: ev.0,
                 ..Default::default()
             };
+            // SAFETY: self.handle.0 is open, and buf, ov, and ev remain alive until GetOverlappedResult completes below.
             let res = unsafe { WriteFile(self.handle.0, Some(buf), None, Some(&mut ov)) };
             match res {
                 Ok(()) => {}
@@ -380,6 +389,7 @@ impl AgentPipe {
                 Err(e) => return Err(FrameError::Io(win32_to_io(e))),
             }
             let mut n = 0u32;
+            // SAFETY: WriteFile initiated overlapped I/O using ov on self.handle.0; blocking here finishes kernel access to buf.
             unsafe { GetOverlappedResult(self.handle.0, &ov, &mut n, true) }
                 .map_err(|e| FrameError::Io(win32_to_io(e)))?;
             if n == 0 {
@@ -405,11 +415,11 @@ impl PipeIo for AgentPipe {
                     self.read_exact_wait(&mut len_buf[first..])?;
                 }
                 let header_len = BinaryFrame::validate_header_len(u32::from_le_bytes(len_buf))?;
+                // PRIVACY: wrap inbound request headers and frame/audio payloads in ZeroOnDrop so user content is wiped after handling.
                 let mut header = crate::ZeroOnDrop::new(vec![0u8; header_len]);
                 self.read_exact_wait(&mut header)?;
                 self.read_exact_wait(&mut len_buf)?;
                 let payload_len = BinaryFrame::validate_payload_len(u32::from_le_bytes(len_buf))?;
-                // E2: wrap payload before reading so partial reads on error paths are also zeroized.
                 let mut payload = crate::ZeroOnDrop::new(vec![0u8; payload_len]);
                 self.read_exact_wait(&mut payload)?;
                 Ok(FrameRead::Frame(header, payload))
@@ -434,6 +444,7 @@ impl PipeIo for AgentPipe {
 fn ordinal_eq_ignore_case(a: &Path, b: &Path) -> bool {
     let aw: Vec<u16> = a.as_os_str().encode_wide().collect();
     let bw: Vec<u16> = b.as_os_str().encode_wide().collect();
+    // SAFETY: aw and bw are valid UTF-16 slices with lengths passed by windows-rs.
     unsafe { CompareStringOrdinal(&aw, &bw, true) == CSTR_EQUAL }
 }
 

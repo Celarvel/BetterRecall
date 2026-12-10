@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Dynamic FFI bindings for `libvpl.dll` (oneVPL dispatcher, Intel, MIT) (`Native\Vpl.cs`).
+//! Dynamic FFI bindings for `libvpl.dll` (oneVPL dispatcher, Intel, MIT).
 
 use std::ffi::c_void;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use libloading::Library;
 use libloading::os::windows::Library as WinLibrary;
@@ -13,7 +13,6 @@ use windows::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32;
 use crate::codecs::{find_agent_native_dll, load_native_library, resolve_sym};
 use crate::util::AgentLog;
 
-/// `mfxVariant` passed by value to `MFXSetConfigFilterProperty` (16 bytes on x64).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct MfxVariant {
@@ -73,13 +72,13 @@ pub struct VplApi {
     pub mfx_memory_get_surface_for_encode: FnMfxMemoryGetSurfaceForEncode,
 }
 
+// SAFETY: `VplApi` holds immutable oneVPL C function pointers and the `Library` handle loaded once into a static OnceLock.
 unsafe impl Send for VplApi {}
+// SAFETY: oneVPL dispatcher entry points are thread-safe when invoked on separate loader/session handles.
 unsafe impl Sync for VplApi {}
 
 static VPL_STATE: OnceLock<Result<VplApi, String>> = OnceLock::new();
-static LOAD_GATE: Mutex<()> = Mutex::new(());
 
-/// oneVPL dispatcher constants, struct offsets (x64 oneVPL 2.x), and helpers (`Native.Vpl`).
 pub struct Vpl;
 
 impl Vpl {
@@ -105,7 +104,6 @@ impl Vpl {
     pub const RESOURCE_DX11_TEXTURE: i32 = 5;
     pub const MAP_WRITE: u32 = 2;
 
-    // mfxVideoParam (208 bytes) offsets; mfxInfoMFX starts at 16, its mfxFrameInfo at 48.
     pub const PAR_SIZE: usize = 208;
     pub const P_ASYNC_DEPTH: usize = 14;
     pub const P_LOW_POWER: usize = 44;
@@ -140,7 +138,6 @@ impl Vpl {
     pub const P_NUM_REF_FRAME: usize = 148;
     pub const P_IO_PATTERN: usize = 186;
 
-    // mfxBitstream (72 bytes)
     pub const BS_SIZE: usize = 72;
     pub const BS_DATA: usize = 40;
     pub const BS_DATA_OFFSET: usize = 48;
@@ -148,25 +145,20 @@ impl Vpl {
     pub const BS_MAX_LENGTH: usize = 56;
     pub const BS_FRAME_TYPE: usize = 62;
 
-    // mfxEncodeCtrl (56 bytes)
     pub const CTRL_SIZE: usize = 56;
     pub const CTRL_FRAME_TYPE: usize = 32;
 
-    // mfxFrameSurface1
     pub const S_PITCH_HIGH: usize = 118;
     pub const S_PITCH_LOW: usize = 134;
     pub const S_Y: usize = 136;
     pub const S_UV: usize = 144;
 
-    // mfxFrameSurfaceInterface
     pub const FI_RELEASE: usize = 24;
     pub const FI_MAP: usize = 40;
     pub const FI_UNMAP: usize = 48;
     pub const FI_GET_NATIVE_HANDLE: usize = 56;
 
-    /// Loads `libvpl.dll` from the bundled native resolver first, then `System32`.
     pub fn api() -> Result<&'static VplApi, String> {
-        let _g = LOAD_GATE.lock().unwrap_or_else(|e| e.into_inner());
         VPL_STATE.get_or_init(load_vpl).as_ref().map_err(Clone::clone)
     }
 
@@ -178,10 +170,6 @@ impl Vpl {
         Self::api().err()
     }
 
-    /// Sets a oneVPL config filter property by ASCII name.
-    ///
-    /// # Safety
-    /// `config` must be a valid `mfxConfig` handle returned by `MFXCreateConfig`.
     pub unsafe fn set_filter(
         api: &VplApi,
         config: *mut c_void,
@@ -191,14 +179,10 @@ impl Vpl {
         let mut bytes = Vec::with_capacity(name.len() + 1);
         bytes.extend_from_slice(name.as_bytes());
         bytes.push(0);
+        // SAFETY: caller upholds `config` is a valid `mfxConfig` and `bytes` is a NUL-terminated ASCII property name.
         unsafe { (api.mfx_set_config_filter_property)(config, bytes.as_ptr(), value) }
     }
 
-    /// Index of the hardware implementation matching `luid` (or first Intel/any implementation).
-    /// Returns `(index_or_neg1, count)`.
-    ///
-    /// # Safety
-    /// `loader` must be a valid `mfxLoader` handle returned by `MFXLoad`.
     pub unsafe fn find_implementation(
         api: &VplApi,
         loader: *mut c_void,
@@ -209,6 +193,7 @@ impl Vpl {
         let want = luid.to_le_bytes();
         for i in 0..16u32 {
             let mut desc: *mut c_void = std::ptr::null_mut();
+            // SAFETY: caller upholds `loader` is a valid `mfxLoader` and `desc` is a valid stack out-pointer.
             let st = unsafe {
                 (api.mfx_enum_implementations)(
                     loader,
@@ -228,6 +213,7 @@ impl Vpl {
                 continue;
             }
             let matched = {
+                // SAFETY: `MFXEnumImplementations(IMPL_CAPS_DEVICE_ID_EXTENDED)` returns a non-null `mfxExtendedDeviceId` larger than 64 bytes, alive until released below.
                 let bytes = unsafe { std::slice::from_raw_parts(desc.cast::<u8>(), 64) };
                 let vendor = u16::from_le_bytes([bytes[2], bytes[3]]);
                 if vendor == 0x8086 && first_intel < 0 {
@@ -235,6 +221,7 @@ impl Vpl {
                 }
                 bytes.windows(8).any(|w| w == want)
             };
+            // SAFETY: `desc` was allocated by `MFXEnumImplementations` on `loader` and `bytes` borrow has ended.
             unsafe {
                 let _ = (api.mfx_disp_release_impl_description)(loader, desc);
             }
@@ -245,47 +232,32 @@ impl Vpl {
         (first_intel, count)
     }
 
-    /// Writes a little-endian `u16` at byte offset `off`.
-    ///
-    /// # Safety
-    /// `p.add(off)` must be valid for 2-byte write.
     pub unsafe fn w16(p: *mut u8, off: usize, v: u16) {
+        // SAFETY: caller upholds `p` is writable for `off + 2` bytes.
         unsafe {
             std::ptr::write_unaligned(p.add(off).cast::<u16>(), v);
         }
     }
 
-    /// Writes a little-endian `u32` at byte offset `off`.
-    ///
-    /// # Safety
-    /// `p.add(off)` must be valid for 4-byte write.
     pub unsafe fn w32(p: *mut u8, off: usize, v: u32) {
+        // SAFETY: caller upholds `p` is writable for `off + 4` bytes.
         unsafe {
             std::ptr::write_unaligned(p.add(off).cast::<u32>(), v);
         }
     }
 
-    /// Reads a little-endian `u16` at byte offset `off`.
-    ///
-    /// # Safety
-    /// `p.add(off)` must be valid for 2-byte read.
     pub unsafe fn r16(p: *const u8, off: usize) -> u16 {
+        // SAFETY: caller upholds `p` is readable for `off + 2` bytes.
         unsafe { std::ptr::read_unaligned(p.add(off).cast::<u16>()) }
     }
 
-    /// Reads a little-endian `u32` at byte offset `off`.
-    ///
-    /// # Safety
-    /// `p.add(off)` must be valid for 4-byte read.
     pub unsafe fn r32(p: *const u8, off: usize) -> u32 {
+        // SAFETY: caller upholds `p` is readable for `off + 4` bytes.
         unsafe { std::ptr::read_unaligned(p.add(off).cast::<u32>()) }
     }
 
-    /// Invokes `mfxFrameSurfaceInterface::Map(surface, flags)`.
-    ///
-    /// # Safety
-    /// `surface` must be a valid `mfxFrameSurface1*` with a valid `FrameInterface` vtable.
     pub unsafe fn surface_call_map(surface: *mut u8, flags: u32) -> i32 {
+        // SAFETY: caller upholds `surface` is a valid `mfxFrameSurface1*` whose first word points to a valid `mfxFrameSurfaceInterface` with `Map` at `FI_MAP`.
         unsafe {
             let iface = *surface.cast::<*const u8>();
             let fn_ptr: unsafe extern "C" fn(*mut u8, u32) -> i32 =
@@ -294,11 +266,8 @@ impl Vpl {
         }
     }
 
-    /// Invokes a 1-arg `mfxFrameSurfaceInterface` method at byte offset `slot` (`FI_RELEASE`, `FI_UNMAP`).
-    ///
-    /// # Safety
-    /// `surface` must be a valid `mfxFrameSurface1*` with a valid `FrameInterface` vtable.
     pub unsafe fn surface_call(surface: *mut u8, slot: usize) -> i32 {
+        // SAFETY: caller upholds `surface` is a valid `mfxFrameSurface1*` and `slot` is a unary `fn(*mut u8) -> i32` offset in `mfxFrameSurfaceInterface`.
         unsafe {
             let iface = *surface.cast::<*const u8>();
             let fn_ptr: unsafe extern "C" fn(*mut u8) -> i32 =
@@ -307,15 +276,12 @@ impl Vpl {
         }
     }
 
-    /// Invokes `mfxFrameSurfaceInterface::GetNativeHandle(surface, &mut res, &mut ty)`.
-    ///
-    /// # Safety
-    /// `surface` must be a valid `mfxFrameSurface1*` with a valid `FrameInterface` vtable.
     pub unsafe fn surface_get_native_handle(
         surface: *mut u8,
         res: &mut *mut c_void,
         ty: &mut i32,
     ) -> i32 {
+        // SAFETY: caller upholds `surface` is a valid `mfxFrameSurface1*` whose `mfxFrameSurfaceInterface` has `GetNativeHandle` at `FI_GET_NATIVE_HANDLE`.
         unsafe {
             let iface = *surface.cast::<*const u8>();
             let fn_ptr: unsafe extern "C" fn(*mut u8, *mut *mut c_void, *mut i32) -> i32 =
@@ -331,8 +297,7 @@ fn load_vpl() -> Result<VplApi, String> {
             .map_err(|e| format!("libvpl.dll load failed ({}): {e}", path.display()))?;
         (lib, path.display().to_string())
     } else {
-        // System32 fallback matching Native\Vpl.cs
-        // SAFETY: Loading system DLL `libvpl.dll` restricted to System32.
+        // SAFETY: loads system `libvpl.dll` strictly from System32; the returned `Library` stays alive in `VPL_STATE`.
         let win_lib = unsafe {
             WinLibrary::load_with_flags("libvpl.dll", LOAD_LIBRARY_SEARCH_SYSTEM32.0)
         }

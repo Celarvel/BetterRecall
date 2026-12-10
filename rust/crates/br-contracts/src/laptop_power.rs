@@ -1,28 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Power-limited laptop mode (0.4.4, `inference.laptopMode`): what background models may use on a
-//! laptop with a battery and no graphics card, on AC and on battery. Pure; the agent and the worker
-//! each probe the PC and apply the same plan.
+//! laptop with a battery and no graphics card, on AC and on battery.
 
-/// `inference.laptopMode` values, in Settings order.
 pub const LAPTOP_MODES: [&str; 3] = ["npuElseCpu", "igpuOnAcOnly", "npuElseWindowsOcr"];
 
-/// `inference.laptopMode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LaptopMode {
-    /// Background models never on the integrated GPU: NPU when there is one, else the CPU.
     #[default]
     NpuElseCpu,
-    /// The integrated GPU on AC (as on other PCs); on battery NPU, else the CPU.
     IgpuOnAcOnly,
-    /// No PaddleOCR or image models on the CPU or integrated GPU: Windows OCR reads text, image
-    /// embedding and the NSFW gate need an NPU (screens are then embedded by their text).
     NpuElseWindowsOcr,
 }
 
 impl LaptopMode {
-    /// Unknown values read as the default.
     pub fn parse(s: &str) -> Self {
         match s.trim() {
             "igpuOnAcOnly" => Self::IgpuOnAcOnly,
@@ -40,18 +32,13 @@ impl LaptopMode {
     }
 }
 
-/// A graphics adapter that is not integrated, software or Microsoft Basic Render: more than 1 GB
-/// of dedicated memory (the agent's integrated-adapter rule; Intel and AMD integrated GPUs report
-/// at most a small carve-out). Pure.
 pub fn is_discrete_adapter(vendor_id: u32, dedicated_bytes: u64, software: bool) -> bool {
     const VENDOR_MICROSOFT: u32 = 0x1414;
     !software && vendor_id != VENDOR_MICROSOFT && dedicated_bytes / 1_048_576 > 1024
 }
 
-/// The PC's power situation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PowerState {
-    /// A laptop with a battery and no graphics card: the laptop mode applies.
     pub power_limited: bool,
     pub on_battery: bool,
 }
@@ -64,29 +51,16 @@ impl PowerState {
         }
     }
 
-    /// `ac` or `battery`.
     pub const fn source(&self) -> &'static str {
         if self.on_battery { "battery" } else { "ac" }
     }
 }
 
-/// What background inference may do now. Off a power-limited laptop every field allows what it
-/// did before 0.4.4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PowerPlan {
-    /// Background models (embedder, NSFW gate, PaddleOCR) may use a GPU. On these laptops every
-    /// GPU is integrated (an AMD one can show up as a DirectML adapter).
     pub igpu_allowed: bool,
-    /// Image embedding and the NSFW gate only on an NPU.
     pub image_models_npu_only: bool,
-    /// PaddleOCR only on an NPU.
     pub paddle_npu_only: bool,
-    /// Windows OCR reads instead of PaddleOCR (on battery; PaddleOCR again on AC).
-    pub windows_ocr: bool,
-    /// Image embedding waits for AC or an idle user.
-    pub defer_image_embedding: bool,
-    /// The keyframe interval is multiplied by this.
-    pub keyframe_interval_factor: u32,
 }
 
 impl PowerPlan {
@@ -94,9 +68,6 @@ impl PowerPlan {
         igpu_allowed: true,
         image_models_npu_only: false,
         paddle_npu_only: false,
-        windows_ocr: false,
-        defer_image_embedding: false,
-        keyframe_interval_factor: 1,
     };
 
     pub fn of(mode: LaptopMode, p: PowerState) -> Self {
@@ -108,15 +79,9 @@ impl PowerPlan {
             igpu_allowed: mode == LaptopMode::IgpuOnAcOnly && !battery,
             image_models_npu_only: mode == LaptopMode::NpuElseWindowsOcr,
             paddle_npu_only: mode == LaptopMode::NpuElseWindowsOcr,
-            windows_ocr: battery,
-            defer_image_embedding: battery,
-            keyframe_interval_factor: if battery { 2 } else { 1 },
         }
     }
 
-    /// Effective `inference.device` for the embedder: an explicit choice wins; `auto` becomes
-    /// `npu` (NPU, then the CPU) when the GPU is off limits and there is no NPU (with one, `auto`
-    /// already leaves the GPU out). Pure.
     pub fn embedder_device<'a>(&self, setting: &'a str, has_npu: bool) -> &'a str {
         if setting == "auto" && !self.igpu_allowed && !has_npu {
             "npu"
@@ -125,7 +90,6 @@ impl PowerPlan {
         }
     }
 
-    /// The decision line logged once per power change.
     pub fn describe(&self, mode: LaptopMode, p: PowerState) -> String {
         if !p.power_limited {
             return format!(
@@ -140,17 +104,6 @@ impl PowerPlan {
         }];
         if self.image_models_npu_only {
             parts.push("image models and PaddleOCR NPU only");
-        }
-        parts.push(if self.windows_ocr {
-            "Windows OCR"
-        } else {
-            "PaddleOCR"
-        });
-        if self.defer_image_embedding {
-            parts.push("image embedding waits for AC or idle");
-        }
-        if self.keyframe_interval_factor > 1 {
-            parts.push("keyframe interval doubled");
         }
         format!(
             "power: {}, laptop mode {}: {}",
@@ -214,21 +167,15 @@ mod tests {
     #[test]
     fn plans_per_mode_and_power_source() {
         let cpu_ac = PowerPlan::of(LaptopMode::NpuElseCpu, AC);
-        assert!(!cpu_ac.igpu_allowed && !cpu_ac.windows_ocr && !cpu_ac.defer_image_embedding);
-        assert_eq!(1, cpu_ac.keyframe_interval_factor);
+        assert!(!cpu_ac.igpu_allowed);
         let cpu_bat = PowerPlan::of(LaptopMode::NpuElseCpu, BATTERY);
-        assert!(!cpu_bat.igpu_allowed && cpu_bat.windows_ocr && cpu_bat.defer_image_embedding);
-        assert_eq!(2, cpu_bat.keyframe_interval_factor);
+        assert!(!cpu_bat.igpu_allowed);
 
         assert!(PowerPlan::of(LaptopMode::IgpuOnAcOnly, AC).igpu_allowed);
         assert!(!PowerPlan::of(LaptopMode::IgpuOnAcOnly, BATTERY).igpu_allowed);
 
         let w = PowerPlan::of(LaptopMode::NpuElseWindowsOcr, AC);
         assert!(!w.igpu_allowed && w.image_models_npu_only && w.paddle_npu_only);
-        assert!(
-            !w.windows_ocr,
-            "on AC PaddleOCR runs when the NPU can take it"
-        );
     }
 
     #[test]
@@ -247,12 +194,12 @@ mod tests {
     fn decision_lines() {
         let m = LaptopMode::NpuElseCpu;
         assert_eq!(
-            "power: battery, laptop mode npuElseCpu: no iGPU, Windows OCR, image embedding waits for AC or idle, keyframe interval doubled",
+            "power: battery, laptop mode npuElseCpu: no iGPU",
             PowerPlan::of(m, BATTERY).describe(m, BATTERY)
         );
         let m = LaptopMode::IgpuOnAcOnly;
         assert_eq!(
-            "power: ac, laptop mode igpuOnAcOnly: iGPU allowed, PaddleOCR",
+            "power: ac, laptop mode igpuOnAcOnly: iGPU allowed",
             PowerPlan::of(m, AC).describe(m, AC)
         );
         let desk = PowerState::new(false, true, false);

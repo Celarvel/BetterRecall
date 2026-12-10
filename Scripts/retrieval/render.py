@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Render synthetic 1280x720 screens of known content plus the query set."""
 import json, random, sys
 from pathlib import Path

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Purge fence tests (time windows, monotonic expiry, purge-all, app/site, audio overlap).
 
@@ -16,7 +16,6 @@ use common::{FAKE_WEBP, TempStore, audio, screen, vec_info, vec_seeded};
 
 const IMAGE: &[u8] = b"RIFF\x00\x00\x00\x00WEBPVP8 sweep4-image-bytes";
 
-/// Covers range purges ending now, ending in the future, and ending in the past (no fence).
 #[test]
 fn range_purge_ending_now_fences_its_window_only() {
     enum RangeCase {
@@ -119,7 +118,6 @@ fn range_purge_ending_now_fences_its_window_only() {
     }
 }
 
-/// Time fences and app fences (A-M2) refuse before monotonic expiry and admit once `FENCE_LIFETIME_MS` elapses.
 #[test]
 fn fence_expires_by_the_monotonic_clock_after_a_wall_clock_step_back() {
     for is_app in [false, true] {
@@ -185,7 +183,6 @@ fn replay_carry_in_sample_restamped_after_the_fence_is_refused_by_its_grab_time(
     assert!(t.store().add_replay_frame(&frame).is_ok());
 }
 
-/// Regression A-H1.
 #[test]
 fn store_after_purge_all_refuses_captures_stamped_before_it() {
     let mut t = TempStore::new();
@@ -240,7 +237,6 @@ fn store_after_purge_all_refuses_captures_stamped_before_it() {
     );
 }
 
-/// Regression A-M2.
 #[test]
 fn app_purge_refuses_frames_of_that_app_grabbed_before_it() {
     let t = TempStore::new();
@@ -289,7 +285,6 @@ fn app_purge_refuses_frames_of_that_app_grabbed_before_it() {
     );
 }
 
-/// Regression A-M2.
 #[test]
 fn site_purge_refuses_frames_of_that_site_grabbed_before_it() {
     let t = TempStore::new();
@@ -327,7 +322,6 @@ fn site_purge_refuses_frames_of_that_site_grabbed_before_it() {
     assert!(t.store().add_screen_capture(&c3).is_ok());
 }
 
-/// Regression A-L6.
 #[test]
 fn audio_row_overlapping_a_purged_range_is_refused() {
     let t = TempStore::new();
@@ -353,4 +347,46 @@ fn audio_row_overlapping_a_purged_range_is_refused() {
             ))
             .is_ok()
     );
+}
+
+fn heard(ts: chrono::DateTime<Utc>, source_app: &str, fg_app: &str) -> br_contracts::NewAudioCapture {
+    br_contracts::NewAudioCapture {
+        fg_app: fg_app.to_string(),
+        ..audio(ts, "we ship on friday", source_app)
+    }
+}
+
+#[test]
+fn audio_capture_stores_fg_app() {
+    let t = TempStore::new();
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let id = t.store().add_audio_capture(&heard(ts, "teams", "brave")).expect("add");
+    let d = t.store().get(&id).expect("get").expect("row");
+    assert_eq!("teams", d.app);
+    assert_eq!("brave", d.fg_app);
+    let id = t.store().add_audio_capture(&heard(ts, "teams", "Teams")).expect("add");
+    assert_eq!("", t.store().get(&id).expect("get").expect("row").fg_app);
+}
+
+#[test]
+fn purge_app_removes_audio_heard_while_it_was_in_front() {
+    let t = TempStore::new();
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let in_front = t.store().add_audio_capture(&heard(ts, "teams", "brave")).expect("add");
+    let other = t.store().add_audio_capture(&heard(ts, "teams", "notepad")).expect("add");
+    t.store().purge(&PurgeScope::for_app("brave")).expect("purge");
+    assert!(t.store().get(&in_front).expect("get").is_none());
+    assert!(t.store().get(&other).expect("get").is_some());
+}
+
+#[test]
+fn fence_refuses_audio_whose_fg_app_was_purged() {
+    let t = TempStore::new();
+    let before = Utc::now() - ChronoDuration::seconds(25);
+    t.store().purge(&PurgeScope::for_app("brave")).expect("purge");
+    assert!(matches!(
+        t.store().add_audio_capture(&heard(before, "teams", "brave")),
+        Err(StoreError::PurgedWindow(_))
+    ));
+    assert!(t.store().add_audio_capture(&heard(before, "teams", "notepad")).is_ok());
 }

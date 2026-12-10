@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
+pub mod amd_checked;
 pub mod compile_cache;
 pub mod device_selection;
 pub mod dxgi;
 pub mod gpu_selection;
 pub mod nsfw_plan;
+pub mod nsfw_precision;
 pub mod onnx;
 pub mod openvino;
+pub mod winml_catalog;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,6 +23,9 @@ use windows::Win32::System::LibraryLoader::{
 
 use crate::protocol::WorkerError;
 
+pub const PLUGIN_EP_PREFIX: &str = "Plugin:";
+pub const EXPERIMENTAL_SUFFIX: &str = " (Experimental)";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeviceKind {
     Npu,
@@ -27,9 +33,6 @@ pub enum DeviceKind {
     Cpu,
 }
 
-/// A device a backend can compile for. `id` is backend specific (`"NPU"`, `"GPU.0"`, `"CPU"`, `"DML:0"`, `"QNN"`).
-/// `integrated`: OpenVINO GPU `DEVICE_TYPE` (`"integrated"` = `Some(true)`, `"discrete"` = `Some(false)`),
-/// `None` when unknown or not a GPU.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub kind: DeviceKind,
@@ -54,6 +57,10 @@ impl DeviceInfo {
             ep: ep.into(),
             integrated,
         }
+    }
+
+    pub fn is_experimental(&self) -> bool {
+        self.ep.starts_with(PLUGIN_EP_PREFIX)
     }
 
     pub fn label(&self) -> &'static str {
@@ -81,6 +88,25 @@ pub struct TensorSpec {
     pub shape: Vec<i64>,
 }
 
+pub fn match_input(specs: &[TensorSpec], t: &HostTensor) -> Option<usize> {
+    if let Some(i) = specs.iter().position(|s| s.name == t.name) {
+        return Some(i);
+    }
+    let floats = t.floats.is_some();
+    let rank = t.shape.len();
+    let fits = |s: &TensorSpec| {
+        let float_spec = matches!(s.ty, TensorType::Float32 | TensorType::Float16);
+        let int_spec = matches!(s.ty, TensorType::Int64 | TensorType::Int32);
+        (floats && float_spec || !floats && int_spec) && (s.shape.len() == rank || s.shape == [-1])
+    };
+    let mut hits = specs.iter().enumerate().filter(|(_, s)| fits(s));
+    let first = hits.next()?.0;
+    if hits.next().is_some() {
+        return None;
+    }
+    Some(first)
+}
+
 impl TensorSpec {
     pub fn is_static(&self) -> bool {
         self.shape.iter().all(|&d| d > 0)
@@ -91,7 +117,6 @@ impl TensorSpec {
     }
 }
 
-/// Host tensor. Exactly one of `floats` / `longs` is set.
 #[derive(Debug, Clone)]
 pub struct HostTensor {
     pub name: String,
@@ -131,6 +156,8 @@ impl zeroize::Zeroize for HostTensor {
     }
 }
 
+// PRIVACY: HostTensor buffers hold user screen pixels, token IDs, and embeddings;
+//  zeroize on drop so sensitive screen-derived data does not linger in freed heap memory.
 impl Drop for HostTensor {
     fn drop(&mut self) {
         use zeroize::Zeroize;
@@ -143,16 +170,16 @@ pub trait IInferenceSession: Send + Sync {
     fn inputs(&self) -> &[TensorSpec];
     fn outputs(&self) -> &[TensorSpec];
 
-    /// Runs once. Outputs come back as float32 (int outputs are not used by the worker's graphs).
     fn run(&self, inputs: &[HostTensor]) -> Result<HashMap<String, HostTensor>, WorkerError>;
 }
 
-/// An inference runtime: OpenVINO (primary on Intel) or ONNX Runtime (CPU, DirectML, QNN).
 pub trait IInferenceBackend: Send + Sync {
     fn name(&self) -> &str;
     fn version(&self) -> &str;
-    /// NPU driver version, empty when the backend sees no NPU.
     fn npu_driver_version(&self) -> &str;
+    fn gpu_driver_version(&self) -> &str {
+        ""
+    }
     fn devices(&self) -> &[DeviceInfo];
     fn is_onnx_backend(&self) -> bool {
         false
@@ -161,8 +188,6 @@ pub trait IInferenceBackend: Send + Sync {
         false
     }
 
-    /// Loads and compiles one graph. `cache_dir` (compiled blobs) may be `None`.
-    /// `static_shapes` fixes dynamic inputs (by name) before compiling.
     fn load(
         &self,
         model_path: &Path,
@@ -172,8 +197,6 @@ pub trait IInferenceBackend: Send + Sync {
     ) -> Result<Box<dyn IInferenceSession>, WorkerError>;
 }
 
-/// Locates a native runtime DLL next to the worker exe first, falling back to C# build outputs
-/// or the NuGet cache only when running outside a staged worker directory (e.g. `cargo test`).
 pub fn find_native_dll(file_name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let exe_dir = exe.parent()?;
@@ -181,7 +204,6 @@ pub fn find_native_dll(file_name: &str) -> Option<PathBuf> {
     if local.is_file() {
         return Some(local);
     }
-    // Staged/installed BetterRecall.Worker.exe must never load DLLs from NuGet/repo artifacts.
     if exe
         .file_name()
         .is_some_and(|n| n.eq_ignore_ascii_case("BetterRecall.Worker.exe"))
@@ -196,7 +218,6 @@ pub fn find_native_dll(file_name: &str) -> Option<PathBuf> {
         }
     }
 
-    // Check repo artifacts\bin\BetterRecall.Worker\<pivot>\<file_name>
     for anchor in [Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))), Some(exe_dir.to_path_buf())]
         .into_iter()
         .flatten()
@@ -218,8 +239,6 @@ pub fn find_native_dll(file_name: &str) -> Option<PathBuf> {
         }
     }
 
-    // NuGet package cache / dev native fallback for cargo test only: a release worker loads natives
-    // from its own folder and never from a user-writable package cache or repo native staging dir.
     #[cfg(debug_assertions)]
     {
         for anchor in [
@@ -278,11 +297,7 @@ pub fn find_native_dll(file_name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Loads a native DLL with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`
-/// so sibling DLLs (DirectML.dll, openvino.dll, tbb12.dll, plugins) resolve from the DLL's folder
-/// instead of System32.
 pub fn load_native_library(path: &Path) -> Result<libloading::Library, libloading::Error> {
-    // In cargo test (when DLL is not next to exe), also add its dir to the search order for late plugin loads.
     #[cfg(debug_assertions)]
     if let Ok(exe) = std::env::current_exe()
         && let (Some(exe_dir), Some(dll_dir)) = (exe.parent(), path.parent())
@@ -292,11 +307,15 @@ pub fn load_native_library(path: &Path) -> Result<libloading::Library, libloadin
         use windows::Win32::System::LibraryLoader::SetDllDirectoryW;
         use windows::core::PCWSTR;
         let wide: Vec<u16> = dll_dir.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: wide is a NUL-terminated UTF-16 buffer valid for the duration of the call;
+        //  SetDllDirectoryW copies the path internally (debug-only dev helper).
         unsafe {
             let _ = SetDllDirectoryW(PCWSTR(wide.as_ptr()));
         }
     }
     let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR.0 | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS.0;
+    // SAFETY: path points to a trusted bundled native DLL; LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+    //  and DEFAULT_DIRS restrict dependency resolution to the DLL directory and system dirs.
     let win_lib = unsafe { WinLibrary::load_with_flags(path, flags) }?;
     Ok(win_lib.into())
 }

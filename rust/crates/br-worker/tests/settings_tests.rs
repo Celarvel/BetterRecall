@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 mod common;
 
@@ -18,8 +18,6 @@ use br_worker::protocol::{AgentPipe, RequestHandler};
 use br_worker::vectors::VectorMath;
 use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, Utc};
 use common::{ScopedDir, test_settings};
-
-// ---- UnitTests (W1 subset) ----
 
 #[test]
 fn matryoshka_truncates_and_renormalises() {
@@ -49,28 +47,29 @@ fn cosine_and_nan() {
 fn worker_settings_fall_back_on_bad_and_out_of_range_values() {
     let home = Path::new(r"Z:\no-such-dir");
 
-    // Defaults
     let w = WorkerSettings::from(&Settings::default(), home);
     assert_eq!("auto", w.nsfw_device);
     assert_eq!("auto", w.nsfw_gpu_adapter);
-    assert!(w.nsfw_filter && w.nsfw_detector);
+    assert!(w.nsfw_filter);
+    assert_eq!("strongest", w.nsfw_level);
+    assert_eq!("auto", w.nsfw_precision);
     assert_eq!("auto", w.gpu_adapter);
 
-    // Valid overrides (trimmed / lowercased)
     let mut s = Settings::default();
     s.privacy.nsfw_device = " IGPU ".into();
     s.privacy.nsfw_gpu_adapter = " RTX 3050 ".into();
-    s.privacy.nsfw_detector = false;
+    s.privacy.nsfw_level = " BALANCED ".into();
+    s.privacy.nsfw_precision = " FP16 ".into();
     s.inference.gpu_adapter = " RTX 3050 ".into();
     s.audio.language = "DE".into();
     let w = WorkerSettings::from(&s, home);
     assert_eq!("igpu", w.nsfw_device);
     assert_eq!("RTX 3050", w.nsfw_gpu_adapter);
-    assert!(!w.nsfw_detector);
+    assert_eq!("balanced", w.nsfw_level);
+    assert_eq!("fp16", w.nsfw_precision);
     assert_eq!("RTX 3050", w.gpu_adapter);
     assert_eq!("de", w.audio_language);
 
-    // Bad / out-of-range values fall back to defaults.
     let mut s = Settings::default();
     s.privacy.nsfw_device = "tpu".into();
     s.privacy.nsfw_gpu_adapter = "   ".into();
@@ -89,7 +88,6 @@ fn worker_settings_fall_back_on_bad_and_out_of_range_values() {
     assert_eq!(PathBuf::from(r"C:\home\models"), w.model_dir);
     assert_eq!("auto", w.audio_language);
 
-    // Overlong gpu_adapter falls back to auto.
     let mut s = Settings::default();
     s.inference.gpu_adapter = "a".repeat(129);
     assert_eq!("auto", WorkerSettings::from(&s, home).gpu_adapter);
@@ -208,6 +206,17 @@ fn a_key_of_the_wrong_type_keeps_only_that_default() {
     assert_eq!(512, parsed.index.dim);
 }
 
+#[test]
+fn a_bad_key_elsewhere_keeps_capture_and_performance_sections() {
+    let parsed = WorkerSettings::parse(
+        r#"{ "inference": { "idleExitS": "soon" }, "capture": { "intervalMs": 4500, "monitors": [2] }, "performance": { "mode": "eco" } }"#,
+    )
+    .expect("parse");
+    assert_eq!(4500, parsed.capture.interval_ms);
+    assert_eq!(vec![2], parsed.capture.monitors);
+    assert_eq!("eco", parsed.performance.mode);
+}
+
 
 #[test]
 fn agent_settings_input_wins_over_settings_json_and_fails_closed() {
@@ -228,7 +237,6 @@ fn agent_settings_input_wins_over_settings_json_and_fails_closed() {
     assert_eq!("auto", s.device);
     assert_eq!(140, s.image_tokens);
     assert!(WorkerSettings::try_from_json("not json", dir.path()).is_err());
-    // 0.4.5 `inference.cpuThreads`: 0 (Auto) by default; out of range is Auto.
     assert_eq!(0, s.cpu_threads);
     let t = |v: &str| {
         WorkerSettings::try_from_json(&format!(r#"{{"inference":{{"cpuThreads":{v}}}}}"#), dir.path())
@@ -241,6 +249,13 @@ fn agent_settings_input_wins_over_settings_json_and_fails_closed() {
     assert_eq!(0, t("-3"));
     assert_eq!(0, t("\"x\""));
     assert!(WorkerSettings::try_from_json("[1,2]", dir.path()).is_err());
+    let rate = WorkerSettings::try_from_json(
+        r#"{"perf":{"captureMonitors":3,"captureIntervalMs":4000,"whisperCap":"small"}}"#,
+        dir.path(),
+    )
+    .expect("perf capture rate");
+    assert_eq!((3, 4000), (rate.capture_monitors, rate.capture_interval_ms));
+    assert_eq!(br_contracts::WhisperRule::Small, rate.whisper_cap);
 
     let read = |b: &[u8]| -> Result<String, String> {
         let mut cur = Cursor::new(b);
@@ -268,8 +283,6 @@ fn agent_settings_input_wins_over_settings_json_and_fails_closed() {
         .is_none());
     assert!(WorkerArgs::parse(&["--pipe", &name, "--home"]).is_none());
 }
-
-// ---- Sweep5WWorkerTests (W1 log rotation/retention) ----
 
 fn to_system_time(dt: DateTime<FixedOffset>) -> SystemTime {
     let secs = dt.timestamp().max(0) as u64;
@@ -394,7 +407,6 @@ fn c8_static_log_facade_writes_and_prunes_beyond_14_files() {
     assert!(wrote_probe, "today's worker-*.log must contain 'static-probe'");
 }
 
-// 0.4.5: the CPU thread benchmark is kept in `cache\cpu-threads.json` for the next worker start.
 #[test]
 fn cpu_threads_bench_round_trips_through_the_cache() {
     use br_worker::hosting::cpu_topology::{read_bench, write_bench};

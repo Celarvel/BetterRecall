@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Encoded video stream combining a [`PacketRing`] with per-session codec formats (`Replay\VideoStream.cs`).
+//! Encoded video stream combining a [`PacketRing`] with per-session codec formats.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::replay::bitstream::VideoCodec;
-use crate::replay::fmp4_writer::{MuxTrack, TrackKind, VideoFormat};
-use crate::replay::packet_ring::{PacketRing, RingSnapshot};
+use crate::replay::fmp4_writer::{MuxTrack, PacketSource, TrackKind, VideoFormat};
+use crate::replay::packet_ring::PacketRing;
 use crate::replay::video_encoders::CodecBits;
 
 struct StreamState {
@@ -24,7 +24,6 @@ struct StreamState {
     session_height: i32,
 }
 
-/// One encoded video of the replay: a [`PacketRing`] plus the formats its GOPs use.
 pub struct VideoStream {
     key: String,
     ring: PacketRing,
@@ -145,7 +144,7 @@ impl VideoStream {
             .clone()
     }
 
-    pub fn to_mux_track<'a>(&self, snapshot: &'a RingSnapshot) -> Option<MuxTrack<'a>> {
+    pub fn to_mux_track<'a>(&self, snapshot: &'a dyn PacketSource) -> Option<MuxTrack<'a>> {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let last_pkt = snapshot.packets().last()?;
         let fmt = st.formats.get(&last_pkt.format)?;
@@ -170,7 +169,6 @@ impl VideoStream {
         })
     }
 
-    /// Panic or purge: zero the ring and end the current session (A10).
     pub fn clear(&self) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         self.ring.clear();

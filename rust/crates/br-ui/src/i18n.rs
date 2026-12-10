@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! UI language (0.4.5): English source strings are the catalog keys. `tr("Search")` returns the
-//! active language's text, or the English when a string has no translation. Catalogs live in
-//! `locales/<code>.json` (one object, English -> translation) and are built into the binary.
-//! The language comes from `ui.language` ("auto" = the Windows display language); dates, times
-//! and numbers follow the Windows Regional Format whatever the language.
+//! UI language (0.4.5): English source strings are the catalog keys.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -18,7 +14,6 @@ use gpui::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Shared
 
 use crate::fluent::typography::FONT_TEXT;
 
-/// `(code, name in that language)`. The order is the picker order after "Auto".
 pub const LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
     ("ja", "日本語"),
@@ -32,7 +27,6 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("ru", "Русский"),
 ];
 
-/// Catalog JSON per language, same order as `LANGUAGES` (English has none).
 const CATALOGS: &[(&str, &str)] = &[
     ("ja", include_str!("../locales/ja.json")),
     ("ko", include_str!("../locales/ko.json")),
@@ -47,14 +41,13 @@ const CATALOGS: &[(&str, &str)] = &[
 
 type Catalog = HashMap<&'static str, &'static str>;
 
+// LOCK: Relaxed atomic reads/swaps suffice because catalog initialization synchronizes via OnceLock.
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
-    /// Set inside [`in_english`]: `tr` returns the English text on this thread.
     static ENGLISH: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs `f` with English UI text on this thread (diagnostics copied into bug reports).
 pub fn in_english<R>(f: impl FnOnce() -> R) -> R {
     let prev = ENGLISH.with(|e| e.replace(true));
     let r = f();
@@ -67,7 +60,6 @@ fn active() -> usize {
 }
 static LOADED: OnceLock<Vec<OnceLock<Catalog>>> = OnceLock::new();
 
-/// Parses one catalog. Strings are leaked once per language so `tr` can hand out `&'static str`.
 pub fn parse_catalog(json: &str) -> Result<Catalog, String> {
     let map: HashMap<String, String> = serde_json::from_str(json).map_err(|e| e.to_string())?;
     Ok(map
@@ -86,18 +78,15 @@ fn catalog(index: usize) -> Option<&'static Catalog> {
     Some(slots[index - 1].get_or_init(|| parse_catalog(json).unwrap_or_default()))
 }
 
-/// The active language code ("en", "ja", ...).
 pub fn current() -> &'static str {
     LANGUAGES[CURRENT.load(Ordering::Relaxed).min(LANGUAGES.len() - 1)].0
 }
 
-/// Sets the active language by code; unknown codes mean English. Returns true when it changed.
 pub fn set_current(code: &str) -> bool {
     let idx = LANGUAGES.iter().position(|(c, _)| *c == code).unwrap_or(0);
     CURRENT.swap(idx, Ordering::Relaxed) != idx
 }
 
-/// Maps a Windows language tag (`ja-JP`, `zh-Hans-CN`, `pt-PT`) to a supported code, or English.
 pub fn supported_code(tag: &str) -> &'static str {
     let t = tag.trim().replace('_', "-").to_ascii_lowercase();
     let base = t.split('-').next().unwrap_or("");
@@ -110,13 +99,11 @@ pub fn supported_code(tag: &str) -> &'static str {
         "pt" => "pt-BR",
         "vi" => "vi",
         "ru" => "ru",
-        // Simplified Chinese only: Traditional (zh-TW, zh-HK, zh-Hant) stays English.
         "zh" if t == "zh" || t.contains("hans") || t.ends_with("-cn") || t.ends_with("-sg") => "zh-CN",
         _ => "en",
     }
 }
 
-/// The code for a `ui.language` value: "auto" (or empty or unknown) follows Windows.
 pub fn resolve(setting: &str) -> &'static str {
     match LANGUAGES.iter().find(|(c, _)| *c == setting) {
         Some((c, _)) => c,
@@ -124,14 +111,12 @@ pub fn resolve(setting: &str) -> &'static str {
     }
 }
 
-/// Applies `ui.language` and redraws every window when the language changed.
 pub fn apply_language_setting(setting: &str, cx: &mut App) {
     if set_current(resolve(setting)) {
         cx.refresh_windows();
     }
 }
 
-/// Translates an English UI string. Unknown strings come back unchanged.
 pub fn tr(en: &str) -> &str {
     match catalog(active()) {
         Some(c) => c.get(en).copied().unwrap_or(en),
@@ -139,12 +124,10 @@ pub fn tr(en: &str) -> &str {
     }
 }
 
-/// Fills `{0}`, `{1}`, ... after translating.
 pub fn trf(en: &str, args: &[&dyn Display]) -> String {
     fill(tr(en), args)
 }
 
-/// Replaces `{n}` placeholders; `{{`/`}}` are not special here (catalog strings are plain text).
 pub fn fill(template: &str, args: &[&dyn Display]) -> String {
     let mut out = String::with_capacity(template.len() + 16);
     let mut rest = template;
@@ -170,9 +153,6 @@ pub fn fill(template: &str, args: &[&dyn Display]) -> String {
     out
 }
 
-/// Count text: `one` when n is 1 (e.g. "1 day"), else `other` with `{0}` = n in the Regional
-/// Format grouping (e.g. "{0} days"). Russian also looks up `"<other>#one"` (21, 31, ...) and
-/// `"<other>#few"` (2-4, 22-24, ...).
 pub fn trn(n: i64, one: &str, other: &str) -> String {
     let shown = group_int(n);
     if n == 1 {
@@ -187,7 +167,6 @@ pub fn trn(n: i64, one: &str, other: &str) -> String {
 }
 
 #[cfg(test)]
-/// The English key a catalog entry translates: `"{0} days#few"` -> `"{0} days"`.
 pub fn base_key(k: &str) -> &str {
     k.strip_suffix("#one").or_else(|| k.strip_suffix("#few")).unwrap_or(k)
 }
@@ -218,10 +197,6 @@ pub fn plural_category(lang: &str, n: i64) -> Plural {
     }
 }
 
-// ---------------- Fonts ----------------
-
-/// Fallback fonts for the active language: its own CJK face first, then the others, so text in
-/// any script (search hits, window titles) still renders.
 pub fn font_fallbacks() -> FontFallbacks {
     let cjk: &[&str] = match current() {
         "ja" => &["Yu Gothic UI", "Meiryo UI", "Microsoft YaHei UI", "Malgun Gothic"],
@@ -233,7 +208,6 @@ pub fn font_fallbacks() -> FontFallbacks {
     FontFallbacks::from_fonts(cjk.iter().chain(rest.iter()).map(|s| s.to_string()).collect())
 }
 
-/// The body font with the language's fallbacks; set on each window's root element.
 pub fn ui_font() -> Font {
     Font {
         family: SharedString::new_static(FONT_TEXT),
@@ -245,24 +219,18 @@ pub fn ui_font() -> Font {
     }
 }
 
-// ---------------- Regional Format (dates, times, numbers) ----------------
-
-/// Short date, Regional Format (`11/25/2026`, `25.11.2026`, `2026/11/25`).
 pub fn short_date(d: NaiveDate) -> String {
     win::date(d, win::DateStyle::Short).unwrap_or_else(|| format!("{}/{}/{}", d.month(), d.day(), d.year()))
 }
 
-/// Long date, Regional Format (`Wednesday, November 25, 2026`).
 pub fn long_date(d: NaiveDate) -> String {
     win::date(d, win::DateStyle::Long).unwrap_or_else(|| d.format("%A, %B %-d, %Y").to_string())
 }
 
-/// Month and year, Regional Format (`November 2026`).
 pub fn month_year(d: NaiveDate) -> String {
     win::date(d, win::DateStyle::YearMonth).unwrap_or_else(|| d.format("%B %Y").to_string())
 }
 
-/// Time with seconds, Regional Format (`8:35:12 PM`, `20:35:12`).
 pub fn long_time(h: u32, m: u32, s: u32) -> String {
     win::time_secs(h, m, s).unwrap_or_else(|| {
         let h12 = match h % 12 {
@@ -273,7 +241,6 @@ pub fn long_time(h: u32, m: u32, s: u32) -> String {
     })
 }
 
-/// Short time without seconds, Regional Format (`8:35 PM`, `20:35`).
 pub fn short_time(h: u32, m: u32) -> String {
     win::time(h, m).unwrap_or_else(|| {
         let h12 = match h % 12 {
@@ -284,7 +251,6 @@ pub fn short_time(h: u32, m: u32) -> String {
     })
 }
 
-/// Whether the Windows Regional Format uses a 12-hour clock (`short_time(13, 0)` has no "13").
 pub fn uses_12_hour_clock() -> bool {
     !short_time(13, 0).contains("13")
 }
@@ -298,24 +264,20 @@ pub fn local_short_time(ts: DateTime<Utc>) -> String {
     short_time(l.hour(), l.minute())
 }
 
-/// Long date + short time (`Saturday, November 28, 2026 7:10 PM`).
 pub fn local_full_date_time(ts: DateTime<Utc>) -> String {
     let l = ts.with_timezone(&Local);
     format!("{} {}", long_date(l.date_naive()), short_time(l.hour(), l.minute()))
 }
 
-/// Short date + short time.
 pub fn local_short_date_time(ts: DateTime<Utc>) -> String {
     let l = ts.with_timezone(&Local);
     format!("{} {}", short_date(l.date_naive()), short_time(l.hour(), l.minute()))
 }
 
-/// Weekday names for a calendar header, Sunday first, Regional Format (shortest form).
 pub fn weekday_short_names() -> [String; 7] {
     win::weekday_names().unwrap_or_else(|| ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map(String::from))
 }
 
-/// Integer with the Regional Format digit grouping (`12,345`, `12.345`, `12 345`).
 pub fn group_int(n: i64) -> String {
     let sep = win::thousand_sep().unwrap_or_else(|| ",".to_string());
     let digits = n.unsigned_abs().to_string();
@@ -332,7 +294,6 @@ pub fn group_int(n: i64) -> String {
     out
 }
 
-/// Decimal number with `decimals` places and the Regional Format decimal mark.
 pub fn decimal(v: f64, decimals: usize) -> String {
     let s = format!("{v:.decimals$}");
     match win::decimal_sep() {
@@ -341,7 +302,6 @@ pub fn decimal(v: f64, decimals: usize) -> String {
     }
 }
 
-/// The Windows display language tag (`en-US`, `ja-JP`), empty when unknown.
 pub fn system_ui_language() -> String {
     win::ui_language().unwrap_or_default()
 }
@@ -384,7 +344,8 @@ mod win {
             DateStyle::YearMonth => DATE_YEARMONTH,
         };
         let mut buf = [0u16; 128];
-        // SAFETY: valid SYSTEMTIME and output buffer; null locale = the user's Regional Format.
+        // SAFETY: st is an initialized SYSTEMTIME, buf is a valid mutable UTF-16 slice, and null
+        //  PCWSTR selects the user default locale and date picture.
         let n = unsafe { GetDateFormatEx(PCWSTR::null(), flags, Some(&st), PCWSTR::null(), Some(&mut buf), PCWSTR::null()) };
         text(&buf, n)
     }
@@ -392,7 +353,8 @@ mod win {
     pub fn time(h: u32, m: u32) -> Option<String> {
         let st = SYSTEMTIME { wYear: 2000, wMonth: 1, wDay: 1, wHour: h as u16, wMinute: m as u16, ..Default::default() };
         let mut buf = [0u16; 64];
-        // SAFETY: as above.
+        // SAFETY: st is an initialized SYSTEMTIME, buf is a valid mutable UTF-16 slice, and null
+        //  PCWSTR selects the user default locale and time picture.
         let n = unsafe { GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(&st), PCWSTR::null(), Some(&mut buf)) };
         text(&buf, n)
     }
@@ -408,14 +370,15 @@ mod win {
             ..Default::default()
         };
         let mut buf = [0u16; 64];
-        // SAFETY: as above.
+        // SAFETY: st is an initialized SYSTEMTIME, buf is a valid mutable UTF-16 slice, and null
+        //  PCWSTR selects the user default locale and time picture.
         let n = unsafe { GetTimeFormatEx(PCWSTR::null(), Default::default(), Some(&st), PCWSTR::null(), Some(&mut buf)) };
         text(&buf, n)
     }
 
     fn locale_info(lctype: u32) -> Option<String> {
         let mut buf = [0u16; 32];
-        // SAFETY: valid buffer; null locale = the user's Regional Format.
+        // SAFETY: buf is a valid mutable UTF-16 slice and null PCWSTR selects the user default locale.
         let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), lctype, Some(&mut buf)) };
         text(&buf, n)
     }
@@ -429,7 +392,6 @@ mod win {
     }
 
     pub fn weekday_names() -> Option<[String; 7]> {
-        // LOCALE_SSHORTESTDAYNAME1 is Monday ... 7 is Sunday.
         let mut out: [String; 7] = Default::default();
         for i in 0..7u32 {
             let name = locale_info(LOCALE_SSHORTESTDAYNAME1 + i)?;
@@ -440,16 +402,15 @@ mod win {
     }
 
     pub fn ui_language() -> Option<String> {
-        // SAFETY: plain query.
+        // SAFETY: GetUserDefaultUILanguage takes no pointers and returns the user's UI LANGID.
         let lang = unsafe { GetUserDefaultUILanguage() };
         let mut buf = [0u16; 85];
-        // SAFETY: valid buffer.
+        // SAFETY: buf is a valid 85-u16 slice (LOCALE_NAME_MAX_LENGTH) passed with its exact length.
         let n = unsafe { LCIDToLocaleName(u32::from(lang), Some(&mut buf), 0) };
         text(&buf, n)
     }
 }
 
-/// Tests and non-Windows builds: fixed en-US output so results do not depend on the PC.
 #[cfg(any(not(windows), test))]
 mod win {
     use chrono::NaiveDate;
@@ -528,8 +489,6 @@ mod tests {
         }
     }
 
-    /// Completeness: every key `Scripts/i18n_catalog.py extract` found is translated in every
-    /// language (run `extract`, then `delta`, translate, `merge` when this fails).
     #[test]
     fn every_catalog_covers_every_extracted_key() {
         let keys: Vec<String> = serde_json::from_str(include_str!("../locales/keys.json")).unwrap();

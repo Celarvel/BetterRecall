@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Small string helpers that are safe on any UTF-8 input.
 
-/// `s` without `suffix` when `s` ends with it (ASCII case-insensitive), else `None`.
-/// Never slices inside a multi-byte character, so names like `日日` cannot panic (X1/N1).
 pub fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     let cut = s.len().checked_sub(suffix.len())?;
     if s.is_char_boundary(cut) && s[cut..].eq_ignore_ascii_case(suffix) {

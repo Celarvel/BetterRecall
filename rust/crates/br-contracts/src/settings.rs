@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::collections::{BTreeMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -23,7 +23,6 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
-/// Every key and default from `src/BetterRecall.Contracts/Settings.cs` (`docs/v1-design.md` section 8).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -67,22 +66,42 @@ pub struct Settings {
     pub update: UpdateSettings,
     #[serde(deserialize_with = "deser_or_default")]
     pub developer: DeveloperSettings,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub performance: PerformanceSettings,
+    #[serde(skip)]
+    pub budget: crate::performance::PerfBudget,
 }
 
-/// Auto-update from GitHub Releases (R8). Off by default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PerformanceSettings {
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub mode: String,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub battery_mode: String,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub custom: Vec<String>,
+}
+
+impl Default for PerformanceSettings {
+    fn default() -> Self {
+        Self {
+            mode: "normal".to_string(),
+            battery_mode: "low".to_string(),
+            custom: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UpdateSettings {
     pub auto: bool,
 }
 
-/// Developer Mode: relaxes unlock, presence, settings guard, and install integrity enforcement
-/// and uses test vectors instead of AI models. Off by default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DeveloperSettings {
-    /// When true, security, privacy and integrity checks are relaxed for testing and fake
-    /// inference is enabled. Turning it on writes `<home>\developer-mode-used`.
     pub mode: bool,
 }
 
@@ -96,11 +115,8 @@ pub struct OcrSettings {
     pub languages: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub device: String,
-    /// 0.4.5-beta.part2: the recogniser (`crate::ocr_models::OCR_MODELS`): `auto` is BetterRecall
-    /// OCR on the full edition and BetterRecall OCR Lite on BetterRecall Lite.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub model: String,
-    /// 0.4.5-beta.part2: the recogniser's precision (`crate::ocr_models::OCR_PRECISIONS`).
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub precision: String,
 }
@@ -118,7 +134,6 @@ impl Default for OcrSettings {
     }
 }
 
-/// Cloud describe & chat settings. Off by default; API key lives DPAPI-encrypted in `keys\ai-key.bin`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AiSettings {
@@ -136,9 +151,7 @@ pub struct AiSettings {
     pub daily_requests: i32,
     pub daily_tokens: i64,
     pub chat_history: bool,
-    /// Send the full redacted keyframe instead of the 768 px thumbnail (0.4.2 item 7.1).
     pub full_images: bool,
-    /// Do not ask before sharing captures with the AI (7.2). Turning it on needs a fresh unlock.
     pub bypass_permissions: bool,
 }
 
@@ -161,7 +174,6 @@ impl Default for AiSettings {
     }
 }
 
-/// `ai.share`: what a chat may send about a capture. Each level includes the one below.
 pub struct AiShare;
 
 impl AiShare {
@@ -180,7 +192,6 @@ impl AiShare {
     }
 }
 
-/// Provider defaults for cloud describe.
 pub struct AiDefaults;
 
 impl AiDefaults {
@@ -229,30 +240,19 @@ impl AiDefaults {
 pub struct UiSettings {
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub theme: String,
-    /// Accent for the Catppuccin themes (one of `CATPPUCCIN_ACCENTS`); the Windows themes use the system accent.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub catppuccin_accent: String,
-    /// 0.4.5: UI language, "auto" (the Windows display language) or one of `UI_LANGUAGES`.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub language: String,
     pub search_always_on_top: bool,
     pub start_minimized: bool,
-    /// Plan 0.4.2 item 4: the version whose onboarding (or "What's new") the user last finished
-    /// or skipped; empty until the first onboarding.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub onboarded: String,
-    /// The version that last showed the donation prompt by itself (after onboarding or an
-    /// update); empty until the first time.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub donate_shown: String,
-    /// "Don't show this again" on the donation prompt: it then opens only from About or Home.
     pub donate_hidden: bool,
-    /// 0.4.5: Settings sections the user collapsed in the group list (comma-separated section
-    /// ids); empty = all open.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub settings_collapsed: String,
-    /// 0.4.5-beta.part3.hf1: notices the user closed (comma-separated notice ids, for
-    /// example `embPrecision`); empty = all shown.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub notices_hidden: String,
 }
@@ -274,7 +274,6 @@ impl Default for UiSettings {
     }
 }
 
-/// `ui.theme` values: the Windows look (`system`, `light`, `dark`) and the four Catppuccin flavors.
 pub const UI_THEMES: &[&str] = &[
     "system",
     "light",
@@ -285,10 +284,8 @@ pub const UI_THEMES: &[&str] = &[
     "catppuccin-mocha",
 ];
 
-/// `ui.language` values (0.4.5): "auto" follows the Windows display language.
 pub const UI_LANGUAGES: &[&str] = &["auto", "en", "ja", "ko", "de", "zh-CN", "es", "fr", "pt-BR", "vi", "ru"];
 
-/// `ui.catppuccinAccent` values: the 14 Catppuccin accent colors.
 pub const CATPPUCCIN_ACCENTS: &[&str] = &[
     "rosewater", "flamingo", "pink", "mauve", "red", "maroon", "peach", "yellow", "green", "teal", "sky",
     "sapphire", "blue", "lavender",
@@ -463,6 +460,8 @@ pub struct AudioSettings {
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub language: String,
     pub max_segment_s: i32,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub whisper_model: String,
 }
 
 impl Default for AudioSettings {
@@ -472,9 +471,12 @@ impl Default for AudioSettings {
             mic: false,
             language: "auto".to_string(),
             max_segment_s: 30,
+            whisper_model: "auto".to_string(),
         }
     }
 }
+
+pub const WHISPER_MODELS: [&str; 4] = ["auto", "large-v3-turbo", "small", "base"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -489,12 +491,12 @@ pub struct PrivacySettings {
     pub pause_on_lock: bool,
     pub browser_badge_detection: bool,
     pub nsfw_filter: bool,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub nsfw_level: String,
     #[serde(serialize_with = "dotnet_float::ser_f64")]
     pub nsfw_threshold: f64,
-    pub nsfw_grid: i32,
-    pub nsfw_detector: bool,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub nsfw_detector_threshold: f64,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub nsfw_precision: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub nsfw_device: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
@@ -551,10 +553,9 @@ impl Default for PrivacySettings {
             pause_on_lock: true,
             browser_badge_detection: true,
             nsfw_filter: true,
+            nsfw_level: "strongest".to_string(),
             nsfw_threshold: 0.8,
-            nsfw_grid: 1,
-            nsfw_detector: true,
-            nsfw_detector_threshold: 0.4,
+            nsfw_precision: "auto".to_string(),
             nsfw_device: "auto".to_string(),
             nsfw_gpu_adapter: "auto".to_string(),
             panic_purge_minutes: 0,
@@ -579,38 +580,34 @@ pub struct InferenceSettings {
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub device: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub runtime: String,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
     pub gpu_adapter: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub model_dir: String,
-    /// 0 is Automatic (picks from the last benchmark); explicit budgets are 70, 140 or 280.
     pub image_tokens: i32,
     pub idle_exit_s: i32,
     pub fake: bool,
-    /// Plan 0.4.2 item 9: `full` or `lite`; one value gates every module (see `edition`).
-    /// Settings of features Lite drops keep their values and are gated at runtime.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub edition: String,
-    /// 0.4.4: what background models use on a laptop with a battery and no graphics card
-    /// (`laptop_power::LAPTOP_MODES`). An explicit device choice still wins.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub laptop_mode: String,
-    /// 0.4.5: threads for background AI work on the CPU; 0 is Auto (efficiency cores on a hybrid
-    /// CPU, else the benchmark's pick or a quarter of the logical processors).
     pub cpu_threads: i32,
-    /// Embedding model precision (`crate::embedding_models::EMBEDDING_PRECISIONS`): `auto`
-    /// (fastest passing precision on this device), `fp16`, or `int8`.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub embedding_precision: String,
-    /// 0.4.5-beta.part3.hf1: NER model precision (`crate::ner_models::NER_PRECISIONS`):
-    /// `auto` (INT8 on the CPU, Full on an iGPU/GPU), `full`, or `int8` (runs on the CPU).
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub embedding_model: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub ner_precision: String,
+    pub residency_enabled: bool,
+    pub amd_experimental: bool,
 }
 
 impl Default for InferenceSettings {
     fn default() -> Self {
         Self {
             device: "auto".to_string(),
+            runtime: "auto".to_string(),
             gpu_adapter: "auto".to_string(),
             model_dir: String::new(),
             image_tokens: 0,
@@ -620,7 +617,10 @@ impl Default for InferenceSettings {
             laptop_mode: "npuElseCpu".to_string(),
             cpu_threads: 0,
             embedding_precision: "auto".to_string(),
+            embedding_model: "auto".to_string(),
             ner_precision: "auto".to_string(),
+            residency_enabled: false,
+            amd_experimental: false,
         }
     }
 }
@@ -632,8 +632,6 @@ pub struct GovernanceSettings {
     pub defer_cpu_percent: i32,
     pub defer_gpu_percent: i32,
     pub pause_on_battery: bool,
-    /// 0.4.5: what BetterRecall does while another program runs AI work on the GPU (one of
-    /// `GPU_YIELD_MODES`): `cpu` moves its models to the NPU or CPU, `pause` also holds indexing.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub gpu_yield: String,
 }
@@ -655,14 +653,8 @@ impl Default for GovernanceSettings {
 pub struct SecuritySettings {
     pub exclude_own_windows: bool,
     pub require_unlock: bool,
-    /// MCP and CLI read window after an unlock, in minutes (the UI follows the relock timers).
     pub unlock_timeout_min: i32,
-    /// 0.4.3: the UI relocks after this many idle minutes while a BetterRecall window is open,
-    /// in front or behind other programs (15, 30 or 60; "in front" until 0.4.4).
     pub foreground_relock_min: i32,
-    /// 0.4.3: the UI relocks this many minutes after BetterRecall is closed to the tray or
-    /// minimized (0 = at once; 5, 10, 15, 30 or 60). 0.4.4: switching to another program while
-    /// a BetterRecall window stays on screen is not leaving it.
     pub background_relock_min: i32,
     pub memory_isolation: bool,
     pub lock_on_session_lock: bool,
@@ -670,7 +662,6 @@ pub struct SecuritySettings {
     pub key_protection: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub unlock_method: String,
-    /// OS Integrity check at start, daily and on demand (0.4.2; off by default, shown as Recommended).
     pub os_integrity: bool,
 }
 
@@ -768,16 +759,12 @@ impl Default for IpcSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct McpSettings {
     pub enabled: bool,
-    /// Image tools return the full redacted keyframe instead of the thumbnail (7.1).
     pub full_images: bool,
-    /// Skip prompts for tools whose approval allows it (7.2). Turning it on needs a fresh unlock.
     pub bypass_permissions: bool,
-    /// Per-tool switches by tool name; a missing name uses the catalog default (7.3).
     pub tools: BTreeMap<String, bool>,
 }
 
 impl McpSettings {
-    /// The tool is known and switched on.
     pub fn tool_on(&self, name: &str) -> bool {
         crate::mcp_tools::mcp_tool(name)
             .is_some_and(|d| self.tools.get(d.name).copied().unwrap_or(d.default_on))
@@ -798,8 +785,6 @@ impl Default for LogSettings {
         }
     }
 }
-
-// ---- Settings validation rules (ported from the removed C# SettingsStore) ----
 
 const MODIFIERS: [&str; 4] = ["Ctrl", "Alt", "Shift", "Win"];
 
@@ -857,7 +842,6 @@ pub fn all_hotkeys(h: &HotkeySettings) -> [&str; 7] {
     ]
 }
 
-/// Empty (not assigned), or a valid combination no other action uses.
 pub fn hotkey_ok(h: &HotkeySettings, s: &str) -> bool {
     if s.is_empty() {
         return true;
@@ -872,7 +856,6 @@ pub fn hotkey_ok(h: &HotkeySettings, s: &str) -> bool {
         == 1
 }
 
-/// Hotkey grammar of `v1-design.md` section 5.
 pub fn valid_hotkey(s: &str) -> bool {
     canonical_hotkey(s).is_some()
 }
@@ -913,7 +896,6 @@ fn canonical_hotkey(s: &str) -> Option<(u8, String)> {
     Some((mods, canon_key))
 }
 
-/// `"auto"`, or 1 to 16 comma-separated language codes (`"en"`, `"vi"`, `"zh-Hant"`).
 pub fn valid_ocr_languages(v: &str) -> bool {
     if v == "auto" {
         return true;
@@ -955,7 +937,6 @@ fn is_valid_ai_model(s: &str) -> bool {
         })
 }
 
-/// Cloud describe endpoint: absolute `https` URL without user info, query or fragment; plain `http` only on a loopback host.
 pub fn valid_ai_endpoint(url: &str) -> bool {
     if url.trim().is_empty() || url.encode_utf16().count() > 512 {
         return false;
@@ -1016,7 +997,6 @@ pub fn valid_ai_endpoint(url: &str) -> bool {
     if is_https {
         return true;
     }
-    // Plain HTTP only on loopback (matching .NET Uri.IsLoopback).
     if host.eq_ignore_ascii_case("localhost") {
         return true;
     }
@@ -1048,12 +1028,9 @@ fn non_empty_trimmed_len_128(s: &str) -> bool {
     (1..=128).contains(&n) && !s.trim().is_empty()
 }
 
-/// Concrete image token budgets supported by the vision embedder.
 pub const IMAGE_TOKEN_BUDGETS: [i32; 3] = [70, 140, 280];
-/// Fallback image token budget when `inference.imageTokens` is Automatic (0) and no benchmark applies.
 pub const IMAGE_TOKEN_FALLBACK: i32 = 140;
 
-/// Formats `inference.imageTokens` for status/diagnostics: `"Automatic (140)"` for 0, else `"140"`.
 pub fn format_image_tokens(setting: i32, resolved: i32) -> String {
     if setting == 0 {
         format!("Automatic ({resolved})")
@@ -1062,9 +1039,7 @@ pub fn format_image_tokens(setting: i32, resolved: i32) -> String {
     }
 }
 
-/// Allowed `security.foregroundRelockMin` values (0.4.3).
 pub const FOREGROUND_RELOCK_MIN: [i32; 3] = [15, 30, 60];
-/// Allowed `security.backgroundRelockMin` values; 0 relocks at once (0.4.3).
 pub const BACKGROUND_RELOCK_MIN: [i32; 6] = [0, 5, 10, 15, 30, 60];
 
 fn range_i32(v: i32, lo: i32, hi: i32) -> bool {
@@ -1079,9 +1054,17 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
     a.len() <= 1024 && a.iter().all(|x| each(x))
 }
 
-/// First invalid key as `"section.key"`, or `None` when every key is valid.
+pub const INFERENCE_RUNTIMES: [&str; 4] = ["auto", "openvino", "ort", "directml"];
+
+pub fn valid_runtime_pair(inf: &InferenceSettings) -> bool {
+    matches!(
+        (inf.runtime.as_str(), inf.device.as_str()),
+        ("auto", _) | ("openvino", "npu" | "gpu" | "cpu") | ("ort", "cpu") | ("directml", "gpu")
+    )
+}
+
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 90] = [
+    let rules: &[(&'static str, bool)] = &[
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1127,6 +1110,10 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ("audio.language", WhisperLanguages::is_valid(&s.audio.language)),
         ("audio.maxSegmentS", range_i32(s.audio.max_segment_s, 5, 30)),
         (
+            "audio.whisperModel",
+            WHISPER_MODELS.contains(&s.audio.whisper_model.as_str()),
+        ),
+        (
             "privacy.denyProcesses",
             strings_ok(&s.privacy.deny_processes, |x| {
                 let n = x.trim().encode_utf16().count();
@@ -1144,23 +1131,31 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
                 (1..=256).contains(&n)
             }),
         ),
-        ("privacy.nsfwThreshold", range_f64(s.privacy.nsfw_threshold, 0.01, 0.99)),
-        ("privacy.nsfwGrid", range_i32(s.privacy.nsfw_grid, 1, 3)),
         (
-            "privacy.nsfwDetectorThreshold",
-            range_f64(s.privacy.nsfw_detector_threshold, 0.01, 0.99),
+            "privacy.nsfwLevel",
+            crate::nsfw::NSFW_LEVELS.contains(&s.privacy.nsfw_level.as_str()),
+        ),
+        ("privacy.nsfwThreshold", range_f64(s.privacy.nsfw_threshold, 0.01, 0.99)),
+        (
+            "privacy.nsfwPrecision",
+            crate::nsfw::NSFW_PRECISIONS.contains(&s.privacy.nsfw_precision.as_str()),
         ),
         (
             "privacy.nsfwDevice",
             ["auto", "npu", "igpu", "gpu", "cpu"].contains(&s.privacy.nsfw_device.as_str()),
         ),
         ("privacy.nsfwGpuAdapter", non_empty_trimmed_len_128(&s.privacy.nsfw_gpu_adapter)),
+        (
+            "inference.embeddingModel",
+            crate::embedding_models::EMBEDDING_MODELS.contains(&s.inference.embedding_model.as_str()),
+        ),
         ("privacy.panicPurgeMinutes", range_i32(s.privacy.panic_purge_minutes, 0, 1440)),
         ("privacy.searchHistoryMax", range_i32(s.privacy.search_history_max, 10, 1000)),
         (
             "inference.device",
             ["auto", "npu", "gpu", "cpu"].contains(&s.inference.device.as_str()),
         ),
+        ("inference.runtime", valid_runtime_pair(&s.inference)),
         ("inference.gpuAdapter", non_empty_trimmed_len_128(&s.inference.gpu_adapter)),
         ("inference.modelDir", abs_or_empty(&s.inference.model_dir)),
         ("inference.imageTokens", matches!(s.inference.image_tokens, 0 | 70 | 140 | 280)),
@@ -1289,6 +1284,22 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ("ai.share", AiShare::ALL.contains(&s.ai.share.as_str())),
         ("ai.chatMaxHits", range_i32(s.ai.chat_max_hits, 1, 20)),
         ("ai.chatMaxImages", range_i32(s.ai.chat_max_images, 0, 8)),
+        (
+            "performance.mode",
+            crate::performance::PERF_MODES.contains(&s.performance.mode.as_str()),
+        ),
+        (
+            "performance.batteryMode",
+            crate::performance::PERF_MODES.contains(&s.performance.battery_mode.as_str()),
+        ),
+        (
+            "performance.custom",
+            s.performance
+                .custom
+                .iter()
+                .all(|k| crate::performance::MODE_KEYS.contains(&k.as_str()))
+                && s.performance.custom.len() <= crate::performance::MODE_KEYS.len(),
+        ),
     ];
     for (key, ok) in rules {
         if !ok {
@@ -1355,5 +1366,96 @@ mod tests {
                 "invalid={invalid}"
             );
         }
+    }
+
+    #[test]
+    fn nsfw_level_validates() {
+        let mut s = Settings::default();
+        assert_eq!(s.privacy.nsfw_level, "strongest");
+        assert_eq!(validate_settings(&s), None);
+
+        for valid in ["fast", "balanced", "strongest"] {
+            s.privacy.nsfw_level = valid.to_string();
+            assert_eq!(validate_settings(&s), None, "valid={valid}");
+        }
+        for invalid in ["", "max", "STRONGEST"] {
+            s.privacy.nsfw_level = invalid.to_string();
+            assert_eq!(
+                validate_settings(&s),
+                Some("privacy.nsfwLevel"),
+                "invalid={invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn nsfw_precision_validates() {
+        let mut s = Settings::default();
+        assert_eq!(s.privacy.nsfw_precision, "auto");
+        assert_eq!(validate_settings(&s), None);
+
+        for valid in ["auto", "fp32", "fp16", "int8"] {
+            s.privacy.nsfw_precision = valid.to_string();
+            assert_eq!(validate_settings(&s), None, "valid={valid}");
+        }
+        for invalid in ["", "bf16", "INT8"] {
+            s.privacy.nsfw_precision = invalid.to_string();
+            assert_eq!(
+                validate_settings(&s),
+                Some("privacy.nsfwPrecision"),
+                "invalid={invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_pairs_validate() {
+        for (runtime, device, ok) in [
+            ("auto", "auto", true),
+            ("auto", "npu", true),
+            ("openvino", "npu", true),
+            ("openvino", "gpu", true),
+            ("openvino", "cpu", true),
+            ("openvino", "auto", false),
+            ("ort", "cpu", true),
+            ("ort", "npu", false),
+            ("directml", "gpu", true),
+            ("directml", "npu", false),
+            ("DirectML", "gpu", false),
+        ] {
+            let mut s = Settings::default();
+            s.inference.runtime = runtime.to_string();
+            s.inference.device = device.to_string();
+            let got = validate_settings(&s);
+            if ok {
+                assert_eq!(None, got, "{runtime}+{device}");
+            } else {
+                assert_eq!(Some("inference.runtime"), got, "{runtime}+{device}");
+            }
+        }
+    }
+
+    #[test]
+    fn performance_validates() {
+        let mut s = Settings::default();
+        for m in crate::performance::PERF_MODES {
+            s.performance.mode = m.to_string();
+            s.performance.battery_mode = m.to_string();
+            assert_eq!(None, validate_settings(&s));
+        }
+        s.performance.mode = "turbo".to_string();
+        assert_eq!(Some("performance.mode"), validate_settings(&s));
+        s.performance.mode = "normal".to_string();
+        s.performance.battery_mode = "ultra".to_string();
+        assert_eq!(Some("performance.batteryMode"), validate_settings(&s));
+    }
+
+    #[test]
+    fn unknown_custom_key_rejected() {
+        let mut s = Settings::default();
+        s.performance.custom = vec!["capture.intervalMs".to_string()];
+        assert_eq!(None, validate_settings(&s));
+        s.performance.custom = vec!["privacy.pauseOnLock".to_string()];
+        assert_eq!(Some("performance.custom"), validate_settings(&s));
     }
 }

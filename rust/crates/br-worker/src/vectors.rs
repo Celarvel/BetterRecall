@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-/// Vector truncation, normalization, and cosine similarity helpers.
 pub struct VectorMath;
 
 impl VectorMath {
-    /// Matryoshka: keep the first `dim` values, then L2-renormalise.
     pub fn matryoshka(full: &[f32], dim: usize) -> Result<Vec<f32>, String> {
         if dim == 0 || dim > full.len() {
             return Err(format!("dim {dim} not in 1..{}", full.len()));
@@ -15,25 +13,21 @@ impl VectorMath {
         Ok(v)
     }
 
-    /// L2-normalizes `v` in place if its squared norm is positive and finite.
     pub fn l2_normalize_in_place(v: &mut [f32]) {
         let sum: f64 = v.iter().map(|&x| (x as f64) * (x as f64)).sum();
         if sum <= 0.0 || !sum.is_finite() {
             return;
         }
-        // Sweep 8 S5-10 (recheck): scaled in f64; a tiny norm made the f32 factor infinite.
         let inv = 1.0 / sum.sqrt();
         for x in v.iter_mut() {
             *x = ((*x as f64) * inv) as f32;
         }
     }
 
-    /// Returns `true` if any element is `NaN` or infinite.
     pub fn has_non_finite(v: &[f32]) -> bool {
         v.iter().any(|&x| !x.is_finite())
     }
 
-    /// Cosine similarity in double precision. `NaN` when either side is zero or not finite.
     pub fn cosine(a: &[f32], b: &[f32]) -> Result<f64, &'static str> {
         if a.len() != b.len() {
             return Err("Length mismatch.");

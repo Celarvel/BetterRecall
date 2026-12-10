@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """Whisper large-v3-turbo (openai/whisper-large-v3-turbo) -> OpenVINO IR (INT8 weights) for OpenVINO GenAI
 WhisperPipeline, which the worker drives through openvino_genai_c.dll.
 
@@ -27,15 +27,15 @@ import numpy as np
 from common import MODELS, snapshot, write_manifest
 
 
-def export(out: Path) -> None:
-    src = snapshot("whisper-large-v3-turbo")
+def export(out: Path, model_key: str = "whisper-large-v3-turbo") -> None:
+    src = snapshot(model_key)
     out.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, "-m", "optimum.commands.optimum_cli", "export", "openvino", "--model", str(src),
            "--task", "automatic-speech-recognition-with-past", "--weight-format", "int8", str(out)]
     print(" ".join(cmd))
     subprocess.run(cmd, check=True)
     files = sorted(p.name for p in out.iterdir() if p.is_file() and p.name != "manifest.json")
-    write_manifest(out, {"name": "whisper-large-v3-turbo", "dim": 0}, files)
+    write_manifest(out, {"name": model_key, "dim": 0}, files)
 
 
 def tts_wav(path: Path, text: str) -> None:
@@ -95,23 +95,31 @@ def bench(model_dir: Path, wav: Path, devices: list[str], cache: Path | None) ->
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", type=Path, default=MODELS / "whisper-large-v3-turbo")
+    ap.add_argument(
+        "--model",
+        choices=["small", "base", "large-v3-turbo"],
+        default="large-v3-turbo",
+        help="Whisper variant to export (0.4.6 M3)",
+    )
+    ap.add_argument("--out", type=Path)
     ap.add_argument("--skip-export", action="store_true")
     ap.add_argument("--bench", type=Path, help="16-bit PCM WAV to transcribe")
     ap.add_argument("--tts", type=Path, help="write a SAPI test WAV here and bench with it")
     ap.add_argument("--devices", nargs="*", default=["NPU", "CPU"])
     ap.add_argument("--cache-dir", type=Path)
     args = ap.parse_args()
+    model_key = f"whisper-{args.model}"
+    out = args.out or (MODELS / model_key)
     if not args.skip_export:
-        export(args.out)
+        export(out, model_key)
     wav = args.bench
     if args.tts:
         tts_wav(args.tts, "BetterRecall keeps a private, searchable memory of your screen. The quarterly sales report "
                           "is due on Friday, and the build failed because a test timed out on the second run.")
         wav = args.tts
     if wav:
-        rep = bench(args.out, wav, args.devices, args.cache_dir)
-        (args.out / "bench_report.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False), encoding="utf-8")
+        rep = bench(out, wav, args.devices, args.cache_dir)
+        (out / "bench_report.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False), encoding="utf-8")
 
 
 if __name__ == "__main__":

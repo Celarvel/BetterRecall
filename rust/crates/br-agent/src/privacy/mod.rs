@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Privacy redaction for OCR text, keyframes, replay masks, and cloud describe (`Privacy\`).
 

@@ -30,12 +30,15 @@ features = [
   "Foundation_Collections",
   "Globalization",
   "Graphics_Imaging",
+  "Media_Core",
   "Media_Ocr",
+  "Media_SpeechSynthesis",
   "Storage_Streams",
   "System_UserProfile",
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Gdi",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
@@ -55,3 +58,6 @@ features = [
 [dev-dependencies.windows]
 version = "0.62"
 features = ["Win32_Graphics_Gdi"]
+
+[lints]
+workspace = true

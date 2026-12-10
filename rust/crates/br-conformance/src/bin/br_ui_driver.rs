@@ -1,18 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Headless UI-pipe driver staged as `<install>\ui\BetterRecall.UI.exe` by the agent conformance
-//! harness (port of tests/BetterRecall.Agent.Conformance/UiDriver). The agent accepts UI pipe
-//! clients by image path, so the tests' UI traffic goes through this exe. It reads one JSON command
-//! per stdin line and answers one JSON line on stdout:
-//!
-//! - `connect {conn, home, timeoutMs}`: trusted line connection (`br_core::PipeClient`, the shipped
-//!   connect and server trust check) to the UI pipe of `home`; `{ok, serverPid}` or `{ok:false, errorKind}`.
-//! - `request {conn, line, timeoutMs}`: one line out, one line back; `{ok, line}` or `{ok, eof:true}`.
-//! - `parallelRequest {conns, line, timeoutMs}`: the same line on several connections at once; `{ok, lines}`.
-//! - `rawOpen {conn, home, timeoutMs}`, `rawWrite {conn, base64}`, `rawReadLine {conn, maxBytes, timeoutMs}`:
-//!   a trusted connection that writes raw bytes (unterminated or oversized frames).
-//! - `close {conn}`, `quit`.
+//! harness (port of tests/BetterRecall.Agent.Conformance/UiDriver).
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -218,17 +208,17 @@ impl Driver {
         }
     }
 
-    /// The server trust check of `br_core::PipeClient::connect` on a raw stream: server image is the
-    /// installed agent, in this session, and started before the connect (pid reuse).
     fn verify(&self, stream: &PipeStream) -> Option<i32> {
         let connected = ProcessInfo::start_bound(Utc::now());
         let mut pid = 0u32;
         let mut session = 0u32;
+        // SAFETY: stream.raw_handle() is a live named-pipe handle and pid and session are valid out-pointers.
         let ok = unsafe {
             GetNamedPipeServerProcessId(stream.raw_handle(), &mut pid).is_ok()
                 && GetNamedPipeServerSessionId(stream.raw_handle(), &mut session).is_ok()
         };
         let own = ProcessInfo::current_session();
+        // PRIVACY: reject any UI pipe whose server process is outside this session or does not match the expected agent executable.
         let trusted = ok
             && pid > 0
             && session == own

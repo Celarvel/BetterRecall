@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Fetch Open Images V7 negatives (people, swimwear, underwear, sport, beach; annotations CC BY 4.0,
 # images CC BY 2.0) from the validation and test splits for the NSFW detector (plan section 7.1).
 # Images with a child-like label (Girl, Boy, Child, Baby, Toddler) are skipped. Saves images at most

@@ -1,10 +1,5 @@
 //! Embeds the agent's Win32 resources into the exe, as the C# build did: the application icon
 //! (`assets\icons\app.ico`), version information, and `app.manifest` (taken over from the C# agent).
-//! DXGI Desktop Duplication (`DuplicateOutput1`) needs the manifest's Windows 10 `supportedOS` entry and
-//! PerMonitorV2 DPI awareness; without them every output stays unavailable.
-//!
-//! The resource script is compiled with the Windows SDK's `rc.exe` (the `RC` environment variable, or the
-//! newest `Windows Kits\10\bin\<version>\x64\rc.exe`) and the `.res` is passed to the linker. No crate needed.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -37,7 +32,6 @@ fn main() {
         .unwrap_or_else(|e| panic!("running {}: {e}", rc.display()));
     assert!(status.success(), "rc.exe failed on {}", rc_path.display());
 
-    // The manifest comes from the .res; no linker-generated one beside it.
     println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
     println!("cargo:rustc-link-arg-bins={}", res_path.display());
 }
@@ -70,7 +64,7 @@ BEGIN
       VALUE "FileDescription", "BetterRecall"
       VALUE "FileVersion", "{dotted}"
       VALUE "InternalName", "BetterRecall.Agent"
-      VALUE "LegalCopyright", "BetterRecall contributors, AGPL-3.0-only"
+      VALUE "LegalCopyright", "Celarvel, AGPL-3.0-only"
       VALUE "OriginalFilename", "BetterRecall.Agent.exe"
       VALUE "ProductName", "BetterRecall"
       VALUE "ProductVersion", "{version}"

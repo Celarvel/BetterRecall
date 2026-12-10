@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! DPAPI-protected cloud API key store bound to provider and endpoint (`ApiKeyStore.cs`).
 
@@ -14,9 +14,6 @@ use zeroize::Zeroize;
 use crate::log::Log;
 use crate::win32;
 
-/// Cloud API key in `keys\ai-key.bin`: `"BRA2"` + DPAPI (CurrentUser) blob of UTF-8
-/// `"provider|endpoint\nkey"`. Also supports legacy `"BRA1"` files (0.2, no binding) on default
-/// endpoints when the key prefix identifies the provider.
 pub struct ApiKeyStore {
     file: PathBuf,
     gate: Mutex<()>,
@@ -34,7 +31,6 @@ impl ApiKeyStore {
         }
     }
 
-    /// What a key is bound to: provider and effective endpoint (lower case).
     pub fn binding(a: &AiSettings) -> String {
         format!("{}|{}", a.provider, AiDefaults::effective_endpoint(a)).to_lowercase()
     }
@@ -58,6 +54,7 @@ impl ApiKeyStore {
         if !Self::valid(Some(key)) {
             return Err("Invalid API key.".to_string());
         }
+        // PRIVACY: bind the API key to provider+endpoint and zeroize the plaintext buffer immediately after DPAPI protection.
         let mut plain = format!("{}\n{key}", Self::binding(bound_to)).into_bytes();
         let res = Self::protect(&plain);
         plain.zeroize();
@@ -83,6 +80,7 @@ impl ApiKeyStore {
         if !self.file.exists() {
             return Ok(());
         }
+        // PRIVACY: overwrite the stored API key file with random bytes and sync before unlinking it.
         let len = fs::metadata(&self.file).map(|m| m.len() as usize).unwrap_or(16);
         let mut noise = vec![0u8; len.max(16)];
         win32::fill_random(&mut noise);
@@ -103,8 +101,6 @@ impl ApiKeyStore {
         Ok(())
     }
 
-    /// The key for these AI settings, or `None` when none is stored, it was entered for another
-    /// provider or endpoint, or the file cannot be decrypted.
     pub fn read(&self, a: &AiSettings) -> Option<String> {
         let file = {
             let _g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -138,6 +134,7 @@ impl ApiKeyStore {
                         Log::info("API key predates provider binding and does not look like a key for this provider: enter it again");
                         None
                     }
+                // PRIVACY: refuse to hand an API key to a different provider or custom endpoint than the one it was bound to.
                 } else if let Some((bound, key)) = text.split_once('\n') {
                     if bound == Self::binding(a) {
                         Some(key.to_string())
@@ -152,11 +149,11 @@ impl ApiKeyStore {
             }
             Err(_) => None,
         };
+        // PRIVACY: zeroize decrypted API key bytes before returning.
         plain.zeroize();
         result
     }
 
-    /// The provider a 0.2 key was most likely entered for, from its published prefix; `None` when unknown.
     pub fn legacy_provider(key: &str) -> Option<&'static str> {
         if key.starts_with("sk-ant-") {
             Some(AiDefaults::CLAUDE)
@@ -169,7 +166,6 @@ impl ApiKeyStore {
         }
     }
 
-    /// DPAPI-protects raw bytes with the cloud describe key description (also used by legacy tests).
     pub fn protect(data: &[u8]) -> Result<Vec<u8>, u32> {
         win32::dpapi_protect(data, "BetterRecall cloud describe key")
     }

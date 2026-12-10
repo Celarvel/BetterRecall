@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 r"""Build and pack the BetterRecall per-user offline installer (R6/R8/R9).
 
 Usage:
@@ -35,8 +35,34 @@ SETUP_EXE = "BetterRecall-Setup.exe"
 VCRUNTIME_DLLS = {"vcruntime140.dll", "vcruntime140_1.dll"}
 # Everything a build reads (0.4.3 re-sign only): a change here means the layout must be rebuilt.
 BUILD_INPUTS = ["rust", "native", "assets", "Scripts/build_installer.py", "Scripts/dev_build.py",
-                "Scripts/release_layout.py", "Scripts/native_deps.py"]
+                "Scripts/release_layout.py", "Scripts/native_deps.py", "LICENSE", "LICENSING.md", "LICENSES",
+                "docs/releases"]
 BUILD_STAMP = "build-stamp.json"
+DEV_ENV = "BR_DEV_BUILD"
+MODELS_CATALOG = ROOT / "rust" / "crates" / "br-fetch" / "models-catalog.json"
+
+
+def catalog_problems(catalog: dict) -> list[str]:
+    problems = []
+    for comp in catalog.get("components", []):
+        cid = comp.get("id", "?")
+        files = comp.get("files", [])
+        for f in files:
+            sha = str(f.get("sha256", ""))
+            if len(sha) != 64 or sha.startswith("00000000"):
+                problems.append(f"{cid}/{f.get('path', '?')}: placeholder sha256")
+        total = sum(int(f.get("size", 0)) for f in files)
+        if comp.get("bytes") != total:
+            problems.append(f"{cid}: bytes {comp.get('bytes')} != sum of files {total}")
+    return problems
+
+
+def assert_catalog_released(path: Path = MODELS_CATALOG) -> None:
+    import json
+    problems = catalog_problems(json.loads(path.read_text(encoding="utf-8")))
+    if problems:
+        raise SystemExit("build_installer: models-catalog.json is not releasable (upload the models, then run "
+                         "Scripts/models/model_catalog.py):\n  " + "\n  ".join(problems))
 
 
 def build_inputs_id(trust_dir: Path | None) -> str | None:
@@ -438,6 +464,13 @@ def _self_test() -> None:
         assert trust_format(d) == 2
         (d / "trust-1.json").write_text('{"version":1}', encoding="utf-8")
         assert trust_format(d) == 1
+
+    good = {"components": [{"id": "a", "bytes": 3, "files": [
+        {"path": "x", "size": 1, "sha256": "ab" * 32}, {"path": "y", "size": 2, "sha256": "cd" * 32}]}]}
+    assert catalog_problems(good) == []
+    bad = {"components": [{"id": "w", "bytes": 9, "files": [{"path": "m", "size": 1, "sha256": "0" * 64}]}]}
+    assert catalog_problems(bad) == ["w/m: placeholder sha256", "w: bytes 9 != sum of files 1"]
+    assert "LICENSE" in BUILD_INPUTS and "docs/releases" in BUILD_INPUTS
     print("build_installer self-test ok")
 
 
@@ -446,8 +479,12 @@ def _without_passphrase(env: dict[str, str]) -> dict[str, str]:
 
 
 def _strip_trust_root_env(env: dict[str, str]) -> dict[str, str]:
-    targets = {"BR_TRUST_ROOT", "BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY"}
+    targets = {"BR_TRUST_ROOT", "BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY", DEV_ENV}
     return {k: v for k, v in env.items() if k.upper() not in targets}
+
+
+def default_out_dir(dev: bool) -> Path:
+    return ROOT / "artifacts" / ("release-dev" if dev else "release")
 
 
 def main() -> None:
@@ -463,7 +500,10 @@ def main() -> None:
         help="omit /tr and /td timestamp flags when --sign is used (offline sandbox tests)",
     )
     ap.add_argument("--payload-version", default="", help="override version written to setup.json (test only)")
-    ap.add_argument("--out", default=str(ROOT / "artifacts" / "release"), help="output folder (default: artifacts/release)")
+    ap.add_argument("--out", default="", help="output folder (default: artifacts/release, artifacts/release-dev with --dev)")
+    ap.add_argument("--dev", action="store_true",
+                    help="unsigned dev build: Developer Mode on, Debug logs, own windows captured; "
+                         "-dev file names")
     ap.add_argument("--skip-build", action="store_true", help="skip dev_build.py and static-CRT cargo builds")
     ap.add_argument("--self-test", action="store_true", help="run PE parser and version-check self-tests")
     a = ap.parse_args()
@@ -472,6 +512,8 @@ def main() -> None:
         _self_test()
         return
 
+    if a.dev and (a.trust or a.key or a.sign):
+        raise SystemExit("build_installer: --dev builds are unsigned; drop --trust, --key and --sign")
     if bool(a.trust) != bool(a.key):
         raise SystemExit("build_installer: --trust and --key must be provided together")
 
@@ -498,17 +540,22 @@ def main() -> None:
             raise SystemExit(f"build_installer: --classic-trust is not a classical chain: {classic_dir}")
     elif classic_dir is not None:
         raise SystemExit("build_installer: --classic-trust needs --trust and --key")
+    if signed:
+        assert_catalog_released()
     else:
         print("build_installer: building UNSIGNED dev installer (no --trust/--key supplied)", flush=True)
 
     app_version = check_version(read_cargo_version())
     payload_version = a.payload_version.strip() or app_version
 
-    out_dir = Path(a.out).resolve()
+    out_dir = Path(a.out).resolve() if a.out else default_out_dir(a.dev)
     layout_dir = out_dir / "layout"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     env = _strip_trust_root_env(os.environ.copy())
+    if a.dev:
+        env[DEV_ENV] = "1"
+        print("build_installer: DEV build (Developer Mode on, Debug logs, own windows captured)", flush=True)
     signtool: Path | None = None
     sign_args: list[str] = []
     if a.sign:
@@ -536,6 +583,8 @@ def main() -> None:
         if not shutil.which("cargo"):
             raise SystemExit("build_installer: cargo not found on PATH")
         static_env = _strip_trust_root_env(build_env.copy())
+        if a.dev:
+            static_env[DEV_ENV] = "1"
         existing_flags = static_env.get("RUSTFLAGS", "").strip()
         static_env["RUSTFLAGS"] = (existing_flags + " -C target-feature=+crt-static").strip()
         if signed and trust_dir is not None:
@@ -597,17 +646,22 @@ def main() -> None:
     if a.skip_build:
         # Sweep 10 M19: never pack an old layout under a new version (clients would reinstall it
         # again and again). The stamp written by the full build names the version it built.
-        built = read_build_stamp(out_dir).get("version")
+        stamp = read_build_stamp(out_dir)
+        built = stamp.get("version")
         if built != app_version:
             raise SystemExit(
                 f"build_installer: --skip-build: {layout_dir} was built for {built or 'an unknown version'}, "
                 f"not {app_version}; run a full build"
             )
+        if bool(stamp.get("dev")) != a.dev:
+            kind = "a dev" if stamp.get("dev") else "a release"
+            raise SystemExit(f"build_installer: --skip-build: {layout_dir} is {kind} build; run a full build")
     else:
         # The layout is complete: a later run with the same inputs may re-sign it (--skip-build),
         # even if signing below fails (a mistyped passphrase).
         import json
-        stamp = {"inputs": build_inputs_id(trust_dir), "version": app_version, "signedLayout": signed}
+        stamp = {"inputs": build_inputs_id(trust_dir), "version": app_version, "signedLayout": signed,
+                 "dev": a.dev}
         (out_dir / BUILD_STAMP).write_text(json.dumps(stamp, indent=1) + "\n", encoding="utf-8")
 
     signed_layout_files: list[Path] = []
@@ -652,7 +706,8 @@ def main() -> None:
         for stale_trust in layout_dir.glob("trust-*.json"):
             stale_trust.unlink()
 
-    setup_out = out_dir / f"BetterRecall-Setup-{payload_version}.exe"
+    suffix = "-dev" if a.dev else ""
+    setup_out = out_dir / f"BetterRecall-Setup-{payload_version}{suffix}.exe"
     pack_cmd = [
         str(sign_exe),
         "pack",
@@ -673,7 +728,7 @@ def main() -> None:
         run([str(signtool), *sign_args, str(setup_out)], _without_passphrase(env))
         print(f"build_installer: Authenticode-signed installer: {setup_out.name}", flush=True)
 
-    notices_out = out_dir / f"BetterRecall-Setup-{payload_version}.notices.txt"
+    notices_out = out_dir / f"BetterRecall-Setup-{payload_version}{suffix}.notices.txt"
     release_layout.write_installer_notices(notices_out)
 
     if signed and trust_dir is not None and key_path is not None:
@@ -699,6 +754,8 @@ def main() -> None:
     size = setup_out.stat().st_size
     digest = sha256_file(setup_out)
     status = "signed" if signed else "UNSIGNED dev build"
+    if a.dev:
+        status += ", DEV build (not for release)"
     if a.sign:
         status += " + Authenticode"
     print(f"\ninstaller: {setup_out}")

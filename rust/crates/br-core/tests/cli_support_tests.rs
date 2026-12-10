@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! CLI purge confirmation and agent presence checks (`CliPurge`, `AgentPresence`).
 
@@ -10,7 +10,6 @@ use br_core::{AgentPresence, CliPurge, CliPurgeOptions};
 
 use common::TempHome;
 
-/// Regression B10.
 #[test]
 fn cli_purge_applies_to_previews_and_takes_yes() {
     assert!(CliPurge::applies(&["purge", "last", "60"]));
@@ -21,7 +20,6 @@ fn cli_purge_applies_to_previews_and_takes_yes() {
     assert_eq!(vec!["purge", "last", "60"], words);
 }
 
-/// Regression B10.
 #[test]
 fn cli_purge_with_yes_confirms_on_the_same_connection() {
     let mut sent = Vec::new();
@@ -47,7 +45,6 @@ fn cli_purge_with_yes_confirms_on_the_same_connection() {
     assert_eq!(vec!["purge last 60", "purge confirm tok1"], sent);
 }
 
-/// Regression B10.
 #[test]
 fn cli_purge_prompt_yes_deletes_and_no_keeps() {
     let mut sent_yes = Vec::new();
@@ -102,6 +99,7 @@ fn cli_says_ipc_is_off_when_the_agent_mutex_is_held() {
     );
     let mname = PipeNames::agent_mutex_for(home.path());
     let wide: Vec<u16> = mname.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `wide` is null-terminated UTF-16 valid for the call; returned handle is closed below.
     let handle = unsafe {
         windows::Win32::System::Threading::CreateMutexW(
             None,
@@ -119,6 +117,7 @@ fn cli_says_ipc_is_off_when_the_agent_mutex_is_held() {
         (AgentPresence::ERR_NOT_RUNNING, 2),
         AgentPresence::not_answering(home.path(), true)
     );
+    // SAFETY: `handle` is the valid mutex handle created above and is not used after closing.
     unsafe {
         let _ = windows::Win32::Foundation::CloseHandle(handle);
     }

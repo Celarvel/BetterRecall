@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Bundled Windows 10/11/Server build end-of-support table and 60-day update freshness rule.
-//!
-//! Update with each release.
 
 use crate::model::DateYmd;
 use crate::provider::OsVersionInfo;
 
-/// Maximum days since the last installed Windows Update before `os-out-of-support` warns.
 pub const MAX_DAYS_WITHOUT_UPDATE: i64 = 60;
 
-/// Servicing channel inferred from Windows edition metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupportChannel {
     Consumer,
@@ -21,7 +17,6 @@ pub enum SupportChannel {
     Server,
 }
 
-/// Support table row for a Windows build number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuildSupport {
     pub build: u32,
@@ -33,11 +28,7 @@ pub struct BuildSupport {
     pub server_eos: Option<DateYmd>,
 }
 
-/// Bundled Windows 10, Windows 11, and Windows Server end-of-support dates.
-///
-/// Update with each release.
 pub const SUPPORTED_BUILDS: &[BuildSupport] = &[
-    // Windows 10
     BuildSupport {
         build: 10240,
         label: "Windows 10 1507",
@@ -164,7 +155,6 @@ pub const SUPPORTED_BUILDS: &[BuildSupport] = &[
         iot_ltsc_eos: None,
         server_eos: None,
     },
-    // Windows Server 2022
     BuildSupport {
         build: 20348,
         label: "Windows Server 2022",
@@ -174,7 +164,6 @@ pub const SUPPORTED_BUILDS: &[BuildSupport] = &[
         iot_ltsc_eos: None,
         server_eos: Some(DateYmd::new(2031, 10, 14)),
     },
-    // Windows 11
     BuildSupport {
         build: 22000,
         label: "Windows 11 21H2",
@@ -222,20 +211,14 @@ pub const SUPPORTED_BUILDS: &[BuildSupport] = &[
     },
 ];
 
-/// Result of checking a Windows build against [`SUPPORTED_BUILDS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupportStatus {
-    /// Build is within its servicing window as of `today`.
     Supported { end_of_support: DateYmd },
-    /// Build passed its end-of-support date.
     OutOfSupport { end_of_support: DateYmd },
-    /// Build predates Windows 10 (e.g. Windows 7 / 8.1) and is out of support.
     LegacyOutOfSupport,
-    /// Build is newer than the newest row in the bundled table (e.g. Insider or future release).
     NewerThanTable,
 }
 
-/// Infers the servicing channel from `OsVersionInfo`.
 pub fn classify_channel(info: &OsVersionInfo) -> SupportChannel {
     let ed = info.edition_id.to_ascii_lowercase();
     let prod = info.product_name.to_ascii_lowercase();
@@ -255,7 +238,6 @@ pub fn classify_channel(info: &OsVersionInfo) -> SupportChannel {
     }
 }
 
-/// Looks up the end-of-support date for `info` and compares it against `today`.
 pub fn check_build_support(info: &OsVersionInfo, today: DateYmd) -> SupportStatus {
     let min_build = SUPPORTED_BUILDS.first().map(|r| r.build).unwrap_or(10240);
     let max_build = SUPPORTED_BUILDS.last().map(|r| r.build).unwrap_or(26200);
@@ -289,11 +271,9 @@ pub fn check_build_support(info: &OsVersionInfo, today: DateYmd) -> SupportStatu
         }
     }
 
-    // Unknown intermediate build (e.g. Insider preview between releases): do not false-positive.
     SupportStatus::NewerThanTable
 }
 
-/// Returns how many whole days elapsed since `last_update`, or `None` if within [`MAX_DAYS_WITHOUT_UPDATE`].
 pub fn overdue_update_days(last_update: DateYmd, today: DateYmd) -> Option<i64> {
     let age = today.days_since_epoch() - last_update.days_since_epoch();
     (age > MAX_DAYS_WITHOUT_UPDATE).then_some(age)

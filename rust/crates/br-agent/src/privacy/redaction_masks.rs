@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Per-monitor desktop redaction rectangles for the replay compositor (`Privacy\RedactionMasks.cs`).
 
@@ -14,7 +14,6 @@ struct MasksState {
     all: Vec<Rect>,
 }
 
-/// Redaction boxes of the newest kept keyframe of each monitor, in desktop pixels. Thread-safe.
 pub struct RedactionMasks {
     state: Mutex<MasksState>,
 }
@@ -45,6 +44,16 @@ impl RedactionMasks {
         st.all = st.by_monitor.values().flatten().copied().collect();
     }
 
+    pub fn get(&self, monitor: i32) -> Vec<Rect> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_monitor
+            .get(&monitor)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     pub fn clear(&self) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.by_monitor.clear();
@@ -59,8 +68,6 @@ impl RedactionMasks {
             .clone()
     }
 
-    /// Keyframe boxes (`kf_w x kf_h` image of `monitor`) to desktop rectangles, rounded outwards
-    /// and clipped to `monitor`.
     pub fn to_desktop(boxes: &[PixelBox], kf_w: i32, kf_h: i32, monitor: Rect) -> Vec<Rect> {
         if kf_w <= 0 || kf_h <= 0 {
             return Vec::new();
@@ -68,6 +75,7 @@ impl RedactionMasks {
         let sx = monitor.width() as f64 / kf_w as f64;
         let sy = monitor.height() as f64 / kf_h as f64;
         let mut out = Vec::with_capacity(boxes.len());
+        // PRIVACY: Round left/top down and right/bottom up so scaling never shrinks a redaction mask.
         for b in boxes {
             let l = (monitor.left + (b.x as f64 * sx).floor() as i32).max(monitor.left);
             let t = (monitor.top + (b.y as f64 * sy).floor() as i32).max(monitor.top);
@@ -80,8 +88,6 @@ impl RedactionMasks {
         out
     }
 
-    /// Desktop rectangles to keyframe boxes of `monitor` (`kf_w x kf_h`), clipped; off-monitor
-    /// rectangles are dropped.
     pub fn to_keyframe(desktop: &[Rect], monitor: Rect, kf_w: i32, kf_h: i32) -> Vec<PixelBox> {
         if monitor.width() <= 0 || monitor.height() <= 0 {
             return Vec::new();
@@ -97,6 +103,7 @@ impl RedactionMasks {
             if r <= l || b <= t {
                 continue;
             }
+            // PRIVACY: Round outward and clamp to at least 1x1 so thin masks never vanish when scaled down.
             let x0 = ((l - monitor.left) as f64 * sx).floor() as i32;
             let y0 = ((t - monitor.top) as f64 * sy).floor() as i32;
             let x1 = ((r - monitor.left) as f64 * sx).ceil() as i32;
@@ -106,10 +113,6 @@ impl RedactionMasks {
         out
     }
 
-    /// Fills `boxes` opaque black (`0xFF000000`) in a BGRA buffer, clipped to `width x height`.
-    ///
-    /// # Safety
-    /// `bgra` must point to at least `height * stride` writable bytes with `width * 4 <= stride`.
     pub unsafe fn fill(bgra: *mut u8, width: i32, height: i32, stride: i32, boxes: &[PixelBox]) {
         if bgra.is_null() || width <= 0 || height <= 0 || stride < width * 4 {
             return;
@@ -124,6 +127,7 @@ impl RedactionMasks {
             }
             let count = (x1 - x0) as usize;
             for y in y0..y1 {
+                // SAFETY: Caller guarantees bgra is writable for height*stride bytes and 4-byte aligned with stride; x0..x1 and y0..y1 are clamped in bounds.
                 unsafe {
                     let row = bgra.add((y as usize) * (stride as usize)).cast::<u32>().add(x0 as usize);
                     std::slice::from_raw_parts_mut(row, count).fill(0xFF00_0000);

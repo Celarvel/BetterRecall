@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Cooperative thread-safe cancellation tokens with instant callbacks and Win32 event wakeup.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-/// A registration guard that removes its callback when dropped.
 pub struct CancelReg {
     inner: Option<Arc<CancelInner>>,
     id: u64,
@@ -22,7 +21,6 @@ impl Drop for CancelReg {
     }
 }
 
-/// Generic listener guard that unsubscribes on drop.
 pub struct ListenerGuard {
     on_drop: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -61,11 +59,10 @@ struct CancelInner {
 
 static NEXT_CB_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Producer side of a cooperative cancellation token.
 pub struct CancelSource {
     inner: Arc<CancelInner>,
     _links: Vec<CancelReg>,
-    timer_wake: Option<Arc<CancelInner>>,
+    timer_armed: Option<Arc<AtomicBool>>,
 }
 
 #[cfg(test)]
@@ -96,9 +93,8 @@ impl Drop for ThreadCounterGuard {
 
 impl Drop for CancelSource {
     fn drop(&mut self) {
-        // E3: wake timer thread on drop so it does not outlive this source
-        if let Some(wake) = self.timer_wake.take() {
-            cancel_inner(&wake);
+        if let Some(armed) = self.timer_armed.take() {
+            armed.store(false, Ordering::Release);
         }
     }
 }
@@ -120,18 +116,16 @@ impl CancelSource {
                 cv: Condvar::new(),
             }),
             _links: Vec::new(),
-            timer_wake: None,
+            timer_armed: None,
         }
     }
 
-    /// Creates a source that is already cancelled.
     pub fn cancelled() -> Self {
         let s = Self::new();
         s.cancel();
         s
     }
 
-    /// Creates a child source that cancels whenever `parent` cancels.
     pub fn linked(parent: &CancelToken) -> Self {
         let mut source = Self::new();
         let inner = source.inner.clone();
@@ -140,7 +134,6 @@ impl CancelSource {
         source
     }
 
-    /// Creates a child source that cancels whenever either `a` or `b` cancels.
     pub fn linked2(a: &CancelToken, b: &CancelToken) -> Self {
         let mut source = Self::new();
         let inner_a = source.inner.clone();
@@ -152,36 +145,11 @@ impl CancelSource {
         source
     }
 
-    /// Creates a child source that cancels when `parent` cancels or after `timeout` elapses.
     pub fn with_timeout(parent: &CancelToken, timeout: Duration) -> Self {
         let mut child = Self::linked(parent);
-        let tok = child.token();
-        let inner = child.inner.clone();
-        let wake = Arc::new(CancelInner {
-            cancelled: AtomicBool::new(false),
-            state: Mutex::new(CancelState {
-                callbacks: Vec::new(),
-            }),
-            cv: Condvar::new(),
-        });
-        child.timer_wake = Some(wake.clone());
-        let wake_tok = CancelToken { inner: wake };
-        // Wake the timer thread if the child itself cancels before timeout
-        let wake_reg = tok.on_cancel({
-            let wake = child.timer_wake.clone().unwrap();
-            move || cancel_inner(&wake)
-        });
-        child._links.push(wake_reg);
-
-        let _ = std::thread::Builder::new()
-            .name("BetterRecall.CancelTimer".to_string())
-            .spawn(move || {
-                #[cfg(test)]
-                let _guard = ThreadCounterGuard::new();
-                if !wake_tok.wait_timeout(timeout) {
-                    cancel_inner(&inner);
-                }
-            });
+        let armed = Arc::new(AtomicBool::new(true));
+        child.timer_armed = Some(armed.clone());
+        schedule_timeout(Instant::now() + timeout, Arc::downgrade(&child.inner), armed);
         child
     }
 
@@ -200,6 +168,77 @@ impl CancelSource {
     }
 }
 
+struct TimerEntry {
+    deadline: Instant,
+    target: Weak<CancelInner>,
+    armed: Arc<AtomicBool>,
+}
+
+type TimerQueue = (Mutex<Vec<TimerEntry>>, Condvar);
+
+fn timer_queue() -> &'static TimerQueue {
+    static QUEUE: OnceLock<&'static TimerQueue> = OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let q: &'static TimerQueue = Box::leak(Box::new((Mutex::new(Vec::new()), Condvar::new())));
+        let _ = std::thread::Builder::new()
+            .name("BetterRecall.CancelTimer".to_string())
+            .spawn(move || {
+                #[cfg(test)]
+                let _guard = ThreadCounterGuard::new();
+                run_timer_queue(q);
+            });
+        q
+    })
+}
+
+fn schedule_timeout(deadline: Instant, target: Weak<CancelInner>, armed: Arc<AtomicBool>) {
+    let q = timer_queue();
+    q.0.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(TimerEntry { deadline, target, armed });
+    q.1.notify_one();
+}
+
+fn run_timer_queue(q: &'static TimerQueue) {
+    let mut entries = q.0.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let now = Instant::now();
+        let mut due: Vec<Arc<CancelInner>> = Vec::new();
+        entries.retain(|e| {
+            if !e.armed.load(Ordering::Acquire) {
+                return false;
+            }
+            let Some(inner) = e.target.upgrade() else {
+                return false;
+            };
+            if inner.cancelled.load(Ordering::Acquire) {
+                return false;
+            }
+            if e.deadline <= now {
+                due.push(inner);
+                return false;
+            }
+            true
+        });
+        if !due.is_empty() {
+            drop(entries);
+            for inner in &due {
+                cancel_inner(inner);
+            }
+            entries = q.0.lock().unwrap_or_else(|e| e.into_inner());
+            continue;
+        }
+        entries = match entries.iter().map(|e| e.deadline).min() {
+            Some(next) => {
+                q.1.wait_timeout(entries, next.saturating_duration_since(now))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            }
+            None => q.1.wait(entries).unwrap_or_else(|e| e.into_inner()),
+        };
+    }
+}
+
 fn cancel_inner(inner: &CancelInner) {
     if inner.cancelled.swap(true, Ordering::AcqRel) {
         return;
@@ -214,7 +253,6 @@ fn cancel_inner(inner: &CancelInner) {
     }
 }
 
-/// Cloneable consumer handle for cooperative cancellation.
 #[derive(Clone)]
 pub struct CancelToken {
     inner: Arc<CancelInner>,
@@ -227,12 +265,10 @@ impl Default for CancelToken {
 }
 
 impl CancelToken {
-    /// A token that is never cancelled.
     pub fn none() -> Self {
         CancelSource::new().token()
     }
 
-    /// A token that is already cancelled.
     pub fn cancelled() -> Self {
         CancelSource::cancelled().token()
     }
@@ -241,8 +277,6 @@ impl CancelToken {
         self.inner.cancelled.load(Ordering::Acquire)
     }
 
-    /// Registers a callback invoked immediately if already cancelled, or upon cancellation.
-    /// Dropping the returned [`CancelReg`] unregisters the callback.
     pub fn on_cancel(&self, f: impl FnOnce() + Send + 'static) -> CancelReg {
         if self.is_cancelled() {
             f();
@@ -262,7 +296,6 @@ impl CancelToken {
         }
     }
 
-    /// Blocks until cancelled or `timeout` elapses. Returns `true` if cancelled.
     pub fn wait_timeout(&self, timeout: Duration) -> bool {
         if self.is_cancelled() {
             return true;
@@ -293,17 +326,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cancel_source_timer_threads_exit_on_drop_e3() {
+    fn timeouts_share_one_timer_thread_a9() {
         let parent = CancelToken::none();
-        let initial = active_timer_threads();
-        for _ in 0..50 {
-            let _ = CancelSource::with_timeout(&parent, Duration::from_secs(15));
-        }
-        let start = Instant::now();
-        while active_timer_threads() > initial && start.elapsed() < Duration::from_secs(1) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(active_timer_threads(), initial);
+        let sources: Vec<CancelSource> = (0..50)
+            .map(|_| CancelSource::with_timeout(&parent, Duration::from_secs(15)))
+            .collect();
+        assert!(active_timer_threads() <= 1);
+        drop(sources);
+        assert!(active_timer_threads() <= 1);
+    }
+
+    #[test]
+    fn timeout_cancels_the_token_a9() {
+        let parent = CancelToken::none();
+        let source = CancelSource::with_timeout(&parent, Duration::from_millis(50));
+        let token = source.token();
+        assert!(token.wait_timeout(Duration::from_secs(2)));
+        assert!(source.is_cancelled());
+    }
+
+    #[test]
+    fn dropped_source_never_times_out_its_tokens_a9() {
+        let parent = CancelToken::none();
+        let source = CancelSource::with_timeout(&parent, Duration::from_millis(30));
+        let token = source.token();
+        drop(source);
+        assert!(!token.wait_timeout(Duration::from_millis(200)));
     }
 
     #[test]

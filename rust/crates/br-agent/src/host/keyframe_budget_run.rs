@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Keyframe CPU budget self-test (`--selftest-keyframe-budget [minutes]`, `Host\KeyframeBudgetRun.cs`).
 
@@ -293,6 +293,7 @@ impl KeyframeBudgetRun {
                             let g = &item.grab;
                             let cpu0 = current_thread_cpu_ms();
                             let sw = Instant::now();
+                            // SAFETY: g.pixels() holds g.height * g.stride initialized BGRA bytes from OutputCapture and encode does not retain the pointer.
                             let enc = unsafe {
                                 KeyframeEncoder::encode(
                                     g.pixels().as_ptr(),
@@ -435,6 +436,7 @@ impl KeyframeBudgetRun {
                                     let w = g.width;
                                     let h = g.height;
                                     let st = g.stride;
+                                    // SAFETY: g.pixels_mut() owns h * st writable BGRA bytes and RedactionMasks::fill clamps rr.boxes within (w, h).
                                     unsafe {
                                         RedactionMasks::fill(
                                             g.pixels_mut().as_mut_ptr(),
@@ -469,7 +471,6 @@ impl KeyframeBudgetRun {
                 .expect("spawn keyframe-budget thread")
         };
 
-        // Size check outside the budget: smallest WebP / JPEG whose text-block PSNR reaches the AVIF's.
         let comparer_handle = {
             let compare = compare.clone();
             let matched = matched.clone();
@@ -486,6 +487,7 @@ impl KeyframeBudgetRun {
                                 dec.zeroize();
                                 let smallest = |format: &str| -> i32 {
                                     for q in [40, 50, 60, 70, 75, 80, 85, 90, 95] {
+                                        // SAFETY: item.px holds item.w * item.h * 4 initialized BGRA bytes matching stride item.w * 4, and encode_bgra does not retain the pointer.
                                         let Ok(enc) = (unsafe {
                                             ImageCodec::encode_bgra(
                                                 item.px.as_ptr(),
@@ -615,6 +617,7 @@ impl KeyframeBudgetRun {
                     bounds: Rect::default(),
                     mask_only: false,
                     bench: false,
+                    foreground: false,
                 };
                 for c in &captures {
                     c.set_pending_keyframe(Some(req.clone()));
@@ -679,7 +682,6 @@ impl KeyframeBudgetRun {
         let _ = comparer_handle.join();
         let proc_cpu = process_cpu_ms() - proc_cpu0;
 
-        // Windows over the records: 10 s and 60 s sliding, evaluated at every encode.
         let list = encodes.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut peak10 = 0.0f64;
         let mut peak60 = 0.0f64;
@@ -837,7 +839,6 @@ impl KeyframeBudgetRun {
         0
     }
 
-    /// Luma PSNR over 16x16 blocks whose source luma range is at least 64 (text and edges).
     pub fn text_psnr(src: &[u8], dec: &[u8], w: i32, h: i32) -> f64 {
         let mut sum = 0.0f64;
         let mut n = 0i64;

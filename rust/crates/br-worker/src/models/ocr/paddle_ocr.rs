@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use br_contracts::OcrLine;
 
@@ -17,13 +17,10 @@ use crate::protocol::WorkerError;
 
 struct Recogniser {
     spec: OcrRecSpec,
-    /// 0.4.5: loaded on first use for the recognisers after the first, and freed after
-    /// [`PaddleOcr::IDLE_UNLOAD`] unused, so all 10 can be installed without holding 10 sessions.
     graph: Option<Graph>,
     path: PathBuf,
     table: Vec<String>,
     last_used: Instant,
-    /// Loading failed on this device: skipped from then on.
     broken: bool,
 }
 
@@ -35,15 +32,11 @@ struct Graph {
     cache_dir: Option<PathBuf>,
     dynamic: Option<Box<dyn IInferenceSession>>,
     by_shape: HashMap<String, Box<dyn IInferenceSession>>,
-    /// hf2: shape keys, least recently used first; at most `max_live` compiled shapes stay.
     lru: Vec<String>,
     max_live: usize,
 }
 
 impl Graph {
-    /// hf2: compiled static shapes kept per graph on GPU/NPU. Each one holds its own device
-    /// buffers in system memory (0.3-2 GB on an iGPU at a 1920 px detector); with up to 48 the
-    /// worker reached 8.3 GB. Older shapes are dropped and recompile from the disk cache.
     pub const DET_LIVE: usize = 2;
     pub const REC_LIVE: usize = 3;
 
@@ -120,14 +113,6 @@ impl Graph {
     }
 }
 
-/// 0.4.5: backend and device for the recognisers after the first.
-struct ScriptExec {
-    backend: Arc<dyn IInferenceBackend>,
-    device: DeviceInfo,
-    cache_dir: Option<PathBuf>,
-}
-
-/// PaddleOCR on one device: DB detector + main recogniser + optional language fallback recognisers.
 pub struct PaddleOcr {
     det: OcrDetSpec,
     det_graph: Graph,
@@ -137,36 +122,19 @@ pub struct PaddleOcr {
     backend: Arc<dyn IInferenceBackend>,
     cache_dir: Option<PathBuf>,
     per_shape: bool,
-    /// 0.4.5: indexes (into `recs[1..]`) of the recognisers that last won a retry, newest first,
-    /// with the read number of their last win (dropped after [`Self::RECENT_TTL`] reads).
     recent: Vec<(usize, u64)>,
-    /// 0.4.5: reads so far (for the explore memory).
     reads: u64,
-    /// 0.4.5: where the recognisers after the first run when not on the main device (CPU when
-    /// main runs on an NPU or GPU): a script recogniser read a few times a day must not compile
-    /// for every width bucket on an NPU (6 s each, measured).
-    script_exec: Option<ScriptExec>,
-    /// 0.4.5: boxes explored without a winner: (x, y, width, height in 16 px steps, read number).
     explored: Vec<(i32, i32, i32, i32, u64)>,
 }
 
 impl PaddleOcr {
     pub const RETRY_BELOW: f32 = OcrMath::WEAK_BELOW;
     pub const MAIN_BONUS: f32 = 0.05;
-    /// 0.4.5: recent winners kept; they retry every weak box.
     pub const RECENT_MAX: usize = 3;
-    /// 0.4.5 sweep: reads after its last win a recogniser stays a recent winner.
     pub const RECENT_TTL: u64 = 60;
-    /// 0.4.5: most foreign-looking boxes read by every recogniser per read.
     pub const MAX_EXPLORE: usize = 3;
-    /// 0.4.5: reads before a box explored without a winner is explored again.
     pub const EXPLORE_TTL: u64 = 30;
-    /// 0.4.5: boxes remembered as explored without a winner.
     pub const EXPLORE_KEEP: usize = 64;
-    /// 0.4.5: a recogniser after the first is freed when unused this long.
-    pub const IDLE_UNLOAD: Duration = Duration::from_secs(600);
-    /// 0.4.5 sweep: most weak boxes retried per read (icons and noise would otherwise keep
-    /// every script recogniser busy and loaded).
     pub const MAX_RETRY_BOXES: usize = 24;
     pub const BATCH: usize = 8;
     pub const WIDTH_STEP: i32 = 64;
@@ -189,8 +157,6 @@ impl PaddleOcr {
                 "ocr manifest has no recogniser".into(),
             ));
         }
-        // 0.4.5: one static session per padded input shape on the GPU too (compiled on first
-        // use and cached); dynamic shapes took OpenVINO GPU's slow path.
         let per_shape = device.kind != DeviceKind::Cpu;
         let fixed_shapes = fixed_shapes.unwrap_or(device.kind != DeviceKind::Cpu);
         let cache_pb = cache_dir.map(Path::to_path_buf);
@@ -254,22 +220,9 @@ impl PaddleOcr {
             recent: Vec::new(),
             reads: 0,
             explored: Vec::new(),
-            script_exec: None,
         })
     }
 
-    /// 0.4.5: runs the recognisers after the first on `device` (dynamic shapes) instead of the
-    /// main device. Call before the first read.
-    pub fn run_scripts_on(&mut self, backend: Arc<dyn IInferenceBackend>, device: DeviceInfo, cache_dir: Option<&Path>) {
-        self.script_exec = Some(ScriptExec { backend, device, cache_dir: cache_dir.map(Path::to_path_buf) });
-    }
-
-    /// The device the recognisers after the first run on.
-    pub fn script_device(&self) -> &DeviceInfo {
-        self.script_exec.as_ref().map_or(&self.device, |s| &s.device)
-    }
-
-    /// Names of the recognisers loaded now (the first always; the others after first use).
     pub fn loaded_recognisers(&self) -> Vec<String> {
         self.recs
             .iter()
@@ -278,17 +231,6 @@ impl PaddleOcr {
             .collect()
     }
 
-    /// Frees the recognisers after the first unused for `idle` (0.4.5).
-    pub fn unload_idle(&mut self, idle: Duration) {
-        for r in self.recs.iter_mut().skip(1) {
-            if r.graph.is_some() && r.last_used.elapsed() >= idle {
-                r.graph = None;
-                crate::hosting::Log::info(&format!("ocr: {} recogniser freed (unused)", r.spec.name));
-            }
-        }
-    }
-
-    /// Loads recogniser `i` if needed; false when it cannot load on this device (then skipped).
     fn ensure_rec(&mut self, i: usize) -> bool {
         let r = &mut self.recs[i];
         if r.broken {
@@ -299,11 +241,15 @@ impl PaddleOcr {
             return true;
         }
         let started = Instant::now();
-        let (backend, device, cache, per_shape) = match &self.script_exec {
-            Some(s) if i > 0 => (Arc::clone(&s.backend), s.device.clone(), s.cache_dir.clone(), s.device.kind == DeviceKind::Npu),
-            _ => (Arc::clone(&self.backend), self.device.clone(), self.cache_dir.clone(), self.per_shape),
-        };
-        match Graph::new(backend, device, r.path.clone(), r.spec.input.clone(), cache, per_shape, Graph::REC_LIVE) {
+        match Graph::new(
+            Arc::clone(&self.backend),
+            self.device.clone(),
+            r.path.clone(),
+            r.spec.input.clone(),
+            self.cache_dir.clone(),
+            self.per_shape,
+            Graph::REC_LIVE,
+        ) {
             Ok(g) => {
                 r.graph = Some(g);
                 crate::hosting::Log::info(&format!(
@@ -339,8 +285,6 @@ impl PaddleOcr {
                 .sum::<usize>()
     }
 
-    /// Dictionary file: one entry per line, UTF-8 (strips UTF-8 BOM, accepts CRLF, and drops
-    /// trailing empty lines because shipped dictionaries may end with a newline).
     pub fn load_dict(path: &Path) -> std::io::Result<Vec<String>> {
         let raw = fs::read_to_string(path)?;
         let no_bom = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
@@ -352,7 +296,6 @@ impl PaddleOcr {
         Ok(entries)
     }
 
-    /// One read of a small synthetic frame (dark bars on white).
     pub fn warm_up(&mut self) -> Result<(), WorkerError> {
         const W: i32 = 320;
         const H: i32 = 96;
@@ -374,29 +317,51 @@ impl PaddleOcr {
                 rgb,
             },
             false,
+            None,
+            None,
         )
         .map(|_| ())
     }
 
-    /// False when any value is NaN or infinite.
     pub fn all_finite(values: &[f32]) -> bool {
         values.iter().all(|v| v.is_finite())
     }
 
     pub fn read(&mut self, img: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
-        self.read_with(img, true)
+        self.read_with(img, true, None, None)
     }
 
-    /// [`Self::read`]; `retry` false reads with the first recogniser only (warm-up: the
-    /// synthetic stripes would otherwise load script recognisers at start).
-    fn read_with(&mut self, img: &RgbImage, retry: bool) -> Result<Vec<OcrLine>, WorkerError> {
-        self.unload_idle(Self::IDLE_UNLOAD);
-        // E2: zeroize detector resize, input tensor, text-line crops and retry crops on drop.
-        let (dw, dh) = OcrMath::det_size(img.width, img.height, self.det.max_side);
+    pub fn read_with_limits(
+        &mut self,
+        img: &RgbImage,
+        retry_boxes: Option<u32>,
+        max_explore: Option<u32>,
+    ) -> Result<Vec<OcrLine>, WorkerError> {
+        self.read_with(img, true, retry_boxes, max_explore)
+    }
+
+    fn read_with(
+        &mut self,
+        img: &RgbImage,
+        retry: bool,
+        retry_boxes: Option<u32>,
+        max_explore: Option<u32>,
+    ) -> Result<Vec<OcrLine>, WorkerError> {
+        let (canvas, (dw, dh)) = if self.per_shape {
+            let (c, sz) = OcrMath::det_canvas(img.width, img.height);
+            (Some(c), sz)
+        } else {
+            (None, OcrMath::det_size(img.width, img.height, self.det.max_side))
+        };
+        let (tw, th) = canvas.unwrap_or((dw, dh));
         let sized = crate::ZeroOnDrop::new(ImagePipeline::resize(img, dw, dh, "bilinear"));
-        let mut tensor =
-            crate::ZeroOnDrop::new(OcrMath::bgr_tensor(&sized, &self.det.mean, &self.det.std)?);
-        let det_shape = [1, 3, dh as i64, dw as i64];
+        let mut tensor = crate::ZeroOnDrop::new(match canvas {
+            Some((cw, ch)) => {
+                OcrMath::bgr_tensor_padded(&sized, cw, ch, &self.det.mean, &self.det.std)?
+            }
+            None => OcrMath::bgr_tensor(&sized, &self.det.mean, &self.det.std)?,
+        });
+        let det_shape = [1, 3, th as i64, tw as i64];
         let det_session = self.det_graph.session(&det_shape)?;
         let det_inputs = crate::ZeroOnDrop::new([HostTensor::f(
             self.det.input.clone(),
@@ -409,21 +374,25 @@ impl PaddleOcr {
             .next()
             .and_then(|t| t.floats.as_deref())
             .ok_or_else(|| WorkerError::DeviceFailed("ocr detector output missing".into()))?;
-        let map_len = (dw * dh) as usize;
+        let map_len = (tw * th) as usize;
         if prob.len() < map_len {
             return Err(WorkerError::DeviceFailed(
                 "ocr detector output too small".into(),
             ));
         }
-        // Whole map checked: an FP16 overflow anywhere must fail rather than hide unredacted text (C12).
         if !Self::all_finite(&prob[..map_len]) {
             return Err(WorkerError::DeviceFailed(format!(
                 "{} ocr detector output not finite",
                 self.device.label()
             )));
         }
+        let sub = canvas.map(|_| crate::ZeroOnDrop::new(OcrMath::crop_map(prob, tw, dw, dh)));
+        let map: &[f32] = match &sub {
+            Some(v) => v.as_slice(),
+            None => prob,
+        };
         let boxes = OcrMath::boxes(
-            prob,
+            map,
             dw,
             dh,
             img.width,
@@ -449,7 +418,13 @@ impl PaddleOcr {
             &boxes,
         )?;
         if retry && self.recs.len() > 1 {
-            self.retry_weak(&mut best, &crops, &boxes)?;
+            let max_weak = retry_boxes
+                .map(|v| v as usize)
+                .unwrap_or(Self::MAX_RETRY_BOXES);
+            let max_exp = max_explore
+                .map(|v| v as usize)
+                .unwrap_or(Self::MAX_EXPLORE);
+            self.retry_weak(&mut best, &crops, &boxes, max_weak, max_exp)?;
         }
         Ok(best
             .into_iter()
@@ -458,22 +433,13 @@ impl PaddleOcr {
             .collect())
     }
 
-    /// 0.4.5: retries the boxes the first recogniser read weakly ([`OcrMath::weakness`]).
-    ///
-    /// 1. The recognisers that won recently read every weak box, one batch each.
-    /// 2. A foreign-looking box still unsettled is read by every other recogniser (script hint
-    ///    first); the best read in its own script that beats the first recogniser wins, and the
-    ///    winner then reads the other unsettled boxes in one batch. At most
-    ///    [`Self::MAX_EXPLORE`] boxes are explored per read, and a box explored without a winner
-    ///    is not explored again for [`Self::EXPLORE_TTL`] reads.
-    ///
-    /// A read replaces the first recogniser's only when it is in the other recogniser's own
-    /// script and scores higher ([`OcrMath::alt_score`] against [`OcrMath::main_score`]).
     fn retry_weak(
         &mut self,
         best: &mut [Option<OcrLine>],
         crops: &[RgbImage],
         boxes: &[TextBox],
+        max_retry_boxes: usize,
+        max_explore: usize,
     ) -> Result<(), WorkerError> {
         self.reads = self.reads.wrapping_add(1);
         let reads = self.reads;
@@ -489,7 +455,6 @@ impl PaddleOcr {
             .zip(boxes)
             .map(|(l, b)| OcrMath::main_score(as_read(l), b.w, b.h, Self::MAIN_BONUS))
             .collect();
-        // Sweep: foreign-looking boxes first, so a table of weak numbers cannot fill the cap.
         let grades: Vec<Weakness> = best
             .iter()
             .zip(boxes)
@@ -498,7 +463,7 @@ impl PaddleOcr {
         let mut weak: Vec<(usize, bool)> = Vec::new();
         for want in [Weakness::Foreign, Weakness::Weak] {
             for (i, g) in grades.iter().enumerate() {
-                if *g == want && weak.len() < Self::MAX_RETRY_BOXES {
+                if *g == want && weak.len() < max_retry_boxes {
                     weak.push((i, want == Weakness::Foreign));
                 }
             }
@@ -507,7 +472,6 @@ impl PaddleOcr {
             return Ok(());
         }
         let mut settled = vec![false; best.len()];
-        // 1. Recent winners, newest first.
         for r in self.recent.iter().map(|e| e.0).collect::<Vec<usize>>() {
             let idx: Vec<usize> = weak.iter().map(|w| w.0).filter(|&i| !settled[i]).collect();
             if idx.is_empty() {
@@ -515,11 +479,10 @@ impl PaddleOcr {
             }
             self.offer(r, &idx, best, &mut score, &mut settled, crops, boxes);
         }
-        // 2. Explore foreign-looking boxes.
         let n = self.recs.len() - 1;
         let names: Vec<String> = self.recs[1..].iter().map(|r| r.spec.name.clone()).collect();
         let mut explored_now = 0;
-        while explored_now < Self::MAX_EXPLORE {
+        while explored_now < max_explore {
             let rep = weak
                 .iter()
                 .filter(|(i, foreign)| *foreign && !settled[*i] && !self.was_explored(&boxes[*i]))
@@ -573,9 +536,6 @@ impl PaddleOcr {
         Ok(())
     }
 
-    /// Reads boxes `idx` with recogniser `r` (index into `recs[1..]`) and keeps each read that is
-    /// in its own script and beats the box's score; a box is settled once its kept read is
-    /// confident and covers the box.
     #[allow(clippy::too_many_arguments)]
     fn offer(
         &mut self,
@@ -613,20 +573,14 @@ impl PaddleOcr {
         }
     }
 
-    /// Runs recogniser `r` (index into `recs[1..]`) on boxes `idx`; None when it cannot load or
-    /// fails (sweep: one broken script recogniser must not fail the read or move OCR off its
-    /// device; it is skipped from then on).
     fn run_rec(&mut self, r: usize, idx: &[usize], crops: &[RgbImage], boxes: &[TextBox]) -> Option<Vec<Option<OcrLine>>> {
         if !self.ensure_rec(r + 1) {
             return None;
         }
         let sub_crops = crate::ZeroOnDrop::new(idx.iter().map(|&i| crops[i].clone()).collect::<Vec<RgbImage>>());
         let sub_boxes: Vec<TextBox> = idx.iter().map(|&i| boxes[i]).collect();
-        let (device, fixed) = match &self.script_exec {
-            Some(s) => (s.device.clone(), s.device.kind != DeviceKind::Cpu),
-            None => (self.device.clone(), self.fixed_shapes),
-        };
-        match recognise_with(&mut self.recs[r + 1], &device, fixed, &sub_crops, &sub_boxes) {
+        let device = self.device.clone();
+        match recognise_with(&mut self.recs[r + 1], &device, self.fixed_shapes, &sub_crops, &sub_boxes) {
             Ok(a) => Some(a),
             Err(e) => {
                 let rec = &mut self.recs[r + 1];
@@ -648,9 +602,6 @@ impl PaddleOcr {
         self.recent.truncate(Self::RECENT_MAX);
     }
 
-    /// Box identity for the explore memory: where the box is and its size, in 16 px steps
-    /// (sweep: the first read's text changes from read to read on noisy boxes, so it is not
-    /// part of the key).
     fn explore_key(b: &TextBox) -> (i32, i32, i32, i32) {
         ((b.x + 8) / 16, (b.y + 8) / 16, (b.w + 8) / 16, (b.h + 8) / 16)
     }
@@ -688,7 +639,7 @@ fn recognise_with(
             .collect();
         let max_w = *widths.iter().max().unwrap_or(&8);
         let width = if fixed_shapes {
-            OcrMath::rec_bucket(max_w)
+            OcrMath::rec_bucket_in(max_w, &OcrMath::REC_BUCKETS_ACCEL)
         } else {
             3200.min(((max_w + PaddleOcr::WIDTH_STEP - 1) / PaddleOcr::WIDTH_STEP) * PaddleOcr::WIDTH_STEP)
         };
@@ -697,7 +648,6 @@ fn recognise_with(
         } else {
             chunk.len()
         };
-        // E2: zeroize resized crops and recogniser input tensor on drop.
         let resized = crate::ZeroOnDrop::new(
             chunk
                 .iter()

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -11,8 +11,8 @@ use std::thread;
 use std::time::Duration;
 
 use br_contracts::{
-    DataPaths, HotkeySettings, Settings, hotkey_ok, parse_jsonc_object, valid_ai_endpoint,
-    valid_hotkey, valid_ocr_languages, validate_settings,
+    DataPaths, HotkeySettings, PerfContext, Settings, hotkey_ok, parse_jsonc_object,
+    valid_ai_endpoint, valid_hotkey, valid_ocr_languages, validate_settings,
 };
 use serde_json::{Map, Value};
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
@@ -25,17 +25,15 @@ use crate::win32;
 type ChangedHandler = Arc<dyn Fn(&Settings) + Send + Sync>;
 static NEXT_LISTENER_ID: AtomicU64 = AtomicU64::new(1);
 
-/// `settings.json` with validation, lenient load, unreadable-file guard (D3/D4/D5), and atomic save. Thread-safe.
 pub struct SettingsStore {
     path: PathBuf,
     gate: Mutex<State>,
-    /// Serialises saves (merge, write, swap). Readers of `current()` never wait on it.
     write_gate: Mutex<()>,
     changed: Arc<Mutex<Vec<(u64, ChangedHandler)>>>,
-    // E4 / S3-4: sequence numbers and serialized delivery to raise notifications in commit order
     commit_seq: AtomicU64,
     notify_gate: Mutex<NotifyState>,
     notify_cv: Condvar,
+    perf_ctx: Mutex<PerfContext>,
 }
 
 struct NotifyState {
@@ -51,11 +49,9 @@ struct State {
 }
 
 impl SettingsStore {
-    /// `try_update` answer while `load_error` is set (sweep 4 B3, D4).
     pub const ERR_UNREADABLE: &'static str =
         "settings.json could not be read. Reset the settings or fix the file first.";
 
-    /// `try_update` answer when the file could not be replaced.
     pub const ERR_WRITE: &'static str = "settings.json could not be written.";
 
     pub const READ_RETRIES: usize = 3;
@@ -63,9 +59,6 @@ impl SettingsStore {
     pub const MOVE_RETRIES: usize = 8;
     pub const MOVE_RETRY_DELAY_MS: u64 = 25;
 
-    /// Loads `settings.json` from `home`. Missing file: defaults, written out. Bad keys are reset
-    /// to defaults and logged. An unparsable file is kept untouched (copy saved as `settings.json.bad`)
-    /// and sets `load_error` until `reset_unreadable()` or a full `save()`/`replace()`.
     pub fn load(home: &Path) -> Self {
         let path = DataPaths::settings_file(home);
         let mut settings = Settings::default();
@@ -120,6 +113,7 @@ impl SettingsStore {
                 pending: None,
             }),
             notify_cv: Condvar::new(),
+            perf_ctx: Mutex::new(PerfContext::default()),
         };
         if write
             && let Err(e) = store.save()
@@ -129,7 +123,6 @@ impl SettingsStore {
         store
     }
 
-    /// Reads `settings.json` without creating or fixing it (CLI, MCP). Retries briefly across concurrent saves.
     pub fn read_only(home: &Path) -> Settings {
         let path = DataPaths::settings_file(home);
         for attempt in 0..=Self::READ_RETRIES {
@@ -149,28 +142,42 @@ impl SettingsStore {
         Settings::default()
     }
 
-    /// Current settings snapshot, as stored (what the Settings page shows and edits).
     pub fn current(&self) -> Settings {
         self.gate.lock().expect("settings gate").current.clone()
     }
 
-    /// The settings modules run with: features the edition (`inference.edition`) or this
-    /// Windows build turn off are off here, while `current()` keeps their stored values.
+    pub fn set_perf_context(&self, ctx: PerfContext) -> bool {
+        let mut g = self.perf_ctx.lock().expect("perf_ctx lock");
+        if *g == ctx {
+            return false;
+        }
+        *g = ctx;
+        true
+    }
+
+    pub fn perf_context(&self) -> PerfContext {
+        self.perf_ctx.lock().expect("perf_ctx lock").clone()
+    }
+
+    pub fn effective_of(&self, stored: &Settings) -> Settings {
+        let mut eff = br_contracts::edition::effective_settings(stored, win32::windows_build());
+        let ctx = self.perf_context();
+        br_contracts::performance::apply(&mut eff, &ctx);
+        eff
+    }
+
     pub fn effective(&self) -> Settings {
-        br_contracts::edition::effective_settings(&self.current(), win32::windows_build())
+        self.effective_of(&self.current())
     }
 
     pub fn file_path(&self) -> &Path {
         &self.path
     }
 
-    /// Non-`None` when `settings.json` could not be read/parsed at load (status warning `settings-unreadable`,
-    /// refuses partial saves, skips retention/thinning).
     pub fn load_error(&self) -> Option<String> {
         self.gate.lock().expect("settings gate").load_error.clone()
     }
 
-    /// Registers a listener invoked whenever settings are updated, replaced, or reset.
     pub fn on_changed(&self, handler: impl Fn(&Settings) + Send + Sync + 'static) {
         let id = NEXT_LISTENER_ID.fetch_add(1, Ordering::Relaxed);
         self.changed
@@ -179,7 +186,6 @@ impl SettingsStore {
             .push((id, Arc::new(handler)));
     }
 
-    /// Registers a listener that unsubscribes automatically when the returned [`ListenerGuard`] drops.
     pub fn on_changed_guarded(
         &self,
         handler: impl Fn(&Settings) + Send + Sync + 'static,
@@ -197,8 +203,6 @@ impl SettingsStore {
         })
     }
 
-    /// Merges and validates `partial` against the current settings without writing to disk.
-    /// Returns `Ok((current, merged))` or `Err(error_message)` matching [`Self::try_update`].
     pub fn preview_update(&self, partial: &Value) -> Result<(Settings, Settings), String> {
         let current = {
             let st = self.gate.lock().expect("settings gate");
@@ -207,11 +211,11 @@ impl SettingsStore {
             }
             st.current.clone()
         };
-        let merged = merge_and_validate(&current, partial)?;
+        let eff = self.effective_of(&current);
+        let merged = merge_and_validate(&current, Some(&eff), partial)?;
         Ok((current, merged))
     }
 
-    /// Merges a partial settings JSON value. Returns `None` on success, else `"Invalid section.key."` / error message.
     pub fn try_update(&self, partial: &Value) -> Option<String> {
         if !partial.is_object() {
             return Some("Invalid JSON.".to_string());
@@ -225,7 +229,8 @@ impl SettingsStore {
                 }
                 st.current.clone()
             };
-            let parsed = match merge_and_validate(&current, partial) {
+            let eff = self.effective_of(&current);
+            let parsed = match merge_and_validate(&current, Some(&eff), partial) {
                 Ok(p) => p,
                 Err(e) => return Some(e),
             };
@@ -246,9 +251,6 @@ impl SettingsStore {
         None
     }
 
-    /// `"settings reset"` while `settings.json` is unreadable: copies the file as it is now to
-    /// `settings.json.bad`, writes the defaults in use, clears `load_error`, and allows saves again.
-    /// Returns `Ok(false)` when the file had loaded cleanly.
     pub fn reset_unreadable(&self) -> io::Result<bool> {
         let (snapshot, seq) = {
             let _write_guard = self.write_gate.lock().expect("settings write gate");
@@ -294,7 +296,6 @@ impl SettingsStore {
         Ok(())
     }
 
-    /// Replaces the settings in code (agent use, e.g. `capture.consented`). Validates first.
     pub fn replace(&self, next: Settings) -> Result<Option<String>, io::Error> {
         if let Some(bad) = Self::validate(&next) {
             return Ok(Some(format!("Invalid {bad}.")));
@@ -331,42 +332,80 @@ impl SettingsStore {
         valid_ai_endpoint(url)
     }
 
-    /// Moves legacy `keyframes.maxGb` to `storage.maxGb` and upgrades old default `webp` / `dirtyMinPercent: 0.5`.
     pub fn migrate_legacy(obj: &mut Map<String, Value>) -> bool {
-        let Some(Value::Object(kf)) = obj.get_mut("keyframes") else {
-            return false;
-        };
-        let Some(old) = kf.remove("maxGb") else {
-            return false;
-        };
-        if !matches!(obj.get("storage"), Some(Value::Object(_))) {
-            obj.insert("storage".to_string(), Value::Object(Map::new()));
-        }
-        if let Some(Value::Object(st)) = obj.get_mut("storage")
-            && !st.contains_key("maxGb")
-            && !old.is_null()
+        let mut migrated = false;
+        if let Some(old) = obj
+            .get_mut("keyframes")
+            .and_then(Value::as_object_mut)
+            .and_then(|kf| kf.remove("maxGb"))
         {
-            st.insert("maxGb".to_string(), old);
+            if !matches!(obj.get("storage"), Some(Value::Object(_))) {
+                obj.insert("storage".to_string(), Value::Object(Map::new()));
+            }
+            if let Some(Value::Object(st)) = obj.get_mut("storage")
+                && !st.contains_key("maxGb")
+                && !old.is_null()
+            {
+                st.insert("maxGb".to_string(), old);
+            }
+            if let Some(Value::Object(kf)) = obj.get_mut("keyframes")
+                && kf.get("format").and_then(Value::as_str) == Some("webp")
+            {
+                kf.insert("format".to_string(), Value::String("avif".to_string()));
+            }
+            if let Some(Value::Object(cap)) = obj.get_mut("capture")
+                && cap.get("dirtyMinPercent").and_then(Value::as_f64) == Some(0.5)
+            {
+                cap.insert("dirtyMinPercent".to_string(), serde_json::json!(15.0));
+            }
+            Log::info("settings: keyframes.maxGb moved to storage.maxGb");
+            migrated = true;
         }
-        if let Some(Value::Object(kf)) = obj.get_mut("keyframes")
-            && kf.get("format").and_then(Value::as_str) == Some("webp")
-        {
-            kf.insert("format".to_string(), Value::String("avif".to_string()));
-        }
-        if let Some(Value::Object(cap)) = obj.get_mut("capture")
-            && cap.get("dirtyMinPercent").and_then(Value::as_f64) == Some(0.5)
-        {
-            cap.insert(
-                "dirtyMinPercent".to_string(),
-                serde_json::json!(15.0),
+        if !matches!(obj.get("performance"), Some(Value::Object(_))) {
+            let custom = br_contracts::performance::differing_mode_keys(obj);
+            obj.insert(
+                "performance".to_string(),
+                serde_json::json!({
+                    "mode": "normal",
+                    "batteryMode": "low",
+                    "custom": custom,
+                }),
             );
+            migrated = true;
         }
-        Log::info("settings: keyframes.maxGb moved to storage.maxGb");
+        migrated
+    }
+
+    pub fn migrate_nsfw_046(obj: &mut Map<String, Value>) -> bool {
+        let Some(Value::Object(p)) = obj.get_mut("privacy") else {
+            return false;
+        };
+        let had = p.remove("nsfwGrid").is_some()
+            | p.remove("nsfwDetector").is_some()
+            | p.remove("nsfwDetectorThreshold").is_some();
+        if had {
+            Log::info("settings: NSFW grid and detector keys removed (0.4.6 filter)");
+        }
+        had
+    }
+
+    pub fn migrate_ocr_original_050(obj: &mut Map<String, Value>) -> bool {
+        let Some(Value::Object(ocr)) = obj.get_mut("ocr") else {
+            return false;
+        };
+        if ocr.get("model").and_then(Value::as_str).map(str::trim) != Some("original") {
+            return false;
+        }
+        ocr.insert("model".to_string(), Value::String("auto".to_string()));
+        if let Some(Value::Object(perf)) = obj.get_mut("performance")
+            && let Some(Value::Array(custom)) = perf.get_mut("custom")
+        {
+            custom.retain(|k| k.as_str() != Some("ocr.model"));
+        }
+        Log::info("settings: ocr.model original (PaddleOCR) removed, auto used");
         true
     }
 
-    // E4 / S3-4: Deliver notifications strictly in commit order, dropping stale snapshots, without
-    // holding a lock across listeners and without deadlocking if a listener calls try_update.
     fn raise_changed(&self, seq: u64, s: &Settings) {
         let me = thread::current().id();
         let mut to_deliver = {
@@ -510,7 +549,11 @@ fn try_deserialize_obj(map: &Map<String, Value>) -> Option<Settings> {
     serde_json::from_value::<Settings>(Value::Object(map.clone())).ok()
 }
 
-fn merge_and_validate(current: &Settings, partial: &Value) -> Result<Settings, String> {
+fn merge_and_validate(
+    current: &Settings,
+    effective: Option<&Settings>,
+    partial: &Value,
+) -> Result<Settings, String> {
     let Value::Object(partial_obj) = partial else {
         return Err("Invalid JSON.".to_string());
     };
@@ -542,8 +585,6 @@ fn merge_and_validate(current: &Settings, partial: &Value) -> Result<Settings, S
             }
             let mut candidate = merged.clone();
             if let Some(Value::Object(cand_sec)) = candidate.get_mut(sec_name) {
-                // Map-valued keys (`mcp.tools`) merge entry by entry: a patch that names
-                // one tool must not reset every other tool switch.
                 match (cand_sec.get_mut(key_name), key_val) {
                     (Some(Value::Object(cur)), Value::Object(inc)) => {
                         for (k, v) in inc {
@@ -563,9 +604,32 @@ fn merge_and_validate(current: &Settings, partial: &Value) -> Result<Settings, S
         }
     }
 
-    let Some(parsed) = try_deserialize_obj(&merged) else {
+    let Some(mut parsed) = try_deserialize_obj(&merged) else {
         return Err("Invalid JSON.".to_string());
     };
+    let partial_sets_custom = partial_obj
+        .get("performance")
+        .and_then(Value::as_object)
+        .is_some_and(|p| p.contains_key("custom"));
+    let effective_json = effective.and_then(|e| serde_json::to_value(e).ok());
+    let echoes_effective = |k: &str| {
+        let Some((sec, key)) = k.split_once('.') else {
+            return false;
+        };
+        let incoming = partial_obj.get(sec).and_then(|s| s.get(key));
+        let now = effective_json.as_ref().and_then(|e| e.get(sec)).and_then(|s| s.get(key));
+        incoming.is_some() && incoming == now
+    };
+    if !partial_sets_custom {
+        for k in &touched {
+            if br_contracts::performance::MODE_KEYS.contains(&k.as_str())
+                && !echoes_effective(k)
+                && !parsed.performance.custom.iter().any(|c| c == k)
+            {
+                parsed.performance.custom.push(k.clone());
+            }
+        }
+    }
     if let Some(mut bad) = SettingsStore::validate(&parsed) {
         if bad == "ipc.defaultResults"
             && !touched.iter().any(|t| t == bad)
@@ -578,16 +642,15 @@ fn merge_and_validate(current: &Settings, partial: &Value) -> Result<Settings, S
     Ok(parsed)
 }
 
-/// Applies each known key of `obj` over the defaults, skipping keys that do not parse or validate.
 fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
     let mut changed = SettingsStore::migrate_legacy(obj);
+    changed |= SettingsStore::migrate_nsfw_046(obj);
+    changed |= SettingsStore::migrate_ocr_original_050(obj);
     let Value::Object(schema) =
         serde_json::to_value(Settings::default()).expect("default settings serialize")
     else {
         return (Settings::default(), true);
     };
-    // S3-2: keys that depend on each other (hotkey swaps, ipc.defaultResults vs maxResults)
-    // only validate together, so try the whole file first and fall back per key only when it fails.
     let mut whole = schema.clone();
     let mut whole_changed = false;
     for (section, section_val) in obj.iter() {
@@ -662,8 +725,6 @@ fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
             && let Some(Value::Object(merged_sec)) = merged.get_mut(sec)
         {
             if merged_sec.get(key) == Some(default_val) {
-                // S3-2: the blamed key is already default, so a peer conflicts with it; reset the
-                // whole section rather than looping on a no-op.
                 if let Some(schema_sec) = schema.get(sec) {
                     merged.insert(sec.to_string(), schema_sec.clone());
                 }

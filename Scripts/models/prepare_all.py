@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 """One command for the whole model pipeline: venvs, downloads, exports, GenAI runtime, worker rebuild.
 
 Usage: python Scripts/models/prepare_all.py [--skip-venv] [--only embeddinggemma2,siglip2,whisper,nsfw,nsfw-detector,ocr,ner]

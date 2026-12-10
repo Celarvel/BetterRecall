@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.5 hybrid signing with the real br-sign binary: ML-DSA halves, a format-2 trust chain,
 //! hybrid integrity and update signatures next to the classical update.sig.json.
@@ -60,7 +60,6 @@ fn s(p: &Path) -> &str {
     p.to_str().unwrap()
 }
 
-/// `name.pem` + `name.pub`, the vault's naming (both halves must still get distinct files).
 fn key(dir: &Path, name: &str, role: &str, pq: bool) -> (PathBuf, PathBuf) {
     let (k, p) = (dir.join(format!("{name}.pem")), dir.join(format!("{name}.pub")));
     let mut args = vec!["keygen", "--role", role, "--encrypt", "--private", s(&k), "--public", s(&p)];
@@ -96,8 +95,6 @@ fn init(out: &Path, roots: &[(PathBuf, PathBuf)], rel: &Path, pq: bool) {
 fn hybrid_ceremony_manifest_and_update() {
     let t = Tmp::new("flow");
     let keys = t.0.join("keys");
-    // Root 1 and 2 made with halves at once; root 3 and the release key get them afterwards,
-    // as the 0.4.5 ceremony does for the existing keys.
     let r1 = key(&keys, "root1", "root", true);
     let r2 = key(&keys, "root2", "root", true);
     let r3 = key(&keys, "root3", "root", false);
@@ -125,7 +122,6 @@ fn hybrid_ceremony_manifest_and_update() {
     assert!(sig_pq.contains("mldsa65"));
     assert!(!fs::read_to_string(classic_dir.join("trust-1.sig.json")).unwrap().contains("mldsa65"));
 
-    // key-check under the hybrid trust opens the ML-DSA half as well.
     ok(&["key-check", "--key", s(&rel.0), "--trust", s(&pq_dir), "--version", "0.4.5-beta"]);
     let moved = keys.join("release.pem.mldsa65.off");
     fs::rename(keys.join("release.pem.mldsa65"), &moved).unwrap();
@@ -134,7 +130,6 @@ fn hybrid_ceremony_manifest_and_update() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("ML-DSA-65 half"));
     fs::rename(&moved, keys.join("release.pem.mldsa65")).unwrap();
 
-    // Integrity manifest under the hybrid trust: hybrid signature, verify passes.
     let layout = t.0.join("layout");
     fs::create_dir_all(&layout).unwrap();
     fs::write(layout.join("app.exe"), b"app-bytes").unwrap();
@@ -143,11 +138,9 @@ fn hybrid_ceremony_manifest_and_update() {
     assert!(isig.signatures[0].mldsa65.is_some());
     ok(&["verify", s(&layout), "--trust", s(&pq_dir)]);
 
-    // A P-256-only integrity signature does not pass under the hybrid trust.
     ok(&["manifest", s(&layout), "--key", s(&rel.0), "--trust", s(&classic_dir), "--version", "0.4.5-beta"]);
     assert!(!br_sign(&["verify", s(&layout), "--trust", s(&pq_dir)]).status.success());
 
-    // Update: hybrid asset plus the classical one for 0.4.4 and older.
     let inst = t.0.join("BetterRecall-Setup-0.4.5-beta.exe");
     fs::write(&inst, b"installer bytes").unwrap();
     let out = t.0.join("update");
@@ -159,7 +152,6 @@ fn hybrid_ceremony_manifest_and_update() {
     assert!(!classic.contains("mldsa65"), "0.4.4 rejects unknown fields: {classic}");
     let hybrid = SigFile::from_bytes(&fs::read(out.join("update.pq.sig.json")).unwrap()).unwrap();
     assert!(hybrid.signatures[0].mldsa65.is_some());
-    // --classic-trust must be the classical chain.
     assert!(
         !br_sign(&[
             "update", "--installer", s(&inst), "--version", "0.4.5-beta", "--key", s(&rel.0),
@@ -176,7 +168,7 @@ fn hybrid_trust_needs_every_half() {
     let keys = t.0.join("keys");
     let r1 = key(&keys, "root1", "root", true);
     let r2 = key(&keys, "root2", "root", true);
-    let r3 = key(&keys, "root3", "root", false); // no half
+    let r3 = key(&keys, "root3", "root", false);
     let rel = key(&keys, "release", "release", true);
     let out = br_sign(&[
         "trust", "init", "--pq", "--root", s(&r1.1), "--root", s(&r2.1), "--root", s(&r3.1),
@@ -186,7 +178,6 @@ fn hybrid_trust_needs_every_half() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("pq-keygen"));
 
-    // pq-keygen refuses a public key that is not the private key's.
     let other = key(&keys, "other", "root", false);
     assert!(!br_sign(&["pq-keygen", "--private", s(&r3.0), "--public", s(&other.1)]).status.success());
 }

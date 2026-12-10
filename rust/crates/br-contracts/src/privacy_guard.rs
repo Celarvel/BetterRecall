@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Direction-aware privacy guard: identifies settings changes that lower privacy protection
 //! and extracts/applies the guarded subset of [`Settings`] for `keys\settings-guard.json`.
@@ -9,9 +9,8 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::{Value, json};
 
 use crate::mcp_tools::{MCP_TOOLS, mcp_tool};
-use crate::settings::{AiShare, Settings};
+use crate::settings::{AiDefaults, AiShare, Settings};
 
-/// Every `section.key` that [`weakened_keys`] can report.
 pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "security.excludeOwnWindows",
     "security.requireUnlock",
@@ -19,6 +18,7 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "security.lockOnSessionLock",
     "security.unlockTimeoutMin",
     "security.foregroundRelockMin",
+    "security.backgroundRelockMin",
     "privacy.denyProcesses",
     "privacy.denyPathPrefixes",
     "privacy.denyTitlePatterns",
@@ -26,7 +26,8 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "privacy.pauseOnLock",
     "privacy.browserBadgeDetection",
     "privacy.nsfwFilter",
-    "privacy.nsfwDetector",
+    "privacy.nsfwLevel",
+    "privacy.nsfwPrecision",
     "privacy.redactPasswords",
     "privacy.redactCards",
     "privacy.redactIds",
@@ -36,7 +37,6 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "privacy.redactNames",
     "privacy.redactAddresses",
     "privacy.nsfwThreshold",
-    "privacy.nsfwDetectorThreshold",
     "privacy.recordSite",
     "privacy.searchHistory",
     "audio.system",
@@ -46,6 +46,8 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "ai.fullImages",
     "ai.share",
     "ai.bypassPermissions",
+    "ai.endpoint",
+    "ai.provider",
     "ipc.enabled",
     "ipc.allowControl",
     "ipc.allowPurge",
@@ -101,12 +103,10 @@ fn mcp_tools_weakened(old: &Settings, new: &Settings) -> bool {
     false
 }
 
-/// Returns every setting key whose change from `old` to `new` lowers privacy protection.
-/// Changes toward more privacy, or unchanged values, are never listed.
+// PRIVACY: every weakening transition here requires confirm-presence and is recorded in privacy.log.
 pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     let mut out = Vec::new();
 
-    // security
     if old.security.exclude_own_windows && !new.security.exclude_own_windows {
         out.push("security.excludeOwnWindows");
     }
@@ -125,8 +125,10 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     if new.security.foreground_relock_min > old.security.foreground_relock_min {
         out.push("security.foregroundRelockMin");
     }
+    if new.security.background_relock_min > old.security.background_relock_min {
+        out.push("security.backgroundRelockMin");
+    }
 
-    // privacy
     if any_removed(&old.privacy.deny_processes, &new.privacy.deny_processes) {
         out.push("privacy.denyProcesses");
     }
@@ -148,8 +150,13 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     if old.privacy.nsfw_filter && !new.privacy.nsfw_filter {
         out.push("privacy.nsfwFilter");
     }
-    if old.privacy.nsfw_detector && !new.privacy.nsfw_detector {
-        out.push("privacy.nsfwDetector");
+    if crate::nsfw::level_rank(&new.privacy.nsfw_level)
+        < crate::nsfw::level_rank(&old.privacy.nsfw_level)
+    {
+        out.push("privacy.nsfwLevel");
+    }
+    if new.privacy.nsfw_precision == "int8" && old.privacy.nsfw_precision != "int8" {
+        out.push("privacy.nsfwPrecision");
     }
     if old.privacy.redact_passwords && !new.privacy.redact_passwords {
         out.push("privacy.redactPasswords");
@@ -178,9 +185,6 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     if new.privacy.nsfw_threshold > old.privacy.nsfw_threshold {
         out.push("privacy.nsfwThreshold");
     }
-    if new.privacy.nsfw_detector_threshold > old.privacy.nsfw_detector_threshold {
-        out.push("privacy.nsfwDetectorThreshold");
-    }
     if !old.privacy.record_site && new.privacy.record_site {
         out.push("privacy.recordSite");
     }
@@ -188,7 +192,6 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("privacy.searchHistory");
     }
 
-    // audio
     if !old.audio.system && new.audio.system {
         out.push("audio.system");
     }
@@ -196,12 +199,10 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("audio.mic");
     }
 
-    // replay
     if old.replay.encrypt_exports && !new.replay.encrypt_exports {
         out.push("replay.encryptExports");
     }
 
-    // ai
     if !old.ai.enabled && new.ai.enabled {
         out.push("ai.enabled");
     }
@@ -214,8 +215,15 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     if !old.ai.bypass_permissions && new.ai.bypass_permissions {
         out.push("ai.bypassPermissions");
     }
+    if new.ai.enabled {
+        if AiDefaults::effective_endpoint(&new.ai) != AiDefaults::effective_endpoint(&old.ai) {
+            out.push("ai.endpoint");
+        }
+        if !new.ai.provider.eq_ignore_ascii_case(&old.ai.provider) {
+            out.push("ai.provider");
+        }
+    }
 
-    // ipc
     if !old.ipc.enabled && new.ipc.enabled {
         out.push("ipc.enabled");
     }
@@ -235,7 +243,6 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("ipc.allowClients");
     }
 
-    // mcp
     if !old.mcp.enabled && new.mcp.enabled {
         out.push("mcp.enabled");
     }
@@ -249,12 +256,10 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("mcp.tools");
     }
 
-    // log
     if log_level_rank(&new.log.level) > log_level_rank(&old.log.level) {
         out.push("log.level");
     }
 
-    // developer
     if !old.developer.mode && new.developer.mode {
         out.push("developer.mode");
     }
@@ -262,8 +267,6 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     out
 }
 
-/// Extracts every key [`weakened_keys`] can report from `s` into a sorted map suitable for
-/// canonical JSON serialization in `keys\settings-guard.json`.
 pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     let mut map = BTreeMap::new();
     map.insert("security.excludeOwnWindows".to_string(), json!(s.security.exclude_own_windows));
@@ -272,6 +275,7 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("security.lockOnSessionLock".to_string(), json!(s.security.lock_on_session_lock));
     map.insert("security.unlockTimeoutMin".to_string(), json!(s.security.unlock_timeout_min));
     map.insert("security.foregroundRelockMin".to_string(), json!(s.security.foreground_relock_min));
+    map.insert("security.backgroundRelockMin".to_string(), json!(s.security.background_relock_min));
 
     map.insert("privacy.denyProcesses".to_string(), json!(s.privacy.deny_processes));
     map.insert("privacy.denyPathPrefixes".to_string(), json!(s.privacy.deny_path_prefixes));
@@ -280,7 +284,8 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("privacy.pauseOnLock".to_string(), json!(s.privacy.pause_on_lock));
     map.insert("privacy.browserBadgeDetection".to_string(), json!(s.privacy.browser_badge_detection));
     map.insert("privacy.nsfwFilter".to_string(), json!(s.privacy.nsfw_filter));
-    map.insert("privacy.nsfwDetector".to_string(), json!(s.privacy.nsfw_detector));
+    map.insert("privacy.nsfwLevel".to_string(), json!(s.privacy.nsfw_level));
+    map.insert("privacy.nsfwPrecision".to_string(), json!(s.privacy.nsfw_precision));
     map.insert("privacy.redactPasswords".to_string(), json!(s.privacy.redact_passwords));
     map.insert("privacy.redactCards".to_string(), json!(s.privacy.redact_cards));
     map.insert("privacy.redactIds".to_string(), json!(s.privacy.redact_ids));
@@ -290,7 +295,6 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("privacy.redactNames".to_string(), json!(s.privacy.redact_names));
     map.insert("privacy.redactAddresses".to_string(), json!(s.privacy.redact_addresses));
     map.insert("privacy.nsfwThreshold".to_string(), json!(s.privacy.nsfw_threshold));
-    map.insert("privacy.nsfwDetectorThreshold".to_string(), json!(s.privacy.nsfw_detector_threshold));
     map.insert("privacy.recordSite".to_string(), json!(s.privacy.record_site));
     map.insert("privacy.searchHistory".to_string(), json!(s.privacy.search_history));
 
@@ -303,6 +307,8 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("ai.fullImages".to_string(), json!(s.ai.full_images));
     map.insert("ai.share".to_string(), json!(s.ai.share));
     map.insert("ai.bypassPermissions".to_string(), json!(s.ai.bypass_permissions));
+    map.insert("ai.endpoint".to_string(), json!(s.ai.endpoint));
+    map.insert("ai.provider".to_string(), json!(s.ai.provider));
 
     map.insert("ipc.enabled".to_string(), json!(s.ipc.enabled));
     map.insert("ipc.allowControl".to_string(), json!(s.ipc.allow_control));
@@ -341,8 +347,6 @@ fn parse_tools_map(v: &Value) -> Option<BTreeMap<String, bool>> {
     Some(out)
 }
 
-/// Applies a single guarded key/value from `settings-guard.json` onto `target`.
-/// Returns `true` if the key was recognized and its value had the expected JSON type.
 pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> bool {
     match key {
         "security.excludeOwnWindows" => {
@@ -373,6 +377,12 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
             };
             target.security.foreground_relock_min = v;
         }
+        "security.backgroundRelockMin" => {
+            let Some(v) = value.as_i64().and_then(|n| i32::try_from(n).ok()) else {
+                return false;
+            };
+            target.security.background_relock_min = v;
+        }
         "privacy.denyProcesses" => {
             let Some(v) = parse_string_vec(value) else { return false };
             target.privacy.deny_processes = v;
@@ -401,9 +411,13 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
             let Some(v) = value.as_bool() else { return false };
             target.privacy.nsfw_filter = v;
         }
-        "privacy.nsfwDetector" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.nsfw_detector = v;
+        "privacy.nsfwLevel" => {
+            let Some(v) = value.as_str() else { return false };
+            target.privacy.nsfw_level = v.to_string();
+        }
+        "privacy.nsfwPrecision" => {
+            let Some(v) = value.as_str() else { return false };
+            target.privacy.nsfw_precision = v.to_string();
         }
         "privacy.redactPasswords" => {
             let Some(v) = value.as_bool() else { return false };
@@ -441,10 +455,6 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
             let Some(v) = value.as_f64() else { return false };
             target.privacy.nsfw_threshold = v;
         }
-        "privacy.nsfwDetectorThreshold" => {
-            let Some(v) = value.as_f64() else { return false };
-            target.privacy.nsfw_detector_threshold = v;
-        }
         "privacy.recordSite" => {
             let Some(v) = value.as_bool() else { return false };
             target.privacy.record_site = v;
@@ -480,6 +490,14 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
         "ai.bypassPermissions" => {
             let Some(v) = value.as_bool() else { return false };
             target.ai.bypass_permissions = v;
+        }
+        "ai.endpoint" => {
+            let Some(v) = value.as_str() else { return false };
+            target.ai.endpoint = v.to_string();
+        }
+        "ai.provider" => {
+            let Some(v) = value.as_str() else { return false };
+            target.ai.provider = v.to_string();
         }
         "ipc.enabled" => {
             let Some(v) = value.as_bool() else { return false };
@@ -534,8 +552,6 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
     true
 }
 
-/// Compares `file` against `guard_values`. Every key where `file` is less private than the guard
-/// is restored to the guard's value; changes toward more privacy are kept. Returns the restored keys.
 pub fn restore_weakened_keys(
     guard_values: &BTreeMap<String, Value>,
     file: &mut Settings,
@@ -613,6 +629,11 @@ mod tests {
                 |x| x.security.foreground_relock_min = 15,
                 |x| x.security.foreground_relock_min = 60,
             ),
+            (
+                "security.backgroundRelockMin",
+                |x| x.security.background_relock_min = 0,
+                |x| x.security.background_relock_min = 60,
+            ),
         ];
 
         for (key, strong, weak) in cases {
@@ -633,7 +654,8 @@ mod tests {
             ("privacy.pauseOnLock", |x| x.privacy.pause_on_lock = true, |x| x.privacy.pause_on_lock = false),
             ("privacy.browserBadgeDetection", |x| x.privacy.browser_badge_detection = true, |x| x.privacy.browser_badge_detection = false),
             ("privacy.nsfwFilter", |x| x.privacy.nsfw_filter = true, |x| x.privacy.nsfw_filter = false),
-            ("privacy.nsfwDetector", |x| x.privacy.nsfw_detector = true, |x| x.privacy.nsfw_detector = false),
+            ("privacy.nsfwLevel", |x| x.privacy.nsfw_level = "strongest".to_string(), |x| x.privacy.nsfw_level = "fast".to_string()),
+            ("privacy.nsfwPrecision", |x| x.privacy.nsfw_precision = "auto".to_string(), |x| x.privacy.nsfw_precision = "int8".to_string()),
             ("privacy.redactPasswords", |x| x.privacy.redact_passwords = true, |x| x.privacy.redact_passwords = false),
             ("privacy.redactCards", |x| x.privacy.redact_cards = true, |x| x.privacy.redact_cards = false),
             ("privacy.redactIds", |x| x.privacy.redact_ids = true, |x| x.privacy.redact_ids = false),
@@ -643,7 +665,6 @@ mod tests {
             ("privacy.redactNames", |x| x.privacy.redact_names = true, |x| x.privacy.redact_names = false),
             ("privacy.redactAddresses", |x| x.privacy.redact_addresses = true, |x| x.privacy.redact_addresses = false),
             ("privacy.nsfwThreshold", |x| x.privacy.nsfw_threshold = 0.5, |x| x.privacy.nsfw_threshold = 0.9),
-            ("privacy.nsfwDetectorThreshold", |x| x.privacy.nsfw_detector_threshold = 0.3, |x| x.privacy.nsfw_detector_threshold = 0.7),
             ("privacy.recordSite", |x| x.privacy.record_site = false, |x| x.privacy.record_site = true),
             ("privacy.searchHistory", |x| x.privacy.search_history = false, |x| x.privacy.search_history = true),
         ];
@@ -665,14 +686,12 @@ mod tests {
         a.privacy.deny_path_prefixes = vec![r"C:\secret".into(), r"D:\vault".into()];
         a.privacy.deny_title_patterns = vec!["InPrivate".into(), "Incognito".into()];
 
-        // Reorder + add is NOT weakening.
         let mut reordered = a.clone();
         reordered.privacy.deny_processes = vec!["b.exe".into(), "a.exe".into(), "c.exe".into()];
         reordered.privacy.deny_path_prefixes = vec![r"D:\vault".into(), r"C:\secret".into(), r"E:\priv".into()];
         reordered.privacy.deny_title_patterns = vec!["Incognito".into(), "InPrivate".into(), "Private".into()];
         assert!(weakened_keys(&a, &reordered).is_empty());
 
-        // Removing any entry IS weakening.
         let mut b = a.clone();
         b.privacy.deny_processes = vec!["a.exe".into()];
         assert_eq!(weakened_keys(&a, &b), vec!["privacy.denyProcesses"]);
@@ -726,6 +745,41 @@ mod tests {
     }
 
     #[test]
+    fn ai_endpoint_and_provider_weaken_only_while_ai_is_on() {
+        let mut a = s();
+        let mut b = s();
+        b.ai.endpoint = "https://elsewhere.example/v1".into();
+        assert!(weakened_keys(&a, &b).is_empty());
+
+        a.ai.enabled = true;
+        b.ai.enabled = true;
+        assert_eq!(weakened_keys(&a, &b), vec!["ai.endpoint"]);
+        assert_eq!(weakened_keys(&b, &a), vec!["ai.endpoint"]);
+
+        let mut c = a.clone();
+        c.ai.endpoint = format!("{}/", AiDefaults::effective_endpoint(&a.ai));
+        assert!(weakened_keys(&a, &c).is_empty());
+
+        let mut d = a.clone();
+        d.ai.provider = AiDefaults::CLAUDE.into();
+        assert_eq!(weakened_keys(&a, &d), vec!["ai.endpoint", "ai.provider"]);
+    }
+
+    #[test]
+    fn restore_brings_back_background_relock_and_ai_endpoint() {
+        let mut guard = s();
+        guard.ai.enabled = true;
+        let vals = extract_guarded_values(&guard);
+        let mut file = guard.clone();
+        file.security.background_relock_min = 60;
+        file.ai.endpoint = "https://elsewhere.example/v1".into();
+        let restored = restore_weakened_keys(&vals, &mut file);
+        assert_eq!(restored, vec!["security.backgroundRelockMin", "ai.endpoint"]);
+        assert_eq!(file.security.background_relock_min, guard.security.background_relock_min);
+        assert_eq!(file.ai.endpoint, guard.ai.endpoint);
+    }
+
+    #[test]
     fn ipc_keys_both_directions() {
         let base = s();
         let cases: Vec<Case> = vec![
@@ -744,15 +798,12 @@ mod tests {
             assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
         }
 
-        // ipc.allowClients: empty -> non-empty is strengthening.
         let mut empty = base.clone();
         empty.ipc.allow_clients = vec![];
         let mut one = base.clone();
         one.ipc.allow_clients = vec![r"C:\app\a.exe".into()];
         assert!(weakened_keys(&empty, &one).is_empty());
-        // non-empty -> empty is weakening.
         assert_eq!(weakened_keys(&one, &empty), vec!["ipc.allowClients"]);
-        // gaining an entry is weakening; shrinking or reordering is not.
         let mut two = base.clone();
         two.ipc.allow_clients = vec![r"C:\app\a.exe".into(), r"C:\app\b.exe".into()];
         assert_eq!(weakened_keys(&one, &two), vec!["ipc.allowClients"]);
@@ -779,14 +830,12 @@ mod tests {
             assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
         }
 
-        // Turning a default-off tool on weakens; turning it off strengthens.
         let a = base.clone();
         let mut b = base.clone();
         b.mcp.tools.insert("get_images".into(), true);
         assert_eq!(weakened_keys(&a, &b), vec!["mcp.tools"]);
         assert!(weakened_keys(&b, &a).is_empty());
 
-        // Turning a default-on tool off strengthens; turning it back on weakens.
         let mut off = base.clone();
         off.mcp.tools.insert("search_history".into(), false);
         assert!(weakened_keys(&a, &off).is_empty());
@@ -831,5 +880,31 @@ mod tests {
         assert!(weakened_keys(&on, &off).is_empty());
         assert!(weakened_keys(&off, &off).is_empty());
         assert!(weakened_keys(&on, &on).is_empty());
+    }
+
+    #[test]
+    fn nsfw_level_and_precision_guard_rules() {
+        let mut strongest = s();
+        strongest.privacy.nsfw_level = "strongest".into();
+        let mut fast = s();
+        fast.privacy.nsfw_level = "fast".into();
+        let mut balanced = s();
+        balanced.privacy.nsfw_level = "balanced".into();
+
+        assert_eq!(weakened_keys(&strongest, &fast), vec!["privacy.nsfwLevel"]);
+        assert_eq!(weakened_keys(&strongest, &balanced), vec!["privacy.nsfwLevel"]);
+        assert!(weakened_keys(&fast, &balanced).is_empty());
+        assert!(weakened_keys(&balanced, &fast).is_empty());
+        assert!(weakened_keys(&balanced, &strongest).is_empty());
+
+        let auto_p = s();
+        let mut int8_p = s();
+        int8_p.privacy.nsfw_precision = "int8".into();
+        let mut fp16_p = s();
+        fp16_p.privacy.nsfw_precision = "fp16".into();
+
+        assert_eq!(weakened_keys(&auto_p, &int8_p), vec!["privacy.nsfwPrecision"]);
+        assert!(weakened_keys(&int8_p, &fp16_p).is_empty());
+        assert!(weakened_keys(&auto_p, &fp16_p).is_empty());
     }
 }

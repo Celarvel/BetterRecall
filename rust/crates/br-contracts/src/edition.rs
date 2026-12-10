@@ -1,22 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Lite/Full edition and the Windows build floor of each feature (plan 0.4.2 item 9).
-//!
-//! One `inference.edition` value gates every module at once. Lite is what Microsoft Recall
-//! does: screen snapshots, OCR, text search over them, and security. A feature is on only when
-//! the edition includes it **and** the Windows build is at or above its floor.
 
-/// Lowest Windows build any edition installs on (Windows 10 2004).
 pub const MIN_BUILD_LITE: u32 = 19041;
-/// Lowest Windows build Full installs on (Windows 11 21H2).
 pub const MIN_BUILD_FULL: u32 = 22000;
 
-/// HKCU `Software\BetterRecall` REG_SZ value Setup writes (`lite`/`full`); the agent copies it
-/// into `inference.edition` at its next start and deletes it. Setup never edits settings.json.
 pub const SETUP_EDITION_VALUE: &str = "SetupEdition";
 
-/// `inference.edition` values.
 pub const EDITIONS: &[&str] = &["full", "lite"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,7 +17,6 @@ pub enum Edition {
 }
 
 impl Edition {
-    /// The settings value; anything unknown reads as Full (the 0.4.1 behaviour).
     pub fn parse(s: &str) -> Self {
         if s.eq_ignore_ascii_case("lite") {
             Self::Lite
@@ -42,7 +32,6 @@ impl Edition {
         }
     }
 
-    /// "BetterRecall Lite" / "BetterRecall".
     pub fn product_name(self) -> &'static str {
         match self {
             Self::Full => "BetterRecall",
@@ -51,30 +40,18 @@ impl Edition {
     }
 }
 
-/// Every feature the edition or the Windows build can turn off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Feature {
-    /// Screen snapshots (Windows Graphics Capture, cursor toggle).
     ScreenCapture,
-    /// Capture without the yellow border.
     BorderlessCapture,
-    /// Windows OCR engine (the bundled PaddleOCR has no floor).
     WindowsOcr,
-    /// Windows Hello prompt owned by our window.
     HelloForWindow,
-    /// Keeping our own windows out of captures.
     ExcludeOwnWindows,
-    /// Instant replay (ring buffer, encoder, Replays page, playback).
     InstantReplay,
-    /// Mic and PC sound transcription (Whisper, VAD, process loopback).
     Audio,
-    /// Search by what a screen looked like (image vectors).
     ImageSearch,
-    /// NSFW classifier and detector gate.
     NsfwFilter,
-    /// Name and address redaction (NER model).
     NameRedaction,
-    /// MCP and chat tools that hand out screenshots.
     ImageTools,
 }
 
@@ -93,36 +70,28 @@ pub const ALL_FEATURES: &[Feature] = &[
 ];
 
 impl Feature {
-    /// Lowest Windows build the feature's APIs work on (research R9a, 2026-11-30).
     pub fn min_build(self) -> u32 {
         match self {
-            // IsCursorCaptureEnabled, WDA_EXCLUDEFROMCAPTURE, process loopback: 2004.
             Self::ScreenCapture | Self::ExcludeOwnWindows | Self::InstantReplay | Self::Audio => {
                 19041
             }
-            // Borderless capture fails with E_NOINTERFACE on 19045; IUserConsentVerifierInterop is
-            // documented from Windows 11.
             Self::BorderlessCapture | Self::HelloForWindow => 22000,
             Self::WindowsOcr => 10240,
-            // Model features run on ONNX Runtime / OpenVINO with no OS API floor of their own.
             Self::ImageSearch | Self::NsfwFilter | Self::NameRedaction | Self::ImageTools => 0,
         }
     }
 
-    /// True when Lite includes the feature.
     pub fn in_lite(self) -> bool {
         !matches!(
             self,
             Self::InstantReplay
                 | Self::Audio
                 | Self::ImageSearch
-                | Self::NsfwFilter
                 | Self::NameRedaction
                 | Self::ImageTools
         )
     }
 
-    /// Short name for banners and logs.
     pub fn label(self) -> &'static str {
         match self {
             Self::ScreenCapture => "Screen capture",
@@ -140,13 +109,10 @@ impl Feature {
     }
 }
 
-/// Whether a feature is on, and why not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Availability {
     On,
-    /// The edition is Lite and the feature is Full only.
     NotInLite,
-    /// Windows is older than the feature's floor.
     OsTooOld { need: u32 },
 }
 
@@ -155,7 +121,6 @@ impl Availability {
         self == Self::On
     }
 
-    /// The reason shown on a greyed control or a red banner; `None` when on.
     pub fn reason(self) -> Option<String> {
         match self {
             Self::On => None,
@@ -168,7 +133,6 @@ impl Availability {
     }
 }
 
-/// `build` 0 means unknown and passes every floor (the probe failed; don't lock the user out).
 pub fn availability(feature: Feature, edition: Edition, build: u32) -> Availability {
     if edition == Edition::Lite && !feature.in_lite() {
         return Availability::NotInLite;
@@ -184,14 +148,10 @@ pub fn is_on(feature: Feature, edition: Edition, build: u32) -> bool {
     availability(feature, edition, build).is_on()
 }
 
-/// What Setup may install on a Windows build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallChoice {
-    /// Below every floor: Setup refuses.
     Refuse,
-    /// Lite only (no security promises below the Full floor).
     LiteOnly,
-    /// Either edition.
     Both,
 }
 
@@ -205,7 +165,6 @@ pub fn install_choice(build: u32) -> InstallChoice {
     }
 }
 
-/// Edition Setup preselects: Lite when the hardware check warns or Full is not allowed.
 pub fn preselected_edition(build: u32, hardware_warns: bool) -> Edition {
     if hardware_warns || install_choice(build) != InstallChoice::Both {
         Edition::Lite
@@ -214,7 +173,6 @@ pub fn preselected_edition(build: u32, hardware_warns: bool) -> Edition {
     }
 }
 
-/// Every feature the edition and build turn off, with the reason.
 pub fn unavailable(edition: Edition, build: u32) -> Vec<(Feature, Availability)> {
     ALL_FEATURES
         .iter()
@@ -223,7 +181,6 @@ pub fn unavailable(edition: Edition, build: u32) -> Vec<(Feature, Availability)>
         .collect()
 }
 
-/// The feature an MCP or chat tool needs, if any.
 pub fn tool_feature(tool: &str) -> Option<Feature> {
     match tool {
         "get_images" | "get_app_screenshot" | "capture_app_now" | "get_replay_frames" => {
@@ -235,8 +192,6 @@ pub fn tool_feature(tool: &str) -> Option<Feature> {
     }
 }
 
-/// The settings modules run with: every feature the edition or Windows build turns off is
-/// switched off in a copy. The stored settings keep their values, so they come back on Full.
 pub fn effective_settings(stored: &crate::settings::Settings, build: u32) -> crate::settings::Settings {
     let edition = Edition::parse(&stored.inference.edition);
     let on = |f: Feature| is_on(f, edition, build);
@@ -253,7 +208,9 @@ pub fn effective_settings(stored: &crate::settings::Settings, build: u32) -> cra
     }
     if !on(Feature::NsfwFilter) {
         s.privacy.nsfw_filter = false;
-        s.privacy.nsfw_detector = false;
+    }
+    if !on(Feature::ImageSearch) {
+        s.inference.embedding_model = "text".to_string();
     }
     if !on(Feature::NameRedaction) {
         s.privacy.redact_names = false;
@@ -282,7 +239,6 @@ pub fn effective_settings(stored: &crate::settings::Settings, build: u32) -> cra
     s
 }
 
-/// Marketing name of the first release with `build`.
 pub fn windows_name(build: u32) -> &'static str {
     match build {
         b if b >= 26100 => "Windows 11 24H2",
@@ -321,7 +277,6 @@ mod tests {
                 Feature::InstantReplay,
                 Feature::Audio,
                 Feature::ImageSearch,
-                Feature::NsfwFilter,
                 Feature::NameRedaction,
                 Feature::ImageTools
             ],
@@ -347,7 +302,6 @@ mod tests {
         );
         assert!(is_on(Feature::ScreenCapture, Edition::Lite, 19041));
         assert!(!is_on(Feature::ScreenCapture, Edition::Lite, 18363));
-        // Edition wins over the OS reason.
         assert_eq!(
             Availability::NotInLite,
             availability(Feature::InstantReplay, Edition::Lite, 17763)
@@ -377,14 +331,13 @@ mod tests {
         stored.mcp.tools.insert("search_history".to_string(), true);
         let e = effective_settings(&stored, 26100);
         assert!(!e.replay.enabled && !e.audio.mic && !e.audio.system);
-        assert!(!e.privacy.nsfw_filter && !e.privacy.nsfw_detector && !e.privacy.redact_names);
+        assert!(e.privacy.nsfw_filter && !e.privacy.redact_names);
         assert!(!e.mcp.full_images && !e.ai.full_images);
         assert_eq!("text", e.ai.share);
         assert_eq!(Some(&false), e.mcp.tools.get("get_images"));
         assert_eq!(Some(&false), e.mcp.tools.get("save_replay"));
         assert_eq!(Some(&true), e.mcp.tools.get("search_history"));
         assert!(e.capture.enabled && e.ocr.enabled, "Lite keeps snapshots and OCR");
-        // Stored values untouched.
         assert!(stored.audio.mic && stored.mcp.full_images && stored.replay.enabled);
 
         stored.inference.edition = "full".to_string();

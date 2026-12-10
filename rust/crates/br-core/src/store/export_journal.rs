@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Tracks in-flight `.partial` export files and undeleted replay files in `<home>\exports.pending`
 //! so a killed agent's leftovers are swept at the next start.
@@ -23,11 +23,8 @@ impl ExportJournal {
         home.join("exports.pending")
     }
 
-    /// Only these are ever deleted: `.partial` files, and files directly in `<home>\replays`.
     fn deletable(home: &Path, path: &Path) -> bool {
         let s = path.to_string_lossy();
-        // Sweep 8 S3-3 (recheck): compare bytes; a string slice panics inside a multi-byte
-        // character at the end of a path (and stopped the agent's start).
         if s.len() >= SUFFIX.len()
             && s.as_bytes()[s.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX.as_bytes())
         {
@@ -43,8 +40,6 @@ impl ExportJournal {
             .eq_ignore_ascii_case(&replays_dir.to_string_lossy())
     }
 
-    /// Records a partial file before it is created, or a replay file purge all could not delete.
-    /// No-op when `home` is `None`.
     pub fn add(home: Option<&Path>, partial: &Path) {
         let Some(home) = home else {
             return;
@@ -64,8 +59,6 @@ impl ExportJournal {
         }
     }
 
-    /// Forgets a partial file once it is gone (renamed to the target or deleted).
-    /// One that still exists stays listed, so the next start deletes it.
     pub fn remove(home: Option<&Path>, partial: &Path) {
         let Some(home) = home else {
             return;
@@ -86,8 +79,6 @@ impl ExportJournal {
         }
     }
 
-    /// Forgets a path whether or not the file exists (the partial could not be created, so a file
-    /// of that name is not ours).
     pub fn forget(home: Option<&Path>, partial: &Path) {
         let Some(home) = home else {
             return;
@@ -105,9 +96,6 @@ impl ExportJournal {
         }
     }
 
-    /// Start only (no export runs yet): deletes every listed file that is still there.
-    /// Only `.partial` files and files in `<home>\replays` are ever deleted, never a finished export.
-    /// Returns how many were deleted.
     pub fn sweep(home: &Path) -> usize {
         let mut n = 0usize;
         {

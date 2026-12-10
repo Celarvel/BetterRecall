@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 mod common;
 
@@ -52,13 +52,13 @@ fn round_trip_over_real_pipe_with_pid_check() {
     assert_eq!(32, pipe.rsplit('.').next().unwrap().len());
 
     let img = client
-        .embed_image(&vec![0u8; 1000], "image/webp", Some(0.8), 3, Some(0.5), &ct.token())
+        .embed_image(&vec![0u8; 1000], "image/webp", Some(0.8), &ct.token())
         .unwrap();
     assert!(!img.dropped_nsfw);
     assert_eq!(1000.0, img.vector.unwrap()[0]);
 
     let nsfw = client
-        .embed_image(&[0xEE, 1, 2], "image/webp", Some(0.8), 3, Some(0.5), &ct.token())
+        .embed_image(&[0xEE, 1, 2], "image/webp", Some(0.8), &ct.token())
         .unwrap();
     assert!(nsfw.dropped_nsfw);
     assert!(nsfw.vector.is_none());
@@ -70,7 +70,6 @@ fn round_trip_over_real_pipe_with_pid_check() {
     assert_eq!(1, launcher.starts());
     sup.dispose();
 
-    // Wrong-PID client connecting to the pipe must be rejected and killed (CC P9).
     let wrong = WrongPidLauncher::new();
     let bad_sup = WorkerSupervisor::with_options(
         wrong.clone(),
@@ -136,7 +135,6 @@ fn crash_fails_pending_then_restarts_after_backoff() {
         .expect_err("crash must fail the request");
     assert!(!matches!(e, WorkerError::Cancelled), "{}", e.message());
     assert_eq!(1, sup.failures());
-    // Inside backoff window: an instant retry must not start a new worker (sweep 6 F1).
     let e = client
         .embed_text("x", "query", &ct.token())
         .expect_err("retry inside backoff");
@@ -295,9 +293,9 @@ fn pipe_security_denies_network_and_is_protected() {
     assert!(sddl.contains("(D;"));
     assert!(sddl.contains(";NU)"));
 
-    // Verify the actual kernel DACL on a pipe created by `create_worker_pipe`.
     let pipe = create_worker_pipe(&PipeNames::new_worker()).expect("create_worker_pipe");
     let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `pipe.raw_handle()` is an open kernel handle and `sd` is a valid stack out-pointer.
     let err = unsafe {
         GetSecurityInfo(
             pipe.raw_handle(),
@@ -312,6 +310,7 @@ fn pipe_security_denies_network_and_is_protected() {
     };
     assert!(err.is_ok(), "GetSecurityInfo failed: {err:?}");
     let mut sddl_ptr = PWSTR::null();
+    // SAFETY: `sd` was populated by GetSecurityInfo and `sddl_ptr` is a valid stack out-pointer.
     let conv = unsafe {
         ConvertSecurityDescriptorToStringSecurityDescriptorW(
             sd,
@@ -322,10 +321,12 @@ fn pipe_security_denies_network_and_is_protected() {
         )
     };
     let actual_dacl = if conv.is_ok() {
+        // SAFETY: `ConvertSecurityDescriptorToStringSecurityDescriptorW` succeeded and set `sddl_ptr` to a NUL-terminated UTF-16 string.
         unsafe { sddl_ptr.to_string().unwrap_or_default() }
     } else {
         String::new()
     };
+    // SAFETY: both `sddl_ptr` and `sd` were allocated by Win32 security APIs using LocalAlloc and are freed once here.
     unsafe {
         if !sddl_ptr.is_null() {
             let _ = LocalFree(Some(HLOCAL(sddl_ptr.0.cast())));
@@ -389,7 +390,6 @@ fn restart_waits_for_the_request_in_flight() {
     sup.dispose();
 }
 
-// Sweep 2G
 #[test]
 fn cancelled_bench_stops_the_worker_without_a_backoff() {
     let launcher = FakeWorker::new();
@@ -416,7 +416,6 @@ fn cancelled_bench_stops_the_worker_without_a_backoff() {
     sup.dispose();
 }
 
-// Sweep 3I A2
 #[test]
 fn ocr_timeout_while_its_write_waits_keeps_the_worker_and_the_transcribe() {
     let l = SlowWorkerLauncher::new(1200, false);
@@ -465,7 +464,6 @@ fn ocr_timeout_while_its_write_waits_keeps_the_worker_and_the_transcribe() {
     sup.dispose();
 }
 
-// Sweep 3I A2
 #[test]
 fn broken_frame_kills_that_worker_process() {
     let l = SlowWorkerLauncher::new(10, true);
@@ -497,7 +495,6 @@ fn broken_frame_kills_that_worker_process() {
     sup.dispose();
 }
 
-// Sweep 3I A2
 #[test]
 fn job_limit_struct_has_the_native_size() {
     let expected = if cfg!(target_pointer_width = "64") {
@@ -508,7 +505,6 @@ fn job_limit_struct_has_the_native_size() {
     assert_eq!(expected, KillOnCloseJob::extended_limit_info_size());
 }
 
-// Sweep 3I A2
 #[test]
 fn closing_the_job_kills_its_processes() {
     let job = KillOnCloseJob::try_create().expect("CreateJobObjectW");
@@ -521,6 +517,7 @@ fn closing_the_job_kills_its_processes() {
         .spawn()
         .expect("spawn cmd.exe");
 
+    // SAFETY: `child` is a live spawned process whose raw handle stays open for the duration of `job.assign`.
     let assigned = unsafe { job.assign(HANDLE(child.as_raw_handle())) };
     assert!(assigned);
     assert!(child.try_wait().unwrap().is_none());
@@ -556,8 +553,6 @@ fn clean_close_disposes_the_connection() {
 
 #[test]
 fn agent_launcher_hands_its_settings_to_the_real_worker() {
-    // Runs whenever br-worker.exe is built next to the test (a workspace run) or BR_WORKER_DIR
-    // names it; otherwise says so instead of failing.
     let Some(worker_exe) = resolve_worker_exe() else {
         eprintln!("SKIPPED agent_launcher_hands_its_settings_to_the_real_worker: br-worker.exe not built");
         return;
@@ -625,7 +620,6 @@ fn agent_launcher_hands_its_settings_to_the_real_worker() {
 
 #[test]
 fn hello_failure_accumulates_backoff_and_crash_counts_once_s2_12() {
-    // Part 1: repeated hello errors must accumulate failures (not reset to 0 on dispose).
     let launcher = FakeWorker::new();
     launcher.set_handler(|req, _| {
         if req.op == "hello" {
@@ -650,14 +644,12 @@ fn hello_failure_accumulates_backoff_and_crash_counts_once_s2_12() {
     assert!(err1.message().contains("hello rejected"), "{}", err1.message());
     assert_eq!(1, sup.failures());
 
-    // Wait past the 40 ms first backoff and retry; failures must increment to 2.
     thread::sleep(Duration::from_millis(80));
     let err2 = client.prewarm(&ct.token()).expect_err("second hello fails");
     assert!(err2.message().contains("hello rejected"), "{}", err2.message());
     assert_eq!(2, sup.failures());
     sup.dispose();
 
-    // Part 2: crashing mid-hello must count once, not twice.
     let crash_launcher = FakeWorker::new();
     crash_launcher
         .state
@@ -684,8 +676,6 @@ fn hello_failure_accumulates_backoff_and_crash_counts_once_s2_12() {
     sup2.dispose();
 }
 
-/// Sweep 10 L10: while held, the worker stays stopped (an edition prune deletes its model
-/// folders); after the hold it starts again on the next request.
 #[test]
 fn hold_stopped_keeps_the_worker_down_until_released() {
     let launcher = FakeWorker::new();
@@ -707,8 +697,6 @@ fn hold_stopped_keeps_the_worker_down_until_released() {
     sup.dispose();
 }
 
-/// Sweep 13 N15: a hold taken while a worker start runs stops that worker: at once when the
-/// start ends under the hold (Cc4), or after `hold_wait` when the start is still loading.
 #[test]
 fn hold_during_a_slow_start_stops_that_worker() {
     for (hello_ms, hold_wait) in [(600u64, Duration::from_secs(30)), (5_000, Duration::from_millis(300))] {
@@ -742,14 +730,12 @@ fn hold_during_a_slow_start_stops_that_worker() {
             assert!(launcher.kills() >= 1, "hello {hello_ms} ms: the starting worker is stopped");
             assert!(!sup.is_running());
         }
-        // The fake worker ends its pipe only once its hello returns (a real kill ends it now).
         assert!(started.elapsed() < Duration::from_secs(8), "hello {hello_ms} ms");
         bg.join().unwrap();
         sup.dispose();
     }
 }
 
-// 0.4.5: `benchThreads` carries the CPU thread benchmark back; a hybrid CPU answers without one.
 #[test]
 fn bench_threads_returns_the_worker_result() {
     let launcher = FakeWorker::new();
@@ -816,7 +802,6 @@ fn restart_now_stops_busy_worker_before_returning() {
     client.prewarm(&ct.token()).unwrap();
     assert!(sup.is_running());
 
-    // Start a request that keeps c.pending() > 0 on the old worker.
     let bg_client = WorkerClient::new(sup.clone());
     let bg = thread::spawn(move || {
         let ct = cancel_after(Duration::from_secs(10));
@@ -824,7 +809,6 @@ fn restart_now_stops_busy_worker_before_returning() {
     });
     assert!(launcher.wait_seen("embed_text", None, Duration::from_secs(5)));
 
-    // B1: restart_now must stop the worker immediately without waiting for c.pending() == 0.
     sup.restart_now("gpu-yield");
     assert!(!sup.is_running(), "worker must be stopped before restart_now returns");
     assert!(!sup.restart_pending());
@@ -832,7 +816,6 @@ fn restart_now_stops_busy_worker_before_returning() {
     release.store(true, std::sync::atomic::Ordering::Release);
     let _ = bg.join();
 
-    // Next request starts a fresh worker (e.g., off the GPU).
     let v = client.embed_text("fresh", "query", &ct.token()).unwrap();
     assert_eq!(vec![5.0, 0.0, 0.0, 1.0], v);
     assert_eq!(2, launcher.starts());

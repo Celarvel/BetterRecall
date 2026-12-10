@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Stable MCP relay copy, CLI shim placement/removal under `<home>\app\bin`,
 //! and launcher-era install cleanup under `<home>\app`.
@@ -19,29 +19,22 @@ const TMP_PREFIX: &str = ".tmp-";
 const LEGACY_CURRENT: &str = "current";
 const LEGACY_AUTOSTART_EXE: &str = "BetterRecall.exe";
 
-/// Returns `<home>\app`.
 pub fn app_dir(home: &Path) -> PathBuf {
     home.join("app")
 }
 
-/// Returns `<home>\app\bin`.
 pub fn bin_dir(home: &Path) -> PathBuf {
     app_dir(home).join("bin")
 }
 
-/// Returns `<home>\app\bin\betterrecall-mcp.exe`.
 pub fn relay_path(home: &Path) -> PathBuf {
     DataPaths::mcp_relay(home)
 }
 
-/// Returns `<home>\app\bin\betterrecall.cmd`.
 pub fn cli_shim_path(home: &Path) -> PathBuf {
     bin_dir(home).join(InstallLayout::CLI_SHIM)
 }
 
-/// Copies `<install>\betterrecall-mcp.exe` to `<home>\app\bin\betterrecall-mcp.exe` (renaming
-/// an in-use destination to `betterrecall-mcp.exe.old-<n>` first), sweeps stale `.old-*` files
-/// in `<home>\app\bin`, and writes `<home>\app\bin\betterrecall.cmd`.
 pub fn place_relay_and_shim(ctx: &Ctx) -> Result<(), InstallError> {
     let bin = bin_dir(&ctx.home);
     fs::create_dir_all(&bin).map_err(|e| {
@@ -71,8 +64,6 @@ pub fn place_relay_and_shim(ctx: &Ctx) -> Result<(), InstallError> {
         );
     }
 
-    // D3: the relay reads this record before the registry, so it starts the server of this
-    // installation (dev-root and other non-default data folders included), not the production one.
     let record = bin.join(RELAY_INSTALL_FILE);
     let install_full =
         br_contracts::full_path(&ctx.install_dir).unwrap_or_else(|_| ctx.install_dir.clone());
@@ -101,13 +92,6 @@ pub fn place_relay_and_shim(ctx: &Ctx) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Text of `<bin>\betterrecall.cmd` starting `cli_exe` (sweep 9 D2). cmd.exe decodes batch
-/// lines with the console (OEM) code page and expands `%` even inside quotes, so the shim must
-/// not carry a literal non-ASCII path or a bare `%`. Preferred form: `%~dp0`-relative
-/// (`@"%~dp0..\..\..\Programs\BetterRecall\betterrecall.exe" %*`); cmd fills `%~dp0` from the
-/// shim's real (Unicode) location and never re-expands it. When the part after the common folder
-/// is not ASCII, or the two paths share no root, the 8.3 short path from `short` (if ASCII), else
-/// the absolute path. Every literal `%` is written as `%%`.
 pub(crate) fn shim_text(
     bin: &Path,
     cli_exe: &Path,
@@ -129,8 +113,6 @@ fn batch_literal(s: &str) -> String {
     s.replace('%', "%%")
 }
 
-/// `file` relative to `dir` (`..\..\x\y`), when both are absolute paths on the same root.
-/// Components compare case-insensitively, as Windows does.
 fn relative_path(dir: &Path, file: &Path) -> Option<String> {
     let a: Vec<Component> = dir.components().collect();
     let b: Vec<Component> = file.components().collect();
@@ -163,18 +145,19 @@ fn relative_path(dir: &Path, file: &Path) -> Option<String> {
     Some(parts.join("\\"))
 }
 
-/// 8.3 short form of an existing path, `None` when the volume has no short names.
 fn short_path(path: &Path) -> Option<PathBuf> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows::Win32::Storage::FileSystem::GetShortPathNameW;
     use windows::core::PCWSTR;
 
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: wide is a NUL-terminated UTF-16 path alive across the call; None queries only the needed length.
     let needed = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), None) };
     if needed == 0 {
         return None;
     }
     let mut buf = vec![0u16; needed as usize];
+    // SAFETY: wide is a NUL-terminated UTF-16 path and buf is a writable u16 slice of length needed.
     let len = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf)) } as usize;
     if len == 0 || len >= buf.len() {
         return None;
@@ -182,11 +165,7 @@ fn short_path(path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])))
 }
 
-/// C4: removes the `betterrecall` entry from every AI client config (Claude Desktop, Cursor,
-/// Codex, ...) whose command points into `<home>`, i.e. at the relay this uninstall removes.
-/// Other entries and the `.bak-betterrecall` files stay. Logs each result; never fails.
-/// The profile comes from [`Ctx::mcp_client_env`]: tests and dev roots use a fake one under the
-/// dev root, never the user's real AI client configs.
+// PRIVACY: Removes BetterRecall MCP entries from AI client configs on uninstall so no local references remain.
 pub fn remove_client_entries(ctx: &Ctx) {
     let Some(env) = ctx.mcp_client_env() else {
         log_line(
@@ -212,10 +191,6 @@ pub fn remove_client_entries(ctx: &Ctx) {
     }
 }
 
-/// Removes `<home>\app\bin\betterrecall-mcp.exe`, its `install.path` record and
-/// `<home>\app\bin\betterrecall.cmd` (renaming any in-use file to `.old-<n>` and logging; never
-/// fails the uninstall), sweeps stale `.old-*` files, and removes `<home>\app\bin` and
-/// `<home>\app` if empty.
 pub fn remove_relay_and_shim(ctx: &Ctx) {
     let bin = bin_dir(&ctx.home);
     if bin.is_dir() {
@@ -235,13 +210,6 @@ pub fn remove_relay_and_shim(ctx: &Ctx) {
     }
 }
 
-/// Cleans up launcher-era installs under `<home>\app`:
-/// - version folders (`InstallLayout::is_version_folder`)
-/// - `.tmp-*` leftovers in `<home>\app` and `<home>\app\bin`
-/// - `bin\current` and `bin\BetterRecall.exe`
-///
-/// Anything in use is skipped and logged on one line; never fails the install.
-/// Never touches anything else in `<home>`.
 pub fn cleanup_launcher_installs(home: &Path) {
     let app = app_dir(home);
     if !app.is_dir() {
@@ -341,7 +309,6 @@ pub fn cleanup_launcher_installs(home: &Path) {
     }
 }
 
-/// Best-effort deletion of stale `*.old-*` files in `dir`.
 pub fn sweep_old_files(dir: &Path, home: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -362,7 +329,6 @@ pub fn sweep_old_files(dir: &Path, home: &Path) {
                     &format!("shims: swept stale file {}", path.display()),
                 ),
                 Err(e) => {
-                    // C8: Still in use by an open relay session; log and leave for next run.
                     log_line(
                         home,
                         &format!("shims: skipped locked relay file {}: {e}", path.display()),
@@ -530,7 +496,6 @@ mod tests {
             "@\"%~dp0..\\..\\..\\in%%st%%\\betterrecall.exe\" %*\r\n"
         );
 
-        // Different drives: absolute path, `%` doubled.
         let abs = shim_text(
             Path::new(r"C:\h\app\bin"),
             Path::new(r"D:\a%b\betterrecall.exe"),
@@ -538,7 +503,6 @@ mod tests {
         );
         assert_eq!(abs, "@\"D:\\a%%b\\betterrecall.exe\" %*\r\n");
 
-        // Non-ASCII part below the common folder: the ASCII short path is used when there is one.
         let short = shim_text(
             Path::new(r"C:\h\app\bin"),
             Path::new(r"C:\Tést\betterrecall.exe"),
@@ -560,8 +524,6 @@ mod tests {
             .unwrap_or_else(|| PathBuf::from(r"K:\scratch\br-rust\test-tmp"))
     }
 
-    /// Writes a shim for `<root>\home\app\bin` -> `<install>\betterrecall.exe` (a copy of
-    /// hostname.exe) and runs it through cmd.exe from its own folder, as a user would.
     fn run_shim(root: &Path, install: &Path) -> (Option<i32>, String) {
         let bin = root.join("home").join("app").join("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -578,7 +540,6 @@ mod tests {
         let text = shim_text(&bin, &cli_exe, short_path);
         fs::write(bin.join(InstallLayout::CLI_SHIM), text.as_bytes()).unwrap();
         let out = Command::new("cmd.exe")
-            // `.\` because cmd may not search the current folder (NoDefaultCurrentDirectoryInExePath).
             .args(["/d", "/c", r".\betterrecall.cmd"])
             .current_dir(&bin)
             .output()
@@ -606,7 +567,6 @@ mod tests {
             assert_eq!(code, Some(0), "{name}: {out}");
             assert_eq!(out, expected, "{name}");
         }
-        // `%` below the common folder is written as `%%`.
         let root = base.join("plain");
         let (code, out) = run_shim(&root, &root.join("in%st%x"));
         assert_eq!(code, Some(0), "{out}");

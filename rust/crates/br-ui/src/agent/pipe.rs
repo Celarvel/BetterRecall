@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Live named-pipe `PipeAgent: AgentApi`, `AgentExitWatch`, `UiExitPolicy`, and `AgentStart`.
 
@@ -33,7 +33,6 @@ use crate::agent::convert;
 use crate::agent::subscription::{StatusSubscription, SubscriptionEvent};
 use crate::mock::{AgentApi, AgentError, AgentErrorKind, AgentErrors, types as ui};
 
-/// Events pushed by `PipeAgent` to the GPUI foreground event loop.
 #[derive(Debug, Clone)]
 pub enum PipeUiEvent {
     StatusChanged,
@@ -46,7 +45,6 @@ pub enum PipeUiEvent {
     AgentExited,
 }
 
-/// UI exit decision when the agent has exited or a window hides (`AgentExitWatch.cs`).
 pub struct UiExitPolicy;
 
 impl UiExitPolicy {
@@ -55,7 +53,6 @@ impl UiExitPolicy {
     }
 }
 
-/// Starts the installed agent next to the UI folder (`AgentStart.cs`).
 pub struct AgentStart;
 
 impl AgentStart {
@@ -98,7 +95,6 @@ struct WatchState {
     thread: Option<JoinHandle<()>>,
 }
 
-/// Watches the connected agent PID and fires `on_exit` once when it terminates (`AgentExitWatch.cs`).
 pub struct AgentExitWatch {
     state: Mutex<WatchState>,
     on_exit: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -144,6 +140,7 @@ impl AgentExitWatch {
         if pid <= 0 {
             return;
         }
+        // LOCK: take handles and release state before signaling and joining old_thread so watch never deadlocks with raise().
         let (old_stop, old_thread, old_proc) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.disposed || pid == st.pid {
@@ -160,6 +157,7 @@ impl AgentExitWatch {
         };
 
         if let Some(stop) = old_stop {
+            // SAFETY: old_stop is an owned event handle taken from WatchState and kept open until old_thread joins below.
             unsafe {
                 let _ = SetEvent(stop.as_handle());
             }
@@ -168,16 +166,19 @@ impl AgentExitWatch {
             let _ = t.join();
         }
         if let Some(stop) = old_stop {
+            // SAFETY: old_thread has joined so no waiters remain on old_stop; close it once here.
             unsafe {
                 let _ = CloseHandle(stop.as_handle());
             }
         }
         if let Some(proc_h) = old_proc {
+            // SAFETY: old_thread has joined so old_proc is closed once here.
             unsafe {
                 let _ = CloseHandle(proc_h.as_handle());
             }
         }
 
+        // SAFETY: OpenProcess takes plain integer flags and a positive pid, returning a new owned handle on success.
         let proc_h = match unsafe {
             OpenProcess(
                 PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -196,8 +197,10 @@ impl AgentExitWatch {
             }
         };
 
+        // SAFETY: proc_h is a valid owned process handle opened with PROCESS_SYNCHRONIZE above.
         let wait0 = unsafe { WaitForSingleObject(proc_h, 0) };
         if wait0 == WAIT_OBJECT_0 {
+            // SAFETY: proc_h is owned by this function and closed once on the early-exit path.
             unsafe {
                 let _ = CloseHandle(proc_h);
             }
@@ -205,6 +208,7 @@ impl AgentExitWatch {
             return;
         }
         if wait0 != WAIT_TIMEOUT {
+            // SAFETY: proc_h is owned by this function and closed once on error.
             unsafe {
                 let _ = CloseHandle(proc_h);
             }
@@ -212,7 +216,9 @@ impl AgentExitWatch {
             return;
         }
 
+        // SAFETY: unnamed manual-reset stop event with default security attributes.
         let Ok(stop_ev) = (unsafe { CreateEventW(None, true, false, PCWSTR::null()) }) else {
+            // SAFETY: proc_h is owned by this function and closed once because stop_ev creation failed.
             unsafe {
                 let _ = CloseHandle(proc_h);
             }
@@ -222,24 +228,23 @@ impl AgentExitWatch {
 
         let proc_s = SendHandle::from_handle(proc_h);
         let stop_s = SendHandle::from_handle(stop_ev);
-        {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if st.disposed || st.pid != pid {
-                unsafe {
-                    let _ = CloseHandle(proc_h);
-                    let _ = CloseHandle(stop_ev);
-                }
-                return;
-            }
-            st.proc_handle = Some(proc_s);
-            st.stop_event = Some(stop_s);
-        }
-
         let weak = Arc::downgrade(self);
-        let thread = thread::Builder::new()
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.disposed || st.pid != pid {
+            // SAFETY: handles were never published to WatchState or the watcher thread and are closed once here.
+            unsafe {
+                let _ = CloseHandle(proc_h);
+                let _ = CloseHandle(stop_ev);
+            }
+            return;
+        }
+        st.proc_handle = Some(proc_s);
+        st.stop_event = Some(stop_s);
+        st.thread = thread::Builder::new()
             .name("br-ui-agent-watch".into())
             .spawn(move || {
                 let handles = [proc_s.as_handle(), stop_s.as_handle()];
+                // SAFETY: proc_s and stop_s stay open in WatchState until watch() or dispose() joins this thread.
                 let res = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
                 if res == WAIT_OBJECT_0
                     && let Some(this) = weak.upgrade()
@@ -248,14 +253,8 @@ impl AgentExitWatch {
                 }
             })
             .ok();
-
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !st.disposed && st.pid == pid {
-            st.thread = thread;
-        }
     }
 
-    /// Re-checks the watched agent process synchronously (`AgentExitWatch.IsAlive`).
     pub fn is_alive(&self) -> bool {
         let (pid, proc_h) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -276,6 +275,7 @@ impl AgentExitWatch {
                 None => return false,
             }
         };
+        // SAFETY: proc_h was opened with PROCESS_SYNCHRONIZE; callers must not race with watch() or dispose() closing it.
         let wait = unsafe { WaitForSingleObject(proc_h.as_handle(), 0) };
         if wait == WAIT_TIMEOUT {
             return true;
@@ -285,6 +285,7 @@ impl AgentExitWatch {
     }
 
     fn raise(&self, pid: i32) {
+        // LOCK: release state before locking on_exit and running the callback so callbacks cannot deadlock with AgentExitWatch.
         let should_fire = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.disposed || st.pid != pid || st.raised == pid {
@@ -306,6 +307,7 @@ impl AgentExitWatch {
     }
 
     pub fn dispose(&self) {
+        // LOCK: take handles and release state before joining the watcher thread so raise() can finish cleanly.
         let (stop, thread, proc_h) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.disposed = true;
@@ -316,6 +318,7 @@ impl AgentExitWatch {
             )
         };
         if let Some(s) = stop {
+            // SAFETY: s is an owned event handle taken from WatchState and kept open until thread joins below.
             unsafe {
                 let _ = SetEvent(s.as_handle());
             }
@@ -324,11 +327,13 @@ impl AgentExitWatch {
             let _ = t.join();
         }
         if let Some(s) = stop {
+            // SAFETY: watcher thread has joined so no waiters remain on s; close it once here.
             unsafe {
                 let _ = CloseHandle(s.as_handle());
             }
         }
         if let Some(p) = proc_h {
+            // SAFETY: watcher thread has joined so p is closed once here.
             unsafe {
                 let _ = CloseHandle(p.as_handle());
             }
@@ -355,12 +360,8 @@ struct CachedState {
     agent_exited: bool,
     password_fallback: bool,
     subscription_connects: u32,
-    /// Sweep 13 N8: when the models list was last refreshed from a status push.
     models_refreshed_at: Option<std::time::Instant>,
-    /// Agent PID the status subscription is connected to (sweep 12 Dc12).
     subscription_pid: i32,
-    /// 0.4.3: the last `presence` sent, re-sent after an unlock (the agent assumes "in front"
-    /// at an unlock, the Hello prompt may have taken the front meanwhile).
     last_presence: Option<&'static str>,
 }
 
@@ -374,10 +375,7 @@ impl Default for CachedState {
                 pause_reason: None,
                 locked: false,
                 unlocked_until: None,
-                audio: ui::AudioState {
-                    system: false,
-                    mic: false,
-                },
+                audio: ui::AudioState::default(),
                 queue: ui::QueueState { pending: 0 },
                 device: String::new(),
                 store: ui::StoreStats {
@@ -399,7 +397,13 @@ impl Default for CachedState {
                 developer_mode_used: false,
                 reindex: None,
                 gpu_yield: None,
+                capture_drops: None,
+                replay_text: None,
+                index_queue: None,
+                nsfw_engine: None,
+                amd_ep: None,
             },
+
             has_status: false,
             settings: ui::Settings::default(),
             settings_loaded: false,
@@ -425,6 +429,7 @@ impl Default for CachedState {
                 full_bytes: 0,
                 minimal_bytes: 0,
                 lite_bytes: 0,
+                variant_bytes: 0,
                 free_bytes: 0,
                 downloading: false,
                 needed: Vec::new(),
@@ -460,7 +465,6 @@ impl Default for CachedState {
     }
 }
 
-/// Live `AgentApi` backed by `PipeClient` connections and `StatusSubscription` (`Services.cs`).
 pub struct PipeAgent {
     pipe_name: String,
     trust: PipeTrust,
@@ -478,7 +482,6 @@ pub struct PipeAgent {
 }
 
 impl PipeAgent {
-    /// Shared tail of `unlock`: the agent opened the store after a password setup or reset.
     fn after_password_unlock(&self, unlocked: bool) -> bool {
         if unlocked {
             self.state.write().unwrap().password_fallback = false;
@@ -492,7 +495,6 @@ impl PipeAgent {
         unlocked
     }
 
-    /// Creates a `PipeAgent` wired to the live UI pipe of the current user SID and `DataPaths::home()`.
     pub fn new(ui_exe_dir: PathBuf, event_tx: async_channel::Sender<PipeUiEvent>) -> Arc<Self> {
         let sid = PipeNames::user_sid().unwrap_or_default();
         let home = DataPaths::home();
@@ -599,15 +601,9 @@ impl PipeAgent {
         AgentClient::new(self.pipe_name.clone(), self.trust.clone())
     }
 
-    /// Before a Windows Hello prompt: let the agent come to the front, and tell it which of our
-    /// windows is in front so the prompt opens above it (0.4.4: it opened behind the topmost
-    /// search window and behind the main window). An older agent answers "Unknown command".
-    ///
-    /// 0.4.4 hotfix2: the prompt is drawn by another Windows process, and our always-on-top search
-    /// window still covered it. While the returned guard lives, our always-on-top windows are
-    /// normal ones, and any process (the prompt's included) may take the foreground we hold.
     fn before_hello(&self) -> crate::platform::TopmostLowered {
         let pid = self.main_client.server_pid();
+        // SAFETY: AllowSetForegroundWindow takes plain integer process IDs and grants foreground focus to the Windows Hello prompt.
         unsafe {
             if pid > 0 {
                 let _ = AllowSetForegroundWindow(pid as u32);
@@ -710,7 +706,6 @@ impl PipeAgent {
         }
     }
 
-    /// A4: Lock/Panic end any open describe session, so the agent drops its screenshot ticket.
     fn close_describe_session(&self) {
         let session = self.describe_session.lock().unwrap().take();
         if let Some((_, c)) = session {
@@ -762,14 +757,9 @@ impl PipeAgent {
             }
             SubscriptionEvent::Status(status) => {
                 self.set_connection(AgentErrorKind::None);
-                // Dc12: the PID of the agent that sent it; `main_client` may still hold the old
-                // agent's PID until it reconnects, and watching that raised a false AgentExited.
                 let pid = self.state.read().unwrap().subscription_pid;
                 let pid = if pid > 0 { pid } else { self.main_client.server_pid() };
                 self.apply_status(status, pid);
-                // Sweep 13 N8: the worker records "needed" files at any restart while the UI
-                // runs; the status push says nothing about them, so the models list behind
-                // Home's banner is refreshed with the status, at most once a minute.
                 let due = {
                     let mut st = self.state.write().unwrap();
                     let due = st
@@ -882,8 +872,6 @@ impl AgentApi for PipeAgent {
     }
 
     fn is_agent_dead(&self) -> bool {
-        // Sweep 9 B7 (recheck): `is_alive` can fire the exit callback, which takes the state
-        // write lock on this thread; so the read lock is not held across it.
         if self.state.read().unwrap().agent_exited || !self.exit_watch.is_alive() {
             return true;
         }
@@ -931,6 +919,16 @@ impl AgentApi for PipeAgent {
         self.send_single_setting(key, Value::Number(value.into()))
     }
 
+    fn settings_effective(&self) -> Result<ui::EffectiveSettingsReply, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).settings_effective(&ct)
+    }
+
+    fn performance_estimate(&self) -> Result<ui::PerformanceEstimateReply, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).performance_estimate(&ct)
+    }
+
     fn refresh_status(&self) {
         let r = self.send_main_raw("status").into_typed(|d| {
             let st: c::AgentStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;
@@ -942,12 +940,10 @@ impl AgentApi for PipeAgent {
     }
 
     fn refresh_settings(&self) -> Result<ui::Settings, AgentError> {
-        // B4: page loads never raise ConsentNeeded (WinUI `RefreshSettingsAsync`).
         self.fetch_settings(false)
     }
 
     fn reload_settings(&self) -> Result<ui::Settings, AgentError> {
-        // Start and reconnect only (WinUI `ReloadSettingsAsync`).
         self.fetch_settings(true)
     }
 
@@ -1133,6 +1129,14 @@ impl AgentApi for PipeAgent {
         Ok(Some(t.bytes))
     }
 
+    fn capture_info(&self, id: &str) -> Result<Option<c::CaptureInfo>, AgentError> {
+        let line = format!("info {id}");
+        self.send_media_raw(&line).into_typed(|d| {
+            let info: c::CaptureInfo = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(Some(info))
+        })
+    }
+
     fn keyframe(&self, id: &str) -> Result<Option<Vec<u8>>, AgentError> {
         let line = format!("keyframe {id}");
         let t = self
@@ -1301,8 +1305,6 @@ impl AgentApi for PipeAgent {
         }
 
         let api = WireAgentApi::new(&*self.main_client);
-        // Without Hello an empty unlock opens the agent's typed-DELETE wipe window, also with a
-        // forgotten password (sweep 12 V30). The page already made the user type the phrase.
         let p = if no_hello_no_password {
             api.purge_all_typed(&ct)?
         } else {
@@ -1322,9 +1324,6 @@ impl AgentApi for PipeAgent {
         match res {
             Ok(preview) => {
                 let mut guard = self.describe_session.lock().unwrap();
-                // Sweep 9 review 2: Lock arrived while the agent built the preview. `set_locked` /
-                // `apply_status` write the flag before `close_describe_session` takes this mutex,
-                // so either the flag is seen here or that close drops the session stored below.
                 if self.state.read().unwrap().status.locked {
                     drop(guard);
                     session.close();
@@ -1343,8 +1342,6 @@ impl AgentApi for PipeAgent {
         }
     }
 
-    /// A4: closing the describe connection ends the agent's `ClientSession`, which drops (and
-    /// zeroizes) its `DescribeTicket`; WinUI closed the session with the dialog the same way.
     fn describe_cancel(&self, token: &str) {
         let session = {
             let mut guard = self.describe_session.lock().unwrap();
@@ -1437,17 +1434,7 @@ impl AgentApi for PipeAgent {
     }
 
     fn bench_last(&self) -> Result<Option<ui::BenchReport>, AgentError> {
-        let ct = self.ct();
-        match WireAgentApi::new(&*self.main_client).bench_last(&ct) {
-            Ok(rep) => Ok(Some(rep)),
-            Err(e)
-                if e.kind == AgentErrorKind::Server
-                    && e.message == "That item no longer exists." =>
-            {
-                Ok(None)
-            }
-            Err(e) => Err(e),
-        }
+        WireAgentApi::new(&*self.main_client).bench_last(&self.ct())
     }
 
     fn bench_run(&self) -> Result<ui::BenchReport, AgentError> {
@@ -1464,6 +1451,11 @@ impl AgentApi for PipeAgent {
         let res = WireAgentApi::new(&run).bench(&ct);
         run.close();
         res
+    }
+
+    fn bench_cancel(&self) {
+        let ct = self.ct();
+        let _ = WireAgentApi::new(&*self.main_client).bench_cancel(&ct);
     }
 
     fn chats(&self) -> Result<Vec<ui::ChatSummary>, AgentError> {
@@ -1543,13 +1535,11 @@ impl AgentApi for PipeAgent {
         let ct = self.ct();
         let reply = WireAgentApi::new(&*self.main_client).password_setup(next, &ct)?;
         self.refresh_password_status();
-        // Recheck W1: the agent switches security.unlockMethod; pick it up for open views.
         let _ = self.refresh_settings();
         Ok(self.after_password_unlock(reply.unlocked))
     }
 
     fn password_reset(&self, code: Option<&str>, next: &str) -> Result<bool, AgentError> {
-        // Windows Hello asks in front of BetterRecall.
         let _topmost = code.is_none().then(|| self.before_hello());
         let ct = self.ct();
         let reply = WireAgentApi::new(&*self.main_client).password_reset(code, next, &ct)?;
@@ -1664,6 +1654,13 @@ impl AgentApi for PipeAgent {
         self.refresh_status();
     }
 
+    fn capture_recheck(&self) -> Result<br_contracts::CaptureRecheck, AgentError> {
+        let ct = self.ct();
+        let res = WireAgentApi::new(&*self.main_client).capture_recheck(&ct);
+        self.refresh_status();
+        res
+    }
+
     fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
         let ct = self.ct();
         let res = WireAgentApi::new(&*self.main_client).ocr_retry(&ct);
@@ -1678,8 +1675,17 @@ impl AgentApi for PipeAgent {
         res
     }
 
+    fn embedding_switch_estimate(
+        &self,
+        family: &str,
+    ) -> Result<Option<br_contracts::EmbeddingSwitchEstimate>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).embedding_switch_estimate(family, &ct).map(Some)
+    }
+
     fn reindex_stop(&self) -> Result<br_contracts::ReindexStatus, AgentError> {
         let ct = self.ct();
+
         let res = WireAgentApi::new(&*self.main_client).reindex_stop(&ct);
         self.refresh_status();
         res
@@ -1728,10 +1734,12 @@ impl AgentApi for PipeAgent {
         on_progress: &(dyn Fn(c::ModelsProgress) + Send + Sync),
         ct: &CancelToken,
     ) -> Result<ui::ModelsList, AgentError> {
+        let source = br_core::CancelSource::linked2(&self.ct(), ct);
+        let ct = source.token();
         let run = self.new_run_client();
         let mut last_err: Option<String> = None;
         let mut final_phase: Option<String> = None;
-        let res = models_download_stream(&run, target, ct, |p| {
+        let res = models_download_stream(&run, target, &ct, |p| {
             if matches!(
                 p.phase.as_str(),
                 "done" | "cancelled" | "offline" | "failed"
@@ -1787,10 +1795,12 @@ impl AgentApi for PipeAgent {
                 .is_some_and(|v| !v.is_empty() && current.downloaded_version.as_deref() == Some(v));
 
         if !already_downloaded {
+            let source = br_core::CancelSource::linked2(&self.ct(), ct);
+            let ct = source.token();
             let run = self.new_run_client();
             let mut last_err: Option<String> = None;
             let mut final_phase: Option<String> = None;
-            let res = update_download_stream(&run, ct, |p| {
+            let res = update_download_stream(&run, &ct, |p| {
                 if matches!(
                     p.phase.as_str(),
                     "done" | "cancelled" | "offline" | "failed"
@@ -1835,6 +1845,8 @@ fn run_chat_stream_helper(
     on_event: &(dyn Fn(c::ChatEvent) + Send + Sync),
     ct: &CancelToken,
 ) -> Result<ui::ChatDetail, AgentError> {
+    let source = br_core::CancelSource::linked2(&agent.ct(), ct);
+    let ct = &source.token();
     let run = agent.new_run_client();
     let mut chat_id = fallback_chat_id.map(str::to_string);
     let mut assistant_text = String::new();
@@ -1880,7 +1892,6 @@ fn run_chat_stream_helper(
         return Err(AgentError::server(err));
     }
     if approval_token.is_some() {
-        // Caller's `on_event` receives the `approval` event directly; return an empty placeholder detail.
         return Ok(ui::ChatDetail {
             chat: ui::ChatSummary {
                 id: chat_id.unwrap_or_default(),

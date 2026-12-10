@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Port of tests/BetterRecall.Worker.Tests/ContractFixtureTests.cs: builds each wire type from
 //! br_contracts with fixed values, serializes it the way the exes do (`to_json_string`) and
 //! compares byte for byte with `tests/fixtures/contracts/<Name>.json` at the repo root.
-//! The MCP tool list is compared as the br-mcp server sends it. `BR_UPDATE_FIXTURES=1` rewrites
-//! the fixtures instead.
+
+
 
 use std::fs;
 
@@ -30,8 +30,8 @@ fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32, ms: i64) -> DateTime<Ut
         + chrono::Duration::milliseconds(ms)
 }
 
-/// The MCP tool list is TOOLS_JSON in br-mcp's server.rs, sent by the server with the whitespace
-/// outside strings removed (`compact_tools_json`); the fixture wraps it as `{"tools":[...]}`.
+
+
 fn mcp_tool_list() -> String {
     let path = repo_root()
         .join("rust")
@@ -50,8 +50,8 @@ fn mcp_tool_list() -> String {
             .find("\"#;")
             .expect("TOOLS_JSON end marker not found in server.rs");
     let raw = &src[start..end];
-    // Since 0.4.3 (no C# server to match byte for byte) the fixture is the contract type's own
-    // form: TOOLS_JSON must parse as br-contracts McpToolList and serialize the way it does.
+    
+    
     let list: br_contracts::McpToolList = serde_json::from_str(&format!(r#"{{"tools":{raw}}}"#))
         .expect("TOOLS_JSON parses as McpToolList");
     br_contracts::to_json_string(&list).expect("serialize McpToolList")
@@ -79,8 +79,8 @@ fn compare(fixtures: &[(&str, String)]) {
     assert!(mismatched.is_empty(), "fixtures differ: {mismatched:?}");
 }
 
-/// Split out of the C# test (it checked this fixture in the same loop) so a stale tool list does
-/// not hide the wire-type checks.
+
+
 #[test]
 fn mcp_tool_list_fixture_matches_tools_json() {
     compare(&[("McpToolList", mcp_tool_list())]);
@@ -99,7 +99,7 @@ fn bench_gpu() -> BenchDevice {
         text_device: Some("CPU".into()),
         compile_ms: Some(420.0),
         adapter: Some("Intel(R) Arc(TM) Graphics".into()),
-        adapter_auto: true,
+        adapter_auto: true, mem_mb: None 
     }
 }
 
@@ -152,9 +152,9 @@ fn worker_contract_fixtures_match_contracts_json() {
                 source: Some("mic".into()),
                 language: Some("en".into()),
                 nsfw: Some(0.8),
-                nsfw_grid: Some(2),
-                nsfw_detector: Some(0.4),
                 entities: Some(true),
+                retry_boxes: None,
+                max_explore: None,
             }),
         ),
         (
@@ -185,6 +185,10 @@ fn worker_contract_fixtures_match_contracts_json() {
                 image_embedding: None,
                 ocr_model: None,
                 text_revision: None,
+                nsfw_level: None,
+                nsfw_precision: None,
+                embedding_model: None,
+                nsfw_head: None,
             }),
         ),
         ("TranscriptSegment", ser(&segment())),
@@ -196,6 +200,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 language: "en".into(),
                 segments: vec![segment()],
                 ms: 45,
+                speech_ms: 1720,
             }),
         ),
         ("BenchDevice", ser(&bench_gpu())),
@@ -225,7 +230,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                         text_device: None,
                         compile_ms: None,
                         adapter: None,
-                        adapter_auto: false,
+                        adapter_auto: false, mem_mb: None 
                     },
                 ],
                 tokens: Some(vec![TokenBench {
@@ -234,6 +239,10 @@ fn worker_contract_fixtures_match_contracts_json() {
                     image_ms: 12.3,
                 }]),
                 chosen_adapter: Some("Intel(R) Arc(TM) Graphics".into()),
+                nsfw: None,
+                ocr: None,
+                whisper: None,
+                ner: None,
             }),
         ),
         ("OcrEntity", ser(&entity())),
@@ -272,6 +281,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 audio: AudioState {
                     system: false,
                     mic: true,
+                    ..Default::default()
                 },
                 queue: QueueState { pending: 3 },
                 device: "NPU".into(),
@@ -282,6 +292,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                     oldest: Some(utc(2026, 11, 1, 8, 30, 0, 0)),
                     newest: Some(utc(2026, 11, 21, 9, 59, 30, 500)),
                     pending_embeddings: 2,
+                    pending_new: 0,
                     vectors: 118,
                 },
                 retention_days: 30,
@@ -294,6 +305,12 @@ fn worker_contract_fixtures_match_contracts_json() {
                 developer_mode_used: false,
                 reindex: None,
                 gpu_yield: None,
+                ocr_not_installed: false,
+                capture_drops: None,
+                replay_text: None,
+                wgc_border: None,
+                index_queue: None,
+                nsfw_engine: None, amd_ep: None 
             }),
         ),
         (
@@ -357,6 +374,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                         sets: vec!["full".into(), "minimal".into()],
                         bytes: 2_782_236_945,
                         state: "complete".into(),
+                        update_pending: false,
                     },
                     ModelComponent {
                         id: "silero-vad".into(),
@@ -365,11 +383,13 @@ fn worker_contract_fixtures_match_contracts_json() {
                         sets: vec!["full".into()],
                         bytes: 2_329_089,
                         state: "missing".into(),
+                        update_pending: false,
                     },
                 ],
                 full_bytes: 6_555_959_572,
                 minimal_bytes: 3_476_218_217,
                 lite_bytes: 0,
+                variant_bytes: 0,
                 free_bytes: 53_687_091_200,
                 downloading: false,
                 needed: Vec::new(),

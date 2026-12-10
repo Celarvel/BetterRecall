@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Verified payload extraction into a per-PID staging folder with cleanup on failure.
 
@@ -27,13 +27,10 @@ use crate::payload::{
 };
 use crate::progress::{NoProgress, Progress, Step};
 
-/// Prefix for staging folders created beside `install_dir`.
 pub const STAGING_PREFIX: &str = ".BetterRecall.staging-";
 
-/// Marker file written inside an extracted install folder.
 pub const INSTALL_MARKER: &str = br_contracts::InstallLayout::INSTALL_MARKER;
 
-/// Result of a verified extraction into a staging folder.
 #[derive(Debug, Clone)]
 pub struct Staged {
     pub dir: PathBuf,
@@ -42,7 +39,6 @@ pub struct Staged {
     pub file_count: u64,
 }
 
-/// Parsed contents of `<install_dir>\.install`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallMarker {
     pub version: String,
@@ -50,7 +46,6 @@ pub struct InstallMarker {
     pub file_count: u64,
 }
 
-/// Reads `<install_dir>\.install` if present and well-formed.
 pub fn read_install_marker(install_dir: &Path) -> Option<InstallMarker> {
     let text = fs::read_to_string(install_dir.join(INSTALL_MARKER)).ok()?;
     let mut lines = text.lines();
@@ -87,8 +82,10 @@ fn volume_key(path: &Path) -> String {
     let existing = nearest_existing(path);
     let wide: Vec<u16> = existing.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut mount_buf = vec![0u16; 1024];
+    // SAFETY: wide is a NUL-terminated UTF-16 path and mount_buf is a valid writable UTF-16 buffer.
     if unsafe { GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut mount_buf) }.is_ok() {
         let mut vol_buf = vec![0u16; 128];
+        // SAFETY: mount_buf is NUL-terminated by GetVolumePathNameW and vol_buf is a valid writable UTF-16 buffer.
         if unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(mount_buf.as_ptr()), &mut vol_buf) }
             .is_ok()
         {
@@ -114,7 +111,6 @@ pub(crate) fn check_free_space(
     available: u64,
 ) -> Result<(), InstallError> {
     if available < needed {
-        // N3: setup.log line with needed and available bytes and the drive.
         let drive = target_dir
             .components()
             .next()
@@ -131,12 +127,11 @@ pub(crate) fn check_free_space(
     Ok(())
 }
 
-/// Queries available free bytes for the caller on the drive containing `path`
-/// (walking up to the nearest existing ancestor).
 pub fn available_disk_space(path: &Path) -> Result<u64, InstallError> {
     let existing = nearest_existing(path);
     let wide: Vec<u16> = existing.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut free_available = 0u64;
+    // SAFETY: wide is a NUL-terminated UTF-16 path alive across the call and free_available is a valid out-pointer.
     unsafe {
         GetDiskFreeSpaceExW(
             PCWSTR(wide.as_ptr()),
@@ -154,7 +149,6 @@ pub fn available_disk_space(path: &Path) -> Result<u64, InstallError> {
     Ok(free_available)
 }
 
-/// Verifies the payload, checks free space (with 10% margin), and extracts to a staging folder.
 pub fn extract_to_staging(
     ctx: &Ctx,
     exe: &Path,
@@ -163,7 +157,6 @@ pub fn extract_to_staging(
     extract_to_staging_with_progress(ctx, exe, trailer, available_disk_space, &NoProgress)
 }
 
-/// Same as [`extract_to_staging`], with an injectable free-space source for tests.
 pub fn extract_to_staging_with_space<F>(
     ctx: &Ctx,
     exe: &Path,
@@ -176,7 +169,6 @@ where
     extract_to_staging_with_progress(ctx, exe, trailer, free_space, &NoProgress)
 }
 
-/// Same as [`extract_to_staging_with_space`], with progress reporting and cooperative cancellation.
 pub fn extract_to_staging_with_progress<F>(
     ctx: &Ctx,
     exe: &Path,
@@ -459,11 +451,14 @@ fn is_process_alive(pid: u32) -> bool {
     if pid == 0 {
         return true;
     }
+    // SAFETY: OpenProcess takes plain integer flags and a pid and returns a new owned handle on success.
     let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
         return false;
     };
     let mut exit_code = 0u32;
+    // SAFETY: handle is an open process handle with PROCESS_QUERY_LIMITED_INFORMATION and exit_code is a valid out-pointer.
     let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) }.is_ok();
+    // SAFETY: handle is owned by this function and closed once before returning.
     unsafe {
         let _ = CloseHandle(handle);
     }

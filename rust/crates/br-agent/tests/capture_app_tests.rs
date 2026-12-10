@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! MCP `capture_app_now` refusal rules: deny lists, display affinity, private browser windows,
 //! BetterRecall's own windows.
 
+mod common;
+
+use std::path::PathBuf;
+
 use br_agent::guardrails::BadgeResult;
 use br_agent::host::capture_app::{ERR_NSFW_BLOCKED, ERR_NSFW_UNCHECKED, nsfw_gate, refusal};
+use br_agent::worker::{WorkerClient, WorkerSupervisor};
 use br_contracts::PrivacySettings;
+use br_core::CancelToken;
+use common::FakeWorker;
 
 fn ok_badge() -> BadgeResult {
     BadgeResult::NoBadge
@@ -60,8 +67,6 @@ fn own_windows_by_file_name_not_folder() {
     );
 }
 
-// Sweep 12 Fc6: with the explicit-image filter on, a fresh capture leaves only after the NSFW
-// check passes it; a failed check refuses (fail closed). With the filter off nothing is checked.
 #[test]
 fn capture_now_goes_through_the_nsfw_gate() {
     assert_eq!(Ok(()), nsfw_gate(true, || Ok(false)));
@@ -79,4 +84,30 @@ fn capture_now_goes_through_the_nsfw_gate() {
         })
     );
     assert!(!asked);
+}
+
+#[test]
+fn capture_app_uses_nsfw_check() {
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let client = WorkerClient::new(sup.clone());
+
+    let ok = nsfw_gate(true, || {
+        client
+            .nsfw_check(&[1, 2, 3], "image/webp", 0.8, &CancelToken::none())
+            .map(|v| v.dropped)
+            .map_err(|e| e.to_string())
+    });
+    assert_eq!(Ok(()), ok);
+
+    let blocked = nsfw_gate(true, || {
+        client
+            .nsfw_check(&[0xEE, 2, 3], "image/webp", 0.8, &CancelToken::none())
+            .map(|v| v.dropped)
+            .map_err(|e| e.to_string())
+    });
+    assert_eq!(Err(ERR_NSFW_BLOCKED), blocked);
+    assert_eq!(2, launcher.seen_count("nsfw_check", None));
+    assert_eq!(0, launcher.seen_count("embed_image", None));
+    sup.dispose();
 }

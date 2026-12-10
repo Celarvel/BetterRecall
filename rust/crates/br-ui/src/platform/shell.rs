@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -15,9 +15,9 @@ unsafe extern "system" {
     fn RtlGetVersion(lp_version_information: *mut OSVERSIONINFOW) -> i32;
 }
 
-/// Open `url` in the user's default browser via `ShellExecuteW(open)`.
 pub fn open_url(url: &str) -> Result<(), String> {
     let wide: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: wide is NUL-terminated UTF-16 alive across the call and verb is a static UTF-16 literal.
     let h = unsafe {
         ShellExecuteW(
             None,
@@ -36,12 +36,12 @@ pub fn open_url(url: &str) -> Result<(), String> {
     }
 }
 
-/// Return the Windows version string as `major.minor.build.UBR` (or `major.minor.build` if UBR is unavailable).
 pub fn windows_build_string() -> String {
     let mut info = OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
     };
+    // SAFETY: info.dwOSVersionInfoSize matches sizeof(OSVERSIONINFOW) and info is a valid stack out-pointer.
     let status = unsafe { RtlGetVersion(&mut info) };
     if status != 0 {
         return "unknown".to_string();
@@ -49,6 +49,7 @@ pub fn windows_build_string() -> String {
 
     let mut ubr: u32 = 0;
     let mut ubr_size = size_of::<u32>() as u32;
+    // SAFETY: key and value names are static UTF-16 literals and ubr holds ubr_size writable bytes for a DWORD.
     let err = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,

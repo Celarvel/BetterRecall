@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Ported `PipeTests.cs` + pipe/trust/throttle/StepClock/AgentPresence/CliPurge tests from
 //! BatchHCoreTests, Sweep2Tests, Sweep3KTests, Sweep3LCoreTests, Sweep4LTests, Sweep5LTests.
@@ -225,6 +225,7 @@ fn security_descriptor_has_deny_network_user_only_and_medium_label() {
         None,
     );
     let inst = probe.create_instance(true).expect("create instance");
+    // SAFETY: inst holds an open named pipe handle owned for the duration of read_sddl.
     let sddl = unsafe { PipeServer::read_sddl(inst.raw_handle()) }.expect("read_sddl");
     let sid = PipeNames::user_sid().unwrap();
     assert!(sddl.contains(&format!("O:{sid}")), "sddl={sddl}");
@@ -283,8 +284,6 @@ fn settings_toggle_pipes_live() {
     );
 }
 
-/// C4 (sweep 5): stopping the pipes at session end runs in parallel, so a slow handler on
-/// one pipe does not keep the later pipes serving for its whole wait.
 #[test]
 fn stop_does_not_wait_for_one_slow_pipe_before_the_others() {
     let f = PipeFixture::new();
@@ -295,7 +294,6 @@ fn stop_does_not_wait_for_one_slow_pipe_before_the_others() {
     let e2 = entered.clone();
     let release = Arc::new((Mutex::new(false), Condvar::new()));
     let r2 = release.clone();
-    // A search whose query embedding ignores cancel and blocks on `release` keeps one public handler busy.
     *f.embedder.on_embed.lock().unwrap() = Some(Box::new(move |_q, _ct| {
         e2.store(true, Ordering::Release);
         let (lock, cv) = &*r2;
@@ -316,7 +314,6 @@ fn stop_does_not_wait_for_one_slow_pipe_before_the_others() {
     let started = Instant::now();
     thread::scope(|sc| {
         sc.spawn(|| f.pipes.stop());
-        // Poll until MCP pipe stops while the public handler is still blocked on `release`.
         let deadline = Instant::now() + Duration::from_secs(4);
         let mut mcp_stopped = false;
         while Instant::now() < deadline {
@@ -328,7 +325,6 @@ fn stop_does_not_wait_for_one_slow_pipe_before_the_others() {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        // Release the slow handler before asserting so `pipes.stop()` cannot hang on failure.
         {
             let (lock, cv) = &*release;
             *lock.lock().unwrap() = true;
@@ -467,7 +463,6 @@ fn idle_connection_is_closed() {
     assert!((0.3..=3.0).contains(&secs), "elapsed={secs}");
 }
 
-/// Regression B14.
 #[test]
 fn server_check_rejects_a_peer_that_started_after_the_connection() {
     let server = PipeServer::new(
@@ -495,7 +490,6 @@ fn server_check_rejects_a_peer_that_started_after_the_connection() {
     assert_eq!(None, server.check(&older, Some(now)));
 }
 
-/// Regression B14.
 #[test]
 fn client_image_lookup_refuses_a_process_newer_than_the_connection() {
     let pid = ProcessInfo::current_pid();
@@ -505,7 +499,6 @@ fn client_image_lookup_refuses_a_process_newer_than_the_connection() {
     assert!(ProcessInfo::image_path_if_started_before(pid, future).is_some());
 }
 
-/// Regression B15 / B4 (monotonic clock).
 #[test]
 fn throttle_merges_repeats_per_key_and_caps_the_total() {
     let t = AuditThrottle::new(Duration::from_secs(60), 3, 512);
@@ -515,15 +508,13 @@ fn throttle_merges_repeats_per_key_and_caps_the_total() {
         assert_eq!(0, t.admit("a", t0 + Duration::from_secs(1)));
     }
     let t1 = t0 + Duration::from_secs(60);
-    assert_eq!(51, t.admit("A", t1)); // next row carries the merged repeats (case-insensitive)
+    assert_eq!(51, t.admit("A", t1));
     assert_eq!(1, t.admit("b", t1));
     assert_eq!(1, t.admit("c", t1));
-    assert_eq!(0, t.admit("d", t1)); // over the per-window total
+    assert_eq!(0, t.admit("d", t1));
     assert_eq!(2, t.admit("d", t0 + Duration::from_secs(180)));
 }
 
-/// Regression B4: PipeServer reject throttle uses monotonic clock so rejects are still logged
-/// and audited after a window even when wall clock steps backward.
 #[test]
 fn pipe_server_reject_throttle_uses_monotonic_clock_b4() {
     let name = format!("brtest.b4.{}", std::process::id());
@@ -553,13 +544,11 @@ fn pipe_server_reject_throttle_uses_monotonic_clock_b4() {
         assert!(line.contains("Client not allowed."));
     };
 
-    // First reject admitted (times = 1); two more within window merged.
     connect_rejected(&name);
     connect_rejected(&name);
     connect_rejected(&name);
     assert_eq!(vec![1], *rejects.lock().unwrap());
 
-    // Advance monotonic clock past the 60 s window; next reject is admitted with merged count (3).
     *fake_mono.lock().unwrap() = base + Duration::from_secs(61);
     connect_rejected(&name);
     assert_eq!(vec![1, 3], *rejects.lock().unwrap());
@@ -567,7 +556,6 @@ fn pipe_server_reject_throttle_uses_monotonic_clock_b4() {
     drop(srv);
 }
 
-/// Regression B21.
 #[test]
 fn revoked_means_a_permission_turned_off() {
     let on = br_contracts::IpcSettings {
@@ -608,7 +596,6 @@ fn revoked_means_a_permission_turned_off() {
     ));
 }
 
-/// Regression B21.
 #[test]
 fn removing_a_client_from_allow_clients_drops_its_live_connection() {
     let f = PipeFixture::new();
@@ -627,7 +614,6 @@ fn removing_a_client_from_allow_clients_drops_its_live_connection() {
     assert!(line.is_none());
 }
 
-/// Regression B21.
 #[test]
 fn turning_a_permission_off_drops_live_connections() {
     let f = PipeFixture::new();
@@ -658,8 +644,6 @@ fn pipe_manager_names_follow_home() {
     assert_eq!(PipeNames::mcp(&sid, home.path()), mcp);
 }
 
-/// B12 with the 0.3 layout: fixed install folder, shim in `<home>\app\bin`, and 0.2.x
-/// versioned entries under `<home>\app\<version>` still name the bundled CLI.
 #[test]
 fn same_install_file_fixed_install_and_home_shim() {
     let install = Path::new(r"C:\Users\u\AppData\Local\Programs\BetterRecall");
@@ -671,36 +655,29 @@ fn same_install_file_fixed_install_and_home_shim() {
         cli,
         r"C:\Users\u\AppData\Local\BetterRecall\app\0.2.3-dev-0123456789ab\betterrecall.exe"
     ));
-    // The shim names the CLI only, not another program in the install folder.
     assert!(!PipeManager::same_install_file(
         install,
         Some(r"C:\Users\u\AppData\Local\Programs\BetterRecall\other.exe"),
         shim
     ));
-    // A client outside the install folder never matches.
     assert!(!PipeManager::same_install_file(install, Some(r"C:\Temp\betterrecall.exe"), shim));
-    // A versioned entry for another file does not match the CLI.
     assert!(!PipeManager::same_install_file(
         install,
         cli,
         r"C:\Users\u\AppData\Local\BetterRecall\app\0.2.3-dev-0123456789ab\other.exe"
     ));
-    // A shim-named file outside an `app\bin` folder does not match.
     assert!(!PipeManager::same_install_file(install, cli, r"C:\Tools\betterrecall.cmd"));
-    // Not a version folder: "tools" is refused.
     assert!(!PipeManager::same_install_file(
         install,
         cli,
         r"C:\Users\u\AppData\Local\BetterRecall\app\tools\betterrecall.exe"
     ));
-    // Sub-folder relative image admitted when relative paths match across version folders.
     let ui_client = Some(r"C:\Users\u\AppData\Local\Programs\BetterRecall\ui\BetterRecall.UI.exe");
     assert!(PipeManager::same_install_file(
         install,
         ui_client,
         r"C:\Users\u\AppData\Local\BetterRecall\app\0.2.3-aaaaaaaaaaaa\ui\BetterRecall.UI.exe"
     ));
-    // Another root is admitted: only the ...\app\<version>\<file> suffix is checked (kept by design, 2026-11-23).
     assert!(PipeManager::same_install_file(
         install,
         cli,
@@ -713,8 +690,6 @@ fn pipe_stream_overlapped_read_cancellation_completes_cleanly_s3_12() {
     use br_core::CancelSource;
 
     let f = PipeFixture::new();
-    // An allowed client on the public pipe: the server sends nothing until a request arrives,
-    // so only the cancel can end the read.
     let self_exe = ProcessInfo::current_image().unwrap();
     f.set(serde_json::json!({"ipc": {"allowClients": [self_exe]}}));
     let mut c = f.connect(PipeKind::Public);
@@ -733,7 +708,6 @@ fn pipe_stream_overlapped_read_cancellation_completes_cleanly_s3_12() {
         "expected Interrupted io error, got {err:?}"
     );
 
-    // Connection remains usable after cancelled overlapped read.
     let pong = c
         .request("ping", &CancelToken::none())
         .expect("ping io")
@@ -747,10 +721,7 @@ fn audit_throttle_globally_capped_key_not_starved_next_window_s3_14() {
     let t0 = Instant::now();
     assert_eq!(1, t.admit("k1", t0));
     assert_eq!(1, t.admit("k2", t0));
-    // Window is now full; a new key arriving near the end of the window is suppressed.
     assert_eq!(0, t.admit("evil.exe", t0 + Duration::from_secs(59)));
-    // Once the global window rolls over 2 seconds later, evil.exe must be admitted immediately
-    // with its merged count, rather than being trapped on a 60 s per-key cooldown.
     assert_eq!(2, t.admit("evil.exe", t0 + Duration::from_secs(61)));
 }
 
@@ -764,7 +735,7 @@ fn peer_gone_turns_true_when_the_client_end_closes_sweep11_c4() {
     use windows::core::HSTRING;
 
     let name = HSTRING::from(format!(r"\\.\pipe\{}", test_pipe_name("peergone")));
-    // SAFETY: plain Win32 pipe creation with a fresh name; handles are owned below.
+    // SAFETY: name is a valid NUL-terminated UTF-16 pipe path; server handle is wrapped in PipeStream below.
     let server = unsafe {
         CreateNamedPipeW(
             &name,
@@ -778,9 +749,9 @@ fn peer_gone_turns_true_when_the_client_end_closes_sweep11_c4() {
         )
     };
     assert!(!server.is_invalid(), "CreateNamedPipeW failed: {}", std::io::Error::last_os_error());
-    // SAFETY: `server` is a fresh overlapped pipe handle, handed over to the stream.
+    // SAFETY: server was just created by CreateNamedPipeW with FILE_FLAG_OVERLAPPED and is uniquely owned here.
     let stream = unsafe { br_core::PipeStream::from_raw_handle(server) }.expect("wrap server");
-    // SAFETY: opens the client end of the pipe created above.
+    // SAFETY: name is a valid NUL-terminated UTF-16 pipe path; returned client handle is closed below.
     let client = unsafe {
         CreateFileW(
             &name,
@@ -794,13 +765,11 @@ fn peer_gone_turns_true_when_the_client_end_closes_sweep11_c4() {
     }
     .expect("client connect");
     assert!(!stream.peer_gone(), "connected client must not count as gone");
-    // SAFETY: closes the client handle opened above, once.
+    // SAFETY: client was opened by CreateFileW above and is closed exactly once here.
     unsafe { CloseHandle(client) }.expect("close client");
     assert!(stream.peer_gone(), "closed client must count as gone");
 }
 
-// Sweep 9 F1r1: a running program renamed away from its path, with another file put there,
-// no longer counts as running from that path.
 #[test]
 fn image_moved_away_after_start_is_not_still_at_path() {
     let dir = common::test_tmp_root().join(format!("f1r1-{}", std::process::id()));

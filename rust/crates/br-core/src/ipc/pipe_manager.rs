@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Live-reloading manager for the UI, public IPC, and MCP pipes (`PipeManager.cs`).
 
@@ -45,8 +45,6 @@ struct ManagerInner {
     clients_changed: Mutex<Vec<ClientsChangedFn>>,
 }
 
-/// Owns the UI pipe (always), the public pipe (`ipc.enabled`) and the MCP pipe (`mcp.enabled`),
-/// and follows settings changes live.
 pub struct PipeManager {
     inner: Arc<ManagerInner>,
 }
@@ -82,12 +80,10 @@ impl PipeManager {
         }
     }
 
-    /// Default pipe names using `DataPaths::home()`.
     pub fn default_name(kind: PipeKind, s: &Settings) -> String {
         Self::default_name_for_home(kind, s, &DataPaths::home())
     }
 
-    /// Default pipe names scoped to an explicit `home` (avoids mutating env vars in tests).
     pub fn default_name_for_home(kind: PipeKind, s: &Settings, home: &Path) -> String {
         let sid = PipeNames::user_sid().unwrap_or_default();
         match kind {
@@ -124,7 +120,6 @@ impl PipeManager {
             .clone()
     }
 
-    /// For tests: override the non-UI pipe idle-connection timeout (`None` uses `ipc.idleTimeoutS`).
     pub fn set_idle_timeout_for_test(&self, dur: Option<Duration>) {
         self.inner.processor.set_idle_timeout_for_test(dur);
     }
@@ -155,10 +150,6 @@ impl PipeManager {
         image_allowed_inner(&self.inner, kind, image)
     }
 
-    /// B12 (D6): an `ipc.allowClients` entry naming the CLI shim `<home>\app\bin\betterrecall.cmd`,
-    /// or a 0.2.x version folder entry `<home>\app\<version>\<file>`, matches the same
-    /// install-relative file in the agent's own install folder. The launcher-era rule for entries
-    /// beside the install folder was dropped in sweep 6: 0.3 installs to a fixed folder.
     pub fn same_install_file(install_dir: &Path, image: Option<&str>, entry: &str) -> bool {
         let Some(image) = image else {
             return false;
@@ -188,9 +179,6 @@ impl PipeManager {
         Self::home_app_entry_matches(&ent, rel)
     }
 
-    /// B12 (0.3 layout): the install folder is fixed and the CLI shim lives in
-    /// `<home>\app\bin\betterrecall.cmd`; 0.2.x entries named `<home>\app\<version>\<file>`.
-    /// Either names the same file as `rel` (the client image relative to the install folder).
     fn home_app_entry_matches(ent: &str, rel: &str) -> bool {
         let parts: Vec<&str> = ent.split('\\').filter(|p| !p.is_empty()).collect();
         let rel_parts: Vec<&str> = rel.split('\\').filter(|p| !p.is_empty()).collect();
@@ -219,7 +207,6 @@ impl PipeManager {
                 .all(|(a, b)| a.eq_ignore_ascii_case(b))
     }
 
-    /// True when a permission went from on to off (or `require_unlocked` became true).
     pub fn revoked(before: &IpcSettings, now: &IpcSettings) -> bool {
         (before.allow_control && !now.allow_control)
             || (before.allow_purge && !now.allow_purge)
@@ -228,6 +215,7 @@ impl PipeManager {
     }
 
     pub fn stop(&self) {
+        // LOCK: detach servers under gate, then drop gate before calling blocking PipeServer::stop().
         let servers = {
             let mut st = self.inner.gate.lock().unwrap_or_else(|e| e.into_inner());
             st.settings_guard = None;
@@ -244,8 +232,6 @@ impl PipeManager {
             }
             v
         };
-        // C4 (sweep 5): stop all pipes at once; each waits up to 5 s for its handlers, and a
-        // slow UI handler must not keep the public and MCP pipes serving past the session-end budget.
         std::thread::scope(|scope| {
             for s in &servers {
                 scope.spawn(move || s.stop());
@@ -262,9 +248,6 @@ impl Drop for PipeManager {
 
 fn image_allowed_inner(inner: &ManagerInner, kind: PipeKind, image: Option<&str>) -> bool {
     match kind {
-        // Sweep 9 F1/O2: the path alone is not enough; in a release build the file at that path
-        // must still match the signed manifest, checked on every connection (any program copied
-        // to `ui\BetterRecall.UI.exe` after the agent's own start check got full UI-pipe rights).
         PipeKind::Ui => install_image_allowed(&inner.install_dir, InstallLayout::UI_EXE, image),
         PipeKind::Mcp => install_image_allowed(&inner.install_dir, InstallLayout::MCP_EXE, image),
         PipeKind::Public => {
@@ -278,6 +261,7 @@ fn image_allowed_inner(inner: &ManagerInner, kind: PipeKind, image: Option<&str>
     }
 }
 
+// PRIVACY: UI and MCP pipes require both an exact install path match and a verified signed manifest hash.
 fn install_image_allowed(install_dir: &Path, rel: &str, image: Option<&str>) -> bool {
     let expected = InstallLayout::full(install_dir, rel);
     ProcessInfo::same_path(image, Some(&expected.to_string_lossy()))
@@ -349,12 +333,12 @@ fn apply_settings(inner: &Arc<ManagerInner>) {
         if st.stopped {
             return;
         }
-        // Always apply the newest settings snapshot (B13).
         let s = inner.settings.current();
         if st.ui.is_none() {
             st.ui = try_create(inner, PipeKind::Ui, &s);
         }
 
+        // PRIVACY: revoking an IPC permission or removing a client from allowClients immediately closes its live connections.
         if let (Some(pub_srv), Some(prev_ipc)) = (&st.public, &st.public_ipc) {
             let revoked = PipeManager::revoked(prev_ipc, &s.ipc);
             let dropped = pub_srv.drop_where(|peer| {
@@ -386,7 +370,6 @@ fn apply_settings(inner: &Arc<ManagerInner>) {
                 to_stop.push(old);
             }
         if want_public.is_some() && st.public.is_none() {
-            // Stop old public server first if renaming/recreating.
             for old in to_stop.drain(..) {
                 old.stop();
             }
@@ -402,6 +385,7 @@ fn apply_settings(inner: &Arc<ManagerInner>) {
             st.mcp = try_create(inner, PipeKind::Mcp, &s);
         }
     }
+    // LOCK: stop retired pipe servers after releasing gate so blocking accept-loop joins cannot deadlock callbacks.
     for s in to_stop {
         s.stop();
     }

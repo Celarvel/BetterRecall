@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! 0.4.5: background re-OCR and re-embedding of older captures after a model update.
 
@@ -18,12 +18,10 @@ use crate::privacy::{RedactionOptions, Redactor};
 use crate::scheduling::governance::{Governance, GovernanceDecision, GovernanceInputs};
 use crate::seams::ImageDecoder;
 use crate::util::AgentLog;
-use crate::worker::WorkerError;
+use crate::worker::{WorkerError, WorkerLane};
 
-/// Store meta key persisting user acceptance across restarts.
 pub const META_REINDEX_ACTIVE: &str = "reindex_active";
 
-/// Minimal store surface used by [`ReindexRunner`] (implemented for `EncryptedStore` and fakes).
 pub trait ReindexStore: Send + Sync {
     fn store_identity(&self) -> usize;
     fn count_stale_ocr(&self, cur: &str) -> Result<i64, String>;
@@ -97,7 +95,6 @@ impl ReindexStore for EncryptedStore {
     }
 }
 
-/// EWMA throughput estimator over >= 30 s running windows for ETA computation. Pure.
 #[derive(Debug, Clone)]
 pub struct RateTracker {
     alpha: f64,
@@ -124,7 +121,6 @@ impl RateTracker {
         }
     }
 
-    /// Records progress while in the `"running"` state.
     pub fn on_running_tick(&mut self, now_ms: i64, delta_items: i64) {
         let delta = delta_items.max(0);
         let Some(start) = self.window_start_ms else {
@@ -147,13 +143,11 @@ impl RateTracker {
         }
     }
 
-    /// Discards the open measurement window when paused/gated so idle time does not dilute rate.
     pub fn pause(&mut self) {
         self.window_start_ms = None;
         self.window_items = 0;
     }
 
-    /// Clears all state (on start or stop).
     pub fn reset(&mut self) {
         self.rate = None;
         self.window_start_ms = None;
@@ -164,7 +158,6 @@ impl RateTracker {
         self.rate
     }
 
-    /// Estimated seconds remaining; `None` until a rate exists or when not running.
     pub fn eta_secs(&self, remaining: i64, running: bool) -> Option<i64> {
         if !running || remaining <= 0 {
             return None;
@@ -175,13 +168,10 @@ impl RateTracker {
     }
 }
 
-/// Pure gate: returns `false` (block/pause re-OCR and re-embed) while fake inference is effective.
 pub fn reindex_allowed(s: &Settings, release_build: bool) -> bool {
     !br_contracts::developer::effective_fake_inference(s, release_build)
 }
 
-/// Maps paused / governance / laptop-mode image deferral to a reindex gate state.
-/// Returns `None` when the runner is allowed to proceed (`"running"`). Pure.
 pub fn map_gate_state(
     paused: bool,
     decision: &GovernanceDecision,
@@ -205,7 +195,6 @@ pub fn map_gate_state(
     None
 }
 
-/// True when a worker OCR error is transient and should back off and retry.
 pub fn is_transient_ocr_error(err: &WorkerError) -> bool {
     err.model_loading()
         || matches!(err, WorkerError::Transport(_))
@@ -251,6 +240,7 @@ struct RunnerState {
     checked_persisted: bool,
     last_store_id: Option<usize>,
     fake_skip_logged: bool,
+    start_pending_until: i64,
 }
 
 impl RunnerState {
@@ -275,6 +265,7 @@ impl RunnerState {
             checked_persisted: false,
             last_store_id: None,
             fake_skip_logged: false,
+            start_pending_until: 0,
         }
     }
 
@@ -315,6 +306,7 @@ struct RunnerInner {
     on_queue_embeddings: Callback,
     on_progress: Callback,
     clock: ClockFn,
+    // LOCK: Never hold state across store I/O, worker OCR calls, or on_progress / on_queue_embeddings callbacks.
     state: Mutex<RunnerState>,
     wake: Mutex<WakeState>,
     wake_cv: Condvar,
@@ -331,8 +323,10 @@ pub struct ReindexRunner {
 impl ReindexRunner {
     pub const OCR_BATCH_SIZE: usize = 8;
     pub const OFFER_REFRESH_MS: i64 = 5 * 60 * 1000;
+    pub const START_PENDING_MS: i64 = 10 * 60 * 1000;
     pub const TRANSIENT_BACKOFF: Duration = Duration::from_secs(15);
     pub const ACTIVE_PACE_DELAY: Duration = Duration::from_secs(1);
+    pub const KEYFRAME_FIRST_RETRY: Duration = Duration::from_millis(300);
     pub const EMBED_POLL_DELAY: Duration = Duration::from_secs(2);
 
     #[allow(clippy::too_many_arguments)]
@@ -457,7 +451,6 @@ impl ReindexRunner {
         self.signal();
     }
 
-    /// Current public status for `AgentStatus.reindex`. Never queries SQLite.
     pub fn status(&self) -> Option<ReindexStatus> {
         self.inner
             .state
@@ -466,7 +459,6 @@ impl ReindexRunner {
             .public_status()
     }
 
-    /// Snapshot for diagnostics (always returns a struct, even when idle with 0 offers).
     pub fn diagnostics_status(&self) -> ReindexStatus {
         self.inner
             .state
@@ -475,7 +467,6 @@ impl ReindexRunner {
             .snapshot()
     }
 
-    /// User accepted the reindex offer (`reindex start`).
     pub fn start_reindex(&self) -> Result<ReindexStatus, String> {
         let store = (self.inner.store)().ok_or_else(|| "Store is not open.".to_string())?;
         let s = (self.inner.settings)();
@@ -515,6 +506,7 @@ impl ReindexRunner {
                 st.rate.reset();
                 st.offers_dirty = false;
                 st.last_offer_refresh_ms = (self.inner.clock)();
+                st.start_pending_until = st.last_offer_refresh_ms + Self::START_PENDING_MS;
                 st.snapshot()
             };
             (self.inner.on_progress)();
@@ -524,6 +516,7 @@ impl ReindexRunner {
         let snap = {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             st.active = true;
+            st.start_pending_until = 0;
             st.phase = Some(if stale_ocr > 0 { "ocr" } else { "embed" });
             st.state = Some("waiting");
             st.total = total;
@@ -543,8 +536,6 @@ impl ReindexRunner {
         Ok(snap)
     }
 
-    /// User cancelled the reindex run (`reindex stop`). Clears persisted flag; remaining work
-    /// becomes an offer again.
     pub fn stop_reindex(&self) -> Result<ReindexStatus, String> {
         let store = (self.inner.store)();
         if let Some(ref store) = store {
@@ -597,8 +588,6 @@ impl ReindexRunner {
         Ok(snap)
     }
 
-    /// Shuts down the background thread on app exit. Preserves `reindex_active` in store meta so
-    /// an active run resumes after restart.
     pub fn shutdown(&self) {
         self.inner.cts.cancel();
         self.signal();
@@ -638,7 +627,6 @@ impl ReindexRunner {
         }
     }
 
-    /// Runs one step of the reindex loop (public for unit tests).
     pub fn step(&self, ct: &CancelToken) -> Duration {
         let Some(store) = (self.inner.store)() else {
             return Duration::from_secs(5);
@@ -648,7 +636,6 @@ impl ReindexRunner {
         let s = (self.inner.settings)();
         let fake_blocked = !reindex_allowed(&s, br_integrity::is_release_build());
 
-        // Detect store switch and check persisted active flag once per store open.
         let (should_check_persisted, active, ocr_model, hello_seen) = {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.last_store_id != Some(store_id) {
@@ -793,13 +780,27 @@ impl ReindexRunner {
                     (self.inner.on_progress)();
                 }
             }
+            let start_now = {
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let due = st.start_pending_until > now_ms && st.offer_ocr + st.offer_embed > 0;
+                if due || st.start_pending_until <= now_ms {
+                    st.start_pending_until = 0;
+                }
+                due
+            };
+            if start_now {
+                AgentLog::info("reindex: starting the update asked for before the model switch finished");
+                if let Err(e) = self.start_reindex() {
+                    AgentLog::warn(&format!("reindex: start failed: {e}"));
+                }
+                return Duration::from_secs(1);
+            }
             return Duration::from_secs(30);
         }
 
-        // Active: check governance / pause / laptop-mode deferral.
         let paused = (self.inner.paused)();
         let inputs = (self.inner.probe)();
-        let decision = Governance::decide(inputs, &s.governance, &s.capture);
+        let decision = Governance::decide(inputs, &s.governance, &s.capture, &s.budget);
         let defer_images = self.inner.defer_images.load(Ordering::Acquire);
         let is_embed_image_phase =
             ocr_phase_done && embeds_screen_images(&s, image_embedding);
@@ -827,12 +828,24 @@ impl ReindexRunner {
             };
         }
 
-        // Phase 1: Re-OCR.
+        if s.budget.reindex_idle_only && inputs.user_idle_ms < Governance::IDLE_DRAIN_MS {
+            let changed = {
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let c = st.state != Some("waiting");
+                st.state = Some("waiting");
+                st.rate.pause();
+                c
+            };
+            if changed {
+                (self.inner.on_progress)();
+            }
+            return Duration::from_secs(30);
+        }
+
         if !ocr_phase_done {
             return self.step_ocr(&store, &s, ocr_model.as_deref(), image_embedding, inputs, ct);
         }
 
-        // Phase 2: Re-embed.
         self.step_embed(&store, ct)
     }
 
@@ -847,7 +860,6 @@ impl ReindexRunner {
     ) -> Duration {
         let (Some(cur), Some(reader)) = (ocr_model.filter(|_| s.ocr.enabled), &self.inner.reader)
         else {
-            // OCR unavailable or disabled: skip OCR phase without marking rows.
             {
                 let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.ocr_phase_done = true;
@@ -898,6 +910,9 @@ impl ReindexRunner {
                     return Duration::ZERO;
                 }
             }
+            if reader.keyframe_waiting() {
+                return Self::KEYFRAME_FIRST_RETRY;
+            }
             if !reindex_allowed(&(self.inner.settings)(), br_integrity::is_release_build()) {
                 let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                 if !st.fake_skip_logged {
@@ -914,7 +929,6 @@ impl ReindexRunner {
             let thumb = match store.get_keyframe(&row.id) {
                 Ok(Some(t)) => t,
                 Ok(None) => {
-                    // Keyframe gone: mark so we don't retry forever.
                     let _ = store.mark_ocr_rev(row.rid, cur);
                     self.record_ocr_item();
                     continue;
@@ -932,6 +946,7 @@ impl ReindexRunner {
 
             let mut thumb_bytes = thumb.bytes;
             let decoded = self.inner.decoder.decode_bgra(&thumb_bytes, &thumb.mime);
+            // PRIVACY: Zeroize decrypted keyframe bytes immediately after decoding to BGRA.
             thumb_bytes.zeroize();
             let (mut bgra, w, h) = match decoded {
                 Ok(v) => v,
@@ -946,7 +961,18 @@ impl ReindexRunner {
                 }
             };
 
-            let ocr_res = reader.read(&bgra, w, h, w * 4, red.ner_wanted(), ct);
+            let ocr_res = reader.read_in_with_limits(
+                &bgra,
+                w,
+                h,
+                w * 4,
+                red.ner_wanted(),
+                WorkerLane::Backlog,
+                Some(s.budget.ocr_retry_boxes),
+                Some(s.budget.ocr_max_explore),
+                ct,
+            );
+            // PRIVACY: Zeroize decoded BGRA pixels as soon as worker OCR returns.
             bgra.zeroize();
             match ocr_res {
                 Ok(res) => {
@@ -962,6 +988,17 @@ impl ReindexRunner {
                         (self.inner.on_progress)();
                         return Self::TRANSIENT_BACKOFF;
                     }
+                    // PRIVACY: Fail closed when NER entity redaction is enabled but unavailable; never save unredacted OCR text.
+                    if red.entities() && res.entities_missing {
+                        AgentLog::debug("reindex ocr read without the NER detector; backing off");
+                        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.state = Some("waiting");
+                        st.rate.pause();
+                        drop(st);
+                        (self.inner.on_progress)();
+                        return Self::TRANSIENT_BACKOFF;
+                    }
+                    // PRIVACY: Apply redaction to re-OCR text before writing it back into the encrypted store.
                     let redacted = Redactor::apply(&res.lines, &[], red, &row.title);
                     if let Err(e) =
                         store.replace_capture_text(row.rid, &redacted.text, cur, requeue_embedding)
@@ -1009,9 +1046,9 @@ impl ReindexRunner {
                 }
             }
 
-            // Live capture OCR must win: when user is active, pause ~1 s between rows.
-            if !idle && idx + 1 < batch.len() {
-                self.wait_interruptible(Self::ACTIVE_PACE_DELAY, ct);
+            let pace_ms = (self.inner.settings)().budget.reindex_pace_ms;
+            if !idle && pace_ms > 0 && idx + 1 < batch.len() {
+                self.wait_interruptible(Duration::from_millis(pace_ms), ct);
             }
         }
 

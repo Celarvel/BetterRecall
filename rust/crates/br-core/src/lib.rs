@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! BetterRecall Core library (stages A1 + A2 + A3: settings, logging, CoreJson, crypto,
 //! hand-written SQLite3MC binding, encrypted store, vector index, export journal/exporter,
 //! recommender, overlapped Win32 named pipes, command processor, CoreHost, and cloud AI).
+#![allow(clippy::missing_safety_doc)]
 
 pub mod ai;
 pub mod cancel;
@@ -52,7 +53,7 @@ pub use ipc::{
 };
 pub use log::{Log, LogLevel, LogSink};
 pub use privacy_log::{PrivacyLogError, append as append_privacy_log, verify_chain as verify_privacy_log_chain};
-pub use recommender::{EncoderProbe, Recommender};
+pub use recommender::{EncoderProbe, RecLimits, Recommender};
 pub use settings_guard::{GUARD_KEY_LABEL, GUARD_META_KEY, GuardCheckOutcome, SettingsGuard};
 pub use settings_store::SettingsStore;
 pub use sqlite::{Connection, SqliteError, Statement, Transaction, Value};

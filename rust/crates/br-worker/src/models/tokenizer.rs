@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
@@ -177,7 +177,6 @@ impl CharsMap {
     }
 }
 
-/// Pure-Rust SentencePiece encoder supporting both Unigram and BPE `.model` protobufs.
 pub struct GemmaTokenizer {
     spec: TokenizerSpec,
     model_type: ModelType,
@@ -238,7 +237,6 @@ impl GemmaTokenizer {
                 PieceType::Unknown | PieceType::Control | PieceType::Unused => {}
             }
         }
-        // Longest user-defined piece first when splitting raw input segments.
         user_defined.sort_by_key(|e| std::cmp::Reverse(e.0.len()));
 
         let charsmap = if model.precompiled_charsmap.is_empty() {
@@ -271,7 +269,6 @@ impl GemmaTokenizer {
         self.spec.pad_id
     }
 
-    /// Ids with BOS/EOS per spec, truncated to `max_len` (EOS kept as the last id).
     pub fn encode(&self, text: &str, max_len: usize) -> Vec<i64> {
         let owned;
         let input = if self.spec.lowercase {

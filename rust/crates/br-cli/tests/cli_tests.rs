@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::collections::VecDeque;
 use std::fs;
@@ -283,7 +283,6 @@ fn subscribe_streams_until_eof() {
 
 #[test]
 fn purge_with_yes_and_interactive_prompt_flow() {
-    // --yes confirms on the same connection
     let sent = Arc::new(Mutex::new(Vec::new()));
     let sent_c = Arc::clone(&sent);
     let mut out = Vec::new();
@@ -321,7 +320,6 @@ fn purge_with_yes_and_interactive_prompt_flow() {
         ]
     );
 
-    // interactive "no" cancels
     let sent = Arc::new(Mutex::new(Vec::new()));
     let sent_c = Arc::clone(&sent);
     let mut out = Vec::new();
@@ -352,7 +350,6 @@ fn purge_with_yes_and_interactive_prompt_flow() {
     assert!(err_text.contains("Cancelled."));
     assert_eq!(*sent.lock().unwrap(), vec!["purge app chrome.exe".to_string()]);
 
-    // non-interactive without --yes prints HintYes
     let sent = Arc::new(Mutex::new(Vec::new()));
     let sent_c = Arc::clone(&sent);
     let mut out = Vec::new();
@@ -418,7 +415,6 @@ fn mcp_clients_add_remove_snippet_and_unknown_id() {
     fs::create_dir_all(client_env.home.join(".cursor")).unwrap();
     let relay = tmp.path().join("app").join("bin").join("betterrecall-mcp.exe");
 
-    // D3: no relay file yet -> `clients` warns, `add` refuses and writes nothing.
     let target = McpTarget::new(tmp.path(), relay.clone(), true);
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -451,7 +447,6 @@ fn mcp_clients_add_remove_snippet_and_unknown_id() {
     );
     assert!(!client_env.home.join(".cursor").join("mcp.json").exists());
 
-    // D3: a relay for a non-default home without an install record is refused too.
     fs::create_dir_all(relay.parent().unwrap()).unwrap();
     fs::write(&relay, b"relay").unwrap();
     let custom = McpTarget::new(tmp.path(), relay.clone(), false);
@@ -473,7 +468,6 @@ fn mcp_clients_add_remove_snippet_and_unknown_id() {
             .contains("no install record")
     );
 
-    // mcp clients
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = run_mcp_cli(&s(&["clients"]), &client_env, &target, &mut out, &mut err);
@@ -483,7 +477,6 @@ fn mcp_clients_add_remove_snippet_and_unknown_id() {
     assert!(listing.contains("cursor\tCursor\tdetected=yes\tstate=absent"));
     assert!(listing.contains("claude-code\tClaude Code\tdetected=no\tstate=snippet\tsnippet"));
 
-    // mcp add cursor
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = run_mcp_cli(
@@ -498,7 +491,6 @@ fn mcp_clients_add_remove_snippet_and_unknown_id() {
     assert!(String::from_utf8(out).unwrap().contains("cursor: added"));
     assert!(client_env.home.join(".cursor").join("mcp.json").is_file());
 
-    // mcp snippet claude-code
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = run_mcp_cli(
@@ -514,7 +506,6 @@ fn mcp_clients_add_remove_snippet_and_unknown_id() {
     assert!(snip_out.contains("Command: claude mcp add --scope user betterrecall --"));
     assert!(snip_out.contains(&relay.to_string_lossy().into_owned()));
 
-    // mcp remove cursor
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = run_mcp_cli(
@@ -528,10 +519,8 @@ fn mcp_clients_add_remove_snippet_and_unknown_id() {
     assert!(err.is_empty());
     let removed_line = String::from_utf8(out).unwrap();
     assert!(removed_line.contains("cursor: removed"));
-    // D5: the add created the file (no backup); the remove wrote the first backup.
     assert!(removed_line.contains("(backup: "), "{removed_line}");
 
-    // D5: the next write keeps that backup and says it is the first edit's.
     let mut out = Vec::new();
     let mut err = Vec::new();
     assert_eq!(
@@ -551,7 +540,6 @@ fn mcp_clients_add_remove_snippet_and_unknown_id() {
     );
     assert!(!readd_line.contains("(backup: "), "{readd_line}");
 
-    // unknown id -> exit 1 with error on stderr
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = run_mcp_cli(
@@ -565,7 +553,6 @@ fn mcp_clients_add_remove_snippet_and_unknown_id() {
     assert!(out.is_empty());
     assert!(String::from_utf8(err).unwrap().contains("unknown MCP client"));
 
-    // bad mcp subcommand -> exit 1 with USAGE on stderr
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = run_mcp_cli(&s(&[]), &client_env, &target, &mut out, &mut err);

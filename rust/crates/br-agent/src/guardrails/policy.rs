@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Pure guardrail policy decisions (`GuardrailPolicy.cs`).
 
@@ -52,6 +52,55 @@ pub enum GuardReason {
     ForegroundChanged,
 }
 
+impl GuardReason {
+    pub const COUNT: usize = 11;
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::None,
+        Self::SessionLocked,
+        Self::KeyLocked,
+        Self::NoForeground,
+        Self::DenyProcess,
+        Self::DenyPath,
+        Self::DenyTitle,
+        Self::DisplayAffinity,
+        Self::PrivateBadge,
+        Self::BadgeCheckFailed,
+        Self::ForegroundChanged,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::SessionLocked => 1,
+            Self::KeyLocked => 2,
+            Self::NoForeground => 3,
+            Self::DenyProcess => 4,
+            Self::DenyPath => 5,
+            Self::DenyTitle => 6,
+            Self::DisplayAffinity => 7,
+            Self::PrivateBadge => 8,
+            Self::BadgeCheckFailed => 9,
+            Self::ForegroundChanged => 10,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::SessionLocked => "session-locked",
+            Self::KeyLocked => "key-locked",
+            Self::NoForeground => "no-foreground",
+            Self::DenyProcess => "deny-process",
+            Self::DenyPath => "deny-path",
+            Self::DenyTitle => "deny-title",
+            Self::DisplayAffinity => "display-affinity",
+            Self::PrivateBadge => "private-badge",
+            Self::BadgeCheckFailed => "badge-check-failed",
+            Self::ForegroundChanged => "foreground-changed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GuardDecision {
     pub allow: bool,
@@ -87,8 +136,6 @@ impl GuardrailPolicy {
         "thorium.exe",
     ];
 
-    /// Host shown in a browser address bar (`"github.com/x"`, `"https://www.example.org/a?b"`),
-    /// lower case, without `"www."`. Empty for search text, `chrome://`, files, or non-http(s).
     pub fn site_from_address(text: Option<&str>) -> String {
         let Some(raw) = text else {
             return String::new();
@@ -97,8 +144,6 @@ impl GuardrailPolicy {
         if t.is_empty() || t.len() > 2048 || t.chars().any(char::is_whitespace) {
             return String::new();
         }
-        // S2-5: only look for a scheme or host:port before the path, query or fragment. Chrome
-        // and Edge drop `https://`, and paths like `?q=is:open` or `?continue=https://` hold colons.
         let path_at = t.find(['/', '?', '#']);
         let scheme_at = t.find("://").filter(|&i| path_at.is_none_or(|p| i < p));
         let rest = if let Some(idx) = scheme_at {
@@ -108,7 +153,6 @@ impl GuardrailPolicy {
             }
             &t[idx + 3..]
         } else {
-            // Reject schemes like about:blank, mailto:x unless it's host:port(/|$)
             let head = &t[..path_at.unwrap_or(t.len())];
             if head.contains(':') && !is_host_port(head) {
                 return String::new();
@@ -116,19 +160,16 @@ impl GuardrailPolicy {
             t
         };
 
-        // Authority is up to '/', '?', '#'
         let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let authority = &rest[..auth_end];
         if authority.is_empty() {
             return String::new();
         }
-        // Strip optional userinfo@
         let hostport = match authority.rfind('@') {
             Some(at) => &authority[at + 1..],
             None => authority,
         };
         let host_raw = if hostport.starts_with('[') {
-            // IPv6 literal
             let Some(end) = hostport.find(']') else {
                 return String::new();
             };
@@ -149,7 +190,6 @@ impl GuardrailPolicy {
         if host_raw.is_empty() {
             return String::new();
         }
-        // Validate host characters (basic RFC 3986 / IDN host sanity)
         if host_raw.starts_with('.') || host_raw.ends_with('.') || host_raw.contains("..") {
             return String::new();
         }
@@ -169,6 +209,7 @@ impl GuardrailPolicy {
     }
 
     pub fn badge_hides(r: BadgeResult) -> bool {
+        // PRIVACY: fail closed by treating CheckFailed and NotChecked the same as Private so unverified browser windows stay masked.
         matches!(
             r,
             BadgeResult::Private | BadgeResult::CheckFailed | BadgeResult::NotChecked
@@ -226,6 +267,7 @@ impl GuardrailPolicy {
             if badge == BadgeResult::Private {
                 return GuardDecision::deny(GuardReason::PrivateBadge);
             }
+            // PRIVACY: fail closed when Chromium private-mode detection failed or has not run yet.
             if matches!(badge, BadgeResult::CheckFailed | BadgeResult::NotChecked) {
                 return GuardDecision::deny(GuardReason::BadgeCheckFailed);
             }
@@ -287,7 +329,6 @@ impl GuardrailPolicy {
         false
     }
 
-    /// Case-insensitive substring match; `*` matches any run of characters.
     pub fn title_matches(title: &str, patterns: &[String]) -> bool {
         if title.is_empty() {
             return false;
@@ -313,6 +354,7 @@ impl GuardrailPolicy {
     }
 
     pub fn filter_title(title: &str, p: &PrivacySettings) -> String {
+        // PRIVACY: strip window titles matching deny_title_patterns before storing metadata.
         if Self::title_matches(title, &p.deny_title_patterns) {
             String::new()
         } else {
@@ -367,7 +409,6 @@ fn normalize_path(path: &str) -> String {
         .unwrap_or_else(|_| replaced.trim_end_matches('\\').to_string())
 }
 
-/// Expands Windows `%VAR%` environment variables (matching `Environment.ExpandEnvironmentVariables`).
 fn expand_env_vars(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 pub mod blob_cipher;
 pub mod hello_interop;
@@ -21,10 +21,8 @@ pub use key_vault::{
 pub use secure_key::SecureKey;
 pub use unlock_password::{PasswordCheck, UnlockPassword};
 
-/// Cryptographic and key-management errors in `br-core`.
 #[derive(Debug, Error)]
 pub enum CryptoError {
-    /// The key file cannot be unwrapped for good: TPM key gone, DPAPI failed, or file damaged.
     #[error("{0}")]
     KeyLost(String),
     #[error("{0}")]

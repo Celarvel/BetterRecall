@@ -30,3 +30,6 @@ features = [
 
 [dev-dependencies]
 br-mcp-clients = { path = "../br-mcp-clients" }
+
+[lints]
+workspace = true

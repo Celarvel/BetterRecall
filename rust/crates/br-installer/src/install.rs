@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Top-level install, uninstall, and modify orchestration.
 
@@ -46,15 +46,11 @@ use crate::shims;
 use crate::shortcut;
 use crate::swap::{old_folder_path, rename_with_retry, swap_into_place};
 
-/// Installed filename of the payload-stripped setup binary.
 pub const SETUP_EXE: &str = "BetterRecall-Setup.exe";
 
-/// Base single-instance mutex name (scoped via `PipeNames::scoped` for non-default homes).
 pub const SETUP_MUTEX: &str = PipeNames::SETUP_MUTEX;
-/// Base single-instance setup lock name (B1: installer-vs-installer exclusion).
 pub const SETUP_LOCK: &str = PipeNames::SETUP_LOCK;
 
-/// Which AI models the user chose to install (recorded in HKCU; downloaded in I3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModelMode {
     Full,
@@ -64,7 +60,6 @@ pub enum ModelMode {
 }
 
 impl ModelMode {
-    /// Canonical lowercase registry and CLI representation.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Full => "full",
@@ -73,7 +68,6 @@ impl ModelMode {
         }
     }
 
-    /// Parses a case-insensitive model mode string (`full`, `minimal`, `later`).
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "full" => Some(Self::Full),
@@ -83,7 +77,6 @@ impl ModelMode {
         }
     }
 
-    /// Maps `Full`/`Minimal` to the corresponding [`ModelSet`]; returns `None` for `Later`.
     pub fn to_model_set(self) -> Option<ModelSet> {
         match self {
             Self::Full => Some(ModelSet::Full),
@@ -93,7 +86,6 @@ impl ModelMode {
     }
 }
 
-/// Outcome of the model download step during install or modify.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelsResult {
     Complete,
@@ -103,44 +95,30 @@ pub enum ModelsResult {
     Failed(String),
 }
 
-/// Options for [`install`].
 #[derive(Debug, Clone, Default)]
 pub struct InstallOpts {
     pub allow_downgrade: bool,
     pub model_mode: ModelMode,
-    /// When true, records `model_mode` in the registry without downloading or removing models
-    /// (used by silent upgrades when `/models=` was not passed).
     pub skip_model_download: bool,
-    /// Edition to install (plan 0.4.2 item 9), written as HKCU `SetupEdition`; `None` keeps the
-    /// installed one (upgrades without `/edition=`).
     pub edition: Option<Edition>,
-    /// Optional catalog override for tests; production always leaves this `None` (uses embedded).
     pub catalog: Option<Catalog>,
-    /// Optional v1 trust root override for tests; `None` uses the compile-time embedded trust root (or skips).
     pub trust_root: Option<br_integrity::TrustRoot>,
 }
 
-/// Options for [`modify_with_progress`].
 #[derive(Debug, Clone, Default)]
 pub struct ModifyOpts {
     pub model_mode: ModelMode,
-    /// Optional catalog override for tests; production always leaves this `None` (uses embedded).
     pub catalog: Option<Catalog>,
-    /// Optional v1 trust root override for tests; `None` uses the compile-time embedded trust root (or skips).
     pub trust_root: Option<br_integrity::TrustRoot>,
 }
 
-/// Options for [`uninstall`].
 #[derive(Debug, Clone, Default)]
 pub struct UninstallOpts {
     pub delete_data: bool,
-    /// With `delete_data`: the models folder stays (everything else in the data folder goes).
     pub keep_models: bool,
-    /// Optional v1 trust root override for tests; `None` uses the compile-time embedded trust root (or skips).
     pub trust_root: Option<br_integrity::TrustRoot>,
 }
 
-/// Result of an install, uninstall, or modify action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Installed {
@@ -153,21 +131,14 @@ pub enum Outcome {
     },
     Uninstalled {
         reboot_required: bool,
-        /// N2: `Some(home)` when `delete_data` was requested and `home` still exists afterwards
-        /// (e.g. unknown files remained inside it). Kept models alone do not count.
         data_folder_kept: Option<PathBuf>,
-        /// `keep_models`: the models folder that stayed. With "Keep my data and models": a
-        /// custom models folder outside the data folder (it stays too).
         models_kept: Option<PathBuf>,
-        /// "Keep my data and models": the data folder that stayed (sweep 12 V38).
         data_kept: Option<PathBuf>,
     },
     NothingToDo,
-    /// Uninstall handed over to a temp copy of the setup exe (see `cli`).
     Relaunched,
 }
 
-/// Recorded installer lifecycle events for integration tests (C1, F1).
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TestHookEvent {
@@ -188,8 +159,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// RAII guard enabling thread-local event recording (and optional `start_agent` stubbing)
-/// for integration tests (C1, F1).
 #[doc(hidden)]
 pub struct TestHookGuard {
     _private: (),
@@ -247,8 +216,6 @@ fn close_running_hooked_report(ctx: &Ctx) -> Result<Closed, InstallError> {
     close_running_report(ctx)
 }
 
-/// Sweep 9 E5: closes the running app so a model file it holds can be replaced. Only when this
-/// run may start it again (`may_close`); records in `early` whether its window was open.
 fn free_model_files(
     ctx: &Ctx,
     progress: &dyn Progress,
@@ -262,7 +229,6 @@ fn free_model_files(
     let closed = acquire_setup_mutex(&ctx.home).and_then(|_mutex| close_running_hooked_report(ctx));
     match closed {
         Ok(c) => {
-            // Nothing of ours was running: the file is held by something else.
             if !c.agent && !c.ui_visible {
                 return false;
             }
@@ -276,15 +242,11 @@ fn free_model_files(
     }
 }
 
-/// Resolves the models directory for `home`, honoring `settings.json` when present.
 pub fn resolve_models_dir(home: &Path) -> PathBuf {
     read_custom_models_dir(home)
         .unwrap_or_else(|| DataPaths::models_dir(home, &Settings::default()))
 }
 
-/// Sweep 13 N11: bytes still to fetch for `set`, counted through `planned` (the selection Setup
-/// is about to write, see [`planned_selection`]): a missing component counts only the files
-/// this PC downloads, not every backend's graphs.
 fn remaining_model_bytes(
     models_dir: &Path,
     cat: &Catalog,
@@ -310,12 +272,9 @@ fn remaining_model_bytes(
 }
 
 fn remaining_bytes_for_component(models_dir: &Path, comp: &br_fetch::Component) -> u64 {
-    // Sweep 9 E3: shared with the agent's Models page sizes (`br_fetch::remaining_bytes`).
     br_fetch::remaining_bytes(models_dir, comp, true)
 }
 
-/// C2: Full-only components (catalog set `full` minus `minimal`) that have a complete install
-/// on disk (`manifest.json` present).
 pub fn installed_full_only_components<'a>(
     models_dir: &Path,
     catalog: &'a Catalog,
@@ -328,7 +287,6 @@ pub fn installed_full_only_components<'a>(
         .collect()
 }
 
-/// C2: Full-only components (catalog set `full` minus `minimal`) whose folder exists on disk.
 pub fn present_full_only_components<'a>(
     models_dir: &Path,
     catalog: &'a Catalog,
@@ -341,10 +299,6 @@ pub fn present_full_only_components<'a>(
         .collect()
 }
 
-/// Sweep 9 E2: the stored `ModelMode` (the user's own choice) wins. Only without one (an install
-/// from before the value existed) is the mode read from disk: `Full` when every Full-only
-/// component is complete. A single Full-only model added on the Models page no longer turns
-/// the next upgrade or Modify into "Full".
 pub fn detect_existing_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Option<ModelMode> {
     if let Some(stored) = registry::read_model_mode(ctx) {
         return Some(stored);
@@ -371,9 +325,27 @@ pub fn detect_existing_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Optio
     None
 }
 
-/// Sweep 9 E2: the Full-only components a Modify to Minimal removes. Only models Setup put there
-/// (stored mode `Full`, or no stored mode on an old install) go; Full-only models the user added
-/// on the Models page under a Minimal or Later choice stay.
+pub fn preselected_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Option<ModelMode> {
+    let stored = detect_existing_model_mode(ctx, catalog);
+    if stored == Some(ModelMode::Full) {
+        return stored;
+    }
+    let owned_cat;
+    let cat = match catalog {
+        Some(c) => Some(c),
+        None => {
+            owned_cat = Catalog::embedded().ok();
+            owned_cat.as_ref()
+        }
+    };
+    if let Some(c) = cat
+        && !installed_full_only_components(&resolve_models_dir(&ctx.home), c).is_empty()
+    {
+        return Some(ModelMode::Full);
+    }
+    stored
+}
+
 pub fn full_only_to_remove_on_modify<'a>(
     prev_mode: Option<ModelMode>,
     models_dir: &Path,
@@ -385,18 +357,14 @@ pub fn full_only_to_remove_on_modify<'a>(
     }
 }
 
-/// Effective current model mode: the stored `ModelMode`, else the mode read from disk (see
-/// [`detect_existing_model_mode`]), else `Later`.
 pub fn effective_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> ModelMode {
     detect_existing_model_mode(ctx, catalog).unwrap_or(ModelMode::Later)
 }
 
-/// Runs the full installation flow.
 pub fn install(ctx: &Ctx, exe: &Path, opts: &InstallOpts) -> Result<Outcome, InstallError> {
     install_with_progress(ctx, exe, opts, available_disk_space, &NoProgress)
 }
 
-/// Same as [`install`], with an injectable free-space source for tests.
 pub fn install_with_space<F>(
     ctx: &Ctx,
     exe: &Path,
@@ -409,7 +377,6 @@ where
     install_with_progress(ctx, exe, opts, free_space, &NoProgress)
 }
 
-/// Same as [`install_with_space`], with progress reporting and cooperative cancellation.
 pub fn install_with_progress<F>(
     ctx: &Ctx,
     exe: &Path,
@@ -435,10 +402,6 @@ where
     F: FnOnce(&Path) -> Result<u64, InstallError>,
     M: FnOnce(&Path) -> Result<u64, InstallError>,
 {
-    // B1 / C1: take SETUP_LOCK for installer-vs-installer exclusion; SETUP_MUTEX is taken
-    // only right before closing the running app so refused runs never signal an update.
-    // Sweep 8 S7-14: hold _lock across report_last_install and skip reporting AlreadyRunning
-    // so a refused concurrent instance never clobbers the active installer's report.
     let _lock = match acquire_setup_lock(&ctx.home) {
         Ok(lock) => lock,
         Err(e @ InstallError::AlreadyRunning) => {
@@ -464,7 +427,6 @@ where
         Ok(_) => crate::error::exit_code::OK,
         Err(e) => {
             let code = e.exit_code();
-            // N1: log every non-zero install result with exit code and error Display before report_last_install
             log_line(&ctx.home, &format!("install failed (exit {code}): {e}"));
             code
         }
@@ -476,7 +438,6 @@ where
             .map(|m| m.version)
             .unwrap_or_default(),
     };
-    // C1: report the result to the agent at the end of every install/upgrade run
     report_last_install(&ctx.home, &version, exit_code);
     outcome
 }
@@ -493,7 +454,6 @@ where
     F: FnOnce(&Path) -> Result<u64, InstallError>,
     M: FnOnce(&Path) -> Result<u64, InstallError>,
 {
-    // Plan 0.4.2 item 9: the edition decides the model set (Lite takes the Lite set).
     let edition = opts.edition.unwrap_or_else(|| installed_edition(ctx));
     log_line(
         &ctx.home,
@@ -512,8 +472,6 @@ where
         return Err(InstallError::Cancelled);
     }
 
-    // The payload hash is checked once, by `extract_to_staging_with_progress`, before anything is
-    // extracted; the version read here only decides whether to refuse a downgrade.
     let trailer = read_trailer(exe)?;
     let manifest = read_setup_manifest(exe, &trailer)?;
 
@@ -569,9 +527,6 @@ where
     )?;
     let version = staged.manifest.version.clone();
 
-    // Sweep 8 S7-2: the stub goes into the staging folder and the whole folder, stub included, is
-    // checked before anything is closed or swapped. A failed copy or check now leaves the old
-    // install untouched (it used to run after the swap had already deleted the old folder).
     if let Err(e) = copy_stub_exe(exe, stub_len(&trailer), &staged.dir) {
         let _ = fs::remove_dir_all(&staged.dir);
         log_line(&ctx.home, &format!("install: copying {SETUP_EXE} failed: {e}"));
@@ -581,8 +536,6 @@ where
     let mut verified_payload_trust: Option<br_integrity::VerifiedTrust> = None;
     if let Some(ref v1) = trust_root {
         let now = std::time::SystemTime::now();
-        // Newest of: embedded v1, trust already stored on this PC, trust shipped in the payload
-        // (each chain-verified from v1), so an older payload cannot undo a revocation.
         let check_res = br_integrity::load_startup_trust_with_root(v1, &ctx.home, &staged.dir, now)
         .and_then(|trust| {
             br_integrity::check_dir(&staged.dir, &trust, br_integrity::Purpose::Installer)
@@ -616,31 +569,24 @@ where
         return Err(InstallError::Cancelled);
     }
 
-    // Sweep 9 E2: store the mode the user chose. "Install models later" changes no models, so
-    // on an upgrade it keeps the stored choice instead of overwriting it.
     let effective_mode_after = match (opts.model_mode, registry::read_model_mode(ctx)) {
         (ModelMode::Later, Some(stored)) => stored,
         (chosen, _) => chosen,
     };
 
     let agent_started = {
-        // C1: take SETUP_MUTEX only right before closing the running app and release it once
-        // the swap, registration, relay copy and (when start_after) agent start are done.
+        // LOCK: hold setup mutex across agent stop, folder swap, and registration so the agent and MCP relay wait for the swap to finish.
         let _mutex = acquire_setup_mutex(&ctx.home)?;
 
         progress.step(Step::Closing);
         let agent_was_running = close_running_hooked(ctx)?;
-        // N2: any failure or cancel from here on restarts the agent that was running, so a
-        // refused upgrade (folder in use, exit 3) does not leave BetterRecall stopped.
         let mut restart_on_exit = RestartAgentGuard {
             ctx,
             armed: agent_was_running,
             op: "install",
         };
 
-        // Checkpoint 5 C1: the worker owns the point of no return. A Cancel that arrives after
-        // this commit (during launcher cleanup or the swap) is ignored instead of silently
-        // turning into a stopped model download.
+        // LOCK: point of no return via CancelGate; once committed, later cancel clicks cannot abort the swap.
         if !progress.commit() {
             let _ = fs::remove_dir_all(&staged.dir);
             log_line(&ctx.home, "install cancelled before swap");
@@ -669,6 +615,12 @@ where
         }
         shortcut::create_shortcut(ctx)?;
 
+        let sel_cat = model_plan
+            .as_ref()
+            .map(|(cat, _)| cat)
+            .or(opts.catalog.as_ref());
+        write_model_selection(&ctx.home, edition == Edition::Lite, sel_cat);
+
         restart_on_exit.armed = false;
         if ctx.start_after {
             start_agent(ctx)?;
@@ -678,46 +630,29 @@ where
         }
     };
 
-    // 0.4.3: which model files belong on this PC, for this download and every later one.
-    let sel_cat = model_plan
-        .as_ref()
-        .map(|(cat, _)| cat)
-        .or(opts.catalog.as_ref());
-    write_model_selection(&ctx.home, edition == Edition::Lite, sel_cat);
-
-    // C1: model download runs after the new agent was started, with SETUP_MUTEX released.
     let models = if let Some((ref cat, set)) = model_plan {
         progress.step(Step::DownloadingModels);
         let early = std::cell::Cell::new(None::<bool>);
         let free_files = || free_model_files(ctx, progress, agent_started, &early);
         let (result, mut downloaded_files) =
             download_models_set(&ctx.home, cat, set, progress, &free_files);
-        // Sweep 9 E5: the app was closed for a file replacement; start it again below.
         if early.get().is_some() {
             downloaded_files = downloaded_files.max(1);
         }
-        // C1: if any component was downloaded and the agent was started by this run, restart it
-        // (holding SETUP_MUTEX only around close + start) so the worker loads the new models.
-        // Checkpoint 5b C4: also after a Stop or failure that left newly completed components.
-        // 0.4.1 hardware check stage 2 runs only after a complete fresh download, with the agent
-        // (and its worker) closed so nothing else uses the device while it is measured.
-        let measure = downloaded_files > 0 && result == ModelsResult::Complete;
+        let measure = setup_bench_requested() && downloaded_files > 0 && result == ModelsResult::Complete;
         if downloaded_files > 0 && agent_started {
-            // Checkpoint 5 X1: leave DownloadingModels so "Stop download" no longer applies.
             progress.step(Step::Closing);
             let _mutex = acquire_setup_mutex(&ctx.home)?;
             let closed = close_running_hooked_report(ctx)?;
-            if measure && check_speed(ctx, set, progress) {
-                fetch_siglip_after_stage2(&ctx.home, cat, progress);
+            if measure {
+                check_speed(ctx, set, progress);
             }
             start_agent(ctx)?;
-            // Sweep 9 E4: the user opened BetterRecall while the models downloaded; bring the
-            // window back instead of leaving only the (tray) agent running.
             if closed.ui_visible || early.get() == Some(true) {
                 start_ui(ctx);
             }
-        } else if measure && check_speed(ctx, set, progress) {
-            fetch_siglip_after_stage2(&ctx.home, cat, progress);
+        } else if measure {
+            check_speed(ctx, set, progress);
         }
         result
     } else {
@@ -732,7 +667,6 @@ where
     Ok(Outcome::Installed { version, models })
 }
 
-/// Restarts the agent from the install folder when an install that closed it does not finish.
 struct RestartAgentGuard<'a> {
     ctx: &'a Ctx,
     armed: bool,
@@ -765,12 +699,10 @@ impl Drop for RestartAgentGuard<'_> {
     }
 }
 
-/// Uninstalls BetterRecall from `ctx.install_dir`, optionally deleting allowlisted data in `ctx.home`.
 pub fn uninstall(ctx: &Ctx, opts: &UninstallOpts) -> Result<Outcome, InstallError> {
     uninstall_with_progress(ctx, opts, &NoProgress)
 }
 
-/// Same as [`uninstall`], with progress reporting.
 pub fn uninstall_with_progress(
     ctx: &Ctx,
     opts: &UninstallOpts,
@@ -781,7 +713,6 @@ pub fn uninstall_with_progress(
     }
     let outcome = uninstall_with_progress_inner(ctx, opts, progress);
     if let Err(ref e) = outcome {
-        // N1: log every non-zero uninstall result with exit code and error Display
         log_line(
             &ctx.home,
             &format!("uninstall failed (exit {}): {e}", e.exit_code()),
@@ -795,8 +726,6 @@ fn uninstall_with_progress_inner(
     opts: &UninstallOpts,
     progress: &dyn Progress,
 ) -> Result<Outcome, InstallError> {
-    // B1 / C1: take SETUP_LOCK for installer-vs-installer exclusion; SETUP_MUTEX is taken
-    // only from closing the app to the end (after the integrity hash).
     let _lock = acquire_setup_lock(&ctx.home)?;
     log_line(
         &ctx.home,
@@ -808,7 +737,6 @@ fn uninstall_with_progress_inner(
         ),
     );
 
-    // F4: check cancel before every step up to the point of no return.
     if progress.cancelled() {
         log_line(&ctx.home, "uninstall cancelled before integrity check");
         return Err(InstallError::Cancelled);
@@ -843,20 +771,17 @@ fn uninstall_with_progress_inner(
         return Err(InstallError::Cancelled);
     }
 
-    // C1: take SETUP_MUTEX from closing the app to the end.
+    // LOCK: hold setup mutex while stopping the agent and removing install files so no concurrent start races with uninstall.
     let _mutex = acquire_setup_mutex(&ctx.home)?;
 
     progress.step(Step::Closing);
     let agent_was_running = close_running_hooked(ctx)?;
-    // C3 / F4: restart agent if cancelled before removal or if rename fails.
     let mut restart_on_exit = RestartAgentGuard {
         ctx,
         armed: agent_was_running,
         op: "uninstall",
     };
 
-    // Sweep 8 S7-3 (recheck): past this point Cancel is refused (commit), so the page does not
-    // say "Cancelling..." while the removal runs to its end.
     if progress.cancelled() || !progress.commit() {
         log_line(&ctx.home, "uninstall cancelled before removing files");
         return Err(InstallError::Cancelled);
@@ -898,10 +823,8 @@ fn uninstall_with_progress_inner(
                     path: ctx.install_dir.clone(),
                 });
             }
-            // Folder moved aside successfully (point of no return): disarm agent restart.
             restart_on_exit.armed = false;
 
-            // C3: unregister and remove shortcut AFTER rename succeeds
             progress.step(Step::Unregistering);
             registry::unregister(ctx)?;
             shortcut::remove_shortcut(ctx)?;
@@ -914,7 +837,6 @@ fn uninstall_with_progress_inner(
                         old_dir.display()
                     ),
                 );
-                // F4: schedule cleanup with RunOnce fallback
                 reboot_required = schedule_old_folder_cleanup(ctx, &old_dir);
             }
         }
@@ -930,17 +852,12 @@ fn uninstall_with_progress_inner(
     }
 
     shims::remove_relay_and_shim(ctx);
-    // Sweep 9 C4 (fixer G2): drop AI client entries that point at the relay just removed.
-    // Test and dev-root runs use a fake client profile (`Ctx::mcp_client_env`).
     shims::remove_client_entries(ctx);
 
-    // Remove the machine-level Developer Mode registry flag if present (ignoring any error).
     if ctx.reg_prefix.is_empty() {
         let _ = br_contracts::developer::delete_machine_flag();
     }
 
-    // 0.4.3: what Windows recorded about the executables (display names, compatibility
-    // assistant, app-switch counters, tray icon state).
     if let Some(lad) = known_folder(&FOLDERID_LocalAppData) {
         let n = registry::remove_shell_traces(ctx, &lad);
         log_line(
@@ -956,11 +873,10 @@ fn uninstall_with_progress_inner(
         models_kept =
             read_custom_models_dir(&ctx.home).filter(|m| !m.starts_with(&ctx.home) && m.exists());
     }
+    // PRIVACY: delete-data uninstall removes stored history, keys, and the TPM-sealed key only when the user explicitly opted in.
     if opts.delete_data {
         progress.step(Step::DeletingData);
         models_kept = delete_home_data(&ctx.home, opts.keep_models)?;
-        // The wrapping key lives in the TPM, outside the folder. Production only: test runs
-        // (registry prefix set) never touch the machine's TPM.
         if ctx.reg_prefix.is_empty() {
             match crate::tpm::delete_key_for(&ctx.home) {
                 Ok(found) => log_line(&ctx.home, &format!("uninstall: TPM key removed={found}")),
@@ -982,16 +898,11 @@ fn uninstall_with_progress_inner(
 
     let data_folder_kept = if opts.delete_data {
         if DataPaths::is_default_home(&ctx.home) {
-            // The default data folder is BetterRecall's own: what the list above did not name
-            // goes too (logs included, after the last line), except the kept models.
             let _ = sweep_home(&ctx.home, models_kept.as_deref());
         } else {
-            // Remove logs\ after the final log line is written; ignore failure.
             let _ = fs::remove_dir_all(DataPaths::logs_dir(&ctx.home));
-            // Remove ctx.home only if it is now empty (leaves app\ or unknown files intact).
             let _ = fs::remove_dir(&ctx.home);
         }
-        // N2: report when the data folder still holds more than the kept models.
         home_has_other_than(&ctx.home, models_kept.as_deref()).then(|| ctx.home.clone())
     } else {
         None
@@ -1006,8 +917,6 @@ fn uninstall_with_progress_inner(
     })
 }
 
-/// Delete-data on the default data folder: removes everything in `home` except `keep` (the kept
-/// models folder, which may sit deeper inside `home`). `keep` None removes `home` itself.
 pub fn sweep_home(home: &Path, keep: Option<&Path>) -> io::Result<()> {
     let Some(keep) = keep.filter(|k| path_is_under_prefix(k, &normalized_dir_prefix(home))) else {
         return match fs::remove_dir_all(home) {
@@ -1033,7 +942,6 @@ pub fn sweep_home(home: &Path, keep: Option<&Path>) -> io::Result<()> {
     Ok(())
 }
 
-/// `home` exists and holds something besides `keep` (and the folders leading to it).
 pub fn home_has_other_than(home: &Path, keep: Option<&Path>) -> bool {
     let Ok(entries) = fs::read_dir(home) else {
         return false;
@@ -1058,7 +966,6 @@ pub fn home_has_other_than(home: &Path, keep: Option<&Path>) -> bool {
     false
 }
 
-/// Updates the chosen [`ModelMode`] in the registry and downloads or removes model components.
 pub fn modify_with_progress(
     ctx: &Ctx,
     opts: &ModifyOpts,
@@ -1066,7 +973,6 @@ pub fn modify_with_progress(
 ) -> Result<Outcome, InstallError> {
     let outcome = modify_with_progress_inner(ctx, opts, progress);
     if let Err(ref e) = outcome {
-        // N1: log every non-zero modify result with exit code and error Display
         log_line(
             &ctx.home,
             &format!("modify failed (exit {}): {e}", e.exit_code()),
@@ -1080,7 +986,6 @@ fn modify_with_progress_inner(
     opts: &ModifyOpts,
     progress: &dyn Progress,
 ) -> Result<Outcome, InstallError> {
-    // B1: take SETUP_LOCK for installer-vs-installer exclusion (NOT SETUP_MUTEX)
     let _lock = acquire_setup_lock(&ctx.home)?;
     let prev_mode = registry::read_model_mode(ctx);
     log_line(
@@ -1122,7 +1027,6 @@ fn modify_with_progress_inner(
         }
     }
 
-    // Checkpoint 5 X2: point of no return for Modify (see install).
     if !progress.commit() {
         log_line(&ctx.home, "modify cancelled before saving settings");
         return Err(InstallError::Cancelled);
@@ -1135,15 +1039,12 @@ fn modify_with_progress_inner(
         verify_relay_copy(ctx, verified_install_trust.as_ref());
     }
 
-    // Plan 0.4.2 item 9: Modify keeps the edition; a Lite install downloads the Lite set.
     let models = match model_set_for(opts.model_mode, installed_edition(ctx)) {
         None => ModelsResult::Skipped,
         Some(set) => {
             let cat = resolve_catalog(opts.catalog.as_ref())?;
             let models_dir = resolve_models_dir(&ctx.home);
 
-            // C6 / sweep 9 E2: Modify to Minimal removes the Full-only components Setup put there,
-            // never ones the user added on the Models page under a Minimal or Later choice.
             let full_only: Vec<&str> = if opts.model_mode == ModelMode::Minimal {
                 full_only_to_remove_on_modify(prev_mode, &models_dir, &cat)
                     .into_iter()
@@ -1153,19 +1054,13 @@ fn modify_with_progress_inner(
                 Vec::new()
             };
 
-            // B1 / F1: download first WITHOUT holding SETUP_MUTEX and WITHOUT closing the app,
-            // so at most one close/start pair happens per Modify.
             progress.step(Step::DownloadingModels);
             let early = std::cell::Cell::new(None::<bool>);
             let free_files = || free_model_files(ctx, progress, true, &early);
             let (result, downloaded_files) =
                 download_models_set(&ctx.home, &cat, set, progress, &free_files);
-            // Sweep 9 E5: closed for a file replacement, so it is started again below.
             let closed_for_replace = early.get().is_some();
 
-            // Checkpoint 5b C2: after the point of no return only "Stop download" can end the
-            // download early. It stops the models, not the Modify: the Full-only components are
-            // still removed so the files match the saved Minimal mode.
             if result == ModelsResult::Cancelled && !full_only.is_empty() {
                 log_line(
                     &ctx.home,
@@ -1174,22 +1069,15 @@ fn modify_with_progress_inner(
             }
             {
                 let need_remove = !full_only.is_empty();
-                // Checkpoint 5b C4: reload also when components finished before a Stop.
                 let need_reload = downloaded_files > 0;
 
-                // F1: close/start at most once; if nothing is removed and nothing was downloaded,
-                // do not close the app at all.
-                // Sweep 8 S7-11: a reload alone only makes sense when the agent will be started
-                // again; with /norun it would stop a running agent and leave it stopped.
                 if need_remove
                     || closed_for_replace
                     || (need_reload && ctx.start_after && agent_running(ctx))
                 {
                     if need_remove {
-                        // F4: disable Cancel once removal starts.
                         progress.step(Step::RemovingModels);
                     }
-                    // B1: hold SETUP_MUTEX only around close, removal, and restart.
                     let _mutex = acquire_setup_mutex(&ctx.home)?;
                     let agent_was_running = close_running_hooked(ctx)?;
                     let mut restart_on_exit = RestartAgentGuard {
@@ -1245,9 +1133,6 @@ fn modify_with_progress_inner(
     })
 }
 
-/// Sweep 9 F4: the relay copy in `<home>\app\bin` sits outside the signed folder; check it
-/// against the manifest entry of the install's `betterrecall-mcp.exe` right after copying. A copy
-/// that does not match is removed (AI clients then fail to start it instead of running it).
 fn verify_relay_copy(ctx: &Ctx, trust: Option<&br_integrity::VerifiedTrust>) {
     let Some(trust) = trust else {
         return;
@@ -1271,8 +1156,6 @@ fn verify_relay_copy(ctx: &Ctx, trust: Option<&br_integrity::VerifiedTrust>) {
     }
 }
 
-/// Copies verified trust files `trust-2..=max_ver` shipped in the payload into
-/// `<home>\cache\updates\trust\` when the stored chain is older, never downgrading stored trust.
 fn persist_payload_trust(
     home: &Path,
     install_dir: &Path,
@@ -1325,8 +1208,6 @@ fn start_agent(ctx: &Ctx) -> Result<(), InstallError> {
     if is_start_agent_stubbed() {
         return Ok(());
     }
-    // Sweep 9 review 3: Setup still holds SETUP_MUTEX here; the flag makes this agent wait for
-    // the release, where any other start exits at once.
     Command::new(&agent)
         .arg(InstallLayout::FROM_SETUP_FLAG)
         .current_dir(br_contracts::DataPaths::ensure_run_dir(&ctx.home))
@@ -1335,7 +1216,6 @@ fn start_agent(ctx: &Ctx) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Starts `ui\BetterRecall.UI.exe --page home` (best effort; failures are only logged).
 fn start_ui(ctx: &Ctx) {
     let ui = ctx.install_dir.join(InstallLayout::UI_EXE);
     log_line(&ctx.home, &format!("reopening {}", ui.display()));
@@ -1386,8 +1266,6 @@ fn download_models_set(
     record_hook(TestHookEvent::DownloadModels);
     let models_dir = resolve_models_dir(home);
     let components = catalog.components_for(set);
-    // Checkpoint 5b C4: components complete (manifest.json) before the download, so a Stop or
-    // failure can still report the components that finished during this run.
     let complete = |c: &br_fetch::Component| models_dir.join(&c.id).join("manifest.json").is_file();
     let before: Vec<&str> = components
         .iter()
@@ -1400,8 +1278,6 @@ fn download_models_set(
             .filter(|c| complete(c) && !before.contains(&c.id.as_str()))
             .count() as u64
     };
-    // Sweep 9 E1: the agent may be downloading into the same folder (Models page); wait for it
-    // (Stop download still works) instead of failing on its .part file.
     let fetch_opts = InstallOptions::for_catalog(catalog).waiting_for_other_download();
     if br_fetch::models_download_running(&models_dir) {
         log_line(home, "another model download is running; waiting for it to finish");
@@ -1430,8 +1306,6 @@ fn download_models_set(
         )
     };
     let mut outcome = run();
-    // Sweep 9 E5: a file being replaced is open in the running app's worker. Close the app (the
-    // caller starts it again afterwards) and finish the same download; its verified parts stay.
     if let Err(FetchError::FileOpen { ref path }) = outcome {
         log_line(
             home,
@@ -1480,8 +1354,6 @@ fn download_models_set(
     }
 }
 
-/// Refuses unsafe `home` paths before deleting BetterRecall data:
-/// empty paths, drive/UNC roots, the user profile folder, and `%LOCALAPPDATA%` itself.
 pub fn validate_delete_data_home(home: &Path) -> Result<(), InstallError> {
     if home.as_os_str().is_empty() {
         return Err(InstallError::Usage(
@@ -1526,15 +1398,12 @@ pub fn validate_delete_data_home(home: &Path) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Deletes the allowlisted data in `home`. With `keep_models` the models folder stays and is
-/// returned (when it exists).
 fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, InstallError> {
     validate_delete_data_home(home)?;
     if !home.exists() {
         return Ok(None);
     }
 
-    // Read custom models_dir from settings.json before removing settings.json.
     let custom_models_dir = read_custom_models_dir(home);
 
     let default_models_dir = DataPaths::models_dir(home, &Settings::default());
@@ -1552,12 +1421,11 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         home.join("store.db-wal"),
         home.join("store.db-shm"),
         DataPaths::settings_file(home),
-        home.join("settings.json.bad"), // C8
-        home.join("exports.pending"),   // C8
+        home.join("settings.json.bad"),
+        home.join("exports.pending"),
         home.join("capture-monitors.txt"),
         home.join("capture-monitors.txt.tmp"),
         DataPaths::agent_pid_file(home),
-        // Sweep 12 Ec2: stored MCP "Always" approvals must not outlive "Delete my data".
         home.join("mcp-approvals.json"),
         home.join("mcp-approvals.json.tmp"),
         DataPaths::developer_mode_used_file(home),
@@ -1566,7 +1434,6 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         remove_file_if_exists(&file)?;
     }
 
-    // C8: check DataPaths::updates_dir; skip if cache is already removed whole
     let updates_dir = DataPaths::updates_dir(home);
     if updates_dir.exists() {
         remove_dir_all_if_exists(&updates_dir)?;
@@ -1603,7 +1470,6 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         }
     }
 
-    // C8: remove <home>\app\bin\*.old-* relay copies (best effort; locked logged and skipped)
     let bin_dir = home.join("app").join("bin");
     if bin_dir.is_dir() {
         shims::sweep_old_files(&bin_dir, home);
@@ -1614,13 +1480,12 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
     Ok(kept)
 }
 
-/// Hardware check stage 2: benchmark the installed models and report the verdict. Never fails the
-/// install; a missing worker or a failed run is only logged.
-///
-/// Lite (plan 0.4.2 item 9) skips it: the benchmark judges the image embedder, which the Lite set
-/// does not have, and a Lite install is already the answer to a weak verdict.
-/// Runs hardware check stage 2. Returns true when the benchmark rejected EmbeddingGemma 2 on
-/// an Intel NPU and SigLIP 2 is not installed (0.4.3: SigLIP 2 is then downloaded).
+pub fn setup_bench_requested() -> bool {
+    std::env::var_os(SETUP_BENCH_ENV).is_some_and(|v| v == "1")
+}
+
+pub const SETUP_BENCH_ENV: &str = "BR_SETUP_BENCH";
+
 fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> bool {
     use crate::hwcheck::speed;
     if set == ModelSet::Lite {
@@ -1639,6 +1504,7 @@ fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> 
         Ok(bench) => {
             match speed::evaluate_speed(&bench, tokens, whisper) {
                 Some(check) => {
+                    speed::save_verdict(&ctx.home, &check);
                     log_line(&ctx.home, &check.log_line());
                     progress.speed_checked(&check);
                 }
@@ -1670,14 +1536,9 @@ fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> 
     }
 }
 
-/// 0.4.3: writes `<models>\selection.json` from this PC's hardware: the graphs of the backends
-/// the worker can pick here, and SigLIP 2 left out unless an Intel NPU may need it. Exclusions
-/// the agent made after a benchmark stay. On an NPU PC an installed SigLIP 2 stays too (the
-/// agent removes it after a benchmark that does not choose it); a fresh one waits for stage 2.
 fn write_model_selection(home: &Path, lite: bool, catalog: Option<&Catalog>) {
     let models_dir = resolve_models_dir(home);
     let profile = probe_hardware_profile();
-    let had_file = br_fetch::Selection::path(&models_dir).is_file();
     let siglip = br_fetch::selection::SIGLIP;
     let siglip_present = models_dir.join(siglip).join("manifest.json").is_file();
     let owned_cat;
@@ -1688,11 +1549,9 @@ fn write_model_selection(home: &Path, lite: bool, catalog: Option<&Catalog>) {
             owned_cat.as_ref()
         }
     };
-    // Sweep 13 N12: under the selection lock (the agent Setup just started may write it too).
+    let _ = lite;
     match br_fetch::Selection::update(&models_dir, |sel| {
-        apply_hardware_selection(sel, &profile, had_file, siglip_present);
-        apply_ocr_selection(sel, &models_dir, home, &profile, lite);
-        apply_ner_selection(sel, &models_dir, home, cat);
+        apply_setup_selection(sel, &profile, cat, siglip_present);
     }) {
         Ok(sel) => log_line(
             home,
@@ -1713,105 +1572,30 @@ fn write_model_selection(home: &Path, lite: bool, catalog: Option<&Catalog>) {
     }
 }
 
-/// This PC's hardware, reduced to what decides the model selection.
 pub(crate) fn probe_hardware_profile() -> br_fetch::HardwareProfile {
     let hw = crate::hwcheck::probe();
     crate::hwcheck::hardware_profile(&hw, crate::hwcheck::intel_cpu())
 }
 
-/// The hardware part of `selection.json` ([`write_model_selection`]): this PC's backends, and
-/// SigLIP 2 left out unless an Intel NPU may need it and it is already on disk or chosen.
-pub(crate) fn apply_hardware_selection(
+pub(crate) fn apply_setup_selection(
     sel: &mut br_fetch::Selection,
     profile: &br_fetch::HardwareProfile,
-    had_file: bool,
+    catalog: Option<&Catalog>,
     siglip_present: bool,
 ) {
     sel.backends = br_fetch::Selection::for_hardware(profile).backends;
-    if !profile.intel_npu || (!had_file && !siglip_present) {
+    if let Some(c) = catalog {
+        for comp in &c.components {
+            if comp.id != br_fetch::selection::SIGLIP {
+                sel.include(c, &comp.id, None);
+            }
+        }
+    }
+    if !siglip_present {
         sel.exclude(br_fetch::selection::SIGLIP, None);
     }
-    // 0.4.5 (user decision D1): every OCR recogniser is installed; scripts an earlier version
-    // pruned after a benchmark come back with this setup's download.
-    sel.exclude_files.remove("ocr");
-    sel.exclude_components.remove("ocr");
 }
 
-/// 0.4.5-beta.part2: of the OCR recognisers, only the one `ocr.model`/`ocr.precision` (from a
-/// kept `settings.json`, else the defaults) choose for this PC and edition is downloaded.
-pub(crate) fn apply_ocr_selection(
-    sel: &mut br_fetch::Selection,
-    models_dir: &Path,
-    home: &Path,
-    profile: &br_fetch::HardwareProfile,
-    lite: bool,
-) {
-    let value: Option<serde_json::Value> = std::fs::read_to_string(DataPaths::settings_file(home))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&br_contracts::strip_jsonc(&raw)).ok());
-    let get = |key: &str| -> String {
-        value
-            .as_ref()
-            .and_then(|v| v.get("ocr")?.get(key)?.as_str().map(str::to_string))
-            .unwrap_or_else(|| "auto".to_string())
-    };
-    let (model, precision, device) = (get("model"), get("precision"), get("device"));
-    let wanted = br_contracts::ocr_models::wanted_files(
-        &model,
-        &precision,
-        &device,
-        lite,
-        profile.intel_npu,
-        profile.intel_gpu,
-    );
-    let dir = models_dir.join("ocr");
-    let keep =
-        br_contracts::ocr_models::keep_files(&model, lite, &wanted, |f| dir.join(f).is_file());
-    sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
-}
-
-/// Of the NER model variants, only the one for this PC's NER device setting (from a kept
-/// `settings.json`, else the defaults -> CPU `model.int8.onnx`) is downloaded. A file counts as
-/// on disk only when its size matches the catalog entry for `ner/<file>` (so an older stock
-/// `model.onnx` on an upgrade does not cause a CPU PC to keep and re-download the new one).
-pub(crate) fn apply_ner_selection(
-    sel: &mut br_fetch::Selection,
-    models_dir: &Path,
-    home: &Path,
-    catalog: Option<&Catalog>,
-) {
-    let value: Option<serde_json::Value> = std::fs::read_to_string(DataPaths::settings_file(home))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&br_contracts::strip_jsonc(&raw)).ok());
-    let get = |section: &str, key: &str| -> String {
-        value
-            .as_ref()
-            .and_then(|v| v.get(section)?.get(key)?.as_str().map(str::to_string))
-            .unwrap_or_else(|| "auto".to_string())
-    };
-    let on_cpu = br_contracts::ner_models::uses_cpu_file(
-        &get("ocr", "device"),
-        &get("inference", "device"),
-        &get("inference", "nerPrecision"),
-    );
-    let dir = models_dir.join("ner");
-    let comp = catalog.and_then(|c| c.component("ner"));
-    let keep = br_contracts::ner_models::keep_files(on_cpu, |f| {
-        let Some(expected) = comp
-            .and_then(|c| c.files.iter().find(|cf| cf.path == f))
-            .map(|cf| cf.size)
-        else {
-            return false;
-        };
-        std::fs::metadata(dir.join(f))
-            .map(|m| m.is_file() && m.len() == expected)
-            .unwrap_or(false)
-    });
-    sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &keep);
-}
-
-/// Sweep 13 N11: the selection [`write_model_selection`] will write, without writing it, so
-/// size labels and the free-space check count what this PC really downloads.
 pub(crate) fn planned_selection(
     models_dir: &Path,
     profile: &br_fetch::HardwareProfile,
@@ -1819,19 +1603,24 @@ pub(crate) fn planned_selection(
     lite: bool,
     catalog: Option<&Catalog>,
 ) -> br_fetch::Selection {
-    let had_file = br_fetch::Selection::path(models_dir).is_file();
+    let _ = (home, lite);
     let siglip_present = models_dir
         .join(br_fetch::selection::SIGLIP)
         .join("manifest.json")
         .is_file();
+    let owned_cat;
+    let cat = match catalog {
+        Some(c) => Some(c),
+        None => {
+            owned_cat = Catalog::embedded().ok();
+            owned_cat.as_ref()
+        }
+    };
     let mut sel = br_fetch::Selection::load(models_dir);
-    apply_hardware_selection(&mut sel, profile, had_file, siglip_present);
-    apply_ocr_selection(&mut sel, models_dir, home, profile, lite);
-    apply_ner_selection(&mut sel, models_dir, home, catalog);
+    apply_setup_selection(&mut sel, profile, cat, siglip_present);
     sel
 }
 
-/// Sweep 13 N11: download size of `set` under `planned` (catalog total without one).
 pub fn set_download_bytes(
     cat: &Catalog,
     set: ModelSet,
@@ -1846,60 +1635,14 @@ pub fn set_download_bytes(
     }
 }
 
-/// 0.4.3 two-phase NPU fallback: stage 2 showed EmbeddingGemma 2 failing on the Intel NPU, so
-/// SigLIP 2 (the image model that runs there) is taken into the selection and downloaded.
-fn fetch_siglip_after_stage2(home: &Path, catalog: &Catalog, progress: &dyn Progress) {
-    let models_dir = resolve_models_dir(home);
-    let siglip = br_fetch::selection::SIGLIP;
-    let Some(comp) = catalog.component(siglip) else {
-        return;
-    };
-    if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
-        sel.include(catalog, siglip, None);
-    }) {
-        log_line(
-            home,
-            &format!("SigLIP 2 not downloaded: selection.json: {e}"),
-        );
-        return;
-    }
-    progress.step(Step::DownloadingModels);
-    let bridge = InstallerFetchProgress {
-        progress,
-        done: AtomicU64::new(0),
-        total: AtomicU64::new(0),
-    };
-    let opts = InstallOptions::for_catalog(catalog).waiting_for_other_download();
-    match install_components(&models_dir, &[comp], &opts, &bridge, &|| {
-        progress.stop_models_requested()
-    }) {
-        Ok(r) => log_line(
-            home,
-            &format!(
-                "SigLIP 2 downloaded: files={}, bytes={}",
-                r.downloaded_files, r.bytes_downloaded
-            ),
-        ),
-        Err(e) => log_line(
-            home,
-            &format!("SigLIP 2 download failed (the Models page offers it): {e}"),
-        ),
-    }
-}
-
-/// `inference.imageTokens` from `settings.json`, or the concrete fallback (`140`) for Automatic/missing.
 fn configured_image_tokens(home: &Path) -> i32 {
     fs::read_to_string(DataPaths::settings_file(home))
         .map(|raw| image_tokens_from_settings(&raw))
         .unwrap_or(br_contracts::IMAGE_TOKEN_FALLBACK)
 }
 
-/// Token budgets the worker accepts (`WorkerSettings::TOKEN_BUDGETS`).
 const IMAGE_TOKEN_BUDGETS: [i32; 3] = br_contracts::IMAGE_TOKEN_BUDGETS;
 
-/// Sweep 9 C5: reads `inference.imageTokens` the way the worker's `--bench-once` does (one key
-/// of the wrong type elsewhere in the file keeps every other key), so stage 2 judges the
-/// measured run with the token budget it really used. Automatic (0), unknown or invalid values give 140.
 pub fn image_tokens_from_settings(raw: &str) -> i32 {
     let fallback = br_contracts::IMAGE_TOKEN_FALLBACK;
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(raw)) else {
@@ -1951,6 +1694,7 @@ fn trim_trailing_seps(path: &Path) -> String {
 }
 
 fn known_folder(id: &GUID) -> Option<PathBuf> {
+    // SAFETY: id is a valid KNOWNFOLDERID GUID; SHGetKnownFolderPath returns a NUL-terminated UTF-16 buffer freed by CoTaskMemFree below.
     unsafe {
         let pwstr = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let mut len = 0usize;
@@ -1964,8 +1708,6 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
     }
 }
 
-/// Compares two semantic version strings (`major.minor.patch[-prerelease][+build]`).
-/// Pre-release versions (e.g. `0.3.0-dev`) sort strictly below the matching release (`0.3.0`).
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     let pa = ParsedVersion::parse(a);
     let pb = ParsedVersion::parse(b);
@@ -2042,15 +1784,6 @@ fn compare_prerelease(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Copies the first `len` bytes of the running installer (the PE stub) into
-/// `<install_dir>\BetterRecall-Setup.exe`.
-///
-/// When the running installer is Authenticode-signed, zeroes the PE optional header
-/// `CheckSum` and `IMAGE_DIRECTORY_ENTRY_SECURITY` data directory entry in the copy so it is
-/// byte-identical to the unsigned stub hashed in `integrity.json`. The installed
-/// `BetterRecall-Setup.exe` (invoked for Modify and Uninstall) is therefore unsigned; signing
-/// the stub before packing and restoring its original header values is tracked as a 1.0
-/// follow-up in `docs/release-signing.md`.
 pub fn copy_stub_exe(exe: &Path, len: u64, install_dir: &Path) -> Result<(), InstallError> {
     let tmp_path = install_dir.join(format!("{SETUP_EXE}.tmp"));
     let final_path = install_dir.join(SETUP_EXE);
@@ -2114,7 +1847,6 @@ pub fn copy_stub_exe(exe: &Path, len: u64, install_dir: &Path) -> Result<(), Ins
     Ok(())
 }
 
-// F4: schedule cleanup for old install folder left behind, with RunOnce fallback
 pub fn schedule_old_folder_cleanup(ctx: &Ctx, old_dir: &Path) -> bool {
     let mut dirs_postorder = Vec::new();
     let all_scheduled = collect_and_delete(ctx, old_dir, &mut dirs_postorder);
@@ -2130,7 +1862,6 @@ pub fn schedule_old_folder_cleanup(ctx: &Ctx, old_dir: &Path) -> bool {
     if all_scheduled && dirs_scheduled {
         return true;
     }
-    // F4: MoveFileExW failed; fall back to HKCU RunOnce BetterRecallCleanup
     let is_old_folder = old_dir
         .file_name()
         .and_then(|n| n.to_str())
@@ -2199,11 +1930,11 @@ fn collect_and_delete(ctx: &Ctx, dir: &Path, dirs_postorder: &mut Vec<PathBuf>) 
 }
 
 fn schedule_delete_on_reboot(ctx: &Ctx, path: &Path) -> bool {
-    // In dev / test prefix runs, never touch real HKLM PendingFileRenameOperations.
     if !ctx.reg_prefix.is_empty() {
         return false;
     }
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: wide is a NUL-terminated UTF-16 path alive across the call and destination is null for delete-on-reboot.
     let res = unsafe { MoveFileExW(PCWSTR(wide.as_ptr()), PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
     if let Err(e) = res {
         log_line(
@@ -2219,22 +1950,24 @@ fn schedule_delete_on_reboot(ctx: &Ctx, path: &Path) -> bool {
     }
 }
 
-// B1: acquire_setup_lock for installer-vs-installer exclusion
+// LOCK: single-instance SetupLock prevents two installers from modifying the same data folder at once.
 fn acquire_setup_lock(home: &Path) -> Result<OwnedMutex, InstallError> {
     let name = PipeNames::setup_lock_for(home);
     let wide: Vec<u16> = OsString::from(&name).encode_wide().chain(Some(0)).collect();
+    // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
     let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.map_err(|e| {
         InstallError::io(
             format!("creating setup lock '{name}'"),
             io::Error::from_raw_os_error(e.code().0),
         )
     })?;
+    // SAFETY: GetLastError reads thread-local Win32 error state set by CreateMutexW immediately above.
     let last = unsafe { GetLastError() };
     if last == ERROR_ALREADY_EXISTS {
+        // SAFETY: handle is an owned mutex handle from CreateMutexW above and is not used after closing.
         unsafe {
             let _ = CloseHandle(handle);
         }
-        // N4: setup.log line `setup already running (mutex held)`; make sure the log is opened before that check so the line lands.
         log_line(home, "setup already running (mutex held)");
         return Err(InstallError::AlreadyRunning);
     }
@@ -2247,14 +1980,17 @@ fn acquire_setup_lock(home: &Path) -> Result<OwnedMutex, InstallError> {
 fn acquire_setup_mutex(home: &Path) -> Result<OwnedMutex, InstallError> {
     let name = PipeNames::setup_mutex_for(home);
     let wide: Vec<u16> = OsString::from(&name).encode_wide().chain(Some(0)).collect();
+    // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
     let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.map_err(|e| {
         InstallError::io(
             format!("creating setup mutex '{name}'"),
             io::Error::from_raw_os_error(e.code().0),
         )
     })?;
+    // SAFETY: GetLastError reads thread-local Win32 error state set by CreateMutexW immediately above.
     let last = unsafe { GetLastError() };
     if last == ERROR_ALREADY_EXISTS {
+        // SAFETY: handle is an owned mutex handle from CreateMutexW above and is not used after closing.
         unsafe {
             let _ = CloseHandle(handle);
         }
@@ -2268,7 +2004,6 @@ fn acquire_setup_mutex(home: &Path) -> Result<OwnedMutex, InstallError> {
     })
 }
 
-// C1 installer half: report result to agent
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LastInstallReport<'a> {
@@ -2310,6 +2045,7 @@ struct OwnedMutex {
 impl Drop for OwnedMutex {
     fn drop(&mut self) {
         if !self.handle.is_invalid() {
+            // SAFETY: self.handle is an owned mutex handle from CreateMutexW, checked non-invalid above and closed once on drop.
             unsafe {
                 let _ = CloseHandle(self.handle);
             }
@@ -2325,24 +2061,24 @@ mod tests {
     use super::*;
     use crate::payload::{SETUP_JSON, SetupManifest, append_payload};
 
-    /// 0.4.5 D1: OCR scripts pruned by 0.4.3/0.4.4 are selected again; other exclusions stay.
     #[test]
-    fn hardware_selection_brings_back_pruned_ocr_scripts() {
+    fn setup_selection_brings_back_every_pruned_variant_but_not_siglip() {
         let mut sel = br_fetch::Selection::default();
-        sel.exclude("ocr", Some(&["rec-korean.onnx".to_string(), "dict-korean.txt".to_string()]));
-        sel.exclude("nsfw-classifier", Some(&["model_fp16.onnx".to_string()]));
+        sel.exclude("ocr", Some(&["rec-br.fp16.onnx".to_string(), "rec-br-lite.onnx".to_string()]));
+        sel.exclude("nsfw-filter", Some(&["model.fp32.onnx".to_string()]));
         let profile = br_fetch::HardwareProfile::default();
-        apply_hardware_selection(&mut sel, &profile, true, false);
+        let cat = Catalog::embedded().unwrap();
+        apply_setup_selection(&mut sel, &profile, Some(&cat), false);
         assert!(!sel.exclude_files.contains_key("ocr"));
-        assert!(sel.exclude_files.contains_key("nsfw-classifier"));
+        assert!(!sel.exclude_files.contains_key("nsfw-filter"), "every precision comes back for the benchmark");
         assert!(sel.wants_component("ocr"));
+        assert!(!sel.wants_component(br_fetch::selection::SIGLIP), "SigLIP only after the user agrees");
     }
     use zip::CompressionMethod;
     use zip::write::{SimpleFileOptions, ZipWriter};
 
     #[test]
     fn image_tokens_read_leniently_like_the_worker_c5() {
-        // One wrong-typed key elsewhere keeps the user's token budget (strict parse gave 140).
         let raw = r#"{"capture": {"intervalMs": "2000"}, "inference": {"imageTokens": 280}}"#;
         assert_eq!(image_tokens_from_settings(raw), 280);
         assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 70}}"#), 70);
@@ -2350,7 +2086,6 @@ mod tests {
         assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 99}}"#), 140);
         assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": "x"}}"#), 140);
         assert_eq!(image_tokens_from_settings("not json"), 140);
-        // JSONC comments and trailing commas, as the agent writes and users edit.
         assert_eq!(
             image_tokens_from_settings("{\n // c\n \"inference\": {\"imageTokens\": 280,},\n}"),
             280
@@ -2403,8 +2138,6 @@ mod tests {
             .find(|p| !Path::new(&format!("{}:\\", p.to_string_lossy().chars().next().unwrap())).exists())
             .expect("find unused drive letter");
 
-        // App volume has 2000 B (enough for 110 B app, less than 100_000 B models);
-        // model volume has 50_000 B -> must fail on the model volume with needed == 100_000.
         let err = extract_to_staging_with_progress_and_spaces(
             &ctx,
             &exe,
@@ -2424,7 +2157,6 @@ mod tests {
             }
         ));
 
-        // Model volume has 200_000 B while app volume still has 2000 B -> must succeed.
         let staged = extract_to_staging_with_progress_and_spaces(
             &ctx,
             &exe,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! CommandProcessor tests for the UI-only `bench` verb.
 
@@ -14,6 +14,7 @@ use std::time::Duration;
 use br_contracts::{BenchReport, DataPaths, Envelope};
 use br_core::{
     BlobCipher, CancelToken, CommandDeps, CommandProcessor, PipeClient, PipeKind, PipeServer,
+    RecLimits, Recommender,
 };
 
 use common::a3::{FakeAgent, FakeEmbedder, FakeThumbs, VerbFixture, profile_this_pc, test_pipe_name};
@@ -45,6 +46,36 @@ fn bench_full_returns_report_with_search_and_recommendations() {
     let idx = reply.line.find("\"ts\":\"").unwrap() + 6;
     let end = reply.line[idx..].find('"').unwrap() + idx;
     assert!(reply.line[idx..end].ends_with('Z'));
+}
+
+#[test]
+fn bench_full_recommends_from_live_settings() {
+    let f = VerbFixture::new();
+    let mut stored = f.settings.current();
+    stored.performance.mode = "throttled".to_string();
+    stored.performance.battery_mode = "throttled".to_string();
+    stored.performance.custom.clear();
+    stored.replay.fps = 60;
+    assert_eq!(None, f.settings.replace(stored).unwrap());
+    let live = f.settings.effective();
+    let saved = f.settings.current();
+    assert_ne!(live.replay.fps, saved.replay.fps);
+    assert_ne!(live.budget.rec_cpu_limit_pct, saved.budget.rec_cpu_limit_pct);
+
+    let mut ui = VerbFixture::ui();
+    let (ok, data, error) = f.call(&mut ui, "bench full");
+    assert!(ok, "{error:?}");
+    let report: BenchReport = serde_json::from_value(data.unwrap()).unwrap();
+    let mut bare = report.clone();
+    bare.recommendations.clear();
+    let limits = |s: &br_contracts::Settings| RecLimits {
+        cpu_limit_pct: s.budget.rec_cpu_limit_pct,
+        realtime_share: s.budget.rec_realtime_share,
+    };
+    let from_live = Recommender::recommend_with(&bare, &live, limits(&live));
+    let from_saved = Recommender::recommend_with(&bare, &saved, limits(&saved));
+    assert_ne!(from_live, from_saved);
+    assert_eq!(from_live, report.recommendations);
 }
 
 #[test]
@@ -139,6 +170,15 @@ fn bench_bad_argument_gives_usage() {
 }
 
 #[test]
+fn bench_cancel_is_a_short_ui_verb() {
+    let f = VerbFixture::new();
+    let mut ui = VerbFixture::ui();
+    let (ok, _, error) = f.call(&mut ui, "bench cancel");
+    assert!(ok, "{error:?}");
+    assert!(!CommandProcessor::is_long_running(PipeKind::Ui, "bench cancel"));
+}
+
+#[test]
 fn long_running_detection() {
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "bench full"));
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "BENCH  FULL"));
@@ -148,7 +188,6 @@ fn long_running_detection() {
     assert!(!CommandProcessor::is_long_running(PipeKind::Mcp, "bench full"));
 }
 
-/// Sweep 13 N6: only long requests that read the history hold the UI side of the gate open.
 #[test]
 fn only_history_reads_hold_the_ui_open() {
     for line in ["export a.zip", "replay export 1 a.mp4", "chat send hi", "search cats", "describe send 3"] {
@@ -183,7 +222,6 @@ fn bench_full_is_not_cut_by_request_timeout_and_cancels_when_pipe_closes() {
         Duration::from_secs(10)
     ));
 
-    // Confirm bench stays running (not cancelled immediately or by any request timeout).
     thread::sleep(Duration::from_millis(300));
     assert!(!*f.agent.full_bench_cancelled.0.lock().unwrap());
 

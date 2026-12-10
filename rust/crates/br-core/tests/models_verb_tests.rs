@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! CommandProcessor tests for UI-only `models` (and shared UI-only / streaming verb tables).
 
@@ -25,17 +25,18 @@ fn sample_models_list() -> ModelsList {
             sets: vec!["full".to_string()],
             bytes: 2_329_089,
             state: "missing".to_string(),
+            update_pending: false,
         }],
         full_bytes: 6_555_959_572,
         minimal_bytes: 3_476_218_217,
         lite_bytes: 0,
+        variant_bytes: 0,
         free_bytes: 50_000_000_000,
         downloading: false,
         needed: Vec::new(),
     }
 }
 
-/// Covers `models`, `update`, and `bench full` UI-only enforcement, help listing, and long-running detection.
 #[test]
 fn models_is_ui_only_and_listed_in_ui_help() {
     let f = VerbFixture::new();
@@ -92,7 +93,6 @@ fn models_list_returns_fake_data_even_when_locked() {
     assert_eq!(got, expected);
 }
 
-/// Streams progress events for both `models download` and `update download`.
 #[test]
 fn models_download_streams_progress_and_ends() {
     let f = VerbFixture::new();
@@ -228,7 +228,6 @@ fn models_download_maps_cancelled_and_rejects_bad_usage() {
 
     let mut ui_s = VerbFixture::ui();
 
-    // AgentError::Cancelled is mapped by CommandProcessor to a `cancelled` progress line.
     let cts = CancelSource::new();
     cts.cancel();
     let r = f
@@ -242,7 +241,6 @@ fn models_download_maps_cancelled_and_rejects_bad_usage() {
     let p: ModelsProgress = serde_json::from_value(data.unwrap()).unwrap();
     assert_eq!(p.phase, "cancelled");
 
-    // Non-InvalidOperation error maps to ERR_INTERNAL.
     let r_bad = f
         .p
         .handle(&mut ui_s, "models download bogus", &CancelToken::none());
@@ -253,7 +251,6 @@ fn models_download_maps_cancelled_and_rejects_bad_usage() {
     assert!(!ok);
     assert_eq!(err.as_deref(), Some(CommandProcessor::ERR_INTERNAL));
 
-    // Missing or extra subcommand -> immediate usage error.
     for cmd in ["models", "models bogus", "models list extra"] {
         let r_empty = f.p.handle(&mut ui_s, cmd, &CancelToken::none());
         assert!(r_empty.stream.is_none(), "cmd={cmd}");

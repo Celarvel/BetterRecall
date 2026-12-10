@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use std::fs;
 use std::io::Cursor;
@@ -15,6 +15,7 @@ use br_contracts::{
     TranscriptSegment, UpdateProgress, UpdateStatus, WhisperLanguages, WorkerHello, WorkerRequest,
     WorkerResponse, full_path, hotkey_ok, to_json_string, valid_ai_endpoint,
 };
+use br_contracts::NsfwScores;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -193,8 +194,6 @@ fn pipe_names_and_layout_paths() {
     assert!(sid.starts_with("S-1-"), "unexpected SID: {sid}");
 }
 
-// ---- FramingTests.cs ----
-
 #[test]
 fn exactly_4096_bytes_is_accepted_4097_is_rejected() {
     let ok = format!("{}\n", "a".repeat(4096));
@@ -280,8 +279,6 @@ fn envelope_shapes() {
     assert_eq!(Some("x".to_string()), err);
 }
 
-// ---- Sweep4PCoreTests ----
-
 #[test]
 fn purge_result_omits_undeleted_when_nothing_is_left() {
     let r = PurgeResult {
@@ -305,8 +302,6 @@ fn thumb_data_base64_round_trip() {
     let back: ThumbData = serde_json::from_str(&json).unwrap();
     assert_eq!(t, back);
 }
-
-// ---- Sweep2Tests (InstanceScopeTests) ----
 
 fn default_home_path() -> PathBuf {
     let local = std::env::var_os("LOCALAPPDATA")
@@ -390,9 +385,6 @@ fn dev_build_refuses_the_default_home_without_the_flag() {
     assert!(!InstallLayout::refuses_home(dir.path(), &default, false));
 }
 
-// ---- Sweep5LTests ----
-
-/// Regression B8.
 #[test]
 fn real_path_resolves_junctions() {
     let mut dir = ScopedDir::new("s5l-b8");
@@ -533,6 +525,10 @@ fn reindex_status_and_worker_hello_ocr_model_serde_roundtrip() {
         image_embedding: None,
         ocr_model: None,
         text_revision: None,
+        nsfw_level: None,
+        nsfw_precision: None,
+        embedding_model: None,
+        nsfw_head: None,
     };
     let j_absent = to_json_string(&hello).expect("ser hello absent");
     assert!(!j_absent.contains("ocrModel"));
@@ -545,3 +541,261 @@ fn reindex_status_and_worker_hello_ocr_model_serde_roundtrip() {
     let h_present: WorkerHello = serde_json::from_str(&j_present).expect("de hello present");
     assert_eq!(hello.ocr_model, h_present.ocr_model);
 }
+
+#[test]
+fn worker_response_nsfw_scores_round_trip() {
+    let plain = WorkerResponse::ok(7);
+    let j_plain = to_json_string(&plain).expect("ser plain");
+    assert!(!j_plain.contains("nsfwScores"));
+    let back: WorkerResponse = serde_json::from_str(&j_plain).expect("de plain");
+    assert_eq!(None, back.nsfw_scores);
+
+    let old: WorkerResponse =
+        serde_json::from_str(r#"{"id":3,"ok":true,"dropped":"nsfw"}"#).expect("de old");
+    assert_eq!(Some("nsfw".to_string()), old.dropped);
+    assert_eq!(None, old.nsfw_scores);
+
+    let mut drop = WorkerResponse::ok(8);
+    drop.dropped = Some("nsfw".to_string());
+    drop.nsfw_scores = Some(NsfwScores {
+        head_yes: None,
+        head_border: None,
+        filter_nsfw: Some(0.875),
+        filter_border: Some(0.125),
+    });
+    let j_drop = to_json_string(&drop).expect("ser drop");
+    assert!(j_drop.contains("\"nsfwScores\":{\"filterNsfw\":0.875,\"filterBorder\":0.125}"), "{j_drop}");
+    let back: WorkerResponse = serde_json::from_str(&j_drop).expect("de drop");
+    assert_eq!(drop, back);
+}
+
+#[test]
+fn audio_state_no_device_flags_serde() {
+    let old: br_contracts::AudioState =
+        serde_json::from_str(r#"{"system":true,"mic":false}"#).expect("de old audio state");
+    assert!(!old.no_output_device && !old.no_mic_device);
+    assert_eq!(
+        r#"{"system":true,"mic":false}"#,
+        to_json_string(&old).expect("ser old audio state")
+    );
+
+    let st = br_contracts::AudioState {
+        no_output_device: true,
+        no_mic_device: true,
+        ..Default::default()
+    };
+    let j = to_json_string(&st).expect("ser audio state");
+    assert!(j.contains("\"noOutputDevice\":true"), "{j}");
+    assert!(j.contains("\"noMicDevice\":true"), "{j}");
+    let back: br_contracts::AudioState = serde_json::from_str(&j).expect("de audio state");
+    assert_eq!(st, back);
+}
+
+#[test]
+fn capture_drops_serde_round_trip_and_old_status_compat() {
+    let drops = br_contracts::CaptureDrops {
+        unchecked: 2,
+        ocr_timeouts: 3,
+        nsfw: 1,
+        worker_busy: 4,
+        superseded: 5,
+        guard: std::collections::BTreeMap::new(),
+        since: chrono::Utc::now(),
+    };
+    let j = to_json_string(&drops).expect("ser capture drops");
+    assert!(!j.contains("\"guard\""), "{j}");
+    let back: br_contracts::CaptureDrops = serde_json::from_str(&j).expect("de capture drops");
+    assert_eq!(drops.unchecked, back.unchecked);
+    assert_eq!(drops.ocr_timeouts, back.ocr_timeouts);
+    assert_eq!(drops.nsfw, back.nsfw);
+    assert_eq!(drops.worker_busy, back.worker_busy);
+    assert_eq!(drops.superseded, back.superseded);
+
+    let fixture_raw = fs::read_to_string(fixtures_dir().join("AgentStatus.json"))
+        .expect("read AgentStatus.json");
+    let st: AgentStatus = serde_json::from_str(&fixture_raw).expect("de AgentStatus without captureDrops");
+    assert!(!st.ocr_not_installed);
+    assert_eq!(None, st.capture_drops);
+    assert_eq!(None, st.replay_text);
+}
+
+#[test]
+fn replay_text_status_serde_round_trip() {
+    use br_contracts::{ReplayTextReason, ReplayTextStatus};
+    let rt = ReplayTextStatus {
+        reason: ReplayTextReason::Behind,
+        unchecked_secs: 72,
+        screens: 2,
+    };
+    let j = to_json_string(&rt).expect("ser replay text");
+    assert!(j.contains("\"reason\":\"behind\""), "{j}");
+    assert!(j.contains("\"uncheckedSecs\":72"), "{j}");
+    assert!(j.contains("\"screens\":2"), "{j}");
+    let back: ReplayTextStatus = serde_json::from_str(&j).expect("de replay text");
+    assert_eq!(rt, back);
+}
+
+#[test]
+fn audio_state_dropping_and_models_missing_serde() {
+    let old: br_contracts::AudioState =
+        serde_json::from_str(r#"{"system":true,"mic":false}"#).expect("de old audio state");
+    assert!(!old.dropping && !old.models_missing);
+    let st = br_contracts::AudioState {
+        system: true,
+        dropping: true,
+        models_missing: true,
+        ..Default::default()
+    };
+    let j = to_json_string(&st).expect("ser audio state");
+    assert!(j.contains("\"dropping\":true"), "{j}");
+    assert!(j.contains("\"modelsMissing\":true"), "{j}");
+    let back: br_contracts::AudioState = serde_json::from_str(&j).expect("de audio state");
+    assert_eq!(st, back);
+}
+
+#[test]
+fn capture_info_round_trip_and_missing_optionals() {
+    let info = br_contracts::CaptureInfo {
+        id: "s_1".to_string(),
+        exe: "chrome.exe".to_string(),
+        monitor: 1,
+        width: 1280,
+        height: 720,
+        change_pct: Some(12.5),
+        is_switch: true,
+        ocr_rev: Some("ppocr-v5".to_string()),
+        image_mime: "image/webp".to_string(),
+        image_bytes: 4096,
+    };
+    let j = serde_json::to_string(&info).expect("ser info");
+    assert!(j.contains("\"changePct\":12.5") && j.contains("\"isSwitch\":true"), "{j}");
+    let back: br_contracts::CaptureInfo = serde_json::from_str(&j).expect("de info");
+    assert_eq!(info, back);
+    let min: br_contracts::CaptureInfo =
+        serde_json::from_str("{\"id\":\"s_2\",\"exe\":\"a.exe\",\"monitor\":0,\"width\":1,\"height\":1}")
+            .expect("de minimal info");
+    assert_eq!(None, min.change_pct);
+    assert!(!min.is_switch && min.ocr_rev.is_none() && min.image_mime.is_empty());
+    let none = br_contracts::CaptureInfo { id: "a".to_string(), ..Default::default() };
+    let j = serde_json::to_string(&none).expect("ser none");
+    assert!(!j.contains("changePct") && !j.contains("ocrRev"), "{j}");
+}
+
+#[test]
+fn transcribe_result_without_speech_ms_deserialises() {
+    let r: br_contracts::models::TranscribeResult = serde_json::from_str(
+        r#"{"speech":true,"text":"hi","language":"en","segments":[],"ms":5}"#,
+    )
+    .unwrap();
+    assert_eq!(0, r.speech_ms);
+    let back = serde_json::to_value(&r).unwrap();
+    assert_eq!(0, back["speechMs"]);
+}
+
+#[test]
+fn new_audio_capture_without_fg_app_deserialises() {
+    let c: br_contracts::NewAudioCapture = serde_json::from_str(
+        r#"{"ts":"2026-12-09T01:00:00Z","source":"system","durationMs":4200,"text":"hi","language":"en","app":"teams"}"#,
+    )
+    .unwrap();
+    assert_eq!("", c.fg_app);
+}
+
+#[test]
+fn capture_recheck_and_wgc_border_serde() {
+    let r = br_contracts::CaptureRecheck {
+        borderless: "allowed".to_string(),
+    };
+    let j = to_json_string(&r).expect("ser capture recheck");
+    assert_eq!(r#"{"borderless":"allowed"}"#, j);
+    let back: br_contracts::CaptureRecheck = serde_json::from_str(&j).expect("de capture recheck");
+    assert_eq!(r, back);
+
+    let fixture_raw = fs::read_to_string(fixtures_dir().join("AgentStatus.json"))
+        .expect("read AgentStatus.json");
+    let mut st: AgentStatus = serde_json::from_str(&fixture_raw).expect("de AgentStatus");
+    assert_eq!(None, st.wgc_border);
+    assert!(!to_json_string(&st).unwrap().contains("wgcBorder"));
+    st.wgc_border = Some("off-user".to_string());
+    let sj = to_json_string(&st).unwrap();
+    assert!(sj.contains(r#""wgcBorder":"off-user""#), "{sj}");
+    let st_back: AgentStatus = serde_json::from_str(&sj).unwrap();
+    assert_eq!(Some("off-user"), st_back.wgc_border.as_deref());
+}
+
+#[test]
+fn index_queue_long_rule() {
+    use br_contracts::index_queue_long as f;
+    assert!(f(10, Some(601), false));
+    assert!(!f(10, Some(600), false));
+    assert!(f(10, Some(400), true));
+    assert!(!f(10, Some(299), true));
+    assert!(!f(10, None, true));
+    assert!(!f(10, None, false));
+    assert!(f(501, None, false));
+    assert!(!f(500, None, false));
+    assert!(f(300, Some(10), true));
+    assert!(!f(249, Some(10), true));
+    let q = br_contracts::IndexQueueStatus { waiting_new: 7, backlog: 2, jobs_per_min: None, wait_secs: None, long: false };
+    let j = serde_json::to_string(&q).unwrap();
+    assert_eq!(r#"{"waitingNew":7,"backlog":2,"long":false}"#, j);
+    let back: br_contracts::IndexQueueStatus = serde_json::from_str(&j).unwrap();
+    assert_eq!(q, back);
+}
+
+#[test]
+fn ocr_bench_rows_round_trip_and_old_json_reads() {
+    let row = br_contracts::OcrBenchRow {
+        engine: "br".into(),
+        model: Some("lite".into()),
+        precision: Some("int8".into()),
+        device: "cpu".into(),
+        ms: 6_020.5,
+        mem_mb: Some(310.0),
+        ok: true,
+        error: None,
+        languages_covered: true,
+        meets_target: false,
+        picked: true,
+    };
+    let j = serde_json::to_string(&row).unwrap();
+    assert!(j.contains("\"languagesCovered\":true") && j.contains("\"memMb\""), "{j}");
+    assert!(!j.contains("meetsTarget"), "{j}");
+    let back: br_contracts::OcrBenchRow = serde_json::from_str(&j).unwrap();
+    assert_eq!(row, back);
+    let old = r#"{"chosen":"CPU","devices":[]}"#;
+    let b: br_contracts::BenchResult = serde_json::from_str(old).unwrap();
+    assert!(b.ocr.is_none());
+    assert!(!br_contracts::to_json_string(&b).unwrap().contains("ocr"));
+}
+
+#[test]
+fn ocr_pick_applies_to_auto_settings_only() {
+    use br_contracts::model_pick::{ModelPick, PickKey, PickSource};
+    use br_contracts::ocr_models::apply_pick;
+    let p = ModelPick {
+        kind: "ocr".into(),
+        class: "medium".into(),
+        precision: Some("fp32".into()),
+        device: "cpu".into(),
+        ms_or_rtf: 900.0,
+        mem_mb: None,
+        meets_target: true,
+        key: PickKey::default(),
+        measured_utc: String::new(),
+    };
+    assert_eq!(
+        ("medium".to_string(), "fp32".to_string(), "cpu".to_string(), PickSource::Auto),
+        apply_pick("auto", "auto", "auto", Some(&p))
+    );
+    assert_eq!(
+        ("lite".to_string(), "int8".to_string(), "igpu".to_string(), PickSource::User),
+        apply_pick("lite", "int8", "igpu", Some(&p))
+    );
+    assert_eq!(
+        ("auto".to_string(), "auto".to_string(), "auto".to_string(), PickSource::Auto),
+        apply_pick("auto", "auto", "auto", None)
+    );
+    assert_eq!(br_contracts::ocr_models::OcrModel::Medium, br_contracts::ocr_models::OcrModel::resolve("medium", true));
+}
+

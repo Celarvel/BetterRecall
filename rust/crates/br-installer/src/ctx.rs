@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Installer target locations (`install_dir`, `home`, HKCU registry prefix, Start menu folder).
 
@@ -18,10 +18,8 @@ use windows::core::GUID;
 
 use crate::InstallError;
 
-/// Required HKCU prefix for test and `--dev-reg-prefix` runs so they never touch real keys.
 pub const TEST_REG_PREFIX: &str = r"Software\BetterRecallTests\";
 
-/// Every location the installer reads or writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ctx {
     pub install_dir: PathBuf,
@@ -33,7 +31,6 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    /// Production per-user install context.
     pub fn production() -> Self {
         let programs = known_folder(&FOLDERID_UserProgramFiles)
             .unwrap_or_else(|| local_app_data().join("Programs"));
@@ -53,8 +50,6 @@ impl Ctx {
         }
     }
 
-    /// Scratch context for tests and `--dev-root` / `--dev-reg-prefix`.
-    /// Rejects any `reg_prefix` outside `Software\BetterRecallTests\` and rejects the default home.
     pub fn from_dev_root(root: &Path, reg_prefix: &str) -> Result<Self, InstallError> {
         let trimmed_prefix = reg_prefix.trim_end_matches('\\');
         if !reg_prefix.starts_with(TEST_REG_PREFIX) || trimmed_prefix.len() < TEST_REG_PREFIX.len()
@@ -80,21 +75,15 @@ impl Ctx {
         })
     }
 
-    /// Scratch context for unit/integration tests. Panics if `reg_prefix` is outside
-    /// `Software\BetterRecallTests\` or if `root`/`home` resolves to the default home.
     pub fn for_test(root: &Path, reg_prefix: &str) -> Self {
         Self::from_dev_root(root, reg_prefix)
             .unwrap_or_else(|e| panic!("invalid Ctx::for_test parameters: {e}"))
     }
 
-    /// True for test and `--dev-root` contexts (they always carry a test registry prefix).
     pub fn is_dev(&self) -> bool {
         !self.reg_prefix.is_empty()
     }
 
-    /// Where the AI client configs (Claude Desktop, Cursor, Codex, ...) live. Production: the
-    /// user's real profile. Test and dev-root runs: a fake profile under the dev root
-    /// (`<root>\client-profile`), so they never read or edit the user's real client files.
     pub fn mcp_client_env(&self) -> Option<br_mcp_clients::ClientEnv> {
         if !self.is_dev() {
             return br_mcp_clients::ClientEnv::from_system();
@@ -110,7 +99,6 @@ impl Ctx {
         })
     }
 
-    /// Prepends `self.reg_prefix` (if non-empty) to a relative HKCU subkey path.
     pub fn reg_key(&self, subkey: &str) -> String {
         let clean_sub = subkey.trim_start_matches('\\');
         if self.reg_prefix.is_empty() {
@@ -122,6 +110,8 @@ impl Ctx {
 }
 
 fn known_folder(id: &GUID) -> Option<PathBuf> {
+    // SAFETY: id is a valid GUID; on Ok SHGetKnownFolderPath returns a non-null, NUL-terminated UTF-16
+    //  buffer that we copy into OsString before freeing once with CoTaskMemFree.
     unsafe {
         let pwstr = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let mut len = 0usize;

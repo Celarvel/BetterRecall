@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! MCP relay (`betterrecall-mcp.exe` when started outside an install folder).
-//!
-//! Relays JSON-RPC stdio between the MCP client and `<install>\betterrecall-mcp.exe` with
-//! `BETTERRECALL_MCP_RELAY=1`. When the installer/updater holds the scoped setup mutex, the
-//! installed server exits with code 75 (or is ended by the installer); the relay waits for the
-//! mutex to clear, verifies install integrity, restarts the server, and resends every request
-//! the old server left unanswered.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -22,7 +16,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{DataPaths, InstallLayout};
-use br_integrity::{CheckOutcome, INTEGRITY_EXIT_CODE, ProgramKind, check_install, log_failure_in};
+use br_integrity::{
+    CheckOutcome, EnforceAction, INTEGRITY_EXIT_CODE, ProgramKind, check_install, enforce_outcome_in,
+};
 use serde_json::Value;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows::Win32::System::Registry::{
@@ -37,12 +33,10 @@ const INSTALL_PATH_VALUE: &str = "InstallPath";
 const REINIT_ID: &str = "__betterrecall_relay_reinit__";
 const REINIT_KEY: &str = "s:__betterrecall_relay_reinit__";
 
-/// Waiter handle for one spawned MCP server child.
 pub trait ChildWaiter: Send {
     fn try_wait(&mut self) -> io::Result<Option<i32>>;
 }
 
-/// Real child process waiter.
 pub struct ProcessWaiter(Child);
 
 impl ChildWaiter for ProcessWaiter {
@@ -54,21 +48,18 @@ impl ChildWaiter for ProcessWaiter {
     }
 }
 
-/// Split I/O and exit handles of one MCP server child.
 pub struct ChildHandles {
     pub stdin: Box<dyn Write + Send>,
     pub stdout: Box<dyn Read + Send>,
     pub waiter: Box<dyn ChildWaiter>,
 }
 
-/// Failure when validating or starting the installed MCP server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError {
     Integrity(String),
     Other(String),
 }
 
-/// Tuning parameters for [`run_relay`].
 #[derive(Debug, Clone, Copy)]
 pub struct RelayConfig {
     pub mutex_poll: Duration,
@@ -85,7 +76,6 @@ impl Default for RelayConfig {
             mutex_poll: Duration::from_millis(500),
             mutex_max_wait: Duration::from_secs(600),
             mutex_grace: Duration::from_secs(5),
-            // The relay lives as long as the MCP session: 4 wake-ups a second, not 40.
             child_poll: Duration::from_millis(250),
             restart_window: Duration::from_secs(60),
             max_restarts: 5,
@@ -93,14 +83,12 @@ impl Default for RelayConfig {
     }
 }
 
-/// Final result of [`run_relay`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RelayOutcome {
     pub exit_code: i32,
     pub restarts: usize,
 }
 
-/// Streams and hooks passed into [`run_relay`].
 pub struct RelayDeps<R, W, E, M, S> {
     pub client_in: R,
     pub client_out: W,
@@ -123,23 +111,14 @@ struct ChildStdinState {
     stdin: Option<Box<dyn Write + Send>>,
 }
 
-/// Install record the installer writes next to the relay copy (`<home>\app\bin\install.path`);
-/// same name as `br_mcp_clients::RELAY_INSTALL_FILE` (checked by a test).
 pub const RELAY_INSTALL_FILE: &str = "install.path";
 
-/// Reads the install folder from `<relay_dir>\install.path` (UTF-8, one line), `None` when absent
-/// or empty. The relay reads it before the registry so a relay placed for a dev-root or other
-/// non-default data folder starts the server of the installation placed with it, not the
-/// production one the registry names (sweep 9 D3).
 pub fn read_install_record(relay_dir: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(relay_dir.join(RELAY_INSTALL_FILE)).ok()?;
     let trimmed = text.trim_start_matches('\u{feff}').trim();
     (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
 
-/// Resolves the install folder and remaining args for the relay:
-/// `--install <dir>` as first two args, else `reg_reader` (the relay passes its install record,
-/// then HKCU `Software\BetterRecall\InstallPath`), else `%LOCALAPPDATA%\Programs\BetterRecall`.
 pub fn resolve_install_dir(
     args: &[String],
     reg_reader: impl FnOnce() -> Option<PathBuf>,
@@ -159,13 +138,13 @@ pub fn resolve_install_dir(
     Ok((default_dir(), args.to_vec()))
 }
 
-/// Reads `HKCU\Software\BetterRecall` `InstallPath` (`REG_SZ`), or `None` if absent.
 pub fn read_registry_install_path() -> Option<PathBuf> {
     let subkey: Vec<u16> = OsString::from(APP_SUBKEY)
         .encode_wide()
         .chain(Some(0))
         .collect();
     let mut hkey = HKEY::default();
+    // SAFETY: subkey is a NUL-terminated UTF-16 buffer alive across the call and hkey is a valid out-pointer.
     let err = unsafe {
         RegOpenKeyExW(
             HKEY_CURRENT_USER,
@@ -182,6 +161,7 @@ pub fn read_registry_install_path() -> Option<PathBuf> {
     impl Drop for KeyGuard {
         fn drop(&mut self) {
             if !self.0.is_invalid() {
+                // SAFETY: self.0 is an open registry key handle owned by KeyGuard and verified valid above.
                 unsafe {
                     let _ = RegCloseKey(self.0);
                 }
@@ -196,6 +176,7 @@ pub fn read_registry_install_path() -> Option<PathBuf> {
         .collect();
     let mut ty = REG_VALUE_TYPE(0);
     let mut byte_len = 0u32;
+    // SAFETY: hkey is open, name is NUL-terminated UTF-16, and ty and byte_len are valid out-pointers.
     let err = unsafe {
         RegQueryValueExW(
             hkey,
@@ -212,6 +193,7 @@ pub fn read_registry_install_path() -> Option<PathBuf> {
     let u16_len = (byte_len as usize).div_ceil(2);
     let mut buf = vec![0u16; u16_len];
     let mut actual = (buf.len() * 2) as u32;
+    // SAFETY: hkey is open, name is NUL-terminated UTF-16, and buf holds at least actual bytes.
     let err = unsafe {
         RegQueryValueExW(
             hkey,
@@ -244,18 +226,18 @@ fn verify_install_outcome(
     home: &Path,
     outcome: CheckOutcome,
 ) -> Result<(), StartError> {
-    if let CheckOutcome::Failed(err) = outcome {
-        log_failure_in(home, install_dir, ProgramKind::Headless, &err);
-        return Err(StartError::Integrity(format!(
+    match enforce_outcome_in(home, install_dir, ProgramKind::Headless, outcome) {
+        (EnforceAction::Exit(_), Some(err)) => Err(StartError::Integrity(format!(
             "BetterRecall's files were changed or are damaged ({}). Reinstall BetterRecall.",
             err.offending_path()
-        )));
+        ))),
+        (EnforceAction::Exit(_), None) => Err(StartError::Integrity(
+            "BetterRecall's files were changed or are damaged. Reinstall BetterRecall.".to_string(),
+        )),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
-/// Verifies `<install_dir>` has both executables and passes `br_integrity::check_install`, then
-/// spawns `<install_dir>\betterrecall-mcp.exe` with `BETTERRECALL_MCP_RELAY=1`.
 pub fn start_real_server(install_dir: &Path, args: &[String]) -> Result<ChildHandles, StartError> {
     let agent_exe = install_dir.join(InstallLayout::AGENT_EXE);
     let mcp_exe = install_dir.join(InstallLayout::MCP_EXE);
@@ -269,6 +251,7 @@ pub fn start_real_server(install_dir: &Path, args: &[String]) -> Result<ChildHan
     for path in br_integrity::remove_known_driver_dumps(install_dir) {
         br_integrity::log_driver_dump_removed_in(&home, install_dir, &path);
     }
+    // PRIVACY: verify the install directory integrity before launching the MCP server child.
     verify_install_outcome(install_dir, &home, check_install(install_dir))?;
     let mut child = Command::new(&mcp_exe)
         .args(args)
@@ -297,7 +280,6 @@ pub fn start_real_server(install_dir: &Path, args: &[String]) -> Result<ChildHan
     })
 }
 
-/// Runs the relay loop until client EOF or fatal server exit.
 pub fn run_relay<R, W, E, M, S>(deps: RelayDeps<R, W, E, M, S>) -> RelayOutcome
 where
     R: Read + Send + 'static,
@@ -319,17 +301,11 @@ where
     let gate = Arc::new(Mutex::new(ChildStdinState { stdin: None }));
     let pending_gate = Arc::new(Mutex::new(Vec::<Pending>::new()));
     let protocol_version = Arc::new(Mutex::new(Option::<String>::None));
-    // Sweep 12 Fc4: the client's own `initialize` params, replayed to a restarted server so it
-    // keeps the client's name (the claim in approval prompts) and capabilities.
     let client_init = Arc::new(Mutex::new(Option::<Value>::None));
     let out_gate = Arc::new(Mutex::new(client_out));
     let client_ended = Arc::new(AtomicBool::new(false));
-    // Sweep 13 N24: the client has asked for the tool list. Clients on the modern protocol send
-    // no `initialize`, so this, not a re-initialize, decides whether a restart is announced.
     let client_listed = Arc::new(AtomicBool::new(false));
 
-    // Read client stdin on a dedicated thread so requests keep queueing while waiting for the
-    // setup mutex or restarting the server.
     let gate_in = Arc::clone(&gate);
     let pending_in = Arc::clone(&pending_gate);
     let ended_in = Arc::clone(&client_ended);
@@ -347,6 +323,7 @@ where
             if is_init && let Some(params) = initialize_params(&line) {
                 *init_in.lock().unwrap_or_else(|e| e.into_inner()) = Some(params);
             }
+            // LOCK: acquire gate before pending_gate here and on restart so stdin forwarding and replay never deadlock.
             let mut st = gate_in.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((key, raw_id)) = id {
                 pending_in
@@ -418,8 +395,6 @@ where
 
         let child = match start_child(&install_dir) {
             Ok(c) => c,
-            // Sweep 8 S6-4 (recheck): Setup took its mutex after the check above and is
-            // swapping files; wait for it again instead of failing the client.
             Err(_) if mutex_exists() => continue,
             Err(StartError::Integrity(msg)) => {
                 let _ = writeln!(stderr, "betterrecall-mcp: {msg}");
@@ -455,6 +430,7 @@ where
 
         let mut reinit_pending = false;
         {
+            // LOCK: hold gate while replaying protocol_version, client_init, and pending_gate so client input cannot interleave.
             let mut st = gate.lock().unwrap_or_else(|e| e.into_inner());
             if !first
                 && let Some(ver) = protocol_version
@@ -484,8 +460,6 @@ where
                 st.stdin = Some(stdin);
             }
         }
-        // Sweep 13 N24: no re-initialize went out (modern client), but the new server still
-        // has no record of the client's tools/list: have the client list again now.
         if restart_needs_list_changed(first, reinit_pending, client_listed.load(Ordering::Acquire)) {
             write_client(&out_gate, LIST_CHANGED_LINE);
         }
@@ -499,8 +473,6 @@ where
                 if let Some((key, _)) = message_id(&line, false) {
                     if reinit_pending && key == REINIT_KEY {
                         reinit_pending = false;
-                        // The new server has no record of the client's tools/list, so it would
-                        // never report a tool switch: have the client list again (Fc4).
                         write_client(&out_pump, LIST_CHANGED_LINE);
                         continue;
                     }
@@ -540,7 +512,6 @@ where
             }
         };
 
-        // Drain every answer the old server wrote before deciding whether to resend anything.
         let _ = pump_handle.join();
         {
             let mut st = gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -616,11 +587,9 @@ fn wait_for_mutex_clear(
     true
 }
 
-/// Sent to the client after a server restart: makes it call `tools/list` again.
 pub const LIST_CHANGED_LINE: &[u8] =
     b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n";
 
-/// `params` of a client's `initialize` request.
 fn initialize_params(line: &[u8]) -> Option<Value> {
     let json = line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(line);
     serde_json::from_slice::<Value>(json)
@@ -630,9 +599,6 @@ fn initialize_params(line: &[u8]) -> Option<Value> {
         .cloned()
 }
 
-/// The relay's own `initialize` for a restarted server: the client's original params (name,
-/// capabilities) with the negotiated protocol version; a generic client name only when the
-/// client's request was never seen. Pure (sweep 12 Fc4).
 pub fn reinit_request(protocol_version: &str, client_params: Option<&Value>) -> Vec<u8> {
     let mut params = client_params.cloned().unwrap_or_else(|| {
         serde_json::json!({
@@ -653,7 +619,6 @@ pub fn reinit_request(protocol_version: &str, client_params: Option<&Value>) -> 
     line
 }
 
-/// `method` of a client request line.
 fn request_method(line: &[u8]) -> Option<String> {
     let json = line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(line);
     serde_json::from_slice::<Value>(json)
@@ -663,9 +628,6 @@ fn request_method(line: &[u8]) -> Option<String> {
         .map(String::from)
 }
 
-/// Whether a server start must tell the client to list its tools again without waiting for a
-/// re-initialize answer: a restart, no re-initialize sent, and the client has listed before.
-/// Pure (sweep 13 N24).
 pub fn restart_needs_list_changed(first: bool, reinit_sent: bool, client_listed: bool) -> bool {
     !first && !reinit_sent && client_listed
 }
@@ -691,6 +653,7 @@ fn write_client<W: Write>(out_gate: &Mutex<W>, line: &[u8]) {
 }
 
 fn fail_pending<W: Write>(pending_gate: &Mutex<Vec<Pending>>, out_gate: &Mutex<W>, message: &str) {
+    // LOCK: drain pending_gate and release its lock before acquiring out_gate for client writes.
     let left: Vec<Pending> = {
         let mut guard = pending_gate.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *guard)
@@ -705,9 +668,6 @@ fn fail_pending<W: Write>(pending_gate: &Mutex<Vec<Pending>>, out_gate: &Mutex<W
     }
 }
 
-/// Id of a JSON-RPC request (`is_request == true`: has string `method` and string/number `id`)
-/// or response (`is_request == false`: has string/number `id`, no `method`).
-/// Key is kind-prefixed (`s:` / `n:`) so `1` and `"1"` differ and escaped strings match.
 pub fn message_id(line: &[u8], is_request: bool) -> Option<(String, String)> {
     let json = line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(line);
     let root: Value = serde_json::from_slice(json).ok()?;
@@ -734,8 +694,6 @@ pub fn message_id(line: &[u8], is_request: bool) -> Option<(String, String)> {
     }
 }
 
-/// Splits a byte stream into lines, each with its `'\n'`; the last one may lack it.
-/// `None` at end of stream. Lines longer than `MAX_LINE` are yielded in `MAX_LINE` chunks.
 pub struct LineSplitter<R> {
     stream: R,
     buf: Vec<u8>,
@@ -818,6 +776,34 @@ mod tests {
         let text = std::fs::read_to_string(&log_path).expect("integrity.log written");
         assert!(text.contains("[headless]"));
         assert!(text.contains("BetterRecall.Agent.exe"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_install_outcome_allows_a_changed_file_in_developer_mode() {
+        let tmp = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = tmp.join(format!(
+            "br-mcp-f5-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let settings = DataPaths::settings_file(&dir);
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, r#"{"developer":{"mode":true}}"#).unwrap();
+        let install = PathBuf::from(r"C:\fake\install");
+        let changed = || CheckOutcome::Failed(IntegrityError::Changed("BetterRecall.Agent.exe".to_string()));
+        br_contracts::developer::with_machine_flag_override(true, || {
+            verify_install_outcome(&install, &dir, changed()).expect("developer mode allows a changed file");
+        });
+        br_contracts::developer::with_machine_flag_override(false, || {
+            assert!(matches!(
+                verify_install_outcome(&install, &dir, changed()),
+                Err(StartError::Integrity(_))
+            ));
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

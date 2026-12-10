@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Fetch an eval-only image set from Wikimedia Commons, recording licence per file.
 # usage: python -I -X utf8 fetch_commons.py <out_dir>
 import csv, json, re, sys, time, urllib.parse, urllib.request

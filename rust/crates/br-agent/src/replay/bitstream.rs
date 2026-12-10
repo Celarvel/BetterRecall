@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Video codec enum and Annex B (H.264 / HEVC) bitstream helpers (`Replay\Bitstream.cs`).
-//! AV1 OBU helpers are re-exported from [`crate::capture::av1`].
+//! Video codec enum and Annex B (H.264 / HEVC) bitstream helpers.
 
 pub use crate::capture::av1::{Av1, BitReader, Obu, SeqInfo};
 
@@ -23,18 +22,15 @@ impl std::fmt::Display for VideoCodec {
     }
 }
 
-/// One Annex B NAL unit slice (start codes stripped).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Nal {
     pub start: usize,
     pub length: usize,
 }
 
-/// Annex B NAL helpers for H.264 and HEVC (`Replay.AnnexB`).
 pub struct AnnexB;
 
 impl AnnexB {
-    /// Splits Annex B byte stream into NAL units without start codes.
     pub fn split(data: &[u8]) -> Vec<Nal> {
         let mut list = Vec::new();
         let n = data.len();
@@ -85,7 +81,6 @@ impl AnnexB {
         (nal[0] >> 1) & 0x3F
     }
 
-    /// Annex B to 4-byte length prefixes, dropping access unit delimiters. Returns bytes written.
     pub fn to_length_prefixed(src: &[u8], dst: &mut [u8], codec: VideoCodec) -> usize {
         let mut w = 0usize;
         for nal in Self::split(src) {
@@ -108,7 +103,6 @@ impl AnnexB {
         w
     }
 
-    /// Removes emulation prevention bytes (`00 00 03`).
     pub fn rbsp(nal: &[u8]) -> Vec<u8> {
         let mut o = Vec::with_capacity(nal.len());
         let mut zeros = 0usize;
@@ -159,10 +153,10 @@ impl AnnexB {
         c.push(pps.len() as u8);
         c.extend_from_slice(pps);
         if matches!(sps[1], 100 | 110 | 122 | 144) {
-            c.push(0xFC | 1); // chroma_format_idc 4:2:0
-            c.push(0xF8); // bit_depth_luma_minus8 0
-            c.push(0xF8); // bit_depth_chroma_minus8 0
-            c.push(0); // numOfSequenceParameterSetExt
+            c.push(0xFC | 1);
+            c.push(0xF8);
+            c.push(0xF8);
+            c.push(0);
         }
         Some(c)
     }
@@ -189,7 +183,7 @@ impl AnnexB {
 
         let rbsp = Self::rbsp(&sps[2..]);
         let mut r = BitReader::new(&rbsp);
-        r.read(4).ok()?; // sps_video_parameter_set_id
+        r.read(4).ok()?;
         let max_sub_layers_minus1 = r.read(3).ok()? as usize;
         let temporal_id_nested = r.flag().ok()?;
         let profile_space = r.read(2).ok()? as u8;
@@ -220,13 +214,13 @@ impl AnnexB {
                 r.read(8).ok()?;
             }
         }
-        r.ue().ok()?; // sps_seq_parameter_set_id
+        r.ue().ok()?;
         let chroma = r.ue().ok()? as u8;
         if chroma == 3 {
             r.read(1).ok()?;
         }
         r.ue().ok()?;
-        r.ue().ok()?; // width, height
+        r.ue().ok()?;
         if r.flag().ok()? {
             r.ue().ok()?;
             r.ue().ok()?;
@@ -252,17 +246,17 @@ impl AnnexB {
             constraint as u8,
             level_idc,
             0xF0,
-            0x00, // min_spatial_segmentation_idc 0
-            0xFC, // parallelismType 0
+            0x00,
+            0xFC,
             0xFC | chroma,
             0xF8 | bit_depth_luma,
             0xF8 | bit_depth_chroma,
             0,
-            0, // avgFrameRate
+            0,
             (((max_sub_layers_minus1 + 1) as u8) << 3)
                 | (u8::from(temporal_id_nested) << 2)
                 | 3,
-            3, // numOfArrays
+            3,
         ]);
         for (ty, nal) in [(32u8, vps), (33u8, sps), (34u8, pps)] {
             c.push(0x80 | ty);

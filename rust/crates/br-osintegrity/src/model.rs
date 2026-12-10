@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Serializable report, finding, and check identifier models.
 
@@ -10,7 +10,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Severity of an OS Integrity finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Severity {
@@ -19,7 +18,6 @@ pub enum Severity {
     Critical,
 }
 
-/// Stable identifier for each OS Integrity check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CheckId {
     #[serde(rename = "accessibility-binary")]
@@ -69,7 +67,6 @@ pub enum CheckId {
 }
 
 impl CheckId {
-    /// Returns the wire/plan string identifier for this check.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AccessibilityBinary => "accessibility-binary",
@@ -136,23 +133,18 @@ impl FromStr for CheckId {
     }
 }
 
-/// A single OS Integrity finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Finding {
     pub check: CheckId,
     pub severity: Severity,
     pub title: String,
-    /// What was found (path, key, or setting value; never user file contents).
     pub detail: String,
-    /// Stable SHA-256 hex digest of the observed value, used later by Ignore.
     pub value_fingerprint: String,
-    /// What the user can do about it themselves (BetterRecall never changes Windows).
     #[serde(default, skip_deserializing)]
     pub manual_steps: Option<&'static str>,
 }
 
-/// Result status of a single check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Outcome {
@@ -162,7 +154,6 @@ pub enum Outcome {
     NotPresent,
 }
 
-/// Outcome paired with its check identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckResult {
@@ -170,18 +161,14 @@ pub struct CheckResult {
     pub outcome: Outcome,
 }
 
-/// Full OS Integrity scan report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub results: Vec<CheckResult>,
-    /// UTC start timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
     pub started: String,
-    /// Elapsed wall-clock time in milliseconds.
     pub elapsed_ms: u64,
 }
 
-/// Calendar date (UTC) without external time-crate dependencies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DateYmd {
@@ -191,12 +178,10 @@ pub struct DateYmd {
 }
 
 impl DateYmd {
-    /// Constructs a calendar date.
     pub const fn new(year: i32, month: u8, day: u8) -> Self {
         Self { year, month, day }
     }
 
-    /// Days since 1970-01-01 (Howard Hinnant's civil calendar algorithm).
     pub const fn days_since_epoch(self) -> i64 {
         let y = self.year as i64 - if self.month <= 2 { 1 } else { 0 };
         let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -207,7 +192,6 @@ impl DateYmd {
         era * 146_097 + doe - 719_468
     }
 
-    /// Converts days since 1970-01-01 back to a UTC calendar date.
     pub const fn from_unix_days(days: i64) -> Self {
         let z = days + 719_468;
         let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -226,7 +210,6 @@ impl DateYmd {
         }
     }
 
-    /// Current UTC calendar date from `SystemTime::now()`.
     pub fn today_utc() -> Self {
         let secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -242,7 +225,6 @@ impl fmt::Display for DateYmd {
     }
 }
 
-/// Formats `time` as ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`).
 pub(crate) fn format_utc_timestamp(time: SystemTime) -> String {
     let secs = time
         .duration_since(UNIX_EPOCH)
@@ -260,9 +242,6 @@ pub(crate) fn format_utc_timestamp(time: SystemTime) -> String {
     )
 }
 
-/// Computes a stable SHA-256 hex fingerprint over ordered string parts.
-///
-/// Length-prefixed so `["ab", "c"]` and `["a", "bc"]` never collide.
 pub fn fingerprint_value(parts: &[&str]) -> String {
     let mut buf = Vec::new();
     for part in parts {

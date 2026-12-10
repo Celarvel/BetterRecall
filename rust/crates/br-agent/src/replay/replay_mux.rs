@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! Snapshots video and audio rings and muxes them to fragmented MP4 (`Replay\ReplayMux.cs`).
+//! Snapshots video and audio rings and muxes them to fragmented MP4.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -9,10 +9,10 @@ use std::sync::Arc;
 use crate::capture::output_capture::OutputCapture;
 use crate::native::qpc;
 use crate::replay::fmp4_writer::{Fmp4Writer, MuxTrack, TrackKind};
-use crate::replay::packet_ring::{PacketRing, RingSnapshot};
+use crate::replay::fmp4_writer::PacketSource;
+use crate::replay::packet_ring::{LockedScratch, PacketRing, RingPacket, RingPin};
 use crate::replay::video_stream::VideoStream;
 
-/// Audio track source for the mux: an AAC ring plus its format.
 #[derive(Clone)]
 pub struct AudioRingSource {
     pub ring: Arc<PacketRing>,
@@ -24,8 +24,6 @@ pub struct AudioRingSource {
 pub struct ReplayMux;
 
 impl ReplayMux {
-    /// Snapshots every ring from `(now - seconds)` and writes one fragmented MP4.
-    /// Returns duration in ms.
     pub fn save<W: Write + ?Sized>(
         output: &mut W,
         video: &[Arc<VideoStream>],
@@ -35,8 +33,9 @@ impl ReplayMux {
         let now = OutputCapture::qpc_100ns(qpc());
         let from = now - (seconds as i64) * 10_000_000;
 
-        let video_snaps: Vec<RingSnapshot> = video.iter().map(|v| v.ring().snapshot(from)).collect();
-        let audio_snap: Option<RingSnapshot> = audio.map(|a| a.ring.snapshot(from));
+        let video_snaps: Vec<RingView<'_>> =
+            video.iter().map(|v| RingView::new(v.ring(), from)).collect();
+        let audio_snap: Option<RingView<'_>> = audio.map(|a| RingView::new(&a.ring, from));
 
         let mut tracks: Vec<MuxTrack<'_>> = Vec::new();
         for (v, snap) in video.iter().zip(video_snaps.iter()) {
@@ -66,5 +65,42 @@ impl ReplayMux {
             });
         }
         Fmp4Writer::write(output, &tracks)
+    }
+}
+
+pub struct RingView<'a> {
+    ring: &'a PacketRing,
+    index: Vec<RingPacket>,
+    _pin: RingPin<'a>,
+}
+
+impl<'a> RingView<'a> {
+    pub fn new(ring: &'a PacketRing, from_pts: i64) -> Self {
+        let (index, pin) = ring.index(from_pts);
+        Self {
+            ring,
+            index,
+            _pin: pin,
+        }
+    }
+}
+
+impl PacketSource for RingView<'_> {
+    fn packets(&self) -> &[RingPacket] {
+        &self.index
+    }
+
+    fn read_into(&self, pk: &[RingPacket], out: &mut LockedScratch) -> Result<(), String> {
+        self.ring
+            .read_into(pk, out)
+            .map_err(|_| "The replay moved on while saving; try again.".to_string())
+    }
+
+    fn lock_memory(&self) -> bool {
+        self.ring.lock_memory()
+    }
+
+    fn fragment_done(&self, last: &RingPacket) {
+        self.ring.advance_pin(last.seq + 1);
     }
 }

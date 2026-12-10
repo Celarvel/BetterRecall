@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 #![allow(dead_code)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write as _};
@@ -79,7 +79,7 @@ impl Drop for TempDir {
 pub fn idle_inputs() -> GovernanceInputs {
     GovernanceInputs {
         cpu_percent: 1.0,
-        igpu_percent: Some(0.0),
+        gpu_percent: Some(0.0),
         on_battery: false,
         notification: UserNotificationState::AcceptsNotifications,
         user_idle_ms: 0,
@@ -89,7 +89,7 @@ pub fn idle_inputs() -> GovernanceInputs {
 pub fn busy_inputs() -> GovernanceInputs {
     GovernanceInputs {
         cpu_percent: 95.0,
-        igpu_percent: Some(0.0),
+        gpu_percent: Some(0.0),
         on_battery: false,
         notification: UserNotificationState::AcceptsNotifications,
         user_idle_ms: 0,
@@ -146,10 +146,10 @@ pub fn new_audio_capture(text: &str) -> NewAudioCapture {
         text: text.to_string(),
         language: "en".to_string(),
         app: String::new(),
+        fg_app: String::new(),
     }
 }
 
-/// Real `EncryptedStore` in a scratch folder with a random 32-byte key (never touches default home).
 pub struct RealStore {
     pub dir: TempDir,
     pub store: Arc<EncryptedStore>,
@@ -178,7 +178,6 @@ impl RealStore {
     }
 }
 
-/// In-memory store implementing [`EmbeddingStore`] and [`StorageStore`].
 pub struct FakeStoreInner {
     pub screens: HashMap<String, NewScreenCapture>,
     pub audio: HashMap<String, NewAudioCapture>,
@@ -187,6 +186,7 @@ pub struct FakeStoreInner {
     pub failed: HashMap<String, String>,
     pub settled_no_vector: Vec<String>,
     pub pending: VecDeque<String>,
+    pub fresh: HashSet<String>,
     pub space: Option<EmbeddingInfo>,
     pub storage_use: StorageUse,
     pub deletable: i32,
@@ -204,6 +204,7 @@ impl Default for FakeStoreInner {
             failed: HashMap::new(),
             settled_no_vector: Vec::new(),
             pending: VecDeque::new(),
+            fresh: HashSet::new(),
             space: None,
             storage_use: StorageUse {
                 file_bytes: 0,
@@ -234,6 +235,15 @@ impl FakeStore {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.screens.insert(id.clone(), c);
         g.pending.push_back(id.clone());
+        id
+    }
+
+    pub fn add_fresh_screen(&self, c: NewScreenCapture) -> String {
+        let id = format!("s{}", self.next.fetch_add(1, Ordering::AcqRel) + 1);
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.screens.insert(id.clone(), c);
+        g.fresh.insert(id.clone());
+        g.pending.push_front(id.clone());
         id
     }
 
@@ -276,6 +286,8 @@ impl EmbeddingStore for FakeStore {
                     image: Some(s.image.clone()),
                     image_mime: Some(s.image_mime.clone()),
                     text: s.text.clone(),
+                    fresh: g.fresh.contains(&id),
+                    near_dup: br_core::store::encrypted_store::is_near_duplicate(0, s.change, Some(i32::from(s.switch))),
                 });
             } else if let Some(a) = g.audio.get(&id) {
                 out.push(PendingJob {
@@ -284,6 +296,8 @@ impl EmbeddingStore for FakeStore {
                     image: None,
                     image_mime: None,
                     text: Some(a.text.clone()),
+                    fresh: false,
+                    near_dup: false,
                 });
             }
         }
@@ -345,12 +359,12 @@ impl StorageStore for FakeStore {
     }
 }
 
-/// Connects to a named pipe as a client (overlapped) for in-process fake workers.
 pub fn connect_named_pipe(pipe_name: &str, timeout: Duration) -> io::Result<PipeStream> {
     let full = format!(r"\\.\pipe\{}", br_contracts::PipeNames::base(pipe_name));
     let full_w = to_wide_z(&full);
     let deadline = Instant::now() + timeout;
     loop {
+        // SAFETY: `full_w` is a NUL-terminated UTF-16 pipe path and all other arguments are valid scalars/None.
         let res = unsafe {
             CreateFileW(
                 PCWSTR(full_w.as_ptr()),
@@ -363,11 +377,13 @@ pub fn connect_named_pipe(pipe_name: &str, timeout: Duration) -> io::Result<Pipe
             )
         };
         match res {
+            // SAFETY: `h` is a freshly opened overlapped named-pipe handle owned exclusively by this caller.
             Ok(h) => return unsafe { PipeStream::from_raw_handle(h) },
             Err(e) if e.code() == ERROR_PIPE_BUSY.to_hresult() => {
                 if Instant::now() >= deadline {
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "pipe busy timeout"));
                 }
+                // SAFETY: `full_w` is a NUL-terminated UTF-16 pipe name.
                 let _ = unsafe { WaitNamedPipeW(PCWSTR(full_w.as_ptr()), 50) };
             }
             Err(_) if Instant::now() < deadline => {
@@ -442,6 +458,7 @@ pub fn resp_ok(id: i64) -> WorkerResponse {
         revision: None,
         device: None,
         cpu_threads: None,
+        nsfw_scores: None,
     }
 }
 
@@ -473,6 +490,10 @@ pub fn default_hello(rev: &str, dim: i32, device: &str) -> WorkerHello {
         image_embedding: None,
         ocr_model: None,
         text_revision: None,
+        nsfw_level: None,
+        nsfw_precision: None,
+        embedding_model: None,
+        nsfw_head: None,
     }
 }
 
@@ -493,6 +514,19 @@ pub fn default_worker_reply(req: &WorkerRequest, payload: &[u8]) -> (WorkerRespo
             r.ms = Some(1.0);
             let len = req.text.as_deref().unwrap_or("").len() as f32;
             (r, BinaryFrame::floats_to_bytes(&[len, 0.0, 0.0, 1.0]))
+        }
+        "nsfw_check" => {
+            let mut r = resp_ok(req.id);
+            if !payload.is_empty() && payload[0] == 0xEE {
+                r.dropped = Some("nsfw".to_string());
+                r.nsfw_scores = Some(br_contracts::NsfwScores {
+                    head_yes: None,
+                    head_border: None,
+                    filter_nsfw: Some(0.95),
+                    filter_border: Some(0.1),
+                });
+            }
+            (r, Vec::new())
         }
         "embed_image" if !payload.is_empty() && payload[0] == 0xEE && req.nsfw.is_some() => {
             let mut r = resp_ok(req.id);
@@ -516,6 +550,7 @@ pub fn default_worker_reply(req: &WorkerRequest, payload: &[u8]) -> (WorkerRespo
                 language: "en".to_string(),
                 segments: Vec::new(),
                 ms: 3,
+                speech_ms: 0,
             });
             (r, Vec::new())
         }
@@ -523,7 +558,6 @@ pub fn default_worker_reply(req: &WorkerRequest, payload: &[u8]) -> (WorkerRespo
     }
 }
 
-/// Wrapper implementing `WorkerLauncher` cleanly with shared `Arc<FakeWorkerState>`.
 pub struct FakeWorkerState {
     pub starts: AtomicUsize,
     pub kills: AtomicUsize,
@@ -534,7 +568,6 @@ pub struct FakeWorkerState {
     pub crash_when: Mutex<Option<ReqPred>>,
     pub keepalive_every: Mutex<Option<Duration>>,
     pub keepalive_max: Mutex<Duration>,
-    /// Recorded `(op, text)` for every request received by the fake worker (CC P4).
     pub seen: Mutex<Vec<(String, Option<String>)>>,
     current_cts: Mutex<Option<Arc<CancelSource>>>,
     current_done: Mutex<Option<Arc<AtomicBool>>>,
@@ -580,7 +613,6 @@ impl FakeWorker {
         until(|| self.seen_count(op, text) > 0, timeout)
     }
 
-    /// Sends one keepalive frame (`id = 0`) over the active pipe stream (for deterministic liveness tests).
     pub fn send_keepalive(&self) -> bool {
         let stream = self
             .state
@@ -793,7 +825,6 @@ impl WorkerLauncher for FakeWorker {
     }
 }
 
-/// Fake worker with a unique fake pid per start that lingers after shutdown (`PidWorkerLauncher`).
 pub struct PidWorkerLauncher {
     next_pid: AtomicU32,
     pub alive: Arc<Mutex<HashMap<u32, Arc<CancelSource>>>>,
@@ -883,7 +914,6 @@ impl WorkerLauncher for PidWorkerLauncher {
     }
 }
 
-/// Slow fake worker for A2 tests (`SlowWorkerLauncher`).
 pub struct SlowWorkerLauncher {
     next_pid: AtomicU32,
     pub transcribe_ms: u64,
@@ -941,6 +971,7 @@ impl WorkerLauncher for SlowWorkerLauncher {
                                 language: "en".to_string(),
                                 segments: Vec::new(),
                                 ms: 3,
+                                speech_ms: 0,
                             });
                         }
                         _ => {
@@ -975,7 +1006,6 @@ impl WorkerLauncher for SlowWorkerLauncher {
     }
 }
 
-/// In-memory duplex stream with a gated first write (`GatedDuplexStream`).
 pub struct GatedDuplexStream {
     inbound: Mutex<(VecDeque<u8>, bool)>,
     inbound_cv: Condvar,
@@ -1110,7 +1140,6 @@ impl WorkerStream for GatedDuplexStream {
     }
 }
 
-/// Resolves the Rust worker exe for tests that spawn the real worker (`BR_WORKER_DIR`, else target dir).
 pub fn resolve_worker_exe() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("BR_WORKER_DIR")
         && !dir.trim().is_empty()
@@ -1136,8 +1165,6 @@ pub fn resolve_worker_exe() -> Option<PathBuf> {
     }
     None
 }
-
-// ---------------- A5 test helpers ----------------
 
 use br_agent::capture::{
     ImageCodec, KeyframeReader, KeyframeStore, KeyframeStoreError, ReplaySample, ReplaySampleSink,
@@ -1206,6 +1233,7 @@ pub struct SwitchReader {
     answer: Mutex<AnswerFn>,
     ready_fn: Mutex<Option<ReadyFn>>,
     is_ready_flag: AtomicBool,
+    worker_free_flag: AtomicBool,
     delay_ms: AtomicU64,
     pub calls: AtomicUsize,
     pub last_w: Mutex<i32>,
@@ -1226,6 +1254,7 @@ impl SwitchReader {
             })),
             ready_fn: Mutex::new(None),
             is_ready_flag: AtomicBool::new(true),
+            worker_free_flag: AtomicBool::new(true),
             delay_ms: AtomicU64::new(0),
             calls: AtomicUsize::new(0),
             last_w: Mutex::new(0),
@@ -1264,6 +1293,10 @@ impl SwitchReader {
 
     pub fn set_delay(&self, d: Duration) {
         self.delay_ms.store(d.as_millis() as u64, Ordering::Release);
+    }
+
+    pub fn set_worker_free(&self, free: bool) {
+        self.worker_free_flag.store(free, Ordering::Release);
     }
 }
 
@@ -1307,9 +1340,12 @@ impl KeyframeReader for SwitchReader {
             None => Ok(0),
         }
     }
+
+    fn worker_free(&self) -> bool {
+        self.worker_free_flag.load(Ordering::Acquire)
+    }
 }
 
-/// Deterministic LCG so synthetic screen generators match C# tests without extra crates.
 struct Lcg(u64);
 
 impl Lcg {
@@ -1415,6 +1451,7 @@ pub fn mean_abs_diff(a: &[u8], b: &[u8]) -> f64 {
 
 pub fn white_webp(w: i32, h: i32) -> Vec<u8> {
     let px = screen_flat(w, h, 255);
+    // SAFETY: `px` is tightly packed BGRA with length `w * h * 4` matching stride `w * 4`.
     unsafe { ImageCodec::encode_bgra(px.as_ptr(), w, h, w * 4, "webp", 100) }.expect("encode webp")
 }
 
@@ -1433,8 +1470,6 @@ pub fn ocr_line(text: &str, x: i32, y: i32, h: i32, entities: Option<Vec<OcrEnti
     }
 }
 
-// ---------------- Shared HTTP server, AgentHost fixture, and WrongPidLauncher ----------------
-
 pub fn sha256_hex(data: &[u8]) -> String {
     let digest = Sha256::digest(data);
     let mut s = String::with_capacity(64);
@@ -1448,7 +1483,6 @@ pub fn sha256_hex(data: &[u8]) -> String {
 pub struct RecordedReq {
     pub path: String,
     pub range: Option<String>,
-    /// Status the server answered with (0 until the answer is chosen).
     pub status: u16,
 }
 
@@ -1456,17 +1490,12 @@ pub struct RecordedReq {
 struct HttpServerState {
     files: HashMap<String, Vec<u8>>,
     slow_path: Option<(String, usize, Duration)>,
-    /// Next request for the path sends this many body bytes, holds the connection silent for
-    /// the delay, then closes it without the rest. One-shot.
     stall_once: Option<(String, usize, Duration)>,
-    /// Paths answered with a full 200 even when a Range is asked for.
     ignore_range: Vec<String>,
-    /// Paths whose 206 answers carry a Content-Range one byte off from the request.
     bad_content_range: Vec<String>,
     requests: Vec<RecordedReq>,
 }
 
-/// Loopback HTTP test server supporting Range resume and optional slow-drip responses.
 pub struct LocalHttpServer {
     addr: String,
     state: Arc<Mutex<HttpServerState>>,
@@ -1537,8 +1566,6 @@ impl LocalHttpServer {
             .slow_path = Some((path.to_string(), first_chunk, delay));
     }
 
-    /// The next request for `path` sends `first_bytes` of body, goes silent for `hold`, then
-    /// closes without the rest.
     pub fn stall_once(&self, path: &str, first_bytes: usize, hold: Duration) {
         self.state
             .lock()
@@ -1546,7 +1573,6 @@ impl LocalHttpServer {
             .stall_once = Some((path.to_string(), first_bytes, hold));
     }
 
-    /// Answers `path` with a full 200 even when a Range is requested.
     pub fn ignore_range(&self, path: &str) {
         self.state
             .lock()
@@ -1555,7 +1581,6 @@ impl LocalHttpServer {
             .push(path.to_string());
     }
 
-    /// Answers ranged requests for `path` with a 206 whose Content-Range start is one byte off.
     pub fn bad_content_range(&self, path: &str) {
         self.state
             .lock()
@@ -1709,7 +1734,6 @@ fn serve_http_one(mut stream: TcpStream, state: &Arc<Mutex<HttpServerState>>) {
     let _ = stream.flush();
 }
 
-/// Builds an isolated `AgentHost` + `CoreHost` in `dir` with hello probing disabled.
 pub fn make_test_host(dir: &TempDir) -> Arc<AgentHost> {
     let home = dir.path().join("home");
     let install = dir.path().join("install");
@@ -1732,8 +1756,6 @@ pub fn make_test_host(dir: &TempDir) -> Arc<AgentHost> {
     )
 }
 
-/// Launcher that connects from the current process while reporting a different PID,
-/// exercising `WorkerSupervisor`'s `verify_client_pid` rejection path.
 pub struct WrongPidLauncher {
     pub reported_pid: u32,
     pub killed: Mutex<Vec<u32>>,

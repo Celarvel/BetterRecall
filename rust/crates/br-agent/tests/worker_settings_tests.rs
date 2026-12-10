@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 use br_contracts::Settings;
 
@@ -25,6 +25,21 @@ fn worker_side_settings_are_detected() {
     e.capture.interval_ms = 5000;
     e.privacy.nsfw_threshold = 0.5;
     assert_eq!(None, WorkerSettingsDiff::changed(&a, &e));
+
+    let mut f = Settings::default();
+    f.privacy.nsfw_level = "balanced".to_string();
+    assert_eq!(Some("privacy.nsfwLevel"), WorkerSettingsDiff::changed(&a, &f));
+
+    let mut g = Settings::default();
+    g.privacy.nsfw_precision = "int8".to_string();
+    assert_eq!(Some("privacy.nsfwPrecision"), WorkerSettingsDiff::changed(&a, &g));
+
+    let mut h = Settings::default();
+    h.inference.embedding_model = "siglip2".to_string();
+    assert_eq!(
+        Some("inference.embeddingModel"),
+        WorkerSettingsDiff::changed(&a, &h)
+    );
 }
 
 #[test]
@@ -52,6 +67,7 @@ fn worker_settings_keys_are_pinned() {
     assert_eq!(
         &[
             "inference.device",
+            "inference.runtime",
             "inference.gpuAdapter",
             "inference.modelDir",
             "inference.imageTokens",
@@ -62,11 +78,13 @@ fn worker_settings_keys_are_pinned() {
             "inference.cpuThreads",
             "index.dim",
             "audio.language",
+            "audio.whisperModel",
             "governance.ecoQos",
             "security.memoryIsolation",
             "log.level",
             "privacy.nsfwFilter",
-            "privacy.nsfwDetector",
+            "privacy.nsfwLevel",
+            "privacy.nsfwPrecision",
             "privacy.nsfwDevice",
             "privacy.nsfwGpuAdapter",
             "ocr.enabled",
@@ -77,7 +95,18 @@ fn worker_settings_keys_are_pinned() {
             "ocr.precision",
             "inference.edition",
             "inference.embeddingPrecision",
+            "inference.embeddingModel",
             "inference.nerPrecision",
+            "inference.residencyEnabled",
+            "inference.amdExperimental",
+            "perf.workerEcoQos",
+            "perf.workerPriority",
+            "perf.workerMemoryLow",
+            "perf.cpuThreadsRule",
+            "perf.ocrPrecisionBest",
+            "perf.whisperCap",
+            "perf.mode",
+            "perf.audio",
         ],
         WorkerSettingsDiff::KEY_NAMES
     );
@@ -113,11 +142,9 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
     let s = Settings::default();
     assert_eq!(0, s.inference.image_tokens);
 
-    // Without a benchmark, Automatic resolves to 140 in worker JSON.
     let root: serde_json::Value = serde_json::from_str(&WorkerSettingsDiff::json(&s)).unwrap();
     assert_eq!(140, root["inference"]["imageTokens"].as_i64().unwrap());
 
-    // With a fast benchmark, Automatic resolves to 280.
     let fast = BenchReport {
         ts: Utc::now(),
         took_ms: 100,
@@ -131,6 +158,10 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
                 TokenBench { device: "GPU".to_string(), image_tokens: 280, image_ms: 160.0 },
             ]),
             chosen_adapter: None,
+            nsfw: None,
+            ocr: None,
+            whisper: None,
+            ner: None,
         }),
         encoders: Vec::new(),
         capture: None,
@@ -142,7 +173,6 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
         serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&s, Some(&fast))).unwrap();
     assert_eq!(280, root_fast["inference"]["imageTokens"].as_i64().unwrap());
 
-    // Changing device when bench only has GPU rows shifts Automatic from 280 to 140 and triggers restart.
     let mut cpu = s.clone();
     cpu.inference.device = "cpu".to_string();
     let root_cpu: serde_json::Value =
@@ -152,6 +182,25 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
         Some("inference.device"),
         WorkerSettingsDiff::changed_with_bench(&s, &cpu, Some(&fast))
     );
+
+    let mut three = fast.clone();
+    three.hardware.monitors = (0..3)
+        .map(|index| br_contracts::MonitorInfo {
+            index,
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+            adapter: String::new(),
+        })
+        .collect();
+    let root3: serde_json::Value =
+        serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&s, Some(&three))).unwrap();
+    assert_eq!(3, root3["perf"]["captureMonitors"].as_i64().unwrap(), "empty list = all monitors");
+    let mut one = s.clone();
+    one.capture.monitors = vec![1];
+    let root1: serde_json::Value =
+        serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&one, Some(&three))).unwrap();
+    assert_eq!(1, root1["perf"]["captureMonitors"].as_i64().unwrap());
 }
 
 #[test]
@@ -162,12 +211,9 @@ fn developer_mode_restarts_worker_and_relaxes_unlock_until_turned_off() {
     assert!(s.security.require_unlock);
     let gate = ReadGate::new();
 
-    // Off: unlock required.
     assert!(!gate.is_ui_open(br_contracts::developer::effective_require_unlock(&s)));
     assert!(!gate.is_open(br_contracts::developer::effective_require_unlock(&s)));
 
-    // Turning Developer Mode on: restarts worker; unlocks only when machine flag is also present,
-    // without mutating security.requireUnlock.
     let mut on = s.clone();
     on.developer.mode = true;
     assert_eq!(Some("developer.mode"), WorkerSettingsDiff::changed(&s, &on));
@@ -183,7 +229,6 @@ fn developer_mode_restarts_worker_and_relaxes_unlock_until_turned_off() {
     });
     assert!(on.security.require_unlock);
 
-    // Turning Developer Mode off: restarts worker again and restores unlock requirement.
     s.developer.mode = false;
     assert_eq!(Some("developer.mode"), WorkerSettingsDiff::changed(&on, &s));
     br_contracts::developer::with_machine_flag_override(true, || {

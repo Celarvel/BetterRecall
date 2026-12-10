@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Plaintext ZIP exporter for searchable captures in `[from, to)`, optionally filtered by app.
-//! Writes to `<path>.partial`, lists it in `ExportJournal`, and atomically moves it over `<path>`.
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -28,7 +27,6 @@ const PAGE: i32 = 2000;
 pub struct CaptureExporter;
 
 impl CaptureExporter {
-    /// Rows in the window, newest first, filtered by app (process name, with or without `.exe`, any case).
     pub fn rows(store: &EncryptedStore, r: &ExportRequest) -> Result<Vec<CaptureMeta>, StoreError> {
         let app = normalize_app(r.app.as_deref());
         let mut seen = HashSet::new();
@@ -50,7 +48,6 @@ impl CaptureExporter {
             if (page_len as i32) < PAGE || fresh == 0 {
                 break;
             }
-            // Timeline is newest first and excludes `to`: step to just after the oldest row so equal timestamps are not lost.
             if let Some(last) = page.last() {
                 to = last.ts + ChronoDuration::milliseconds(1);
             } else {
@@ -76,7 +73,6 @@ impl CaptureExporter {
         })
     }
 
-    /// Exports captures to a zip file. `transcode(keyframe, "jpeg")` converts when `r.jpeg` is set.
     pub fn write<F>(
         store: &EncryptedStore,
         r: &ExportRequest,
@@ -89,7 +85,6 @@ impl CaptureExporter {
         Self::write_with_lock(store, r, transcode, None::<fn() -> bool>, cancel)
     }
 
-    /// Exports captures to a zip file, aborting and deleting `.partial` on purge, lock, or cancellation.
     pub fn write_with_lock<F, L>(
         store: &EncryptedStore,
         r: &ExportRequest,
@@ -106,6 +101,7 @@ impl CaptureExporter {
         if dir.is_none_or(|d| d.as_os_str().is_empty() || !d.is_dir()) {
             return Err(StoreError::DirectoryNotFound);
         }
+        // PRIVACY: refuse to export while history is locked.
         if is_locked.as_mut().is_some_and(|f| f()) {
             return Err(StoreError::ExportLocked);
         }
@@ -195,6 +191,7 @@ impl CaptureExporter {
                         let write_res = zip
                             .start_file(&name, opts)
                             .and_then(|()| zip.write_all(&img.bytes).map_err(Into::into));
+                        // PRIVACY: zeroize decrypted keyframe image bytes immediately after writing them into the ZIP.
                         img.bytes.zeroize();
                         write_res.map_err(|e| StoreError::Zip(e.to_string()))?;
                         file_name = Some(name);
@@ -234,6 +231,7 @@ impl CaptureExporter {
             win32::move_replace(&partial, &target)?;
             ExportJournal::remove(home, &partial);
 
+            // PRIVACY: if a user purge or lock raced with the final rename, delete the exported ZIP so purged or locked history cannot escape.
             let locked_after = is_locked.as_mut().is_some_and(|f| f());
             if purged.load(Ordering::Acquire) || locked_after {
                 if let Err(e) = fs::remove_file(&target) {

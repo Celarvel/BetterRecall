@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! OpenAI-compatible `/chat/completions` streaming chat provider (`OpenAiChat.cs`).
 
@@ -149,8 +149,6 @@ impl ChatProvider for OpenAiChat {
                                     arguments: String::new(),
                                 }
                             });
-                            // Sweep 8 S4-16 (recheck): an empty first id is replaced by a later
-                            // one, and name fragments are joined (some servers split the name).
                             if let Some(id) = tc.get("id").and_then(Value::as_str)
                                 && !id.is_empty()
                                 && acc.id.as_deref().is_none_or(str::is_empty)

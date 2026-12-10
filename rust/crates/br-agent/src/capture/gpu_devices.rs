@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! DXGI adapter/output enumeration and shared D3D11 device cache (`Capture\GpuDevices.cs`).
+//! DXGI adapter/output enumeration and shared D3D11 device cache.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -10,7 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use br_contracts::ReplaySettings;
-use windows::Win32::Foundation::{HMODULE, LUID};
+use windows::Win32::Devices::Display::{
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+    QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
@@ -20,7 +25,8 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11VideoDevice,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter, IDXGIAdapter1, IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+    IDXGIAdapter, IDXGIAdapter1, IDXGIFactory1, IDXGIFactory6, IDXGIOutput,
 };
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::core::{Interface, PCWSTR};
@@ -54,7 +60,52 @@ pub struct AdapterInfo {
     pub device_id: u32,
 }
 
-/// One D3D11 device per adapter, shared by every output on it (multithread protected).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterCandidate {
+    pub luid: i64,
+    pub name: String,
+    pub vendor_id: u32,
+    pub software: bool,
+    pub integrated: bool,
+    pub lists_output: bool,
+    pub drives_output: bool,
+}
+
+pub fn candidate_adapters(
+    _output: &OutputInfo,
+    adapters: &[AdapterCandidate],
+    tried: &[i64],
+) -> Vec<i64> {
+    let mut out = Vec::new();
+    for pass in [true, false] {
+        for a in adapters {
+            if a.software || tried.contains(&a.luid) || out.contains(&a.luid) {
+                continue;
+            }
+            if if pass { a.drives_output } else { a.lists_output } {
+                out.push(a.luid);
+            }
+        }
+    }
+    out
+}
+
+pub fn dedupe_outputs(outputs: Vec<OutputInfo>) -> Vec<OutputInfo> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(outputs.len());
+    for mut o in outputs {
+        if seen.insert(o.device_name.clone()) {
+            o.index = out.len() as i32;
+            out.push(o);
+        }
+    }
+    out
+}
+
+pub fn output_matches_dxgi(output: &OutputInfo, device_name: &str, hmonitor: isize) -> bool {
+    output.device_name == device_name || (output.monitor != 0 && hmonitor == output.monitor)
+}
+
 pub struct GpuDevice {
     pub luid: i64,
     pub vendor_id: u32,
@@ -63,13 +114,13 @@ pub struct GpuDevice {
     pub multithread: ID3D11Multithread,
     pub video_device: ID3D11VideoDevice,
     pub video_context: ID3D11VideoContext,
-    /// Serialises immediate-context use across threads that share this device.
     pub gate: Mutex<()>,
     disposed: AtomicBool,
 }
 
-// SAFETY: D3D11 device has `SetMultithreadProtected(true)` and immediate-context calls are gated by `gate`.
+// SAFETY: D3D11 device/context interfaces are created with `SetMultithreadProtected(true)` and shared access is serialized by `gate`.
 unsafe impl Send for GpuDevice {}
+// SAFETY: `ID3D11Device` is free-threaded and immediate context/video context access is protected by `SetMultithreadProtected(true)` and `gate`.
 unsafe impl Sync for GpuDevice {}
 
 impl GpuDevice {
@@ -77,17 +128,13 @@ impl GpuDevice {
         self.disposed.load(Ordering::Acquire)
     }
 
-    /// Marks the device disposed (idempotent). COM objects release when the last `Arc` drops.
     pub fn mark_disposed(&self) {
         self.disposed.store(true, Ordering::Release);
     }
 }
 
-/// DXGI enumeration and D3D11 device creation (`GpuDevices`).
 pub struct GpuDevices;
 
-/// Sweep 12 Bc4: one rule for "integrated GPU", shared by the live encoder order and the
-/// bench hardware report. APUs report their UMA carve-out (often 512 MB) as dedicated memory.
 pub fn is_integrated_adapter(dedicated_vram_bytes: u64, software: bool) -> bool {
     !software && dedicated_vram_bytes / 1_048_576 <= 1024
 }
@@ -101,7 +148,6 @@ impl GpuDevices {
         ((luid.HighPart as i64) << 32) | (luid.LowPart as i64)
     }
 
-    /// PDH instance token for an adapter LUID, e.g. `luid_0x00000000_0x0000D1A3`.
     pub fn pdh_luid_token(luid: i64) -> String {
         let hi = (luid >> 32) as u32;
         let lo = luid as u32;
@@ -110,12 +156,15 @@ impl GpuDevices {
 
     pub fn adapters() -> Vec<AdapterInfo> {
         let mut list = Vec::new();
+        // SAFETY: CreateDXGIFactory1 has no pointer preconditions and returns a fresh DXGI factory.
         let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
             return list;
         };
         let mut i = 0u32;
+        // SAFETY: `factory` is a live IDXGIFactory1.
         while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
             i += 1;
+            // SAFETY: `adapter` is a live IDXGIAdapter1 returned by EnumAdapters1.
             if let Ok(d) = unsafe { adapter.GetDesc1() } {
                 let vram = (d.DedicatedVideoMemory / 1_048_576) as i64;
                 let software = (d.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0;
@@ -133,16 +182,18 @@ impl GpuDevices {
         list
     }
 
-    /// Outputs attached to the desktop, in adapter then output order (`capture.monitors` index).
     pub fn outputs() -> Vec<OutputInfo> {
         let mut list = Vec::new();
+        // SAFETY: CreateDXGIFactory1 has no pointer preconditions and returns a fresh DXGI factory.
         let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
             return list;
         };
         let mut index = 0i32;
         let mut a = 0u32;
+        // SAFETY: `factory` is a live IDXGIFactory1.
         while let Ok(adapter) = unsafe { factory.EnumAdapters1(a) } {
             a += 1;
+            // SAFETY: `adapter` is a live IDXGIAdapter1 returned by EnumAdapters1.
             let Ok(ad) = (unsafe { adapter.GetDesc1() }) else {
                 continue;
             };
@@ -152,8 +203,10 @@ impl GpuDevices {
             let adapter_name = wide_z_to_string(&ad.Description);
             let luid = Self::luid_to_i64(ad.AdapterLuid);
             let mut o = 0u32;
+            // SAFETY: `adapter` is a live IDXGIAdapter1.
             while let Ok(output) = unsafe { adapter.EnumOutputs(o) } {
                 o += 1;
+                // SAFETY: `output` is a live IDXGIOutput returned by EnumOutputs.
                 let Ok(od) = (unsafe { output.GetDesc() }) else {
                     continue;
                 };
@@ -179,13 +232,127 @@ impl GpuDevices {
                 index += 1;
             }
         }
-        list
+        dedupe_outputs(list)
+    }
+
+    pub fn adapter_candidates(
+        output: &OutputInfo,
+    ) -> Vec<(AdapterCandidate, Option<IDXGIOutput>)> {
+        // SAFETY: CreateDXGIFactory1 has no pointer preconditions and returns a fresh DXGI factory.
+        let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+            return Vec::new();
+        };
+        let display_luid = Self::display_adapter_luid(&output.device_name);
+        let mut adapters_raw: Vec<IDXGIAdapter1> = Vec::new();
+        if let Ok(f6) = factory.cast::<IDXGIFactory6>() {
+            let mut i = 0u32;
+            // SAFETY: `f6` is a valid IDXGIFactory6 obtained via QueryInterface.
+            while let Ok(a) = unsafe {
+                f6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, DXGI_GPU_PREFERENCE_MINIMUM_POWER)
+            } {
+                adapters_raw.push(a);
+                i += 1;
+            }
+        } else {
+            let mut i = 0u32;
+            // SAFETY: `factory` is a live IDXGIFactory1.
+            while let Ok(a) = unsafe { factory.EnumAdapters1(i) } {
+                adapters_raw.push(a);
+                i += 1;
+            }
+        }
+        let mut out = Vec::with_capacity(adapters_raw.len());
+        for adapter in adapters_raw {
+            // SAFETY: `adapter` is a live IDXGIAdapter1 from factory enumeration.
+            let Ok(ad) = (unsafe { adapter.GetDesc1() }) else {
+                continue;
+            };
+            let luid = Self::luid_to_i64(ad.AdapterLuid);
+            let software = (ad.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0;
+            let integrated = is_integrated_adapter(ad.DedicatedVideoMemory as u64, software);
+            let mut matched: Option<IDXGIOutput> = None;
+            let mut o = 0u32;
+            // SAFETY: `adapter` is a live IDXGIAdapter1.
+            while let Ok(dx_out) = unsafe { adapter.EnumOutputs(o) } {
+                o += 1;
+                // SAFETY: `dx_out` is a live IDXGIOutput returned by EnumOutputs.
+                let Ok(od) = (unsafe { dx_out.GetDesc() }) else {
+                    continue;
+                };
+                if !od.AttachedToDesktop.as_bool() {
+                    continue;
+                }
+                let dev_name = wide_z_to_string(&od.DeviceName);
+                if output_matches_dxgi(output, &dev_name, od.Monitor.0 as isize) {
+                    matched = Some(dx_out);
+                    break;
+                }
+            }
+            out.push((
+                AdapterCandidate {
+                    luid,
+                    name: wide_z_to_string(&ad.Description),
+                    vendor_id: ad.VendorId,
+                    software,
+                    integrated,
+                    lists_output: matched.is_some(),
+                    drives_output: display_luid == Some(luid),
+                },
+                matched,
+            ));
+        }
+        out
+    }
+
+    pub fn display_adapter_luid(device_name: &str) -> Option<i64> {
+        let mut n_paths = 0u32;
+        let mut n_modes = 0u32;
+        // SAFETY: `n_paths` and `n_modes` are valid stack out-pointers.
+        let r = unsafe {
+            GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, &mut n_modes)
+        };
+        if r != ERROR_SUCCESS || n_paths == 0 {
+            return None;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); n_paths as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); n_modes as usize];
+        // SAFETY: `paths` and `modes` are allocated with capacities matching `n_paths` and `n_modes`.
+        let r = unsafe {
+            QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut n_paths,
+                paths.as_mut_ptr(),
+                &mut n_modes,
+                modes.as_mut_ptr(),
+                None,
+            )
+        };
+        if r != ERROR_SUCCESS {
+            return None;
+        }
+        paths.truncate(n_paths as usize);
+        for p in &paths {
+            let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            src.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            src.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+            src.header.adapterId = p.sourceInfo.adapterId;
+            src.header.id = p.sourceInfo.id;
+            // SAFETY: `src.header` is the leading field of `DISPLAYCONFIG_SOURCE_DEVICE_NAME` with `header.size` set to the full struct size.
+            let rc = unsafe { DisplayConfigGetDeviceInfo(&mut src.header) };
+            if rc == 0 && wide_z_to_string(&src.viewGdiDeviceName).eq_ignore_ascii_case(device_name)
+            {
+                return Some(Self::luid_to_i64(p.sourceInfo.adapterId));
+            }
+        }
+        None
     }
 
     pub fn find_adapter(factory: &IDXGIFactory1, luid: i64) -> Option<IDXGIAdapter1> {
         let mut i = 0u32;
+        // SAFETY: `factory` is a live IDXGIFactory1.
         while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
             i += 1;
+            // SAFETY: `adapter` is a live IDXGIAdapter1 returned by EnumAdapters1.
             if let Ok(d) = unsafe { adapter.GetDesc1() }
                 && Self::luid_to_i64(d.AdapterLuid) == luid
             {
@@ -196,10 +363,12 @@ impl GpuDevices {
     }
 
     pub fn create_device(luid: i64) -> Result<Arc<GpuDevice>, String> {
+        // SAFETY: CreateDXGIFactory1 has no pointer preconditions.
         let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }
             .map_err(|e| format!("CreateDXGIFactory1: {e}"))?;
         let adapter =
             Self::find_adapter(&factory, luid).ok_or_else(|| "Adapter not found.".to_string())?;
+        // SAFETY: `adapter` is a live IDXGIAdapter1 returned by `find_adapter`.
         let desc = unsafe { adapter.GetDesc1() }.map_err(|e| format!("GetDesc1: {e}"))?;
         let base_adapter: IDXGIAdapter = adapter
             .cast()
@@ -208,6 +377,7 @@ impl GpuDevices {
         let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
         let mut device = None;
         let mut context = None;
+        // SAFETY: `base_adapter` is a valid IDXGIAdapter, `levels` is a valid slice, and `device`/`context` are valid out-pointers.
         unsafe {
             D3D11CreateDevice(
                 &base_adapter,
@@ -228,6 +398,7 @@ impl GpuDevices {
         let multithread: ID3D11Multithread = device
             .cast()
             .map_err(|e| format!("ID3D11Multithread: {e}"))?;
+        // SAFETY: `multithread` is a valid ID3D11Multithread queried from the newly created device.
         unsafe {
             let _ = multithread.SetMultithreadProtected(true);
         }
@@ -252,7 +423,6 @@ impl GpuDevices {
     }
 }
 
-/// Shares [`GpuDevice`] instances per adapter LUID (`GpuDeviceCache`).
 #[derive(Default)]
 pub struct GpuDeviceCache {
     devices: Mutex<HashMap<i64, Arc<GpuDevice>>>,
@@ -279,12 +449,12 @@ impl GpuDeviceCache {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&luid);
+        // LOCK: drop `self.devices` before `dispose_shared()` which polls `d.gate` for up to 1 s.
         if let Some(d) = removed {
             dispose_shared(&d);
         }
     }
 
-    /// True while `dev` is the live device for its adapter (not disposed, not replaced).
     pub fn is_current(&self, dev: &Arc<GpuDevice>) -> bool {
         if dev.is_disposed() {
             return false;
@@ -293,12 +463,11 @@ impl GpuDeviceCache {
         map.get(&dev.luid).is_some_and(|d| Arc::ptr_eq(d, dev))
     }
 
-    /// Drops `dev` when the driver removed or reset it (TDR, driver update).
-    /// Returns `true` when the caller must stop using `dev`. Never panics.
     pub fn invalidate_if_removed(&self, dev: &Arc<GpuDevice>) -> bool {
         if !self.is_current(dev) {
             return true;
         }
+        // SAFETY: `dev.device` is a live, multithread-protected ID3D11Device.
         let removed = unsafe { dev.device.GetDeviceRemovedReason() }.is_err();
         if !removed {
             return false;
@@ -311,6 +480,7 @@ impl GpuDeviceCache {
                 None
             }
         };
+        // LOCK: drop `self.devices` before `dispose_shared()` so cache lookups do not block on `d.gate`.
         if let Some(d) = dropped {
             dispose_shared(&d);
         }
@@ -329,6 +499,7 @@ impl GpuDeviceCache {
             .drain()
             .map(|(_, d)| d)
             .collect();
+        // LOCK: drain and drop `self.devices` before calling `dispose_shared()` on each device.
         for d in all {
             dispose_shared(&d);
         }
@@ -342,8 +513,18 @@ impl Drop for GpuDeviceCache {
 }
 
 fn dispose_shared(d: &GpuDevice) {
-    let _g = d.gate.lock().unwrap_or_else(|e| e.into_inner());
-    d.mark_disposed();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        if let Ok(_g) = d.gate.try_lock() {
+            d.mark_disposed();
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            d.mark_disposed();
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 pub fn refresh_hz(device_name: &str) -> i32 {
@@ -352,6 +533,7 @@ pub fn refresh_hz(device_name: &str) -> i32 {
         dmSize: std::mem::size_of::<DEVMODEW>() as u16,
         ..Default::default()
     };
+    // SAFETY: `wide` is NUL-terminated UTF-16 and `dm.dmSize` is initialized to `size_of::<DEVMODEW>()`.
     let ok = unsafe { EnumDisplaySettingsW(PCWSTR(wide.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm) };
     if ok.as_bool() {
         dm.dmDisplayFrequency as i32
@@ -389,6 +571,131 @@ mod tests {
         assert!(is_integrated_adapter(1024 * MB, false));
         assert!(!is_integrated_adapter(2048 * MB, false));
         assert!(!is_integrated_adapter(0, true));
+    }
+
+    #[test]
+    fn clear_does_not_wait_forever_on_a_held_gate() {
+        use super::{GpuDeviceCache, GpuDevices};
+        let Some(adapter) = GpuDevices::adapters().into_iter().next() else {
+            return;
+        };
+        let cache = GpuDeviceCache::new();
+        let Ok(dev) = cache.get(adapter.luid) else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (rel_tx, rel_rx) = std::sync::mpsc::channel();
+        let dev_bg = dev.clone();
+        let holder = std::thread::spawn(move || {
+            let _g = dev_bg.gate.lock().unwrap();
+            let _ = tx.send(());
+            let _ = rel_rx.recv();
+        });
+        rx.recv().unwrap();
+        let t0 = std::time::Instant::now();
+        cache.clear();
+        let elapsed = t0.elapsed();
+        let _ = rel_tx.send(());
+        let _ = holder.join();
+        assert!(dev.is_disposed());
+        assert!(elapsed < std::time::Duration::from_millis(2500), "took {elapsed:?}");
+    }
+
+    fn fake_output(index: i32, name: &str, luid: i64, monitor: isize) -> super::OutputInfo {
+        super::OutputInfo {
+            index,
+            device_name: name.to_string(),
+            adapter_luid: luid,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor,
+            refresh_hz: 60,
+        }
+    }
+
+    fn cand(
+        luid: i64,
+        software: bool,
+        integrated: bool,
+        lists_output: bool,
+        drives_output: bool,
+    ) -> super::AdapterCandidate {
+        super::AdapterCandidate {
+            luid,
+            name: format!("gpu-{luid}"),
+            vendor_id: 0x8086,
+            software,
+            integrated,
+            lists_output,
+            drives_output,
+        }
+    }
+
+    #[test]
+    fn candidate_adapters_puts_the_driving_adapter_first() {
+        let out = fake_output(0, r"\\.\DISPLAY1", 10, 42);
+        let cands = [
+            cand(10, false, false, true, false),
+            cand(20, false, true, true, false),
+            cand(30, false, true, false, true),
+        ];
+        assert_eq!(vec![30, 20], super::candidate_adapters(&out, &cands, &[10]));
+    }
+
+    #[test]
+    fn candidate_adapters_keeps_low_power_order_for_listing_adapters() {
+        let out = fake_output(0, r"\\.\DISPLAY1", 10, 42);
+        let cands = [
+            cand(20, false, true, true, false),
+            cand(30, false, false, true, false),
+        ];
+        assert_eq!(vec![20, 30], super::candidate_adapters(&out, &cands, &[10]));
+    }
+
+    #[test]
+    fn candidate_adapters_skips_software_and_tried() {
+        let out = fake_output(0, r"\\.\DISPLAY1", 10, 42);
+        let cands = [
+            cand(10, false, false, true, true),
+            cand(20, true, false, true, true),
+            cand(30, false, true, true, false),
+        ];
+        assert_eq!(vec![30], super::candidate_adapters(&out, &cands, &[10]));
+    }
+
+    #[test]
+    fn candidate_adapters_matches_by_hmonitor_when_names_differ() {
+        let out = fake_output(0, r"\\.\DISPLAY1", 10, 999);
+        assert!(super::output_matches_dxgi(&out, r"\\.\DISPLAY5", 999));
+        assert!(!super::output_matches_dxgi(&out, r"\\.\DISPLAY5", 111));
+        assert!(super::output_matches_dxgi(&out, r"\\.\DISPLAY1", 111));
+    }
+
+    #[test]
+    fn candidate_adapters_empty_when_no_other_adapter_lists_or_drives() {
+        let out = fake_output(0, r"\\.\DISPLAY1", 10, 42);
+        let cands = [
+            cand(10, false, false, true, false),
+            cand(20, false, true, false, false),
+        ];
+        assert!(super::candidate_adapters(&out, &cands, &[10]).is_empty());
+    }
+
+    #[test]
+    fn outputs_dedupe_keeps_first_device_name() {
+        let a = fake_output(0, r"\\.\DISPLAY1", 10, 1);
+        let dup = fake_output(1, r"\\.\DISPLAY1", 20, 1);
+        let b = fake_output(2, r"\\.\DISPLAY2", 20, 2);
+        let deduped = super::dedupe_outputs(vec![a, dup, b]);
+        assert_eq!(2, deduped.len());
+        assert_eq!(0, deduped[0].index);
+        assert_eq!(10, deduped[0].adapter_luid);
+        assert_eq!(1, deduped[1].index);
+        assert_eq!(r"\\.\DISPLAY2", deduped[1].device_name);
     }
 }
 

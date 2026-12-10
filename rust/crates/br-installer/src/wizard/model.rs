@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Pure wizard state machine: page order, button enabling, defaults, radio mapping, and finish text.
-//! Tested directly without creating any Win32 window.
 
 use br_contracts::Edition;
 use br_contracts::edition::{InstallChoice, install_choice, preselected_edition};
@@ -18,7 +17,6 @@ use crate::wizard::ids::{
     IDD_PROGRESS, IDD_READY, IDD_SYSCHECK, IDD_UNINSTALL_CONFIRM,
 };
 
-/// Logical wizard page identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageId {
     Licence,
@@ -31,7 +29,6 @@ pub enum PageId {
 }
 
 impl PageId {
-    /// Dialog template resource ID corresponding to this page.
     pub fn dialog_id(self) -> u16 {
         match self {
             Self::Licence => IDD_LICENCE,
@@ -44,7 +41,6 @@ impl PageId {
         }
     }
 
-    /// Header title displayed in the Aero Wizard banner for this page.
     pub fn header_title(self, action: Action) -> &'static str {
         match self {
             Self::Licence => strings::LICENCE_HEADER,
@@ -66,7 +62,6 @@ impl PageId {
     }
 }
 
-/// Ordered sequence of pages shown for each installer [`Action`].
 pub fn pages_for_action(action: Action) -> &'static [PageId] {
     match action {
         Action::Install => &[
@@ -81,9 +76,6 @@ pub fn pages_for_action(action: Action) -> &'static [PageId] {
     }
 }
 
-/// Plan 0.4.2 item 9: the System check page (edition choice, hardware issues) shows on every
-/// fresh install, on an upgrade when stage 1 warns, and whenever the Windows build is refused.
-/// Modify and uninstall never show it.
 pub fn show_system_check(
     action: Action,
     fresh_install: bool,
@@ -94,8 +86,6 @@ pub fn show_system_check(
         && (fresh_install || hardware_warns || choice == InstallChoice::Refuse)
 }
 
-/// Pages for `action`, with the System check page after the licence when stage 1 of the hardware
-/// check found issues (fresh installs and upgrades only).
 pub fn pages_for(action: Action, system_check: bool) -> Vec<PageId> {
     let mut pages = pages_for_action(action).to_vec();
     if system_check && action == Action::Install {
@@ -104,39 +94,29 @@ pub fn pages_for(action: Action, system_check: bool) -> Vec<PageId> {
     pages
 }
 
-/// Button state for the active wizard page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WizardButtons {
     pub back: bool,
     pub next: bool,
     pub finish: bool,
     pub cancel: bool,
-    /// Custom label for the Next button (`None` uses the standard `"Next"`).
     pub next_label: Option<&'static str>,
-    /// Custom label for the Cancel button (`None` uses the standard `"Cancel"`).
     pub cancel_label: Option<&'static str>,
 }
 
-/// Inputs used to initialize [`WizardModel`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WizardInit {
     pub action: Action,
     pub existing_model_mode: Option<ModelMode>,
     pub cli_model_mode: Option<ModelMode>,
     pub cli_delete_data: bool,
-    /// `/keepmodels` with `/deletedata`.
     pub cli_keep_models: bool,
     pub cli_no_run: bool,
     pub licence_found: bool,
-    /// No install marker in the install folder.
     pub fresh_install: bool,
-    /// Windows build the floors are judged against (0 = unknown).
     pub windows_build: u32,
-    /// Stage 1 of the hardware check warned.
     pub hardware_warns: bool,
-    /// Edition installed now (upgrades and Modify keep it).
     pub installed_edition: Edition,
-    /// `/edition=` from the command line.
     pub cli_edition: Option<Edition>,
 }
 
@@ -159,7 +139,6 @@ impl Default for WizardInit {
     }
 }
 
-/// Pure UI state model for the wizard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WizardModel {
     pub action: Action,
@@ -168,25 +147,19 @@ pub struct WizardModel {
     pub model_mode: ModelMode,
     pub start_after: bool,
     pub delete_data: bool,
-    /// With `delete_data`: the downloaded models stay.
     pub keep_models: bool,
     pub delete_understood: bool,
     pub current_step: Option<Step>,
     pub swap_started: bool,
     pub work_done: bool,
-    /// Edition shown on the System check page and used for the model set (plan 0.4.2 item 9).
     pub edition: Edition,
-    /// What the Windows build allows.
     pub install_choice: InstallChoice,
-    /// Upgrade without `/edition=`: the radios are greyed and the installed edition is kept.
     pub edition_locked: bool,
 }
 
 impl WizardModel {
-    /// Creates the initial wizard model with defaults for `init.action`.
     pub fn new(init: WizardInit) -> Self {
         let model_mode = match init.action {
-            // C6: default the model choice to stored ModelMode on upgrade (fallback to Minimal)
             Action::Install => init
                 .cli_model_mode
                 .or(init.existing_model_mode)
@@ -204,7 +177,6 @@ impl WizardModel {
             None if fresh => preselected_edition(init.windows_build, init.hardware_warns),
             None => init.installed_edition,
         };
-        // A Lite-only build never offers Full on a fresh install.
         let edition = if fresh && install_choice != InstallChoice::Both {
             Edition::Lite
         } else {
@@ -219,6 +191,7 @@ impl WizardModel {
             licence_accepted: false,
             model_mode,
             start_after: !init.cli_no_run,
+            // PRIVACY: Uninstall defaults to keeping user data; destructive deletion always requires fresh UI confirmation.
             delete_data: init.cli_delete_data,
             keep_models: init.cli_delete_data && init.cli_keep_models,
             delete_understood: false,
@@ -228,9 +201,6 @@ impl WizardModel {
         }
     }
 
-    /// Returns whether Cancel is still permitted during the Progress page.
-    /// Cancel is disabled once the file swap starts, and re-enabled during model download
-    /// (where it cancels only the download, leaving the app installed).
     pub fn can_cancel(&self) -> bool {
         if self.work_done {
             return false;
@@ -241,7 +211,6 @@ impl WizardModel {
         }
     }
 
-    /// Updates state when the worker enters `step`.
     pub fn on_step(&mut self, step: Step) {
         self.current_step = Some(step);
         if matches!(
@@ -258,7 +227,6 @@ impl WizardModel {
         }
     }
 
-    /// Computes which wizard buttons should be enabled on `page`.
     pub fn buttons_for(&self, page: PageId) -> WizardButtons {
         match page {
             PageId::Licence => WizardButtons {
@@ -295,6 +263,7 @@ impl WizardModel {
             },
             PageId::UninstallConfirm => WizardButtons {
                 back: false,
+                // PRIVACY: Block Uninstall whenever delete_data is chosen until the user confirms understanding.
                 next: !self.delete_data || self.delete_understood,
                 finish: false,
                 cancel: true,
@@ -325,9 +294,6 @@ impl WizardModel {
         }
     }
 
-    /// `(show, mask)` for `PSM_SHOWWIZBUTTONS`: the Back arrow is shown only where Back works
-    /// (sweep 12 V28: a dead arrow was drawn on Installing and Complete), and end pages show
-    /// Finish instead of Next. Pure; values are the `PSWIZB_*` flags.
     pub fn show_flags(buttons: &WizardButtons) -> (u32, u32) {
         const BACK: u32 = 0x1;
         const NEXT: u32 = 0x2;
@@ -339,22 +305,18 @@ impl WizardModel {
         (show, BACK | NEXT | FINISH)
     }
 
-    /// The edition `install()` writes: `None` keeps the installed one (upgrade without `/edition=`).
     pub fn edition_for_install(&self) -> Option<Edition> {
         (!self.edition_locked).then_some(self.edition)
     }
 
-    /// Whether the Full radio can be picked.
     pub fn full_edition_enabled(&self) -> bool {
         !self.edition_locked && self.install_choice == InstallChoice::Both
     }
 
-    /// Whether the Lite radio can be picked.
     pub fn lite_edition_enabled(&self) -> bool {
         !self.edition_locked && self.install_choice != InstallChoice::Refuse
     }
 
-    /// Applies a click on an edition radio; ignored when that radio is greyed.
     pub fn pick_edition(&mut self, control_id: u16) {
         match edition_from_radio(control_id) {
             Some(Edition::Full) if self.full_edition_enabled() => self.edition = Edition::Full,
@@ -363,13 +325,11 @@ impl WizardModel {
         }
     }
 
-    /// Whether the delete-data warning and "I understand" checkbox are shown on the Uninstall Confirm page.
     pub fn show_delete_warning(&self) -> bool {
         self.delete_data
     }
 }
 
-/// Maps a Models page radio button control ID to a [`ModelMode`].
 pub fn model_mode_from_radio(control_id: u16) -> Option<ModelMode> {
     match control_id {
         IDC_MODELS_FULL => Some(ModelMode::Full),
@@ -379,7 +339,6 @@ pub fn model_mode_from_radio(control_id: u16) -> Option<ModelMode> {
     }
 }
 
-/// Maps a System check page edition radio to its [`Edition`].
 pub fn edition_from_radio(control_id: u16) -> Option<Edition> {
     match control_id {
         IDC_SYSCHECK_FULL => Some(Edition::Full),
@@ -388,7 +347,6 @@ pub fn edition_from_radio(control_id: u16) -> Option<Edition> {
     }
 }
 
-/// Maps an [`Edition`] to its radio on the System check page.
 pub fn radio_from_edition(edition: Edition) -> u16 {
     match edition {
         Edition::Full => IDC_SYSCHECK_FULL,
@@ -396,9 +354,28 @@ pub fn radio_from_edition(edition: Edition) -> u16 {
     }
 }
 
-/// Models page in Lite: two radios, "Lite models" (the Full radio) and Later. Picking the
-/// download radio keeps a stored Full/Minimal choice (it decides the set after a later switch to
-/// Full) and otherwise records Minimal, the fresh-install default.
+#[derive(Debug, Default)]
+pub struct PlannedSelections {
+    pub full: Option<br_fetch::Selection>,
+    pub lite: Option<br_fetch::Selection>,
+}
+
+impl PlannedSelections {
+    pub fn build(mut plan: impl FnMut(bool) -> br_fetch::Selection) -> Self {
+        Self {
+            full: Some(plan(false)),
+            lite: Some(plan(true)),
+        }
+    }
+
+    pub fn for_edition(&self, edition: Edition) -> Option<&br_fetch::Selection> {
+        match edition {
+            Edition::Full => self.full.as_ref(),
+            Edition::Lite => self.lite.as_ref(),
+        }
+    }
+}
+
 pub fn lite_model_mode_from_radio(control_id: u16, current: ModelMode) -> Option<ModelMode> {
     match control_id {
         IDC_MODELS_FULL if current == ModelMode::Later => Some(ModelMode::Minimal),
@@ -408,7 +385,6 @@ pub fn lite_model_mode_from_radio(control_id: u16, current: ModelMode) -> Option
     }
 }
 
-/// Radio checked on the Models page for `mode` in `edition` (Lite has no Minimal radio).
 pub fn models_radio_for(mode: ModelMode, edition: Edition) -> u16 {
     match (edition, mode) {
         (Edition::Lite, ModelMode::Later) => IDC_MODELS_LATER,
@@ -417,7 +393,6 @@ pub fn models_radio_for(mode: ModelMode, edition: Edition) -> u16 {
     }
 }
 
-/// Maps a [`ModelMode`] to its radio button control ID on the Models page.
 pub fn radio_from_model_mode(mode: ModelMode) -> u16 {
     match mode {
         ModelMode::Full => IDC_MODELS_FULL,
@@ -426,7 +401,6 @@ pub fn radio_from_model_mode(mode: ModelMode) -> u16 {
     }
 }
 
-/// Scales `(done, total)` byte progress to a `0..=1000` progress bar position.
 pub fn scale_progress(done: u64, total: u64) -> u32 {
     if total == 0 {
         return 1000;
@@ -435,7 +409,6 @@ pub fn scale_progress(done: u64, total: u64) -> u32 {
     ((clamped as u128 * 1000) / total as u128) as u32
 }
 
-/// Text rendered on the Finish page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishMessage {
     pub header: &'static str,
@@ -443,7 +416,6 @@ pub struct FinishMessage {
     pub detail: String,
 }
 
-/// Formats a successful [`Outcome`] for the Finish page.
 pub fn format_finish_outcome(action: Action, outcome: &Outcome) -> FinishMessage {
     let header = PageId::Finish.header_title(action);
     match outcome {
@@ -469,7 +441,6 @@ pub fn format_finish_outcome(action: Action, outcome: &Outcome) -> FinishMessage
             } else {
                 strings::FINISH_UNINSTALLED.to_string()
             },
-            // Sweep 12 V38: a "keep" uninstall says where the data stayed.
             detail: data_folder_kept
                 .as_deref()
                 .map(strings::finish_uninstalled_data_kept)
@@ -493,7 +464,6 @@ pub fn format_finish_outcome(action: Action, outcome: &Outcome) -> FinishMessage
             } else {
                 strings::FINISH_UNINSTALLED.to_string()
             },
-            // N2: tell the user when delete-data kept the folder due to unknown files
             detail: [
                 data_folder_kept
                     .as_deref()
@@ -529,7 +499,6 @@ fn format_models_detail(models: &ModelsResult) -> String {
     }
 }
 
-/// Formats an [`InstallError`] with actionable hints for common failures.
 pub fn format_finish_error(err: &InstallError) -> FinishMessage {
     match err {
         InstallError::Cancelled => FinishMessage {
@@ -594,8 +563,6 @@ mod tests {
 
     use super::*;
 
-    // Sweep 12 V28 + sweep 11 U34: no dead Back arrow on Installing / Complete; end pages show
-    // Finish (not Next); pages where Back works keep it.
     #[test]
     fn back_arrow_hidden_where_back_is_dead_and_finish_shown_on_end_pages() {
         let m = WizardModel::new(WizardInit::default());
@@ -614,8 +581,6 @@ mod tests {
         );
     }
 
-    // Sweep 12 V38: the delete warning and "I understand" sit below all three radios at the
-    // radios' left edge, not indented under the last one.
     #[test]
     fn uninstall_warning_sits_below_all_radios() {
         let rc = include_str!("../../build.rs");
@@ -733,7 +698,6 @@ mod tests {
         m.licence_accepted = true;
         assert!(m.buttons_for(PageId::Licence).next);
 
-        // Missing licence keeps Next disabled even if accepted is toggled.
         let mut missing = WizardModel::new(WizardInit {
             licence_found: false,
             ..Default::default()
@@ -768,18 +732,15 @@ mod tests {
             action: Action::Uninstall,
             ..Default::default()
         });
-        // Keep data (default): Next ("Uninstall") enabled immediately, warning hidden.
         assert!(!m.show_delete_warning());
         let b = m.buttons_for(PageId::UninstallConfirm);
         assert!(b.next);
         assert_eq!(b.next_label, Some(strings::BTN_UNINSTALL));
 
-        // Delete data without "I understand": Next disabled, warning shown.
         m.delete_data = true;
         assert!(m.show_delete_warning());
         assert!(!m.buttons_for(PageId::UninstallConfirm).next);
 
-        // Delete data with "I understand": Next enabled.
         m.delete_understood = true;
         assert!(m.buttons_for(PageId::UninstallConfirm).next);
     }
@@ -802,7 +763,6 @@ mod tests {
         assert!(!m.can_cancel());
         assert!(!m.buttons_for(PageId::Progress).cancel);
 
-        // Cancel is re-enabled during model download (cancels only the download).
         m.on_step(Step::DownloadingModels);
         assert!(m.can_cancel());
         assert!(m.buttons_for(PageId::Progress).cancel);
@@ -811,7 +771,6 @@ mod tests {
             Some(strings::BTN_STOP_DOWNLOAD)
         );
 
-        // Sweep 9 C2: the stage 2 speed check can be skipped.
         m.on_step(Step::CheckingSpeed);
         assert!(m.can_cancel());
         assert_eq!(
@@ -877,7 +836,6 @@ mod tests {
         );
         assert!(dl_failed.detail.contains("hash mismatch"));
 
-        // N10: the URL shrinks to its host and the repeated cause is shown once.
         let long = "transfer failed for https://huggingface.co/x/y/resolve/abc/model.onnx: io: No such host is known. (os error 11001): io: No such host is known. (os error 11001)";
         assert_eq!(
             "transfer failed for huggingface.co: io: No such host is known. (os error 11001)",
@@ -925,39 +883,32 @@ mod tests {
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Full, Some(&cat), None),
-            "Full (about 5.5 GB)"
+            "Full (about 5.4 GB)"
         );
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Minimal, Some(&cat), None),
-            "Minimal (about 2.4 GB)"
+            "Minimal (about 1.9 GB)"
         );
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Later, Some(&cat), None),
             "Install models later"
         );
-        // Sweep 13 N11: with the selection Setup writes on an Intel PC without an NPU (OpenVINO
-        // graphs only, no SigLIP 2) Full counts what this PC downloads, about 3.1 GB.
         let intel = br_fetch::HardwareProfile {
             intel_cpu: true,
             ..Default::default()
         };
         let mut planned = br_fetch::Selection::default();
-        crate::install::apply_hardware_selection(&mut planned, &intel, false, false);
-        // 0.4.5-beta.part2: no settings yet, full edition, CPU only: BetterRecall OCR int8; the
-        // other recogniser files are not downloaded, nor the original on a fresh install (sweep 14 B4).
-        let none = std::path::Path::new("K:/__br_no_such_dir__");
-        crate::install::apply_ocr_selection(&mut planned, none, none, &intel, false);
-        let ocr_out = planned.exclude_files.get("ocr").cloned().unwrap_or_default();
-        assert!(ocr_out.contains("rec-br.onnx") && ocr_out.contains("rec-br-lite.int8.onnx"));
-        assert!(!ocr_out.contains("rec-br.int8.onnx") && ocr_out.contains("rec-main.onnx"));
+        crate::install::apply_setup_selection(&mut planned, &intel, Some(&cat), false);
+        assert!(!planned.exclude_files.contains_key("ocr"), "every OCR variant is downloaded");
         let full = crate::install::set_download_bytes(&cat, br_fetch::ModelSet::Full, Some(&planned));
+        let siglip = cat.component(br_fetch::selection::SIGLIP).map_or(0, |c| c.bytes);
         assert!(
-            (2_500_000_000..3_600_000_000).contains(&full),
-            "Full on an Intel PC: {full}"
+            full + siglip <= cat.bytes_for(br_fetch::ModelSet::Full) && full > 2_500_000_000,
+            "Full on an Intel PC without SigLIP: {full}"
         );
         assert!(
             strings::model_mode_radio_label(ModelMode::Full, Some(&cat), Some(&planned))
-                .starts_with("Full (about 3.")
+                .starts_with("Full (about ")
         );
 
         let prog = strings::format_download_progress(
@@ -968,7 +919,6 @@ mod tests {
         assert!(prog.contains("50.0 MB / 200.0 MB"));
         assert!(prog.contains("25.0 MB/s"));
 
-        // C2: removal notice lists component IDs and size.
         let notice = strings::modify_removal_notice(
             &["whisper-large-v3-turbo", "siglip2-base"],
             2_900_000_000,
@@ -977,7 +927,6 @@ mod tests {
         assert!(notice.contains("siglip2-base"));
         assert!(notice.contains("2.9 GB"));
 
-        // F4: RemovingModels disables Cancel on Progress page.
         let mut m = WizardModel::new(WizardInit {
             action: Action::Modify,
             ..Default::default()
@@ -987,7 +936,6 @@ mod tests {
         m.on_step(Step::RemovingModels);
         assert!(!m.can_cancel());
 
-        // N2: Uninstalled with data_folder_kept names the folder in detail.
         let kept = format_finish_outcome(
             Action::Uninstall,
             &Outcome::Uninstalled {
@@ -998,7 +946,6 @@ mod tests {
             },
         );
         assert!(kept.detail.contains(r"C:\dev\home"));
-        // Kept models are named on the Finish page.
         let models = format_finish_outcome(
             Action::Uninstall,
             &Outcome::Uninstalled {
@@ -1010,7 +957,6 @@ mod tests {
         );
         assert!(models.detail.contains(r"C:\dev\home\models"));
         assert!(!models.detail.contains("were not created"));
-        // Sweep 12 V38: "Keep my data and models" names the folder that stayed.
         let keep = format_finish_outcome(
             Action::Uninstall,
             &Outcome::Uninstalled {
@@ -1040,6 +986,71 @@ mod tests {
     }
 
     #[test]
+    fn ready_summary_matches_models_label_for_same_plan() {
+        let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
+        let none = std::path::Path::new("K:/__br_no_such_dir__");
+        let intel = br_fetch::HardwareProfile {
+            intel_cpu: true,
+            ..Default::default()
+        };
+        let size = |s: &str| -> String {
+            let open = s.find('(').expect("size in label");
+            let close = s.rfind(')').expect("size in label");
+            s[open + 1..close].to_string()
+        };
+        for profile in [&intel, &br_fetch::HardwareProfile::default()] {
+            let plans = PlannedSelections::build(|lite| {
+                crate::install::planned_selection(none, profile, none, lite, Some(&cat))
+            });
+            let full_plan = plans.for_edition(Edition::Full);
+            for mode in [ModelMode::Full, ModelMode::Minimal] {
+                let label = strings::model_mode_radio_label(mode, Some(&cat), full_plan);
+                let ready = strings::ready_models_summary(mode, Some(&cat), full_plan);
+                assert_eq!(size(&label), size(&ready), "{mode:?}: {label} vs {ready}");
+            }
+            let lite_plan = plans.for_edition(Edition::Lite);
+            let label = strings::lite_models_radio_label(Some(&cat), lite_plan);
+            let ready = strings::ready_lite_models_summary(ModelMode::Minimal, Some(&cat), lite_plan);
+            assert_eq!(size(&label), size(&ready), "Lite: {label} vs {ready}");
+        }
+        let plans = PlannedSelections::build(|lite| {
+            crate::install::planned_selection(none, &intel, none, lite, Some(&cat))
+        });
+        assert_ne!(
+            strings::ready_models_summary(ModelMode::Full, Some(&cat), None),
+            strings::ready_models_summary(ModelMode::Full, Some(&cat), plans.for_edition(Edition::Full))
+        );
+    }
+
+    #[test]
+    fn planned_follows_chosen_edition() {
+        let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
+        let none = std::path::Path::new("K:/__br_no_such_dir__");
+        let cpu = br_fetch::HardwareProfile::default();
+        let plans = PlannedSelections::build(|lite| {
+            crate::install::planned_selection(none, &cpu, none, lite, Some(&cat))
+        });
+        let m = WizardModel::new(WizardInit {
+            action: Action::Install,
+            fresh_install: false,
+            windows_build: 26100,
+            installed_edition: Edition::Full,
+            cli_edition: Some(Edition::Lite),
+            ..Default::default()
+        });
+        assert_eq!(Edition::Lite, m.edition);
+        let ex = |sel: Option<&br_fetch::Selection>| {
+            sel.and_then(|s| s.exclude_files.get("ocr").cloned())
+                .unwrap_or_default()
+        };
+        let chosen = ex(plans.for_edition(m.edition));
+        assert!(!chosen.contains("rec-br-lite.int8.onnx"), "{chosen:?}");
+        assert!(!chosen.contains("rec-br.int8.onnx"), "{chosen:?}");
+        let installed = ex(plans.for_edition(Edition::Full));
+        assert_eq!(chosen, installed, "both editions keep both recogniser families");
+    }
+
+    #[test]
     fn planned_ocr_selection_fresh_install_profiles_and_editions() {
         use std::collections::BTreeSet;
 
@@ -1049,85 +1060,26 @@ mod tests {
             items.iter().map(|s| (*s).to_string()).collect()
         };
 
-        // (a) Fresh install, no settings, Intel iGPU only (like HD 630, no NPU), Full edition:
-        // keeps rec-br.onnx + dict-vi.txt, excludes all other variants and the original.
         let igpu = br_fetch::HardwareProfile {
             intel_cpu: true,
             intel_gpu: true,
             ..Default::default()
         };
         assert_eq!(
-            vec!["rec-br.onnx", "dict-vi.txt"],
+            vec!["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", "rec-br-lite.onnx", "dict-vi.txt"],
             br_contracts::ocr_models::wanted_files("auto", "auto", "auto", false, false, true)
         );
-        let planned_igpu = crate::install::planned_selection(none, &igpu, none, false, Some(&cat));
-        let ex_igpu = planned_igpu.exclude_files.get("ocr").cloned().unwrap_or_default();
-        assert_eq!(
-            ex_igpu,
-            set(&[
-                "rec-br.fp16.onnx",
-                "rec-br.int8.onnx",
-                "rec-br-lite.onnx",
-                "rec-br-lite.fp16.onnx",
-                "rec-br-lite.int8.onnx",
-                "rec-main.onnx",
-                "dict-main.txt",
-            ])
-        );
-        assert!(!ex_igpu.contains("rec-br.onnx") && !ex_igpu.contains("dict-vi.txt"));
-
-        // (b) Fresh install, no settings, CPU only, Full edition:
-        // keeps rec-br.int8.onnx + dict-vi.txt, excludes all other variants and the original.
         let cpu = br_fetch::HardwareProfile::default();
         assert_eq!(
-            vec!["rec-br.int8.onnx", "dict-vi.txt"],
+            vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", "dict-vi.txt"],
             br_contracts::ocr_models::wanted_files("auto", "auto", "auto", false, false, false)
         );
-        let planned_cpu = crate::install::planned_selection(none, &cpu, none, false, Some(&cat));
-        let ex_cpu = planned_cpu.exclude_files.get("ocr").cloned().unwrap_or_default();
-        assert_eq!(
-            ex_cpu,
-            set(&[
-                "rec-br.onnx",
-                "rec-br.fp16.onnx",
-                "rec-br-lite.onnx",
-                "rec-br-lite.fp16.onnx",
-                "rec-br-lite.int8.onnx",
-                "rec-main.onnx",
-                "dict-main.txt",
-            ])
-        );
-        assert!(!ex_cpu.contains("rec-br.int8.onnx") && !ex_cpu.contains("dict-vi.txt"));
-
-        // Lite edition (both iGPU and CPU only): keeps rec-br-lite.int8.onnx + dict-vi.txt.
         for profile in [&igpu, &cpu] {
-            assert_eq!(
-                vec!["rec-br-lite.int8.onnx", "dict-vi.txt"],
-                br_contracts::ocr_models::wanted_files(
-                    "auto",
-                    "auto",
-                    "auto",
-                    true,
-                    profile.intel_npu,
-                    profile.intel_gpu,
-                )
-            );
-            let planned_lite =
-                crate::install::planned_selection(none, profile, none, true, Some(&cat));
-            let ex_lite = planned_lite.exclude_files.get("ocr").cloned().unwrap_or_default();
-            assert_eq!(
-                ex_lite,
-                set(&[
-                    "rec-br.onnx",
-                    "rec-br.fp16.onnx",
-                    "rec-br.int8.onnx",
-                    "rec-br-lite.onnx",
-                    "rec-br-lite.fp16.onnx",
-                    "rec-main.onnx",
-                    "dict-main.txt",
-                ])
-            );
-            assert!(!ex_lite.contains("rec-br-lite.int8.onnx") && !ex_lite.contains("dict-vi.txt"));
+            for lite in [false, true] {
+                let planned = crate::install::planned_selection(none, profile, none, lite, Some(&cat));
+                let ex = planned.exclude_files.get("ocr").cloned().unwrap_or_default();
+                assert_eq!(ex, set(&[]), "Setup fetches every OCR version until the benchmark picks");
+            }
         }
     }
 
@@ -1136,7 +1088,6 @@ mod tests {
         use br_contracts::Edition;
         use br_contracts::edition::InstallChoice;
 
-        // Fresh install on Windows 11: Full unless the hardware check warns.
         let strong = WizardModel::new(WizardInit {
             windows_build: 26100,
             ..Default::default()
@@ -1152,7 +1103,6 @@ mod tests {
         assert_eq!(Edition::Lite, weak.edition);
         assert!(weak.full_edition_enabled(), "a weak PC may still pick Full");
 
-        // Windows 10: Lite only, Full greyed; a click on Full changes nothing.
         let mut win10 = WizardModel::new(WizardInit {
             windows_build: 19045,
             ..Default::default()
@@ -1164,7 +1114,6 @@ mod tests {
         assert_eq!(Edition::Lite, win10.edition);
         assert!(win10.buttons_for(PageId::SystemCheck).next);
 
-        // Below the Lite floor: Next disabled.
         let old = WizardModel::new(WizardInit {
             windows_build: 18363,
             ..Default::default()
@@ -1172,7 +1121,6 @@ mod tests {
         assert!(!old.buttons_for(PageId::SystemCheck).next);
         assert!(!old.lite_edition_enabled());
 
-        // Picking works both ways on a capable build.
         let mut m = WizardModel::new(WizardInit {
             windows_build: 22631,
             ..Default::default()
@@ -1182,7 +1130,6 @@ mod tests {
         m.pick_edition(IDC_SYSCHECK_FULL);
         assert_eq!(Edition::Full, m.edition);
 
-        // Upgrade keeps the installed edition, greyed; /edition= unlocks it.
         let mut up = WizardModel::new(WizardInit {
             fresh_install: false,
             windows_build: 26100,
@@ -1209,7 +1156,6 @@ mod tests {
         assert_eq!(Edition::Lite, modify.edition);
         assert_eq!(None, modify.edition_for_install());
 
-        // Page shown: every fresh install, an upgrade only when warned or refused.
         assert!(show_system_check(Action::Install, true, false, InstallChoice::Both));
         assert!(!show_system_check(Action::Install, false, false, InstallChoice::Both));
         assert!(show_system_check(Action::Install, false, true, InstallChoice::Both));
@@ -1242,12 +1188,12 @@ mod tests {
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
         assert!(strings::lite_models_radio_label(Some(&cat), None).starts_with("Lite models (about "));
         assert!(
-            strings::ready_lite_models_summary(ModelMode::Minimal, Some(&cat))
+            strings::ready_lite_models_summary(ModelMode::Minimal, Some(&cat), None)
                 .starts_with("Models to download: Lite (about ")
         );
         assert_eq!(
-            strings::ready_models_summary(ModelMode::Later, None),
-            strings::ready_lite_models_summary(ModelMode::Later, None)
+            strings::ready_models_summary(ModelMode::Later, None, None),
+            strings::ready_lite_models_summary(ModelMode::Later, None, None)
         );
         assert_eq!(
             "BetterRecall Lite 0.4.2 is installed.",
@@ -1256,8 +1202,7 @@ mod tests {
     }
 
     #[test]
-    fn ner_selection_follows_device_setting() {
-        let none = std::path::Path::new("K:/__br_no_such_dir__");
+    fn setup_brings_back_both_ner_builds() {
         let cat = br_fetch::Catalog {
             repo: "Celarvel/BetterRecall-models".to_string(),
             revision: "0".repeat(40),
@@ -1283,58 +1228,10 @@ mod tests {
             }],
         };
 
-        // Fresh install without settings: CPU -> keeps model.int8.onnx, excludes model.onnx.
         let mut sel = br_fetch::Selection::default();
-        crate::install::apply_ner_selection(&mut sel, none, none, Some(&cat));
-        let ner_out = sel.exclude_files.get("ner").cloned().unwrap_or_default();
-        assert!(ner_out.contains("model.onnx"));
-        assert!(!ner_out.contains("model.int8.onnx"));
-
-        // With kept settings selecting iGPU: keeps model.onnx, excludes model.int8.onnx.
-        let tmp = std::env::temp_dir().join(format!("br-inst-ner-sel-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        std::fs::write(
-            br_contracts::DataPaths::settings_file(&tmp),
-            r#"{"ocr":{"device":"igpu"},"inference":{"device":"auto"}}"#,
-        )
-        .unwrap();
-        let mut sel_gpu = br_fetch::Selection::default();
-        crate::install::apply_ner_selection(&mut sel_gpu, none, &tmp, Some(&cat));
-        let gpu_out = sel_gpu.exclude_files.get("ner").cloned().unwrap_or_default();
-        assert!(gpu_out.contains("model.int8.onnx"));
-        assert!(!gpu_out.contains("model.onnx"));
-
-        // If inference.device pins CPU, NER stays on CPU even with ocr.device = igpu.
-        std::fs::write(
-            br_contracts::DataPaths::settings_file(&tmp),
-            r#"{"ocr":{"device":"igpu"},"inference":{"device":"cpu"}}"#,
-        )
-        .unwrap();
-        let mut sel_cpu = br_fetch::Selection::default();
-        crate::install::apply_ner_selection(&mut sel_cpu, none, &tmp, Some(&cat));
-        let cpu_out = sel_cpu.exclude_files.get("ner").cloned().unwrap_or_default();
-        assert!(cpu_out.contains("model.onnx"));
-        assert!(!cpu_out.contains("model.int8.onnx"));
-
-        // Upgrade with old-size stock model.onnx on disk + CPU: keep ONLY model.int8.onnx.
-        let models = tmp.join("models");
-        std::fs::create_dir_all(models.join("ner")).unwrap();
-        std::fs::write(models.join("ner").join("model.onnx"), b"old-stock-wrong-size").unwrap();
-        let mut sel_old = br_fetch::Selection::default();
-        crate::install::apply_ner_selection(&mut sel_old, &models, &tmp, Some(&cat));
-        let old_out = sel_old.exclude_files.get("ner").cloned().unwrap_or_default();
-        assert!(old_out.contains("model.onnx"));
-        assert!(!old_out.contains("model.int8.onnx"));
-
-        // Current catalog-size model.onnx on disk + CPU (wanted int8 missing): keep both.
-        std::fs::write(models.join("ner").join("model.onnx"), b"exact12bytes").unwrap();
-        let mut sel_cur = br_fetch::Selection::default();
-        crate::install::apply_ner_selection(&mut sel_cur, &models, &tmp, Some(&cat));
-        let cur_out = sel_cur.exclude_files.get("ner").cloned().unwrap_or_default();
-        assert!(!cur_out.contains("model.onnx"));
-        assert!(!cur_out.contains("model.int8.onnx"));
-
-        let _ = std::fs::remove_dir_all(&tmp);
+        sel.exclude("ner", Some(&["model.onnx".to_string()]));
+        let intel = br_fetch::HardwareProfile::default();
+        crate::install::apply_setup_selection(&mut sel, &intel, Some(&cat), false);
+        assert!(!sel.exclude_files.contains_key("ner"), "both NER builds come back for the benchmark");
     }
 }

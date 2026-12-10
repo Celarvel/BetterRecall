@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 r"""Release keys for BetterRecall: the first key ceremony and signing a release (K5).
 
 User decision 2026-11-30: one script makes the keys and signs, and the keys live in the
@@ -276,6 +276,8 @@ def sign(a: argparse.Namespace, extra: list[str]) -> None:
     sys.path.insert(0, str(ROOT / "Scripts"))
     import build_installer as bi
     # The key must also be allowed on this version's channel and the trust file current (M16).
+    if "--dev" in extra:
+        raise SystemExit("dev builds are unsigned: run Scripts/build_installer.py --dev")
     pw = check_passphrase(br_sign, key, trust, bi.read_cargo_version())
     out = out_dir_of(extra)
     if "--skip-build" in extra:

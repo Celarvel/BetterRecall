@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
-//! RAM-only ring of encoded replay frame samples for searchable replays (`Replay\ReplaySampler.cs`).
+//! RAM-only ring of encoded replay frame samples for searchable replays.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -12,7 +12,6 @@ use zeroize::Zeroize;
 
 use crate::capture::keyframe_pipeline::{ReplaySample, ReplaySampleSink};
 
-/// One sampled frame in [`ReplaySampler`].
 #[derive(Debug, Clone)]
 pub struct Sample {
     pub ts: DateTime<Utc>,
@@ -25,6 +24,7 @@ pub struct Sample {
     pub bytes: Vec<u8>,
     pub mime: String,
     pub grabbed: Option<DateTime<Utc>>,
+    pub masks_age_ms: Option<i64>,
 }
 
 struct SamplerInner {
@@ -34,7 +34,6 @@ struct SamplerInner {
 
 type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
-/// RAM-only ring of encoded frames taken every `replay.sampleSeconds`.
 pub struct ReplaySampler {
     inner: Mutex<SamplerInner>,
     now: ClockFn,
@@ -79,7 +78,6 @@ impl ReplaySampler {
             .sum()
     }
 
-    /// A1: timestamp of the oldest sample currently held in the ring, if any.
     pub fn oldest_time(&self) -> Option<DateTime<Utc>> {
         self.inner
             .lock()
@@ -90,13 +88,11 @@ impl ReplaySampler {
             .min()
     }
 
-    /// A1: drops samples older than the ring window even while paused (when `add` is not called).
     pub fn trim(&self, keep_seconds: i32) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.trim_locked(&mut g, keep_seconds);
     }
 
-    /// Test seam (A1): inserts a sample without running `trim_locked`, simulating a pre-pause sample.
     #[doc(hidden)]
     pub fn push_for_test(&self, s: Sample) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -104,7 +100,6 @@ impl ReplaySampler {
         g.ring.push(s);
     }
 
-    /// True when the monitor has no sample in the last `sample_seconds` (minus 400 ms jitter slack).
     pub fn due(&self, monitor: i32, sample_seconds: i32) -> bool {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(&t) = g.last.get(&monitor) else {
@@ -115,7 +110,6 @@ impl ReplaySampler {
         (self.now)() - t >= threshold
     }
 
-    /// Keeps a copy of `s.bytes`; drops samples older than `keep_seconds`.
     pub fn add(&self, s: Sample, keep_seconds: i32) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mon = s.monitor;
@@ -145,8 +139,6 @@ impl ReplaySampler {
         }
     }
 
-    /// Copies of samples belonging to `[start, end]`, plus per monitor the last sample before
-    /// `start` when the monitor has none in its first `sample_seconds`.
     pub fn take(
         &self,
         start: DateTime<Utc>,
@@ -185,12 +177,36 @@ impl ReplaySampler {
         list
     }
 
+    pub fn masks_fresh(s: &Sample, sample_seconds: i32, text_redaction: bool) -> bool {
+        if !text_redaction {
+            return true;
+        }
+        s.masks_age_ms
+            .is_none_or(|age| age <= i64::from(sample_seconds.max(0)) * 1000)
+    }
+
+    // PRIVACY: Fail closed by dropping and zeroizing samples whose redaction masks are older than one sample interval when text redaction is on.
+    pub fn drop_stale_masks(
+        samples: Vec<Sample>,
+        sample_seconds: i32,
+        text_redaction: bool,
+    ) -> Vec<Sample> {
+        let mut out = Vec::with_capacity(samples.len());
+        for mut s in samples {
+            if Self::masks_fresh(&s, sample_seconds, text_redaction) {
+                out.push(s);
+            } else {
+                s.bytes.zeroize();
+            }
+        }
+        out
+    }
+
     pub fn clear(&self) {
         let _ = self.clear_for_test();
     }
 
-    /// Clears the sampler, zeroizing all sample byte buffers and returning each zeroized
-    /// buffer paired with its original length before drop (for tests).
+    // PRIVACY: Zeroize all cached replay sample image buffers on clear or purge so frames do not remain in RAM.
     pub fn clear_for_test(&self) -> Vec<(Vec<u8>, usize)> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::with_capacity(g.ring.len());
@@ -203,7 +219,6 @@ impl ReplaySampler {
         out
     }
 
-    /// Converts samples to store frames: offset from `start`, clamped to `[0, duration_ms]`.
     pub fn to_frames(
         replay_id: &str,
         start: DateTime<Utc>,
@@ -249,6 +264,7 @@ impl ReplaySampleSink for ReplaySampler {
                 bytes: sample.bytes,
                 mime: sample.mime,
                 grabbed: None,
+                masks_age_ms: sample.masks_age_ms,
             },
             keep_seconds,
         );

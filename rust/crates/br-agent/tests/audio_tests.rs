@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Ported audio tests: AudioTimelineTests and audio/transcript/loopback/WASAPI cases from
 //! Sweep3J, Sweep4P, Sweep4R, Sweep5P, and ReliabilitySweep2.
@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use br_agent::audio::{
-    AudioGuardTimeline, AudioReplayEncoder, AudioStore, AudioTimeline, CaptureStream, LoopbackHub,
+    AudioGuardTimeline, AudioLossWindow, AudioReplayEncoder, AudioStore, AudioTimeline, CaptureStream, LoopbackHub,
     Pcm, PcmHandler, SpeechSegment, SpeechSegmenter, TimelineStep, TranscribeBackend, Transcriber,
     TranscriptSource, WasapiCapture,
 };
@@ -33,10 +33,6 @@ use br_core::{AgentControl, CancelSource, CancelToken, CoreHost};
 use chrono::{Duration as ChronoDuration, Utc};
 
 use common::{FakeStore, TempDir, until};
-
-// =========================================================================
-// AudioTimelineTests
-// =========================================================================
 
 const RATE: i32 = 48_000;
 const PACKET: i32 = 480;
@@ -129,10 +125,6 @@ fn leading_silence_is_not_encoded() {
     assert!(!tl.in_run());
     assert_eq!(0, s.feed_frames);
 }
-
-// =========================================================================
-// Helpers for fake loopback, speaker, and fake transcriber backend
-// =========================================================================
 
 struct FakeStream {
     ended: AtomicBool,
@@ -259,10 +251,6 @@ fn sine(n: usize) -> Vec<f32> {
         .collect()
 }
 
-// =========================================================================
-// Sweep3J: A16, CA-S2
-// =========================================================================
-
 #[test]
 fn a16_segments_evicted_by_drop_oldest_are_zeroed() {
     let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
@@ -277,9 +265,9 @@ fn a16_segments_evicted_by_drop_oldest_are_zeroed() {
     let mut evicted = None;
     for i in 0..9i64 {
         let ev = src.enqueue_segment_for_test(SpeechSegment {
-            samples: vec![0.25f32; 16000],
+            samples: vec![0.25f32; 240_000],
             start_qpc_100ns: i,
-            duration_ms: 1000,
+            duration_ms: 15_000,
             app: String::new(),
         });
         if i < 8 {
@@ -291,9 +279,10 @@ fn a16_segments_evicted_by_drop_oldest_are_zeroed() {
     assert_eq!(1, src.evicted());
     let (old, orig_len) = evicted.expect("9th enqueue must evict oldest segment");
     assert_eq!(0, old.start_qpc_100ns);
-    assert_eq!(16000, orig_len);
+    assert_eq!(240_000, orig_len);
     assert!(old.samples.is_empty());
     assert!(old.samples.capacity() >= orig_len);
+    // SAFETY: `old.samples` has capacity >= `orig_len` and `zeroize_samples()` initialized all `orig_len` `f32` slots to `0.0` before clearing.
     unsafe {
         let raw = std::slice::from_raw_parts(old.samples.as_ptr(), orig_len);
         assert!(raw.iter().all(|&x| x == 0.0), "evicted PCM was not zeroed");
@@ -309,6 +298,7 @@ fn ca_s2_pcm_list_helpers_zero_the_backing_array() {
     l.extend_from_slice(&[1.0f32, 2.0, 3.0, 4.0]);
     Pcm::remove_head(&mut l, 2);
     assert_eq!(vec![3.0f32, 4.0], l);
+    // SAFETY: `l` has capacity >= 4 and `Pcm::remove_head` zeroed slots 2..4 while keeping slots 0..2 valid `f32` values.
     unsafe {
         let tail = std::slice::from_raw_parts(l.as_ptr(), 4);
         assert_eq!(&[3.0f32, 4.0, 0.0, 0.0], tail);
@@ -317,6 +307,7 @@ fn ca_s2_pcm_list_helpers_zero_the_backing_array() {
     assert_eq!(22, l.len());
     Pcm::wipe(&mut l);
     assert!(l.is_empty());
+    // SAFETY: `Pcm::wipe` zero-filled all `cap` `f32` elements of `l`'s live allocation before `clear()`.
     unsafe {
         let cap = l.capacity();
         let raw = std::slice::from_raw_parts(l.as_ptr(), cap);
@@ -330,21 +321,16 @@ fn ca_s2_emitted_and_cleared_segments_leave_no_pcm() {
     let mut out = Vec::new();
     seg.push(&sine(16000), 0, &mut out);
     assert!(seg.active());
-    seg.push(&vec![0.0f32; 16000], 10_000_000, &mut out);
+    seg.push(&vec![0.0f32; 40000], 10_000_000, &mut out);
     assert_eq!(1, out.len());
     assert!(!seg.active());
-    // Trailing frames stay as pre-roll while idle (by design); only clear() must wipe them.
 
-    seg.push(&sine(16000), 20_000_000, &mut out);
+    seg.push(&sine(16000), 35_000_000, &mut out);
     assert!(seg.active());
     seg.clear();
     assert!(!seg.active());
     assert!(seg.buffered_pcm_zeroed_for_test());
 }
-
-// =========================================================================
-// Sweep4P: A_H1 (audio)
-// =========================================================================
 
 #[test]
 fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
@@ -368,7 +354,7 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
     let e_cb = entered.clone();
     let r_cb = release.clone();
     let backend = FakeBackend::new(move |pcm, _, _, _| {
-        let pre = pcm.len() == 16000;
+        let pre = pcm.len() == 32000;
         if pre {
             *e_cb.0.lock().unwrap() = true;
             e_cb.1.notify_all();
@@ -387,6 +373,7 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
 
@@ -423,13 +410,14 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
             gate: AudioGate::Allowed,
             app: "teams".to_string(),
             epoch: 0,
+            hwnd: 0,
         },
     );
     let now_qpc = || OutputCapture::qpc_100ns(qpc());
     src.enqueue_segment(SpeechSegment {
-        samples: vec![0.2f32; 16000],
+        samples: vec![0.2f32; 32000],
         start_qpc_100ns: now_qpc() - 20_000_000,
-        duration_ms: 1000,
+        duration_ms: 2000,
         app: String::new(),
     });
 
@@ -457,9 +445,9 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
     thread::sleep(Duration::from_millis(200));
 
     src.enqueue_segment(SpeechSegment {
-        samples: vec![0.2f32; 8000],
+        samples: vec![0.2f32; 48000],
         start_qpc_100ns: now_qpc(),
-        duration_ms: 500,
+        duration_ms: 3000,
         app: String::new(),
     });
     assert!(until(
@@ -484,10 +472,6 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
     host.shutdown();
 }
 
-// =========================================================================
-// Sweep4R: AH2, AM5, AM7, M3, S4
-// =========================================================================
-
 #[test]
 fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
     let mut t = AudioGuardTimeline::new();
@@ -495,6 +479,7 @@ fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
         gate: AudioGate::Allowed,
         app: "powershell".to_string(),
         epoch: 0,
+        hwnd: 0,
     };
     t.note(1_000, ps.clone());
     t.note(
@@ -503,6 +488,7 @@ fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
             gate: AudioGate::Unknown,
             app: "powershell".to_string(),
             epoch: 1,
+            hwnd: 0,
         },
     );
     t.note(
@@ -511,6 +497,7 @@ fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
             gate: AudioGate::Blocked,
             app: "mstsc".to_string(),
             epoch: 1,
+            hwnd: 0,
         },
     );
     t.note(
@@ -519,6 +506,7 @@ fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
             gate: AudioGate::Unknown,
             app: "mstsc".to_string(),
             epoch: 2,
+            hwnd: 0,
         },
     );
     t.note(
@@ -527,6 +515,7 @@ fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
             gate: AudioGate::Allowed,
             app: "notepad".to_string(),
             epoch: 2,
+            hwnd: 0,
         },
     );
 
@@ -545,6 +534,7 @@ fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
             gate: AudioGate::Unknown,
             app: "powershell".to_string(),
             epoch: 1,
+            hwnd: 0,
         },
     );
     assert_eq!(AudioGate::Unknown, open.check(50, 200).gate);
@@ -559,6 +549,7 @@ fn ah2_m1_an_unscanned_window_is_not_vouched_for_by_the_next_window() {
             gate: AudioGate::Allowed,
             app: "a".to_string(),
             epoch: 1,
+            hwnd: 0,
         },
     );
     t.note(
@@ -567,6 +558,7 @@ fn ah2_m1_an_unscanned_window_is_not_vouched_for_by_the_next_window() {
             gate: AudioGate::Unknown,
             app: "a".to_string(),
             epoch: 2,
+            hwnd: 0,
         },
     );
     t.note(
@@ -575,6 +567,7 @@ fn ah2_m1_an_unscanned_window_is_not_vouched_for_by_the_next_window() {
             gate: AudioGate::Unknown,
             app: "a".to_string(),
             epoch: 3,
+            hwnd: 0,
         },
     );
     t.note(
@@ -583,6 +576,7 @@ fn ah2_m1_an_unscanned_window_is_not_vouched_for_by_the_next_window() {
             gate: AudioGate::Allowed,
             app: "b".to_string(),
             epoch: 3,
+            hwnd: 0,
         },
     );
     assert_eq!(AudioGate::Blocked, t.check(1_100, 1_900).gate);
@@ -606,6 +600,7 @@ fn ah2_s6_segment_span_is_padded_against_the_segmenter_clock() {
             gate: AudioGate::Allowed,
             app: "a".to_string(),
             epoch: 0,
+            hwnd: 0,
         },
     );
     src.note_guard(
@@ -614,6 +609,7 @@ fn ah2_s6_segment_span_is_padded_against_the_segmenter_clock() {
             gate: AudioGate::Blocked,
             app: "d".to_string(),
             epoch: 0,
+            hwnd: 0,
         },
     );
     src.note_guard(
@@ -622,6 +618,7 @@ fn ah2_s6_segment_span_is_padded_against_the_segmenter_clock() {
             gate: AudioGate::Allowed,
             app: "a".to_string(),
             epoch: 0,
+            hwnd: 0,
         },
     );
     assert_eq!(
@@ -704,8 +701,33 @@ fn ah2_s8_replay_audio_mute_follows_the_guard() {
     assert!(cs.replay_audio_muted());
     set_snap(GuardDecision::ALLOWED);
     assert!(!cs.replay_audio_muted());
-    guard.on_foreground_event();
+    let keepass = WindowInfo {
+        hwnd: 43,
+        exe_path: r"C:\Apps\KeePass.exe".to_string(),
+        title: "Database".to_string(),
+        ..fg.clone()
+    };
+    guard.on_foreground_event_with(Some(keepass));
     assert!(cs.replay_audio_muted());
+    let notepad = WindowInfo {
+        hwnd: 44,
+        exe_path: r"C:\Windows\notepad.exe".to_string(),
+        title: "notes.txt".to_string(),
+        ..fg.clone()
+    };
+    guard.on_foreground_event_with(Some(notepad));
+    assert!(!cs.replay_audio_muted());
+    let chrome = WindowInfo {
+        hwnd: 45,
+        exe_path: r"C:\Apps\chrome.exe".to_string(),
+        title: "News".to_string(),
+        ..fg.clone()
+    };
+    guard.on_foreground_event_with(Some(chrome));
+    assert_eq!(
+        Settings::default().privacy.browser_badge_detection,
+        cs.replay_audio_muted()
+    );
 }
 
 #[test]
@@ -721,6 +743,7 @@ fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let mut spk = Speaker::new();
@@ -728,6 +751,7 @@ fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_
         gate: AudioGate::Blocked,
         app: "powershell".to_string(),
         epoch: 0,
+        hwnd: 0,
     }));
     let v_cb = verdict.clone();
     let src = TranscriptSource::new(
@@ -758,13 +782,14 @@ fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 1000);
+    spk.play(true, 1500);
     *verdict.lock().unwrap() = AudioVerdict {
         gate: AudioGate::Allowed,
         app: "notepad".to_string(),
         epoch: 0,
+        hwnd: 0,
     };
-    spk.play(false, 800);
+    spk.play(false, 2200);
     assert!(until(|| tr.blocked() == 1, Duration::from_secs(5)));
     assert_eq!(1, tr.blocked());
 
@@ -772,14 +797,16 @@ fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_
         gate: AudioGate::Allowed,
         app: "powershell".to_string(),
         epoch: 0,
+        hwnd: 0,
     };
-    spk.play(true, 1000);
+    spk.play(true, 1500);
     *verdict.lock().unwrap() = AudioVerdict {
         gate: AudioGate::Allowed,
         app: "notepad".to_string(),
         epoch: 0,
+        hwnd: 0,
     };
-    spk.play(false, 800);
+    spk.play(false, 2200);
     assert!(until(
         || !store.inner.lock().unwrap().audio.is_empty(),
         Duration::from_secs(5)
@@ -808,6 +835,7 @@ fn am5_segment_survives_a_worker_crash_and_the_restart_backoff() {
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let mut spk = Speaker::new();
@@ -839,8 +867,8 @@ fn am5_segment_survives_a_worker_crash_and_the_restart_backoff() {
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 1000);
-    spk.play(false, 800);
+    spk.play(true, 1500);
+    spk.play(false, 2200);
     assert!(until(
         || !store.inner.lock().unwrap().audio.is_empty(),
         Duration::from_secs(10)
@@ -890,8 +918,8 @@ fn am5_retries_end_on_panic_and_error_replies_are_not_retried() {
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 1000);
-    spk.play(false, 800);
+    spk.play(true, 1500);
+    spk.play(false, 2200);
     assert!(until(|| tr.retried() >= 1, Duration::from_secs(5)));
     src.clear();
     let rc = reply_calls.clone();
@@ -905,8 +933,8 @@ fn am5_retries_end_on_panic_and_error_replies_are_not_retried() {
     assert_eq!(0, reply_calls.load(Ordering::Acquire));
 
     let retried = tr.retried();
-    spk.play(true, 1000);
-    spk.play(false, 800);
+    spk.play(true, 1500);
+    spk.play(false, 2200);
     assert!(
         until(|| reply_calls.load(Ordering::Acquire) >= 1, Duration::from_secs(5)),
         "transcriber never called backend for second segment"
@@ -963,6 +991,7 @@ fn am7_split_card_number_is_stored_redacted() {
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let mut spk = Speaker::new();
@@ -994,10 +1023,11 @@ fn am7_split_card_number_is_stored_redacted() {
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 1000);
-    spk.play(false, 700);
-    spk.play(true, 1000);
-    spk.play(false, 800);
+    spk.play(true, 1500);
+    spk.play(false, 2200);
+    assert!(until(|| n.load(Ordering::Acquire) >= 1, Duration::from_secs(5)));
+    spk.play(true, 1500);
+    spk.play(false, 2200);
     assert!(until(
         || store.inner.lock().unwrap().audio.len() == 2,
         Duration::from_secs(5)
@@ -1032,6 +1062,7 @@ fn m3_held_transcript_is_stored_on_cancel_and_on_flush() {
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let mut spk = Speaker::new();
@@ -1063,8 +1094,8 @@ fn m3_held_transcript_is_stored_on_cancel_and_on_flush() {
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 1000);
-    spk.play(false, 800);
+    spk.play(true, 1500);
+    spk.play(false, 2200);
     assert!(until(|| done.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
     thread::sleep(Duration::from_millis(200));
     assert!(store.inner.lock().unwrap().audio.is_empty());
@@ -1077,8 +1108,8 @@ fn m3_held_transcript_is_stored_on_cancel_and_on_flush() {
         assert!(first.text.contains("number 1"));
     }
 
-    spk.play(true, 1000);
-    spk.play(false, 800);
+    spk.play(true, 1500);
+    spk.play(false, 2200);
     assert!(until(|| done.load(Ordering::Acquire) == 2, Duration::from_secs(5)));
     thread::sleep(Duration::from_millis(200));
     cts.cancel();
@@ -1116,6 +1147,7 @@ fn s4_panic_ends_a_retry_wait_at_once() {
             gate: AudioGate::Allowed,
             app: "a".to_string(),
             epoch: 0,
+            hwnd: 0,
         },
     );
     let st_cb = store.clone();
@@ -1133,9 +1165,9 @@ fn s4_panic_ends_a_retry_wait_at_once() {
         ),
     );
     src.enqueue_segment(SpeechSegment {
-        samples: vec![0.25f32; 16000],
+        samples: vec![0.25f32; 32000],
         start_qpc_100ns: OutputCapture::qpc_100ns(qpc()),
-        duration_ms: 1000,
+        duration_ms: 2000,
         app: String::new(),
     });
     let cts = CancelSource::new();
@@ -1153,10 +1185,6 @@ fn s4_panic_ends_a_retry_wait_at_once() {
     assert!(store.inner.lock().unwrap().audio.is_empty());
 }
 
-// =========================================================================
-// Sweep5P: A4, C7
-// =========================================================================
-
 #[test]
 fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resume() {
     let store = FakeStore::new();
@@ -1170,6 +1198,7 @@ fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resu
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let st_cb = store.clone();
@@ -1191,6 +1220,7 @@ fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resu
         gate: AudioGate::Allowed,
         app: "notepad".to_string(),
         epoch: 1,
+        hwnd: 0,
     }));
     let mut spk = Speaker::new();
     let p_cb = paused.clone();
@@ -1210,13 +1240,14 @@ fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resu
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 600);
+    spk.play(true, 800);
     *verdict.lock().unwrap() = AudioVerdict {
         gate: AudioGate::Allowed,
-        app: "edge".to_string(),
+        app: "notepad".to_string(),
         epoch: 2,
+        hwnd: 0,
     };
-    spk.play(true, 600);
+    spk.play(true, 800);
     assert!(src.segmenter_active());
 
     paused.store(true, Ordering::Release);
@@ -1235,9 +1266,10 @@ fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resu
         gate: AudioGate::Allowed,
         app: "powershell".to_string(),
         epoch: 3,
+        hwnd: 0,
     };
-    spk.play(true, 1000);
-    spk.play(false, 800);
+    spk.play(true, 1500);
+    spk.play(false, 2200);
 
     assert!(until(
         || store.inner.lock().unwrap().audio.len() == 2,
@@ -1259,6 +1291,7 @@ fn a4_on_pcm_while_paused_flushes_active_speech_and_wipes_pcm() {
             language: "en".to_string(),
             segments: Vec::new(),
             ms: 3,
+            speech_ms: 0,
         })
     });
     let st_cb = store.clone();
@@ -1280,6 +1313,7 @@ fn a4_on_pcm_while_paused_flushes_active_speech_and_wipes_pcm() {
         gate: AudioGate::Allowed,
         app: "notepad".to_string(),
         epoch: 1,
+        hwnd: 0,
     }));
     let mut spk = Speaker::new();
     let p_cb = paused.clone();
@@ -1298,7 +1332,7 @@ fn a4_on_pcm_while_paused_flushes_active_speech_and_wipes_pcm() {
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 1000);
+    spk.play(true, 1500);
     assert!(src.segmenter_active());
 
     paused.store(true, Ordering::Release);
@@ -1306,6 +1340,7 @@ fn a4_on_pcm_while_paused_flushes_active_speech_and_wipes_pcm() {
         gate: AudioGate::Blocked,
         app: "lockapp".to_string(),
         epoch: 2,
+        hwnd: 0,
     };
     spk.play(false, 20);
     assert!(!src.has_buffered_pcm());
@@ -1357,12 +1392,13 @@ fn a4_agent_host_pause_and_session_lock_flush_transcript_sources() {
             gate: AudioGate::Allowed,
             app: "notepad".to_string(),
             epoch: 1,
+            hwnd: 0,
         }),
     )
     .unwrap();
     agent.set_system_audio_for_test(Some(src.clone()));
 
-    spk.play(true, 1000);
+    spk.play(true, 1500);
     assert!(src.segmenter_active());
 
     agent.pause(None, "user");
@@ -1373,7 +1409,7 @@ fn a4_agent_host_pause_and_session_lock_flush_transcript_sources() {
 
     agent.resume("user");
     spk.qpc_pos += 10_000_000;
-    spk.play(true, 1000);
+    spk.play(true, 1500);
     assert!(src.segmenter_active());
 
     agent.on_session_changed(WTS_SESSION_LOCK);
@@ -1443,13 +1479,9 @@ fn c7_wasapi_start_error_and_normal_dispose_clean_up() {
     )
     .unwrap();
     c.stop();
-    c.stop(); // idempotent
+    c.stop();
     assert!(c.ended());
 }
-
-// =========================================================================
-// ReliabilitySweep2: LoopbackHub recovery + AudioNeedsSync
-// =========================================================================
 
 #[test]
 fn loopback_restarts_after_its_thread_ends_and_keeps_subscribers() {
@@ -1505,10 +1537,6 @@ fn loopback_without_subscribers_is_not_restarted() {
     assert_eq!(0, opens.load(Ordering::Acquire));
 }
 
-// =========================================================================
-// ServiceTests: AudioLogicTests
-// =========================================================================
-
 fn tone_16k(samples: usize, amp: f32) -> Vec<f32> {
     (0..samples)
         .map(|i| amp * (i as f32 * 2.0 * std::f32::consts::PI * 440.0 / 16_000.0).sin())
@@ -1524,9 +1552,11 @@ fn segmenter_emits_speech_and_ignores_silence() {
         seg.push(s, *t, outp);
         *t += (s.len() as i64) * 10_000_000 / 16_000;
     };
-    feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 2]); // 2 s silence
-    feed(&mut seg, &mut t, &mut outp, &tone_16k(16_000 * 2, 0.3)); // 2 s "speech"
-    feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000]); // 1 s silence ends it
+    feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 2]);
+    feed(&mut seg, &mut t, &mut outp, &tone_16k(16_000 * 2, 0.3));
+    feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000]);
+    assert_eq!(0, outp.len());
+    feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 3 / 2]);
     assert_eq!(1, outp.len());
     let s0 = &outp[0];
     assert!(
@@ -1572,7 +1602,7 @@ fn resampler_48k_stereo_int16_to_16k_mono() {
         pcm[i * 4 + 2..i * 4 + 4].copy_from_slice(&bytes);
     }
     let mut output: Vec<f32> = Vec::new();
-    r.process(&pcm[..2401 * 4], 2401, false, &mut output); // odd split exercises carry-over
+    r.process(&pcm[..2401 * 4], 2401, false, &mut output);
     r.process(&pcm[2401 * 4..], 4800 - 2401, false, &mut output);
     assert_eq!(1600, output.len());
     let max = output.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -1591,4 +1621,808 @@ fn replay_audio_gate_skips_only_near_silence() {
     assert!(AudioReplayEncoder::is_near_silent_16(&quiet_bytes));
     assert!(!AudioReplayEncoder::is_near_silent_16(&loud_bytes));
     assert!(AudioReplayEncoder::is_near_silent_16(&[]));
+}
+
+#[test]
+fn not_found_maps_to_no_audio_device() {
+    use br_agent::audio::{NO_AUDIO_DEVICE, map_endpoint_error};
+    use windows::core::HRESULT;
+    assert_eq!(NO_AUDIO_DEVICE, map_endpoint_error(HRESULT(0x8007_0490_u32 as i32)));
+    let other = map_endpoint_error(HRESULT(0x8000_4005_u32 as i32));
+    assert_ne!(NO_AUDIO_DEVICE, other);
+    assert!(other.starts_with("GetDefaultAudioEndpoint: "), "{other}");
+}
+
+#[test]
+fn mic_no_device_error_is_logged_once() {
+    use br_agent::audio::audio_devices::{DeviceSource, device_log_due};
+    let mut flag = false;
+    let mut lines = Vec::new();
+    for now in [true, true, true, false, false, true] {
+        if let Some(l) = device_log_due(DeviceSource::Mic, flag, now) {
+            lines.push(l);
+        }
+        flag = now;
+    }
+    assert_eq!(
+        vec![
+            "microphone: no recording device; transcription waits for one",
+            "microphone: recording device back",
+            "microphone: no recording device; transcription waits for one",
+        ],
+        lines
+    );
+    assert_eq!(
+        Some("system audio: no active output device, nothing to record"),
+        device_log_due(DeviceSource::System, false, true)
+    );
+    assert_eq!(None, device_log_due(DeviceSource::System, true, true));
+}
+
+#[test]
+fn render_device_count_decoding() {
+    use br_agent::audio::audio_devices::{NOT_POLLED, RenderDevices, UNAVAILABLE};
+    assert_eq!(RenderDevices::Unknown, RenderDevices::from_raw(NOT_POLLED));
+    assert_eq!(RenderDevices::Unavailable, RenderDevices::from_raw(UNAVAILABLE));
+    assert_eq!(RenderDevices::Count(0), RenderDevices::from_raw(0));
+    assert_eq!(Some(2), RenderDevices::from_raw(2).count());
+    assert_eq!(None, RenderDevices::from_raw(UNAVAILABLE).count());
+    assert_eq!(None, RenderDevices::from_raw(NOT_POLLED).count());
+}
+
+#[test]
+fn is_filler_normalises_punctuation_and_case() {
+    assert_eq!("thank you", Transcriber::normalize_transcript("  Thank   you. "));
+    assert_eq!("", Transcriber::normalize_transcript("\u{266A} ... \u{266A}"));
+    for t in ["You", "Thank you.", "What?", "(Music)", "[Music]", "OK!", "\u{266A}\u{266A}", "..."] {
+        assert!(Transcriber::is_filler(t, 1_800, 1_800), "{t:?} should be filler");
+    }
+    assert!(Transcriber::is_filler(
+        "Subtitles by the Amara.org community",
+        3_000,
+        i64::MAX
+    ));
+    assert!(!Transcriber::is_filler("Thank you, see you tomorrow.", 1_800, 1_800));
+    assert!(!Transcriber::is_filler("hello", 1_800, 1_800));
+}
+
+#[test]
+fn filler_words_inside_long_speech_are_kept() {
+    assert!(!Transcriber::is_filler("Thank you.", 12_000, 9_000));
+    assert!(Transcriber::is_filler("Thank you.", 12_000, 1_500));
+    assert!(Transcriber::is_filler("Thank you.", 4_000, 9_000));
+}
+
+#[test]
+fn segment_under_1_5_s_is_too_short_to_send() {
+    assert!(Transcriber::too_short_to_send(0));
+    assert!(Transcriber::too_short_to_send(1_499));
+    assert!(!Transcriber::too_short_to_send(1_500));
+    assert!(!Transcriber::too_short_to_send(30_000));
+}
+
+#[test]
+fn filler_on_short_clip_is_dropped() {
+    let store = FakeStore::new();
+    let transcribes = Arc::new(AtomicI32::new(0));
+    let tr_c = transcribes.clone();
+    let backend = FakeBackend::new(move |_, _, _, _| {
+        let n = tr_c.fetch_add(1, Ordering::AcqRel);
+        Ok(TranscribeResult {
+            speech: true,
+            text: (if n == 0 { "Thank you." } else { "hello there" }).to_string(),
+            language: "en".to_string(),
+            segments: Vec::new(),
+            ms: 3,
+            speech_ms: 0,
+        })
+    });
+    let mut spk = Speaker::new();
+    let src = TranscriptSource::new(
+        "system",
+        Some(spk.hub.clone()),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| AudioVerdict {
+            gate: AudioGate::Allowed,
+            app: "notepad".to_string(),
+            epoch: 0,
+            hwnd: 0,
+        }),
+    )
+    .unwrap();
+    let st_cb = store.clone();
+    let tr = Arc::new(
+        Transcriber::new(
+            backend,
+            Arc::new(move || Some(st_cb.clone() as Arc<dyn AudioStore>)),
+            Arc::new(Settings::default),
+            Arc::new(|| {}),
+        )
+        .with_timing(
+            Arc::new(|_| Duration::from_millis(400)),
+            Duration::from_millis(300),
+            300,
+        ),
+    );
+    let cts = CancelSource::new();
+    let tr_bg = tr.clone();
+    let src_bg = src.clone();
+    let tok = cts.token();
+    let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
+
+    spk.play(true, 1500);
+    spk.play(false, 2200);
+    assert!(until(|| tr.filler() == 1, Duration::from_secs(5)));
+    spk.play(true, 1500);
+    spk.play(false, 2200);
+    assert!(until(
+        || !store.inner.lock().unwrap().audio.is_empty(),
+        Duration::from_secs(5)
+    ));
+    cts.cancel();
+    handle.join().unwrap();
+
+    let audio = &store.inner.lock().unwrap().audio;
+    assert_eq!(1, audio.len());
+    assert_eq!("hello there", audio.values().next().unwrap().text);
+    assert_eq!(1, tr.filler());
+    assert_eq!(2, transcribes.load(Ordering::Acquire));
+}
+
+fn feed_16k(seg: &mut SpeechSegmenter, t: &mut i64, outp: &mut Vec<SpeechSegment>, s: &[f32]) {
+    seg.push(s, *t, outp);
+    *t += (s.len() as i64) * 10_000_000 / 16_000;
+}
+
+#[test]
+fn segmenter_keeps_speech_across_a_1_5_s_pause() {
+    let mut seg = SpeechSegmenter::new(Arc::new(|| 30));
+    let mut outp: Vec<SpeechSegment> = Vec::new();
+    let mut t = 0i64;
+    feed_16k(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000]);
+    feed_16k(&mut seg, &mut t, &mut outp, &tone_16k(16_000 * 2, 0.3));
+    feed_16k(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 3 / 2]);
+    feed_16k(&mut seg, &mut t, &mut outp, &tone_16k(16_000 * 2, 0.3));
+    feed_16k(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 5 / 2]);
+    assert_eq!(1, outp.len());
+    assert!(
+        (5_500..=6_200).contains(&outp[0].duration_ms),
+        "duration_ms={}",
+        outp[0].duration_ms
+    );
+}
+
+#[test]
+fn segmenter_ends_after_2_s_of_silence() {
+    let mut seg = SpeechSegmenter::new(Arc::new(|| 30));
+    let mut outp: Vec<SpeechSegment> = Vec::new();
+    let mut t = 0i64;
+    feed_16k(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000]);
+    feed_16k(&mut seg, &mut t, &mut outp, &tone_16k(16_000 * 2, 0.3));
+    feed_16k(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 19 / 10]);
+    assert_eq!(0, outp.len(), "1.9 s of silence must not end the segment");
+    feed_16k(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 / 5]);
+    assert_eq!(1, outp.len());
+    let tail = outp[0].duration_ms - 2_200;
+    assert!((0..=220).contains(&tail), "duration_ms={}", outp[0].duration_ms);
+}
+
+#[test]
+fn queue_is_bounded_by_120_s_of_audio() {
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    let seg = |i: i64, ms: i32| SpeechSegment {
+        samples: vec![0.1f32; 160],
+        start_qpc_100ns: i,
+        duration_ms: ms,
+        app: String::new(),
+    };
+    for i in 0..4 {
+        assert!(src.enqueue_segment_for_test(seg(i, 30_000)).is_none());
+    }
+    let (old, len) = src
+        .enqueue_segment_for_test(seg(4, 10_000))
+        .expect("over 120 s must evict the oldest");
+    assert_eq!(0, old.start_qpc_100ns);
+    assert_eq!(160, len);
+    assert!(old.samples.is_empty());
+    assert_eq!(1, src.evicted());
+    assert!(src.enqueue_segment_for_test(seg(5, 30_000)).is_some());
+    assert_eq!(2, src.evicted());
+    assert_eq!(Some((2, 30_000)), src.peek_front_meta());
+}
+
+#[test]
+fn join_pieces_has_exact_capacity_and_300_ms_gaps() {
+    let a = SpeechSegment {
+        samples: vec![0.5f32; 1_000],
+        start_qpc_100ns: 0,
+        duration_ms: 62,
+        app: String::new(),
+    };
+    let b = SpeechSegment {
+        samples: vec![0.25f32; 500],
+        start_qpc_100ns: 1_000_000,
+        duration_ms: 31,
+        app: String::new(),
+    };
+    let mut joined = Transcriber::join_pieces(&[&a, &b]);
+    let n = 1_000 + Transcriber::COALESCE_SILENCE_SAMPLES + 500;
+    assert_eq!(n, joined.len());
+    assert_eq!(n, joined.capacity());
+    assert!(joined[..1_000].iter().all(|&x| x == 0.5));
+    assert!(joined[1_000..1_000 + 4_800].iter().all(|&x| x == 0.0));
+    assert!(joined[1_000 + 4_800..].iter().all(|&x| x == 0.25));
+    let cap = joined.capacity();
+    Pcm::wipe(&mut joined);
+    assert!(joined.is_empty());
+    // SAFETY: `Pcm::wipe` wrote zero bytes across all `cap` `f32` elements of `joined`'s live allocation before `clear()`.
+    unsafe {
+        let raw = std::slice::from_raw_parts(joined.as_ptr(), cap);
+        assert!(raw.iter().all(|&x| x == 0.0), "joined PCM was not zeroed");
+    }
+}
+
+fn run_join_case(segs: Vec<SpeechSegment>, rows: usize) -> (Vec<usize>, Vec<br_contracts::NewAudioCapture>) {
+    let store = FakeStore::new();
+    let lens = Arc::new(Mutex::new(Vec::<usize>::new()));
+    let release = Arc::new(AtomicBool::new(false));
+    let (lens_cb, rel_cb) = (lens.clone(), release.clone());
+    let backend = FakeBackend::new(move |pcm, _, _, _| {
+        let n = {
+            let mut g = lens_cb.lock().unwrap();
+            g.push(pcm.len());
+            g.len()
+        };
+        if n == 1 {
+            while !rel_cb.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        Ok(TranscribeResult {
+            speech: true,
+            text: format!("words number {n}"),
+            language: "en".to_string(),
+            segments: Vec::new(),
+            ms: 3,
+            speech_ms: 0,
+        })
+    });
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    src.note_guard(
+        0,
+        AudioVerdict {
+            gate: AudioGate::Allowed,
+            app: "teams".to_string(),
+            epoch: 0,
+            hwnd: 0,
+        },
+    );
+    let st_cb = store.clone();
+    let tr = Arc::new(
+        Transcriber::new(
+            backend,
+            Arc::new(move || Some(st_cb.clone() as Arc<dyn AudioStore>)),
+            Arc::new(Settings::default),
+            Arc::new(|| {}),
+        )
+        .with_timing(
+            Arc::new(|_| Duration::from_millis(200)),
+            Duration::from_millis(300),
+            300,
+        ),
+    );
+    let mut it = segs.into_iter();
+    src.enqueue_segment(it.next().unwrap());
+    let cts = CancelSource::new();
+    let (tr_bg, src_bg, tok) = (tr.clone(), src.clone(), cts.token());
+    let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
+    assert!(until(|| lens.lock().unwrap().len() == 1, Duration::from_secs(5)));
+    for s in it {
+        src.enqueue_segment(s);
+    }
+    release.store(true, Ordering::Release);
+    assert!(until(
+        || store.inner.lock().unwrap().audio.len() == rows,
+        Duration::from_secs(10)
+    ));
+    cts.cancel();
+    handle.join().unwrap();
+    let got = lens.lock().unwrap().clone();
+    let stored = store.inner.lock().unwrap().audio.values().cloned().collect();
+    (got, stored)
+}
+
+fn five_s_segment(start: i64) -> SpeechSegment {
+    SpeechSegment {
+        samples: vec![0.2f32; 80_000],
+        start_qpc_100ns: start,
+        duration_ms: 5_000,
+        app: String::new(),
+    }
+}
+
+#[test]
+fn transcriber_joins_queued_segments_up_to_max_segment() {
+    let base = OutputCapture::qpc_100ns(qpc()) - 900_000_000;
+    let step = 75_000_000;
+    let segs: Vec<SpeechSegment> = (0..8).map(|i| five_s_segment(base + i * step)).collect();
+    let (lens, rows) = run_join_case(segs, 3);
+    let joined = 6 * 80_000 + 5 * Transcriber::COALESCE_SILENCE_SAMPLES;
+    assert_eq!(vec![80_000, joined, 80_000], lens);
+    let row = rows
+        .iter()
+        .find(|r| r.duration_ms == 5 * 7_500 + 5_000)
+        .expect("joined row spans the pieces");
+    let off = (row.ts - Transcriber::qpc_to_wall(base + step)).num_milliseconds();
+    assert!(off.abs() < 1_000, "row ts off by {off} ms");
+}
+
+#[test]
+fn transcriber_does_not_join_across_a_10_s_gap() {
+    let base = OutputCapture::qpc_100ns(qpc()) - 900_000_000;
+    let step = 50_000_000 + 110_000_000;
+    let segs: Vec<SpeechSegment> = (0..3).map(|i| five_s_segment(base + i * step)).collect();
+    let (lens, rows) = run_join_case(segs, 3);
+    assert_eq!(vec![80_000, 80_000, 80_000], lens);
+    assert!(rows.iter().all(|r| r.duration_ms == 5_000));
+}
+
+#[test]
+fn joined_buffer_is_exact_size_and_wiped() {
+    let a = SpeechSegment {
+        samples: vec![0.5f32; 1000],
+        start_qpc_100ns: 0,
+        duration_ms: 62,
+        app: String::new(),
+    };
+    let b = SpeechSegment {
+        samples: vec![-0.5f32; 700],
+        start_qpc_100ns: 1_000_000,
+        duration_ms: 43,
+        app: String::new(),
+    };
+    let mut joined = Transcriber::join_pieces(&[&a, &b]);
+    let n = 1000 + Transcriber::COALESCE_SILENCE_SAMPLES + 700;
+    assert_eq!(n, joined.len());
+    assert_eq!(n, joined.capacity(), "joined buffer must not over-allocate");
+    assert!(joined[1000..1000 + Transcriber::COALESCE_SILENCE_SAMPLES]
+        .iter()
+        .all(|&x| x == 0.0));
+    Pcm::wipe(&mut joined);
+    assert!(joined.is_empty());
+    // SAFETY: `Pcm::wipe` zeroed all `n` `f32` elements of `joined`'s live allocation (capacity == `n`) before `clear()`.
+    let raw = unsafe { std::slice::from_raw_parts(joined.as_ptr(), n) };
+    assert!(raw.iter().all(|&x| x == 0.0), "joined PCM was not wiped");
+}
+
+#[test]
+fn loss_window_needs_a_minute_of_speech() {
+    let mut w = AudioLossWindow::new();
+    w.note_produced(0, 59_000);
+    w.note_dropped(0, 59_000);
+    assert_eq!(None, w.share(1_000));
+    w.note_produced(2_000, 1_000);
+    let p = w.share(2_000).expect("a minute of speech is enough to judge");
+    assert!((p - 59.0 / 60.0).abs() < 1e-9);
+}
+
+#[test]
+fn loss_window_forgets_after_10_minutes() {
+    let mut w = AudioLossWindow::new();
+    w.note_produced(0, 120_000);
+    w.note_dropped(0, 60_000);
+    w.note_produced(5 * 60_000, 120_000);
+    let p = w.share(5 * 60_000).unwrap();
+    assert!((p - 0.25).abs() < 1e-9);
+    let p = w.share(10 * 60_000).unwrap();
+    assert_eq!(0.0, p);
+    assert_eq!(None, w.share(30 * 60_000));
+}
+
+#[test]
+fn loss_share_counts_queue_drops_not_guard_blocks() {
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    let now = 1_000_000i64;
+    for i in 0..4i64 {
+        let _ = src.enqueue_segment_at(
+            SpeechSegment {
+                samples: vec![0.1f32; 16],
+                start_qpc_100ns: i,
+                duration_ms: 15_000,
+                app: String::new(),
+            },
+            now,
+        );
+    }
+    assert_eq!(0, src.dropped_ms());
+    assert_eq!(Some(0.0), src.loss_share_at(now));
+    for i in 4..9i64 {
+        let _ = src.enqueue_segment_at(
+            SpeechSegment {
+                samples: vec![0.1f32; 16],
+                start_qpc_100ns: i,
+                duration_ms: 15_000,
+                app: String::new(),
+            },
+            now,
+        );
+    }
+    assert_eq!(1, src.evicted());
+    assert_eq!(15_000, src.dropped_ms());
+    let p = src.loss_share_at(now).unwrap();
+    assert!((p - 15.0 / 135.0).abs() < 1e-9, "share {p}");
+}
+
+#[test]
+fn dropping_flag_has_hysteresis() {
+    assert!(!AudioLossWindow::dropping_next(false, Some(0.15)));
+    assert!(AudioLossWindow::dropping_next(false, Some(0.20)));
+    assert!(AudioLossWindow::dropping_next(true, Some(0.15)));
+    assert!(AudioLossWindow::dropping_next(true, Some(0.10)));
+    assert!(!AudioLossWindow::dropping_next(true, Some(0.09)));
+    assert!(!AudioLossWindow::dropping_next(true, None));
+    assert!(!AudioLossWindow::dropping_next(false, None));
+}
+
+#[test]
+fn model_missing_is_logged_once_per_source() {
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    assert!(src.note_model_missing());
+    assert!(!src.note_model_missing());
+}
+
+fn verdict(gate: AudioGate, app: &str, epoch: i64, hwnd: isize) -> AudioVerdict {
+    AudioVerdict {
+        gate,
+        app: app.to_string(),
+        epoch,
+        hwnd,
+    }
+}
+
+const SEC: i64 = 10_000_000;
+
+#[test]
+fn unknown_is_resolved_by_a_later_scan_of_the_same_window() {
+    let mut t = AudioGuardTimeline::new();
+    t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
+    t.note(SEC, verdict(AudioGate::Unknown, "chrome", 2, 20));
+    t.note(2 * SEC, verdict(AudioGate::Allowed, "chrome", 3, 20));
+    let spans = t.spans(SEC, 2 * SEC);
+    assert_eq!(1, spans.len());
+    assert_eq!(AudioGate::Allowed, spans[0].gate);
+    assert_eq!("chrome", spans[0].app);
+
+    let mut t = AudioGuardTimeline::new();
+    t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
+    t.note(SEC, verdict(AudioGate::Unknown, "chrome", 2, 20));
+    t.note(2 * SEC, verdict(AudioGate::Allowed, "notepad", 3, 10));
+    assert_eq!(AudioGate::Blocked, t.spans(SEC, 2 * SEC)[0].gate);
+}
+
+#[test]
+fn spans_split_a_segment_at_verdict_changes() {
+    let mut t = AudioGuardTimeline::new();
+    t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
+    t.note(2 * SEC, verdict(AudioGate::Blocked, "KeePass", 2, 30));
+    t.note(4 * SEC, verdict(AudioGate::Allowed, "notepad", 3, 10));
+    let spans = t.spans(SEC, 6 * SEC);
+    let gates: Vec<(AudioGate, i64, i64)> =
+        spans.iter().map(|s| (s.gate, s.from, s.to)).collect();
+    assert_eq!(
+        vec![
+            (AudioGate::Allowed, SEC, 2 * SEC),
+            (AudioGate::Blocked, 2 * SEC, 4 * SEC),
+            (AudioGate::Allowed, 4 * SEC, 6 * SEC),
+        ],
+        gates
+    );
+}
+
+fn tone_segment(start: i64, secs: usize) -> SpeechSegment {
+    SpeechSegment {
+        samples: (0..secs * 16_000)
+            .map(|i| 0.1 + (i % 100) as f32 * 0.001)
+            .collect(),
+        start_qpc_100ns: start,
+        duration_ms: (secs * 1000) as i32,
+        app: String::new(),
+    }
+}
+
+#[test]
+fn blocked_part_is_zeroed_and_only_allowed_parts_reach_the_worker() {
+    let mut t = AudioGuardTimeline::new();
+    t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
+    t.note(4 * SEC, verdict(AudioGate::Blocked, "KeePass", 2, 30));
+    t.note(6 * SEC, verdict(AudioGate::Allowed, "notepad", 3, 10));
+    let mut seg = tone_segment(SEC, 9);
+    let spans = t.spans(SEC, 10 * SEC);
+    let split = Transcriber::split_by_guard(&mut seg, &spans);
+    assert!(split.whole.is_none());
+    assert_eq!(1, split.blocked_spans);
+    assert_eq!(2_500, split.blocked_ms);
+    let lens: Vec<usize> = split.pieces.iter().map(|p| p.samples.len()).collect();
+    assert_eq!(vec![44_000, 60_000], lens);
+    assert!(split.pieces.iter().all(|p| p.app == "notepad"));
+    assert_eq!(SEC + (6 * SEC + SEC / 4 - SEC), split.pieces[1].start_qpc_100ns);
+    let cut = &seg.samples[(3 * 16_000 - 4_000)..(5 * 16_000 + 4_000)];
+    assert!(cut.iter().all(|&x| x == 0.0));
+    assert!(split.pieces.iter().all(|p| p.samples.iter().all(|&x| x != 0.0)));
+}
+
+#[test]
+fn short_allowed_piece_next_to_a_block_is_dropped() {
+    let mut t = AudioGuardTimeline::new();
+    t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
+    t.note(2 * SEC, verdict(AudioGate::Blocked, "KeePass", 2, 30));
+    let mut seg = tone_segment(SEC, 5);
+    let spans = t.spans(SEC, 6 * SEC);
+    let split = Transcriber::split_by_guard(&mut seg, &spans);
+    assert_eq!(1, split.pieces.len());
+    assert_eq!(750, split.pieces[0].duration_ms);
+    assert!(Transcriber::too_short_to_send(split.pieces[0].duration_ms));
+}
+
+#[test]
+fn whole_allowed_segment_is_not_copied() {
+    let mut t = AudioGuardTimeline::new();
+    t.note(0, verdict(AudioGate::Allowed, "teams", 1, 10));
+    let mut seg = tone_segment(SEC, 3);
+    let spans = t.spans(SEC, 4 * SEC);
+    let split = Transcriber::split_by_guard(&mut seg, &spans);
+    assert_eq!(Some("teams".to_string()), split.whole);
+    assert!(split.pieces.is_empty());
+    assert!(seg.samples.iter().all(|&x| x != 0.0));
+}
+
+fn run_label_case(meter: Option<Arc<br_agent::audio::SessionMeter>>) -> br_contracts::NewAudioCapture {
+    let store = FakeStore::new();
+    let backend = FakeBackend::new(|_, _, _, _| {
+        Ok(TranscribeResult {
+            speech: true,
+            text: "the quarterly numbers look fine".to_string(),
+            language: "en".to_string(),
+            segments: Vec::new(),
+            ms: 3,
+            speech_ms: 4_000,
+        })
+    });
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    let base = OutputCapture::qpc_100ns(qpc()) - 600_000_000;
+    src.note_guard(
+        base - 10_000_000,
+        AudioVerdict {
+            gate: AudioGate::Allowed,
+            app: "brave".to_string(),
+            epoch: 0,
+            hwnd: 7,
+        },
+    );
+    if let Some(m) = meter {
+        src.set_session_meter(m);
+    }
+    let st_cb = store.clone();
+    let tr = Arc::new(
+        Transcriber::new(
+            backend,
+            Arc::new(move || Some(st_cb.clone() as Arc<dyn AudioStore>)),
+            Arc::new(Settings::default),
+            Arc::new(|| {}),
+        )
+        .with_timing(
+            Arc::new(|_| Duration::from_millis(200)),
+            Duration::from_millis(300),
+            100,
+        ),
+    );
+    src.enqueue_segment(five_s_segment(base));
+    let cts = CancelSource::new();
+    let (tr_bg, src_bg, tok) = (tr.clone(), src.clone(), cts.token());
+    let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
+    assert!(until(
+        || store.inner.lock().unwrap().audio.len() == 1,
+        Duration::from_secs(10)
+    ));
+    cts.cancel();
+    handle.join().unwrap();
+    store.inner.lock().unwrap().audio.values().next().unwrap().clone()
+}
+
+#[test]
+fn system_audio_is_labelled_by_the_loudest_session_not_the_window_in_front() {
+    let meter = br_agent::audio::SessionMeter::for_test();
+    let base = OutputCapture::qpc_100ns(qpc()) - 600_000_000;
+    meter.note(base - 10_000_000, Some("teams"));
+    let row = run_label_case(Some(meter));
+    assert_eq!("teams", row.app);
+    assert_eq!("brave", row.fg_app);
+}
+
+#[test]
+fn system_audio_is_kept_out_while_a_denied_app_plays_behind_an_allowed_one() {
+    let store = FakeStore::new();
+    let backend = FakeBackend::new(|_, _, _, _| {
+        Ok(TranscribeResult {
+            speech: true,
+            text: "the vault password is hunter2".to_string(),
+            language: "en".to_string(),
+            segments: Vec::new(),
+            ms: 3,
+            speech_ms: 4_000,
+        })
+    });
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    let base = OutputCapture::qpc_100ns(qpc()) - 600_000_000;
+    src.note_guard(
+        base - 10_000_000,
+        AudioVerdict {
+            gate: AudioGate::Allowed,
+            app: "notepad".to_string(),
+            epoch: 0,
+            hwnd: 7,
+        },
+    );
+    let meter = br_agent::audio::SessionMeter::for_test();
+    meter.note(base - 10_000_000, Some("vault"));
+    meter.note_denied(base - 10_000_000, Some("vault"));
+    src.set_session_meter(meter);
+    let st_cb = store.clone();
+    let tr = Arc::new(
+        Transcriber::new(
+            backend,
+            Arc::new(move || Some(st_cb.clone() as Arc<dyn AudioStore>)),
+            Arc::new(Settings::default),
+            Arc::new(|| {}),
+        )
+        .with_timing(
+            Arc::new(|_| Duration::from_millis(200)),
+            Duration::from_millis(300),
+            100,
+        ),
+    );
+    src.enqueue_segment(five_s_segment(base));
+    let cts = CancelSource::new();
+    let (tr_bg, src_bg, tok) = (tr.clone(), src.clone(), cts.token());
+    let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
+    assert!(until(|| tr.blocked() == 1, Duration::from_secs(10)));
+    cts.cancel();
+    handle.join().unwrap();
+    assert!(store.inner.lock().unwrap().audio.is_empty());
+}
+
+#[test]
+fn guard_pad_reaches_a_block_that_ended_just_before_the_segment() {
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    let base = OutputCapture::qpc_100ns(qpc()) - 600_000_000;
+    src.note_guard(base - 10 * SEC, verdict(AudioGate::Blocked, "KeePass", 1, 30));
+    src.note_guard(base + 9 * SEC / 10, verdict(AudioGate::Allowed, "notepad", 2, 10));
+    let mut seg = tone_segment(base + SEC, 2);
+    let spans = src.guard_spans_for(&seg);
+    assert!(spans.iter().any(|s| s.gate == AudioGate::Blocked));
+    let split = Transcriber::split_by_guard(&mut seg, &spans);
+    assert!(split.whole.is_none());
+    assert!(seg.samples[..2_000].iter().all(|&x| x == 0.0));
+    assert!(seg.samples[3_000..].iter().all(|&x| x != 0.0));
+}
+
+#[test]
+fn label_falls_back_to_foreground_without_meter() {
+    let row = run_label_case(None);
+    assert_eq!("brave", row.app);
+    assert_eq!("brave", row.fg_app);
+}
+
+#[test]
+fn fake_transcript_is_not_stored() {
+    let store = FakeStore::new();
+    let calls = Arc::new(AtomicI32::new(0));
+    let c_cb = calls.clone();
+    let backend = FakeBackend::new(move |_, _, _, _| {
+        c_cb.fetch_add(1, Ordering::AcqRel);
+        Ok(TranscribeResult {
+            speech: true,
+            text: "fake transcript system 5000 ms".to_string(),
+            language: "en".to_string(),
+            segments: Vec::new(),
+            ms: 1,
+            speech_ms: 5_000,
+        })
+    });
+    let fake_settings = || {
+        let mut s = Settings::default();
+        s.inference.fake = true;
+        s
+    };
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(fake_settings),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    let base = OutputCapture::qpc_100ns(qpc()) - 600_000_000;
+    src.note_guard(base - 10_000_000, AudioVerdict::allowed());
+    let st_cb = store.clone();
+    let tr = Arc::new(
+        Transcriber::new(
+            backend,
+            Arc::new(move || Some(st_cb.clone() as Arc<dyn AudioStore>)),
+            Arc::new(fake_settings),
+            Arc::new(|| {}),
+        )
+        .with_timing(
+            Arc::new(|_| Duration::from_millis(200)),
+            Duration::from_millis(300),
+            50,
+        ),
+    );
+    src.enqueue_segment(five_s_segment(base));
+    let cts = CancelSource::new();
+    let (tr_bg, src_bg, tok) = (tr.clone(), src.clone(), cts.token());
+    let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
+    assert!(until(|| calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+    thread::sleep(Duration::from_millis(400));
+    cts.cancel();
+    handle.join().unwrap();
+    assert!(store.inner.lock().unwrap().audio.is_empty());
 }

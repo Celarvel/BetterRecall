@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! Windows Hello via WinRT `Windows.Security.Credentials.UI.UserConsentVerifier` and
 //! `IUserConsentVerifierInterop::RequestVerificationForWindowAsync` for HWND-owned prompts.
@@ -27,7 +27,6 @@ const IID_INTEROP: GUID = GUID::from_u128(0x39E050C3_4E74_441A_8DC0_B81104DF949C
 const IASYNC_OP_PIID: &str = "{9fc2b0bb-e446-44e2-aa61-9cab8f636af2}";
 const WINRT_PARAM_NS: u128 = 0x11f47ad5_7b73_42c0_abae_878b1e16adee;
 
-/// Mapped result of a Windows Hello availability check or verification prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelloVerifyResult {
     Verified,
@@ -46,7 +45,6 @@ impl HelloVerifyResult {
         self == Self::Verified
     }
 
-    /// True when Windows Hello cannot be used on this PC / session and password fallback applies.
     pub fn is_unavailable(self) -> bool {
         matches!(
             self,
@@ -54,7 +52,6 @@ impl HelloVerifyResult {
         )
     }
 
-    /// User-facing status/error text for each Windows Hello verification outcome.
     pub fn error_text(self) -> Option<&'static str> {
         match self {
             Self::Verified => None,
@@ -74,17 +71,14 @@ impl HelloVerifyResult {
 pub struct HelloInterop;
 
 impl HelloInterop {
-    /// Maximum time to wait for a Windows Hello prompt before cancelling it (2 minutes).
     pub const VERIFY_TIMEOUT: Duration = Duration::from_secs(120);
 
-    /// IID of `IAsyncOperation<UserConsentVerificationResult>` (parameterized WinRT interface IID).
     pub fn iid_async_op_result() -> GUID {
         Self::parameterized_iid(&format!(
             "pinterface({IASYNC_OP_PIID};enum(Windows.Security.Credentials.UI.UserConsentVerificationResult;i4))"
         ))
     }
 
-    /// WinRT parameterized IID: SHA-1 over the WinRT namespace GUID and the type signature, UUID v5.
     pub fn parameterized_iid(signature: &str) -> GUID {
         let mut data = Vec::with_capacity(16 + signature.len());
         data.extend_from_slice(&WINRT_PARAM_NS.to_be_bytes());
@@ -97,7 +91,6 @@ impl HelloInterop {
         GUID::from_u128(u128::from_be_bytes(guid_bytes))
     }
 
-    /// Probes `UserConsentVerifier` availability without opening a prompt.
     pub fn check_availability_detailed() -> HelloVerifyResult {
         run_mta_value(HelloVerifyResult::Error, || {
             let Ok(op) = UserConsentVerifier::CheckAvailabilityAsync() else {
@@ -120,19 +113,14 @@ impl HelloInterop {
         })
     }
 
-    /// True when `UserConsentVerifier` reports `Available`. False on any failure. Never opens a prompt.
     pub fn check_available() -> bool {
         Self::check_availability_detailed() == HelloVerifyResult::Verified
     }
 
-    /// Shows the Windows Hello prompt owned by `hwnd` (or unowned when `hwnd == 0`).
-    /// Returns `true` only for `Verified`. False when unavailable, cancelled, timed out, or on error.
     pub fn verify(hwnd: isize, message: &str, cancel: Option<&AtomicBool>) -> bool {
         Self::verify_detailed(hwnd, message, cancel).is_verified()
     }
 
-    /// Shows the Windows Hello prompt owned by `hwnd` (or unowned when `hwnd == 0`) with a 2-minute timeout,
-    /// returning the mapped `UserConsentVerificationResult`.
     pub fn verify_detailed(
         hwnd: isize,
         message: &str,
@@ -141,7 +129,6 @@ impl HelloInterop {
         Self::verify_detailed_with_timeout(hwnd, message, cancel, Self::VERIFY_TIMEOUT)
     }
 
-    /// Same as [`Self::verify_detailed`] with an explicit timeout.
     pub fn verify_detailed_with_timeout(
         hwnd: isize,
         message: &str,
@@ -180,6 +167,7 @@ struct RoGuard {
 
 impl RoGuard {
     fn init_mta() -> Option<Self> {
+        // SAFETY: Initializes WinRT MTA on the current thread; RoGuard::drop only uninitializes when this call returns Ok.
         match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
             Ok(()) => Some(Self {
                 should_uninit: true,
@@ -198,11 +186,13 @@ impl RoGuard {
 impl Drop for RoGuard {
     fn drop(&mut self) {
         if self.should_uninit {
+            // SAFETY: Only reached when init_mta succeeded with Ok(()), balancing that thread's RoInitialize call.
             unsafe { RoUninitialize() };
         }
     }
 }
 
+// LOCK: WinRT Hello calls run on a dedicated joined MTA thread so the caller's STA/UI apartment is never altered.
 fn run_mta_value<T, F>(fallback: T, body: F) -> T
 where
     T: Send + 'static,
@@ -241,12 +231,15 @@ fn request_for_window(
     message: &HSTRING,
 ) -> Option<IAsyncOperation<UserConsentVerificationResult>> {
     let class_id = HSTRING::from(CLASS_NAME);
+    // SAFETY: class_id is a valid HSTRING and the caller initialized WinRT MTA via RoGuard::init_mta.
     let factory: IUnknown = unsafe { RoGetActivationFactory(&class_id) }.ok()?;
     let mut interop_raw: *mut c_void = std::ptr::null_mut();
+    // SAFETY: factory is a live COM IUnknown, IID_INTEROP is a valid GUID, and interop_raw is a valid out-pointer.
     let qi_hr = unsafe { factory.query(&IID_INTEROP, &mut interop_raw) };
     if qi_hr.is_err() || interop_raw.is_null() {
         return None;
     }
+    // SAFETY: query returned S_OK with a non-null owned COM pointer whose reference is transferred to _interop_guard.
     let _interop_guard = unsafe { IUnknown::from_raw(interop_raw) };
 
     type RequestForWindowFn = unsafe extern "system" fn(
@@ -259,6 +252,8 @@ fn request_for_window(
 
     let riid = HelloInterop::iid_async_op_result();
     let mut op_raw: *mut c_void = std::ptr::null_mut();
+    // SAFETY: interop_raw is kept alive by _interop_guard, slot 6 is RequestVerificationForWindowAsync
+    //  after IInspectable's 6 slots, and HSTRING is ABI-compatible with a raw HSTRING pointer.
     let hr = unsafe {
         let vtable = *(interop_raw as *const *const *const c_void);
         let func: RequestForWindowFn = std::mem::transmute(*vtable.add(6));
@@ -277,6 +272,7 @@ fn request_for_window(
         ));
         return None;
     }
+    // SAFETY: hr succeeded and op_raw is a non-null owned IAsyncOperation<UserConsentVerificationResult> pointer.
     Some(unsafe { IAsyncOperation::from_raw(op_raw) })
 }
 
@@ -295,6 +291,7 @@ pub(crate) fn map_winrt_result(r: UserConsentVerificationResult) -> HelloVerifyR
     }
 }
 
+// LOCK: Polls the WinRT prompt without holding any KeyVault mutex so background callers are not blocked during user verification.
 fn wait_result(
     op: &IAsyncOperation<UserConsentVerificationResult>,
     cancelled_ptr: Option<usize>,
@@ -318,7 +315,7 @@ fn wait_result(
             return HelloVerifyResult::Error;
         }
         if let Some(ptr) = cancelled_ptr {
-            // SAFETY: caller awaits `run_mta_value` thread join before `cancel` reference expires.
+            // SAFETY: verify_detailed_with_timeout joins the spawned MTA thread before returning, so the borrowed AtomicBool outlives wait_result.
             let flag = unsafe { &*(ptr as *const AtomicBool) };
             if flag.load(Ordering::Relaxed) {
                 let _ = info.Cancel();
@@ -344,8 +341,6 @@ mod tests {
     #[test]
     fn run_mta_balances_ro_initialize_and_handles_panic_s4_19() {
         assert!(run_mta(|| {
-            // Inside run_mta, the thread is already initialized as MTA; a nested
-            // RoInitialize(RO_INIT_MULTITHREADED) succeeds and must be balanced.
             let nested = RoGuard::init_mta().expect("nested MTA init");
             assert!(nested.should_uninit);
             drop(nested);

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) BetterRecall contributors
+// Copyright (c) Celarvel
 
 //! K2: `manifest` / `update` / `pack` write and ship `*.sig.json` under the trust chain, and refuse a
-//! signing key that is not `active` in the newest trust file. Keys are generated per test and only
-//! written to the test's temp folder.
+//! signing key that is not `active` in the newest trust file.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,7 +50,6 @@ fn br_sign(args: &[&str]) -> Output {
         .expect("run br-sign")
 }
 
-/// Trust dir with v1 (A, R active) and v2 (R retired); private PEMs of A and R in `t`.
 fn setup(t: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let a = KeyPair::generate();
     let r = KeyPair::generate();
@@ -211,7 +209,6 @@ fn pack_ships_trust_files_and_refuses_signed_layout_without_trust() {
     for name in ["trust-1.json", "trust-1.sig.json", "trust-2.json", "trust-2.sig.json"] {
         assert!(l.join(name).is_file(), "{name} shipped in the layout");
     }
-    // Shipped trust files are not manifest entries, so the signed layout still verifies.
     let vt = load_trust_dir(&trust, SystemTime::now()).unwrap();
     check_dir(&l, &vt, Purpose::Installer).expect("layout with trust files verifies");
 }
