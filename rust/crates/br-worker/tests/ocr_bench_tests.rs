@@ -99,6 +99,12 @@ fn warm_up_over_ten_times_the_best_skips_the_runs() {
     let r = measure("br", true, &mut first, &fresh).unwrap();
     assert_eq!(4, first.reads);
     assert_eq!(Some(r.ms), unset.get().map(|v| (v * 10.0).round() / 10.0));
+    let three = [img(), img(), img()];
+    let many = OcrBenchInput { samples: &three, ..inp };
+    let mut slow_many = Fake::new("cpu");
+    let r = measure("br", true, &mut slow_many, &many).unwrap();
+    assert_eq!(1, slow_many.reads, "a slow first sample stops before the other samples");
+    assert_eq!(Some(br_worker::models::ocr::bench::OCR_TOO_SLOW), r.error.as_deref());
 }
 
 #[test]
@@ -181,6 +187,18 @@ fn candidates_cover_both_families_on_every_device() {
     assert!(!has("cpu", OcrModel::Medium, OcrPrecision::Fp16));
     assert!(has("igpu", OcrModel::Medium, OcrPrecision::Fp16));
     assert!(!has("npu", OcrModel::Lite, OcrPrecision::Int8));
+    let cpu: Vec<(OcrModel, OcrPrecision)> =
+        all.iter().filter(|c| c.device == "cpu").map(|c| (c.model, c.precision)).collect();
+    assert_eq!(
+        vec![
+            (OcrModel::Lite, OcrPrecision::Int8),
+            (OcrModel::Lite, OcrPrecision::Fp32),
+            (OcrModel::Medium, OcrPrecision::Int8),
+            (OcrModel::Medium, OcrPrecision::Fp32),
+        ],
+        cpu,
+        "cheapest first, so a slow candidate stops after one read"
+    );
     let lite_only = candidates(|f| f.starts_with("rec-br-lite"));
     assert!(lite_only.iter().all(|c| c.model == OcrModel::Lite));
 }

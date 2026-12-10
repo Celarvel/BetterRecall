@@ -127,6 +127,9 @@ pub fn measure(
         return Some(failed(id, e));
     }
     target.first_read(&text);
+    if input.best_ms.get().is_some_and(|best| first_ms > best * OCR_TOO_SLOW_FACTOR) {
+        return Some(row_too_slow(engine, &id, first_ms, mem_mb, languages_covered));
+    }
     let rest_start = Instant::now();
     for img in rest {
         if let Err(e) = target.read(img) {
@@ -168,6 +171,22 @@ pub fn measure(
     Some(row(ms, None))
 }
 
+fn row_too_slow(engine: &str, id: &OcrBenchId, first_ms: f64, mem_mb: Option<f64>, languages_covered: bool) -> OcrBenchRow {
+    OcrBenchRow {
+        engine: engine.to_string(),
+        model: id.model.clone(),
+        precision: id.precision.clone(),
+        device: id.device.clone(),
+        ms: round1(first_ms),
+        mem_mb,
+        ok: true,
+        error: Some(OCR_TOO_SLOW.to_string()),
+        languages_covered,
+        meets_target: false,
+        picked: false,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OcrCandidate {
     pub device: &'static str,
@@ -178,8 +197,8 @@ pub struct OcrCandidate {
 pub fn candidates(installed: impl Fn(&str) -> bool) -> Vec<OcrCandidate> {
     let mut out = Vec::new();
     for device in OCR_BENCH_DEVICES {
-        for model in [OcrModel::Medium, OcrModel::Lite] {
-            for &precision in model.precisions() {
+        for model in [OcrModel::Lite, OcrModel::Medium] {
+            for &precision in model.precisions().iter().rev() {
                 let cpu = device == "cpu";
                 if (!cpu && precision.cpu_only()) || (cpu && precision == OcrPrecision::Fp16) {
                     continue;
