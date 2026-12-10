@@ -503,7 +503,7 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 replay_bitrate_kbps: 12_000,
                 replay_scale_percent: 100,
                 replay_sample_seconds: 3,
-                ocr_model: "medium",
+                ocr_model: "auto",
                 ocr_precision: "auto",
                 inference_image_tokens: 0,
                 inference_idle_exit_s: 300,
@@ -552,7 +552,7 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 replay_bitrate_kbps: 20_000,
                 replay_scale_percent: 100,
                 replay_sample_seconds: 2,
-                ocr_model: "medium",
+                ocr_model: "auto",
                 ocr_precision: "auto",
                 inference_image_tokens: 280,
                 inference_idle_exit_s: 900,
@@ -601,7 +601,7 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 replay_bitrate_kbps: 35_000,
                 replay_scale_percent: 100,
                 replay_sample_seconds: 2,
-                ocr_model: "medium",
+                ocr_model: "auto",
                 ocr_precision: "auto",
                 inference_image_tokens: 280,
                 inference_idle_exit_s: 3_600,
@@ -990,7 +990,7 @@ mod tests {
         assert_i32("replay.bitrateKbps", [2_000, 4_000, 6_000, 12_000, 20_000, 35_000], |s| s.replay.bitrate_kbps);
         assert_i32("replay.scalePercent", [50, 75, 100, 100, 100, 100], |s| s.replay.scale_percent);
         assert_i32("replay.sampleSeconds", [30, 10, 5, 3, 2, 2], |s| s.replay.sample_seconds);
-        let ocr_m = ["lite", "auto", "auto", "medium", "medium", "medium"];
+        let ocr_m = ["lite", "auto", "auto", "auto", "auto", "auto"];
         for (i, m) in PerfMode::ALL.iter().enumerate() {
             assert_eq!(ocr_m[i], s_all[i].ocr.model, "ocr.model in {}", m.as_str());
         }
@@ -1134,7 +1134,11 @@ mod tests {
         };
         apply(&mut eff, &lite_ctx);
         assert!(!eff.replay.enabled);
-        assert_eq!("lite", eff.ocr.model);
+        assert_eq!("auto", eff.ocr.model, "the benchmark picks the OCR model");
+        assert_eq!(
+            crate::ocr_models::OcrModel::Lite,
+            crate::ocr_models::OcrModel::resolve(&eff.ocr.model, true)
+        );
     }
 
     #[test]

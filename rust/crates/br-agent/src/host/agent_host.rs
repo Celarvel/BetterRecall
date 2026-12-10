@@ -4879,6 +4879,9 @@ impl AgentHost {
             Ok(_) => {}
             Err(e) => AgentLog::warn(&format!("models: pruning failed: {e}")),
         }
+        drop(_lock);
+        drop(_hold);
+        self.refresh_ocr_installed();
     }
 
     fn remove_models_held(
