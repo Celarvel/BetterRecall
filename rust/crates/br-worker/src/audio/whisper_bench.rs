@@ -40,7 +40,7 @@ pub fn measure(
         ..Default::default()
     };
     let clip_s = (input.pcm.len() as f64 / f64::from(SAMPLE_RATE)).max(0.001);
-    let before = (input.private_mb)();
+    let before = crate::memory::bench_before((input.private_mb)());
     if let Err(e) = target.load() {
         row.error = Some(e);
         return row;

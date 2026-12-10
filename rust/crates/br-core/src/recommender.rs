@@ -593,11 +593,17 @@ fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>
             ],
         );
     }
+    let ocr_ms = inf
+        .ocr
+        .as_ref()
+        .and_then(|rows| rows.iter().find(|o| o.ok && o.picked).map(|o| o.ms))
+        .unwrap_or(0.0);
+    let per_frame_ms = t70.image_ms + ocr_ms;
     let interval = Recommender::INTERVAL_CHOICES
         .iter()
         .copied()
         .find(|&i| {
-            Recommender::duty(t70.image_ms, Recommender::expected_keyframes_per_second(monitors, i))
+            Recommender::duty(per_frame_ms, Recommender::expected_keyframes_per_second(monitors, i))
                 <= Recommender::DUTY_LIMIT
         })
         .unwrap_or(*Recommender::INTERVAL_CHOICES.last().unwrap());
@@ -611,9 +617,9 @@ fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>
             Recommender::R_INTERVAL,
             &[
                 interval.to_string(),
-                fmt_ms(t70.image_ms),
+                fmt_ms(per_frame_ms),
                 fmt_num(k),
-                fmt_pct(Recommender::duty(t70.image_ms, k)),
+                fmt_pct(Recommender::duty(per_frame_ms, k)),
             ],
         );
     }

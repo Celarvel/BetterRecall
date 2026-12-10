@@ -358,7 +358,7 @@ impl NsfwGate {
         fp32_cpu_ref: Option<(f64, f64)>,
         runs: usize,
     ) -> PrecisionEval {
-        let before = crate::memory::own_private_mb();
+        let before = crate::memory::bench_before(crate::memory::own_private_mb());
         let mut filter = match Self::try_load_one(c, manifest, precision) {
             Ok(f) => f,
             Err(e) => {

@@ -110,9 +110,54 @@ fn warm_up_over_ten_times_the_best_skips_the_runs() {
 #[test]
 fn bench_samples_add_small_text_and_jpeg() {
     let s = br_worker::models::ocr::bench::ocr_bench_samples().expect("samples");
-    assert_eq!(3, s.len());
-    assert!(s.iter().all(|i| (i.width, i.height) == (1280, 720)));
+    assert_eq!(4, s.len());
+    assert!(s[..3].iter().all(|i| (i.width, i.height) == (1280, 720)));
+    assert_eq!((1920, 1080), (s[3].width, s[3].height), "a full-HD screen of text is timed too");
     assert_ne!(s[0].rgb, s[2].rgb, "the JPEG sample differs from the clean one");
+}
+
+struct BySize(usize);
+
+impl OcrBenchTarget for BySize {
+    fn load(&mut self) -> Result<OcrBenchId, OcrBenchLoad> {
+        Ok(OcrBenchId {
+            model: Some("lite".to_string()),
+            precision: Some("fp32".to_string()),
+            device: "igpu".to_string(),
+        })
+    }
+
+    fn read(&mut self, img: &RgbImage) -> Result<String, String> {
+        self.0 += 1;
+        std::thread::sleep(std::time::Duration::from_millis(if img.width > 4 { 40 } else { 2 }));
+        Ok("hello world".to_string())
+    }
+}
+
+#[test]
+fn row_time_is_the_slowest_sample_not_the_average() {
+    let private = || 0i64;
+    let yes = || true;
+    let small = img();
+    let screen = RgbImage {
+        width: 8,
+        height: 4,
+        rgb: vec![255; 96],
+    };
+    let samples = [small.clone(), small.clone(), small, screen];
+    let unset = Cell::new(None);
+    let inp = OcrBenchInput {
+        samples: &samples,
+        expected: Some("Hello world"),
+        private_mb: &private,
+        headroom_ok: &yes,
+        best_ms: &unset,
+    };
+    let mut t = BySize(0);
+    let r = measure("br", true, &mut t, &inp).unwrap();
+    assert!(r.ok && r.error.is_none());
+    assert_eq!(4 + 4 * 3, t.0);
+    assert!(r.ms >= 40.0, "the full screen sets the time per capture: {}", r.ms);
 }
 
 #[test]

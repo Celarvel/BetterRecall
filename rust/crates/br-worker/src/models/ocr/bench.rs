@@ -18,6 +18,8 @@ pub const OCR_TOO_SLOW_FACTOR: f64 = 10.0;
 pub const OCR_TOO_SLOW: &str = "too slow, runs skipped";
 pub const OCR_BENCH_FONT_PX: i32 = 18;
 pub const OCR_SMALL_FONT_PX: i32 = 12;
+pub const OCR_SCREEN_FONT_PX: i32 = 16;
+pub const OCR_SCREEN_ROWS: usize = 35;
 pub const OCR_JPEG_QUALITY: u8 = 60;
 pub const OCR_BENCH_DEVICES: [&str; 4] = ["cpu", "igpu", "gpu", "npu"];
 pub const AMD_REFERENCE_MAX_CHAR_ERROR: f64 = 0.02;
@@ -84,7 +86,6 @@ pub fn measure(
 ) -> Option<OcrBenchRow> {
     let private_mb = input.private_mb;
     let (first, rest) = input.samples.split_first()?;
-    let per_sample = |ms: f64| ms / input.samples.len() as f64;
     let failed = |id: OcrBenchId, e: String| OcrBenchRow {
         engine: engine.to_string(),
         model: id.model,
@@ -98,7 +99,7 @@ pub fn measure(
         meets_target: false,
         picked: false,
     };
-    let before = private_mb();
+    let before = crate::memory::bench_before(private_mb());
     let id = match target.load() {
         Ok(v) => v,
         Err(OcrBenchLoad::Absent) => return None,
@@ -132,13 +133,15 @@ pub fn measure(
     if input.best_ms.get().is_some_and(|best| first_ms > best * OCR_TOO_SLOW_FACTOR) {
         return Some(row_too_slow(engine, &id, first_ms, mem_since_load(), languages_covered));
     }
-    let rest_start = Instant::now();
-    for img in rest {
+    let mut warm_ms = first_ms;
+    for (k, img) in rest.iter().enumerate() {
+        let t = Instant::now();
         if let Err(e) = target.read(img) {
             return Some(failed(id, e));
         }
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        warm_ms = if k == 0 { ms } else { warm_ms.max(ms) };
     }
-    let warm_ms = per_sample(first_ms + rest_start.elapsed().as_secs_f64() * 1000.0);
     let row = |ms: f64, error: Option<String>| OcrBenchRow {
         engine: engine.to_string(),
         model: id.model.clone(),
@@ -156,17 +159,17 @@ pub fn measure(
         return Some(row(warm_ms, Some(OCR_TOO_SLOW.to_string())));
     }
     let runs = if warm_ms > OCR_SLOW_WARMUP_MS { 1 } else { OCR_BENCH_RUNS };
-    let mut times = Vec::with_capacity(runs);
+    let mut times: Vec<Vec<f64>> = vec![Vec::with_capacity(runs); input.samples.len()];
     for _ in 0..runs {
-        let t = Instant::now();
-        for img in input.samples {
+        for (k, img) in input.samples.iter().enumerate() {
+            let t = Instant::now();
             if let Err(e) = target.read(img) {
                 return Some(failed(id, e));
             }
+            times[k].push(t.elapsed().as_secs_f64() * 1000.0);
         }
-        times.push(per_sample(t.elapsed().as_secs_f64() * 1000.0));
     }
-    let ms = median(times);
+    let ms = times.into_iter().map(median).fold(0.0, f64::max);
     if input.best_ms.get().is_none_or(|best| ms < best) {
         input.best_ms.set(Some(ms));
     }
@@ -249,6 +252,7 @@ pub fn ocr_bench_samples() -> Option<Vec<RgbImage>> {
     let mut out = vec![main];
     out.extend(ocr_bench_image_px(OCR_SMALL_FONT_PX));
     out.extend(jpeg_roundtrip(&out[0], OCR_JPEG_QUALITY));
+    out.extend(ocr_bench_screen());
     Some(out)
 }
 
@@ -274,6 +278,35 @@ pub fn ocr_bench_image() -> Option<RgbImage> {
 }
 
 pub fn ocr_bench_image_px(font_px: i32) -> Option<RgbImage> {
+    let mut items = Vec::new();
+    for (row, line) in BENCH_LINES.iter().enumerate() {
+        let y = 24 + row as i32 * 56;
+        items.push((32, y, line.to_string()));
+        if row % 2 == 0 {
+            items.push((700, y + 24, line.chars().take(40).collect()));
+        }
+    }
+    render_text(1280, 720, font_px, &items)
+}
+
+pub fn ocr_bench_screen() -> Option<RgbImage> {
+    let n = BENCH_LINES.len();
+    let mut items = Vec::new();
+    for row in 0..OCR_SCREEN_ROWS {
+        let y = 16 + row as i32 * 30;
+        let a = BENCH_LINES[row % n];
+        let b = BENCH_LINES[(row * 5 + 3) % n];
+        if row % 3 == 0 {
+            items.push((24, y, format!("{a}   {b}")));
+        } else {
+            items.push((24, y, a.to_string()));
+            items.push((1180, y, b.chars().take(44).collect()));
+        }
+    }
+    render_text(1920, 1080, OCR_SCREEN_FONT_PX, &items)
+}
+
+fn render_text(w: i32, h: i32, font_px: i32, items: &[(i32, i32, String)]) -> Option<RgbImage> {
     use windows::Win32::Foundation::COLORREF;
     use windows::Win32::Graphics::Gdi::{
         ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS,
@@ -315,9 +348,7 @@ pub fn ocr_bench_image_px(font_px: i32) -> Option<RgbImage> {
         }
     }
 
-    const W: i32 = 1280;
-    const H: i32 = 720;
-    // SAFETY: GDI DC, 32-bpp DIB section (W * H * 4 bytes), and font are created on this thread, guarded by _gdi, and flushed before reading bits.
+    // SAFETY: GDI DC, 32-bpp DIB section (w * h * 4 bytes), and font are created on this thread, guarded by _gdi, and flushed before reading bits.
     unsafe {
         let hdc = CreateCompatibleDC(None);
         if hdc.is_invalid() {
@@ -326,8 +357,8 @@ pub fn ocr_bench_image_px(font_px: i32) -> Option<RgbImage> {
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: W,
-                biHeight: -H,
+                biWidth: w,
+                biHeight: -h,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -368,19 +399,15 @@ pub fn ocr_bench_image_px(font_px: i32) -> Option<RgbImage> {
         if bits.is_null() {
             return None;
         }
-        let _ = PatBlt(hdc, 0, 0, W, H, WHITENESS);
+        let _ = PatBlt(hdc, 0, 0, w, h, WHITENESS);
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, COLORREF(0x0020_2020));
-        for (row, line) in BENCH_LINES.iter().enumerate() {
+        for (x, y, line) in items {
             let wide: Vec<u16> = line.encode_utf16().collect();
-            let y = 24 + row as i32 * 56;
-            let _ = TextOutW(hdc, 32, y, &wide);
-            if row % 2 == 0 {
-                let _ = TextOutW(hdc, 700, y + 24, &wide[..wide.len().min(40)]);
-            }
+            let _ = TextOutW(hdc, *x, *y, &wide);
         }
         let _ = GdiFlush();
-        let n = (W * H) as usize;
+        let n = (w * h) as usize;
         let px = std::slice::from_raw_parts(bits.cast::<u8>(), n * 4);
         let mut rgb = vec![0u8; n * 3];
         for i in 0..n {
@@ -389,8 +416,8 @@ pub fn ocr_bench_image_px(font_px: i32) -> Option<RgbImage> {
             rgb[i * 3 + 2] = px[i * 4];
         }
         Some(RgbImage {
-            width: W,
-            height: H,
+            width: w,
+            height: h,
             rgb,
         })
     }

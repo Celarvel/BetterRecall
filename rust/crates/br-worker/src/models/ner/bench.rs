@@ -53,7 +53,7 @@ pub fn measure(
         device: device.to_string(),
         ..Default::default()
     };
-    let before = (input.private_mb)();
+    let before = crate::memory::bench_before((input.private_mb)());
     if let Err(e) = target.load() {
         row.error = Some(e);
         return row;

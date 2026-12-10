@@ -123,6 +123,28 @@ pub fn own_private_mb() -> i64 {
     p - OTHER_OPS_NET_MB.load(Ordering::Acquire)
 }
 
+thread_local! {
+    static BENCH_FLOOR_MB: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+pub struct BenchFloor(i64);
+
+impl Drop for BenchFloor {
+    fn drop(&mut self) {
+        BENCH_FLOOR_MB.with(|f| f.set(self.0));
+    }
+}
+
+pub fn bench_floor() -> BenchFloor {
+    let now = own_private_mb();
+    BenchFloor(BENCH_FLOOR_MB.with(|f| f.replace(now.max(0))))
+}
+
+pub fn bench_before(now: i64) -> i64 {
+    let floor = BENCH_FLOOR_MB.with(std::cell::Cell::get);
+    if floor > 0 && now > 0 { floor.min(now) } else { now }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MemCost {
     pub ram_mb: f64,
@@ -201,5 +223,17 @@ mod tests {
         assert!(res.is_ok(), "GetProcessInformation failed: {res:?}");
         assert_eq!(MEMORY_PRIORITY_NORMAL, info.MemoryPriority);
         set_memory_priority(true);
+    }
+
+    #[test]
+    fn bench_rows_measure_from_the_kind_start_until_the_floor_drops() {
+        let high = 1_000_000_000;
+        assert_eq!(high, bench_before(high), "no floor outside a bench kind");
+        let floor = bench_floor();
+        let at_start = bench_before(high);
+        assert!(at_start > 0 && at_start < high, "a later row is measured from the kind start");
+        assert_eq!(1, bench_before(1), "a lower reading than the floor is kept");
+        drop(floor);
+        assert_eq!(high, bench_before(high));
     }
 }

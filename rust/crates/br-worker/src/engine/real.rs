@@ -2974,6 +2974,7 @@ impl RealState {
         if self.ner.is_some() {
             self.unload(Slot::Ner);
         }
+        let _floor = crate::memory::bench_floor();
         let mem = crate::memory::own_private_mb;
         let headroom = crate::memory::headroom_ok_now;
         let input = NerBenchInput {
@@ -3133,6 +3134,7 @@ impl RealState {
             self.unload(Slot::Whisper);
         }
         let (pcm, expected) = crate::audio::bench_clip::bench_clip();
+        let _floor = crate::memory::bench_floor();
         let mem = crate::memory::own_private_mb;
         let headroom = crate::memory::headroom_ok_now;
         let input = WhisperBenchInput {
@@ -3323,6 +3325,7 @@ impl RealState {
         let best = std::cell::Cell::new(None);
         let codes = self.ocr_language_codes();
         let covered = ob::languages_covered(&codes, WindowsOcr::supports);
+        let _floor = crate::memory::bench_floor();
         let mem = crate::memory::own_private_mb;
         let headroom = crate::memory::headroom_ok_now;
         let input = OcrBenchInput {
@@ -3482,6 +3485,7 @@ impl RealState {
             Some(p.index)
         };
         let auto_precision = self.s.nsfw_precision.trim().is_empty() || self.s.nsfw_precision == "auto";
+        let _floor = crate::memory::bench_floor();
         let (rows, chosen) = NsfwGate::bench_all(
             &nsfw_cands,
             &m,

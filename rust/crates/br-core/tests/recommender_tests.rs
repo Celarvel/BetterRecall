@@ -1188,3 +1188,17 @@ fn ocr_pick_prefers_accuracy_within_the_target() {
     assert!(!rows[2].meets_target && !rows[3].picked);
 }
 
+
+#[test]
+fn capture_interval_counts_the_picked_ocr_time() {
+    let mut s = Settings::default();
+    s.inference.image_tokens = 140;
+    let mut rep = old_intel();
+    let mut row = ocr_row("br", "lite", "fp32", "igpu", 6000.0, true, true);
+    row.picked = true;
+    rep.inference.as_mut().unwrap().ocr = Some(vec![row]);
+    let r = run(&rep, Some(&s));
+    let interval: i32 = r["capture.intervalMs"].value.parse().unwrap();
+    assert!(interval > 3000, "slow text reading asks for a longer interval: {interval}");
+    assert_eq!("8000", r["capture.intervalMs"].args[1]);
+}
