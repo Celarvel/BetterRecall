@@ -44,8 +44,10 @@ fn install_mock_ocr(model_dir: &Path, mean: Vec<f32>, std: Vec<f32>) {
     let dict = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA";
     let files = vec![
         write_stub_file(&dir, "det.onnx", b"stub-det"),
-        write_stub_file(&dir, "rec.onnx", b"stub-rec"),
-        write_stub_file(&dir, "dict-main.txt", dict.as_bytes()),
+        write_stub_file(&dir, "rec-br.onnx", b"stub-rec"),
+        write_stub_file(&dir, "rec-br.fp16.onnx", b"stub-rec"),
+        write_stub_file(&dir, "rec-br.int8.onnx", b"stub-rec"),
+        write_stub_file(&dir, "dict-vi.txt", dict.as_bytes()),
     ];
     let m = ModelManifest {
         name: ModelCatalog::OCR.to_string(),
@@ -63,15 +65,15 @@ fn install_mock_ocr(model_dir: &Path, mean: Vec<f32>, std: Vec<f32>) {
                 max_side: 320,
             },
             rec: vec![OcrRecSpec {
-                name: "main".to_string(),
-                file: "rec.onnx".to_string(),
-                dict: "dict-main.txt".to_string(),
+                name: "br".to_string(),
+                file: "rec-br.onnx".to_string(),
+                dict: "dict-vi.txt".to_string(),
                 input: "x".to_string(),
                 height: 48,
                 languages: vec!["en".to_string()],
                 classes: 26,
-                replaces_main: false,
-                model: String::new(),
+                replaces_main: true,
+                model: "medium".to_string(),
             }],
         }),
         files,
@@ -373,38 +375,6 @@ fn ctc_and_cuts_handle_surrogate_pairs_monotonically() {
     assert_eq!("😀", truncated.text);
     assert!(OcrMath::ctc(&probs, 6, 0, &table).text.is_empty());
     assert_eq!(vec![100, 126, 153, 180], OcrMath::cuts(&ctc, 0, 256, 160, 100, 80));
-}
-
-#[test]
-fn pick_recognisers_always_keeps_main_and_picks_requested_scripts() {
-    let rec = |name: &str, langs: &[&str]| OcrRecSpec {
-        name: name.to_string(),
-        languages: langs.iter().map(|s| (*s).to_string()).collect(),
-        ..OcrRecSpec::default()
-    };
-    let all = vec![
-        rec("main", &["en", "de"]),
-        rec("latin", &["fr", "vi"]),
-        rec("cyrillic", &["ru", "uk"]),
-        rec("korean", &["ko"]),
-    ];
-    let p1 = OcrMath::pick_recognisers(&all, &["en-US".into(), "ru-RU".into()]);
-    let n1: Vec<&str> = p1.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(vec!["main", "cyrillic", "latin", "korean"], n1);
-
-    let p2 = OcrMath::pick_recognisers(&all, &["ja-JP".into()]);
-    let n2: Vec<&str> = p2.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(vec!["main", "latin", "cyrillic", "korean"], n2);
-
-    let mut with_vi = all.clone();
-    with_vi.push(OcrRecSpec {
-        replaces_main: true,
-        ..rec("vietnamese", &["vi"])
-    });
-    let p3 = OcrMath::pick_recognisers(&with_vi, &["ko-KR".into()]);
-    let n3: Vec<&str> = p3.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(vec!["vietnamese", "korean", "latin", "cyrillic"], n3);
-    assert!(OcrMath::pick_recognisers(&[], &[]).is_empty());
 }
 
 #[test]
@@ -2171,257 +2141,11 @@ fn npu_only_paddle_ocr_that_fails_on_the_npu_leaves_windows_ocr_reading() {
     assert_eq!("windows", engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap().engine);
 }
 
-fn install_two_rec_ocr(model_dir: &Path) {
-    let dir = ModelCatalog::dir(model_dir, ModelCatalog::OCR);
-    let dict = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA";
-    let cyr = "\u{430}\nb\n\u{441}\nd\ne\nf\nC\nJ\n\u{436}\ni\n\u{434}\nk\n\u{43b}\nm\n\u{43d}\n\u{43e}\np\nq\nr\ns\nt\nu\nS\nA";
-    let files = vec![
-        write_stub_file(&dir, "det.onnx", b"stub-det"),
-        write_stub_file(&dir, "rec.onnx", b"stub-rec"),
-        write_stub_file(&dir, "rec-cyr.onnx", b"stub-rec-cyr"),
-        write_stub_file(&dir, "dict-main.txt", dict.as_bytes()),
-        write_stub_file(&dir, "dict-cyr.txt", cyr.as_bytes()),
-    ];
-    let rec = |name: &str, file: &str, dict: &str, lang: &str| OcrRecSpec {
-        name: name.to_string(),
-        file: file.to_string(),
-        dict: dict.to_string(),
-        input: "x".to_string(),
-        height: 48,
-        languages: vec![lang.to_string()],
-        classes: 26,
-        replaces_main: false,
-        model: String::new(),
-    };
-    let m = ModelManifest {
-        name: ModelCatalog::OCR.to_string(),
-        id: "synthetic/ocr".to_string(),
-        revision: "syn2".to_string(),
-        ocr: Some(OcrSpec {
-            det: OcrDetSpec {
-                file: "det.onnx".to_string(),
-                input: "x".to_string(),
-                thresh: 0.2,
-                box_thresh: 0.45,
-                unclip: 1.0,
-                mean: vec![0.5, 0.5, 0.5],
-                std: vec![0.5, 0.5, 0.5],
-                max_side: 320,
-            },
-            rec: vec![
-                rec("main", "rec.onnx", "dict-main.txt", "en"),
-                rec("cyrillic", "rec-cyr.onnx", "dict-cyr.txt", "ru"),
-            ],
-        }),
-        files,
-        ..ModelManifest::default()
-    };
-    write_manifest(&dir, &m);
-}
-
-fn two_rec_backend(main_indices: Vec<usize>, cyr_loads: Arc<AtomicUsize>) -> Arc<dyn IInferenceBackend> {
-    let cpu = dev_cpu();
-    Arc::new(MockBackend {
-        name: "Mock",
-        is_ov: false,
-        devices: vec![cpu],
-        loader: Box::new(move |model_path, device, _| {
-            let file = model_path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
-            let d = device.clone();
-            if file == "det.onnx" {
-                return Ok(Box::new(FnSession {
-                    device: d,
-                    inputs: vec![spec("x", TensorType::Float32, &[1, 3, -1, -1])],
-                    outputs: vec![spec("out", TensorType::Float32, &[1, 1, -1, -1])],
-                    handler: Box::new(move |inputs| {
-                        let h = inputs[0].shape[2] as i32;
-                        let w = inputs[0].shape[3] as i32;
-                        let mut prob = vec![0.0f32; (w * h) as usize];
-                        paint_box(&mut prob, w, 4, 4, (w - 4).max(8), (h - 4).max(8), 0.9);
-                        let mut map = HashMap::new();
-                        map.insert("out".into(), HostTensor::f("out", prob, &[1, 1, h as i64, w as i64]));
-                        Ok(map)
-                    }),
-                }));
-            }
-            let idx: Vec<usize> = if file == "rec-cyr.onnx" {
-                cyr_loads.fetch_add(1, Ordering::Relaxed);
-                vec![3, 1, 13, 0, 13, 25, 11, 16, 9, 15]
-            } else {
-                main_indices.clone()
-            };
-            Ok(Box::new(FnSession {
-                device: d,
-                inputs: vec![spec("x", TensorType::Float32, &[-1, 3, 48, -1])],
-                outputs: vec![spec("out", TensorType::Float32, &[-1, 10, 26])],
-                handler: Box::new(move |inputs| {
-                    let n = inputs[0].shape[0] as usize;
-                    let seq = rec_logits_for_indices(&idx, 26);
-                    let mut all = Vec::with_capacity(n * seq.len());
-                    for _ in 0..n {
-                        all.extend_from_slice(&seq);
-                    }
-                    let mut map = HashMap::new();
-                    map.insert("out".into(), HostTensor::f("out", all, &[n as i64, 10, 26]));
-                    Ok(map)
-                }),
-            }))
-        }),
-    })
-}
-
-#[test]
-fn wide_box_with_too_few_characters_is_read_by_another_recogniser() {
-    let dir = ScopedDir::new("ocr-coverage");
-    let models = dir.path().join("models");
-    install_two_rec_ocr(&models);
-    let s = test_settings(dir.path(), |x| {
-        x.inference.device = "cpu".into();
-        x.ocr.enabled = true;
-        x.ocr.engine = "onnx".into();
-        x.ocr.languages = "en-US".into();
-        x.privacy.nsfw_filter = false;
-    });
-    let loads = Arc::new(AtomicUsize::new(0));
-    let b = two_rec_backend(vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0], Arc::clone(&loads));
-    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
-    let h = RequestHandler::new(&engine, || s.clone());
-    let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
-    assert!(resp.ok, "{:?}", resp.error);
-    let ocr = resp.ocr.unwrap();
-    assert_eq!(1, ocr.lines.len());
-    assert_eq!(CYR_READ, ocr.lines[0].text);
-    assert_eq!(1, loads.load(Ordering::Relaxed), "second recogniser loaded once, on first use");
-    let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
-    assert_eq!(CYR_READ, resp.ocr.unwrap().lines[0].text);
-    assert_eq!(1, loads.load(Ordering::Relaxed));
-}
-
-const CYR_READ: &str = "\u{441}\u{430}\u{43b}\u{43b} \u{434}\u{43e}\u{436}\u{43d}";
-
-#[test]
-fn foreign_box_without_an_own_script_read_keeps_main_and_is_not_explored_again() {
-    let dir = ScopedDir::new("ocr-explore-memory");
-    let models = dir.path().join("models");
-    install_two_rec_ocr(&models);
-    let d = ModelCatalog::dir(&models, ModelCatalog::OCR);
-    let main_dict = std::fs::read(d.join("dict-main.txt")).unwrap();
-    std::fs::write(d.join("dict-cyr.txt"), main_dict).unwrap();
-    let mut m: ModelManifest = serde_json::from_slice(&std::fs::read(d.join("manifest.json")).unwrap()).unwrap();
-    for f in &mut m.files {
-        if f.file == "dict-cyr.txt" {
-            f.size = std::fs::metadata(d.join("dict-cyr.txt")).unwrap().len() as i64;
-        }
-    }
-    write_manifest(&d, &m);
-    let s = test_settings(dir.path(), |x| {
-        x.inference.device = "cpu".into();
-        x.ocr.enabled = true;
-        x.ocr.engine = "onnx".into();
-        x.ocr.languages = "en-US".into();
-        x.privacy.nsfw_filter = false;
-    });
-    let runs = Arc::new(AtomicUsize::new(0));
-    let inner = two_rec_backend(vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0], Arc::new(AtomicUsize::new(0)));
-    let cpu = dev_cpu();
-    let runs2 = Arc::clone(&runs);
-    let b: Arc<dyn IInferenceBackend> = Arc::new(MockBackend {
-        name: "Mock",
-        is_ov: false,
-        devices: vec![cpu],
-        loader: Box::new(move |model_path, device, shapes| {
-            let sess = inner.load(model_path, device, None, shapes)?;
-            if model_path.file_name().and_then(|s| s.to_str()) != Some("rec-cyr.onnx") {
-                return Ok(sess);
-            }
-            let runs3 = Arc::clone(&runs2);
-            let shared: Arc<std::sync::Mutex<Box<dyn IInferenceSession>>> = Arc::new(std::sync::Mutex::new(sess));
-            Ok(Box::new(FnSession {
-                device: dev_cpu(),
-                inputs: vec![spec("x", TensorType::Float32, &[-1, 3, 48, -1])],
-                outputs: vec![spec("out", TensorType::Float32, &[-1, 10, 26])],
-                handler: Box::new(move |inputs| {
-                    runs3.fetch_add(1, Ordering::Relaxed);
-                    shared.lock().unwrap().run(inputs)
-                }),
-            }))
-        }),
-    });
-    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
-    let h = RequestHandler::new(&engine, || s.clone());
-    for _ in 0..3 {
-        let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
-        assert!(resp.ok, "{:?}", resp.error);
-        assert_eq!("a", resp.ocr.unwrap().lines[0].text);
-    }
-    assert_eq!(1, runs.load(Ordering::Relaxed), "explored once, then remembered");
-}
-
-#[test]
-fn good_reads_leave_the_other_recognisers_unloaded() {
-    let dir = ScopedDir::new("ocr-lazy");
-    let models = dir.path().join("models");
-    install_two_rec_ocr(&models);
-    let s = test_settings(dir.path(), |x| {
-        x.inference.device = "cpu".into();
-        x.ocr.enabled = true;
-        x.ocr.engine = "onnx".into();
-        x.ocr.languages = "en-US".into();
-        x.privacy.nsfw_filter = false;
-    });
-    let loads = Arc::new(AtomicUsize::new(0));
-    let b = two_rec_backend(vec![3, 1, 13, 0, 13, 25, 11, 16, 9, 15], Arc::clone(&loads));
-    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
-    let h = RequestHandler::new(&engine, || s.clone());
-    for _ in 0..3 {
-        let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
-        assert!(resp.ok, "{:?}", resp.error);
-        assert_eq!("call john", resp.ocr.unwrap().lines[0].text);
-    }
-    assert_eq!(0, loads.load(Ordering::Relaxed));
-}
-
-#[test]
-fn failing_script_recogniser_is_skipped_and_main_lines_stay() {
-    let dir = ScopedDir::new("ocr-broken-script");
-    let models = dir.path().join("models");
-    install_two_rec_ocr(&models);
-    let s = test_settings(dir.path(), |x| {
-        x.inference.device = "cpu".into();
-        x.ocr.enabled = true;
-        x.ocr.engine = "onnx".into();
-        x.ocr.languages = "en-US".into();
-        x.privacy.nsfw_filter = false;
-    });
-    let inner = two_rec_backend(vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0], Arc::new(AtomicUsize::new(0)));
-    let cpu = dev_cpu();
-    let b: Arc<dyn IInferenceBackend> = Arc::new(MockBackend {
-        name: "Mock",
-        is_ov: false,
-        devices: vec![cpu],
-        loader: Box::new(move |model_path, device, shapes| {
-            if model_path.file_name().and_then(|s| s.to_str()) == Some("rec-cyr.onnx") {
-                return Err(WorkerError::DeviceFailed("broken script graph".into()));
-            }
-            inner.load(model_path, device, None, shapes)
-        }),
-    });
-    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
-    let h = RequestHandler::new(&engine, || s.clone());
-    for _ in 0..2 {
-        let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
-        assert!(resp.ok, "{:?}", resp.error);
-        assert_eq!("a", resp.ocr.unwrap().lines[0].text);
-    }
-}
-
 fn install_br_ocr(model_dir: &Path, br_files: &[&str]) {
     let dir = ModelCatalog::dir(model_dir, ModelCatalog::OCR);
     let dict = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA";
     let mut files = vec![
         write_stub_file(&dir, "det.onnx", b"stub-det"),
-        write_stub_file(&dir, "rec.onnx", b"stub-rec"),
-        write_stub_file(&dir, "dict-main.txt", dict.as_bytes()),
         write_stub_file(&dir, "dict-vi.txt", dict.as_bytes()),
     ];
     for f in ["rec-br.onnx", "rec-br.fp16.onnx", "rec-br.int8.onnx"] {
@@ -2457,10 +2181,7 @@ fn install_br_ocr(model_dir: &Path, br_files: &[&str]) {
                 std: vec![0.5, 0.5, 0.5],
                 max_side: 320,
             },
-            rec: vec![
-                rec("main", "rec.onnx", "dict-main.txt", ""),
-                rec("br", "rec-br.onnx", "dict-vi.txt", "medium"),
-            ],
+            rec: vec![rec("br", "rec-br.onnx", "dict-vi.txt", "medium")],
         }),
         files,
         ..ModelManifest::default()
@@ -2532,7 +2253,7 @@ fn br_ocr_case(name: &str, on_disk: &[&str], model: &str, precision: &str) -> (V
     let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
     let h = RequestHandler::new(&engine, || s.clone());
     let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
-    assert!(resp.ok, "{name}: {:?}", resp.error);
+    assert_eq!(!on_disk.is_empty(), resp.ok, "{name}: {:?}", resp.error);
     let needed = br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_needed(dir.path()));
     let mut need: Vec<String> = needed
         .components
@@ -2558,10 +2279,10 @@ fn ocr_model_and_precision_pick_the_recogniser_file_045_part2() {
     assert_eq!(vec!["rec-br.int8.onnx".to_string()], got);
     assert_eq!(vec!["rec-br.onnx".to_string()], need);
     let (got, need) = br_ocr_case("ocr-br-none", &[], "auto", "auto");
-    assert_eq!(vec!["rec.onnx".to_string()], got);
+    assert!(got.is_empty(), "{got:?}");
     assert_eq!(vec!["rec-br.int8.onnx".to_string()], need);
     let (got, need) = br_ocr_case("ocr-br-original", &all, "original", "auto");
-    assert_eq!(vec!["rec.onnx".to_string()], got);
+    assert_eq!(vec!["rec-br.int8.onnx".to_string()], got);
     assert!(need.is_empty(), "{need:?}");
 }
 
@@ -2641,137 +2362,95 @@ fn dict_with_trailing_newline_matches_manifest_classes() {
 }
 
 #[test]
-fn replaces_main_class_mismatch_falls_back_to_main() {
-    let setup = |name: &str, include_main: bool| {
-        let dir = ScopedDir::new(name);
-        let models = dir.path().join("models");
-        let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
-        let dict = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA";
-        let rec_main_mf = write_stub_file(&ocr_dir, "rec.onnx", b"stub-rec");
-        if !include_main {
-            fs::remove_file(ocr_dir.join("rec.onnx")).unwrap();
-        }
-        let files = vec![
-            write_stub_file(&ocr_dir, "det.onnx", b"stub-det"),
-            rec_main_mf,
-            write_stub_file(&ocr_dir, "dict-main.txt", dict.as_bytes()),
-            write_stub_file(&ocr_dir, "rec-br.onnx", b"stub-br-fp32"),
-            write_stub_file(&ocr_dir, "rec-br.int8.onnx", b"stub-br-int8"),
-            write_stub_file(&ocr_dir, "dict-vi.txt", dict.as_bytes()),
-        ];
-        let m = ModelManifest {
-            name: ModelCatalog::OCR.to_string(),
-            id: "synthetic/ocr".to_string(),
-            revision: "syn-br-bad".to_string(),
-            ocr: Some(OcrSpec {
-                det: OcrDetSpec {
-                    file: "det.onnx".to_string(),
+fn br_recogniser_that_fails_to_load_returns_the_error_without_a_paddleocr_fallback() {
+    let dir = ScopedDir::new("ocr-br-bad-no-fallback");
+    let models = dir.path().join("models");
+    let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
+    let dict = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA";
+    let files = vec![
+        write_stub_file(&ocr_dir, "det.onnx", b"stub-det"),
+        write_stub_file(&ocr_dir, "rec.onnx", b"stub-rec"),
+        write_stub_file(&ocr_dir, "dict-en.txt", dict.as_bytes()),
+        write_stub_file(&ocr_dir, "rec-br.onnx", b"stub-br-fp32"),
+        write_stub_file(&ocr_dir, "rec-br.int8.onnx", b"stub-br-int8"),
+        write_stub_file(&ocr_dir, "dict-vi.txt", dict.as_bytes()),
+    ];
+    let m = ModelManifest {
+        name: ModelCatalog::OCR.to_string(),
+        id: "synthetic/ocr".to_string(),
+        revision: "syn-br-bad".to_string(),
+        ocr: Some(OcrSpec {
+            det: OcrDetSpec {
+                file: "det.onnx".to_string(),
+                input: "x".to_string(),
+                thresh: 0.2,
+                box_thresh: 0.45,
+                unclip: 1.0,
+                mean: vec![0.5, 0.5, 0.5],
+                std: vec![0.5, 0.5, 0.5],
+                max_side: 320,
+            },
+            rec: vec![
+                OcrRecSpec {
+                    name: "main".to_string(),
+                    file: "rec.onnx".to_string(),
+                    dict: "dict-en.txt".to_string(),
                     input: "x".to_string(),
-                    thresh: 0.2,
-                    box_thresh: 0.45,
-                    unclip: 1.0,
-                    mean: vec![0.5, 0.5, 0.5],
-                    std: vec![0.5, 0.5, 0.5],
-                    max_side: 320,
+                    height: 48,
+                    languages: vec!["en".to_string()],
+                    classes: 26,
+                    replaces_main: false,
+                    model: String::new(),
                 },
-                rec: vec![
-                    OcrRecSpec {
-                        name: "main".to_string(),
-                        file: "rec.onnx".to_string(),
-                        dict: "dict-main.txt".to_string(),
-                        input: "x".to_string(),
-                        height: 48,
-                        languages: vec!["en".to_string()],
-                        classes: 26,
-                        replaces_main: false,
-                        model: String::new(),
-                    },
-                    OcrRecSpec {
-                        name: "br".to_string(),
-                        file: "rec-br.onnx".to_string(),
-                        dict: "dict-vi.txt".to_string(),
-                        input: "x".to_string(),
-                        height: 48,
-                        languages: vec!["en".to_string()],
-                        classes: 999,
-                        replaces_main: true,
-                        model: "medium".to_string(),
-                    },
-                ],
-            }),
-            files,
-            ..ModelManifest::default()
-        };
-        write_manifest(&ocr_dir, &m);
-        let s = test_settings(dir.path(), |x| {
-            x.inference.device = "cpu".into();
-            x.ocr.enabled = true;
-            x.ocr.engine = "onnx".into();
-            x.ocr.languages = "en-US".into();
-            x.ocr.model = "auto".into();
-            x.ocr.precision = "auto".into();
-            x.privacy.nsfw_filter = false;
-        });
-        (dir, s)
+                OcrRecSpec {
+                    name: "br".to_string(),
+                    file: "rec-br.onnx".to_string(),
+                    dict: "dict-vi.txt".to_string(),
+                    input: "x".to_string(),
+                    height: 48,
+                    languages: vec!["en".to_string()],
+                    classes: 999,
+                    replaces_main: true,
+                    model: "medium".to_string(),
+                },
+            ],
+        }),
+        files,
+        ..ModelManifest::default()
     };
-
-    let (dir, s) = setup("ocr-br-bad-fallback", true);
+    write_manifest(&ocr_dir, &m);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.languages = "en-US".into();
+        x.ocr.model = "auto".into();
+        x.ocr.precision = "auto".into();
+        x.privacy.nsfw_filter = false;
+    });
     let loaded = Arc::new(std::sync::Mutex::new(Vec::new()));
     let b = recording_backend(Arc::clone(&loaded));
     let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
     let h = RequestHandler::new(&engine, || s.clone());
-
-    let resp1 = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
-    assert!(resp1.ok, "expected fallback to main: {:?}", resp1.error);
-    assert_eq!(vec!["rec.onnx".to_string()], *loaded.lock().unwrap());
-
-    let resp2 = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
-    assert!(resp2.ok, "second frame should reuse cached main: {:?}", resp2.error);
-    assert_eq!(vec!["rec.onnx".to_string()], *loaded.lock().unwrap());
-
-    let hello = engine.hello(768).unwrap();
-    assert!(
-        hello
-            .ocr_model
-            .as_deref()
-            .is_some_and(|id| id.starts_with("rec.onnx@")),
-        "hello should report main after fallback, got {:?}",
-        hello.ocr_model
-    );
-
-    let (dir_no_main, s_no_main) = setup("ocr-br-bad-no-main", false);
-    let loaded2 = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let b2 = recording_backend(Arc::clone(&loaded2));
-    let engine2 = RealEngine::with_backends(
-        s_no_main.clone(),
-        dir_no_main.path().to_path_buf(),
-        Arc::clone(&b2),
-        b2,
-    );
-    let h2 = RequestHandler::new(&engine2, || s_no_main.clone());
-    let resp_err = send_req(&h2, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
-    assert!(!resp_err.ok, "expected error when neither replacesMain nor main is usable");
-    let needed_err =
-        br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_needed(dir_no_main.path()));
-    let need_err: Vec<String> = needed_err
+    for _ in 0..2 {
+        let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+        assert!(!resp.ok, "a broken BetterRecall OCR recogniser must not fall back");
+    }
+    assert!(!loaded.lock().unwrap().iter().any(|f| f == "rec.onnx"), "{:?}", loaded.lock().unwrap());
+    let needed = br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_needed(dir.path()));
+    let need: Vec<String> = needed
         .components
         .get(ModelCatalog::OCR)
         .map(|s| s.iter().cloned().collect())
         .unwrap_or_default();
-    assert!(
-        need_err.iter().any(|f| f == "rec.onnx"),
-        "expected rec.onnx in needed after replacesMain load failure, got {need_err:?}"
-    );
+    assert!(!need.iter().any(|f| f == "rec.onnx" || f == "dict-en.txt"), "{need:?}");
 }
 
 #[test]
-fn replaces_main_omits_main_from_needed_when_present() {
+fn br_ocr_needs_nothing_else_when_its_file_is_present() {
     let dir = ScopedDir::new("ocr-br-no-main-needed");
     let models = dir.path().join("models");
     install_br_ocr(&models, &["rec-br.int8.onnx"]);
-    let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
-    fs::remove_file(ocr_dir.join("rec.onnx")).unwrap();
-    fs::remove_file(ocr_dir.join("dict-main.txt")).unwrap();
     let s = test_settings(dir.path(), |x| {
         x.inference.device = "cpu".into();
         x.ocr.enabled = true;
@@ -2794,7 +2473,7 @@ fn replaces_main_omits_main_from_needed_when_present() {
         .get(ModelCatalog::OCR)
         .map(|s| s.iter().cloned().collect())
         .unwrap_or_default();
-    assert!(need.is_empty(), "main files must not be needed while replacesMain works: {need:?}");
+    assert!(need.is_empty(), "{need:?}");
 }
 
 #[test]
@@ -2806,9 +2485,6 @@ fn npu_else_windows_ocr_with_only_int8_falls_back_to_windows_ocr() {
     let dir = ScopedDir::new("laptop-ocr-npu-int8-only");
     let models = dir.path().join("models");
     install_br_ocr(&models, &["rec-br.int8.onnx"]);
-    let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
-    fs::remove_file(ocr_dir.join("rec.onnx")).unwrap();
-    fs::remove_file(ocr_dir.join("dict-main.txt")).unwrap();
     let s = test_settings(dir.path(), |x| {
         x.inference.device = "cpu".into();
         x.inference.laptop_mode = "npuElseWindowsOcr".into();
@@ -3143,12 +2819,8 @@ fn ocr_falls_back_to_other_br_model_when_chosen_absent() {
     let medium_sha = medium_mf.sha256.clone();
     let lite_mf = write_stub_file(&ocr_dir, "rec-br-lite.int8.onnx", b"stub-lite");
     fs::remove_file(ocr_dir.join("rec-br-lite.int8.onnx")).unwrap();
-    let main_mf = write_stub_file(&ocr_dir, "rec.onnx", b"stub-main");
-    fs::remove_file(ocr_dir.join("rec.onnx")).unwrap();
     let files = vec![
         write_stub_file(&ocr_dir, "det.onnx", b"stub-det"),
-        main_mf,
-        write_stub_file(&ocr_dir, "dict-main.txt", dict.as_bytes()),
         write_stub_file(&ocr_dir, "dict-vi.txt", dict.as_bytes()),
         medium_mf,
         lite_mf,
@@ -3180,7 +2852,6 @@ fn ocr_falls_back_to_other_br_model_when_chosen_absent() {
                 max_side: 320,
             },
             rec: vec![
-                rec("main", "rec.onnx", "dict-main.txt", ""),
                 rec("br", "rec-br.onnx", "dict-vi.txt", "medium"),
                 rec("br-lite", "rec-br-lite.onnx", "dict-vi.txt", "lite"),
             ],
@@ -3238,8 +2909,8 @@ fn ocr_request_limits_override_consts() {
     let dict_ar = "\u{0627}\n\u{0628}\n\u{062A}\n";
     let files = vec![
         write_stub_file(&ocr_dir, "det.onnx", b"stub-det"),
-        write_stub_file(&ocr_dir, "rec-main.onnx", b"stub-main"),
-        write_stub_file(&ocr_dir, "dict-main.txt", dict_en.as_bytes()),
+        write_stub_file(&ocr_dir, "rec-en.onnx", b"stub-main"),
+        write_stub_file(&ocr_dir, "dict-en.txt", dict_en.as_bytes()),
         write_stub_file(&ocr_dir, "rec-ar.onnx", b"stub-ar"),
         write_stub_file(&ocr_dir, "dict-ar.txt", dict_ar.as_bytes()),
     ];
@@ -3262,8 +2933,8 @@ fn ocr_request_limits_override_consts() {
             rec: vec![
                 OcrRecSpec {
                     name: "main".to_string(),
-                    file: "rec-main.onnx".to_string(),
-                    dict: "dict-main.txt".to_string(),
+                    file: "rec-en.onnx".to_string(),
+                    dict: "dict-en.txt".to_string(),
                     input: "x".to_string(),
                     height: 48,
                     languages: vec!["en".to_string()],

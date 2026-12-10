@@ -836,8 +836,8 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
                 &[
                     "manifest.json",
                     "det.onnx",
-                    "rec-main.onnx",
-                    "dict-main.txt",
+                    "rec-br.int8.onnx",
+                    "dict-vi.txt",
                     "rec-th.onnx",
                     "dict-th.txt",
                 ],
@@ -862,7 +862,7 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     .unwrap();
     let mut used = br_contracts::ModelFileList::default();
     used.set("nsfw-filter", &["model.int8.onnx"]);
-    used.set("ocr", &["det.onnx", "rec-main.onnx", "dict-main.txt"]);
+    used.set("ocr", &["det.onnx", "rec-br.int8.onnx", "dict-vi.txt"]);
     used.save(&DataPaths::models_used(&home)).unwrap();
 
     mark_benchmarked(&home);
@@ -882,7 +882,7 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     for keep in [
         "nsfw-filter/model.int8.onnx",
         "nsfw-filter/LICENSE",
-        "ocr/rec-main.onnx",
+        "ocr/rec-br.int8.onnx",
         "ocr/det.onnx",
         "ocr/manifest.json",
     ] {
@@ -893,8 +893,8 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     let choices = br_contracts::ocr_models::choice_files();
     let ocr_out = sel.exclude_files.get("ocr").cloned().unwrap_or_default();
     assert!(ocr_out.iter().all(|f| choices.contains(&f.as_str())), "{ocr_out:?}");
-    assert!(!ocr_out.contains("rec-main.onnx"), "{ocr_out:?}");
-    assert!(!ocr_out.contains("dict-main.txt"), "{ocr_out:?}");
+    assert!(!ocr_out.contains("rec-br.int8.onnx"), "{ocr_out:?}");
+    assert!(!ocr_out.contains("dict-vi.txt"), "{ocr_out:?}");
     host.shutdown();
 }
 
@@ -1002,12 +1002,12 @@ fn needed_files_are_listed_and_downloaded_on_request() {
     let home = dir.path().join("home");
     let models = DataPaths::models_dir(&home, &Default::default());
     let manifest = br#"{"id":"ocr"}"#.to_vec();
-    let main = b"rec-main".to_vec();
+    let main = b"rec-br".to_vec();
     let th = b"rec-th-graph".to_vec();
     let th_dict = b"th-dict".to_vec();
     let mut files = HashMap::new();
     files.insert("/ocr/manifest.json".to_string(), manifest.clone());
-    files.insert("/ocr/rec-main.onnx".to_string(), main.clone());
+    files.insert("/ocr/rec-br.onnx".to_string(), main.clone());
     files.insert("/ocr/rec-th.onnx".to_string(), th.clone());
     files.insert("/ocr/dict-th.txt".to_string(), th_dict.clone());
     let server = LocalHttpServer::start(files);
@@ -1023,7 +1023,7 @@ fn needed_files_are_listed_and_downloaded_on_request() {
             bytes: 0,
             files: vec![
                 catalog_file("manifest.json", &manifest),
-                catalog_file("rec-main.onnx", &main),
+                catalog_file("rec-br.onnx", &main),
                 catalog_file("rec-th.onnx", &th),
                 catalog_file("dict-th.txt", &th_dict),
             ],
@@ -1032,7 +1032,7 @@ fn needed_files_are_listed_and_downloaded_on_request() {
     host.set_catalog_for_test(Some(catalog.clone()));
     fs::create_dir_all(models.join("ocr")).unwrap();
     fs::write(models.join("ocr").join("manifest.json"), &manifest).unwrap();
-    fs::write(models.join("ocr").join("rec-main.onnx"), &main).unwrap();
+    fs::write(models.join("ocr").join("rec-br.onnx"), &main).unwrap();
     let mut sel = br_fetch::Selection::default();
     sel.exclude(
         "ocr",
@@ -1050,7 +1050,7 @@ fn needed_files_are_listed_and_downloaded_on_request() {
     br_contracts::ModelFileList::record_set(
         &DataPaths::models_used(&home),
         "ocr",
-        &["rec-main.onnx"],
+        &["rec-br.onnx"],
     )
     .unwrap();
     host.set_catalog_for_test(Some(make_test_catalog("http://127.0.0.1:1/", catalog.components.clone())));
@@ -1113,16 +1113,12 @@ fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
     let dict_vi = b"dict-vi".to_vec();
     let rec_med = b"rec-br-int8".to_vec();
     let rec_lite = b"rec-br-lite-int8".to_vec();
-    let rec_main = b"rec-main".to_vec();
-    let dict_main = b"dict-main".to_vec();
     let mut files = HashMap::new();
     files.insert("/ocr/manifest.json".to_string(), manifest.clone());
     files.insert("/ocr/det.onnx".to_string(), det.clone());
     files.insert("/ocr/dict-vi.txt".to_string(), dict_vi.clone());
     files.insert("/ocr/rec-br.int8.onnx".to_string(), rec_med.clone());
     files.insert("/ocr/rec-br-lite.int8.onnx".to_string(), rec_lite.clone());
-    files.insert("/ocr/rec-main.onnx".to_string(), rec_main.clone());
-    files.insert("/ocr/dict-main.txt".to_string(), dict_main.clone());
     let server = LocalHttpServer::start(files);
     let catalog = make_test_catalog(
         &server.base_url(),
@@ -1136,8 +1132,6 @@ fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
                 catalog_file("dict-vi.txt", &dict_vi),
                 catalog_file("rec-br.int8.onnx", &rec_med),
                 catalog_file("rec-br-lite.int8.onnx", &rec_lite),
-                catalog_file("rec-main.onnx", &rec_main),
-                catalog_file("dict-main.txt", &dict_main),
             ],
         }],
     );
@@ -1178,8 +1172,6 @@ fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
         "previous recogniser must stay until the new one is loaded"
     );
     let _ = done_saw_pruned;
-    assert!(!models.join("ocr").join("rec-main.onnx").exists());
-    assert!(!models.join("ocr").join("dict-main.txt").exists());
     host.shutdown();
 }
 
@@ -1279,14 +1271,14 @@ fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
     let models = DataPaths::models_dir(&home, &Default::default());
     let manifest = br#"{"id":"ocr"}"#.to_vec();
     let rec_br = b"rec-br-onnx".to_vec();
-    let rec_main = b"rec-main-onnx".to_vec();
-    let dict_main = b"dict-main-txt".to_vec();
+    let rec_int8 = b"rec-br-int8-onnx".to_vec();
+    let dict_vi = b"dict-vi-txt".to_vec();
     let siglip_manifest = br#"{"id":"siglip2-base"}"#.to_vec();
     let mut files = HashMap::new();
     files.insert("/ocr/manifest.json".to_string(), manifest.clone());
     files.insert("/ocr/rec-br.onnx".to_string(), rec_br.clone());
-    files.insert("/ocr/rec-main.onnx".to_string(), rec_main.clone());
-    files.insert("/ocr/dict-main.txt".to_string(), dict_main.clone());
+    files.insert("/ocr/rec-br.int8.onnx".to_string(), rec_int8.clone());
+    files.insert("/ocr/dict-vi.txt".to_string(), dict_vi.clone());
     files.insert(
         "/siglip2-base/manifest.json".to_string(),
         siglip_manifest.clone(),
@@ -1306,8 +1298,8 @@ fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
                 files: vec![
                     catalog_file("manifest.json", &manifest),
                     catalog_file("rec-br.onnx", &rec_br),
-                    catalog_file("rec-main.onnx", &rec_main),
-                    catalog_file("dict-main.txt", &dict_main),
+                    catalog_file("rec-br.int8.onnx", &rec_int8),
+                    catalog_file("dict-vi.txt", &dict_vi),
                 ],
             },
             Component {
@@ -1324,7 +1316,7 @@ fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
     let mut sel = br_fetch::Selection::default();
     sel.exclude(
         "ocr",
-        Some(&["rec-main.onnx".to_string(), "dict-main.txt".to_string()]),
+        Some(&["rec-br.int8.onnx".to_string(), "dict-vi.txt".to_string()]),
     );
     sel.exclude("siglip2-base", None);
     sel.save(&models).unwrap();
@@ -1332,7 +1324,7 @@ fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
     br_contracts::ModelFileList::record(
         &DataPaths::models_needed(&home),
         "ocr",
-        &["rec-main.onnx", "dict-main.txt"],
+        &["rec-br.int8.onnx", "dict-vi.txt"],
     )
     .unwrap();
     br_contracts::ModelFileList::record(&DataPaths::models_needed(&home), "siglip2-base", &[])
@@ -1377,10 +1369,10 @@ fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
     assert!(host2.auto_fetch_ocr_now_for_test());
     let got: Vec<String> = server.requests().into_iter().map(|r| r.path).collect();
     assert_eq!(got.len(), 2, "{got:?}");
-    assert!(got.contains(&"/ocr/rec-main.onnx".to_string()));
-    assert!(got.contains(&"/ocr/dict-main.txt".to_string()));
-    assert!(models.join("ocr").join("rec-main.onnx").is_file());
-    assert!(models.join("ocr").join("dict-main.txt").is_file());
+    assert!(got.contains(&"/ocr/rec-br.int8.onnx".to_string()));
+    assert!(got.contains(&"/ocr/dict-vi.txt".to_string()));
+    assert!(models.join("ocr").join("rec-br.int8.onnx").is_file());
+    assert!(models.join("ocr").join("dict-vi.txt").is_file());
     assert!(!models.join("siglip2-base").exists());
     let remaining_needed = br_contracts::ModelFileList::load(&DataPaths::models_needed(&home));
     assert!(!remaining_needed.components.contains_key("ocr"));

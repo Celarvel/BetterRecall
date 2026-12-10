@@ -1652,7 +1652,7 @@ fn hello_json_says_image_embedding_only_when_off() {
 }
 
 #[test]
-fn manifest_ocr_model_id_prefers_replaces_main_and_handles_missing() {
+fn manifest_ocr_model_id_ignores_paddleocr_recognisers() {
     use br_worker::models::manifest::{ManifestFile, ModelManifest, OcrDetSpec, OcrRecSpec, OcrSpec};
 
     let mut m = ModelManifest {
@@ -1671,10 +1671,10 @@ fn manifest_ocr_model_id_prefers_replaces_main_and_handles_missing() {
                     ..OcrRecSpec::default()
                 },
                 OcrRecSpec {
-                    name: "vi".into(),
-                    file: "rec_vi.onnx".into(),
-                    dict: "dict_vi.txt".into(),
-                    replaces_main: true,
+                    name: "korean".into(),
+                    file: "rec_korean.onnx".into(),
+                    dict: "dict_korean.txt".into(),
+                    replaces_main: false,
                     ..OcrRecSpec::default()
                 },
             ],
@@ -1687,7 +1687,7 @@ fn manifest_ocr_model_id_prefers_replaces_main_and_handles_missing() {
                 source: None,
             },
             ManifestFile {
-                file: "rec_vi.onnx".into(),
+                file: "rec_korean.onnx".into(),
                 size: 10,
                 sha256: "bbbbbbbbbbbb2222".into(),
                 source: None,
@@ -1696,20 +1696,8 @@ fn manifest_ocr_model_id_prefers_replaces_main_and_handles_missing() {
         ..ModelManifest::default()
     };
 
-    
-    assert_eq!(
-        Some("rec_vi.onnx@bbbbbbbbbbbb".to_string()),
-        m.ocr_model_id("")
-    );
-
-    
-    m.absent = vec!["rec_vi.onnx".into()];
-    assert_eq!(
-        Some("rec_main.onnx@aaaaaaaaaaaa".to_string()),
-        m.ocr_model_id("")
-    );
-
-    
+    assert_eq!(None, m.ocr_model_id(""));
+    assert_eq!(None, m.ocr_model_id("medium"));
     m.absent = vec!["det.onnx".into()];
     assert_eq!(None, m.ocr_model_id(""));
 }
@@ -1742,8 +1730,8 @@ fn manifest_ocr_model_id_follows_the_chosen_betterrecall_model_045_part2() {
             rec: vec![
                 OcrRecSpec {
                     name: "main".into(),
-                    file: "rec-main.onnx".into(),
-                    dict: "dict-main.txt".into(),
+                    file: "rec-en.onnx".into(),
+                    dict: "dict-en.txt".into(),
                     ..OcrRecSpec::default()
                 },
                 br("br", "medium", "rec-br.onnx"),
@@ -1752,8 +1740,8 @@ fn manifest_ocr_model_id_follows_the_chosen_betterrecall_model_045_part2() {
         }),
         files: vec![
             file("det.onnx", "d0"),
-            file("rec-main.onnx", "aaaaaaaaaaaa11"),
-            file("dict-main.txt", "d1"),
+            file("rec-en.onnx", "aaaaaaaaaaaa11"),
+            file("dict-en.txt", "d1"),
             file("dict-vi.txt", "d2"),
             file("rec-br.onnx", "bbbbbbbbbbbb22"),
             file("rec-br.int8.onnx", "cccccccccccc33"),
@@ -1764,13 +1752,13 @@ fn manifest_ocr_model_id_follows_the_chosen_betterrecall_model_045_part2() {
     };
     assert_eq!(Some("rec-br.onnx@bbbbbbbbbbbb".to_string()), m.ocr_model_id("medium"));
     assert_eq!(Some("rec-br-lite.onnx@eeeeeeeeeeee".to_string()), m.ocr_model_id("lite"));
-    assert_eq!(Some("rec-main.onnx@aaaaaaaaaaaa".to_string()), m.ocr_model_id(""));
+    assert_eq!(None, m.ocr_model_id(""));
     
     m.absent = vec!["rec-br.onnx".into()];
     assert_eq!(Some("rec-br.onnx@bbbbbbbbbbbb".to_string()), m.ocr_model_id("medium"));
     
     m.absent = vec!["rec-br.onnx".into(), "rec-br.int8.onnx".into()];
-    assert_eq!(Some("rec-main.onnx@aaaaaaaaaaaa".to_string()), m.ocr_model_id("medium"));
+    assert_eq!(None, m.ocr_model_id("medium"));
 }
 
 struct NsfwTestBackend {

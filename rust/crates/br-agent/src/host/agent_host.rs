@@ -4570,7 +4570,6 @@ impl AgentHost {
         for m in [
             br_contracts::ocr_models::OcrModel::Lite,
             br_contracts::ocr_models::OcrModel::Medium,
-            br_contracts::ocr_models::OcrModel::Original,
         ] {
             if m.precisions().iter().any(|&p| ocr_dir.join(m.file(p)).is_file()) {
                 models.push(m.as_str().to_string());

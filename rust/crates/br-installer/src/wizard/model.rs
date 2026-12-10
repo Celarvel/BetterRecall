@@ -887,7 +887,7 @@ mod tests {
         );
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Minimal, Some(&cat), None),
-            "Minimal (about 2.0 GB)"
+            "Minimal (about 1.9 GB)"
         );
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Later, Some(&cat), None),

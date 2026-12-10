@@ -39,7 +39,7 @@ use crate::models::ner::{NerGate, PiiNer};
 use crate::models::nsfw_gate::{NsfwCandidate, NsfwGate};
 use crate::models::nsfw_head::NsfwHead;
 use crate::models::ocr::windows_ocr::user_profile_languages;
-use crate::models::ocr::{OcrMath, PaddleOcr, WindowsOcr};
+use crate::models::ocr::{PaddleOcr, WindowsOcr};
 use crate::protocol::{WorkerError, WorkerErrors};
 use crate::vectors::VectorMath;
 
@@ -156,41 +156,10 @@ struct RealState {
     power: Arc<PowerWatch>,
     paddle_deferred: bool,
     paddle_npu_failed: bool,
-    failed_replaces_main: HashSet<(String, String)>,
     residency: Residency,
     ocr_loaded_model: Option<OcrModel>,
     ocr_fallback_logged: Option<(OcrModel, OcrModel)>,
     last_ocr_err: Option<String>,
-}
-
-fn pick_ocr_recs(
-    spec: &OcrSpec,
-    present: &[OcrRecSpec],
-    codes: &[String],
-    allow_replaces_main: bool,
-) -> Vec<OcrRecSpec> {
-    let mut all: Vec<OcrRecSpec> = present
-        .iter()
-        .filter(|r| allow_replaces_main || !r.replaces_main)
-        .cloned()
-        .collect();
-    let main_present = spec
-        .rec
-        .first()
-        .is_some_and(|r| all.iter().any(|p| p.name == r.name));
-    if !main_present && !all.iter().any(|r| r.replaces_main) {
-        return Vec::new();
-    }
-    if let Some(main) = spec.rec.first() {
-        match all.iter().position(|r| r.name == main.name) {
-            Some(i) => {
-                let m0 = all.remove(i);
-                all.insert(0, m0);
-            }
-            None => all.insert(0, main.clone()),
-        }
-    }
-    OcrMath::pick_recognisers(&all, codes)
 }
 
 type BalancePickFn = dyn Fn(&[BenchOutcome]) -> Option<usize>;
@@ -643,7 +612,6 @@ impl RealState {
             power: Arc::new(PowerWatch::fixed(LaptopMode::default(), PowerState::default())),
             paddle_deferred: false,
             paddle_npu_failed: false,
-            failed_replaces_main: HashSet::new(),
             residency: Residency::for_edition(lite_edition),
             ocr_loaded_model: None,
             ocr_fallback_logged: None,
@@ -665,7 +633,6 @@ impl RealState {
         s.gpus = self.gpus.clone();
         s.failed_devices = self.failed_devices.clone();
         s.replan_model = self.replan_model.clone();
-        s.failed_replaces_main = self.failed_replaces_main.clone();
         s.ocr_fallback_logged = self.ocr_fallback_logged;
         s.last_ocr_err = self.last_ocr_err.clone();
         s.power = Arc::clone(&self.power);
@@ -742,8 +709,6 @@ impl RealState {
             absorbed = Some(Slot::Whisper);
         }
         self.paddle_npu_failed |= o.paddle_npu_failed;
-        self.failed_replaces_main
-            .extend(o.failed_replaces_main.drain());
         if self.s.residency_enabled
             && let Some(in_use) = absorbed
         {
@@ -3787,10 +3752,11 @@ impl RealState {
         let mut rec_all: Vec<OcrRecSpec> = spec
             .rec
             .iter()
-            .filter(|r| r.model.is_empty() || r.model == keep)
+            .filter(|r| !r.model.is_empty() && r.model == keep)
+            .take(1)
             .cloned()
             .collect();
-        let br_wanted = rec_all.iter().any(|r| !r.model.is_empty());
+        let br_wanted = !rec_all.is_empty();
         let mut active_model = chosen;
         let mut active_rec_absent = false;
         let mut fallback_from: Option<OcrModel> = None;
@@ -3804,12 +3770,7 @@ impl RealState {
                 r.file = f.to_string();
             } else {
                 let fb_rec = chosen.fallback_order().iter().copied().find_map(|fb| {
-                    let spec_fb = spec.rec.iter().find(|cand| {
-                        cand.model == fb.manifest_model()
-                            && !self
-                                .failed_replaces_main
-                                .contains(&(m.hash.clone(), cand.name.clone()))
-                    })?;
+                    let spec_fb = spec.rec.iter().find(|cand| cand.model == fb.manifest_model())?;
                     let file = fb
                         .precisions()
                         .iter()
@@ -3828,49 +3789,30 @@ impl RealState {
             }
         }
         let chosen_absent = fallback_from.is_some() || active_rec_absent;
-        let main_replaced = rec_all.iter().any(|r| {
-            r.replaces_main
-                && !self
-                    .failed_replaces_main
-                    .contains(&(m.hash.clone(), r.name.clone()))
-        });
-        let main_name = spec.rec.first().map(|r| r.name.as_str());
         let absent: Vec<&str> = rec_all
             .iter()
-            .filter(|r| {
-                r.model.is_empty() && !(main_replaced && main_name == Some(r.name.as_str()))
-            })
-            .flat_map(|r| [r.file.as_str(), r.dict.as_str()])
-            .chain(
-                rec_all
-                    .iter()
-                    .filter(|r| !r.model.is_empty())
-                    .map(|r| r.dict.as_str()),
-            )
+            .map(|r| r.dict.as_str())
             .filter(|f| m.is_absent(f))
             .collect();
         if !absent.is_empty() {
             crate::models::needs::need(&m, &absent);
         }
-        let present: Vec<OcrRecSpec> = rec_all
+        let recs: Vec<OcrRecSpec> = rec_all
             .iter()
-            .filter(|r| {
-                if r.replaces_main
-                    && self
-                        .failed_replaces_main
-                        .contains(&(m.hash.clone(), r.name.clone()))
-                {
-                    return false;
-                }
-                if !r.model.is_empty() {
-                    return !active_rec_absent && !m.is_absent(&r.dict);
-                }
-                !m.is_absent(&r.file) && !m.is_absent(&r.dict)
-            })
+            .filter(|r| !active_rec_absent && !m.is_absent(&r.dict))
             .cloned()
             .collect();
-        let recs = pick_ocr_recs(spec, &present, &codes, true);
         if recs.is_empty() || m.is_absent(&spec.det.file) {
+            if active_rec_absent {
+                let setting = self.s.ocr_device.clone();
+                let class = self
+                    .candidates(&setting, "auto", "ocr", &m.hash, true, false)
+                    .ok()
+                    .and_then(|c| c.first().map(|c| ocr_device_class(&c.device)))
+                    .unwrap_or(OcrDeviceClass::Cpu);
+                let p = OcrPrecision::resolve(&self.s.ocr_precision, class, lite);
+                crate::models::needs::need(&m, &[chosen.file(p)]);
+            }
             return Err(WorkerError::ModelNotInstalled(
                 ModelCatalog::OCR.to_string(),
             ));
@@ -3909,58 +3851,12 @@ impl RealState {
                 } else {
                     self.ocr_fallback_logged = None;
                 }
-                let loaded_model = if recs.first().is_some_and(|r| r.model.is_empty()) {
-                    OcrModel::Original
-                } else {
-                    active_model
-                };
-                self.ocr_loaded_model = Some(loaded_model);
+                self.ocr_loaded_model = Some(active_model);
                 self.paddle_npu_failed |= npu_failed;
                 self.ocr = Some(o);
                 Ok(())
             }
             Err((err, npu_failed)) => {
-                if recs.first().is_some_and(|r| r.replaces_main) {
-                    let fallback = pick_ocr_recs(spec, &present, &codes, false);
-                    if !fallback.is_empty() {
-                        let failed_name = recs[0].name.clone();
-                        let fallback_name = fallback[0].name.clone();
-                        if let Ok((o, fb_npu_failed, used)) =
-                            self.try_build_ocr(&m, spec, &fallback, &cands, chosen, active_model)
-                        {
-                            let used: Vec<&str> = used.iter().map(String::as_str).collect();
-                            self.record_used(&m, &used);
-                            if self
-                                .failed_replaces_main
-                                .insert((m.hash.clone(), failed_name.clone()))
-                            {
-                                let detail = match &err {
-                                    WorkerError::Internal(d) | WorkerError::DeviceFailed(d) => {
-                                        WorkerErrors::clean(d)
-                                    }
-                                    other => other.wire_message(),
-                                };
-                                Log::warn(&format!(
-                                    "ocr: {failed_name} recogniser failed to load, falling back to {fallback_name}: {detail}"
-                                ));
-                            }
-                            self.ocr_loaded_model = Some(OcrModel::Original);
-                            self.paddle_npu_failed |= fb_npu_failed;
-                            self.ocr = Some(o);
-                            return Ok(());
-                        }
-                    } else if !matches!(&err, WorkerError::DeviceFailed(d) if d == "ocr has no device")
-                        && let Some(main) = spec.rec.first()
-                    {
-                        let main_absent: Vec<&str> = [main.file.as_str(), main.dict.as_str()]
-                            .into_iter()
-                            .filter(|f| m.is_absent(f))
-                            .collect();
-                        if !main_absent.is_empty() {
-                            crate::models::needs::need(&m, &main_absent);
-                        }
-                    }
-                }
                 self.paddle_npu_failed |= npu_failed;
                 Err(err)
             }
@@ -3977,15 +3873,10 @@ impl RealState {
         active_model: OcrModel,
     ) -> Result<(PaddleOcr, bool, Vec<String>), (WorkerError, bool)> {
         let lite = self.s.lite_edition;
-        let cpu = cands
-            .iter()
-            .find(|c| c.device.kind == DeviceKind::Cpu)
-            .map(|c| (Arc::clone(&c.backend), c.device.clone(), c.cache_dir.clone()));
         let mut last: Option<String> = None;
         let mut npu_failed = false;
         for c in cands {
             let started = Instant::now();
-            let script_cpu = if c.device.kind == DeviceKind::Cpu { None } else { cpu.clone() };
             let mut recs_c = recs.to_vec();
             if let Some(i) = recs_c.iter().position(|r| !r.model.is_empty()) {
                 let class = ocr_device_class(&c.device);
@@ -4049,9 +3940,6 @@ impl RealState {
                 None,
             )
             .and_then(|mut o| {
-                if let Some((b, d, cache)) = script_cpu {
-                    o.run_scripts_on(b, d, cache.as_deref());
-                }
                 o.warm_up()?;
                 Ok(o)
             }) {
@@ -4060,10 +3948,9 @@ impl RealState {
                     let loaded_recs = o.loaded_recognisers().join(", ");
                     let main_file = recs_c.first().map(|r| r.file.as_str()).unwrap_or("");
                     Log::info(&format!(
-                        "ocr on {label} ({} {}): [{loaded_recs}] main {main_file}, script recognisers on {}, load {} ms",
+                        "ocr on {label} ({} {}): [{loaded_recs}] main {main_file}, load {} ms",
                         c.device.ep,
                         c.device.id,
-                        NsfwDevicePlan::label(o.script_device()),
                         started.elapsed().as_millis()
                     ));
                     return Ok((o, npu_failed, used));
@@ -4574,12 +4461,7 @@ impl IWorkerEngine for RealEngine {
                 let model = st
                     .ocr_loaded_model
                     .unwrap_or_else(|| OcrModel::resolve(&st.s.ocr_model, st.s.lite_edition));
-                let allow_replaces_main = !st
-                    .failed_replaces_main
-                    .iter()
-                    .any(|(hash, _)| hash == &m.hash)
-                    && model != OcrModel::Original;
-                m.ocr_model_id_with(model.manifest_model(), allow_replaces_main)
+                m.ocr_model_id(model.manifest_model())
             })
         };
         Ok(WorkerHello {

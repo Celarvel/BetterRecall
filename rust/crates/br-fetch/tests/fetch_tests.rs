@@ -1390,7 +1390,7 @@ fn remove_old_models_keeps_only_what_the_catalog_names() {
         bytes: 0,
         files: vec![
             catalog_file("manifest.json", b"m"),
-            catalog_file("rec-main.onnx", b"r"),
+            catalog_file("rec-br.onnx", b"r"),
             catalog_file("sub/dict.txt", b"d"),
         ],
     };
@@ -1402,7 +1402,7 @@ fn remove_old_models_keeps_only_what_the_catalog_names() {
     };
     for p in [
         "ocr/manifest.json",
-        "ocr/rec-main.onnx.part",
+        "ocr/rec-br.onnx.part",
         "ocr/sub/dict.txt",
         "ocr/rec-old.onnx",
         "ocr/rec-old.onnx.part",
@@ -1433,7 +1433,7 @@ fn remove_old_models_keeps_only_what_the_catalog_names() {
     );
     for keep in [
         "ocr/manifest.json",
-        "ocr/rec-main.onnx.part",
+        "ocr/rec-br.onnx.part",
         "ocr/sub/dict.txt",
         "user-stuff/notes.txt",
         "selection.json",
@@ -1447,6 +1447,48 @@ fn remove_old_models_keeps_only_what_the_catalog_names() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn paddleocr_recognisers_are_gone_from_the_catalog_and_swept_from_disk() {
+    let embedded = Catalog::embedded().unwrap();
+    let ocr = embedded.component("ocr").unwrap();
+    let paddle = ["main", "korean", "cyrillic", "arabic", "devanagari", "th", "el", "ta", "te"];
+    for f in &ocr.files {
+        assert!(
+            !paddle.iter().any(|x| f.path == format!("rec-{x}.onnx") || f.path == format!("dict-{x}.txt")),
+            "{}",
+            f.path
+        );
+    }
+    assert_eq!(ocr.bytes, ocr.files.iter().map(|f| f.size).sum::<u64>());
+
+    let dir = TestDir::new("paddleocr-sweep");
+    let models = dir.path().join("models");
+    let mut comp = ocr.clone();
+    for f in &mut comp.files {
+        if f.path == "manifest.json" {
+            *f = catalog_file("manifest.json", b"m");
+        }
+    }
+    let catalog = make_test_catalog("http://127.0.0.1:1/", vec![comp]);
+    let d = models.join("ocr");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("manifest.json"), b"m").unwrap();
+    fs::write(d.join("rec-br.int8.onnx"), b"x").unwrap();
+    fs::write(d.join("dict-vi.txt"), b"x").unwrap();
+    let mut gone = Vec::new();
+    for x in paddle {
+        for f in [format!("rec-{x}.onnx"), format!("dict-{x}.txt")] {
+            fs::write(d.join(&f), b"x").unwrap();
+            gone.push(format!("ocr/{f}"));
+        }
+    }
+    let mut removed = remove_old_models(&models, &catalog, false).unwrap();
+    removed.sort();
+    gone.sort();
+    assert_eq!(gone, removed);
+    assert!(d.join("rec-br.int8.onnx").is_file() && d.join("dict-vi.txt").is_file());
 }
 
 #[test]

@@ -45,7 +45,6 @@ pub(crate) fn ocr_model_name(model: OcrModel) -> &'static str {
     match model {
         OcrModel::Medium => tr("BetterRecall OCR"),
         OcrModel::Lite => tr("BetterRecall OCR Lite"),
-        OcrModel::Original => tr("PaddleOCR (PP-OCRv6 small, original)"),
     }
 }
 
@@ -62,10 +61,6 @@ fn ocr_model_choice(value: &str) -> Option<(&'static str, &'static str)> {
         "lite" => Some((
             ocr_model_name(OcrModel::Lite),
             tr("Faster. A little less accurate on unusual fonts and on photos of text."),
-        )),
-        "original" => Some((
-            ocr_model_name(OcrModel::Original),
-            tr("Does not read Vietnamese accents. Better on photos of Chinese and Japanese text."),
         )),
         _ => None,
     }
@@ -91,10 +86,6 @@ fn ocr_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
         )),
         _ => None,
     }
-}
-
-fn ocr_precision_enabled(model: &str) -> bool {
-    model != "original"
 }
 
 fn embedding_precision_choice(value: &str) -> Option<&'static str> {
@@ -593,13 +584,9 @@ impl ModelsView {
             CHOICES_OCR => {
                 let (m, _) = ocr_model_choice(&s.ocr.model)
                     .unwrap_or_else(|| ocr_model_choice("auto").unwrap());
-                let p = if ocr_precision_enabled(&s.ocr.model) {
-                    ocr_precision_choice(&s.ocr.precision)
-                        .unwrap_or_else(|| ocr_precision_choice("auto").unwrap())
-                        .0
-                } else {
-                    tr("Full (fp32)")
-                };
+                let p = ocr_precision_choice(&s.ocr.precision)
+                    .unwrap_or_else(|| ocr_precision_choice("auto").unwrap())
+                    .0;
                 format!("{m}  ·  {p}")
             }
             CHOICES_EMBEDDING => embedding_precision_choice(&s.inference.embedding_precision)
@@ -676,18 +663,10 @@ impl ModelsView {
         let precision_val = ocr.precision.as_str();
         let (model_label, model_caption) =
             ocr_model_choice(model_val).unwrap_or_else(|| ocr_model_choice("auto").unwrap());
-        let precision_allowed = ocr_precision_enabled(model_val);
-        let (precision_label, precision_caption) = if precision_allowed {
-            ocr_precision_choice(precision_val)
-                .unwrap_or_else(|| ocr_precision_choice("auto").unwrap())
-        } else {
-            (
-                tr("Full (fp32)"),
-                tr("The original model comes in Full only."),
-            )
-        };
+        let (precision_label, precision_caption) = ocr_precision_choice(precision_val)
+            .unwrap_or_else(|| ocr_precision_choice("auto").unwrap());
         let model_disabled = is_busy || !ocr.enabled;
-        let precision_disabled = model_disabled || !precision_allowed;
+        let precision_disabled = model_disabled;
 
         let model_choices: Vec<SharedString> = OCR_MODELS
             .iter()
@@ -790,9 +769,6 @@ impl ModelsView {
         let s = self.agent.settings();
         let ocr = &s.ocr;
         if (key == "ocr.model" || key == "ocr.precision") && !ocr.enabled {
-            return None;
-        }
-        if key == "ocr.precision" && !ocr_precision_enabled(&ocr.model) {
             return None;
         }
         let (values, items, selected_idx): (&'static [&'static str], Vec<SharedString>, usize) =
@@ -1760,7 +1736,7 @@ mod edition_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{OcrPickQueue, ocr_model_choice, ocr_precision_choice, ocr_precision_enabled};
+    use super::{OcrPickQueue, ocr_model_choice, ocr_precision_choice};
     use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS};
 
     #[test]
@@ -1795,19 +1771,6 @@ mod tests {
                 !lower.contains("same quality") && !lower.contains("no loss"),
                 "caption makes misleading quality claim: {cap}"
             );
-        }
-    }
-
-    #[test]
-    fn quantization_disabled_only_for_original_model() {
-        assert!(!ocr_precision_enabled("original"));
-        for v in OCR_MODELS {
-            if v != "original" {
-                assert!(
-                    ocr_precision_enabled(v),
-                    "precision should be enabled for model {v}"
-                );
-            }
         }
     }
 

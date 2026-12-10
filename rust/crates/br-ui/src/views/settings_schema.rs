@@ -1326,7 +1326,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ocr.engine", group: "ocr", kind: SettingKind::Choice,
         label: "Engine",
-        description: Some("BetterRecall OCR and PaddleOCR read many scripts and run on this PC. Windows uses the text recognition languages installed in Windows."),
+        description: Some("BetterRecall OCR runs on this PC and reads Latin script (including Vietnamese), Greek, Chinese and Japanese. Windows uses the text recognition languages installed in Windows."),
         min: None, max: None, choices: CHOICES_OCR_ENGINE, warning: None,
         enabled_when: Some(("ocr.enabled", "true")),
     },
@@ -2522,11 +2522,8 @@ impl SettingsEditor {
         self.revalidate_key(key);
     }
 
-    pub fn set_ocr_engine(&mut self, engine: &'static str, model: Option<&'static str>) {
+    pub fn set_ocr_engine(&mut self, engine: &'static str) {
         set_string(&mut self.working, "ocr.engine", engine.to_string());
-        if let Some(m) = model {
-            set_string(&mut self.working, "ocr.model", m.to_string());
-        }
         self.revalidate_key("ocr.engine");
     }
 
@@ -3407,15 +3404,11 @@ mod tests {
     }
 
     #[test]
-    fn no_setting_other_than_ocr_engine_mentions_paddle_ocr() {
+    fn no_setting_mentions_paddle_ocr() {
         for d in ALL_SETTINGS {
             assert!(!d.label.contains("PaddleOCR"), "{} label", d.key);
             if let Some(desc) = d.description {
-                if d.key == "ocr.engine" {
-                    assert!(desc.contains("PaddleOCR"), "ocr.engine description should mention PaddleOCR");
-                } else {
-                    assert!(!desc.contains("PaddleOCR"), "{} description", d.key);
-                }
+                assert!(!desc.contains("PaddleOCR"), "{} description", d.key);
             }
             if let Some(warn) = d.warning {
                 assert!(!warn.contains("PaddleOCR"), "{} warning", d.key);

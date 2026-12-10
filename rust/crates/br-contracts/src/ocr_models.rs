@@ -9,7 +9,7 @@ pub const FAKE_OCR_REV: &str = "fake";
 
 pub const UNREAD_OCR_REV: &str = "unread";
 
-pub const OCR_MODELS: [&str; 4] = ["auto", "medium", "lite", "original"];
+pub const OCR_MODELS: [&str; 3] = ["auto", "medium", "lite"];
 pub const OCR_PRECISIONS: [&str; 4] = ["auto", "fp32", "fp16", "int8"];
 
 pub const DICT_VI: &str = "dict-vi.txt";
@@ -18,7 +18,6 @@ pub const DICT_VI: &str = "dict-vi.txt";
 pub enum OcrModel {
     Medium,
     Lite,
-    Original,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,7 +39,6 @@ impl OcrModel {
         match setting.trim() {
             "medium" => Self::Medium,
             "lite" => Self::Lite,
-            "original" => Self::Original,
             _ if lite_edition => Self::Lite,
             _ => Self::Medium,
         }
@@ -50,7 +48,6 @@ impl OcrModel {
         match self {
             Self::Medium => "medium",
             Self::Lite => "lite",
-            Self::Original => "original",
         }
     }
 
@@ -63,10 +60,7 @@ impl OcrModel {
     }
 
     pub const fn manifest_model(self) -> &'static str {
-        match self {
-            Self::Original => "",
-            m => m.as_str(),
-        }
+        self.as_str()
     }
 
     pub const fn file(self, p: OcrPrecision) -> &'static str {
@@ -77,30 +71,22 @@ impl OcrModel {
             (Self::Lite, OcrPrecision::Fp32) => "rec-br-lite.onnx",
             (Self::Lite, OcrPrecision::Fp16) => "rec-br-lite.fp16.onnx",
             (Self::Lite, OcrPrecision::Int8) => "rec-br-lite.int8.onnx",
-            (Self::Original, _) => "rec-main.onnx",
         }
     }
 
     pub const fn dict(self) -> &'static str {
-        match self {
-            Self::Original => "dict-main.txt",
-            _ => DICT_VI,
-        }
+        DICT_VI
     }
 
     pub const fn fallback_order(self) -> &'static [Self] {
         match self {
             Self::Medium => &[Self::Lite],
             Self::Lite => &[Self::Medium],
-            Self::Original => &[],
         }
     }
 
     pub fn precisions(self) -> &'static [OcrPrecision] {
-        match self {
-            Self::Original => &[OcrPrecision::Fp32],
-            _ => &[OcrPrecision::Fp32, OcrPrecision::Fp16, OcrPrecision::Int8],
-        }
+        &[OcrPrecision::Fp32, OcrPrecision::Fp16, OcrPrecision::Int8]
     }
 }
 
@@ -209,9 +195,6 @@ pub fn wanted_files(
         return v;
     }
     let model = OcrModel::resolve(model_setting, lite_edition);
-    if model == OcrModel::Original {
-        return vec![model.file(OcrPrecision::Fp32), model.dict()];
-    }
     let device = predicted_device(ocr_device, intel_npu, intel_gpu);
     let p = OcrPrecision::resolve(precision_setting, device, lite_edition);
     vec![model.file(p), model.dict()]
@@ -351,19 +334,13 @@ pub fn pick_files(
 ) -> Option<[&'static str; 2]> {
     let (m, p, _, _) = apply_pick(model, precision, device, Some(pick));
     let model = OcrModel::resolve(&m, lite_edition);
-    let prec = if model == OcrModel::Original {
-        OcrPrecision::Fp32
-    } else {
-        OcrPrecision::parse(&p)?
-    };
+    let prec = OcrPrecision::parse(&p)?;
     Some([model.file(prec), model.dict()])
 }
 
 pub fn choice_files() -> Vec<&'static str> {
     let mut v = variant_files();
     v.push(DICT_VI);
-    v.push(OcrModel::Original.file(OcrPrecision::Fp32));
-    v.push(OcrModel::Original.dict());
     v
 }
 
@@ -375,27 +352,20 @@ pub fn keep_files(
 ) -> Vec<&'static str> {
     let model = OcrModel::resolve(model_setting, lite_edition);
     let mut keep: Vec<&'static str> = wanted.to_vec();
-    if model != OcrModel::Original {
-        for &p in model.precisions() {
-            let f = model.file(p);
-            if on_disk(f) && !keep.contains(&f) {
-                keep.push(f);
-            }
+    for &p in model.precisions() {
+        let f = model.file(p);
+        if on_disk(f) && !keep.contains(&f) {
+            keep.push(f);
         }
-        let rec_wanted = wanted.iter().any(|f| *f != model.dict());
-        let ready = wanted.iter().all(|f| on_disk(f));
-        if rec_wanted && !ready {
-            for f in [OcrModel::Original.file(OcrPrecision::Fp32), OcrModel::Original.dict()] {
+    }
+    let rec_wanted = wanted.iter().any(|f| *f != model.dict());
+    let ready = wanted.iter().all(|f| on_disk(f));
+    if rec_wanted && !ready {
+        for m in [OcrModel::Medium, OcrModel::Lite] {
+            let files = m.precisions().iter().map(|&p| m.file(p)).chain([m.dict()]);
+            for f in files {
                 if on_disk(f) && !keep.contains(&f) {
                     keep.push(f);
-                }
-            }
-            for m in [OcrModel::Medium, OcrModel::Lite] {
-                let files = m.precisions().iter().map(|&p| m.file(p)).chain([m.dict()]);
-                for f in files {
-                    if on_disk(f) && !keep.contains(&f) {
-                        keep.push(f);
-                    }
                 }
             }
         }
@@ -408,20 +378,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kept_files_hold_the_original_until_the_choice_is_on_disk() {
+    fn kept_files_hold_the_other_family_until_the_choice_is_on_disk() {
         let wanted = wanted_files("auto", "auto", "auto", false, false, false);
-        let keep = keep_files("auto", false, &wanted, |f| f.starts_with("rec-main") || f == "dict-main.txt");
-        assert!(keep.contains(&"rec-br.int8.onnx"));
-        assert!(keep.contains(&"rec-main.onnx") && keep.contains(&"dict-main.txt"));
+        let keep = keep_files("auto", false, &wanted, |_| true);
+        assert!(keep.iter().all(|f| choice_files().contains(f)));
         let keep = keep_files("auto", false, &wanted, |f| {
             ["rec-br.int8.onnx", "rec-br.onnx", DICT_VI].contains(&f)
         });
         assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_VI, "rec-br.onnx"], keep);
         let keep = keep_files("auto", false, &wanted, |_| false);
         assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_VI], keep);
-        let w = wanted_files("original", "auto", "auto", false, false, false);
-        assert_eq!(w, keep_files("original", false, &w, |_| true));
-        assert_eq!(9, choice_files().len());
+        assert_eq!(wanted_files("medium", "auto", "auto", false, false, false), wanted_files("original", "auto", "auto", false, false, false));
+        assert_eq!(7, choice_files().len());
     }
 
     #[test]
@@ -457,7 +425,8 @@ mod tests {
         assert_eq!(OcrModel::Medium, OcrModel::resolve("auto", false));
         assert_eq!(OcrModel::Lite, OcrModel::resolve("auto", true));
         assert_eq!(OcrModel::Medium, OcrModel::resolve("medium", true));
-        assert_eq!(OcrModel::Original, OcrModel::resolve("original", false));
+        assert_eq!(OcrModel::Medium, OcrModel::resolve("original", false));
+        assert_eq!(OcrModel::Lite, OcrModel::resolve("original", true));
         assert_eq!(OcrModel::Medium, OcrModel::resolve("nonsense", false));
     }
 
@@ -478,7 +447,6 @@ mod tests {
     #[test]
     fn files_and_wanted_sets() {
         assert_eq!(6, variant_files().len());
-        assert_eq!("rec-main.onnx", OcrModel::Original.file(OcrPrecision::Int8));
         assert_eq!(
             vec!["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", "rec-br-lite.onnx", DICT_VI],
             wanted_files("auto", "auto", "auto", false, true, false)
@@ -500,7 +468,7 @@ mod tests {
             wanted_files("lite", "auto", "gpu", false, false, false)
         );
         assert_eq!(
-            vec!["rec-main.onnx", "dict-main.txt"],
+            vec!["rec-br.int8.onnx", DICT_VI],
             wanted_files("original", "int8", "auto", false, false, false)
         );
         assert_eq!(OcrDeviceClass::Cpu, predicted_device("npu", false, true));

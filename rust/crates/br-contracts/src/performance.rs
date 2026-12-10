@@ -688,8 +688,8 @@ pub fn resolve_ocr_model(want: &str, installed: &[String]) -> &'static str {
     }
     let has = |candidate: &str| installed.iter().any(|x| x == candidate);
     let order: &[&str] = match want {
-        "lite" => &["lite", "medium", "original"],
-        "medium" => &["medium", "lite", "original"],
+        "lite" => &["lite", "medium"],
+        "medium" => &["medium", "lite"],
         _ => return "auto",
     };
     order.iter().copied().find(|c| has(c)).unwrap_or("auto")
@@ -905,7 +905,6 @@ mod tests {
             installed_ocr: vec![
                 "lite".to_string(),
                 "medium".to_string(),
-                "original".to_string(),
             ],
             installed_ocr_precisions: vec![
                 "int8".to_string(),
@@ -1117,7 +1116,8 @@ mod tests {
         assert_eq!("medium", resolve_ocr_model("lite", &["medium".to_string()]));
         assert_eq!("lite", resolve_ocr_model("lite", &["lite".to_string(), "medium".to_string()]));
         assert_eq!("lite", resolve_ocr_model("medium", &["lite".to_string()]));
-        assert_eq!("original", resolve_ocr_model("medium", &["original".to_string()]));
+        assert_eq!("auto", resolve_ocr_model("medium", &["original".to_string()]));
+        assert_eq!("auto", resolve_ocr_model("original", &["medium".to_string()]));
     }
 
     #[test]

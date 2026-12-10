@@ -883,8 +883,28 @@ fn saving_back_the_effective_value_does_not_pin_a_mode_key() {
     let echo = serde_json::json!({ "ocr": { "model": eff.ocr.model } });
     assert_eq!(None, s.try_update(&echo));
     assert!(s.current().performance.custom.is_empty(), "the app's own value is not a user choice");
-    assert_eq!(None, s.try_update(&j(r#"{"ocr":{"model":"original"}}"#)));
+    assert_eq!(None, s.try_update(&j(r#"{"ocr":{"model":"medium"}}"#)));
     assert_eq!(vec!["ocr.model".to_string()], s.current().performance.custom);
+}
+
+#[test]
+fn stored_original_ocr_model_becomes_auto() {
+    let h = TempHome::new(None);
+    let file = DataPaths::settings_file(h.path());
+    fs::write(
+        &file,
+        r#"{"ocr":{"model":"original","engine":"onnx"},"performance":{"mode":"normal","batteryMode":"low","custom":["ocr.model","capture.intervalMs"]},"capture":{"intervalMs":3000}}"#,
+    )
+    .unwrap();
+    let s = SettingsStore::load(h.path());
+    assert_eq!(None, s.load_error());
+    assert_eq!("auto", s.current().ocr.model);
+    assert_eq!(vec!["capture.intervalMs".to_string()], s.current().performance.custom);
+    assert_eq!(3000, s.current().capture.interval_ms);
+    let rewritten = fs::read_to_string(&file).unwrap();
+    assert!(!rewritten.contains("original"), "{rewritten}");
+    assert_eq!("auto", SettingsStore::read_only(h.path()).ocr.model);
+    assert_eq!(Some("Invalid ocr.model.".to_string()), s.try_update(&j(r#"{"ocr":{"model":"original"}}"#)));
 }
 
 #[test]

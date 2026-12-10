@@ -518,7 +518,7 @@ mod tests {
         assert_eq!(1024, ResourceLimits::from_settings(&s).worker_mb);
         s.inference.edition = "full".into();
         assert_eq!(3072, ResourceLimits::worker_mb_on("full", 16384.0));
-        assert_eq!(12800, ResourceLimits::worker_mb_on("full", 65536.0));
+        assert_eq!(6656, ResourceLimits::worker_mb_on("full", 65536.0));
         assert_eq!(1024, ResourceLimits::worker_mb_on("lite", 65536.0));
 
         let l = ResourceLimits {

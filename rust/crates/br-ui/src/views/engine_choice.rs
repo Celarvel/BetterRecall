@@ -474,7 +474,7 @@ mod tests {
         assert_eq!(Some("Over the memory budget"), over_budget_note(true, Some(20_000.0), false));
         assert_eq!(None, over_budget_note(false, Some(20_000.0), false));
         assert_eq!(None, over_budget_note(true, Some(500.0), false));
-        assert_eq!(Some("Over the memory budget"), over_budget_note(true, Some(900.0), true));
+        assert_eq!(Some("Over the memory budget"), over_budget_note(true, Some(20_000.0), true));
         assert_eq!(None, over_budget_note(true, None, true));
     }
 

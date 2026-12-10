@@ -86,8 +86,8 @@ mod tests {
     #[test]
     fn add_set_and_whole_component() {
         let mut l = ModelFileList::default();
-        assert!(l.add("ocr", &["rec-korean.onnx"]));
-        assert!(!l.add("ocr", &["rec-korean.onnx"]));
+        assert!(l.add("ocr", &["rec-br-lite.onnx"]));
+        assert!(!l.add("ocr", &["rec-br-lite.onnx"]));
         assert!(l.add("ocr", &[]), "whole component replaces single files");
         assert!(l.components["ocr"].is_empty());
         assert!(l.set("nsfw-classifier", &["model_int8.onnx"]));

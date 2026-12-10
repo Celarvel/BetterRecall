@@ -2064,7 +2064,7 @@ mod tests {
     #[test]
     fn setup_selection_brings_back_every_pruned_variant_but_not_siglip() {
         let mut sel = br_fetch::Selection::default();
-        sel.exclude("ocr", Some(&["rec-korean.onnx".to_string(), "dict-korean.txt".to_string()]));
+        sel.exclude("ocr", Some(&["rec-br.fp16.onnx".to_string(), "rec-br-lite.onnx".to_string()]));
         sel.exclude("nsfw-filter", Some(&["model.fp32.onnx".to_string()]));
         let profile = br_fetch::HardwareProfile::default();
         let cat = Catalog::embedded().unwrap();

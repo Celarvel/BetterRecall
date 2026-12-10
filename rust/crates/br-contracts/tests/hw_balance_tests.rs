@@ -71,8 +71,8 @@ fn optiplex_options() -> Vec<BalanceOption> {
 fn ram_budget_grows_with_the_pc_and_stays_inside_floor_and_ceiling() {
     assert_eq!(600.0, ram_budget_mb(8192.0));
     assert_eq!(2560.0, ram_budget_mb(16384.0));
-    assert_eq!(6656.0, ram_budget_mb(32768.0));
-    assert_eq!(12288.0, ram_budget_mb(65536.0));
+    assert_eq!(6144.0, ram_budget_mb(32768.0), "Full balancing stops at 6 GB");
+    assert_eq!(6144.0, ram_budget_mb(65536.0));
     assert_eq!(600.0, ram_budget_mb(0.0));
 }
 

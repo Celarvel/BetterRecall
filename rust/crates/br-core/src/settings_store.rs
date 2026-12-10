@@ -389,6 +389,23 @@ impl SettingsStore {
         had
     }
 
+    pub fn migrate_ocr_original_050(obj: &mut Map<String, Value>) -> bool {
+        let Some(Value::Object(ocr)) = obj.get_mut("ocr") else {
+            return false;
+        };
+        if ocr.get("model").and_then(Value::as_str).map(str::trim) != Some("original") {
+            return false;
+        }
+        ocr.insert("model".to_string(), Value::String("auto".to_string()));
+        if let Some(Value::Object(perf)) = obj.get_mut("performance")
+            && let Some(Value::Array(custom)) = perf.get_mut("custom")
+        {
+            custom.retain(|k| k.as_str() != Some("ocr.model"));
+        }
+        Log::info("settings: ocr.model original (PaddleOCR) removed, auto used");
+        true
+    }
+
     fn raise_changed(&self, seq: u64, s: &Settings) {
         let me = thread::current().id();
         let mut to_deliver = {
@@ -628,6 +645,7 @@ fn merge_and_validate(
 fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
     let mut changed = SettingsStore::migrate_legacy(obj);
     changed |= SettingsStore::migrate_nsfw_046(obj);
+    changed |= SettingsStore::migrate_ocr_original_050(obj);
     let Value::Object(schema) =
         serde_json::to_value(Settings::default()).expect("default settings serialize")
     else {

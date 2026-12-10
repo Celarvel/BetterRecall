@@ -1075,13 +1075,13 @@ mod tests {
                     bytes: 20,
                     files: vec![
                         br_fetch::CatalogFile {
-                            path: "rec-main.onnx".to_string(),
+                            path: "rec-br.onnx".to_string(),
                             size: 12,
                             sha256: "a".repeat(64),
                             backend: None,
                         },
                         br_fetch::CatalogFile {
-                            path: "dict-main.txt".to_string(),
+                            path: "dict-vi.txt".to_string(),
                             size: 8,
                             sha256: "b".repeat(64),
                             backend: None,
@@ -1109,8 +1109,8 @@ mod tests {
         let mut tried: HashSet<Vec<String>> = HashSet::new();
 
         let mut ocr_needed = ModelFileList::default();
-        ocr_needed.add("ocr", &["rec-main.onnx", "dict-main.txt"]);
-        let want = vec!["dict-main.txt".to_string(), "rec-main.onnx".to_string()];
+        ocr_needed.add("ocr", &["rec-br.onnx", "dict-vi.txt"]);
+        let want = vec!["dict-vi.txt".to_string(), "rec-br.onnx".to_string()];
         assert_eq!(
             Some(want.clone()),
             auto_fetch_ocr(&ocr_needed, &cat, false, false, false, &tried)

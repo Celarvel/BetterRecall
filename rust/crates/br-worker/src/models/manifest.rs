@@ -213,32 +213,14 @@ impl ModelManifest {
     }
 
     pub fn ocr_model_id(&self, model: &str) -> Option<String> {
-        self.ocr_model_id_with(model, true)
-    }
-
-    pub fn ocr_model_id_with(&self, model: &str, allow_replaces_main: bool) -> Option<String> {
         let spec = self.ocr.as_ref()?;
         if spec.det.file.is_empty() || self.is_absent(&spec.det.file) {
             return None;
         }
-        let present = |r: &&OcrRecSpec| {
-            if !r.model.is_empty() {
-                return self.rec_variant_present(r);
-            }
-            !r.file.is_empty()
-                && !r.dict.is_empty()
-                && !self.is_absent(&r.file)
-                && !self.is_absent(&r.dict)
-        };
-        let primary = if allow_replaces_main {
-            spec.rec
-                .iter()
-                .filter(|r| r.model.is_empty() || r.model == model)
-                .find(|r| r.replaces_main && present(r))
-                .or_else(|| spec.rec.first().filter(|r| present(r)))?
-        } else {
-            spec.rec.first().filter(|r| present(r))?
-        };
+        let primary = spec
+            .rec
+            .iter()
+            .find(|r| !r.model.is_empty() && r.model == model && self.rec_variant_present(r))?;
         let sha = self
             .files
             .iter()

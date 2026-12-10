@@ -174,7 +174,8 @@ fn memory_budget_limits_the_pick() {
         m(c("lite", 1, "int8", "cpu", 120.0), 300.0),
     ];
     assert_eq!(Some(1), pick_in_budget(&cands, 1_000.0, worker_share_for(false, 15_000.0)), "over-budget fastest not picked");
-    assert_eq!(Some(2), pick_in_budget(&cands, 1_000.0, worker_share_for(true, 15_000.0)), "Lite uses 0.6 GB");
+    assert_eq!(Some(1), pick_in_budget(&cands, 1_000.0, worker_share_for(true, 15_000.0)), "Lite follows the machine budget");
+    assert_eq!(3_072.0, worker_share_for(true, 65_536.0), "Lite balancing stops at 3 GB");
     let all_over = vec![
         m(c("medium", 2, "fp32", "igpu", 100.0), 2_900.0),
         m(c("lite", 1, "int8", "cpu", 120.0), 2_400.0),

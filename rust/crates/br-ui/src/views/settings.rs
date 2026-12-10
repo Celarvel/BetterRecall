@@ -2280,9 +2280,7 @@ impl SettingsShellView {
                     let _ = weak.update(cx, |this, cx| {
                         if key == "ocr.engine" {
                             if let Some(pick) = OcrEngineChoice::from_value(&val) {
-                                let (engine, model) =
-                                    map_ocr_engine_pick(pick, &this.editor.working.ocr.model);
-                                this.editor.set_ocr_engine(engine, model);
+                                this.editor.set_ocr_engine(pick.value());
                             }
                         } else {
                             this.editor.set_choice(key, val);
@@ -4527,17 +4525,15 @@ fn action_card_header(title_text: &'static str, description: &'static str, t: &F
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OcrEngineChoice {
     BetterRecall,
-    PaddleOcr,
     Windows,
 }
 
 impl OcrEngineChoice {
-    const ALL: [Self; 3] = [Self::BetterRecall, Self::PaddleOcr, Self::Windows];
+    const ALL: [Self; 2] = [Self::BetterRecall, Self::Windows];
 
     const fn value(self) -> &'static str {
         match self {
             Self::BetterRecall => "onnx",
-            Self::PaddleOcr => "paddleocr",
             Self::Windows => "windows",
         }
     }
@@ -4545,7 +4541,6 @@ impl OcrEngineChoice {
     fn from_value(v: &str) -> Option<Self> {
         match v {
             "onnx" => Some(Self::BetterRecall),
-            "paddleocr" => Some(Self::PaddleOcr),
             "windows" => Some(Self::Windows),
             _ => None,
         }
@@ -4554,8 +4549,6 @@ impl OcrEngineChoice {
     fn from_settings(s: &crate::mock::Settings) -> Self {
         if s.ocr.engine.eq_ignore_ascii_case("windows") {
             Self::Windows
-        } else if s.ocr.model == "original" {
-            Self::PaddleOcr
         } else {
             Self::BetterRecall
         }
@@ -4564,7 +4557,6 @@ impl OcrEngineChoice {
     fn label(self, s: &crate::mock::Settings) -> &'static str {
         match self {
             Self::BetterRecall => betterrecall_ocr_label(s),
-            Self::PaddleOcr => tr("PaddleOCR"),
             Self::Windows => tr("Windows"),
         }
     }
@@ -4572,35 +4564,14 @@ impl OcrEngineChoice {
 
 fn betterrecall_ocr_label(s: &crate::mock::Settings) -> &'static str {
     let lite = crate::views::edition::edition(s) == br_contracts::edition::Edition::Lite;
-    let effective = if s.ocr.model == "original" {
-        "auto"
-    } else {
-        s.ocr.model.as_str()
-    };
     crate::views::models_page::ocr_model_name(br_contracts::ocr_models::OcrModel::resolve(
-        effective, lite,
+        &s.ocr.model,
+        lite,
     ))
 }
 
 fn ocr_engine_shown_label(s: &crate::mock::Settings) -> &'static str {
     OcrEngineChoice::from_settings(s).label(s)
-}
-
-fn map_ocr_engine_pick(
-    pick: OcrEngineChoice,
-    current_model: &str,
-) -> (&'static str, Option<&'static str>) {
-    match pick {
-        OcrEngineChoice::PaddleOcr => ("onnx", Some("original")),
-        OcrEngineChoice::BetterRecall => {
-            if current_model == "original" {
-                ("onnx", Some("auto"))
-            } else {
-                ("onnx", None)
-            }
-        }
-        OcrEngineChoice::Windows => ("windows", None),
-    }
 }
 
 fn download_target_after_save(
@@ -4622,10 +4593,7 @@ fn ocr_download_needed_after_save(
     original: &crate::mock::Settings,
     working: &crate::mock::Settings,
 ) -> bool {
-    working.ocr.engine.eq_ignore_ascii_case("onnx")
-        && (original.ocr.model != working.ocr.model
-            || (working.ocr.model == "original"
-                && !original.ocr.engine.eq_ignore_ascii_case("onnx")))
+    working.ocr.engine.eq_ignore_ascii_case("onnx") && original.ocr.model != working.ocr.model
 }
 
 fn choice_label(key: &str, c: &crate::views::settings_schema::SettingChoice) -> &'static str {
@@ -4939,7 +4907,7 @@ mod password_text_tests {
 
     #[test]
     fn ocr_engine_shown_label_follows_engine_model_and_edition() {
-        use super::{OcrEngineChoice, ocr_engine_shown_label};
+        use super::ocr_engine_shown_label;
         use crate::mock::Settings;
 
         let mut s = Settings::default();
@@ -4962,55 +4930,24 @@ mod password_text_tests {
         s.ocr.model = "lite".to_string();
         assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR Lite");
 
-        s.ocr.model = "original".to_string();
-        assert_eq!(ocr_engine_shown_label(&s), "PaddleOCR");
-        assert_eq!(OcrEngineChoice::BetterRecall.label(&s), "BetterRecall OCR");
-        s.inference.edition = "lite".to_string();
-        assert_eq!(ocr_engine_shown_label(&s), "PaddleOCR");
-        assert_eq!(OcrEngineChoice::BetterRecall.label(&s), "BetterRecall OCR Lite");
     }
 
     #[test]
-    fn ocr_engine_pick_maps_to_engine_and_optional_model() {
-        use super::{OcrEngineChoice, map_ocr_engine_pick};
+    fn ocr_engine_choices_are_betterrecall_and_windows_only() {
+        use super::OcrEngineChoice;
 
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::PaddleOcr, "auto"),
-            ("onnx", Some("original"))
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::PaddleOcr, "medium"),
-            ("onnx", Some("original"))
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, "original"),
-            ("onnx", Some("auto"))
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, "medium"),
-            ("onnx", None)
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, "lite"),
-            ("onnx", None)
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, "auto"),
-            ("onnx", None)
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::Windows, "original"),
-            ("windows", None)
-        );
-        assert_eq!(
-            map_ocr_engine_pick(OcrEngineChoice::Windows, "medium"),
-            ("windows", None)
-        );
+        let values: Vec<&str> = OcrEngineChoice::ALL.iter().map(|c| c.value()).collect();
+        assert_eq!(vec!["onnx", "windows"], values);
+        assert_eq!(None, OcrEngineChoice::from_value("paddleocr"));
+        let mut s = crate::mock::Settings::default();
+        s.ocr.engine = "onnx".to_string();
+        s.ocr.model = "original".to_string();
+        assert_eq!(OcrEngineChoice::BetterRecall, OcrEngineChoice::from_settings(&s));
     }
 
     #[test]
     fn ocr_engine_editor_and_mock_agent_apply_both_keys_and_download() {
-        use super::{OcrEngineChoice, map_ocr_engine_pick, ocr_download_needed_after_save};
+        use super::{OcrEngineChoice, ocr_download_needed_after_save};
         use crate::mock::{AgentApi, MockAgent, MockOptions};
         use crate::views::settings_schema::SettingsEditor;
 
@@ -5020,39 +4957,27 @@ mod password_text_tests {
         ed.original.ocr.model = "auto".to_string();
         ed.working = ed.original.clone();
 
-        let (eng, model) = map_ocr_engine_pick(OcrEngineChoice::PaddleOcr, &ed.working.ocr.model);
-        ed.set_ocr_engine(eng, model);
+        ed.set_ocr_engine(OcrEngineChoice::Windows.value());
         assert_eq!(ed.changed_keys(), vec!["ocr.engine"]);
-        assert_eq!(ed.working.ocr.engine, "onnx");
-        assert_eq!(ed.working.ocr.model, "original");
-        assert!(ocr_download_needed_after_save(&ed.original, &ed.working));
-
-        let pending = ed.refresh(agent.settings());
-        assert_eq!(pending, vec!["ocr.engine"]);
-        assert_eq!(ed.working.ocr.model, "original");
+        assert_eq!(ed.working.ocr.engine, "windows");
+        assert_eq!(ed.working.ocr.model, "auto");
+        assert!(!ocr_download_needed_after_save(&ed.original, &ed.working));
 
         let saved = agent.apply_settings(ed.working.clone()).unwrap();
-        assert_eq!(saved.ocr.engine, "onnx");
-        assert_eq!(saved.ocr.model, "original");
-        let list = agent.models_download("ocr").unwrap();
-        let ocr = list.components.iter().find(|c| c.id == "ocr").unwrap();
-        assert_eq!(ocr.state, "complete");
-        assert_eq!(ocr.title, "BetterRecall OCR");
+        assert_eq!(saved.ocr.engine, "windows");
 
         ed.load(saved);
-        let (eng, model) =
-            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, &ed.working.ocr.model);
-        ed.set_ocr_engine(eng, model);
+        ed.set_ocr_engine(OcrEngineChoice::BetterRecall.value());
         assert_eq!(ed.working.ocr.engine, "onnx");
         assert_eq!(ed.working.ocr.model, "auto");
+        assert!(!ocr_download_needed_after_save(&ed.original, &ed.working));
+        ed.working.ocr.model = "lite".to_string();
         assert!(ocr_download_needed_after_save(&ed.original, &ed.working));
 
         ed.original.ocr.engine = "windows".to_string();
         ed.original.ocr.model = "medium".to_string();
         ed.working = ed.original.clone();
-        let (eng, model) =
-            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, &ed.working.ocr.model);
-        ed.set_ocr_engine(eng, model);
+        ed.set_ocr_engine(OcrEngineChoice::BetterRecall.value());
         assert_eq!(ed.working.ocr.engine, "onnx");
         assert_eq!(ed.working.ocr.model, "medium");
         assert!(!ocr_download_needed_after_save(&ed.original, &ed.working));

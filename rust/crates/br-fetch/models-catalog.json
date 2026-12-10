@@ -106,7 +106,7 @@
         "minimal",
         "lite"
       ],
-      "bytes": 273184741,
+      "bytes": 183026413,
       "files": [
         {
           "path": "LICENSE",
@@ -119,51 +119,6 @@
           "sha256": "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e"
         },
         {
-          "path": "dict-arabic.txt",
-          "size": 2368,
-          "sha256": "8f239c13f6c8b1bdf15f332a65a05002ddd4d99b9286a4bfaf6f0327c36ebbec"
-        },
-        {
-          "path": "dict-cyrillic.txt",
-          "size": 2780,
-          "sha256": "2de016b31edd687acfc1bf72170f4feff9f0c4893edac87cef30b2c5a82443ec"
-        },
-        {
-          "path": "dict-devanagari.txt",
-          "size": 1942,
-          "sha256": "c66d17ef6ced6fbfb4413810e75f0f788cfde37d4192bd17af7923fa190066c8"
-        },
-        {
-          "path": "dict-el.txt",
-          "size": 1102,
-          "sha256": "60e017885fd98fd0fb5c402da86179f1fe24ae229b374b3b96d313f99a09de59"
-        },
-        {
-          "path": "dict-korean.txt",
-          "size": 47450,
-          "sha256": "a7872c929cd25cf615cdfea08579cf800db1943900fe683468df4dcff6f848bb"
-        },
-        {
-          "path": "dict-main.txt",
-          "size": 74946,
-          "sha256": "f7aa897ca828a4c7c9e2739c30f9161a33306d532f020bcdb91dcfb664a5507e"
-        },
-        {
-          "path": "dict-ta.txt",
-          "size": 1722,
-          "sha256": "20efa583a700c50d2192e325cb367644da4025c6545d0254c70ca5c7c8882dc8"
-        },
-        {
-          "path": "dict-te.txt",
-          "size": 1830,
-          "sha256": "9fe6ad8e4641c4520ce5fa18d4ca6d7695578d6af6f64cdb27b7c3b350aabd50"
-        },
-        {
-          "path": "dict-th.txt",
-          "size": 1766,
-          "sha256": "e0f32101004cc828ed4505bba80126be06e282700c4c79175ed2b21a4d454dfa"
-        },
-        {
           "path": "dict-vi.txt",
           "size": 75299,
           "sha256": "3f90319ec2b643de5122efe7f4c263ba77141d8d637297098a6939eb5dd9e653"
@@ -172,11 +127,6 @@
           "path": "manifest.json",
           "size": 10996,
           "sha256": "f177b55d1a1c2482e16067daea4e535d2a199f02b1d2d24a293dd7cc092abecf"
-        },
-        {
-          "path": "rec-arabic.onnx",
-          "size": 7998947,
-          "sha256": "799113ebf267fbe742deb99eb36e8d42c9ddc5291ceacf92add41b4d52a59110"
         },
         {
           "path": "rec-br-lite.fp16.onnx",
@@ -207,46 +157,6 @@
           "path": "rec-br.onnx",
           "size": 76665093,
           "sha256": "537555d600b98ad8bd1a89f1a8f4a761ea98d9db6ce71066fae4a2a7cdf10da4"
-        },
-        {
-          "path": "rec-cyrillic.onnx",
-          "size": 8048799,
-          "sha256": "5371ee1ddaa7983cc62d0818d99e982b6804638c85e4f960d59a574094e172e5"
-        },
-        {
-          "path": "rec-devanagari.onnx",
-          "size": 7912311,
-          "sha256": "cb789212ce96c69d3e74728ae4309d179281d68cb3945d0616b67cafab41c986"
-        },
-        {
-          "path": "rec-el.onnx",
-          "size": 7808735,
-          "sha256": "2acf17fcaea2bc81b878e311e6263b8885f48bb03796f75f9f30ed3242bbaa6d"
-        },
-        {
-          "path": "rec-korean.onnx",
-          "size": 13418787,
-          "sha256": "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08"
-        },
-        {
-          "path": "rec-main.onnx",
-          "size": 21159378,
-          "sha256": "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"
-        },
-        {
-          "path": "rec-ta.onnx",
-          "size": 7885691,
-          "sha256": "c6d2b682d2a0ea4cb1fccdba295976f93fd439964d16cdc666cadef531accbee"
-        },
-        {
-          "path": "rec-te.onnx",
-          "size": 7898759,
-          "sha256": "8238bfc46d4cffe720ed6706e3842802467343497428693ff2bfb4e6b3caa36b"
-        },
-        {
-          "path": "rec-th.onnx",
-          "size": 7891015,
-          "sha256": "27618be66018f8598ac0a526a593f9f1cebf794e7eded93428e8fb016e537f5f"
         }
       ]
     },

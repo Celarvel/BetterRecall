@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-use std::collections::HashSet;
-
 use crate::models::image_pipeline::RgbImage;
-use crate::models::manifest::OcrRecSpec;
 use crate::protocol::WorkerError;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -539,44 +536,6 @@ impl OcrMath {
         }
         out.truncate(cap);
         out
-    }
-
-    pub fn pick_recognisers(all: &[OcrRecSpec], languages: &[String]) -> Vec<OcrRecSpec> {
-        let mut picked = Vec::new();
-        if all.is_empty() {
-            return picked;
-        }
-        let first = all.iter().position(|r| r.replaces_main).unwrap_or(0);
-        picked.push(all[first].clone());
-        let codes: HashSet<String> = languages
-            .iter()
-            .filter_map(|l| {
-                let base = l.trim().to_ascii_lowercase();
-                let head = base.split('-').next().unwrap_or("");
-                if head.is_empty() {
-                    None
-                } else {
-                    Some(head.to_string())
-                }
-            })
-            .collect();
-        let rest: Vec<&OcrRecSpec> = all
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != first && *i != 0)
-            .map(|(_, r)| r)
-            .collect();
-        for r in &rest {
-            if r.languages.iter().any(|lang| codes.contains(lang)) {
-                picked.push((*r).clone());
-            }
-        }
-        for r in rest {
-            if !picked.iter().any(|p| p.name == r.name) {
-                picked.push(r.clone());
-            }
-        }
-        picked
     }
 }
 

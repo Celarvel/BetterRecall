@@ -113,12 +113,6 @@ impl Graph {
     }
 }
 
-struct ScriptExec {
-    backend: Arc<dyn IInferenceBackend>,
-    device: DeviceInfo,
-    cache_dir: Option<PathBuf>,
-}
-
 pub struct PaddleOcr {
     det: OcrDetSpec,
     det_graph: Graph,
@@ -130,7 +124,6 @@ pub struct PaddleOcr {
     per_shape: bool,
     recent: Vec<(usize, u64)>,
     reads: u64,
-    script_exec: Option<ScriptExec>,
     explored: Vec<(i32, i32, i32, i32, u64)>,
 }
 
@@ -227,16 +220,7 @@ impl PaddleOcr {
             recent: Vec::new(),
             reads: 0,
             explored: Vec::new(),
-            script_exec: None,
         })
-    }
-
-    pub fn run_scripts_on(&mut self, backend: Arc<dyn IInferenceBackend>, device: DeviceInfo, cache_dir: Option<&Path>) {
-        self.script_exec = Some(ScriptExec { backend, device, cache_dir: cache_dir.map(Path::to_path_buf) });
-    }
-
-    pub fn script_device(&self) -> &DeviceInfo {
-        self.script_exec.as_ref().map_or(&self.device, |s| &s.device)
     }
 
     pub fn loaded_recognisers(&self) -> Vec<String> {
@@ -257,11 +241,15 @@ impl PaddleOcr {
             return true;
         }
         let started = Instant::now();
-        let (backend, device, cache, per_shape) = match &self.script_exec {
-            Some(s) if i > 0 => (Arc::clone(&s.backend), s.device.clone(), s.cache_dir.clone(), s.device.kind == DeviceKind::Npu),
-            _ => (Arc::clone(&self.backend), self.device.clone(), self.cache_dir.clone(), self.per_shape),
-        };
-        match Graph::new(backend, device, r.path.clone(), r.spec.input.clone(), cache, per_shape, Graph::REC_LIVE) {
+        match Graph::new(
+            Arc::clone(&self.backend),
+            self.device.clone(),
+            r.path.clone(),
+            r.spec.input.clone(),
+            self.cache_dir.clone(),
+            self.per_shape,
+            Graph::REC_LIVE,
+        ) {
             Ok(g) => {
                 r.graph = Some(g);
                 crate::hosting::Log::info(&format!(
@@ -591,11 +579,8 @@ impl PaddleOcr {
         }
         let sub_crops = crate::ZeroOnDrop::new(idx.iter().map(|&i| crops[i].clone()).collect::<Vec<RgbImage>>());
         let sub_boxes: Vec<TextBox> = idx.iter().map(|&i| boxes[i]).collect();
-        let (device, fixed) = match &self.script_exec {
-            Some(s) => (s.device.clone(), s.device.kind != DeviceKind::Cpu),
-            None => (self.device.clone(), self.fixed_shapes),
-        };
-        match recognise_with(&mut self.recs[r + 1], &device, fixed, &sub_crops, &sub_boxes) {
+        let device = self.device.clone();
+        match recognise_with(&mut self.recs[r + 1], &device, self.fixed_shapes, &sub_crops, &sub_boxes) {
             Ok(a) => Some(a),
             Err(e) => {
                 let rec = &mut self.recs[r + 1];
