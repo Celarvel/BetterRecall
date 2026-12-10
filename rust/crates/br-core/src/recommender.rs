@@ -63,7 +63,7 @@ impl Recommender {
     pub const LOW_RAM_MB: i64 = 8 * 1024;
 
     const TOKEN_CHOICES: [i32; 3] = [280, 140, 70];
-    const INTERVAL_CHOICES: [i32; 4] = [2000, 3000, 5000, 10000];
+    const INTERVAL_CHOICES: [i32; 6] = [2000, 3000, 5000, 10000, 15000, 20000];
     const BASE_FPS: [i32; 4] = [60, 30, 24, 15];
     const CODECS: [&'static str; 3] = ["av1", "hevc", "h264"];
     const LOWER_RESOLUTIONS: [(&'static str, i32); 3] =
@@ -82,6 +82,7 @@ impl Recommender {
         let hw = &report.hardware;
 
         inference_rules(report, settings, &mut list);
+        interval_rules(report, settings, &mut list);
         ocr_rules(report, settings, &mut list);
         whisper_rules(report, settings, &mut list);
         let replay_supported = replay_rules(report, settings, limits, &mut list);
@@ -593,12 +594,36 @@ fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>
             ],
         );
     }
+}
+
+fn interval_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
+    let Some(ref inf) = r.inference else {
+        return;
+    };
+    let on_chosen = |device: &str| is_ci(device, &inf.chosen);
+    let token_ms = inf.tokens.as_ref().and_then(|rows| {
+        rows.iter()
+            .filter(|t| t.image_ms > 0.0 && on_chosen(&t.device))
+            .find(|t| t.image_tokens == 70)
+            .map(|t| t.image_ms)
+    });
+    let device_ms = inf
+        .devices
+        .iter()
+        .filter(|d| d.ok && d.image_ms > 0.0 && on_chosen(&d.device))
+        .map(|d| d.image_ms)
+        .fold(None, |a: Option<f64>, v| Some(a.map_or(v, |m| m.min(v))));
+    let image_ms = token_ms.or(device_ms).unwrap_or(0.0);
     let ocr_ms = inf
         .ocr
         .as_ref()
         .and_then(|rows| rows.iter().find(|o| o.ok && o.picked).map(|o| o.ms))
         .unwrap_or(0.0);
-    let per_frame_ms = t70.image_ms + ocr_ms;
+    let per_frame_ms = image_ms + ocr_ms;
+    if per_frame_ms <= 0.0 {
+        return;
+    }
+    let monitors = Recommender::captured_monitors(&r.hardware, s);
     let interval = Recommender::INTERVAL_CHOICES
         .iter()
         .copied()

@@ -926,7 +926,7 @@ fn more_conservative_user_settings_are_not_worsened_s4_14() {
     assert!(!r_no_enc.contains_key("replay.seconds"));
 
     let mut slow_s = Settings::default();
-    slow_s.capture.interval_ms = 15000;
+    slow_s.capture.interval_ms = 20000;
     let mut slow_rep = old_intel();
     if let Some(ref mut inf) = slow_rep.inference {
         inf.tokens = Some(vec![
@@ -1201,4 +1201,17 @@ fn capture_interval_counts_the_picked_ocr_time() {
     let interval: i32 = r["capture.intervalMs"].value.parse().unwrap();
     assert!(interval > 3000, "slow text reading asks for a longer interval: {interval}");
     assert_eq!("8000", r["capture.intervalMs"].args[1]);
+}
+
+#[test]
+fn capture_interval_is_advised_without_token_rows() {
+    let mut rep = old_intel();
+    let inf = rep.inference.as_mut().unwrap();
+    inf.tokens = None;
+    let mut row = ocr_row("br", "lite", "fp32", "cpu", 10_000.0, true, true);
+    row.picked = true;
+    inf.ocr = Some(vec![row]);
+    let r = run(&rep, None);
+    let interval: i32 = r["capture.intervalMs"].value.parse().unwrap();
+    assert!(interval >= 15_000, "a 10 s text read per keyframe needs a long interval: {interval}");
 }
