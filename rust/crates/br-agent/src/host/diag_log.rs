@@ -192,10 +192,14 @@ impl ResourceLimits {
     }
 
     pub fn worker_mb_for(edition: &str) -> u64 {
+        Self::worker_mb_on(edition, br_contracts::hw_balance::total_ram_mb())
+    }
+
+    pub fn worker_mb_on(edition: &str, total_ram_mb: f64) -> u64 {
         if edition.eq_ignore_ascii_case("lite") {
             1024
         } else {
-            3072
+            (br_contracts::hw_balance::ram_budget_mb(total_ram_mb) + 512.0).round() as u64
         }
     }
 }
@@ -513,7 +517,9 @@ mod tests {
         s.inference.edition = "lite".into();
         assert_eq!(1024, ResourceLimits::from_settings(&s).worker_mb);
         s.inference.edition = "full".into();
-        assert_eq!(3072, ResourceLimits::from_settings(&s).worker_mb);
+        assert_eq!(3072, ResourceLimits::worker_mb_on("full", 16384.0));
+        assert_eq!(12800, ResourceLimits::worker_mb_on("full", 65536.0));
+        assert_eq!(1024, ResourceLimits::worker_mb_on("lite", 65536.0));
 
         let l = ResourceLimits {
             agent_private_mb: 1024,

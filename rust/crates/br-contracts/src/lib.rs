@@ -10,6 +10,7 @@ pub mod edition;
 pub mod embedding_models;
 pub mod framing;
 pub mod gpu_yield;
+pub mod hw_balance;
 pub mod json;
 pub mod laptop_power;
 pub mod layout;

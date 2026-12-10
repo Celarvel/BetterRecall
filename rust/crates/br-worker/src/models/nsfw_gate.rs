@@ -325,7 +325,7 @@ impl NsfwGate {
         fp32_cpu_ref: Option<(f64, f64)>,
         runs: usize,
     ) -> PrecisionEval {
-        let before = crate::memory::process_memory_mb().1;
+        let before = crate::memory::own_private_mb();
         let mut filter = match Self::try_load_one(c, manifest, precision) {
             Ok(f) => f,
             Err(e) => {
@@ -339,7 +339,7 @@ impl NsfwGate {
                 };
             }
         };
-        let after = crate::memory::process_memory_mb().1;
+        let after = crate::memory::own_private_mb();
         let mem_mb = (before > 0 && after > 0).then(|| (after - before).max(0) as f64);
         let (ok, ms, diff, error) =
             Self::time_runs(&mut filter, precision, bench_img, fp32_cpu_ref, runs.max(1));

@@ -10,7 +10,7 @@ use br_worker::engine::residency::{Residency, Slot};
 #[test]
 fn for_edition_budgets() {
     let full = Residency::for_edition(false);
-    assert_eq!(2_200, full.budget_mb);
+    assert_eq!(br_contracts::model_pick::worker_share_mb(false) as u32, full.budget_mb);
     let lite = Residency::for_edition(true);
     assert_eq!(600, lite.budget_mb);
 }

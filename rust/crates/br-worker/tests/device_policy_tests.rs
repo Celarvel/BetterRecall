@@ -302,6 +302,7 @@ fn outcome(
         compile_cached: false,
         precision: None,
         mem_mb: None,
+        vram_mb: 0.0,
     }
 }
 
@@ -1599,14 +1600,15 @@ fn embedder_choice_applies_the_memory_budget() {
     let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
     let with_mem = |d: &DeviceInfo, model: &str, ms: f64, mem: f64| BenchOutcome {
         mem_mb: Some(mem),
+        vram_mb: 0.0,
         ..outcome(d, model, true, ms, 10.0, 1.0, None, None)
     };
     let o = vec![
         with_mem(&cpu, "embeddinggemma-2", 900.0, 1_200.0),
         with_mem(&gpu, "embeddinggemma-2", 300.0, 4_200.0),
     ];
-    let full = br_contracts::model_pick::worker_share_mb(false);
-    let lite = br_contracts::model_pick::worker_share_mb(true);
+    let full = br_contracts::model_pick::worker_share_for(false, 15_000.0);
+    let lite = br_contracts::model_pick::worker_share_for(true, 15_000.0);
     let pick = |budget: f64| {
         DevicePolicy::choose_in_budget(&o, "embeddinggemma-2", "siglip2-base", budget)
             .unwrap()

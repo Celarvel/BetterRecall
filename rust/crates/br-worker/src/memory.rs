@@ -5,6 +5,7 @@
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows::Win32::System::Threading::{
@@ -96,6 +97,79 @@ pub fn log_step(step: &str) {
     let (w, p) = process_memory_mb();
     let dev = device_memory_tail();
     Log::info(&format!("mem after {step}: private={p} MB ws={w} MB {dev}"));
+}
+
+static OTHER_OPS_NET_MB: AtomicI64 = AtomicI64::new(0);
+
+pub fn op_scope<T>(f: impl FnOnce() -> T) -> T {
+    let before = process_memory_mb().1;
+    let out = f();
+    let after = process_memory_mb().1;
+    if before > 0 && after > 0 {
+        OTHER_OPS_NET_MB.fetch_add(after - before, Ordering::AcqRel);
+    }
+    out
+}
+
+pub fn own_private_mb() -> i64 {
+    let p = process_memory_mb().1;
+    if p <= 0 {
+        return p;
+    }
+    p - OTHER_OPS_NET_MB.load(Ordering::Acquire)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MemCost {
+    pub ram_mb: f64,
+    pub vram_mb: f64,
+}
+
+pub struct MemProbe {
+    private0: i64,
+    others0: i64,
+    dedicated0: i64,
+    peak: Option<MemCost>,
+}
+
+impl MemProbe {
+    pub fn start() -> Self {
+        Self {
+            private0: process_memory_mb().1,
+            others0: OTHER_OPS_NET_MB.load(Ordering::Acquire),
+            dedicated0: dedicated_mb(),
+            peak: None,
+        }
+    }
+
+    pub fn sample(&mut self) -> Option<MemCost> {
+        let now = process_memory_mb().1;
+        if self.private0 <= 0 || now <= 0 {
+            return self.peak;
+        }
+        let others = OTHER_OPS_NET_MB.load(Ordering::Acquire) - self.others0;
+        let cost = MemCost {
+            ram_mb: (now - self.private0 - others).max(0) as f64,
+            vram_mb: (dedicated_mb() - self.dedicated0).max(0) as f64,
+        };
+        self.peak = Some(match self.peak {
+            Some(p) => MemCost {
+                ram_mb: p.ram_mb.max(cost.ram_mb),
+                vram_mb: p.vram_mb.max(cost.vram_mb),
+            },
+            None => cost,
+        });
+        self.peak
+    }
+
+    pub fn total_mb(&mut self) -> Option<f64> {
+        self.sample().map(|c| c.ram_mb + c.vram_mb)
+    }
+}
+
+fn dedicated_mb() -> i64 {
+    let g = br_contracts::usage::sample_gpu_memory(std::process::id());
+    g.gpu_dedicated_mb + g.npu_dedicated_mb
 }
 
 fn device_memory_tail() -> String {

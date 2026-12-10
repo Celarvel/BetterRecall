@@ -249,6 +249,7 @@ pub struct BenchOutcome {
     pub compile_cached: bool,
     pub precision: Option<String>,
     pub mem_mb: Option<f64>,
+    pub vram_mb: f64,
 }
 
 #[derive(Debug, Clone)]

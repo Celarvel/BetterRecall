@@ -2457,7 +2457,7 @@ impl RealState {
         let is_multi_prec = precision.is_some();
         let attempt = (|| -> Result<(Embedder, BenchOutcome), WorkerError> {
             let started = Instant::now();
-            let mem_before = crate::memory::process_memory_mb().1;
+            let mut probe = crate::memory::MemProbe::start();
             let backend = self.embedder_backend(dev, text_only, precision)?;
             let is_ov = backend.is_openvino_backend();
             let target_tokens = if computing_fp16_ref {
@@ -2475,9 +2475,7 @@ impl RealState {
                 precision.map(str::to_string),
             )?;
             e.load_all(true, true)?;
-            let mem_after = crate::memory::process_memory_mb().1;
-            let mem_mb = (mem_before > 0 && mem_after > 0)
-                .then(|| (mem_after - mem_before).max(0) as f64);
+            probe.sample();
             let compile_ms = started.elapsed().as_secs_f64() * 1000.0;
             let cached = is_ov && count_files(&dir) == blobs_before;
             let runs = if dev.kind == DeviceKind::Cpu || computing_fp16_ref {
@@ -2496,10 +2494,9 @@ impl RealState {
             };
             let text_runs = if dev.kind == text_dev.kind { runs } else { 1 };
             let (txt, txt_ms) = time_fn(|| e.embed_text(BENCH_TEXT, TextKind::Query), text_runs)?;
-            let mem_ran = crate::memory::process_memory_mb().1;
-            let mem_mb = (mem_before > 0 && mem_ran > 0)
-                .then(|| (mem_ran.max(mem_after) - mem_before).max(0) as f64)
-                .or(mem_mb);
+            let mem = probe.sample();
+            let mem_mb = mem.map(|c| c.ram_mb);
+            let vram_mb = mem.map_or(0.0, |c| c.vram_mb);
             let nan = VectorMath::has_non_finite(&img) || VectorMath::has_non_finite(&txt);
             let checked = computing_fp16_ref
                 || !is_multi_prec
@@ -2573,6 +2570,7 @@ impl RealState {
                 compile_cached: cached,
                 precision: precision.map(str::to_string),
                 mem_mb,
+                vram_mb,
             };
             let dropped = if e.dropped_lengths.is_empty() {
                 String::new()
@@ -2615,6 +2613,7 @@ impl RealState {
                     compile_cached: false,
                     precision: precision.map(str::to_string),
                     mem_mb: None,
+                    vram_mb: 0.0,
                 }
             }
         }
@@ -2898,7 +2897,7 @@ impl RealState {
         if self.ner.is_some() {
             self.unload(Slot::Ner);
         }
-        let mem = || crate::memory::process_memory_mb().1;
+        let mem = crate::memory::own_private_mb;
         let headroom = crate::memory::headroom_ok_now;
         let input = NerBenchInput {
             private_mb: &mem,
@@ -3045,7 +3044,7 @@ impl RealState {
             self.unload(Slot::Whisper);
         }
         let (pcm, expected) = crate::audio::bench_clip::bench_clip();
-        let mem = || crate::memory::process_memory_mb().1;
+        let mem = crate::memory::own_private_mb;
         let headroom = crate::memory::headroom_ok_now;
         let input = WhisperBenchInput {
             pcm: &pcm,
@@ -3219,7 +3218,7 @@ impl RealState {
         let best = std::cell::Cell::new(None);
         let codes = self.ocr_language_codes();
         let covered = ob::languages_covered(&codes, WindowsOcr::supports);
-        let mem = || crate::memory::process_memory_mb().1;
+        let mem = crate::memory::own_private_mb;
         let headroom = crate::memory::headroom_ok_now;
         let input = OcrBenchInput {
             samples: &samples,

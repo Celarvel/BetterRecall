@@ -136,7 +136,7 @@ fn files_named_by_the_pick_caches() {
 
 #[test]
 fn memory_budget_limits_the_pick() {
-    use br_contracts::model_pick::{pick_in_budget, worker_share_mb};
+    use br_contracts::model_pick::{pick_in_budget, worker_share_for};
     let m = |mut x: PickCandidate, mb: f64| {
         x.mem_mb = Some(mb);
         x
@@ -146,13 +146,13 @@ fn memory_budget_limits_the_pick() {
         m(c("medium", 2, "int8", "cpu", 400.0), 900.0),
         m(c("lite", 1, "int8", "cpu", 120.0), 300.0),
     ];
-    assert_eq!(Some(1), pick_in_budget(&cands, 1_000.0, worker_share_mb(false)), "over-budget fastest not picked");
-    assert_eq!(Some(2), pick_in_budget(&cands, 1_000.0, worker_share_mb(true)), "Lite uses 0.6 GB");
+    assert_eq!(Some(1), pick_in_budget(&cands, 1_000.0, worker_share_for(false, 15_000.0)), "over-budget fastest not picked");
+    assert_eq!(Some(2), pick_in_budget(&cands, 1_000.0, worker_share_for(true, 15_000.0)), "Lite uses 0.6 GB");
     let all_over = vec![
         m(c("medium", 2, "fp32", "igpu", 100.0), 2_900.0),
         m(c("lite", 1, "int8", "cpu", 120.0), 2_400.0),
     ];
-    assert_eq!(Some(1), pick_in_budget(&all_over, 1_000.0, worker_share_mb(false)), "all over: smallest");
-    assert!(br_contracts::model_pick::over_budget(all_over[1].mem_mb, worker_share_mb(false)));
+    assert_eq!(Some(1), pick_in_budget(&all_over, 1_000.0, worker_share_for(false, 15_000.0)), "all over: smallest");
+    assert!(br_contracts::model_pick::over_budget(all_over[1].mem_mb, worker_share_for(false, 15_000.0)));
     assert_eq!(Some(0), pick_in_budget(&cands, 1_000.0, f64::INFINITY));
 }

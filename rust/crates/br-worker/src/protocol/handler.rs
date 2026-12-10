@@ -64,7 +64,12 @@ impl<'a> RequestHandler<'a> {
         }
 
         let sw = Instant::now();
-        match self.dispatch(&req, payload, sw) {
+        let result = if matches!(req.op.as_str(), "bench" | "benchThreads") {
+            self.dispatch(&req, payload, sw)
+        } else {
+            crate::memory::op_scope(|| self.dispatch(&req, payload, sw))
+        };
+        match result {
             Ok(reply) => {
                 Log::debug(&format!(
                     "op={} id={} ok={} in={}B ms={:.1}",

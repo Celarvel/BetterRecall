@@ -20,7 +20,6 @@ pub const OCR_DUTY: f64 = 0.20;
 pub const WHISPER_RTF: f64 = 0.5;
 pub const NER_MS: f64 = 150.0;
 
-pub const WORKER_SHARE_FULL_MB: f64 = 2_200.0;
 pub const WORKER_SHARE_LITE_MB: f64 = 600.0;
 
 pub const HEADROOM_MIN_MB: f64 = 1536.0;
@@ -74,12 +73,17 @@ pub fn pick(cands: &[PickCandidate], target: f64) -> Option<usize> {
     })
 }
 
-pub fn worker_share_mb(lite_edition: bool) -> f64 {
+pub fn worker_share_for(lite_edition: bool, total_ram_mb: f64) -> f64 {
+    let machine = crate::hw_balance::ram_budget_mb(total_ram_mb);
     if lite_edition {
-        WORKER_SHARE_LITE_MB
+        machine.min(WORKER_SHARE_LITE_MB)
     } else {
-        WORKER_SHARE_FULL_MB
+        machine
     }
+}
+
+pub fn worker_share_mb(lite_edition: bool) -> f64 {
+    worker_share_for(lite_edition, crate::hw_balance::total_ram_mb())
 }
 
 pub fn over_budget(mem_mb: Option<f64>, budget_mb: f64) -> bool {
