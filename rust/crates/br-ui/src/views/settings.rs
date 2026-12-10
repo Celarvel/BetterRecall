@@ -3293,6 +3293,14 @@ impl SettingsShellView {
             );
         }
 
+        if matches!(group, "redaction" | "privacy") {
+            cards.push(
+                crate::views::protections::redaction_limits_bar("settings-redaction-limits")
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+            );
+        }
+
         if group == "audio" {
             let audio = self.agent.status().audio;
             if audio.dropping {

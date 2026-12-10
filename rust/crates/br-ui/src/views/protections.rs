@@ -134,6 +134,17 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
     out
 }
 
+
+pub fn redaction_limits_bar(id: &'static str) -> crate::fluent::controls::FluentInfoBar {
+    crate::fluent::controls::FluentInfoBar::new(
+        id,
+        crate::fluent::controls::InfoBarSeverity::Informational,
+        tr("Hiding private details is not perfect"),
+        tr("BetterRecall hides the private details it recognizes, but it can miss some and hide harmless text by mistake. Pause BetterRecall before you type passwords or do anything sensitive."),
+    )
+    .closable(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

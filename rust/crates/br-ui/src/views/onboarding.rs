@@ -1472,6 +1472,7 @@ impl Render for OnboardingView {
                 (tr(p.title).to_string(), tr(p.intro).to_string(), p.cards.to_vec(), p.art)
             }
         };
+        let redaction_note = matches!(step, Step::Page(i) if PAGES[i].id == "privacy");
         let pw_status = self.agent.password_status();
         let has_unlock_card = cards
             .iter()
@@ -1625,6 +1626,11 @@ impl Render for OnboardingView {
                     )
                     .when(!intro.is_empty(), |d| {
                         d.child(body(intro).text_color(t.text_secondary))
+                    })
+                    .when(redaction_note, |d| {
+                        d.child(crate::views::protections::redaction_limits_bar(
+                            "onb-redaction-limits",
+                        ))
                     })
                     .when_some(blocked.clone(), |d, msg| {
                         d.child(body(msg).text_color(t.system_critical))
