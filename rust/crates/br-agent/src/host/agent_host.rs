@@ -283,6 +283,7 @@ pub struct DropLogSnapshot {
     pub held_total: i64,
     pub hold_recovered: i64,
     pub replay_text_behind_secs: i64,
+    pub near_duplicates: i64,
 }
 
 pub fn capture_drops_log_line(prev: &DropLogSnapshot, cur: &DropLogSnapshot) -> Option<String> {
@@ -296,11 +297,12 @@ pub fn capture_drops_log_line(prev: &DropLogSnapshot, cur: &DropLogSnapshot) -> 
     let h = cur
         .replay_text_behind_secs
         .saturating_sub(prev.replay_text_behind_secs);
-    if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 && h == 0 {
+    let n = cur.near_duplicates.saturating_sub(prev.near_duplicates);
+    if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 && h == 0 && n == 0 {
         return None;
     }
     Some(format!(
-        "capture drops (10 min): unchecked {a}, ocr timeouts {b}, nsfw {c}, worker busy {d}, superseded {e}, held {f}/recovered {g}, replay_text_behind {h} s"
+        "capture drops (10 min): unchecked {a}, ocr timeouts {b}, nsfw {c}, worker busy {d}, superseded {e}, held {f}/recovered {g}, replay_text_behind {h} s, near-duplicates while indexing is behind {n}"
     ))
 }
 
@@ -331,6 +333,7 @@ pub struct AgentHost {
     window: Mutex<Option<Arc<MessageWindow>>>,
     hello_owner: Mutex<Option<(isize, i32)>>,
     last_ui_pid: AtomicU32,
+    ui_tether: crate::host::ui_tether::UiTether,
     resource_monitor: Mutex<(
         crate::host::diag_log::ResourceMonitor,
         Option<(u64, std::time::Instant)>,
@@ -605,6 +608,7 @@ impl AgentHost {
             window: Mutex::new(None),
             hello_owner: Mutex::new(None),
             last_ui_pid: AtomicU32::new(0),
+            ui_tether: crate::host::ui_tether::UiTether::new(),
             resource_monitor: Mutex::new(Default::default()),
             usage_prev: Mutex::new(None),
             laptop_power: crate::host::laptop_power::LaptopPower::new(),
@@ -1572,6 +1576,7 @@ impl AgentHost {
                 held_total: counts.held_total,
                 hold_recovered: counts.hold_recovered,
                 replay_text_behind_secs: behind_secs,
+                near_duplicates: self.keyframes().map_or(0, |k| k.skipped_behind()),
             };
             let mut st = self
                 .last_drops_log
@@ -4926,6 +4931,8 @@ impl AgentHost {
     }
 
     pub fn shutdown(&self) {
+        let ui_pid = self.ui_tether.release();
+        let ui_signalled = crate::host::ui_tether::UiTether::signal_ui_quit(&self.opt.home);
         if let Some(mut w) = self
             .quit_watcher
             .lock()
@@ -4970,6 +4977,14 @@ impl AgentHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
         *self.purged_guard.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if ui_signalled
+            && !crate::host::ui_tether::UiTether::wait_gone(
+                ui_pid,
+                crate::host::ui_tether::UI_QUIT_WAIT,
+            )
+        {
+            AgentLog::warn("UI still running after the quit signal; it ends with the agent");
+        }
     }
 }
 
@@ -5218,6 +5233,32 @@ impl AgentControl for AgentHost {
         if pid > 0 {
             self.last_ui_pid.store(pid as u32, Ordering::Release);
         }
+    }
+
+    fn ui_client_seen(&self, pid: i32) {
+        let Ok(pid) = u32::try_from(pid) else {
+            return;
+        };
+        if pid == 0
+            || self.ui_tether.tracked() == pid
+            || self.quit_requested_at.load(Ordering::Acquire) != 0
+            || !is_ui_process(pid)
+        {
+            return;
+        }
+        let weak = self
+            .weak_self
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        self.ui_tether.attach(pid, move |pid, code| {
+            AgentLog::info(&format!(
+                "UI pid {pid} ended (exit code {code}); quitting with it"
+            ));
+            if let Some(h) = weak.upgrade() {
+                h.request_quit_with_source("UI ended");
+            }
+        });
     }
 
     fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {

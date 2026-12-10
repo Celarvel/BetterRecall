@@ -720,7 +720,7 @@ fn main() {
                                 }
                             }
                             PipeUiEvent::AgentExited => {
-                                if UiExitPolicy::should_exit(true, lv_vis.get(), mv_vis.get()) {
+                                if !is_mock {
                                     pipe.shutdown();
                                     cx.update(|cx| cx.quit());
                                     break;

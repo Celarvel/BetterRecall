@@ -1336,6 +1336,9 @@ impl CommandProcessor {
         if !Self::allowed(s.kind, &verb) {
             return Reply::err(&format!("Unknown command '{verb_raw}'."));
         }
+        if s.kind == PipeKind::Ui {
+            self.d.agent.ui_client_seen(s.pid);
+        }
         let args: Vec<&str> = rest.split_whitespace().collect();
         match verb.as_str() {
             "ping" => Reply::ok(CoreJson::to_string(&PongData { pong: true }).unwrap()),

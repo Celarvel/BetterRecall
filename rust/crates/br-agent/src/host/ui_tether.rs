@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Ties the resident UI to the agent so a quit or End Task on either one ends both.
+
+use std::ffi::c_void;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use br_contracts::PipeNames;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+use windows::Win32::System::Threading::{
+    EVENT_MODIFY_STATE, GetExitCodeProcess, INFINITE, OpenEventW, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    SetEvent, WaitForSingleObject,
+};
+use windows::core::PCWSTR;
+
+use crate::native::to_wide_z;
+use crate::util::AgentLog;
+use crate::worker::kill_on_close_job::KillOnCloseJob;
+
+pub const UI_QUIT_WAIT: Duration = Duration::from_secs(3);
+
+pub fn ui_exit_ends_agent(tracked: &AtomicU32, exited_pid: u32) -> bool {
+    exited_pid != 0
+        && tracked
+            .compare_exchange(exited_pid, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+}
+
+pub struct UiTether {
+    pid: Arc<AtomicU32>,
+    job: Option<KillOnCloseJob>,
+}
+
+impl Default for UiTether {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UiTether {
+    pub fn new() -> Self {
+        let job = KillOnCloseJob::try_create_with(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK);
+        if job.is_none() {
+            AgentLog::warn("UI job object unavailable: the UI could outlive the agent");
+        }
+        Self {
+            pid: Arc::new(AtomicU32::new(0)),
+            job,
+        }
+    }
+
+    pub fn tracked(&self) -> u32 {
+        self.pid.load(Ordering::Acquire)
+    }
+
+    pub fn attach(&self, pid: u32, on_gone: impl FnOnce(u32, u32) + Send + 'static) -> bool {
+        if pid == 0 || self.pid.load(Ordering::Acquire) == pid {
+            return false;
+        }
+        let prev = self.pid.swap(pid, Ordering::AcqRel);
+        if prev == pid {
+            return false;
+        }
+        let access = PROCESS_SYNCHRONIZE
+            | PROCESS_QUERY_LIMITED_INFORMATION
+            | PROCESS_SET_QUOTA
+            | PROCESS_TERMINATE;
+        // SAFETY: OpenProcess takes plain scalar arguments; the owned handle moves to the wait thread below.
+        let h = match unsafe { OpenProcess(access, false, pid) } {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = self
+                    .pid
+                    .compare_exchange(pid, prev, Ordering::AcqRel, Ordering::Acquire);
+                AgentLog::warn_err("UI tether", &e.to_string());
+                return false;
+            }
+        };
+        if let Some(ref job) = self.job
+            // SAFETY: h is a live process handle opened above with PROCESS_SET_QUOTA | PROCESS_TERMINATE.
+            && !unsafe { job.assign(h) }
+        {
+            AgentLog::warn("UI not in the job object: it could outlive the agent");
+        }
+        let tracked = self.pid.clone();
+        let raw = h.0 as isize;
+        let spawned = thread::Builder::new()
+            .name("BetterRecall.UiTether".to_string())
+            .spawn(move || {
+                let h = HANDLE(raw as *mut c_void);
+                // SAFETY: h is the process handle owned by this thread and opened with SYNCHRONIZE.
+                let wait = unsafe { WaitForSingleObject(h, INFINITE) };
+                let mut code = 0u32;
+                // SAFETY: h is still open and code is a valid out-pointer; h is closed once right after.
+                unsafe {
+                    let _ = GetExitCodeProcess(h, &mut code);
+                    let _ = CloseHandle(h);
+                }
+                if wait == WAIT_OBJECT_0 && ui_exit_ends_agent(&tracked, pid) {
+                    on_gone(pid, code);
+                }
+            });
+        if spawned.is_err() {
+            // SAFETY: the thread did not start, so h is still owned here and closed once.
+            unsafe {
+                let _ = CloseHandle(HANDLE(raw as *mut c_void));
+            }
+            AgentLog::warn("UI tether: wait thread did not start");
+            return false;
+        }
+        AgentLog::info(&format!("UI pid {pid} tied to the agent"));
+        true
+    }
+
+    pub fn release(&self) -> u32 {
+        self.pid.swap(0, Ordering::AcqRel)
+    }
+
+    pub fn signal_ui_quit(home: &Path) -> bool {
+        let name_w = to_wide_z(&PipeNames::ui_quit_event_for(home));
+        // SAFETY: name_w is NUL-terminated UTF-16 alive for the call; the handle is closed once below.
+        let Ok(ev) = (unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name_w.as_ptr())) })
+        else {
+            return false;
+        };
+        // SAFETY: ev is a valid event handle opened with EVENT_MODIFY_STATE and closed once here.
+        unsafe {
+            let ok = SetEvent(ev).is_ok();
+            let _ = CloseHandle(ev);
+            ok
+        }
+    }
+
+    pub fn wait_gone(pid: u32, timeout: Duration) -> bool {
+        if pid == 0 {
+            return true;
+        }
+        // SAFETY: OpenProcess takes plain scalar arguments; the handle is closed once below.
+        let Ok(h) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
+            return true;
+        };
+        let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: h is a live process handle opened with SYNCHRONIZE and closed once after the wait.
+        unsafe {
+            let gone = WaitForSingleObject(h, ms) == WAIT_OBJECT_0;
+            let _ = CloseHandle(h);
+            gone
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_tracked_ui_ending_ends_the_agent() {
+        let tracked = AtomicU32::new(40);
+        assert!(!ui_exit_ends_agent(&tracked, 41));
+        assert!(!ui_exit_ends_agent(&tracked, 0));
+        assert!(ui_exit_ends_agent(&tracked, 40));
+        assert!(!ui_exit_ends_agent(&tracked, 40));
+    }
+
+    #[test]
+    fn a_released_ui_ending_leaves_the_agent_running() {
+        let tracked = AtomicU32::new(40);
+        tracked.swap(0, Ordering::AcqRel);
+        assert!(!ui_exit_ends_agent(&tracked, 40));
+    }
+}

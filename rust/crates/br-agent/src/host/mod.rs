@@ -21,6 +21,7 @@ pub mod os_integrity;
 pub mod panic_press;
 pub mod shell;
 pub mod storage_guard;
+pub mod ui_tether;
 pub mod update;
 
 pub use agent_host::{AgentHost, AgentOptions};

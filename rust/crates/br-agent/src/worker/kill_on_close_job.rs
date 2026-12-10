@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
@@ -19,11 +19,15 @@ pub struct KillOnCloseJob {
 
 impl KillOnCloseJob {
     pub fn try_create() -> Option<Self> {
+        Self::try_create_with(JOB_OBJECT_LIMIT(0))
+    }
+
+    pub fn try_create_with(extra: JOB_OBJECT_LIMIT) -> Option<Self> {
         // SAFETY: Both optional pointers are None, creating an anonymous owned job object handle.
         let h = unsafe { CreateJobObjectW(None, None) }.ok()?;
         let info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
             BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
-                LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | extra,
                 ..Default::default()
             },
             ..Default::default()

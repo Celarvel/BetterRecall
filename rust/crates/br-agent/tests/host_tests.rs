@@ -1615,6 +1615,7 @@ fn capture_drops_of_none_when_all_zero() {
         held_total: 1,
         hold_recovered: 1,
         replay_text_behind_secs: 0,
+        near_duplicates: 4,
     };
     assert_eq!(None, capture_drops_log_line(&base, &base));
     let next = DropLogSnapshot {
@@ -1626,6 +1627,7 @@ fn capture_drops_of_none_when_all_zero() {
         held_total: 2,
         hold_recovered: 1,
         replay_text_behind_secs: 15,
+        near_duplicates: 10,
     };
     let line = capture_drops_log_line(&base, &next).expect("delta line");
     assert!(line.contains("unchecked 2"), "{line}");
@@ -1634,6 +1636,15 @@ fn capture_drops_of_none_when_all_zero() {
     assert!(line.contains("superseded 1"), "{line}");
     assert!(line.contains("held 1/recovered 0"), "{line}");
     assert!(line.contains("replay_text_behind 15 s"), "{line}");
+    assert!(
+        line.contains("near-duplicates while indexing is behind 6"),
+        "{line}"
+    );
+    let only_near_dups = DropLogSnapshot {
+        near_duplicates: 5,
+        ..base
+    };
+    assert!(capture_drops_log_line(&base, &only_near_dups).is_some());
 }
 
 #[test]
