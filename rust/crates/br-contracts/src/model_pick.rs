@@ -264,6 +264,14 @@ pub fn read_pick_of_kind(path: &Path, kind: &str) -> Option<ModelPick> {
     (p.kind == kind).then_some(p)
 }
 
+pub fn read_pick_of_part(path: &Path, kind: &str, key: &PickKey, part_hash: &dyn Fn(&ModelPick) -> Option<String>) -> Option<ModelPick> {
+    let p = read_pick_of_kind(path, kind)?;
+    let mut want = key.clone();
+    want.model_hash = p.key.model_hash.clone();
+    let part = part_hash(&p)?;
+    (p.key == want && p.key.model_hash.split('+').any(|h| h == part)).then_some(p)
+}
+
 pub fn write_pick(path: &Path, p: &ModelPick) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

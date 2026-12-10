@@ -4471,7 +4471,16 @@ impl AgentHost {
                 }
             }
         }
+        for f in crate::host::models::ocr_pick_files(&self.opt.home, lite) {
+            if dir.join(f).is_file() && !keep.contains(&f) {
+                keep.push(f);
+            }
+        }
         keep
+    }
+
+    fn measured_kinds(&self, models_dir: &std::path::Path) -> Vec<String> {
+        crate::host::models::benchmarked_kinds(&self.opt.home, models_dir)
     }
 
     fn ner_keep(
@@ -4617,13 +4626,20 @@ impl AgentHost {
         };
         let s = self.core.settings().current();
         let models_dir = DataPaths::models_dir(&self.opt.home, &s);
+        let measured = self.measured_kinds(&models_dir);
+        let was_measured = |kind: &str| measured.iter().any(|k| k == kind);
         let keep = self.ocr_keep(&models_dir, &s);
         let ner_keep = self.ner_keep(&models_dir, &catalog, &s);
         let lite = s.inference.edition.trim() == "lite";
-        let emb_keep = Self::embedding_keep(&models_dir, &catalog, &s, lite, None);
+        let emb_keep = Self::embedding_keep(&models_dir, &catalog, &s, lite, None)
+            .filter(|_| was_measured(br_contracts::model_pick::KIND_EMBEDDER));
         if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
-            sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
-            sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &ner_keep);
+            if was_measured(br_contracts::model_pick::KIND_OCR) {
+                sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
+            }
+            if was_measured(br_contracts::model_pick::KIND_NER) {
+                sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &ner_keep);
+            }
             if let Some((cid, ref files)) = emb_keep {
                 sel.keep_only_in(
                     cid,
@@ -4790,6 +4806,7 @@ impl AgentHost {
                     if files.is_empty() {
                         continue;
                     }
+                    let picked = crate::host::models::nsfw_pick_file(home);
                     let drop: Vec<String> = comp
                         .files
                         .iter()
@@ -4799,7 +4816,11 @@ impl AgentHost {
                                 .file_name()
                                 .and_then(|s| s.to_str())
                                 .unwrap_or(p.as_str());
-                            fname.starts_with("model.") && p.ends_with(".onnx") && !files.contains(p)
+                            fname.starts_with("model.")
+                                && p.ends_with(".onnx")
+                                && !files.contains(p)
+                                && picked.as_deref() != Some(fname)
+                                && picked.as_deref() != Some(p.as_str())
                         })
                         .collect();
                     if !drop.is_empty() {
@@ -5843,19 +5864,26 @@ impl AgentControl for AgentHost {
                 sel.include(&catalog, target, None);
             }
             if !target.eq_ignore_ascii_case("needed") {
-                sel.keep_only_in(
-                    "ocr",
-                    &br_contracts::ocr_models::choice_files(),
-                    &self.ocr_keep(&models_dir, &live_settings),
-                );
-                sel.keep_only_in(
-                    "ner",
-                    &br_contracts::ner_models::choice_files(),
-                    &self.ner_keep(&models_dir, &catalog, &live_settings),
-                );
+                let measured = self.measured_kinds(&models_dir);
+                let was_measured = |kind: &str| measured.iter().any(|k| k == kind);
+                if was_measured(br_contracts::model_pick::KIND_OCR) {
+                    sel.keep_only_in(
+                        "ocr",
+                        &br_contracts::ocr_models::choice_files(),
+                        &self.ocr_keep(&models_dir, &live_settings),
+                    );
+                }
+                if was_measured(br_contracts::model_pick::KIND_NER) {
+                    sel.keep_only_in(
+                        "ner",
+                        &br_contracts::ner_models::choice_files(),
+                        &self.ner_keep(&models_dir, &catalog, &live_settings),
+                    );
+                }
                 let lite = live_settings.inference.edition.trim() == "lite";
-                if let Some((cid, ref files)) =
-                    Self::embedding_keep(&models_dir, &catalog, &live_settings, lite, None)
+                if was_measured(br_contracts::model_pick::KIND_EMBEDDER)
+                    && let Some((cid, ref files)) =
+                        Self::embedding_keep(&models_dir, &catalog, &live_settings, lite, None)
                 {
                     sel.keep_only_in(
                         cid,
@@ -5905,7 +5933,9 @@ impl AgentControl for AgentHost {
         if res.is_ok() {
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
                 self.prune_stale_models();
-            } else if target.eq_ignore_ascii_case("ocr") {
+            } else if target.eq_ignore_ascii_case("ocr")
+                && self.measured_kinds(&models_dir).iter().any(|k| k == br_contracts::model_pick::KIND_OCR)
+            {
                 let cur = self.core.settings().current();
                 let keep = self.ocr_keep(&models_dir, &cur);
                 if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
@@ -5914,7 +5944,9 @@ impl AgentControl for AgentHost {
                     AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
                 }
                 self.tidy_models(&models_dir, &catalog);
-            } else if target.eq_ignore_ascii_case("ner") {
+            } else if target.eq_ignore_ascii_case("ner")
+                && self.measured_kinds(&models_dir).iter().any(|k| k == br_contracts::model_pick::KIND_NER)
+            {
                 let cur = self.core.settings().current();
                 let keep = self.ner_keep(&models_dir, &catalog, &cur);
                 if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
@@ -5923,8 +5955,12 @@ impl AgentControl for AgentHost {
                     AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
                 }
                 self.tidy_models(&models_dir, &catalog);
-            } else if target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_FULL)
-                || target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE)
+            } else if (target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_FULL)
+                || target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE))
+                && self
+                    .measured_kinds(&models_dir)
+                    .iter()
+                    .any(|k| k == br_contracts::model_pick::KIND_EMBEDDER)
             {
                 let cur = self.core.settings().current();
                 let lite = target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE);

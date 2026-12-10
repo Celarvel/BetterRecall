@@ -5,7 +5,7 @@
 
 use br_contracts::model_pick::{
     ModelPick, PickCandidate, PickKey, PickSource, char_error_rate, headroom_ok, pick, read_pick,
-    write_pick,
+    read_pick_of_part, write_pick,
 };
 
 fn c(class: &str, rank: i32, precision: &str, device: &str, cost: f64) -> PickCandidate {
@@ -102,6 +102,33 @@ fn pick_cache_round_trip_and_key_invalidation() {
         "diag pick ocr: lite int8 cpu 120 100 (auto)",
         p.diag_line(PickSource::Auto)
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn whisper_pick_survives_removing_the_sizes_it_did_not_pick() {
+    let dir = std::env::var_os("BR_TEST_TMP")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("model-pick-part-{}", std::process::id()));
+    let path = dir.join("cache").join("whisper.json");
+    let key = PickKey {
+        runtime: "OpenVINO".into(),
+        model_hash: "large1+small1+base1".into(),
+        ram_mb: 16_384,
+        ..PickKey::default()
+    };
+    let p = ModelPick::of("whisper", &c("small", 2, "int8", "cpu", 400.0), 1_000.0, key.clone(), "t".into());
+    write_pick(&path, &p).unwrap();
+    let mut now = key.clone();
+    now.model_hash = String::new();
+    let part = |h: &'static str| move |_: &ModelPick| Some(h.to_string());
+    assert_eq!(Some(p.clone()), read_pick_of_part(&path, "whisper", &now, &part("small1")));
+    assert_eq!(None, read_pick_of_part(&path, "whisper", &now, &part("small2")));
+    assert_eq!(None, read_pick_of_part(&path, "whisper", &now, &|_| None));
+    let mut other = now.clone();
+    other.ram_mb = 8_192;
+    assert_eq!(None, read_pick_of_part(&path, "whisper", &other, &part("small1")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

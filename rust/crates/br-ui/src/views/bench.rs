@@ -937,6 +937,16 @@ fn format_reason(reason: &str, args: &[String]) -> String {
         "R_ocr_device" => "{0} reads text fastest here: {1} ms per screen.",
         "R_whisper_download" => "Whisper {0} is not installed. Download it (about {1} MB) to transcribe audio.",
         "R_whisper_faster" => "Whisper {0} needs {1} s for 10 s of audio here. Whisper {2} is faster; download it (about {3} MB).",
+        "R_interval_slow_inference" => {
+            "With a capture every {0} ms, an image takes {1} ms and about {2} keyframes per second keep the AI device busy {3}% of the time (the limit is 50%)."
+        }
+        "R_layout" => "Replays use the {0} layout at {1}.",
+        "R_resolution_realtime" => "{0} ({1}x{2}) encodes a frame in {3} ms here, fast enough for real time.",
+        "R_seconds_ram" => "This PC has {0} MB of memory, enough for a 60-second replay buffer.",
+        "R_replay_unsupported" => "No encoder here can record {0} at {1} fps, so replay stays off.",
+        "R_dim_ram" => {
+            "This PC has {0} MB of memory and keeps {1} days of history; smaller search vectors use less memory."
+        }
         other => other,
     };
     let mut out = tr(tmpl).to_string();
@@ -1860,5 +1870,40 @@ mod prep_prompt_tests {
         assert!(!wants_siglip_prompt(&list(0, Some("complete"))));
         assert!(wants_siglip_prompt(&list(0, Some("missing"))));
         assert!(wants_siglip_prompt(&list(0, Some("partial"))));
+    }
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use br_core::Recommender as R;
+
+    #[test]
+    fn every_recommendation_reason_has_text() {
+        for key in [
+            R::R_DEVICE,
+            R::R_GPU_ADAPTER,
+            R::R_TOKENS,
+            R::R_INTERVAL,
+            R::R_ENCODER,
+            R::R_LAYOUT,
+            R::R_FPS,
+            R::R_RESOLUTION,
+            R::R_BITRATE,
+            R::R_SECONDS,
+            R::R_UNSUPPORTED,
+            R::R_DIM,
+            R::R_BATTERY,
+            R::R_RUNTIME,
+            R::R_FAMILY_SIGLIP,
+            R::R_FAMILY_AUTO,
+            R::R_OCR_WINDOWS,
+            R::R_OCR_ONNX,
+            R::R_OCR_ONNX_LANG,
+            R::R_OCR_DEVICE,
+            R::R_WHISPER_DOWNLOAD,
+            R::R_WHISPER_FASTER,
+        ] {
+            assert_ne!(key, super::format_reason(key, &[]), "no text for {key}");
+        }
     }
 }

@@ -2936,12 +2936,19 @@ impl RealState {
     }
 
     fn whisper_pick(&mut self, installed: &[WhisperModel]) -> Option<br_contracts::model_pick::ModelPick> {
-        let hash = self.whisper_models_hash(installed);
-        let key = self.pick_key(&hash)?;
-        br_contracts::model_pick::read_pick(
+        let key = self.pick_key("")?;
+        let model_dir = self.s.model_dir.clone();
+        let installed: Vec<&'static str> = installed.iter().map(|m| m.component_id()).collect();
+        br_contracts::model_pick::read_pick_of_part(
             &DataPaths::whisper_cache(&self.home),
             br_contracts::model_pick::KIND_WHISPER,
             &key,
+            &|p| {
+                let comp = br_contracts::whisper_models::component_id(&p.class);
+                installed
+                    .contains(&comp)
+                    .then(|| folder_hash(&ModelCatalog::dir(&model_dir, comp)))
+            },
         )
     }
 
@@ -2966,6 +2973,7 @@ impl RealState {
                 self.seen = Some(spans.to_vec());
             }
             fn load(&mut self) -> Result<(), String> {
+                self.loaded = None;
                 let n = PiiNer::new_with_file(
                     self.backend.as_ref(),
                     &self.device,
@@ -3131,6 +3139,7 @@ impl RealState {
         }
         impl WhisperBenchTarget for Target<'_> {
             fn load(&mut self) -> Result<(), String> {
+                self.loaded = None;
                 let w = WhisperGenAi::new(&self.model_dir, &self.device, Some(&self.cache_dir))
                     .map_err(|e| e.wire_message())?;
                 self.loaded = Some(w);
@@ -4971,7 +4980,10 @@ impl IWorkerEngine for RealEngine {
         }
         st.embedder = None;
         st.choice = None;
-        crate::memory::log_step("drop_embedder_for_bench");
+        for slot in [Slot::Ocr, Slot::Nsfw, Slot::Whisper, Slot::Ner] {
+            st.unload(slot);
+        }
+        crate::memory::log_step("drop_models_for_bench");
         st.residency.unloaded(Slot::TextTower);
         st.residency.unloaded(Slot::VisionTower);
         st.replan_model = None;

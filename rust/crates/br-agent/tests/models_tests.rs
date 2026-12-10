@@ -1142,6 +1142,7 @@ fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
         }],
     );
     host.set_catalog_for_test(Some(catalog));
+    mark_benchmarked(&home);
 
     fs::create_dir_all(models.join("ocr")).unwrap();
     fs::write(models.join("ocr").join("manifest.json"), &manifest).unwrap();
@@ -1230,6 +1231,7 @@ fn ner_choice_downloads_only_active_variant_and_prunes_old_on_switch() {
         }],
     );
     host.set_catalog_for_test(Some(catalog));
+    mark_benchmarked(&home);
 
     fs::create_dir_all(models.join("ner")).unwrap();
     fs::write(models.join("ner").join("model.onnx"), b"old-stock-model-different-size").unwrap();
@@ -1628,6 +1630,88 @@ fn prune_after_bench_keeps_the_files_the_pick_caches_name() {
     assert!(models.join("ner").join("model.onnx").is_file(), "NER pick kept");
     assert!(models.join("ocr").join("rec-br.fp16.onnx").is_file(), "OCR pick kept");
     assert!(models.join("ocr").join("dict-vi.txt").is_file());
+    host.shutdown();
+}
+
+#[test]
+fn prune_keeps_the_bench_picks_even_when_settings_name_other_files() {
+    let dir = TempDir::new("prune-picks-explicit");
+    let (core, host) = host_with_core(&dir);
+    let home = dir.path().join("home");
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let file = |p: &str| catalog_file(p, p.as_bytes());
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            Component {
+                id: "ocr".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 1,
+                files: [
+                    "manifest.json",
+                    "dict-vi.txt",
+                    "rec-br.onnx",
+                    "rec-br.fp16.onnx",
+                    "rec-br.int8.onnx",
+                    "rec-br-lite.onnx",
+                    "rec-br-lite.fp16.onnx",
+                    "rec-br-lite.int8.onnx",
+                ]
+                .iter()
+                .map(|f| file(f))
+                .collect(),
+            },
+            Component {
+                id: "nsfw-filter".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 1,
+                files: ["manifest.json", "model.fp32.onnx", "model.fp16.onnx", "model.int8.onnx"]
+                    .iter()
+                    .map(|f| file(f))
+                    .collect(),
+            },
+        ],
+    );
+    host.set_catalog_for_test(Some(catalog.clone()));
+    for c in &catalog.components {
+        fs::create_dir_all(models.join(&c.id)).unwrap();
+        for f in &c.files {
+            fs::write(models.join(&c.id).join(&f.path), f.path.as_bytes()).unwrap();
+        }
+    }
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "ocr": { "model": "medium", "precision": "fp32", "device": "cpu" } }))
+            .is_none()
+    );
+    let mut used = br_contracts::ModelFileList::default();
+    used.add("nsfw-filter", &["model.fp32.onnx"]);
+    used.add("ocr", &["rec-br.onnx", "dict-vi.txt"]);
+    used.save(&DataPaths::models_used(&home)).unwrap();
+    let cand = br_contracts::model_pick::PickCandidate {
+        class: "lite".into(),
+        precision: Some("fp32".into()),
+        device: "gpu".into(),
+        class_rank: 1,
+        cost: 50.0,
+        mem_mb: None,
+        ok: true,
+        headroom_ok: true,
+        capped: false,
+    };
+    let ocr = br_contracts::model_pick::ModelPick::of("ocr", &cand, 900.0, Default::default(), "t".into());
+    br_contracts::model_pick::write_pick(&DataPaths::ocr_cache(&home), &ocr).unwrap();
+    fs::write(DataPaths::nsfw_cache(&home), r#"{"chosen":{"deviceId":"GPU","ep":"OV","precision":"fp16","ms":197.0},"rows":[]}"#).unwrap();
+    mark_benchmarked(&home);
+    host.prune_stale_models();
+    let ocr_dir = models.join("ocr");
+    assert!(ocr_dir.join("rec-br-lite.onnx").is_file(), "OCR pick kept");
+    assert!(ocr_dir.join("dict-vi.txt").is_file(), "the pick's dictionary kept");
+    assert!(ocr_dir.join("rec-br.onnx").is_file(), "the file the settings name kept");
+    assert!(!ocr_dir.join("rec-br-lite.int8.onnx").is_file(), "unpicked versions go");
+    let nsfw = models.join("nsfw-filter");
+    assert!(nsfw.join("model.fp16.onnx").is_file(), "NSFW pick kept");
+    assert!(!nsfw.join("model.int8.onnx").is_file());
     host.shutdown();
 }
 

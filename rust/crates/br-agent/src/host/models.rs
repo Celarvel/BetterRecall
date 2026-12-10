@@ -809,6 +809,23 @@ pub fn whisper_keep(home: &Path, catalog: &Catalog) -> Option<Vec<String>> {
     Some(keep)
 }
 
+pub fn ocr_pick_files(home: &Path, lite: bool) -> Vec<&'static str> {
+    br_contracts::model_pick::read_pick_of_kind(&DataPaths::ocr_cache(home), br_contracts::model_pick::KIND_OCR)
+        .and_then(|p| br_contracts::ocr_models::pick_files("auto", "auto", "auto", lite, &p))
+        .map(|f| f.to_vec())
+        .unwrap_or_default()
+}
+
+pub fn nsfw_pick_file(home: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(DataPaths::nsfw_cache(home)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let precision = v["pick"]["precision"]
+        .as_str()
+        .or_else(|| v["chosen"]["precision"].as_str())?
+        .trim();
+    (!precision.is_empty()).then(|| br_contracts::nsfw::filter_file(precision))
+}
+
 pub fn variant_components<'a>(models_dir: &Path, catalog: &'a Catalog, lite: bool) -> Vec<&'a Component> {
     let set = if lite { ModelSet::Lite } else { ModelSet::Full };
     let states: HashMap<String, ComponentState> =
