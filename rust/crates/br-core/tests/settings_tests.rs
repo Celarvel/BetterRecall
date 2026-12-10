@@ -876,6 +876,18 @@ fn edit_of_mode_key_marks_custom() {
 }
 
 #[test]
+fn saving_back_the_effective_value_does_not_pin_a_mode_key() {
+    let h = TempHome::new(None);
+    let s = SettingsStore::load(h.path());
+    let eff = s.effective();
+    let echo = serde_json::json!({ "ocr": { "model": eff.ocr.model } });
+    assert_eq!(None, s.try_update(&echo));
+    assert!(s.current().performance.custom.is_empty(), "the app's own value is not a user choice");
+    assert_eq!(None, s.try_update(&j(r#"{"ocr":{"model":"original"}}"#)));
+    assert_eq!(vec!["ocr.model".to_string()], s.current().performance.custom);
+}
+
+#[test]
 fn explicit_custom_in_patch_wins() {
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());

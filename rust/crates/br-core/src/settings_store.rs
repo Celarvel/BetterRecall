@@ -211,7 +211,8 @@ impl SettingsStore {
             }
             st.current.clone()
         };
-        let merged = merge_and_validate(&current, partial)?;
+        let eff = self.effective_of(&current);
+        let merged = merge_and_validate(&current, Some(&eff), partial)?;
         Ok((current, merged))
     }
 
@@ -228,7 +229,8 @@ impl SettingsStore {
                 }
                 st.current.clone()
             };
-            let parsed = match merge_and_validate(&current, partial) {
+            let eff = self.effective_of(&current);
+            let parsed = match merge_and_validate(&current, Some(&eff), partial) {
                 Ok(p) => p,
                 Err(e) => return Some(e),
             };
@@ -530,7 +532,11 @@ fn try_deserialize_obj(map: &Map<String, Value>) -> Option<Settings> {
     serde_json::from_value::<Settings>(Value::Object(map.clone())).ok()
 }
 
-fn merge_and_validate(current: &Settings, partial: &Value) -> Result<Settings, String> {
+fn merge_and_validate(
+    current: &Settings,
+    effective: Option<&Settings>,
+    partial: &Value,
+) -> Result<Settings, String> {
     let Value::Object(partial_obj) = partial else {
         return Err("Invalid JSON.".to_string());
     };
@@ -588,9 +594,19 @@ fn merge_and_validate(current: &Settings, partial: &Value) -> Result<Settings, S
         .get("performance")
         .and_then(Value::as_object)
         .is_some_and(|p| p.contains_key("custom"));
+    let effective_json = effective.and_then(|e| serde_json::to_value(e).ok());
+    let echoes_effective = |k: &str| {
+        let Some((sec, key)) = k.split_once('.') else {
+            return false;
+        };
+        let incoming = partial_obj.get(sec).and_then(|s| s.get(key));
+        let now = effective_json.as_ref().and_then(|e| e.get(sec)).and_then(|s| s.get(key));
+        incoming.is_some() && incoming == now
+    };
     if !partial_sets_custom {
         for k in &touched {
             if br_contracts::performance::MODE_KEYS.contains(&k.as_str())
+                && !echoes_effective(k)
                 && !parsed.performance.custom.iter().any(|c| c == k)
             {
                 parsed.performance.custom.push(k.clone());
