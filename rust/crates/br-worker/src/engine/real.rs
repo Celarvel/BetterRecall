@@ -900,6 +900,10 @@ impl RealState {
         lacks.is_some()
     }
 
+    fn main_devices(&mut self) -> Vec<DeviceInfo> {
+        self.main_backend().map(|b| b.devices().to_vec()).unwrap_or_default()
+    }
+
     fn main_backend(&mut self) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
         if let Some(ref b) = self.main {
             return Ok(Arc::clone(b));
@@ -1688,7 +1692,8 @@ impl RealState {
                 m.name.clone()
             });
         let cache_path = DataPaths::device_cache(&self.home);
-        let budget_mb = br_contracts::model_pick::worker_share_mb(self.s.lite_edition);
+        let main_devs = self.main_devices();
+        let budget_mb = crate::engine::balance::model_budget_mb(&self.home, &main_devs, self.s.lite_edition);
         let gpu = if self.s.device == "gpu" {
             self.resolve_gpu()
         } else {
@@ -2334,7 +2339,8 @@ impl RealState {
                         mem_mb: o.mem_mb,
                     })
                     .collect();
-                let budget_mb = br_contracts::model_pick::worker_share_mb(self.s.lite_edition);
+                let main_devs = self.main_devices();
+                let budget_mb = crate::engine::balance::model_budget_mb(&self.home, &main_devs, self.s.lite_edition);
                 let picked = if self.s.lite_edition {
                     DevicePolicy::choose_precision_small_first(
                         &pref,
@@ -4871,6 +4877,11 @@ impl IWorkerEngine for RealEngine {
         }
         crate::memory::log_step("drop_models_for_bench");
         crate::memory::reset_other_ops();
+        let base_mb = crate::memory::process_memory_mb().1;
+        if base_mb > 0 {
+            let main = st.main_devices();
+            crate::engine::balance::BalanceStore::record_base(&st.home, &crate::engine::balance::store_key(&main), base_mb as f64);
+        }
         st.residency.unloaded(Slot::TextTower);
         st.residency.unloaded(Slot::VisionTower);
         st.replan_model = None;

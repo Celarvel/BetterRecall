@@ -166,8 +166,7 @@ pub struct ResourceSample {
 
 impl ResourceSample {
     pub fn worker_gate_mb(&self) -> Option<u64> {
-        self.worker_ws_mb
-            .map(|ws| ws + self.worker_device_mb.unwrap_or(0))
+        self.worker_private_mb
     }
 }
 
@@ -237,11 +236,10 @@ impl ResourceMonitor {
                 "worker memory",
                 worker.is_some_and(|w| w > l.worker_mb),
                 format!(
-                    "{} MB working set + device memory (ws {} MB, device {} MB, private {} MB; limit {} MB)",
+                    "{} MB private (ws {} MB, device {} MB; limit {} MB)",
                     worker.unwrap_or(0),
                     r.worker_ws_mb.unwrap_or(0),
                     r.worker_device_mb.unwrap_or(0),
-                    r.worker_private_mb.unwrap_or(0),
                     l.worker_mb
                 ),
             ),
@@ -540,7 +538,14 @@ mod tests {
         let mut m = ResourceMonitor::default();
         let t0 = Instant::now();
         assert!(m.check(ok, l, t0).is_empty());
+        let shared_spike = ResourceSample {
+            worker_ws_mb: Some(2000),
+            worker_device_mb: Some(2000),
+            ..ok
+        };
+        assert!(m.check(shared_spike, l, t0).is_empty(), "working set and GPU-shared memory alone do not count");
         let hot = ResourceSample {
+            worker_private_mb: Some(1100),
             worker_device_mb: Some(500),
             ..ok
         };
@@ -550,7 +555,7 @@ mod tests {
             first[0].starts_with("diag over limit: worker memory: 1100 MB"),
             "{first:?}"
         );
-        assert!(first[0].contains("private 900 MB"), "{first:?}");
+        assert!(first[0].contains("1100 MB private"), "{first:?}");
         assert!(m.check(hot, l, t0 + Duration::from_secs(120)).is_empty());
         let again = m.check(hot, l, t0 + Duration::from_secs(60) + ResourceMonitor::REPEAT);
         assert_eq!(1, again.len());

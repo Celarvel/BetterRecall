@@ -25,6 +25,7 @@ pub const HOST_SHARE_OFF_CPU: f64 = 0.1;
 pub struct BalanceStore {
     pub key: String,
     pub rows: Vec<BalanceOption>,
+    pub base_mb: f64,
 }
 
 impl BalanceStore {
@@ -36,7 +37,7 @@ impl BalanceStore {
             Some(s) if s.key == key => s,
             _ => Self {
                 key: key.to_string(),
-                rows: Vec::new(),
+                ..Self::default()
             },
         }
     }
@@ -70,6 +71,24 @@ impl BalanceStore {
         store.save(home);
         Log::info(&format!("balance: {n} measured {kind} rows stored"));
     }
+
+    pub fn record_base(home: &Path, key: &str, base_mb: f64) {
+        let mut store = Self::load(home, key);
+        store.base_mb = base_mb;
+        store.save(home);
+        Log::info(&format!("balance: worker base {base_mb:.0} MB without models"));
+    }
+}
+
+pub const BASE_ALLOWANCE_MB: f64 = 512.0;
+
+pub fn budget_after_base(share_mb: f64, base_mb: f64) -> f64 {
+    (share_mb - (base_mb - BASE_ALLOWANCE_MB).max(0.0)).max(br_contracts::hw_balance::RAM_FLOOR_MB)
+}
+
+pub fn model_budget_mb(home: &Path, main: &[DeviceInfo], lite: bool) -> f64 {
+    let store = BalanceStore::load(home, &store_key(main));
+    budget_after_base(br_contracts::model_pick::worker_share_mb(lite), store.base_mb)
 }
 
 pub fn class_of(d: &DeviceInfo) -> DeviceClass {
@@ -297,7 +316,7 @@ pub fn pick(
             });
         }
     }
-    let budget = br_contracts::model_pick::worker_share_mb(s.lite_edition);
+    let budget = model_budget_mb(home, main, s.lite_edition);
     let plan = solve(&devs, &demand, &options, budget)?;
     let index = plan.pick(kind)?.checked_sub(base)?;
     Some(Pick {
@@ -414,7 +433,7 @@ pub fn fits_unmeasured(home: &Path, main: &[DeviceInfo], s: &WorkerSettings, kin
             .map(|d| estimate_mb(&d.kind))
             .sum::<f64>(),
     );
-    let budget = br_contracts::model_pick::worker_share_mb(s.lite_edition);
+    let budget = model_budget_mb(home, main, s.lite_edition);
     unmeasured_estimate_mb(kind, class) + others <= budget
 }
 
@@ -433,4 +452,30 @@ pub fn order_unmeasured(
     idx.sort_by_key(|&i| !fits[i]);
     let sorted: Vec<DeviceInfo> = idx.iter().map(|&i| order[i].clone()).collect();
     order.clone_from_slice(&sorted);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_base_over_the_allowance_comes_out_of_the_model_budget() {
+        assert_eq!(2526.0, budget_after_base(2526.0, 0.0), "no base measured yet");
+        assert_eq!(2526.0, budget_after_base(2526.0, 500.0), "within the 512 MB allowance");
+        assert_eq!(2249.0, budget_after_base(2526.0, 789.0));
+        assert_eq!(br_contracts::hw_balance::RAM_FLOOR_MB, budget_after_base(1000.0, 5000.0));
+    }
+
+    #[test]
+    fn base_survives_a_store_round_trip() {
+        let dir = std::env::var_os("BR_TEST_TMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("br-bal-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        BalanceStore::record_base(&dir, "k", 789.0);
+        assert_eq!(789.0, BalanceStore::load(&dir, "k").base_mb);
+        assert_eq!(0.0, BalanceStore::load(&dir, "other").base_mb);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
