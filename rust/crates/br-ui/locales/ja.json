@@ -1531,7 +1531,7 @@
  "Where the search model runs. A choice that does not work on this PC falls back to Automatic.": "検索モデルを実行する場所です。この PC で動作しない選択は自動に戻ります。",
  "Where the text recognition model runs. Automatic keeps it off the CPU and your graphics cards when it can. If the chosen device fails, the CPU is used.": "テキスト認識モデルの実行先です。「自動」は可能な限り CPU やグラフィック カードを避けます。選択デバイスが失敗した場合は CPU を使用します。",
  "Which API the image is sent to.": "画像の送信先 API。",
- "Which GPU to use when Device is GPU. Automatic uses the integrated GPU through OpenVINO when there is one, else the first graphics card.": "デバイスが GPU の場合に使用する GPU です。「自動」は内蔵 GPU があれば OpenVINO 経由で使用し、なければ最初のグラフィック カードを使用します。",
+ "Which GPU to use when Device is GPU. Automatic uses the integrated GPU through OpenVINO when there is one, else the first graphics card. OpenVINO runs only on Intel graphics, so another graphics card is used only by DirectML runtimes.": "デバイスが GPU の場合に使用する GPU です。「自動」は内蔵 GPU があれば OpenVINO 経由で使用し、なければ最初のグラフィック カードを使用します。OpenVINO は Intel のグラフィックスでのみ動作するため、それ以外のグラフィックス カードは DirectML ランタイムでのみ使われます。",
  "While it is on, BetterRecall's security, privacy and integrity are not guaranteed. They stay not guaranteed after you turn it off, until you delete all BetterRecall data (the Danger zone page, or uninstall with data removal) and reinstall the app.": "オンの間、BetterRecall のセキュリティ、プライバシー、整合性は保証されません。オフにしても保証は戻らず、すべての BetterRecall データを削除（危険ゾーン ページ、またはデータ削除付きアンインストール）してアプリを再インストールするまでその状態が続きます。",
  "Whisper {0}": "Whisper {0}",
  "Whisper {0} is not installed. Download it (about {1} MB) to transcribe audio.": "Whisper {0} がインストールされていません。音声を文字起こしするにはダウンロードしてください (約 {1} MB)。",

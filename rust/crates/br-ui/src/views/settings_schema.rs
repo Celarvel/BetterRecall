@@ -1383,7 +1383,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "inference.gpuAdapter", group: "inference", kind: SettingKind::Adapter,
         label: "Graphics card",
-        description: Some("Which GPU to use when Device is GPU. Automatic uses the integrated GPU through OpenVINO when there is one, else the first graphics card."),
+        description: Some("Which GPU to use when Device is GPU. Automatic uses the integrated GPU through OpenVINO when there is one, else the first graphics card. OpenVINO runs only on Intel graphics, so another graphics card is used only by DirectML runtimes."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("inference.device", "gpu")),
     },
