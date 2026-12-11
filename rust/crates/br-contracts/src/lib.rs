@@ -21,6 +21,7 @@ pub mod model_pick;
 pub mod models;
 pub mod ner_models;
 pub mod nsfw;
+pub mod panic_report;
 pub mod ocr_models;
 pub mod performance;
 pub mod privacy_guard;

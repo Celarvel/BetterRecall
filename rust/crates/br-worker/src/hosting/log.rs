@@ -5,7 +5,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, TryLockError};
+use std::time::Duration;
 
 use br_contracts::full_path;
 use br_contracts::logfiles::{self, pick_log_path, prune_log_dir, prune_logs};
@@ -26,6 +27,18 @@ impl Log {
         };
         LEVEL.store(lvl, Ordering::Relaxed);
         sink().lock().expect("log lock").init(logs_dir, level);
+        br_contracts::panic_report::install(Self::write_panic_line);
+    }
+
+    fn write_panic_line(line: &str) {
+        // LOCK: try_lock with a bounded wait so a panic raised while this thread holds the sink cannot deadlock.
+        for _ in 0..50 {
+            match sink().try_lock() {
+                Ok(mut s) => return s.write(3, "ERR", line),
+                Err(TryLockError::Poisoned(p)) => return p.into_inner().write(3, "ERR", line),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
     }
 
     pub fn debug_enabled() -> bool {

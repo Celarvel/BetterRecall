@@ -6,7 +6,8 @@ use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, TryLockError};
+use std::time::Duration;
 
 use br_contracts::full_path;
 use br_contracts::logfiles::{self, pick_log_path, prune_log_dir, prune_logs};
@@ -76,6 +77,20 @@ impl Log {
     pub fn init(logs_dir: impl Into<PathBuf>, prefix: impl Into<String>) {
         if let Ok(mut s) = global_sink().lock() {
             s.init(Some(logs_dir.into()), prefix.into());
+        }
+        br_contracts::panic_report::install(Self::write_panic_line);
+    }
+
+    fn write_panic_line(line: &str) {
+        // LOCK: try_lock with a bounded wait so a panic raised while this thread holds the sink cannot deadlock.
+        for _ in 0..50 {
+            match global_sink().try_lock() {
+                Ok(mut s) => return s.write(LogLevel::Error, line, None),
+                Err(TryLockError::Poisoned(p)) => {
+                    return p.into_inner().write(LogLevel::Error, line, None);
+                }
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            }
         }
     }
 
