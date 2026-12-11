@@ -726,7 +726,10 @@ impl EmbeddingScheduler {
                     Some(0)
                 };
                 if let Some(i) = next
-                    && !q.queue[i].fresh && self.inner.worker.keyframe_waiting() {
+                    && !q.queue[i].fresh
+                    && self.inner.worker.keyframe_waiting()
+                    && !self.inner.worker.parallel_lanes()
+                {
                         drop(q);
                         self.set_decision("keyframe-first");
                         return Self::KEYFRAME_FIRST_RETRY;

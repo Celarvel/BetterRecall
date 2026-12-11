@@ -30,6 +30,7 @@ pub mod text;
 pub mod usage;
 pub mod whisper_languages;
 pub mod whisper_models;
+pub mod worker_lanes;
 
 pub use cpu_threads::{CPU_THREADS_MAX, CpuThreadsBench, CpuThreadsRun};
 pub use edition::{Availability, Edition, Feature, InstallChoice};

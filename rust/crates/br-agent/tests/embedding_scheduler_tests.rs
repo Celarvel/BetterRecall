@@ -545,6 +545,7 @@ fn hello_from_1_1_manifest_keeps_same_space() {
         nsfw_precision: None,
         embedding_model: None,
         nsfw_head: None,
+        lanes: None,
     };
     let info_11 = EmbeddingInfo {
         model_id: hello.model,
@@ -1938,6 +1939,78 @@ fn near_duplicates_skip_the_image_model_while_the_queue_is_behind() {
     assert_eq!(0, launcher.seen_count("embed_image", None), "no image embedding for near-duplicates");
     assert!(launcher.seen_count("nsfw_check", None) > 0, "the NSFW check still runs");
     drop(g);
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn scheduler_embeds_stale_jobs_beside_a_screen_read_when_the_worker_has_lanes() {
+    let store = FakeStore::new();
+    let stale = store.add_screen(new_screen_capture(vec![1, 2, 3]));
+    let running = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let r_cb = running.clone();
+    let g_cb = gate.clone();
+    let launcher = FakeWorker::new();
+    launcher.set_handler(move |req, _| {
+        if req.op == "hello" {
+            let mut r = resp_ok(req.id);
+            let mut h = default_hello("r1", 4, "CPU");
+            h.lanes = Some(2);
+            r.hello = Some(h);
+            return Some((r, Vec::new()));
+        }
+        if req.op == "ocr" {
+            r_cb.fetch_add(1, Ordering::AcqRel);
+            let (l, cv) = &*g_cb;
+            let mut g = l.lock().unwrap();
+            while !*g {
+                let (g2, _) = cv.wait_timeout(g, Duration::from_secs(10)).unwrap();
+                g = g2;
+            }
+        }
+        None
+    });
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let client = Arc::new(WorkerClient::new(sup.clone()));
+    let ct = cancel_after(Duration::from_secs(30));
+    client.prewarm(&ct.token()).unwrap();
+    assert!(client.parallel_lanes());
+    let st_cb = store.clone();
+    let sched = Arc::new(EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(Settings::default),
+        client.clone(),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    ));
+
+    let c0 = client.clone();
+    let tok0 = ct.token();
+    let ocr = thread::spawn(move || {
+        let px = vec![0u8; 4 * 4 * 4];
+        c0.ocr_in(&px, 4, 4, 16, false, WorkerLane::Keyframe, &tok0)
+    });
+    assert!(until(
+        || running.load(Ordering::Acquire) >= 1,
+        Duration::from_secs(10)
+    ));
+    assert!(client.keyframe_waiting());
+
+    let s1 = sched.clone();
+    let tok1 = ct.token();
+    let step = thread::spawn(move || s1.step(&tok1));
+    let conn = sup.connection().expect("worker connection");
+    assert!(until(|| conn.pending() == 2, Duration::from_secs(10)), "no embed sent beside the screen read");
+    {
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+    }
+    let _ = ocr.join().unwrap();
+    let _ = step.join().unwrap();
+    assert_ne!("keyframe-first", sched.last_decision());
+    assert!(store.inner.lock().unwrap().vectors.contains_key(&stale));
     sched.stop();
     sup.dispose();
 }

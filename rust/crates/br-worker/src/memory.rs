@@ -100,12 +100,21 @@ pub fn log_step(step: &str) {
 }
 
 static OTHER_OPS_NET_MB: AtomicI64 = AtomicI64::new(0);
+static OPS_RUNNING: AtomicI64 = AtomicI64::new(0);
+static OPS_OVERLAPS: AtomicI64 = AtomicI64::new(0);
 
 pub fn op_scope<T>(f: impl FnOnce() -> T) -> T {
+    let running = OPS_RUNNING.fetch_add(1, Ordering::AcqRel) + 1;
+    if running > 1 {
+        OPS_OVERLAPS.fetch_add(1, Ordering::AcqRel);
+    }
+    let overlaps = OPS_OVERLAPS.load(Ordering::Acquire);
     let before = process_memory_mb().1;
     let out = f();
     let after = process_memory_mb().1;
-    if before > 0 && after > 0 {
+    let alone = running == 1 && OPS_OVERLAPS.load(Ordering::Acquire) == overlaps;
+    OPS_RUNNING.fetch_sub(1, Ordering::AcqRel);
+    if alone && before > 0 && after > 0 {
         OTHER_OPS_NET_MB.fetch_add(after - before, Ordering::AcqRel);
     }
     out

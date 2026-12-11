@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use br_contracts::worker_lanes::ExecLane;
 use br_contracts::{BinaryFrame, FrameError, WorkerResponse};
+use serde::Deserialize;
 
 use crate::ZeroOnDrop;
 use crate::hosting::Log;
@@ -40,17 +43,48 @@ struct KeepaliveState {
     req_gen: u64,
     started: Instant,
     stop_all: bool,
+    running: BTreeMap<u64, Instant>,
+    next_token: u64,
+}
+
+impl KeepaliveState {
+    fn begin(&mut self) -> u64 {
+        let token = self.next_token;
+        self.next_token = self.next_token.wrapping_add(1);
+        self.running.insert(token, Instant::now());
+        self.refresh();
+        token
+    }
+
+    fn end(&mut self, token: u64) {
+        self.running.remove(&token);
+        self.refresh();
+    }
+
+    fn refresh(&mut self) {
+        match self.running.values().next().copied() {
+            Some(oldest) => {
+                if !self.active || oldest != self.started {
+                    self.req_gen = self.req_gen.wrapping_add(1);
+                }
+                self.active = true;
+                self.started = oldest;
+            }
+            None => self.active = false,
+        }
+    }
 }
 
 struct ActiveRequestGuard<'a> {
     state: &'a Mutex<KeepaliveState>,
     cv: &'a Condvar,
+    token: u64,
 }
 
 impl Drop for ActiveRequestGuard<'_> {
     fn drop(&mut self) {
-        let mut st = self.state.lock().expect("keepalive lock");
-        st.active = false;
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.end(self.token);
         self.cv.notify_all();
     }
 }
@@ -62,10 +96,161 @@ struct StopAllGuard<'a> {
 
 impl Drop for StopAllGuard<'_> {
     fn drop(&mut self) {
-        let mut st = self.state.lock().expect("keepalive lock");
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.active = false;
         st.stop_all = true;
         self.cv.notify_all();
+    }
+}
+
+type Job = (ZeroOnDrop<Vec<u8>>, ZeroOnDrop<Vec<u8>>);
+
+const LANE_COUNT: usize = 2;
+
+struct LaneState {
+    queues: [VecDeque<Job>; LANE_COUNT],
+    busy: [bool; LANE_COUNT],
+    closing: bool,
+    failed: Option<LoopExit>,
+}
+
+impl LaneState {
+    fn idle(&self) -> bool {
+        self.queues.iter().all(VecDeque::is_empty) && !self.busy.iter().any(|b| *b)
+    }
+}
+
+struct Shared<'a, 'h> {
+    pipe: &'a dyn PipeIo,
+    handler: &'a RequestHandler<'h>,
+    write_lock: Mutex<()>,
+    ka_state: Mutex<KeepaliveState>,
+    ka_cv: Condvar,
+    lanes: Mutex<LaneState>,
+    lanes_cv: Condvar,
+}
+
+impl Shared<'_, '_> {
+    fn lanes(&self) -> std::sync::MutexGuard<'_, LaneState> {
+        self.lanes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn run_request(&self, header: &[u8], payload: &[u8]) -> WorkerReply {
+        let token = {
+            let mut st = self.ka_state.lock().expect("keepalive lock");
+            let t = st.begin();
+            self.ka_cv.notify_all();
+            t
+        };
+        let _active_guard = ActiveRequestGuard {
+            state: &self.ka_state,
+            cv: &self.ka_cv,
+            token,
+        };
+        self.handler.handle(header, payload)
+    }
+
+    fn send_reply(&self, reply: WorkerReply) -> bool {
+        // PRIVACY: wrap serialized replies in ZeroOnDrop so OCR and transcript text is wiped after writing to the pipe.
+        let mut resp_header = ZeroOnDrop::new(
+            serde_json::to_vec(&reply.header).expect("serialize worker response"),
+        );
+        let mut resp_payload = ZeroOnDrop::new(reply.payload);
+        if resp_header.len() > BinaryFrame::MAX_HEADER_BYTES
+            || resp_payload.len() > BinaryFrame::MAX_PAYLOAD_BYTES
+        {
+            Log::warn(&format!(
+                "reply too large for a frame (header {} B, payload {} B): internal error sent",
+                resp_header.len(),
+                resp_payload.len()
+            ));
+            resp_header = ZeroOnDrop::new(
+                serde_json::to_vec(&WorkerResponse::err(
+                    reply.header.id,
+                    WorkerErrors::INTERNAL,
+                ))
+                .expect("serialize internal error response"),
+            );
+            resp_payload = ZeroOnDrop::new(Vec::new());
+        }
+        let _w = self.write_lock.lock().expect("write lock");
+        self.pipe.write_frame(&resp_header, &resp_payload).is_ok()
+    }
+}
+
+struct CloseLanesGuard<'s, 'a, 'h> {
+    shared: &'s Shared<'a, 'h>,
+}
+
+impl Drop for CloseLanesGuard<'_, '_, '_> {
+    fn drop(&mut self) {
+        self.shared.lanes().closing = true;
+        self.shared.lanes_cv.notify_all();
+    }
+}
+
+struct BusyGuard<'s, 'a, 'h> {
+    shared: &'s Shared<'a, 'h>,
+    index: usize,
+    ok: bool,
+}
+
+impl Drop for BusyGuard<'_, '_, '_> {
+    fn drop(&mut self) {
+        let mut st = self.shared.lanes();
+        st.busy[self.index] = false;
+        if st.failed.is_none() {
+            if std::thread::panicking() {
+                st.failed = Some(LoopExit::ProtocolError);
+            } else if !self.ok {
+                st.failed = Some(LoopExit::PipeClosed);
+            }
+        }
+        self.shared.lanes_cv.notify_all();
+    }
+}
+
+#[derive(Deserialize)]
+struct OpOnly {
+    #[serde(default)]
+    op: String,
+}
+
+fn exec_lane(header: &[u8]) -> ExecLane {
+    serde_json::from_slice::<OpOnly>(header).map_or(ExecLane::Exclusive, |h| ExecLane::of(&h.op))
+}
+
+fn lane_index(lane: ExecLane) -> Option<usize> {
+    match lane {
+        ExecLane::Ocr => Some(0),
+        ExecLane::Main => Some(1),
+        ExecLane::Exclusive => None,
+    }
+}
+
+fn lane_thread(shared: &Shared<'_, '_>, index: usize) {
+    loop {
+        let job = {
+            let mut st = shared.lanes();
+            loop {
+                if st.closing {
+                    return;
+                }
+                if let Some(j) = st.queues[index].pop_front() {
+                    st.busy[index] = true;
+                    break j;
+                }
+                st = shared.lanes_cv.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let mut busy = BusyGuard {
+            shared,
+            index,
+            ok: true,
+        };
+        let reply = shared.run_request(&job.0, &job.1);
+        drop(job);
+        busy.ok = shared.send_reply(reply);
     }
 }
 
@@ -82,35 +267,63 @@ impl WorkerLoop {
         keepalive_every: Duration,
         keepalive_max: Duration,
     ) -> LoopExit {
-        let write_lock = Mutex::new(());
-        let ka_state = Mutex::new(KeepaliveState {
-            active: false,
-            req_gen: 0,
-            started: Instant::now(),
-            stop_all: false,
-        });
-        let ka_cv = Condvar::new();
+        let shared = Shared {
+            pipe,
+            handler,
+            write_lock: Mutex::new(()),
+            ka_state: Mutex::new(KeepaliveState {
+                active: false,
+                req_gen: 0,
+                started: Instant::now(),
+                stop_all: false,
+                running: BTreeMap::new(),
+                next_token: 0,
+            }),
+            ka_cv: Condvar::new(),
+            lanes: Mutex::new(LaneState {
+                queues: [VecDeque::new(), VecDeque::new()],
+                busy: [false; LANE_COUNT],
+                closing: false,
+                failed: None,
+            }),
+            lanes_cv: Condvar::new(),
+        };
         let keepalive_header =
             serde_json::to_vec(&WorkerResponse::ok(0)).expect("serialize keepalive");
 
         std::thread::scope(|scope| {
+            let shared = &shared;
+            let keepalive_header = &keepalive_header;
             let _stop_guard = StopAllGuard {
-                state: &ka_state,
-                cv: &ka_cv,
+                state: &shared.ka_state,
+                cv: &shared.ka_cv,
             };
-            scope.spawn(|| {
+            scope.spawn(move || {
                 keepalive_thread(
-                    pipe,
-                    &write_lock,
-                    &ka_state,
-                    &ka_cv,
-                    &keepalive_header,
+                    shared.pipe,
+                    &shared.write_lock,
+                    &shared.ka_state,
+                    &shared.ka_cv,
+                    keepalive_header,
                     keepalive_every,
                     keepalive_max,
                 );
             });
+            let _close_guard = CloseLanesGuard { shared };
+            for (index, name) in ["BetterRecall.WorkerOcrLane", "BetterRecall.WorkerMainLane"]
+                .into_iter()
+                .enumerate()
+            {
+                std::thread::Builder::new()
+                    .name(name.to_string())
+                    .spawn_scoped(scope, move || lane_thread(shared, index))
+                    .expect("spawn worker lane");
+            }
 
             loop {
+                if let Some(exit) = shared.lanes().failed {
+                    return exit;
+                }
                 let (req_header, req_payload) = match pipe.read_frame_idle(idle_exit) {
                     Ok(FrameRead::Frame(h, p)) => (h, p),
                     Ok(FrameRead::Eof) => return LoopExit::PipeClosed,
@@ -119,10 +332,13 @@ impl WorkerLoop {
                             Log::info("idle exit skipped: a request arrived");
                             continue;
                         }
+                        if !shared.lanes().idle() {
+                            continue;
+                        }
                         if handler.engine_loading() {
                             let write_ok = {
-                                let _w = write_lock.lock().expect("write lock");
-                                pipe.write_frame(&keepalive_header, &[]).is_ok()
+                                let _w = shared.write_lock.lock().expect("write lock");
+                                pipe.write_frame(keepalive_header, &[]).is_ok()
                             };
                             if !write_ok {
                                 return LoopExit::PipeClosed;
@@ -143,52 +359,33 @@ impl WorkerLoop {
                     }
                 };
 
-                let reply: WorkerReply = {
-                    {
-                        let mut st = ka_state.lock().expect("keepalive lock");
-                        st.active = true;
-                        st.req_gen = st.req_gen.wrapping_add(1);
-                        st.started = Instant::now();
-                        ka_cv.notify_all();
+                if let Some(index) = lane_index(exec_lane(&req_header)) {
+                    let mut st = shared.lanes();
+                    if let Some(exit) = st.failed {
+                        return exit;
                     }
-                    let _active_guard = ActiveRequestGuard {
-                        state: &ka_state,
-                        cv: &ka_cv,
-                    };
-                    handler.handle(&req_header, &req_payload)
-                };
-
-                // PRIVACY: wrap serialized replies in ZeroOnDrop so OCR and transcript text is wiped after writing to the pipe.
-                let mut resp_header = ZeroOnDrop::new(
-                    serde_json::to_vec(&reply.header).expect("serialize worker response"),
-                );
-                let mut resp_payload = ZeroOnDrop::new(reply.payload);
-                if resp_header.len() > BinaryFrame::MAX_HEADER_BYTES
-                    || resp_payload.len() > BinaryFrame::MAX_PAYLOAD_BYTES
-                {
-                    Log::warn(&format!(
-                        "reply too large for a frame (header {} B, payload {} B): internal error sent",
-                        resp_header.len(),
-                        resp_payload.len()
-                    ));
-                    resp_header = ZeroOnDrop::new(
-                        serde_json::to_vec(&WorkerResponse::err(
-                            reply.header.id,
-                            WorkerErrors::INTERNAL,
-                        ))
-                        .expect("serialize internal error response"),
-                    );
-                    resp_payload = ZeroOnDrop::new(Vec::new());
+                    st.queues[index].push_back((req_header, req_payload));
+                    drop(st);
+                    shared.lanes_cv.notify_all();
+                    continue;
                 }
 
-                let write_res = {
-                    let _w = write_lock.lock().expect("write lock");
-                    pipe.write_frame(&resp_header, &resp_payload)
-                };
-                if write_res.is_err() {
+                {
+                    let st = shared
+                        .lanes_cv
+                        .wait_while(shared.lanes(), |st| !st.idle() && st.failed.is_none())
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(exit) = st.failed {
+                        return exit;
+                    }
+                }
+                let reply = shared.run_request(&req_header, &req_payload);
+                drop((req_header, req_payload));
+                let shutdown = reply.shutdown;
+                if !shared.send_reply(reply) {
                     return LoopExit::PipeClosed;
                 }
-                if reply.shutdown {
+                if shutdown {
                     return LoopExit::Shutdown;
                 }
             }

@@ -1645,6 +1645,7 @@ fn hello_json_says_image_embedding_only_when_off() {
         nsfw_precision: None,
         embedding_model: None,
         nsfw_head: None,
+        lanes: None,
     };
     assert!(!serde_json::to_string(&h).unwrap().contains("imageEmbedding"));
     h.image_embedding = Some(false);

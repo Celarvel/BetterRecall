@@ -168,6 +168,13 @@ impl WorkerClient {
         self.lane_waiting(WorkerLane::Keyframe) > 0
     }
 
+    pub fn parallel_lanes(&self) -> bool {
+        self.supervisor
+            .hello()
+            .and_then(|h| h.lanes)
+            .is_some_and(|n| n >= br_contracts::worker_lanes::PARALLEL_LANES)
+    }
+
     pub fn supervisor(&self) -> &Arc<WorkerSupervisor> {
         &self.supervisor
     }

@@ -761,6 +761,7 @@ impl IWorkerEngine for OcrStubEngine {
             nsfw_precision: None,
             embedding_model: None,
             nsfw_head: None,
+            lanes: None,
         })
     }
     fn embed_image(
@@ -1464,4 +1465,154 @@ fn loading_worker_sends_keepalives_instead_of_exiting_idle() {
         thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(LoopExit::Idle, h.join_loop());
+}
+
+struct LaneEngine {
+    ocr_ms: u64,
+    embed_ms: u64,
+}
+
+impl IWorkerEngine for LaneEngine {
+    fn hello(&self, dim: i32) -> Result<WorkerHello, WorkerError> {
+        FakeEngine.hello(dim)
+    }
+    fn embed_image(
+        &self,
+        image: &ImageInput<'_>,
+        t: Option<f64>,
+    ) -> Result<ImageEmbedding, WorkerError> {
+        FakeEngine.embed_image(image, t)
+    }
+    fn nsfw_check(&self, image: &ImageInput<'_>, t: f64) -> Result<NsfwVerdict, WorkerError> {
+        FakeEngine.nsfw_check(image, t)
+    }
+    fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
+        thread::sleep(Duration::from_millis(self.embed_ms));
+        FakeEngine.embed_text(text, kind)
+    }
+    fn transcribe(&self, pcm: &[f32], src: &str, lang: &str) -> Result<TranscribeResult, WorkerError> {
+        FakeEngine.transcribe(pcm, src, lang)
+    }
+    fn bench(&self) -> Result<BenchResult, WorkerError> {
+        FakeEngine.bench()
+    }
+    fn ocr(&self, _: &ImageInput<'_>, _: bool) -> Result<OcrResult, WorkerError> {
+        thread::sleep(Duration::from_millis(self.ocr_ms));
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "stub".into(),
+            ms: 0.0,
+            entities_missing: false,
+        })
+    }
+}
+
+fn lane_harness(name: &str, ocr_ms: u64, embed_ms: u64) -> (PipeHarness, ScopedDir) {
+    let dir = ScopedDir::new(name);
+    let s = test_settings(dir.path(), |x| x.inference.fake = true);
+    let h = PipeHarness::start(
+        Arc::new(LaneEngine { ocr_ms, embed_ms }),
+        s,
+        Duration::from_secs(60),
+        WorkerLoop::KEEPALIVE_EVERY,
+        WorkerLoop::KEEPALIVE_MAX,
+        false,
+    );
+    (h, dir)
+}
+
+fn write_req(h: &mut PipeHarness, r: &WorkerRequest, payload: &[u8]) {
+    use br_worker::protocol::worker_loop::PipeIo;
+    h.server()
+        .write_frame(&serde_json::to_vec(r).unwrap(), payload)
+        .unwrap();
+}
+
+fn read_reply_ids(h: &mut PipeHarness, n: usize) -> Vec<(i64, Duration)> {
+    use br_worker::protocol::worker_loop::{FrameRead, PipeIo};
+    let started = Instant::now();
+    let mut out = Vec::new();
+    while out.len() < n {
+        let FrameRead::Frame(hdr, _) = h
+            .server()
+            .read_frame_idle(Duration::from_secs(20))
+            .expect("read reply")
+        else {
+            panic!("unexpected eof or timeout");
+        };
+        let resp: WorkerResponse = serde_json::from_slice(&hdr).unwrap();
+        if resp.id != 0 {
+            assert!(resp.ok, "{:?}", resp.error);
+            out.push((resp.id, started.elapsed()));
+        }
+    }
+    out
+}
+
+fn text_req(id: i64) -> WorkerRequest {
+    WorkerRequest {
+        id,
+        op: "embed_text".into(),
+        text: Some("abc".into()),
+        kind: Some("document".into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn screen_reads_run_beside_embedding() {
+    let (mut h, _dir) = lane_harness("lanes-overlap", 600, 600);
+    write_req(&mut h, &WorkerRequest { id: 1, ..ocr_req() }, &[0u8; 16]);
+    write_req(&mut h, &text_req(2), &[]);
+    let replies = read_reply_ids(&mut h, 2);
+    let last = replies.iter().map(|r| r.1).max().unwrap();
+    assert!(last < Duration::from_millis(1100), "ran one after the other: {replies:?}");
+    h.close_server();
+    assert_eq!(LoopExit::PipeClosed, h.join_loop());
+}
+
+#[test]
+fn a_fast_embed_is_answered_before_a_slow_screen_read() {
+    let (mut h, _dir) = lane_harness("lanes-order", 800, 0);
+    write_req(&mut h, &WorkerRequest { id: 1, ..ocr_req() }, &[0u8; 16]);
+    write_req(&mut h, &text_req(2), &[]);
+    let ids: Vec<i64> = read_reply_ids(&mut h, 2).into_iter().map(|r| r.0).collect();
+    assert_eq!(vec![2, 1], ids);
+    h.close_server();
+    assert_eq!(LoopExit::PipeClosed, h.join_loop());
+}
+
+#[test]
+fn other_ops_wait_for_both_lanes() {
+    let (mut h, _dir) = lane_harness("lanes-exclusive", 500, 500);
+    write_req(&mut h, &WorkerRequest { id: 1, ..ocr_req() }, &[0u8; 16]);
+    write_req(&mut h, &text_req(2), &[]);
+    write_req(
+        &mut h,
+        &WorkerRequest {
+            id: 3,
+            op: "hello".into(),
+            ..Default::default()
+        },
+        &[],
+    );
+    let replies = read_reply_ids(&mut h, 3);
+    assert_eq!(3, replies[2].0, "hello ran before the lanes were idle: {replies:?}");
+    h.close_server();
+    assert_eq!(LoopExit::PipeClosed, h.join_loop());
+}
+
+#[test]
+fn hello_reports_two_lanes() {
+    let (mut h, _dir) = lane_harness("lanes-hello", 0, 0);
+    let (r, _) = h.call(
+        WorkerRequest {
+            op: "hello".into(),
+            ..Default::default()
+        },
+        &[],
+    );
+    assert_eq!(Some(2), r.hello.unwrap().lanes);
+    h.close_server();
+    assert_eq!(LoopExit::PipeClosed, h.join_loop());
 }

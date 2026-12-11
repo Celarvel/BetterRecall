@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicUsize, Ordering}
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
+use br_contracts::worker_lanes::ExecLane;
 use br_contracts::{BinaryFrame, FrameError, WorkerRequest, WorkerResponse, to_json_string};
 use br_core::{CancelToken, PipeStream};
 use thiserror::Error;
@@ -443,6 +444,8 @@ struct ConnInner {
     write_seq: AtomicI64,
     last_activity_ticks: AtomicI64,
     last_reply_ticks: AtomicI64,
+    lane_reply_ticks: [AtomicI64; 3],
+    keepalive_ticks: AtomicI64,
     consecutive_timeouts: AtomicI32,
     long_ops: AtomicI32,
     closed: AtomicBool,
@@ -462,28 +465,69 @@ impl ConnInner {
             .store(tick_count64(), Ordering::Release);
     }
 
-    fn serving_id(&self) -> Option<i64> {
-        let mut best_id = None;
-        let mut best_seq = i64::MAX;
-        {
+    fn running_ops(&self) -> Vec<(i64, StartedOp)> {
+        let mut ops: Vec<(i64, StartedOp)> = {
             let ab = self.abandoned.lock().unwrap_or_else(|e| e.into_inner());
-            for (&k, v) in ab.iter() {
-                if v.seq < best_seq {
-                    best_seq = v.seq;
-                    best_id = Some(k);
-                }
-            }
-        }
+            ab.iter().map(|(&k, v)| (k, v.clone())).collect()
+        };
         {
             let st = self.started.lock().unwrap_or_else(|e| e.into_inner());
-            for (&k, v) in st.iter() {
-                if v.seq < best_seq {
-                    best_seq = v.seq;
-                    best_id = Some(k);
-                }
+            ops.extend(st.iter().map(|(&k, v)| (k, v.clone())));
+        }
+        ops.sort_by_key(|(_, v)| v.seq);
+        ops
+    }
+
+    fn serving_ids(&self) -> Vec<i64> {
+        let ops = self.running_ops();
+        let Some((first_id, first)) = ops.first() else {
+            return Vec::new();
+        };
+        if ExecLane::of(&first.op) == ExecLane::Exclusive {
+            return vec![*first_id];
+        }
+        let mut ids = Vec::new();
+        for lane in [ExecLane::Ocr, ExecLane::Main] {
+            if let Some((id, _)) = ops.iter().find(|(_, v)| ExecLane::of(&v.op) == lane) {
+                ids.push(*id);
             }
         }
-        best_id
+        ids
+    }
+
+    fn lane_slot(lane: ExecLane) -> usize {
+        match lane {
+            ExecLane::Ocr => 0,
+            ExecLane::Main => 1,
+            ExecLane::Exclusive => 2,
+        }
+    }
+
+    fn note_reply(&self, id: i64, at: i64) {
+        if id == 0 {
+            self.keepalive_ticks.store(at, Ordering::Release);
+            return;
+        }
+        let op = {
+            let st = self.started.lock().unwrap_or_else(|e| e.into_inner());
+            st.get(&id).map(|v| v.op.clone())
+        }
+        .or_else(|| {
+            let ab = self.abandoned.lock().unwrap_or_else(|e| e.into_inner());
+            ab.get(&id).map(|v| v.op.clone())
+        });
+        let lane = op.map_or(ExecLane::Exclusive, |o| ExecLane::of(&o));
+        self.lane_reply_ticks[Self::lane_slot(lane)].store(at, Ordering::Release);
+    }
+
+    fn last_beat(&self, lane: ExecLane) -> i64 {
+        let mut beat = self.keepalive_ticks.load(Ordering::Acquire);
+        for other in [ExecLane::Ocr, ExecLane::Main, ExecLane::Exclusive] {
+            if lane.shares_with(other) {
+                beat = beat.max(self.lane_reply_ticks[Self::lane_slot(other)].load(Ordering::Acquire));
+            }
+        }
+        beat
     }
 
     fn fail(&self, error: Option<String>) {
@@ -495,9 +539,9 @@ impl ConnInner {
         let blamed = if self.aborted.load(Ordering::Acquire)
             || self.shutting_down.load(Ordering::Acquire)
         {
-            None
+            Vec::new()
         } else {
-            self.serving_id()
+            self.serving_ids()
         };
         let drained: Vec<(i64, Arc<PendingSlot>)> = {
             let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -516,7 +560,7 @@ impl ConnInner {
         }
         self.drain_writer_queue();
         for (id, slot) in drained {
-            let msg = if Some(id) == blamed {
+            let msg = if blamed.contains(&id) {
                 PIPE_CLOSED_MESSAGE
             } else if by_agent {
                 STOPPED_MESSAGE
@@ -563,6 +607,12 @@ impl ConnInner {
             write_seq: AtomicI64::new(0),
             last_activity_ticks: AtomicI64::new(tick_count64()),
             last_reply_ticks: AtomicI64::new(start_reply),
+            lane_reply_ticks: [
+                AtomicI64::new(start_reply),
+                AtomicI64::new(start_reply),
+                AtomicI64::new(start_reply),
+            ],
+            keepalive_ticks: AtomicI64::new(start_reply),
             consecutive_timeouts: AtomicI32::new(0),
             long_ops: AtomicI32::new(0),
             closed: AtomicBool::new(false),
@@ -704,30 +754,16 @@ impl WorkerConnection {
     }
 
     pub fn oldest(&self) -> Option<(String, i64)> {
-        let mut best: Option<StartedOp> = None;
-        {
-            let ab = self
-                .inner
-                .abandoned
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            for v in ab.values() {
-                if best.as_ref().is_none_or(|b| v.seq < b.seq) {
-                    best = Some(v.clone());
-                }
+        let now = (self.inner.now)();
+        let mut best: Option<(String, i64)> = None;
+        for (_, o) in self.inner.running_ops() {
+            let beat = self.inner.last_beat(ExecLane::of(&o.op)).max(o.ticks);
+            let waited = now.saturating_sub(beat);
+            if best.as_ref().is_none_or(|b| waited > b.1) {
+                best = Some((o.op, waited));
             }
         }
-        {
-            let st = self.inner.started.lock().unwrap_or_else(|e| e.into_inner());
-            for v in st.values() {
-                if best.as_ref().is_none_or(|b| v.seq < b.seq) {
-                    best = Some(v.clone());
-                }
-            }
-        }
-        let o = best?;
-        let since_start = (self.inner.now)().saturating_sub(o.ticks);
-        Some((o.op, since_start.min(self.no_reply_ms())))
+        best
     }
 
     pub fn send(
@@ -965,9 +1001,9 @@ fn read_loop(inner: Arc<ConnInner>) {
                     }
                 };
                 inner.touch();
-                inner
-                    .last_reply_ticks
-                    .store((inner.now)(), Ordering::Release);
+                let at = (inner.now)();
+                inner.last_reply_ticks.store(at, Ordering::Release);
+                inner.note_reply(header.id, at);
                 inner.consecutive_timeouts.store(0, Ordering::Release);
 
                 let slot = {

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use br_contracts::{
@@ -161,6 +161,7 @@ struct RealState {
     ocr_loaded_model: Option<OcrModel>,
     ocr_fallback_logged: Option<(OcrModel, OcrModel)>,
     last_ocr_err: Option<String>,
+    out: Vec<Slot>,
 }
 
 type BalancePickFn = dyn Fn(&[BenchOutcome]) -> Option<usize>;
@@ -223,12 +224,70 @@ impl Drop for RequestGuard<'_> {
     }
 }
 
+#[derive(Default)]
+struct DeviceTurns {
+    busy: HashSet<String>,
+    ocr_waiting: HashMap<String, usize>,
+}
+
+#[derive(Default)]
+struct DeviceGate {
+    turns: Mutex<DeviceTurns>,
+    cv: Condvar,
+}
+
+struct DeviceTurn<'a> {
+    gate: &'a DeviceGate,
+    key: String,
+}
+
+impl DeviceGate {
+    fn key(d: &DeviceInfo) -> String {
+        if d.kind == DeviceKind::Cpu {
+            "cpu".to_string()
+        } else {
+            d.id.clone()
+        }
+    }
+
+    fn enter(&self, key: String, ocr: bool) -> DeviceTurn<'_> {
+        let mut t = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        if ocr {
+            *t.ocr_waiting.entry(key.clone()).or_default() += 1;
+            while t.busy.contains(&key) {
+                t = self.cv.wait(t).unwrap_or_else(|e| e.into_inner());
+            }
+            if let Some(n) = t.ocr_waiting.get_mut(&key) {
+                *n -= 1;
+                if *n == 0 {
+                    t.ocr_waiting.remove(&key);
+                }
+            }
+        } else {
+            while t.busy.contains(&key) || t.ocr_waiting.contains_key(&key) {
+                t = self.cv.wait(t).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        t.busy.insert(key.clone());
+        DeviceTurn { gate: self, key }
+    }
+}
+
+impl Drop for DeviceTurn<'_> {
+    fn drop(&mut self) {
+        let mut t = self.gate.turns.lock().unwrap_or_else(|e| e.into_inner());
+        t.busy.remove(&self.key);
+        self.gate.cv.notify_all();
+    }
+}
+
 pub struct RealEngine {
     state: Arc<Mutex<RealState>>,
     loaded: Arc<Condvar>,
     ner_gate: Mutex<NerGate>,
     idle: Arc<IdleTracker>,
     background: bool,
+    devices: DeviceGate,
 }
 
 impl Drop for RealEngine {
@@ -291,6 +350,7 @@ impl RealEngine {
             ner_gate: Mutex::new(NerGate::new()),
             idle: Arc::new(IdleTracker::new()),
             background,
+            devices: DeviceGate::default(),
         }
     }
 
@@ -618,6 +678,7 @@ impl RealState {
             ocr_loaded_model: None,
             ocr_fallback_logged: None,
             last_ocr_err: None,
+            out: Vec::new(),
         }
     }
 
@@ -1416,6 +1477,9 @@ impl RealState {
     }
 
     fn unload(&mut self, slot: Slot) {
+        if self.out.contains(&slot) {
+            return;
+        }
         match slot {
             Slot::TextTower => {}
             Slot::VisionTower => {
@@ -4364,6 +4428,65 @@ impl RealState {
 }
 
 impl RealEngine {
+    fn paddle_read<'g>(
+        &'g self,
+        mut st: MutexGuard<'g, RealState>,
+        rgb: &RgbImage,
+        retry_boxes: Option<u32>,
+        max_explore: Option<u32>,
+    ) -> (MutexGuard<'g, RealState>, Result<Vec<OcrLine>, WorkerError>) {
+        if let Err(e) = st.ensure_ocr() {
+            return (st, Err(e));
+        }
+        st.residency.touch(Slot::Ocr, Instant::now());
+        let Some(mut ocr) = st.ocr.take() else {
+            return (st, Err(WorkerError::Loading(ModelCatalog::OCR.to_string())));
+        };
+        st.out.push(Slot::Ocr);
+        drop(st);
+        let dev = ocr.device.clone();
+        let dev_label = NsfwDevicePlan::label(&dev);
+        let res = {
+            let _turn = self.devices.enter(DeviceGate::key(&dev), true);
+            run_usage("ocr", ModelCatalog::OCR, &dev_label, || {
+                ocr.read_with_limits(rgb, retry_boxes, max_explore)
+            })
+        };
+        let mut st = self.state.lock().expect("real engine lock");
+        st.out.retain(|s| *s != Slot::Ocr);
+        if st.ocr.is_none() {
+            st.ocr = Some(ocr);
+        }
+        let res = match res {
+            Ok(lines) => {
+                st.run_failures.remove("ocr");
+                Ok(lines)
+            }
+            Err(e) => Err(st.record_failure("ocr", e, &[dev])),
+        };
+        (st, res)
+    }
+
+    fn windows_read<'g>(
+        &'g self,
+        mut st: MutexGuard<'g, RealState>,
+        rgb: &RgbImage,
+    ) -> (MutexGuard<'g, RealState>, Result<Vec<OcrLine>, WorkerError>) {
+        let Some(win) = st.win_ocr.take() else {
+            return (st, Err(WorkerError::Loading("Windows OCR".to_string())));
+        };
+        drop(st);
+        let res = {
+            let _turn = self.devices.enter("cpu".to_string(), true);
+            win.read(rgb)
+        };
+        let mut st = self.state.lock().expect("real engine lock");
+        if st.win_ocr.is_none() {
+            st.win_ocr = Some(win);
+        }
+        (st, res)
+    }
+
     fn spawn_preload(&self, steps: Vec<PreloadStep>) {
         let state = Arc::clone(&self.state);
         let loaded = Arc::clone(&self.loaded);
@@ -4519,6 +4642,7 @@ impl IWorkerEngine for RealEngine {
             nsfw_precision,
             embedding_model,
             nsfw_head,
+            lanes: None,
         })
     }
 
@@ -4613,9 +4737,18 @@ impl IWorkerEngine for RealEngine {
             };
             ([emb.device.clone(), emb.text_device.clone()], id, emb.image_tokens())
         };
-        let res = run_usage("embed_image", &model_id, devs[0].label(), || {
-            st.embedder.as_mut().expect("embedder").embed_image(&rgb, None)
-        });
+        let mut emb = st.embedder.take().expect("embedder");
+        st.out.extend([Slot::TextTower, Slot::VisionTower]);
+        drop(st);
+        let res = {
+            let _turn = self.devices.enter(DeviceGate::key(&devs[0]), false);
+            run_usage("embed_image", &model_id, devs[0].label(), || emb.embed_image(&rgb, None))
+        };
+        let mut st = self.state.lock().expect("real engine lock");
+        st.out.retain(|s| !matches!(s, Slot::TextTower | Slot::VisionTower));
+        if st.embedder.is_none() {
+            st.embedder = Some(emb);
+        }
         let mut vec_guard = match res {
             Ok(v) => {
                 st.run_failures.remove("embedder");
@@ -5034,21 +5167,21 @@ impl IWorkerEngine for RealEngine {
                             Log::info("ocr: Windows OCR reads while PaddleOCR loads");
                         }
                     }
-                    OcrRoute::Paddle => match st.ocr_onnx_with_limits(
-                        rgb,
-                        retry_boxes,
-                        max_explore,
-                    ) {
-                        Ok(l) => break Ok((l, "onnx")),
-                        Err(e) if !prefer_windows && st.ocr_prefers_windows() => {
-                            Log::info(&format!(
-                                "ocr: PaddleOCR unavailable on NPU ({}): falling back to Windows OCR",
-                                e.wire_message()
-                            ));
-                            continue;
+                    OcrRoute::Paddle => {
+                        let (guard, read) = self.paddle_read(st, rgb, retry_boxes, max_explore);
+                        st = guard;
+                        match read {
+                            Ok(l) => break Ok((l, "onnx")),
+                            Err(e) if !prefer_windows && st.ocr_prefers_windows() => {
+                                Log::info(&format!(
+                                    "ocr: PaddleOCR unavailable on NPU ({}): falling back to Windows OCR",
+                                    e.wire_message()
+                                ));
+                                continue;
+                            }
+                            Err(e) => break Err(e),
                         }
-                        Err(e) => break Err(e),
-                    },
+                    }
                     OcrRoute::WaitForPaddle => {
                         let left = wait_until.saturating_duration_since(Instant::now());
                         if left.is_zero() {
@@ -5062,12 +5195,8 @@ impl IWorkerEngine for RealEngine {
                         continue;
                     }
                 }
-                break st
-                    .win_ocr
-                    .as_ref()
-                    .expect("win_ocr")
-                    .read(rgb)
-                    .map(|l| (l, "windows"));
+                let (_guard, read) = self.windows_read(st, rgb);
+                break read.map(|l| (l, "windows"));
             };
             res?
         };

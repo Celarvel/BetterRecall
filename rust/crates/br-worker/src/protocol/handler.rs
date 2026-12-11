@@ -128,7 +128,9 @@ impl<'a> RequestHandler<'a> {
         match r.op.as_str() {
             "hello" => {
                 let mut resp = WorkerResponse::ok(r.id);
-                resp.hello = Some(self.engine.hello(s.dim)?);
+                let mut hello = self.engine.hello(s.dim)?;
+                hello.lanes = Some(br_contracts::worker_lanes::PARALLEL_LANES);
+                resp.hello = Some(hello);
                 Ok(WorkerReply {
                     header: resp,
                     payload: Vec::new(),
