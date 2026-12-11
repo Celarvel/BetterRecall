@@ -40,6 +40,7 @@ use crate::worker::vc_runtime::VcRuntime;
 use crate::worker::worker_connection::{PipeWorkerStream, WorkerConnection, WorkerError};
 
 pub const MODELS_REMOVED_PAUSE: &str = "Worker paused while models are removed.";
+pub const RETIRE_WAIT: Duration = Duration::from_secs(5);
 
 pub trait WorkerLauncher: Send + Sync {
     fn start(&self, pipe_name: &str, home: &Path) -> Result<u32, WorkerError>;
@@ -331,6 +332,7 @@ struct SupervisorInner {
     integrity_failed: AtomicBool,
     holds: AtomicI32,
     shutdown_gate: Mutex<()>,
+    retiring: Mutex<Vec<u32>>,
 }
 
 pub struct WorkerSupervisor {
@@ -386,6 +388,7 @@ impl WorkerSupervisor {
             integrity_failed: AtomicBool::new(false),
             holds: AtomicI32::new(0),
             shutdown_gate: Mutex::new(()),
+            retiring: Mutex::new(Vec::new()),
         });
 
         let sup = Arc::new(Self {
@@ -672,6 +675,7 @@ impl WorkerSupervisor {
             }
         };
 
+        self.wait_for_retired();
         let sw = Instant::now();
         let pid = match self.inner.launcher.start(&name, &self.inner.home) {
             Ok(p) => p,
@@ -1113,6 +1117,7 @@ impl WorkerSupervisor {
             let p = st.pid;
             c.set_recycled(true);
             st.conn = None;
+            self.retire(p);
             p
         };
         self.inner.recycled.fetch_add(1, Ordering::AcqRel);
@@ -1136,6 +1141,7 @@ impl WorkerSupervisor {
             c.set_aborted(true);
             c.set_recycled(true);
             st.conn = None;
+            self.retire(p);
             p
         };
         AgentLog::info(&format!("worker stopped: {why}"));
@@ -1183,6 +1189,57 @@ impl WorkerSupervisor {
         self.inner.holds.load(Ordering::Acquire) > 0
     }
 
+    fn retire(&self, pid: u32) {
+        if pid != 0 {
+            self.inner
+                .retiring
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(pid);
+        }
+    }
+
+    fn wait_exited(&self, pid: u32, max: Duration) -> bool {
+        let until = Instant::now() + max;
+        loop {
+            if self.inner.launcher.has_exited(pid) {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn wait_for_retired(&self) {
+        let pids = std::mem::take(
+            &mut *self
+                .inner
+                .retiring
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        for pid in pids {
+            let sw = Instant::now();
+            if self.wait_exited(pid, RETIRE_WAIT) {
+                if sw.elapsed() >= Duration::from_millis(100) {
+                    AgentLog::info(&format!(
+                        "worker start waited {} ms for the old worker (pid {pid}) to exit",
+                        sw.elapsed().as_millis()
+                    ));
+                }
+                continue;
+            }
+            self.inner.launcher.kill(pid);
+            if !self.wait_exited(pid, Duration::from_secs(2)) {
+                AgentLog::warn(&format!(
+                    "old worker (pid {pid}) still running after kill; starting the new one anyway"
+                ));
+            }
+        }
+    }
+
     fn stop_process(&self, pid: u32) {
         if pid == 0 || self.inner.launcher.has_exited(pid) {
             return;
@@ -1212,6 +1269,7 @@ impl WorkerSupervisor {
             let Some(conn) = st.conn.take() else {
                 return;
             };
+            self.retire(st.pid);
             (conn, st.pid)
         };
         c.set_shutting_down(true);

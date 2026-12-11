@@ -236,6 +236,10 @@ fn shutdown_does_not_kill_the_worker_started_after_it() {
     );
     client.embed_text("b", "query", &ct.token()).unwrap();
     let second = sup.pid();
+    assert!(
+        !l.alive.lock().unwrap().contains_key(&first),
+        "the new worker started while the old one was still running"
+    );
     shut.join().unwrap();
     assert_ne!(first, second);
     assert!(!l.killed.lock().unwrap().contains(&second));
