@@ -3197,8 +3197,9 @@ impl RealState {
             .enumerate()
             .map(|(i, r)| (i, br_contracts::whisper_models::pick_candidate(r, cap)))
             .collect();
-        let balanced =
-            self.balance_measured(br_contracts::model_pick::KIND_WHISPER, &whisper_cands, 1000.0);
+        let balanced = self
+            .balance_measured(br_contracts::model_pick::KIND_WHISPER, &whisper_cands, 1000.0)
+            .filter(|&i| br_contracts::whisper_models::keeps_up(&rows, i));
         if let Some(i) = balanced
             && br_contracts::whisper_models::cap_allows(self.s.whisper_cap, &rows[i].model)
         {

@@ -102,6 +102,11 @@ pub fn mark_pick_in(rows: &mut [WhisperBenchRow], cap: WhisperRule, budget_mb: f
     picked
 }
 
+pub fn keeps_up(rows: &[WhisperBenchRow], i: usize) -> bool {
+    rows.get(i)
+        .is_some_and(|r| r.ok && model_pick::meets_target(r.rtf, model_pick::WHISPER_RTF))
+}
+
 pub fn cannot_keep_up(rows: &[WhisperBenchRow]) -> bool {
     let mut ok = rows.iter().filter(|r| r.ok).peekable();
     ok.peek().is_some() && ok.all(|r| r.rtf > 1.0)
@@ -203,6 +208,18 @@ mod tests {
         assert!(rows[0].picked && rows[0].meets_target);
         assert_eq!(Some(1), mark_pick(&mut rows, WhisperRule::Small));
         assert_eq!(Some(2), mark_pick(&mut rows, WhisperRule::Base));
+    }
+
+    #[test]
+    fn keeps_up_only_within_the_real_time_target() {
+        let rows = vec![row(LARGE, "CPU", 7.5), row(SMALL, "CPU", 0.45), row(BASE, "CPU", 0.0)];
+        assert!(!keeps_up(&rows, 0));
+        assert!(keeps_up(&rows, 1));
+        assert!(!keeps_up(&rows, 2));
+        assert!(!keeps_up(&rows, 9));
+        let mut failed = row(SMALL, "CPU", 0.2);
+        failed.ok = false;
+        assert!(!keeps_up(&[failed], 0));
     }
 
     #[test]
