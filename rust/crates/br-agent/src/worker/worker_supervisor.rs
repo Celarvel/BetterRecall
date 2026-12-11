@@ -787,11 +787,12 @@ impl WorkerSupervisor {
 
         *self.inner.hello.lock().unwrap_or_else(|e| e.into_inner()) = Some(hello.clone());
         AgentLog::info(&format!(
-            "worker up pid={pid} device={} ep={} dim={} nsfw={} in {} ms",
+            "worker up pid={pid} device={} ep={} dim={} nsfw={} lanes={} in {} ms",
             hello.device,
             hello.ep,
             hello.dim,
             hello.nsfw_device.as_deref().unwrap_or("not loaded"),
+            hello.lanes.unwrap_or(1),
             sw.elapsed().as_millis()
         ));
         self.raise_hello(&hello);

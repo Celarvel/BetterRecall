@@ -1956,7 +1956,7 @@ fn scheduler_embeds_stale_jobs_beside_a_screen_read_when_the_worker_has_lanes() 
         if req.op == "hello" {
             let mut r = resp_ok(req.id);
             let mut h = default_hello("r1", 4, "CPU");
-            h.lanes = Some(2);
+            h.lanes = Some(3);
             r.hello = Some(h);
             return Some((r, Vec::new()));
         }
@@ -2012,5 +2012,64 @@ fn scheduler_embeds_stale_jobs_beside_a_screen_read_when_the_worker_has_lanes() 
     assert_ne!("keyframe-first", sched.last_decision());
     assert!(store.inner.lock().unwrap().vectors.contains_key(&stale));
     sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn transcription_does_not_wait_for_screen_reads_when_the_worker_has_an_audio_lane() {
+    let running = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let r_cb = running.clone();
+    let g_cb = gate.clone();
+    let launcher = FakeWorker::new();
+    launcher.set_handler(move |req, _| {
+        if req.op == "hello" {
+            let mut r = resp_ok(req.id);
+            let mut h = default_hello("r1", 4, "CPU");
+            h.lanes = Some(3);
+            r.hello = Some(h);
+            return Some((r, Vec::new()));
+        }
+        if req.op == "ocr" {
+            r_cb.fetch_add(1, Ordering::AcqRel);
+            let (l, cv) = &*g_cb;
+            let mut g = l.lock().unwrap();
+            while !*g {
+                let (g2, _) = cv.wait_timeout(g, Duration::from_secs(10)).unwrap();
+                g = g2;
+            }
+        }
+        None
+    });
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let client = Arc::new(WorkerClient::new(sup.clone()));
+    let ct = cancel_after(Duration::from_secs(30));
+    client.prewarm(&ct.token()).unwrap();
+    assert_eq!(3, client.worker_lanes());
+
+    let c0 = client.clone();
+    let tok0 = ct.token();
+    let ocr = thread::spawn(move || {
+        let px = vec![0u8; 4 * 4 * 4];
+        c0.ocr_in(&px, 4, 4, 16, false, WorkerLane::Keyframe, &tok0)
+    });
+    assert!(until(
+        || running.load(Ordering::Acquire) >= 1,
+        Duration::from_secs(10)
+    ));
+    let c1 = client.clone();
+    let tok1 = ct.token();
+    let audio = thread::spawn(move || c1.transcribe(&vec![0.0; 1600], "mic", "auto", &tok1));
+    let conn = sup.connection().expect("worker connection");
+    assert!(
+        until(|| conn.pending() == 2, Duration::from_secs(5)),
+        "transcribe was held behind the screen read"
+    );
+    {
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+    }
+    let _ = ocr.join().unwrap();
+    let _ = audio.join().unwrap();
     sup.dispose();
 }

@@ -444,7 +444,7 @@ struct ConnInner {
     write_seq: AtomicI64,
     last_activity_ticks: AtomicI64,
     last_reply_ticks: AtomicI64,
-    lane_reply_ticks: [AtomicI64; 3],
+    lane_reply_ticks: [AtomicI64; 4],
     keepalive_ticks: AtomicI64,
     consecutive_timeouts: AtomicI32,
     long_ops: AtomicI32,
@@ -487,7 +487,7 @@ impl ConnInner {
             return vec![*first_id];
         }
         let mut ids = Vec::new();
-        for lane in [ExecLane::Ocr, ExecLane::Main] {
+        for lane in [ExecLane::Ocr, ExecLane::Main, ExecLane::Audio] {
             if let Some((id, _)) = ops.iter().find(|(_, v)| ExecLane::of(&v.op) == lane) {
                 ids.push(*id);
             }
@@ -499,7 +499,8 @@ impl ConnInner {
         match lane {
             ExecLane::Ocr => 0,
             ExecLane::Main => 1,
-            ExecLane::Exclusive => 2,
+            ExecLane::Audio => 2,
+            ExecLane::Exclusive => 3,
         }
     }
 
@@ -522,7 +523,7 @@ impl ConnInner {
 
     fn last_beat(&self, lane: ExecLane) -> i64 {
         let mut beat = self.keepalive_ticks.load(Ordering::Acquire);
-        for other in [ExecLane::Ocr, ExecLane::Main, ExecLane::Exclusive] {
+        for other in [ExecLane::Ocr, ExecLane::Main, ExecLane::Audio, ExecLane::Exclusive] {
             if lane.shares_with(other) {
                 beat = beat.max(self.lane_reply_ticks[Self::lane_slot(other)].load(Ordering::Acquire));
             }
@@ -608,6 +609,7 @@ impl ConnInner {
             last_activity_ticks: AtomicI64::new(tick_count64()),
             last_reply_ticks: AtomicI64::new(start_reply),
             lane_reply_ticks: [
+                AtomicI64::new(start_reply),
                 AtomicI64::new(start_reply),
                 AtomicI64::new(start_reply),
                 AtomicI64::new(start_reply),

@@ -4992,12 +4992,23 @@ impl IWorkerEngine for RealEngine {
         let whisper_comp = st
             .whisper_model
             .map_or(ModelCatalog::WHISPER, WhisperModel::component_id);
-        let res = run_usage("whisper", whisper_comp, whisper_label, || {
-            st.whisper
-                .as_ref()
-                .expect("whisper")
-                .transcribe(pcm_16k_mono, language, started)
-        });
+        let whisper_key = st.whisper_device.as_ref().map_or_else(|| "cpu".to_string(), DeviceGate::key);
+        let Some(whisper) = st.whisper.take() else {
+            return Err(WorkerError::Loading(ModelCatalog::WHISPER.to_string()));
+        };
+        st.out.push(Slot::Whisper);
+        drop(st);
+        let res = {
+            let _turn = self.devices.enter(whisper_key, true);
+            run_usage("whisper", whisper_comp, whisper_label, || {
+                whisper.transcribe(pcm_16k_mono, language, started)
+            })
+        };
+        let mut st = self.state.lock().expect("real engine lock");
+        st.out.retain(|s| *s != Slot::Whisper);
+        if st.whisper.is_none() {
+            st.whisper = Some(whisper);
+        }
         match res {
             Ok(mut r) => {
                 st.run_failures.remove("whisper");
@@ -5058,6 +5069,13 @@ impl IWorkerEngine for RealEngine {
                 return Err(e);
             }
         };
+        let embedder_dropped = st.embedder.take().is_some();
+        if embedder_dropped {
+            st.residency.unloaded(Slot::TextTower);
+            st.residency.unloaded(Slot::VisionTower);
+            crate::memory::log_step("drop_embedder_for_model_bench");
+            crate::memory::trim_working_set("drop embedder for model bench");
+        }
         if res.nsfw.is_none() {
             res.nsfw = st.bench_nsfw();
         }
@@ -5080,6 +5098,9 @@ impl IWorkerEngine for RealEngine {
         }
         for slot in [Slot::Ocr, Slot::Nsfw, Slot::Whisper, Slot::Ner] {
             st.unload(slot);
+        }
+        if embedder_dropped && let Err(e) = st.ensure_embedder() {
+            Log::warn(&format!("bench: embedder not reloaded ({})", e.wire_message()));
         }
         Ok(res)
     }

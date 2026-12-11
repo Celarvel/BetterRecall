@@ -1491,6 +1491,7 @@ impl IWorkerEngine for LaneEngine {
         FakeEngine.embed_text(text, kind)
     }
     fn transcribe(&self, pcm: &[f32], src: &str, lang: &str) -> Result<TranscribeResult, WorkerError> {
+        thread::sleep(Duration::from_millis(self.embed_ms));
         FakeEngine.transcribe(pcm, src, lang)
     }
     fn bench(&self) -> Result<BenchResult, WorkerError> {
@@ -1603,7 +1604,32 @@ fn other_ops_wait_for_both_lanes() {
 }
 
 #[test]
-fn hello_reports_two_lanes() {
+fn transcription_runs_beside_embedding() {
+    let (mut h, _dir) = lane_harness("lanes-audio", 0, 600);
+    write_req(&mut h, &text_req(1), &[]);
+    write_req(
+        &mut h,
+        &WorkerRequest {
+            id: 2,
+            op: "transcribe".into(),
+            format: Some("f32".into()),
+            sample_rate: Some(16_000),
+            channels: Some(1),
+            source: Some("system".into()),
+            language: Some("auto".into()),
+            ..Default::default()
+        },
+        &pcm_sine(0.2, 16_000),
+    );
+    let replies = read_reply_ids(&mut h, 2);
+    let last = replies.iter().map(|r| r.1).max().unwrap();
+    assert!(last < Duration::from_millis(1100), "ran one after the other: {replies:?}");
+    h.close_server();
+    assert_eq!(LoopExit::PipeClosed, h.join_loop());
+}
+
+#[test]
+fn hello_reports_three_lanes() {
     let (mut h, _dir) = lane_harness("lanes-hello", 0, 0);
     let (r, _) = h.call(
         WorkerRequest {
@@ -1612,7 +1638,7 @@ fn hello_reports_two_lanes() {
         },
         &[],
     );
-    assert_eq!(Some(2), r.hello.unwrap().lanes);
+    assert_eq!(Some(3), r.hello.unwrap().lanes);
     h.close_server();
     assert_eq!(LoopExit::PipeClosed, h.join_loop());
 }

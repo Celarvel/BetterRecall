@@ -168,11 +168,12 @@ impl WorkerClient {
         self.lane_waiting(WorkerLane::Keyframe) > 0
     }
 
+    pub fn worker_lanes(&self) -> u8 {
+        self.supervisor.hello().and_then(|h| h.lanes).unwrap_or(1)
+    }
+
     pub fn parallel_lanes(&self) -> bool {
-        self.supervisor
-            .hello()
-            .and_then(|h| h.lanes)
-            .is_some_and(|n| n >= br_contracts::worker_lanes::PARALLEL_LANES)
+        self.worker_lanes() >= 2
     }
 
     pub fn supervisor(&self) -> &Arc<WorkerSupervisor> {
@@ -383,9 +384,10 @@ impl WorkerClient {
         language: &str,
         ct: &CancelToken,
     ) -> Result<TranscribeResult, WorkerError> {
-        if !self
-            .screen_reads
-            .wait_for_reads(ScreenReadsFirst::MAX_WAIT, ct)
+        if self.worker_lanes() < br_contracts::worker_lanes::PARALLEL_LANES
+            && !self
+                .screen_reads
+                .wait_for_reads(ScreenReadsFirst::MAX_WAIT, ct)
         {
             return Err(WorkerError::Cancelled);
         }

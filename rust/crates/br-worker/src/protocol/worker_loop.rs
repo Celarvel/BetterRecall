@@ -105,7 +105,7 @@ impl Drop for StopAllGuard<'_> {
 
 type Job = (ZeroOnDrop<Vec<u8>>, ZeroOnDrop<Vec<u8>>);
 
-const LANE_COUNT: usize = 2;
+const LANE_COUNT: usize = 3;
 
 struct LaneState {
     queues: [VecDeque<Job>; LANE_COUNT],
@@ -224,6 +224,7 @@ fn lane_index(lane: ExecLane) -> Option<usize> {
     match lane {
         ExecLane::Ocr => Some(0),
         ExecLane::Main => Some(1),
+        ExecLane::Audio => Some(2),
         ExecLane::Exclusive => None,
     }
 }
@@ -281,7 +282,7 @@ impl WorkerLoop {
             }),
             ka_cv: Condvar::new(),
             lanes: Mutex::new(LaneState {
-                queues: [VecDeque::new(), VecDeque::new()],
+                queues: [VecDeque::new(), VecDeque::new(), VecDeque::new()],
                 busy: [false; LANE_COUNT],
                 closing: false,
                 failed: None,
@@ -310,7 +311,11 @@ impl WorkerLoop {
                 );
             });
             let _close_guard = CloseLanesGuard { shared };
-            for (index, name) in ["BetterRecall.WorkerOcrLane", "BetterRecall.WorkerMainLane"]
+            for (index, name) in [
+                "BetterRecall.WorkerOcrLane",
+                "BetterRecall.WorkerMainLane",
+                "BetterRecall.WorkerAudioLane",
+            ]
                 .into_iter()
                 .enumerate()
             {

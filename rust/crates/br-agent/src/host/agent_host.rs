@@ -5038,7 +5038,7 @@ impl AgentControl for AgentHost {
             unlocked_until: self.gate.until(),
             audio: self.audio_state(),
             queue: QueueState {
-                pending: stats.pending_embeddings,
+                pending: i32::try_from(stats.pending_new.max(0)).unwrap_or(i32::MAX),
             },
             device,
             store: stats,
