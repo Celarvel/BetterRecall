@@ -147,3 +147,26 @@ fn cpp_throw_names_throwing_module_and_type() {
     assert!(out.contains("| C++ throw from ") && out.contains(".exe"), "{out}");
     assert!(out.ends_with(" type rust_panic"), "{out}");
 }
+
+#[test]
+fn backtick_text_is_redacted_unless_it_names_code() {
+    let out = panic_report::redact("byte index 4 is not a char boundary; it is inside 'ő' (bytes 2..5) of `DE89 3704 0044 secret`[...]");
+    assert!(!out.contains("secret"));
+    assert!(!out.contains("3704"));
+    assert!(!out.contains('ő'));
+    assert!(out.contains("`...`"));
+    assert!(out.contains("'...'"));
+    assert!(out.contains("byte index 4 is not a char boundary"));
+    let api = panic_report::redact("called `Option::unwrap()` on a `None` value");
+    assert_eq!(api, "called `Option::unwrap()` on a `None` value");
+    assert_eq!(panic_report::redact("bad `password123`"), "bad `...`");
+    assert_eq!(panic_report::redact("open `C:\\Users\\me"), "open `...`");
+}
+
+#[test]
+fn apostrophes_in_words_stay() {
+    assert_eq!(
+        panic_report::redact("can't open the store; it's locked"),
+        "can't open the store; it's locked"
+    );
+}

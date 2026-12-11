@@ -185,26 +185,43 @@ pub fn payload_text(payload: &(dyn Any + Send)) -> String {
     }
 }
 
+fn code_name(text: &str) -> bool {
+    let named = matches!(text, "Ok" | "Err" | "Some" | "None")
+        || text.contains("::")
+        || text.ends_with("()");
+    named
+        && text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '<' | '>' | '(' | ')'))
+}
+
 pub fn redact(message: &str) -> String {
+    let chars: Vec<char> = message.chars().collect();
     let mut out = String::with_capacity(message.len().min(MAX_MESSAGE_CHARS + 3));
-    let mut quoted = false;
-    for c in message.chars() {
-        if c == '"' {
-            if !quoted {
-                out.push_str("\"...");
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' || c == '`' {
+            let close = chars[i + 1..].iter().position(|&d| d == c).map(|p| i + 1 + p);
+            let inner: String = chars[i + 1..close.unwrap_or(chars.len())].iter().collect();
+            out.push(c);
+            if c == '`' && close.is_some() && code_name(&inner) {
+                out.push_str(&inner);
             } else {
-                out.push('"');
+                out.push_str("...");
             }
-            quoted = !quoted;
+            out.push(c);
+            i = close.map_or(chars.len(), |p| p + 1);
             continue;
         }
-        if quoted {
+        if c == '\'' && chars.get(i + 2) == Some(&'\'') {
+            out.push_str("'...'");
+            i += 3;
             continue;
         }
         out.push(if c.is_control() { ' ' } else { c });
-    }
-    if quoted {
-        out.push('"');
+        i += 1;
     }
     if out.chars().count() > MAX_MESSAGE_CHARS {
         out = out.chars().take(MAX_MESSAGE_CHARS).collect();
