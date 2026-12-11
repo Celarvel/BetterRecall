@@ -724,6 +724,8 @@ fn checksums() {
     assert_eq!(Some(22), Redactor::iban_span("NL91 ABNA 0417 1643 00 BIC"));
     assert_eq!(None, Redactor::iban_span("NL91ABNA0417164301"));
     assert_eq!(None, Redactor::iban_span("ZZ91ABNA0417164300"));
+    assert_eq!(None, Redactor::iban_span("DE\u{1ed1}\u{1ed1}\u{1ed1}\u{1ed1}\u{1ed1}\u{1ed1}\u{1ed1}\u{1ed1}"));
+    assert_eq!(None, Redactor::iban_span("DE8\u{1ed1}\u{1ed1}\u{1ed1}\u{1ed1}\u{1ed1}\u{1ed1}\u{1ed1}"));
     assert_eq!(None, Redactor::card_span("41111111111111112"));
     assert_eq!(Some((0, 19)), Redactor::card_span("4111 1111 1111 1111 2"));
 }

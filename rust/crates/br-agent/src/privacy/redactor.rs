@@ -868,7 +868,8 @@ fn is_card(s: &str) -> bool {
 
 fn mod97(iban: &str) -> i32 {
     let mut r = 0i32;
-    for ch in iban[4..].chars().chain(iban[..4].chars()) {
+    let split = iban.char_indices().nth(4).map_or(iban.len(), |(i, _)| i);
+    for ch in iban[split..].chars().chain(iban[..split].chars()) {
         if ch.is_ascii_digit() {
             r = (r * 10 + (ch as i32 - '0' as i32)) % 97;
         } else if ch.is_ascii_uppercase() {

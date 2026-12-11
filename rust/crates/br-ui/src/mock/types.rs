@@ -1873,8 +1873,9 @@ pub fn status_full_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
 }
 
 pub fn app_name(app: &str) -> &str {
-    if app.len() >= 4 && app[app.len() - 4..].eq_ignore_ascii_case(".exe") {
-        &app[..app.len() - 4]
+    let n = app.len();
+    if n >= 4 && app.as_bytes()[n - 4..].eq_ignore_ascii_case(b".exe") {
+        &app[..n - 4]
     } else {
         app
     }
@@ -1956,6 +1957,18 @@ pub fn demo_image_filename_for_title(title: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_name_strips_exe_and_keeps_multibyte_names_whole() {
+        assert_eq!(app_name("chrome.exe"), "chrome");
+        assert_eq!(app_name("Code.EXE"), "Code");
+        assert_eq!(app_name("Cốc Cốc"), "Cốc Cốc");
+        assert_eq!(app_name("Trình duyệt Cốc Cốc.exe"), "Trình duyệt Cốc Cốc");
+        assert_eq!(app_name("日本語"), "日本語");
+        assert_eq!(app_name("ệ"), "ệ");
+        assert_eq!(app_name(".exe"), "");
+        assert_eq!(app_name(""), "");
+    }
 
     #[test]
     fn worker_starting_shows_as_starting_ai_models() {

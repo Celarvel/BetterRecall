@@ -101,3 +101,49 @@ fn sigabrt_is_logged_with_a_stack() {
     let lines = LINES.lock().unwrap_or_else(|e| e.into_inner()).clone();
     assert!(lines.iter().any(|l| l.starts_with("abort() called on thread ") && l.contains("| stack: ")), "{lines:?}");
 }
+
+#[test]
+fn access_violation_names_module_and_kind() {
+    let here = access_violation_names_module_and_kind as fn() as usize;
+    let out = panic_report::exception_text(0xC000_0005, here, &[1, 0x10]);
+    assert!(out.starts_with("0xC0000005 at "), "{out}");
+    assert!(out.contains(".exe+0x"), "{out}");
+    assert!(out.ends_with("| write of 0x10"), "{out}");
+}
+
+#[test]
+fn unknown_address_and_bad_cpp_info_stay_readable() {
+    let out = panic_report::exception_text(0xE06D_7363, 0x10, &[0x1993_0520, 0, 0x20, 0x30]);
+    assert!(out.starts_with("0xE06D7363 at 0x10 | C++ throw from 0x30"), "{out}");
+    assert!(!out.contains(" type "), "{out}");
+}
+
+static CPP_PARAMS: Mutex<Option<Vec<usize>>> = Mutex::new(None);
+
+unsafe extern "system" fn grab(info: *mut windows::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> i32 {
+    // SAFETY: the system passes valid EXCEPTION_POINTERS to a vectored handler.
+    if let Some(r) = unsafe { info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()) }
+        && r.ExceptionCode.0 as u32 == 0xE06D_7363
+    {
+        let n = (r.NumberParameters as usize).min(15);
+        let mut slot = CPP_PARAMS.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(r.ExceptionInformation[..n].to_vec());
+        }
+    }
+    0
+}
+
+#[test]
+fn cpp_throw_names_throwing_module_and_type() {
+    use windows::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, RemoveVectoredExceptionHandler};
+    // SAFETY: `grab` only reads the exception record and returns EXCEPTION_CONTINUE_SEARCH.
+    let h = unsafe { AddVectoredExceptionHandler(1, Some(grab)) };
+    let _ = std::panic::catch_unwind(|| std::panic::resume_unwind(Box::new(7u8)));
+    // SAFETY: `h` was returned by AddVectoredExceptionHandler above.
+    unsafe { RemoveVectoredExceptionHandler(h) };
+    let params = CPP_PARAMS.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("Rust panic is a C++ exception on MSVC");
+    let out = panic_report::exception_text(0xE06D_7363, 0, &params);
+    assert!(out.contains("| C++ throw from ") && out.contains(".exe"), "{out}");
+    assert!(out.ends_with(" type rust_panic"), "{out}");
+}

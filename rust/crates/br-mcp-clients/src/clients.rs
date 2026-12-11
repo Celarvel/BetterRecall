@@ -58,7 +58,7 @@ fn claude_msix_package(env: &ClientEnv) -> Option<PathBuf> {
         .filter(|e| {
             e.file_name()
                 .to_str()
-                .is_some_and(|n| n.len() > 7 && n[..7].eq_ignore_ascii_case("claude_"))
+                .is_some_and(|n| n.len() > 7 && n.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("claude_")))
                 && e.file_type().is_ok_and(|t| t.is_dir())
         })
         .map(|e| e.path())
