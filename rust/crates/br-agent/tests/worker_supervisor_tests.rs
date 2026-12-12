@@ -249,6 +249,36 @@ fn shutdown_does_not_kill_the_worker_started_after_it() {
 }
 
 #[test]
+fn a_worker_that_closed_its_pipe_itself_is_waited_for_before_the_next_start() {
+    let l = PidWorkerLauncher::new();
+    let sup = WorkerSupervisor::with_options(
+        l.clone(),
+        PathBuf::from("x"),
+        || 120,
+        SupervisorOptions {
+            verify_client_pid: false,
+            ..Default::default()
+        },
+    );
+    let client = WorkerClient::new(sup.clone());
+    let ct = cancel_after(Duration::from_secs(30));
+    client.embed_text("exit-idle", "query", &ct.token()).unwrap();
+    let first = sup.pid();
+    assert!(
+        until(|| !sup.is_running(), Duration::from_secs(5)),
+        "the closed pipe was not noticed"
+    );
+    client.embed_text("b", "query", &ct.token()).unwrap();
+    assert_ne!(first, sup.pid());
+    assert!(
+        !l.alive.lock().unwrap().contains_key(&first),
+        "the new worker started while the old one was still running"
+    );
+    assert_eq!(0, sup.failures());
+    sup.dispose();
+}
+
+#[test]
 fn vc_runtime_cache_is_stale_before_the_first_check() {
     let now = tick_count64();
     assert!(!VcRuntime::fresh(i64::MIN, now));

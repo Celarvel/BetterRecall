@@ -243,6 +243,11 @@ impl GuardrailPolicy {
         GuardReason::None
     }
 
+    pub fn is_denied_exe(exe_path: &str, p: &PrivacySettings) -> bool {
+        Self::is_denied_process(exe_path, &p.deny_processes)
+            || Self::is_denied_path(exe_path, &p.deny_path_prefixes)
+    }
+
     pub fn evaluate(
         foreground: Option<&WindowInfo>,
         p: &PrivacySettings,

@@ -13,11 +13,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use br_contracts::{DataPaths, InstallLayout};
 use br_integrity::{
-    CheckOutcome, EnforceAction, INTEGRITY_EXIT_CODE, ProgramKind, check_install, enforce_outcome_in,
+    CheckOutcome, EnforceAction, INTEGRITY_EXIT_CODE, ProgramKind, Purpose, TrustRoot,
+    check_copy_of, check_install, enforce_outcome_in, load_startup_trust_with_root,
 };
 use serde_json::Value;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
@@ -236,6 +237,36 @@ fn verify_install_outcome(
         )),
         _ => Ok(()),
     }
+}
+
+fn relay_copy_outcome(
+    install_dir: &Path,
+    home: &Path,
+    v1: Option<&TrustRoot>,
+    copy: &Path,
+    now: SystemTime,
+) -> CheckOutcome {
+    let Some(root_trust) = v1 else {
+        return CheckOutcome::Skipped;
+    };
+    let trust = match load_startup_trust_with_root(root_trust, home, install_dir, now) {
+        Ok(t) => t,
+        Err(e) => return CheckOutcome::Failed(e),
+    };
+    match check_copy_of(install_dir, &trust, Purpose::Startup, InstallLayout::MCP_EXE, copy) {
+        Ok(signed_by) => CheckOutcome::Ok(signed_by),
+        Err(e) => CheckOutcome::Failed(e),
+    }
+}
+
+pub fn verify_relay_copy(
+    install_dir: &Path,
+    home: &Path,
+    v1: Option<&TrustRoot>,
+    copy: &Path,
+) -> Result<(), StartError> {
+    let outcome = relay_copy_outcome(install_dir, home, v1, copy, SystemTime::now());
+    verify_install_outcome(install_dir, home, outcome)
 }
 
 pub fn start_real_server(install_dir: &Path, args: &[String]) -> Result<ChildHandles, StartError> {
@@ -803,6 +834,45 @@ mod tests {
                 verify_install_outcome(&install, &dir, changed()),
                 Err(StartError::Integrity(_))
             ));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relay_copy_check_logs_and_honours_developer_mode_s17_6_03() {
+        let tmp = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = tmp.join(format!(
+            "br-mcp-s17-6-03-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let install = dir.join("install");
+        std::fs::create_dir_all(&install).unwrap();
+        let copy = dir.join(InstallLayout::MCP_EXE);
+        std::fs::write(&copy, b"relay").unwrap();
+        let bad_root = TrustRoot::new(b"not a trust file".to_vec(), b"not a signature".to_vec());
+
+        verify_relay_copy(&install, &dir, None, &copy).expect("no trust root skips the check");
+
+        br_contracts::developer::with_machine_flag_override(false, || {
+            assert!(matches!(
+                verify_relay_copy(&install, &dir, Some(&bad_root), &copy),
+                Err(StartError::Integrity(_))
+            ));
+        });
+        let log_path = DataPaths::logs_dir(&dir).join("integrity.log");
+        let text = std::fs::read_to_string(&log_path).expect("integrity.log written");
+        assert!(text.contains("[headless]"));
+
+        let settings = DataPaths::settings_file(&dir);
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, r#"{"developer":{"mode":true}}"#).unwrap();
+        br_contracts::developer::with_machine_flag_override(true, || {
+            verify_relay_copy(&install, &dir, Some(&bad_root), &copy)
+                .expect("developer mode allows a changed relay copy");
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

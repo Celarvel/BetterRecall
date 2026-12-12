@@ -7,6 +7,8 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 use std::sync::RwLock;
 
+use zeroize::Zeroize;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VectorFilter {
     pub from_ms: i64,
@@ -113,6 +115,18 @@ impl Segment {
         self.app.resize(cap, 0);
         self.site.resize(cap, 0);
         self.alive.resize(cap, false);
+    }
+
+    fn wipe(&mut self) {
+        self.bits.as_mut_slice().zeroize();
+        self.ts.as_mut_slice().zeroize();
+    }
+}
+
+impl Drop for Segment {
+    // PRIVACY: zero embedding sign bits and timestamps before the segment memory goes back to the heap (clear, purge all, close).
+    fn drop(&mut self) {
+        self.wipe();
     }
 }
 
@@ -557,5 +571,23 @@ mod tests {
         }
         let after = idx.memory_bytes();
         assert!(after > empty, "expected {after} > {empty}");
+    }
+
+    #[test]
+    fn segment_wipe_zeroes_bits_and_timestamps() {
+        let idx = BinaryVectorIndex::new();
+        let v = vec![1.0f32; 128];
+        for i in 1..=10 {
+            idx.upsert(i, &v, i * 1000, 0, "app.exe", "example.com");
+        }
+        let mut st = idx.lock.write().unwrap();
+        let seg = st.segments.get_mut(&128).unwrap();
+        assert!(seg.bits.iter().any(|&w| w != 0));
+        assert!(seg.ts.iter().any(|&t| t != 0));
+        let (bits_len, ts_len) = (seg.bits.len(), seg.ts.len());
+        seg.wipe();
+        assert_eq!((seg.bits.len(), seg.ts.len()), (bits_len, ts_len));
+        assert!(seg.bits.iter().all(|&w| w == 0));
+        assert!(seg.ts.iter().all(|&t| t == 0));
     }
 }

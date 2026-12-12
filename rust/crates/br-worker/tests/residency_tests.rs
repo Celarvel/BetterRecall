@@ -55,6 +55,20 @@ fn make_room_skips_in_use() {
 }
 
 #[test]
+fn make_room_skips_checked_out_slots() {
+    let t0 = Instant::now();
+    let mut r = Residency::for_edition(false);
+    r.budget_mb = 700;
+    r.loaded(Slot::Ocr, 250, t0);
+    r.loaded(Slot::Nsfw, 90, t0 + Duration::from_secs(10));
+    r.loaded(Slot::Ner, 180, t0 + Duration::from_secs(20));
+
+    let evict = r.make_room_except(850, &[Slot::Whisper, Slot::Ocr]);
+    assert_eq!(vec![Slot::Nsfw, Slot::Ner], evict);
+    assert!(!evict.contains(&Slot::Ocr));
+}
+
+#[test]
 fn unloaded_frees_budget() {
     let t0 = Instant::now();
     let mut r = Residency::for_edition(false);

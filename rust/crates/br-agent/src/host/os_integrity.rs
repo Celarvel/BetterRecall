@@ -208,10 +208,11 @@ impl OsIntegrityService {
         if *ig == before {
             return Ok(false);
         }
-        ig.save(&self.ignore_file()).map_err(|e| {
+        if let Err(e) = ig.save(&self.ignore_file()) {
+            *ig = before;
             AgentLog::warn_err("os-integrity: ignore list not saved", &e.to_string());
-            "The ignore list could not be saved.".to_string()
-        })?;
+            return Err("The ignore list could not be saved.".to_string());
+        }
         AgentLog::info(&format!(
             "os-integrity: {check} {}",
             if ignored {
@@ -233,11 +234,13 @@ impl OsIntegrityService {
             return Ok(0);
         };
         let mut ig = self.ignore.lock().unwrap_or_else(|e| e.into_inner());
+        let before = ig.clone();
         let n = ig.add_all(&report);
-        ig.save(&self.ignore_file()).map_err(|e| {
+        if let Err(e) = ig.save(&self.ignore_file()) {
+            *ig = before;
             AgentLog::warn_err("os-integrity: ignore list not saved", &e.to_string());
-            "The ignore list could not be saved.".to_string()
-        })?;
+            return Err("The ignore list could not be saved.".to_string());
+        }
         AgentLog::info(&format!("os-integrity: ignore all ({n})"));
         Ok(n)
     }

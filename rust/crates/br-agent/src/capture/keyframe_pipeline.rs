@@ -1008,7 +1008,7 @@ impl KeyframePipeline {
             tick_count64,
             procs,
             move |pending: &mut PendingEncode, level: EncodeLevel| {
-                encode_and_store(&inner_for_enc, pending, level)
+                encode_and_store(&inner_for_enc, pending, level).unwrap_or(0.0)
             },
             |_pending, why| {
                 AgentLog::warn(&format!("keyframe dropped by the CPU budget ({why})"));
@@ -2408,7 +2408,9 @@ fn drain_governor(inner: &PipelineInner, ticket: Option<u64>) -> usize {
         };
         let ms = encode_and_store(inner, &mut item, level);
         drop(item);
-        if let Some(ref mut gov) = *inner.governor.lock().unwrap_or_else(|e| e.into_inner()) {
+        if let Some(ms) = ms
+            && let Some(ref mut gov) = *inner.governor.lock().unwrap_or_else(|e| e.into_inner())
+        {
             gov.finish(level, ms);
         }
     }
@@ -2534,15 +2536,17 @@ fn map_worker_err(e: WorkerError, ocr_installed: bool) -> OcrReadOutcome {
     }
 }
 
-fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeLevel) -> f64 {
+fn encode_and_store(
+    inner: &PipelineInner,
+    p: &mut PendingEncode,
+    level: EncodeLevel,
+) -> Option<f64> {
     // PRIVACY: drop pending encodes invalidated by a panic or purge flush before touching disk or CPU.
     if inner.flushed_since(p.flush_gen) {
-        return 0.0;
+        return None;
     }
     let s = (inner.settings)();
-    let Some(store) = (inner.store)() else {
-        return 0.0;
-    };
+    let store = (inner.store)()?;
     let g = &p.grab;
     let cpu0 = current_thread_cpu_ms();
     let sw = Instant::now();
@@ -2553,7 +2557,7 @@ fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeL
         Err(e) => {
             inner.failed.fetch_add(1, Ordering::AcqRel);
             AgentLog::warn_err("keyframe encode", &e);
-            return (current_thread_cpu_ms() - cpu0).max(0.0);
+            return Some((current_thread_cpu_ms() - cpu0).max(0.0));
         }
     };
     let cpu = (current_thread_cpu_ms() - cpu0).max(0.0);
@@ -2579,7 +2583,7 @@ fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeL
     // PRIVACY: re-check `flush_gen` after encoding so frames raced by a panic or purge are zeroized and never written to the store.
     if inner.flushed_since(p.flush_gen) {
         bytes.zeroize();
-        return gov_charge;
+        return Some(gov_charge);
     }
     match inner.store_keyframe(StoreKeyframeArgs {
         store: &*store,
@@ -2605,5 +2609,5 @@ fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeL
             AgentLog::warn_err("keyframe store", &e.to_string());
         }
     }
-    gov_charge
+    Some(gov_charge)
 }

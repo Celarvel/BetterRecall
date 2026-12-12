@@ -14,7 +14,7 @@ use std::time::Duration;
 use br_contracts::{ReplaySettings, ReplayTextReason, ReplayTextStatus, Settings};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
-use crate::audio::{AudioReplayEncoder, LoopbackHub};
+use crate::audio::{AudioReplayEncoder, LoopbackHub, SessionMeter};
 use crate::capture::change_map::CapturePolicy;
 use crate::capture::gpu_devices::{AdapterInfo, GpuDeviceCache, GpuDevices, OutputInfo};
 use crate::capture::keyframe_pipeline::KeyframePipeline;
@@ -78,6 +78,8 @@ pub struct CaptureService {
     pipeline: Option<Arc<KeyframePipeline>>,
     redactions: Option<Arc<RedactionMasks>>,
     loopback: Arc<LoopbackHub>,
+    session_meter: Option<SessionMeterProvider>,
+    replay_meter: Mutex<Option<Arc<SessionMeter>>>,
     monitor_selection_file: Option<PathBuf>,
     devices: Arc<GpuDeviceCache>,
     engine: Mutex<Option<Arc<ReplayEngine>>>,
@@ -116,6 +118,7 @@ pub struct CaptureService {
 }
 
 pub type PerfContextProvider = Arc<dyn Fn() -> br_contracts::performance::PerfContext + Send + Sync>;
+pub type SessionMeterProvider = Arc<dyn Fn() -> Option<Arc<SessionMeter>> + Send + Sync>;
 
 pub struct CaptureServiceOptions {
     pub lock_memory: bool,
@@ -123,6 +126,7 @@ pub struct CaptureServiceOptions {
     pub perf_context: Option<PerfContextProvider>,
     pub monitor_selection_file: Option<PathBuf>,
     pub loopback: Option<Arc<LoopbackHub>>,
+    pub session_meter: Option<SessionMeterProvider>,
 }
 
 impl CaptureService {
@@ -209,6 +213,7 @@ impl CaptureService {
                 perf_context: None,
                 monitor_selection_file: None,
                 loopback: None,
+                session_meter: None,
             },
         )
     }
@@ -244,6 +249,8 @@ impl CaptureService {
             pipeline: pipeline.clone(),
             redactions,
             loopback: opts.loopback.unwrap_or_else(|| Arc::new(LoopbackHub::new())),
+            session_meter: opts.session_meter,
+            replay_meter: Mutex::new(None),
             monitor_selection_file: opts.monitor_selection_file,
             devices: devices.clone(),
             engine: Mutex::new(None),
@@ -877,11 +884,14 @@ impl CaptureService {
         };
         if let Some(old) = old {
             old.stop();
+            *self.replay_meter.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         if start_new {
             let guard = self.guard.clone();
+            let meter = self.session_meter.as_ref().and_then(|f| f());
+            *self.replay_meter.lock().unwrap_or_else(|e| e.into_inner()) = meter.clone();
             let muted: BoolProvider =
-                Arc::new(move || guard.audio_now().gate != AudioGate::Allowed);
+                Arc::new(move || Self::replay_mute_now(&guard, meter.as_deref()));
             match AudioReplayEncoder::new(
                 self.loopback.clone(),
                 clamped_seconds,
@@ -896,6 +906,7 @@ impl CaptureService {
                         .succeeded();
                 }
                 Err(e) => {
+                    *self.replay_meter.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     let next_s = self
                         .audio_retry
                         .lock()
@@ -921,7 +932,17 @@ impl CaptureService {
     }
 
     pub fn replay_audio_muted(&self) -> bool {
-        self.guard.audio_now().gate != AudioGate::Allowed
+        let meter = self
+            .replay_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Self::replay_mute_now(&self.guard, meter.as_deref())
+    }
+
+    // PRIVACY: replay audio is muted while the window in front is not allowed or a denied app plays sound behind it.
+    pub fn replay_mute_now(guard: &GuardrailService, meter: Option<&SessionMeter>) -> bool {
+        guard.audio_now().gate != AudioGate::Allowed || meter.is_some_and(|m| m.denied_now())
     }
 
     pub fn save_replay(&self, output: &mut dyn Write) -> Result<i32, String> {
@@ -1774,6 +1795,7 @@ impl CaptureService {
         if let Some(a) = self.audio.lock().unwrap_or_else(|e| e.into_inner()).take() {
             a.stop();
         }
+        *self.replay_meter.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.devices.clear();
     }
 }

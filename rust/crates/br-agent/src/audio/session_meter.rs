@@ -182,6 +182,7 @@ fn process_snapshot() -> HashMap<u32, (u32, String)> {
 pub struct SessionMeter {
     timeline: Mutex<SoundTimeline>,
     denied: Mutex<SoundTimeline>,
+    denied_now: AtomicBool,
     stop: AtomicBool,
     working: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -192,6 +193,7 @@ impl SessionMeter {
         let me = Arc::new(Self {
             timeline: Mutex::new(SoundTimeline::new()),
             denied: Mutex::new(SoundTimeline::new()),
+            denied_now: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             working: AtomicBool::new(true),
             thread: Mutex::new(None),
@@ -212,6 +214,7 @@ impl SessionMeter {
         Arc::new(Self {
             timeline: Mutex::new(SoundTimeline::new()),
             denied: Mutex::new(SoundTimeline::new()),
+            denied_now: AtomicBool::new(false),
             stop: AtomicBool::new(true),
             working: AtomicBool::new(true),
             thread: Mutex::new(None),
@@ -226,6 +229,7 @@ impl SessionMeter {
     }
 
     pub fn note_denied(&self, qpc_100ns: i64, app: Option<&str>) {
+        self.denied_now.store(app.is_some(), Ordering::Release);
         self.denied
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -242,6 +246,10 @@ impl SessionMeter {
             .spans(start_qpc, end_qpc)
     }
 
+    pub fn denied_now(&self) -> bool {
+        self.working.load(Ordering::Acquire) && self.denied_now.load(Ordering::Acquire)
+    }
+
     pub fn loudest_app(&self, start_qpc: i64, end_qpc: i64) -> Option<String> {
         if !self.working.load(Ordering::Acquire) {
             return None;
@@ -253,6 +261,7 @@ impl SessionMeter {
     }
 
     pub fn clear(&self) {
+        self.denied_now.store(false, Ordering::Release);
         self.timeline
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -307,7 +316,7 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_exe: Denie
     };
     let mut managers: Vec<IAudioSessionManager2> = Vec::new();
     let mut sessions: Vec<Session> = Vec::new();
-    let mut labels: HashMap<u32, (Arc<str>, String)> = HashMap::new();
+    let mut labels: Labels = HashMap::new();
     let mut last_devices: Option<Instant> = None;
     let mut last_sessions: Option<Instant> = None;
     loop {
@@ -342,6 +351,7 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_exe: Denie
             Err(_) => false,
         });
         let now = OutputCapture::qpc_100ns(qpc());
+        me.denied_now.store(denied.is_some(), Ordering::Release);
         me.timeline
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -387,11 +397,11 @@ fn active_sessions(
     managers: &[IAudioSessionManager2],
     own_pids: &OwnPids,
     denied_exe: &DeniedExe,
-    labels: &mut HashMap<u32, (Arc<str>, String)>,
+    labels: &mut Labels,
 ) -> Vec<Session> {
     let mut out = Vec::new();
     let mut procs: Option<HashMap<u32, (u32, String)>> = None;
-    let mut seen: Vec<u32> = Vec::new();
+    let mut seen: Vec<(u32, u64)> = Vec::new();
     for m in managers {
         // SAFETY: `m` is a live IAudioSessionManager2 on this MTA thread.
         let Ok(list) = (unsafe { m.GetSessionEnumerator() }) else {
@@ -423,16 +433,16 @@ fn active_sessions(
             let Ok(meter) = ctl.cast::<IAudioMeterInformation>() else {
                 continue;
             };
-            seen.push(pid);
-            let (label, path) = labels
-                .entry(pid)
-                .or_insert_with(|| {
-                    let path = WindowInspector::process_path(pid);
-                    let s = stem(&path);
-                    let procs = procs.get_or_insert_with(process_snapshot);
-                    (Arc::from(host_label(pid, &s, procs)), path)
-                })
-                .clone();
+            let creation = crate::native::get_process_creation_time(pid);
+            if let Some(c) = creation {
+                seen.push((pid, c));
+            }
+            let (label, path) = cached_label(labels, pid, creation, || {
+                let path = WindowInspector::process_path(pid);
+                let s = stem(&path);
+                let procs = procs.get_or_insert_with(process_snapshot);
+                (Arc::from(host_label(pid, &s, procs)), path)
+            });
             if label.is_empty() {
                 continue;
             }
@@ -445,8 +455,22 @@ fn active_sessions(
             });
         }
     }
-    labels.retain(|pid, _| seen.contains(pid));
+    labels.retain(|key, _| seen.contains(key));
     out
+}
+
+type Labels = HashMap<(u32, u64), (Arc<str>, String)>;
+
+fn cached_label(
+    labels: &mut Labels,
+    pid: u32,
+    creation: Option<u64>,
+    make: impl FnOnce() -> (Arc<str>, String),
+) -> (Arc<str>, String) {
+    match creation {
+        Some(c) => labels.entry((pid, c)).or_insert_with(make).clone(),
+        None => make(),
+    }
 }
 
 #[cfg(test)]
@@ -511,6 +535,38 @@ mod tests {
         let mut lone = HashMap::new();
         lone.insert(5, (0, "msedgewebview2.exe".to_string()));
         assert_eq!("msedgewebview2", host_label(5, "msedgewebview2", &lone));
+    }
+
+    #[test]
+    fn reused_pid_gets_a_fresh_label_not_the_dead_process_cached_one() {
+        let mut labels = Labels::new();
+        let first = cached_label(&mut labels, 77, Some(1), || {
+            (Arc::from("notepad"), r"C:\Windows\notepad.exe".to_string())
+        });
+        assert_eq!("notepad", &*first.0);
+        let again = cached_label(&mut labels, 77, Some(1), || unreachable!());
+        assert_eq!("notepad", &*again.0);
+        let reused = cached_label(&mut labels, 77, Some(2), || {
+            (Arc::from("vault"), r"C:\Apps\vault.exe".to_string())
+        });
+        assert_eq!("vault", &*reused.0);
+        assert_eq!(r"C:\Apps\vault.exe", reused.1);
+        let unknown = cached_label(&mut labels, 78, None, || (Arc::from("x"), String::new()));
+        assert_eq!("x", &*unknown.0);
+        assert!(!labels.keys().any(|(pid, _)| *pid == 78));
+    }
+
+    #[test]
+    fn denied_now_follows_the_latest_denied_note_and_clear() {
+        let m = SessionMeter::for_test();
+        assert!(!m.denied_now());
+        m.note_denied(SEC, Some("vault"));
+        assert!(m.denied_now());
+        m.note_denied(2 * SEC, None);
+        assert!(!m.denied_now());
+        m.note_denied(3 * SEC, Some("vault"));
+        m.clear();
+        assert!(!m.denied_now());
     }
 
     #[test]

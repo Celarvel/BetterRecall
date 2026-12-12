@@ -3,7 +3,8 @@
 
 //! Worker side of the hardware balancer: measured rows per model kind on disk, this PC's devices and demand, one joint solve per pick.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use br_contracts::DataPaths;
 use br_contracts::hw_balance::{
@@ -28,8 +29,13 @@ pub struct BalanceStore {
     pub base_mb: f64,
 }
 
+static DEFERRED: Mutex<Vec<(PathBuf, Option<BalanceStore>)>> = Mutex::new(Vec::new());
+
 impl BalanceStore {
     pub fn load(home: &Path, key: &str) -> Self {
+        if let Some(s) = Self::deferred(home).filter(|s| s.key == key) {
+            return s;
+        }
         let read = std::fs::read_to_string(DataPaths::balance_cache(home))
             .ok()
             .and_then(|t| serde_json::from_str::<Self>(&t).ok());
@@ -39,6 +45,42 @@ impl BalanceStore {
                 key: key.to_string(),
                 ..Self::default()
             },
+        }
+    }
+
+    fn deferred(home: &Path) -> Option<Self> {
+        DEFERRED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(h, _)| h == home)
+            .and_then(|(_, s)| s.clone())
+    }
+
+    fn keep(self, home: &Path) {
+        let mut list = DEFERRED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = list.iter_mut().find(|(h, _)| h == home) {
+            entry.1 = Some(self);
+            return;
+        }
+        drop(list);
+        self.save(home);
+    }
+
+    pub fn defer_writes(home: &Path) {
+        let mut list = DEFERRED.lock().unwrap_or_else(PoisonError::into_inner);
+        list.retain(|(h, _)| h != home);
+        list.push((home.to_path_buf(), None));
+    }
+
+    pub fn end_deferred(home: &Path, commit: bool) {
+        let entry = {
+            let mut list = DEFERRED.lock().unwrap_or_else(PoisonError::into_inner);
+            let i = list.iter().position(|(h, _)| h == home);
+            i.map(|i| list.remove(i))
+        };
+        if commit && let Some((_, Some(store))) = entry {
+            store.save(home);
         }
     }
 
@@ -68,14 +110,14 @@ impl BalanceStore {
         let mut store = Self::load(home, key);
         let n = rows.len();
         store.replace_kind(kind, rows);
-        store.save(home);
+        store.keep(home);
         Log::info(&format!("balance: {n} measured {kind} rows stored"));
     }
 
     pub fn record_base(home: &Path, key: &str, base_mb: f64) {
         let mut store = Self::load(home, key);
         store.base_mb = base_mb;
-        store.save(home);
+        store.keep(home);
         Log::info(&format!("balance: worker base {base_mb:.0} MB without models"));
     }
 }
@@ -258,7 +300,7 @@ pub fn demands(s: &WorkerSettings, keyframes_per_second: f64) -> Vec<BalanceDema
         add(KIND_OCR, keyframes_per_second);
         add(KIND_NER, keyframes_per_second);
     }
-    if s.nsfw_filter && !s.lite_edition {
+    if s.nsfw_filter {
         add(KIND_NSFW, keyframes_per_second);
     }
     if s.audio_on && !s.lite_edition {
@@ -448,10 +490,27 @@ pub fn order_unmeasured(
         .iter()
         .map(|d| fits_unmeasured(home, main, s, kind, class_of(d)))
         .collect();
-    let mut idx: Vec<usize> = (0..order.len()).collect();
-    idx.sort_by_key(|&i| !fits[i]);
+    let estimates: Vec<f64> = order
+        .iter()
+        .map(|d| unmeasured_estimate_mb(kind, class_of(d)))
+        .collect();
+    let idx = unmeasured_rank(&fits, &estimates);
     let sorted: Vec<DeviceInfo> = idx.iter().map(|&i| order[i].clone()).collect();
     order.clone_from_slice(&sorted);
+}
+
+pub fn unmeasured_rank(fits: &[bool], estimates: &[f64]) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..fits.len()).collect();
+    idx.sort_by(|&a, &b| {
+        fits[b].cmp(&fits[a]).then_with(|| {
+            if fits[a] {
+                std::cmp::Ordering::Equal
+            } else {
+                estimates[a].total_cmp(&estimates[b])
+            }
+        })
+    });
+    idx
 }
 
 #[cfg(test)]
@@ -476,6 +535,68 @@ mod tests {
         BalanceStore::record_base(&dir, "k", 789.0);
         assert_eq!(789.0, BalanceStore::load(&dir, "k").base_mb);
         assert_eq!(0.0, BalanceStore::load(&dir, "other").base_mb);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn tmp_home(tag: &str) -> PathBuf {
+        let dir = std::env::var_os("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("br-bal-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn unmeasured_order_puts_the_smaller_device_first_when_nothing_fits() {
+        let igpu = unmeasured_estimate_mb(KIND_OCR, DeviceClass::IntegratedGpu);
+        let cpu = unmeasured_estimate_mb(KIND_OCR, DeviceClass::Cpu);
+        assert_eq!(vec![1, 0], unmeasured_rank(&[false, false], &[igpu, cpu]));
+        let igpu = unmeasured_estimate_mb(KIND_NSFW, DeviceClass::IntegratedGpu);
+        let cpu = unmeasured_estimate_mb(KIND_NSFW, DeviceClass::Cpu);
+        assert_eq!(vec![1, 0], unmeasured_rank(&[false, false], &[igpu, cpu]));
+    }
+
+    #[test]
+    fn unmeasured_order_keeps_the_plan_order_among_devices_that_fit() {
+        assert_eq!(vec![0, 1], unmeasured_rank(&[true, true], &[2200.0, 400.0]));
+        assert_eq!(vec![1, 0], unmeasured_rank(&[false, true], &[400.0, 2200.0]));
+        assert_eq!(vec![2, 1, 0], unmeasured_rank(&[false, false, true], &[2200.0, 400.0, 900.0]));
+    }
+
+    #[test]
+    fn lite_nsfw_filter_is_part_of_the_demand() {
+        let dir = tmp_home("lite-nsfw");
+        let mut s = WorkerSettings::from(&br_contracts::Settings::default(), &dir);
+        s.lite_edition = true;
+        s.nsfw_filter = true;
+        assert!(demands(&s, 1.0).iter().any(|d| d.kind == KIND_NSFW));
+        s.nsfw_filter = false;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!demands(&s, 1.0).iter().any(|d| d.kind == KIND_NSFW));
+    }
+
+    #[test]
+    fn deferred_rows_stay_in_memory_until_commit() {
+        let dir = tmp_home("defer");
+        BalanceStore::record_base(&dir, "k", 700.0);
+        BalanceStore::defer_writes(&dir);
+        BalanceStore::record_base(&dir, "k", 900.0);
+        BalanceStore::record(&dir, "k", KIND_OCR, vec![placeholder(KIND_OCR)]);
+        assert_eq!(900.0, BalanceStore::load(&dir, "k").base_mb);
+        assert_eq!(1, BalanceStore::load(&dir, "k").rows.len());
+        let saved = std::fs::read_to_string(DataPaths::balance_cache(&dir)).unwrap_or_default();
+        assert!(saved.contains("700"), "disk keeps the old base mid-bench");
+        BalanceStore::end_deferred(&dir, false);
+        assert_eq!(700.0, BalanceStore::load(&dir, "k").base_mb);
+        assert!(BalanceStore::load(&dir, "k").rows.is_empty(), "cancelled bench leaves the file alone");
+        BalanceStore::defer_writes(&dir);
+        BalanceStore::record(&dir, "k", KIND_OCR, vec![placeholder(KIND_OCR)]);
+        BalanceStore::end_deferred(&dir, true);
+        assert_eq!(1, BalanceStore::load(&dir, "k").rows.len());
+        BalanceStore::record_base(&dir, "k", 800.0);
+        assert_eq!(800.0, BalanceStore::load(&dir, "k").base_mb, "writes go straight to disk again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

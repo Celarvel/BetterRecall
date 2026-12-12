@@ -731,6 +731,43 @@ fn ah2_s8_replay_audio_mute_follows_the_guard() {
 }
 
 #[test]
+fn replay_audio_mutes_while_a_denied_app_plays_behind_an_allowed_window() {
+    let guard = GuardrailService::new(
+        Settings::default,
+        || false,
+        Vec::new,
+        std::path::Path::new(r"C:\nowhere\"),
+    );
+    guard.set_snapshot_for_test(GuardSnapshot {
+        taken_at_ms: tick_count64(),
+        foreground: Some(WindowInfo {
+            hwnd: 44,
+            pid: 1,
+            exe_path: r"C:\Windows\notepad.exe".to_string(),
+            title: "notes.txt".to_string(),
+            class_name: "Cls".to_string(),
+        }),
+        decision: GuardDecision::ALLOWED,
+        badge: BadgeResult::NotBrowser,
+        any_affinity: false,
+        mask_rects: Vec::new(),
+        per_monitor: Default::default(),
+        site: String::new(),
+        secrets: None,
+        fg_epoch: 0,
+        is_closed_sentinel: false,
+        probes_off: false,
+    });
+    let meter = br_agent::audio::SessionMeter::for_test();
+    assert!(!CaptureService::replay_mute_now(&guard, None));
+    assert!(!CaptureService::replay_mute_now(&guard, Some(&meter)));
+    meter.note_denied(OutputCapture::qpc_100ns(qpc()), Some("vault"));
+    assert!(CaptureService::replay_mute_now(&guard, Some(&meter)));
+    meter.note_denied(OutputCapture::qpc_100ns(qpc()), None);
+    assert!(!CaptureService::replay_mute_now(&guard, Some(&meter)));
+}
+
+#[test]
 fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_store() {
     let store = FakeStore::new();
     let transcribes = Arc::new(AtomicI32::new(0));

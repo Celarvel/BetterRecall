@@ -160,6 +160,60 @@ fn winlogon_shell_userinit_taskman_detected() {
 }
 
 #[test]
+fn non_ascii_paths_do_not_panic_in_system_root_expansion() {
+    let paths = [
+        r"C:\Users\Đức\tool.exe",
+        r"D:\a日本語\svc.exe",
+        r"C:\Người dùng\Tải xuống\app.exe",
+        r"\SystemRoot\システム\x.exe",
+        r"System32\ユーザー\x.exe",
+        "Đ",
+        "日本",
+    ];
+    for path in paths {
+        let shell = FakeProvider::clean().with_reg_string(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+            "Shell",
+            path,
+        );
+        let f = findings_of(run_check(CheckId::Winlogon, &shell).outcome);
+        assert_eq!(f.len(), 1, "{path}");
+
+        let userinit = FakeProvider::clean().with_reg_string(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+            "Userinit",
+            path,
+        );
+        let f = findings_of(run_check(CheckId::Winlogon, &userinit).outcome);
+        assert_eq!(f.len(), 1, "{path}");
+
+        let services = FakeProvider::clean().with_services(Ok(vec![ServiceEntry {
+            name: "UnicodeSvc".to_string(),
+            image_path: path.to_string(),
+            account: "LocalSystem".to_string(),
+            start_type: Some(2),
+            service_type: Some(0x10),
+        }]));
+        assert!(!matches!(
+            run_check(CheckId::SystemShellService, &services).outcome,
+            Outcome::NotChecked(_)
+        ));
+
+        let tasks = FakeProvider::clean().with_tasks(Ok(vec![ScheduledTaskEntry {
+            path: r"\UnicodeTask".to_string(),
+            principal: "SYSTEM".to_string(),
+            command: path.to_string(),
+            arguments: path.to_string(),
+            enabled: true,
+        }]));
+        assert!(!matches!(
+            run_check(CheckId::SystemShellTask, &tasks).outcome,
+            Outcome::NotChecked(_)
+        ));
+    }
+}
+
+#[test]
 fn appinit_dlls_fires_only_when_set_and_enabled() {
     let disabled = FakeProvider::clean()
         .with_reg_string(

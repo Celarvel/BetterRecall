@@ -303,3 +303,30 @@ fn background_relock_and_ai_endpoint_need_presence() {
     let msg = err.unwrap();
     assert!(msg.contains("ai.endpoint"), "{msg}");
 }
+
+#[test]
+fn ui_relock_with_pipes_open_voids_presence_stamp() {
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+    f.agent.unlocked.store(true, Ordering::Release);
+    *f.agent.pipes_unlocked.lock().unwrap() = Some(true);
+
+    assert!(f.call(&mut ui, "confirm-presence").0);
+    f.agent.status.lock().unwrap().locked = true;
+    f.agent.raise_status();
+    f.agent.status.lock().unwrap().locked = false;
+    f.agent.raise_status();
+
+    let (ok, _, err) = f.call(&mut ui, r#"settings set {"log":{"level":"debug"}}"#);
+    assert!(!ok);
+    assert!(
+        err.unwrap()
+            .starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED)
+    );
+
+    assert!(f.call(&mut ui, "confirm-presence").0);
+    f.agent.status.lock().unwrap().locked = false;
+    f.agent.raise_status();
+    let (ok, _, err) = f.call(&mut ui, r#"settings set {"log":{"level":"debug"}}"#);
+    assert!(ok, "{err:?}");
+}

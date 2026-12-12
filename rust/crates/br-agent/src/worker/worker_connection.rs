@@ -488,7 +488,11 @@ impl ConnInner {
         }
         let mut ids = Vec::new();
         for lane in [ExecLane::Ocr, ExecLane::Main, ExecLane::Audio] {
-            if let Some((id, _)) = ops.iter().find(|(_, v)| ExecLane::of(&v.op) == lane) {
+            if let Some((id, _)) = ops
+                .iter()
+                .take_while(|(_, v)| ExecLane::of(&v.op) != ExecLane::Exclusive)
+                .find(|(_, v)| ExecLane::of(&v.op) == lane)
+            {
                 ids.push(*id);
             }
         }

@@ -420,7 +420,7 @@ fn keepalive_thread(
             (st.req_gen, st.started)
         };
 
-        let mut next_beat = started + every;
+        let mut next_beat = (started + every).max(Instant::now());
         let max_until = started + max;
 
         loop {

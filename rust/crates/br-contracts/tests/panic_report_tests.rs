@@ -30,6 +30,21 @@ fn unclosed_quote_hides_the_rest() {
 }
 
 #[test]
+fn escaped_quotes_inside_debug_strings_stay_hidden() {
+    let msg = format!("failed on {:?}", "Bank \"MySecret123\" Login");
+    assert_eq!(msg, r#"failed on "Bank \"MySecret123\" Login""#);
+    let out = panic_report::redact(&msg);
+    assert_eq!(out, r#"failed on "...""#);
+    assert!(!out.contains("MySecret123"));
+
+    let out = panic_report::redact(r#"path "C:\\Users\\me\\" then "Đức \"x\"" end"#);
+    assert_eq!(out, r#"path "..." then "..." end"#);
+
+    let out = panic_report::redact(r#"dangling "secret \"#);
+    assert_eq!(out, r#"dangling "...""#);
+}
+
+#[test]
 fn numbers_and_newlines_survive_as_one_line() {
     let out = panic_report::redact("index out of bounds: the len is 3\nbut the index is 5");
     assert_eq!(out, "index out of bounds: the len is 3 but the index is 5");

@@ -599,4 +599,10 @@ fn no_hello_purge_window_password_or_typed_delete() {
     let (ok, _, err) = call(&mut ui, "purge all");
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
+
+    for sep in ['\u{00A0}', '\u{3000}'] {
+        let (ok, data, err) = call(&mut ui, &format!("purge all password{sep}unlock-password-1"));
+        assert!(ok, "{err:?}");
+        assert!(data.unwrap()["confirm"].is_string());
+    }
 }

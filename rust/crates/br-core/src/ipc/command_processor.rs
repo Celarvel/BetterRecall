@@ -658,13 +658,20 @@ impl CommandProcessor {
 
         let chat_for_status = chat.clone();
         let pipes_were_open = AtomicBool::new(agent_for_status.is_unlocked_for_pipes());
+        let was_locked = AtomicBool::new(deps.agent.get_status().locked);
         guards.push(deps.agent.on_status_changed(Arc::new(move |st| {
             if st.locked {
+                if !was_locked.swap(true, Ordering::AcqRel) {
+                    pipe_epoch_status.fetch_add(1, Ordering::AcqRel);
+                }
                 clear_describe_tickets(&tickets_status, &epoch_status);
                 if let Some(ref c) = chat_for_status {
                     c.stop_all();
                     c.forget_approvals();
                 }
+            }
+            if !st.locked {
+                was_locked.store(false, Ordering::Release);
             }
             let pipes_open = agent_for_status.is_unlocked_for_pipes();
             if !pipes_open && pipes_were_open.swap(false, Ordering::AcqRel) {
@@ -2627,8 +2634,9 @@ impl CommandProcessor {
                     };
                     let after_all = split_verb(raw_rest).1;
                     let after_pw_kw = after_all
-                        .find(char::is_whitespace)
-                        .map(|idx| &after_all[idx + 1..])
+                        .char_indices()
+                        .find(|(_, c)| c.is_whitespace())
+                        .map(|(idx, c)| &after_all[idx + c.len_utf8()..])
                         .unwrap_or("");
                     match pw.verify(Some(after_pw_kw)) {
                         PasswordCheck::NotSet => return Reply::err(Self::ERR_NO_PASSWORD),

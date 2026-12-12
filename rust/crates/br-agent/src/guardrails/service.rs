@@ -588,8 +588,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
                     if GuardrailService::warn_due(prev, now) {
                         inner.password_warn_at.store(now, Ordering::Release);
                         AgentLog::warn(&format!(
-                            "password field search failed for {} (UI Automation); its password fields are not masked ({count} failures so far)",
-                            fg_w.process_name()
+                            "password field search failed for the window in front (UI Automation); its password fields are not masked ({count} failures so far)"
                         ));
                     }
                 }

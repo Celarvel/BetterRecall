@@ -36,12 +36,16 @@ enum ErrField {
 }
 
 fn error_field(msg: &str) -> ErrField {
-    let m = msg.to_ascii_lowercase();
-    if m.contains("recovery code") {
+    error_field_in(msg, tr)
+}
+
+fn error_field_in<'a>(msg: &str, tr: impl Fn(&'static str) -> &'a str) -> ErrField {
+    let is = |en: &'static str| msg == en || msg == tr(en);
+    if is("Enter your recovery code.") || msg.to_ascii_lowercase().contains("recovery code") {
         ErrField::Code
-    } else if m.contains("do not match") {
+    } else if is("The new passwords do not match.") {
         ErrField::Confirm
-    } else if m.contains("6 to 256") {
+    } else if is("The password must be 6 to 256 characters.") {
         ErrField::New
     } else {
         ErrField::Panel
@@ -627,6 +631,29 @@ mod tests {
             error_field(new_password_problem("abc", "abc").unwrap())
         );
         assert_eq!(ErrField::Panel, error_field("BetterRecall is not running."));
+    }
+
+    #[test]
+    fn translated_errors_still_sit_next_to_their_field_s17_5_06() {
+        let de = crate::i18n::parse_catalog(include_str!("../../locales/de.json")).unwrap();
+        let tr_de = |en: &'static str| -> &'static str { de.get(en).copied().unwrap_or(en) };
+        let rule = tr_de("The password must be 6 to 256 characters.");
+        assert_ne!(rule, "The password must be 6 to 256 characters.");
+        assert_eq!(ErrField::New, error_field_in(rule, tr_de));
+        assert_eq!(
+            ErrField::Confirm,
+            error_field_in(tr_de("The new passwords do not match."), tr_de)
+        );
+        assert_eq!(
+            ErrField::Code,
+            error_field_in(tr_de("Enter your recovery code."), tr_de)
+        );
+        assert_eq!(ErrField::Code, error_field_in("Wrong recovery code.", tr_de));
+        assert_eq!(
+            ErrField::New,
+            error_field_in("The password must be 6 to 256 characters.", tr_de)
+        );
+        assert_eq!(ErrField::Panel, error_field_in(tr_de("The store is locked."), tr_de));
     }
 
     #[test]

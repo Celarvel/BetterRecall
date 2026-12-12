@@ -846,6 +846,7 @@ impl WorkerSupervisor {
                 .unwrap_or_else(|e| e.into_inner());
             if st.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, conn)) {
                 st.conn = None;
+                self.retire(pid);
             }
         }
         if crashed && !conn.recycled() && !conn.shutting_down() && pid != 0 {
@@ -1077,7 +1078,7 @@ impl WorkerSupervisor {
             return;
         }
 
-        if c.pending() > 0 {
+        if c.pending() > 0 || self.inner.draining.load(Ordering::Acquire) {
             return;
         }
         let restart_why = self

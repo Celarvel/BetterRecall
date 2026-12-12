@@ -145,22 +145,15 @@ impl GpuApps {
                         },
                     );
                 } else {
-                    match ai_runtime_of_process(pid) {
-                        Ok(runtime) => {
-                            self.known.insert(
-                                key,
-                                Known {
-                                    name,
-                                    runtime,
-                                    own: false,
-                                    checked_ms: now,
-                                },
-                            );
-                        }
-                        Err(()) => {
-                            self.known.remove(&key);
-                        }
-                    }
+                    self.known.insert(
+                        key,
+                        Known {
+                            name,
+                            runtime: ai_runtime_of_process(pid).unwrap_or(None),
+                            own: false,
+                            checked_ms: now,
+                        },
+                    );
                 }
             }
             if let Some(k) = self.known.get(&key)

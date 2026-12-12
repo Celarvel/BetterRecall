@@ -203,7 +203,19 @@ pub fn redact(message: &str) -> String {
     while i < chars.len() {
         let c = chars[i];
         if c == '"' || c == '`' {
-            let close = chars[i + 1..].iter().position(|&d| d == c).map(|p| i + 1 + p);
+            let mut close = None;
+            let mut j = i + 1;
+            while j < chars.len() {
+                if c == '"' && chars[j] == '\\' {
+                    j += 2;
+                    continue;
+                }
+                if chars[j] == c {
+                    close = Some(j);
+                    break;
+                }
+                j += 1;
+            }
             let inner: String = chars[i + 1..close.unwrap_or(chars.len())].iter().collect();
             out.push(c);
             if c == '`' && close.is_some() && code_name(&inner) {

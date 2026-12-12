@@ -112,6 +112,10 @@ impl Residency {
     }
 
     pub fn make_room(&self, need_mb: u32, in_use: Slot) -> Vec<Slot> {
+        self.make_room_except(need_mb, &[in_use])
+    }
+
+    pub fn make_room_except(&self, need_mb: u32, in_use: &[Slot]) -> Vec<Slot> {
         let mut evict = Vec::new();
         let mut remaining: Vec<&Entry> = self.entries.iter().collect();
         let projected = |list: &[&Entry]| -> u32 {
@@ -124,7 +128,7 @@ impl Residency {
         while projected(&remaining) > self.budget_mb {
             let Some(victim) = remaining
                 .iter()
-                .filter(|e| !e.pinned && e.slot != in_use)
+                .filter(|e| !e.pinned && !in_use.contains(&e.slot))
                 .min_by_key(|e| e.last_used)
                 .copied()
             else {
@@ -135,7 +139,7 @@ impl Residency {
             if let Some(g) = v_group {
                 let mut members = Vec::new();
                 remaining.retain(|e| {
-                    if e.group == Some(g) && !e.pinned && e.slot != in_use {
+                    if e.group == Some(g) && !e.pinned && !in_use.contains(&e.slot) {
                         members.push(e.slot);
                         false
                     } else {

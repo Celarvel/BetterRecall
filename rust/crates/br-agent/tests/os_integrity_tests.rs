@@ -101,6 +101,26 @@ fn ignore_all_and_stop_ignoring() {
 }
 
 #[test]
+fn a_failed_ignore_save_keeps_the_finding_open() {
+    let home = TempDir::new("osi-nosave");
+    let (f, _) = switchable(bad_shell(r"C:\Temp\evil.exe"));
+    let svc = OsIntegrityService::new(home.path(), f);
+    svc.run(OsIntegrityService::MANUAL_BUDGET);
+    assert!(svc.critical_open());
+    fs::create_dir_all(home.path().join("os-integrity").join("ignored.json.tmp")).unwrap();
+    let st = svc.state(true);
+    let fp = st.rows.iter().find(|r| r.check == "winlogon").unwrap().findings[0]
+        .fingerprint
+        .clone();
+    assert!(svc.set_ignored("winlogon", &fp, true).is_err());
+    assert!(svc.critical_open());
+    assert!(svc.ignore_all().is_err());
+    assert!(svc.critical_open());
+    let st = svc.state(true);
+    assert!(st.rows.iter().all(|r| r.findings.iter().all(|x| !x.ignored)));
+}
+
+#[test]
 fn auto_run_once_a_day() {
     let home = TempDir::new("osi-due");
     let (f, _) = switchable(FakeProvider::clean());

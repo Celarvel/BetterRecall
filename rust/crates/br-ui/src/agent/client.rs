@@ -514,7 +514,12 @@ impl OneShotClient {
             if let Some(fb) = &self.fallback
                 && AgentClient::is_read_only(line)
             {
-                return fb.send(line, ct);
+                let r = fb.send(line, ct);
+                let pid = fb.server_pid();
+                if pid > 0 {
+                    self.server_pid.store(pid, Ordering::Release);
+                }
+                return r;
             }
             return r;
         }

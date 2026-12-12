@@ -433,7 +433,7 @@ impl RealEngine {
         Log::info(&format!(
             "memory pressure: model budget {current:.0} -> {target:.0} MB (free {avail:.0} of {total:.0} MB, worker {worker:.0} MB)"
         ));
-        for slot in st.residency.make_room(0, Slot::Vad) {
+        for slot in st.eviction(0, Slot::Vad) {
             st.unload(slot);
         }
     }
@@ -775,7 +775,7 @@ impl RealState {
         if self.s.residency_enabled
             && let Some(in_use) = absorbed
         {
-            for slot in self.residency.make_room(0, in_use) {
+            for slot in self.eviction(0, in_use) {
                 self.unload(slot);
             }
         }
@@ -1426,11 +1426,26 @@ impl RealState {
         true
     }
 
+    fn eviction(&self, need_mb: u32, in_use: Slot) -> Vec<Slot> {
+        let mut busy = self.out.clone();
+        busy.push(in_use);
+        self.residency.make_room_except(need_mb, &busy)
+    }
+
+    fn bench_isolated<T>(&mut self, bench: impl FnOnce(&mut Self) -> T) -> T {
+        let failed = self.failed_devices.clone();
+        let runs = self.run_failures.clone();
+        let out = bench(self);
+        self.failed_devices = failed;
+        self.run_failures = runs;
+        out
+    }
+
     fn make_room_for(&mut self, slot: Slot) {
         if !self.s.residency_enabled {
             return;
         }
-        let evict = self.residency.make_room(Residency::estimate_mb(slot), slot);
+        let evict = self.eviction(Residency::estimate_mb(slot), slot);
         for s in evict {
             self.unload(s);
         }
@@ -1522,7 +1537,7 @@ impl RealState {
                     Residency::estimate_mb(Slot::VisionTower)
                 };
                 let need = Residency::estimate_mb(Slot::TextTower) + vision;
-                for s in self.residency.make_room(need, Slot::TextTower) {
+                for s in self.eviction(need, Slot::TextTower) {
                     self.unload(s);
                 }
             }
@@ -4853,9 +4868,18 @@ impl IWorkerEngine for RealEngine {
                     };
                     ([emb.device.clone(), emb.text_device.clone()], id, emb.image_tokens())
                 };
-                let res = run_usage("embed_image", &model_id, devs[0].label(), || {
-                    st.embedder.as_mut().expect("embedder").embed_image(&rgb, None)
-                });
+                let mut emb = st.embedder.take().expect("embedder");
+                st.out.extend([Slot::TextTower, Slot::VisionTower]);
+                drop(st);
+                let res = {
+                    let _turn = self.devices.enter(DeviceGate::key(&devs[0]), false);
+                    run_usage("embed_image", &model_id, devs[0].label(), || emb.embed_image(&rgb, None))
+                };
+                st = self.state.lock().expect("real engine lock");
+                st.out.retain(|s| !matches!(s, Slot::TextTower | Slot::VisionTower));
+                if st.embedder.is_none() {
+                    st.embedder = Some(emb);
+                }
                 let vec_guard = match res {
                     Ok(v) => {
                         st.run_failures.remove("embedder");
@@ -5047,6 +5071,7 @@ impl IWorkerEngine for RealEngine {
         }
         crate::memory::log_step("drop_models_for_bench");
         crate::memory::reset_other_ops();
+        crate::engine::balance::BalanceStore::defer_writes(&st.home);
         let base_mb = crate::memory::process_memory_mb().1;
         if base_mb > 0 {
             let main = st.main_devices();
@@ -5066,6 +5091,7 @@ impl IWorkerEngine for RealEngine {
             Ok(r) => r,
             Err(e) => {
                 st.deferred_writes = None;
+                crate::engine::balance::BalanceStore::end_deferred(&st.home, false);
                 return Err(e);
             }
         };
@@ -5077,20 +5103,21 @@ impl IWorkerEngine for RealEngine {
             crate::memory::trim_working_set("drop embedder for model bench");
         }
         if res.nsfw.is_none() {
-            res.nsfw = st.bench_nsfw();
+            res.nsfw = st.bench_isolated(RealState::bench_nsfw);
         }
         if res.ocr.is_none() {
-            res.ocr = st.bench_ocr();
+            res.ocr = st.bench_isolated(RealState::bench_ocr);
         }
         if res.whisper.is_none() {
-            res.whisper = st.bench_whisper();
+            res.whisper = st.bench_isolated(RealState::bench_whisper);
         }
         if res.ner.is_none() {
-            res.ner = st.bench_ner();
+            res.ner = st.bench_isolated(RealState::bench_ner);
         }
         for write in st.deferred_writes.take().unwrap_or_default() {
             write();
         }
+        crate::engine::balance::BalanceStore::end_deferred(&st.home, true);
         for (path, pick) in std::mem::take(&mut st.pending_picks) {
             if let Err(e) = br_contracts::model_pick::write_pick(&path, &pick) {
                 Log::warn(&format!("{} pick write failed: {e}", pick.kind));

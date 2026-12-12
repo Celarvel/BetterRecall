@@ -244,7 +244,7 @@ impl ProcessInfo {
         let image = match image {
             Some(path) if ProcessInfo::image_still_at_path(pid, &path) == Some(false) => {
                 Log::warn(&format!(
-                    "pipe client {pid}: its program was moved away from {path} after it started"
+                    "pipe client {pid}: its program was moved away after it started"
                 ));
                 None
             }

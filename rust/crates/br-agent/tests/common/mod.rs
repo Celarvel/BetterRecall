@@ -854,6 +854,7 @@ impl WorkerLauncher for PidWorkerLauncher {
         let pipe = pipe_name.to_string();
         let _ = thread::spawn(move || {
             let ct = cts.token();
+            let mut linger = false;
             if let Ok(stream) = connect_named_pipe(&pipe, Duration::from_secs(5)) {
                 let sc = stream.clone();
                 let _reg = ct.on_cancel(move || sc.close());
@@ -883,8 +884,15 @@ impl WorkerLauncher for PidWorkerLauncher {
                     if write_pipe_frame(&stream, &h, &pay).is_err() {
                         break;
                     }
+                    if req.text.as_deref() == Some("exit-idle") {
+                        linger = true;
+                        break;
+                    }
                 }
                 stream.close();
+            }
+            if linger && !ct.is_cancelled() {
+                thread::sleep(Duration::from_millis(600));
             }
             alive.lock().unwrap_or_else(|e| e.into_inner()).remove(&pid);
         });

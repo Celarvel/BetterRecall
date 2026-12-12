@@ -12,7 +12,8 @@ use br_contracts::{Envelope, LineProtocol};
 use br_core::{CancelToken, PipeKind, PipeLineReader, PipeServer};
 
 use super::client::{AgentClient, OneShotClient, PipeTrust, WireAgentApi};
-use crate::mock::AgentErrorKind;
+use super::pipe::{AgentExitWatch, PipeAgent};
+use crate::mock::{AgentApi, AgentErrorKind};
 
 type Answer = dyn Fn(&str) -> Option<String> + Send + Sync;
 
@@ -355,4 +356,69 @@ fn missing_bench_report_is_none_from_the_wire_error_not_the_shown_text() {
     let c = other.client();
     let e = WireAgentApi::new(&c).bench_last(&none()).unwrap_err();
     assert_eq!(e.kind, AgentErrorKind::Server);
+}
+
+#[test]
+fn one_shot_fallback_reports_the_pid_of_the_connection_that_answered_s17_5_02() {
+    let server = FakeLineServer::new(|_| ok(r#"{"count":0,"truncated":false,"tookMs":1,"results":[]}"#));
+    let main = Arc::new(server.client());
+    let busy = OneShotClient::new(
+        || {
+            AgentClient::with_timeout(
+                format!("BetterRecall.nobody.{:x}", rand_suffix()),
+                PipeTrust::OwnProcess,
+                100,
+            )
+        },
+        Some(main.clone()),
+    );
+    assert!(busy.send("search {}", &none()).ok);
+    assert_eq!(busy.server_pid(), std::process::id() as i32);
+    assert_eq!(busy.server_pid(), main.server_pid());
+}
+
+#[test]
+fn exit_watch_stays_alive_while_switching_to_a_live_pid_s17_5_03() {
+    let mut child = std::process::Command::new("cmd")
+        .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn child");
+    let pids = [std::process::id() as i32, child.id() as i32];
+    let watch = AgentExitWatch::new(None);
+    watch.watch(pids[0]);
+    assert!(watch.is_alive());
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let switcher = {
+        let (watch, done) = (watch.clone(), done.clone());
+        std::thread::spawn(move || {
+            for i in 0..200 {
+                watch.watch(pids[(i + 1) % 2]);
+            }
+            done.store(true, Ordering::SeqCst);
+        })
+    };
+    let mut checks = 0usize;
+    while !done.load(Ordering::SeqCst) {
+        assert!(watch.is_alive(), "live agent reported dead after {checks} checks");
+        checks += 1;
+    }
+    switcher.join().unwrap();
+    assert!(watch.is_alive());
+    assert!(!watch.has_exited());
+    watch.dispose();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn bench_undo_refreshes_cached_settings_s17_5_04() {
+    let server = FakeLineServer::new(|_| ok("{}"));
+    let (tx, _rx) = async_channel::unbounded();
+    let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx);
+    agent.bench_undo().unwrap();
+    let received = server.received();
+    let undo = received.iter().position(|l| l == "bench undo").expect("bench undo sent");
+    assert!(received[undo + 1..].iter().any(|l| l == "settings get"), "{received:?}");
+    agent.shutdown();
 }

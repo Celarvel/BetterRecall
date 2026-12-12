@@ -256,7 +256,8 @@ impl AgentExitWatch {
     }
 
     pub fn is_alive(&self) -> bool {
-        let (pid, proc_h) = {
+        // LOCK: hold state across the 0 ms wait so watch() or dispose() cannot close the handle under it; release before raise().
+        let (pid, wait) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.disposed {
                 return false;
@@ -270,13 +271,12 @@ impl AgentExitWatch {
             if st.watch_failed {
                 return true;
             }
-            match st.proc_handle {
-                Some(h) => (st.pid, h),
-                None => return false,
-            }
+            let Some(proc_h) = st.proc_handle else {
+                return true;
+            };
+            // SAFETY: proc_h was opened with PROCESS_SYNCHRONIZE and stays open while the state lock is held; the wait does not block.
+            (st.pid, unsafe { WaitForSingleObject(proc_h.as_handle(), 0) })
         };
-        // SAFETY: proc_h was opened with PROCESS_SYNCHRONIZE; callers must not race with watch() or dispose() closing it.
-        let wait = unsafe { WaitForSingleObject(proc_h.as_handle(), 0) };
         if wait == WAIT_TIMEOUT {
             return true;
         }
@@ -1102,10 +1102,8 @@ impl AgentApi for PipeAgent {
         let ct = self.ct();
         let line = convert::build_search_line(query);
         let r = self.one_shot_client.send(&line, &ct);
-        let pid = self
-            .one_shot_client
-            .server_pid()
-            .max(self.main_client.server_pid());
+        let pid = self.one_shot_client.server_pid();
+        let pid = if pid > 0 { pid } else { self.main_client.server_pid() };
         self.on_classified(r.kind, pid);
         r.into_typed(|d| {
             let resp: c::SearchResponse = serde_json::from_value(d.clone()).map_err(|_| ())?;
@@ -1467,7 +1465,9 @@ impl AgentApi for PipeAgent {
             .bench_undo(&self.ct())
             .inspect_err(|e| {
                 self.on_classified(e.kind, self.main_client.server_pid());
-            })
+            })?;
+        let _ = self.refresh_settings();
+        Ok(())
     }
 
     fn chats(&self) -> Result<Vec<ui::ChatSummary>, AgentError> {

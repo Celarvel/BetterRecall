@@ -217,7 +217,6 @@ fn main() {
                         LauncherView::new(
                             agent_for_launcher.clone(),
                             initial_query,
-                            open_menu_on_start,
                             assets_dir_for_launcher,
                             initial_capturable,
                             show_main_cb,
@@ -253,21 +252,9 @@ fn main() {
                     });
                     if show_launcher {
                         launcher_vis_init.set(true);
-                        let always_on_top = agent_for_launcher.settings().ui.search_always_on_top;
-                        if let Some(hwnd) = platform::hwnd_from_window(window) {
-                            platform::center_launcher_on_cursor_monitor(
-                                hwnd,
-                                1204.0,
-                                732.0,
-                                window.scale_factor(),
-                            );
-                            platform::set_launcher_topmost(hwnd, always_on_top);
-                            platform::show_hwnd(hwnd);
-                        }
-                        window.activate();
-                        if !open_menu_on_start {
-                            view.update(cx, |v, cx| v.focus_search_and_select_all(window, cx));
-                        }
+                        view.update(cx, |v, cx| {
+                            v.show_launcher(None, open_menu_on_start, window, cx)
+                        });
                     }
                     *launcher_view_slot_init.borrow_mut() = Some(view.clone());
                     cx.new(|cx| Root::new(view, window, cx))

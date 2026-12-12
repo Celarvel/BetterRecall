@@ -1555,10 +1555,10 @@ fn replace_ascii_case_insensitive(haystack: &str, needle_lower: &str, replacemen
 }
 
 fn strip_prefix_ascii_case_insensitive<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&s[prefix.len()..])
-    } else {
-        None
+    let n = prefix.len();
+    match (s.get(..n), s.get(n..)) {
+        (Some(head), Some(rest)) if head.eq_ignore_ascii_case(prefix) => Some(rest),
+        _ => None,
     }
 }
 

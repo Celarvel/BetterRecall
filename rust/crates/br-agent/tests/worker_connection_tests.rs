@@ -274,6 +274,31 @@ fn a_crash_with_both_lanes_busy_blames_the_first_op_of_each_lane() {
 }
 
 #[test]
+fn a_crash_does_not_blame_ops_queued_behind_an_exclusive_op() {
+    let stream = GatedDuplexStream::new();
+    let conn = WorkerConnection::new(stream.clone(), Some(Arc::new(|| 1000)));
+    let ct = cancel_after(Duration::from_secs(30));
+    let r1 = send_op(&conn, &ct, "ocr");
+    assert!(stream.wait_first_write_entered(Duration::from_secs(10)));
+    stream.release_first_write();
+    assert!(until(|| stream.writes() == 1, Duration::from_secs(10)));
+    let r2 = send_op(&conn, &ct, "bench");
+    assert!(until(|| stream.writes() == 2, Duration::from_secs(10)));
+    let r3 = send_op(&conn, &ct, "embed_text");
+    let r4 = send_op(&conn, &ct, "transcribe");
+    assert!(until(
+        || stream.writes() == 4 && !conn.write_gate_state().held,
+        Duration::from_secs(10)
+    ));
+    stream.close_inbound();
+    assert_eq!("Worker pipe closed.", r1.join().unwrap().expect_err("ocr").message());
+    assert_eq!(CRASHED_ELSEWHERE_MESSAGE, r2.join().unwrap().expect_err("bench").message());
+    assert_eq!(CRASHED_ELSEWHERE_MESSAGE, r3.join().unwrap().expect_err("embed").message());
+    assert_eq!(CRASHED_ELSEWHERE_MESSAGE, r4.join().unwrap().expect_err("audio").message());
+    conn.dispose();
+}
+
+#[test]
 fn a_reply_in_one_lane_does_not_hide_a_stuck_op_in_the_other() {
     let now = Arc::new(std::sync::atomic::AtomicI64::new(1000));
     let n = now.clone();

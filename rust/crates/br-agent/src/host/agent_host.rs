@@ -322,6 +322,7 @@ pub struct AgentHost {
     loopback: Arc<LoopbackHub>,
     transcriber: Mutex<Option<Arc<Transcriber>>>,
     audio_sources: Mutex<AudioSourcesState>,
+    session_meter: Mutex<Weak<SessionMeter>>,
     audio_models_ok: AtomicBool,
     audio_models_checked_at: AtomicI64,
     audio_sync: Mutex<()>,
@@ -599,6 +600,7 @@ impl AgentHost {
                 mic_no_device: false,
                 device_list_note_logged: false,
             }),
+            session_meter: Mutex::new(Weak::new()),
             audio_sync: Mutex::new(()),
             save_lock: Mutex::new(()),
             bench_lock: Mutex::new(()),
@@ -1783,6 +1785,7 @@ impl AgentHost {
             let me_rp = Arc::downgrade(self);
             let pause_samples = self.pause.clone();
             let me_pc = Arc::downgrade(self);
+            let me_sm = Arc::downgrade(self);
             let cap = CaptureService::with_options(
                 Arc::new(move || me_s.upgrade().map(|h| h.settings()).unwrap_or_default()),
                 Arc::new(move || {
@@ -1816,6 +1819,9 @@ impl AgentHost {
                     })),
                     monitor_selection_file: Some(self.opt.home.join(MonitorSelection::FILE_NAME)),
                     loopback: Some(self.loopback.clone()),
+                    session_meter: Some(Arc::new(move || {
+                        me_sm.upgrade().map(|h| h.shared_session_meter())
+                    })),
                 },
             );
             *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Some(cap.clone());
@@ -1859,6 +1865,32 @@ impl AgentHost {
         let _ = thread::Builder::new()
             .name("BetterRecall.AudioSync".to_string())
             .spawn(move || me.sync_audio_sources());
+    }
+
+    fn shared_session_meter(self: &Arc<Self>) -> Arc<SessionMeter> {
+        let mut slot = self.session_meter.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = slot.upgrade() {
+            return m;
+        }
+        let me_p = Arc::downgrade(self);
+        let own = crate::native::current_process_id();
+        let me_d = me_p.clone();
+        let m = SessionMeter::start(
+            Arc::new(move |pid| {
+                pid == own
+                    || me_p
+                        .upgrade()
+                        .and_then(|h| h.memory_report_worker_pid())
+                        == Some(pid)
+            }),
+            Arc::new(move |exe| {
+                me_d.upgrade().is_some_and(|h| {
+                    crate::guardrails::GuardrailPolicy::is_denied_exe(exe, &h.settings().privacy)
+                })
+            }),
+        );
+        *slot = Arc::downgrade(&m);
+        m
     }
 
     fn sync_audio_sources(self: &Arc<Self>) {
@@ -1934,26 +1966,7 @@ impl AgentHost {
             let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             match res {
                 Ok(src) => {
-                    let me_p = Arc::downgrade(self);
-                    let own = crate::native::current_process_id();
-                    let me_d = me_p.clone();
-                    src.set_session_meter(SessionMeter::start(
-                        Arc::new(move |pid| {
-                            pid == own
-                                || me_p
-                                    .upgrade()
-                                    .and_then(|h| h.memory_report_worker_pid())
-                                    == Some(pid)
-                        }),
-                        Arc::new(move |exe| {
-                            me_d.upgrade().is_some_and(|h| {
-                                crate::guardrails::GuardrailPolicy::is_denied_process(
-                                    exe,
-                                    &h.settings().privacy.deny_processes,
-                                )
-                            })
-                        }),
-                    ));
+                    src.set_session_meter(self.shared_session_meter());
                     start(&src, "BetterRecall.TranscribeSystem");
                     st.system_audio = Some(src);
                     st.system_retry.succeeded();

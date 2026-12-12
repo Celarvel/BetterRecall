@@ -167,7 +167,6 @@ impl LauncherView {
     pub fn new(
         agent: Arc<dyn AgentApi>,
         initial_query: Option<String>,
-        open_menu_on_start: bool,
         assets_dir: Option<PathBuf>,
         capturable: bool,
         show_main_cb: ShowMainCallback,
@@ -319,7 +318,7 @@ impl LauncherView {
             )
         });
 
-        let mut view = Self {
+        Self {
             agent,
             assets_dir,
             show_main_cb,
@@ -371,13 +370,7 @@ impl LauncherView {
             last_lang: crate::i18n::current(),
             viewer: None,
             _subscriptions: subscriptions,
-        };
-
-        if initial_query.is_some() {
-            view.prepare_for_show(initial_query.as_deref(), open_menu_on_start, window, cx);
         }
-
-        view
     }
 
     fn has_modal_or_popup(&self) -> bool {

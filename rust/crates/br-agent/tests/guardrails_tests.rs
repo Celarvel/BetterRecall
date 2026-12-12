@@ -90,6 +90,19 @@ fn path_prefix_matches_on_boundary_only() {
 }
 
 #[test]
+fn denied_exe_checks_both_process_names_and_path_prefixes() {
+    let p = PrivacySettings {
+        deny_processes: vec!["signal".to_string()],
+        deny_path_prefixes: vec![r"C:\Private".to_string()],
+        ..PrivacySettings::default()
+    };
+    assert!(GuardrailPolicy::is_denied_exe(r"C:\Apps\Signal.exe", &p));
+    assert!(GuardrailPolicy::is_denied_exe(r"C:\Private\voip\call.exe", &p));
+    assert!(!GuardrailPolicy::is_denied_exe(r"C:\Apps\notepad.exe", &p));
+    assert!(!GuardrailPolicy::is_denied_exe("", &p));
+}
+
+#[test]
 fn title_patterns_are_case_insensitive_with_globs() {
     let pats = vec!["InPrivate".to_string(), "bank*statement".to_string()];
     assert!(GuardrailPolicy::title_matches(

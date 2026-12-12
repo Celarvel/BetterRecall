@@ -739,14 +739,10 @@ impl TranscriptSource {
     }
 
     pub fn set_session_meter(&self, meter: Arc<SessionMeter>) {
-        let old = self
+        *self
             .session_meter
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replace(meter);
-        if let Some(m) = old {
-            m.stop();
-        }
+            .unwrap_or_else(|e| e.into_inner()) = Some(meter);
     }
 
     pub fn sound_label(&self, start_qpc: i64, end_qpc: i64) -> Option<String> {
@@ -1182,14 +1178,12 @@ impl TranscriptSource {
         if self.disposed.swap(true, Ordering::AcqRel) {
             return;
         }
-        if let Some(m) = self
+        let meter = self
             .session_meter
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            m.stop();
-        }
+            .take();
+        drop(meter);
         if let (Some(hub), Some(id)) = (
             self.hub.as_ref(),
             self.hub_sub_id

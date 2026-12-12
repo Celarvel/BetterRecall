@@ -8,14 +8,11 @@ use std::path::{Path, PathBuf};
 
 use br_contracts::{DataPaths, InstallLayout, PipeNames};
 use br_core::win32;
-use br_integrity::{
-    ProgramKind, Purpose, check_copy_of, embedded_trust_root, enforce_or_exit,
-    load_startup_trust_with_root,
-};
+use br_integrity::{ProgramKind, embedded_trust_root, enforce_or_exit};
 use br_mcp::{
-    HostOptions, McpHost, McpPipe, McpServer, RelayConfig, RelayDeps, StartError, is_server_role,
+    HostOptions, McpHost, McpPipe, McpServer, RelayConfig, RelayDeps, is_server_role,
     read_install_record, read_registry_install_path, resolve_install_dir, run_relay,
-    start_real_server,
+    start_real_server, verify_relay_copy,
 };
 
 fn main() {
@@ -88,26 +85,7 @@ fn run_relay_role(exe_dir: &Path) -> i32 {
         mutex_exists: move || win32::mutex_exists(&setup_mutex),
         start_child: move |dir: &Path| {
             // PRIVACY: verify this relay binary against the install's signed manifest before starting the MCP server.
-            if let Some(ref v1) = trust_root {
-                let trust = load_startup_trust_with_root(
-                    v1,
-                    &home_for_check,
-                    dir,
-                    std::time::SystemTime::now(),
-                )
-                .map_err(|e| {
-                    StartError::Integrity(format!(
-                        "BetterRecall's files were changed or are damaged ({e}). Reinstall BetterRecall."
-                    ))
-                })?;
-                if let Err(e) =
-                    check_copy_of(dir, &trust, Purpose::Startup, InstallLayout::MCP_EXE, &own)
-                {
-                    return Err(StartError::Integrity(format!(
-                        "BetterRecall's files were changed or are damaged ({e}). Reinstall BetterRecall."
-                    )));
-                }
-            }
+            verify_relay_copy(dir, &home_for_check, trust_root.as_ref(), &own)?;
             start_real_server(dir, &forward_args)
         },
         config: RelayConfig::default(),
