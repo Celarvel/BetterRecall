@@ -1593,6 +1593,46 @@ fn nsfw_drop_logs_scores_without_content() {
 }
 
 #[test]
+fn fresh_takes_refresh_the_behind_flag_while_the_queue_never_empties() {
+    let store = FakeStore::new();
+    for i in 0..EmbeddingScheduler::TAKE_BATCH {
+        store.add_screen(new_screen_capture(vec![1, 2, i as u8]));
+    }
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(Settings::default),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(busy_inputs),
+        Arc::new(|| false),
+        None,
+    );
+
+    sched.step(&CancelToken::none());
+    assert!(sched.is_behind(), "a full batch from the store means behind");
+
+    store.add_fresh_screen(new_screen_capture(vec![7, 7, 7]));
+    sched.signal_fresh();
+    sched.step(&CancelToken::none());
+    assert!(!sched.is_behind(), "one new capture clears the flag although the queue still holds work");
+
+    sched.clear();
+    store.add_screen(new_screen_capture(vec![5, 5, 5]));
+    sched.step(&CancelToken::none());
+    assert!(!sched.is_behind());
+    for i in 0..EmbeddingScheduler::TAKE_BATCH {
+        store.add_fresh_screen(new_screen_capture(vec![8, 8, i as u8]));
+    }
+    sched.signal_fresh();
+    sched.step(&CancelToken::none());
+    assert!(sched.is_behind(), "a full batch of new captures sets the flag without the queue emptying");
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
 fn fresh_signal_pulls_new_capture_ahead_of_queued_backlog() {
     let store = FakeStore::new();
     let settings = Settings::default();

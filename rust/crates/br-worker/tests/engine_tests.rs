@@ -2357,3 +2357,25 @@ fn missing_does_not_list_whisper_with_only_whisper_small() {
     assert!(!h.missing.contains(&ModelCatalog::WHISPER.to_string()), "{:?}", h.missing);
     assert!(!h.missing.contains(&ModelCatalog::WHISPER_SMALL.to_string()), "{:?}", h.missing);
 }
+
+#[test]
+fn embedder_users_wait_for_a_checked_out_embedder_instead_of_loading_a_copy() {
+    let dir = ScopedDir::new("embedder-back");
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = Arc::new(RealEngine::new(s, dir.path().to_path_buf()));
+    engine.check_out_embedder_for_test();
+    let back = Arc::clone(&engine);
+    let t = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        back.return_embedder_for_test();
+    });
+    let started = std::time::Instant::now();
+    assert!(!engine.embedder_out_after_wait_for_test(), "the waiter sees the embedder back");
+    assert!(started.elapsed() >= Duration::from_millis(250), "it waited for the return");
+    t.join().unwrap();
+    assert!(!engine.embedder_out_after_wait_for_test(), "no wait when nothing is checked out");
+}

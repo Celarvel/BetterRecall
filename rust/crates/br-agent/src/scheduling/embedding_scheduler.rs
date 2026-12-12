@@ -653,13 +653,11 @@ impl EmbeddingScheduler {
                 }
             };
             if jobs.is_empty() {
-                self.inner.behind.store(false, Ordering::Release);
-                INDEX_BEHIND.store(false, Ordering::Release);
+                self.set_behind(false);
                 self.set_decision("empty");
                 return Duration::from_secs(30);
             }
-            self.inner.behind.store(jobs.len() >= batch, Ordering::Release);
-            INDEX_BEHIND.store(jobs.len() >= batch, Ordering::Release);
+            self.set_behind(jobs.len() >= batch);
             let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
             q.queue.extend(jobs);
         } else if fresh_signal && !self.queue_has_fresh() {
@@ -667,9 +665,14 @@ impl EmbeddingScheduler {
             let n = Self::TAKE_BATCH.min(room);
             if n > 0 {
                 match store.take_new_embeddings(n) {
-                    Ok(jobs) => self.enqueue_fresh_first(jobs),
+                    Ok(jobs) => {
+                        self.set_behind(jobs.iter().filter(|j| j.fresh).count() >= n);
+                        self.enqueue_fresh_first(jobs);
+                    }
                     Err(e) => AgentLog::warn_err("TakePendingEmbeddings", &e),
                 }
+            } else {
+                self.set_behind(true);
             }
         }
 
@@ -856,6 +859,15 @@ impl EmbeddingScheduler {
             }
         }
         decision.next_check
+    }
+
+    fn set_behind(&self, behind: bool) {
+        self.inner.behind.store(behind, Ordering::Release);
+        INDEX_BEHIND.store(behind, Ordering::Release);
+    }
+
+    pub fn is_behind(&self) -> bool {
+        self.inner.behind.load(Ordering::Acquire)
     }
 
     fn queue_has_fresh(&self) -> bool {

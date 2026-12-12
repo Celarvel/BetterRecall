@@ -284,6 +284,7 @@ impl Drop for DeviceTurn<'_> {
 pub struct RealEngine {
     state: Arc<Mutex<RealState>>,
     loaded: Arc<Condvar>,
+    embedder_back: Condvar,
     ner_gate: Mutex<NerGate>,
     idle: Arc<IdleTracker>,
     background: bool,
@@ -347,11 +348,46 @@ impl RealEngine {
         Self {
             state: Arc::new(Mutex::new(state)),
             loaded: Arc::new(Condvar::new()),
+            embedder_back: Condvar::new(),
             ner_gate: Mutex::new(NerGate::new()),
             idle: Arc::new(IdleTracker::new()),
             background,
             devices: DeviceGate::default(),
         }
+    }
+
+    const EMBEDDER_BACK_WAIT: Duration = Duration::from_secs(60);
+
+    fn wait_embedder_back<'a>(&self, st: MutexGuard<'a, RealState>) -> MutexGuard<'a, RealState> {
+        if !st.out.contains(&Slot::TextTower) {
+            return st;
+        }
+        let (st, waited) = self
+            .embedder_back
+            .wait_timeout_while(st, Self::EMBEDDER_BACK_WAIT, |s| s.out.contains(&Slot::TextTower))
+            .unwrap_or_else(|e| e.into_inner());
+        if waited.timed_out() {
+            Log::warn("embedder still checked out after 60 s; loading another copy");
+        }
+        st
+    }
+
+    #[doc(hidden)]
+    pub fn check_out_embedder_for_test(&self) {
+        self.state.lock().expect("real engine lock").out.push(Slot::TextTower);
+    }
+
+    #[doc(hidden)]
+    pub fn return_embedder_for_test(&self) {
+        let mut st = self.state.lock().expect("real engine lock");
+        st.out.retain(|s| *s != Slot::TextTower);
+        self.embedder_back.notify_all();
+    }
+
+    #[doc(hidden)]
+    pub fn embedder_out_after_wait_for_test(&self) -> bool {
+        let st = self.state.lock().expect("real engine lock");
+        self.wait_embedder_back(st).out.contains(&Slot::TextTower)
     }
 
     fn spawn_idle_trim_thread(&self) {
@@ -4719,6 +4755,7 @@ impl IWorkerEngine for RealEngine {
                 });
             }
         }
+        st = self.wait_embedder_back(st);
         st.ensure_embedder()?;
         if nsfw_threshold.is_some()
             && st.s.nsfw_level == "strongest"
@@ -4764,6 +4801,7 @@ impl IWorkerEngine for RealEngine {
         if st.embedder.is_none() {
             st.embedder = Some(emb);
         }
+        self.embedder_back.notify_all();
         let mut vec_guard = match res {
             Ok(v) => {
                 st.run_failures.remove("embedder");
@@ -4838,6 +4876,7 @@ impl IWorkerEngine for RealEngine {
             }
         }
         if can_embed && matches!(st.s.nsfw_level.as_str(), "fast" | "strongest") {
+            st = self.wait_embedder_back(st);
             st.ensure_embedder()?;
             if st.s.nsfw_level == "strongest"
                 && st.is_betterrecall_vision()
@@ -4880,6 +4919,7 @@ impl IWorkerEngine for RealEngine {
                 if st.embedder.is_none() {
                     st.embedder = Some(emb);
                 }
+                self.embedder_back.notify_all();
                 let vec_guard = match res {
                     Ok(v) => {
                         st.run_failures.remove("embedder");
@@ -4913,6 +4953,7 @@ impl IWorkerEngine for RealEngine {
         if st.preload.embedder {
             return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
         }
+        st = self.wait_embedder_back(st);
         st.ensure_embedder()?;
         st.residency.touch(Slot::TextTower, Instant::now());
         let (devs, model_id) = {
