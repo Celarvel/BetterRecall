@@ -443,7 +443,8 @@ impl EncryptedStore {
         )?;
         w.exec_batch(
             "CREATE TABLE IF NOT EXISTS replay_frames(rid INTEGER PRIMARY KEY, replay_id TEXT NOT NULL, offset_ms INTEGER NOT NULL);
-             CREATE INDEX IF NOT EXISTS ix_replay_frames_replay ON replay_frames(replay_id);",
+             CREATE INDEX IF NOT EXISTS ix_replay_frames_replay ON replay_frames(replay_id);
+             CREATE INDEX IF NOT EXISTS ix_vectors_dim ON vectors(dim);",
         )?;
         Self::migrate_chats(w)?;
         Self::migrate_pause_spans(w)?;

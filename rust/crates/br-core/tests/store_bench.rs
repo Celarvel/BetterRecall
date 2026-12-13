@@ -122,3 +122,30 @@ fn search_latency_at_250k_rows() {
         );
     }
 }
+
+#[test]
+#[ignore = "benchmark"]
+fn stats_cost_at_30k_rows() {
+    const TOTAL: usize = 30_000;
+    let mut t = TempStore::new();
+    let info = vec_info();
+    let start_ts = Utc::now() - ChronoDuration::days(3);
+    for batch_start in (0..TOTAL).step_by(10_000) {
+        let rows: Vec<_> = (batch_start..batch_start + 10_000)
+            .map(|i| {
+                let ts = start_ts + ChronoDuration::seconds(i as i64 * 10);
+                (ts, "chrome.exe".to_string(), format!("Window title #{i}"), vec_seeded(i as i32))
+            })
+            .collect();
+        t.store().insert_synthetic(rows, &info).expect("insert_synthetic");
+    }
+    t.reopen();
+    let mut ms = Vec::new();
+    for _ in 0..5 {
+        let s = Instant::now();
+        let st = t.store().stats().expect("stats");
+        ms.push(s.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(TOTAL as i64, st.vectors);
+    }
+    eprintln!("stats ms: {ms:?}");
+}
