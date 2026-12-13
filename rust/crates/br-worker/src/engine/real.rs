@@ -46,6 +46,7 @@ use crate::vectors::VectorMath;
 pub const RUN_FAILURES_BEFORE_REPLAN: usize = 2;
 pub const OCR_LOAD_WAIT: Duration = Duration::from_secs(20);
 const WHISPER_RETRY_AFTER: Duration = Duration::from_secs(60);
+pub const MODELS_LOG_EVERY: Duration = Duration::from_secs(600);
 const EMBEDDER_LOADING: &str = "embedder";
 const NSFW_LOADING: &str = "nsfw gate";
 pub const BENCH_TEXT: &str =
@@ -400,6 +401,7 @@ impl RealEngine {
                 const CHECK_EVERY: Duration = Duration::from_secs(15);
                 let mut trimmed_for_ms: Option<u64> = None;
                 let mut last_diag = Instant::now();
+                let mut last_models: Option<Instant> = None;
                 let mut pressure = (0u32, 0u32);
                 loop {
                     let (lock, cv) = &idle.stop;
@@ -414,6 +416,7 @@ impl RealEngine {
                         return;
                     }
                     drop(g);
+                    Self::models_line_step(&state, Instant::now(), &mut last_models);
                     if idle.is_busy() {
                         continue;
                     }
@@ -472,6 +475,22 @@ impl RealEngine {
         for slot in st.eviction(0, Slot::Vad) {
             st.unload(slot);
         }
+    }
+
+    fn models_line_step(state: &Mutex<RealState>, now: Instant, last: &mut Option<Instant>) {
+        if last.is_some_and(|t| now.saturating_duration_since(t) < MODELS_LOG_EVERY) {
+            return;
+        }
+        let Ok(st) = state.try_lock() else {
+            return;
+        };
+        *last = Some(now);
+        Log::info(&st.models_line());
+    }
+
+    #[doc(hidden)]
+    pub fn models_line_for_test(&self) -> String {
+        self.state.lock().expect("real engine lock").models_line()
     }
 
     fn idle_residency_step(state: &Mutex<RealState>, now: Instant, last_diag: &mut Instant) {
@@ -5600,6 +5619,59 @@ fn log_nsfw_drop(scores: &NsfwScores, level: &str, tokens: i32, precision: &str)
 }
 
 impl RealState {
+    fn models_line(&self) -> String {
+        let embedder = match (&self.choice, &self.embedder) {
+            (Some(c), Some(e)) => format!(
+                "{} rev {} on {} ({}{})",
+                e.manifest.id,
+                e.manifest.revision,
+                c.shown_device(),
+                c.ep,
+                if e.has_vision() { "" } else { ", text only" }
+            ),
+            _ if self.out.contains(&Slot::TextTower) => "checked out by a running job".to_string(),
+            _ => "not loaded".to_string(),
+        };
+        let ocr = if !self.s.ocr_enabled {
+            "off".to_string()
+        } else if let Some(o) = self.ocr.as_ref() {
+            format!(
+                "onnx {} on {}",
+                self.ocr_loaded_model.map_or("?".to_string(), |m| format!("{m:?}")),
+                NsfwDevicePlan::label(&o.device)
+            )
+        } else if let Some(w) = self.win_ocr.as_ref() {
+            format!("windows {}", w.language)
+        } else {
+            "not loaded".to_string()
+        };
+        let nsfw = if !self.s.nsfw_filter {
+            "off".to_string()
+        } else {
+            match self.nsfw.as_ref() {
+                Some(g) => format!(
+                    "{} on {}, head {}",
+                    g.filter.precision,
+                    g.device_label,
+                    if self.nsfw_head.is_some() { "loaded" } else { "not loaded" }
+                ),
+                None => "not loaded".to_string(),
+            }
+        };
+        let whisper = match (&self.whisper, self.whisper_model, &self.whisper_device) {
+            (Some(_), Some(m), Some(d)) => format!("{m:?} on {}", d.name),
+            (Some(_), Some(m), None) => format!("{m:?}"),
+            (Some(_), None, _) => "loaded".to_string(),
+            (None, ..) => "not loaded".to_string(),
+        };
+        let ner = if self.ner.is_some() { "loaded" } else { "not loaded" };
+        format!(
+            "models in use: embedder {embedder}; ocr {ocr}; nsfw {nsfw}; whisper {whisper}; ner {ner}; vad {}; {}",
+            if self.vad.is_some() { "loaded" } else { "not loaded" },
+            self.residency.summary()
+        )
+    }
+
     fn nsfw_precision(&self) -> &str {
         self.nsfw
             .as_ref()

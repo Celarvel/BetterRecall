@@ -176,6 +176,64 @@ pub enum KeepReason {
     Hash,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeepReasonCounts {
+    pub first: i64,
+    pub switch: i64,
+    pub trigger: i64,
+    pub change: i64,
+    pub hash: i64,
+    pub force: i64,
+    pub low_change: i64,
+}
+
+impl KeepReasonCounts {
+    pub const SLOTS: usize = 7;
+    pub const LOW_CHANGE: usize = 6;
+
+    pub fn slot(reason: KeepReason) -> Option<usize> {
+        match reason {
+            KeepReason::First => Some(0),
+            KeepReason::Switch => Some(1),
+            KeepReason::Trigger => Some(2),
+            KeepReason::Change => Some(3),
+            KeepReason::Hash => Some(4),
+            KeepReason::Force => Some(5),
+            KeepReason::Skip => None,
+        }
+    }
+
+    pub fn is_low_change(reason: KeepReason, change: ChangeResult) -> bool {
+        !matches!(reason, KeepReason::Skip | KeepReason::First | KeepReason::Switch)
+            && change.comparable
+            && change.score < br_core::store::encrypted_store::NEAR_DUP_MAX_CHANGE
+    }
+
+    pub fn from_slots(v: [i64; Self::SLOTS]) -> Self {
+        Self {
+            first: v[0],
+            switch: v[1],
+            trigger: v[2],
+            change: v[3],
+            hash: v[4],
+            force: v[5],
+            low_change: v[6],
+        }
+    }
+
+    pub fn since(&self, prev: &Self) -> Self {
+        Self {
+            first: self.first.saturating_sub(prev.first),
+            switch: self.switch.saturating_sub(prev.switch),
+            trigger: self.trigger.saturating_sub(prev.trigger),
+            change: self.change.saturating_sub(prev.change),
+            hash: self.hash.saturating_sub(prev.hash),
+            force: self.force.saturating_sub(prev.force),
+            low_change: self.low_change.saturating_sub(prev.low_change),
+        }
+    }
+}
+
 pub struct CapturePolicy;
 
 impl CapturePolicy {

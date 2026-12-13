@@ -117,6 +117,9 @@ struct SchedulerInner {
     hello_listener_id: AtomicI64,
     image_embedding: AtomicBool,
     behind: AtomicBool,
+    takes: AtomicI64,
+    takes_behind: AtomicI64,
+    near_dup_text: AtomicI64,
     defer_images: AtomicBool,
     on_space_ensured: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     rate: Mutex<RateTracker>,
@@ -198,6 +201,9 @@ impl EmbeddingScheduler {
             hello_listener_id: AtomicI64::new(0),
             image_embedding: AtomicBool::new(true),
             behind: AtomicBool::new(false),
+            takes: AtomicI64::new(0),
+            takes_behind: AtomicI64::new(0),
+            near_dup_text: AtomicI64::new(0),
             defer_images: AtomicBool::new(false),
             on_space_ensured: Mutex::new(None),
             rate: Mutex::new(RateTracker::default()),
@@ -862,8 +868,20 @@ impl EmbeddingScheduler {
     }
 
     fn set_behind(&self, behind: bool) {
+        self.inner.takes.fetch_add(1, Ordering::AcqRel);
+        if behind {
+            self.inner.takes_behind.fetch_add(1, Ordering::AcqRel);
+        }
         self.inner.behind.store(behind, Ordering::Release);
         INDEX_BEHIND.store(behind, Ordering::Release);
+    }
+
+    pub fn backlog_counts(&self) -> IndexBacklogCounts {
+        IndexBacklogCounts {
+            takes: self.inner.takes.load(Ordering::Acquire),
+            takes_behind: self.inner.takes_behind.load(Ordering::Acquire),
+            near_dup_text: self.inner.near_dup_text.load(Ordering::Acquire),
+        }
     }
 
     pub fn is_behind(&self) -> bool {
@@ -1011,6 +1029,9 @@ impl EmbeddingScheduler {
                 .map_err(JobErr::Local)?;
             self.inner.processed.fetch_add(1, Ordering::AcqRel);
         } else {
+            if job.near_dup && job.kind != CaptureKind::Audio && self.is_behind() {
+                self.inner.near_dup_text.fetch_add(1, Ordering::AcqRel);
+            }
             if job.kind != CaptureKind::Audio
                 && s.privacy.nsfw_filter
                 && let (Some(img), Some(mime)) = (job.image.as_deref(), job.image_mime.as_deref())
@@ -1108,6 +1129,13 @@ impl Drop for EmbeddingScheduler {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IndexBacklogCounts {
+    pub takes: i64,
+    pub takes_behind: i64,
+    pub near_dup_text: i64,
 }
 
 static INDEX_BEHIND: AtomicBool = AtomicBool::new(false);

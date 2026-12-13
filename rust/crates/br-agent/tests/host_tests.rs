@@ -1648,6 +1648,35 @@ fn capture_drops_of_none_when_all_zero() {
 }
 
 #[test]
+fn index_backlog_line_counts_takes_keep_reasons_and_text_embeds_per_window() {
+    use br_agent::capture::change_map::{ChangeResult, KeepReason, KeepReasonCounts};
+    use br_agent::host::agent_host::{BacklogLogSnapshot, index_backlog_log_line};
+    use br_agent::scheduling::embedding_scheduler::IndexBacklogCounts;
+
+    let small = ChangeResult::new(5.0, 0.0, 5.0, true);
+    let big = ChangeResult::new(60.0, 0.0, 60.0, true);
+    assert!(KeepReasonCounts::is_low_change(KeepReason::Trigger, small));
+    assert!(KeepReasonCounts::is_low_change(KeepReason::Change, small));
+    assert!(!KeepReasonCounts::is_low_change(KeepReason::Switch, small));
+    assert!(!KeepReasonCounts::is_low_change(KeepReason::Change, big));
+    assert_eq!(None, KeepReasonCounts::slot(KeepReason::Skip));
+    assert_eq!(Some(1), KeepReasonCounts::slot(KeepReason::Switch));
+
+    let base = BacklogLogSnapshot::default();
+    assert_eq!(None, index_backlog_log_line(&base, &base, true));
+    let cur = BacklogLogSnapshot {
+        keeps: KeepReasonCounts::from_slots([1, 40, 12, 3, 0, 2, 9]),
+        index: IndexBacklogCounts { takes: 20, takes_behind: 18, near_dup_text: 4 },
+    };
+    let line = index_backlog_log_line(&base, &cur, true).expect("line");
+    assert!(line.starts_with("index backlog (10 min): behind now yes, takes behind 18/20"), "{line}");
+    assert!(line.contains("kept first 1 switch 40 trigger 12 change 3 hash 0 force 2"), "{line}");
+    assert!(line.contains("near-duplicate change limit 9"), "{line}");
+    assert!(line.ends_with("embedded by text 4"), "{line}");
+    assert_eq!(None, index_backlog_log_line(&cur, &cur, false));
+}
+
+#[test]
 fn status_carries_replay_text_and_warnings_map_reasons() {
     use br_agent::capture::CaptureService;
     use br_contracts::ReplayTextReason;

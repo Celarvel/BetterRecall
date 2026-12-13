@@ -2359,6 +2359,20 @@ fn missing_does_not_list_whisper_with_only_whisper_small() {
 }
 
 #[test]
+fn models_line_names_every_model_slot_and_residency() {
+    let dir = ScopedDir::new("models-line");
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::new(s, dir.path().to_path_buf());
+    let line = engine.models_line_for_test();
+    assert!(line.starts_with("models in use: embedder not loaded; ocr off; nsfw off; whisper not loaded; ner not loaded; vad not loaded; resident=["), "{line}");
+    assert_eq!(Duration::from_secs(600), br_worker::engine::real::MODELS_LOG_EVERY);
+}
+
+#[test]
 fn embedder_users_wait_for_a_checked_out_embedder_instead_of_loading_a_copy() {
     let dir = ScopedDir::new("embedder-back");
     let s = test_settings(dir.path(), |x| {

@@ -306,6 +306,37 @@ pub fn capture_drops_log_line(prev: &DropLogSnapshot, cur: &DropLogSnapshot) -> 
     ))
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BacklogLogSnapshot {
+    pub keeps: crate::capture::change_map::KeepReasonCounts,
+    pub index: crate::scheduling::embedding_scheduler::IndexBacklogCounts,
+}
+
+pub fn index_backlog_log_line(
+    prev: &BacklogLogSnapshot,
+    cur: &BacklogLogSnapshot,
+    behind_now: bool,
+) -> Option<String> {
+    let k = cur.keeps.since(&prev.keeps);
+    let takes = cur.index.takes.saturating_sub(prev.index.takes);
+    let behind = cur.index.takes_behind.saturating_sub(prev.index.takes_behind);
+    let text = cur.index.near_dup_text.saturating_sub(prev.index.near_dup_text);
+    if k == Default::default() && takes == 0 && text == 0 {
+        return None;
+    }
+    Some(format!(
+        "index backlog (10 min): behind now {}, takes behind {behind}/{takes}, kept first {} switch {} trigger {} change {} hash {} force {}, kept under the near-duplicate change limit {}, near-duplicate screens embedded by text {text}",
+        if behind_now { "yes" } else { "no" },
+        k.first,
+        k.switch,
+        k.trigger,
+        k.change,
+        k.hash,
+        k.force,
+        k.low_change,
+    ))
+}
+
 pub struct AgentHost {
     core: Arc<CoreHost>,
     opt: AgentOptions,
@@ -395,6 +426,7 @@ pub struct AgentHost {
     dev_guard_logged: AtomicBool,
     capture_drops_window: Mutex<(DateTime<Utc>, KeyframeDropCounts, i64)>,
     last_drops_log: Mutex<(Instant, DropLogSnapshot)>,
+    last_backlog_log: Mutex<BacklogLogSnapshot>,
     weak_self: Mutex<Weak<Self>>,
     quit_requested_at: AtomicI64,
     loop_ended: AtomicBool,
@@ -671,6 +703,7 @@ impl AgentHost {
             dev_guard_logged: AtomicBool::new(false),
             capture_drops_window: Mutex::new((Utc::now(), KeyframeDropCounts::default(), 0)),
             last_drops_log: Mutex::new((Instant::now(), DropLogSnapshot::default())),
+            last_backlog_log: Mutex::new(BacklogLogSnapshot::default()),
             weak_self: Mutex::new(Weak::new()),
             quit_requested_at: AtomicI64::new(0),
             loop_ended: AtomicBool::new(false),
@@ -1597,12 +1630,29 @@ impl AgentHost {
             if st.0.elapsed() >= Duration::from_secs(600) {
                 let line = capture_drops_log_line(&st.1, &cur);
                 *st = (Instant::now(), cur);
-                line
+                let bcur = BacklogLogSnapshot {
+                    keeps: self.keyframes().map(|k| k.keep_reasons()).unwrap_or_default(),
+                    index: self.scheduler().map(|sc| sc.backlog_counts()).unwrap_or_default(),
+                };
+                let mut bprev = self
+                    .last_backlog_log
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let bline = index_backlog_log_line(
+                    &bprev,
+                    &bcur,
+                    crate::scheduling::embedding_scheduler::index_behind(),
+                );
+                *bprev = bcur;
+                (line, bline)
             } else {
-                None
+                (None, None)
             }
         };
-        if let Some(l) = drops_line {
+        if let Some(l) = drops_line.0 {
+            AgentLog::info(&l);
+        }
+        if let Some(l) = drops_line.1 {
             AgentLog::info(&l);
         }
         if first {

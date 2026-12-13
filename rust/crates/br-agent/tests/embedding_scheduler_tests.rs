@@ -1628,6 +1628,9 @@ fn fresh_takes_refresh_the_behind_flag_while_the_queue_never_empties() {
     sched.signal_fresh();
     sched.step(&CancelToken::none());
     assert!(sched.is_behind(), "a full batch of new captures sets the flag without the queue emptying");
+    let c = sched.backlog_counts();
+    assert!(c.takes >= 3, "every take is counted for the backlog log line: {c:?}");
+    assert!(c.takes_behind >= 2 && c.takes_behind < c.takes, "{c:?}");
     sched.stop();
     sup.dispose();
 }

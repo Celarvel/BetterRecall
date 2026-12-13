@@ -20,7 +20,7 @@ use windows::Win32::System::Threading::{
 };
 use zeroize::Zeroize;
 
-use crate::capture::change_map::{CapturePolicy, ChangeMap, ChangeResult, KeepReason};
+use crate::capture::change_map::{CapturePolicy, ChangeMap, ChangeResult, KeepReason, KeepReasonCounts};
 use crate::capture::dhash::{DHash, DedupFilter};
 use crate::capture::encode_governor::{EncodeGovernor, EncodeLevel};
 use crate::capture::image_codec::ImageCodec;
@@ -443,6 +443,7 @@ struct PipelineInner {
     kept: AtomicI64,
     skipped_similar: AtomicI64,
     skipped_behind: AtomicI64,
+    keep_reasons: [AtomicI64; KeepReasonCounts::SLOTS],
     dropped: AtomicI64,
     superseded: AtomicI64,
     failed: AtomicI64,
@@ -963,6 +964,7 @@ impl KeyframePipeline {
             kept: AtomicI64::new(0),
             skipped_similar: AtomicI64::new(0),
             skipped_behind: AtomicI64::new(0),
+            keep_reasons: std::array::from_fn(|_| AtomicI64::new(0)),
             dropped: AtomicI64::new(0),
             superseded: AtomicI64::new(0),
             failed: AtomicI64::new(0),
@@ -1352,6 +1354,12 @@ impl KeyframePipeline {
 
     pub fn skipped_behind(&self) -> i64 {
         self.inner.skipped_behind.load(Ordering::Acquire)
+    }
+
+    pub fn keep_reasons(&self) -> KeepReasonCounts {
+        KeepReasonCounts::from_slots(std::array::from_fn(|i| {
+            self.inner.keep_reasons[i].load(Ordering::Acquire)
+        }))
     }
 
     pub fn skipped_similar(&self) -> i64 {
@@ -1811,6 +1819,12 @@ fn prepare_grab(
             inner.skipped_similar.fetch_add(1, Ordering::AcqRel);
             keep = false;
         } else {
+            if let Some(i) = KeepReasonCounts::slot(reason) {
+                inner.keep_reasons[i].fetch_add(1, Ordering::AcqRel);
+            }
+            if KeepReasonCounts::is_low_change(reason, change) {
+                inner.keep_reasons[KeepReasonCounts::LOW_CHANGE].fetch_add(1, Ordering::AcqRel);
+            }
             map = Some(cm);
         }
     }
