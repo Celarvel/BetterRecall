@@ -5634,6 +5634,11 @@ impl RealState {
         };
         let ocr = if !self.s.ocr_enabled {
             "off".to_string()
+        } else if self.out.contains(&Slot::Ocr) {
+            format!(
+                "onnx {} checked out by a running job",
+                self.ocr_loaded_model.map_or("?".to_string(), |m| format!("{m:?}"))
+            )
         } else if let Some(o) = self.ocr.as_ref() {
             format!(
                 "onnx {} on {}",
@@ -5658,7 +5663,12 @@ impl RealState {
                 None => "not loaded".to_string(),
             }
         };
+        let busy = self.out.contains(&Slot::Whisper);
         let whisper = match (&self.whisper, self.whisper_model, &self.whisper_device) {
+            (None, Some(m), Some(d)) if busy => {
+                format!("{m:?} on {} checked out by a running job", d.name)
+            }
+            (None, _, _) if busy => "checked out by a running job".to_string(),
             (Some(_), Some(m), Some(d)) => format!("{m:?} on {}", d.name),
             (Some(_), Some(m), None) => format!("{m:?}"),
             (Some(_), None, _) => "loaded".to_string(),
