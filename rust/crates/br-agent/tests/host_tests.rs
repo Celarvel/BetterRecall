@@ -1648,6 +1648,28 @@ fn capture_drops_of_none_when_all_zero() {
 }
 
 #[test]
+fn thread_cpu_line_groups_threads_by_name_and_ranks_them() {
+    use br_agent::native::{ThreadCpu, own_thread_cpu, thread_cpu_log_line};
+
+    let t = |tid: u32, name: &str, s: f64| ThreadCpu { tid, name: name.into(), cpu_100ns: (s * 10_000_000.0) as u64 };
+    let prev = vec![t(1, "BetterRecall.Capture", 10.0), t(2, "BetterRecall.Capture", 10.0), t(3, "", 0.0)];
+    let cur = vec![
+        t(1, "BetterRecall.Capture", 40.0),
+        t(2, "BetterRecall.Capture", 40.0),
+        t(3, "", 6.0),
+        t(4, "BetterRecall.Encode", 60.0),
+    ];
+    let line = thread_cpu_log_line(&prev, &cur, 600.0, 2).expect("line");
+    assert_eq!(
+        "agent threads (10 min, % of one core): total 21.0%; BetterRecall.Capture x2 10.0%, BetterRecall.Encode 10.0%, other 1.0%",
+        line
+    );
+    assert_eq!(None, thread_cpu_log_line(&cur, &cur, 600.0, 10));
+    let own = own_thread_cpu();
+    assert!(!own.is_empty(), "the test process sees its own threads");
+}
+
+#[test]
 fn index_backlog_line_counts_takes_keep_reasons_and_text_embeds_per_window() {
     use br_agent::capture::change_map::{ChangeResult, KeepReason, KeepReasonCounts};
     use br_agent::host::agent_host::{BacklogLogSnapshot, index_backlog_log_line};

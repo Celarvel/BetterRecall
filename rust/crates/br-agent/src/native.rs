@@ -421,6 +421,124 @@ pub fn is_cloaked(hwnd: isize) -> bool {
     hr.is_ok() && cloaked != 0
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadCpu {
+    pub tid: u32,
+    pub name: String,
+    pub cpu_100ns: u64,
+}
+
+pub fn own_thread_cpu() -> Vec<ThreadCpu> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows::Win32::System::Threading::{
+        GetThreadDescription, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: GetCurrentProcessId has no preconditions.
+    let pid = unsafe { GetCurrentProcessId() };
+    // SAFETY: TH32CS_SNAPTHREAD snapshots all threads; pid 0 is ignored for thread snapshots.
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut entry = THREADENTRY32 {
+        dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `snap` is an owned snapshot handle and `entry.dwSize` is initialized to `size_of::<THREADENTRY32>()`.
+    let mut more = unsafe { Thread32First(snap, &mut entry) }.is_ok();
+    while more {
+        if entry.th32OwnerProcessID == pid {
+            let tid = entry.th32ThreadID;
+            // SAFETY: OpenThread takes plain access flags and a thread id; the handle is closed below.
+            if let Ok(h) = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, tid) } {
+                let mut c = FILETIME::default();
+                let mut e = FILETIME::default();
+                let mut k = FILETIME::default();
+                let mut u = FILETIME::default();
+                // SAFETY: h is a live thread handle and all four FILETIME out-pointers are valid on the stack.
+                let cpu = if unsafe { GetThreadTimes(h, &mut c, &mut e, &mut k, &mut u) }.is_ok() {
+                    filetime_to_u64(k) + filetime_to_u64(u)
+                } else {
+                    0
+                };
+                // SAFETY: h is a live thread handle; the returned PWSTR is freed with LocalFree below.
+                let name = match unsafe { GetThreadDescription(h) } {
+                    Ok(p) if !p.is_null() => {
+                        // SAFETY: p is a NUL-terminated UTF-16 string owned by us until LocalFree.
+                        let n = unsafe { p.to_string() }.unwrap_or_default();
+                        // SAFETY: p was allocated by GetThreadDescription via LocalAlloc and is freed once here.
+                        unsafe {
+                            let _ = LocalFree(Some(HLOCAL(p.0 as *mut c_void)));
+                        }
+                        n
+                    }
+                    _ => String::new(),
+                };
+                // SAFETY: h was returned by OpenThread and is closed once here.
+                unsafe {
+                    let _ = CloseHandle(h);
+                }
+                out.push(ThreadCpu { tid, name, cpu_100ns: cpu });
+            }
+        }
+        // SAFETY: `snap` is live and `entry` was initialized by Thread32First/Thread32Next.
+        more = unsafe { Thread32Next(snap, &mut entry) }.is_ok();
+    }
+    // SAFETY: snap was returned by CreateToolhelp32Snapshot and is closed once here.
+    unsafe {
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+
+pub fn thread_cpu_log_line(
+    prev: &[ThreadCpu],
+    cur: &[ThreadCpu],
+    wall_s: f64,
+    top: usize,
+) -> Option<String> {
+    let mut by_name: std::collections::BTreeMap<String, (u64, usize)> = Default::default();
+    let mut total = 0u64;
+    for t in cur {
+        let before = prev.iter().find(|p| p.tid == t.tid).map_or(0, |p| p.cpu_100ns);
+        let d = t.cpu_100ns.saturating_sub(before);
+        total += d;
+        let key = if t.name.is_empty() { "unnamed".to_string() } else { t.name.clone() };
+        let e = by_name.entry(key).or_default();
+        e.0 += d;
+        e.1 += 1;
+    }
+    if total == 0 || wall_s <= 0.0 {
+        return None;
+    }
+    let mut rows: Vec<(String, u64, usize)> = by_name.into_iter().map(|(n, (d, c))| (n, d, c)).collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let pct = |d: u64| d as f64 / 10_000_000.0 / wall_s * 100.0;
+    let mut parts: Vec<String> = rows
+        .iter()
+        .take(top)
+        .map(|(n, d, c)| {
+            if *c > 1 {
+                format!("{n} x{c} {:.1}%", pct(*d))
+            } else {
+                format!("{n} {:.1}%", pct(*d))
+            }
+        })
+        .collect();
+    let rest: u64 = rows.iter().skip(top).map(|r| r.1).sum();
+    if rest > 0 {
+        parts.push(format!("other {:.1}%", pct(rest)));
+    }
+    Some(format!(
+        "agent threads (10 min, % of one core): total {:.1}%; {}",
+        pct(total),
+        parts.join(", ")
+    ))
+}
+
 pub fn list_processes() -> Vec<(u32, String)> {
     // SAFETY: TH32CS_SNAPPROCESS takes a valid process snapshot with pid 0 ignored.
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {

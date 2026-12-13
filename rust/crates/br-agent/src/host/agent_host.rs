@@ -427,6 +427,7 @@ pub struct AgentHost {
     capture_drops_window: Mutex<(DateTime<Utc>, KeyframeDropCounts, i64)>,
     last_drops_log: Mutex<(Instant, DropLogSnapshot)>,
     last_backlog_log: Mutex<BacklogLogSnapshot>,
+    last_thread_cpu: Mutex<(Instant, Vec<crate::native::ThreadCpu>)>,
     weak_self: Mutex<Weak<Self>>,
     quit_requested_at: AtomicI64,
     loop_ended: AtomicBool,
@@ -704,6 +705,7 @@ impl AgentHost {
             capture_drops_window: Mutex::new((Utc::now(), KeyframeDropCounts::default(), 0)),
             last_drops_log: Mutex::new((Instant::now(), DropLogSnapshot::default())),
             last_backlog_log: Mutex::new(BacklogLogSnapshot::default()),
+            last_thread_cpu: Mutex::new((Instant::now(), crate::native::own_thread_cpu())),
             weak_self: Mutex::new(Weak::new()),
             quit_requested_at: AtomicI64::new(0),
             loop_ended: AtomicBool::new(false),
@@ -1644,15 +1646,31 @@ impl AgentHost {
                     crate::scheduling::embedding_scheduler::index_behind(),
                 );
                 *bprev = bcur;
-                (line, bline)
+                drop(bprev);
+                let tcur = crate::native::own_thread_cpu();
+                let mut tprev = self
+                    .last_thread_cpu
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let tline = crate::native::thread_cpu_log_line(
+                    &tprev.1,
+                    &tcur,
+                    tprev.0.elapsed().as_secs_f64(),
+                    10,
+                );
+                *tprev = (Instant::now(), tcur);
+                (line, bline, tline)
             } else {
-                (None, None)
+                (None, None, None)
             }
         };
         if let Some(l) = drops_line.0 {
             AgentLog::info(&l);
         }
         if let Some(l) = drops_line.1 {
+            AgentLog::info(&l);
+        }
+        if let Some(l) = drops_line.2 {
             AgentLog::info(&l);
         }
         if first {
