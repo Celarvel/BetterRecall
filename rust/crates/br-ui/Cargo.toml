@@ -52,5 +52,8 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+[dev-dependencies]
+br-testwhy = { path = "../br-testwhy" }
+
 [lints]
 workspace = true

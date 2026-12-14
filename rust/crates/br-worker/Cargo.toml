@@ -59,5 +59,8 @@ features = [
 version = "0.62"
 features = ["Win32_Graphics_Gdi"]
 
+[dev-dependencies]
+br-testwhy = { path = "../br-testwhy" }
+
 [lints]
 workspace = true

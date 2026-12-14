@@ -40,5 +40,8 @@ features = [
   "Win32_System_Wmi",
 ]
 
+[dev-dependencies]
+br-testwhy = { path = "../br-testwhy" }
+
 [lints]
 workspace = true

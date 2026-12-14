@@ -46,5 +46,8 @@ features = [
   "Win32_System_ProcessStatus",
 ]
 
+[dev-dependencies]
+br-testwhy = { path = "../br-testwhy" }
+
 [lints]
 workspace = true

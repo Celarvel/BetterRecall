@@ -29,6 +29,7 @@ features = [
 ]
 
 [dev-dependencies]
+br-testwhy = { path = "../br-testwhy" }
 br-mcp-clients = { path = "../br-mcp-clients" }
 
 [lints]

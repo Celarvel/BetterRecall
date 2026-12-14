@@ -815,6 +815,7 @@ dependencies = [
  "br-fetch",
  "br-integrity",
  "br-osintegrity",
+ "br-testwhy",
  "br-trust",
  "chrono",
  "fancy-regex",
@@ -839,6 +840,7 @@ dependencies = [
  "br-integrity",
  "br-mcp-clients",
  "br-osintegrity",
+ "br-testwhy",
  "serde_json",
  "tempfile",
  "windows 0.62.2",
@@ -850,6 +852,7 @@ version = "0.5.3-beta"
 dependencies = [
  "br-contracts",
  "br-core",
+ "br-testwhy",
  "chrono",
  "serde",
  "serde_json",
@@ -860,6 +863,7 @@ dependencies = [
 name = "br-contracts"
 version = "0.5.3-beta"
 dependencies = [
+ "br-testwhy",
  "chrono",
  "serde",
  "serde_json",
@@ -876,6 +880,7 @@ dependencies = [
  "argon2",
  "br-contracts",
  "br-integrity",
+ "br-testwhy",
  "br-trust",
  "chrono",
  "fancy-regex",
@@ -898,6 +903,7 @@ dependencies = [
 name = "br-fetch"
 version = "0.5.3-beta"
 dependencies = [
+ "br-testwhy",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -914,6 +920,7 @@ dependencies = [
  "br-fetch",
  "br-integrity",
  "br-mcp-clients",
+ "br-testwhy",
  "br-trust",
  "p256",
  "rand_core 0.6.4",
@@ -930,6 +937,7 @@ name = "br-integrity"
 version = "0.5.3-beta"
 dependencies = [
  "br-contracts",
+ "br-testwhy",
  "br-trust",
  "p256",
  "rand_core 0.6.4",
@@ -948,6 +956,7 @@ dependencies = [
  "br-core",
  "br-integrity",
  "br-mcp-clients",
+ "br-testwhy",
  "serde",
  "serde_json",
  "windows 0.62.2",
@@ -958,6 +967,7 @@ name = "br-mcp-clients"
 version = "0.5.3-beta"
 dependencies = [
  "br-contracts",
+ "br-testwhy",
  "jsonc-parser",
  "serde_json",
  "tempfile",
@@ -969,6 +979,7 @@ dependencies = [
 name = "br-osintegrity"
 version = "0.5.3-beta"
 dependencies = [
+ "br-testwhy",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -983,6 +994,7 @@ dependencies = [
  "br-contracts",
  "br-installer",
  "br-integrity",
+ "br-testwhy",
  "br-trust",
  "p256",
  "pkcs8 0.10.2",
@@ -993,9 +1005,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "br-testwhy"
+version = "0.5.3-beta"
+
+[[package]]
 name = "br-trust"
 version = "0.5.3-beta"
 dependencies = [
+ "br-testwhy",
  "ml-dsa",
  "p256",
  "rand_core 0.6.4",
@@ -1013,6 +1030,7 @@ dependencies = [
  "br-contracts",
  "br-core",
  "br-mcp-clients",
+ "br-testwhy",
  "chrono",
  "gpui-ce",
  "gpui_ce_components",
@@ -1032,6 +1050,7 @@ version = "0.5.3-beta"
 dependencies = [
  "br-contracts",
  "br-integrity",
+ "br-testwhy",
  "chrono",
  "half",
  "image",

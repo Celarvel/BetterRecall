@@ -29,6 +29,7 @@ features = [
 ]
 
 [dev-dependencies]
+br-testwhy = { path = "../br-testwhy" }
 tempfile = "3"
 
 [lints]

@@ -34,5 +34,8 @@ features = [
   "Win32_UI_Shell",
 ]
 
+[dev-dependencies]
+br-testwhy = { path = "../br-testwhy" }
+
 [lints]
 workspace = true

@@ -22,5 +22,8 @@ features = [
   "Win32_Storage_FileSystem",
 ]
 
+[dev-dependencies]
+br-testwhy = { path = "../br-testwhy" }
+
 [lints]
 workspace = true
