@@ -46,6 +46,7 @@ fn run_step(tl: &mut AudioTimeline, qpc: i64, silent: bool, frames: i32) -> Time
 
 #[test]
 fn quiet_packets_inside_run_keep_the_clock() {
+    let _why = br_testwhy::why!("documented: AudioTimeline keeps its sample clock continuous across brief quiet packets inside an active replay audio run (agents.md 3.2)");
     let mut tl = AudioTimeline::new(RATE);
     let t = 1_000_000_000i64;
     for i in 0..300i64 {
@@ -57,6 +58,7 @@ fn quiet_packets_inside_run_keep_the_clock() {
 
 #[test]
 fn missing_packets_are_filled_not_collapsed() {
+    let _why = br_testwhy::why!("documented: AudioTimeline fills dropped WASAPI packet gaps with silence frames so replay audio stays aligned with video timestamps (agents.md 3.2)");
     let mut tl = AudioTimeline::new(RATE);
     let t = 5_000_000i64;
     run_step(&mut tl, t, false, PACKET);
@@ -67,6 +69,7 @@ fn missing_packets_are_filled_not_collapsed() {
 
 #[test]
 fn jitter_under_two_milliseconds_is_continuous() {
+    let _why = br_testwhy::why!("documented: AudioTimeline absorbs WASAPI timestamp jitter under 2 ms without inserting silence or skipping samples (agents.md 3.2)");
     let mut tl = AudioTimeline::new(RATE);
     run_step(&mut tl, 0, false, PACKET);
     let s = run_step(&mut tl, PACKET_TIME + 15_000, false, PACKET);
@@ -77,6 +80,7 @@ fn jitter_under_two_milliseconds_is_continuous() {
 
 #[test]
 fn overlap_from_drift_is_trimmed() {
+    let _why = br_testwhy::why!("documented: AudioTimeline trims overlapping frames caused by WASAPI clock drift instead of duplicating audio samples (agents.md 3.2)");
     let mut tl = AudioTimeline::new(RATE);
     run_step(&mut tl, 0, false, PACKET);
     let s = run_step(&mut tl, PACKET_TIME - 50_000, false, PACKET);
@@ -87,6 +91,7 @@ fn overlap_from_drift_is_trimmed() {
 
 #[test]
 fn long_silence_ends_run_and_sound_starts_a_new_one_at_its_own_time() {
+    let _why = br_testwhy::why!("documented: AudioTimeline ends an audio run after ~2 s of silence and starts the next run at the resuming sound's timestamp (agents.md 3.2)");
     let mut tl = AudioTimeline::new(RATE);
     let t = 0i64;
     run_step(&mut tl, t, false, PACKET);
@@ -110,6 +115,7 @@ fn long_silence_ends_run_and_sound_starts_a_new_one_at_its_own_time() {
 
 #[test]
 fn clock_jump_starts_new_run() {
+    let _why = br_testwhy::why!("documented: AudioTimeline splits into a new run on large QPC clock jumps instead of filling unbounded silence frames (agents.md 3.2)");
     let mut tl = AudioTimeline::new(RATE);
     run_step(&mut tl, 0, false, PACKET);
     let s = run_step(&mut tl, 50_000_000, false, PACKET);
@@ -120,6 +126,7 @@ fn clock_jump_starts_new_run() {
 
 #[test]
 fn leading_silence_is_not_encoded() {
+    let _why = br_testwhy::why!("documented: AudioTimeline ignores leading silence before any sound arrives so silent packets are not encoded into replay (agents.md 3.2)");
     let mut tl = AudioTimeline::new(RATE);
     let s = run_step(&mut tl, 0, true, PACKET);
     assert!(!tl.in_run());
@@ -253,6 +260,7 @@ fn sine(n: usize) -> Vec<f32> {
 
 #[test]
 fn a16_segments_evicted_by_drop_oldest_are_zeroed() {
+    let _why = br_testwhy::why!("PRIVACY / A16 (396f017): speech segments evicted by drop-oldest queue overflow must have their PCM backing memory zeroed before release (agents.md 3.2)");
     let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
     let src = TranscriptSource::new(
         "system",
@@ -294,6 +302,7 @@ fn a16_segments_evicted_by_drop_oldest_are_zeroed() {
 
 #[test]
 fn ca_s2_pcm_list_helpers_zero_the_backing_array() {
+    let _why = br_testwhy::why!("PRIVACY / CA-S2 (396f017): Pcm::remove_head and Pcm::wipe must zero vacated and freed f32 backing slots so spoken PCM never lingers in RAM");
     let mut l = Vec::with_capacity(8);
     l.extend_from_slice(&[1.0f32, 2.0, 3.0, 4.0]);
     Pcm::remove_head(&mut l, 2);
@@ -317,6 +326,7 @@ fn ca_s2_pcm_list_helpers_zero_the_backing_array() {
 
 #[test]
 fn ca_s2_emitted_and_cleared_segments_leave_no_pcm() {
+    let _why = br_testwhy::why!("PRIVACY / CA-S2 (396f017): SpeechSegmenter must wipe its internal PCM buffer on segment emission and on clear() so audio never stays in RAM");
     let mut seg = SpeechSegmenter::new(Arc::new(|| 30));
     let mut out = Vec::new();
     seg.push(&sine(16000), 0, &mut out);
@@ -334,6 +344,7 @@ fn ca_s2_emitted_and_cleared_segments_leave_no_pcm() {
 
 #[test]
 fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
+    let _why = br_testwhy::why!("PRIVACY / A-H1 (396f017): a transcript in flight when purge_all replaces the store must be discarded instead of written into the new store (agents.md 5)");
     let dir = TempDir::new("ah1audio");
     fs::write(
         DataPaths::settings_file(dir.path()),
@@ -474,6 +485,7 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
 
 #[test]
 fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
+    let _why = br_testwhy::why!("PRIVACY / AH2 (396f017): AudioGuardTimeline must judge speech by when it was spoken, failing closed on blocked or unrecorded time rather than at emit time (agents.md 3.2)");
     let mut t = AudioGuardTimeline::new();
     let ps = AudioVerdict {
         gate: AudioGate::Allowed,
@@ -542,6 +554,7 @@ fn ah2_timeline_judges_a_segment_by_when_it_was_spoken() {
 
 #[test]
 fn ah2_m1_an_unscanned_window_is_not_vouched_for_by_the_next_window() {
+    let _why = br_testwhy::why!("PRIVACY / AH2-M1 (396f017): an Unknown epoch never scanned before focus moved to an allowed window must fail closed as Blocked rather than inherit allowed");
     let mut t = AudioGuardTimeline::new();
     t.note(
         0,
@@ -585,6 +598,7 @@ fn ah2_m1_an_unscanned_window_is_not_vouched_for_by_the_next_window() {
 
 #[test]
 fn ah2_s6_segment_span_is_padded_against_the_segmenter_clock() {
+    let _why = br_testwhy::why!("PRIVACY / AH2-S6 (396f017): guard_for pads segment bounds against segmenter clock skew so speech bordering a blocked window is denied");
     let spk = Speaker::new();
     let src = TranscriptSource::new(
         "system",
@@ -645,6 +659,7 @@ fn ah2_s6_segment_span_is_padded_against_the_segmenter_clock() {
 
 #[test]
 fn ah2_s8_replay_audio_packets_are_quiet_while_muted() {
+    let _why = br_testwhy::why!("PRIVACY / AH2-S8 (396f017): AudioReplayEncoder::quiet must treat loud PCM as silent while muted so guarded audio never enters the replay ring");
     let mut bytes = Vec::with_capacity(960 * 2);
     for i in 0..960 {
         let v: i16 = if i % 2 == 0 { 12000 } else { -12000 };
@@ -657,6 +672,7 @@ fn ah2_s8_replay_audio_packets_are_quiet_while_muted() {
 
 #[test]
 fn ah2_s8_replay_audio_mute_follows_the_guard() {
+    let _why = br_testwhy::why!("PRIVACY / AH2-S8 (396f017): CaptureService::replay_audio_muted must mute replay audio on closed/denied guard snapshots and pending Chromium badge checks (agents.md 3.2)");
     let guard = GuardrailService::new(
         Settings::default,
         || false,
@@ -732,6 +748,7 @@ fn ah2_s8_replay_audio_mute_follows_the_guard() {
 
 #[test]
 fn replay_audio_mutes_while_a_denied_app_plays_behind_an_allowed_window() {
+    let _why = br_testwhy::why!("PRIVACY / bcd1132: replay audio stayed unmuted when a denied app played behind an allowed window; replay_mute_now must mute while SessionMeter reports a denied session");
     let guard = GuardrailService::new(
         Settings::default,
         || false,
@@ -769,6 +786,7 @@ fn replay_audio_mutes_while_a_denied_app_plays_behind_an_allowed_window() {
 
 #[test]
 fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_store() {
+    let _why = br_testwhy::why!("PRIVACY / AH2 (396f017): speech spoken while a denied window is foreground must be blocked before calling Whisper or storing a transcript (agents.md 3.2)");
     let store = FakeStore::new();
     let transcribes = Arc::new(AtomicI32::new(0));
     let tr_c = transcribes.clone();
@@ -859,6 +877,7 @@ fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_
 
 #[test]
 fn am5_segment_survives_a_worker_crash_and_the_restart_backoff() {
+    let _why = br_testwhy::why!("AM5 (396f017): transient worker crash transport errors must retry the speech segment across restart backoff instead of dropping transcripts");
     let store = FakeStore::new();
     let calls = Arc::new(AtomicI32::new(0));
     let c_cb = calls.clone();
@@ -921,6 +940,7 @@ fn am5_segment_survives_a_worker_crash_and_the_restart_backoff() {
 
 #[test]
 fn am5_retries_end_on_panic_and_error_replies_are_not_retried() {
+    let _why = br_testwhy::why!("PRIVACY / AM5 (396f017): Panic (src.clear) must abort retrying a queued segment and non-transport worker error replies must not be retried");
     let store = FakeStore::new();
     let reply_calls = Arc::new(AtomicI32::new(0));
     let backend = FakeBackend::new(|_, _, _, _| {
@@ -986,6 +1006,7 @@ fn am5_retries_end_on_panic_and_error_replies_are_not_retried() {
 
 #[test]
 fn am7_transcript_text_is_redacted() {
+    let _why = br_testwhy::why!("PRIVACY / AM7 (396f017): Transcriber::redact must strip card numbers, IBANs, passwords, and SSNs from transcript text before storing (agents.md 3.2)");
     let opts = RedactionOptions::from_privacy(&PrivacySettings::default());
     let cases = [
         ("my card number is 4111 1111 1111 1111 thanks", "my card number is thanks"),
@@ -1002,6 +1023,7 @@ fn am7_transcript_text_is_redacted() {
 
 #[test]
 fn am7_card_split_across_two_segments_is_redacted_in_both() {
+    let _why = br_testwhy::why!("PRIVACY / AM7 (396f017): a card number split across two adjacent speech segments must be detected by boundary_spans and redacted from both halves (agents.md 3.2)");
     let o = RedactionOptions::from_privacy(&PrivacySettings::default());
     let a = "my card is 4111 1111";
     let b = "1111 1111 and that's it";
@@ -1013,6 +1035,7 @@ fn am7_card_split_across_two_segments_is_redacted_in_both() {
 
 #[test]
 fn am7_split_card_number_is_stored_redacted() {
+    let _why = br_testwhy::why!("PRIVACY / AM7 (396f017): Transcriber holds one segment to run boundary redaction so a card number spoken across two segments is stored redacted in both rows");
     let store = FakeStore::new();
     let n = Arc::new(AtomicI32::new(0));
     let n_cb = n.clone();
@@ -1088,6 +1111,7 @@ fn am7_split_card_number_is_stored_redacted() {
 
 #[test]
 fn m3_held_transcript_is_stored_on_cancel_and_on_flush() {
+    let _why = br_testwhy::why!("M3 (396f017): the boundary-held transcript must still be redacted and flushed to the store on flush_held() and on worker cancellation instead of lost");
     let store = FakeStore::new();
     let done = Arc::new(AtomicI32::new(0));
     let d_cb = done.clone();
@@ -1165,6 +1189,7 @@ fn m3_held_transcript_is_stored_on_cancel_and_on_flush() {
 
 #[test]
 fn s4_panic_ends_a_retry_wait_at_once() {
+    let _why = br_testwhy::why!("PRIVACY / S4 (396f017): Panic must interrupt a long Transcriber retry backoff wait immediately instead of holding spoken PCM for 60 s");
     let store = FakeStore::new();
     let backend = FakeBackend::new(|_, _, _, _| {
         Err(WorkerError::Transport("worker crashed".to_string()))
@@ -1224,6 +1249,7 @@ fn s4_panic_ends_a_retry_wait_at_once() {
 
 #[test]
 fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resume() {
+    let _why = br_testwhy::why!("PRIVACY / A4 (396f017): pausing must flush buffered speech through the guard and wipe PCM so speech does not sit in RAM or outlive the guard timeline");
     let store = FakeStore::new();
     let n = Arc::new(AtomicI32::new(0));
     let n_cb = n.clone();
@@ -1320,6 +1346,7 @@ fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resu
 
 #[test]
 fn a4_on_pcm_while_paused_flushes_active_speech_and_wipes_pcm() {
+    let _why = br_testwhy::why!("PRIVACY / A4 (396f017): a WASAPI packet arriving right after pause flips must flush active pre-pause speech under its original verdict and wipe PCM");
     let store = FakeStore::new();
     let backend = FakeBackend::new(|_, _, _, _| {
         Ok(TranscribeResult {
@@ -1396,6 +1423,7 @@ fn a4_on_pcm_while_paused_flushes_active_speech_and_wipes_pcm() {
 
 #[test]
 fn a4_agent_host_pause_and_session_lock_flush_transcript_sources() {
+    let _why = br_testwhy::why!("PRIVACY / A4 (396f017): AgentHost::pause and WTS_SESSION_LOCK must flush active TranscriptSource speech and wipe buffered PCM immediately");
     let dir = TempDir::new("a4host");
     fs::write(
         DataPaths::settings_file(dir.path()),
@@ -1460,6 +1488,7 @@ fn a4_agent_host_pause_and_session_lock_flush_transcript_sources() {
 
 #[test]
 fn c7_wasapi_start_timeout_and_late_ready_do_not_throw_object_disposed_exception() {
+    let _why = br_testwhy::why!("C7 (396f017): a WASAPI capture start timeout followed by a late ready or error signal must not panic or touch disposed synchronization state");
     for fail_late in [false, true] {
         let unblock = Arc::new((Mutex::new(false), Condvar::new()));
         let finished = Arc::new(AtomicBool::new(false));
@@ -1499,6 +1528,7 @@ fn c7_wasapi_start_timeout_and_late_ready_do_not_throw_object_disposed_exception
 
 #[test]
 fn c7_wasapi_start_error_and_normal_dispose_clean_up() {
+    let _why = br_testwhy::why!("C7 (396f017): WASAPI start failures must return the error cleanly and repeated stop() calls on an active capture must be idempotent");
     let err = WasapiCapture::start_for_test(
         "mic",
         Arc::new(|_, _, _, _| {}),
@@ -1522,6 +1552,7 @@ fn c7_wasapi_start_error_and_normal_dispose_clean_up() {
 
 #[test]
 fn loopback_restarts_after_its_thread_ends_and_keeps_subscribers() {
+    let _why = br_testwhy::why!("documented: LoopbackHub restarts WASAPI loopback with backoff after the capture thread exits and preserves existing subscribers (agents.md 3.2)");
     let streams: Arc<Mutex<Vec<Arc<FakeStream>>>> = Arc::new(Mutex::new(Vec::new()));
     let fail = Arc::new(AtomicBool::new(false));
     let s_cb = streams.clone();
@@ -1562,6 +1593,7 @@ fn loopback_restarts_after_its_thread_ends_and_keeps_subscribers() {
 
 #[test]
 fn loopback_without_subscribers_is_not_restarted() {
+    let _why = br_testwhy::why!("documented: LoopbackHub::check_health must not open a WASAPI loopback stream when no subscribers are registered (agents.md 3.2)");
     let opens = Arc::new(AtomicI32::new(0));
     let o_cb = opens.clone();
     let hub = Arc::new(LoopbackHub::with_opener(Arc::new(move |h| {
@@ -1582,6 +1614,7 @@ fn tone_16k(samples: usize, amp: f32) -> Vec<f32> {
 
 #[test]
 fn segmenter_emits_speech_and_ignores_silence() {
+    let _why = br_testwhy::why!("documented: SpeechSegmenter ignores pure silence and emits speech segments with accurate start_qpc_100ns and duration after trailing silence (agents.md 3.2)");
     let mut seg = SpeechSegmenter::new(Arc::new(|| 30));
     let mut outp: Vec<SpeechSegment> = Vec::new();
     let mut t = 0i64;
@@ -1612,6 +1645,7 @@ fn segmenter_emits_speech_and_ignores_silence() {
 
 #[test]
 fn segmenter_cuts_at_max_length() {
+    let _why = br_testwhy::why!("documented: SpeechSegmenter splits continuous speech at audio.maxSegmentSeconds and flushes remaining audio on flush() (agents.md 3.2)");
     let mut seg = SpeechSegmenter::new(Arc::new(|| 5));
     let mut outp: Vec<SpeechSegment> = Vec::new();
     let tone = tone_16k(16_000 * 12, 0.3);
@@ -1624,6 +1658,7 @@ fn segmenter_cuts_at_max_length() {
 
 #[test]
 fn resampler_48k_stereo_int16_to_16k_mono() {
+    let _why = br_testwhy::why!("documented: Resampler converts WASAPI 48 kHz stereo int16 PCM to 16 kHz mono f32 for Whisper and zeroes silent-flagged buffers (agents.md 3.2)");
     let mut r = br_agent::audio::Resampler::new(br_agent::audio::PcmFormat {
         sample_rate: 48_000,
         channels: 2,
@@ -1651,6 +1686,7 @@ fn resampler_48k_stereo_int16_to_16k_mono() {
 
 #[test]
 fn replay_audio_gate_skips_only_near_silence() {
+    let _why = br_testwhy::why!("documented: AudioReplayEncoder::is_near_silent_16 treats only |sample| <= 64 as near-silent so quiet speech is still encoded into replay (agents.md 3.2)");
     let quiet: [i16; 6] = [0, 12, -40, 64, -64, 3];
     let loud: [i16; 5] = [0, 12, -40, 65, 3];
     let quiet_bytes: Vec<u8> = quiet.iter().flat_map(|s| s.to_le_bytes()).collect();
@@ -1662,6 +1698,7 @@ fn replay_audio_gate_skips_only_near_silence() {
 
 #[test]
 fn not_found_maps_to_no_audio_device() {
+    let _why = br_testwhy::why!("A5 (7ee9cb9): ERROR_NOT_FOUND (0x80070490) from GetDefaultAudioEndpoint must map to NO_AUDIO_DEVICE for clean UI status instead of raw HRESULT errors");
     use br_agent::audio::{NO_AUDIO_DEVICE, map_endpoint_error};
     use windows::core::HRESULT;
     assert_eq!(NO_AUDIO_DEVICE, map_endpoint_error(HRESULT(0x8007_0490_u32 as i32)));
@@ -1672,6 +1709,7 @@ fn not_found_maps_to_no_audio_device() {
 
 #[test]
 fn mic_no_device_error_is_logged_once() {
+    let _why = br_testwhy::why!("A5 (7ee9cb9): missing mic or render device must log once on disconnect and once on recovery instead of flooding the log every retry");
     use br_agent::audio::audio_devices::{DeviceSource, device_log_due};
     let mut flag = false;
     let mut lines = Vec::new();
@@ -1698,6 +1736,7 @@ fn mic_no_device_error_is_logged_once() {
 
 #[test]
 fn render_device_count_decoding() {
+    let _why = br_testwhy::why!("A5 (7ee9cb9): RenderDevices::from_raw must decode NOT_POLLED, UNAVAILABLE, and active render device counts for Audio status reporting");
     use br_agent::audio::audio_devices::{NOT_POLLED, RenderDevices, UNAVAILABLE};
     assert_eq!(RenderDevices::Unknown, RenderDevices::from_raw(NOT_POLLED));
     assert_eq!(RenderDevices::Unavailable, RenderDevices::from_raw(UNAVAILABLE));
@@ -1709,6 +1748,7 @@ fn render_device_count_decoding() {
 
 #[test]
 fn is_filler_normalises_punctuation_and_case() {
+    let _why = br_testwhy::why!("A2 (484ce15): Whisper hallucinated filler phrases on short clips; is_filler must normalize punctuation/case and drop known fillers and Amara credits (agents.md 3.2)");
     assert_eq!("thank you", Transcriber::normalize_transcript("  Thank   you. "));
     assert_eq!("", Transcriber::normalize_transcript("\u{266A} ... \u{266A}"));
     for t in ["You", "Thank you.", "What?", "(Music)", "[Music]", "OK!", "\u{266A}\u{266A}", "..."] {
@@ -1725,6 +1765,7 @@ fn is_filler_normalises_punctuation_and_case() {
 
 #[test]
 fn filler_words_inside_long_speech_are_kept() {
+    let _why = br_testwhy::why!("A2 (484ce15): filler filter must keep short phrases inside long VAD-confirmed speech while still dropping them when clip or VAD speech is short (agents.md 3.2)");
     assert!(!Transcriber::is_filler("Thank you.", 12_000, 9_000));
     assert!(Transcriber::is_filler("Thank you.", 12_000, 1_500));
     assert!(Transcriber::is_filler("Thank you.", 4_000, 9_000));
@@ -1732,6 +1773,7 @@ fn filler_words_inside_long_speech_are_kept() {
 
 #[test]
 fn segment_under_1_5_s_is_too_short_to_send() {
+    let _why = br_testwhy::why!("A2 (484ce15): segments shorter than 1.5 s (1500 ms) are dropped before calling Whisper to avoid short-clip hallucinations (agents.md 3.2)");
     assert!(Transcriber::too_short_to_send(0));
     assert!(Transcriber::too_short_to_send(1_499));
     assert!(!Transcriber::too_short_to_send(1_500));
@@ -1740,6 +1782,7 @@ fn segment_under_1_5_s_is_too_short_to_send() {
 
 #[test]
 fn filler_on_short_clip_is_dropped() {
+    let _why = br_testwhy::why!("A2 (484ce15): Transcriber must drop short-clip Whisper filler outputs and increment tr.filler() without storing them while keeping real transcripts");
     let store = FakeStore::new();
     let transcribes = Arc::new(AtomicI32::new(0));
     let tr_c = transcribes.clone();
@@ -1814,6 +1857,7 @@ fn feed_16k(seg: &mut SpeechSegmenter, t: &mut i64, outp: &mut Vec<SpeechSegment
 
 #[test]
 fn segmenter_keeps_speech_across_a_1_5_s_pause() {
+    let _why = br_testwhy::why!("A1 (e2aefb5): SpeechSegmenter must keep continuous speech in one segment across pauses up to 1.5 s (agents.md 3.2)");
     let mut seg = SpeechSegmenter::new(Arc::new(|| 30));
     let mut outp: Vec<SpeechSegment> = Vec::new();
     let mut t = 0i64;
@@ -1832,6 +1876,7 @@ fn segmenter_keeps_speech_across_a_1_5_s_pause() {
 
 #[test]
 fn segmenter_ends_after_2_s_of_silence() {
+    let _why = br_testwhy::why!("A1 (e2aefb5): SpeechSegmenter must end a speech segment at 2.0 s of trailing silence and not cut early at 1.9 s (agents.md 3.2)");
     let mut seg = SpeechSegmenter::new(Arc::new(|| 30));
     let mut outp: Vec<SpeechSegment> = Vec::new();
     let mut t = 0i64;
@@ -1847,6 +1892,7 @@ fn segmenter_ends_after_2_s_of_silence() {
 
 #[test]
 fn queue_is_bounded_by_120_s_of_audio() {
+    let _why = br_testwhy::why!("A1 (e2aefb5): TranscriptSource queue is bounded to 120 s of audio and evicts + zeroes the oldest segment once exceeded (agents.md 3.2)");
     let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
     let src = TranscriptSource::new(
         "system",
@@ -1879,6 +1925,7 @@ fn queue_is_bounded_by_120_s_of_audio() {
 
 #[test]
 fn join_pieces_has_exact_capacity_and_300_ms_gaps() {
+    let _why = br_testwhy::why!("PRIVACY / A1 (e2aefb5): join_pieces must allocate exact capacity with 300 ms silence gaps so Pcm::wipe zeroes the entire backing allocation");
     let a = SpeechSegment {
         samples: vec![0.5f32; 1_000],
         start_qpc_100ns: 0,
@@ -1997,6 +2044,7 @@ fn five_s_segment(start: i64) -> SpeechSegment {
 
 #[test]
 fn transcriber_joins_queued_segments_up_to_max_segment() {
+    let _why = br_testwhy::why!("A1 (e2aefb5): when transcription falls behind, Transcriber coalesces queued segments up to maxSegmentSeconds with the first piece's timestamp (agents.md 3.2)");
     let base = OutputCapture::qpc_100ns(qpc()) - 900_000_000;
     let step = 75_000_000;
     let segs: Vec<SpeechSegment> = (0..8).map(|i| five_s_segment(base + i * step)).collect();
@@ -2013,6 +2061,7 @@ fn transcriber_joins_queued_segments_up_to_max_segment() {
 
 #[test]
 fn transcriber_does_not_join_across_a_10_s_gap() {
+    let _why = br_testwhy::why!("A1 (e2aefb5): Transcriber must not coalesce queued segments separated by more than a 10 s silence gap (agents.md 3.2)");
     let base = OutputCapture::qpc_100ns(qpc()) - 900_000_000;
     let step = 50_000_000 + 110_000_000;
     let segs: Vec<SpeechSegment> = (0..3).map(|i| five_s_segment(base + i * step)).collect();
@@ -2023,6 +2072,7 @@ fn transcriber_does_not_join_across_a_10_s_gap() {
 
 #[test]
 fn joined_buffer_is_exact_size_and_wiped() {
+    let _why = br_testwhy::why!("PRIVACY / A1 (953f47b): joined PCM buffer must not over-allocate throwaway spare capacity and must be fully zeroed by Pcm::wipe");
     let a = SpeechSegment {
         samples: vec![0.5f32; 1000],
         start_qpc_100ns: 0,
@@ -2051,6 +2101,7 @@ fn joined_buffer_is_exact_size_and_wiped() {
 
 #[test]
 fn loss_window_needs_a_minute_of_speech() {
+    let _why = br_testwhy::why!("A3 (80bcca5): AudioLossWindow::share must return None until at least 60 s of speech is produced so brief spikes do not trigger false warnings (agents.md 3.2)");
     let mut w = AudioLossWindow::new();
     w.note_produced(0, 59_000);
     w.note_dropped(0, 59_000);
@@ -2062,6 +2113,7 @@ fn loss_window_needs_a_minute_of_speech() {
 
 #[test]
 fn loss_window_forgets_after_10_minutes() {
+    let _why = br_testwhy::why!("A3 (80bcca5): AudioLossWindow must expire entries older than 10 minutes so the audio-dropping warning clears after recovery (agents.md 3.2)");
     let mut w = AudioLossWindow::new();
     w.note_produced(0, 120_000);
     w.note_dropped(0, 60_000);
@@ -2075,6 +2127,7 @@ fn loss_window_forgets_after_10_minutes() {
 
 #[test]
 fn loss_share_counts_queue_drops_not_guard_blocks() {
+    let _why = br_testwhy::why!("A3 (80bcca5): TranscriptSource loss share must track queue-eviction drops rather than guardrail privacy blocks (agents.md 3.2)");
     let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
     let src = TranscriptSource::new(
         "system",
@@ -2117,6 +2170,7 @@ fn loss_share_counts_queue_drops_not_guard_blocks() {
 
 #[test]
 fn dropping_flag_has_hysteresis() {
+    let _why = br_testwhy::why!("A3 (80bcca5): audio-dropping warning turns on at >= 20% loss and clears only below 10% to prevent banner flicker (agents.md 3.2)");
     assert!(!AudioLossWindow::dropping_next(false, Some(0.15)));
     assert!(AudioLossWindow::dropping_next(false, Some(0.20)));
     assert!(AudioLossWindow::dropping_next(true, Some(0.15)));
@@ -2128,6 +2182,7 @@ fn dropping_flag_has_hysteresis() {
 
 #[test]
 fn model_missing_is_logged_once_per_source() {
+    let _why = br_testwhy::why!("A4 (7fb6df6): missing speech model spammed a log line on every audio segment; note_model_missing must return true only once per source");
     let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
     let src = TranscriptSource::new(
         "system",
@@ -2154,6 +2209,7 @@ const SEC: i64 = 10_000_000;
 
 #[test]
 fn unknown_is_resolved_by_a_later_scan_of_the_same_window() {
+    let _why = br_testwhy::why!("PRIVACY / A6 (d014279): an Unknown span resolves to Allowed only if a later scan of the same HWND allows it; focus switch to another window fails closed as Blocked");
     let mut t = AudioGuardTimeline::new();
     t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
     t.note(SEC, verdict(AudioGate::Unknown, "chrome", 2, 20));
@@ -2172,6 +2228,7 @@ fn unknown_is_resolved_by_a_later_scan_of_the_same_window() {
 
 #[test]
 fn spans_split_a_segment_at_verdict_changes() {
+    let _why = br_testwhy::why!("PRIVACY / A6 (d014279): AudioGuardTimeline::spans must split a speech segment at every allowed/blocked verdict change so only denied parts are cut (agents.md 3.2)");
     let mut t = AudioGuardTimeline::new();
     t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
     t.note(2 * SEC, verdict(AudioGate::Blocked, "KeePass", 2, 30));
@@ -2202,6 +2259,7 @@ fn tone_segment(start: i64, secs: usize) -> SpeechSegment {
 
 #[test]
 fn blocked_part_is_zeroed_and_only_allowed_parts_reach_the_worker() {
+    let _why = br_testwhy::why!("PRIVACY / A6 (d014279): split_by_guard must zero blocked spans with 250 ms margin in the source PCM and emit only allowed pieces for transcription");
     let mut t = AudioGuardTimeline::new();
     t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
     t.note(4 * SEC, verdict(AudioGate::Blocked, "KeePass", 2, 30));
@@ -2223,6 +2281,7 @@ fn blocked_part_is_zeroed_and_only_allowed_parts_reach_the_worker() {
 
 #[test]
 fn short_allowed_piece_next_to_a_block_is_dropped() {
+    let _why = br_testwhy::why!("PRIVACY / A6 (d014279): an allowed piece trimmed below 1.5 s adjacent to a blocked span must be treated as too short to send to Whisper");
     let mut t = AudioGuardTimeline::new();
     t.note(0, verdict(AudioGate::Allowed, "notepad", 1, 10));
     t.note(2 * SEC, verdict(AudioGate::Blocked, "KeePass", 2, 30));
@@ -2236,6 +2295,7 @@ fn short_allowed_piece_next_to_a_block_is_dropped() {
 
 #[test]
 fn whole_allowed_segment_is_not_copied() {
+    let _why = br_testwhy::why!("A6 (d014279): a segment whose entire span is allowed avoids copying PCM by returning split.whole with empty pieces");
     let mut t = AudioGuardTimeline::new();
     t.note(0, verdict(AudioGate::Allowed, "teams", 1, 10));
     let mut seg = tone_segment(SEC, 3);
@@ -2309,6 +2369,7 @@ fn run_label_case(meter: Option<Arc<br_agent::audio::SessionMeter>>) -> br_contr
 
 #[test]
 fn system_audio_is_labelled_by_the_loudest_session_not_the_window_in_front() {
+    let _why = br_testwhy::why!("A7 (0cd8c6b): system audio transcripts must be labelled with the loudest WASAPI session app while recording the foreground app in fg_app (agents.md 3.2)");
     let meter = br_agent::audio::SessionMeter::for_test();
     let base = OutputCapture::qpc_100ns(qpc()) - 600_000_000;
     meter.note(base - 10_000_000, Some("teams"));
@@ -2319,6 +2380,7 @@ fn system_audio_is_labelled_by_the_loudest_session_not_the_window_in_front() {
 
 #[test]
 fn system_audio_is_kept_out_while_a_denied_app_plays_behind_an_allowed_one() {
+    let _why = br_testwhy::why!("PRIVACY / edaf4e3: system audio from a denied app playing behind an allowed foreground window leaked into transcripts; SessionMeter denied sessions must block it");
     let store = FakeStore::new();
     let backend = FakeBackend::new(|_, _, _, _| {
         Ok(TranscribeResult {
@@ -2379,6 +2441,7 @@ fn system_audio_is_kept_out_while_a_denied_app_plays_behind_an_allowed_one() {
 
 #[test]
 fn guard_pad_reaches_a_block_that_ended_just_before_the_segment() {
+    let _why = br_testwhy::why!("PRIVACY / edaf4e3: guard span padding missed a denied window that ended right before a speech segment began; guard_spans_for must pad before start and zero the edge");
     let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
     let src = TranscriptSource::new(
         "system",
@@ -2402,6 +2465,7 @@ fn guard_pad_reaches_a_block_that_ended_just_before_the_segment() {
 
 #[test]
 fn label_falls_back_to_foreground_without_meter() {
+    let _why = br_testwhy::why!("A7 (0cd8c6b): when SessionMeter is unavailable, system audio transcripts must fall back to labelling row.app with the foreground app (agents.md 3.2)");
     let row = run_label_case(None);
     assert_eq!("brave", row.app);
     assert_eq!("brave", row.fg_app);
@@ -2409,6 +2473,7 @@ fn label_falls_back_to_foreground_without_meter() {
 
 #[test]
 fn fake_transcript_is_not_stored() {
+    let _why = br_testwhy::why!("S2 (4360965): fake-mode transcripts were stored as real user rows; Transcriber must drop transcripts when inference.fake is enabled (agents.md 5)");
     let store = FakeStore::new();
     let calls = Arc::new(AtomicI32::new(0));
     let c_cb = calls.clone();

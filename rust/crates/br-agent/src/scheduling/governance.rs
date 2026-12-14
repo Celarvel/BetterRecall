@@ -375,6 +375,7 @@ mod tests {
 
     #[test]
     fn decide_uses_budget_batches() {
+        let _why = br_testwhy::why!("documented: Governance::decide applies active performance-mode batch size and check interval from PerfBudget (0eacca9, agents.md 3.2)");
         let g = GovernanceSettings::default();
         let c = CaptureSettings::default();
         let (_, b_low) = performance::table(PerfMode::Throttled);
@@ -410,6 +411,7 @@ mod tests {
 
     #[test]
     fn never_defer_skips_cpu_and_gpu_checks() {
+        let _why = br_testwhy::why!("documented: Full Steam performance mode sets never_defer so high CPU/GPU load does not defer indexing (0eacca9, agents.md 3.2)");
         let g = GovernanceSettings::default();
         let c = CaptureSettings::default();
         let (_, b_fsa) = performance::table(PerfMode::FullSteam);
@@ -425,6 +427,7 @@ mod tests {
 
     #[test]
     fn gpu_load_counts_every_adapter_and_skips_own_processes() {
+        let _why = br_testwhy::why!("documented: GPU load probe measures busiest 3D/compute engine across all adapters and excludes agent/worker PIDs (959103c, agents.md 3.2)");
         let items = vec![
             ("pid_10_luid_0x0_0x100_phys_0_eng_0_engtype_3D".to_string(), 30.0),
             ("pid_11_luid_0x0_0x100_phys_0_eng_0_engtype_3D".to_string(), 25.0),
@@ -440,6 +443,7 @@ mod tests {
 
     #[test]
     fn battery_and_fullscreen_still_pause_in_full_steam() {
+        let _why = br_testwhy::why!("documented: battery and fullscreen still defer indexing even when Full Steam never_defer is active (0eacca9, agents.md 3.2)");
         let g = GovernanceSettings::default();
         let c = CaptureSettings::default();
         let (_, b_fsa) = performance::table(PerfMode::FullSteam);

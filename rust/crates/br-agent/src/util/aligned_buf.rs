@@ -34,6 +34,7 @@ mod tests {
 
     #[test]
     fn buffer_is_16_byte_aligned_and_zeroed() {
+        let _why = br_testwhy::why!("S1-5 (6626b98) / SAFETY: align-1 byte arrays passed as C structs risked UB in AVIF/JXL/oneVPL setup; AlignedBuf must be 16-byte aligned and zeroed");
         let b = AlignedBuf::<40>::new();
         assert_eq!(0, b.as_ptr() as usize % 16);
         // SAFETY: b owns a zero-initialized 40-byte array, so b.as_ptr() is valid for 40 byte reads.

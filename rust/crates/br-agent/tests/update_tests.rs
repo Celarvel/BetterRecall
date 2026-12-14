@@ -149,6 +149,7 @@ fn make_launcher() -> (LaunchLog, br_agent::host::InstallerLauncher) {
 
 #[test]
 fn newer_signed_release_check_download_and_apply() {
+    let _why = br_testwhy::why!("I5 (1425311, 20037dd): signed release check, download (clearing busy flag before emitting done so immediate apply succeeds), verify, and silent /S apply (agents.md 3.2, 5)");
     let dir = TempDir::new("upd-happy");
     let host = make_test_host(&dir);
     let (priv_pem, pub_pem) = gen_keypair();
@@ -217,6 +218,7 @@ fn newer_signed_release_check_download_and_apply() {
 
 #[test]
 fn update_rejects_all_invalid_or_untrusted_releases() {
+    let _why = br_testwhy::why!("documented: I5 (1425311) signed updater must reject missing/flipped sig, wrong key, equal/older replay, tag/size mismatch, bad URL, and path-traversal installer names (agents.md 3.2)");
     let (priv_pem, pub_pem) = gen_keypair();
     let (other_priv, _) = gen_keypair();
 
@@ -350,6 +352,7 @@ fn update_rejects_all_invalid_or_untrusted_releases() {
 
 #[test]
 fn corrupted_installer_bytes_fail_and_leave_no_completed_file() {
+    let _why = br_testwhy::why!("documented: I5 (1425311) SHA-256 mismatch on downloaded installer must fail verification, leave no final exe on disk, and refuse apply (agents.md 3.2)");
     let dir = TempDir::new("upd-corrupt");
     let host = make_test_host(&dir);
     let (priv_pem, pub_pem) = gen_keypair();
@@ -394,6 +397,7 @@ fn corrupted_installer_bytes_fail_and_leave_no_completed_file() {
 
 #[test]
 fn installer_tampered_after_download_is_refused_by_apply() {
+    let _why = br_testwhy::why!("documented: I5 (1425311) update_apply must re-verify signature and SHA-256 before launching and refuse an installer tampered after download (agents.md 3.2)");
     let dir = TempDir::new("upd-tamper");
     let host = make_test_host(&dir);
     let (priv_pem, pub_pem) = gen_keypair();
@@ -437,6 +441,7 @@ fn installer_tampered_after_download_is_refused_by_apply() {
 
 #[test]
 fn drafts_skipped_and_prerelease_only_for_prerelease_running_version() {
+    let _why = br_testwhy::why!("documented: I5 (1425311) release feed skips drafts and offers prereleases only when the running version is itself a prerelease (agents.md 3.2)");
     let dir = TempDir::new("upd-pre");
     let host = make_test_host(&dir);
     let (priv_pem, pub_pem) = gen_keypair();
@@ -500,6 +505,7 @@ fn drafts_skipped_and_prerelease_only_for_prerelease_running_version() {
 
 #[test]
 fn cancel_mid_download_keeps_part_and_second_download_resumes() {
+    let _why = br_testwhy::why!("documented: I5 (1425311) cancelling an update download preserves the .part file and the next download resumes via HTTP Range (agents.md 3.2)");
     let dir = TempDir::new("upd-resume");
     let host = make_test_host(&dir);
     let (priv_pem, pub_pem) = gen_keypair();
@@ -565,6 +571,7 @@ fn cancel_mid_download_keeps_part_and_second_download_resumes() {
 
 #[test]
 fn no_key_build_reports_available_but_refuses_download_and_apply() {
+    let _why = br_testwhy::why!("documented: I5 (1425311) builds without an embedded trust root report updates available with can_install = false and refuse download and apply (agents.md 3.2)");
     let dir = TempDir::new("upd-nokey");
     let host = make_test_host(&dir);
     let (priv_pem, _) = gen_keypair();
@@ -611,6 +618,7 @@ fn no_key_build_reports_available_but_refuses_download_and_apply() {
 
 #[test]
 fn auto_update_scheduler_respects_setting_and_idle_gate() {
+    let _why = br_testwhy::why!("documented: I5 (1425311) auto-updater honors enabled setting, downloads in background, defers apply while active or busy, and applies once idle (agents.md 3.2)");
     let dir = TempDir::new("upd-auto");
     let host = make_test_host(&dir);
     let (priv_pem, pub_pem) = gen_keypair();
@@ -675,6 +683,7 @@ fn auto_update_scheduler_respects_setting_and_idle_gate() {
 
 #[test]
 fn cleanup_on_start_removes_stale_downloaded_folder() {
+    let _why = br_testwhy::why!("documented: I5 (1425311) cleanup_on_start deletes stale downloaded update folders once the running version matches and resets state to idle (agents.md 3.2)");
     let dir = TempDir::new("upd-clean");
     let home = dir.path().join("home");
     let updates_dir = DataPaths::updates_dir(&home);
@@ -709,6 +718,7 @@ fn cleanup_on_start_removes_stale_downloaded_folder() {
 
 #[test]
 fn update_download_rejects_concurrent_update_and_models_running() {
+    let _why = br_testwhy::why!("documented: 77a1eb7 update_download must refuse concurrent updates with ERR_UPDATE_BUSY and refuse while models download with ERR_MODELS_RUNNING_FOR_UPDATE (agents.md 3.2)");
     let dir = TempDir::new("upd-busy");
     let host = make_test_host(&dir);
     let (priv_pem, pub_pem) = gen_keypair();
@@ -821,6 +831,7 @@ fn update_download_rejects_concurrent_update_and_models_running() {
 
 #[test]
 fn apply_watcher_detects_exit_code_3_and_records_failure() {
+    let _why = br_testwhy::why!("f7db10e: failed silent installer exits went unnoticed; apply watcher must detect exit code 3, transition to error, and persist failedVersion/failedCount/failedAt (agents.md 5)");
     use std::os::windows::io::IntoRawHandle;
     use windows::Win32::Foundation::HANDLE;
 
@@ -896,6 +907,7 @@ fn apply_watcher_detects_exit_code_3_and_records_failure() {
 
 #[test]
 fn manager_start_reads_last_install_json_error_and_records_failure() {
+    let _why = br_testwhy::why!("f7db10e: UpdateManager start reads last-install.json failure once, transitions to error, and stores lastInstallHandledUtc so restarts do not double-count (agents.md 5)");
     let dir = TempDir::new("upd-last-install");
     let updates_dir = DataPaths::updates_dir(&dir.path().join("home"));
     fs::create_dir_all(&updates_dir).unwrap();
@@ -942,6 +954,7 @@ fn manager_start_reads_last_install_json_error_and_records_failure() {
 
 #[test]
 fn auto_step_skips_during_backoff_and_resumes_after() {
+    let _why = br_testwhy::why!("f7db10e: failed updates looped apply retries; auto_step must defer during exponential failure backoff and resume once the backoff window elapses (agents.md 5)");
     let dir = TempDir::new("upd-backoff");
     let host = make_test_host(&dir);
     let (priv_pem, pub_pem) = gen_keypair();
@@ -1014,6 +1027,7 @@ fn auto_step_skips_during_backoff_and_resumes_after() {
 
 #[test]
 fn state_json_without_new_c1_fields_loads_successfully() {
+    let _why = br_testwhy::why!("f7db10e: legacy updates/state.json files missing the failure-backoff fields must still deserialize cleanly into ready state (agents.md 5)");
     let dir = TempDir::new("upd-compat");
     let updates_dir = DataPaths::updates_dir(&dir.path().join("home"));
     fs::create_dir_all(&updates_dir).unwrap();
@@ -1037,6 +1051,7 @@ fn state_json_without_new_c1_fields_loads_successfully() {
 
 #[test]
 fn apply_refuses_while_already_applying() {
+    let _why = br_testwhy::why!("f7db10e: a second update_apply call while an installer is already applying must be refused with InvalidOperation (agents.md 5)");
     let dir = TempDir::new("upd-applying-refuse");
     let host = make_test_host(&dir);
     let (priv_pem, pub_pem) = gen_keypair();
@@ -1073,6 +1088,7 @@ fn apply_refuses_while_already_applying() {
 
 #[test]
 fn apply_refuses_while_models_downloading() {
+    let _why = br_testwhy::why!("f7db10e: update_apply must refuse with ERR_MODELS_RUNNING_FOR_UPDATE while a model download is in progress (agents.md 5)");
     let dir = TempDir::new("upd-c7-apply");
     let host = make_test_host(&dir);
     let (priv_pem, pub_pem) = gen_keypair();
@@ -1166,6 +1182,7 @@ fn apply_refuses_while_models_downloading() {
 
 #[test]
 fn check_cancellation_leaves_state_as_before() {
+    let _why = br_testwhy::why!("f7db10e: cancelling update_check must return AgentError::Cancelled without mutating update state or last_check (agents.md 5)");
     let dir = TempDir::new("upd-cancel-check");
     let host = make_test_host(&dir);
     let (_priv_pem, pub_pem) = gen_keypair();
@@ -1196,6 +1213,7 @@ fn check_cancellation_leaves_state_as_before() {
 
 #[test]
 fn c3_watcher_marks_last_install_handled_and_restart_does_not_double_count() {
+    let _why = br_testwhy::why!("C3 (c5818f9): a failed install counted once by the live watcher was counted again on restart; watcher must stamp lastInstallHandledUtc so failedCount stays 1 (agents.md 5)");
     use std::os::windows::io::IntoRawHandle;
     use std::sync::atomic::AtomicBool;
     use windows::Win32::Foundation::HANDLE;
@@ -1283,6 +1301,7 @@ fn c3_watcher_marks_last_install_handled_and_restart_does_not_double_count() {
 
 #[test]
 fn c3_older_but_different_utc_report_is_handled_once() {
+    let _why = br_testwhy::why!("C3 (c5818f9): a last-install.json with an older UTC timestamp (clock rollback) must still be processed once and not double-counted on restart (agents.md 5)");
     use std::sync::atomic::AtomicBool;
 
     let dir = TempDir::new("upd-c3-clock-back");
@@ -1346,6 +1365,7 @@ fn c3_older_but_different_utc_report_is_handled_once() {
 
 #[test]
 fn c4_post_swap_failure_matching_running_version_is_ignored_and_handled() {
+    let _why = br_testwhy::why!("C4 (c5818f9): a post-swap installer exit error for the version already running must be ignored and marked handled instead of putting the updater in error state (agents.md 5)");
     use std::sync::atomic::AtomicBool;
 
     let dir = TempDir::new("upd-c4-post-swap");
@@ -1390,6 +1410,7 @@ fn c4_post_swap_failure_matching_running_version_is_ignored_and_handled() {
 
 #[test]
 fn c4_cleanup_on_start_clears_install_error_when_running_reaches_failed_version() {
+    let _why = br_testwhy::why!("C4 (c5818f9): cleanup_on_start must clear persisted install error and failedCount once the running version reaches the previously failed version (agents.md 5)");
     use std::sync::atomic::AtomicBool;
 
     let dir = TempDir::new("upd-c4-cleanup");
@@ -1446,6 +1467,7 @@ fn c4_cleanup_on_start_clears_install_error_when_running_reaches_failed_version(
 
 #[test]
 fn d3_check_at_keeps_install_error_until_newer_version_appears() {
+    let _why = br_testwhy::why!("D3 (c5818f9): periodic update_check wiped install errors for the same version; error must persist across checks until a newer release appears (agents.md 5)");
     let dir = TempDir::new("upd-d3-error");
     let home = dir.path().join("home");
     let updates_dir = DataPaths::updates_dir(&home);
@@ -1521,6 +1543,7 @@ fn d3_check_at_keeps_install_error_until_newer_version_appears() {
 
 #[test]
 fn d3_check_at_keeps_applying_state() {
+    let _why = br_testwhy::why!("D3 (c5818f9): update_check running while an update is applying clobbered state; state must remain applying across checks (agents.md 5)");
     let dir = TempDir::new("upd-d3-applying");
     let host = make_test_host(&dir);
     let (priv_pem, pub_pem) = gen_keypair();
@@ -1560,6 +1583,7 @@ fn d3_check_at_keeps_applying_state() {
 
 #[test]
 fn cc5_download_during_apply_keeps_applying_state() {
+    let _why = br_testwhy::why!("CC5 (f88a64a): refusing update_download while applying must preserve the applying state without overwriting it (agents.md 5)");
     let dir = TempDir::new("upd-cc5-applying");
     let host = make_test_host(&dir);
     let (priv_pem, pub_pem) = gen_keypair();
@@ -1601,6 +1625,7 @@ fn cc5_download_during_apply_keeps_applying_state() {
 
 #[test]
 fn d3_concurrent_apply_calls_launch_once() {
+    let _why = br_testwhy::why!("D3 (c5818f9): concurrent update_apply calls could launch two installers; locking must let exactly one succeed and refuse the other with InvalidOperation (agents.md 5)");
     use std::sync::Barrier;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1714,6 +1739,7 @@ fn trust_dir(dir: &TempDir) -> PathBuf {
 
 #[test]
 fn k3_rotation_picked_up_then_next_update_accepted() {
+    let _why = br_testwhy::why!("documented: K3 (2ab5289) update_check fetches trust-N.json before the release feed, verifies and saves a key rotation, and accepts releases signed by the new key (agents.md 3.2)");
     let dir = TempDir::new("k3-rotate");
     let host = make_test_host(&dir);
     let a = KeyPair::generate();
@@ -1756,6 +1782,7 @@ fn k3_rotation_picked_up_then_next_update_accepted() {
 
 #[test]
 fn k3_revocation_picked_up_then_revoked_signer_refused() {
+    let _why = br_testwhy::why!("documented: K3 (2ab5289) a signed trust update revoking a release signer immediately rejects updates signed by that revoked key (agents.md 3.2)");
     let dir = TempDir::new("k3-revoke");
     let host = make_test_host(&dir);
     let a = KeyPair::generate();
@@ -1780,6 +1807,7 @@ fn k3_revocation_picked_up_then_revoked_signer_refused() {
 
 #[test]
 fn k3_rollback_trust_refused() {
+    let _why = br_testwhy::why!("documented: K3 (2ab5289) serving an older v1 trust file at trust-3.json must be refused as a trust rollback so revoked signers stay rejected (agents.md 3.2)");
     let dir = TempDir::new("k3-rollback");
     let host = make_test_host(&dir);
     let a = KeyPair::generate();
@@ -1802,6 +1830,7 @@ fn k3_rollback_trust_refused() {
 
 #[test]
 fn k3_expired_trust_refuses_updates() {
+    let _why = br_testwhy::why!("documented: K3 (2ab5289) expiring trust sets trust_expiring_soon and expired trust refuses update checks and apply (agents.md 3.2)");
     let dir = TempDir::new("k3-expired");
     let host = make_test_host(&dir);
     let a = KeyPair::generate();
@@ -1827,6 +1856,7 @@ fn k3_expired_trust_refuses_updates() {
 
 #[test]
 fn k3_dev_only_key_refused_for_stable() {
+    let _why = br_testwhy::why!("documented: K3 (2ab5289) a release key restricted to the dev channel must be refused for stable releases while still accepted for prereleases (agents.md 3.2)");
     let dir = TempDir::new("k3-channel");
     let host = make_test_host(&dir);
     let a = KeyPair::generate();
@@ -1849,6 +1879,7 @@ fn k3_dev_only_key_refused_for_stable() {
 
 #[test]
 fn k3_expired_next_trust_is_not_adopted() {
+    let _why = br_testwhy::why!("283a808: an already-expired trust-2.json offered by the server must not replace a valid v1 trust chain on disk (agents.md 5)");
     let dir = TempDir::new("k3-expired-next");
     let host = make_test_host(&dir);
     let a = KeyPair::generate();
@@ -1995,6 +2026,7 @@ mod resume {
 
     #[test]
     fn kept_partial_resumes_with_range_and_206() {
+        let _why = br_testwhy::why!("aebd9e8: kept .part + .part.json must resume from exact byte offset with HTTP 206, monotonic progress, and delete partial metadata on success (agents.md 5)");
         let fx = Fixture::new("upd-resume206");
         let have = fx.leave_partial(65_536);
         assert!(have >= 65_536);
@@ -2016,6 +2048,7 @@ mod resume {
 
     #[test]
     fn stalled_connection_reconnects_with_range_and_completes() {
+        let _why = br_testwhy::why!("aebd9e8: stalled update downloads hung forever; updater must detect stalls early and reconnect with HTTP Range to finish (agents.md 5)");
         let fx = Fixture::new("upd-stall");
         fx.server.stall_once(EXE, 32_768, Duration::from_secs(20));
 
@@ -2036,6 +2069,7 @@ mod resume {
 
     #[test]
     fn server_ignoring_range_falls_back_to_fresh_download() {
+        let _why = br_testwhy::why!("aebd9e8: when the server ignores HTTP Range and returns 200, downloader must fall back to a fresh download with monotonic progress (agents.md 5)");
         let fx = Fixture::new("upd-norange");
         let have = fx.leave_partial(65_536);
         fx.server.ignore_range(EXE);
@@ -2051,6 +2085,7 @@ mod resume {
 
     #[test]
     fn mismatched_content_range_restarts_from_zero() {
+        let _why = br_testwhy::why!("aebd9e8: a 206 reply with a mismatched Content-Range must restart cleanly from byte 0 instead of corrupting the installer (agents.md 5)");
         let fx = Fixture::new("upd-badrange");
         fx.leave_partial(65_536);
         fx.server.bad_content_range(EXE);
@@ -2067,6 +2102,7 @@ mod resume {
 
     #[test]
     fn sha_mismatch_after_resume_is_rejected_and_partial_deleted() {
+        let _why = br_testwhy::why!("aebd9e8: a tampered or corrupted .part file that fails SHA-256 after resume must be rejected and both .part and .part.json deleted (agents.md 5)");
         let fx = Fixture::new("upd-badsha");
         let have = fx.leave_partial(65_536) as usize;
         fs::write(fx.part(), vec![0xEEu8; have]).unwrap();
@@ -2084,6 +2120,7 @@ mod resume {
 
     #[test]
     fn partial_for_other_installer_is_discarded() {
+        let _why = br_testwhy::why!("aebd9e8: a .part whose .part.json SHA-256 differs from the signed manifest must be discarded and downloaded fresh without Range (agents.md 5)");
         let fx = Fixture::new("upd-othermeta");
         fx.leave_partial(65_536);
         let raw = fs::read_to_string(fx.meta()).unwrap();
@@ -2100,6 +2137,7 @@ mod resume {
 
     #[test]
     fn cancel_during_stall_returns_promptly() {
+        let _why = br_testwhy::why!("aebd9e8: cancelling a stalled update download must abort promptly (< 2 s) without reconnecting while keeping .part and .part.json (agents.md 5)");
         let fx = Fixture::new("upd-cancelstall");
         fx.server.stall_once(EXE, 16_384, Duration::from_secs(20));
         let cts = CancelSource::new();
@@ -2135,6 +2173,7 @@ mod resume {
 
 #[test]
 fn installed_report_for_a_version_that_did_not_arrive_records_a_failure() {
+    let _why = br_testwhy::why!("M19 (5a91b12): when last-install.json reports exit code 0 for a version that did not replace the running binary, updater must record a failure and back off (agents.md 5)");
     let dir = TempDir::new("upd-same-version");
     let updates_dir = DataPaths::updates_dir(&dir.path().join("home"));
     fs::create_dir_all(&updates_dir).unwrap();
@@ -2165,6 +2204,7 @@ fn installed_report_for_a_version_that_did_not_arrive_records_a_failure() {
 
 #[test]
 fn pq_root_uses_pq_chain_and_pq_update_signature() {
+    let _why = br_testwhy::why!("documented: d0ff35b hybrid ECDSA P-256 + ML-DSA-65 trust root fetches trust-pq-N.json into trust-pq, rejects classical-only signatures, and accepts hybrid signatures (agents.md 3.2)");
     let dir = TempDir::new("pq-upd");
     let host = make_test_host(&dir);
     let a = KeyPair::generate();

@@ -29,6 +29,7 @@ fn bad_shell(v: &str) -> FakeProvider {
 
 #[test]
 fn clean_system_has_no_open_finding_and_full_rows() {
+    let _why = br_testwhy::why!("documented: OS Integrity reports all 22 read-only checks with zero open critical findings on a clean system (1d10e14, agents.md 3.2)");
     let home = TempDir::new("osi-clean");
     let (f, _) = switchable(FakeProvider::clean());
     let svc = OsIntegrityService::new(home.path(), f);
@@ -46,6 +47,7 @@ fn clean_system_has_no_open_finding_and_full_rows() {
 
 #[test]
 fn critical_finding_ignore_per_value_and_restart() {
+    let _why = br_testwhy::why!("documented: OS Integrity ignores persist per (check, value_fingerprint) across restarts, resurface if value changes, and prune stale entries (agents.md 3.2)");
     let home = TempDir::new("osi-ignore");
     let (f, cur) = switchable(bad_shell(r"explorer.exe, C:\Temp\one.exe"));
     let svc = OsIntegrityService::new(home.path(), f.clone());
@@ -81,6 +83,7 @@ fn critical_finding_ignore_per_value_and_restart() {
 
 #[test]
 fn ignore_all_and_stop_ignoring() {
+    let _why = br_testwhy::why!("documented: os-integrity ignore-all suppresses all open findings and unignore reopens them (1d10e14, agents.md 2.2, 3.2)");
     let home = TempDir::new("osi-all");
     let p = bad_shell(r"C:\Temp\evil.exe").with_reg_string(WINLOGON, "TaskMan", r"C:\Temp\t.exe");
     let (f, _) = switchable(p);
@@ -102,6 +105,7 @@ fn ignore_all_and_stop_ignoring() {
 
 #[test]
 fn a_failed_ignore_save_keeps_the_finding_open() {
+    let _why = br_testwhy::why!("S17-1-05 (bcd1132): OS Integrity updated its in-RAM ignore list even when saving ignored.json failed; failed save must roll back and keep findings open");
     let home = TempDir::new("osi-nosave");
     let (f, _) = switchable(bad_shell(r"C:\Temp\evil.exe"));
     let svc = OsIntegrityService::new(home.path(), f);
@@ -122,6 +126,7 @@ fn a_failed_ignore_save_keeps_the_finding_open() {
 
 #[test]
 fn auto_run_once_a_day() {
+    let _why = br_testwhy::why!("documented: OS Integrity automatic check runs at most once every 24 hours (1d10e14, agents.md 3.2)");
     let home = TempDir::new("osi-due");
     let (f, _) = switchable(FakeProvider::clean());
     let svc = OsIntegrityService::new(home.path(), f);

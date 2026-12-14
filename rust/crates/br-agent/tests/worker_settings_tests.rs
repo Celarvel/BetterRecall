@@ -7,6 +7,7 @@ use br_agent::worker::WorkerSettingsDiff;
 
 #[test]
 fn worker_side_settings_are_detected() {
+    let _why = br_testwhy::why!("62f7d8f: WorkerSettingsDiff must detect worker-side setting changes for restart and ignore agent-only keys like intervalMs/nsfwThreshold (agents.md 2.3)");
     let a = Settings::default();
     assert_eq!(None, WorkerSettingsDiff::changed(&a, &Settings::default()));
     let mut b = Settings::default();
@@ -44,6 +45,7 @@ fn worker_side_settings_are_detected() {
 
 #[test]
 fn worker_settings_argument_carries_the_agents_worker_keys_only() {
+    let _why = br_testwhy::why!("PRIVACY / 62f7d8f: worker stdin JSON must carry only the explicit worker key allowlist, excluding ai, capture, and privacy.denyProcesses (agents.md 2.3)");
     let mut s = Settings::default();
     s.index.dim = 512;
     s.inference.device = "cpu".to_string();
@@ -64,6 +66,7 @@ fn worker_settings_argument_carries_the_agents_worker_keys_only() {
 
 #[test]
 fn worker_settings_keys_are_pinned() {
+    let _why = br_testwhy::why!("documented: WorkerSettingsDiff::KEY_NAMES is test-pinned to the exact worker stdin contract so worker keys cannot drift silently (agents.md 2.3)");
     assert_eq!(
         &[
             "inference.device",
@@ -114,6 +117,7 @@ fn worker_settings_keys_are_pinned() {
 
 #[test]
 fn laptop_mode_goes_to_the_worker_and_restarts_it() {
+    let _why = br_testwhy::why!("documented: inference.laptopMode is forwarded to worker stdin and triggers worker restart on change (e402bbb, agents.md 2.3)");
     let a = Settings::default();
     let mut b = a.clone();
     b.inference.laptop_mode = "igpuOnAcOnly".into();
@@ -124,6 +128,7 @@ fn laptop_mode_goes_to_the_worker_and_restarts_it() {
 
 #[test]
 fn cpu_threads_goes_to_the_worker_and_restarts_it() {
+    let _why = br_testwhy::why!("documented: inference.cpuThreads is forwarded to worker stdin and triggers worker restart on change (14e8115, agents.md 2.3)");
     let a = Settings::default();
     let mut b = a.clone();
     b.inference.cpu_threads = 6;
@@ -136,6 +141,7 @@ fn cpu_threads_goes_to_the_worker_and_restarts_it() {
 
 #[test]
 fn automatic_image_tokens_sends_concrete_budget_to_worker() {
+    let _why = br_testwhy::why!("documented: inference.imageTokens=0 resolves to the benchmarked token budget (fallback 140) and perf.captureMonitors reflects selected monitors (752cf13, agents.md 3.2)");
     use br_contracts::{BenchReport, BenchResult, HardwareInfo, TokenBench};
     use chrono::Utc;
 
@@ -206,6 +212,7 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
 
 #[test]
 fn developer_mode_restarts_worker_and_relaxes_unlock_until_turned_off() {
+    let _why = br_testwhy::why!("documented: developer.mode restarts worker and relaxes security.requireUnlock only while both the setting and HKLM flag are active (caab73c, f5fa109, agents.md 3.2)");
     use br_agent::host::ReadGate;
 
     let mut s = Settings::default();

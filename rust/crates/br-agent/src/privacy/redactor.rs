@@ -970,6 +970,7 @@ mod tests {
 
     #[test]
     fn phone_entity_gate_drops_order_number_prefixes() {
+        let _why = br_testwhy::why!("documented: phone NER validation rejects numbers preceded by # or No. order-number prefixes (8653ab5, agents.md 3.2)");
         let mut phones = RedactionOptions::NONE;
         phones.phones = true;
 

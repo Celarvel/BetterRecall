@@ -2563,6 +2563,7 @@ mod tests {
 
     #[test]
     fn discard_pending_keyframe_counts_panic_drop() {
+        let _why = br_testwhy::why!("PRIVACY / Bc2 (f88a64a, 3a0a9e3): panic could deliver a staged frame grabbed before panic; discard_pending_keyframe must bump panic_epoch and count drop");
         let delivered = Arc::new(AtomicU64::new(0));
         let delivered_cb = delivered.clone();
         let out = OutputCapture::new(

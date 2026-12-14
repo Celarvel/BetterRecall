@@ -6459,6 +6459,7 @@ mod ocr_alert_tests {
 
     #[test]
     fn ocr_failure_dropping_vs_without_text_follows_redaction_flags() {
+        let _why = br_testwhy::why!("documented: OCR failure raises ocr-failing-dropping when any text redaction flag is on and ocr-failing otherwise (6b6e002, agents.md 3.2)");
         let base = settings_no_redact();
         assert!(!ocr_failure_drops_keyframes(&base));
         assert_eq!(ocr_failure_warning_code(&base), "ocr-failing");
@@ -6483,6 +6484,7 @@ mod ocr_alert_tests {
 
     #[test]
     fn ocr_drop_balloon_edge_six_hour_repeat_reset_and_quiet() {
+        let _why = br_testwhy::why!("documented: OCR drop tray balloon fires on edge, repeats every 6 hours, resets on recovery, and pauses while quiet (6b6e002, agents.md 3.2)");
         let t0 = Instant::now();
 
         let d0 = ocr_drop_balloon_step(t0, None, true, false, true);
@@ -6529,6 +6531,7 @@ mod ocr_alert_tests {
 
     #[test]
     fn balloon_quiet_state_matches_fullscreen_and_dnd_states() {
+        let _why = br_testwhy::why!("documented: tray balloons are suppressed during Busy, FullscreenD3D, Presentation, and QuietTime notification states (6b6e002)");
         assert!(is_balloon_quiet_state(UserNotificationState::Busy));
         assert!(is_balloon_quiet_state(UserNotificationState::FullscreenD3D));
         assert!(is_balloon_quiet_state(UserNotificationState::Presentation));

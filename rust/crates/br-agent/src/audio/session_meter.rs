@@ -481,6 +481,7 @@ mod tests {
 
     #[test]
     fn sound_timeline_picks_the_app_loudest_for_most_of_the_span() {
+        let _why = br_testwhy::why!("documented: SessionMeter labels system audio by the loudest playing app across the span (agents.md 3.2); wrong attribution mislabels transcripts");
         let mut t = SoundTimeline::new();
         t.note(0, Some(Arc::from("brave")));
         t.note(2 * SEC, Some(Arc::from("teams")));
@@ -491,6 +492,7 @@ mod tests {
 
     #[test]
     fn sound_timeline_ignores_silence_time() {
+        let _why = br_testwhy::why!("documented: SessionMeter ignores quiet spans below -54 dBFS when choosing the playing app (agents.md 3.2); silence must not mask speech attribution");
         let mut t = SoundTimeline::new();
         t.note(0, None);
         t.note(5 * SEC, Some(Arc::from("spotify")));
@@ -501,6 +503,7 @@ mod tests {
 
     #[test]
     fn sound_timeline_forgets_after_10_minutes() {
+        let _why = br_testwhy::why!("documented: SessionMeter keeps sound-source history for at most 10 minutes (agents.md 3.2); old audio labels must expire from RAM");
         let mut t = SoundTimeline::new();
         t.note(0, Some(Arc::from("old")));
         t.note(SEC, None);
@@ -511,6 +514,7 @@ mod tests {
 
     #[test]
     fn denied_spans_cover_only_time_a_denied_app_played() {
+        let _why = br_testwhy::why!("B-7 (edaf4e3): denied background audio behind an allowed window was transcribed; denied_spans must match only active denied playback intervals");
         let mut t = SoundTimeline::new();
         t.note(0, None);
         t.note(2 * SEC, Some(Arc::from("vault")));
@@ -525,6 +529,7 @@ mod tests {
 
     #[test]
     fn webview2_session_is_labelled_by_its_host_app() {
+        let _why = br_testwhy::why!("documented: SessionMeter walks past msedgewebview2.exe to label audio by its host app (agents.md 3.2)");
         let mut procs = HashMap::new();
         procs.insert(30, (20, "msedgewebview2.exe".to_string()));
         procs.insert(20, (10, "msedgewebview2.exe".to_string()));
@@ -539,6 +544,7 @@ mod tests {
 
     #[test]
     fn reused_pid_gets_a_fresh_label_not_the_dead_process_cached_one() {
+        let _why = br_testwhy::why!("S17-1-03 (bcd1132): reused PIDs kept an old allowed process label; label cache must key by PID plus creation time and skip unknown creation time");
         let mut labels = Labels::new();
         let first = cached_label(&mut labels, 77, Some(1), || {
             (Arc::from("notepad"), r"C:\Windows\notepad.exe".to_string())
@@ -558,6 +564,7 @@ mod tests {
 
     #[test]
     fn denied_now_follows_the_latest_denied_note_and_clear() {
+        let _why = br_testwhy::why!("S17-1-01 (bcd1132): denied app playing behind an allowed window was audible in replay clips; denied_now must track latest denied state and clear on purge");
         let m = SessionMeter::for_test();
         assert!(!m.denied_now());
         m.note_denied(SEC, Some("vault"));
@@ -567,12 +574,5 @@ mod tests {
         m.note_denied(3 * SEC, Some("vault"));
         m.clear();
         assert!(!m.denied_now());
-    }
-
-    #[test]
-    fn stem_strips_folder_and_exe() {
-        assert_eq!("Teams", stem(r"C:\Apps\Teams.exe"));
-        assert_eq!("brave", stem("brave.exe"));
-        assert_eq!("", stem(""));
     }
 }

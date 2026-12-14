@@ -17,6 +17,7 @@ use common::{FakeWorker, GatedDuplexStream, cancel_after, resp_ok, until};
 
 #[test]
 fn query_embed_is_written_before_waiting_background_requests() {
+    let _why = br_testwhy::why!("62f7d8f: interactive search waited behind queued background embeds; priority write gate must send query embeds before waiting background requests");
     let launcher = FakeWorker::new();
     let order = Arc::new(Mutex::new(Vec::<String>::new()));
     let running = Arc::new(AtomicUsize::new(0));
@@ -105,6 +106,7 @@ fn query_embed_is_written_before_waiting_background_requests() {
 
 #[test]
 fn same_tick_urgent_preemption_blames_first_on_wire_in_worker_connection() {
+    let _why = br_testwhy::why!("e4aac63: urgent query preempting a normal job in the same tick blamed the normal job on crash; monotonic write sequence must blame first op on wire");
     let stream = GatedDuplexStream::new();
     let conn = WorkerConnection::new(stream.clone(), Some(Arc::new(|| 1000)));
     let ct = cancel_after(Duration::from_secs(30));
@@ -192,6 +194,7 @@ fn same_tick_urgent_preemption_blames_first_on_wire_in_worker_connection() {
 
 #[test]
 fn a3_dispose_completes_queued_write_job_with_error() {
+    let _why = br_testwhy::why!("A3 (6b6a810): transcribe request queued at worker connection close hung forever; dispose must drain writer queue and fail queued jobs");
     let stream = GatedDuplexStream::new();
     let conn = WorkerConnection::new_without_writer_for_test(stream, Some(Arc::new(|| 1000)));
 
@@ -252,6 +255,7 @@ fn send_op(
 
 #[test]
 fn a_crash_with_both_lanes_busy_blames_the_first_op_of_each_lane() {
+    let _why = br_testwhy::why!("documented: with parallel worker lanes, a crash blames the first running op in each lane and not ops queued behind them (c1ddc43, agents.md 3.3)");
     let stream = GatedDuplexStream::new();
     let conn = WorkerConnection::new(stream.clone(), Some(Arc::new(|| 1000)));
     let ct = cancel_after(Duration::from_secs(30));
@@ -275,6 +279,7 @@ fn a_crash_with_both_lanes_busy_blames_the_first_op_of_each_lane() {
 
 #[test]
 fn a_crash_does_not_blame_ops_queued_behind_an_exclusive_op() {
+    let _why = br_testwhy::why!("S17-2-01 (bcd1132): worker crash blamed ops queued behind bench/benchThreads and poisoned embed counts; serving_ids must stop at first Exclusive op");
     let stream = GatedDuplexStream::new();
     let conn = WorkerConnection::new(stream.clone(), Some(Arc::new(|| 1000)));
     let ct = cancel_after(Duration::from_secs(30));
@@ -300,6 +305,7 @@ fn a_crash_does_not_blame_ops_queued_behind_an_exclusive_op() {
 
 #[test]
 fn a_reply_in_one_lane_does_not_hide_a_stuck_op_in_the_other() {
+    let _why = br_testwhy::why!("documented: lane reply refreshes liveness for its own lane only, while id-0 keepalive refreshes all lanes (c1ddc43, agents.md 3.3)");
     let now = Arc::new(std::sync::atomic::AtomicI64::new(1000));
     let n = now.clone();
     let stream = GatedDuplexStream::new();

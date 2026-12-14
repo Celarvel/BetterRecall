@@ -380,6 +380,7 @@ mod tests {
 
     #[test]
     fn windows_11_is_named_from_the_build() {
+        let _why = br_testwhy::why!("c82a638: Windows 11 reports ProductName as Windows 10 in registry; build >= 22000 must be named Windows 11 while leaving Win10 and Server intact");
         assert_eq!("Windows 11 Pro", windows_name("Windows 10 Pro", 26200));
         assert_eq!("Windows 10 Pro", windows_name("Windows 10 Pro", 19045));
         assert_eq!("Windows Server 2022", windows_name("Windows Server 2022", 20348));

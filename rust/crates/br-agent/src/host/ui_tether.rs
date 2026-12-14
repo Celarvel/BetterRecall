@@ -162,6 +162,7 @@ mod tests {
 
     #[test]
     fn only_the_tracked_ui_ending_ends_the_agent() {
+        let _why = br_testwhy::why!("3a75662: agent and UI lifetimes are tethered; only the currently tracked UI PID exiting may stop the agent, once");
         let tracked = AtomicU32::new(40);
         assert!(!ui_exit_ends_agent(&tracked, 41));
         assert!(!ui_exit_ends_agent(&tracked, 0));
@@ -171,6 +172,7 @@ mod tests {
 
     #[test]
     fn a_released_ui_ending_leaves_the_agent_running() {
+        let _why = br_testwhy::why!("3a75662: releasing a tracked UI PID must keep the agent running when that old UI process exits");
         let tracked = AtomicU32::new(40);
         tracked.swap(0, Ordering::AcqRel);
         assert!(!ui_exit_ends_agent(&tracked, 40));

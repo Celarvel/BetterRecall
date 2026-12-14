@@ -925,6 +925,7 @@ mod script_host_tests {
 
     #[test]
     fn script_hosts_are_recognised() {
+        let _why = br_testwhy::why!("PRIVACY / M10 (099a624): script hosts like node, python, pwsh, and cmd must be recognised so they cannot receive broad standing MCP approvals");
         for f in ["node.exe", "NODE.EXE", "python3.12.exe", "pwsh.exe", "cmd.exe", "uvx.exe"] {
             assert!(is_script_host(f), "{f}");
         }
@@ -940,6 +941,7 @@ mod relay_copy_tests {
 
     #[test]
     fn renamed_relay_copy_is_a_relay_copy() {
+        let _why = br_testwhy::why!("PRIVACY / N14 (cb787a1): a renamed copy of the MCP relay got a standing grant key; relay copies must be detected by size and SHA-256");
         let base = std::env::var_os("BR_TEST_TMP")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
@@ -964,6 +966,7 @@ mod script_key_tests {
 
     #[test]
     fn only_specific_scripts_get_a_key() {
+        let _why = br_testwhy::why!("PRIVACY / N13 (45948a8): generic script invocations shared one Always-allow MCP grant; only specific script paths or inline code may get a key");
         assert!(script_names_one_program("c:\\tools\\client\\index.js"));
         assert!(script_names_one_program("inline:ab12"));
         assert!(script_names_one_program("cmd:node c:\\x\\a.js"));

@@ -1535,6 +1535,7 @@ mod tests {
 
     #[test]
     fn worker_work_dir_is_outside_install_and_worker_folders() {
+        let _why = br_testwhy::why!("5cecacf: Intel GPU driver wrote kernel.errors.txt into the signed install dir causing worker exit 86; worker cwd must live in home cache/run");
         let base = std::env::var_os("BR_TEST_TMP")
             .filter(|v| !v.to_string_lossy().trim().is_empty())
             .map(PathBuf::from)

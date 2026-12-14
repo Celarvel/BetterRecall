@@ -45,6 +45,7 @@ fn gov_in(
 
 #[test]
 fn defers_on_battery_fullscreen_and_load() {
+    let _why = br_testwhy::why!("documented: Governance::decide defers embedding on battery, fullscreen/presentation, CPU > 70%, and GPU > 60% while honoring pauseOnBattery and pauseOnFullscreen (agents.md 3.2)");
     let g = GovernanceSettings::default();
     let c = CaptureSettings::default();
     let b = &PerfBudget::NORMAL;
@@ -155,6 +156,7 @@ fn defers_on_battery_fullscreen_and_load() {
 
 #[test]
 fn drains_faster_when_user_idle() {
+    let _why = br_testwhy::why!("documented: Governance::decide switches to idle-drain with larger batch size and shorter interval once user idle reaches IDLE_DRAIN_MS (agents.md 3.2)");
     let g = GovernanceSettings::default();
     let c = CaptureSettings::default();
     let b = &PerfBudget::NORMAL;
@@ -177,6 +179,7 @@ fn drains_faster_when_user_idle() {
 
 #[test]
 fn keyframes_pause_in_fullscreen_only_when_enabled() {
+    let _why = br_testwhy::why!("documented: Governance::pause_keyframes pauses only in FullscreenD3D (not Busy) and respects capture.pauseOnFullscreen (agents.md 3.2)");
     assert!(Governance::pause_keyframes(
         UserNotificationState::FullscreenD3D,
         &CaptureSettings::default()
@@ -197,6 +200,7 @@ fn keyframes_pause_in_fullscreen_only_when_enabled() {
 
 #[test]
 fn embeds_drops_nsfw_and_text_under_governance() {
+    let _why = br_testwhy::why!("PRIVACY: EmbeddingScheduler defers under high CPU without starting the worker, then embeds allowed screen/audio captures and drops NSFW screens under governance (agents.md 3.2)");
     let store = FakeStore::new();
     let settings = Settings::default();
     store.add_screen(new_screen_capture(vec![1, 2, 3]));
@@ -255,6 +259,7 @@ fn embeds_drops_nsfw_and_text_under_governance() {
 
 #[test]
 fn lite_embeds_a_screen_by_its_ocr_text_without_the_image_model() {
+    let _why = br_testwhy::why!("4dbc43e: Lite edition embeds screens via OCR text without calling embed_image and settles blank screens without a vector or failure (agents.md 3.2)");
     let store = FakeStore::new();
     let mut settings = Settings::default();
     settings.inference.edition = "lite".to_string();
@@ -289,6 +294,7 @@ fn lite_embeds_a_screen_by_its_ocr_text_without_the_image_model() {
 
 #[test]
 fn rejected_jobs_settle_and_missing_models_wait_with_the_image_intact() {
+    let _why = br_testwhy::why!("documented: missing model pauses 600 s keeping the job queued and image payload intact, while permanent worker rejection settles the job as failed (agents.md 3.2)");
     let store = FakeStore::new();
     store.add_screen(new_screen_capture(vec![1, 2, 3]));
     let launcher = FakeWorker::new();
@@ -338,6 +344,7 @@ fn rejected_jobs_settle_and_missing_models_wait_with_the_image_intact() {
 
 #[test]
 fn image_path_sends_threshold_only() {
+    let _why = br_testwhy::why!("PRIVACY / X1f (98b7146): embed_image must send privacy.nsfwThreshold when nsfwFilter is enabled and omit it when disabled (agents.md 3.2)");
     for (filter, expected_nsfw) in [(true, Some(0.75)), (false, None)] {
         let store = FakeStore::new();
         let mut settings = Settings::default();
@@ -373,6 +380,7 @@ fn image_path_sends_threshold_only() {
 
 #[test]
 fn lite_screen_checked_by_filter_before_text_embed() {
+    let _why = br_testwhy::why!("PRIVACY / X1f (98b7146): Lite screens must run nsfw_check before embed_text and drop explicit captures without embedding their OCR text (agents.md 3.2)");
     let store = FakeStore::new();
     let mut settings = Settings::default();
     settings.inference.edition = "lite".to_string();
@@ -405,6 +413,7 @@ fn lite_screen_checked_by_filter_before_text_embed() {
 
 #[test]
 fn lite_check_model_missing_keeps_job() {
+    let _why = br_testwhy::why!("PRIVACY / X1f (98b7146): when nsfw_check reports model missing in Lite, scheduler must fail closed, wait 600 s, and never embed unchecked screen text (agents.md 3.2)");
     let store = FakeStore::new();
     let mut settings = Settings::default();
     settings.inference.edition = "lite".to_string();
@@ -445,6 +454,7 @@ fn lite_check_model_missing_keeps_job() {
 
 #[test]
 fn embedding_space_is_ensured_on_a_new_store_after_purge_all() {
+    let _why = br_testwhy::why!("77a1eb7: after purge_all opens a new store, EmbeddingScheduler must re-apply ensure_embedding_space on the replacement store instead of assuming prior state (agents.md 5)");
     let first = FakeStore::new();
     let current = Arc::new(Mutex::new(Some(first.clone() as Arc<dyn EmbeddingStore>)));
     let c_cb = current.clone();
@@ -481,6 +491,7 @@ fn embedding_space_is_ensured_on_a_new_store_after_purge_all() {
 
 #[test]
 fn hello_before_the_store_opens_is_applied_once_it_opens() {
+    let _why = br_testwhy::why!("77a1eb7: a worker hello received before the store opens must still ensure the embedding space once the store becomes available (agents.md 5)");
     let current = Arc::new(Mutex::new(None::<Arc<dyn EmbeddingStore>>));
     let store = FakeStore::new();
     let c_cb = current.clone();
@@ -516,6 +527,7 @@ fn hello_before_the_store_opens_is_applied_once_it_opens() {
 
 #[test]
 fn hello_from_1_1_manifest_keeps_same_space() {
+    let _why = br_testwhy::why!("X1b/X2 (8b84d4f): Embedding 1.1 head manifest update must keep the exact same EmbeddingInfo space as 1.0 so upgrading does not force a full re-embed");
     let store = FakeStore::new();
     let info_10 = EmbeddingInfo {
         model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
@@ -559,6 +571,7 @@ fn hello_from_1_1_manifest_keeps_same_space() {
 
 #[test]
 fn device_failures_are_retried_and_settled_only_after_the_attempt_limit() {
+    let _why = br_testwhy::why!("documented: transient Device failed errors retry until success or MAX_TRANSIENT_ATTEMPTS before settling the job as failed (agents.md 3.2)");
     let store = FakeStore::new();
     store.add_screen(new_screen_capture(vec![1, 2, 3]));
     let launcher = FakeWorker::new();
@@ -611,6 +624,7 @@ fn device_failures_are_retried_and_settled_only_after_the_attempt_limit() {
 
 #[test]
 fn a_job_that_keeps_crashing_the_worker_is_set_aside() {
+    let _why = br_testwhy::why!("documented: a poison job that crashes the worker MAX_CRASH_ATTEMPTS times must be settled as failed so later jobs still embed (agents.md 3.2)");
     let store = FakeStore::new();
     store.add_screen(new_screen_capture(vec![1, 2, 3]));
     store.add_audio(new_audio_capture("hello"));
@@ -659,6 +673,7 @@ fn a_job_that_keeps_crashing_the_worker_is_set_aside() {
 
 #[test]
 fn transient_worker_errors() {
+    let _why = br_testwhy::why!("documented: is_transient classifies Device failed and Internal error as retryable while Bad request and Model not installed are non-transient (agents.md 3.2)");
     assert!(EmbeddingScheduler::is_transient(&WorkerError::Reply(
         "Device failed: npu lost".to_string()
     )));
@@ -675,6 +690,7 @@ fn transient_worker_errors() {
 
 #[test]
 fn purged_ids_leave_the_embedding_queue_with_their_images_zeroed() {
+    let _why = br_testwhy::why!("PRIVACY / 77a1eb7: purging capture IDs must evict matching jobs from the embedding scheduler queue and zero/clear their in-RAM image bytes (agents.md 3.2)");
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::new(launcher, PathBuf::from("x"), || 120);
     let sched = EmbeddingScheduler::new(
@@ -728,6 +744,7 @@ fn purged_ids_leave_the_embedding_queue_with_their_images_zeroed() {
 
 #[test]
 fn hello_without_an_embedder_does_not_requeue_the_history() {
+    let _why = br_testwhy::why!("77a1eb7: a worker starting without an embedder (empty revision) must not reset the store embedding space or requeue already-indexed history (agents.md 5)");
     let rs = RealStore::new("s4w-noemb");
     for i in 0..3 {
         rs.add(i);
@@ -782,6 +799,7 @@ fn hello_without_an_embedder_does_not_requeue_the_history() {
 
 #[test]
 fn hello_with_another_dim_is_refused() {
+    let _why = br_testwhy::why!("77a1eb7: a worker hello advertising a mismatched vector dimension must be refused (space-refused, 60 s backoff, restart pending) so wrong-dim vectors cannot corrupt the store");
     let store = FakeStore::new();
     store.add_audio(new_audio_capture("hello world"));
     store.add_screen(new_screen_capture(vec![1, 2, 3]));
@@ -826,6 +844,7 @@ fn hello_with_another_dim_is_refused() {
 
 #[test]
 fn embed_reply_naming_a_new_model_moves_the_space_and_the_device() {
+    let _why = br_testwhy::why!("77a1eb7: when bench or embed replies move to a new model revision and device, supervisor hello updates and older vectors become stale for re-embedding");
     let rs = RealStore::new("s4w-move");
     rs.add(0);
     rs.add(1);
@@ -904,6 +923,7 @@ fn embed_reply_naming_a_new_model_moves_the_space_and_the_device() {
 
 #[test]
 fn vector_from_another_embedder_is_not_filed_under_the_accepted_space() {
+    let _why = br_testwhy::why!("77a1eb7: an embed reply naming a different model or empty revision than the accepted space must be refused (space-refused) and never stored under the wrong space");
     let store = FakeStore::new();
     store.add_audio(new_audio_capture("hello world"));
     let launcher = FakeWorker::new();
@@ -941,6 +961,7 @@ fn vector_from_another_embedder_is_not_filed_under_the_accepted_space() {
 
 #[test]
 fn jobs_cleared_by_panic_are_handed_out_again_after_the_lease() {
+    let _why = br_testwhy::why!("77a1eb7: jobs cleared from scheduler RAM on Panic must become claimable again once the 120 s embedding lease timeout expires (agents.md 3.2)");
     let rs = RealStore::new("s4w-lease");
     assert_eq!(Duration::from_secs(120), rs.store.embedding_lease_timeout());
     rs.store
@@ -981,6 +1002,7 @@ fn jobs_cleared_by_panic_are_handed_out_again_after_the_lease() {
 
 #[test]
 fn jobs_held_by_the_scheduler_are_already_in_the_store_count() {
+    let _why = br_testwhy::why!("77a1eb7: leased jobs buffered in the scheduler still count in store.pending() so pending counts are never double-counted or dropped");
     let rs = RealStore::new("s4w-count");
     for i in 0..3 {
         rs.add(i);
@@ -1004,6 +1026,7 @@ fn jobs_held_by_the_scheduler_are_already_in_the_store_count() {
 
 #[test]
 fn purge_of_the_job_in_flight_does_not_requeue_it() {
+    let _why = br_testwhy::why!("PRIVACY / 77a1eb7: a job purged or cleared while in flight on a transient worker error must not be re-enqueued into the scheduler (agents.md 5)");
     let store = FakeStore::new();
     let id = store.add_screen(new_screen_capture(vec![1, 2, 3]));
     let launcher = FakeWorker::new();
@@ -1085,6 +1108,7 @@ fn purge_of_the_job_in_flight_does_not_requeue_it() {
 
 #[test]
 fn three_cancelled_benches_do_not_set_the_queued_job_aside() {
+    let _why = br_testwhy::why!("77a1eb7: cancelling a concurrent bench kills the worker pipe; the scheduler must treat that as worker-unavailable rather than charging crash strikes to the queued job");
     let store = FakeStore::new();
     store.add_screen(new_screen_capture(vec![0u8; 64 * 1024]));
     let launcher = FakeWorker::new();
@@ -1169,6 +1193,7 @@ fn three_cancelled_benches_do_not_set_the_queued_job_aside() {
 
 #[test]
 fn signal_burst_does_not_bypass_model_missing_or_governance_defer() {
+    let _why = br_testwhy::why!("77a1eb7: bursts of signal() calls must not bypass model-missing or governance CPU backoff timers in the scheduler loop");
     for (model_missing, expected_decision) in [(true, "model-missing"), (false, "cpu")] {
         let store = FakeStore::new();
         store.add_screen(new_screen_capture(vec![1, 2, 3]));
@@ -1231,6 +1256,7 @@ fn signal_burst_does_not_bypass_model_missing_or_governance_defer() {
 
 #[test]
 fn signal_burst_does_not_bypass_space_refused_and_accepted_hello_wakes_it() {
+    let _why = br_testwhy::why!("77a1eb7: signal() bursts must stay in space-refused backoff until a valid worker hello with matching dimensions wakes the scheduler");
     let store = FakeStore::new();
     store.add_screen(new_screen_capture(vec![1, 2, 3]));
     let embed_calls = Arc::new(AtomicUsize::new(0));
@@ -1295,6 +1321,7 @@ fn signal_burst_does_not_bypass_space_refused_and_accepted_hello_wakes_it() {
 
 #[test]
 fn signal_still_wakes_empty_scheduler_once() {
+    let _why = br_testwhy::why!("77a1eb7: signal() must still wake an idle empty scheduler immediately when a new capture is added to the store");
     let store = FakeStore::new();
     let sup = WorkerSupervisor::new(FakeWorker::new(), PathBuf::from("x"), || 120);
     let st_cb = store.clone();
@@ -1325,6 +1352,7 @@ fn signal_still_wakes_empty_scheduler_once() {
 
 #[test]
 fn embedding_scheduler_behind_urgent_query_does_not_take_crash_strike() {
+    let _why = br_testwhy::why!("77a1eb7: a worker pipe crash triggered by an urgent query ahead of the scheduler must not charge a crash strike to the queued embedding job (agents.md 5)");
     let store = FakeStore::new();
     let capture_id = store.add_screen(new_screen_capture(vec![1, 2, 3]));
     let running = Arc::new(AtomicUsize::new(0));
@@ -1428,6 +1456,7 @@ fn embedding_scheduler_behind_urgent_query_does_not_take_crash_strike() {
 
 #[test]
 fn an_embedder_still_loading_after_hello_is_waited_for_without_counting_attempts() {
+    let _why = br_testwhy::why!("f3d6acb: Model loading: embedder. replies burned transient failure attempts and failed jobs; scheduler must wait MODEL_LOADING_RETRY without counting attempts (agents.md 5)");
     let store = FakeStore::new();
     store.add_screen(new_screen_capture(vec![1, 2, 3]));
     let launcher = FakeWorker::new();
@@ -1469,6 +1498,7 @@ fn an_embedder_still_loading_after_hello_is_waited_for_without_counting_attempts
 
 #[test]
 fn model_loading_is_its_own_kind_of_worker_error() {
+    let _why = br_testwhy::why!("f3d6acb: WorkerError::model_loading() must be classified separately from model_missing() and is_transient() so loading models wait cleanly");
     let loading = WorkerError::Reply("Model loading: embedder.".to_string());
     assert!(loading.model_loading());
     assert!(!loading.model_missing());
@@ -1479,6 +1509,7 @@ fn model_loading_is_its_own_kind_of_worker_error() {
 
 #[test]
 fn image_embedding_waits_on_battery_until_the_user_is_idle() {
+    let _why = br_testwhy::why!("e402bbb: laptop battery mode defers heavy image embedding until IDLE_DRAIN_MS while allowing audio/text embedding to continue (agents.md 3.2)");
     assert!(Governance::defer_image_embedding(true, 0));
     assert!(Governance::defer_image_embedding(true, Governance::IDLE_DRAIN_MS - 1));
     assert!(!Governance::defer_image_embedding(true, Governance::IDLE_DRAIN_MS));
@@ -1525,6 +1556,7 @@ fn image_embedding_waits_on_battery_until_the_user_is_idle() {
 
 #[test]
 fn back_on_ac_the_held_screens_are_embedded() {
+    let _why = br_testwhy::why!("e402bbb: returning to AC power clears defer_images so screens held during battery mode are embedded immediately (agents.md 3.2)");
     let store = FakeStore::new();
     let mut s = Settings::default();
     s.governance.pause_on_battery = false;
@@ -1552,6 +1584,7 @@ fn back_on_ac_the_held_screens_are_embedded() {
 
 #[test]
 fn nsfw_drop_logs_scores_without_content() {
+    let _why = br_testwhy::why!("PRIVACY / P5 (ac2aadc): nsfw_drop_line logs level, precision, threshold, and head/filter scores without leaking capture IDs, app names, or window titles (agents.md 3.2)");
     use br_agent::scheduling::embedding_scheduler::nsfw_drop_line;
     use br_contracts::NsfwScores;
 
@@ -1594,6 +1627,7 @@ fn nsfw_drop_logs_scores_without_content() {
 
 #[test]
 fn fresh_takes_refresh_the_behind_flag_while_the_queue_never_empties() {
+    let _why = br_testwhy::why!("b260773: is_behind stayed stale while the scheduler queue never emptied; fresh takes must update is_behind and backlog take counters");
     let store = FakeStore::new();
     for i in 0..EmbeddingScheduler::TAKE_BATCH {
         store.add_screen(new_screen_capture(vec![1, 2, i as u8]));
@@ -1637,6 +1671,7 @@ fn fresh_takes_refresh_the_behind_flag_while_the_queue_never_empties() {
 
 #[test]
 fn fresh_signal_pulls_new_capture_ahead_of_queued_backlog() {
+    let _why = br_testwhy::why!("P0 (eb85be0): signal_fresh() pulls newly captured screens to the front of the queue ahead of older backlog without duplicating queued IDs (agents.md 3.2)");
     let store = FakeStore::new();
     let settings = Settings::default();
     for i in 0..(EmbeddingScheduler::TAKE_BATCH + 4) {
@@ -1686,6 +1721,7 @@ fn fresh_signal_pulls_new_capture_ahead_of_queued_backlog() {
 
 #[test]
 fn screens_are_embedded_by_their_text_when_the_worker_has_no_image_models() {
+    let _why = br_testwhy::why!("PRIVACY / e402bbb: when worker hello sets image_embedding = Some(false), screens still run nsfw_check and embed via OCR text without calling embed_image (agents.md 3.2)");
     let store = FakeStore::new();
     let settings = Settings::default();
     let mut with_text = new_screen_capture(vec![1, 2, 3]);
@@ -1725,6 +1761,7 @@ fn screens_are_embedded_by_their_text_when_the_worker_has_no_image_models() {
 
 #[test]
 fn fresh_job_uses_keyframe_lane_and_stale_uses_backlog() {
+    let _why = br_testwhy::why!("P2 (0470c06): EmbeddingScheduler::lane_for routes fresh captures to WorkerLane::Keyframe and older backlog jobs to WorkerLane::Backlog (agents.md 3.2)");
     let mut job = br_contracts::PendingJob {
         id: "s1".to_string(),
         kind: br_contracts::CaptureKind::Screen,
@@ -1741,6 +1778,7 @@ fn fresh_job_uses_keyframe_lane_and_stale_uses_backlog() {
 
 #[test]
 fn scheduler_holds_stale_jobs_while_keyframe_waits() {
+    let _why = br_testwhy::why!("P2 (0470c06): on a single-lane worker, scheduler yields (keyframe-first) for stale jobs while a live keyframe OCR is in flight (agents.md 3.2)");
     let store = FakeStore::new();
     let stale = store.add_screen(new_screen_capture(vec![1, 2, 3]));
     let running = Arc::new(AtomicUsize::new(0));
@@ -1807,6 +1845,7 @@ fn scheduler_holds_stale_jobs_while_keyframe_waits() {
 
 #[test]
 fn queue_never_exceeds_max_queued() {
+    let _why = br_testwhy::why!("N5 (9026e82): EmbeddingScheduler in-RAM queue must stay bounded by MAX_QUEUED under repeated signal_fresh() calls and transient failures (agents.md 3.2)");
     let store = FakeStore::new();
     for i in 0..500 {
         let mut cap = new_screen_capture(vec![1, 2, (i & 0xFF) as u8]);
@@ -1849,6 +1888,7 @@ fn queue_never_exceeds_max_queued() {
 
 #[test]
 fn queued_bytes_counts_images_and_text() {
+    let _why = br_testwhy::why!("N5 (9026e82): queued_bytes() sums pending image and text byte sizes for per-part memory breakdown logging and returns 0 after clear() (agents.md 3.2)");
     let store = FakeStore::new();
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::new(launcher, PathBuf::from("x"), || 120);
@@ -1880,6 +1920,7 @@ fn queued_bytes_counts_images_and_text() {
 
 #[test]
 fn index_queue_rule_table_through_agent_status() {
+    let _why = br_testwhy::why!("3c26c37: index_queue_status computes long-queue flag, waiting_new, and backlog from the documented count and rate thresholds (agents.md 3.2)");
     use br_agent::scheduling::index_queue_status as q;
     let rows: [(i64, Option<f64>, bool, bool); 10] = [
         (10, Some(0.5), false, true),
@@ -1906,6 +1947,7 @@ fn index_queue_rule_table_through_agent_status() {
 
 #[test]
 fn long_index_queue_banner_turns_on_and_off_with_hysteresis() {
+    let _why = br_testwhy::why!("3c26c37: long-index-queue banner uses hysteresis thresholds so it turns on above 500 or 10 min wait and clears below 250 and 5 min without flickering (agents.md 3.2)");
     use br_agent::scheduling::index_queue_status as q;
     let mut long = false;
     let mut step = |pending: i64, waiting_new: i64, rate: Option<f64>| {
@@ -1927,6 +1969,7 @@ fn long_index_queue_banner_turns_on_and_off_with_hysteresis() {
 
 #[test]
 fn scheduler_rate_counts_finished_jobs_and_pauses_while_deferred() {
+    let _why = br_testwhy::why!("3c26c37: jobs_per_min() tracks throughput of finished jobs and pauses its clock while deferred so idle periods do not dilute the rate (agents.md 3.2)");
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
     let sched = EmbeddingScheduler::new(
@@ -1955,6 +1998,7 @@ fn scheduler_rate_counts_finished_jobs_and_pauses_while_deferred() {
 
 #[test]
 fn near_duplicates_skip_the_image_model_while_the_queue_is_behind() {
+    let _why = br_testwhy::why!("PRIVACY / de2aed1: while indexing is behind, near-duplicate screens skip embed_image while still running nsfw_check and text embedding (agents.md 3.2)");
     let store = FakeStore::new();
     let settings = Settings::default();
     let mut ids = Vec::new();
@@ -1988,6 +2032,7 @@ fn near_duplicates_skip_the_image_model_while_the_queue_is_behind() {
 
 #[test]
 fn scheduler_embeds_stale_jobs_beside_a_screen_read_when_the_worker_has_lanes() {
+    let _why = br_testwhy::why!("c1ddc43: when the worker advertises parallel lanes (lanes >= 2), scheduler dispatches stale embedding jobs alongside an active screen OCR read (agents.md 3.2)");
     let store = FakeStore::new();
     let stale = store.add_screen(new_screen_capture(vec![1, 2, 3]));
     let running = Arc::new(AtomicUsize::new(0));
@@ -2060,6 +2105,7 @@ fn scheduler_embeds_stale_jobs_beside_a_screen_read_when_the_worker_has_lanes() 
 
 #[test]
 fn transcription_does_not_wait_for_screen_reads_when_the_worker_has_an_audio_lane() {
+    let _why = br_testwhy::why!("f5cd197: when the worker advertises 3 lanes including an audio lane, Whisper transcription dispatches concurrently alongside an active screen OCR read (agents.md 3.2)");
     let running = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let r_cb = running.clone();

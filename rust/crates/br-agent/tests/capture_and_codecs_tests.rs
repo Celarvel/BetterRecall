@@ -67,6 +67,7 @@ fn dhash_gradient(w: i32, h: i32, left_to_right: bool, noise_seed: u64) -> Vec<u
 
 #[test]
 fn small_noise_stays_within_threshold_and_inverse_is_far() {
+    let _why = br_testwhy::why!("documented: 64-bit dHash dedup keeps small visual noise within Hamming distance < 6 while inverted images score 64 (agents.md 3.2)");
     let a = dhash_gradient(320, 200, true, 0);
     let noisy = dhash_gradient(320, 200, true, 7);
     let inverse = dhash_gradient(320, 200, false, 0);
@@ -80,6 +81,7 @@ fn small_noise_stays_within_threshold_and_inverse_is_far() {
 
 #[test]
 fn respects_stride_padding() {
+    let _why = br_testwhy::why!("documented: DHash::compute must honor row stride padding on DXGI staging textures so padded rows do not corrupt dedup hashes (agents.md 3.2)");
     let a = dhash_gradient(100, 80, true, 0);
     let stride = 100 * 4 + 64;
     let mut padded = vec![0u8; (stride as usize) * 80];
@@ -95,6 +97,7 @@ fn respects_stride_padding() {
 
 #[test]
 fn degrees_from_dxgi() {
+    let _why = br_testwhy::why!("590519d: rotated monitors produced sideways keyframes and misplaced masks; DXGI_MODE_ROTATION must map to exact 0/90/180/270 degrees");
     assert_eq!(0, OutputRotation::degrees(DXGI_MODE_ROTATION_UNSPECIFIED));
     assert_eq!(0, OutputRotation::degrees(DXGI_MODE_ROTATION_IDENTITY));
     assert_eq!(90, OutputRotation::degrees(DXGI_MODE_ROTATION_ROTATE90));
@@ -104,6 +107,7 @@ fn degrees_from_dxgi() {
 
 #[test]
 fn sizes_swap_for_quarter_turns() {
+    let _why = br_testwhy::why!("590519d: portrait monitors produced sideways keyframes; 90 and 270 degree rotations must swap desktop width and height");
     assert_eq!((1080, 1920), OutputRotation::desktop_size(1920, 1080, 90));
     assert_eq!((1080, 1920), OutputRotation::desktop_size(1920, 1080, 270));
     assert_eq!((1920, 1080), OutputRotation::desktop_size(1920, 1080, 180));
@@ -124,6 +128,7 @@ fn sizes_swap_for_quarter_turns() {
 
 #[test]
 fn quarter_turn_corners_match_the_duplication_sample() {
+    let _why = br_testwhy::why!("590519d: rotated monitor coordinates were misplaced; DXGI texture corners must map to exact desktop corners for 90, 180, and 270 degrees");
     let (w, h) = (1920, 1080);
     assert_eq!((h - 1, 0), OutputRotation::texture_pixel_to_desktop(0, 0, w, h, 90));
     assert_eq!(
@@ -146,6 +151,7 @@ fn quarter_turn_corners_match_the_duplication_sample() {
 
 #[test]
 fn rect_mapping_agrees_with_pixels_and_inverts() {
+    let _why = br_testwhy::why!("590519d: rotated monitor redaction boxes drifted from pixels; rect mapping must match pixel mapping and invert cleanly across all rotations");
     let (w, h) = (7, 4);
     for deg in [0, 90, 180, 270] {
         let (dw, dh) = OutputRotation::desktop_size(w, h, deg);
@@ -181,6 +187,7 @@ fn rect_mapping_agrees_with_pixels_and_inverts() {
 
 #[test]
 fn portrait_output_masks_map_to_the_upright_keyframe_and_back() {
+    let _why = br_testwhy::why!("PRIVACY / 590519d: portrait monitor masks missed password fields; RedactionMasks must map portrait desktop rects to upright keyframes and back");
     let monitor = Rect::new(1920, -420, 1920 + 1080, -420 + 1920);
     let (kf_w, kf_h) = (540, 960);
     let field = Rect::new(1920 + 108, -420 + 192, 1920 + 108 + 216, -420 + 192 + 96);
@@ -201,6 +208,7 @@ fn portrait_output_masks_map_to_the_upright_keyframe_and_back() {
 
 #[test]
 fn video_processor_rotation_matches_the_mapping() {
+    let _why = br_testwhy::why!("590519d: GPU VideoScaler rotation must agree with OutputRotation coordinate mapping so rotated keyframes align with redaction masks");
     let Some(adapter) = GpuDevices::adapters().into_iter().find(|a| !a.software) else {
         return;
     };
@@ -295,6 +303,7 @@ fn video_processor_rotation_matches_the_mapping() {
 
 #[test]
 fn device_disposed_by_another_output_is_reported_gone_without_throwing() {
+    let _why = br_testwhy::why!("590519d: agent crashed on GPU loss with 2 monitors on 1 GPU; invalidate_if_removed and is_current must report a disposed device without panicking");
     let Some(adapter) = GpuDevices::adapters().into_iter().find(|a| !a.software) else {
         return;
     };
@@ -341,6 +350,7 @@ fn t3_ups(minutes: i64, lost_after_ms: i64, frames_before_loss: i64, backoff: bo
 
 #[test]
 fn lost_before_the_first_frame_is_barren_a_static_desktop_is_not() {
+    let _why = br_testwhy::why!("586538b: vGPU duplication lost before 1st frame looped ~58/min; losing dup in < 5 s with 0 frames must count as barren while a static desktop does not");
     assert!(OutputCapture::barren(0, 5));
     assert!(OutputCapture::barren(0, 255));
     assert!(!OutputCapture::barren(1, 5));
@@ -350,6 +360,7 @@ fn lost_before_the_first_frame_is_barren_a_static_desktop_is_not() {
 
 #[test]
 fn retry_waits_one_second_after_the_last_try_and_for_the_backoff() {
+    let _why = br_testwhy::why!("586538b: duplication retry must wait at least 1 s after the last attempt and honor barren backoff");
     assert!(!OutputCapture::retry_due(T3_START + 999, T3_START, i64::MIN));
     assert!(OutputCapture::retry_due(T3_START + 1000, T3_START, i64::MIN));
     assert!(!OutputCapture::retry_due(
@@ -366,6 +377,7 @@ fn retry_waits_one_second_after_the_last_try_and_for_the_backoff() {
 
 #[test]
 fn barren_duplications_back_off_to_the_cap() {
+    let _why = br_testwhy::why!("586538b: barren duplications spammed ~58/min on vGPU; backoff must grow monotonically up to the 15 s cap");
     let old = t3_ups(1, 5, 0, false);
     assert!((55..=61).contains(&old.len()));
 
@@ -383,6 +395,7 @@ fn barren_duplications_back_off_to_the_cap() {
 
 #[test]
 fn a_duplication_that_delivered_frames_is_retried_after_one_second() {
+    let _why = br_testwhy::why!("586538b: a duplication session that delivered real frames before loss must retry after 1 s without triggering barren backoff");
     let ups = t3_ups(1, 300, 10, true);
     let gaps: Vec<i64> = ups.windows(2).map(|w| w[1] - w[0]).collect();
     assert!(!gaps.is_empty());
@@ -393,6 +406,7 @@ fn a_duplication_that_delivered_frames_is_retried_after_one_second() {
 
 #[test]
 fn a_frame_resets_the_backoff() {
+    let _why = br_testwhy::why!("586538b: barren backoff doubles 1, 2, 4, 8, 15 s and resets immediately once a duplication delivers frames");
     let barren = RetryBackoff::new(1000, OutputCapture::BARREN_MAX_MS);
     let mut now = T3_START;
     let mut delays = Vec::new();
@@ -507,6 +521,7 @@ fn assert_within_budget(encodes: &[EncodeRecord], limit10: f64, limit60: f64) {
 
 #[test]
 fn limits_calculate_correctly_from_processor_count() {
+    let _why = br_testwhy::why!("documented: Normal EncodeGovernor CPU caps are 1.5% over 10 s and 1.0% over 60 s scaled by logical processor count (2e72289, agents.md 3.2)");
     let gov20 = EncodeGovernor::<GovItem>::new(|| 0, 20, |_, _| 0.0, |_, _| {}, [10.0; 4]);
     assert_eq!(3000.0, gov20.limit10_ms());
     assert_eq!(12000.0, gov20.limit60_ms());
@@ -518,6 +533,7 @@ fn limits_calculate_correctly_from_processor_count() {
 
 #[test]
 fn light_load_stays_at_normal() {
+    let _why = br_testwhy::why!("documented: under light keyframe load, EncodeGovernor stays at EncodeLevel::Normal with zero drops within CPU budget (agents.md 3.2)");
     let mut h = GovHarness::new([100.0, 60.0, 30.0, 20.0], None, 20);
     let mut offered = 0;
     let mut t = 2000;
@@ -538,6 +554,7 @@ fn light_load_stays_at_normal() {
 
 #[test]
 fn heavy_load_steps_down_and_holds_the_budget() {
+    let _why = br_testwhy::why!("documented: under heavy load, EncodeGovernor steps down Normal -> Fast -> Reduced while holding < 1%/60 s and <= 1.5%/10 s CPU budget (agents.md 3.2)");
     let mut h = GovHarness::new([300.0, 150.0, 60.0, 30.0], None, 20);
     let mut offered = 0u64;
     let mut t = 2000;
@@ -568,6 +585,7 @@ fn heavy_load_steps_down_and_holds_the_budget() {
 
 #[test]
 fn newest_is_never_dropped() {
+    let _why = br_testwhy::why!("documented: when EncodeGovernor drops queued frames under overload, it drops oldest frames first and never drops the newest frame (agents.md 3.2)");
     let clock = Arc::new(Mutex::new(0i64));
     let last_offered = Arc::new(Mutex::new(0i32));
     let violations = Arc::new(Mutex::new(Vec::<(i32, i32)>::new()));
@@ -616,6 +634,7 @@ fn newest_is_never_dropped() {
 
 #[test]
 fn burst_then_catch_up() {
+    let _why = br_testwhy::why!("documented: EncodeGovernor caps burst work at 80% of 10 s limit, defers excess, and drains waiting frames within budget (agents.md 3.2)");
     let mut h = GovHarness::new([200.0, 100.0, 50.0, 25.0], None, 20);
     h.set_now(0);
     for i in 1..=40 {
@@ -641,6 +660,7 @@ fn burst_then_catch_up() {
 
 #[test]
 fn stale_frames_go_to_webp() {
+    let _why = br_testwhy::why!("documented: queued keyframes waiting longer than MAX_WAIT_MS (30 s) fall back to WebP encode (agents.md 3.2)");
     let mut h = GovHarness::new([5000.0, 5000.0, 5000.0, 10.0], None, 20);
     h.set_now(0);
     h.gov.offer(GovItem::new(1).0);
@@ -659,6 +679,7 @@ fn stale_frames_go_to_webp() {
 
 #[test]
 fn estimates_follow_measured_costs() {
+    let _why = br_testwhy::why!("documented: EncodeGovernor adapts per-level cost estimates toward measured encode times so CPU budgets match real hardware (agents.md 3.2)");
     let mut h = GovHarness::new([100.0; 4], Some([1000.0; 4]), 20);
     h.set_now(0);
     for i in 1..=10 {
@@ -671,6 +692,7 @@ fn estimates_follow_measured_costs() {
 
 #[test]
 fn every_item_is_disposed_exactly_once() {
+    let _why = br_testwhy::why!("PRIVACY: every pixel grab offered to EncodeGovernor must be dropped exactly once across encode, drop, and clear so raw buffers cannot leak (agents.md 3.2)");
     let mut h = GovHarness::new([300.0, 150.0, 60.0, 30.0], None, 20);
     let mut counters = Vec::new();
     let mut id = 0;
@@ -701,6 +723,7 @@ fn every_item_is_disposed_exactly_once() {
 
 #[test]
 fn identical_frames_score_zero_and_size_change_is_first() {
+    let _why = br_testwhy::why!("documented: ChangeMap scores identical frames as 0.0 and marks size changes non-comparable so smart capture treats them as First (agents.md 3.2)");
     let (w, h) = (1280, 720);
     let mut a = screen_flat(w, h, 240);
     screen_text(&mut a, w, 64, 64, 600, 300, 1);
@@ -716,6 +739,7 @@ fn identical_frames_score_zero_and_size_change_is_first() {
 
 #[test]
 fn flat_area_change_scores_its_share_of_the_screen() {
+    let _why = br_testwhy::why!("documented: smart capture ChangeMap scores non-text tile changes at 1x their screen area percentage (agents.md 3.2)");
     let (w, h) = (1280, 720);
     let a = screen_flat(w, h, 240);
     let mut b = a.clone();
@@ -730,6 +754,7 @@ fn flat_area_change_scores_its_share_of_the_screen() {
 
 #[test]
 fn text_like_change_counts_five_times() {
+    let _why = br_testwhy::why!("documented: smart capture ChangeMap weights text-like tile changes 5x so small text edits are captured (agents.md 3.2, System Capabilities.md)");
     let (w, h) = (1280, 720);
     let a = screen_flat(w, h, 240);
     let mut b = a.clone();
@@ -744,6 +769,7 @@ fn text_like_change_counts_five_times() {
 
 #[test]
 fn flat_and_gradient_tiles_are_not_text() {
+    let _why = br_testwhy::why!("documented: flat and smooth gradient tiles must not trigger the 5x text-tile edge classifier (edge 0.06-0.5, agents.md 3.2)");
     let (w, h) = (1280, 720);
     let mut a = screen_flat(w, h, 240);
     screen_gradient(&mut a, w, 0, 0, 640, 360);
@@ -753,6 +779,7 @@ fn flat_and_gradient_tiles_are_not_text() {
 
 #[test]
 fn clear_zeroes_the_map() {
+    let _why = br_testwhy::why!("PRIVACY: ChangeMap::clear must zero cached screen luma tiles on panic/reset so prior screen structure does not remain in RAM (agents.md 3.2)");
     let a = screen_flat(1280, 720, 240);
     let mut m = ChangeMap::compute(&a, 1280, 720, 1280 * 4).unwrap();
     m.clear();
@@ -761,6 +788,7 @@ fn clear_zeroes_the_map() {
 
 #[test]
 fn policy_table() {
+    let _why = br_testwhy::why!("documented: CapturePolicy::decide enforces force, first, context switch, trigger >= 0.5%, timer >= dirtyMinPercent, and dHash thresholds (agents.md 3.2)");
     let cases = [
         (true, false, false, true, 0.0, 0, 6, 15.0, KeepReason::Force),
         (false, false, false, false, 100.0, 64, 6, 15.0, KeepReason::First),
@@ -785,6 +813,7 @@ fn policy_table() {
 
 #[test]
 fn dedup_filter_compares_with_the_last_stored_keyframe() {
+    let _why = br_testwhy::why!("documented: DedupFilter compares against the last stored keyframe so cumulative changes pass, keeps window switches, and resets on panic (agents.md 3.2)");
     let (w, h) = (1280, 720);
     let mut d = DedupFilter::new();
     let a = screen_flat(w, h, 240);
@@ -832,6 +861,7 @@ fn dedup_filter_compares_with_the_last_stored_keyframe() {
 
 #[test]
 fn round_trip_keeps_size_and_pixels_close() {
+    let _why = br_testwhy::why!("documented: native codec bridge (avif.dll, jxl.dll, libSkiaSharp.dll) encodes and decodes AVIF, JXL, WebP, and JPEG within visual tolerance (agents.md 3.2)");
     let (w, h) = (640, 360);
     let px = screen_ui(w, h);
     for (format, mime) in [
@@ -853,6 +883,7 @@ fn round_trip_keeps_size_and_pixels_close() {
 
 #[test]
 fn transcode_makes_avif_and_jxl_readable_and_resize_works() {
+    let _why = br_testwhy::why!("documented: ImageCodec transcodes AVIF/JXL to WebP and resizes thumbnails for UI display, falling back unknown formats to webp (agents.md 2.2, 3.2)");
     let (w, h) = (640, 360);
     let px = screen_ui(w, h);
     for format in ["avif", "jxl"] {
@@ -876,6 +907,7 @@ fn transcode_makes_avif_and_jxl_readable_and_resize_works() {
 
 #[test]
 fn thumbnailer_transcodes_avif_for_the_ui_and_jpeg_for_export() {
+    let _why = br_testwhy::why!("documented: AgentThumbnailer::transcode converts AVIF keyframes to WebP for UI and to JPEG for ZIP export while passing WebP through (agents.md 2.2, 3.2)");
     let store = FakeStore::new();
     let (w, h) = (640, 360);
     let px = screen_ui(w, h);
@@ -914,6 +946,7 @@ fn thumbnailer_transcodes_avif_for_the_ui_and_jpeg_for_export() {
 
 #[test]
 fn sample_grab_does_not_reset_the_keyframe_gate() {
+    let _why = br_testwhy::why!("documented: keyframe and replay sample capture use separate pre-grab change gates so a sample grab does not clear pending keyframe change (agents.md 3.2)");
     let mut kf = ChangeGate::new();
     let mut sample = ChangeGate::new();
     kf.reset();
@@ -948,6 +981,7 @@ fn out_info(index: i32, name: &str) -> OutputInfo {
 
 #[test]
 fn monitor_selection_follows_monitor_ids_across_a_hot_plug() {
+    let _why = br_testwhy::why!("a6a1160: hot-plugging monitors switched which display was captured when index-based; MonitorSelection must follow stable monitor device IDs");
     let before = [out_info(0, "A"), out_info(1, "B"), out_info(2, "C")];
     let (sel, pin) = MonitorSelection::resolve(&[0, 1], &before, |o| o.device_name.clone(), None);
     let names: Vec<&str> = sel.iter().map(|o| o.device_name.as_str()).collect();
@@ -975,6 +1009,7 @@ fn monitor_selection_follows_monitor_ids_across_a_hot_plug() {
 
 #[test]
 fn monitor_selection_empty_means_all_and_old_values_read_as_indices() {
+    let _why = br_testwhy::why!("documented: empty capture.monitors selects all displays and legacy index-only selections resolve by index before pinning (a6a1160, agents.md 3.2)");
     let outs = [out_info(0, "A"), out_info(1, "B")];
     let existing = MonitorPin {
         indices: vec![0],
@@ -995,6 +1030,7 @@ fn monitor_selection_empty_means_all_and_old_values_read_as_indices() {
 
 #[test]
 fn monitor_pin_round_trips_through_its_file() {
+    let _why = br_testwhy::why!("documented: capture-monitors.txt file format round-trips pinned monitor indices and stable device IDs across restarts (a6a1160, agents.md 3.1)");
     let dir = TempDir::new("monpin");
     let path = dir.path().join(MonitorSelection::FILE_NAME);
     assert!(MonitorSelection::load(Some(&path)).is_none());
@@ -1013,6 +1049,7 @@ fn monitor_pin_round_trips_through_its_file() {
 
 #[test]
 fn sample_encodes_are_deferred_when_the_budget_is_spent() {
+    let _why = br_testwhy::why!("d2ac660 / a6a1160: uncounted replay sample encodes exceeded keyframe CPU budget; samples must ask EncodeGovernor and defer when budget is spent");
     let clock = Arc::new(Mutex::new(0i64));
     let c1 = clock.clone();
     let mut g = EncodeGovernor::<()>::new(
@@ -1036,6 +1073,7 @@ fn sample_encodes_are_deferred_when_the_budget_is_spent() {
 
 #[test]
 fn sample_waits_while_a_keyframe_waits_for_budget() {
+    let _why = br_testwhy::why!("d2ac660 / a6a1160: replay sample encodes must defer whenever a keyframe is already queued waiting for EncodeGovernor CPU budget");
     let mut g = EncodeGovernor::<()>::new(|| 0, 4, |_, _| 10.0, |_, _| {}, [500.0, 500.0, 500.0, 5.0]);
     g.offer(());
     assert_eq!(1, g.waiting());
@@ -1044,6 +1082,7 @@ fn sample_waits_while_a_keyframe_waits_for_budget() {
 
 #[test]
 fn next_job_hands_out_work_without_encoding_and_finish_charges_it() {
+    let _why = br_testwhy::why!("A-7 (5924ce5): holding the governor lock across AVIF encode blocked callers; next_job must pop work without encoding and finish must charge cost");
     let runs = Arc::new(AtomicUsize::new(0));
     let r = runs.clone();
     let mut g = EncodeGovernor::<u32>::new(
@@ -1081,6 +1120,7 @@ fn thumb_of(id: &str, size: usize) -> ThumbData {
 
 #[test]
 fn lru_is_bounded_by_bytes_and_evicts_least_recent() {
+    let _why = br_testwhy::why!("documented: thumbnail ByteLruCache stays within keyframes.thumbCacheMb, evicts least-recently-used entries, skips oversized thumbs, and shrinks on resize (agents.md 3.2)");
     let c = ByteLruCache::<String>::new(1000);
     c.put("a".to_string(), thumb_of("a", 400));
     c.put("b".to_string(), thumb_of("b", 400));
@@ -1099,6 +1139,7 @@ fn lru_is_bounded_by_bytes_and_evicts_least_recent() {
 
 #[test]
 fn cache_clears_after_idle() {
+    let _why = br_testwhy::why!("documented: thumbnail RAM LRU cache clears and zeroes after 10 minutes idle (THUMB_IDLE_CLEAR, f603000 N7, agents.md 3.2)");
     use std::time::{Duration, Instant};
     let idle = br_agent::thumbs::THUMB_IDLE_CLEAR;
     let c = ByteLruCache::<String>::new(1000);
@@ -1114,6 +1155,7 @@ fn cache_clears_after_idle() {
 
 #[test]
 fn put_after_a_clear_is_refused_s1_4() {
+    let _why = br_testwhy::why!("PRIVACY / S1-4 (4550d73): a thumbnail read concurrently with purge/panic re-entered RAM cache; put_if_generation must reject stale generations under lock");
     let c = ByteLruCache::<String>::new(1000);
     let generation = c.generation();
     c.clear();
@@ -1125,6 +1167,7 @@ fn put_after_a_clear_is_refused_s1_4() {
 
 #[test]
 fn clear_zeroes_cached_bytes() {
+    let _why = br_testwhy::why!("PRIVACY / S1-18 (b3b066b, 4550d73): cleared thumbnails retained decrypted image bytes in RAM; clear must zeroize cached buffers");
     let c = ByteLruCache::<String>::new(1000);
     c.put(
         "a".to_string(),
@@ -1155,6 +1198,7 @@ fn clear_zeroes_cached_bytes() {
 
 #[test]
 fn thumbnailer_resizes_to_webp_and_caches_in_ram() {
+    let _why = br_testwhy::why!("documented: AgentThumbnailer resizes stored keyframes to WebP, caches them in RAM LRU only, and drops them on clear_cache (agents.md 3.2)");
     let store = FakeStore::new();
     let mut settings = Settings::default();
     settings.keyframes.thumb_cache_mb = 8;
@@ -1205,6 +1249,7 @@ fn thumbnailer_resizes_to_webp_and_caches_in_ram() {
 
 #[test]
 fn one_slow_encode_does_not_disable_a_level_for_good() {
+    let _why = br_testwhy::why!("documented: EncodeGovernor drift-back relaxation recovers Normal level after a one-off slow encode instead of disabling it permanently (agents.md 3.2)");
     let clock = Arc::new(Mutex::new(0i64));
     let c1 = clock.clone();
     let costs = Arc::new(Mutex::new(VecDeque::from([1500.0])));
@@ -1230,6 +1275,7 @@ fn one_slow_encode_does_not_disable_a_level_for_good() {
 
 #[test]
 fn relax_only_lowers_estimates_of_unused_levels_toward_their_initial_value() {
+    let _why = br_testwhy::why!("documented: EncodeGovernor relaxation only halves excess above initial cost and must not inflate a faster measured estimate (agents.md 3.2)");
     let clock = Arc::new(Mutex::new(0i64));
     let c1 = clock.clone();
     let mut g = EncodeGovernor::<()>::new(
@@ -1249,6 +1295,7 @@ fn relax_only_lowers_estimates_of_unused_levels_toward_their_initial_value() {
 
 #[test]
 fn a_level_that_keeps_costing_far_more_than_estimated_is_retried_less_often() {
+    let _why = br_testwhy::why!("O53-07 (29ea0a0): costly Normal retries blew the 60 s CPU budget; relax backoff must double from 1 to 16 min when cost > 1.5x estimate and reset once fast");
     let clock = Arc::new(Mutex::new(0i64));
     let c1 = clock.clone();
     let normal = Arc::new(Mutex::new(1500.0));
@@ -1289,6 +1336,7 @@ fn a_level_that_keeps_costing_far_more_than_estimated_is_retried_less_often() {
 
 #[test]
 fn a_stale_frame_is_encoded_over_budget_once_per_wait_window_instead_of_dropped() {
+    let _why = br_testwhy::why!("O53-07 (29ea0a0): keyframes were dropped after a costly full-effort retry; stale frame must be encoded over budget once per 30 s");
     let drops = Arc::new(Mutex::new(Vec::<String>::new()));
     let d1 = drops.clone();
     let clock = Arc::new(Mutex::new(0i64));
@@ -1322,6 +1370,7 @@ fn a_stale_frame_is_encoded_over_budget_once_per_wait_window_instead_of_dropped(
 
 #[test]
 fn same_sizes_and_rotation_reuse_the_frames() {
+    let _why = br_testwhy::why!("586538b: unchanged duplication outputs reuse GPU frame textures only when size and rotation match to avoid realloc churn (agents.md 5)");
     assert!(OutputCapture::same_frames(
         true,
         (1520, 823, 1520, 823, 0),
@@ -1346,6 +1395,7 @@ fn same_sizes_and_rotation_reuse_the_frames() {
 
 #[test]
 fn stall_streak_and_device_renewal() {
+    let _why = br_testwhy::why!("V14 (7206a67): stalled outputs were reported as capturing and retried on the same stale D3D11 device; 2 barren dups mark stalled and every 3rd renews device");
     assert!(!OutputCapture::stalled_streak(0));
     assert!(!OutputCapture::stalled_streak(1));
     assert!(OutputCapture::stalled_streak(2));
@@ -1364,6 +1414,7 @@ fn stall_streak_and_device_renewal() {
 
 #[test]
 fn output_that_never_comes_up_is_stalled_not_text_unchecked() {
+    let _why = br_testwhy::why!("N10 (73a96e7): a never-up output stayed silent and raised false replay-text warnings; 10 s down marks stalled and excludes it from text warning");
     assert!(!OutputCapture::down_stalled(0, 50_000));
     assert!(!OutputCapture::down_stalled(1_000, 10_999));
     assert!(OutputCapture::down_stalled(1_000, 11_000));
@@ -1381,6 +1432,7 @@ fn output_that_never_comes_up_is_stalled_not_text_unchecked() {
 
 #[test]
 fn guard_held_monitors_follow_the_denied_window() {
+    let _why = br_testwhy::why!("d41afa8: CredentialUIBroker on the deny list triggered false replay-text warnings during Unlock; privacy-held monitors must be excluded from text warning");
     use br_agent::capture::CaptureService;
     let mons = [(0, Some(true)), (1, Some(false)), (2, None)];
     assert_eq!(vec![0, 2], CaptureService::guard_held_monitors(false, true, &mons));
@@ -1393,6 +1445,7 @@ fn guard_held_monitors_follow_the_denied_window() {
 
 #[test]
 fn unchecked_still_screen_sample_is_forced_item2() {
+    let _why = br_testwhy::why!("0.4.4 item 2 (cc7929c, 327821c): still screens skipped every sample leaving replay-text-unchecked stuck; unchecked outputs must force a sample");
     use br_agent::capture::CaptureService;
     assert!(CaptureService::sample_forced(false, true, true));
     assert!(!CaptureService::sample_forced(false, true, false));
@@ -1402,6 +1455,7 @@ fn unchecked_still_screen_sample_is_forced_item2() {
 
 #[test]
 fn replay_text_behind_waits_60s() {
+    let _why = br_testwhy::why!("documented: ReplayTextReason::Behind warning triggers only after 60 s unchecked while OCR reads still succeed (efefc81 P9, agents.md 3.2)");
     use br_agent::capture::CaptureService;
     use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
     use br_contracts::ReplayTextReason;
@@ -1422,6 +1476,7 @@ fn replay_text_behind_waits_60s() {
 
 #[test]
 fn replay_text_failing_after_5s() {
+    let _why = br_testwhy::why!("documented: ReplayTextReason::Failing warning triggers after 5 s unchecked when OCR reads are not succeeding (efefc81 P9, agents.md 3.2)");
     use br_agent::capture::CaptureService;
     use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
     use br_contracts::ReplayTextReason;
@@ -1442,6 +1497,7 @@ fn replay_text_failing_after_5s() {
 
 #[test]
 fn replay_text_starting_after_90s() {
+    let _why = br_testwhy::why!("documented: ReplayTextReason::Starting warning waits 90 s while the worker is still starting up (6b0c3c7, efefc81 P9, agents.md 3.2)");
     use br_agent::capture::CaptureService;
     use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
     use br_contracts::ReplayTextReason;
@@ -1462,6 +1518,7 @@ fn replay_text_starting_after_90s() {
 
 #[test]
 fn replay_text_behind_escalates_to_failing_when_reads_stop() {
+    let _why = br_testwhy::why!("documented: ReplayTextStatus escalates from Behind to Failing when OCR reads stop succeeding (efefc81 P9, agents.md 3.2)");
     use br_agent::capture::CaptureService;
     use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
     use br_contracts::ReplayTextReason;
@@ -1495,6 +1552,7 @@ fn replay_text_behind_escalates_to_failing_when_reads_stop() {
 
 #[test]
 fn replay_text_failing_turns_behind_when_reads_resume_while_unchecked() {
+    let _why = br_testwhy::why!("documented: ReplayTextStatus downgrades from Failing to Behind when OCR reads resume while screens remain unchecked (efefc81 P9, agents.md 3.2)");
     use br_agent::capture::CaptureService;
     use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
     use br_contracts::ReplayTextReason;
@@ -1519,6 +1577,7 @@ fn replay_text_failing_turns_behind_when_reads_resume_while_unchecked() {
 
 #[test]
 fn replay_text_behind_clears_after_10s_ok() {
+    let _why = br_testwhy::why!("documented: ReplayTextReason::Behind clears only after 10 s continuously clean to prevent banner flapping (efefc81 P9, agents.md 3.2)");
     use br_agent::capture::CaptureService;
     use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
     use br_contracts::ReplayTextReason;
@@ -1545,6 +1604,7 @@ fn replay_text_behind_clears_after_10s_ok() {
 
 #[test]
 fn replay_text_failing_clears_at_first_ok() {
+    let _why = br_testwhy::why!("documented: ReplayTextReason::Failing clears immediately on the first clean check once OCR recovers (efefc81 P9, agents.md 3.2)");
     use br_agent::capture::CaptureService;
     use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
     use br_contracts::ReplayTextReason;
@@ -1566,6 +1626,7 @@ fn replay_text_failing_clears_at_first_ok() {
 
 #[test]
 fn replay_text_not_applicable_is_none() {
+    let _why = br_testwhy::why!("documented: ReplayTextStatus returns None when text-redaction warnings do not apply (efefc81 P9, agents.md 3.2)");
     use br_agent::capture::CaptureService;
     use br_agent::capture::capture_service::{ReplayTextInput, ReplayTextLatch};
 
@@ -1585,6 +1646,7 @@ fn replay_text_not_applicable_is_none() {
 
 #[test]
 fn down_log_errors_once_per_episode_then_debug_per_minute() {
+    let _why = br_testwhy::why!("0.4.6 C1 (943c8fb): capture failures spammed per-try logs; down_log must log Error once per episode and Debug at most once per minute");
     use br_agent::capture::DownLog;
     let t0 = 1_000_000;
     assert_eq!(OutputCapture::down_log(true, true, 0, 0, t0), DownLog::Error);
@@ -1602,6 +1664,7 @@ fn down_log_errors_once_per_episode_then_debug_per_minute() {
 
 #[test]
 fn down_log_errors_again_on_reason_change() {
+    let _why = br_testwhy::why!("0.4.6 C1 (943c8fb): changing capture DownReason logs Error again after the rate window so new failure causes are visible");
     use br_agent::capture::DownLog;
     let t0 = 1_000_000;
     assert_eq!(OutputCapture::down_log(false, true, t0, t0, t0 + 60_000), DownLog::Error);
@@ -1610,6 +1673,7 @@ fn down_log_errors_again_on_reason_change() {
 
 #[test]
 fn down_log_caps_flapping_errors_at_ten_minutes() {
+    let _why = br_testwhy::why!("0.4.6 C1 (943c8fb): flapping capture outputs spammed Error logs; repeated Error logs must be capped to once every 10 minutes");
     use br_agent::capture::DownLog;
     let t0 = 1_000_000;
     assert_eq!(OutputCapture::down_log(true, false, t0, t0, t0 + 5_000), DownLog::Silent);
@@ -1626,6 +1690,7 @@ fn down_log_caps_flapping_errors_at_ten_minutes() {
 
 #[test]
 fn down_reason_maps_dxgi_unsupported_and_access_denied() {
+    let _why = br_testwhy::why!("0.4.6 C1 (943c8fb): untyped capture errors hid DXGI failure causes; HRESULTs 0x887A0004 and E_ACCESSDENIED must map to typed DownReason values (agents.md 3.2)");
     use br_agent::capture::DownReason;
     assert_eq!(DownReason::from_hr(0x887A_0004_u32 as i32), DownReason::Unsupported);
     assert_eq!(DownReason::from_hr(0x8007_0005_u32 as i32), DownReason::AccessDenied);
@@ -1651,6 +1716,7 @@ fn down_reason_maps_dxgi_unsupported_and_access_denied() {
 
 #[test]
 fn stall_code_hybrid_only_when_display_adapter_differs() {
+    let _why = br_testwhy::why!("0.4.6 C1 (943c8fb): capture-stalled-hybrid warning must fire only on Unsupported when the display adapter differs or multiple hardware adapters exist (agents.md 3.2)");
     use br_agent::capture::{CaptureService, DownReason};
     let unsupported = [DownReason::Unsupported];
     assert!(CaptureService::hybrid(0x11, 0x22, 1));
@@ -1677,6 +1743,7 @@ fn stall_code_hybrid_only_when_display_adapter_differs() {
 
 #[test]
 fn stall_code_gone_when_every_output_is_gone() {
+    let _why = br_testwhy::why!("0.4.6 C1 (943c8fb): capture-stalled-gone warning fires when all outputs are OutputGone/AdapterGone/NoOutputs and not for barren outputs (agents.md 3.2)");
     use br_agent::capture::{CaptureService, DownReason};
     assert_eq!(
         CaptureService::stall_code(&[DownReason::OutputGone, DownReason::AdapterGone], false, false),
@@ -1697,6 +1764,7 @@ fn stall_code_gone_when_every_output_is_gone() {
 #[test]
 #[ignore = "hardware harness: prints adapters per output"]
 fn display_adapter_luid_matches_dxgi_output_adapter() {
+    let _why = br_testwhy::why!("0.4.6 C1 (943c8fb): QueryDisplayConfig must resolve a display adapter LUID for every enumerated DXGI output so hybrid-GPU stalls are classified");
     let adapters = GpuDevices::adapters();
     let name = |l: i64| {
         adapters
@@ -1721,6 +1789,7 @@ fn display_adapter_luid_matches_dxgi_output_adapter() {
 
 #[test]
 fn stop_returns_within_limit_when_capture_loop_never_returns() {
+    let _why = br_testwhy::why!("0.4.6 C5 (6d08834): a stuck DXGI capture loop hung shutdown indefinitely; stop_within must return false within its time limit");
     let devices = Arc::new(GpuDeviceCache::new());
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done_bg = done.clone();
@@ -1758,6 +1827,7 @@ fn stop_returns_within_limit_when_capture_loop_never_returns() {
 
 #[test]
 fn capture_service_stops_stuck_outputs_in_parallel() {
+    let _why = br_testwhy::why!("0.4.6 C5 (6d08834): stopping multiple stuck outputs sequentially multiplied shutdown waits; CaptureService::stop must stop outputs in parallel");
     use br_agent::capture::CaptureService;
     use br_agent::guardrails::GuardrailService;
 
@@ -1820,6 +1890,7 @@ fn capture_service_stops_stuck_outputs_in_parallel() {
 
 #[test]
 fn rescan_due_after_three_gone_tries() {
+    let _why = br_testwhy::why!("0.4.6 C4 (467248f): capture stayed stuck after an output disappeared; 3 OutputGone or AdapterGone tries must trigger a display rescan");
     use br_agent::capture::DownReason;
     assert!(!OutputCapture::rescan_due(DownReason::OutputGone, 2));
     assert!(OutputCapture::rescan_due(DownReason::OutputGone, 3));
@@ -1829,6 +1900,7 @@ fn rescan_due_after_three_gone_tries() {
 
 #[test]
 fn rescan_not_due_for_unsupported_or_hr() {
+    let _why = br_testwhy::why!("0.4.6 C4 (467248f): Unsupported, Hr, and AccessDenied capture failures must not trigger useless display rescans");
     use br_agent::capture::DownReason;
     assert!(!OutputCapture::rescan_due(DownReason::Unsupported, 10));
     assert!(!OutputCapture::rescan_due(DownReason::Hr, 10));
@@ -1837,18 +1909,21 @@ fn rescan_not_due_for_unsupported_or_hr() {
 
 #[test]
 fn geometry_drift_detects_new_desktop_size() {
+    let _why = br_testwhy::why!("0.4.6 C4 (467248f): display resolution changes left capture on stale geometry; geometry_drift must detect desktop dimension changes for rebuild");
     assert!(OutputCapture::geometry_drift((1920, 1080), (1280, 1024)));
     assert!(OutputCapture::geometry_drift((1920, 1080), (1920, 1200)));
 }
 
 #[test]
 fn geometry_drift_ignores_rotation_equal_sizes() {
+    let _why = br_testwhy::why!("0.4.6 C4 (467248f): matching portrait or landscape desktop sizes must not spuriously trigger geometry-drift capture rebuilds");
     assert!(!OutputCapture::geometry_drift((1080, 1920), (1080, 1920)));
     assert!(!OutputCapture::geometry_drift((1920, 1080), (1920, 1080)));
 }
 
 #[test]
 fn nothing_to_capture_after_stall_ms_with_zero_outputs() {
+    let _why = br_testwhy::why!("0.4.6 C4 (467248f): zero available outputs must report stalled only after DOWN_STALL_MS while capture is started");
     use br_agent::capture::CaptureService;
     assert!(!CaptureService::nothing_to_capture(0, false, 10_000, 30_000));
     assert!(!CaptureService::nothing_to_capture(1, true, 10_000, 30_000));
@@ -1868,6 +1943,7 @@ fn nothing_to_capture_after_stall_ms_with_zero_outputs() {
 
 #[test]
 fn rescan_backoff_limits_rebuilds_and_resets_when_outputs_are_up() {
+    let _why = br_testwhy::why!("0.4.6 C4 (467248f): repeated gone rescans must back off to avoid rebuild loops and reset once outputs recover");
     use br_agent::capture::CaptureService;
     use br_agent::guardrails::GuardrailService;
 
@@ -1939,60 +2015,6 @@ fn rescan_backoff_limits_rebuilds_and_resets_when_outputs_are_up() {
     cs.stop();
 }
 
-#[test]
-#[ignore = "hardware harness: tests DuplicateOutput on all (adapter, output) pairs"]
-fn h1_duplicate_all_adapter_output_pairs() {
-    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-    use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput1, IDXGIOutput5,
-    };
-    use windows::core::Interface;
-
-    let devices = GpuDeviceCache::new();
-    // SAFETY: CreateDXGIFactory1 has no pointer preconditions.
-    let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.expect("CreateDXGIFactory1");
-    for out in GpuDevices::outputs() {
-        println!(
-            "output {} {} (listed 0x{:016X} '{}')",
-            out.index, out.device_name, out.adapter_luid, out.adapter_name
-        );
-        let cands = GpuDevices::adapter_candidates(&out);
-        for (cand, dx_out) in cands {
-            if cand.software {
-                continue;
-            }
-            let dev = devices.get(cand.luid);
-            let res_str = match (dev, dx_out) {
-                (Ok(d), Some(o)) => {
-                    let r = if let Ok(o5) = o.cast::<IDXGIOutput5>() {
-                        // SAFETY: `o5` and `d.device` are live DXGI/D3D11 interfaces and the format slice is valid.
-                        unsafe {
-                            o5.DuplicateOutput1(&d.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])
-                        }
-                    } else {
-                        o.cast::<IDXGIOutput1>()
-                            // SAFETY: `o1` and `d.device` are live DXGI/D3D11 interfaces.
-                            .and_then(|o1| unsafe { o1.DuplicateOutput(&d.device) })
-                    };
-                    match r {
-                        Ok(_) => "Ok".to_string(),
-                        Err(e) => format!("Err(0x{:08X})", e.code().0 as u32),
-                    }
-                }
-                (Err(e), _) => format!("DeviceErr({e})"),
-                (_, None) => {
-                    let _ = factory.clone();
-                    "NoOutputOnAdapter".to_string()
-                }
-            };
-            println!(
-                "  candidate 0x{:016X} '{}' lists={} drives={} -> {}",
-                cand.luid, cand.name, cand.lists_output, cand.drives_output, res_str
-            );
-        }
-    }
-}
-
 fn make_c6_test_capture_service() -> (
     std::sync::Arc<br_agent::capture::CaptureService>,
     std::sync::Arc<OutputCapture>,
@@ -2039,6 +2061,7 @@ fn make_c6_test_capture_service() -> (
 
 #[test]
 fn request_keyframes_counts_guard_skips_by_reason() {
+    let _why = br_testwhy::why!("documented: CaptureService tracks per-reason guardrail skips (DenyProcess, no-monitor-entry, denied-visible) for diagnostics (3a0a9e3 C6, agents.md 3.2)");
     use br_agent::guardrails::{GuardDecision, GuardReason, GuardSnapshot, MonitorTop};
     use std::collections::HashMap;
 
@@ -2107,6 +2130,7 @@ fn request_keyframes_counts_guard_skips_by_reason() {
 
 #[test]
 fn skipped_by_guard_equals_sum_of_reasons() {
+    let _why = br_testwhy::why!("documented: total skipped_by_guard must equal the sum of all per-reason skip counters plus monitor skips (3a0a9e3 C6, agents.md 3.2)");
     use br_agent::guardrails::{GuardDecision, GuardReason, GuardSnapshot, MonitorTop};
     use std::collections::HashMap;
 
@@ -2162,6 +2186,7 @@ fn skipped_by_guard_equals_sum_of_reasons() {
 
 #[test]
 fn diagnostics_lists_only_nonzero_reasons() {
+    let _why = br_testwhy::why!("documented: CaptureService diagnostics format omits zero-count guard skip reasons and includes per-reason drop counters (3a0a9e3 C6, agents.md 3.2)");
     use br_agent::guardrails::{GuardDecision, GuardReason, GuardSnapshot};
     use br_agent::seams::CaptureSubsystem;
 
@@ -2207,6 +2232,7 @@ fn c3_switch_input() -> br_agent::capture::SwitchInput {
 
 #[test]
 fn next_backend_switches_after_three_unsupported_with_h1_exhausted() {
+    let _why = br_testwhy::why!("documented: WGC fallback activates after 3 Unsupported DXGI failures once adapter candidates are exhausted (a95d513 C3, agents.md 3.2)");
     use br_agent::capture::{BackendKind, WGC_AFTER_UNSUPPORTED, next_backend};
     let mut i = c3_switch_input();
     i.h1_exhausted = true;
@@ -2218,6 +2244,7 @@ fn next_backend_switches_after_three_unsupported_with_h1_exhausted() {
 
 #[test]
 fn next_backend_stays_on_duplication_while_h1_has_candidates() {
+    let _why = br_testwhy::why!("documented: capture stays on DXGI Duplication while alternate GPU adapter candidates remain untested (a95d513 C3, agents.md 3.2)");
     use br_agent::capture::{BackendKind, WGC_AFTER_UNSUPPORTED, next_backend};
     let mut i = c3_switch_input();
     i.unsupported_streak = WGC_AFTER_UNSUPPORTED + 5;
@@ -2227,6 +2254,7 @@ fn next_backend_stays_on_duplication_while_h1_has_candidates() {
 
 #[test]
 fn next_backend_switches_when_up_ten_seconds_without_first_frame() {
+    let _why = br_testwhy::why!("documented: WGC fallback activates if DXGI Duplication stays up 10 s without delivering a first frame (a95d513 C3, agents.md 3.2)");
     use br_agent::capture::{BackendKind, WGC_AFTER_NO_FIRST_FRAME_MS, next_backend};
     let mut i = c3_switch_input();
     i.dup_up = true;
@@ -2239,6 +2267,7 @@ fn next_backend_switches_when_up_ten_seconds_without_first_frame() {
 
 #[test]
 fn next_backend_ignores_still_screen_after_first_frame() {
+    let _why = br_testwhy::why!("documented: once DXGI Duplication delivers a frame, a still screen must never trigger fallback to WGC (a95d513 C3, agents.md 3.2)");
     use br_agent::capture::{BackendKind, WGC_AFTER_NO_FIRST_FRAME_MS, next_backend};
     let mut i = c3_switch_input();
     i.dup_up = true;
@@ -2249,6 +2278,7 @@ fn next_backend_ignores_still_screen_after_first_frame() {
 
 #[test]
 fn next_backend_never_on_output_gone() {
+    let _why = br_testwhy::why!("documented: OutputGone must not trigger WGC fallback without Unsupported failures (a95d513 C3, agents.md 3.2)");
     use br_agent::capture::{BackendKind, next_backend};
     let mut i = c3_switch_input();
     i.h1_exhausted = true;
@@ -2258,6 +2288,7 @@ fn next_backend_never_on_output_gone() {
 
 #[test]
 fn next_backend_stays_duplication_when_wgc_failed_or_unsupported() {
+    let _why = br_testwhy::why!("documented: capture stays on Duplication when WGC is unsupported or latched failed (a95d513 C3, agents.md 3.2)");
     use br_agent::capture::{BackendKind, WGC_AFTER_UNSUPPORTED, next_backend};
     let mut i = c3_switch_input();
     i.h1_exhausted = true;
@@ -2272,6 +2303,7 @@ fn next_backend_stays_duplication_when_wgc_failed_or_unsupported() {
 
 #[test]
 fn wgc_stays_until_new_output_capture() {
+    let _why = br_testwhy::why!("documented: once switched to WGC, an output stays on WGC until rebuilt as a new OutputCapture (a95d513 C3, agents.md 3.2)");
     use br_agent::capture::{BackendKind, next_backend};
     let mut i = c3_switch_input();
     i.kind = BackendKind::Wgc;
@@ -2282,6 +2314,7 @@ fn wgc_stays_until_new_output_capture() {
 
 #[test]
 fn next_backend_needs_borderless_allowed() {
+    let _why = br_testwhy::why!("documented: WGC fallback is refused for every non-Allowed Borderless state so a yellow capture border is never shown (a95d513 Y2, agents.md 3.2)");
     use br_agent::capture::{BackendKind, Borderless, WGC_AFTER_UNSUPPORTED, next_backend};
     for b in [
         Borderless::OffDevice,
@@ -2301,6 +2334,7 @@ fn next_backend_needs_borderless_allowed() {
 
 #[test]
 fn next_backend_marks_blocked_reason_when_wgc_wanted_but_border_off() {
+    let _why = br_testwhy::why!("documented: wanting WGC with borderless consent off records the blocked reason, evaluates the gate, and starts watching registry changes (a95d513 Y2, agents.md 3.2)");
     use br_agent::capture::{
         BackendKind, Borderless, BorderlessGateOps, BorderlessState, WGC_AFTER_UNSUPPORTED,
         apply_switch_decision,
@@ -2349,6 +2383,7 @@ fn next_backend_marks_blocked_reason_when_wgc_wanted_but_border_off() {
 
 #[test]
 fn wgc_must_stop_when_borderless_revoked() {
+    let _why = br_testwhy::why!("documented: live WGC capture must stop immediately if borderless consent is revoked so a yellow border never appears (a95d513 Y2, agents.md 3.2)");
     use br_agent::capture::{BackendKind, Borderless, wgc_must_stop};
     assert!(!wgc_must_stop(BackendKind::Wgc, Borderless::Allowed));
     assert!(wgc_must_stop(BackendKind::Wgc, Borderless::OffUser));
@@ -2361,6 +2396,7 @@ fn wgc_must_stop_when_borderless_revoked() {
 
 #[test]
 fn no_request_on_pc_where_duplication_works() {
+    let _why = br_testwhy::why!("documented: when DXGI Duplication works, BorderlessGate must never be evaluated or prompt Windows consent (a95d513 Y2, agents.md 3.2)");
     use br_agent::capture::{
         BackendKind, Borderless, BorderlessGateOps, BorderlessState, apply_switch_decision,
     };
@@ -2401,6 +2437,7 @@ fn no_request_on_pc_where_duplication_works() {
 
 #[test]
 fn next_backend_never_wgc_without_api() {
+    let _why = br_testwhy::why!("documented: Borderless::NoApi refuses WGC and leaves wgc_blocked=0 so capture-stalled-hybrid still shows on older Windows builds (a95d513 Y2, agents.md 3.2)");
     use br_agent::capture::{
         BackendKind, Borderless, WGC_AFTER_UNSUPPORTED, apply_switch_decision, next_backend,
     };
@@ -2436,6 +2473,7 @@ fn next_backend_never_wgc_without_api() {
 #[test]
 #[ignore = "hardware harness: requires GPU and Windows screenshot borders consent"]
 fn wgc_captures_each_monitor() {
+    let _why = br_testwhy::why!("documented: borderless WGC fallback delivers frames matching each monitor's dimensions when Borderless::Allowed is granted (a95d513 C3, agents.md 3.2)");
     use br_agent::capture::{Borderless, BorderlessGate, WgcCapture};
     use windows::Win32::Graphics::Gdi::HMONITOR;
     use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
@@ -2481,49 +2519,8 @@ fn wgc_captures_each_monitor() {
 }
 
 #[test]
-#[ignore = "hardware harness: interactive unpackaged borderless toggle verification"]
-fn wgc_borderless_unpackaged() {
-    use br_agent::capture::wgc_borderless::{api_present, read_consent_regs};
-    use br_agent::capture::{Borderless, BorderlessGate, WgcCapture};
-    use windows::Security::Authorization::AppCapabilityAccess::AppCapability;
-    use windows::Win32::Graphics::Gdi::HMONITOR;
-    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
-    use windows::core::HSTRING;
-
-    // SAFETY: initializes WinRT MTA on this test thread; paired with RoUninitialize below when `ro` is true.
-    let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
-    println!("api_present={}", api_present());
-    println!("regs={:?}", read_consent_regs());
-    if let Ok(cap) = AppCapability::Create(&HSTRING::from("graphicsCaptureWithoutBorder")) {
-        println!("AppCapability::CheckAccess={:?}", cap.CheckAccess());
-    }
-    let gate = BorderlessGate::new(Arc::new(|| println!("gate wake fired")));
-    let b = gate.evaluate();
-    println!("BorderlessGate::evaluate={b:?}");
-    if b == Borderless::Allowed
-        && let Some(out) = GpuDevices::outputs().into_iter().next()
-    {
-        let devices = GpuDeviceCache::new();
-        let dev = devices.get(out.adapter_luid).expect("gpu device");
-        let _wgc = WgcCapture::start(
-            &dev,
-            HMONITOR(out.monitor as *mut std::ffi::c_void),
-            0,
-            gate.as_ref(),
-        )
-        .expect("WgcCapture::start");
-        println!("started borderless session for 5 s; confirm no yellow border");
-        std::thread::sleep(std::time::Duration::from_secs(5));
-    }
-    gate.stop();
-    if ro {
-        // SAFETY: paired with the successful RoInitialize call in `wgc_borderless_unpackaged`.
-        unsafe { RoUninitialize() };
-    }
-}
-
-#[test]
 fn governor_set_limits_changes_budget() {
+    let _why = br_testwhy::why!("documented: EncodeGovernor::set_limits updates 10 s and 60 s CPU caps when performance mode changes (0eacca9 F2, agents.md 3.2)");
     let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let clk = clock.clone();
     let mut gov = EncodeGovernor::new(
@@ -2541,6 +2538,7 @@ fn governor_set_limits_changes_budget() {
 
 #[test]
 fn governor_no_cap_never_drops_for_budget() {
+    let _why = br_testwhy::why!("documented: Full Steam uncapped limits (None) keep EncodeGovernor at Normal with zero budget drops or WebP fallbacks (0eacca9 F2, agents.md 3.2)");
     let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let clk = clock.clone();
     let encoded = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2567,6 +2565,7 @@ fn governor_no_cap_never_drops_for_budget() {
 
 #[test]
 fn wgc_failure_latch_retries_after_a_minute_a5() {
+    let _why = br_testwhy::why!("A-5 (3a092b8): a transient non-border WGC start failure latched permanently on hybrid PCs; wgc_retry_due must retry after 60 s (WGC_RETRY_MS)");
     assert!(!OutputCapture::wgc_retry_due(10_000, 0));
     assert!(!OutputCapture::wgc_retry_due(69_999, 10_000));
     assert!(OutputCapture::wgc_retry_due(70_000, 10_000));
@@ -2574,6 +2573,7 @@ fn wgc_failure_latch_retries_after_a_minute_a5() {
 
 #[test]
 fn near_duplicates_are_dropped_only_while_indexing_is_behind() {
+    let _why = br_testwhy::why!("documented: CapturePolicy::drop_while_behind sheds low-change Change/Hash captures only when indexing lags, always keeping switches, triggers, and big changes (de2aed1, System Capabilities.md)");
     use br_agent::capture::change_map::{CapturePolicy, ChangeResult, KeepReason};
     let small = ChangeResult {
         changed_percent: 3.0,

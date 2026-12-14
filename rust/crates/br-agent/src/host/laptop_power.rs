@@ -120,6 +120,7 @@ mod tests {
 
     #[test]
     fn first_tick_logs_and_changes_log_once() {
+        let _why = br_testwhy::why!("documented: laptop mode npuElseCpu logs state changes once and never restarts the worker on AC/battery switch (agents.md 3.3)");
         let m = LaptopMode::NpuElseCpu;
         let first = LaptopPower::transition(None, (m, AC), true);
         assert_eq!((true, false), (first.log, first.restart_worker));
@@ -137,6 +138,7 @@ mod tests {
 
     #[test]
     fn igpu_on_ac_only_restarts_the_worker_on_a_power_change() {
+        let _why = br_testwhy::why!("documented: laptop mode igpuOnAcOnly restarts the worker on AC/battery transitions only when an auto device is active (agents.md 3.3)");
         let m = LaptopMode::IgpuOnAcOnly;
         assert!(LaptopPower::transition(Some((m, AC)), (m, BATTERY), true).restart_worker);
         assert!(LaptopPower::transition(Some((m, BATTERY)), (m, AC), true).restart_worker);
@@ -149,6 +151,7 @@ mod tests {
 
     #[test]
     fn any_auto_device_looks_at_every_model_setting() {
+        let _why = br_testwhy::why!("documented: explicit device settings override laptop mode; laptop device routing runs only if a model device is auto (agents.md 3.3)");
         let mut s = Settings::default();
         assert!(LaptopPower::any_auto_device(&s));
         s.inference.device = "cpu".into();
@@ -161,6 +164,7 @@ mod tests {
 
     #[test]
     fn explicit_runtime_disables_laptop_device_plan() {
+        let _why = br_testwhy::why!("documented: explicit inference.runtime overrides laptop device plan even when inference.device is auto (0d24076, agents.md 3.3)");
         let mut s = Settings::default();
         s.privacy.nsfw_device = "cpu".into();
         s.ocr.device = "cpu".into();

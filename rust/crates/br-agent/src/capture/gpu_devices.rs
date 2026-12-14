@@ -565,6 +565,7 @@ mod tests {
 
     #[test]
     fn apu_carve_outs_up_to_1_gb_are_integrated_bc4() {
+        let _why = br_testwhy::why!("Bc4 (f88a64a): encoder order and bench recommender disagreed on iGPU for 512-1024 MB adapters; integrated threshold must be <= 1 GB dedicated");
         const MB: u64 = 1_048_576;
         assert!(is_integrated_adapter(128 * MB, false));
         assert!(is_integrated_adapter(512 * MB, false));
@@ -575,6 +576,7 @@ mod tests {
 
     #[test]
     fn clear_does_not_wait_forever_on_a_held_gate() {
+        let _why = br_testwhy::why!("0.4.6 C5 (6d08834): capture stop hung indefinitely when a GPU device gate stayed held; cache clear must bound its wait and mark disposed");
         use super::{GpuDeviceCache, GpuDevices};
         let Some(adapter) = GpuDevices::adapters().into_iter().next() else {
             return;
@@ -637,6 +639,7 @@ mod tests {
 
     #[test]
     fn candidate_adapters_puts_the_driving_adapter_first() {
+        let _why = br_testwhy::why!("0.4.6 C2 (0f95d68): DXGI duplication failed on hybrid GPUs without trying the display-driving adapter first (agents.md 3.2)");
         let out = fake_output(0, r"\\.\DISPLAY1", 10, 42);
         let cands = [
             cand(10, false, false, true, false),
@@ -648,6 +651,7 @@ mod tests {
 
     #[test]
     fn candidate_adapters_keeps_low_power_order_for_listing_adapters() {
+        let _why = br_testwhy::why!("0.4.6 C2 (0f95d68): fallback adapter order must try low-power integrated adapters before discrete GPUs (agents.md 3.2)");
         let out = fake_output(0, r"\\.\DISPLAY1", 10, 42);
         let cands = [
             cand(20, false, true, true, false),
@@ -658,6 +662,7 @@ mod tests {
 
     #[test]
     fn candidate_adapters_skips_software_and_tried() {
+        let _why = br_testwhy::why!("0.4.6 C2 (0f95d68): adapter fallback must skip software renderers and already-tried adapters to avoid repeat failures (agents.md 3.2)");
         let out = fake_output(0, r"\\.\DISPLAY1", 10, 42);
         let cands = [
             cand(10, false, false, true, true),
@@ -669,6 +674,7 @@ mod tests {
 
     #[test]
     fn candidate_adapters_matches_by_hmonitor_when_names_differ() {
+        let _why = br_testwhy::why!("0.4.6 C2 (0f95d68): hybrid GPU adapters can report different GDI device names for the same display; matching must fall back to HMONITOR");
         let out = fake_output(0, r"\\.\DISPLAY1", 10, 999);
         assert!(super::output_matches_dxgi(&out, r"\\.\DISPLAY5", 999));
         assert!(!super::output_matches_dxgi(&out, r"\\.\DISPLAY5", 111));
@@ -677,6 +683,7 @@ mod tests {
 
     #[test]
     fn candidate_adapters_empty_when_no_other_adapter_lists_or_drives() {
+        let _why = br_testwhy::why!("0.4.6 C2 (0f95d68): adapters that neither list nor drive the output must not be probed as fallback candidates");
         let out = fake_output(0, r"\\.\DISPLAY1", 10, 42);
         let cands = [
             cand(10, false, false, true, false),
@@ -687,6 +694,7 @@ mod tests {
 
     #[test]
     fn outputs_dedupe_keeps_first_device_name() {
+        let _why = br_testwhy::why!("0.4.6 C2 (0f95d68): multi-adapter enumeration can list one display twice; dedupe must keep the first adapter and compact indices");
         let a = fake_output(0, r"\\.\DISPLAY1", 10, 1);
         let dup = fake_output(1, r"\\.\DISPLAY1", 20, 1);
         let b = fake_output(2, r"\\.\DISPLAY2", 20, 2);

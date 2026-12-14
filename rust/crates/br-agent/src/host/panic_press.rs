@@ -68,6 +68,7 @@ mod tests {
 
     #[test]
     fn second_press_in_window_purges() {
+        let _why = br_testwhy::why!("PRIVACY: panic hotkey locks on 1st press and purges recent minutes only on a 2nd press within 10 s (8f275ae, agents.md 3.2)");
         let t0 = Instant::now();
         let mut p = PanicPresses::default();
         assert_eq!(p.press(t0, 5), PressAction::LockAndArm);
@@ -76,6 +77,7 @@ mod tests {
 
     #[test]
     fn late_second_press_locks_again_and_rearms() {
+        let _why = br_testwhy::why!("PRIVACY: a panic press after the 10 s window expires must lock and re-arm instead of deleting data (8f275ae, agents.md 3.2)");
         let t0 = Instant::now();
         let mut p = PanicPresses::default();
         assert_eq!(p.press(t0, 5), PressAction::LockAndArm);
@@ -87,6 +89,7 @@ mod tests {
 
     #[test]
     fn press_during_purge_is_ignored_until_done() {
+        let _why = br_testwhy::why!("PRIVACY: panic presses while a purge is running must be ignored until purge_done completes (8f275ae, agents.md 3.2)");
         let t0 = Instant::now();
         let mut p = PanicPresses::default();
         p.press(t0, 5);
@@ -98,6 +101,7 @@ mod tests {
 
     #[test]
     fn zero_minutes_is_one_press() {
+        let _why = br_testwhy::why!("PRIVACY: when panicPurgeMinutes is 0, panic hotkey must lock only and never arm a purge window (8f275ae, agents.md 3.2)");
         let t0 = Instant::now();
         let mut p = PanicPresses::default();
         assert_eq!(p.press(t0, 0), PressAction::LockOnly);
@@ -107,6 +111,7 @@ mod tests {
 
     #[test]
     fn minutes_set_to_zero_between_presses_does_not_purge() {
+        let _why = br_testwhy::why!("PRIVACY: setting panicPurgeMinutes to 0 between panic presses must prevent the 2nd press from purging (8f275ae, agents.md 3.2)");
         let t0 = Instant::now();
         let mut p = PanicPresses::default();
         p.press(t0, 5);
@@ -115,6 +120,7 @@ mod tests {
 
     #[test]
     fn expire_only_matches_its_own_press() {
+        let _why = br_testwhy::why!("PRIVACY: expiry timer from an earlier panic press must not clear a newly re-armed panic window (8f275ae, agents.md 3.2)");
         let t0 = Instant::now();
         let mut p = PanicPresses::default();
         p.press(t0, 5);
@@ -127,6 +133,7 @@ mod tests {
 
     #[test]
     fn expired_press_then_new_press_rearms() {
+        let _why = br_testwhy::why!("PRIVACY: after the 10 s panic window expires, the next press must lock and re-arm rather than purge (8f275ae, agents.md 3.2)");
         let t0 = Instant::now();
         let mut p = PanicPresses::default();
         p.press(t0, 5);

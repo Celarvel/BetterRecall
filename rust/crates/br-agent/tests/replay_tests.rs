@@ -40,6 +40,7 @@ fn packet(len: usize, fill: u8) -> Vec<u8> {
 
 #[test]
 fn hiding_the_cursor_changes_the_picture() {
+    let _why = br_testwhy::why!("A-12 (403393c): hiding the cursor did not submit a new GPU replay frame; CursorState::changes_picture must treat visible/hidden toggles as picture changes");
     let shown = CursorState { visible: true, x: 10, y: 10, handle: 1 };
     let hidden = CursorState { visible: false, ..shown };
     assert!(CursorState::changes_picture(shown, hidden));
@@ -50,6 +51,7 @@ fn hiding_the_cursor_changes_the_picture() {
 
 #[test]
 fn cut_starts_at_last_keyframe_at_or_before_request() {
+    let _why = br_testwhy::why!("documented: PacketRing snapshot starts on the last closed-GOP keyframe at or before the requested timestamp for clean cuts (agents.md 3.2, 6)");
     let ring = PacketRing::new(1 << 20, Duration::from_secs(60), false).unwrap();
     for i in 0..16i64 {
         ring.write(&packet(100, i as u8), i * SEC / 4, i % 4 == 0, 0);
@@ -70,6 +72,7 @@ fn cut_starts_at_last_keyframe_at_or_before_request() {
 
 #[test]
 fn time_eviction_keeps_whole_gops() {
+    let _why = br_testwhy::why!("documented: PacketRing time eviction drops whole GOPs so the oldest retained packet is always a keyframe (agents.md 3.2)");
     let ring = PacketRing::new(1 << 20, Duration::from_secs(2), false).unwrap();
     for i in 0..40i64 {
         ring.write(&packet(50, 1), i * SEC / 4, i % 4 == 0, 0);
@@ -81,6 +84,7 @@ fn time_eviction_keeps_whole_gops() {
 
 #[test]
 fn wraps_and_evicts_by_space_without_corruption() {
+    let _why = br_testwhy::why!("documented: PacketRing ring buffer wraps and evicts by byte capacity without corrupting packet payloads or exceeding capacity (agents.md 3.2)");
     let ring = PacketRing::new(1 << 20, Duration::ZERO, false).unwrap();
     let mut seed: u64 = 3;
     let mut next_len = || -> usize {
@@ -112,6 +116,7 @@ fn wraps_and_evicts_by_space_without_corruption() {
 
 #[test]
 fn clear_zeroes_and_forgets() {
+    let _why = br_testwhy::why!("PRIVACY: PacketRing::clear must zero all committed replay video memory in RAM on panic or purge (agents.md 3.2)");
     let ring = PacketRing::new(1 << 20, Duration::from_secs(10), false).unwrap();
     ring.write(&packet(500, 0xAB), 0, true, 0);
     assert!(!ring.committed_bytes_all_zero_for_test());
@@ -124,6 +129,7 @@ fn clear_zeroes_and_forgets() {
 
 #[test]
 fn commits_on_demand() {
+    let _why = br_testwhy::why!("documented: PacketRing commits VirtualAlloc memory in 1 MiB chunks on demand rather than committing full capacity upfront (agents.md 3.2)");
     let ring = PacketRing::new(64 << 20, Duration::from_secs(120), false).unwrap();
     for i in 0..10i64 {
         ring.write(&packet(1000, 1), i * SEC, true, 0);
@@ -137,6 +143,7 @@ fn commits_on_demand() {
 
 #[test]
 fn rejects_oversized_packet() {
+    let _why = br_testwhy::why!("documented: PacketRing::write rejects any single packet exceeding ring capacity without panicking or corrupting buffer state (agents.md 3.2)");
     let ring = PacketRing::new(1 << 20, Duration::from_secs(10), false).unwrap();
     assert!(!ring.write(&vec![0u8; (1 << 20) + 1], 0, true, 0));
 }
@@ -257,6 +264,7 @@ fn make_av1_frame(seq: &[u8], key: bool, index: u8) -> Vec<u8> {
 
 #[test]
 fn av1c_record_from_sequence_header() {
+    let _why = br_testwhy::why!("documented: AV1 sequence header OBU parsing and av1C MP4 configuration record format for replay fMP4 muxing (agents.md 3.2)");
     let seq = av1_seq_header_obu();
     let info = Av1::parse_sequence_header(&seq).unwrap();
     assert_eq!(0, info.profile);
@@ -273,6 +281,7 @@ fn av1c_record_from_sequence_header() {
 
 #[test]
 fn writes_parseable_fragmented_mp4_with_video_and_audio() {
+    let _why = br_testwhy::why!("documented: Fmp4Writer muxes AV1 video and AAC audio packets into ISO-BMFF fMP4 (ftyp/moov/moof/mdat) with accurate trun offsets and mvhd duration (agents.md 3.2)");
     let seq = av1_seq_header_obu();
     let vring = PacketRing::new(1 << 20, Duration::ZERO, false).unwrap();
     for i in 0..30i64 {
@@ -400,6 +409,7 @@ fn writes_parseable_fragmented_mp4_with_video_and_audio() {
 
 #[test]
 fn annex_b_to_length_prefixed_and_avcc() {
+    let _why = br_testwhy::why!("documented: H.264 Annex-B start-code NALUs convert to 4-byte length-prefixed MP4 samples and avcC record for MF replay muxing (agents.md 3.2)");
     let sps: &[u8] = &[0x67, 0x64, 0x00, 0x28, 0xAC, 0xD9];
     let pps: &[u8] = &[0x68, 0xEB, 0xE3];
     let idr: &[u8] = &[0x65, 0x88, 0x84, 0x00];
@@ -427,6 +437,7 @@ fn annex_b_to_length_prefixed_and_avcc() {
 
 #[test]
 fn replay_scaling_fit_options() {
+    let _why = br_testwhy::why!("documented: replay.resolution and replay.scalePercent produce even dimensions, never upscale, and stay within encoder max bounds (agents.md 3.2)");
     let (max_w, max_h) = (7680, 4320);
     assert_eq!((2560, 1440), ReplayScaling::fit(2560, 1440, Some("native"), 100, max_w, max_h));
     assert_eq!((2560, 1440), ReplayScaling::fit(2560, 1440, Some("2160p"), 100, max_w, max_h));
@@ -448,6 +459,7 @@ fn replay_scaling_fit_options() {
 
 #[test]
 fn canvas_layout_computations() {
+    let _why = br_testwhy::why!("documented: composited replay CanvasLayout computes multi-monitor bounding boxes, negative origins, scaling, and even dimensions (agents.md 3.2)");
     let m = |index, left, top, width, height| MonitorPlacement {
         index,
         left,
@@ -529,6 +541,7 @@ fn canvas_layout_computations() {
 
 #[test]
 fn dirty_mapper_empty_and_scaling() {
+    let _why = br_testwhy::why!("documented: DirtyMapper maps desktop dirty rects to even NV12-aligned canvas rects clamped to destination bounds (agents.md 3.2)");
     assert!(DirtyMapper::is_empty(dirty_to_dest(Rect::new(0, 0, 0, 0), 1920, 1080, 960, 540, 2)));
     assert!(DirtyMapper::is_empty(dirty_to_dest(Rect::new(10, 10, 5, 5), 1920, 1080, 960, 540, 2)));
 
@@ -554,6 +567,7 @@ fn dirty_mapper_empty_and_scaling() {
 
 #[test]
 fn frame_pacer_pacing_without_drift() {
+    let _why = br_testwhy::why!("documented: replay FramePacer generates monotonic PTS ticks at configured replay.fps without cumulative clock drift (agents.md 3.2)");
     for fps in [24, 25, 144, 240] {
         let freq = 10_000_000i64;
         let mut pacer = FramePacer::new(fps, freq);
@@ -583,6 +597,7 @@ fn frame_pacer_pacing_without_drift() {
 
 #[test]
 fn frame_pacer_late_resets_and_skips_without_bunching() {
+    let _why = br_testwhy::why!("documented: after a stall or pause, FramePacer resets its phase and skips missed intervals without emitting bunched frames (agents.md 3.2)");
     let freq = 10_000_000i64;
     let mut pacer = FramePacer::new(25, freq);
     let mut now = 1_000_000i64;
@@ -611,6 +626,7 @@ fn frame_pacer_late_resets_and_skips_without_bunching() {
 
 #[test]
 fn fmp4_writer_video_timescale_for() {
+    let _why = br_testwhy::why!("documented: fMP4 video timescale selects 90000 for standard rates and 990000 for 165 Hz so sample durations stay exact integers (agents.md 3.2)");
     assert_eq!(90_000, Fmp4Writer::video_timescale_for(30));
     assert_eq!(90_000, Fmp4Writer::video_timescale_for(24));
     assert_eq!(90_000, Fmp4Writer::video_timescale_for(144));
@@ -621,6 +637,7 @@ fn fmp4_writer_video_timescale_for() {
 
 #[test]
 fn replay_rate_normalize_and_effective() {
+    let _why = br_testwhy::why!("documented: ReplayRate normalizes 59/143 Hz to 60/144 Hz and caps replay.fps at the monitor's max refresh rate (agents.md 3.2)");
     assert_eq!(60, ReplayRate::normalize_refresh(59));
     assert_eq!(144, ReplayRate::normalize_refresh(143));
     assert_eq!(60, ReplayRate::normalize_refresh(60));
@@ -634,6 +651,7 @@ fn replay_rate_normalize_and_effective() {
 
 #[test]
 fn video_stream_continuity_and_multi_format_fmp4() {
+    let _why = br_testwhy::why!("documented: mid-recording resolution change drops pre-keyframe packets and muxes multi-stsd fMP4 fragments with tfhd sample description indices (agents.md 3.2)");
     let seq = av1_seq_header_obu();
     let stream = VideoStream::new("cam", 16 << 20, Duration::from_secs(60), false).unwrap();
 
@@ -719,6 +737,7 @@ fn video_stream_continuity_and_multi_format_fmp4() {
 
 #[test]
 fn packet_ring_preserves_format_and_reports_in_use() {
+    let _why = br_testwhy::why!("documented: PacketRing preserves per-packet format IDs and reports formats in use for multi-format fMP4 muxing (agents.md 3.2)");
     let ring = PacketRing::new(1 << 20, Duration::from_secs(10), false).unwrap();
     ring.write(&[1, 2, 3], 1000, true, 7);
     let snap = ring.snapshot(0);
@@ -749,6 +768,7 @@ fn make_sample(ts: DateTime<Utc>, mon: i32, mark: u8) -> Sample {
 
 #[test]
 fn stale_mask_samples_are_not_exported_while_text_redaction_is_on() {
+    let _why = br_testwhy::why!("PRIVACY / P3 (fcf4c4b): replay samples with stale redaction masks must be excluded when text redaction is enabled (agents.md 3.2)");
     let fresh = Sample {
         masks_age_ms: Some(3_000),
         ..make_sample(t0(), 0, 1)
@@ -775,6 +795,7 @@ fn stale_mask_samples_are_not_exported_while_text_redaction_is_on() {
 
 #[test]
 fn index_replay_frames_skips_samples_with_stale_masks() {
+    let _why = br_testwhy::why!("PRIVACY / P3 (6042438): AgentHost::replay_index_samples must skip samples with stale redaction masks while text redaction is on (agents.md 3.2)");
     let now = t0() + ChronoDuration::seconds(60);
     let sampler = ReplaySampler::with_clock(Arc::new(move || now));
     let start = now - ChronoDuration::seconds(20);
@@ -807,6 +828,7 @@ fn index_replay_frames_skips_samples_with_stale_masks() {
 
 #[test]
 fn due_per_monitor_with_jitter_slack() {
+    let _why = br_testwhy::why!("documented: ReplaySampler tracks sample cadence independently per monitor with jitter slack (agents.md 3.2)");
     let now = Arc::new(Mutex::new(t0()));
     let n_cb = now.clone();
     let r = ReplaySampler::with_clock(Arc::new(move || *n_cb.lock().unwrap()));
@@ -821,6 +843,7 @@ fn due_per_monitor_with_jitter_slack() {
 
 #[test]
 fn add_copies_bytes_and_clear_zeroes() {
+    let _why = br_testwhy::why!("PRIVACY / b3b066b: ReplaySampler::clear must zero cached sample image bytes in RAM on panic or purge (agents.md 3.2)");
     let now = t0();
     let r = ReplaySampler::with_clock(Arc::new(move || now));
     let mut s = make_sample(now, 0, 7);
@@ -843,6 +866,7 @@ fn add_copies_bytes_and_clear_zeroes() {
 
 #[test]
 fn trim_drops_old_samples_but_keeps_newest_old_one_per_monitor() {
+    let _why = br_testwhy::why!("documented: ReplaySampler drops samples older than the replay window while retaining one newest carry-in sample per monitor (agents.md 3.2)");
     let now = Arc::new(Mutex::new(t0()));
     let n_cb = now.clone();
     let r = ReplaySampler::with_clock(Arc::new(move || *n_cb.lock().unwrap()));
@@ -860,6 +884,7 @@ fn trim_drops_old_samples_but_keeps_newest_old_one_per_monitor() {
 
 #[test]
 fn take_returns_window_and_carries_in_still_screen() {
+    let _why = br_testwhy::why!("documented: ReplaySampler::take returns samples in the clip window plus the carry-in sample for still screens (agents.md 3.2)");
     let r = ReplaySampler::with_clock(Arc::new(t0));
     r.add(make_sample(t0(), 0, 1), 300);
     r.add(make_sample(t0() + ChronoDuration::seconds(30), 0, 2), 300);
@@ -882,6 +907,7 @@ fn take_returns_window_and_carries_in_still_screen() {
 
 #[test]
 fn to_frames_offsets_are_clamped_to_the_clip() {
+    let _why = br_testwhy::why!("documented: ReplaySampler::to_frames clamps replay frame offsets into [0, duration_ms] so search jumps never land outside the clip (agents.md 3.2)");
     let start = t0() + ChronoDuration::seconds(10);
     let samples = vec![
         make_sample(start, 0, 1),
@@ -899,6 +925,7 @@ fn to_frames_offsets_are_clamped_to_the_clip() {
 
 #[test]
 fn carry_in_sample_keeps_its_grab_time_for_the_fence() {
+    let _why = br_testwhy::why!("PRIVACY / b3b066b: re-stamped carry-in replay samples bypassed the purge fence; carry-in samples must keep their original grab timestamp as captured_at");
     let now = Utc.with_ymd_and_hms(2026, 11, 15, 12, 0, 0).unwrap();
     let sampler = ReplaySampler::with_clock(Arc::new(move || now));
     let grabbed = now - ChronoDuration::seconds(30);
@@ -949,6 +976,7 @@ fn carry_in_sample_keeps_its_grab_time_for_the_fence() {
 
 #[test]
 fn dirty_region_update() {
+    let _why = br_testwhy::why!("SAFETY: CanvasBlit::copy_rect copies only the specified dirty rect across both NV12 Y and UV planes without writing outside bounds");
     let (dst_pitch, dst_plane_h) = (64usize, 32usize);
     let mut canvas = vec![0xAAu8; dst_pitch * 48];
     let (src_pitch, src_plane_h) = (16usize, 8usize);
@@ -993,6 +1021,7 @@ fn dirty_region_update() {
 
 #[test]
 fn fill_black_updates_rect_and_empty_rect_does_nothing() {
+    let _why = br_testwhy::why!("PRIVACY / SAFETY: CanvasBlit::fill_black stamps NV12 black (Y=16, UV=128) for redaction masks and safely ignores empty or inverted rects (agents.md 3.2)");
     let (pitch, plane_h) = (64usize, 32usize);
     let mut canvas = vec![0xAAu8; pitch * 48];
     // SAFETY: `canvas` owns `pitch * plane_h * 3 / 2` writable NV12 bytes and the rect is in bounds.
@@ -1045,6 +1074,7 @@ fn fill_black_updates_rect_and_empty_rect_does_nothing() {
 
 #[test]
 fn clear_sets_all_y_to_16_and_all_uv_to_128() {
+    let _why = br_testwhy::why!("PRIVACY / SAFETY: CanvasBlit::clear fills the entire NV12 replay canvas with BT.709 black (Y=16, UV=128) so prior pixels cannot leak");
     let (pitch, plane_h, width) = (64usize, 32usize, 64usize);
     let mut canvas = vec![0u8; pitch * 48];
     // SAFETY: `canvas` owns `pitch * plane_h * 3 / 2` writable NV12 bytes with `width <= pitch`.
@@ -1106,6 +1136,7 @@ fn random_canvas(pitch: usize, h: usize) -> Vec<u8> {
 
 #[test]
 fn shape_from_renders_finds_alpha_and_invert() {
+    let _why = br_testwhy::why!("documented: CursorShape extracts alpha, BT.709 Y, and monochrome invert pixels from black/white GDI cursor renders for replay pointer overlay (agents.md 3.2, 5)");
     let s = test_arrow_shape();
     assert_eq!(255, s.a[0]);
     assert_eq!(235, s.y[0]);
@@ -1115,6 +1146,7 @@ fn shape_from_renders_finds_alpha_and_invert() {
 
 #[test]
 fn draw_then_restore_gives_back_the_canvas() {
+    let _why = br_testwhy::why!("documented: CursorPainter blends/inverts (251-Y) on NV12 and restore recovers the exact underlying canvas patch (agents.md 3.2, 5)");
     let (w, h, pitch) = (64usize, 32usize, 64usize);
     let mut c = random_canvas(pitch, h);
     let before = c.clone();
@@ -1152,6 +1184,7 @@ fn draw_then_restore_gives_back_the_canvas() {
 
 #[test]
 fn draw_is_clipped_to_the_monitor() {
+    let _why = br_testwhy::why!("SAFETY: CursorPainter::draw must clip pointer rendering strictly to the monitor rect so pixels outside the clip boundary are never modified");
     let (h, pitch) = (32usize, 64usize);
     let mut c = random_canvas(pitch, h);
     let before = c.clone();
@@ -1185,6 +1218,7 @@ fn draw_is_clipped_to_the_monitor() {
 
 #[test]
 fn a10_late_packet_of_the_old_session_is_dropped_after_clear() {
+    let _why = br_testwhy::why!("PRIVACY / A10 (b3b066b): late encoded packets from a pre-purge or pre-panic session must be dropped after VideoStream::clear");
     let seq = av1_seq_header_obu();
     let s = VideoStream::new("canvas", 16 << 20, Duration::from_secs(60), false).unwrap();
     let sess = s.begin_session(VideoCodec::Av1, 1280, 720, 30);
@@ -1202,6 +1236,7 @@ fn a10_late_packet_of_the_old_session_is_dropped_after_clear() {
 
 #[test]
 fn a11_locked_bytes_cover_rings_and_snapshot() {
+    let _why = br_testwhy::why!("N3 (1ad2f43): working-set floor calculation must count each video ring once plus 16 MiB export scratch and 8 MiB audio ring (agents.md 3.2, 5)");
     let ring = ReplayEngine::ring_capacity(8000, 120);
     assert_eq!(
         ring * 4 + (16 << 20) + (8 << 20),
@@ -1212,6 +1247,7 @@ fn a11_locked_bytes_cover_rings_and_snapshot() {
 
 #[test]
 fn start_capture_reserve_skips_ring_when_replay_off() {
+    let _why = br_testwhy::why!("N3 (1ad2f43): working-set floor reserved video ring bytes with replay off; reserve_bytes must skip video rings unless replay is enabled");
     let mut s = Settings::default();
     s.replay.enabled = false;
     s.audio.system = false;
@@ -1228,6 +1264,7 @@ fn start_capture_reserve_skips_ring_when_replay_off() {
 
 #[test]
 fn start_capture_reserve_counts_monitors_only_per_monitor() {
+    let _why = br_testwhy::why!("N3 (1ad2f43): working-set floor must count one ring per monitor only in perMonitor layout and one ring in composited layout");
     let mut s = Settings::default();
     s.replay.enabled = true;
     s.replay.bitrate_kbps = 2000;
@@ -1240,6 +1277,7 @@ fn start_capture_reserve_counts_monitors_only_per_monitor() {
 
 #[test]
 fn lite_builds_no_ring_and_reserves_nothing() {
+    let _why = br_testwhy::why!("N3 (1ad2f43): Lite edition disables replay and audio capture so reserve_bytes must be zero and allocate no rings (agents.md 3.2)");
     let mut stored = Settings::default();
     stored.inference.edition = "lite".to_string();
     stored.replay.enabled = true;
@@ -1251,6 +1289,7 @@ fn lite_builds_no_ring_and_reserves_nothing() {
 
 #[test]
 fn working_set_floor_follows_locked_bytes_down() {
+    let _why = br_testwhy::why!("N3 (1ad2f43): working-set floor must track locked_bytes plus 96 MiB base and 512 MiB max headroom, clamping negative inputs to zero");
     use br_agent::security::MemoryIsolation;
     let (min_hi, max_hi) = MemoryIsolation::floor_sizes(300 << 20);
     let (min_lo, max_lo) = MemoryIsolation::floor_sizes(8 << 20);
@@ -1263,6 +1302,7 @@ fn working_set_floor_follows_locked_bytes_down() {
 
 #[test]
 fn ring_budget_clamps_bitrate() {
+    let _why = br_testwhy::why!("N7 (f603000): replay RAM cap is 256 MiB in Normal and below, clamping bitrate down to >= 500 kbps while leaving High..Full Steam uncapped (agents.md 3.2)");
     let budget = ReplayEngine::ring_budget_bytes(false);
     assert!(budget.is_some());
     assert_eq!(6000, ReplayEngine::budget_kbps(6000, 120, 1, budget));
@@ -1277,6 +1317,7 @@ fn ring_budget_clamps_bitrate() {
 
 #[test]
 fn reserve_bytes_follow_the_ring_budget() {
+    let _why = br_testwhy::why!("B-3 (edaf4e3, 545d1c6): reserve_bytes must follow the active or battery performance mode ring cap so battery mode caps replay RAM");
     let mut s = Settings::default();
     s.replay.enabled = true;
     s.replay.bitrate_kbps = 35_000;
@@ -1315,6 +1356,7 @@ fn n3_video_ring(window: Duration, capacity: usize, seconds: i64) -> PacketRing 
 
 #[test]
 fn pinned_packets_survive_time_eviction() {
+    let _why = br_testwhy::why!("N3 (ae7d146): zero-copy RingView pin must protect indexed packets from time-based eviction until the view drops (agents.md 5)");
     let seq = av1_seq_header_obu();
     let ring = n3_video_ring(Duration::from_secs(5), 1 << 20, 10);
     let view = br_agent::replay::RingView::new(&ring, i64::MIN);
@@ -1334,6 +1376,7 @@ fn pinned_packets_survive_time_eviction() {
 
 #[test]
 fn read_into_fails_after_capacity_eviction() {
+    let _why = br_testwhy::why!("N3 (ae7d146): read_into must return RingMoved instead of reading overwritten bytes when capacity eviction passes a pinned range");
     let ring = PacketRing::new(1 << 20, Duration::ZERO, false).unwrap();
     let big = vec![7u8; 300 * 1024];
     for i in 0..3i64 {
@@ -1353,6 +1396,7 @@ fn read_into_fails_after_capacity_eviction() {
 
 #[test]
 fn read_into_fails_after_panic_clear() {
+    let _why = br_testwhy::why!("PRIVACY / N3 (ae7d146): ring.clear on panic or purge must invalidate any pinned RingView index so read_into refuses stale or recycled slots");
     let ring = n3_video_ring(Duration::ZERO, 1 << 20, 3);
     let (index, _pin) = ring.index(i64::MIN);
     ring.clear();
@@ -1365,6 +1409,7 @@ fn read_into_fails_after_panic_clear() {
 
 #[test]
 fn ring_view_mux_equals_snapshot_mux() {
+    let _why = br_testwhy::why!("N3 (ae7d146): zero-copy RingView muxing must produce byte-identical fMP4 output to RingSnapshot muxing (agents.md 5)");
     let seq = av1_seq_header_obu();
     let ring = n3_video_ring(Duration::ZERO, 1 << 20, 3);
     let snap = ring.snapshot(0);
@@ -1396,6 +1441,7 @@ fn ring_view_mux_equals_snapshot_mux() {
 
 #[test]
 fn scratch_is_zeroed_on_wipe() {
+    let _why = br_testwhy::why!("PRIVACY / N3 (ae7d146): LockedScratch::wipe must zero committed packet bytes after replay save so unencrypted video does not linger in RAM");
     let ring = n3_video_ring(Duration::ZERO, 1 << 20, 1);
     let (index, _pin) = ring.index(i64::MIN);
     let mut out = br_agent::replay::LockedScratch::new(false);
@@ -1408,6 +1454,7 @@ fn scratch_is_zeroed_on_wipe() {
 
 #[test]
 fn watchdog_reports_an_encoder_error_at_once() {
+    let _why = br_testwhy::why!("a6a1160: replay encoder failure silently stopped recording; EncoderWatchdog must surface an encoder error immediately (agents.md 5)");
     let mut w = EncoderWatchdog::new(0, EncoderWatchdog::DEFAULT_STALL_MS);
     assert!(w.check(10, 0, None).is_none());
     assert_eq!(
@@ -1418,6 +1465,7 @@ fn watchdog_reports_an_encoder_error_at_once() {
 
 #[test]
 fn watchdog_reports_a_stall_only_while_frames_go_in() {
+    let _why = br_testwhy::why!("a6a1160: stalled encoder produced no output silently; EncoderWatchdog must trip after 3 s without packets while frames are submitted (agents.md 5)");
     let mut w = EncoderWatchdog::new(0, 3000);
     let mut packets = 0i64;
     for t in (0..5000).step_by(100) {
@@ -1439,6 +1487,7 @@ fn watchdog_reports_a_stall_only_while_frames_go_in() {
 
 #[test]
 fn watchdog_ignores_a_pause_without_attempts() {
+    let _why = br_testwhy::why!("a6a1160: EncoderWatchdog must not report a false encoder stall across idle pauses when no frames were submitted (agents.md 5)");
     let mut w = EncoderWatchdog::new(0, 3000);
     w.attempt(0);
     assert!(w.check(0, 1, None).is_none());
@@ -1459,6 +1508,7 @@ fn watchdog_ignores_a_pause_without_attempts() {
 
 #[test]
 fn replay_ids_are_unique_within_a_second_and_old_ids_still_parse() {
+    let _why = br_testwhy::why!("a6a1160: two replay saves in the same second collided on second-granularity IDs; millisecond IDs must stay unique while legacy second IDs still parse (agents.md 5)");
     let dir = TempDir::new("rid");
     let settings = Arc::new(Mutex::new(Settings::default()));
     let s_cb = settings.clone();
@@ -1492,6 +1542,7 @@ fn replay_ids_are_unique_within_a_second_and_old_ids_still_parse() {
 
 #[test]
 fn partial_replay_files_are_deleted_on_start_and_clips_kept() {
+    let _why = br_testwhy::why!("dfe4d72: crashed replay saves left .partial files on disk; delete_partials on start must remove .partial files while keeping completed clips (agents.md 5)");
     let dir = TempDir::new("rpartials");
     let lib = ReplayLibrary::new(
         dir.path().to_path_buf(),
@@ -1618,6 +1669,7 @@ fn new_clip(home: &Path) -> String {
 
 #[test]
 fn c1_bc_s1_replay_save_during_purge_all_leaves_no_clip() {
+    let _why = br_testwhy::why!("PRIVACY / dfe4d72: replay save racing with purge-all could commit a clip after wipe; write_clip must abort and delete partial files (agents.md 5)");
     for encrypted in [true, false] {
         let dir = TempDir::new("c1save");
         let lib = Arc::new(ReplayLibrary::new(
@@ -1669,6 +1721,7 @@ fn c1_bc_s1_replay_save_during_purge_all_leaves_no_clip() {
 
 #[test]
 fn c1_purge_all_cancels_a_running_replay_export_and_deletes_the_copy() {
+    let _why = br_testwhy::why!("PRIVACY / dfe4d72: purge-all must cancel an active replay export, delete its .partial file, and clear the export journal (agents.md 5)");
     let dir = TempDir::new("c1exp");
     let cipher = SlowCipher::new(false);
     let lib = Arc::new(ReplayLibrary::new(
@@ -1701,6 +1754,7 @@ fn c1_purge_all_cancels_a_running_replay_export_and_deletes_the_copy() {
 
 #[test]
 fn c3_replay_export_cancelled_by_the_caller_deletes_its_partial_and_finished_export_is_renamed() {
+    let _why = br_testwhy::why!("dfe4d72: cancelled replay export must delete its .partial copy while a completed export atomically renames and removes the journal (agents.md 5)");
     let dir = TempDir::new("c3exp");
     let cipher = SlowCipher::new(false);
     let lib = Arc::new(ReplayLibrary::new(
@@ -1740,6 +1794,7 @@ fn c3_replay_export_cancelled_by_the_caller_deletes_its_partial_and_finished_exp
 
 #[test]
 fn c1_purge_all_through_the_agent_stops_a_replay_export_and_empties_replays() {
+    let _why = br_testwhy::why!("PRIVACY / dfe4d72: full CoreHost purge-all must stop an in-flight ReplayLibrary export holding a file handle and leave replays dir empty (agents.md 5)");
     let dir = TempDir::new("c1seam");
     fs::write(
         DataPaths::settings_file(dir.path()),
@@ -1799,6 +1854,7 @@ fn c1_purge_all_through_the_agent_stops_a_replay_export_and_empties_replays() {
 
 #[test]
 fn c1_save_and_export_are_refused_while_purge_all_runs() {
+    let _why = br_testwhy::why!("PRIVACY / dfe4d72: write_clip and export must immediately refuse with InvalidOperation while purge-all is in progress (agents.md 5)");
     let dir = TempDir::new("c1refuse");
     let purging = Arc::new(AtomicBool::new(true));
     let lib = ReplayLibrary::new(
@@ -1842,6 +1898,7 @@ impl ReplayBlobCipher for FlagCipher {
 
 #[test]
 fn c1_export_whose_source_opened_as_purge_all_began_writes_nothing() {
+    let _why = br_testwhy::why!("PRIVACY / dfe4d72: replay export whose source opened just as purge-all began must re-check purge state and write nothing to disk (agents.md 5)");
     let dir = TempDir::new("c1flag");
     let purging = Arc::new(AtomicBool::new(false));
     let p_set = purging.clone();
@@ -1869,6 +1926,7 @@ fn c1_export_whose_source_opened_as_purge_all_began_writes_nothing() {
 
 #[test]
 fn app_purge_and_panic_discard_a_replay_save_in_flight() {
+    let _why = br_testwhy::why!("PRIVACY / 8fccb1d: app purge or Panic during a replay save must discard the in-flight clip and delete its .partial file (agents.md 5)");
     let dir = TempDir::new("appdiscard");
     fs::write(
         DataPaths::settings_file(dir.path()),
@@ -1979,6 +2037,7 @@ impl ReplayBlobCipher for LockMidExportCipher {
 
 #[test]
 fn b1_replay_library_aborts_and_deletes_partial_when_gate_locks_mid_export() {
+    let _why = br_testwhy::why!("PRIVACY / 5bdf397: if the security gate locks mid-export, ReplayLibrary::export must abort and delete the .partial copy (agents.md 5)");
     let dir = TempDir::new("b1lock");
     let id = new_clip(dir.path());
     let locked = Arc::new(AtomicBool::new(false));
@@ -2006,6 +2065,7 @@ fn b1_replay_library_aborts_and_deletes_partial_when_gate_locks_mid_export() {
 
 #[test]
 fn encoder_plan_orders_codecs_apis_and_adapters() {
+    let _why = br_testwhy::why!("documented: replay encoder order is AV1 > HEVC > H.264, oneVPL > MF on Intel, driving GPU first, skipping WARP (agents.md 3.2)");
     assert_eq!(
         vec![VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264],
         EncoderPlan::codecs(Some("auto"))
@@ -2074,6 +2134,7 @@ fn encoder_plan_orders_codecs_apis_and_adapters() {
 
 #[test]
 fn adapter_order_uses_effective_adapter_of_output() {
+    let _why = br_testwhy::why!("C2 (0f95d68, 32f5002): hybrid GPU outputs must sort by the output's effective adapter LUID rather than vendor name to avoid cross-GPU copies");
     let intel = AdapterInfo {
         luid: 1,
         vendor_id: GpuDevices::VENDOR_INTEL,
@@ -2115,6 +2176,7 @@ fn adapter_order_uses_effective_adapter_of_output() {
 
 #[test]
 fn encoder_plan_candidates_selection_order() {
+    let _why = br_testwhy::why!("documented: EncoderPlan::candidates expands adapter order x codec priority x API order filtered by hardware availability (agents.md 3.2)");
     let make_output =
         |index: i32, name: &str, luid: i64, vendor_id: u32, adapter_name: &str, left: i32| {
             OutputInfo {
@@ -2298,6 +2360,7 @@ fn encoder_plan_candidates_selection_order() {
 
 #[test]
 fn ring_snapshot_drop_unlocks_with_original_length() {
+    let _why = br_testwhy::why!("D3 (8bfca25): RingSnapshot::drop passed truncated length to VirtualUnlock instead of original committed length (agents.md 5)");
     let ring = PacketRing::new(64 * 1024, Duration::from_secs(10), true).unwrap();
     let snap = ring.snapshot(0);
     drop(snap);
@@ -2305,6 +2368,7 @@ fn ring_snapshot_drop_unlocks_with_original_length() {
 
 #[test]
 fn replay_disable_clears_streams_and_refuses_save() {
+    let _why = br_testwhy::why!("D2 (8bfca25): disabling replay kept old ring memory live; configure(enabled=false) must drop streams to 0 bytes and refuse save (agents.md 5)");
     let devices = Arc::new(br_agent::capture::GpuDeviceCache::new());
     let eng = ReplayEngine::new(
         devices,
@@ -2332,6 +2396,7 @@ fn replay_disable_clears_streams_and_refuses_save() {
 
 #[test]
 fn a1_paused_replay_range_purge_clears_ring_and_samples() {
+    let _why = br_testwhy::why!("PRIVACY / A1 (6b6a810): range purge while capture paused left purged packets and stale samples in replay RAM; purge must wipe both (agents.md 5)");
     use br_agent::capture::{CaptureService, GpuDeviceCache, OutputCapture};
     use br_agent::guardrails::GuardrailService;
     use br_agent::native::qpc;
@@ -2472,6 +2537,7 @@ fn a1_paused_replay_range_purge_clears_ring_and_samples() {
 
 #[test]
 fn rebuilt_ring_with_same_settings_keeps_its_shape_s1_7() {
+    let _why = br_testwhy::why!("S1-7 (3227358): PacketRing rounded capacity to whole MiB so same-settings reconfigure always rebuilt and wiped the ring; same_shape must compare requested bytes");
     let want = br_agent::replay::ReplayEngine::ring_capacity(8000, 120) as usize;
     let ring = PacketRing::new(want, Duration::from_secs(120), false).unwrap();
     assert_ne!(want, ring.capacity(), "default capacity is not a whole MiB");
@@ -2483,6 +2549,7 @@ fn rebuilt_ring_with_same_settings_keeps_its_shape_s1_7() {
 
 #[test]
 fn pre_pause_gop_is_not_kept_after_a_long_pause_s1_2() {
+    let _why = br_testwhy::why!("S1-2 (ed9fc4d): snapshot kept an old pre-pause GOP from before a long pause; eviction must drop stale pre-pause packets when new keyframes arrive");
     let ring = PacketRing::new(1 << 20, Duration::from_secs(10), false).unwrap();
     for i in 0..8i64 {
         ring.write(&packet(50, 1), i * SEC / 4, i % 4 == 0, 0);
@@ -2498,6 +2565,7 @@ fn pre_pause_gop_is_not_kept_after_a_long_pause_s1_2() {
 
 #[test]
 fn export_during_purge_all_returns_purge_refusal_s1_12() {
+    let _why = br_testwhy::why!("S1-12 (13f64ff): replay export refused during purge-all must match CommandProcessor::REPLAY_PURGE_REFUSALS so IPC maps it cleanly (agents.md 5)");
     let dir = TempDir::new("s1_12");
     let purging = Arc::new(AtomicBool::new(true));
     let lib = ReplayLibrary::new(
@@ -2522,6 +2590,7 @@ fn export_during_purge_all_returns_purge_refusal_s1_12() {
 
 #[test]
 fn duration_not_cached_on_transient_open_failure_s1_16() {
+    let _why = br_testwhy::why!("S1-16 (13f64ff): transient file-open error cached 0 ms replay duration permanently; ReplayLibrary must only cache parsed positive duration (agents.md 5)");
     struct FlakyCipher {
         calls: AtomicI32,
         mp4: Vec<u8>,

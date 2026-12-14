@@ -89,6 +89,7 @@ fn make_agent(dir: &TempDir) -> (Arc<CoreHost>, Arc<AgentHost>, Arc<CommandProce
 
 #[test]
 fn pause_sets_user_paused_and_resume_clears_it() {
+    let _why = br_testwhy::why!("documented: pause sets paused/userPaused/pauseReason=user in AgentStatus and resume clears them over UI pipe (930ba66, agents.md 2.2)");
     let dir = TempDir::new("user-paused");
     let (core, agent, proc) = make_agent(&dir);
 
@@ -133,6 +134,7 @@ fn pause_sets_user_paused_and_resume_clears_it() {
 
 #[test]
 fn storage_paused_status_mapping_reports_paused_with_reason_storage() {
+    let _why = br_testwhy::why!("documented: storage pause sets paused=true, capturing=false, userPaused=false, and pauseReason=storage in AgentStatus (930ba66, agents.md 2.2)");
     let dir = TempDir::new("storage-paused");
     let (core, agent, proc) = make_agent(&dir);
 
@@ -159,6 +161,7 @@ fn storage_paused_status_mapping_reports_paused_with_reason_storage() {
 
 #[test]
 fn agent_status_over_command_processor_reports_unlock_needs_transitions() {
+    let _why = br_testwhy::why!("5726e65 (930ba66): UI must derive unlock mode from status.unlockNeeds; transitions none -> password -> none across lock and unlock (agents.md 2.2)");
     let dir = TempDir::new("unlock-needs");
     let (core, agent, proc) = make_agent(&dir);
     let mut ui = ClientSession::new(PipeKind::Ui, 1, r"C:\app\BetterRecall.UI.exe");
@@ -199,6 +202,7 @@ fn agent_status_over_command_processor_reports_unlock_needs_transitions() {
 
 #[test]
 fn amd_driver_state_from_the_worker_shows_only_while_the_setting_is_on() {
+    let _why = br_testwhy::why!("documented: status.amdEp reflects cache/amd-ep-status.json only when inference.amdExperimental is enabled (b0b8815, agents.md 2.2, 3.3)");
     let write_status = |home: &std::path::Path, json: &[u8]| {
         let path = br_contracts::DataPaths::amd_ep_status(home);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

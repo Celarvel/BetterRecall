@@ -38,6 +38,7 @@ use common::{
 
 #[test]
 fn round_trip_over_real_pipe_with_pid_check() {
+    let _why = br_testwhy::why!("PRIVACY: worker named pipe BetterRecall.worker.<32hex> must verify the connecting client PID matches the spawned worker and reject mismatches (agents.md 2.3)");
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from(r"Z:\no-such-dir"), || 120);
     let client = WorkerClient::new(sup.clone());
@@ -93,6 +94,7 @@ fn round_trip_over_real_pipe_with_pid_check() {
 
 #[test]
 fn concurrent_requests_match_by_id() {
+    let _why = br_testwhy::why!("documented: worker binary protocol matches concurrent responses to callers by request id (agents.md 2.3)");
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::new(launcher, PathBuf::from("x"), || 120);
     let client = Arc::new(WorkerClient::new(sup.clone()));
@@ -116,6 +118,7 @@ fn concurrent_requests_match_by_id() {
 
 #[test]
 fn crash_fails_pending_then_restarts_after_backoff() {
+    let _why = br_testwhy::why!("F1 (4e45a58): worker crash must record failure and arm backoff before waking callers, then restart and reset failure count on recovery (agents.md 2.3)");
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::with_options(
         launcher.clone(),
@@ -164,6 +167,7 @@ fn crash_fails_pending_then_restarts_after_backoff() {
 
 #[test]
 fn worker_error_surfaces_message() {
+    let _why = br_testwhy::why!("9f158b6: worker error replies retried forever instead of surfacing as WorkerError::Reply with the worker message (agents.md 5)");
     let launcher = FakeWorker::new();
     launcher.set_handler(|req, _| {
         if req.op == "bench" {
@@ -187,6 +191,7 @@ fn worker_error_surfaces_message() {
 
 #[test]
 fn caller_timeout_does_not_cancel_a_slow_worker_start() {
+    let _why = br_testwhy::why!("590519d: slow 1st hello killed worker in a loop because start ran under 1st caller token; shared start must survive caller cancellations");
     let launcher = FakeWorker::new();
     launcher.set_handler(|req, _| {
         if req.op == "hello" {
@@ -214,6 +219,7 @@ fn caller_timeout_does_not_cancel_a_slow_worker_start() {
 
 #[test]
 fn shutdown_does_not_kill_the_worker_started_after_it() {
+    let _why = br_testwhy::why!("8b24383 / cde55d9: shutdown killed the wrong PID and overlapped old/new workers; shutdown must wait for retired PID exit and never kill its successor");
     let l = PidWorkerLauncher::new();
     let sup = WorkerSupervisor::with_options(
         l.clone(),
@@ -250,6 +256,7 @@ fn shutdown_does_not_kill_the_worker_started_after_it() {
 
 #[test]
 fn a_worker_that_closed_its_pipe_itself_is_waited_for_before_the_next_start() {
+    let _why = br_testwhy::why!("S17-2-04 (bcd1132): idle exit or crash skipped retire wait so two workers overlapped; on_closed must retire the old PID before next start");
     let l = PidWorkerLauncher::new();
     let sup = WorkerSupervisor::with_options(
         l.clone(),
@@ -280,6 +287,7 @@ fn a_worker_that_closed_its_pipe_itself_is_waited_for_before_the_next_start() {
 
 #[test]
 fn vc_runtime_cache_is_stale_before_the_first_check() {
+    let _why = br_testwhy::why!("1c14d5e: now - i64::MIN overflowed in VcRuntime cache so initial probe appeared fresh and hid vc-runtime-missing");
     let now = tick_count64();
     assert!(!VcRuntime::fresh(i64::MIN, now));
     assert!(VcRuntime::fresh(now - 1_000, now));
@@ -288,6 +296,7 @@ fn vc_runtime_cache_is_stale_before_the_first_check() {
 
 #[test]
 fn vc_runtime_probe_reports_missing_dlls() {
+    let _why = br_testwhy::why!("4e4c946 / ef4d7bf: missing VC++ runtime caused silent worker restart loop; probe must check worker dir and System32 only and report missing DLLs");
     let dir = TempDir::new("vc");
     let worker = dir.path().join("worker");
     let on_path = dir.path().join("tools");
@@ -321,6 +330,7 @@ fn vc_runtime_probe_reports_missing_dlls() {
 
 #[test]
 fn pipe_security_denies_network_and_is_protected() {
+    let _why = br_testwhy::why!("PRIVACY: worker named pipe DACL must be protected (D:P), deny NETWORK (NU), and grant access only to the current user SID (agents.md 2.3)");
     let sid = PipeNames::user_sid().unwrap();
     let sddl = WorkerSupervisor::pipe_sddl(&sid);
     assert!(sddl.contains("D:P"));
@@ -378,6 +388,7 @@ fn pipe_security_denies_network_and_is_protected() {
 
 #[test]
 fn restart_request_shuts_the_idle_worker_down_and_the_next_request_starts_a_new_one() {
+    let _why = br_testwhy::why!("a6a1160: worker settings changes applied late; request_restart must shut down an idle worker cleanly without counting a failure");
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
     let client = WorkerClient::new(sup.clone());
@@ -395,6 +406,7 @@ fn restart_request_shuts_the_idle_worker_down_and_the_next_request_starts_a_new_
 
 #[test]
 fn drain_restart_finishes_the_request_in_flight_and_holds_new_ones_for_the_new_worker() {
+    let _why = br_testwhy::why!("336eac0: drain restart must let in-flight requests finish while holding new requests until the restarted worker comes up (System Capabilities.md)");
     let launcher = FakeWorker::new();
     launcher.set_handler(|req, _| {
         if req.text.as_deref() == Some("slow") {
@@ -427,6 +439,7 @@ fn drain_restart_finishes_the_request_in_flight_and_holds_new_ones_for_the_new_w
 
 #[test]
 fn restart_reasons_are_kept_together() {
+    let _why = br_testwhy::why!("336eac0: concurrent worker restart requests must merge and deduplicate their reason keys instead of overwriting earlier reasons (System Capabilities.md)");
     use br_agent::worker::worker_supervisor::merge_reasons;
     assert_eq!("inference.device", merge_reasons(None, "inference.device"));
     assert_eq!(
@@ -441,6 +454,7 @@ fn restart_reasons_are_kept_together() {
 
 #[test]
 fn a_new_worker_starts_with_no_restart_pending() {
+    let _why = br_testwhy::why!("336eac0: a freshly started worker already has the latest settings, so restart_pending must clear on start to prevent an immediate double restart");
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
     let client = WorkerClient::new(sup.clone());
@@ -459,6 +473,7 @@ fn a_new_worker_starts_with_no_restart_pending() {
 
 #[test]
 fn restart_waits_for_the_request_in_flight() {
+    let _why = br_testwhy::why!("a6a1160: graceful settings restart must wait for in-flight requests to finish before stopping the worker");
     let launcher = FakeWorker::new();
     launcher.set_no_reply(|req| req.op == "embed_text" && req.text.as_deref() == Some("slow"));
     let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
@@ -490,6 +505,7 @@ fn restart_waits_for_the_request_in_flight() {
 
 #[test]
 fn cancelled_bench_stops_the_worker_without_a_backoff() {
+    let _why = br_testwhy::why!("62f7d8f: cancelled bench triggered crash backoff and stalled subsequent requests; cancelled bench must kill worker with zero failures");
     let launcher = FakeWorker::new();
     launcher.set_no_reply(|req| req.op == "bench");
     let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from(r"Z:\no-such-dir"), || 120);
@@ -516,6 +532,7 @@ fn cancelled_bench_stops_the_worker_without_a_backoff() {
 
 #[test]
 fn ocr_timeout_while_its_write_waits_keeps_the_worker_and_the_transcribe() {
+    let _why = br_testwhy::why!("8b24383: OCR timeout during long transcribe cancelled the write, killed the worker, and dropped speech; timeout before write must preserve both");
     let l = SlowWorkerLauncher::new(1200, false);
     let sup = WorkerSupervisor::with_options(
         l.clone(),
@@ -564,6 +581,7 @@ fn ocr_timeout_while_its_write_waits_keeps_the_worker_and_the_transcribe() {
 
 #[test]
 fn broken_frame_kills_that_worker_process() {
+    let _why = br_testwhy::why!("8b24383: protocol framing error left an orphaned worker running; broken frame must kill that worker PID and record one failure");
     let l = SlowWorkerLauncher::new(10, true);
     let sup = WorkerSupervisor::with_options(
         l.clone(),
@@ -595,6 +613,7 @@ fn broken_frame_kills_that_worker_process() {
 
 #[test]
 fn job_limit_struct_has_the_native_size() {
+    let _why = br_testwhy::why!("documented: KillOnCloseJob FFI struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION must match the native Win32 ABI size (144 B on x64, agents.md 2.3)");
     let expected = if cfg!(target_pointer_width = "64") {
         144
     } else {
@@ -605,6 +624,7 @@ fn job_limit_struct_has_the_native_size() {
 
 #[test]
 fn closing_the_job_kills_its_processes() {
+    let _why = br_testwhy::why!("8b24383: worker processes survived agent crash as orphans; KillOnCloseJob must terminate assigned child processes when its handle closes");
     let job = KillOnCloseJob::try_create().expect("CreateJobObjectW");
     let mut child = Command::new(r"C:\Windows\System32\cmd.exe")
         .args(["/c", "ping", "-n", "30", "127.0.0.1", ">nul"])
@@ -632,6 +652,7 @@ fn closing_the_job_kills_its_processes() {
 
 #[test]
 fn clean_close_disposes_the_connection() {
+    let _why = br_testwhy::why!("446d05c / 62f7d8f: clean worker exit armed crash backoff and leaked connection handles; clean close must dispose connection with zero failures");
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
     let ct = cancel_after(Duration::from_secs(30));
@@ -651,6 +672,7 @@ fn clean_close_disposes_the_connection() {
 
 #[test]
 fn agent_launcher_hands_its_settings_to_the_real_worker() {
+    let _why = br_testwhy::why!("62f7d8f / 4393c8c: worker read settings.json directly instead of agent settings; launcher must pass --settings-stdin without putting paths on argv");
     let Some(worker_exe) = resolve_worker_exe() else {
         eprintln!("SKIPPED agent_launcher_hands_its_settings_to_the_real_worker: br-worker.exe not built");
         return;
@@ -718,6 +740,7 @@ fn agent_launcher_hands_its_settings_to_the_real_worker() {
 
 #[test]
 fn hello_failure_accumulates_backoff_and_crash_counts_once_s2_12() {
+    let _why = br_testwhy::why!("S2-12 (13f64ff): hello failure lacked backoff and mid-hello crash double-counted failures; hello failures must accumulate backoff and count once");
     let launcher = FakeWorker::new();
     launcher.set_handler(|req, _| {
         if req.op == "hello" {
@@ -776,6 +799,7 @@ fn hello_failure_accumulates_backoff_and_crash_counts_once_s2_12() {
 
 #[test]
 fn hold_stopped_keeps_the_worker_down_until_released() {
+    let _why = br_testwhy::why!("L10 (283a808, a24aa86): model prune raced worker restart; hold_stopped must stop the worker and refuse starts until the hold is released");
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from(r"Z:\no-such-dir"), || 120);
     let client = WorkerClient::new(sup.clone());
@@ -797,6 +821,7 @@ fn hold_stopped_keeps_the_worker_down_until_released() {
 
 #[test]
 fn hold_during_a_slow_start_stops_that_worker() {
+    let _why = br_testwhy::why!("LOCK / N15 (2b1b1d6): hold_stopped during a slow worker start let the worker finish starting; hold must stop the in-flight start without deadlocking");
     for (hello_ms, hold_wait) in [(600u64, Duration::from_secs(30)), (5_000, Duration::from_millis(300))] {
         let launcher = FakeWorker::new();
         launcher.set_handler(move |req, _| {
@@ -836,6 +861,7 @@ fn hold_during_a_slow_start_stops_that_worker() {
 
 #[test]
 fn bench_threads_returns_the_worker_result() {
+    let _why = br_testwhy::why!("documented: worker benchThreads protocol returns CpuThreadsBench, None, or WorkerError::Reply (14e8115, agents.md 2.3)");
     let launcher = FakeWorker::new();
     launcher.set_handler(|req, _| {
         if req.op == "benchThreads" {
@@ -872,6 +898,7 @@ o-such-dir"), || 120);
 
 #[test]
 fn restart_now_stops_busy_worker_before_returning() {
+    let _why = br_testwhy::why!("37076dd: GPU yield replied before stopping the GPU worker; restart_now must stop a busy worker before returning");
     let launcher = FakeWorker::new();
     let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let release_c = Arc::clone(&release);

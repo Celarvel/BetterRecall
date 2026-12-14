@@ -21,6 +21,7 @@ fn ok_badge() -> BadgeResult {
 
 #[test]
 fn refusal_rules() {
+    let _why = br_testwhy::why!("documented: MCP capture_app_now refuses deny-listed apps, private titles, display affinity, own PID, and private/unchecked Chromium windows (agents.md 3.2)");
     let p = PrivacySettings::default();
     let me = std::process::id();
     let code = "C:/Apps/Code.exe";
@@ -49,6 +50,7 @@ fn refusal_rules() {
 
 #[test]
 fn own_windows_by_file_name_not_folder() {
+    let _why = br_testwhy::why!("documented: capture_app_now refuses BetterRecall own windows by executable name without blocking unrelated apps in a BetterRecall folder (agents.md 3.2)");
     let p = PrivacySettings::default();
     assert!(
         refusal(
@@ -69,6 +71,7 @@ fn own_windows_by_file_name_not_folder() {
 
 #[test]
 fn capture_now_goes_through_the_nsfw_gate() {
+    let _why = br_testwhy::why!("Fc6 (5c7ab5e): MCP capture_app_now skipped the explicit-image filter; nsfw_gate must fail closed on block or worker failure when privacy.nsfwFilter is on");
     assert_eq!(Ok(()), nsfw_gate(true, || Ok(false)));
     assert_eq!(Err(ERR_NSFW_BLOCKED), nsfw_gate(true, || Ok(true)));
     assert_eq!(
@@ -88,6 +91,7 @@ fn capture_now_goes_through_the_nsfw_gate() {
 
 #[test]
 fn capture_app_uses_nsfw_check() {
+    let _why = br_testwhy::why!("documented: capture_app_now invokes worker nsfw_check rather than embed_image so NSFW gating works without embedding (98b7146, agents.md 2.3, 3.2)");
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
     let client = WorkerClient::new(sup.clone());
