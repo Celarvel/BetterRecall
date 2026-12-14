@@ -12,6 +12,7 @@ use common::ports::PortFixture;
 
 #[test]
 fn os_integrity_verb_grammar_and_lock_gate() {
+    let _why = br_testwhy::why!("documented: os-integrity is UI-only, enforces USAGE_OS_INTEGRITY, and requires unlocked UI for ignore/unignore/ignore-all mutations (agents.md 2.2)");
     let f = PortFixture::new();
     let mut ui = PortFixture::ui();
 

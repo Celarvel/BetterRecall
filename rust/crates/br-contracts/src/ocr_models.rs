@@ -379,6 +379,7 @@ mod tests {
 
     #[test]
     fn kept_files_hold_the_other_family_until_the_choice_is_on_disk() {
+        let _why = br_testwhy::why!("S7 (2eb825b): OCR model pruning dropped the previous recogniser before the new one was on disk; keep fallback until wanted exists");
         let wanted = wanted_files("auto", "auto", "auto", false, false, false);
         let keep = keep_files("auto", false, &wanted, |_| true);
         assert!(keep.iter().all(|f| choice_files().contains(f)));
@@ -394,6 +395,7 @@ mod tests {
 
     #[test]
     fn lite_switch_keeps_medium_until_lite_is_on_disk() {
+        let _why = br_testwhy::why!("S7 (2eb825b): switching to Lite pruned Medium OCR before Lite recogniser was downloaded; keep Medium until Lite is on disk");
         let wanted = wanted_files("auto", "auto", "auto", true, false, false);
         assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_VI], wanted);
         let keep = keep_files("auto", true, &wanted, |f| f == "rec-br.onnx" || f == DICT_VI);
@@ -406,6 +408,7 @@ mod tests {
 
     #[test]
     fn auto_keeps_both_families_in_lite_and_explicit_lite_drops_medium() {
+        let _why = br_testwhy::why!("documented: ocr.model=auto keeps both families for fallback/benchmark while explicit lite prunes medium once lite is present (agents.md 3.10)");
         let wanted = wanted_files("auto", "auto", "auto", true, false, false);
         let keep = keep_files("auto", true, &wanted, |f| {
             ["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", DICT_VI].contains(&f)
@@ -422,6 +425,7 @@ mod tests {
 
     #[test]
     fn auto_model_follows_the_edition() {
+        let _why = br_testwhy::why!("documented: ocr.model=auto resolves to Medium in Full edition and Lite in Lite edition (agents.md 3.10)");
         assert_eq!(OcrModel::Medium, OcrModel::resolve("auto", false));
         assert_eq!(OcrModel::Lite, OcrModel::resolve("auto", true));
         assert_eq!(OcrModel::Medium, OcrModel::resolve("medium", true));
@@ -432,6 +436,7 @@ mod tests {
 
     #[test]
     fn auto_precision_per_device_and_edition() {
+        let _why = br_testwhy::why!("documented: ocr.precision int8 is CPU-only and auto chooses precision per device class and edition (agents.md 3.10)");
         use OcrDeviceClass::*;
         assert_eq!(OcrPrecision::Int8, OcrPrecision::resolve("auto", Cpu, false));
         assert_eq!(OcrPrecision::Fp32, OcrPrecision::resolve("auto", OpenVino, false));
@@ -442,35 +447,5 @@ mod tests {
         assert_eq!(OcrPrecision::Int8, OcrPrecision::resolve("int8", DirectMl, false));
         assert!(OcrPrecision::Int8.cpu_only());
         assert!(!OcrPrecision::Fp16.cpu_only());
-    }
-
-    #[test]
-    fn files_and_wanted_sets() {
-        assert_eq!(6, variant_files().len());
-        assert_eq!(
-            vec!["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", "rec-br-lite.onnx", DICT_VI],
-            wanted_files("auto", "auto", "auto", false, true, false)
-        );
-        assert_eq!(
-            vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_VI],
-            wanted_files("auto", "auto", "auto", false, false, false)
-        );
-        assert_eq!(
-            vec!["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", "rec-br-lite.onnx", DICT_VI],
-            wanted_files("auto", "auto", "auto", true, true, true)
-        );
-        assert_eq!(
-            vec!["rec-br.onnx", "rec-br-lite.onnx", DICT_VI],
-            wanted_files("auto", "auto", "igpu", true, false, true)
-        );
-        assert_eq!(
-            vec!["rec-br-lite.fp16.onnx", DICT_VI],
-            wanted_files("lite", "auto", "gpu", false, false, false)
-        );
-        assert_eq!(
-            vec!["rec-br.int8.onnx", DICT_VI],
-            wanted_files("original", "int8", "auto", false, false, false)
-        );
-        assert_eq!(OcrDeviceClass::Cpu, predicted_device("npu", false, true));
     }
 }

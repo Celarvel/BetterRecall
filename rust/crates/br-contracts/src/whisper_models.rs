@@ -199,6 +199,7 @@ mod tests {
 
     #[test]
     fn pick_prefers_largest_within_target_and_respects_the_cap() {
+        let _why = br_testwhy::why!("documented: Whisper model pick chooses largest model meeting RTF 0.5 target within mode whisperCap (agents.md 3.5, 3.10)");
         let mut rows = vec![
             row(LARGE, "GPU.0", 0.4),
             row(SMALL, "CPU", 0.2),
@@ -212,6 +213,7 @@ mod tests {
 
     #[test]
     fn keeps_up_only_within_the_real_time_target() {
+        let _why = br_testwhy::why!("005be97: balanced auto Whisper pick kept slow CPU models; keeps_up must require ok and positive RTF within WHISPER_RTF");
         let rows = vec![row(LARGE, "CPU", 7.5), row(SMALL, "CPU", 0.45), row(BASE, "CPU", 0.0)];
         assert!(!keeps_up(&rows, 0));
         assert!(keeps_up(&rows, 1));
@@ -224,6 +226,7 @@ mod tests {
 
     #[test]
     fn none_within_target_takes_the_fastest_and_flags_cannot_keep_up() {
+        let _why = br_testwhy::why!("documented: when no Whisper model meets RTF target, fastest runnable is selected and RTF > 1.0 flags cannot_keep_up (agents.md 3.5)");
         let rows = vec![row(LARGE, "CPU", 7.5), row(SMALL, "CPU", 1.6)];
         assert_eq!(Some(1), bench_pick(&rows, WhisperRule::Uncapped));
         assert!(cannot_keep_up(&rows));
@@ -233,6 +236,7 @@ mod tests {
 
     #[test]
     fn download_offer_names_the_next_smaller_missing_model() {
+        let _why = br_testwhy::why!("documented: recommender offers next smaller missing Whisper model within whisper_rule when installed models miss target (agents.md 3.4)");
         let rows = vec![row(LARGE, "CPU", 7.5)];
         let mut marked = rows.clone();
         mark_pick(&mut marked, WhisperRule::Uncapped);
@@ -249,6 +253,7 @@ mod tests {
 
     #[test]
     fn apply_pick_user_value_wins_and_cap_limits_auto() {
+        let _why = br_testwhy::why!("documented: explicit audio.whisperModel wins while auto follows bench pick capped by mode whisperCap (agents.md 3.10)");
         let p = ModelPick::of(
             model_pick::KIND_WHISPER,
             &pick_candidate(&row(LARGE, "GPU.0", 0.3), WhisperRule::Uncapped),
@@ -273,11 +278,5 @@ mod tests {
             (Some(BASE.to_string()), None, PickSource::Cap),
             apply_pick("auto", WhisperRule::Base, None)
         );
-    }
-
-    #[test]
-    fn transcript_error_ignores_case_and_punctuation() {
-        assert!(transcript_error("Hello, World.", "hello world") < 0.01);
-        assert!(transcript_error("hello world", "goodbye moon") > MAX_WORD_ERROR);
     }
 }

@@ -112,6 +112,7 @@ fn key_file(home: &TempHome) -> Vec<u8> {
 
 #[test]
 fn new_key_is_sealed_without_creating_an_rsa_key() {
+    let _why = br_testwhy::why!("72e7fcc: TPM mode seals new data keys under SRK as mode byte 4 without creating an RSA key (agents.md 3.4)");
     let home = TempHome::new(None);
     let tpm = Arc::new(FakeTpm::default());
     tpm.can_seal.store(true, Ordering::SeqCst);
@@ -134,6 +135,7 @@ fn new_key_is_sealed_without_creating_an_rsa_key() {
 
 #[test]
 fn rsa_key_file_is_resealed_and_its_rsa_key_deleted() {
+    let _why = br_testwhy::why!("72e7fcc: legacy RSA mode-1 key files reseal to TPM mode 4 on unlock and delete old RSA key after verified write (agents.md 3.4)");
     let home = TempHome::new(None);
     let tpm = Arc::new(FakeTpm::default());
     let v = vault(&home, &tpm);
@@ -158,6 +160,7 @@ fn rsa_key_file_is_resealed_and_its_rsa_key_deleted() {
 
 #[test]
 fn seal_that_does_not_read_back_keeps_the_rsa_wrap() {
+    let _why = br_testwhy::why!("72e7fcc: failed unseal verification before write falls back to RSA mode 1 and keeps existing RSA key (agents.md 3.4)");
     let home = TempHome::new(None);
     let tpm = Arc::new(FakeTpm::default());
     tpm.can_seal.store(true, Ordering::SeqCst);
@@ -176,6 +179,7 @@ fn seal_that_does_not_read_back_keeps_the_rsa_wrap() {
 
 #[test]
 fn unseal_errors_are_transient_or_key_lost() {
+    let _why = br_testwhy::why!("72e7fcc: TPM unseal errors distinguish transient TBS codes from permanent KeyLost failures (agents.md 3.4)");
     let home = TempHome::new(None);
     let tpm = Arc::new(FakeTpm::default());
     tpm.can_seal.store(true, Ordering::SeqCst);
@@ -195,6 +199,7 @@ fn unseal_errors_are_transient_or_key_lost() {
 
 #[test]
 fn damaged_sealed_file_is_key_lost() {
+    let _why = br_testwhy::why!("72e7fcc: truncated or trailing-byte-corrupted mode-4 sealed key file reports KeyLost (agents.md 3.4)");
     let home = TempHome::new(None);
     let tpm = Arc::new(FakeTpm::default());
     tpm.can_seal.store(true, Ordering::SeqCst);
@@ -210,6 +215,7 @@ fn damaged_sealed_file_is_key_lost() {
 #[test]
 #[ignore]
 fn real_tpm_seal_round_trip() {
+    let _why = br_testwhy::why!("72e7fcc: real TBS TPM2_Create/Load/Unseal round-trips 32-byte key and rejects tampered sealed blob (agents.md 3.4)");
     use br_core::crypto::tpm_seal::tbs;
     assert!(tbs::available(), "TBS or the Windows storage key is not usable");
     let secret: Vec<u8> = (0u8..32).map(|i| i.wrapping_mul(37) ^ 0x5C).collect();

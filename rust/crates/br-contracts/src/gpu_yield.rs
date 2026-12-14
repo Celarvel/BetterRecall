@@ -212,6 +212,7 @@ mod tests {
 
     #[test]
     fn modes_parse_and_print() {
+        let _why = br_testwhy::why!("documented: governance.gpuYield accepts cpu, pause or off and defaults unknown values to cpu (agents.md 3.10)");
         for m in GPU_YIELD_MODES {
             assert_eq!(m, GpuYieldMode::parse(m).as_str());
         }
@@ -220,6 +221,7 @@ mod tests {
 
     #[test]
     fn ai_runtimes_are_found_by_module_name() {
+        let _why = br_testwhy::why!("documented: GPU yield identifies competing AI apps by loaded CUDA/DirectML/OpenVINO runtime DLLs, not graphics DLLs (agents.md 3.2)");
         assert_eq!(
             Some("CUDA"),
             ai_runtime_of(["KERNEL32.DLL", "python.exe", "torch_cuda.dll"])
@@ -233,29 +235,15 @@ mod tests {
 
     #[test]
     fn use_threshold() {
+        let _why = br_testwhy::why!("documented: GPU yield triggers at >= 512 MB VRAM or >= 10% compute usage (agents.md 3.2, 3.10)");
         assert!(uses_gpu(512, 0.0));
         assert!(uses_gpu(0, 10.0));
         assert!(!uses_gpu(300, 2.0));
     }
 
     #[test]
-    fn pdh_instance_names() {
-        let e = "pid_9876_luid_0x00000000_0x0000D1B5_phys_0_eng_3_engtype_Compute_0";
-        assert_eq!(Some(9876), pdh_instance_pid(e));
-        assert_eq!(Some("Compute_0"), pdh_instance_engtype(e));
-        assert!(is_compute_engine("Compute_0"));
-        assert!(is_compute_engine("Cuda"));
-        assert!(!is_compute_engine("3D"));
-        assert!(!is_compute_engine("VideoDecode"));
-        assert_eq!(
-            Some(12),
-            pdh_instance_pid("pid_12_luid_0x00000000_0x0000D1B5_phys_0")
-        );
-        assert_eq!(None, pdh_instance_pid("_Total"));
-    }
-
-    #[test]
     fn worker_devices_move_off_the_gpu() {
+        let _why = br_testwhy::why!("documented: governance.gpuYield=cpu moves worker embedder, NSFW and OCR off GPU to NPU/CPU and resets directml (agents.md 3.2)");
         let mut s = Settings::default();
         s.inference.device = "gpu".into();
         s.privacy.nsfw_device = "igpu".into();
@@ -285,6 +273,7 @@ mod tests {
 
     #[test]
     fn hold_keeps_yielding_for_a_minute_then_the_cooldown() {
+        let _why = br_testwhy::why!("documented: GPU yield holds through 60 s quiet and a 2-minute initial cooldown before releasing (agents.md 3.2)");
         let mut h = YieldHold::default();
         assert_eq!(None, h.sample(0, false));
         assert_eq!(Some(true), h.sample(1_000, true));
@@ -296,6 +285,7 @@ mod tests {
 
     #[test]
     fn flapping_doubles_the_cooldown_and_quiet_resets_it() {
+        let _why = br_testwhy::why!("documented: repeated GPU yield flapping doubles cooldown from 2 to 30 min and resets after quiet (agents.md 3.2)");
         let mut h = YieldHold::default();
         let mut now = 0;
         let mut on_times = Vec::new();

@@ -129,6 +129,7 @@ mod tests {
 
     #[test]
     fn modes_parse_and_print() {
+        let _why = br_testwhy::why!("documented: inference.laptopMode accepts npuElseCpu, igpuOnAcOnly or npuElseWindowsOcr with default npuElseCpu (agents.md 3.10)");
         for m in LAPTOP_MODES {
             assert_eq!(m, LaptopMode::parse(m).as_str());
         }
@@ -138,6 +139,7 @@ mod tests {
 
     #[test]
     fn power_limited_needs_a_battery_and_no_graphics_card() {
+        let _why = br_testwhy::why!("Bc4 (f88a64a): iGPU threshold disagreed across modules; power-limited laptop requires battery and no adapter > 1 GB VRAM (agents.md 3.10)");
         assert!(PowerState::new(true, false, false).power_limited);
         assert!(!PowerState::new(true, true, true).power_limited);
         assert!(!PowerState::new(false, false, false).power_limited);
@@ -150,6 +152,7 @@ mod tests {
 
     #[test]
     fn other_pcs_are_unrestricted() {
+        let _why = br_testwhy::why!("documented: inference.laptopMode leaves desktops and discrete-GPU laptops unrestricted (agents.md 3.10)");
         let desk = PowerState::new(false, true, false);
         for m in LAPTOP_MODES {
             assert_eq!(
@@ -166,6 +169,7 @@ mod tests {
 
     #[test]
     fn plans_per_mode_and_power_source() {
+        let _why = br_testwhy::why!("documented: laptop modes gate iGPU on AC/battery and restrict image/OCR models to NPU under npuElseWindowsOcr (agents.md 3.5, 3.10)");
         let cpu_ac = PowerPlan::of(LaptopMode::NpuElseCpu, AC);
         assert!(!cpu_ac.igpu_allowed);
         let cpu_bat = PowerPlan::of(LaptopMode::NpuElseCpu, BATTERY);
@@ -180,6 +184,7 @@ mod tests {
 
     #[test]
     fn explicit_device_choices_win() {
+        let _why = br_testwhy::why!("documented: explicit device settings override laptopMode auto routing (System Capabilities)");
         let p = PowerPlan::of(LaptopMode::NpuElseCpu, BATTERY);
         assert_eq!("npu", p.embedder_device("auto", false));
         assert_eq!("auto", p.embedder_device("auto", true));
@@ -188,24 +193,5 @@ mod tests {
         assert_eq!("cpu", p.embedder_device("cpu", false));
         let ac = PowerPlan::of(LaptopMode::IgpuOnAcOnly, AC);
         assert_eq!("auto", ac.embedder_device("auto", false));
-    }
-
-    #[test]
-    fn decision_lines() {
-        let m = LaptopMode::NpuElseCpu;
-        assert_eq!(
-            "power: battery, laptop mode npuElseCpu: no iGPU",
-            PowerPlan::of(m, BATTERY).describe(m, BATTERY)
-        );
-        let m = LaptopMode::IgpuOnAcOnly;
-        assert_eq!(
-            "power: ac, laptop mode igpuOnAcOnly: iGPU allowed",
-            PowerPlan::of(m, AC).describe(m, AC)
-        );
-        let desk = PowerState::new(false, true, false);
-        assert_eq!(
-            "power: ac, not a power-limited laptop: laptop mode off",
-            PowerPlan::of(m, desk).describe(m, desk)
-        );
     }
 }

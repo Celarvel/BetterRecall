@@ -155,6 +155,7 @@ mod tests {
 
     #[test]
     fn intact_chain_verifies_ok() {
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_log.rs): logs/privacy.log uses an append-only SHA-256 hash chain that verifies intact sequences (agents.md 3.4)");
         let path = temp_log("ok");
         let t0 = DateTime::parse_from_rfc3339("2026-12-05T10:00:00Z")
             .unwrap()
@@ -184,6 +185,7 @@ mod tests {
 
     #[test]
     fn edited_middle_line_detected() {
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_log.rs): editing or deleting any line in logs/privacy.log must break SHA-256 chain verification (agents.md 3.4)");
         let path = temp_log("edit");
         let t0 = DateTime::parse_from_rfc3339("2026-12-05T10:00:00Z")
             .unwrap()

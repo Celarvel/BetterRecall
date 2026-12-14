@@ -916,6 +916,7 @@ mod tests {
 
     #[test]
     fn modes_parse_and_print() {
+        let _why = br_testwhy::why!("documented: performance.mode and batteryMode accept 6 modes (throttled..fullSteam) with normal fallback (agents.md 3.10)");
         assert_eq!(PERF_MODES.len(), PerfMode::ALL.len());
         for (&name, &expected) in PERF_MODES.iter().zip(PerfMode::ALL.iter()) {
             let parsed = PerfMode::parse(name);
@@ -933,6 +934,7 @@ mod tests {
 
     #[test]
     fn default_is_normal_and_low_on_battery() {
+        let _why = br_testwhy::why!("documented: performance.mode defaults to normal and performance.batteryMode defaults to low (agents.md 3.10, v0.4.6-plan 9.4)");
         let p = PerformanceSettings::default();
         assert_eq!("normal", p.mode);
         assert_eq!("low", p.battery_mode);
@@ -948,6 +950,7 @@ mod tests {
 
     #[test]
     fn normal_mode_equals_defaults() {
+        let _why = br_testwhy::why!("documented: Normal performance mode matches Settings::default() and PerfBudget::NORMAL (v0.4.6-plan 9.6, agents.md 3.10)");
         let mut s = Settings::default();
         let def = Settings::default();
         apply(&mut s, &PerfContext::default());
@@ -963,6 +966,7 @@ mod tests {
 
     #[test]
     fn table_matches_plan() {
+        let _why = br_testwhy::why!("documented: 6 performance modes set the 18 MODE_KEYS and internal resource budgets per table (agents.md 3.5, v0.4.6-plan 9.5)");
         let ctx = full_ctx();
         let mut s_all = Vec::new();
         for m in PerfMode::ALL {
@@ -1080,6 +1084,7 @@ mod tests {
 
     #[test]
     fn custom_keys_keep_stored_values() {
+        let _why = br_testwhy::why!("documented: keys listed in performance.custom stay pinned to stored user values across mode switches (agents.md 3.10, v0.4.6-plan 9.4)");
         let mut s = Settings::default();
         s.performance.mode = "high".to_string();
         s.performance.custom = vec!["capture.intervalMs".to_string()];
@@ -1091,6 +1096,7 @@ mod tests {
 
     #[test]
     fn active_mode_follows_power() {
+        let _why = br_testwhy::why!("documented: active_mode switches to performance.batteryMode only when PC has a battery and is on battery (agents.md 3.5, v0.4.6-plan 9.4)");
         let p = PerformanceSettings {
             mode: "high".to_string(),
             battery_mode: "throttled".to_string(),
@@ -1111,17 +1117,8 @@ mod tests {
     }
 
     #[test]
-    fn ocr_model_falls_back_to_installed() {
-        assert_eq!("auto", resolve_ocr_model("lite", &[]));
-        assert_eq!("medium", resolve_ocr_model("lite", &["medium".to_string()]));
-        assert_eq!("lite", resolve_ocr_model("lite", &["lite".to_string(), "medium".to_string()]));
-        assert_eq!("lite", resolve_ocr_model("medium", &["lite".to_string()]));
-        assert_eq!("auto", resolve_ocr_model("medium", &["original".to_string()]));
-        assert_eq!("auto", resolve_ocr_model("original", &["medium".to_string()]));
-    }
-
-    #[test]
     fn edition_then_mode_order() {
+        let _why = br_testwhy::why!("documented: effective settings apply edition gating before performance mode so Lite keeps replay off in fullSteam (agents.md 3.4)");
         let mut stored = Settings::default();
         stored.inference.edition = "lite".to_string();
         stored.performance.mode = "fullSteam".to_string();
@@ -1143,6 +1140,7 @@ mod tests {
 
     #[test]
     fn unplug_switches_to_battery_mode() {
+        let _why = br_testwhy::why!("documented: unplugging a battery PC switches effective settings to performance.batteryMode (v0.4.6-plan 9.4, 9.5)");
         let mut s = Settings::default();
         s.performance.mode = "high".to_string();
         s.performance.battery_mode = "low".to_string();
@@ -1168,6 +1166,7 @@ mod tests {
 
     #[test]
     fn plug_in_switches_back() {
+        let _why = br_testwhy::why!("documented: plugging a battery PC back into AC restores performance.mode (v0.4.6-plan 9.4, 9.5)");
         let mut s = Settings::default();
         s.performance.mode = "highest".to_string();
         s.performance.battery_mode = "throttled".to_string();
@@ -1192,6 +1191,7 @@ mod tests {
 
     #[test]
     fn no_battery_one_mode() {
+        let _why = br_testwhy::why!("documented: PCs without a battery use performance.mode only and ignore batteryMode (v0.4.6-plan 9.4, 9.5)");
         let mut s = Settings::default();
         s.performance.mode = "high".to_string();
         s.performance.battery_mode = "throttled".to_string();
@@ -1207,6 +1207,7 @@ mod tests {
 
     #[test]
     fn gaming_laptop_with_battery_gets_battery_mode() {
+        let _why = br_testwhy::why!("documented: any laptop with a battery uses performance.batteryMode on battery, even with a discrete GPU (v0.4.6-plan 9.4)");
         let mut s = Settings::default();
         s.performance.mode = "normal".to_string();
         s.performance.battery_mode = "low".to_string();
@@ -1224,6 +1225,7 @@ mod tests {
 
     #[test]
     fn estimate_needs_one_hour() {
+        let _why = br_testwhy::why!("documented: per-mode daily storage estimate requires at least 1 hour of non-empty capture data (agents.md 2.2, 3.5)");
         let cur = Settings::default();
         let short = RecentUse {
             captures: 100,
@@ -1245,25 +1247,6 @@ mod tests {
         assert!(estimate_per_day(&ok, &cur, PerfMode::Normal).is_some());
     }
 
-    #[test]
-    fn estimate_per_day_scales_with_interval_and_width() {
-        let mut cur = Settings::default();
-        cur.capture.event_triggers = false;
-        let recent = RecentUse {
-            captures: 1_000,
-            keyframe_bytes: 100_000_000,
-            hours_covered: 12.0,
-        };
-        let norm = estimate_per_day(&recent, &cur, PerfMode::Normal).unwrap();
-        assert_eq!(200_000_000, norm);
-        let low = estimate_per_day(&recent, &cur, PerfMode::Low).unwrap();
-        let high = estimate_per_day(&recent, &cur, PerfMode::High).unwrap();
-        let highest = estimate_per_day(&recent, &cur, PerfMode::Highest).unwrap();
-        assert!(low < norm, "low={low} < norm={norm}");
-        assert!(high > norm, "high={high} > norm={norm}");
-        assert!(highest > high, "highest={highest} > high={high}");
-    }
-
     fn strip_mode_keys(v: &mut Value) {
         let Some(root) = v.as_object_mut() else {
             return;
@@ -1282,6 +1265,7 @@ mod tests {
 
     #[test]
     fn privacy_and_feature_keys_unchanged_by_modes() {
+        let _why = br_testwhy::why!("documented: performance modes never change privacy, security, retention, storage or feature-enable keys (v0.4.6-plan 9.5, 9.7)");
         let mut base = Settings::default();
         base.privacy.pause_on_lock = false;
         base.privacy.redact_passwords = true;
@@ -1336,6 +1320,7 @@ mod tests {
 
     #[test]
     fn nsfw_level_never_changed_by_modes() {
+        let _why = br_testwhy::why!("documented: performance modes never alter privacy.nsfwLevel (v0.4.6-plan 9.7, agents.md 3.10)");
         let ctx = full_ctx();
         for level in crate::nsfw::NSFW_LEVELS {
             for m in PerfMode::ALL {

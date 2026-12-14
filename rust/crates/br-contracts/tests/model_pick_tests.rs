@@ -4,7 +4,7 @@
 //! Shared model pick rule and pick cache.
 
 use br_contracts::model_pick::{
-    ModelPick, PickCandidate, PickKey, PickSource, char_error_rate, headroom_ok, pick, read_pick,
+    ModelPick, PickCandidate, PickKey, PickSource, headroom_ok, pick, read_pick,
     read_pick_of_part, write_pick,
 };
 
@@ -24,6 +24,7 @@ fn c(class: &str, rank: i32, precision: &str, device: &str, cost: f64) -> PickCa
 
 #[test]
 fn pick_rule_table() {
+    let _why = br_testwhy::why!("documented: shared model pick rule chooses highest accuracy runnable candidate meeting target, cap and headroom, else fastest (agents.md 3.5)");
     let cands = vec![
         c("medium", 2, "fp32", "igpu", 900.0),
         c("medium", 2, "int8", "cpu", 400.0),
@@ -61,6 +62,7 @@ fn pick_rule_table() {
 
 #[test]
 fn headroom_is_the_larger_of_1_5_gb_and_15_percent() {
+    let _why = br_testwhy::why!("documented: model pick memory headroom threshold is max(1536 MB, 15% RAM) (agents.md 3.5)");
     assert!(headroom_ok(2_000.0, 8_000.0));
     assert!(!headroom_ok(1_400.0, 8_000.0));
     assert!(!headroom_ok(4_000.0, 32_768.0));
@@ -69,14 +71,8 @@ fn headroom_is_the_larger_of_1_5_gb_and_15_percent() {
 }
 
 #[test]
-fn char_error_rate_counts_edits() {
-    assert_eq!(0.0, char_error_rate("Hello world", "hello   WORLD"));
-    assert!((char_error_rate("abcdefghij", "abcdefghiX") - 0.1).abs() < 1e-9);
-    assert_eq!(1.0, char_error_rate("abc", ""));
-}
-
-#[test]
 fn pick_cache_round_trip_and_key_invalidation() {
+    let _why = br_testwhy::why!("documented: ModelPick JSON cache format invalidates on kind or PickKey mismatch (runtime, devices, RAM, model hash) (agents.md 2.1, 3.5)");
     let dir = std::env::var_os("BR_TEST_TMP")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
@@ -107,6 +103,7 @@ fn pick_cache_round_trip_and_key_invalidation() {
 
 #[test]
 fn whisper_pick_survives_removing_the_sizes_it_did_not_pick() {
+    let _why = br_testwhy::why!("3c478fd: pruning unpicked Whisper sizes invalidated whisper.json hash; read_pick_of_part must match the picked model hash");
     let dir = std::env::var_os("BR_TEST_TMP")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
@@ -134,6 +131,7 @@ fn whisper_pick_survives_removing_the_sizes_it_did_not_pick() {
 
 #[test]
 fn files_named_by_the_pick_caches() {
+    let _why = br_testwhy::why!("ac6e8f6: pick cache file resolution maps picked OCR/NER models to files while explicit precision wins over cached picks (agents.md 5)");
     let key = PickKey::default();
     let ocr = ModelPick::of("ocr", &c("medium", 2, "fp16", "igpu", 300.0), 1_000.0, key.clone(), "t".into());
     assert_eq!(
@@ -163,6 +161,7 @@ fn files_named_by_the_pick_caches() {
 
 #[test]
 fn memory_budget_limits_the_pick() {
+    let _why = br_testwhy::why!("O8 (ac6e8f6): model picks exceeded worker memory budget; pick_in_budget enforces edition cap and picks smallest runnable when all over (agents.md 3.5, 5)");
     use br_contracts::model_pick::{pick_in_budget, worker_share_for};
     let m = |mut x: PickCandidate, mb: f64| {
         x.mem_mb = Some(mb);

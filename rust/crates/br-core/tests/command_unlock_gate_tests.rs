@@ -22,6 +22,7 @@ use common::{screen, vec_info, vec_seeded};
 
 #[test]
 fn read_gate_closes_all_data_verbs_and_store_not_open_vs_locked() {
+    let _why = br_testwhy::why!("bbb4259: keylost caused UI unlock loop because locked and not-open shared one error; data verbs must distinguish Store is locked. vs Store is not open. (agents.md 2.2, 5)");
     let f = PortFixture::new();
     let t = Utc::now() - ChronoDuration::minutes(5);
     let id = f
@@ -164,6 +165,7 @@ fn read_gate_closes_all_data_verbs_and_store_not_open_vs_locked() {
 
 #[test]
 fn guarded_settings_table_all_groups_model_dir_and_unguarded_exceptions() {
+    let _why = br_testwhy::why!("d2ac660, L1 (3c7ee44): security/ai/ipc/mcp/privacy/edition/modelDir settings were changeable while locked; all guarded groups must require unlock (agents.md 2.2, 5)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
     f.agent.unlocked.store(false, Ordering::Release);
@@ -238,6 +240,7 @@ impl Thumbnailer for DeferredLockThumbs {
 
 #[test]
 fn lock_during_embed_wait_and_mid_export_and_replay_export_aborts() {
+    let _why = br_testwhy::why!("5726e65, 5bdf397: search answered after lock mid-embed and ZIP/replay exports kept writing after lock; lock must re-check gate and abort exports (agents.md 2.2, 5)");
     let f = PortFixture::new();
     let t = Utc::now() - ChronoDuration::minutes(5);
     let id = f
@@ -377,6 +380,7 @@ fn lock_during_embed_wait_and_mid_export_and_replay_export_aborts() {
 
 #[test]
 fn unlock_lock_consent_panic_bench_and_hello_cancel_and_no_opengate() {
+    let _why = br_testwhy::why!("documented: cancelled Hello returns Unlock cancelled. without opening gate; unlock/lock/consent/panic/bench verb routing (agents.md 2.2)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
 
@@ -418,6 +422,7 @@ fn unlock_lock_consent_panic_bench_and_hello_cancel_and_no_opengate() {
 
 #[test]
 fn lock_panic_and_relock_end_the_unlock_and_presence_window() {
+    let _why = br_testwhy::why!("C-3 (463661f): lock, panic and relock left the 60 s unlock and presence windows open; pipe_lock_epoch must void both windows immediately (agents.md 5)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
     f.agent.unlock_result.store(true, Ordering::Release);
@@ -456,6 +461,7 @@ fn lock_panic_and_relock_end_the_unlock_and_presence_window() {
 
 #[test]
 fn password_method_guard_unlock_change_clear_first_gate_and_rate_limit() {
+    let _why = br_testwhy::why!("d2ac660: unlockMethod=password requires password set, first password needs unlock/Hello, and wrong password tries return exact throttle error (agents.md 2.2, 5)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
 
@@ -589,6 +595,7 @@ fn password_method_guard_unlock_change_clear_first_gate_and_rate_limit() {
 
 #[test]
 fn passphrase_rewrap_hello_gate_spaces_short_rule_b7_b16_and_b4_inline_verify() {
+    let _why = br_testwhy::why!("bbb4259, D3 (5bdf397): rewrap before Hello caused lock-out and leaving passphrase under password failed; enforces Hello-first rewrap, 8-1024 rule and passphrase verify");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
 
@@ -711,6 +718,7 @@ fn passphrase_rewrap_hello_gate_spaces_short_rule_b7_b16_and_b4_inline_verify() 
 
 #[test]
 fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
+    let _why = br_testwhy::why!("8b24383, D2 (5bdf397): PCs without Hello locked users out; allows unlockMethod/password fallback, damaged unlock.bin Hello fallback, and stuck passphrase+hello escape");
     let f = PortFixture::with_opts(PortFixtureOpts {
         hello_available: false,
         ..Default::default()
@@ -888,6 +896,7 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
 
 #[test]
 fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
+    let _why = br_testwhy::why!("D1 (5bdf397), V30 (159fd02): forgotten passphrase deadlocked purge all; empty unlock opens purge-all window with gate closed and typed DELETE works without Hello");
     let f = PortFixture::with_opts(PortFixtureOpts {
         key_protection: "passphrase",
         hello_available: false,
@@ -1202,6 +1211,7 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
 
 #[test]
 fn unlock_needs_status_table_follows_method_password_and_hello() {
+    let _why = br_testwhy::why!("S3-1 (8aebfd8), 5726e65: UI unlock panel looped when unlockNeeds ignored wrapped key state; status.unlockNeeds is UI-only and tracks passphrase/password/hello/none");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
     let mut pub_s = PortFixture::pub_sess();

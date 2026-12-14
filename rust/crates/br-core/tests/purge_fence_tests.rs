@@ -18,6 +18,7 @@ const IMAGE: &[u8] = b"RIFF\x00\x00\x00\x00WEBPVP8 sweep4-image-bytes";
 
 #[test]
 fn range_purge_ending_now_fences_its_window_only() {
+    let _why = br_testwhy::why!("documented: range purge ending <=5 min before now or later fences up to now while older ranges do not (agents.md 3.4)");
     enum RangeCase {
         EndingNow,
         EndingFuture,
@@ -120,6 +121,7 @@ fn range_purge_ending_now_fences_its_window_only() {
 
 #[test]
 fn fence_expires_by_the_monotonic_clock_after_a_wall_clock_step_back() {
+    let _why = br_testwhy::why!("documented: purge fences expire after 15 min on monotonic clock, unaffected by wall-clock step back (agents.md 3.4)");
     for is_app in [false, true] {
         let t = TempStore::new();
         let mono = Arc::new(AtomicI64::new(1_000_000));
@@ -156,6 +158,7 @@ fn fence_expires_by_the_monotonic_clock_after_a_wall_clock_step_back() {
 
 #[test]
 fn replay_carry_in_sample_restamped_after_the_fence_is_refused_by_its_grab_time() {
+    let _why = br_testwhy::why!("documented: replay frames are tested against purge fences by original captured_at grab time even if restamped (agents.md 3.4)");
     let t = TempStore::new();
     let now = Utc::now();
     t.store()
@@ -185,6 +188,7 @@ fn replay_carry_in_sample_restamped_after_the_fence_is_refused_by_its_grab_time(
 
 #[test]
 fn store_after_purge_all_refuses_captures_stamped_before_it() {
+    let _why = br_testwhy::why!("documented: reopened store after purge all is fenced to finish time for 15 min to reject in-flight captures (agents.md 3.4)");
     let mut t = TempStore::new();
     let grabbed = Utc::now() - ChronoDuration::seconds(3);
     t.store().delete_all_files();
@@ -239,6 +243,7 @@ fn store_after_purge_all_refuses_captures_stamped_before_it() {
 
 #[test]
 fn app_purge_refuses_frames_of_that_app_grabbed_before_it() {
+    let _why = br_testwhy::why!("documented: purge app fences matching app captures grabbed before purge instant with case-insensitive .exe match (agents.md 3.4)");
     let t = TempStore::new();
     let before = Utc::now() - ChronoDuration::seconds(25);
     let id = t
@@ -287,6 +292,7 @@ fn app_purge_refuses_frames_of_that_app_grabbed_before_it() {
 
 #[test]
 fn site_purge_refuses_frames_of_that_site_grabbed_before_it() {
+    let _why = br_testwhy::why!("documented: purge site fences normalised site captures grabbed before purge instant without blocking other sites (agents.md 3.4)");
     let t = TempStore::new();
     let before = Utc::now() - ChronoDuration::seconds(5);
     t.store().purge(&PurgeScope::for_site("www.Example.com")).expect("purge");
@@ -324,6 +330,7 @@ fn site_purge_refuses_frames_of_that_site_grabbed_before_it() {
 
 #[test]
 fn audio_row_overlapping_a_purged_range_is_refused() {
+    let _why = br_testwhy::why!("documented: audio rows overlapping a purged range over [ts, ts+duration] are refused by purge fence (agents.md 3.4)");
     let t = TempStore::new();
     let now = Utc::now();
     let from = now - ChronoDuration::seconds(5);
@@ -358,6 +365,7 @@ fn heard(ts: chrono::DateTime<Utc>, source_app: &str, fg_app: &str) -> br_contra
 
 #[test]
 fn audio_capture_stores_fg_app() {
+    let _why = br_testwhy::why!("documented: audio captures store sound source in app and distinct foreground app in fg_app (agents.md 3.4, 0cd8c6b)");
     let t = TempStore::new();
     let ts = Utc::now() - ChronoDuration::minutes(5);
     let id = t.store().add_audio_capture(&heard(ts, "teams", "brave")).expect("add");
@@ -370,6 +378,7 @@ fn audio_capture_stores_fg_app() {
 
 #[test]
 fn purge_app_removes_audio_heard_while_it_was_in_front() {
+    let _why = br_testwhy::why!("documented: purge app removes audio rows matching either app or fg_app so audio heard in front is deleted (agents.md 3.4, 0cd8c6b)");
     let t = TempStore::new();
     let ts = Utc::now() - ChronoDuration::minutes(5);
     let in_front = t.store().add_audio_capture(&heard(ts, "teams", "brave")).expect("add");
@@ -381,6 +390,7 @@ fn purge_app_removes_audio_heard_while_it_was_in_front() {
 
 #[test]
 fn fence_refuses_audio_whose_fg_app_was_purged() {
+    let _why = br_testwhy::why!("documented: app purge fence refuses late audio rows whose fg_app matches the purged app (agents.md 3.4, 0cd8c6b)");
     let t = TempStore::new();
     let before = Utc::now() - ChronoDuration::seconds(25);
     t.store().purge(&PurgeScope::for_app("brave")).expect("purge");

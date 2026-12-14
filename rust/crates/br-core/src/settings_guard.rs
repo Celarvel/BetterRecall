@@ -422,6 +422,7 @@ mod tests {
 
     #[test]
     fn guard_round_trip_and_unchanged() {
+        let _why = br_testwhy::why!("PRIVACY tag (settings_guard.rs): first-use writes HMAC-signed settings-guard.json and DB meta mirror, then reconciles unchanged (agents.md 3.4)");
         let home = temp_home("rt");
         let kv = vault_with_key(&home);
         let db = open_store(&home, &kv);
@@ -444,6 +445,7 @@ mod tests {
 
     #[test]
     fn tampered_file_exclude_own_windows_restored() {
+        let _why = br_testwhy::why!("PRIVACY tag (settings_guard.rs): out-of-app weakening edits to guarded privacy keys are detected and restored on load (agents.md 3.4)");
         let home = temp_home("tamper");
         let kv = vault_with_key(&home);
         let db = open_store(&home, &kv);
@@ -484,6 +486,7 @@ mod tests {
 
     #[test]
     fn bad_mac_without_meta_treated_as_bad_mac() {
+        let _why = br_testwhy::why!("PRIVACY tag (settings_guard.rs): forged HMAC in settings-guard.json without a valid DB mirror must return BadMac (agents.md 3.4)");
         let home = temp_home("badmac");
         let kv = vault_with_key(&home);
         let store = SettingsStore::load(&home);
@@ -504,6 +507,7 @@ mod tests {
 
     #[test]
     fn deleted_file_with_meta_present_restores_and_reports_tamper() {
+        let _why = br_testwhy::why!("PRIVACY tag (settings_guard.rs): deleting settings-guard.json recovers from encrypted DB meta, restores keys and flags guard_tampered (agents.md 3.4)");
         let home = temp_home("del_meta");
         let kv = vault_with_key(&home);
         let db = open_store(&home, &kv);
@@ -542,6 +546,7 @@ mod tests {
 
     #[test]
     fn garbage_file_with_meta_present_restores_and_reports_tamper() {
+        let _why = br_testwhy::why!("PRIVACY tag (settings_guard.rs): corrupting settings-guard.json recovers from encrypted DB meta, rewrites guard and flags guard_tampered (agents.md 3.4)");
         let home = temp_home("garbage_meta");
         let kv = vault_with_key(&home);
         let db = open_store(&home, &kv);
@@ -582,6 +587,7 @@ mod tests {
 
     #[test]
     fn old_valid_file_replayed_loses_to_higher_seq_meta() {
+        let _why = br_testwhy::why!("PRIVACY tag (settings_guard.rs): monotonic seq prevents replaying an older valid settings-guard.json against higher-seq DB meta (agents.md 3.4)");
         let home = temp_home("replay");
         let kv = vault_with_key(&home);
         let db = open_store(&home, &kv);
@@ -618,6 +624,7 @@ mod tests {
 
     #[test]
     fn write_while_store_closed_promotes_to_meta_on_reconcile() {
+        let _why = br_testwhy::why!("PRIVACY tag (settings_guard.rs): a higher-seq guard written while the store is closed promotes to DB meta on reconcile (agents.md 3.4)");
         let home = temp_home("closed_write");
         let kv = vault_with_key(&home);
         let db = open_store(&home, &kv);
@@ -650,6 +657,7 @@ mod tests {
 
     #[test]
     fn stronger_file_value_kept_and_guard_updated() {
+        let _why = br_testwhy::why!("PRIVACY tag (settings_guard.rs): out-of-app edits that strengthen privacy are kept and advance the guard sequence (agents.md 3.4)");
         let home = temp_home("stronger");
         let kv = vault_with_key(&home);
         let db = open_store(&home, &kv);
@@ -694,6 +702,7 @@ mod tests {
 
     #[test]
     fn guard_skips_only_when_developer_mode_is_active() {
+        let _why = br_testwhy::why!("PRIVACY tag (settings_guard.rs): SettingsGuard skips only when Developer Mode is active with HKLM flag, else restores developer.mode (agents.md 3.4)");
         let home = temp_home("devmode-active");
         let kv = vault_with_key(&home);
         let db = open_store(&home, &kv);

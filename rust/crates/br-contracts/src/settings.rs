@@ -1321,6 +1321,7 @@ mod tests {
 
     #[test]
     fn gpu_yield_null_deserializes_to_empty_string() {
+        let _why = br_testwhy::why!("37076dd: null governance.gpuYield in settings JSON must deserialize to empty string and fail validation instead of crashing load");
         let s: Settings = serde_json::from_str(r#"{"governance":{"gpuYield":null}}"#).unwrap();
         assert_eq!(s.governance.gpu_yield, "");
         assert_eq!(validate_settings(&s), Some("governance.gpuYield"));
@@ -1328,6 +1329,7 @@ mod tests {
 
     #[test]
     fn image_tokens_defaults_to_auto_validates_and_keeps_stored_140() {
+        let _why = br_testwhy::why!("documented: inference.imageTokens defaults to 0 (Auto), allows only 0/70/140/280, and preserves stored 140 (agents.md 3.10)");
         let mut s = Settings::default();
         assert_eq!(s.inference.image_tokens, 0);
         assert_eq!(validate_settings(&s), None);
@@ -1350,6 +1352,7 @@ mod tests {
 
     #[test]
     fn embedding_precision_defaults_to_auto_and_validates() {
+        let _why = br_testwhy::why!("documented: inference.embeddingPrecision defaults to auto and accepts only auto, fp16 or int8 (agents.md 3.10)");
         let mut s = Settings::default();
         assert_eq!(s.inference.embedding_precision, "auto");
         assert_eq!(validate_settings(&s), None);
@@ -1370,6 +1373,7 @@ mod tests {
 
     #[test]
     fn nsfw_level_validates() {
+        let _why = br_testwhy::why!("documented: privacy.nsfwLevel defaults to strongest and accepts only fast, balanced or strongest (agents.md 3.10)");
         let mut s = Settings::default();
         assert_eq!(s.privacy.nsfw_level, "strongest");
         assert_eq!(validate_settings(&s), None);
@@ -1390,6 +1394,7 @@ mod tests {
 
     #[test]
     fn nsfw_precision_validates() {
+        let _why = br_testwhy::why!("documented: privacy.nsfwPrecision defaults to auto and accepts only auto, fp32, fp16 or int8 (agents.md 3.10)");
         let mut s = Settings::default();
         assert_eq!(s.privacy.nsfw_precision, "auto");
         assert_eq!(validate_settings(&s), None);
@@ -1410,6 +1415,7 @@ mod tests {
 
     #[test]
     fn runtime_pairs_validate() {
+        let _why = br_testwhy::why!("documented: inference.runtime validates paired device rules (auto+any, openvino+npu/gpu/cpu, ort+cpu, directml+gpu) (agents.md 3.10)");
         for (runtime, device, ok) in [
             ("auto", "auto", true),
             ("auto", "npu", true),
@@ -1437,6 +1443,7 @@ mod tests {
 
     #[test]
     fn performance_validates() {
+        let _why = br_testwhy::why!("documented: performance.mode and performance.batteryMode accept only the 6 PERF_MODES values (agents.md 3.10)");
         let mut s = Settings::default();
         for m in crate::performance::PERF_MODES {
             s.performance.mode = m.to_string();
@@ -1452,6 +1459,7 @@ mod tests {
 
     #[test]
     fn unknown_custom_key_rejected() {
+        let _why = br_testwhy::why!("documented: performance.custom rejects keys outside MODE_KEYS such as privacy.pauseOnLock (agents.md 3.10)");
         let mut s = Settings::default();
         s.performance.custom = vec!["capture.intervalMs".to_string()];
         assert_eq!(None, validate_settings(&s));

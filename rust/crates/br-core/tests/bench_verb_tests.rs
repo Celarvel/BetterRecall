@@ -21,6 +21,7 @@ use common::a3::{FakeAgent, FakeEmbedder, FakeThumbs, VerbFixture, profile_this_
 
 #[test]
 fn bench_full_returns_report_with_search_and_recommendations() {
+    let _why = br_testwhy::why!("documented: bench full returns single-line JSON BenchReport with UTC timestamp, search metrics and recommendations (agents.md 2.2, 3.4)");
     let f = VerbFixture::new();
     let mut ui = VerbFixture::ui();
     let reply = f.p.handle(&mut ui, "bench full", &CancelToken::none());
@@ -50,6 +51,7 @@ fn bench_full_returns_report_with_search_and_recommendations() {
 
 #[test]
 fn bench_full_recommends_from_live_settings() {
+    let _why = br_testwhy::why!("C-1 (edaf4e3, eaf1a4f): bench full recommended from saved settings instead of live effective performance-mode settings (agents.md 3.4, 5)");
     let f = VerbFixture::new();
     let mut stored = f.settings.current();
     stored.performance.mode = "throttled".to_string();
@@ -80,6 +82,7 @@ fn bench_full_recommends_from_live_settings() {
 
 #[test]
 fn bench_full_skips_search_when_store_locked_or_closed() {
+    let _why = br_testwhy::why!("documented: bench full skips store search benchmark when store is locked or closed (agents.md 2.2, 3.4)");
     let f = VerbFixture::new();
     f.store_open.store(false, Ordering::Release);
     let mut ui = VerbFixture::ui();
@@ -92,6 +95,7 @@ fn bench_full_skips_search_when_store_locked_or_closed() {
 
 #[test]
 fn bench_last_before_any_run_is_not_found() {
+    let _why = br_testwhy::why!("df0a35a: bench last before any saved report must return exact wire error Not found. (agents.md 2.2, 3.6)");
     let f = VerbFixture::new();
     let mut ui = VerbFixture::ui();
     let (_, _, err) = f.call(&mut ui, "bench last");
@@ -100,6 +104,7 @@ fn bench_last_before_any_run_is_not_found() {
 
 #[test]
 fn bench_last_returns_saved_report() {
+    let _why = br_testwhy::why!("documented: bench last returns the saved BenchReport from the last completed bench full run (agents.md 2.2)");
     let f = VerbFixture::new();
     let mut ui = VerbFixture::ui();
     let full = f.call(&mut ui, "bench full");
@@ -111,6 +116,7 @@ fn bench_last_returns_saved_report() {
 
 #[test]
 fn saved_report_is_encrypted() {
+    let _why = br_testwhy::why!("documented: cache/bench.json is stored encrypted with BlobCipher so hardware and recommendation details are not plaintext on disk (agents.md 2.2, 3.4)");
     let f = VerbFixture::new();
     let mut ui = VerbFixture::ui();
     assert!(f.call(&mut ui, "bench full").0);
@@ -124,6 +130,7 @@ fn saved_report_is_encrypted() {
 
 #[test]
 fn bench_last_survives_a_new_processor() {
+    let _why = br_testwhy::why!("documented: encrypted cache/bench.json persists and decrypts across CommandProcessor restarts (agents.md 3.4)");
     let f = VerbFixture::new();
     let mut ui = VerbFixture::ui();
     let full = f.call(&mut ui, "bench full");
@@ -157,6 +164,7 @@ fn bench_last_survives_a_new_processor() {
 
 #[test]
 fn bench_bad_argument_gives_usage() {
+    let _why = br_testwhy::why!("documented: invalid bench subcommand arguments return exact USAGE_BENCH wire error (agents.md 2.2)");
     let f = VerbFixture::new();
     let mut ui = VerbFixture::ui();
     assert_eq!(
@@ -171,6 +179,7 @@ fn bench_bad_argument_gives_usage() {
 
 #[test]
 fn bench_cancel_is_a_short_ui_verb() {
+    let _why = br_testwhy::why!("D-6 (edaf4e3): bench cancel must be a short UI verb so the UI can abort an in-progress bench full run (agents.md 2.2, 5)");
     let f = VerbFixture::new();
     let mut ui = VerbFixture::ui();
     let (ok, _, error) = f.call(&mut ui, "bench cancel");
@@ -180,6 +189,7 @@ fn bench_cancel_is_a_short_ui_verb() {
 
 #[test]
 fn long_running_detection() {
+    let _why = br_testwhy::why!("documented: only UI-pipe bench full is classified as long-running and exempt from short request timeout (agents.md 2.2)");
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "bench full"));
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "BENCH  FULL"));
     assert!(!CommandProcessor::is_long_running(PipeKind::Ui, "bench"));
@@ -190,6 +200,7 @@ fn long_running_detection() {
 
 #[test]
 fn only_history_reads_hold_the_ui_open() {
+    let _why = br_testwhy::why!("N6/N7 (d9cd1f5): ui_busy held UI unlocked during model/update downloads and bench; holds_ui must cover history reads only (agents.md 5)");
     for line in ["export a.zip", "replay export 1 a.mp4", "chat send hi", "search cats", "describe send 3"] {
         assert!(CommandProcessor::holds_ui(line), "{line}");
     }
@@ -200,6 +211,7 @@ fn only_history_reads_hold_the_ui_open() {
 
 #[test]
 fn bench_full_is_not_cut_by_request_timeout_and_cancels_when_pipe_closes() {
+    let _why = br_testwhy::why!("6368726: cancelled bench kept worker busy for minutes; closing the UI pipe must cancel bench full while normal requests do not time it out (agents.md 2.2, 5)");
     let f = VerbFixture::new();
     f.agent.block_full_bench.store(true, Ordering::Release);
     let name = test_pipe_name("benchui");

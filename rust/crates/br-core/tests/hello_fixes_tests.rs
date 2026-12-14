@@ -116,6 +116,7 @@ fn fingerprint(v: &KeyVault) -> Vec<u8> {
 
 #[test]
 fn tpm_codes_match_windows_sdk() {
+    let _why = br_testwhy::why!("documented: TPM HRESULT constants and transient vs permanent classification must match Windows SDK values so retry logic is exact (agents.md 3.4)");
     use windows::Win32::Foundation as F;
     let pairs: &[(i32, windows::core::HRESULT, bool)] = &[
         (win32::NTE_DEVICE_NOT_READY, F::NTE_DEVICE_NOT_READY, true),
@@ -161,6 +162,7 @@ fn tpm_codes_match_windows_sdk() {
 
 #[test]
 fn transient_tpm_errors_retry_until_cap_then_keylost() {
+    let _why = br_testwhy::why!("documented: transient TPM unwrap errors retry up to 5 times (~2.5 min) before reporting keylost with the TPM error code (agents.md 3.4)");
     let h = TempHome::new(None);
     let tpm = Arc::new(FakeTpm::default());
     let c = clock();
@@ -194,6 +196,7 @@ fn transient_tpm_errors_retry_until_cap_then_keylost() {
 
 #[test]
 fn permanent_tpm_error_is_retried_once_before_keylost() {
+    let _why = br_testwhy::why!("documented: permanent TPM errors retry once after 500 ms before reporting keylost with HRESULT code (agents.md 3.4)");
     let h = TempHome::new(None);
     let tpm = Arc::new(FakeTpm::default());
     let c = clock();
@@ -223,6 +226,7 @@ fn permanent_tpm_error_is_retried_once_before_keylost() {
 
 #[test]
 fn tpm_health_check_flags_risk_and_rescue_rewraps_to_passphrase() {
+    let _why = br_testwhy::why!("documented: daily TPM health check raises tpm-key-at-risk while keeping key in RAM, and passphrase rescue rewraps to passphrase (agents.md 3.4)");
     let h = TempHome::new(None);
     let tpm = Arc::new(FakeTpm::default());
     let c = clock();
@@ -259,6 +263,7 @@ fn tpm_health_check_flags_risk_and_rescue_rewraps_to_passphrase() {
 
 #[test]
 fn copied_data_folder_rewraps_but_keeps_the_original_tpm_key() {
+    let _why = br_testwhy::why!("29a8ddf: copying a data folder rewraps under the copy's own scoped TPM key name without deleting the original folder's TPM key (agents.md 3.4, 5)");
     let h1 = TempHome::new(None);
     let h2 = TempHome::new(None);
     let tpm = Arc::new(FakeTpm::default());
@@ -285,6 +290,7 @@ fn copied_data_folder_rewraps_but_keeps_the_original_tpm_key() {
 
 #[test]
 fn recovery_code_create_use_replace_remove() {
+    let _why = br_testwhy::why!("documented: recovery code uses 30-char 6x5 32-letter alphabet (no 0/1/I/O), requires loaded key to create, unlocks store and shreds on remove (agents.md 3.4)");
     let h = TempHome::new(None);
     let tpm = Arc::new(FakeTpm::default());
     let c = clock();
@@ -332,6 +338,7 @@ fn recovery_code_create_use_replace_remove() {
 
 #[test]
 fn recovery_code_wrong_tries_throttle_and_survive_restart() {
+    let _why = br_testwhy::why!("documented: wrong recovery code attempts throttle with 30 s doubling backoff persisted in keys/recovery.bin across restart (agents.md 3.4)");
     let h = TempHome::new(None);
     let tpm = Arc::new(FakeTpm::default());
     let c = clock();
@@ -359,6 +366,7 @@ fn recovery_code_wrong_tries_throttle_and_survive_restart() {
 
 #[test]
 fn passphrase_throttle_survives_restart() {
+    let _why = br_testwhy::why!("documented: key passphrase lockout persists in keys/passphrase-throttle.bin across restart so restarting cannot bypass backoff (agents.md 3.4)");
     let h = TempHome::new(None);
     let tpm = Arc::new(FakeTpm::default());
     let c = clock();
@@ -386,6 +394,7 @@ fn passphrase_throttle_survives_restart() {
 
 #[test]
 fn owner_sid_mismatch_reports_wrong_account() {
+    let _why = br_testwhy::why!("documented: keys/owner.sid records creator SID and opening under another Windows account fails closed with ERR_WRONG_ACCOUNT (agents.md 3.4)");
     let h = TempHome::new(None);
     let tpm = Arc::new(FakeTpm::default());
     let c = clock();
@@ -414,6 +423,7 @@ fn owner_sid_mismatch_reports_wrong_account() {
 
 #[test]
 fn auto_dpapi_fallback_notice_shows_once() {
+    let _why = br_testwhy::why!("documented: auto keyProtection falling back from TPM to DPAPI raises key-protection-dpapi notice once until dismissed (agents.md 2.2, 3.4)");
     let c = clock();
     let h1 = TempHome::new(None);
     let tpm_ok = Arc::new(FakeTpm::default());
@@ -444,6 +454,7 @@ fn auto_dpapi_fallback_notice_shows_once() {
 
 #[test]
 fn hello_results_have_distinct_texts() {
+    let _why = br_testwhy::why!("documented: HelloVerifyResult classifies unavailable vs transient/cancel states for no-Hello fallback and maps to distinct plain messages (agents.md 3.4)");
     use HelloVerifyResult as R;
     assert_eq!(None, R::Verified.error_text());
     for r in [R::DeviceNotPresent, R::NotConfiguredForUser, R::DisabledByPolicy] {
@@ -469,6 +480,7 @@ fn hello_results_have_distinct_texts() {
 
 #[test]
 fn logon_hello_probe_retries_once() {
+    let _why = br_testwhy::why!("documented: Hello availability probe retries once at logon before declaring Windows Hello unavailable (agents.md 3.4)");
     struct Flaky(AtomicU32);
     impl br_core::crypto::HelloProvider for Flaky {
         fn check_availability(&self) -> HelloVerifyResult {
@@ -499,6 +511,7 @@ fn logon_hello_probe_retries_once() {
 
 #[test]
 fn no_hello_purge_window_password_or_typed_delete() {
+    let _why = br_testwhy::why!("V30 (159fd02), S17-4-02 (bcd1132): without Hello, empty unlock opens 60 s purge all DELETE window, password path handles NBSP safely, and bare purge all asks DELETE");
     let f = PortFixture::with_opts(common::ports::PortFixtureOpts {
         key_protection: "passphrase",
         hello_available: false,

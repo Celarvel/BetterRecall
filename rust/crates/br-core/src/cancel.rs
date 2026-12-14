@@ -327,6 +327,7 @@ mod tests {
 
     #[test]
     fn timeouts_share_one_timer_thread_a9() {
+        let _why = br_testwhy::why!("A-9 (312d4ff): CancelSource::with_timeout spawned one BetterRecall.CancelTimer thread per call; must share one timer thread (agents.md 5)");
         let parent = CancelToken::none();
         let sources: Vec<CancelSource> = (0..50)
             .map(|_| CancelSource::with_timeout(&parent, Duration::from_secs(15)))
@@ -338,6 +339,7 @@ mod tests {
 
     #[test]
     fn timeout_cancels_the_token_a9() {
+        let _why = br_testwhy::why!("A-9 (312d4ff): shared CancelTimer thread must cancel the token when its deadline fires (agents.md 5)");
         let parent = CancelToken::none();
         let source = CancelSource::with_timeout(&parent, Duration::from_millis(50));
         let token = source.token();
@@ -347,6 +349,7 @@ mod tests {
 
     #[test]
     fn dropped_source_never_times_out_its_tokens_a9() {
+        let _why = br_testwhy::why!("A-9 (312d4ff): dropping CancelSource must disarm its deadline on the shared timer so cloned tokens are not cancelled later (agents.md 5)");
         let parent = CancelToken::none();
         let source = CancelSource::with_timeout(&parent, Duration::from_millis(30));
         let token = source.token();
@@ -356,6 +359,7 @@ mod tests {
 
     #[test]
     fn cancel_source_drop_does_not_cancel_cloned_token_e3() {
+        let _why = br_testwhy::why!("E3 (eae89fb): cancel timers outlived dropped CancelSource; dropping source must wake timer without cancelling cloned tokens (agents.md 5)");
         let parent = CancelToken::none();
         let source = CancelSource::with_timeout(&parent, Duration::from_secs(15));
         let token = source.token();

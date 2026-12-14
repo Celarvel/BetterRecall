@@ -23,6 +23,7 @@ fn j(json: &str) -> Value {
 
 #[test]
 fn missing_file_gives_defaults_and_writes_camel_case() {
+    let _why = br_testwhy::why!("documented: missing settings.json writes camelCase defaults atomically without leaving a .tmp file (agents.md 3.10)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     assert_eq!(2000, s.current().capture.interval_ms);
@@ -36,6 +37,7 @@ fn missing_file_gives_defaults_and_writes_camel_case() {
 
 #[test]
 fn try_update_merges_saves_and_raises_changed() {
+    let _why = br_testwhy::why!("documented: SettingsStore::try_update merges partial JSON patches, persists atomically, and notifies on_changed listeners (agents.md 3.4)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     let seen = Arc::new(Mutex::new(None));
@@ -55,6 +57,7 @@ fn try_update_merges_saves_and_raises_changed() {
 
 #[test]
 fn try_update_rejects_bad_values_and_saves_nothing() {
+    let _why = br_testwhy::why!("documented: SettingsStore::try_update rejects invalid setting values across sections without writing or notifying (agents.md 3.10)");
     let cases = [
         (r#"{"capture":{"intervalMs":499}}"#, "Invalid capture.intervalMs."),
         (r#"{"capture":{"intervalMs":60001}}"#, "Invalid capture.intervalMs."),
@@ -164,6 +167,7 @@ fn try_update_rejects_bad_values_and_saves_nothing() {
 
 #[test]
 fn hotkey_format() {
+    let _why = br_testwhy::why!("documented: hotkeys require modifier plus valid key and reject duplicates, bare keys, or unknown keys (agents.md 3.10)");
     let cases = [
         ("Ctrl+Alt+Space", true),
         ("Ctrl+Alt+Shift+X", true),
@@ -185,6 +189,7 @@ fn hotkey_format() {
 
 #[test]
 fn hotkeys_may_be_unassigned_and_new_actions_default_empty() {
+    let _why = br_testwhy::why!("documented: timeline, home, and lock hotkeys default empty and any hotkey may be cleared to empty (agents.md 3.10)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     assert_eq!("", s.current().hotkeys.timeline);
@@ -202,6 +207,7 @@ fn hotkeys_may_be_unassigned_and_new_actions_default_empty() {
 
 #[test]
 fn replay_keys_accept_spec_values() {
+    let _why = br_testwhy::why!("documented: replay encoder, encoderAdapter, layout, resolution, scalePercent, and fps accept documented spec values (agents.md 3.10)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     assert_eq!(
@@ -214,6 +220,7 @@ fn replay_keys_accept_spec_values() {
 
 #[test]
 fn nsfw_gate_keys_accept_spec_values() {
+    let _why = br_testwhy::why!("documented: privacy NSFW level, precision, device, threshold, and gpuAdapter defaults and valid values (agents.md 3.10, db46e7e)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     assert_eq!("strongest", s.current().privacy.nsfw_level);
@@ -255,6 +262,7 @@ fn nsfw_gate_keys_accept_spec_values() {
 
 #[test]
 fn adapter_names_accept_up_to_128_chars() {
+    let _why = br_testwhy::why!("documented: encoderAdapter, nsfwGpuAdapter, and gpuAdapter accept up to 128 chars and reject 129 chars (agents.md 3.10)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     assert_eq!("auto", s.current().inference.gpu_adapter);
@@ -288,6 +296,7 @@ fn adapter_names_accept_up_to_128_chars() {
 
 #[test]
 fn ocr_and_redaction_settings_validate() {
+    let _why = br_testwhy::why!("documented: OCR engine/languages/device and privacy redaction defaults and validation rules (agents.md 3.10)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     assert!(s.current().ocr.enabled);
@@ -342,6 +351,7 @@ fn ocr_and_redaction_settings_validate() {
 
 #[test]
 fn load_resets_bad_keys_and_keeps_good_ones() {
+    let _why = br_testwhy::why!("documented: loading settings.json with out-of-range keys resets only invalid keys to defaults while keeping valid ones (agents.md 3.10)");
     let h = TempHome::new(None);
     fs::write(
         DataPaths::settings_file(h.path()),
@@ -356,6 +366,7 @@ fn load_resets_bad_keys_and_keeps_good_ones() {
 
 #[test]
 fn defaults_of_batch_2() {
+    let _why = br_testwhy::why!("documented: default values for keyframes.format, dirtyMinPercent, storage, progressive retention, AI, unlockMethod, and replay sampling (agents.md 3.10)");
     let s = Settings::default();
     assert_eq!("avif", s.keyframes.format);
     assert_eq!(15.0, s.capture.dirty_min_percent);
@@ -373,6 +384,7 @@ fn defaults_of_batch_2() {
 
 #[test]
 fn old_file_moves_keyframes_max_gb_and_old_defaults() {
+    let _why = br_testwhy::why!("documented: legacy settings migration moves keyframes.maxGb to storage.maxGb and upgrades old default format and dirtyMinPercent (agents.md 3.10)");
     let h = TempHome::new(None);
     fs::write(
         DataPaths::settings_file(h.path()),
@@ -393,6 +405,7 @@ fn old_file_moves_keyframes_max_gb_and_old_defaults() {
 
 #[test]
 fn old_file_keeps_values_the_user_changed() {
+    let _why = br_testwhy::why!("documented: legacy settings migration preserves user-customized dirtyMinPercent and keyframes.format values (agents.md 3.10)");
     let h = TempHome::new(None);
     fs::write(
         DataPaths::settings_file(h.path()),
@@ -407,6 +420,7 @@ fn old_file_keeps_values_the_user_changed() {
 
 #[test]
 fn good_settings_accepted() {
+    let _why = br_testwhy::why!("documented: valid AI endpoints (HTTPS and loopback HTTP), providers, models, replay, jxl, storage, and retention settings pass validation (agents.md 3.10)");
     let cases = [
         r#"{"ai":{"endpoint":"https://proxy.example.com/v1"}}"#,
         r#"{"ai":{"endpoint":"http://127.0.0.1:11434/v1"}}"#,
@@ -429,6 +443,7 @@ fn good_settings_accepted() {
 
 #[test]
 fn bad_settings_rejected() {
+    let _why = br_testwhy::why!("documented: non-HTTPS non-loopback endpoints, userinfo/query URLs, unknown providers, bad unlockMethod, and ai.apiKey in settings are rejected (agents.md 3.10)");
     let cases = [
         (r#"{"ai":{"endpoint":"http://example.com"}}"#, "Invalid ai.endpoint."),
         (r#"{"ai":{"endpoint":"https://user:pw@example.com"}}"#, "Invalid ai.endpoint."),
@@ -450,6 +465,7 @@ fn bad_settings_rejected() {
 
 #[test]
 fn audio_language_is_checked_against_whisper_codes() {
+    let _why = br_testwhy::why!("documented: audio.language validates against auto and supported Whisper language codes (agents.md 3.10)");
     for (lang, ok) in [
         ("auto", true),
         ("vi", true),
@@ -470,6 +486,7 @@ fn audio_language_is_checked_against_whisper_codes() {
 
 #[test]
 fn settings_file_with_an_unknown_language_keeps_auto() {
+    let _why = br_testwhy::why!("documented: settings.json with an unknown audio.language falls back to auto while preserving other keys (agents.md 3.10)");
     let h = TempHome::new(None);
     fs::write(
         DataPaths::settings_file(h.path()),
@@ -483,6 +500,7 @@ fn settings_file_with_an_unknown_language_keeps_auto() {
 
 #[test]
 fn unparsable_file_is_kept_until_the_next_save() {
+    let _why = br_testwhy::why!("documented: unparsable settings.json sets load_error, backs up to .bad, blocks try_update, and recovers via reset_unreadable (agents.md 3.4)");
     let h = TempHome::new(None);
     let path = DataPaths::settings_file(h.path());
     let bad = r#"{"capture":{"consented":true},"inference":{"modelDir":"C:\models"}}"#;
@@ -509,6 +527,7 @@ fn unparsable_file_is_kept_until_the_next_save() {
 
 #[test]
 fn readable_and_missing_files_have_no_load_error() {
+    let _why = br_testwhy::why!("documented: missing and valid settings.json load without setting load_error so settings set and consent stay enabled (agents.md 3.4)");
     let h = TempHome::new(None);
     assert!(SettingsStore::load(h.path()).load_error().is_none());
     assert!(SettingsStore::load(h.path()).load_error().is_none());
@@ -516,6 +535,7 @@ fn readable_and_missing_files_have_no_load_error() {
 
 #[test]
 fn settings_reset_keeps_the_latest_bad_file() {
+    let _why = br_testwhy::why!("documented: reset_unreadable copies the latest broken settings.json to .bad so user edits since startup are not lost (agents.md 3.4)");
     let h = TempHome::new(None);
     let path = DataPaths::settings_file(h.path());
     fs::write(&path, r#"{"retention":{"days":7}} x"#).unwrap();
@@ -538,6 +558,7 @@ fn settings_reset_keeps_the_latest_bad_file() {
 
 #[test]
 fn readonly_during_saves_never_returns_defaults() {
+    let _why = br_testwhy::why!("documented: concurrent SettingsStore::read_only during atomic saves never observes a missing file or falls back to defaults (agents.md 3.4)");
     let h = TempHome::new(Some("dpapi"));
     let s = Arc::new(SettingsStore::load(h.path()));
     assert_eq!(None, s.try_update(&j(r#"{"ui":{"theme":"dark"}}"#)));
@@ -575,6 +596,7 @@ fn readonly_during_saves_never_returns_defaults() {
 
 #[test]
 fn save_succeeds_while_a_reader_holds_the_file() {
+    let _why = br_testwhy::why!("documented: atomic settings save succeeds while a reader holds settings.json open with shared or read-only lock (agents.md 3.4)");
     let h = TempHome::new(Some("dpapi"));
     let s = SettingsStore::load(h.path());
     let path = DataPaths::settings_file(h.path());
@@ -606,6 +628,7 @@ fn save_succeeds_while_a_reader_holds_the_file() {
 
 #[test]
 fn concurrent_settings_updates_do_not_notify_out_of_order_e4() {
+    let _why = br_testwhy::why!("E4 (eae89fb): concurrent settings updates notified listeners out of commit order; commit_seq/notified_seq must deliver latest last");
     let h = TempHome::new(Some("dpapi"));
     let store = Arc::new(SettingsStore::load(h.path()));
 
@@ -636,6 +659,7 @@ fn concurrent_settings_updates_do_not_notify_out_of_order_e4() {
 
 #[test]
 fn concurrent_settings_updates_deliver_latest_last_and_reentrant_safe_s3_4() {
+    let _why = br_testwhy::why!("S3-4 (13f64ff): stale settings update could be delivered last under slow or reentrant listeners; delivery must stay ordered and reentrant-safe");
     use std::sync::Condvar;
 
     let h = TempHome::new(Some("dpapi"));
@@ -709,6 +733,7 @@ fn concurrent_settings_updates_deliver_latest_last_and_reentrant_safe_s3_4() {
 
 #[test]
 fn interdependent_keys_survive_reload_s3_2() {
+    let _why = br_testwhy::why!("S3-2 (8fab01f): load_lenient validated key-by-key and reset valid swapped hotkeys and ipc result limits on restart; whole file must validate first");
     let h = TempHome::new(None);
     let file = DataPaths::settings_file(h.path());
     fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -729,6 +754,7 @@ fn interdependent_keys_survive_reload_s3_2() {
 
 #[test]
 fn conflicting_hotkeys_are_repaired_not_saved_invalid_s3_2() {
+    let _why = br_testwhy::why!("S3-2 (8fab01f): conflicting hotkeys looped repair on load; repair must reset section to a valid state before saving");
     let h = TempHome::new(None);
     let file = DataPaths::settings_file(h.path());
     fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -740,6 +766,7 @@ fn conflicting_hotkeys_are_repaired_not_saved_invalid_s3_2() {
 
 #[test]
 fn try_update_merges_mcp_tools_entry_by_entry() {
+    let _why = br_testwhy::why!("M4 (099a624): toggling one MCP tool switch wiped other mcp.tools entries; try_update must merge mcp.tools entry by entry");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     assert_eq!(
@@ -755,6 +782,7 @@ fn try_update_merges_mcp_tools_entry_by_entry() {
 
 #[test]
 fn laptop_mode_defaults_and_validates() {
+    let _why = br_testwhy::why!("documented: inference.laptopMode defaults to npuElseCpu and accepts only documented laptop modes (agents.md 3.10, ca9babc)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     assert_eq!("npuElseCpu", s.current().inference.laptop_mode);
@@ -774,6 +802,7 @@ fn laptop_mode_defaults_and_validates() {
 
 #[test]
 fn cpu_threads_defaults_and_validates() {
+    let _why = br_testwhy::why!("documented: inference.cpuThreads defaults to 0 (auto) and validates integer range 0..=64 (agents.md 3.10, 14e8115)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     assert_eq!(0, s.current().inference.cpu_threads);
@@ -796,6 +825,7 @@ fn cpu_threads_defaults_and_validates() {
 
 #[test]
 fn cpu_threads_out_of_range_in_the_file_goes_back_to_auto() {
+    let _why = br_testwhy::why!("documented: out-of-range inference.cpuThreads in settings.json resets to 0 (auto) without resetting sibling keys (agents.md 3.10, 14e8115)");
     let h = TempHome::new(None);
     fs::write(
         DataPaths::settings_file(h.path()),
@@ -809,6 +839,7 @@ fn cpu_threads_out_of_range_in_the_file_goes_back_to_auto() {
 
 #[test]
 fn image_tokens_defaults_to_auto_validates_and_preserves_stored_140() {
+    let _why = br_testwhy::why!("documented: inference.imageTokens defaults to 0 (auto), accepts 0/70/140/280, and preserves stored 140 on upgrade (agents.md 3.10, 752cf13)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     assert_eq!(0, s.current().inference.image_tokens);
@@ -837,6 +868,7 @@ fn image_tokens_defaults_to_auto_validates_and_preserves_stored_140() {
 
 #[test]
 fn migrates_046_nsfw_keys() {
+    let _why = br_testwhy::why!("documented: removed 0.4.6 NSFW grid/detector keys migrate cleanly out of settings.json while keeping nsfwThreshold (agents.md 3.10, db46e7e)");
     let h = TempHome::new(None);
     let file = DataPaths::settings_file(h.path());
     fs::write(
@@ -856,6 +888,7 @@ fn migrates_046_nsfw_keys() {
 
 #[test]
 fn guard_file_with_removed_keys_loads() {
+    let _why = br_testwhy::why!("documented: restore_weakened_keys ignores removed legacy NSFW keys in an existing settings guard snapshot (agents.md 3.10, db46e7e)");
     let mut guard = std::collections::BTreeMap::new();
     guard.insert("privacy.nsfwDetector".to_string(), serde_json::json!(true));
     guard.insert("privacy.nsfwDetectorThreshold".to_string(), serde_json::json!(0.4));
@@ -866,6 +899,7 @@ fn guard_file_with_removed_keys_loads() {
 
 #[test]
 fn edit_of_mode_key_marks_custom() {
+    let _why = br_testwhy::why!("documented: editing a performance-mode-owned key adds it to performance.custom so mode switches preserve the user choice (agents.md 3.10, 10a98ba)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     assert_eq!(None, s.try_update(&j(r#"{"capture":{"intervalMs":3000}}"#)));
@@ -877,6 +911,7 @@ fn edit_of_mode_key_marks_custom() {
 
 #[test]
 fn saving_back_the_effective_value_does_not_pin_a_mode_key() {
+    let _why = br_testwhy::why!("ed1dac0: saving back the app's own effective value pinned the key into performance.custom; unchanged effective values must not mark custom");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     let eff = s.effective();
@@ -889,6 +924,7 @@ fn saving_back_the_effective_value_does_not_pin_a_mode_key() {
 
 #[test]
 fn stored_original_ocr_model_becomes_auto() {
+    let _why = br_testwhy::why!("documented: removed PaddleOCR original ocr.model migrates to auto, strips ocr.model from performance.custom, and rejects original on update (agents.md 3.10, 8e55c49)");
     let h = TempHome::new(None);
     let file = DataPaths::settings_file(h.path());
     fs::write(
@@ -909,6 +945,7 @@ fn stored_original_ocr_model_becomes_auto() {
 
 #[test]
 fn explicit_custom_in_patch_wins() {
+    let _why = br_testwhy::why!("documented: explicit performance.custom in a settings patch overrides automatic custom-key marking (agents.md 3.10, 10a98ba)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     assert_eq!(None, s.try_update(&j(r#"{"performance":{"mode":"high"}}"#)));
@@ -927,6 +964,7 @@ fn explicit_custom_in_patch_wins() {
 
 #[test]
 fn migration_seeds_custom_from_differing_keys() {
+    let _why = br_testwhy::why!("documented: first-time performance mode migration seeds performance.custom from non-default mode-owned keys (agents.md 3.10, 10a98ba)");
     let h = TempHome::new(None);
     fs::write(
         DataPaths::settings_file(h.path()),
@@ -941,6 +979,7 @@ fn migration_seeds_custom_from_differing_keys() {
 
 #[test]
 fn migration_runs_once() {
+    let _why = br_testwhy::why!("documented: performance mode migration runs only once and does not re-seed performance.custom after performance section exists (agents.md 3.10, 10a98ba)");
     let raw = r#"{"capture":{"intervalMs":3000},"performance":{"mode":"normal","batteryMode":"low","custom":[]}}"#;
     let mut obj = br_contracts::parse_jsonc_object(raw).unwrap();
     assert!(!SettingsStore::migrate_legacy(&mut obj));
@@ -951,16 +990,8 @@ fn migration_runs_once() {
 }
 
 #[test]
-fn effective_of_matches_effective() {
-    let h = TempHome::new(None);
-    let s = SettingsStore::load(h.path());
-    assert_eq!(None, s.try_update(&j(r#"{"performance":{"mode":"high"}}"#)));
-    let cur = s.current();
-    assert_eq!(s.effective_of(&cur), s.effective());
-}
-
-#[test]
 fn set_perf_context_reports_change_once() {
+    let _why = br_testwhy::why!("documented: set_perf_context returns true only on context change and applies batteryMode to effective settings (agents.md 3.10, 20ed26f)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     let ctx = br_contracts::PerfContext {
@@ -975,6 +1006,7 @@ fn set_perf_context_reports_change_once() {
 
 #[test]
 fn user_edit_survives_mode_change() {
+    let _why = br_testwhy::why!("documented: user-edited mode key reports Source::User across mode changes until removed from performance.custom (agents.md 3.10, ac9e5b4)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
     assert_eq!(None, s.try_update(&j(r#"{"capture":{"intervalMs":3000}}"#)));

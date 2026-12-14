@@ -30,6 +30,7 @@ use common::{FAKE_WEBP, TempHome, audio, screen, vec_info, vec_seeded};
 
 #[test]
 fn ping_version_trim_semver_and_unknown_verbs_per_pipe() {
+    let _why = br_testwhy::why!("documented: ping/version wire responses, semver format, protocol 1, and per-pipe verb access table (agents.md 2.2)");
     let f = PortFixture::new();
     let mut pub_s = PortFixture::pub_sess();
     let mut ui_s = PortFixture::ui();
@@ -130,6 +131,7 @@ fn ping_version_trim_semver_and_unknown_verbs_per_pipe() {
 
 #[test]
 fn search_result_shape_weak_threshold_ocr_filters_and_audit_hash() {
+    let _why = br_testwhy::why!("documented: search Hit wire shape, index.weakMatchBelow 0.65 flag, OCR/site filters, and keyed query hash in audit (agents.md 2.2, 3.4)");
     let f = PortFixture::new();
     let base = Utc::now() - ChronoDuration::minutes(10);
 
@@ -213,6 +215,7 @@ fn search_result_shape_weak_threshold_ocr_filters_and_audit_hash() {
 
 #[test]
 fn public_errors_all_19_cases() {
+    let _why = br_testwhy::why!("documented: public pipe exact wire error messages for unknown verbs, bad JSON, usage and out-of-range arguments (agents.md 2.2)");
     let f = PortFixture::new();
     let mut s = PortFixture::pub_sess();
 
@@ -303,6 +306,7 @@ fn public_errors_all_19_cases() {
 
 #[test]
 fn rate_limit_window_resets_and_ui_never_limited() {
+    let _why = br_testwhy::why!("documented: ipc.maxSearchPerMinute rate limits public/MCP pipes with exact error while UI pipe is never rate-limited (agents.md 2.2, 3.10)");
     let f = PortFixture::new();
     f.set_settings(json!({"ipc": {"maxSearchPerMinute": 3}}));
     let mut pub_s = PortFixture::pub_sess();
@@ -328,6 +332,7 @@ fn rate_limit_window_resets_and_ui_never_limited() {
 
 #[test]
 fn embedder_text_mode_skips_embedder_and_degraded_flags() {
+    let _why = br_testwhy::why!("5726e65, a875bbe: vector mode threw Internal error on embed failure; text skips embedder, hybrid falls back, vector degrades with vector-unavailable (agents.md 2.2, 5)");
     let f = PortFixture::new();
     let id = f
         .store
@@ -369,6 +374,7 @@ fn embedder_text_mode_skips_embedder_and_degraded_flags() {
 
 #[test]
 fn fit_detail_cuts_multibyte_utf8_to_budget() {
+    let _why = br_testwhy::why!("documented: get detail trimming enforces ipc.maxResponseBytes on valid UTF-8 boundaries and outputs valid JSON (agents.md 2.2, 3.10)");
     let d = CaptureDetail {
         id: "s_1".to_string(),
         ts: Utc::now(),
@@ -396,6 +402,7 @@ fn fit_detail_cuts_multibyte_utf8_to_budget() {
 
 #[test]
 fn thumb_width_edges_default_usage_and_ui_bypass() {
+    let _why = br_testwhy::why!("documented: thumb requires ipc.allowThumbnails on public pipe, defaults width to 320, enforces 64-1280 bounds, and encodes base64 (agents.md 2.2)");
     let f = PortFixture::new();
     let mut pub_s = PortFixture::pub_sess();
     let mut ui_s = PortFixture::ui();
@@ -432,6 +439,7 @@ fn thumb_width_edges_default_usage_and_ui_bypass() {
 
 #[test]
 fn pause_and_resume_bounds_usage_and_reasons() {
+    let _why = br_testwhy::why!("D5 (5726e65): public pause enforces ipc.allowControl and ipc.maxPauseS, and public resume clears IPC pause only, never user pause (agents.md 2.2, 5)");
     let f = PortFixture::new();
     f.set_settings(json!({"ipc": {"allowControl": true, "maxPauseS": 600}}));
     let mut pub_s = PortFixture::pub_sess();
@@ -484,6 +492,7 @@ fn pause_and_resume_bounds_usage_and_reasons() {
 
 #[test]
 fn purge_last_confirm_covers_captures_stored_after_preview() {
+    let _why = br_testwhy::why!("d2ac660: purge last used preview time instead of confirm time; confirm must recompute window so captures stored after preview are deleted (agents.md 2.2, 5)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
     let t0 = *f.now.lock().unwrap();
@@ -512,6 +521,7 @@ fn purge_last_confirm_covers_captures_stored_after_preview() {
 
 #[test]
 fn purge_two_step_tokens_usage_expiry_single_use_and_d13_overflow() {
+    let _why = br_testwhy::why!("documented: purge requires allowControl+allowPurge, 30 s single-use per-connection confirm tokens, and rejects overflow seconds (agents.md 2.2)");
     let f = PortFixture::new();
     let mut pub_s = PortFixture::pub_sess();
     let mut ui_s = PortFixture::ui();
@@ -637,6 +647,7 @@ fn purge_two_step_tokens_usage_expiry_single_use_and_d13_overflow() {
 
 #[test]
 fn purge_all_no_rows_in_preview_and_expires_after_61s() {
+    let _why = br_testwhy::why!("documented: purge all requires unlock within 60 s, omits rows in preview, and rejects expired unlock window after 61 s (agents.md 2.2)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
 
@@ -674,6 +685,7 @@ fn purge_all_no_rows_in_preview_and_expires_after_61s() {
 
 #[test]
 fn settings_get_set_validation_batch4_bad_settings_reserved_pipes_and_chat_bounds() {
+    let _why = br_testwhy::why!("d2ac660: settings set partial merge, validation error messages, reserved pipe names rejection, and chat bounds enforcement (agents.md 2.2, 3.10, 5)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
 
@@ -768,6 +780,7 @@ fn settings_get_set_validation_batch4_bad_settings_reserved_pipes_and_chat_bound
 
 #[test]
 fn timeline_keyframe_audit_replay_usage_and_order_and_replay_search() {
+    let _why = br_testwhy::why!("documented: timeline newest-first order excluding replays, keyframe/audit/replay verb contracts, and replayId/replayOffsetMs search fields (agents.md 2.2)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
     let t0 = Utc::now() - ChronoDuration::hours(2);
@@ -901,6 +914,7 @@ fn timeline_keyframe_audit_replay_usage_and_order_and_replay_search() {
 
 #[test]
 fn closed_store_error_becomes_internal_error() {
+    let _why = br_testwhy::why!("documented: unexpected store errors map to exact Internal error. wire reply without leaking internals (agents.md 2.2)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
     f.store.close();
@@ -911,6 +925,7 @@ fn closed_store_error_becomes_internal_error() {
 
 #[test]
 fn history_facets_site_search_and_export_guards_and_zip() {
+    let _why = br_testwhy::why!("documented: UI-only facets, search history privacy toggle, site search filter, and ZIP export path validation/dry-run/audit rules (agents.md 2.2, 3.4)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
     let t = Utc::now() - ChronoDuration::minutes(30);
@@ -1094,6 +1109,7 @@ fn history_facets_site_search_and_export_guards_and_zip() {
 
 #[test]
 fn long_running_export_describe_chat_and_cancelled_export_closes() {
+    let _why = br_testwhy::why!("documented: UI-only long-running verb classification (export, describe send, chat send/approve/deny, bench full, replay export) (agents.md 2.2)");
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "export {}"));
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "describe send tok"));
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "chat send {}"));
@@ -1135,6 +1151,7 @@ fn long_running_export_describe_chat_and_cancelled_export_closes() {
 
 #[test]
 fn audit_query_hash_keyed_and_cleared_by_window_and_site_purge() {
+    let _why = br_testwhy::why!("aea96af: app/site purge kept search history and audit query hashes; audit uses HKDF HMAC-SHA256 and purges blank matching hashes (agents.md 2.2, 5)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
     let mut pub_s = PortFixture::pub_sess();
@@ -1208,6 +1225,7 @@ fn audit_query_hash_keyed_and_cleared_by_window_and_site_purge() {
 
 #[test]
 fn unreadable_settings_refuse_saves_consent_and_reset_audit_and_lock() {
+    let _why = br_testwhy::why!("D4 (5726e65): consent click overwrote unreadable settings.json with defaults; saves and consent must fail until settings reset (agents.md 2.2, 3.4, 5)");
     let f = PortFixture::with_opts(PortFixtureOpts {
         initial_settings_raw: Some("{not valid json!!!".to_string()),
         ..Default::default()
@@ -1280,6 +1298,7 @@ impl Thumbnailer for BlockingTranscodeThumbs {
 
 #[test]
 fn purge_all_during_capture_export_and_replay_save_or_export() {
+    let _why = br_testwhy::why!("dfe4d72: capture export and replay save/export published plaintext files during purge all; purge all must abort them with exact purge error (agents.md 2.2, 5)");
     let h = TempHome::new(Some("dpapi"));
     let host = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -1491,6 +1510,7 @@ fn purge_all_during_capture_export_and_replay_save_or_export() {
 
 #[test]
 fn turning_audio_on_without_models_is_refused() {
+    let _why = br_testwhy::why!("documented: enabling audio.system or audio.mic without speech models installed fails with ERR_AUDIO_MODELS and saves nothing (agents.md 2.2, 3.10)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
     f.agent.audio_models.store(false, Ordering::Release);
@@ -1508,6 +1528,7 @@ fn turning_audio_on_without_models_is_refused() {
 
 #[test]
 fn turning_audio_off_without_models_is_allowed() {
+    let _why = br_testwhy::why!("documented: disabling audio capture is never blocked even when speech models are missing (agents.md 2.2, 3.10)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
     assert!(f.call(&mut ui_s, "confirm-presence").0);
@@ -1525,6 +1546,7 @@ fn turning_audio_off_without_models_is_allowed() {
 
 #[test]
 fn audio_on_with_models_is_saved() {
+    let _why = br_testwhy::why!("documented: enabling audio capture succeeds after presence confirmation when speech models are ready (agents.md 2.2, 3.10)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
     assert!(f.call(&mut ui_s, "confirm-presence").0);

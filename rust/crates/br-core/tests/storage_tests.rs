@@ -54,6 +54,7 @@ fn add_scored(
 
 #[test]
 fn change_score_and_switch_flag_are_stored() {
+    let _why = br_testwhy::why!("documented: captures store change_pct and is_switch across reopen for progressive thinning (agents.md 3.4)");
     let mut t = TempStore::new();
     let now = fixed_now();
     let a = add_scored(t.store(), now, Some(42.5), true, None);
@@ -69,6 +70,7 @@ fn change_score_and_switch_flag_are_stored() {
 
 #[test]
 fn thin_target_follows_the_period() {
+    let _why = br_testwhy::why!("documented: progressive thinning target keeps ceil(n * (1 - p)) over p in 0..=1 (agents.md 3.4)");
     assert_eq!(EncryptedStore::thin_target(10, 0.0), 10);
     assert_eq!(EncryptedStore::thin_target(10, 0.5), 5);
     assert_eq!(EncryptedStore::thin_target(10, 0.95), 1);
@@ -77,6 +79,7 @@ fn thin_target_follows_the_period() {
 
 #[test]
 fn thinning_drops_smallest_changes_first_and_keeps_switches() {
+    let _why = br_testwhy::why!("documented: progressive thinning deletes smallest change_pct non-switch screens first and never thins switch rows (agents.md 3.4)");
     let t = TempStore::new();
     let now = fixed_now();
     let r = RetentionSettings {
@@ -119,6 +122,7 @@ fn thinning_drops_smallest_changes_first_and_keeps_switches() {
 
 #[test]
 fn thinning_off_and_legacy_rows_scored_from_dhash() {
+    let _why = br_testwhy::why!("documented: progressiveAfterDays 0 disables thinning and pre-0.2 rows without change_pct are scored from dHash (agents.md 3.4)");
     let t = TempStore::new();
     let now = fixed_now();
     let day = Utc.with_ymd_and_hms(2026, 11, 12, 0, 0, 0).unwrap() - ChronoDuration::days(20);
@@ -168,6 +172,7 @@ fn thinning_off_and_legacy_rows_scored_from_dhash() {
 
 #[test]
 fn delete_for_space_goes_oldest_day_first_in_progressive_order() {
+    let _why = br_testwhy::why!("documented: delete_for_space deletes oldest day first in progressive order, dropping switches and audio last (agents.md 3.4)");
     let t = TempStore::new();
     let now = fixed_now();
     let d1 = Utc.with_ymd_and_hms(2026, 11, 12, 0, 0, 0).unwrap() - ChronoDuration::days(3);
@@ -194,6 +199,7 @@ fn delete_for_space_goes_oldest_day_first_in_progressive_order() {
 
 #[test]
 fn storage_use_counts_free_pages_and_empty_month_files_go() {
+    let _why = br_testwhy::why!("documented: get_storage_use tracks live vs file bytes, empty keyframe month files are deleted, and incremental_vacuum shrinks files (agents.md 3.4)");
     let t = TempStore::new();
     let now = fixed_now();
     let big = seeded_bytes(3, 300_000);
@@ -244,6 +250,7 @@ fn storage_use_counts_free_pages_and_empty_month_files_go() {
 
 #[test]
 fn maintenance_runs_thinning_with_settings() {
+    let _why = br_testwhy::why!("documented: run_maintenance executes progressive thinning according to retention settings (agents.md 3.4)");
     let t = TempStore::new();
     let old = Utc::now() - ChronoDuration::days(25);
     let a = add_scored(t.store(), old, Some(1.0), false, None);
@@ -297,6 +304,7 @@ fn has_tmp_files(dir: &std::path::Path) -> bool {
 
 #[test]
 fn legacy_month_file_is_rebuilt_without_vacuum() {
+    let _why = br_testwhy::why!("documented: pre-0.2 keyframe month files with excess free space rebuild into auto_vacuum=INCREMENTAL without VACUUM (agents.md 3.4)");
     let mut t = TempStore::new();
     let now = Utc::now();
     let month = now.format("%Y-%m").to_string();
@@ -359,6 +367,7 @@ fn legacy_month_file_is_rebuilt_without_vacuum() {
 
 #[test]
 fn legacy_rebuild_pauses_for_a_purge_and_resumes() {
+    let _why = br_testwhy::why!("documented: legacy month rebuild pauses between batches for priority purge callers, resumes next slice, and drops purged keyframes (agents.md 3.4)");
     let t = TempStore::new();
     let (month, kept) = legacy_month(&t, 40, 10);
     let store_arc = Arc::new(t);
@@ -408,6 +417,7 @@ fn legacy_rebuild_pauses_for_a_purge_and_resumes() {
 
 #[test]
 fn failed_legacy_rebuild_leaves_the_month_and_the_maintenance_running() {
+    let _why = br_testwhy::why!("documented: failed legacy month rebuild cleans .tmp files, leaves the original month intact, and lets maintenance continue (agents.md 3.4)");
     let t = TempStore::new();
     let (month, kept) = legacy_month(&t, 20, 5);
     t.store()
@@ -432,6 +442,7 @@ fn failed_legacy_rebuild_leaves_the_month_and_the_maintenance_running() {
 
 #[test]
 fn closing_the_store_drops_a_paused_rebuild() {
+    let _why = br_testwhy::why!("documented: closing EncryptedStore drops any paused legacy month rebuild and removes its .tmp file (agents.md 3.4)");
     let mut t = TempStore::new();
     let (month, _) = legacy_month(&t, 20, 5);
     t.store().set_rebuild_batch_rows(1);
@@ -447,6 +458,7 @@ fn closing_the_store_drops_a_paused_rebuild() {
 
 #[test]
 fn store_db_vacuum_respects_the_ram_budget() {
+    let _why = br_testwhy::why!("documented: store.db full VACUUM runs only when live bytes are within the configured RAM budget (agents.md 3.4)");
     let t = TempStore::new();
     let old = Utc::now() - ChronoDuration::hours(2);
     for i in 0..400 {
@@ -488,6 +500,7 @@ fn store_db_vacuum_respects_the_ram_budget() {
 
 #[test]
 fn maintenance_sweeps_keyframes_whose_row_is_gone() {
+    let _why = br_testwhy::why!("documented: first maintenance after open deletes orphan keyframe blobs whose capture row is gone after a crash (agents.md 3.4)");
     let t = TempStore::new();
     let kept = t
         .store()
@@ -526,6 +539,7 @@ fn maintenance_sweeps_keyframes_whose_row_is_gone() {
 
 #[test]
 fn purge_and_keyframe_reads_run_while_maintenance_runs() {
+    let _why = br_testwhy::why!("documented: maintenance yields writer lock between slices so purge and keyframe reads run without stalling (agents.md 3.4)");
     let t = TempStore::new();
     let now = Utc::now();
     let mut ids = Vec::new();
@@ -633,6 +647,7 @@ impl VectorIndex for BlockingIndex {
 
 #[test]
 fn encrypted_store_cancel_maintenance_and_bounded_checkpoint_do_not_deadlock() {
+    let _why = br_testwhy::why!("5bdf397: shutdown stalled waiting on maintenance or WAL checkpoint; cancel_maintenance and bounded checkpoint_timeout must not deadlock");
     let home = TempHome::new(None);
     let mut key = vec![0u8; 32];
     win32::fill_random(&mut key);
@@ -680,6 +695,7 @@ fn encrypted_store_cancel_maintenance_and_bounded_checkpoint_do_not_deadlock() {
 
 #[test]
 fn durable_move_replaces_the_target() {
+    let _why = br_testwhy::why!("documented: win32::move_durable atomically replaces target file with write-through for key and settings persistence (agents.md 3.4)");
     let h = TempHome::new(None);
     let a = h.path().join("a.tmp");
     let b = h.path().join("b.bin");
@@ -693,6 +709,7 @@ fn durable_move_replaces_the_target() {
 
 #[test]
 fn replace_file_and_move_replace_preserve_io_error_kind_s3_18() {
+    let _why = br_testwhy::why!("S3-18 (13f64ff): replace_file and move_replace passed HRESULT as errno; win32_to_io must preserve io::ErrorKind");
     let h = TempHome::new(None);
     let missing = h.path().join("does-not-exist.tmp");
     let target = h.path().join("target.bin");
@@ -715,6 +732,7 @@ fn replace_file_and_move_replace_preserve_io_error_kind_s3_18() {
 
 #[test]
 fn recent_bytes_sums_last_24h_across_months() {
+    let _why = br_testwhy::why!("documented: recent_bytes sums capture keyframe and vector bytes over the last 24h across month boundaries for storage estimate (agents.md 3.4, a470ac3)");
     let t = TempStore::new();
     let t1 = DateTime::parse_from_rfc3339("2026-01-31T22:00:00Z")
         .unwrap()

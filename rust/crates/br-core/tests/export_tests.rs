@@ -21,6 +21,7 @@ const IMAGE: &[u8] = b"RIFF\x00\x00\x00\x00WEBPVP8 sweep4-image-bytes";
 
 #[test]
 fn writes_images_and_captures_json_filtered_by_app() {
+    let _why = br_testwhy::why!("documented: CaptureExporter ZIP format writes images/ and oldest-first captures.json with case-insensitive app filter ignoring .exe (agents.md 2.2, 3.4)");
     let t = TempStore::new();
     let now = Utc::now();
     for i in 0..5 {
@@ -138,6 +139,7 @@ fn writes_images_and_captures_json_filtered_by_app() {
 
 #[test]
 fn paging_covers_more_rows_than_one_timeline_page() {
+    let _why = br_testwhy::why!("documented: CaptureExporter paginates past the single-page timeline limit so large exports include all rows in the time window (agents.md 3.4)");
     let t = TempStore::new();
     let now = Utc::now();
     let info = vec_info();
@@ -168,6 +170,7 @@ fn paging_covers_more_rows_than_one_timeline_page() {
 
 #[test]
 fn export_aborts_when_purged_locked_or_cancelled() {
+    let _why = br_testwhy::why!("dfe4d72, 5bdf397: ZIP export kept writing after purge or gate lock; must abort and delete .partial/raced target on overlapping purge, purge all, lock or cancel (agents.md 5)");
     enum AbortCase {
         PurgeLast,
         PurgeAllImagePhase,
@@ -300,6 +303,7 @@ fn export_aborts_when_purged_locked_or_cancelled() {
 
 #[test]
 fn unrelated_purge_does_not_abort_an_export() {
+    let _why = br_testwhy::why!("documented: a scoped purge outside the export window and written capture IDs does not abort an in-progress ZIP export (agents.md 2.2)");
     let t = TempStore::new();
     let out = TempHome::new(None);
     let mut c1 = screen(Utc::now() - ChronoDuration::minutes(4), "chrome.exe", "kept", true);
@@ -339,6 +343,7 @@ fn unrelated_purge_does_not_abort_an_export() {
 
 #[test]
 fn leftover_export_partial_is_deleted_at_sweep() {
+    let _why = br_testwhy::why!("dfe4d72: killed agent left unencrypted .partial exports behind; ExportJournal::sweep deletes listed .partial files at startup and never touches other paths (agents.md 3.4, 5)");
     let h = TempHome::new(None);
     let out = TempHome::new(None);
     let left = out.path().join("out.zip.partial");
@@ -360,6 +365,7 @@ fn leftover_export_partial_is_deleted_at_sweep() {
 
 #[test]
 fn capture_export_lists_its_partial_while_it_runs() {
+    let _why = br_testwhy::why!("dfe4d72: CaptureExporter records its .partial path in exports.pending while running and removes the entry after atomic rename (agents.md 3.4, 5)");
     let t = TempStore::new();
     let out = TempHome::new(None);
     let mut c = screen(Utc::now() - ChronoDuration::minutes(4), "chrome.exe", "row", true);
@@ -398,6 +404,7 @@ fn capture_export_lists_its_partial_while_it_runs() {
 
 #[test]
 fn failed_export_leaves_a_file_it_did_not_create() {
+    let _why = br_testwhy::why!("dfe4d72: ExportJournal records .partial only after creating it so a failed export never deletes a pre-existing file it did not create (agents.md 3.4)");
     let t = TempStore::new();
     let out = TempHome::new(None);
     let mut c = screen(Utc::now() - ChronoDuration::minutes(4), "chrome.exe", "row", true);

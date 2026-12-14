@@ -77,6 +77,7 @@ fn read_lines_until(
 
 #[test]
 fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_reopen() {
+    let _why = br_testwhy::why!("5726e65: public heartbeat leaked store stats while locked and CLI/retention purges missed UI; subscribe filters heartbeats, gates captures and sends removed events (agents.md 2.2, 5)");
     let mut store_tmp = TempStore::new();
     let store = Arc::new(store_tmp.store.take().unwrap());
     let home = TempHome::new(Some("dpapi"));
@@ -462,6 +463,7 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
 
 #[test]
 fn stale_settings_snapshot_does_not_reopen_the_public_pipe() {
+    let _why = br_testwhy::why!("S3-4 (13f64ff): out-of-order settings notification reopened a disabled public pipe; PipeManager must apply settings snapshots in commit order (agents.md 5)");
     let mut store_tmp = TempStore::new();
     let store = Arc::new(store_tmp.store.take().unwrap());
     let home = TempHome::new(Some("dpapi"));
@@ -560,6 +562,7 @@ fn stale_settings_snapshot_does_not_reopen_the_public_pipe() {
 
 #[test]
 fn ui_pipe_instance_cap_serves_eight_concurrent_clients() {
+    let _why = br_testwhy::why!("documented: UI named pipe serves 8 concurrent instances (main, media, status sub, describe, launcher one-shots) and rejects a 9th (agents.md 2.1, 2.2)");
     assert_eq!(8, PipeServer::UI_INSTANCES);
     let name = test_pipe_name("ui8");
     let srv = PipeServer::new(
@@ -608,6 +611,7 @@ fn ui_pipe_instance_cap_serves_eight_concurrent_clients() {
 
 #[test]
 fn step_clock_multi_step_sub_tolerance_forward_back_and_start_bound_edges() {
+    let _why = br_testwhy::why!("C3 (23eb638): second backward clock step shrank StepClock bound and sub-10 s steps crept gap; bound must keep max(_until) and guard _gap (agents.md 2.2, 5)");
     let logs = Arc::new(AtomicI32::new(0));
     let logs_cb = logs.clone();
     let clock = StepClock::new(Some(Box::new(move |_| {
@@ -676,6 +680,7 @@ fn step_clock_multi_step_sub_tolerance_forward_back_and_start_bound_edges() {
 
 #[test]
 fn pipe_client_and_server_stay_trusted_across_clock_steps_and_reject_null_created() {
+    let _why = br_testwhy::why!("6646a8d, 2cba37b: backward NTP clock step made clients refuse the running agent; pipe trust must stay valid across clock steps and fail closed on missing start time (agents.md 5)");
     let name = test_pipe_name("clkstep");
     let srv = PipeServer::new(
         &name,
@@ -781,6 +786,7 @@ impl Drop for JunctionGuard {
 
 #[test]
 fn pipe_trust_resolves_junctions_for_client_and_allow_clients() {
+    let _why = br_testwhy::why!("23eb638: SUBST and junction paths caused pipe trust and allowClients to reject legitimate clients; both ends must normalize via RealPath (agents.md 2.2, 5)");
     let dir = TempHome::new(None);
     let real_dir = dir.path().join("real");
     let link_dir = dir.path().join("link");
@@ -909,6 +915,7 @@ fn pipe_trust_resolves_junctions_for_client_and_allow_clients() {
 
 #[test]
 fn reconnect_and_reject_loops_write_one_audit_row_each() {
+    let _why = br_testwhy::why!("aea96af: reconnect and reject loops flooded the audit table; AuditThrottle collapses repeats to 1 row per image per minute (agents.md 2.2, 5)");
     let mut store_tmp = TempStore::new();
     let store = Arc::new(store_tmp.store.take().unwrap());
     let home = TempHome::new(Some("dpapi"));
@@ -1028,6 +1035,7 @@ fn reconnect_and_reject_loops_write_one_audit_row_each() {
 
 #[test]
 fn core_host_purge_all_listener_by_user_to_and_reopened_store_and_old_db_exists() {
+    let _why = br_testwhy::why!("dfe4d72: CoreHost purge_all notifies listeners with reason=all, by_user=true and timestamp before reopening a fresh store (agents.md 3.4, 5)");
     let h = TempHome::new(Some("dpapi"));
     let host = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -1078,6 +1086,7 @@ fn core_host_purge_all_listener_by_user_to_and_reopened_store_and_old_db_exists(
 
 #[test]
 fn last_ui_status_stream_closing_reports_background_n17() {
+    let _why = br_testwhy::why!("N17 (809141c): crashed br-ui left UI unlocked because no background presence arrived; closing the last UI status stream must report background (agents.md 5)");
     let mut store_tmp = TempStore::new();
     let store = Arc::new(store_tmp.store.take().unwrap());
     let home = TempHome::new(Some("dpapi"));

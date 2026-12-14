@@ -20,6 +20,7 @@ use serde_json::json;
 
 #[test]
 fn settings_verb_presence_window_and_direction() {
+    let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): weakening guarded settings via settings set requires fresh confirm-presence within 60 s while strengthening does not (agents.md 2.2, 3.4)");
     let f = PortFixture::new();
     let mut ui = PortFixture::ui();
     f.agent.unlocked.store(true, Ordering::Release);
@@ -81,6 +82,7 @@ fn settings_verb_presence_window_and_direction() {
 
 #[test]
 fn confirm_presence_is_ui_only_and_supports_password() {
+    let _why = br_testwhy::why!("documented: confirm-presence is UI-only (rejected on public/MCP) and supports unlock password verification when Windows Hello is absent (agents.md 2.2)");
     let f = PortFixture::with_opts(PortFixtureOpts {
         hello_available: false,
         ..Default::default()
@@ -109,6 +111,7 @@ fn confirm_presence_is_ui_only_and_supports_password() {
 
 #[test]
 fn consent_requires_presence_when_hello_or_password_exists_and_allows_when_neither() {
+    let _why = br_testwhy::why!("documented: consent verb requires fresh confirm-presence when Hello or unlock password exists, and allows direct consent when neither exists (agents.md 2.2, 3.4)");
     let f_hello = PortFixture::new();
     let mut ui = PortFixture::ui();
     let (ok, _, err) = f_hello.call(&mut ui, "consent");
@@ -159,6 +162,7 @@ fn consent_requires_presence_when_hello_or_password_exists_and_allows_when_neith
 
 #[test]
 fn mcp_change_settings_never_weakens_privacy() {
+    let _why = br_testwhy::why!("documented: MCP change_settings allowlist enforces strengthening-only direction so MCP callers can never weaken privacy settings (agents.md 3.4)");
     let f = PortFixture::new();
     let mut ui = PortFixture::ui();
     let mut mcp = PortFixture::mcp();
@@ -198,6 +202,7 @@ fn mcp_change_settings_never_weakens_privacy() {
 
 #[test]
 fn fresh_presence_bypass_and_privacy_log_require_active_developer_mode() {
+    let _why = br_testwhy::why!("documented: bypassing presence checks requires active Developer Mode (setting plus HKLM flag) and toggling developer.mode requires presence (agents.md 2.2, 3.10)");
     let f = PortFixture::new();
     let mut ui = PortFixture::ui();
     f.agent.unlocked.store(true, Ordering::Release);
@@ -251,6 +256,7 @@ fn fresh_presence_bypass_and_privacy_log_require_active_developer_mode() {
 
 #[test]
 fn purge_all_removes_the_settings_guard_so_the_new_key_writes_a_fresh_one() {
+    let _why = br_testwhy::why!("C-1 (df0591f): purge all left settings-guard.json signed with the destroyed key causing BadMac; purge all must delete the guard file (agents.md 3.4, 5)");
     let h = TempHome::new(Some("dpapi"));
     let host = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -281,6 +287,7 @@ fn purge_all_removes_the_settings_guard_so_the_new_key_writes_a_fresh_one() {
 
 #[test]
 fn background_relock_and_ai_endpoint_need_presence() {
+    let _why = br_testwhy::why!("F-3 (e37291d): security.backgroundRelockMin and ai.endpoint were unguarded; weakening either via settings set must require fresh confirm-presence (agents.md 5)");
     let f = PortFixture::new();
     let mut ui = PortFixture::ui();
     f.agent.unlocked.store(true, Ordering::Release);
@@ -306,6 +313,7 @@ fn background_relock_and_ai_endpoint_need_presence() {
 
 #[test]
 fn ui_relock_with_pipes_open_voids_presence_stamp() {
+    let _why = br_testwhy::why!("S17-4-01 (bcd1132): unlock and presence stamps stayed valid after UI relock while pipes remained open; UI unlocked->locked transition must bump epoch (agents.md 5)");
     let f = PortFixture::new();
     let mut ui = PortFixture::ui();
     f.agent.unlocked.store(true, Ordering::Release);

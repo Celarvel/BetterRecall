@@ -305,6 +305,7 @@ mod tests {
 
     #[test]
     fn ui_exe_checked_against_signed_manifest() {
+        let _why = br_testwhy::why!("F1/O2 (8d46ade): an exe copied to ui/BetterRecall.UI.exe got UI-pipe rights; must verify exe against signed integrity manifest (agents.md 5)");
         let base = std::env::var_os("BR_TEST_TMP")
             .filter(|v| !v.to_string_lossy().trim().is_empty())
             .map(std::path::PathBuf::from)
@@ -337,6 +338,7 @@ mod tests {
 
     #[test]
     fn verified_pass_cached_until_a_file_changes() {
+        let _why = br_testwhy::why!("LOCK tag (install_integrity.rs), 8d46ade: per-connection integrity check caches passes by file identity/times and never caches failures");
         let base = std::env::var_os("BR_TEST_TMP")
             .filter(|v| !v.to_string_lossy().trim().is_empty())
             .map(std::path::PathBuf::from)
@@ -391,6 +393,7 @@ mod tests {
 
     #[test]
     fn dev_mode_allows_changed_exe_but_not_revoked_key() {
+        let _why = br_testwhy::why!("PRIVACY tag (install_integrity.rs): Developer Mode relaxes changed-exe failures only when active and never relaxes a revoked signing key");
         let changed = IntegrityError::Changed(r"ui\BetterRecall.UI.exe".to_string());
         assert!(!allow_on_failure_in_dev_mode(
             &changed,

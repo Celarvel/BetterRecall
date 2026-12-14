@@ -48,6 +48,7 @@ fn untar(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn tar_gz_round_trips_with_valid_headers() {
+    let _why = br_testwhy::why!("documented: logs-export writes a valid 512-byte-aligned ustar gzip tar archive (agents.md 2.2, 3.4)");
     let entries = vec![
         ("a.md".to_string(), b"hello".to_vec()),
         ("b.md".to_string(), vec![b'x'; 1024]),
@@ -64,6 +65,7 @@ fn tar_gz_round_trips_with_valid_headers() {
 
 #[test]
 fn logs_are_grouped_by_component_and_fenced_safely() {
+    let _why = br_testwhy::why!("documented: logs-export groups log files into agent/worker/setup/other Markdown and widens code fences past inner backticks (agents.md 2.2)");
     assert_eq!("agent", component_of("agent-20261202.log"));
     assert_eq!("worker", component_of("Worker-20261202-101010.log"));
     assert_eq!("setup", component_of("setup.log"));
@@ -80,6 +82,7 @@ fn logs_are_grouped_by_component_and_fenced_safely() {
 
 #[test]
 fn only_absolute_tar_gz_paths_are_written() {
+    let _why = br_testwhy::why!("documented: logs-export rejects relative paths, non-.tar.gz extensions and invalid characters (agents.md 2.2)");
     assert!(valid_dest(r"C:\Users\x\Downloads\logs.tar.gz"));
     assert!(valid_dest(r"D:\a\LOGS.TAR.GZ"));
     assert!(!valid_dest("logs.tar.gz"));
@@ -90,6 +93,7 @@ fn only_absolute_tar_gz_paths_are_written() {
 
 #[test]
 fn bundle_has_one_markdown_file_per_component() {
+    let _why = br_testwhy::why!("documented: logs-export bundle contains README.md, system.md, ui.md, agent.md, worker.md, setup.md and other.md (agents.md 2.2)");
     let logs = vec![
         ("agent", "agent-20261202.log".to_string(), "INF agent start\n".to_string()),
         ("worker", "worker-20261202.log".to_string(), "INF worker up\n".to_string()),
@@ -109,6 +113,7 @@ fn bundle_has_one_markdown_file_per_component() {
 
 #[test]
 fn write_bundle_reads_the_logs_folder() {
+    let _why = br_testwhy::why!("documented: logs-export reads only .log files from logs/ and atomically renames from .part to final .tar.gz (agents.md 2.2)");
     let root = common::test_tmp_root()
         .join("br-core-logexport")
         .join(format!("{}", std::process::id()));

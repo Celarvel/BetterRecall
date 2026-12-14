@@ -15,6 +15,7 @@ use common::{TempHome, screen, vec_info, vec_seeded};
 
 #[test]
 fn purged_rows_leave_no_bits_or_names_in_the_ram_index() {
+    let _why = br_testwhy::why!("documented: purged rows zero sign bits and drop unused app/site names from BinaryVectorIndex RAM (agents.md 3.4)");
     let index = Arc::new(BinaryVectorIndex::new());
     let home = TempHome::new(None);
     let mut key = vec![0u8; 32];
@@ -57,6 +58,7 @@ fn purged_rows_leave_no_bits_or_names_in_the_ram_index() {
 
 #[test]
 fn compaction_clears_the_tail() {
+    let _why = br_testwhy::why!("documented: BinaryVectorIndex compaction zeroes the vacated tail slots so deleted sign bits do not linger in RAM (agents.md 3.4)");
     let index = BinaryVectorIndex::new();
     let v = vec![1.0f32; 64];
     for r in 1..=6000i64 {
@@ -73,6 +75,7 @@ fn compaction_clears_the_tail() {
 
 #[test]
 fn filter_all_includes_replay_frames() {
+    let _why = br_testwhy::why!("C-6 (f78fe20): VectorFilter::ALL had kind_mask 3 and excluded replay frames; kind_mask must be 7");
     let index = BinaryVectorIndex::new();
     let v = vec![1.0f32; 64];
     for kind in 0..3 {

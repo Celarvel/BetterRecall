@@ -18,6 +18,7 @@ mod tests {
 
     #[test]
     fn strips_ascii_suffix_and_never_panics_on_multibyte() {
+        let _why = br_testwhy::why!("X1/N1 (7ca50f3, 3f00a47): byte-index suffix stripping panicked mid-character on non-ASCII app/file names; must check char boundary");
         assert_eq!(Some("chrome"), strip_suffix_ci("chrome.EXE", ".exe"));
         assert_eq!(Some(""), strip_suffix_ci(".exe", ".exe"));
         assert_eq!(None, strip_suffix_ci("exe", ".exe"));

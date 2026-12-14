@@ -13,6 +13,7 @@ use common::ports::PortFixture;
 
 #[test]
 fn ocr_verb_grammar_reply_and_pipe_gate() {
+    let _why = br_testwhy::why!("documented: ocr retry is UI-only without unlock gate, validates USAGE_OCR, returns OcrRetry JSON and refreshes warnings (agents.md 2.2)");
     let f = PortFixture::new();
     let mut ui = PortFixture::ui();
 
@@ -60,6 +61,7 @@ fn ocr_verb_grammar_reply_and_pipe_gate() {
 
 #[test]
 fn capture_recheck_verb_parses() {
+    let _why = br_testwhy::why!("documented: capture recheck is UI-only, validates USAGE_CAPTURE, and returns CaptureRecheck JSON borderless state (agents.md 2.2)");
     use br_contracts::CaptureRecheck;
 
     let f = PortFixture::new();
