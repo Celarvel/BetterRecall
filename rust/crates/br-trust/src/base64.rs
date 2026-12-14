@@ -96,6 +96,7 @@ mod tests {
 
     #[test]
     fn rfc4648_vectors_round_trip() {
+        let _why = br_testwhy::why!("documented: signature base64 codec handles all RFC 4648 padding cases for 64 B P1363 and ML-DSA-65 blobs (agents.md 3.14)");
         let cases: &[(&[u8], &str)] = &[
             (b"", ""),
             (b"f", "Zg=="),
@@ -113,6 +114,7 @@ mod tests {
 
     #[test]
     fn p1363_64_byte_round_trip() {
+        let _why = br_testwhy::why!("documented: 64-byte P1363 ECDSA signatures round-trip to 88-char padded base64 in *.sig.json (agents.md 3.14)");
         let raw: Vec<u8> = (0..64u8).map(|i| i.wrapping_mul(37).wrapping_add(11)).collect();
         let enc = encode(&raw);
         assert_eq!(enc.len(), 88);
@@ -122,6 +124,7 @@ mod tests {
 
     #[test]
     fn rejects_malformed_inputs() {
+        let _why = br_testwhy::why!("documented: strict base64 decoding rejects non-canonical trailing bits, bad padding, and whitespace in signatures (agents.md 3.14)");
         assert!(decode("abc").is_err());
         assert!(decode("Zg=a").is_err());
         assert!(decode("Zh==").is_err());

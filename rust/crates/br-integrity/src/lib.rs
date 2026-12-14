@@ -1325,6 +1325,7 @@ mod dev_mode_tests {
 
     #[test]
     fn dev_mode_relaxes_changed_file_and_logs_marker_but_not_revoked_key() {
+        let _why = br_testwhy::why!("caab73c: Developer Mode relaxes non-revoked integrity failures but must never bypass a revoked signing key (PRIVACY lib.rs:248, agents.md 3.9)");
         let changed = CheckOutcome::Failed(IntegrityError::Changed("BetterRecall.Agent.exe".into()));
         assert_eq!(enforce_decision(&changed, false), EnforceAction::Exit(INTEGRITY_EXIT_CODE));
         assert_eq!(enforce_decision(&changed, true), EnforceAction::AllowDevModeNotEnforced);
@@ -1341,6 +1342,7 @@ mod dev_mode_tests {
 
     #[test]
     fn enforce_outcome_reads_settings_json_and_logs_dev_mode_not_enforced() {
+        let _why = br_testwhy::why!("f5fa109: Developer Mode integrity bypass needs both developer.mode and HKLM flag, logs marker, and never bypasses RevokedKey (PRIVACY lib.rs:248)");
         let home = temp_home("enforce");
         let root = home.join("install");
         fs::create_dir_all(&root).unwrap();

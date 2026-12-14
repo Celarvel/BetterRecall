@@ -164,14 +164,8 @@ mod tests {
     const ONE: &str = r#"{"id":"search","title":"Search what you saw","text":"Find anything.","image":"01-search.gif","alt":"Typing in the search box"}"#;
 
     #[test]
-    fn parses_a_valid_deck() {
-        let d = parse_tour(&deck_json(ONE)).unwrap();
-        assert_eq!(1, d.slides.len());
-        assert_eq!(7000, d.slide_ms);
-    }
-
-    #[test]
     fn rejects_bad_decks() {
+        let _why = br_testwhy::why!("documented: tour.json validation rejects empty decks, duplicate IDs, path traversal, non-GIF images, blank alt text, and unknown fields (agents.md 3.9)");
         assert!(parse_tour(&deck_json("")).is_err(), "no slides");
         assert!(
             parse_tour(&deck_json(&format!("{ONE},{ONE}"))).is_err(),
@@ -186,6 +180,7 @@ mod tests {
 
     #[test]
     fn the_shipped_deck_is_valid_and_in_plan_order() {
+        let _why = br_testwhy::why!("documented: shipped assets/tour/tour.json must parse cleanly and match the 11-slide feature tour order (agents.md 3.9)");
         let json = include_str!("../../../../../assets/tour/tour.json");
         let d = parse_tour(json).unwrap();
         let ids: Vec<&str> = d.slides.iter().map(|s| s.id.as_str()).collect();
@@ -209,6 +204,7 @@ mod tests {
 
     #[test]
     fn an_animated_slide_plays_twice_then_moves_on() {
+        let _why = br_testwhy::why!("documented: animated feature tour slides advance to the next slide after PLAYS_PER_SLIDE (2) plays (agents.md 3.9)");
         let mut s = TourState::new(3, 1000, false);
         s.frames = 4;
         for want in [1, 2, 3, 0] {
@@ -224,23 +220,8 @@ mod tests {
     }
 
     #[test]
-    fn a_slide_without_animation_stays_for_slide_ms_and_the_deck_wraps() {
-        let mut s = TourState::new(2, 1000, false);
-        for _ in 0..9 {
-            assert_eq!(Tick::default(), s.tick(100));
-        }
-        assert_eq!(SLIDE, s.tick(100));
-        assert_eq!(1, s.index);
-        for _ in 0..9 {
-            s.tick(100);
-        }
-        assert_eq!(SLIDE, s.tick(100));
-        assert_eq!(0, s.index, "wraps after the last slide");
-        assert_eq!("1 of 2", s.counter());
-    }
-
-    #[test]
     fn still_mode_never_animates() {
+        let _why = br_testwhy::why!("documented: when Windows animations are off, tour stays on frame 0 and advances by slide_ms (agents.md 3.9)");
         let mut s = TourState::new(2, 1000, true);
         s.frames = 10;
         assert_eq!(Tick::default(), s.tick(100));

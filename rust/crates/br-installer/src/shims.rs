@@ -462,6 +462,7 @@ mod tests {
 
     #[test]
     fn shim_text_is_dp0_relative_for_production_and_dev_layouts() {
+        let _why = br_testwhy::why!("8d46ade (D2): betterrecall.cmd broke on non-ASCII OEM code pages and % paths; emit ASCII %~dp0-relative paths when sharing a root");
         let prod = shim_text(
             Path::new(r"C:\Users\Nguyễn\AppData\Local\BetterRecall\app\bin"),
             Path::new(r"C:\Users\Nguyễn\AppData\Local\Programs\BetterRecall\betterrecall.exe"),
@@ -486,6 +487,7 @@ mod tests {
 
     #[test]
     fn shim_text_escapes_percent_and_falls_back_for_other_roots() {
+        let _why = br_testwhy::why!("8d46ade (D2): cmd.exe misreads % and non-ASCII absolute paths; double % and prefer ASCII 8.3 short path when %~dp0-relative is unavailable");
         let rel_pct = shim_text(
             Path::new(r"C:\r\home\app\bin"),
             Path::new(r"C:\r\in%st%\betterrecall.exe"),
@@ -552,6 +554,7 @@ mod tests {
 
     #[test]
     fn shim_runs_from_non_ascii_and_percent_paths() {
+        let _why = br_testwhy::why!("8d46ade (D2): end-to-end cmd.exe execution of betterrecall.cmd from non-ASCII and % directories must run the target CLI");
         let expected = Command::new("hostname").output().unwrap();
         let expected = String::from_utf8_lossy(&expected.stdout).trim().to_string();
         assert!(!expected.is_empty());

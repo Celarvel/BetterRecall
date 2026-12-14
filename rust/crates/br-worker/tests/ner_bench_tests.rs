@@ -43,6 +43,7 @@ impl NerBenchTarget for Fake {
 
 #[test]
 fn ner_rows_measure_check_entities_and_fail_cleanly() {
+    let _why = br_testwhy::why!("a32852b: NER benchmark measured memory before runs; measure must run warm-up plus 3 reads, check BENCH_SPANS, enforce headroom, and read memory after runs");
     let mem = std::cell::Cell::new(10i64);
     let private = || {
         let v = mem.get();
@@ -106,6 +107,7 @@ impl NerBenchTarget for AmdFake {
 
 #[test]
 fn amd_ner_rows_must_find_the_same_entities_as_the_cpu() {
+    let _why = br_testwhy::why!("documented: AMD experimental NER bench fails closed without CPU reference and rejects span mismatch against CPU (88d0161, agents.md 3.3)");
     use br_worker::models::ner::bench::{NO_CPU_REFERENCE, REFERENCE_MISMATCH};
     let private = || 0i64;
     let yes = || true;

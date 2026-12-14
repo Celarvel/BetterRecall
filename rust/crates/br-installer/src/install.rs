@@ -2063,6 +2063,7 @@ mod tests {
 
     #[test]
     fn setup_selection_brings_back_every_pruned_variant_but_not_siglip() {
+        let _why = br_testwhy::why!("6d3b2ed: Setup clears prior OCR and NSFW file exclusions so benchmarks test all variants while keeping SigLIP 2 excluded (agents.md 3.9)");
         let mut sel = br_fetch::Selection::default();
         sel.exclude("ocr", Some(&["rec-br.fp16.onnx".to_string(), "rec-br-lite.onnx".to_string()]));
         sel.exclude("nsfw-filter", Some(&["model.fp32.onnx".to_string()]));
@@ -2079,6 +2080,7 @@ mod tests {
 
     #[test]
     fn image_tokens_read_leniently_like_the_worker_c5() {
+        let _why = br_testwhy::why!("8d46ade (C5): wrong-typed key in settings.json reset imageTokens to 140 causing false weak-PC notes; parse JSONC leniently like worker");
         let raw = r#"{"capture": {"intervalMs": "2000"}, "inference": {"imageTokens": 280}}"#;
         assert_eq!(image_tokens_from_settings(raw), 280);
         assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 70}}"#), 70);
@@ -2094,6 +2096,7 @@ mod tests {
 
     #[test]
     fn separate_volume_models_dir_checks_each_volume_s7_8() {
+        let _why = br_testwhy::why!("bddd1bf (S7-8): model free space was checked against the install volume instead of a separate models volume; check each volume separately");
         let base = std::env::var_os("BR_TEST_TMP")
             .filter(|v| !v.to_string_lossy().trim().is_empty())
             .map(PathBuf::from)

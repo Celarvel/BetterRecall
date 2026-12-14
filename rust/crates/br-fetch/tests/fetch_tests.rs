@@ -356,6 +356,7 @@ fn catalog_file(path: &str, data: &[u8]) -> CatalogFile {
 
 #[test]
 fn catalog_embedded_validates_and_bad_catalogs_rejected() {
+    let _why = br_testwhy::why!("documented: embedded model catalog pins Full/Minimal/Lite sets without retired NSFW models and rejects traversal, http, bad SHA-256, or missing manifest (agents.md 3.9)");
     let cat = Catalog::embedded().expect("embedded catalog must parse");
     assert_eq!(cat.components_for(ModelSet::Minimal).len(), 4);
     assert_eq!(cat.components_for(ModelSet::Full).len(), 9, "every Whisper size is part of Full for the benchmark");
@@ -432,6 +433,7 @@ fn catalog_embedded_validates_and_bad_catalogs_rejected() {
 
 #[test]
 fn download_verifies_renames_and_rejects_bad_bytes_or_size() {
+    let _why = br_testwhy::why!("documented: downloads verify exact byte size and SHA-256 on .part before rename and delete .part on mismatch (agents.md 2.6)");
     let dir = TestDir::new("verify");
     let good_bytes = b"hello-betterrecall-model-weights".to_vec();
     let good_hash = sha256_hex(&good_bytes);
@@ -497,6 +499,7 @@ fn download_verifies_renames_and_rejects_bad_bytes_or_size() {
 
 #[test]
 fn resume_with_range_and_fallback_when_range_ignored() {
+    let _why = br_testwhy::why!("documented: interrupted transfers keep .part and resume with Range, falling back to full 200 if Range is ignored (agents.md 2.6)");
     let dir = TestDir::new("resume");
     let payload: Vec<u8> = (0..16_384).map(|i| (i % 251) as u8).collect();
     let hash = sha256_hex(&payload);
@@ -560,6 +563,7 @@ fn resume_with_range_and_fallback_when_range_ignored() {
 
 #[test]
 fn retry_on_500_and_fail_immediately_on_404() {
+    let _why = br_testwhy::why!("documented: transient 5xx responses retry with backoff while 404 fails immediately without retry (agents.md 2.6)");
     let dir = TestDir::new("retry");
     let payload = b"retry-payload-ok".to_vec();
     let hash = sha256_hex(&payload);
@@ -605,6 +609,7 @@ fn retry_on_500_and_fail_immediately_on_404() {
 
 #[test]
 fn redirect_followed_and_non_loopback_http_redirect_refused() {
+    let _why = br_testwhy::why!("documented: redirects follow allowed targets and refuse non-loopback http:// URLs (agents.md 2.6)");
     let dir = TestDir::new("redirect");
     let payload = b"redirected-bytes".to_vec();
     let hash = sha256_hex(&payload);
@@ -652,6 +657,7 @@ fn redirect_followed_and_non_loopback_http_redirect_refused() {
 
 #[test]
 fn cancel_mid_file_leaves_part_and_next_call_resumes() {
+    let _why = br_testwhy::why!("90227da: cancelling mid-download must stop promptly, leave .part on disk, and let the next call resume with Range (agents.md 2.6, 5)");
     struct CancelAfterFirstChunk {
         cancel: Arc<AtomicBool>,
     }
@@ -714,6 +720,7 @@ fn cancel_mid_file_leaves_part_and_next_call_resumes() {
 
 #[test]
 fn connection_refused_gives_offline() {
+    let _why = br_testwhy::why!("documented: first-attempt connection failure returns FetchError::Offline rather than a transfer error (agents.md 2.6)");
     let dir = TestDir::new("offline");
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind temp port");
     let closed_port = listener.local_addr().unwrap().port();
@@ -735,6 +742,7 @@ fn connection_refused_gives_offline() {
 
 #[test]
 fn install_components_skips_good_writes_manifest_last_checks_space_and_progress() {
+    let _why = br_testwhy::why!("documented: install_components checks free space +5%, skips verified files, and fetches manifest.json last (agents.md 2.6, 3.9)");
     let dir = TestDir::new("install-components");
     let models_dir = dir.path().join("models");
 
@@ -799,6 +807,7 @@ fn install_components_skips_good_writes_manifest_last_checks_space_and_progress(
 
 #[test]
 fn remove_components_refuses_unknown_id_and_deletes_only_catalog_folders() {
+    let _why = br_testwhy::why!("documented: remove_components refuses unknown or traversal IDs and only deletes cataloged model folders (agents.md 3.9)");
     let dir = TestDir::new("remove");
     let models_dir = dir.path().join("models");
     fs::create_dir_all(models_dir.join("silero-vad")).unwrap();
@@ -837,6 +846,7 @@ fn remove_components_refuses_unknown_id_and_deletes_only_catalog_folders() {
 
 #[test]
 fn installed_state_reports_missing_partial_and_complete() {
+    let _why = br_testwhy::why!("documented: component state is Complete only when manifest.json hash matches, else Partial or Missing (agents.md 3.9)");
     let dir = TestDir::new("state");
     let models_dir = dir.path().join("models");
 
@@ -891,6 +901,7 @@ fn installed_state_reports_missing_partial_and_complete() {
 
 #[test]
 fn get_bytes_enforces_cap_follows_redirect_and_refuses_disallowed_urls() {
+    let _why = br_testwhy::why!("documented: get_bytes enforces response byte caps, follows allowed redirects, and refuses non-loopback http URLs (agents.md 2.6)");
     let mut files = HashMap::new();
     files.insert("/small.json".to_string(), b"{\"ok\":true}".to_vec());
     files.insert("/exact.bin".to_string(), vec![0x42u8; 16]);
@@ -950,6 +961,7 @@ fn get_bytes_enforces_cap_follows_redirect_and_refuses_disallowed_urls() {
 
 #[test]
 fn hold_part_open_for_writing_returns_in_use_and_preserves_part() {
+    let _why = br_testwhy::why!("f7db10e (C2): concurrent writers corrupted the same .part file; .part opens read-share only and returns FetchError::InUse preserving bytes");
     let payload = vec![0xABu8; 1024];
     let payload_sha = sha256_hex(&payload);
 
@@ -991,6 +1003,7 @@ fn hold_part_open_for_writing_returns_in_use_and_preserves_part() {
 
 #[test]
 fn get_bytes_cancellable_aborts_on_cancel_during_retry_sleep() {
+    let _why = br_testwhy::why!("f7db10e (C4): hung update checks delayed quit by 10 s; get_bytes_cancellable must abort promptly during retry sleep");
     let mut files = HashMap::new();
     files.insert("/retry.json".to_string(), b"{\"ok\":true}".to_vec());
     let server = LocalHttpServer::start(files);
@@ -1021,6 +1034,7 @@ fn get_bytes_cancellable_aborts_on_cancel_during_retry_sleep() {
 
 #[test]
 fn download_aborts_immediately_on_oversized_stream_s7_5() {
+    let _why = br_testwhy::why!("bddd1bf (S7-5): oversized HTTP stream kept writing past expected size; abort immediately with Verify and remove .part");
     let dir = TestDir::new("oversize");
     let expected = b"small-expected-payload".to_vec();
     let expected_hash = sha256_hex(&expected);
@@ -1055,6 +1069,7 @@ fn download_aborts_immediately_on_oversized_stream_s7_5() {
 
 #[test]
 fn redirect_with_query_resolves_against_path_not_query_slash_s7_7() {
+    let _why = br_testwhy::why!("bddd1bf (S7-7): slash inside URL query string broke relative redirect resolution; resolve against path before query");
     let dir = TestDir::new("redir-query");
     let payload = b"query-redirect-ok".to_vec();
     let hash = sha256_hex(&payload);
@@ -1085,6 +1100,7 @@ fn redirect_with_query_resolves_against_path_not_query_slash_s7_7() {
 
 #[test]
 fn models_dir_lock_blocks_second_writer_e1() {
+    let _why = br_testwhy::why!("8d46ade (E1): Setup and Models page raced into one models folder; ModelsDirLock serializes writers (LOCK download.rs:157)");
     let dir = TestDir::new("e1-lock");
     assert!(!br_fetch::models_download_running(dir.path()));
     let held = br_fetch::ModelsDirLock::try_acquire(dir.path())
@@ -1132,6 +1148,7 @@ fn models_dir_lock_blocks_second_writer_e1() {
 
 #[test]
 fn remaining_bytes_counts_part_files_e3() {
+    let _why = br_testwhy::why!("8d46ade (E3): Models page ignored .part progress and over-reported bytes left; remaining_bytes subtracts .part and verified files");
     let dir = TestDir::new("e3-remaining");
     let big = vec![7u8; 1000];
     let comp = Component {
@@ -1167,6 +1184,7 @@ fn remaining_bytes_counts_part_files_e3() {
 
 #[test]
 fn one_bad_content_range_keeps_resume_on() {
+    let _why = br_testwhy::why!("09d4c6e (L12): a single bad Content-Range permanently disabled Range resume; count bad ranges so one mismatch restarts and keeps resume on");
     let dir = TestDir::new("bad-range");
     let payload: Vec<u8> = (0..16_384).map(|i| (i % 251) as u8).collect();
     let hash = sha256_hex(&payload);
@@ -1203,6 +1221,7 @@ fn one_bad_content_range_keeps_resume_on() {
 
 #[test]
 fn models_dir_lock_file_stays_after_release_l11() {
+    let _why = br_testwhy::why!("658e9f7 (L11): deleting .download.lock on release reopened a two-writer race; lock file stays on disk (LOCK download.rs:157)");
     let dir = TestDir::new("l11-lock");
     let held = br_fetch::ModelsDirLock::try_acquire(dir.path())
         .expect("lock io")
@@ -1225,6 +1244,7 @@ fn tagged(path: &str, data: &[u8], backend: Backend) -> CatalogFile {
 
 #[test]
 fn hardware_profile_picks_backends() {
+    let _why = br_testwhy::why!("aa6adb8: per-PC selection chooses OpenVINO/ONNX backends for host hardware and defers siglip2-base on Intel NPU (agents.md 3.9)");
     let set = |hw: HardwareProfile| hw.backends().into_iter().collect::<Vec<_>>();
     let intel = HardwareProfile {
         intel_cpu: true,
@@ -1250,6 +1270,7 @@ fn hardware_profile_picks_backends() {
 
 #[test]
 fn install_components_follows_the_selection() {
+    let _why = br_testwhy::why!("aa6adb8: install_components and remaining_bytes download only selection-included backend graphs and respect later include calls (agents.md 3.9)");
     let dir = TestDir::new("install-selection");
     let models_dir = dir.path().join("models");
     let manifest = br#"{"id":"emb"}"#.to_vec();
@@ -1331,6 +1352,7 @@ fn install_components_follows_the_selection() {
 
 #[test]
 fn prune_unwanted_removes_left_out_files_and_components() {
+    let _why = br_testwhy::why!("aa6adb8: prune_unwanted dry-run deletes nothing and real run deletes excluded files, .part files, and components (agents.md 3.9)");
     let dir = TestDir::new("prune-unwanted");
     let models = dir.path().join("models");
     let comp = Component {
@@ -1382,6 +1404,7 @@ fn prune_unwanted_removes_left_out_files_and_components() {
 
 #[test]
 fn remove_old_models_keeps_only_what_the_catalog_names() {
+    let _why = br_testwhy::why!("aa6adb8: remove_old_models sweeps uncatalogued model files while keeping user folders, selection.json, .download.lock, and hidden dirs (agents.md 3.9)");
     let dir = TestDir::new("old-models");
     let models = dir.path().join("models");
     let comp = Component {
@@ -1451,6 +1474,7 @@ fn remove_old_models_keeps_only_what_the_catalog_names() {
 
 #[test]
 fn paddleocr_recognisers_are_gone_from_the_catalog_and_swept_from_disk() {
+    let _why = br_testwhy::why!("8e55c49: retired PaddleOCR recognisers must be absent from the catalog and swept from existing model directories by remove_old_models");
     let embedded = Catalog::embedded().unwrap();
     let ocr = embedded.component("ocr").unwrap();
     let paddle = ["main", "korean", "cyrillic", "arabic", "devanagari", "th", "el", "ta", "te"];
@@ -1493,6 +1517,7 @@ fn paddleocr_recognisers_are_gone_from_the_catalog_and_swept_from_disk() {
 
 #[test]
 fn remove_old_models_keeps_an_old_model_until_its_new_manifest_is_in() {
+    let _why = br_testwhy::why!("3130939: upgrades pruned old model files before the new manifest finished downloading; skip components whose manifest does not match catalog");
     let dir = TestDir::new("old-model-in-use");
     let models = dir.path().join("models");
     let comp = Component {
@@ -1521,6 +1546,7 @@ fn remove_old_models_keeps_an_old_model_until_its_new_manifest_is_in() {
 
 #[test]
 fn remove_old_models_deletes_retired_nsfw_folders() {
+    let _why = br_testwhy::why!("8b84d4f: retired nsfw-classifier and nsfw-detector folders must be cleaned by remove_old_models while nsfw-filter stays (agents.md 3.9)");
     let dir = TestDir::new("retired-nsfw");
     let models = dir.path().join("models");
     for old in ["nsfw-classifier", "nsfw-detector"] {
@@ -1544,6 +1570,7 @@ fn remove_old_models_deletes_retired_nsfw_folders() {
 
 #[test]
 fn embedded_catalog_tags_both_backends_of_twin_models() {
+    let _why = br_testwhy::why!("3130939: tagging ONNX-only models with backend skipped them on Intel OpenVINO PCs; only IR+ONNX twin siglip2-base is backend-tagged");
     let cat = Catalog::embedded().unwrap();
     for id in ["siglip2-base"] {
         let c = cat.component(id).unwrap();
@@ -1583,6 +1610,7 @@ fn embedded_catalog_tags_both_backends_of_twin_models() {
 
 #[test]
 fn concurrent_selection_updates_keep_every_change() {
+    let _why = br_testwhy::why!("8bce7e8 (N12): concurrent Setup and agent writes lost selection.json updates; selection.lock and per-PID temp preserve every update");
     let dir = TestDir::new("selection-race");
     let models = dir.path().to_path_buf();
     let threads: Vec<_> = (0..8)
@@ -1609,6 +1637,7 @@ fn concurrent_selection_updates_keep_every_change() {
 
 #[test]
 fn whole_component_include_keeps_the_backend_filter() {
+    let _why = br_testwhy::why!("7aeff7f (N3): whole-component include fetched the wrong backend graphs (up to 1.5 GB); keep backend filter unless explicit files are named");
     let comp = Component {
         id: "sig".to_string(),
         sets: vec!["full".to_string()],

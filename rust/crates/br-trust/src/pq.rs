@@ -64,6 +64,7 @@ mod tests {
 
     #[test]
     fn sign_verify_and_sizes() {
+        let _why = br_testwhy::why!("d0ff35b: ML-DSA-65 hybrid signatures use deterministic 32-byte seed, 1952 B pubkey, 3309 B sig, and fixed context string (agents.md 3.14)");
         let seed = [7u8; 32];
         let public = public_from_seed(&seed);
         assert_eq!(base64::decode(&public).unwrap().len(), PUBLIC_LEN);

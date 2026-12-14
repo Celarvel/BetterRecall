@@ -251,6 +251,7 @@ mod tests {
 
     #[test]
     fn memory_budget_skips_a_device_whose_rows_are_all_over() {
+        let _why = br_testwhy::why!("documented: NSFW picker enforces edition memory budget (2,200 MB Full, 600 MB Lite) and skips devices over budget (a7b4381, agents.md 3.3)");
         let per_device = vec![
             (DeviceKind::Npu, vec![with_mem("fp16", 20.0, 900.0), with_mem("int8", 10.0, 800.0)]),
             (DeviceKind::Cpu, vec![with_mem("fp32", 50.0, 300.0), with_mem("int8", 30.0, 200.0)]),
@@ -261,6 +262,7 @@ mod tests {
 
     #[test]
     fn memory_budget_picks_the_smallest_row_when_every_row_is_over() {
+        let _why = br_testwhy::why!("documented: when every NSFW precision exceeds the memory budget, picker selects the smallest runnable build (a7b4381, agents.md 3.3)");
         let per_device = vec![
             (DeviceKind::Gpu, vec![with_mem("fp16", 20.0, 900.0)]),
             (DeviceKind::Cpu, vec![with_mem("fp32", 50.0, 800.0), with_mem("int8", 30.0, 700.0)]),
@@ -270,6 +272,7 @@ mod tests {
 
     #[test]
     fn memory_budget_within_a_device_drops_the_rows_over_it() {
+        let _why = br_testwhy::why!("documented: within a device, NSFW rows exceeding the memory budget are dropped before auto precision selection (a7b4381, agents.md 3.3)");
         let per_device = vec![(
             DeviceKind::Npu,
             vec![with_mem("fp16", 20.0, 700.0), with_mem("fp32", 30.0, 900.0), with_mem("int8", 10.0, 400.0)],
@@ -279,6 +282,7 @@ mod tests {
 
     #[test]
     fn auto_prefers_fp16_on_npu_when_under_budget() {
+        let _why = br_testwhy::why!("documented: privacy.nsfwPrecision auto prefers fp16 on NPU/GPU and fp32 on CPU when latency is within 60 ms budget (agents.md 3.3)");
         let cands = vec![eval("fp32", true, 30.0), eval("fp16", true, 45.0), eval("int8", true, 12.0)];
         let picked = pick_auto(&cands, DeviceKind::Npu).unwrap();
         assert_eq!("fp16", picked.precision);
@@ -289,6 +293,7 @@ mod tests {
 
     #[test]
     fn auto_falls_back_to_fastest_when_all_over_budget() {
+        let _why = br_testwhy::why!("documented: privacy.nsfwPrecision auto picks the fastest precision when every candidate exceeds the 60 ms latency budget (agents.md 3.3)");
         let cands = vec![eval("fp32", true, 220.0), eval("fp16", true, 140.0), eval("int8", true, 75.0)];
         let picked = pick_auto(&cands, DeviceKind::Gpu).unwrap();
         assert_eq!("int8", picked.precision);
@@ -296,11 +301,13 @@ mod tests {
 
     #[test]
     fn explicit_int8_kept() {
+        let _why = br_testwhy::why!("documented: explicit privacy.nsfwPrecision=int8 orders int8 before fp32 and fp16 fallbacks (agents.md 3.3)");
         assert_eq!(vec!["int8", "fp32", "fp16"], order("int8", DeviceKind::Npu));
     }
 
     #[test]
     fn explicit_fp16_falls_back_when_absent() {
+        let _why = br_testwhy::why!("documented: explicit privacy.nsfwPrecision=fp16 orders fp16 before fp32 and int8 fallbacks (agents.md 3.3)");
         assert_eq!(vec!["fp16", "fp32", "int8"], order("fp16", DeviceKind::Cpu));
     }
 }

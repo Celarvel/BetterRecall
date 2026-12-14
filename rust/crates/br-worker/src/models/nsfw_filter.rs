@@ -236,6 +236,7 @@ mod tests {
 
     #[test]
     fn input_landscape_1920x1080() {
+        let _why = br_testwhy::why!("documented: NSFW filter fits landscape frames into 1280x720 and zero-pads to 1280x736 with bilinear rescale (agents.md 3.3)");
         let spec = default_spec();
         let img = RgbImage {
             width: 1920,
@@ -252,6 +253,7 @@ mod tests {
 
     #[test]
     fn input_portrait() {
+        let _why = br_testwhy::why!("documented: NSFW filter fits portrait frames into 720x1280 and zero-pads to 736x1280 (agents.md 3.3)");
         let spec = default_spec();
         let img = RgbImage {
             width: 1080,
@@ -270,6 +272,7 @@ mod tests {
 
     #[test]
     fn input_small_not_upscaled() {
+        let _why = br_testwhy::why!("documented: NSFW filter does not upscale frames smaller than 1280x720 and zero-pads remaining area (agents.md 3.3)");
         let spec = default_spec();
         let img = RgbImage {
             width: 800,
@@ -286,6 +289,7 @@ mod tests {
 
     #[test]
     fn input_16x10() {
+        let _why = br_testwhy::why!("documented: NSFW filter preserves aspect ratio when fitting 16:10 frames into 1280x720 and zero-pads right and bottom (agents.md 3.3)");
         let spec = default_spec();
         let img = RgbImage {
             width: 1280,
@@ -401,6 +405,7 @@ mod tests {
 
     #[test]
     fn blocks_on_nsfw_only() {
+        let _why = br_testwhy::why!("documented: NSFW filter blocks when frame nsfw score meets fp32/fp16 0.7 threshold regardless of border score (agents.md 3.3)");
         let b = FixedScoreBackend::new(0.75, 0.2);
         let dev = b.devices()[0].clone();
         let mut f = NsfwFilter::new(b, dev, test_manifest(), "fp32", None).unwrap();
@@ -410,6 +415,7 @@ mod tests {
 
     #[test]
     fn blocks_on_border_only() {
+        let _why = br_testwhy::why!("documented: NSFW filter blocks when frame border score meets fp32/fp16 0.8 threshold (agents.md 3.3)");
         let b = FixedScoreBackend::new(0.1, 0.85);
         let dev = b.devices()[0].clone();
         let mut f = NsfwFilter::new(b, dev, test_manifest(), "fp32", None).unwrap();
@@ -419,6 +425,7 @@ mod tests {
 
     #[test]
     fn int8_uses_own_thresholds() {
+        let _why = br_testwhy::why!("documented: NSFW filter int8 uses lower thresholds (0.45 nsfw, 0.65 border) than fp32/fp16 (0.7/0.8) (agents.md 3.3)");
         let b_int8 = FixedScoreBackend::new(0.5, 0.5);
         let dev = b_int8.devices()[0].clone();
         let mut f_int8 = NsfwFilter::new(b_int8, dev.clone(), test_manifest(), "int8", None).unwrap();

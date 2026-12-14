@@ -138,6 +138,7 @@ fn lite_engine(dir: &ScopedDir, device: &str) -> RealEngine {
 
 #[test]
 fn text_only_manifest_loads_into_embedder() {
+    let _why = br_testwhy::why!("documented: BetterRecall Lite text-only manifest loads text tower only and refuses embed_image with ModelNotInstalled (4dbc43e, agents.md 3.3)");
     let dir = ScopedDir::new("lite-embedder");
     let models = dir.path().join("models");
     install_lite(&models);
@@ -176,6 +177,7 @@ fn text_only_manifest_loads_into_embedder() {
 
 #[test]
 fn lite_folder_is_the_embedder_only_without_the_full_one() {
+    let _why = br_testwhy::why!("documented: ModelCatalog picks embeddinggemma-2-lite only when full embeddinggemma-2 is absent (4dbc43e, agents.md 3.3)");
     let dir = ScopedDir::new("lite-pick");
     let models = dir.path().join("models");
     assert!(ModelCatalog::load_embedder(&models).is_none());
@@ -195,6 +197,7 @@ fn lite_folder_is_the_embedder_only_without_the_full_one() {
 
 #[test]
 fn lite_hello_reports_the_full_space_and_only_lite_components() {
+    let _why = br_testwhy::why!("documented: Lite worker hello reports full 768-dim model space and omits Full-only components from missing list (4dbc43e, agents.md 3.3)");
     let dir = ScopedDir::new("lite-hello");
     install_lite(&dir.path().join("models"));
     let engine = lite_engine(&dir, "auto");
@@ -226,6 +229,7 @@ fn lite_hello_reports_the_full_space_and_only_lite_components() {
 
 #[test]
 fn lite_embed_image_is_model_not_installed_and_keeps_the_embedder() {
+    let _why = br_testwhy::why!("90aa342: sweep 10 M1/M2 Lite embed_image must return ModelNotInstalled without tripping failed_devices or dropping text embedder");
     let dir = ScopedDir::new("lite-image");
     install_lite(&dir.path().join("models"));
     let engine = lite_engine(&dir, "auto");
@@ -263,6 +267,7 @@ fn lite_embed_image_is_model_not_installed_and_keeps_the_embedder() {
 
 #[test]
 fn lite_bench_measures_text_on_the_cpu_and_the_cache_is_reused() {
+    let _why = br_testwhy::why!("documented: Lite bench measures text-only embedder on CPU regardless of device setting and reuses device.json cache (4dbc43e, agents.md 3.3)");
     let dir = ScopedDir::new("lite-bench");
     install_lite(&dir.path().join("models"));
     for device in ["npu", "gpu", "cpu"] {
@@ -293,6 +298,7 @@ fn lite_bench_measures_text_on_the_cpu_and_the_cache_is_reused() {
 
 #[test]
 fn full_install_still_reports_every_component_missing() {
+    let _why = br_testwhy::why!("documented: Full install with both folders present uses full embeddinggemma-2 and reports missing Full components (4dbc43e, agents.md 3.3)");
     let dir = ScopedDir::new("lite-missing-full");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
@@ -326,6 +332,7 @@ fn full_install_still_reports_every_component_missing() {
 
 #[test]
 fn lite_loads_lite_embedder_even_with_full_installed() {
+    let _why = br_testwhy::why!("S8 (7099325): worker ignored inference.edition=lite when full embedder existed on disk; load_embedder_for must follow edition");
     let dir = ScopedDir::new("lite-edition-pick");
     let models = dir.path().join("models");
     install_lite(&models);
@@ -340,6 +347,7 @@ fn lite_loads_lite_embedder_even_with_full_installed() {
 
 #[test]
 fn lite_without_lite_embedder_uses_full_text_only() {
+    let _why = br_testwhy::why!("S8 (7099325): Lite edition without lite folder must strip vision graphs from full embedder and run text-only");
     let dir = ScopedDir::new("lite-edition-full-only");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
@@ -352,6 +360,7 @@ fn lite_without_lite_embedder_uses_full_text_only() {
 
 #[test]
 fn embed_image_refused_in_lite_with_full_installed() {
+    let _why = br_testwhy::why!("S8 (7099325): Lite edition must refuse embed_image with ModelNotInstalled even when full embedder folder is present");
     let dir = ScopedDir::new("lite-edition-no-image");
     install_embedding_gemma(&dir.path().join("models"), None);
     let s = test_settings(dir.path(), |x| {
@@ -379,6 +388,7 @@ fn embed_image_refused_in_lite_with_full_installed() {
 
 #[test]
 fn lite_worker_answers_nsfw_check_and_refuses_embed_image() {
+    let _why = br_testwhy::why!("documented: X1e (06f4a63) Lite worker serves nsfw_check via NSFW filter while still refusing embed_image (agents.md 2.3, 3.3)");
     let dir = ScopedDir::new("lite-nsfw-check");
     let models = dir.path().join("models");
     install_lite(&models);

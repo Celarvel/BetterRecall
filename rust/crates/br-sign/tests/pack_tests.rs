@@ -62,6 +62,7 @@ fn find_debug_installer_stub() -> PathBuf {
 
 #[test]
 fn pack_round_trips_and_installs_silently_on_dev_root() {
+    let _why = br_testwhy::why!("documented: br-sign pack writes the 64-byte BRSETUP1 trailer and setup.json, skips layout Setup.exe, and installs silently (agents.md 2.5, 3.9)");
     let env = PackTestEnv::new("demo");
     let layout = env.root.join("layout");
     fs::create_dir_all(layout.join("worker")).expect("create worker dir");

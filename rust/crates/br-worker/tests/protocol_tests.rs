@@ -30,6 +30,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
 #[test]
 fn server_pid_is_this_process() {
+    let _why = br_testwhy::why!("documented: PRIVACY (agent_pipe.rs) AgentPipe::verify_server checks named pipe server PID image path and rejects non-agent binaries (agents.md 2.3, 3.3)");
     let name = PipeNames::new_worker();
     let (server_raw, ev) = create_overlapped_pipe_server(&name, 4096, 4096);
     let client = AgentPipe::connect(&name, Duration::from_secs(5)).expect("connect");
@@ -54,6 +55,7 @@ fn server_pid_is_this_process() {
 
 #[test]
 fn hello_reports_fake_and_dim() {
+    let _why = br_testwhy::why!("documented: hello op returns protocol version 1, ep, dim, and missing list over the framed pipe (agents.md 2.3)");
     let mut h = PipeHarness::fake(512, Duration::from_secs(60));
     let (r, p) = h.call(
         WorkerRequest {
@@ -75,6 +77,7 @@ fn hello_reports_fake_and_dim() {
 
 #[test]
 fn embed_text_returns_normalised_vector_at_index_dim() {
+    let _why = br_testwhy::why!("documented: embed_text returns L2-normalised f32 payload at requested index.dim (768/512/256) (agents.md 2.3)");
     for dim in [768, 512, 256] {
         let mut h = PipeHarness::fake(dim, Duration::from_secs(60));
         let (r, p) = h.call(
@@ -98,6 +101,7 @@ fn embed_text_returns_normalised_vector_at_index_dim() {
 
 #[test]
 fn fake_text_is_deterministic_and_query_document_close() {
+    let _why = br_testwhy::why!("documented: FakeEngine NFKC word-hash text vectors are deterministic with high query/document cosine for matching text (agents.md 3.3)");
     let mut h = PipeHarness::fake(768, Duration::from_secs(60));
     let mut embed = |t: &str, k: &str| -> Vec<f32> {
         let (_, p) = h.call(
@@ -127,6 +131,7 @@ fn fake_text_is_deterministic_and_query_document_close() {
 
 #[test]
 fn embed_image_encoded_formats() {
+    let _why = br_testwhy::why!("documented: embed_image accepts webp, jpeg, and png wire formats and returns dim*4-byte vector payload (agents.md 2.3)");
     for format in ["webp", "jpeg", "png"] {
         let mut h = PipeHarness::fake(256, Duration::from_secs(60));
         let bytes = b"not really an image, the fake engine only hashes it";
@@ -164,6 +169,7 @@ fn assert_bad(h: &mut PipeHarness, r: WorkerRequest, payload: &[u8]) {
 
 #[test]
 fn embed_image_bgra8_and_errors() {
+    let _why = br_testwhy::why!("documented: embed_image and nsfw_check validate bgra8 dimensions/stride, format, non-empty payload, and nsfw threshold in (0, 1] (agents.md 2.3)");
     let mut h = PipeHarness::fake(768, Duration::from_secs(60));
     let px = bgra(8, 4, 10, 20, 30);
     let (ok, p) = h.call(
@@ -308,6 +314,7 @@ fn embed_image_bgra8_and_errors() {
 
 #[test]
 fn nsfw_check_op_and_legacy_fields() {
+    let _why = br_testwhy::why!("documented: X1e (06f4a63) nsfw_check op validates payload and returns empty payload, and WorkerRequest ignores legacy nsfwGrid/nsfwDetector fields (agents.md 2.3)");
     let mut h = PipeHarness::fake(768, Duration::from_secs(60));
     let px = bgra(8, 4, 10, 20, 30);
     let (ok, payload) = h.call(
@@ -349,6 +356,7 @@ fn nsfw_check_op_and_legacy_fields() {
 
 #[test]
 fn embed_text_errors() {
+    let _why = br_testwhy::why!("documented: embed_text rejects missing text, missing kind, and unknown kind with BadRequest (agents.md 2.3)");
     let mut h = PipeHarness::fake(768, Duration::from_secs(60));
     assert_bad(
         &mut h,
@@ -382,6 +390,7 @@ fn embed_text_errors() {
 
 #[test]
 fn transcribe_speech_silence_and_errors() {
+    let _why = br_testwhy::why!("documented: transcribe requires f32 mono 16 kHz PCM, valid source (mic/system), valid Whisper language, and finite samples (agents.md 2.3)");
     let mut h = PipeHarness::fake(768, Duration::from_secs(60));
     let speech = WorkerRequest {
         op: "transcribe".into(),
@@ -443,6 +452,7 @@ fn transcribe_speech_silence_and_errors() {
 
 #[test]
 fn bench_and_shutdown() {
+    let _why = br_testwhy::why!("documented: bench, benchThreads, and shutdown ops return expected fields and shutdown exits WorkerLoop with LoopExit::Shutdown (agents.md 2.3)");
     let mut h = PipeHarness::fake(768, Duration::from_secs(60));
     let (b, _) = h.call(
         WorkerRequest {
@@ -477,6 +487,7 @@ fn bench_and_shutdown() {
 
 #[test]
 fn unknown_op_and_bad_json() {
+    let _why = br_testwhy::why!("documented: unknown ops, malformed JSON, wrong field types, and non-object JSON return BadRequest while keeping the pipe usable (agents.md 2.3)");
     let mut h = PipeHarness::fake(768, Duration::from_secs(60));
     assert_bad(
         &mut h,
@@ -515,6 +526,7 @@ unsafe impl Send for SendHandle {}
 
 #[test]
 fn requests_answered_in_arrival_order() {
+    let _why = br_testwhy::why!("documented: pipelined embed_text requests on the same lane are answered in arrival order with matching request IDs (agents.md 2.3)");
     use br_worker::protocol::worker_loop::{FrameRead, PipeIo};
     let mut h = PipeHarness::fake(768, Duration::from_secs(60));
     let raw_handle = SendHandle(h.server_raw);
@@ -554,6 +566,7 @@ fn requests_answered_in_arrival_order() {
 
 #[test]
 fn exits_when_pipe_closes() {
+    let _why = br_testwhy::why!("documented: WorkerLoop exits cleanly with LoopExit::PipeClosed when the agent closes the named pipe (agents.md 2.3, 3.3)");
     let mut h = PipeHarness::fake(768, Duration::from_secs(60));
     h.close_server();
     assert_eq!(LoopExit::PipeClosed, h.join_loop());
@@ -561,6 +574,7 @@ fn exits_when_pipe_closes() {
 
 #[test]
 fn exits_when_idle() {
+    let _why = br_testwhy::why!("documented: WorkerLoop exits with LoopExit::Idle after idleExitS without traffic (agents.md 2.3, 3.3)");
     let mut h = PipeHarness::fake(768, Duration::from_millis(300));
     assert!(
         h.call(
@@ -578,6 +592,7 @@ fn exits_when_idle() {
 
 #[test]
 fn oversized_header_is_a_protocol_error() {
+    let _why = br_testwhy::why!("documented: header length exceeding BinaryFrame::MAX_HEADER_BYTES terminates WorkerLoop with LoopExit::ProtocolError (agents.md 2.3)");
     let mut h = PipeHarness::fake(768, Duration::from_secs(60));
     let len = ((BinaryFrame::MAX_HEADER_BYTES as u32) + 1).to_le_bytes();
     write_raw_overlapped(h.server_raw, &len);
@@ -629,6 +644,7 @@ impl IWorkerEngine for ThrowingEngine {
 
 #[test]
 fn engine_exceptions_map_to_wire_errors() {
+    let _why = br_testwhy::why!("documented: Internal, ModelNotInstalled, DeviceFailed, and NaN model outputs map to exact wire error prefixes (agents.md 2.3)");
     let dir = ScopedDir::new("errs");
     let s = test_settings(dir.path(), |_| {});
     let mut h = PipeHarness::start(
@@ -699,6 +715,7 @@ fn engine_exceptions_map_to_wire_errors() {
 
 #[test]
 fn idle_timer_firing_mid_frame_finishes_the_frame() {
+    let _why = br_testwhy::why!("documented: idle timeout firing after header length bytes arrived must finish reading and answering the in-flight frame before idle exit (agents.md 2.3)");
     use br_worker::protocol::worker_loop::{FrameRead, PipeIo};
     let dir = ScopedDir::new("idle-mid");
     let s = test_settings(dir.path(), |x| x.inference.fake = true);
@@ -827,6 +844,7 @@ fn ocr_req() -> WorkerRequest {
 
 #[test]
 fn c1_dense_screen_ocr_reply_reaches_the_agent() {
+    let _why = br_testwhy::why!("documented: C1 dense 100-line UTF-8 OCR reply fits within raised header limit and reaches the agent without breaking the pipe (agents.md 2.3)");
     let dir = ScopedDir::new("s3i-c1");
     let s = test_settings(dir.path(), |x| x.inference.fake = true);
     let eng = Arc::new(OcrStubEngine {
@@ -849,6 +867,7 @@ fn c1_dense_screen_ocr_reply_reaches_the_agent() {
 
 #[test]
 fn c1_reply_over_the_header_limit_is_an_error_and_the_pipe_stays_in_step() {
+    let _why = br_testwhy::why!("documented: C1 reply exceeding header limit returns Internal error without desynchronizing subsequent pipe requests (agents.md 2.3)");
     let dir = ScopedDir::new("s3i-c1-over");
     let s = test_settings(dir.path(), |x| x.inference.fake = true);
     let eng = Arc::new(OcrStubEngine {
@@ -886,6 +905,7 @@ fn c1_reply_over_the_header_limit_is_an_error_and_the_pipe_stays_in_step() {
 
 #[test]
 fn c17_overflow_reaches_the_agent_as_device_failed() {
+    let _why = br_testwhy::why!("documented: C17 OCR box-count overflow maps to Device failed wire error while keeping the worker loop alive (agents.md 2.3)");
     let dir = ScopedDir::new("s3i-c17");
     let s = test_settings(dir.path(), |x| x.inference.fake = true);
     let eng = Arc::new(OcrStubEngine {
@@ -995,6 +1015,7 @@ fn run_keepalive_case(handler_ms: u64, every: Duration, max: Duration) -> Vec<(i
 
 #[test]
 fn long_request_sends_keepalives_before_its_reply() {
+    let _why = br_testwhy::why!("documented: LOCK (worker_loop.rs) long requests emit id=0 keepalive frames periodically before the final reply (agents.md 2.3)");
     let arrivals = run_keepalive_case(
         700,
         Duration::from_millis(100),
@@ -1008,6 +1029,7 @@ fn long_request_sends_keepalives_before_its_reply() {
 
 #[test]
 fn fast_request_sends_no_keepalive() {
+    let _why = br_testwhy::why!("documented: requests completing before KEEPALIVE_EVERY emit no id=0 keepalive frames (agents.md 2.3)");
     let arrivals = run_keepalive_case(0, Duration::from_millis(300), Duration::from_secs(60));
     let ids: Vec<i64> = arrivals.into_iter().map(|(id, _)| id).collect();
     assert_eq!(vec![7i64], ids);
@@ -1015,6 +1037,7 @@ fn fast_request_sends_no_keepalive() {
 
 #[test]
 fn keepalives_stop_after_their_cap() {
+    let _why = br_testwhy::why!("documented: keepalive timer stops emitting id=0 frames after KEEPALIVE_MAX cap (agents.md 2.3)");
     let every = Duration::from_millis(100);
     let max = Duration::from_millis(250);
     let arrivals = run_keepalive_case(1500, every, max);
@@ -1069,6 +1092,7 @@ impl IWorkerEngine for OverlapEngine {
 
 #[test]
 fn keepalives_stay_spaced_when_an_older_request_ends() {
+    let _why = br_testwhy::why!("bcd1132: sweep 17 finishing an older concurrent request triggered a burst of keepalives; keepalives must stay spaced across overlapping lanes");
     use br_worker::protocol::worker_loop::{FrameRead, PipeIo};
     let dir = ScopedDir::new("keepalive-overlap");
     let s = test_settings(dir.path(), |x| x.inference.fake = true);
@@ -1127,6 +1151,7 @@ fn keepalives_stay_spaced_when_an_older_request_ends() {
 
 #[test]
 fn missing_model_failure_is_logged_once_per_op_and_model() {
+    let _why = br_testwhy::why!("documented: Model not installed failures are deduplicated to log once per (op, model) while BadRequest logs every time (agents.md 3.3)");
     let dir = ScopedDir::new("s3l");
     let s = test_settings(dir.path(), |_| {});
     let h = RequestHandler::new(&FakeEngine, move || s.clone());
@@ -1146,6 +1171,7 @@ fn missing_model_failure_is_logged_once_per_op_and_model() {
 
 #[test]
 fn embed_and_bench_replies_name_the_embedder() {
+    let _why = br_testwhy::why!("documented: embed_text, embed_image, and bench replies include model, revision, and device while shutdown omits them (agents.md 2.3)");
     let dir = ScopedDir::new("s4w-id");
     let s = test_settings(dir.path(), |x| x.index.dim = 256);
     let h = RequestHandler::new(&FakeEngine, move || s.clone());
@@ -1202,6 +1228,7 @@ fn embed_and_bench_replies_name_the_embedder() {
 
 #[test]
 fn hello_without_an_embedder_has_an_empty_revision_and_names_nothing() {
+    let _why = br_testwhy::why!("documented: hello without an installed embedder returns empty revision and lists embeddinggemma-2 in missing; embed_text returns Model not installed (agents.md 2.3)");
     let dir = ScopedDir::new("s4w-noemb");
     let s = test_settings(dir.path(), |x| {
         x.inference.fake = false;
@@ -1260,6 +1287,7 @@ fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> std:
 
 #[test]
 fn worker_exe_embeds_a_utf8_active_code_page_manifest() {
+    let _why = br_testwhy::why!("D-6 (194adca): narrow OpenVINO and GenAI paths failed under non-ASCII user profiles; br-worker.exe must embed UTF-8 activeCodePage manifest");
     let bytes = std::fs::read(env!("CARGO_BIN_EXE_br-worker")).expect("worker exe");
     let needle = b">UTF-8</activeCodePage>";
     assert!(
@@ -1270,6 +1298,7 @@ fn worker_exe_embeds_a_utf8_active_code_page_manifest() {
 
 #[test]
 fn worker_exe_exits_2_on_bad_settings_stdin() {
+    let _why = br_testwhy::why!("documented: br-worker.exe exits with code 2 on missing, malformed, or >64 KiB --settings-stdin without starting engine (f558b63, agents.md 3.3)");
     use std::io::Write;
     use std::process::Stdio;
 
@@ -1328,6 +1357,7 @@ fn worker_exe_exits_2_on_bad_settings_stdin() {
 
 #[test]
 fn worker_exe_rejects_non_agent_pipe_server_and_bad_pipe_name() {
+    let _why = br_testwhy::why!("documented: PRIVACY (agent_pipe.rs) br-worker.exe exits 4 on non-agent pipe server and exits 2 on invalid pipe name (f558b63, agents.md 2.3, 3.3)");
     use std::process::Stdio;
 
     let exe = env!("CARGO_BIN_EXE_br-worker");
@@ -1437,6 +1467,7 @@ impl IWorkerEngine for NsfwDropEngine {
 
 #[test]
 fn nsfw_drop_reply_carries_the_filter_scores() {
+    let _why = br_testwhy::why!("documented: X1e (06f4a63) dropped embed_image replies serialize nsfwScores JSON (filterNsfw/filterBorder) and pass-through omits it (agents.md 2.3)");
     let dir = ScopedDir::new("nsfw-scores");
     let s = test_settings(dir.path(), |x| x.inference.fake = true);
     let h = RequestHandler::new(&NsfwDropEngine, move || s.clone());
@@ -1523,6 +1554,7 @@ impl IWorkerEngine for LoadingEngine {
 
 #[test]
 fn loading_worker_sends_keepalives_instead_of_exiting_idle() {
+    let _why = br_testwhy::why!("0130716: worker exited idle during slow background model preload; loading worker must send id=0 keepalives and exit idle only after loading finishes");
     use br_worker::protocol::worker_loop::{FrameRead, PipeIo};
     let dir = ScopedDir::new("loading-idle");
     let s = test_settings(dir.path(), |x| x.inference.fake = true);
@@ -1657,6 +1689,7 @@ fn text_req(id: i64) -> WorkerRequest {
 
 #[test]
 fn screen_reads_run_beside_embedding() {
+    let _why = br_testwhy::why!("documented: c1ddc43 worker OCR and embedding run concurrently in separate lanes instead of serializing (agents.md 2.3, 3.3)");
     let (mut h, _dir) = lane_harness("lanes-overlap", 600, 600);
     write_req(&mut h, &WorkerRequest { id: 1, ..ocr_req() }, &[0u8; 16]);
     write_req(&mut h, &text_req(2), &[]);
@@ -1669,6 +1702,7 @@ fn screen_reads_run_beside_embedding() {
 
 #[test]
 fn a_fast_embed_is_answered_before_a_slow_screen_read() {
+    let _why = br_testwhy::why!("documented: c1ddc43 fast embed_text replies ahead of an in-flight slow OCR request across concurrent worker lanes (agents.md 2.3, 3.3)");
     let (mut h, _dir) = lane_harness("lanes-order", 800, 0);
     write_req(&mut h, &WorkerRequest { id: 1, ..ocr_req() }, &[0u8; 16]);
     write_req(&mut h, &text_req(2), &[]);
@@ -1680,6 +1714,7 @@ fn a_fast_embed_is_answered_before_a_slow_screen_read() {
 
 #[test]
 fn other_ops_wait_for_both_lanes() {
+    let _why = br_testwhy::why!("documented: c1ddc43 exclusive ops like hello wait for in-flight OCR and embedding lanes to drain before running (agents.md 2.3, 3.3)");
     let (mut h, _dir) = lane_harness("lanes-exclusive", 500, 500);
     write_req(&mut h, &WorkerRequest { id: 1, ..ocr_req() }, &[0u8; 16]);
     write_req(&mut h, &text_req(2), &[]);
@@ -1700,6 +1735,7 @@ fn other_ops_wait_for_both_lanes() {
 
 #[test]
 fn transcription_runs_beside_embedding() {
+    let _why = br_testwhy::why!("f5cd197: Whisper transcription blocked embedding on the same lane; audio lane must run transcription beside embedding");
     let (mut h, _dir) = lane_harness("lanes-audio", 0, 600);
     write_req(&mut h, &text_req(1), &[]);
     write_req(
@@ -1725,6 +1761,7 @@ fn transcription_runs_beside_embedding() {
 
 #[test]
 fn hello_reports_three_lanes() {
+    let _why = br_testwhy::why!("f5cd197: worker hello must report lanes=3 (embed, screen, audio) after adding the audio lane");
     let (mut h, _dir) = lane_harness("lanes-hello", 0, 0);
     let (r, _) = h.call(
         WorkerRequest {

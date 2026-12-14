@@ -912,6 +912,7 @@ mod tests {
 
     #[test]
     fn dark_only_when_apps_are_dark_without_high_contrast_on_1903_or_later() {
+        let _why = br_testwhy::why!("documented: dark Setup activates only when AppsUseLightTheme=0, High Contrast is off, and Windows is 1903+ (agents.md 3.9)");
         assert!(wants_dark(Some(0), false, 26100));
         assert!(!wants_dark(Some(1), false, 26100), "apps light");
         assert!(!wants_dark(None, false, 26100), "value missing");
@@ -921,6 +922,7 @@ mod tests {
 
     #[test]
     fn lightness_flips_and_hue_stays() {
+        let _why = br_testwhy::why!("f72fbc6: dark Aero wizard frame stayed light; pixel darkening maps white to #202020 while keeping accent blue hue (agents.md 5)");
         assert_eq!((0x20, 0x20, 0x20), darken_pixel(0xff, 0xff, 0xff));
         assert_eq!((0xff, 0xff, 0xff), darken_pixel(0, 0, 0));
         let (v, _, _) = darken_pixel(0xf0, 0xf0, 0xf0);
@@ -932,6 +934,7 @@ mod tests {
 
     #[test]
     fn bitmap_is_darkened_pixel_by_pixel() {
+        let _why = br_testwhy::why!("f72fbc6: dark Aero frame darkening must flip RGB pixels while leaving alpha intact (agents.md 5)");
         let mut px = vec![0xffu8; 2 * 4];
         px[4..7].copy_from_slice(&[0, 0, 0]);
         darken_bitmap(&mut px, 2, 0, 0);
@@ -942,6 +945,7 @@ mod tests {
 
     #[test]
     fn glass_rows_keep_blank_pixels_and_flip_drawn_ones() {
+        let _why = br_testwhy::why!("4a0870a: dark Setup had a white glass band; glass row darkening keeps blank pixels transparent and flips drawn caption pixels (agents.md 5)");
         let (w, h) = (8, 3);
         let mut px = vec![0u8; w * h * 4];
         px[(w + 4) * 4..(w + 4) * 4 + 4].copy_from_slice(&[0, 0, 0, 0xff]);
@@ -957,6 +961,7 @@ mod tests {
 
     #[test]
     fn glass_edges_stay_premultiplied() {
+        let _why = br_testwhy::why!("675d1b5: premultiplied glass caused jagged dark Setup caption edges; darkened glass pixels must stay premultiplied (agents.md 5)");
         let mut px = vec![0u8, 0, 0, 128];
         darken_bitmap(&mut px, 1, 1, 1);
         assert_eq!(&px[..], &[128, 128, 128, 128]);
@@ -965,6 +970,7 @@ mod tests {
 
     #[test]
     fn header_row_is_opaque_page_colour_with_the_caption_blended() {
+        let _why = br_testwhy::why!("675d1b5: dark Setup header glass needed opaque page grey with alpha-blended caption (agents.md 5)");
         let mut px = vec![0u8, 0, 0, 128, 0, 0, 0, 0];
         darken_bitmap(&mut px, 2, 1, 0);
         assert_eq!(px[3], 0xff);
@@ -975,6 +981,7 @@ mod tests {
 
     #[test]
     fn gdi_pixels_on_glass_flip_instead_of_vanishing() {
+        let _why = br_testwhy::why!("05c6981: GDI-drawn pixels with zero alpha on glass vanished when darkened; flip non-zero RGB pixels even when alpha is 0");
         let mut px = vec![0x40u8, 0x40, 0x40, 0, 0xe0, 0xe0, 0xe0, 0, 0, 0, 0, 0];
         darken_bitmap(&mut px, 3, 1, 0);
         assert!(px[0] > 0xc0 && px[3] == 0xff, "arrow light: {:?}", &px[..4]);
@@ -984,6 +991,7 @@ mod tests {
 
     #[test]
     fn header_row_centres_the_caption() {
+        let _why = br_testwhy::why!("675d1b5: dark Setup header row must centre the caption vertically with equal space above and below");
         let (w, glass) = (10, 64);
         let mut px = vec![0u8; w * glass * 4];
         for y in 36..=52 {
@@ -997,6 +1005,7 @@ mod tests {
 
     #[test]
     fn cleartype_fringes_turn_grey() {
+        let _why = br_testwhy::why!("4a0870a: darkening ClearType subpixel fringes produced colored artifacts; non-blue low-chroma fringes must desaturate to grey");
         let (b, g, r) = darken_pixel(0xe0, 0xd0, 0xf0);
         assert!(b == g && g == r, "fringe {b:#x} {g:#x} {r:#x}");
         let (b, g, r) = darken_pixel(0x60, 0x60, 0xd0);
@@ -1007,6 +1016,7 @@ mod tests {
 
     #[test]
     fn back_face_only_on_hover_or_press() {
+        let _why = br_testwhy::why!("4342d58: Setup-drawn dark Back button must show face fill only when enabled and hovered or pressed (agents.md 5)");
         assert_eq!(back_face(true, false, false), None);
         assert_eq!(back_face(true, true, false), Some(BUTTON_HOT));
         assert_eq!(back_face(true, true, true), Some(BACK_PRESSED));
@@ -1015,6 +1025,7 @@ mod tests {
 
     #[test]
     fn glyph_states_follow_the_theme_numbering() {
+        let _why = br_testwhy::why!("documented: dark custom-drawn checkboxes/radios map check/enabled/pressed/hot to Win32 Visual Styles state IDs 1..12 (f08ce29)");
         assert_eq!(1, glyph_state(0, true, false, false));
         assert_eq!(2, glyph_state(0, true, false, true));
         assert_eq!(7, glyph_state(1, true, true, false));

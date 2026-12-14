@@ -50,6 +50,7 @@ fn s(v: &[&str]) -> Vec<String> {
 
 #[test]
 fn usage_on_missing_or_wrong_verb() {
+    let _why = br_testwhy::why!("documented: bad CLI args print usage to stderr and exit 1 without connecting (agents.md 2.4, 3.7)");
     for args in [s(&[]), s(&["ipc"]), s(&["status", "now"])] {
         let mut out = Vec::new();
         let mut err = Vec::new();
@@ -75,6 +76,7 @@ fn usage_on_missing_or_wrong_verb() {
 
 #[test]
 fn not_running_and_ipc_off_exit_codes() {
+    let _why = br_testwhy::why!("documented: CLI exits 2 if not running or untrusted (PRIVACY lib.rs:162) and 3 if IPC off (agents.md 2.4)");
     for (trusted, not_answering_msg, not_answering_exit, expected_msg, expected_exit) in [
         (
             true,
@@ -127,6 +129,7 @@ fn not_running_and_ipc_off_exit_codes() {
 
 #[test]
 fn ok_and_error_envelopes_map_to_exit_0_and_1() {
+    let _why = br_testwhy::why!("documented: CLI ipc exits 0 on ok:true and 1 on ok:false envelopes (agents.md 2.4)");
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = run_cli(
@@ -182,6 +185,7 @@ fn ok_and_error_envelopes_map_to_exit_0_and_1() {
 
 #[test]
 fn failed_purge_confirm_prints_hint_to_stderr() {
+    let _why = br_testwhy::why!("aea96af: CLI purge confirm failed without session token; lone purge confirm prints usage hint to stderr (agents.md 2.4)");
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = run_cli(
@@ -207,6 +211,7 @@ fn failed_purge_confirm_prints_hint_to_stderr() {
 
 #[test]
 fn io_error_or_invalid_json_returns_1() {
+    let _why = br_testwhy::why!("documented: CLI ipc exits 1 when the pipe returns no response or invalid JSON (agents.md 2.4)");
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = run_cli(
@@ -248,6 +253,7 @@ fn io_error_or_invalid_json_returns_1() {
 
 #[test]
 fn subscribe_streams_until_eof() {
+    let _why = br_testwhy::why!("documented: CLI ipc subscribe streams lines until pipe close (agents.md 2.4, 3.7)");
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = run_cli(
@@ -283,6 +289,7 @@ fn subscribe_streams_until_eof() {
 
 #[test]
 fn purge_with_yes_and_interactive_prompt_flow() {
+    let _why = br_testwhy::why!("aea96af: CLI purge never confirmed across separate pipes; CliPurge previews and confirms on one connection with --yes or prompt");
     let sent = Arc::new(Mutex::new(Vec::new()));
     let sent_c = Arc::clone(&sent);
     let mut out = Vec::new();
@@ -398,6 +405,7 @@ fn test_tmp_root() -> PathBuf {
 
 #[test]
 fn mcp_clients_add_remove_snippet_and_unknown_id() {
+    let _why = br_testwhy::why!("8d46ade (D3, D5): mcp add wrote entries for unusable relays and always printed backup note; verify relay check, backup notes, and CLI exit codes");
     let base = test_tmp_root();
     fs::create_dir_all(&base).expect("create BR_TEST_TMP root");
     let tmp = tempfile::Builder::new()

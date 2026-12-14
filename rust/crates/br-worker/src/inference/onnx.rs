@@ -649,6 +649,7 @@ mod tests {
 
     #[test]
     fn amd_devices_are_plugin_devices_named_experimental() {
+        let _why = br_testwhy::why!("documented: AMD WinML plugin devices use AMD:<prov>:<kind>:<hw_id>, Plugin:<prov>, and (Experimental) suffix (agents.md 3.3)");
         let npu = amd_device_info("VitisAIExecutionProvider", DeviceKind::Npu, 0x17f0, 0);
         assert_eq!(DeviceKind::Npu, npu.kind);
         assert_eq!("AMD:VitisAI:npu:6128", npu.id);
@@ -664,6 +665,7 @@ mod tests {
 
     #[test]
     fn amd_is_off_unless_the_setting_turns_it_on() {
+        let _why = br_testwhy::why!("documented: PRIVACY (onnx.rs) AMD experimental discovery is off unless inference.amdExperimental is true; failed devices are tracked (agents.md 3.3)");
         assert!(!amd_experimental());
         assert!(amd_state().is_none());
         assert!(!amd_device_failed("AMD:VitisAI:npu:1"));
@@ -674,6 +676,7 @@ mod tests {
 
     #[test]
     fn parse_ort_opt_level_maps_env_values() {
+        let _why = br_testwhy::why!("documented: BR_ORT_OPT maps all, basic, disable, and default to ORT graph optimization levels (agents.md 3.3)");
         assert!(matches!(parse_ort_opt_level(None), GraphOptimizationLevel::All));
         assert!(matches!(parse_ort_opt_level(Some("all")), GraphOptimizationLevel::All));
         assert!(matches!(parse_ort_opt_level(Some("basic")), GraphOptimizationLevel::Level1));

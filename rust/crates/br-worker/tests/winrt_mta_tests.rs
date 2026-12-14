@@ -11,6 +11,7 @@ use br_worker::{run_with_mta_init, start_engine_with_mta};
 
 #[test]
 fn user_profile_languages_cached_across_threads() {
+    let _why = br_testwhy::why!("9893ab5: WinRT apartment teardown across worker threads caused crashes; user_profile_languages must stay cached and safe across threads");
     let mut handles = Vec::new();
     for _ in 0..4 {
         handles.push(thread::spawn(|| {
@@ -38,6 +39,7 @@ fn user_profile_languages_cached_across_threads() {
 
 #[test]
 fn worker_start_initialises_mta_before_first_model_step() {
+    let _why = br_testwhy::why!("9893ab5: worker leaked or dropped WinRT MTA apartment; MTA keep-alive must initialise before first model step");
     let order = RefCell::new(Vec::new());
     let out = run_with_mta_init(
         || order.borrow_mut().push("mta_keep_alive"),

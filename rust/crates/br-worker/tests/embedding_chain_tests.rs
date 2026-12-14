@@ -359,6 +359,7 @@ fn chat_screen() -> RenderedScreen {
 #[test]
 #[ignore = "needs BR_EMB_CHAIN"]
 fn both_hello_and_embed_all_precisions_and_devices() {
+    let _why = br_testwhy::why!("3130939: Embedding 1.0 chain fixes; verifies real model hello identity, textRevision, fp16/int8 caching, and 768-dim unit vectors");
     let model_dir = chain_dir("both");
     let screen_a = spreadsheet_screen();
     let screen_b = chat_screen();
@@ -468,6 +469,7 @@ fn both_hello_and_embed_all_precisions_and_devices() {
 #[test]
 #[ignore = "needs BR_EMB_CHAIN"]
 fn cross_precision_agreement_on_cpu() {
+    let _why = br_testwhy::why!("3130939: INT8 dynamic quantization gave wrong outputs under OpenVINO (cos 0.83); CPU ORT fp16 vs int8 must agree >= 0.95 image and >= 0.97 text");
     let model_dir = chain_dir("both");
     let screen = spreadsheet_screen();
     let query = "quarterly sales revenue report";
@@ -550,6 +552,7 @@ fn cross_precision_agreement_on_cpu() {
 #[test]
 #[ignore = "needs BR_EMB_CHAIN"]
 fn pruned_precision_folders_load_and_fallback() {
+    let _why = br_testwhy::why!("3130939: pruned precision folders failed when requested precision absent; manifest must resolve and fall back to installed fp16 or int8 build");
     let screen = spreadsheet_screen();
     print_table_header();
 
@@ -606,6 +609,7 @@ fn pruned_precision_folders_load_and_fallback() {
 #[test]
 #[ignore = "needs BR_EMB_CHAIN"]
 fn lite_embedder_text_only_and_parity_with_full() {
+    let _why = br_testwhy::why!("3130939: Lite text-only embedder must refuse embed_image with ModelNotInstalled and match Full text vectors >= 0.999 cosine");
     let lite_dir = chain_dir("lite");
     let full_dir = chain_dir("both");
     let screen = spreadsheet_screen();
@@ -735,6 +739,7 @@ fn lite_embedder_text_only_and_parity_with_full() {
 #[test]
 #[ignore = "needs BR_EMB_CHAIN"]
 fn retrieval_sanity_spreadsheet_ranks_above_chat_on_cpu() {
+    let _why = br_testwhy::why!("3130939: Embedding 1.0 chain end-to-end retrieval gate verifies spreadsheet query ranks spreadsheet screen above chat in both fp16 and int8");
     let model_dir = chain_dir("both");
     let sheet = spreadsheet_screen();
     let chat = chat_screen();

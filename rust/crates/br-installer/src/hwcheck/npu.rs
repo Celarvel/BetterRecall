@@ -107,6 +107,7 @@ mod tests {
 
     #[test]
     fn only_intel_npus_count() {
+        let _why = br_testwhy::why!("42fa172: stage 1 AI accelerator NPU check accepts Intel VEN_8086 only and rejects AMD/Qualcomm NPUs (agents.md 3.9)");
         assert!(is_used_npu(
             r"PCI\VEN_8086&DEV_7D1D&SUBSYS_00000000&REV_04 PCI\VEN_8086&DEV_7D1D"
         ));
@@ -118,6 +119,7 @@ mod tests {
 
     #[test]
     fn amd_xdna_npus_are_recognised() {
+        let _why = br_testwhy::why!("10e0e04: AMD XDNA NPUs (VEN_1022 DEV_1502/DEV_17F0) are detected as Experimental without matching other AMD PCI devices (agents.md 3.9)");
         assert!(is_amd_xdna(r"PCI\VEN_1022&DEV_1502&SUBSYS_00000000&REV_00"));
         assert!(is_amd_xdna(r"pci\ven_1022&dev_17f0&rev_10"));
         assert!(!is_amd_xdna(r"PCI\VEN_1022&DEV_1481"));

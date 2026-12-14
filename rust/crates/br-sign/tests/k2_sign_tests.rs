@@ -73,6 +73,7 @@ fn layout(t: &Path) -> PathBuf {
 
 #[test]
 fn manifest_writes_sig_json_verifiable_by_trust() {
+    let _why = br_testwhy::why!("documented: br-sign manifest writes integrity.sig.json (no raw .sig) verifiable under the trust chain (agents.md 3.14)");
     let t = Tmp::new("manifest");
     let (trust, a_pem, _) = setup(&t.0);
     let l = layout(&t.0);
@@ -99,6 +100,7 @@ fn manifest_writes_sig_json_verifiable_by_trust() {
 
 #[test]
 fn signing_with_retired_key_is_refused() {
+    let _why = br_testwhy::why!("5a91b12 (M16): br-sign manifest and update must refuse non-active release keys and leave no signature file (agents.md 3.14)");
     let t = Tmp::new("retired");
     let (trust, _, r_pem) = setup(&t.0);
     let l = layout(&t.0);
@@ -138,6 +140,7 @@ fn signing_with_retired_key_is_refused() {
 
 #[test]
 fn update_writes_sig_json_verifiable_by_trust() {
+    let _why = br_testwhy::why!("documented: br-sign update writes update.json and update.sig.json verifiable under the trust chain (agents.md 3.14)");
     let t = Tmp::new("update");
     let (trust, a_pem, _) = setup(&t.0);
     let inst = t.0.join("BetterRecall-Setup-0.4.2.exe");
@@ -171,6 +174,7 @@ fn update_writes_sig_json_verifiable_by_trust() {
 
 #[test]
 fn pack_ships_trust_files_and_refuses_signed_layout_without_trust() {
+    let _why = br_testwhy::why!("documented: br-sign pack refuses a signed layout without --trust and ships trust chain files so installer verifies (agents.md 2.5, 3.14)");
     let t = Tmp::new("pack");
     let (trust, a_pem, _) = setup(&t.0);
     let l = layout(&t.0);

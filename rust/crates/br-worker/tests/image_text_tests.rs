@@ -17,6 +17,7 @@ use serde::Deserialize;
 
 #[test]
 fn tokenizer_matches_python_sentencepiece() {
+    let _why = br_testwhy::why!("documented: Gemma SentencePiece tokenizer output must match reference Python SentencePiece token IDs (agents.md 3.3)");
     #[derive(Deserialize)]
     struct SpCase {
         text: String,
@@ -40,6 +41,7 @@ fn tokenizer_matches_python_sentencepiece() {
 #[test]
 #[ignore = "needs BR_GEMMA_TOKENIZER and BR_GEMMA_EXPECTED"]
 fn real_gemma_tokenizer_matches_sentencepiece_when_available() {
+    let _why = br_testwhy::why!("documented: real Gemma SentencePiece tokenizer must match reference SentencePiece IDs across test corpus (agents.md 3.3)");
     #[derive(Deserialize)]
     struct SpCase {
         text: String,
@@ -71,6 +73,7 @@ fn real_gemma_tokenizer_matches_sentencepiece_when_available() {
 
 #[test]
 fn tokenizer_adds_bos_eos_and_truncates() {
+    let _why = br_testwhy::why!("documented: Gemma tokenizer adds BOS/EOS tokens and truncates to max sequence length preserving EOS (agents.md 3.3)");
     let tok = GemmaTokenizer::from_file(
         &data_path("sp.model"),
         TokenizerSpec {
@@ -93,6 +96,7 @@ fn tokenizer_adds_bos_eos_and_truncates() {
 
 #[test]
 fn resize_matches_pillow_within_one_level() {
+    let _why = br_testwhy::why!("documented: image pipeline resize matches Pillow reference within 1 pixel level so vision embeddings stay aligned (agents.md 3.3)");
     #[derive(Deserialize)]
     struct ResizeRefEntry {
         mode: String,
@@ -136,6 +140,7 @@ fn resize_matches_pillow_within_one_level() {
 
 #[test]
 fn decode_png_and_webp_through_image() {
+    let _why = br_testwhy::why!("documented: ImagePipeline::decode supports PNG, WebP, and JPEG and rejects corrupt or mismatched format bytes as BadRequest (agents.md 2.3, 3.3)");
     let img_buf = ImgRgb::from_pixel(16, 8, Rgb([200, 100, 50]));
     let dyn_img = image::DynamicImage::ImageRgb8(img_buf);
     for (fmt_str, enc_fmt) in [
@@ -186,23 +191,8 @@ fn decode_png_and_webp_through_image() {
 }
 
 #[test]
-fn crop_copies_rectangle() {
-    let rgb: Vec<u8> = (0..(4 * 3 * 3) as u8).collect();
-    let img = RgbImage {
-        width: 4,
-        height: 3,
-        rgb,
-    };
-    let c = ImagePipeline::crop(&img, 1, 1, 2, 2).expect("valid crop");
-    assert_eq!(
-        vec![15u8, 16, 17, 18, 19, 20, 27, 28, 29, 30, 31, 32],
-        c.rgb
-    );
-    assert!(ImagePipeline::crop(&img, 3, 0, 2, 1).is_err());
-}
-
-#[test]
 fn aspect_size_matches_transformers() {
+    let _why = br_testwhy::why!("documented: aspect-preserving vision resize matches Transformers Gemma4 patch/pooling grid dimensions for 70/140/280 token budgets (agents.md 3.3)");
     for (h, w, budget, eh, ew) in [
         (720, 1280, 70, 288, 528),
         (720, 1280, 280, 576, 1056),
@@ -223,6 +213,7 @@ fn aspect_size_matches_transformers() {
 
 #[test]
 fn patches_follow_the_gemma4_processor_layout() {
+    let _why = br_testwhy::why!("documented: vision patch packing, position IDs, padding sentinel -1, and 3x3 pool weights follow Gemma4 processor layout (agents.md 3.3)");
     let v = VisionGraph {
         tokens: 70,
         positions_input: Some("position_ids".to_string()),

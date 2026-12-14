@@ -137,6 +137,7 @@ fn bench_with(wrong_output: bool, tag: &str) -> (br_contracts::BenchResult, Stri
 
 #[test]
 fn amd_device_that_fails_the_golden_check_is_never_picked() {
+    let _why = br_testwhy::why!("documented: AMD experimental devices failing golden cosine check against CPU are rejected and never chosen (9ab40f7, agents.md 3.3)");
     let (r, device) = bench_with(true, "amd-wrong");
     let amd = r
         .devices
@@ -150,6 +151,7 @@ fn amd_device_that_fails_the_golden_check_is_never_picked() {
 
 #[test]
 fn amd_device_that_passes_is_picked_and_shown_experimental() {
+    let _why = br_testwhy::why!("documented: AMD experimental devices passing golden check are chosen and reported with (Experimental) suffix (9ab40f7, agents.md 3.3)");
     let (r, device) = bench_with(false, "amd-right");
     let amd = r
         .devices
@@ -164,6 +166,7 @@ fn amd_device_that_passes_is_picked_and_shown_experimental() {
 
 #[test]
 fn unchecked_results_do_not_count_for_amd_devices() {
+    let _why = br_testwhy::why!("documented: experimental AMD devices fail closed unless golden check actually ran against CPU reference (9ab40f7, agents.md 3.3)");
     let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "CPU", None);
     let npu = amd_npu();
     assert!(DevicePolicy::accept_checked(true, false, &[&cpu]));
@@ -175,6 +178,7 @@ fn unchecked_results_do_not_count_for_amd_devices() {
 
 #[test]
 fn nsfw_check_on_amd_needs_a_reference_and_holds_fp32_to_a_tolerance() {
+    let _why = br_testwhy::why!("documented: PRIVACY (nsfw_precision.rs, nsfw_gate.rs) experimental NSFW fails closed without FP32 CPU ref and enforces tolerance (9ab40f7, agents.md 3.3)");
     assert_eq!(
         (true, None),
         within_tolerance_for(false, "fp32", (0.9, 0.1), None)
@@ -191,6 +195,7 @@ fn nsfw_check_on_amd_needs_a_reference_and_holds_fp32_to_a_tolerance() {
 
 #[test]
 fn nsfw_order_tries_amd_before_the_cpu_only_where_the_setting_allows() {
+    let _why = br_testwhy::why!("documented: NsfwDevicePlan orders AMD plugin devices before CPU only when privacy.nsfwDevice allows that kind (9ab40f7, agents.md 3.3)");
     let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "CPU", None);
     let dml = dev(DeviceKind::Gpu, "DML:0", "Radeon", "DirectML", None);
     let all = [cpu.clone(), dml.clone(), amd_gpu(), amd_npu()];
@@ -213,6 +218,7 @@ fn nsfw_order_tries_amd_before_the_cpu_only_where_the_setting_allows() {
 
 #[test]
 fn chosen_amd_device_is_reported_with_the_suffix() {
+    let _why = br_testwhy::why!("documented: DeviceChoice::shown_device appends (Experimental) only for Plugin:* AMD execution providers (9ab40f7, agents.md 3.3)");
     let c = DeviceChoice {
         device: "GPU".into(),
         device_id: "AMD:AMDGPU:gpu:2".into(),
@@ -231,6 +237,7 @@ fn chosen_amd_device_is_reported_with_the_suffix() {
 
 #[test]
 fn amd_checked_names_devices_per_kind_and_model() {
+    let _why = br_testwhy::why!("documented: amd-checked.json records AMD CPU-reference passes per kind and model hash and clears on failed re-check (88d0161, agents.md 3.3)");
     use br_worker::inference::amd_checked::AmdChecked;
     let dir = ScopedDir::new("amd-checked");
     let path = dir.path().join("cache").join("amd-checked.json");

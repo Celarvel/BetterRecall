@@ -56,6 +56,7 @@ fn input<'a>(
 
 #[test]
 fn fast_model_runs_warm_up_plus_three_and_reports_rtf() {
+    let _why = br_testwhy::why!("a32852b: Whisper bench measured memory before runs; fast model runs warm-up + 3 timed runs, checks transcript, reports RTF, and reads memory after runs");
     let pcm = vec![0.0f32; 1_600];
     let mem = std::cell::Cell::new(100i64);
     let private = || {
@@ -75,6 +76,7 @@ fn fast_model_runs_warm_up_plus_three_and_reports_rtf() {
 
 #[test]
 fn slow_model_keeps_the_warm_up_time() {
+    let _why = br_testwhy::why!("documented: O2d (94a6e18) Whisper bench stops after warm-up when RTF > 1.0 instead of repeating slow runs (agents.md 3.3)");
     let pcm = vec![0.0f32; 16];
     let private = || 0i64;
     let yes = || true;
@@ -87,6 +89,7 @@ fn slow_model_keeps_the_warm_up_time() {
 
 #[test]
 fn failed_load_wrong_transcript_and_low_memory_fail_the_row() {
+    let _why = br_testwhy::why!("documented: O2d (94a6e18) Whisper bench fails rows on load error, transcript mismatch, or insufficient free memory headroom (agents.md 3.3)");
     let pcm = vec![0.0f32; 1_600];
     let private = || 0i64;
     let yes = || true;
@@ -126,6 +129,7 @@ fn wav(rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {
 
 #[test]
 fn wav_is_mixed_to_mono_and_resampled_to_16k() {
+    let _why = br_testwhy::why!("documented: O2d (94a6e18) Whisper bench clip loader mixes stereo WAV to mono, resamples to 16 kHz, rejects non-WAV, and pads to clip_len");
     let stereo = wav(32_000, 2, &[16_384, 16_384, -16_384, -16_384, 0, 0, 0, 0]);
     let pcm = wav_to_16k_mono(&stereo).expect("wav");
     assert_eq!(2, pcm.len());

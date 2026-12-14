@@ -85,6 +85,7 @@ mod tests {
 
     #[test]
     fn pick_matches_device_and_fallback_order() {
+        let _why = br_testwhy::why!("documented: audio.whisperModel auto picks large-v3-turbo on accel, small on CPU, with installed fallback order (agents.md 3.3)");
         assert_eq!(
             Some(WhisperModel::LargeV3Turbo),
             WhisperModel::pick("auto", DeviceKind::Npu, &ALL)

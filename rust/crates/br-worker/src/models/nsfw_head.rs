@@ -229,12 +229,14 @@ mod tests {
 
     #[test]
     fn p_at_t_is_0_8() {
+        let _why = br_testwhy::why!("documented: NSFW head Platt calibration maps logit t to probability 0.8 via sigmoid(a*(s-t)+ln(4)) (agents.md 3.3)");
         let c = Platt { t: 1.25, a: 2.5 };
         assert!((NsfwHead::p(1.25, &c) - 0.8).abs() < 1e-9);
     }
 
     #[test]
     fn higher_threshold_blocks_less() {
+        let _why = br_testwhy::why!("documented: higher privacy.nsfwThreshold blocks fewer frames on calibrated NSFW head scores (agents.md 3.3)");
         let b = ArcHeadBackend {
             dev: DeviceInfo::new(DeviceKind::Cpu, "CPU", "CPU", "CPU", None),
             scores: (-0.2, -5.0),
@@ -251,6 +253,7 @@ mod tests {
 
     #[test]
     fn border_ignored_when_block_borderline_false() {
+        let _why = br_testwhy::why!("documented: NSFW head respects manifest blockBorderline flag when evaluating borderline scores (agents.md 3.3)");
         let b = ArcHeadBackend {
             dev: DeviceInfo::new(DeviceKind::Cpu, "CPU", "CPU", "CPU", None),
             scores: (-5.0, 2.0),
@@ -269,6 +272,7 @@ mod tests {
 
     #[test]
     fn missing_budget_fails_closed() {
+        let _why = br_testwhy::why!("documented: NSFW head fails closed with Internal error when token budget lacks calibration entry (agents.md 3.3)");
         let b = ArcHeadBackend {
             dev: DeviceInfo::new(DeviceKind::Cpu, "CPU", "CPU", "CPU", None),
             scores: (-5.0, -5.0),
@@ -282,6 +286,7 @@ mod tests {
 
     #[test]
     fn threshold_clamped() {
+        let _why = br_testwhy::why!("documented: privacy.nsfwThreshold is clamped to 0.5..=0.95 so out-of-range values cannot disable NSFW blocking (agents.md 3.3)");
         let b = ArcHeadBackend {
             dev: DeviceInfo::new(DeviceKind::Cpu, "CPU", "CPU", "CPU", None),
             scores: (0.9, -5.0),

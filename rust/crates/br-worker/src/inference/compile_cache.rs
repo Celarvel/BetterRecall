@@ -159,6 +159,7 @@ mod tests {
 
     #[test]
     fn blob_naming_matches_marker_and_varies_with_shape() {
+        let _why = br_testwhy::why!("documented: OpenVINO compile cache .blob path matches .compiled marker stem and varies with static input shapes (agents.md 3.3)");
         let dir = Path::new("C:/cache/compiled/emb-0123");
         let model = Path::new("C:/models/emb/text.onnx");
         let s64: HashMap<String, Vec<i64>> = [("input_ids".into(), vec![1, 64])].into();

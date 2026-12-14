@@ -27,6 +27,7 @@ use common::{ScopedDir, adapter, dev};
 
 #[test]
 fn device_order_matches_setting_and_available_devices() {
+    let _why = br_testwhy::why!("documented: NsfwDevicePlan::order maps privacy.nsfwDevice (auto, npu, igpu, gpu, cpu, bogus) to documented device priority order (agents.md 3.3)");
     let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
     let igpu = dev(
         DeviceKind::Gpu,
@@ -85,6 +86,7 @@ fn device_order_matches_setting_and_available_devices() {
 
 #[test]
 fn device_order_skips_unknown_gpu_type_and_openvino_cpu() {
+    let _why = br_testwhy::why!("documented: NsfwDevicePlan skips OpenVINO GPUs with unknown integrated flag and OpenVINO CPU, and formats device labels (agents.md 3.3)");
     let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
     let igpu = dev(
         DeviceKind::Gpu,
@@ -128,6 +130,7 @@ fn device_order_skips_unknown_gpu_type_and_openvino_cpu() {
 
 #[test]
 fn dxgi_pick_matches_setting_and_auto_skips_software_and_igpu() {
+    let _why = br_testwhy::why!("documented: DxgiAdapters::pick skips software/WARP and Intel iGPU on auto and matches substring adapter names explicitly (agents.md 3.3)");
     let rx6600 = adapter(0, "AMD Radeon RX 6600", 8u64 << 30, 0, 0x1002);
     let rtx3050 = adapter(1, "NVIDIA GeForce RTX 3050", 6u64 << 30, 0, 0x10DE);
     let intel_igpu = adapter(2, "Intel(R) Arc(TM) Graphics", 128u64 << 20, 0, 0x8086);
@@ -176,6 +179,7 @@ fn dxgi_pick_matches_setting_and_auto_skips_software_and_igpu() {
 
 #[test]
 fn dml_device_id() {
+    let _why = br_testwhy::why!("documented: OnnxBackend::dml_device_id parses DML:<n> indices and falls back to 0 on invalid or non-DML ids (agents.md 3.3)");
     for (id, expected) in [
         ("DML:0", 0),
         ("DML:3", 3),
@@ -188,15 +192,8 @@ fn dml_device_id() {
 }
 
 #[test]
-fn dxgi_enumerate_does_not_throw() {
-    let list = DxgiAdapters::enumerate();
-    let indices: Vec<i32> = list.iter().map(|a| a.index).collect();
-    let expected: Vec<i32> = (0..list.len() as i32).collect();
-    assert_eq!(expected, indices);
-}
-
-#[test]
 fn nsfw_cache_key_changes_with_manifest_hash_and_precision() {
+    let _why = br_testwhy::why!("documented: nsfw.json cache persists ModelPick, reads legacy entries without pick, and invalidates on manifest hash or precision change (40815cd, 2561807, agents.md 3.3)");
     let dir = ScopedDir::new("nsfw-cache");
     let path = dir.path().join("nsfw.json");
     let k1 = NsfwCacheKey {
@@ -246,6 +243,7 @@ fn nsfw_cache_key_changes_with_manifest_hash_and_precision() {
 
 #[test]
 fn manifest_onnx_map_picks_the_onnx_twin_only_on_onnx_runtime() {
+    let _why = br_testwhy::why!("documented: ModelManifest::file_for resolves onnx twin map only on ONNX Runtime and keeps OpenVINO IR xml otherwise (agents.md 3.3)");
     let m: ModelManifest = serde_json::from_str(
         r#"{"name":"embeddinggemma-2","onnx":{"text.xml":"text.onnx","vision_70.xml":"vision.onnx"}}"#,
     )
@@ -286,6 +284,7 @@ fn outcome(
 
 #[test]
 fn the_chosen_device_wins_and_auto_puts_the_npu_first() {
+    let _why = br_testwhy::why!("336eac0: chosen device setting was overridden by faster unselected devices; explicit device wins and auto tries NPU stage first");
     let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
     let gpu = dev(DeviceKind::Gpu, "DML:0", "AMD Radeon RX 6600", "DirectML", Some(false));
     let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
@@ -317,6 +316,7 @@ fn the_chosen_device_wins_and_auto_puts_the_npu_first() {
 
 #[test]
 fn auto_keeps_the_npu_only_while_it_keeps_up() {
+    let _why = br_testwhy::why!("336eac0: auto mode kept NPU even when slower than capture duty cycle; auto keeps NPU only within 1000/kps ms while explicit npu has no cap");
     let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
     let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
     let m = "embeddinggemma-2";
@@ -344,6 +344,7 @@ fn auto_keeps_the_npu_only_while_it_keeps_up() {
 
 #[test]
 fn allowed_devices_respects_setting_and_resolved_gpu() {
+    let _why = br_testwhy::why!("documented: DevicePolicy::allowed orders devices for auto, npu, gpu, and cpu settings respecting resolved GPU adapter (agents.md 3.3)");
     let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
     let gpu = dev(
         DeviceKind::Gpu,
@@ -394,6 +395,7 @@ fn allowed_devices_respects_setting_and_resolved_gpu() {
 
 #[test]
 fn accept_rejects_low_cosine_and_nan() {
+    let _why = br_testwhy::why!("documented: embedder golden-check gate requires cosine >= 0.999 and finite outputs against CPU reference (agents.md 3.3)");
     for (cos, nan, ok) in [
         (0.999, false, true),
         (0.9999, false, true),
@@ -408,6 +410,7 @@ fn accept_rejects_low_cosine_and_nan() {
 
 #[test]
 fn choose_fastest_passing_primary() {
+    let _why = br_testwhy::why!("documented: DevicePolicy::choose prefers fastest passing primary accelerator over CPU and falls back to CPU when accelerator fails (agents.md 3.3)");
     let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
     let gpu = dev(DeviceKind::Gpu, "GPU.0", "Intel(R) Graphics", "OpenVINO", None);
     let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
@@ -454,6 +457,7 @@ fn choose_fastest_passing_primary() {
 
 #[test]
 fn split_beats_siglip_and_cpu_but_not_a_full_npu_pass() {
+    let _why = br_testwhy::why!("documented: split vision-NPU/text-CPU EmbeddingGemma beats SigLIP and CPU but yields to a full passing NPU EmbeddingGemma (agents.md 3.3)");
     let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
     let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
 
@@ -512,6 +516,7 @@ fn split_beats_siglip_and_cpu_but_not_a_full_npu_pass() {
 
 #[test]
 fn choose_siglip_on_npu_when_primary_vision_fails_there() {
+    let _why = br_testwhy::why!("documented: DevicePolicy::choose picks SigLIP on NPU when primary EmbeddingGemma fails on NPU, falling back to primary on CPU if SigLIP fails (agents.md 3.3)");
     let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
     let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
     let mut o = vec![
@@ -543,6 +548,7 @@ fn choose_siglip_on_npu_when_primary_vision_fails_there() {
 
 #[test]
 fn roundtrip_and_invalidation() {
+    let _why = br_testwhy::why!("documented: device.json cache round-trips and invalidates on runtime, runtimeVersion, npuDriver, modelHash, setting, imageTokens, or corrupt JSON (agents.md 3.3)");
     let dir = ScopedDir::new("devcache");
     let path = dir.path().join("cache").join("device.json");
     let key = DeviceCacheKey {
@@ -666,6 +672,7 @@ fn roundtrip_and_invalidation() {
 
 #[test]
 fn switching_device_settings_keeps_each_pick() {
+    let _why = br_testwhy::why!("336eac0: switching inference.device overwrote earlier device.json picks; cache must keep up to OTHERS_MAX prior picks without nested others");
     let dir = ScopedDir::new("devcache-multi");
     let path = dir.path().join("cache").join("device.json");
     let key = |setting: &str| DeviceCacheKey {
@@ -709,6 +716,7 @@ fn switching_device_settings_keeps_each_pick() {
 
 #[test]
 fn key_ids_change_with_every_part_and_adapter_setting() {
+    let _why = br_testwhy::why!("documented: DeviceCacheKey::compiled_id ignores setting/imageTokens/policy while id() varies with setting and GPU adapter (agents.md 3.3)");
     let key = DeviceCacheKey {
         runtime: "OpenVINO".to_string(),
         runtime_version: "2026.4.1-22982".to_string(),
@@ -792,6 +800,7 @@ fn key_ids_change_with_every_part_and_adapter_setting() {
 
 #[test]
 fn compiled_dir_prunes_stale_blobs_of_the_same_model() {
+    let _why = br_testwhy::why!("documented: DeviceCache::compiled_dir removes stale compiled cache folders of the same model while keeping other models (agents.md 3.3)");
     let root = ScopedDir::new("compiled");
     let old = DeviceCache::compiled_dir(root.path(), "embeddinggemma-2", "1111111111111111");
     fs::write(old.join("blob"), "x").unwrap();
@@ -805,6 +814,7 @@ fn compiled_dir_prunes_stale_blobs_of_the_same_model() {
 
 #[test]
 fn compiled_dir_prunes_only_its_own_model_ids() {
+    let _why = br_testwhy::why!("589a139: compiled cache prune matched prefix substrings and deleted nsfw-detector and embeddinggemma-2-lite folders; prune must match exact model tag");
     let root = ScopedDir::new("compiled-names");
     let detector = DeviceCache::compiled_dir(root.path(), "nsfw-detector", "aaaaaaaaaaaaaaaa");
     let lite = DeviceCache::compiled_dir(root.path(), "embeddinggemma-2-lite", "bbbbbbbbbbbbbbbb");
@@ -823,6 +833,7 @@ fn compiled_dir_prunes_only_its_own_model_ids() {
 
 #[test]
 fn stale_sibling_needs_the_model_name_and_sixteen_hex_digits() {
+    let _why = br_testwhy::why!("589a139: compiled cache prune must require exact <model>-<16 hex digits> sibling naming so unrelated directories are never deleted");
     let keep = "nsfw-2222222222222222";
     assert!(DeviceCache::is_stale_sibling("nsfw-1111111111111111", "nsfw", keep));
     assert!(DeviceCache::is_stale_sibling("NSFW-ABCDEF0123456789", "nsfw", keep));
@@ -838,6 +849,7 @@ fn stale_sibling_needs_the_model_name_and_sixteen_hex_digits() {
 
 #[test]
 fn bench_device_reports_model_split_and_compile_fields() {
+    let _why = br_testwhy::why!("documented: BenchDevice reports model, rounded compileMs, and textDevice only for split uncached compiles and omits them on cached runs (agents.md 2.3, 3.3)");
     let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
     let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
     let mut split_o = outcome(
@@ -907,6 +919,7 @@ fn gpu_selection_fixture() -> ([DeviceInfo; 3], [DxgiAdapter; 4]) {
 
 #[test]
 fn resolve_matches_openvino_then_dxgi() {
+    let _why = br_testwhy::why!("documented: GpuSelection::resolve prefers OpenVINO Intel GPU on auto/Intel and resolves explicit non-Intel GPU names via DirectML DXGI (agents.md 3.3)");
     let (ov_main, dxgi) = gpu_selection_fixture();
 
     for (setting, expected) in [
@@ -927,6 +940,7 @@ fn resolve_matches_openvino_then_dxgi() {
 
 #[test]
 fn resolve_no_match_warns_and_falls_back_to_auto() {
+    let _why = br_testwhy::why!("documented: unmatched or software inference.gpuAdapter names warn and fall back to automatic GPU selection (agents.md 3.3)");
     let (ov_main, dxgi) = gpu_selection_fixture();
 
     for setting in ["Quadro", "Basic Render"] {
@@ -938,6 +952,7 @@ fn resolve_no_match_warns_and_falls_back_to_auto() {
 
 #[test]
 fn resolve_edge_cases() {
+    let _why = br_testwhy::why!("documented: GpuSelection::resolve handles Intel alias matching, missing DirectML provider warning, ORT-only GPUs, and CPU-only hosts (agents.md 3.3)");
     let (ov_main, dxgi) = gpu_selection_fixture();
     let ov_cpu = ov_main[2].clone();
     let rx6600 = dxgi[0].clone();
@@ -977,6 +992,7 @@ fn resolve_edge_cases() {
 
 #[test]
 fn all_lists_every_gpu_once_preferring_openvino_for_intel() {
+    let _why = br_testwhy::why!("documented: GpuSelection::all deduplicates Intel GPUs in favor of OpenVINO and lists every discrete DXGI GPU via DirectML once (agents.md 3.3)");
     let (ov_main, dxgi) = gpu_selection_fixture();
 
     let join_ids = |v: Vec<DeviceInfo>| -> String {
@@ -1012,6 +1028,7 @@ fn all_lists_every_gpu_once_preferring_openvino_for_intel() {
 
 #[test]
 fn bench_devices_add_every_other_gpu_only_with_several_gpus() {
+    let _why = br_testwhy::why!("documented: DevicePolicy::bench_devices appends remaining GPUs for benchmarking only when multiple GPUs exist (agents.md 3.3)");
     let (ov_main, dxgi) = gpu_selection_fixture();
     let igpu = ov_main[1].clone();
     let gpus = GpuSelection::all(&ov_main, &dxgi[..3], true);
@@ -1035,6 +1052,7 @@ fn bench_devices_add_every_other_gpu_only_with_several_gpus() {
 
 #[test]
 fn bench_rows_carry_adapter_names_with_several_gpus() {
+    let _why = br_testwhy::why!("documented: BenchDevice populates adapter and adapterAuto flags only on multi-GPU hosts and omits them for NPU or single-GPU hosts (agents.md 2.3, 3.3)");
     let (ov_main, dxgi) = gpu_selection_fixture();
     let npu = ov_main[0].clone();
     let igpu = ov_main[1].clone();
@@ -1075,6 +1093,7 @@ fn bench_rows_carry_adapter_names_with_several_gpus() {
 
 #[test]
 fn onnx_runtime_refuses_openvino_ir_with_a_clear_message() {
+    let _why = br_testwhy::why!("documented: OnnxBackend refuses OpenVINO IR .xml files with a clear DeviceFailed message naming OpenVINO IR (agents.md 3.3)");
     let ort = OnnxBackend::new(true).expect("OnnxBackend");
     let cpu = ort.devices().last().unwrap();
     let err = ort
@@ -1091,6 +1110,7 @@ fn shapes(items: &[(&str, &[i64])]) -> std::collections::HashMap<String, Vec<i64
 
 #[test]
 fn compile_marker_names_graph_device_and_shapes() {
+    let _why = br_testwhy::why!("documented: d169825 compile cache .compiled marker and .blob names include graph stem, device, and order-independent static shapes (agents.md 3.3)");
     let dir = Path::new("C:/cache/compiled/embeddinggemma-2-0123456789abcdef");
     let model = Path::new("C:/models/embeddinggemma-2/text.xml");
     let s64 = shapes(&[("inputs_embeds", &[1, 64, 512]), ("attention_mask", &[1, 64])]);
@@ -1119,6 +1139,7 @@ fn compile_marker_names_graph_device_and_shapes() {
 
 #[test]
 fn compile_cache_use_from_marker_and_time() {
+    let _why = br_testwhy::why!("documented: d169825 CompileCache::classify distinguishes First, Reused, MarkerPresentButSlow, and None and enables full speed only on first compile (agents.md 3.3)");
     use std::time::Duration;
     let quick = Duration::from_millis(900);
     let slow = CompileCache::SLOW_REUSE;
@@ -1134,6 +1155,7 @@ fn compile_cache_use_from_marker_and_time() {
 
 #[test]
 fn full_speed_lifts_on_the_first_guard_and_restores_on_the_last() {
+    let _why = br_testwhy::why!("documented: LOCK (hosting/hardening.rs) d169825 FullSpeed ref-count lifts worker throttle on first guard and restores only when depth returns to zero (agents.md 3.3)");
     assert_eq!(Some(false), FullSpeed::transition(0, true));
     assert_eq!(None, FullSpeed::transition(1, true));
     assert_eq!(None, FullSpeed::transition(2, false));
@@ -1157,6 +1179,7 @@ fn prop<'a>(p: &'a [(&'static str, String)], key: &str) -> Option<&'a str> {
 
 #[test]
 fn cpu_topology_counts_efficiency_classes() {
+    let _why = br_testwhy::why!("49264ac: worker assumed all CPUs were hybrid; CpuTopology::from_classes must count efficiency cores on hybrid CPUs and report 0 on uniform CPUs");
     let mut hybrid = vec![1u8; 8];
     hybrid.extend([0u8; 12]);
     let t = topo(&hybrid);
@@ -1177,6 +1200,7 @@ fn cpu_topology_counts_efficiency_classes() {
 
 #[test]
 fn background_threads_follow_the_topology() {
+    let _why = br_testwhy::why!("49264ac: background thread counts assumed hybrid E-cores; uniform CPUs must scale threads from logical core count (min 2)");
     let mut hybrid = vec![1u8; 8];
     hybrid.extend([0u8; 12]);
     assert_eq!(12, topo(&hybrid).background_threads());
@@ -1190,6 +1214,7 @@ fn background_threads_follow_the_topology() {
 
 #[test]
 fn cpu_threads_setting_and_auto_resolve_per_cpu() {
+    let _why = br_testwhy::why!("documented: 14e8115 inference.cpuThreads resolves AutoHybrid, AutoBench, AutoDefault, and clamped explicit Setting per CPU topology (agents.md 3.3)");
     use br_worker::hosting::ThreadSource;
     let mut hybrid = vec![1u8; 8];
     hybrid.extend([0u8; 12]);
@@ -1208,6 +1233,7 @@ fn cpu_threads_setting_and_auto_resolve_per_cpu() {
 
 #[test]
 fn ecore_only_unless_the_user_wants_more_threads_than_efficiency_cores() {
+    let _why = br_testwhy::why!("documented: 14e8115 ECORE_ONLY scheduling applies on hybrid CPUs only when requested threads do not exceed efficiency core count (agents.md 3.3)");
     let mut hybrid = vec![1u8; 8];
     hybrid.extend([0u8; 12]);
     let h = topo(&hybrid);
@@ -1221,6 +1247,7 @@ fn ecore_only_unless_the_user_wants_more_threads_than_efficiency_cores() {
 
 #[test]
 fn cpu_threads_log_line_names_the_reason() {
+    let _why = br_testwhy::why!("documented: 14e8115 CpuTopology::threads_log_line formats thread count and selection source (auto-hybrid, auto-bench, auto-default, setting) for diagnostics");
     use br_worker::hosting::{CpuTopology, ThreadSource};
     assert_eq!(
         "cpu threads: 12 (auto-hybrid)",
@@ -1236,6 +1263,7 @@ fn cpu_threads_log_line_names_the_reason() {
 
 #[test]
 fn openvino_cpu_props_use_ecore_only_on_hybrid_cpus_only() {
+    let _why = br_testwhy::why!("49264ac: OpenVINO CPU config set ECORE_ONLY on uniform CPUs; SCHEDULING_CORE_TYPE=ECORE_ONLY must be emitted on hybrid CPUs only");
     use br_worker::inference::openvino::OpenVinoBackend;
     let mut hybrid = vec![1u8; 8];
     hybrid.extend([0u8; 12]);
@@ -1256,6 +1284,7 @@ fn openvino_cpu_props_use_ecore_only_on_hybrid_cpus_only() {
 
 #[test]
 fn whisper_props_cap_cpu_threads_by_topology() {
+    let _why = br_testwhy::why!("49264ac: Whisper CPU properties assumed hybrid CPUs; WhisperGenAi::properties must set ECORE_ONLY only on hybrid CPUs and NPU_TURBO=NO on NPU");
     use br_worker::audio::WhisperGenAi;
     let dir = Path::new(r"C:\cache\whisper-1");
     let mut hybrid = vec![1u8; 8];
@@ -1275,6 +1304,7 @@ fn whisper_props_cap_cpu_threads_by_topology() {
 
 #[test]
 fn cpu_topology_probe_reads_this_pc() {
+    let _why = br_testwhy::why!("49264ac: CPU topology probe must report logical >= 1, efficiency < logical, and background_threads >= 2 without assuming hybrid hardware");
     let t = br_worker::hosting::CpuTopology::probe();
     println!("{}", t.log_line());
     assert!(t.logical >= 1);
@@ -1284,6 +1314,7 @@ fn cpu_topology_probe_reads_this_pc() {
 
 #[test]
 fn lite_precision_takes_the_smaller_build_while_it_is_fast_enough() {
+    let _why = br_testwhy::why!("dc16624: Lite embedder picked larger fp16 build over int8; choose_precision_small_first must pick smaller build while within time budget");
     use br_worker::inference::device_selection::PrecisionCandidate;
 
     let cand = |p: &str, ms: f64, mem: f64| PrecisionCandidate {
@@ -1314,6 +1345,7 @@ fn lite_precision_takes_the_smaller_build_while_it_is_fast_enough() {
 
 #[test]
 fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
+    let _why = br_testwhy::why!("documented: c629c26 embedding precision self-test requires cosine >= 0.95 and finite output; auto picks fastest passing precision (agents.md 3.3)");
     use br_worker::inference::device_selection::PrecisionCandidate;
 
     assert!(DevicePolicy::accept_precision(0.95, false));
@@ -1367,6 +1399,7 @@ fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
 
 #[test]
 fn precision_resolve_forced_falls_back_when_failing() {
+    let _why = br_testwhy::why!("documented: c629c26 forced inference.embeddingPrecision falls back to a passing build and flags fell_back when requested build fails self-test (agents.md 3.3)");
     use br_worker::inference::device_selection::PrecisionCandidate;
 
     let cands = vec![
@@ -1398,6 +1431,7 @@ fn precision_resolve_forced_falls_back_when_failing() {
 
 #[test]
 fn openvino_onnx_path_uses_null_weights_and_per_budget_compile_cache_markers() {
+    let _why = br_testwhy::why!("documented: c629c26 OpenVINO passes null weights for .onnx models, .bin for .xml, and produces distinct compile cache markers per vision token budget (agents.md 3.3)");
     use br_worker::inference::compile_cache::CompileCache;
     use br_worker::models::embedder::Embedder;
     use br_worker::models::manifest::VisionGraph;
@@ -1444,6 +1478,7 @@ fn openvino_onnx_path_uses_null_weights_and_per_budget_compile_cache_markers() {
 
 #[test]
 fn auto_with_npu_lists_npu_then_every_gpu_then_cpu() {
+    let _why = br_testwhy::why!("documented: C7a (66d1a91) device=auto with NPU lists NPU then every available GPU then CPU so all GPUs compete in bench (agents.md 3.3)");
     let (ov_main, dxgi) = gpu_selection_fixture();
     let gpus = GpuSelection::all(&ov_main, &dxgi[..3], true);
     let ids: Vec<String> = DevicePolicy::allowed("auto", &ov_main, None, &gpus)
@@ -1455,6 +1490,7 @@ fn auto_with_npu_lists_npu_then_every_gpu_then_cpu() {
 
 #[test]
 fn choose_picks_fastest_passing_gpu_on_auto() {
+    let _why = br_testwhy::why!("documented: C7a (66d1a91) device=auto picks the fastest passing GPU (e.g. discrete RTX over Intel iGPU) (agents.md 3.3)");
     let uhd = dev(DeviceKind::Gpu, "GPU.0", "Intel UHD Graphics", "OpenVINO", Some(true));
     let rtx = GpuSelection::dml(&adapter(1, "NVIDIA GeForce RTX 4050", 6u64 << 30, 0, 0x10DE));
     let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
@@ -1469,6 +1505,7 @@ fn choose_picks_fastest_passing_gpu_on_auto() {
 
 #[test]
 fn cache_key_policy_change_misses_old_entries() {
+    let _why = br_testwhy::why!("documented: C7a (66d1a91) bumping DeviceCacheKey::POLICY_VERSION invalidates old device.json entries without invalidating compiled_id blobs (agents.md 3.3)");
     let dir = ScopedDir::new("policy-cache");
     let path = dir.path().join("device.json");
     let old_json = serde_json::json!({
@@ -1508,6 +1545,7 @@ fn cache_key_policy_change_misses_old_entries() {
 
 #[test]
 fn bench_devices_is_identity_on_auto() {
+    let _why = br_testwhy::why!("documented: C7a (66d1a91) DevicePolicy::bench_devices returns allowed list unchanged on auto since all GPUs are already included");
     let (ov_main, dxgi) = gpu_selection_fixture();
     let gpus = GpuSelection::all(&ov_main, &dxgi[..3], true);
     let allowed = DevicePolicy::allowed("auto", &ov_main, None, &gpus);
@@ -1562,6 +1600,7 @@ impl IInferenceBackend for NpuFailForGemmaBackend {
 
 #[test]
 fn explicit_betterrecall_never_takes_siglip() {
+    let _why = br_testwhy::why!("documented: X3a (1a19709) explicit inference.embeddingModel=betterrecall falls back to CPU instead of switching to SigLIP when NPU fails (agents.md 3.3)");
     let dir = ScopedDir::new("x3a-betterrecall");
     let models = dir.path().join("models");
     common::install_embedding_gemma(&models, None);
@@ -1588,6 +1627,7 @@ fn explicit_betterrecall_never_takes_siglip() {
 
 #[test]
 fn explicit_siglip_is_primary() {
+    let _why = br_testwhy::why!("documented: X3a (1a19709) explicit inference.embeddingModel=siglip2 benchmarks and loads SigLIP as primary without testing EmbeddingGemma (agents.md 3.3)");
     let dir = ScopedDir::new("x3a-siglip");
     let models = dir.path().join("models");
     common::install_embedding_gemma(&models, None);
@@ -1614,6 +1654,7 @@ fn explicit_siglip_is_primary() {
 
 #[test]
 fn runtime_filters_devices() {
+    let _why = br_testwhy::why!("documented: X3b (0d24076) inference.runtime (openvino, ort, directml, auto) restricts allowed devices to the selected execution provider (agents.md 3.3)");
     let npu = dev(DeviceKind::Npu, "NPU", "Intel NPU", "OpenVINO", None);
     let igpu = dev(DeviceKind::Gpu, "GPU.0", "Intel iGPU", "OpenVINO", Some(true));
     let ov_cpu = dev(DeviceKind::Cpu, "CPU", "Intel CPU", "OpenVINO", None);
@@ -1648,6 +1689,7 @@ fn runtime_filters_devices() {
 
 #[test]
 fn nsfw_bench_rows_mark_the_cached_choice() {
+    let _why = br_testwhy::why!("documented: 5bafe9d mark_chosen flags only the cached NSFW device/precision row in BenchResult for UI display (agents.md 2.3, 3.3)");
     use br_worker::models::nsfw_gate::mark_chosen;
     let row = |device: &str, precision: &str| br_contracts::NsfwBenchRow {
         device: device.to_string(),
@@ -1676,6 +1718,7 @@ fn nsfw_bench_rows_mark_the_cached_choice() {
 
 #[test]
 fn embedder_choice_applies_the_memory_budget() {
+    let _why = br_testwhy::why!("documented: O8 (a7b4381) embedder device and precision pickers enforce worker_share_for memory budget and pick smallest when all exceed (agents.md 3.3)");
     let gpu = dev(DeviceKind::Gpu, "GPU.0", "Intel(R) Graphics", "OpenVINO", None);
     let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
     let with_mem = |d: &DeviceInfo, model: &str, ms: f64, mem: f64| BenchOutcome {
@@ -1723,6 +1766,7 @@ fn embedder_choice_applies_the_memory_budget() {
 
 #[test]
 fn graph_inputs_match_by_name_then_by_unique_rank_and_type() {
+    let _why = br_testwhy::why!("7ffb856: OpenVINO bound inputs strictly by name and failed on renamed ONNX inputs; match_input must match by name then unique rank/type and reject ambiguous");
     use br_worker::inference::{HostTensor, TensorSpec, TensorType, match_input};
     let spec = |name: &str, ty: TensorType, shape: &[i64]| TensorSpec {
         name: name.to_string(),

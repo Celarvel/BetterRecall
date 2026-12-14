@@ -138,6 +138,7 @@ fn simulate_authenticode_sign(
 
 #[test]
 fn signed_installer_trailer_and_verify_work_for_all_alignment_paddings() {
+    let _why = br_testwhy::why!("eb2e94e: Authenticode-signed installers place the 64-byte trailer before the 8-byte-aligned PE certificate table (PRIVACY payload.rs:261, agents.md 3.9)");
     let env = SignTestEnv::new("pad0-7");
     let zip_path = env.root.join("payload.zip");
     build_zip(
@@ -184,6 +185,7 @@ fn signed_installer_trailer_and_verify_work_for_all_alignment_paddings() {
 
 #[test]
 fn signed_installer_rejects_security_dir_not_ending_at_eof() {
+    let _why = br_testwhy::why!("eb2e94e: PE certificate table must end at EOF or trailer parsing fails closed (PRIVACY payload.rs:261, agents.md 3.9)");
     let env = SignTestEnv::new("bad-secdir");
     let zip_path = env.root.join("payload.zip");
     build_zip(&zip_path, "0.4.0-dev", &[("file.txt", b"hello")]);
@@ -222,6 +224,7 @@ fn signed_installer_rejects_security_dir_not_ending_at_eof() {
 
 #[test]
 fn signed_installer_rejects_non_zero_alignment_padding() {
+    let _why = br_testwhy::why!("eb2e94e: non-zero alignment bytes between payload trailer and PE certificate table must fail closed (PRIVACY payload.rs:261, agents.md 3.9)");
     let env = SignTestEnv::new("nonzero-pad");
     let zip_path = env.root.join("payload.zip");
     build_zip(&zip_path, "0.4.0-dev", &[("file.txt", b"hello")]);
@@ -249,6 +252,7 @@ fn signed_installer_rejects_non_zero_alignment_padding() {
 
 #[test]
 fn copy_stub_exe_and_install_restore_exact_unsigned_stub_bytes() {
+    let _why = br_testwhy::why!("eb2e94e: installed BetterRecall-Setup.exe must zero PE CheckSum and security directory to match integrity.json (agents.md 3.9)");
     for is_pe32_plus in [true, false] {
         let label = if is_pe32_plus { "pe32plus" } else { "pe32" };
         let env = SignTestEnv::new(label);
@@ -294,6 +298,7 @@ fn copy_stub_exe_and_install_restore_exact_unsigned_stub_bytes() {
 
 #[test]
 fn unsigned_pe_and_non_pe_installers_still_work() {
+    let _why = br_testwhy::why!("eb2e94e: unsigned PE and non-PE installers without a security directory still read the trailer at EOF (agents.md 3.9)");
     let env = SignTestEnv::new("unsigned");
     let zip_path = env.root.join("payload.zip");
     build_zip(&zip_path, "0.4.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
