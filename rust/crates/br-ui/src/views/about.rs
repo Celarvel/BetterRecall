@@ -934,6 +934,7 @@ fn dev_dialog_owns_keys(dev_dialog_open: bool, presence_dialog_open: bool) -> bo
 mod tests {
     #[test]
     fn presence_dialog_takes_keys_and_focus_from_the_dev_dialog() {
+        let _why = br_testwhy::why!("E-16 (95615b3): Developer Mode presence password dialog lost focus and keys to the underlying dev dialog (agents.md 3.12)");
         assert!(super::dev_dialog_owns_keys(true, false));
         assert!(!super::dev_dialog_owns_keys(true, true));
         assert!(!super::dev_dialog_owns_keys(false, false));
@@ -943,6 +944,7 @@ mod tests {
 
     #[test]
     fn countdown_disables_turn_on_for_ten_seconds() {
+        let _why = br_testwhy::why!("documented: Developer Mode confirmation dialog enforces a 10-second countdown before Turn on is enabled (agents.md 3.12)");
         let c = DevModeCountdown::new();
         assert!(c.is_disabled(Duration::from_secs(0)));
         assert_eq!(c.remaining_secs(Duration::from_secs(0)), 10);
@@ -962,6 +964,7 @@ mod tests {
 
     #[test]
     fn dialog_escape_and_enter_cancel() {
+        let _why = br_testwhy::why!("documented: Escape and Enter in the Developer Mode confirmation dialog default to Cancel so accidental keypresses never enable it (agents.md 3.12)");
         assert_eq!(
             dev_mode_dialog_key_action("escape", true, true),
             DevModeDialogKeyAction::Cancel
@@ -990,6 +993,7 @@ mod tests {
 
     #[test]
     fn about_flow_presence_fail_saves_nothing() {
+        let _why = br_testwhy::why!("documented: Developer Mode UAC flow must not save developer.mode or write the HKLM flag when presence confirmation fails (agents.md 3.12)");
         use crate::mock::{MockAgent, MockOptions};
         use crate::platform::dev_mode::MemoryDevModeMachineFlag;
 
@@ -1006,6 +1010,7 @@ mod tests {
 
     #[test]
     fn about_flow_uac_declined_and_missing_flag_roll_back_with_message() {
+        let _why = br_testwhy::why!("documented: declining UAC or missing the HKLM DeveloperMode flag rolls back developer.mode to false (agents.md 3.12)");
         use crate::mock::{MockAgent, MockOptions};
         use crate::platform::dev_mode::MemoryDevModeMachineFlag;
 
@@ -1036,6 +1041,7 @@ mod tests {
 
     #[test]
     fn about_flow_uac_ok_and_turn_off_deletes_key_and_saves_false() {
+        let _why = br_testwhy::why!("documented: turning off Developer Mode deletes the HKLM flag and disables both developer.mode and inference.fake even if key delete fails (agents.md 3.12)");
         use crate::mock::{MockAgent, MockOptions};
         use crate::platform::dev_mode::MemoryDevModeMachineFlag;
 
@@ -1067,6 +1073,7 @@ mod tests {
 
     #[test]
     fn fake_switch_visible_only_when_dev_mode_active() {
+        let _why = br_testwhy::why!("documented: Fake inference switch on About is visible only when Developer Mode is active (f810c62, agents.md 3.10, 3.12)");
         assert!(!fake_switch_visible(false));
         assert!(fake_switch_visible(true));
     }

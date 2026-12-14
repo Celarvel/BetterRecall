@@ -1742,6 +1742,7 @@ mod tests {
 
     #[test]
     fn microsoft_name_under_a_non_product_root_is_not_microsoft_signed_ec4() {
+        let _why = br_testwhy::why!("Ec4 (f88a64a): OS Integrity marked non-Microsoft signers as Microsoft-signed by name substring; requires MICROSOFT_ROOT chain policy");
         assert_eq!(
             signer_state("Microsoft Windows Fan Tools LLC".to_string(), false),
             SigState::OtherSigned("Microsoft Windows Fan Tools LLC".to_string())
@@ -1755,6 +1756,7 @@ mod tests {
 
     #[test]
     fn windows_system_binaries_pass_the_microsoft_root_policy_ec4() {
+        let _why = br_testwhy::why!("Ec4 (f88a64a): MICROSOFT_ROOT chain policy must still accept real Windows System32 binaries as Microsoft-signed");
         let windir = std::env::var_os("WINDIR").expect("WINDIR");
         for exe in ["sethc.exe", "notepad.exe", "lsass.exe"] {
             let p = std::path::Path::new(&windir).join("System32").join(exe);

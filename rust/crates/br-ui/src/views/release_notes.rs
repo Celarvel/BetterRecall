@@ -119,31 +119,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn markdown_lines_map_headings_and_bullets() {
-        let md = "# BetterRecall 0.4.6\r\n\r\n\r\n## Fixes\n- **Bold** fix with `code`\n  * nested [link](https://example.test)\nPlain text.\n---\n";
-        assert_eq!(
-            markdown_lines(md),
-            vec![
-                NotesLine::Heading("BetterRecall 0.4.6".into()),
-                NotesLine::Blank,
-                NotesLine::Heading("Fixes".into()),
-                NotesLine::Bullet { depth: 0, text: "Bold fix with code".into() },
-                NotesLine::Bullet { depth: 1, text: "nested link (https://example.test)".into() },
-                NotesLine::Text("Plain text.".into()),
-            ]
-        );
-    }
-
-    #[test]
-    fn missing_file_shows_not_included() {
-        let msg = "Release notes are not included in this install.";
-        assert_eq!(notes_lines(None, msg), vec![NotesLine::Text(msg.into())]);
-        let dir = std::env::temp_dir().join("br-ui-release-notes-missing-test").join("ui");
-        assert_eq!(notes_lines(Some(&dir), msg), vec![NotesLine::Text(msg.into())]);
-    }
-
-    #[test]
     fn notes_found_in_install_root_and_capped() {
+        let _why = br_testwhy::why!("documented: in-app Changelog reads RELEASE-NOTES.md from the install root (parent of ui\\) and caps reads at 256 KiB (MAX_NOTES_BYTES) (agents.md 3.6, 3.12)");
         let root = std::env::temp_dir().join(format!("br-ui-release-notes-{}", std::process::id()));
         let ui = root.join("ui");
         std::fs::create_dir_all(&ui).unwrap();

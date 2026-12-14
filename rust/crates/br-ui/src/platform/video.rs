@@ -1061,6 +1061,7 @@ mod tests {
 
     #[test]
     fn clamp_offset_respects_known_duration() {
+        let _why = br_testwhy::why!("03873f1: player seek offsets must clamp into [0, duration] when clip duration is known (agents.md 3.12, 5)");
         assert_eq!(clamp_offset_ms(-500, 10_000), 0);
         assert_eq!(clamp_offset_ms(0, 10_000), 0);
         assert_eq!(clamp_offset_ms(4_200, 10_000), 4_200);
@@ -1070,6 +1071,7 @@ mod tests {
 
     #[test]
     fn clamp_offset_allows_non_negative_when_duration_unknown() {
+        let _why = br_testwhy::why!("03873f1: player seek offsets clamp negative values to 0 while allowing positive offsets when duration is unknown (agents.md 3.12, 5)");
         assert_eq!(clamp_offset_ms(-100, 0), 0);
         assert_eq!(clamp_offset_ms(7_500, 0), 7_500);
         assert_eq!(clamp_offset_ms(7_500, -1), 7_500);
@@ -1082,6 +1084,7 @@ mod release_tests {
 
     #[test]
     fn eof_releases_reader() {
+        let _why = br_testwhy::why!("N4 (7da479a): player kept MF reader, decoder, audio, and frames allocated after EOS; EOS must transition to Released (agents.md 3.12, 5)");
         assert_eq!(
             on_cmd(PlayState::Eof, DecodeCmd::Release),
             (PlayState::Released { eof: true }, PlayAction::Release)
@@ -1093,6 +1096,7 @@ mod release_tests {
 
     #[test]
     fn play_after_eof_reopens_at_zero() {
+        let _why = br_testwhy::why!("N4 (7da479a): pressing Play after EOS reader release must reopen the replay at 0 ms (agents.md 3.12, 5)");
         assert_eq!(
             on_cmd(PlayState::Released { eof: true }, DecodeCmd::Play),
             (PlayState::Playing, PlayAction::Reopen { at_ms: 0, play: true })
@@ -1102,6 +1106,7 @@ mod release_tests {
 
     #[test]
     fn seek_after_release_reopens_at_target() {
+        let _why = br_testwhy::why!("N4 (7da479a): seeking after reader release must reopen the replay paused at the target offset (agents.md 3.12, 5)");
         for eof in [false, true] {
             assert_eq!(
                 on_cmd(PlayState::Released { eof }, DecodeCmd::Seek(4_200)),
@@ -1112,6 +1117,7 @@ mod release_tests {
 
     #[test]
     fn release_keeps_position() {
+        let _why = br_testwhy::why!("N4 (7da479a): leaving the player page releases the reader and keeps KEPT_POSITION so Play resumes where the user left off (agents.md 3.12, 5)");
         for state in [PlayState::Playing, PlayState::Paused] {
             assert_eq!(
                 on_cmd(state, DecodeCmd::Release),
@@ -1129,6 +1135,7 @@ mod release_tests {
 
     #[test]
     fn plain_transitions_match_the_old_loop() {
+        let _why = br_testwhy::why!("N4 (7da479a): non-released Play, Pause, and Seek state transitions must stay intact alongside reader release (agents.md 5)");
         assert_eq!(on_cmd(PlayState::Paused, DecodeCmd::Play), (PlayState::Playing, PlayAction::Resume));
         assert_eq!(on_cmd(PlayState::Playing, DecodeCmd::Pause), (PlayState::Paused, PlayAction::Pause));
         assert_eq!(
@@ -1152,6 +1159,7 @@ mod nv12_tests {
 
     #[test]
     fn nv12_converts_black_white_and_grey_with_bt709_limited_range() {
+        let _why = br_testwhy::why!("documented: NV12-to-BGRA replay decode uses BT.709 limited range matching agent H.264/HEVC/AV1 encoders (f33fd6a, agents.md 3.12)");
         let mut src = vec![16u8, 235, 126, 126, 16, 235, 126, 126];
         src.extend_from_slice(&[128, 128, 128, 128]);
         let out = nv12_to_bgra(&src, fmt(4, 2, 4)).unwrap();
@@ -1165,6 +1173,7 @@ mod nv12_tests {
 
     #[test]
     fn nv12_red_has_red_dominant() {
+        let _why = br_testwhy::why!("documented: NV12-to-BGRA BT.709 conversion must map chroma planes into BGRA byte order without swapping red and blue (f33fd6a, agents.md 3.12)");
         let src = vec![63u8, 63, 63, 63, 102, 240];
         let out = nv12_to_bgra(&src, fmt(2, 2, 2)).unwrap();
         assert!(out[2] > 240 && out[1] < 20 && out[0] < 20, "{:?}", &out[0..4]);
@@ -1172,6 +1181,7 @@ mod nv12_tests {
 
     #[test]
     fn nv12_rejects_a_short_buffer_and_a_bad_crop() {
+        let _why = br_testwhy::why!("documented: NV12-to-BGRA decoder must reject truncated buffers and out-of-bounds crops instead of reading past memory (f33fd6a, agents.md 3.12)");
         assert!(nv12_to_bgra(&[0u8; 5], fmt(2, 2, 2)).is_none());
         let mut f = fmt(2, 2, 2);
         f.crop_w = 4;

@@ -105,6 +105,7 @@ fn none() -> CancelToken {
 
 #[test]
 fn read_only_lines_match_winui() {
+    let _why = br_testwhy::why!("documented: AgentClient retries lost replies only for read-only verbs and never resends mutating verbs (agents.md 2.2, 3.6)");
     for (line, ro) in [
         ("status", true),
         ("search {}", true),
@@ -125,6 +126,7 @@ fn read_only_lines_match_winui() {
 
 #[test]
 fn no_server_is_not_running() {
+    let _why = br_testwhy::why!("documented: AgentClient maps an unreachable UI pipe to AgentErrorKind::NotRunning (agents.md 3.6)");
     let c = AgentClient::with_timeout(
         format!("BetterRecall.nobody.{:x}", rand_suffix()),
         PipeTrust::OwnProcess,
@@ -137,6 +139,7 @@ fn no_server_is_not_running() {
 
 #[test]
 fn error_envelopes_map_to_winui_kinds() {
+    let _why = br_testwhy::why!("documented: UI client maps Store is locked. to Locked, other server errors to Server, and non-JSON replies to Protocol (agents.md 3.6)");
     let server = FakeLineServer::new(|line| match line {
         "a" => Some(Envelope::error("Store is locked.")),
         "b" => Some(Envelope::error("boom")),
@@ -152,6 +155,7 @@ fn error_envelopes_map_to_winui_kinds() {
 
 #[test]
 fn first_request_after_an_agent_restart_is_sent_again_on_a_fresh_connection() {
+    let _why = br_testwhy::why!("documented: AgentClient resends a read-only request once on a fresh pipe connection after the cached connection dies (agents.md 2.2, 3.6)");
     let server = FakeLineServer::new(|line| ok(&format!("\"{}\"", line.split(' ').next().unwrap())));
     let c = server.client();
     assert!(c.send("status", &none()).ok);
@@ -163,6 +167,7 @@ fn first_request_after_an_agent_restart_is_sent_again_on_a_fresh_connection() {
 
 #[test]
 fn a_change_the_agent_read_is_not_resent() {
+    let _why = br_testwhy::why!("documented: AgentClient never resends mutating commands like pause after a lost reply so changes are not applied twice (agents.md 2.2, 3.6)");
     let server = FakeLineServer::new(|line| if line == "pause" { None } else { ok("{}") });
     let c = server.client();
     assert!(c.send("status", &none()).ok);
@@ -173,6 +178,7 @@ fn a_change_the_agent_read_is_not_resent() {
 
 #[test]
 fn update_status_is_read_only_and_retries_after_agent_restart_s8_13() {
+    let _why = br_testwhy::why!("S8-13 (b720fbc): update status must be classified read-only so it retries once on a fresh pipe after an agent restart");
     let calls = Arc::new(AtomicUsize::new(0));
     let c2 = calls.clone();
     let server = FakeLineServer::new(move |line| match line {
@@ -195,6 +201,7 @@ fn update_status_is_read_only_and_retries_after_agent_restart_s8_13() {
 
 #[test]
 fn a_slow_request_does_not_block_the_next_one_on_the_main_client() {
+    let _why = br_testwhy::why!("394bb2d: a slow agent call froze Save, Cancel, and Export; non-purge requests waiting >2 s for main pipe must use a fresh spare connection");
     let server = FakeLineServer::new(|line| {
         if line == "slow" {
             std::thread::sleep(Duration::from_secs(6));
@@ -216,6 +223,7 @@ fn a_slow_request_does_not_block_the_next_one_on_the_main_client() {
 
 #[test]
 fn purge_lines_stay_on_the_main_connection() {
+    let _why = br_testwhy::why!("394bb2d: purge commands must stay session-bound on the main pipe connection so per-connection confirmation tokens remain valid");
     assert!(AgentClient::is_session_bound("purge confirm abc"));
     assert!(AgentClient::is_session_bound("purge all"));
     assert!(!AgentClient::is_session_bound("bench cancel"));
@@ -224,6 +232,7 @@ fn purge_lines_stay_on_the_main_connection() {
 
 #[test]
 fn one_shot_falls_back_to_the_main_connection_when_the_pipe_is_busy() {
+    let _why = br_testwhy::why!("documented: OneShotClient falls back to the main pipe only for read-only verbs when a fresh pipe fails, never mutating verbs (agents.md 3.6)");
     let server = FakeLineServer::new(|_| ok(r#"{"count":0,"truncated":false,"tookMs":1,"results":[]}"#));
     let main = Arc::new(server.client());
     let classified = Arc::new(Mutex::new(Vec::new()));
@@ -247,6 +256,7 @@ fn one_shot_falls_back_to_the_main_connection_when_the_pipe_is_busy() {
 
 #[test]
 fn status_reply_parses_into_the_ui_status() {
+    let _why = br_testwhy::why!("documented: WireAgentApi::status parses the agent's JSON AgentStatus envelope including pauseReason, queue, store, and warnings (agents.md 2.2)");
     let status: br_contracts::AgentStatus = serde_json::from_value(serde_json::json!({
         "capturing": false,
         "paused": true,
@@ -274,6 +284,7 @@ fn status_reply_parses_into_the_ui_status() {
 
 #[test]
 fn capture_recheck_sends_the_verb_and_parses_the_reply() {
+    let _why = br_testwhy::why!("documented: capture recheck sends exact wire verb and parses borderless consent reply (agents.md 2.2)");
     let server = FakeLineServer::new(|line| {
         (line == "capture recheck").then(|| Envelope::ok_raw(r#"{"borderless":"off-desktop"}"#))
     });
@@ -285,6 +296,7 @@ fn capture_recheck_sends_the_verb_and_parses_the_reply() {
 
 #[test]
 fn ocr_retry_sends_the_verb_and_parses_the_reply() {
+    let _why = br_testwhy::why!("documented: ocr retry sends exact wire verb and parses retried and modelsMissing fields (agents.md 2.2)");
     let server = FakeLineServer::new(|line| {
         (line == "ocr retry").then(|| Envelope::ok_raw(r#"{"retried":false,"modelsMissing":["ocr"]}"#))
     });
@@ -297,6 +309,7 @@ fn ocr_retry_sends_the_verb_and_parses_the_reply() {
 
 #[test]
 fn removed_match_covers_ids_and_the_purged_window() {
+    let _why = br_testwhy::why!("documented: removed subscription events must match both explicit capture IDs and timestamps inside the purged [from, to] window (agents.md 2.2, 3.6)");
     use chrono::TimeZone;
     let t = |h| chrono::Utc.with_ymd_and_hms(2026, 11, 28, h, 0, 0).unwrap();
     let e: br_contracts::RemovedEvent = serde_json::from_value(serde_json::json!({
@@ -316,6 +329,7 @@ fn removed_match_covers_ids_and_the_purged_window() {
 
 #[test]
 fn single_setting_json_nests_tool_switches() {
+    let _why = br_testwhy::why!("documented: settings set wire JSON must nest dotted keys like mcp.tools.<name> and reject empty segments (agents.md 2.2, 3.10)");
     assert_eq!(
         serde_json::json!({"mcp": {"tools": {"get_images": true}}}),
         crate::agent::convert::single_setting_json("mcp.tools.get_images", serde_json::json!(true))
@@ -331,6 +345,7 @@ fn single_setting_json_nests_tool_switches() {
 
 #[test]
 fn every_no_unlock_method_answer_opens_the_delete_everything_fallback() {
+    let _why = br_testwhy::why!("Dc3 (86e9aac): Danger zone Delete everything rejected 2 of 4 no-Hello unlock errors; all 4 no-unlock-method strings must open the fallback");
     use crate::mock::AgentErrors;
     for e in [
         "No unlock password is set.",
@@ -348,6 +363,7 @@ fn every_no_unlock_method_answer_opens_the_delete_everything_fallback() {
 
 #[test]
 fn missing_bench_report_is_none_from_the_wire_error_not_the_shown_text() {
+    let _why = br_testwhy::why!("E-7 (df0a35a): translated UI error text broke bench_last; missing report detection must match raw wire Not found.");
     let server = FakeLineServer::new(|_| Some(Envelope::error("Not found.")));
     let c = server.client();
     assert!(WireAgentApi::new(&c).bench_last(&none()).unwrap().is_none());
@@ -360,6 +376,7 @@ fn missing_bench_report_is_none_from_the_wire_error_not_the_shown_text() {
 
 #[test]
 fn one_shot_fallback_reports_the_pid_of_the_connection_that_answered_s17_5_02() {
+    let _why = br_testwhy::why!("S17-5-02 (bcd1132): UI quit after agent restart because search watched max pid; OneShotClient must report the answering connection's pid");
     let server = FakeLineServer::new(|_| ok(r#"{"count":0,"truncated":false,"tookMs":1,"results":[]}"#));
     let main = Arc::new(server.client());
     let busy = OneShotClient::new(
@@ -379,6 +396,7 @@ fn one_shot_fallback_reports_the_pid_of_the_connection_that_answered_s17_5_02() 
 
 #[test]
 fn exit_watch_stays_alive_while_switching_to_a_live_pid_s17_5_03() {
+    let _why = br_testwhy::why!("S17-5-03 (bcd1132): exit watch handle race reported live agent dead while switching PIDs; watch must hold lock across 0 ms wait");
     let mut child = std::process::Command::new("cmd")
         .args(["/c", "ping", "-n", "30", "127.0.0.1"])
         .stdout(std::process::Stdio::null())
@@ -413,6 +431,7 @@ fn exit_watch_stays_alive_while_switching_to_a_live_pid_s17_5_03() {
 
 #[test]
 fn bench_undo_refreshes_cached_settings_s17_5_04() {
+    let _why = br_testwhy::why!("S17-5-04 (bcd1132): Bench Undo left UI cached settings stale; bench_undo must follow with settings get");
     let server = FakeLineServer::new(|_| ok("{}"));
     let (tx, _rx) = async_channel::unbounded();
     let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx);

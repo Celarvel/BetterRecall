@@ -8,6 +8,7 @@ use br_contracts::{AgentStatus, DataPaths, PurgeConfirmReply, PurgeResult};
 
 #[test]
 fn purge_all_on_empty_store_requires_recent_unlock_and_clears_key() {
+    let _why = br_testwhy::why!("documented: purge all requires recent unlock, deletes the data key and store on confirm, relocks the agent, and allows fresh setup (agents.md 2.2)");
     let Some(h) = agent_harness!() else { return };
     h.start_and_connect_ui("ui", None);
     let ui = h.ui();
@@ -44,6 +45,7 @@ fn purge_all_on_empty_store_requires_recent_unlock_and_clears_key() {
 
 #[test]
 fn purge_scoped_on_empty_store_enforces_token_rules_and_argument_errors() {
+    let _why = br_testwhy::why!("documented: scoped purge tokens are single-use and bound to the issuing connection, and bad purge args return documented errors (agents.md 2.2)");
     let Some(h) = agent_harness!() else { return };
     h.start_and_connect_ui("ui1", None);
     h.setup_passphrase_and_wait_store("ui1", None);

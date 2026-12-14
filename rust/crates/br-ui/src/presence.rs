@@ -193,6 +193,7 @@ mod tests {
 
     #[test]
     fn own_dialog_in_front_is_not_leaving_betterrecall() {
+        let _why = br_testwhy::why!("Dc2 (86e9aac): instant background relock locked the store while BetterRecall's own save dialog was open; in-process dialogs must wait (agents.md 3.12, 5)");
         assert_eq!(
             background_step(true, false, true, false),
             BackgroundStep::Wait
@@ -209,6 +210,7 @@ mod tests {
 
     #[test]
     fn only_tray_or_minimize_is_leaving_betterrecall() {
+        let _why = br_testwhy::why!("cc7929c: PRIVACY presence.rs reports background only when all BetterRecall windows are hidden or minimized so background relock fires accurately (agents.md 3.12)");
         assert_eq!(
             background_step(true, false, false, true),
             BackgroundStep::Wait

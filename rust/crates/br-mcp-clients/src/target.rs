@@ -120,6 +120,7 @@ mod tests {
 
     #[test]
     fn path_is_inside_matches_case_and_separators_only_below_dir() {
+        let _why = br_testwhy::why!("C4 (8d46ade): uninstall drops AI client entries inside home; path check must ignore case, separators, and verbatim prefixes without matching sibling dirs");
         let home = Path::new(r"C:\Users\José\AppData\Local\BetterRecall");
         assert!(path_is_inside(
             Path::new(r"c:\users\josé\appdata\local\betterrecall\app\bin\betterrecall-mcp.exe"),
@@ -150,6 +151,7 @@ mod tests {
 
     #[test]
     fn server_env_only_for_non_default_home() {
+        let _why = br_testwhy::why!("D3 (8d46ade): McpTarget must emit env.BETTERRECALL_HOME only for non-default homes so CLI and UI write matching entries (agents.md 3.7)");
         let home = Path::new(r"C:\s9\home");
         let relay = home.join(r"app\bin\betterrecall-mcp.exe");
         let custom = McpTarget::new(home, relay.clone(), false);

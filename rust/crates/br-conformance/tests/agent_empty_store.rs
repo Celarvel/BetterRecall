@@ -12,6 +12,7 @@ use br_contracts::{
 
 #[test]
 fn empty_store_stats_audit_queries_missing_lookups_and_history() {
+    let _why = br_testwhy::why!("documented: unlocked empty store reports zero stats, audit rows, empty timeline/facets/replays/search, Not found. on missing IDs, and history CRUD (agents.md 2.2)");
     let Some(h) = agent_harness!() else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);

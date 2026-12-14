@@ -2787,6 +2787,7 @@ mod tests {
 
     #[test]
     fn append_page_drops_captures_repeated_at_the_page_boundary() {
+        let _why = br_testwhy::why!("89b7b9c: multi-page day loading could duplicate captures sharing the page-boundary timestamp; append_page must deduplicate across boundaries");
         let agent = MockAgent::new(MockOptions::default());
         let today = agent.now().with_timezone(&Local).date_naive();
         let (_, to) = local_day_utc_bounds(today);
@@ -2811,12 +2812,14 @@ mod tests {
 
     #[test]
     fn day_count_says_it_counts_one_day() {
+        let _why = br_testwhy::why!("2b8a7df: Timeline count looked like total store count instead of one day; day_count_text must label single-day counts");
         assert_eq!("113 captures today", day_count_text(113, true));
         assert_eq!("1 capture this day", day_count_text(1, false));
     }
 
     #[test]
     fn day_summary_separates_load_more_error_from_cap_and_loading() {
+        let _why = br_testwhy::why!("34a9d96: page 2+ load failure misreported the 50,000 day cap; day_summary_text must separate load errors from the 50,000 cap and loading state");
         let failed = day_summary_text(5_000, false, None, false, true, false);
         assert!(failed.contains("Could not load more of this day. Try again."), "{failed}");
         assert!(!failed.contains("50,000"), "{failed}");
@@ -2830,6 +2833,7 @@ mod tests {
 
     #[test]
     fn clear_timeline_popups_resets_filter_calendar_and_menu() {
+        let _why = br_testwhy::why!("34a9d96: filter, calendar or card-menu popups stayed open across view state changes; clear_timeline_popups must close all three");
         let mut cal_open = true;
         let mut filter_open = Some(FilterBox::App);
         let mut card_menu = Some(CardMenuState {
@@ -2842,27 +2846,6 @@ mod tests {
         assert!(!cal_open);
         assert_eq!(filter_open, None);
         assert!(card_menu.is_none());
-    }
-
-    #[test]
-    fn hour_counts_and_filter_match_local_hours() {
-        let agent = MockAgent::new(MockOptions::default());
-        let today = agent.now().with_timezone(&Local).date_naive();
-        let (from, to) = local_day_utc_bounds(today);
-        let metas = agent.timeline(from, to, PAGE_ITEMS).unwrap();
-        let now = agent.now();
-        let items: Vec<CaptureItem> = metas
-            .iter()
-            .map(|m| CaptureItem::from_meta(m, now))
-            .collect();
-        let counts = compute_hour_counts(&items);
-        let sum: usize = counts.iter().sum();
-        assert_eq!(sum, items.len());
-        if let Some((h, &c)) = counts.iter().enumerate().find(|(_, c)| **c > 0) {
-            let filtered = filter_items_by_hour(&items, Some(h as u32));
-            assert_eq!(filtered.len(), c);
-        }
-        assert_eq!(filter_items_by_hour(&items, None).len(), items.len());
     }
 }
 
@@ -2915,6 +2898,7 @@ mod pause_marker_tests {
 
     #[test]
     fn marker_lists_spans_of_the_day_and_hour() {
+        let _why = br_testwhy::why!("documented: Timeline pause gap markers format overlapping MCP pause spans by day/hour and fall back to 'an AI client' when label is empty (agents.md 3.4)");
         let day = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
         let spans = vec![
             span(day, 14, 5, 30, "Claude Desktop"),

@@ -100,6 +100,7 @@ fn detect_dir_for(env: &ClientEnv, id: &str) -> PathBuf {
 
 #[test]
 fn all_writable_clients_missing_file_lifecycle() {
+    let _why = br_testwhy::why!("documented: 8 writable MCP clients refuse undetected dirs, write only the betterrecall entry atomically, and leave empty servers keys on remove (agents.md 3.7)");
     let relay = sample_relay();
     let relay_str = relay.to_string_lossy().into_owned();
 
@@ -174,6 +175,7 @@ fn all_writable_clients_missing_file_lifecycle() {
 
 #[test]
 fn json_preserves_other_servers_unknown_keys_and_order() {
+    let _why = br_testwhy::why!("9a3a1ea: jsonc-parser CST escaped only quotes, breaking Windows paths; JSON edits must stay valid and preserve other servers, unknown keys, and order");
     let tmp = new_test_dir("br-mcp-json-");
     let env = env_in(tmp.path());
     let relay = sample_relay();
@@ -229,6 +231,7 @@ fn json_preserves_other_servers_unknown_keys_and_order() {
 
 #[test]
 fn vscode_jsonc_preserves_comments_and_other_servers() {
+    let _why = br_testwhy::why!("documented: VS Code mcp.json uses JSONC under servers with type stdio and must keep comments and other servers across add and remove (agents.md 3.7)");
     let tmp = new_test_dir("br-mcp-vscode-");
     let env = env_in(tmp.path());
     let relay = sample_relay();
@@ -286,6 +289,7 @@ fn vscode_jsonc_preserves_comments_and_other_servers() {
 
 #[test]
 fn codex_toml_preserves_comments_unknown_keys_and_codex_home() {
+    let _why = br_testwhy::why!("documented: Codex config.toml honours CODEX_HOME and [mcp_servers.betterrecall] while preserving comments and other keys (agents.md 3.7)");
     let tmp = new_test_dir("br-mcp-codex-");
     let mut env = env_in(tmp.path());
     let custom_codex = tmp.path().join("custom-codex");
@@ -346,6 +350,7 @@ fn codex_toml_preserves_comments_unknown_keys_and_codex_home() {
 
 #[test]
 fn muse_code_schema_version_and_xdg_config_home() {
+    let _why = br_testwhy::why!("documented: Muse Code config honours XDG_CONFIG_HOME, writes mcp_servers with transport stdio, and sets schema_version 1 only on new files (agents.md 3.7)");
     let tmp = new_test_dir("br-mcp-muse-");
     let mut env = env_in(tmp.path());
     let xdg = tmp.path().join("xdg");
@@ -383,6 +388,7 @@ fn muse_code_schema_version_and_xdg_config_home() {
 
 #[test]
 fn bom_and_crlf_preserved_json_and_toml() {
+    let _why = br_testwhy::why!("documented: MCP client config edits must preserve UTF-8 BOM and CRLF line endings in JSON and TOML files (agents.md 3.7)");
     let tmp = new_test_dir("br-mcp-bom-");
     let env = env_in(tmp.path());
     let relay = sample_relay();
@@ -424,6 +430,7 @@ fn bom_and_crlf_preserved_json_and_toml() {
 
 #[test]
 fn malformed_files_return_malformed_untouched_no_backup_no_temp() {
+    let _why = br_testwhy::why!("documented: malformed JSON or TOML client configs report unreadable and fail add/remove without writing, backing up, or leaving temp files (agents.md 3.7)");
     let tmp = new_test_dir("br-mcp-bad-");
     let env = env_in(tmp.path());
     let relay = sample_relay();
@@ -480,6 +487,7 @@ fn malformed_files_return_malformed_untouched_no_backup_no_temp() {
 
 #[test]
 fn stale_entry_reports_matches_false_and_add_updates_it() {
+    let _why = br_testwhy::why!("documented: an existing betterrecall entry pointing at an old relay reports matches false and add updates it with a backup (agents.md 3.7)");
     let tmp = new_test_dir("br-mcp-stale-");
     let env = env_in(tmp.path());
     let old_relay = PathBuf::from(r"C:\Old\betterrecall-mcp.exe");
@@ -520,6 +528,7 @@ fn stale_entry_reports_matches_false_and_add_updates_it() {
 
 #[test]
 fn snippet_clients_detection_errors_and_content() {
+    let _why = br_testwhy::why!("documented: 5 snippet-only MCP clients refuse add/remove and return client-specific command or config text for the relay path (agents.md 3.7)");
     let tmp = new_test_dir("br-mcp-snip-");
     let env = env_in(tmp.path());
     let relay = sample_relay();
@@ -598,6 +607,7 @@ fn snippet_clients_detection_errors_and_content() {
 
 #[test]
 fn add_preserves_user_keys_in_json_jsonc_and_toml() {
+    let _why = br_testwhy::why!("3228960: mcp add rewrote the whole betterrecall entry and dropped user keys and TOML comments; updates must edit command and args in place");
     let tmp = new_test_dir("br-mcp-userkeys-");
     let env = env_in(tmp.path());
     let old_relay = PathBuf::from(r"C:\Old\betterrecall-mcp.exe");
@@ -682,6 +692,7 @@ fn add_preserves_user_keys_in_json_jsonc_and_toml() {
 
 #[test]
 fn backup_keeps_original_content_and_ignores_readonly_existing_backup() {
+    let _why = br_testwhy::why!("3228960: a second edit overwrote the user's original .bak-betterrecall backup; the first backup must stay untouched even if read-only");
     let tmp = new_test_dir("br-mcp-bak-");
     let env = env_in(tmp.path());
     let relay = sample_relay();
@@ -715,6 +726,7 @@ fn backup_keeps_original_content_and_ignores_readonly_existing_backup() {
 
 #[test]
 fn write_through_symlink_preserves_symlink_and_backs_up_next_to_target() {
+    let _why = br_testwhy::why!("3228960: atomic rename over a symlink replaced it with a regular file; edits must write through symlinks and back up next to the target");
     let tmp = new_test_dir("br-mcp-sym-");
     let env = env_in(tmp.path());
     let relay = sample_relay();
@@ -764,6 +776,7 @@ fn write_through_symlink_preserves_symlink_and_backs_up_next_to_target() {
 
 #[test]
 fn non_default_home_env_in_json_toml_and_snippets() {
+    let _why = br_testwhy::why!("3228960: non-default data homes launched the MCP server on the default folder; every config entry and snippet must include env.BETTERRECALL_HOME");
     let tmp = new_test_dir("br-mcp-homeenv-");
     let env = env_in(tmp.path());
     let relay = sample_relay();
@@ -849,6 +862,7 @@ fn non_default_home_env_in_json_toml_and_snippets() {
 
 #[test]
 fn gemini_cli_accepts_and_preserves_jsonc_comments() {
+    let _why = br_testwhy::why!("3228960: gemini-cli treated commented settings.json as unreadable; it must parse and edit as JSONC while preserving comments");
     let tmp = new_test_dir("br-mcp-gemini-");
     let env = env_in(tmp.path());
     let relay = sample_relay();
@@ -876,6 +890,7 @@ fn gemini_cli_accepts_and_preserves_jsonc_comments() {
 
 #[test]
 fn switching_back_to_default_home_clears_stale_home_env_s6_6() {
+    let _why = br_testwhy::why!("S6-6 (2086149): switching back to default home left stale BETTERRECALL_HOME in client configs; list must report matches false and add must remove it");
     let tmp = new_test_dir("br-mcp-defhome-");
     let env = env_in(tmp.path());
     let custom_relay = PathBuf::from(r"K:\Custom Home\BetterRecall\app\bin\betterrecall-mcp.exe");
@@ -996,6 +1011,7 @@ fn switching_back_to_default_home_clears_stale_home_env_s6_6() {
 
 #[test]
 fn d5_backup_reported_only_when_written_this_time() {
+    let _why = br_testwhy::why!("D5 (8d46ade): every write printed a new-backup note even when keeping the first backup; backup_note must distinguish created vs kept backup");
     let tmp = new_test_dir("br-mcp-d5-");
     let env = env_in(tmp.path());
     let relay = sample_relay();
@@ -1042,6 +1058,7 @@ fn claude_path(env: &ClientEnv) -> PathBuf {
 
 #[test]
 fn d6_claude_desktop_msix_path_selection() {
+    let _why = br_testwhy::why!("D6 (8d46ade): Store Claude Desktop reads LocalCache\\Roaming\\Claude instead of %APPDATA%\\Claude; path selection must detect MSIX packages");
     let tmp = new_test_dir("br-mcp-d6-");
     let mut env = env_in(tmp.path());
     let local = tmp.path().join("local");
@@ -1106,6 +1123,7 @@ fn fake_install(root: &Path, home: &Path, record: bool) -> PathBuf {
 
 #[test]
 fn d3_add_for_checks_relay_and_install_record() {
+    let _why = br_testwhy::why!("D3 (8d46ade): dev or moved homes got broken entries when relay or install.path was missing; add_for must refuse unusable relays without writing");
     let tmp = new_test_dir("br-mcp-d3-");
     let env = env_in(tmp.path());
     fs::create_dir_all(env.home.join(".cursor")).unwrap();
@@ -1159,6 +1177,7 @@ fn d3_add_for_checks_relay_and_install_record() {
 
 #[test]
 fn c4_remove_entries_into_home_only() {
+    let _why = br_testwhy::why!("C4 (8d46ade): uninstall left stale betterrecall entries in AI client configs; remove_entries_into must remove only entries pointing into that home");
     let tmp = new_test_dir("br-mcp-c4-");
     let env = env_in(tmp.path());
     let home = tmp.path().join("BR Home");
@@ -1215,6 +1234,7 @@ fn c4_remove_entries_into_home_only() {
 
 #[test]
 fn d6_claude_desktop_both_configs_removed_and_newest_used() {
+    let _why = br_testwhy::why!("D6 (8d46ade): when both classic and Store Claude Desktop configs exist, newest modified is used and remove/uninstall must clean both files");
     let tmp = new_test_dir("br-mcp-d6b-");
     let mut env = env_in(tmp.path());
     let local = tmp.path().join("local");

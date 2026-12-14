@@ -3357,6 +3357,7 @@ mod search_key_tests {
 
     #[test]
     fn old_results_are_stale_only_while_another_query_runs() {
+        let _why = br_testwhy::why!("528a78e: search window must dim previous results only while a different query is in flight, not when idle or repeating the same query (agents.md 3.12)");
         use super::results_are_stale;
         assert!(results_are_stale(true, "settings", "BetterRecall"));
         assert!(!results_are_stale(false, "settings", "BetterRecall"));
@@ -3366,6 +3367,7 @@ mod search_key_tests {
 
     #[test]
     fn result_line_has_no_timing() {
+        let _why = br_testwhy::why!("78601f7: search result status line exposed developer ms timings; result_message must omit timings (agents.md 3.12, 5)");
         use super::result_message;
         assert_eq!("60 results", result_message(60, None));
         assert_eq!("1 result", result_message(1, None));
@@ -3375,6 +3377,7 @@ mod search_key_tests {
 
     #[test]
     fn enter_repeats_only_a_changed_search() {
+        let _why = br_testwhy::why!("86e9aac: pressing Enter in the search box re-ran an identical query; same_search must skip redundant queries");
         assert!(same_search(Some("a"), "a"));
         assert!(!same_search(Some("a"), "b"));
         assert!(!same_search(None, "a"));

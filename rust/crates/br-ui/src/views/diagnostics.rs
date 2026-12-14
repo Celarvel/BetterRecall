@@ -288,6 +288,7 @@ mod logs_tests {
 
     #[test]
     fn logs_bundle_path_always_ends_in_tar_gz() {
+        let _why = br_testwhy::why!("documented: diagnostic log export bundle uses gzipped tar (.tar.gz) format and normalizes user-picked filenames to .tar.gz (agents.md 2.2, 3.12)");
         for (given, want) in [
             (r"C:\d\logs.tar.gz", r"C:\d\logs.tar.gz"),
             (r"C:\d\logs", r"C:\d\logs.tar.gz"),

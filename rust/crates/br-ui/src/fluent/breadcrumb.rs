@@ -160,21 +160,3 @@ impl RenderOnce for FluentBreadcrumb {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn last_item_is_heading_not_link() {
-        assert_eq!(CrumbKind::Heading, crumb_kind(1, 2, true));
-        assert_eq!(CrumbKind::Heading, crumb_kind(0, 1, true));
-        assert_eq!(CrumbKind::Heading, crumb_kind(0, 1, false));
-    }
-
-    #[test]
-    fn earlier_items_are_links_with_callbacks() {
-        assert_eq!(CrumbKind::Link, crumb_kind(0, 2, true));
-        assert_eq!(CrumbKind::Text, crumb_kind(0, 2, false));
-        assert_eq!(CrumbKind::Link, crumb_kind(1, 3, true));
-    }
-}

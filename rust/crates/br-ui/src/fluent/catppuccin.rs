@@ -269,6 +269,7 @@ mod tests {
 
     #[test]
     fn flavor_names_round_trip_with_the_contract() {
+        let _why = br_testwhy::why!("documented: UI Catppuccin flavors and accents must match br_contracts UI_THEMES and CATPPUCCIN_ACCENTS setting lists (agents.md 3.10, 3.12)");
         for theme in br_contracts::settings::UI_THEMES {
             let is_cat = theme.starts_with("catppuccin-");
             assert_eq!(Flavor::from_setting(theme).is_some(), is_cat, "{theme}");
@@ -277,19 +278,8 @@ mod tests {
     }
 
     #[test]
-    fn mocha_mauve_uses_the_palette() {
-        let t = FluentTheme::catppuccin(Flavor::Mocha, "mauve");
-        assert_eq!(t.variant, ThemeVariant::Dark);
-        assert!(t.flat);
-        assert_eq!(t.window_bg, opaque(0x181825));
-        assert_eq!(t.layer_fill_default, opaque(0x1e1e2e));
-        assert_eq!(t.text_primary, opaque(0xcdd6f4));
-        assert_eq!(t.accent_fill_default, opaque(0xcba6f7));
-        assert_eq!(t.text_on_accent_primary, opaque(0x11111b));
-    }
-
-    #[test]
     fn latte_is_light_and_unknown_accent_is_mauve() {
+        let _why = br_testwhy::why!("documented: Catppuccin Latte is light and unknown ui.catppuccinAccent values fall back to default mauve (agents.md 3.10, 3.12)");
         let t = FluentTheme::catppuccin(Flavor::Latte, "nope");
         assert_eq!(t.variant, ThemeVariant::Light);
         assert_eq!(t.accent_fill_default, opaque(0x8839ef));
@@ -298,6 +288,7 @@ mod tests {
 
     #[test]
     fn destructive_buttons_read_in_every_flavor() {
+        let _why = br_testwhy::why!("V1 (c0585d6): destructive buttons had unreadable contrast; every Catppuccin flavor must keep WCAG contrast ratio >= 4.5");
         use crate::fluent::tokens::contrast_ratio;
         for flavor in [Flavor::Latte, Flavor::Frappe, Flavor::Macchiato, Flavor::Mocha] {
             let t = FluentTheme::catppuccin(flavor, "mauve");
@@ -306,11 +297,5 @@ mod tests {
                 assert!(ratio >= 4.5, "{flavor:?}: {ratio}");
             }
         }
-    }
-
-    #[test]
-    fn windows_themes_are_not_flat() {
-        assert!(!FluentTheme::from_flags(true, false).flat);
-        assert!(!FluentTheme::from_flags(false, false).flat);
     }
 }

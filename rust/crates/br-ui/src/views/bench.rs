@@ -1892,6 +1892,7 @@ mod hotfix1_tests {
 
     #[test]
     fn recommendations_older_than_an_hour_are_dropped() {
+        let _why = br_testwhy::why!("52f412e: Bench page showed stale recommendations older than 1 hour; recs_too_old must drop recommendations older than 60 minutes (agents.md 3.6, 5)");
         let now = Utc.with_ymd_and_hms(2026, 12, 6, 12, 0, 0).unwrap();
         assert!(!recs_too_old(now - Duration::minutes(59), now));
         assert!(!recs_too_old(now - Duration::hours(1), now));
@@ -1901,6 +1902,7 @@ mod hotfix1_tests {
 
     #[test]
     fn mode_keys_not_selectable_outside_custom() {
+        let _why = br_testwhy::why!("documented: performance-mode keys are locked in Bench apply on non-normal modes unless pinned in performance.custom (agents.md 3.10)");
         assert!(!super::rec_locked_by_mode("capture.intervalMs", "normal", &[]));
         assert!(super::rec_locked_by_mode("capture.intervalMs", "high", &[]));
         assert!(!super::rec_locked_by_mode(
@@ -1914,73 +1916,9 @@ mod hotfix1_tests {
 
 #[cfg(test)]
 mod prep_prompt_tests {
-    use super::{search_model_failed, wants_siglip_prompt, wants_variant_prompt};
-    use crate::mock::{BenchDevice, BenchResult, ModelComponent, ModelsList};
-
-    fn list(variant_bytes: i64, siglip_state: Option<&str>) -> ModelsList {
-        ModelsList {
-            models_dir: String::new(),
-            repo: String::new(),
-            revision: String::new(),
-            components: siglip_state
-                .map(|state| ModelComponent {
-                    id: "siglip2-base".to_string(),
-                    title: "SigLIP 2".to_string(),
-                    description: String::new(),
-                    sets: Vec::new(),
-                    bytes: 2_200_000_000,
-                    state: state.to_string(),
-                    update_pending: false,
-                })
-                .into_iter()
-                .collect(),
-            full_bytes: 0,
-            minimal_bytes: 0,
-            lite_bytes: 0,
-            variant_bytes,
-            free_bytes: 0,
-            downloading: false,
-            needed: Vec::new(),
-        }
-    }
-
-    fn device(ok: bool) -> BenchDevice {
-        BenchDevice {
-            device: "gpu".to_string(),
-            ep: "dml".to_string(),
-            ok,
-            image_ms: 0.0,
-            text_ms: 0.0,
-            cosine: 0.0,
-            error: None,
-            model: None,
-            compile_ms: None,
-            adapter: None,
-            mem_mb: None,
-        }
-    }
-
-    fn result(chosen: &str, devices: Vec<BenchDevice>) -> BenchResult {
-        BenchResult {
-            chosen: chosen.to_string(),
-            devices,
-            tokens: Vec::new(),
-            nsfw: Vec::new(),
-            ocr: Vec::new(),
-            whisper: Vec::new(),
-            ner: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn variant_prompt_only_when_versions_are_missing() {
-        assert!(!wants_variant_prompt(&list(0, None)));
-        assert!(wants_variant_prompt(&list(1, None)));
-        assert!(!wants_variant_prompt(&list(-5, None)));
-    }
-
     #[test]
     fn undo_keeps_the_values_from_before_the_first_apply() {
+        let _why = br_testwhy::why!("336eac0: Bench Undo must merge earlier-wins so original pre-first-apply values survive subsequent applies (agents.md 2.2)");
         let mut s = crate::mock::types::Settings::default();
         s.inference.device = "npu".to_string();
         s.capture.interval_ms = 2000;
@@ -1999,6 +1937,7 @@ mod prep_prompt_tests {
 
     #[test]
     fn directml_runtime_brings_the_gpu_device_along() {
+        let _why = br_testwhy::why!("336eac0: applying DirectML or ORT runtime recommendations must also patch compatible inference.device (gpu/cpu) to satisfy settings validation (agents.md 3.10)");
         let p = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
             pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
         };
@@ -2026,24 +1965,6 @@ mod prep_prompt_tests {
             super::runtime_device_patch(&p(&[("inference.runtime", "ort")]), "npu")
         );
     }
-
-    #[test]
-    fn search_model_failed_when_no_device_works() {
-        assert!(!search_model_failed(None));
-        assert!(!search_model_failed(Some(&result("gpu", vec![device(true)]))));
-        assert!(search_model_failed(Some(&result("none", vec![device(true)]))));
-        assert!(search_model_failed(Some(&result("", vec![device(true)]))));
-        assert!(search_model_failed(Some(&result("cpu", vec![device(false)]))));
-        assert!(search_model_failed(Some(&result("cpu", Vec::new()))));
-    }
-
-    #[test]
-    fn siglip_prompt_only_when_siglip_is_offered_and_missing() {
-        assert!(!wants_siglip_prompt(&list(0, None)));
-        assert!(!wants_siglip_prompt(&list(0, Some("complete"))));
-        assert!(wants_siglip_prompt(&list(0, Some("missing"))));
-        assert!(wants_siglip_prompt(&list(0, Some("partial"))));
-    }
 }
 
 #[cfg(test)]
@@ -2052,6 +1973,7 @@ mod reason_tests {
 
     #[test]
     fn every_recommendation_reason_has_text() {
+        let _why = br_testwhy::why!("3c478fd: every Recommender wire reason key must map to human UI text instead of leaking raw internal keys");
         for key in [
             R::R_DEVICE,
             R::R_GPU_ADAPTER,

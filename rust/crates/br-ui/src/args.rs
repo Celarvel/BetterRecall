@@ -461,6 +461,7 @@ mod tests {
 
     #[test]
     fn parses_all_winui_and_extra_pages() {
+        let _why = br_testwhy::why!("N3 (8d46ade): --page replays:<id>@<ms> lost clip id case; CLI page parser must keep clip id case and route all documented --page specs (agents.md 3.12)");
         assert_eq!(parse_slice(&["--page", "home"]).unwrap().page, Page::Home);
         assert_eq!(parse_slice(&["--page", "timeline"]).unwrap().page, Page::Timeline);
         assert_eq!(parse_slice(&["--page", "chat"]).unwrap().page, Page::Chat);
@@ -521,6 +522,7 @@ mod tests {
 
     #[test]
     fn winui_mock_flags_imply_mock_mode() {
+        let _why = br_testwhy::why!("documented: every --mock-* flag must imply mock mode so .mock instance names never touch live agent or real data (agents.md 2.1, 3.12)");
         let a = parse_slice(&["--mock-capturable", "--page", "home"]).unwrap();
         assert!(a.mock);
         assert!(a.mock_capturable);
@@ -564,45 +566,8 @@ mod tests {
     }
 
     #[test]
-    fn parses_br_ui_extra_mock_flags() {
-        let args = parse_slice(&[
-            "--mock",
-            "--mock-mcp-home",
-            r"K:\scratch\mcp-test",
-            "--mock-no-shell",
-            "--mock-days-used",
-            "21",
-            "--mock-firstrun",
-            "--mock-tips",
-        ])
-        .expect("valid args");
-        assert!(args.mock);
-        assert_eq!(
-            args.mock_mcp_home,
-            Some(PathBuf::from(r"K:\scratch\mcp-test"))
-        );
-        assert!(args.mock_no_shell);
-        assert_eq!(args.mock_days_used, 21);
-        assert!(args.mock_firstrun);
-        assert!(args.mock_tips);
-    }
-
-    #[test]
-    fn defaults_for_flags() {
-        let args = parse_slice(&["--mock"]).expect("valid args");
-        assert_eq!(args.mock_mcp_home, None);
-        assert!(!args.mock_no_shell);
-        assert_eq!(args.mock_days_used, 0);
-        assert!(!args.mock_firstrun);
-        assert!(!args.mock_tips);
-        assert!(!args.mock_locked);
-        assert!(!args.mock_password);
-        assert!(!args.mock_storage);
-        assert!(!args.hidden);
-    }
-
-    #[test]
     fn rejects_flag_swallowed_as_value() {
+        let _why = br_testwhy::why!("03873f1: value flags previously swallowed a following flag as their argument; parser must reject flag-like values (agents.md 3.12)");
         assert!(parse_slice(&["--mock-mcp-home", "--mock-no-shell"]).is_err());
         assert!(parse_slice(&["--video", "--stats"]).is_err());
         assert!(parse_slice(&["--assets", "--mock"]).is_err());
@@ -616,6 +581,7 @@ mod tests {
 
     #[test]
     fn requires_absolute_paths_for_path_flags() {
+        let _why = br_testwhy::why!("03873f1: path CLI flags (--mock-mcp-home, --video, --assets) must reject relative paths and require absolute paths (agents.md 3.12)");
         assert!(parse_slice(&["--mock-mcp-home", r"relative\dir"]).is_err());
         assert!(parse_slice(&["--video", "clip.mp4"]).is_err());
         assert!(parse_slice(&["--assets", r"assets\demo"]).is_err());

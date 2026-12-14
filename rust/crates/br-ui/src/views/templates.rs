@@ -849,6 +849,7 @@ mod tests {
 
     #[test]
     fn fallback_png_encoder_produces_valid_png_header() {
+        let _why = br_testwhy::why!("documented: fallback thumbnail encoder must emit a valid PNG header, IHDR dimensions and IEND chunk");
         let bgra = render_fallback_bgra("f_000001", "chrome.exe", 64, 36);
         assert_eq!(bgra.len(), 64 * 36 * 4);
         let png = encode_bgra_as_png(&bgra, 64, 36);
@@ -877,6 +878,7 @@ mod tests {
 
     #[test]
     fn pinned_entries_are_never_evicted_and_not_refetched() {
+        let _why = br_testwhy::why!("A2 (8d46ade): Timeline refetched thumbnails forever past ~200 images; pinned visible tiles must never be evicted or refetched");
         let mut cache = ThumbnailCache::default();
         let shown: Vec<String> = (0..4).map(|i| format!("s{i}")).collect();
         cache.set_pinned(shown.iter().map(|id| ThumbnailCache::thumb_key(id)).collect());
@@ -895,6 +897,7 @@ mod tests {
 
     #[test]
     fn pinned_set_over_bound_grows_instead_of_evicting() {
+        let _why = br_testwhy::why!("A2 (8d46ade): cache byte bound evicted visible tiles when pinned set exceeded cap; cache must grow while pinned and trim after unpinning");
         let mut cache = ThumbnailCache::default();
         let shown: Vec<String> = (0..6).map(|i| format!("s{i}")).collect();
         cache.set_pinned(shown.iter().map(|id| ThumbnailCache::thumb_key(id)).collect());
@@ -912,6 +915,7 @@ mod tests {
 
     #[test]
     fn evicted_and_cleared_images_are_retired_for_atlas_release() {
+        let _why = br_testwhy::why!("A1 (8d46ade): decrypted images leaked forever in the GPUI GPU atlas; evicted and cleared AtlasImages must retire for atlas release");
         let _ = take_retired_images();
         let mut cache = ThumbnailCache::default();
         fetch(&mut cache, "a", 10, 10);
@@ -926,6 +930,7 @@ mod tests {
 
     #[test]
     fn release_thumbs_outside_keeps_kept_and_pinned_tiles() {
+        let _why = br_testwhy::why!("89b7b9c: unwindowed Timeline held all day thumbnails in GPU memory; release_thumbs_outside must drop unpinned out-of-window thumbs while leaving keyframes");
         let mut cache = ThumbnailCache::default();
         for id in ["a", "b", "c"] {
             fetch(&mut cache, id, 100, 1 << 30);
@@ -962,6 +967,7 @@ mod tests {
 
     #[test]
     fn release_keyframes_outside_keeps_pinned_and_listed() {
+        let _why = br_testwhy::why!("documented: capture viewer keyframe release drops off-window keyframes while retaining pinned and active entries (agents.md 3.12)");
         let mut cache = ThumbnailCache::default();
         for id in ["a", "b", "c", "d"] {
             fetch_keyframe(&mut cache, id, 100);
@@ -980,6 +986,7 @@ mod tests {
 
     #[test]
     fn unpinning_before_release_drops_the_previous_viewer_keyframe() {
+        let _why = br_testwhy::why!("01faf27: capture viewer leaked previous keyframe pins in GPU memory; unpin_keyframes_outside before release must drop old keyframes while keeping thumbs");
         let mut cache = ThumbnailCache::default();
         for id in ["a", "b"] {
             fetch_keyframe(&mut cache, id, 100);
@@ -998,6 +1005,7 @@ mod tests {
 
     #[test]
     fn release_keyframes_outside_leaves_thumbs() {
+        let _why = br_testwhy::why!("documented: release_keyframes_outside must evict only keyframe entries and leave cached thumbnails intact (agents.md 3.12)");
         let mut cache = ThumbnailCache::default();
         fetch(&mut cache, "a", 10, 1 << 30);
         fetch_keyframe(&mut cache, "a", 100);

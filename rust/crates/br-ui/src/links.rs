@@ -107,6 +107,7 @@ mod tests {
 
     #[test]
     fn bug_report_url_encodes_only_version_and_windows() {
+        let _why = br_testwhy::why!("documented: Report a problem URL carries only URL-encoded version and Windows build, never paths or user data (agents.md 2.1, 3.12)");
         let url = build_bug_report_url("0.4.0-dev+abc", "10.0.26100.2314 (24H2)&foo=bar");
         assert!(url.starts_with(ISSUES_NEW));
         let query = url.split_once('?').expect("query string").1;
@@ -125,6 +126,7 @@ mod tests {
 
     #[test]
     fn diagnostics_contains_no_paths_or_drive_letters() {
+        let _why = br_testwhy::why!("Dc10 (d0538e8): Copy diagnostics must format real agent state in English without file paths, drive letters, or mock text (agents.md 3.12)");
         let state = DiagnosticsState {
             connected: true,
             device: "CPU".to_string(),

@@ -159,6 +159,7 @@ mod tests {
 
     #[test]
     fn lines_follow_effective_settings() {
+        let _why = br_testwhy::why!("cde796e: Protections summary must keep Lite NSFW protection, reflect effective settings, and link only valid settings_schema keys (agents.md 3.12, 5)");
         let mut s = Settings::default();
         let full = ids(&protection_lines(&s, ready()));
         s.inference.edition = "lite".to_string();
@@ -181,6 +182,7 @@ mod tests {
 
     #[test]
     fn unlock_line_absent_in_developer_mode() {
+        let _why = br_testwhy::why!("documented: Protections summary hides the unlock protection line when Developer Mode relaxes unlock enforcement (agents.md 3.10, 3.12)");
         let mut s = Settings::default();
         s.security.require_unlock = true;
         let on = ids(&protection_lines(&s, ready()));
@@ -192,6 +194,7 @@ mod tests {
 
     #[test]
     fn unlock_line_names_the_method_and_session_lock() {
+        let _why = br_testwhy::why!("documented: Protections unlock line names Windows Hello only when available and reports relock delay and session lock accurately (agents.md 3.12)");
         let mut s = Settings::default();
         s.security.require_unlock = true;
         s.security.unlock_method = "hello".to_string();
@@ -207,6 +210,7 @@ mod tests {
 
     #[test]
     fn redaction_line_needs_ocr() {
+        let _why = br_testwhy::why!("documented: Protections summary claims redaction protection only when OCR is ready so users are not misled (agents.md 3.12)");
         let mut s = Settings::default();
         s.privacy.redact_passwords = true;
         assert!(ids(&protection_lines(&s, ready())).contains(&"redaction"));
@@ -216,6 +220,7 @@ mod tests {
 
     #[test]
     fn nothing_leaves_line_only_when_ai_and_mcp_off() {
+        let _why = br_testwhy::why!("documented: Protections local-only claim must disappear whenever cloud ai.enabled or mcp.enabled is turned on (agents.md 3.10, 3.12)");
         let mut s = Settings::default();
         assert!(ids(&protection_lines(&s, ready())).contains(&"local-only"));
         s.mcp.enabled = true;
@@ -227,6 +232,7 @@ mod tests {
 
     #[test]
     fn panic_line_mentions_purge_minutes_only_when_set() {
+        let _why = br_testwhy::why!("documented: Protections panic line hides when unassigned and mentions purge minutes only when privacy.panicPurgeMinutes > 0 (agents.md 3.10, 3.12)");
         let mut s = Settings::default();
         s.hotkeys.panic = "Ctrl+Alt+P".to_string();
         s.privacy.panic_purge_minutes = 0;

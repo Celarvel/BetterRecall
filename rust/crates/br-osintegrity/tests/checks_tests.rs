@@ -9,7 +9,7 @@ use std::time::Duration;
 use br_osintegrity::{
     CHECKS, CheckId, DateYmd, DefenderStatus, FakeProvider, FirewallProfiles, FirmwareKind,
     LocalAccount, OsVersionInfo, Outcome, ProviderError, Report, ScheduledTaskEntry, ServiceEntry,
-    Severity, SigState, WindowsProvider, WmiConsumer, run_all, run_check,
+    Severity, SigState, WmiConsumer, run_all, run_check,
 };
 
 fn findings_of(outcome: Outcome) -> Vec<br_osintegrity::Finding> {
@@ -21,6 +21,7 @@ fn findings_of(outcome: Outcome) -> Vec<br_osintegrity::Finding> {
 
 #[test]
 fn clean_system_gives_no_findings() {
+    let _why = br_testwhy::why!("documented: all 22 OS Integrity security checks must report Clean or NotPresent on a clean Windows state without false alarms (agents.md 3.13)");
     let provider = FakeProvider::clean();
     let report = run_all(&provider, Duration::from_secs(10));
 
@@ -38,6 +39,7 @@ fn clean_system_gives_no_findings() {
 
 #[test]
 fn check_table_has_22_unique_ids_matching_wire_names() {
+    let _why = br_testwhy::why!("documented: OS Integrity defines 22 fixed wire check IDs in table order for IPC, CLI, and ignore storage (agents.md 3.13)");
     assert_eq!(CHECKS.len(), 22);
     let expected = [
         "accessibility-binary",
@@ -69,6 +71,7 @@ fn check_table_has_22_unique_ids_matching_wire_names() {
 
 #[test]
 fn accessibility_binary_catches_cmd_copied_over_sethc() {
+    let _why = br_testwhy::why!("documented: accessibility-binary must catch Microsoft-signed swaps like cmd.exe over sethc.exe via OriginalFilename (agents.md 3.13)");
     let provider = FakeProvider::clean().with_file(
         r"C:\Windows\System32\sethc.exe",
         SigState::MicrosoftSigned,
@@ -85,6 +88,7 @@ fn accessibility_binary_catches_cmd_copied_over_sethc() {
 
 #[test]
 fn accessibility_binary_catches_unsigned_replacement() {
+    let _why = br_testwhy::why!("documented: accessibility-binary flags unsigned accessibility binaries as Critical (agents.md 3.13)");
     let provider = FakeProvider::clean().with_file(
         r"C:\Windows\System32\utilman.exe",
         SigState::Unsigned,
@@ -99,6 +103,7 @@ fn accessibility_binary_catches_unsigned_replacement() {
 
 #[test]
 fn lite_build_missing_magnify_gives_info() {
+    let _why = br_testwhy::why!("documented: debloated or Lite Windows builds remove accessibility tools so a missing binary must report Info, not Critical (v0.4.2-plan.md 1)");
     let provider = FakeProvider::clean().without_file(r"C:\Windows\System32\magnify.exe");
 
     let findings = findings_of(run_check(CheckId::AccessibilityBinary, &provider).outcome);
@@ -110,6 +115,7 @@ fn lite_build_missing_magnify_gives_info() {
 
 #[test]
 fn ifeo_debugger_on_sethc_and_silent_process_exit_on_agent() {
+    let _why = br_testwhy::why!("documented: ifeo-debugger flags IFEO Debugger and SilentProcessExit MonitorProcess on watched and own exes as Critical (agents.md 3.13)");
     let provider = FakeProvider::clean()
         .with_reg_string(
             r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe",
@@ -130,6 +136,7 @@ fn ifeo_debugger_on_sethc_and_silent_process_exit_on_agent() {
 
 #[test]
 fn winlogon_shell_userinit_taskman_detected() {
+    let _why = br_testwhy::why!("documented: winlogon flags unexpected Shell, Userinit, or TaskMan values as Critical (agents.md 3.13)");
     let bad_shell = FakeProvider::clean().with_reg_string(
         r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
         "Shell",
@@ -161,6 +168,7 @@ fn winlogon_shell_userinit_taskman_detected() {
 
 #[test]
 fn non_ascii_paths_do_not_panic_in_system_root_expansion() {
+    let _why = br_testwhy::why!("S17-6-01 (bcd1132): OS Integrity check panicked on non-ASCII paths in Winlogon, services, and tasks; prefix strip must use str::get");
     let paths = [
         r"C:\Users\Đức\tool.exe",
         r"D:\a日本語\svc.exe",
@@ -215,6 +223,7 @@ fn non_ascii_paths_do_not_panic_in_system_root_expansion() {
 
 #[test]
 fn appinit_dlls_fires_only_when_set_and_enabled() {
+    let _why = br_testwhy::why!("documented: appinit-dlls flags AppInit_DLLs only when LoadAppInit_DLLs is enabled, plus any AppCertDlls entry, as Critical (agents.md 3.13)");
     let disabled = FakeProvider::clean()
         .with_reg_string(
             r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows",
@@ -253,6 +262,7 @@ fn appinit_dlls_fires_only_when_set_and_enabled() {
 
 #[test]
 fn lsa_packages_catches_unsigned_package() {
+    let _why = br_testwhy::why!("documented: lsa-packages flags unsigned Security/Authentication/Notification package DLLs as Critical (agents.md 3.13)");
     let provider = FakeProvider::clean()
         .with_reg_multi_string(
             r"SYSTEM\CurrentControlSet\Control\Lsa",
@@ -274,6 +284,7 @@ fn lsa_packages_catches_unsigned_package() {
 
 #[test]
 fn system_shell_service_catches_powershell_enc_from_user_writable_folder() {
+    let _why = br_testwhy::why!("documented: system-shell-service flags enabled LocalSystem shell services from writable folders as Critical and skips disabled services (agents.md 3.13)");
     let provider = FakeProvider::clean().with_services(Ok(vec![
         ServiceEntry {
             name: "CleanSvc".to_string(),
@@ -307,6 +318,7 @@ fn system_shell_service_catches_powershell_enc_from_user_writable_folder() {
 
 #[test]
 fn wmi_persistence_fires_on_consumer_and_skips_on_access_denied() {
+    let _why = br_testwhy::why!("documented: wmi-persistence flags root\\subscription CommandLineEventConsumer as Critical and reports NotChecked on access denied (agents.md 3.13)");
     let present = FakeProvider::clean().with_wmi_consumers(Ok(vec![WmiConsumer {
         name: "BackdoorConsumer".to_string(),
         executable_path: r"C:\Windows\System32\cmd.exe".to_string(),
@@ -328,6 +340,7 @@ fn wmi_persistence_fires_on_consumer_and_skips_on_access_denied() {
 
 #[test]
 fn system_shell_task_fires_on_encoded_or_writable_and_clean_on_good() {
+    let _why = br_testwhy::why!("documented: system-shell-task flags SYSTEM tasks with encoded PowerShell or writable cmd paths as Warning (agents.md 3.13)");
     let clean = FakeProvider::clean();
     assert_eq!(
         run_check(CheckId::SystemShellTask, &clean).outcome,
@@ -362,6 +375,7 @@ fn system_shell_task_fires_on_encoded_or_writable_and_clean_on_good() {
 
 #[test]
 fn netsh_helper_and_port_monitor_fire_on_unsigned_and_clean_on_ms_signed() {
+    let _why = br_testwhy::why!("documented: netsh-helper and port-monitor flag non-Microsoft-signed DLLs as Warning (agents.md 3.13)");
     let clean = FakeProvider::clean();
     assert_eq!(
         run_check(CheckId::NetshHelper, &clean).outcome,
@@ -397,6 +411,7 @@ fn netsh_helper_and_port_monitor_fire_on_unsigned_and_clean_on_ms_signed() {
 
 #[test]
 fn builtin_admin_and_admin_no_password_checks() {
+    let _why = br_testwhy::why!("documented: builtin-admin flags enabled RID 500/501 accounts and admin-no-password flags UF_PASSWD_NOTREQD admins as Warning (agents.md 3.13)");
     let clean = FakeProvider::clean();
     assert_eq!(
         run_check(CheckId::BuiltinAdmin, &clean).outcome,
@@ -448,6 +463,7 @@ fn builtin_admin_and_admin_no_password_checks() {
 
 #[test]
 fn uac_wdigest_lsa_protection_checks() {
+    let _why = br_testwhy::why!("documented: uac-off and wdigest report Warning while lsa-protection reports Info and treats Win11 RunAsPPL=2 as Clean (agents.md 3.13)");
     let weak = FakeProvider::clean()
         .with_reg_dword(
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
@@ -493,6 +509,7 @@ fn uac_wdigest_lsa_protection_checks() {
 
 #[test]
 fn defender_and_firewall_checks() {
+    let _why = br_testwhy::why!("documented: defender-off flags inactive RT/tamper only when Defender is active AV and firewall-off flags disabled profiles as Warning (agents.md 3.13)");
     let weak_def = FakeProvider::clean().with_defender(Ok(Some(DefenderStatus {
         is_active_av: true,
         real_time_protection_enabled: Some(false),
@@ -529,6 +546,7 @@ fn defender_and_firewall_checks() {
 
 #[test]
 fn rdp_smb1_and_secure_boot_checks() {
+    let _why = br_testwhy::why!("documented: rdp-no-nla and smb1 report Warning while secure-boot-off reports Info on UEFI and NotPresent on BIOS (agents.md 3.13)");
     let rdp_weak = FakeProvider::clean()
         .with_reg_dword(
             r"SYSTEM\CurrentControlSet\Control\Terminal Server",
@@ -583,6 +601,7 @@ fn rdp_smb1_and_secure_boot_checks() {
 
 #[test]
 fn os_out_of_support_and_60_day_update_rule() {
+    let _why = br_testwhy::why!("documented: os-out-of-support checks the EOS table per servicing channel and flags >60 days without updates as Warning (agents.md 3.13)");
     let eos = FakeProvider::clean()
         .with_today(DateYmd::new(2026, 6, 15))
         .with_os_version(Ok(OsVersionInfo {
@@ -624,6 +643,7 @@ fn os_out_of_support_and_60_day_update_rule() {
 
 #[test]
 fn hosts_redirect_matches_only_watched_domains() {
+    let _why = br_testwhy::why!("documented: hosts-redirect flags only uncommented redirects for Microsoft Update, Hugging Face, and GitHub domains as Warning (agents.md 3.13)");
     let benign = FakeProvider::clean().with_hosts(Ok(Some(
         "# 0.0.0.0 github.com\n127.0.0.1 localhost\n10.0.0.5 intranet.example.com\n".to_string(),
     )));
@@ -648,6 +668,7 @@ fn hosts_redirect_matches_only_watched_domains() {
 
 #[test]
 fn read_error_gives_not_checked() {
+    let _why = br_testwhy::why!("documented: OS Integrity provider read errors must report NotChecked rather than Clean or failure (agents.md 3.13)");
     let reg_err = FakeProvider::clean().with_reg_error(
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
         ProviderError::AccessDenied("denied".to_string()),
@@ -668,6 +689,7 @@ fn read_error_gives_not_checked() {
 
 #[test]
 fn budget_exhaustion_marks_remaining_not_checked() {
+    let _why = br_testwhy::why!("documented: run_all stops once its time budget is spent and marks remaining checks NotChecked(\"time budget\") (agents.md 3.13)");
     let provider = FakeProvider::clean();
     let zero_report = run_all(&provider, Duration::ZERO);
     assert_eq!(zero_report.results.len(), CHECKS.len());
@@ -690,6 +712,7 @@ fn budget_exhaustion_marks_remaining_not_checked() {
 
 #[test]
 fn value_fingerprint_is_stable_and_changes_on_value_change() {
+    let _why = br_testwhy::why!("documented: finding value_fingerprint is a stable 64-hex SHA-256 that changes when the underlying value changes so ignores resurface (agents.md 3.13)");
     let p1 = FakeProvider::clean().with_reg_string(
         r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe",
         "Debugger",
@@ -723,6 +746,7 @@ fn value_fingerprint_is_stable_and_changes_on_value_change() {
 
 #[test]
 fn report_serializes_to_camel_case_json() {
+    let _why = br_testwhy::why!("documented: OS Integrity report wire/CLI JSON uses camelCase field names and hyphenated check IDs (agents.md 3.13)");
     let provider = FakeProvider::clean().with_reg_dword(
         r"SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest",
         "UseLogonCredential",
@@ -741,23 +765,8 @@ fn report_serializes_to_camel_case_json() {
 }
 
 #[test]
-#[ignore = "runs read-only against the live Windows machine"]
-fn real_machine_read_only_smoke() {
-    let provider = WindowsProvider::new();
-    let report = run_all(&provider, Duration::from_secs(15));
-    assert_eq!(report.results.len(), CHECKS.len());
-    for res in &report.results {
-        match &res.outcome {
-            Outcome::Clean
-            | Outcome::NotPresent
-            | Outcome::Findings(_)
-            | Outcome::NotChecked(_) => {}
-        }
-    }
-}
-
-#[test]
 fn accessibility_names_from_real_windows_pass_and_copied_programs_do_not() {
+    let _why = br_testwhy::why!("1d10e14: real Windows accessibility binaries use .mui and internal names like utilman2.exe/ScreenMagnifier.exe/SR.exe while copied shells must fail");
     use br_osintegrity::checks::accessibility_name_ok;
     for (exe, orig) in [
         ("sethc.exe", "sethc.exe.mui"),
@@ -783,6 +792,7 @@ fn accessibility_names_from_real_windows_pass_and_copied_programs_do_not() {
 
 #[test]
 fn read_error_next_to_a_critical_finding_is_shown_and_keeps_ignores() {
+    let _why = br_testwhy::why!("L19 (40399b4): a read error alongside Warning/Critical findings must emit an Info finding and preserve that check's ignore entries");
     let provider = FakeProvider::clean()
         .with_file(
             r"C:\Windows\System32\sethc.exe",

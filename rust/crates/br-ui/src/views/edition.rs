@@ -103,6 +103,7 @@ mod tests {
 
     #[test]
     fn audio_switch_is_greyed_with_reason_when_models_missing() {
+        let _why = br_testwhy::why!("documented: audio.system and audio.mic switches are disabled with a reason when speech models are missing (743fc5d, agents.md 3.10, 3.12)");
         let s = Settings::default();
         assert_eq!(
             Some("Needs the speech models".to_string()),
@@ -118,6 +119,7 @@ mod tests {
 
     #[test]
     fn audio_switch_that_is_on_stays_enabled() {
+        let _why = br_testwhy::why!("documented: an already-enabled audio switch stays interactive when speech models are missing so the user can turn it off (agents.md 3.12)");
         let mut s = Settings::default();
         s.audio.mic = true;
         assert_eq!(None, audio_models_reason("audio.mic", &s, true));
@@ -125,6 +127,7 @@ mod tests {
 
     #[test]
     fn lite_greys_the_full_only_settings_and_keeps_the_rest() {
+        let _why = br_testwhy::why!("cde796e: Lite edition greys replay, audio, NER, and fullImages settings while keeping privacy.nsfwFilter, card redaction, and OCR enabled (agents.md 3.10, 3.12)");
         let mut s = Settings::default();
         s.inference.edition = "lite".to_string();
         assert_eq!(

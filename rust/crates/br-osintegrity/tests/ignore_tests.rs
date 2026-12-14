@@ -27,6 +27,7 @@ fn shell(value: &str) -> FakeProvider {
 
 #[test]
 fn ignore_is_per_value_and_survives_reload() {
+    let _why = br_testwhy::why!("documented: OS Integrity ignores persist per (check id, value fingerprint) and resurface when the underlying value changes (agents.md 3.13)");
     let path = tmp_file("per-value");
     let r1 = run_all(&shell(r"explorer.exe, C:\Temp\one.exe"), Duration::from_secs(10));
     let f1 = findings(&r1).next().expect("finding").clone();
@@ -53,6 +54,7 @@ fn ignore_is_per_value_and_survives_reload() {
 
 #[test]
 fn ignore_all_prune_and_bad_input() {
+    let _why = br_testwhy::why!("documented: IgnoreList persists Ignore all, prunes resolved findings, rejects invalid check/fingerprint inputs, and treats damaged JSON as empty (agents.md 3.13)");
     let path = tmp_file("all");
     let p = shell(r"C:\Temp\evil.exe")
         .with_reg_string(WINLOGON, "TaskMan", r"C:\Temp\hook.exe")

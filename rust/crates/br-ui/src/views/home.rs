@@ -720,6 +720,7 @@ mod tests {
 
     #[test]
     fn bench_offer_after_seven_days_without_a_bench_once() {
+        let _why = br_testwhy::why!("documented: Home shows the benchmark offer once after 7 days without a bench and suppresses it when dismissed via ui.noticesHidden (7c81578, agents.md 3.12)");
         let now = chrono::Utc::now();
         let old = Some(now - chrono::Duration::days(8));
         let new = Some(now - chrono::Duration::days(2));
@@ -732,6 +733,7 @@ mod tests {
 
     #[test]
     fn stats_rows_are_balanced_v25() {
+        let _why = br_testwhy::why!("V25 (7048818): Home stats tiles left uneven orphan columns across widths; stat_columns must balance rows evenly (agents.md 5)");
         assert_eq!(stat_columns(6, 760.0, 150.0), 3);
         assert_eq!(stat_columns(6, 900.0, 150.0), 6);
         assert_eq!(stat_columns(2, 760.0, 150.0), 2);
@@ -742,6 +744,7 @@ mod tests {
 
     #[test]
     fn mcp_feature_chevron_opens_the_mcp_page() {
+        let _why = br_testwhy::why!("U2 (86e9aac): Home MCP feature chevron opened Settings > IPC instead of the MCP page (agents.md 5)");
         let (_, _, _, group) = FEATURES.iter().find(|f| f.0 == "mcp.enabled").unwrap();
         assert_eq!(feature_target(group), (Page::Mcp, None));
         assert_eq!(feature_target("ipc"), (Page::Settings, Some("ipc".to_string())));

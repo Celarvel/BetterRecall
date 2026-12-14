@@ -43,6 +43,7 @@ fn check_real_home() {
 
 #[test]
 fn real_published_worker_exe_under_fake_agent() {
+    let _why = br_testwhy::why!("f88a64a: real-model worker test refuses the real home and verifies real models load with missing:[] under hardening without keepalive deadlock (agents.md 3.11)");
     let Some(models) = env_dir("BR_REAL_MODELS") else {
         eprintln!("skipped: BR_REAL_MODELS is not set to an existing folder");
         return;

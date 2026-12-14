@@ -306,6 +306,7 @@ mod tests {
 
     #[test]
     fn no_password_left_means_no_password_box_v11() {
+        let _why = br_testwhy::why!("V11 (8f057d5): without Hello and after removing password, Bypass dialog still showed a password box; must show no-password guidance (agents.md 3.12, 5)");
         use super::confirm_way;
         use crate::mock::{AgentApi, MockAgent, MockOptions};
         let agent = MockAgent::new(MockOptions {
@@ -322,6 +323,7 @@ mod tests {
 
     #[test]
     fn friendly_and_wire_errors_both_match() {
+        let _why = br_testwhy::why!("Dc14 (86e9aac): Bypass matched only raw wire errors; error_is_one_of must match both friendly translated messages and raw wire codes (agents.md 5)");
         let friendly = friendly_server_error(Some(AgentErrors::HELLO_MISSING));
         assert!(error_is_one_of(&friendly, &[AgentErrors::HELLO_MISSING]));
         assert!(error_is_one_of(AgentErrors::HELLO_MISSING, &[AgentErrors::HELLO_MISSING]));

@@ -1637,6 +1637,7 @@ mod tests {
 
     #[test]
     fn refused_wipe_is_recognised_and_never_asks_for_a_passphrase() {
+        let _why = br_testwhy::why!("214cdbb: refused Delete everything previously prompted for an impossible passphrase wipe; must recognise UNLOCK_REQUIRED without asking for passphrase (agents.md 5)");
         let e = AgentError::from_wire(
             crate::mock::AgentErrorKind::Server,
             Some(AgentErrors::UNLOCK_REQUIRED),

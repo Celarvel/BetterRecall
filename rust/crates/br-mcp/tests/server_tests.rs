@@ -75,6 +75,7 @@ fn make_server(
 
 #[test]
 fn legacy_initialize_negotiates() {
+    let _why = br_testwhy::why!("documented: legacy MCP initialize negotiates supported protocol versions with 2025-11-25 fallback and advertises listChanged (agents.md 3.8)");
     for (asked, got) in [
         ("2025-11-25", "2025-11-25"),
         ("2025-06-18", "2025-06-18"),
@@ -101,6 +102,7 @@ fn legacy_initialize_negotiates() {
 
 #[test]
 fn notifications_get_no_reply_and_parse_errors_do() {
+    let _why = br_testwhy::why!("documented: JSON-RPC 2.0 stdio host suppresses notification replies and returns -32700, -32601, and -32600 for invalid inputs (agents.md 3.8)");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_server(true, r#"{"pong":true}"#, sent);
     assert!(
@@ -124,6 +126,7 @@ fn notifications_get_no_reply_and_parse_errors_do() {
 
 #[test]
 fn tools_list_is_one_line_with_the_default_tools() {
+    let _why = br_testwhy::why!("documented: PRIVACY fallback (server.rs) exposes only the 9 default-on tools on one JSON line and never opt-in tools when agent tools query fails (agents.md 3.8)");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_server(true, r#"{"pong":true}"#, sent);
     let line = s
@@ -155,6 +158,7 @@ fn tools_list_is_one_line_with_the_default_tools() {
 
 #[test]
 fn tools_list_follows_agent_switches_and_announces_changes() {
+    let _why = br_testwhy::why!("documented: MCP server syncs agent tool switches, forwards client name and untrusted note (PRIVACY), and emits tools/list_changed on poll (agents.md 3.8)");
     let enabled = Rc::new(RefCell::new(
         r#"["search_history","save_replay"]"#.to_string(),
     ));
@@ -221,6 +225,7 @@ fn betterrecall_mcp_untrusted_note() -> &'static str {
 
 #[test]
 fn tool_calls_map_to_pipe_verbs() {
+    let _why = br_testwhy::why!("documented: MCP tool calls map to agent search/get/status verbs, strip unknown args, validate required params, and return -32602 for unknown tools (agents.md 3.8)");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_server(true, r#"{"count":0}"#, Rc::clone(&sent));
 
@@ -278,6 +283,7 @@ fn tool_calls_map_to_pipe_verbs() {
 
 #[test]
 fn pipe_errors_become_tool_errors() {
+    let _why = br_testwhy::why!("documented: agent pipe errors such as Store is locked. must be returned as isError tool replies (agents.md 2.2, 3.8)");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_server(false, "Store is locked.", sent);
     let r = parse(s.handle(
@@ -292,6 +298,7 @@ fn pipe_errors_become_tool_errors() {
 
 #[test]
 fn modern_requests_and_unsupported_version() {
+    let _why = br_testwhy::why!("documented: modern 2026-07-28 MCP requests use _meta protocolVersion, server/discover, resultType complete, and -32022 for unsupported versions (agents.md 3.8)");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_server(true, r#"{"pong":true}"#, sent);
     let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}"#;
@@ -322,6 +329,7 @@ fn modern_requests_and_unsupported_version() {
 
 #[test]
 fn cjk_query_of_1024_characters_reaches_the_pipe_unescaped() {
+    let _why = br_testwhy::why!("documented: MCP pipe requests use relaxed JSON encoding so 1024 CJK characters fit within the 4096-byte pipe line limit (agents.md 2.2)");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_server(true, "{}", Rc::clone(&sent));
     let q: String = std::iter::repeat_n('検', 1024).collect();
@@ -338,6 +346,7 @@ fn cjk_query_of_1024_characters_reaches_the_pipe_unescaped() {
 
 #[test]
 fn panicking_pipe_call_is_answered_with_internal_error() {
+    let _why = br_testwhy::why!("documented: panicking pipe handler returns JSON-RPC -32603 for requests and nothing for notifications without terminating the MCP host loop (agents.md 3.8)");
     struct NeverStale;
     impl StaleState for NeverStale {
         fn is_stale_now(&self) -> bool {
@@ -376,6 +385,7 @@ fn panicking_pipe_call_is_answered_with_internal_error() {
 
 #[test]
 fn stale_server_with_setup_mutex_relayed_exits_75_without_answering() {
+    let _why = br_testwhy::why!("documented: LOCK setup mutex gate (host.rs) makes relayed MCP server exit 75 with no reply so the relay restarts and resends (agents.md 2.1, 3.8)");
     let mutex = TestMutex::create();
     let pipe = McpPipe::new(
         "BRtest.unused.pipe",
@@ -405,6 +415,7 @@ fn stale_server_with_setup_mutex_relayed_exits_75_without_answering() {
 
 #[test]
 fn stale_server_not_relayed_answers_updated_and_exits_75() {
+    let _why = br_testwhy::why!("documented: non-relayed MCP server seeing the setup mutex replies with McpPipe::UPDATED and exits 75 (agents.md 3.8)");
     let mutex = TestMutex::create();
     let pipe = McpPipe::new(
         "BRtest.unused.pipe",
@@ -439,6 +450,7 @@ fn stale_server_not_relayed_answers_updated_and_exits_75() {
 
 #[test]
 fn stale_server_relayed_exits_75_while_idle() {
+    let _why = br_testwhy::why!("documented: relayed MCP server polls the setup mutex while idle and exits 75 so Setup finds the install folder free (agents.md 3.8)");
     struct BlockingReader {
         rx: mpsc::Receiver<Vec<u8>>,
         entered: Arc<AtomicBool>,
@@ -512,6 +524,7 @@ fn stale_server_relayed_exits_75_while_idle() {
 
 #[test]
 fn is_server_role_detects_agent_exe() {
+    let _why = br_testwhy::why!("documented: betterrecall-mcp.exe selects server role iff BetterRecall.Agent.exe sits beside it, else relay role (agents.md 3.8)");
     let base = std::env::var("BR_TEST_TMP")
         .ok()
         .filter(|v| !v.is_empty())
@@ -546,6 +559,7 @@ fn is_server_role_detects_agent_exe() {
 
 #[test]
 fn invalid_utf8_line_does_not_end_mcp_session_f3() {
+    let _why = br_testwhy::why!("175c6aa: invalid UTF-8 bytes on MCP stdin terminated the session; McpHost must read lossy UTF-8, return parse error, and keep serving");
     struct NeverStale;
     impl StaleState for NeverStale {
         fn is_stale_now(&self) -> bool {
@@ -641,6 +655,7 @@ fn make_search_pipe_server(
 
 #[test]
 fn tools_list_output_schema_depends_on_protocol_version() {
+    let _why = br_testwhy::why!("documented: tools/list includes outputSchema from MCP 2025-06-18 onward and strips it for 2024-11-05 and 2025-03-26 (agents.md 2.1, 3.8)");
     for ver in ["2025-06-18", "2025-11-25"] {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let mut s = make_server(true, "{}", sent);
@@ -694,6 +709,7 @@ fn tools_list_output_schema_depends_on_protocol_version() {
 
 #[test]
 fn search_history_paging_and_structured_content() {
+    let _why = br_testwhy::why!("3228960: search_history must forward offset and client limit, anchor to on page 1, and emit structuredContent and nextCursor while hasMore");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_search_pipe_server(5, Rc::clone(&sent));
 
@@ -783,6 +799,7 @@ fn search_history_paging_and_structured_content() {
 
 #[test]
 fn search_history_omits_limit_by_default_and_reuses_anchor_to() {
+    let _why = br_testwhy::why!("3228960: search_history must omit limit when unset so the agent uses ipc.defaultResults, and reuse page 1 anchor to across cursor pages");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_search_pipe_server(25, Rc::clone(&sent));
 
@@ -822,6 +839,7 @@ fn search_history_omits_limit_by_default_and_reuses_anchor_to() {
 
 #[test]
 fn search_history_degraded_change_between_pages_returns_error() {
+    let _why = br_testwhy::why!("3228960: search_history must reject a cursor if the agent's degraded state changed between pages so mixed-ranking results are not paged");
     let call_num = Rc::new(RefCell::new(0usize));
     let call_num_c = Rc::clone(&call_num);
     let mut s = McpServer::new(move |_line: &str| {
@@ -870,6 +888,7 @@ fn search_history_degraded_change_between_pages_returns_error() {
 
 #[test]
 fn invalid_and_mismatched_cursors_return_tool_error() {
+    let _why = br_testwhy::why!("documented: malformed search_history cursors or cursors paired with a different query return Invalid cursor. without querying the agent (agents.md 3.8, 6)");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_search_pipe_server(5, Rc::clone(&sent));
 
@@ -906,6 +925,7 @@ fn invalid_and_mismatched_cursors_return_tool_error() {
 
 #[test]
 fn agent_error_has_no_structured_content() {
+    let _why = br_testwhy::why!("documented: MCP tool error responses must omit structuredContent (agents.md 3.8)");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_server(false, "Store is locked.", sent);
     let r = parse(s.handle(
@@ -917,6 +937,7 @@ fn agent_error_has_no_structured_content() {
 
 #[test]
 fn legacy_2024_11_05_call_omits_structured_content() {
+    let _why = br_testwhy::why!("documented: legacy 2024-11-05 MCP tool responses return text content only and omit structuredContent (agents.md 3.8)");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_search_pipe_server(3, sent);
     let _ = parse(s.handle(
@@ -934,6 +955,7 @@ fn legacy_2024_11_05_call_omits_structured_content() {
 
 #[test]
 fn search_history_input_schema_includes_replay_kind_s6_10() {
+    let _why = br_testwhy::why!("S6-10 (2086149): replay was missing from search_history inputSchema kind enum; schema must expose screen, audio, and replay");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_server(true, r#"{"pong":true}"#, sent);
     let r = parse(s.handle(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#));
@@ -953,6 +975,7 @@ fn search_history_input_schema_includes_replay_kind_s6_10() {
 
 #[test]
 fn image_tools_return_image_content_without_bytes_in_the_text() {
+    let _why = br_testwhy::why!("documented: PRIVACY image tool replies (server.rs) strip base64 bytes from text JSON, add image block with dims, text note, and untrusted note (agents.md 3.8)");
     let mut s = McpServer::new(|line: &str| {
         if line == "tools" {
             return PipeAnswer::ok(

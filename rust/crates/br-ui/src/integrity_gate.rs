@@ -30,6 +30,7 @@ mod tests {
 
     #[test]
     fn root_is_the_folder_above_ui() {
+        let _why = br_testwhy::why!("F1 (8d46ade): PRIVACY startup integrity check (integrity_gate.rs) must resolve install root as parent of ui\\ to verify integrity.json (agents.md 3.12)");
         let exe =
             Path::new(r"C:\Users\u\AppData\Local\Programs\BetterRecall\ui\BetterRecall.UI.exe");
         assert_eq!(

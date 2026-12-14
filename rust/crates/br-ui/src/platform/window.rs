@@ -589,6 +589,7 @@ mod tests {
 
     #[test]
     fn first_existing_dir_skips_missing_and_empty() {
+        let _why = br_testwhy::why!("A5 (8d46ade): Timeline Save as dialog must fall back through Pictures, Downloads, profile, and system root, skipping missing dirs (agents.md 3.12)");
         let real = std::env::temp_dir();
         let missing = real.join("br-sweep9-no-such-folder-g4");
         assert_eq!(
@@ -600,6 +601,7 @@ mod tests {
 
     #[test]
     fn show_generation_is_per_window() {
+        let _why = br_testwhy::why!("Dc13 (48bf630): shared show counter let main-window consent show cancel the hidden launcher's capture-exclusion thread; counter must be per HWND");
         let (launcher, main) = (0x7fff_0001_isize, 0x7fff_0002_isize);
         let launcher_gen = show_generation(launcher);
         bump_show_generation(main);
@@ -614,6 +616,7 @@ mod tests {
 
     #[test]
     fn save_dialog_dir_is_never_empty() {
+        let _why = br_testwhy::why!("A5 (8d46ade): Save as dialog initial directory must always fall back to a non-empty path (agents.md 3.12)");
         assert!(!save_dialog_dir().as_os_str().is_empty());
     }
 }
@@ -624,6 +627,7 @@ mod hover_tests {
 
     #[test]
     fn stale_hover_only_when_pointer_left_and_no_drag() {
+        let _why = br_testwhy::why!("U12/U21 (86e9aac): button hover stayed stuck after pointer left window; stale hover clears only when pointer left and not dragging (agents.md 5)");
         assert!(hover_is_stale(true, false, false));
         assert!(!hover_is_stale(true, true, false));
         assert!(!hover_is_stale(true, false, true));

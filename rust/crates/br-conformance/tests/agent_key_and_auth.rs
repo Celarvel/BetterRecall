@@ -15,6 +15,7 @@ fn is_throttled(err: Option<&str>) -> bool {
 
 #[test]
 fn first_run_status_and_passphrase_setup_validate_and_unlock_store() {
+    let _why = br_testwhy::why!("documented: first-run agent starts locked/paused for consent, enforces 8-1024 char passphrase length, and unlocks after passphrase wrap (agents.md 2.2)");
     let Some(h) = agent_harness!() else { return };
     h.start_and_connect_ui("ui", None);
     let ui = h.ui();
@@ -52,6 +53,7 @@ fn first_run_status_and_passphrase_setup_validate_and_unlock_store() {
 
 #[test]
 fn unlock_password_setup_lock_gate_and_password_unlock() {
+    let _why = br_testwhy::why!("documented: unlock password enforces 6-256 chars, lock closes the read gate with Store is locked., and unlock rejects wrong password before opening (agents.md 2.2)");
     let Some(h) = agent_harness!() else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);
@@ -97,6 +99,7 @@ fn unlock_password_setup_lock_gate_and_password_unlock() {
 
 #[test]
 fn five_wrong_passwords_trigger_throttle_with_retry_counter() {
+    let _why = br_testwhy::why!("documented: 5 wrong unlock password attempts trigger 30 s doubling lockout throttling that blocks even the right password while active (agents.md 2.2)");
     let Some(h) = agent_harness!() else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);
@@ -127,6 +130,7 @@ fn five_wrong_passwords_trigger_throttle_with_retry_counter() {
 
 #[test]
 fn restart_requires_passphrase_and_rejects_wrong_passphrase() {
+    let _why = br_testwhy::why!("documented: restarting with passphrase key protection requires the data-key passphrase again and rejects wrong passphrases (agents.md 2.2)");
     let Some(h) = agent_harness!() else { return };
     let (first, _) = h.start_and_connect_ui("ui1", None);
     h.setup_passphrase_and_wait_store("ui1", None);
@@ -154,6 +158,7 @@ fn restart_requires_passphrase_and_rejects_wrong_passphrase() {
 
 #[test]
 fn passphrase_verify_while_unlocked_checks_key_passphrase() {
+    let _why = br_testwhy::why!("D3 (agents.md 2.2, 5): passphrase verify must verify the in-memory data-key passphrase while unlocked and reject wrong passphrases");
     let Some(h) = agent_harness!() else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);

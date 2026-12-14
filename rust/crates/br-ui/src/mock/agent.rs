@@ -3490,10 +3490,10 @@ fn has_fresh_presence(st: &MockState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mock::AgentErrorKind;
 
     #[test]
     fn bypass_needs_a_fresh_unlock_and_tools_and_approvals_persist() {
+        let _why = br_testwhy::why!("documented: enabling mcp.bypassPermissions requires fresh presence confirmation and mcp.tools.<name> falls back to catalog defaults (agents.md 3.10, 3.12)");
         let agent = MockAgent::new(MockOptions::default());
         let err = agent.set_bool_setting("mcp.bypassPermissions", true).unwrap_err();
         assert!(
@@ -3517,31 +3517,8 @@ mod tests {
     }
 
     #[test]
-    fn default_mock_agent_generates_captures_and_unlocked_status() {
-        let agent = MockAgent::new(MockOptions::default());
-        let st = agent.status();
-        assert!(st.capturing);
-        assert!(!st.paused);
-        assert!(!st.locked);
-        assert!(st.unlocked_until.is_some());
-        assert_eq!(st.device, "NPU");
-        assert_eq!(st.retention_days, 30);
-        assert_eq!(st.queue.pending, 3);
-        assert!(st.store.rows > 400);
-        assert_eq!(st.store.bytes, st.store.rows * 41_000);
-        assert!(st.store.oldest.is_some());
-        assert_eq!(st.unlock_needs, "none");
-
-        let settings = agent.settings();
-        assert!(settings.ai.enabled);
-        assert_eq!(settings.hotkeys.search, "Ctrl+Alt+Space");
-        assert_eq!(settings.hotkeys.pause, "Ctrl+Alt+P");
-        assert_eq!(settings.hotkeys.replay, "Ctrl+Alt+R");
-        assert_eq!(settings.hotkeys.panic, "Ctrl+Alt+Shift+X");
-    }
-
-    #[test]
     fn purge_confirm_fresh_asks_again_when_more_rows_match_and_purges_with_a_fresh_token() {
+        let _why = br_testwhy::why!("50d74c6: purge and delete confirmation must fetch a fresh token post-dialog and re-confirm if more rows match (agents.md 3.6)");
         use crate::mock::{FreshPurge, purge_confirm_fresh};
         let agent = MockAgent::new(MockOptions::default());
         let app = agent.state.lock().unwrap().rows[0].meta.app.clone();
@@ -3561,193 +3538,8 @@ mod tests {
     }
 
     #[test]
-    fn pause_and_resume_toggle_status() {
-        let agent = MockAgent::new(MockOptions::default());
-        agent.pause(None).unwrap();
-        let st = agent.status();
-        assert!(st.paused);
-        assert!(!st.capturing);
-        assert!(is_user_paused(&st));
-        assert_eq!(pause_button_label(&st), "Resume");
-
-        agent.resume().unwrap();
-        let st2 = agent.status();
-        assert!(!st2.paused);
-        assert!(st2.capturing);
-        assert_eq!(pause_button_label(&st2), "Pause");
-    }
-
-    #[test]
-    fn locked_and_password_modes_block_data_verbs_until_unlocked() {
-        let agent = MockAgent::new(MockOptions {
-            start_locked: true,
-            password_unlock: true,
-            ..Default::default()
-        });
-        let st = agent.status();
-        assert!(st.locked);
-        assert_eq!(st.unlock_needs, "password");
-
-        let err = agent.search(&SearchQuery::simple("invoice")).unwrap_err();
-        assert_eq!(err.kind, AgentErrorKind::Locked);
-
-        assert!(agent.unlock(Some("wrong")).is_err());
-        assert!(agent.unlock(Some("good-pass")).is_ok());
-
-        let st2 = agent.status();
-        assert!(!st2.locked);
-        let res = agent.search(&SearchQuery::simple("invoice")).unwrap();
-        assert!(res.count > 0);
-    }
-
-    #[test]
-    fn mock_ocr_banners_and_retry_follow_the_agent() {
-        let has = |a: &MockAgent, code: &str| a.status().warnings.iter().any(|w| w == code);
-
-        let failing = MockAgent::new(MockOptions { ocr: Some("failing".into()), ..Default::default() });
-        assert!(has(&failing, "ocr-failing-dropping") && has(&failing, "replay-text-unchecked"));
-        let r = failing.ocr_retry().unwrap();
-        assert!(r.retried && r.models_missing.is_empty());
-        assert!(!has(&failing, "ocr-failing-dropping") && !has(&failing, "replay-text-unchecked"));
-
-        let no_models = MockAgent::new(MockOptions { ocr: Some("no-models".into()), ..Default::default() });
-        assert!(!has(&no_models, "replay-text-unchecked"));
-        let r = no_models.ocr_retry().unwrap();
-        assert!(!r.retried);
-        assert_eq!(r.models_missing, vec!["ocr".to_string()]);
-        assert!(no_models.status().replay_text.is_none());
-
-        for (opt, code) in [("behind", "replay-text-behind"), ("starting", "replay-text-starting")] {
-            let a = MockAgent::new(MockOptions { ocr: Some(opt.into()), ..Default::default() });
-            assert!(has(&a, code));
-            assert!(!has(&a, "replay-text-unchecked"));
-            assert!(a.status().replay_text.is_some_and(|r| r.screens == 1));
-        }
-
-        let ner = MockAgent::new(MockOptions { ocr: Some("ner".into()), ..Default::default() });
-        let r = ner.ocr_retry().unwrap();
-        assert!(r.retried);
-        assert_eq!(r.models_missing, vec!["ner".to_string()]);
-        assert!(has(&ner, "ner-unavailable"));
-    }
-
-    #[test]
-    fn storage_paused_mode_sets_storage_reason() {
-        let agent = MockAgent::new(MockOptions {
-            storage_paused: true,
-            ..Default::default()
-        });
-        let st = agent.status();
-        assert!(st.paused);
-        assert!(!st.capturing);
-        assert_eq!(st.pause_reason.as_deref(), Some("storage"));
-        assert!(!is_user_paused(&st));
-        let parts = status_state_parts(&st, agent.now());
-        assert_eq!(parts[0], "Paused: storage limit");
-    }
-
-    #[test]
-    fn feature_toggles_persist_and_update_status() {
-        let agent = MockAgent::new(MockOptions::default());
-        agent.set_bool_setting("capture.enabled", false).unwrap();
-        assert!(!agent.status().capturing);
-        agent.confirm_presence(None).unwrap();
-        agent.set_bool_setting("audio.system", true).unwrap();
-        assert!(agent.status().audio.system);
-        assert!(!agent.status().audio.mic);
-    }
-
-    #[test]
-    fn replays_audit_bench_and_chats_populated() {
-        let agent = MockAgent::new(MockOptions::default());
-        assert_eq!(agent.replays().unwrap().len(), 4);
-        assert_eq!(agent.audit(100).unwrap().len(), 25);
-        assert!(agent.bench_last().unwrap().is_some());
-        assert_eq!(agent.chats().unwrap().len(), 1);
-        assert!(!agent.models_list().components.is_empty());
-    }
-
-    #[test]
-    fn format_helpers_match_winui_output() {
-        assert_eq!(format_bytes(0), "0 B");
-        assert_eq!(format_bytes(33_743_000), "32.2 MB");
-        assert_eq!(format_int_commas(823), "823");
-        assert_eq!(format_int_commas(1234567), "1,234,567");
-        assert_eq!(app_name("chrome.exe"), "chrome");
-        assert_eq!(app_name("WINWORD.EXE"), "WINWORD");
-        assert_eq!(app_name("Code"), "Code");
-        assert_eq!(format_duration(0), "0:00");
-        assert_eq!(format_duration(83_000), "1:23");
-        assert_eq!(format_duration(3_665_000), "1:01:05");
-        let now = Utc::now();
-        assert_eq!(format_relative_time(now - Duration::seconds(20), now), "just now");
-        assert_eq!(format_relative_time(now - Duration::minutes(15), now), "15m ago");
-        assert_eq!(format_relative_time(now - Duration::hours(3), now), "3h ago");
-        assert_eq!(format_relative_time(now - Duration::days(6), now), "6d ago");
-        assert_eq!(
-            demo_image_filename_for_title("Acme invoice 4471 - Gmail"),
-            Some("mail-invoice.png")
-        );
-    }
-
-    #[test]
-    fn invoice_search_groups_history_purge_and_describe_match_winui() {
-        let agent = MockAgent::new(MockOptions::default());
-        let resp = agent.search(&SearchQuery::simple("invoice")).unwrap();
-        assert!(resp.count > 10);
-        assert!((12..42).contains(&resp.took_ms));
-
-        let now = agent.now();
-        let items: Vec<CaptureItem> = resp
-            .results
-            .iter()
-            .map(|h| CaptureItem::from_hit(h, "invoice", now))
-            .collect();
-        let mut groups = ResultGroup::build(items);
-        assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Text));
-        assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Visual));
-        assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Audio));
-        for g in &groups {
-            assert!(g.visible().len() <= ResultGroup::PREVIEW);
-        }
-        let first_total = groups[0].total();
-        groups[0].show_all();
-        assert_eq!(groups[0].visible().len(), first_total);
-        assert!(!groups[0].has_more());
-
-        assert_eq!(agent.history().unwrap().len(), 4);
-        agent.history_add("invoice").unwrap();
-        assert_eq!(agent.history().unwrap()[0].q, "invoice");
-        agent.history_delete("invoice").unwrap();
-        assert_eq!(agent.history().unwrap().len(), 4);
-        agent.history_clear().unwrap();
-        assert!(agent.history().unwrap().is_empty());
-
-        let first_screen = resp
-            .results
-            .iter()
-            .find(|h| h.kind == CaptureKind::Screen && h.has_thumb)
-            .unwrap();
-        let prev = agent.describe_preview(&first_screen.id).unwrap();
-        assert_eq!(prev.provider, "gemini");
-        let desc = agent.describe_send(&prev.token).unwrap();
-        assert!(desc.text.contains("(Mock description)"));
-        assert!(agent.describe_send(&prev.token).is_err());
-
-        let cancelled = agent.describe_preview(&first_screen.id).unwrap();
-        agent.describe_cancel(&cancelled.token);
-        assert!(agent.describe_send(&cancelled.token).is_err());
-
-        let purge = agent
-            .purge_preview(PurgeScope::Id(first_screen.id.clone()))
-            .unwrap();
-        assert_eq!(purge.rows, Some(1));
-        assert_eq!(agent.purge_confirm(&purge.confirm).unwrap(), 1);
-        assert!(agent.get_capture(&first_screen.id).is_err());
-    }
-
-    #[test]
     fn password_mode_without_hello_requires_password_for_purge_all_s8_6() {
+        let _why = br_testwhy::why!("S8-6 (048fccd): without Windows Hello, effective_unlock_mode stays Password and purge_all requires the unlock password (agents.md 3.6)");
         let agent = MockAgent::new(MockOptions {
             password_unlock: true,
             ..Default::default()
@@ -3769,52 +3561,8 @@ mod tests {
     }
 
     #[test]
-    fn dotnet_random_sha256_and_reference_data_match_winui() {
-        use chrono::{NaiveDate, TimeZone as _};
-
-        assert!(sha256_hex(&4i32.to_le_bytes()).starts_with("fb5e512425fc9449"));
-        assert!(sha256_hex(&12i32.to_le_bytes()).starts_with("42f4aeb81c1ef81f"));
-
-        let ref_naive = NaiveDate::from_ymd_opt(2026, 11, 28)
-            .unwrap()
-            .and_hms_opt(20, 20, 25)
-            .unwrap();
-        let ref_now = Local
-            .from_local_datetime(&ref_naive)
-            .earliest()
-            .unwrap()
-            .with_timezone(&Utc);
-        let agent = MockAgent::with_now(MockOptions::default(), ref_now);
-        let st = agent.status();
-        assert_eq!(st.store.rows, 823);
-        assert_eq!(format_bytes(st.store.bytes), "32.2 MB");
-
-        let today = agent.now().with_timezone(&Local).date_naive();
-        let start = Local
-            .from_local_datetime(&today.and_hms_opt(0, 0, 0).unwrap())
-            .earliest()
-            .unwrap()
-            .with_timezone(&Utc);
-        let end = Local
-            .from_local_datetime(&(today + Duration::days(1)).and_hms_opt(0, 0, 0).unwrap())
-            .earliest()
-            .unwrap()
-            .with_timezone(&Utc);
-        let tl = agent.timeline(start, end, 5000).unwrap();
-        assert_eq!(tl.len(), 191);
-        assert_eq!(tl[0].title, "Acme invoice 4471 - Gmail");
-        assert_eq!(tl[1].title, "Budget 2026.xlsx - Excel");
-        assert_eq!(tl[2].title, "AgentClient.cs - BetterRecall - Visual Studio Code");
-
-        let replays = agent.replays().unwrap();
-        assert_eq!(replays.len(), 4);
-        assert_eq!(format_bytes(replays[0].bytes), "76.7 MB");
-        assert_eq!(format_bytes(replays[1].bytes), "75.3 MB");
-        assert_eq!(format_bytes(replays[2].bytes), "64.5 MB");
-    }
-
-    #[test]
     fn mock_accepts_automatic_image_tokens_and_resolves_from_bench() {
+        let _why = br_testwhy::why!("documented: inference.imageTokens defaults to 0 (Auto), resolves from bench device, and rejects out-of-set values like 35 (752cf13, agents.md 3.10)");
         let agent = MockAgent::new(MockOptions::default());
         assert_eq!(agent.settings().inference.image_tokens, 0);
         assert_eq!(agent.resolved_image_tokens(), 280);

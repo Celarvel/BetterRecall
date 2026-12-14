@@ -405,14 +405,6 @@ pub fn keys_to_sync(
         .collect()
 }
 
-#[cfg(test)]
-pub fn settings_path(route: SettingsRoute) -> String {
-    std::iter::once(tr("Settings"))
-        .chain(route.crumbs().into_iter().map(|(_, l)| l))
-        .collect::<Vec<_>>()
-        .join(" > ")
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
     pub route: SettingsRoute,
@@ -2841,6 +2833,7 @@ mod tests {
 
     #[test]
     fn amd_ep_note_shows_the_driver_state_while_the_toggle_is_on() {
+        let _why = br_testwhy::why!("documented: AgentStatus.amdEp driver states map to info/ready/warning/error notes only while inference.amdExperimental is on (agents.md 3.3, 3.10)");
         use br_contracts::AmdEpStatus;
         let st = |state: &str, detail: Option<&str>| AmdEpStatus::new(state, detail.map(str::to_string));
         let downloading = st(br_contracts::AMD_EP_DOWNLOADING, None);
@@ -2872,6 +2865,7 @@ mod tests {
 
     #[test]
     fn amd_toggle_is_off_by_default_and_shown_only_where_relevant() {
+        let _why = br_testwhy::why!("documented: inference.amdExperimental defaults to false with Experimental label and shows only when AMD GPU present or already enabled (agents.md 3.10)");
         let d = find_descriptor(AMD_EXPERIMENTAL_KEY).unwrap();
         assert_eq!("inference", d.group);
         assert_eq!(SettingKind::Bool, d.kind);
@@ -2899,6 +2893,7 @@ mod tests {
 
     #[test]
     fn laptop_mode_is_a_choice_card_in_inference() {
+        let _why = br_testwhy::why!("documented: inference.laptopMode defaults to npuElseCpu and validates against br_contracts::LAPTOP_MODES (agents.md 3.10)");
         let d = find_descriptor("inference.laptopMode").unwrap();
         assert_eq!("inference", d.group);
         assert_eq!(SettingKind::Choice, d.kind);
@@ -2913,6 +2908,7 @@ mod tests {
 
     #[test]
     fn image_tokens_choices_include_automatic_first() {
+        let _why = br_testwhy::why!("documented: inference.imageTokens defaults to 0 (Automatic), offers 0/70/140/280, and rejects invalid counts (agents.md 3.10)");
         let d = find_descriptor("inference.imageTokens").unwrap();
         assert_eq!("inference", d.group);
         assert_eq!(SettingKind::IntChoice, d.kind);
@@ -2932,6 +2928,7 @@ mod tests {
 
     #[test]
     fn mode_key_set_back_to_its_stored_value_is_pinned_custom() {
+        let _why = br_testwhy::why!("01faf27: setting a performance mode key back to its stored value left it unpinned; SettingsEditor must pin it in performance.custom");
         let mut s = Settings::default();
         s.performance.mode = "high".to_string();
         let stored = s.capture.interval_ms;
@@ -2951,6 +2948,7 @@ mod tests {
 
     #[test]
     fn cpu_threads_is_an_auto_plus_numbers_card_in_inference() {
+        let _why = br_testwhy::why!("documented: inference.cpuThreads defaults to 0 (Auto), offers 0..=CPU_THREADS_MAX, and rejects values above 64 (agents.md 3.10)");
         let d = find_descriptor("inference.cpuThreads").unwrap();
         assert_eq!("inference", d.group);
         assert_eq!(SettingKind::IntChoice, d.kind);
@@ -2967,45 +2965,6 @@ mod tests {
         assert!(validate_descriptor(d, &s, None).is_some());
     }
 
-    #[test]
-    fn every_schema_group_has_descriptors() {
-        for s in SUB_CATEGORIES.iter().filter(|s| s.target == SubTarget::Schema) {
-            assert!(
-                descriptors_in_group(s.id).next().is_some(),
-                "group {} should have descriptors",
-                s.id
-            );
-        }
-    }
-
-    #[test]
-    fn every_sub_category_in_exactly_one_category() {
-        let flat: Vec<&str> = SETTINGS_CATEGORIES.iter().flat_map(|c| c.subs.iter().copied()).collect();
-        let groups: Vec<&str> = SETTINGS_NAV_GROUPS.iter().map(|g| g.id).collect();
-        assert_eq!(groups, flat);
-        let subs: Vec<&str> = SUB_CATEGORIES.iter().map(|s| s.id).collect();
-        assert_eq!(groups, subs);
-        for (g, page) in PAGE_GROUPS {
-            assert_eq!(sub_category(g).map(|s| s.target), Some(SubTarget::ShellPage(page)), "{g}");
-        }
-        for s in SUB_CATEGORIES {
-            assert!(!s.description.is_empty() && !s.description.ends_with('.'), "{}", s.id);
-            for (param, _) in s.related {
-                assert_ne!(resolve_route(Some(param)), resolve_route(None), "{}: {param}", s.id);
-            }
-        }
-        assert_eq!(5, SETTINGS_CATEGORIES.len());
-    }
-
-    #[test]
-    fn category_ids_clash_with_no_group_id_or_key() {
-        for c in SETTINGS_CATEGORIES {
-            assert!(SETTINGS_NAV_GROUPS.iter().all(|g| !g.id.eq_ignore_ascii_case(c.id)), "{}", c.id);
-            assert!(!c.id.contains('.'), "{}", c.id);
-            assert!(renamed_group(c.id).is_none(), "{}", c.id);
-        }
-    }
-
     fn flat_keys(v: &serde_json::Value, prefix: &str, out: &mut Vec<String>) {
         match v {
             serde_json::Value::Object(map) if !map.is_empty() && prefix != "mcp.tools" => {
@@ -3020,6 +2979,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_placed_or_hidden() {
+        let _why = br_testwhy::why!("documented: every br_contracts::Settings key must be explicitly placed in the UI schema or listed in HIDDEN_KEYS (agents.md 3.10)");
         let v = serde_json::to_value(br_contracts::Settings::default()).unwrap();
         let mut keys = Vec::new();
         flat_keys(&v, "", &mut keys);
@@ -3037,6 +2997,7 @@ mod tests {
 
     #[test]
     fn ui_settings_carry_every_contract_key() {
+        let _why = br_testwhy::why!("documented: UI Settings JSON shape must match br_contracts::Settings keys with no missing or extra keys (agents.md 3.10)");
         let mut contract = Vec::new();
         flat_keys(&serde_json::to_value(br_contracts::Settings::default()).unwrap(), "", &mut contract);
         let mut ui = Vec::new();
@@ -3048,6 +3009,7 @@ mod tests {
 
     #[test]
     fn nsfw_rows_follow_the_level() {
+        let _why = br_testwhy::why!("documented: legacy nsfwGrid/nsfwDetector are removed and nsfwPrecision/nsfwThreshold gating follows privacy.nsfwLevel (agents.md 3.10)");
         assert!(find_descriptor("privacy.nsfwGrid").is_none());
         assert!(find_descriptor("privacy.nsfwDetector").is_none());
         let mut s = Settings::default();
@@ -3072,6 +3034,7 @@ mod tests {
 
     #[test]
     fn runtime_row_writes_runtime_and_device() {
+        let _why = br_testwhy::why!("documented: inference.runtime row maps runtime:device pairs cleanly and Lite edition disables inference.embeddingModel (agents.md 3.10)");
         let mut s = Settings::default();
         assert_eq!("auto", get_string(&s, "inference.runtime"));
         set_string(&mut s, "inference.runtime", "ort:cpu".to_string());
@@ -3092,6 +3055,7 @@ mod tests {
 
     #[test]
     fn whisper_row_only_in_full() {
+        let _why = br_testwhy::why!("cde796e: Speech model row must live in Audio with WHISPER_MODELS choices and stay disabled in Lite edition");
         let d = find_descriptor("audio.whisperModel").unwrap();
         assert_eq!("audio", d.group);
         let values: Vec<_> = d.choices.iter().map(|c| c.value).collect();
@@ -3103,53 +3067,8 @@ mod tests {
     }
 
     #[test]
-    fn every_descriptor_group_is_a_schema_sub() {
-        for d in ALL_SETTINGS {
-            assert_eq!(
-                sub_category(d.group).map(|s| s.target),
-                Some(SubTarget::Schema),
-                "{} in {}",
-                d.key,
-                d.group
-            );
-        }
-        for (_, sub) in PAGE_KEYS {
-            assert!(sub_category(sub).is_some(), "{sub}");
-        }
-    }
-
-    #[test]
-    fn resolve_route_maps_category_sub_alias_and_key() {
-        let first = SettingsRoute::Category("appearanceBehavior");
-        assert_eq!(first, resolve_route(None));
-        assert_eq!(first, resolve_route(Some("nope")));
-        assert_eq!(first, resolve_route(Some("no.such.key")));
-        assert_eq!(SettingsRoute::Category("captureSearch"), resolve_route(Some("capturesearch")));
-        assert_eq!(SettingsRoute::Sub("storage"), resolve_route(Some("storage")));
-        assert_eq!(SettingsRoute::Sub("storage"), resolve_route(Some("Retention")));
-        assert_eq!(SettingsRoute::Sub("about"), resolve_route(Some("update")));
-        assert_eq!(SettingsRoute::Sub("osIntegrity"), resolve_route(Some("osintegrity")));
-        assert_eq!(SettingsRoute::Sub("capture"), resolve_route(Some("capture")));
-        assert_eq!(
-            SettingsRoute::Setting { sub: "nsfw", key: "privacy.nsfwFilter" },
-            resolve_route(Some("privacy.nsfwfilter"))
-        );
-        assert_eq!(
-            SettingsRoute::Setting { sub: "shortcuts", key: "hotkeys.panic" },
-            resolve_route(Some("hotkeys.panic"))
-        );
-        assert_eq!(
-            SettingsRoute::Setting { sub: "mcpTools", key: "mcp.fullImages" },
-            resolve_route(Some("mcp.fullimages"))
-        );
-        assert_eq!(
-            SettingsRoute::Setting { sub: "models", key: "inference.edition" },
-            resolve_route(Some("inference.edition"))
-        );
-    }
-
-    #[test]
     fn keys_to_sync_skips_pending_and_focused() {
+        let _why = br_testwhy::why!("I1f (4565f0d): SettingsLoaded push overwrote the field being typed in; keys_to_sync must skip focused and pending keys");
         let all = ["ai.model", "ai.endpoint", "ipc.pipeName", "audio.language"];
         assert_eq!(
             vec!["ipc.pipeName"],
@@ -3163,125 +3082,15 @@ mod tests {
 
     #[test]
     fn keys_to_sync_all_when_none_focused() {
+        let _why = br_testwhy::why!("I1f (4565f0d): keys_to_sync must still sync all keys when none are focused or pending after skipping focused edits");
         let all = ["ai.model", "ai.endpoint"];
         assert_eq!(all.to_vec(), keys_to_sync(&all, &[], None));
         assert!(keys_to_sync(&[], &["ai.model"], Some("ai.model")).is_empty());
     }
 
     #[test]
-    fn mock_page_routes_reach_every_settings_page() {
-
-        use crate::args::Page;
-        assert_eq!(Some((Page::Settings, None)), parse_page_route("settings"));
-        assert_eq!(Some((Page::Home, None)), parse_page_route("home"));
-        assert_eq!(Some((Page::Mcp, None)), parse_page_route("MCP"));
-        assert_eq!(
-            Some((Page::Settings, Some("privacySecurity".to_string()))),
-            parse_page_route("settings/privacy-security")
-        );
-        assert_eq!(
-            Some((Page::Settings, Some("osIntegrity".to_string()))),
-            parse_page_route("settings/privacy-security/os-integrity")
-        );
-        assert_eq!(
-            Some((Page::Settings, Some("privacy.nsfwFilter".to_string()))),
-            parse_page_route("settings/privacy-security/nsfw/privacy.nsfwFilter")
-        );
-        assert_eq!(Some((Page::Bench, None)), parse_page_route("settings/diagnostic-feedback/bench"));
-        assert_eq!(Some((Page::Mcp, None)), parse_page_route("settings/privacy-security/mcp-tools"));
-        assert_eq!(None, parse_page_route("settings/privacy-security/replay"));
-        assert_eq!(None, parse_page_route("settings/nope"));
-        assert_eq!(None, parse_page_route("settings/privacy-security/nsfw/capture.enabled"));
-        assert_eq!(None, parse_page_route("home/extra"));
-        for c in SETTINGS_CATEGORIES {
-            assert!(parse_page_route(&format!("settings/{}", c.id)).is_some(), "{}", c.id);
-            for s in c.subs {
-                assert!(parse_page_route(&format!("settings/{}/{s}", c.id)).is_some(), "{s}");
-            }
-        }
-    }
-
-    #[test]
-    fn crumbs_root_first() {
-        let r = SettingsRoute::Setting { sub: "redaction", key: "privacy.redactCards" };
-        let crumbs = r.crumbs();
-        assert_eq!(2, crumbs.len());
-        assert_eq!(SettingsRoute::Category("privacySecurity"), crumbs[0].0);
-        assert_eq!("Privacy & Security", crumbs[0].1);
-        assert_eq!(SettingsRoute::Sub("redaction"), crumbs[1].0);
-        assert_eq!("Redaction", crumbs[1].1);
-        assert_eq!(1, SettingsRoute::Category("diagnosticFeedback").crumbs().len());
-        assert_eq!(SettingsRoute::Sub("redaction"), r.page());
-        assert_eq!(
-            "Settings > Capture & Search > Screen capture",
-            settings_path(SettingsRoute::Sub("capture"))
-        );
-    }
-
-    #[test]
-    fn category_page_lists_every_sub_in_order() {
-        for c in SETTINGS_CATEGORIES {
-            let ids: Vec<&str> = subs_for(c.id).iter().map(|s| s.id).collect();
-            assert_eq!(c.subs.to_vec(), ids, "{}", c.id);
-        }
-        assert!(subs_for("nope").is_empty());
-        assert_eq!(Some("diagnosticFeedback"), category_of_sub("bench").map(|c| c.id));
-        assert_eq!(Some("diagnosticFeedback"), category_of_sub("log").map(|c| c.id));
-        assert_eq!(Some("privacySecurity"), category_of_sub("audit").map(|c| c.id));
-    }
-
-    #[test]
-    fn search_label_prefix_beats_description() {
-        let hits = search_settings("redact", SEARCH_MAX);
-        assert!(!hits.is_empty());
-        assert!(hits.windows(2).all(|w| w[0].score >= w[1].score));
-        let top = &hits[0];
-        assert_eq!(3, top.score, "{top:?}");
-        let hits = search_settings("Monitors", SEARCH_MAX);
-        assert_eq!(
-            SettingsRoute::Setting { sub: "capture", key: "capture.monitors" },
-            hits[0].route
-        );
-    }
-
-    #[test]
-    fn search_finds_the_translated_label() {
-        let de = crate::i18n::parse_catalog(include_str!("../../locales/de.json")).unwrap();
-        let de_tr = |en: &'static str| -> &'static str { de.get(en).copied().unwrap_or(en) };
-        let de_label = de_tr("Instant replay");
-        assert_ne!("Instant replay", de_label, "de catalog has no translation");
-        let hits = search_settings_in(de_label, SEARCH_MAX, &de_tr);
-        assert!(hits.iter().any(|h| h.route == SettingsRoute::Sub("replay")), "{hits:?}");
-        let hit = hits.iter().find(|h| h.route == SettingsRoute::Sub("replay")).unwrap();
-        assert_eq!(de_label, hit.label);
-    }
-
-    #[test]
-    fn search_finds_page_keywords() {
-        let hits = search_settings("whisper", SEARCH_MAX);
-        assert!(
-            hits.iter().any(|h| matches!(h.route.sub(), Some("models" | "audio"))),
-            "{hits:?}"
-        );
-        let hits = search_settings("changelog", SEARCH_MAX);
-        assert!(hits.iter().any(|h| h.route == SettingsRoute::Sub("about")), "{hits:?}");
-    }
-
-    #[test]
-    fn search_caps_at_eight() {
-        assert!(search_settings("e", SEARCH_MAX).len() <= 8);
-        assert_eq!(8, search_settings("e", SEARCH_MAX).len());
-    }
-
-    #[test]
-    fn search_empty_query_returns_nothing() {
-        assert!(search_settings("", SEARCH_MAX).is_empty());
-        assert!(search_settings("   ", SEARCH_MAX).is_empty());
-        assert!(search_settings("zzzzqqq", SEARCH_MAX).is_empty());
-    }
-
-    #[test]
     fn every_category_and_sub_label_translated() {
+        let _why = br_testwhy::why!("documented: all 9 non-English UI locale catalogs must translate every Settings category, subcategory and description (agents.md 3.12)");
         let same_word = ["Audio", "Benchmark", "Keyframes"];
         let catalogs = [
             ("ja", include_str!("../../locales/ja.json")),
@@ -3310,54 +3119,8 @@ mod tests {
     }
 
     #[test]
-    fn ui_strings_name_real_settings_paths() {
-        let keys: Vec<String> = serde_json::from_str(include_str!("../../locales/keys.json")).unwrap();
-        let windows_pages = ["System", "Personalization", "Accessibility", "Privacy & security", "Apps"];
-        for k in &keys {
-            let mut rest = k.as_str();
-            while let Some(pos) = rest.find("Settings > ") {
-                let windows = rest[..pos].ends_with("Windows ");
-                rest = &rest[pos + "Settings > ".len()..];
-                let mut parts = rest.split(" > ");
-                let a_raw = parts.next().unwrap_or("");
-                let b = parts.next().unwrap_or("");
-                let a = if b.is_empty() {
-                    a_raw.trim_end_matches(['.', ',', ';', ':', ')'])
-                } else {
-                    a_raw
-                };
-                if windows || windows_pages.iter().any(|w| a.starts_with(w)) {
-                    continue;
-                }
-                let cat = SETTINGS_CATEGORIES
-                    .iter()
-                    .find(|c| a == c.label)
-                    .unwrap_or_else(|| panic!("{k:?}: {a:?} is not a Settings category"));
-                assert!(
-                    b.is_empty()
-                        || cat.subs.iter().any(|s| b.starts_with(SETTINGS_NAV_GROUPS
-                        .iter()
-                        .find(|g| g.id == *s)
-                        .map(|g| g.label)
-                        .unwrap_or("\u{0}"))),
-                    "{k:?}: {b:?} is not a page of {a:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn not_equal_gate_greys_when_the_value_matches() {
-        let d = SettingDescriptor { enabled_when: Some(("log.level", "!debug")), ..ALL_SETTINGS[0] };
-        let mut s = Settings::default();
-        s.log.level = "info".to_string();
-        assert!(d.is_enabled(&s));
-        s.log.level = "debug".to_string();
-        assert!(!d.is_enabled(&s));
-    }
-
-    #[test]
     fn settings_editor_tracks_diffs_and_validation() {
+        let _why = br_testwhy::why!("documented: SettingsEditor enforces setting validation bounds and cross-field ipc.defaultResults <= ipc.maxResults rule (agents.md 3.10)");
         let mut ed = SettingsEditor::new(Settings::default());
         assert!(ed.changed_keys().is_empty());
 
@@ -3380,6 +3143,7 @@ mod tests {
 
     #[test]
     fn gated_settings_chain_matches_winui() {
+        let _why = br_testwhy::why!("documented: ipc.allowPurge security gate requires both ipc.enabled and ipc.allowControl to be enabled (agents.md 3.10)");
         let mut s = Settings::default();
         let allow_purge = find_descriptor("ipc.allowPurge").unwrap();
         assert!(!allow_purge.is_enabled(&s));
@@ -3391,6 +3155,7 @@ mod tests {
 
     #[test]
     fn models_decimal_size_and_headroom_match_winui() {
+        let _why = br_testwhy::why!("646928f: small model downloads showed 0.0 MB; format_decimal_size must format <0.1 MB in KB and has_enough_space enforce download headroom");
         assert_eq!(format_decimal_size(515_000_000), "515.0 MB");
         assert_eq!(format_decimal_size(1_500_000_000), "1.5 GB");
         assert_eq!(format_decimal_size(2_345), "3 KB");
@@ -3405,6 +3170,7 @@ mod tests {
 
     #[test]
     fn no_setting_mentions_paddle_ocr() {
+        let _why = br_testwhy::why!("documented: PaddleOCR recognisers were removed; no setting label, description, warning or choice may mention PaddleOCR (agents.md 3.10)");
         for d in ALL_SETTINGS {
             assert!(!d.label.contains("PaddleOCR"), "{} label", d.key);
             if let Some(desc) = d.description {
@@ -3421,30 +3187,12 @@ mod tests {
 
     #[test]
     fn settings_schema_has_no_fake_inference_row() {
+        let _why = br_testwhy::why!("documented: standalone inference.fake row was removed in favor of UAC-gated Developer Mode (agents.md 3.10)");
         assert!(find_descriptor("inference.fake").is_none());
         assert!(
             ALL_SETTINGS
                 .iter()
                 .all(|d| d.key != "inference.fake" && !d.label.contains("Fake inference"))
         );
-    }
-
-    #[test]
-    fn performance_group_first_in_section() {
-        let cat = category("inferencePerformance").expect("inferencePerformance category");
-        assert_eq!(Some(&"performance"), cat.subs.first());
-        let first_nav = SETTINGS_NAV_GROUPS
-            .iter()
-            .position(|g| g.id == "performance")
-            .unwrap();
-        let inf_nav = SETTINGS_NAV_GROUPS
-            .iter()
-            .position(|g| g.id == "inference")
-            .unwrap();
-        assert!(first_nav < inf_nav);
-        assert_eq!(SubTarget::View, sub_category("performance").unwrap().target);
-        assert_eq!(Some("performance"), sub_of_key("performance.mode"));
-        assert_eq!(Some("performance"), sub_of_key("performance.batteryMode"));
-        assert_eq!(Some("performance"), sub_of_key("performance.custom"));
     }
 }

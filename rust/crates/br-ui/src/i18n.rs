@@ -450,6 +450,7 @@ mod tests {
 
     #[test]
     fn catalogs_parse_and_keep_placeholders() {
+        let _why = br_testwhy::why!("documented: all 9 locale JSON catalogs must parse and preserve exact {n} placeholders and line-break counts (agents.md 3.11, 3.12)");
         for (code, json) in CATALOGS {
             let c = parse_catalog(json).unwrap_or_else(|e| panic!("{code}: {e}"));
             for (k, v) in &c {
@@ -478,6 +479,7 @@ mod tests {
 
     #[test]
     fn every_catalog_has_the_same_keys() {
+        let _why = br_testwhy::why!("documented: all 9 built-in locale JSON catalogs must define the exact same base key set (agents.md 3.11, 3.12)");
         let keys = |json: &str| {
             let mut k: Vec<&str> = parse_catalog(json).unwrap().keys().copied().filter(|k| base_key(k) == *k).collect();
             k.sort();
@@ -491,6 +493,7 @@ mod tests {
 
     #[test]
     fn every_catalog_covers_every_extracted_key() {
+        let _why = br_testwhy::why!("f02d087: untranslated strings shipped when catalog keys lagged locales/keys.json; every locale must cover every extracted key (agents.md 3.11, 3.12)");
         let keys: Vec<String> = serde_json::from_str(include_str!("../locales/keys.json")).unwrap();
         assert!(keys.len() > 1000, "keys.json looks empty");
         for (code, json) in CATALOGS {
@@ -502,6 +505,7 @@ mod tests {
 
     #[test]
     fn fill_and_plural() {
+        let _why = br_testwhy::why!("documented: i18n trf/trn must support positional {0}/{1} substitution and Russian 3-form plural rules (agents.md 3.12)");
         assert_eq!(fill("{1} of {0}", &[&3, &"x"]), "x of 3");
         assert_eq!(fill("a {b} {9} {0}", &[&1]), "a {b} {9} 1");
         assert_eq!(plural_category("ru", 21), Plural::One);
@@ -513,6 +517,7 @@ mod tests {
 
     #[test]
     fn windows_tags_map_to_supported_languages() {
+        let _why = br_testwhy::why!("documented: ui.language=auto maps Windows display language tags to the 10 supported locales with en fallback (agents.md 3.10, 3.12)");
         assert_eq!(supported_code("ja-JP"), "ja");
         assert_eq!(supported_code("zh-Hans-CN"), "zh-CN");
         assert_eq!(supported_code("zh-CN"), "zh-CN");
@@ -526,6 +531,7 @@ mod tests {
 
     #[test]
     fn regional_fallbacks_in_tests_are_en_us() {
+        let _why = br_testwhy::why!("documented: date, time, and number formatters fall back to en-US formatting when Windows Regional Format APIs are unavailable (agents.md 3.12)");
         assert_eq!(group_int(-1234567), "-1,234,567");
         assert_eq!(short_time(0, 5), "12:05 AM");
         assert_eq!(short_date(NaiveDate::from_ymd_opt(2026, 11, 25).unwrap()), "11/25/2026");

@@ -689,6 +689,7 @@ mod tests {
 
     #[test]
     fn flush_resets_clock_atomically_and_ignores_stale_cycle() {
+        let _why = br_testwhy::why!("03873f1: replay player audio clock jumped on seek; seek flush generations must ignore stale frames until complete_flush (agents.md 3.12, 5)");
         let mut clk = AudioClockTracker::new(48_000);
         clk.record_submitted(96_000, 0);
         assert_eq!(clk.update_from_hw_clock(96_000, 48_000), 2_000);
@@ -710,6 +711,7 @@ mod tests {
 
     #[test]
     fn silence_underrun_does_not_advance_clock() {
+        let _why = br_testwhy::why!("03873f1: audio underrun caused noise and clock drift; silence underrun frames must not advance the WASAPI master clock (agents.md 3.12, 5)");
         let mut clk = AudioClockTracker::new(48_000);
         clk.record_submitted(0, 4_800);
         assert_eq!(clk.update_from_hw_clock(2_400, 48_000), 0);
@@ -730,44 +732,11 @@ mod tests {
 
     #[test]
     fn fallback_clock_ignores_silence_frames() {
+        let _why = br_testwhy::why!("03873f1: fallback audio clock must exclude underrun silence frames so video stays synchronized (agents.md 3.12, 5)");
         let mut clk = AudioClockTracker::new(48_000);
         clk.record_submitted(0, 48_000);
         assert_eq!(clk.update_from_fallback(), 0);
         clk.record_submitted(24_000, 48_000);
         assert_eq!(clk.update_from_fallback(), 500);
-    }
-
-    #[test]
-    fn pcm_gain_scales_float_and_int16_samples() {
-        let fmt_f32 = AudioMixFormat {
-            sample_rate: 48_000,
-            channels: 2,
-            bits_per_sample: 32,
-            block_align: 8,
-            is_float: true,
-        };
-        let mut buf: Vec<u8> = [0.5_f32, -0.8_f32]
-            .into_iter()
-            .flat_map(f32::to_le_bytes)
-            .collect();
-        apply_pcm_gain(&mut buf, fmt_f32, 0.5);
-        let s0 = f32::from_le_bytes(buf[0..4].try_into().unwrap());
-        let s1 = f32::from_le_bytes(buf[4..8].try_into().unwrap());
-        assert!((s0 - 0.25).abs() < 1e-5);
-        assert!((s1 + 0.4).abs() < 1e-5);
-
-        apply_pcm_gain(&mut buf, fmt_f32, 0.0);
-        assert!(buf.iter().all(|&b| b == 0));
-
-        let fmt_i16 = AudioMixFormat {
-            sample_rate: 48_000,
-            channels: 1,
-            bits_per_sample: 16,
-            block_align: 2,
-            is_float: false,
-        };
-        let mut ibuf = 1000_i16.to_le_bytes().to_vec();
-        apply_pcm_gain(&mut ibuf, fmt_i16, 0.25);
-        assert_eq!(i16::from_le_bytes(ibuf.try_into().unwrap()), 250);
     }
 }

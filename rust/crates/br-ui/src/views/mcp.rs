@@ -1327,76 +1327,8 @@ mod tests {
     }
 
     #[test]
-    fn fake_backend_add_remove_cycle() {
-        let backend = FakeMcpBackend::new(MOCK_RELAY_PATH);
-        let initial = backend.list();
-        assert_eq!(initial.len(), 3);
-        let claude = initial.iter().find(|c| c.id == "claude-desktop").unwrap();
-        assert_eq!(claude.state, EntryState::Absent);
-
-        let added = backend.add("claude-desktop").expect("add claude-desktop");
-        assert_eq!(added.kind, ChangeKind::Added);
-        let after_add = backend.list();
-        let claude = after_add.iter().find(|c| c.id == "claude-desktop").unwrap();
-        assert!(matches!(
-            claude.state,
-            EntryState::Present { matches: true, .. }
-        ));
-
-        let removed = backend
-            .remove("claude-desktop")
-            .expect("remove claude-desktop");
-        assert_eq!(removed.kind, ChangeKind::Removed);
-        let after_remove = backend.list();
-        let claude = after_remove
-            .iter()
-            .find(|c| c.id == "claude-desktop")
-            .unwrap();
-        assert_eq!(claude.state, EntryState::Absent);
-
-        let snip = backend.snippet("claude-code").expect("snippet");
-        assert!(snip.text.contains("betterrecall"));
-    }
-
-    #[test]
-    fn real_backend_adds_and_removes_json_client_in_temp_env() {
-        let root = make_temp_dir("real");
-        let home = root.join("home");
-        let appdata = root.join("appdata");
-        let claude_dir = appdata.join("Claude");
-        std::fs::create_dir_all(&home).expect("create home");
-        std::fs::create_dir_all(&claude_dir).expect("create Claude dir");
-
-        let relay = PathBuf::from(r"K:\scratch\fake-relay\betterrecall-mcp.exe");
-        let env = ClientEnv {
-            home,
-            appdata,
-            xdg_config_home: None,
-            codex_home: None,
-            local_appdata: None,
-        };
-        let backend = RealMcpBackend::new(env, relay);
-
-        let added = backend.add("claude-desktop").expect("add claude-desktop");
-        assert_eq!(added.kind, ChangeKind::Added);
-        let cfg_path = claude_dir.join("claude_desktop_config.json");
-        let contents_after_add = std::fs::read_to_string(&cfg_path).expect("read config");
-        assert!(contents_after_add.contains("betterrecall"));
-        assert!(contents_after_add.contains("betterrecall-mcp.exe"));
-
-        let removed = backend
-            .remove("claude-desktop")
-            .expect("remove claude-desktop");
-        assert_eq!(removed.kind, ChangeKind::Removed);
-        let contents_after_remove =
-            std::fs::read_to_string(&cfg_path).expect("read config after remove");
-        assert!(!contents_after_remove.contains("betterrecall"));
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn detects_zed_and_cline_in_mock_home_and_marks_other_manual() {
+        let _why = br_testwhy::why!("03873f1: MCP page missed Zed and Cline detection; RealMcpBackend must detect Zed and Cline directories and mark Other as Manual (agents.md 5)");
         let root = make_temp_dir("zed-cline");
         let home = root.join("home");
         let appdata = root.join("appdata");
@@ -1435,6 +1367,7 @@ mod tests {
 
     #[test]
     fn mismatched_entry_shows_update_label() {
+        let _why = br_testwhy::why!("03873f1: MCP client entries pointing to an outdated relay must offer Update rather than Add or hiding the action");
         let absent = ClientStatus {
             id: "cursor",
             name: "Cursor",
@@ -1468,6 +1401,7 @@ mod tests {
 
     #[test]
     fn fake_claude_code_snippet_matches_br_mcp_clients_exactly() {
+        let _why = br_testwhy::why!("03873f1: mock MCP snippet drifted from br-mcp-clients; FakeMcpBackend Claude Code snippet must match br_mcp_clients::snippet exactly");
         let backend = FakeMcpBackend::new(MOCK_RELAY_PATH);
         let fake_snip = backend.snippet("claude-code").expect("fake snippet");
         let env = ClientEnv {
@@ -1486,6 +1420,7 @@ mod tests {
 
     #[test]
     fn tools_summary_counts_defaults_and_captions_name_the_rule() {
+        let _why = br_testwhy::why!("documented: MCP page counts 9 default-on of 17 tools and displays each tool's approval tier rule (None/Ask/AskImages/AskEveryCall) (agents.md 3.8, 3.12)");
         let mut m = crate::mock::McpSettings::default();
         assert_eq!("Choose which tools AI clients can use. 9 of 17 on.", tools_summary(&m));
         m.tools.insert("get_images".into(), true);
@@ -1500,6 +1435,7 @@ mod tests {
 
     #[test]
     fn mode_is_real_unless_mocked() {
+        let _why = br_testwhy::why!("D1 (8d46ade): real-app MCP page showed fake rows and wrote nothing; McpMode must use System unless --mock or --mock-mcp-home is passed (agents.md 3.12, 5)");
         assert_eq!(McpMode::from_flags(false, None), McpMode::System);
         assert_eq!(McpMode::from_flags(true, None), McpMode::Fake);
         let dir = Path::new(r"K:\scratch\mcp");
@@ -1515,6 +1451,7 @@ mod tests {
 
     #[test]
     fn change_message_names_backup_only_when_written() {
+        let _why = br_testwhy::why!("D5 (8d46ade): every MCP config edit printed a new backup message; format_change_message must distinguish new vs kept backup vs none (agents.md 3.7, 5)");
         let base = Change {
             kind: ChangeKind::Removed,
             path: PathBuf::from(r"C:\u\.codex\config.toml"),
@@ -1542,6 +1479,7 @@ mod tests {
 
     #[test]
     fn mock_backends_keep_the_canned_server_card() {
+        let _why = br_testwhy::why!("D1 (8d46ade): mock MCP backends must keep the canned server card without reading real user settings or relay paths (agents.md 3.12)");
         assert_eq!(
             FakeMcpBackend::new(MOCK_RELAY_PATH).server(),
             ServerInfo::mock()

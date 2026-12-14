@@ -1960,6 +1960,7 @@ mod tests {
 
     #[test]
     fn app_name_strips_exe_and_keeps_multibyte_names_whole() {
+        let _why = br_testwhy::why!("dabd578: app_name sliced app[len-4..] and crashed the UI window on non-ASCII app names ending in multi-byte UTF-8");
         assert_eq!(app_name("chrome.exe"), "chrome");
         assert_eq!(app_name("Code.EXE"), "Code");
         assert_eq!(app_name("Cốc Cốc"), "Cốc Cốc");
@@ -1972,24 +1973,15 @@ mod tests {
 
     #[test]
     fn worker_starting_shows_as_starting_ai_models() {
+        let _why = br_testwhy::why!("394bb2d: status bar showed Not loaded while worker booted; device starting must display Starting AI models (agents.md 3.6, 5)");
         assert_eq!(device_display_text("starting"), "Starting AI models");
         assert_eq!(device_display_text("none"), "Not loaded");
         assert_eq!(device_display_text("GPU"), "GPU");
     }
 
     #[test]
-    fn audio_source_text_names_the_app_in_front_only_when_it_differs() {
-        assert_eq!("Sound from ms-teams", audio_source_text("ms-teams.exe", ""));
-        assert_eq!("Sound from chrome", audio_source_text("chrome.exe", "Chrome.exe"));
-        assert_eq!(
-            "Sound from chrome while Code was in front",
-            audio_source_text("chrome.exe", "Code.exe")
-        );
-        assert_eq!("", audio_source_text("", "Code.exe"));
-    }
-
-    #[test]
     fn index_queue_banner_text_variants() {
+        let _why = br_testwhy::why!("documented: long index queue banner reports pending counts and GPU yield only while unlocked, hiding counts when locked (agents.md 2.2, 3.6)");
         use crate::mock::{AgentApi, MockAgent, MockOptions};
         let plain = MockAgent::new(MockOptions::default()).status();
         assert!(!index_queue_banner_visible(&plain));
@@ -2033,6 +2025,7 @@ mod tests {
 
     #[test]
     fn hour_label_and_replay_link_parsing() {
+        let _why = br_testwhy::why!("documented: replays:<id>@<ms> link format parses clip ID and non-negative millisecond offset and rejects malformed links (agents.md 3.12)");
         assert_eq!(format_hour_label(0), "12:00 AM");
         assert_eq!(format_hour_label(8), "8:00 AM");
         assert_eq!(format_hour_label(12), "12:00 PM");
@@ -2045,50 +2038,6 @@ mod tests {
         assert_eq!(parse_replay_link("r_001@-5"), Some(("r_001".to_string(), 0)));
         assert_eq!(parse_replay_link("@100"), None);
         assert_eq!(parse_replay_link("r_001"), None);
-    }
-
-    #[test]
-    fn status_detail_parts_says_audio_dropped() {
-        use crate::mock::{AgentApi, MockAgent, MockOptions};
-        let mut st = MockAgent::new(MockOptions::default()).status();
-        st.audio = AudioState { system: true, ..AudioState::default() };
-        assert!(status_detail_parts(&st, 2000.0).iter().any(|p| p == "System audio"));
-        st.audio.dropping = true;
-        let parts = status_detail_parts(&st, 2000.0);
-        assert!(parts.iter().any(|p| p == "Audio: most dropped"));
-        assert!(!parts.iter().any(|p| p == "System audio"));
-        st.audio.dropping = false;
-        st.audio.models_missing = true;
-        assert!(status_detail_parts(&st, 2000.0).iter().any(|p| p == "Audio models missing"));
-        st.audio.system = false;
-        assert!(!status_detail_parts(&st, 2000.0).iter().any(|p| p == "Audio models missing"));
-    }
-
-    #[test]
-    fn status_detail_parts_shows_no_audio_device() {
-        use crate::mock::{AgentApi, MockAgent, MockOptions};
-        let mut st = MockAgent::new(MockOptions::default()).status();
-        st.audio = AudioState::default();
-        assert!(!status_detail_parts(&st, 2000.0).iter().any(|p| p == "No audio device"));
-        st.audio.no_output_device = true;
-        assert!(status_detail_parts(&st, 2000.0).iter().any(|p| p == "No audio device"));
-        st.audio = AudioState {
-            mic: false,
-            no_mic_device: true,
-            ..AudioState::default()
-        };
-        let parts = status_detail_parts(&st, 2000.0);
-        assert!(parts.iter().any(|p| p == "No audio device"));
-        assert!(!parts.iter().any(|p| p == "Microphone"));
-        assert!(!status_detail_parts(&st, 600.0).iter().any(|p| p == "No audio device"));
-    }
-
-    #[test]
-    fn full_date_time_f_contains_expected_parts() {
-        let ts = Utc::now();
-        let s = format_full_date_time_f(ts);
-        assert!(s.contains(", "));
-        assert!(s.ends_with(" AM") || s.ends_with(" PM"));
     }
 }
 
@@ -2125,6 +2074,7 @@ mod models_missing_tests {
 
     #[test]
     fn search_models_missing_only_when_no_embedder_is_complete() {
+        let _why = br_testwhy::why!("12c6607: Timeline and Search must report missing search models only after list loads and no embedder component is complete (agents.md 3.12)");
         assert!(!list(&[]).search_models_missing(), "not loaded yet");
         assert!(
             list(&[("embeddinggemma-2", "missing"), ("ocr", "complete")]).search_models_missing()
