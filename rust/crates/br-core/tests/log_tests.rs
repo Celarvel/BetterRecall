@@ -46,6 +46,7 @@ fn to_system_time(dt: DateTime<FixedOffset>) -> SystemTime {
 
 #[test]
 fn core_log_stamps_local_time_with_offset() {
+    let _why = br_testwhy::why!("documented: component logs stamp local time with offset yyyy-MM-ddTHH:mm:ss.fffzzz (agents.md 3.2, 3.4)");
     let offset = FixedOffset::east_opt(7 * 3600).unwrap();
     let naive = NaiveDate::from_ymd_opt(2026, 11, 16)
         .unwrap()
@@ -57,6 +58,7 @@ fn core_log_stamps_local_time_with_offset() {
 
 #[test]
 fn log_dir_prunes_after_three_days_and_beyond_50_mib() {
+    let _why = br_testwhy::why!("documented: prune_log_dir enforces 3-day age limit and 50 MiB total cap across component logs while keeping current file (agents.md 3.4, System Capabilities)");
     use br_contracts::logfiles::{MAX_AGE, MAX_TOTAL_BYTES, prune_log_dir};
     let dir = ScopedDir::new("age");
     let now = SystemTime::now();
@@ -108,6 +110,7 @@ fn mk_in(dir: &Path, name: &str, modified: SystemTime, len: u64) -> PathBuf {
 
 #[test]
 fn core_log_rotates_at_10mib_and_prunes_beyond_14_files() {
+    let _why = br_testwhy::why!("e4aac63: logs grew unbounded; Log enforces 10 MiB intraday rotation and keeps at most 14 log files (agents.md 3.4, 5)");
     let dir = ScopedDir::new("rotate");
     let utc = FixedOffset::east_opt(0).unwrap();
     let start_day = Utc::now().date_naive().and_hms_opt(10, 0, 0).unwrap();

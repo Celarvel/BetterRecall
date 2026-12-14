@@ -279,6 +279,7 @@ mod tests {
 
     #[test]
     fn developer_mode_defaults_false_and_validates() {
+        let _why = br_testwhy::why!("documented: developer.mode defaults to false and validates as a bool setting (agents.md 3.10)");
         let mut s = Settings::default();
         assert!(!mode_on(&s));
         assert_eq!(validate_settings(&s), None);
@@ -294,6 +295,7 @@ mod tests {
 
     #[test]
     fn developer_mode_transition_weakening_direction() {
+        let _why = br_testwhy::why!("documented: turning developer.mode on weakens privacy protection and requires presence confirmation (agents.md 3.10)");
         let off = Settings::default();
         let mut on = Settings::default();
         on.developer.mode = true;
@@ -306,6 +308,7 @@ mod tests {
 
     #[test]
     fn active_with_truth_table() {
+        let _why = br_testwhy::why!("PRIVACY tag (developer.rs): Developer Mode in release requires both developer.mode and the UAC HKLM flag (agents.md 2.1, 3.10)");
         assert!(!active_with(false, false));
         assert!(!active_with(false, true));
         assert!(!active_with(true, false));
@@ -314,6 +317,7 @@ mod tests {
 
     #[test]
     fn effective_require_unlock_follows_developer_mode_without_mutating_setting() {
+        let _why = br_testwhy::why!("documented: active Developer Mode makes effective security.requireUnlock false without mutating the stored value (agents.md 3.10)");
         let mut s = Settings::default();
         s.security.require_unlock = true;
         assert!(effective_require_unlock_with(&s, false));
@@ -339,6 +343,7 @@ mod tests {
 
     #[test]
     fn script_builder_validates_sid_and_encodes_utf16le_base64() {
+        let _why = br_testwhy::why!("documented: UAC HKLM DeveloperMode script validates user SID and grants only ReadKey+Delete ACL to the user (agents.md 2.1, 3.10)");
         let bad_sids = [
             "",
             "S-1-5-18",
@@ -385,6 +390,7 @@ mod tests {
 
     #[test]
     fn release_build_rule_for_inference_fake() {
+        let _why = br_testwhy::why!("PRIVACY tag (developer.rs): release builds must ignore inference.fake unless Developer Mode is active (agents.md 3.10)");
         let mut s = Settings::default();
         assert!(!effective_fake_inference_with(&s, false, true));
         assert!(!effective_fake_inference_with(&s, true, true));
@@ -412,6 +418,7 @@ mod tests {
 
     #[test]
     fn fake_needs_machine_flag_in_release() {
+        let _why = br_testwhy::why!("e5dd349: fake inference was active in release without the HKLM flag; release builds must require developer.mode plus machine flag");
         let mut s = Settings::default();
         s.developer.mode = true;
         s.inference.fake = true;
@@ -423,6 +430,7 @@ mod tests {
 
     #[test]
     fn ignored_stored_fake_when_flag_missing() {
+        let _why = br_testwhy::why!("e5dd349: stored inference.fake was not flagged as ignored when HKLM machine flag was missing in release builds");
         let mut s = Settings::default();
         s.developer.mode = true;
         s.inference.fake = true;
@@ -433,6 +441,7 @@ mod tests {
 
     #[test]
     fn lenient_home_reader_handles_missing_invalid_and_jsonc() {
+        let _why = br_testwhy::why!("documented: settings.json uses lenient JSONC and missing or invalid files fail closed to developer.mode=false (agents.md 3.4, 3.10)");
         let home = temp_home("reader");
         assert!(!read_mode_from_home(&home));
 
@@ -458,6 +467,7 @@ mod tests {
 
     #[test]
     fn taint_marker_created_and_appended() {
+        let _why = br_testwhy::why!("PRIVACY tag (developer.rs): enabling Developer Mode writes a persistent developer-mode-used taint marker in the data folder (agents.md 2.1)");
         let home = temp_home("taint");
         assert!(!taint_file_exists(&home));
 
@@ -474,6 +484,7 @@ mod tests {
 
     #[test]
     fn dev_build_turns_on_developer_mode_debug_logs_and_own_window_capture() {
+        let _why = br_testwhy::why!("PRIVACY tag (developer.rs): unsigned --dev builds force developer.mode on, log.level debug, and excludeOwnWindows off (agents.md 3.4, 3.10)");
         let mut s = Settings::default();
         assert!(apply_dev_build(&mut s));
         assert!(s.developer.mode);

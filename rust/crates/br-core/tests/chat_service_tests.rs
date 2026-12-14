@@ -26,6 +26,7 @@ use common::{TempHome, TempStore, audio, screen, vec_info, vec_seeded};
 
 #[test]
 fn redacts_sensitive_patterns() {
+    let _why = br_testwhy::why!("S4-10 (e335b90): chat text leaked URL user:pass and non-ASCII digits; BasicTextRedactor must redact secrets, URL userinfo/path, emails, IBAN and digit runs (agents.md 3.4, 5)");
     let r = BasicTextRedactor;
     let cases = [
         ("password: MySecret1", "password: [redacted]"),
@@ -106,6 +107,7 @@ impl DescribeRedactor for RealImageRedactor {
 
 #[test]
 fn metadata_sends_no_title_or_text() {
+    let _why = br_testwhy::why!("documented: ai.share=metadata and unknown share tiers fail closed and never send capture title, OCR text or images (agents.md 3.4)");
     for share in [AiShare::METADATA, "everything"] {
         let hit = sample_hit("s_1", CaptureKind::Screen);
         let plan = ChatShareGate::build(ShareGateInput {
@@ -128,6 +130,7 @@ fn metadata_sends_no_title_or_text() {
 
 #[test]
 fn text_is_redacted_and_has_no_images() {
+    let _why = br_testwhy::why!("documented: ai.share=text redacts stored text via BasicTextRedactor and attaches no images (agents.md 3.4)");
     let hit = sample_hit("s_1", CaptureKind::Screen);
     let plan = ChatShareGate::build(ShareGateInput {
         hits: &[hit],
@@ -156,6 +159,7 @@ fn text_is_redacted_and_has_no_images() {
 
 #[test]
 fn images_need_a_redactor_that_redacts() {
+    let _why = br_testwhy::why!("414460f: OCR-off pass-through redactor sent unchecked images to cloud AI; ChatShareGate sends images only when redacted=true (agents.md 3.4, 5)");
     let hit = sample_hit("s_1", CaptureKind::Screen);
     let thumb = |_: &str, _: i32, _: &CancelToken| {
         Some(ThumbData {
@@ -197,6 +201,7 @@ fn images_need_a_redactor_that_redacts() {
 
 #[test]
 fn redactor_failure_or_unchecked_image_sends_text_only() {
+    let _why = br_testwhy::why!("414460f: when describe redaction fails or leaves an image unchecked, ChatShareGate fails closed to text-only and sets images_unavailable (agents.md 3.4, 5)");
     let hit = sample_hit("s_1", CaptureKind::Screen);
     let thumb = |_: &str, _: i32, _: &CancelToken| {
         Some(ThumbData {
@@ -224,6 +229,7 @@ fn redactor_failure_or_unchecked_image_sends_text_only() {
 
 #[test]
 fn caps_hits_and_images_and_tool_text_for_empty_and_declined() {
+    let _why = br_testwhy::why!("documented: ChatShareGate enforces ai.chatMaxHits and ai.chatMaxImages caps and reports declined/empty tool results (agents.md 3.4, 3.10)");
     let hits: Vec<SearchHit> = (0..10)
         .map(|i| sample_hit(&format!("s_{i}"), CaptureKind::Screen))
         .collect();
@@ -288,6 +294,7 @@ fn gemini_answer_sse(text: &str) -> String {
 
 #[test]
 fn chat_service_first_share_asks_then_approves_and_remembers() {
+    let _why = br_testwhy::why!("cf515a5: chat approvals survived lock; first share asks approval, remembers per chat, and forget_approvals clears approval on lock (agents.md 3.4, 5)");
     let mut t = TempStore::new();
     let store = Arc::new(t.store.take().unwrap());
     let id1 = store
@@ -390,6 +397,7 @@ fn chat_service_first_share_asks_then_approves_and_remembers() {
 
 #[test]
 fn chat_service_deny_and_failed_turn_rollback_and_history_off() {
+    let _why = br_testwhy::why!("documented: ai.chatHistory=false keeps chats RAM-only and a failed provider turn leaves chat history unchanged (agents.md 3.4, 3.10)");
     let mut t = TempStore::new();
     let store = Arc::new(t.store.take().unwrap());
     let id1 = store
@@ -458,6 +466,7 @@ fn chat_service_deny_and_failed_turn_rollback_and_history_off() {
 
 #[test]
 fn chat_verb_gemini_end_to_end_over_fake_http_server() {
+    let _why = br_testwhy::why!("documented: chat send/list/delete/clear IPC streaming protocol, saved history persistence and audit logging (agents.md 2.2, 3.4)");
     let srv = FakeHttpServer::start();
     srv.push_response(
         200,
@@ -618,6 +627,7 @@ impl Drop for StallServer {
 
 #[test]
 fn stalled_provider_stream_cancelled_ends_within_one_second_and_frees_busy_e1() {
+    let _why = br_testwhy::why!("E1 (eae89fb), S4-1 (8fab01f): stalled stream ignored Stop and skipped usage counting; cancel must end <1 s, clear busy and count request (agents.md 5)");
     let srv = StallServer::start(openai_delta_sse("Hi"));
 
     let home = TempHome::new(Some("dpapi"));
@@ -716,6 +726,7 @@ fn stalled_provider_stream_cancelled_ends_within_one_second_and_frees_busy_e1() 
 
 #[test]
 fn stalled_provider_stream_idle_timeout_emits_error_event_e1() {
+    let _why = br_testwhy::why!("E1 (eae89fb): stalled provider stream hung chat turn forever; idle timeout must emit error event and clear busy state (agents.md 5)");
     let srv = StallServer::start(openai_delta_sse("Hi"));
 
     let home = TempHome::new(Some("dpapi"));
@@ -803,6 +814,7 @@ fn stalled_provider_stream_idle_timeout_emits_error_event_e1() {
 
 #[test]
 fn silent_before_first_byte_does_not_hit_idle_timeout_e3() {
+    let _why = br_testwhy::why!("E3 (175c6aa): slow provider was cut before first byte; stream idle timeout must start only after the first body byte arrives (agents.md 5)");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     let server = std::thread::spawn(move || {
@@ -898,6 +910,7 @@ fn silent_before_first_byte_does_not_hit_idle_timeout_e3() {
 
 #[test]
 fn stop_during_tool_search_emits_no_approval_s4_2() {
+    let _why = br_testwhy::why!("S4-2 (8fab01f): approval cards appeared after Lock/Panic/Stop during tool search; stop_all generation must suppress approval and emit stopped (agents.md 5)");
     let mut t = TempStore::new();
     let store = Arc::new(t.store.take().unwrap());
     let id1 = store
@@ -954,6 +967,7 @@ fn stop_during_tool_search_emits_no_approval_s4_2() {
 
 #[test]
 fn chat_continued_after_history_on_is_listed_once_with_all_messages_s4_5() {
+    let _why = br_testwhy::why!("S4-5 (777aca1): RAM chat shadowed saved copy after chatHistory turned on; saving must drop the RAM duplicate so chat lists once (agents.md 5)");
     let mut t = TempStore::new();
     let store = Arc::new(t.store.take().unwrap());
     let responses = Arc::new(Mutex::new(vec![

@@ -21,6 +21,7 @@ fn iso(t: chrono::DateTime<Utc>) -> String {
 
 #[test]
 fn tools_list_follows_switches_and_off_tools_are_refused() {
+    let _why = br_testwhy::why!("documented: MCP tools verb reflects active mcp.tools switches and disabled tools are refused with ERR_TOOL_OFF (agents.md 2.2, 3.4)");
     let f = PortFixture::new();
     let mut mcp = PortFixture::mcp();
     let (ok, data, _) = f.call(&mut mcp, "tools");
@@ -56,6 +57,7 @@ fn tools_list_follows_switches_and_off_tools_are_refused() {
 
 #[test]
 fn read_tools_on_the_store_with_period_limits() {
+    let _why = br_testwhy::why!("documented: MCP read tools enforce valid period window bounds and return structured app_timeline/transcript results from the store (agents.md 3.4)");
     let f = PortFixture::new();
     let mut mcp = PortFixture::mcp();
     let base = Utc::now() - ChronoDuration::hours(2);
@@ -166,6 +168,7 @@ fn read_tools_on_the_store_with_period_limits() {
 
 #[test]
 fn approvals_deny_once_always_and_bypass_rules() {
+    let _why = br_testwhy::why!("documented: MCP authorization enforces Deny/Once/Always grants (no standing grants for unverified clients) and bypassPermissions on Ask tools only (agents.md 3.4)");
     let f = PortFixture::new();
     let mut mcp = PortFixture::mcp();
     f.set_settings(json!({"mcp": {"tools": {"save_replay": true, "pause_capture": true}}}));
@@ -239,6 +242,7 @@ fn approvals_deny_once_always_and_bypass_rules() {
 
 #[test]
 fn envelope_form_carries_the_claimed_client_name() {
+    let _why = br_testwhy::why!("documented: MCP tool envelope JSON passes claimed client name to prompt and rejects malformed tool invocations with USAGE_TOOL (agents.md 2.2)");
     let f = PortFixture::new();
     let mut mcp = PortFixture::mcp();
     f.set_settings(json!({"mcp": {"tools": {"save_replay": true}}}));
@@ -262,6 +266,7 @@ fn envelope_form_carries_the_claimed_client_name() {
 
 #[test]
 fn ui_lists_and_removes_stored_approvals() {
+    let _why = br_testwhy::why!("L4 (3c7ee44): mcp-approvals was readable while locked; verb is UI-only, refused while locked, and lists/revokes standing client grants (agents.md 2.2, 5)");
     let f = PortFixture::new();
     let mut mcp = PortFixture::mcp();
     let mut ui = PortFixture::ui();
@@ -317,6 +322,7 @@ fn image_fixture(redacts: bool) -> PortFixture {
 
 #[test]
 fn image_tools_cap_spread_redact_rate_limit_and_always_ask() {
+    let _why = br_testwhy::why!("documented: MCP image tools always ask (ignoring bypass), cap 20 images/call and 60 images/min/client, spread evenly, and redact images (agents.md 3.4)");
     let f = image_fixture(true);
     let mut mcp = PortFixture::mcp();
     let base = Utc::now() - ChronoDuration::hours(1);
@@ -369,6 +375,7 @@ fn image_tools_cap_spread_redact_rate_limit_and_always_ask() {
 
 #[test]
 fn unchecked_images_never_leave() {
+    let _why = br_testwhy::why!("documented: MCP image tools fail closed when image redactor cannot verify an image, skipping unchecked screenshots (agents.md 3.4)");
     let f = image_fixture(false);
     let mut mcp = PortFixture::mcp();
     f.set_settings(json!({"mcp": {"tools": {"get_app_screenshot": true}}}));
@@ -384,6 +391,7 @@ fn unchecked_images_never_leave() {
 
 #[test]
 fn change_settings_allows_only_safe_keys_and_always_asks() {
+    let _why = br_testwhy::why!("M8 (099a624): MCP change_settings allowed dangerous keys and skipped diff; allowlist rejects non-safe keys pre-prompt and always asks even with bypass (agents.md 3.4, 5)");
     let f = PortFixture::new();
     let mut mcp = PortFixture::mcp();
     f.set_settings(json!({"mcp": {"tools": {"change_settings": true}, "bypassPermissions": true}}));
@@ -442,6 +450,7 @@ fn change_settings_allows_only_safe_keys_and_always_asks() {
 
 #[test]
 fn pause_spans_end_early_purge_with_their_window_and_show_on_the_ui_pipe_only() {
+    let _why = br_testwhy::why!("documented: MCP pause spans end on resume, purge with their capture window, and are not exposed on the MCP pipe (agents.md 2.2, 3.4)");
     let f = PortFixture::new();
     let now = Utc::now();
     f.store
@@ -499,6 +508,7 @@ fn pause_spans_end_early_purge_with_their_window_and_show_on_the_ui_pipe_only() 
 
 #[test]
 fn lock_voids_open_prompt_and_ends_grants() {
+    let _why = br_testwhy::why!("M5/M9/L2 (099a624): MCP calls waiting on prompts ran after lock and 15-min grants survived lock; lock voids prompts, ends grants, and unverified clients get no 15-min option");
     use br_core::ipc::mcp_gate::{McpApprovalRequest, McpClientInfo};
     use br_contracts::mcp_tools::McpApproval;
 
@@ -537,6 +547,7 @@ fn lock_voids_open_prompt_and_ends_grants() {
 
 #[test]
 fn image_reply_stays_under_the_budget() {
+    let _why = br_testwhy::why!("L20 (658e9f7, 283a808): full-size MCP image replies exceeded the 16 MiB pipe cap; reply must stay under the 12 MiB image budget and mark remainder skipped (agents.md 5)");
     use common::ports::{FixedRedactor, PortFixtureOpts};
     let f = PortFixture::with_opts(PortFixtureOpts {
         redactor: Some(std::sync::Arc::new(FixedRedactor {
@@ -572,6 +583,7 @@ fn image_reply_stays_under_the_budget() {
 
 #[test]
 fn ui_relock_leaves_the_mcp_window_open_and_presence_is_ui_only() {
+    let _why = br_testwhy::why!("documented: two-sided ReadGate keeps MCP pipe window open when only UI relocks, and presence verb is UI-only (agents.md 2.2, 3.2)");
     let f = PortFixture::new();
     let mut ui = PortFixture::ui();
     let mut mcp = PortFixture::mcp();
@@ -625,6 +637,7 @@ fn ui_relock_leaves_the_mcp_window_open_and_presence_is_ui_only() {
 
 #[test]
 fn lock_after_the_approval_stops_the_images() {
+    let _why = br_testwhy::why!("N2 (cd1efcd): MCP images still left after Lock/Panic occurred post-approval; lock state must be rechecked per image and before reply (agents.md 5)");
     use br_core::{CancelToken, DescribeError, DescribeRedactor, OutgoingImage};
     use common::ports::{FixedRedactor, PortFixtureOpts};
     use std::sync::{Arc, OnceLock};

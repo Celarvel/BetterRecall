@@ -151,6 +151,7 @@ impl ChatHarness {
 
 #[test]
 fn chat_share_gate_caps_period_tools_at_20() {
+    let _why = br_testwhy::why!("C-5 (7d2be83): period tools shared up to 40 items instead of gate cap 20; ChatShareGate::MAX_HITS must cap shared items at 20 (agents.md 3.4, 5)");
     let hits: Vec<_> = (0..45)
         .map(|i| sample_hit(&format!("s_{i}"), CaptureKind::Screen))
         .collect();
@@ -176,6 +177,7 @@ fn chat_share_gate_caps_period_tools_at_20() {
 
 #[test]
 fn chat_share_gate_metadata_text_redactor_mix_and_stored_text() {
+    let _why = br_testwhy::why!("414460f: OCR-off redactor passed unchecked images to cloud AI; ChatShareGate must fail closed on unchecked images, never attach images to audio, and redact text");
     struct AlternatingRedactor(AtomicI32);
     impl DescribeRedactor for AlternatingRedactor {
         fn redact(
@@ -304,6 +306,7 @@ fn chat_share_gate_metadata_text_redactor_mix_and_stored_text() {
 
 #[test]
 fn provider_errors_16_row_table_billing_retry_after_stream_policy_low_quota_and_budget() {
+    let _why = br_testwhy::why!("documented: cloud provider error/billing classification, 20 s retry ceiling, <10% low-quota warning and 80%/100% daily budget rules (agents.md 3.4)");
     let now = DateTime::parse_from_rfc3339("2026-11-10T12:00:00Z")
         .unwrap()
         .with_timezone(&Utc);
@@ -405,6 +408,7 @@ fn provider_errors_16_row_table_billing_retry_after_stream_policy_low_quota_and_
 
 #[test]
 fn provider_http_retries_server_error_recovery_and_no_retry_cases() {
+    let _why = br_testwhy::why!("documented: ProviderHttp retries 5xx server errors up to 2 times and never retries 401 auth errors (agents.md 3.4)");
     let now = DateTime::parse_from_rfc3339("2026-11-10T12:00:00Z")
         .unwrap()
         .with_timezone(&Utc);
@@ -452,6 +456,7 @@ fn provider_http_retries_server_error_recovery_and_no_retry_cases() {
 
 #[test]
 fn chat_service_first_share_same_chat_new_chat_deny_and_share_levels() {
+    let _why = br_testwhy::why!("documented: chat approval asks on first share, hides titles at metadata tier, and asks again when raising ai.share or starting a new chat (agents.md 3.4)");
     let h = ChatHarness::new(Some(Arc::new(FixedRedactor::ok())));
     let t = *h.now.lock().unwrap() - ChronoDuration::minutes(10);
     let id = h
@@ -530,6 +535,7 @@ fn chat_service_first_share_same_chat_new_chat_deny_and_share_levels() {
 
 #[test]
 fn chat_service_images_redactor_and_stored_redacted_text() {
+    let _why = br_testwhy::why!("414460f: textImages chat share must send only redacted image bytes from the describe redactor and redacted stored text (agents.md 3.4)");
     let h = ChatHarness::new(Some(Arc::new(FixedRedactor::ok())));
     h.settings.lock().unwrap().ai.share = AiShare::TEXT_IMAGES.to_string();
     let t = *h.now.lock().unwrap() - ChronoDuration::minutes(5);
@@ -564,6 +570,7 @@ fn chat_service_images_redactor_and_stored_redacted_text() {
 
 #[test]
 fn chat_service_budget_retries_auth_offline_low_quota_order_and_rollback() {
+    let _why = br_testwhy::why!("documented: chat emits low-quota warning before text, caps retries at MAX_RETRIES, never retries auth, and rolls back failed turns (agents.md 3.4)");
     let h = ChatHarness::new(None);
     h.settings.lock().unwrap().ai.daily_requests = 5;
 
@@ -653,6 +660,7 @@ fn chat_service_budget_retries_auth_offline_low_quota_order_and_rollback() {
 
 #[test]
 fn chat_service_refusal_truncation_rounds_too_many_calls_locked_and_validation() {
+    let _why = br_testwhy::why!("documented: chat enforces 1-4000 char input, 10-min 1-use approval tokens, max 3 searches/round, max 5 model calls and lock checks (agents.md 2.2, 3.4)");
     let h = ChatHarness::new(None);
     let t = *h.now.lock().unwrap() - ChronoDuration::minutes(5);
     let id = h
@@ -745,6 +753,7 @@ fn chat_service_refusal_truncation_rounds_too_many_calls_locked_and_validation()
 
 #[test]
 fn chat_service_later_searches_removed_capture_history_off_and_model_change() {
+    let _why = br_testwhy::why!("cf515a5, bbb4259: later searches shared unseen captures and endpoint changes sent unapproved recaps; must re-approve unseen hits and drop recaps (agents.md 5)");
     let h = ChatHarness::new(None);
     let t = *h.now.lock().unwrap() - ChronoDuration::minutes(10);
     let id1 = h
@@ -925,6 +934,7 @@ fn chat_service_later_searches_removed_capture_history_off_and_model_change() {
 
 #[test]
 fn chat_service_purge_drops_pending_resume_rechecks_unsaved_and_running_turn() {
+    let _why = br_testwhy::why!("bbb4259: purges missed RAM chats, pending approvals and running turns; ForgetCaptures must drop citing RAM chats/approvals and stop turns (agents.md 5)");
     let h = ChatHarness::new(None);
     let t = *h.now.lock().unwrap() - ChronoDuration::minutes(10);
     let id = h
@@ -1082,6 +1092,7 @@ fn chat_service_purge_drops_pending_resume_rechecks_unsaved_and_running_turn() {
 
 #[test]
 fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
+    let _why = br_testwhy::why!("1617602, cf515a5, 33affe2: chat ran past lock/panic/AI off and kept approvals; verifies ai.enabled gate, key scrubbing, and StopAll/ForgetApprovals (agents.md 5)");
     let srv = FakeHttpServer::start();
     let srv2 = FakeHttpServer::start();
     let f = PortFixture::with_opts(PortFixtureOpts::default());

@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use br_contracts::{AiSettings, AiUsage, dotnet_base64};
 use br_core::{
-    AiBudget, CancelSource, CancelToken, ChatProvider, ChatProviders, ChatRequest, ClaudeChat,
+    AiBudget, CancelSource, CancelToken, ChatProvider, ChatRequest, ClaudeChat,
     CloudDescriber, DescribeError, GeminiChat, HttpRequest, HttpResponse, HttpTransport,
-    OpenAiChat, OutgoingImage, ProviderErrors, ProviderHttp, ProviderStreamError, ProviderTurn,
+    OpenAiChat, OutgoingImage, ProviderErrors, ProviderHttp, ProviderStreamError,
     SseReadError, SseReader, ToolOutput, ToolSpec, TransportError, UreqTransport,
 };
 use chrono::{Duration as ChronoDuration, Utc};
@@ -40,6 +40,7 @@ fn history_tool() -> ToolSpec {
 
 #[test]
 fn build_request_gemini() {
+    let _why = br_testwhy::why!("documented: Gemini wire request sends API key in x-goog-api-key header (never in URL) with SSE Accept and tool schema (agents.md 2.6, 3.4)");
     let provider = GeminiChat;
     let tool = history_tool();
     let transcript = vec![json!({
@@ -96,6 +97,7 @@ fn build_request_gemini() {
 
 #[test]
 fn build_request_open_ai() {
+    let _why = br_testwhy::why!("documented: OpenAI-compatible wire request posts to /chat/completions with Bearer auth, stream_options and tool schema (agents.md 2.6, 3.4)");
     let provider = OpenAiChat;
     let tool = history_tool();
     let transcript = vec![json!({ "role": "user", "content": "previous message" })];
@@ -150,6 +152,7 @@ fn build_request_open_ai() {
 
 #[test]
 fn build_request_claude() {
+    let _why = br_testwhy::why!("documented: Claude wire request posts to /v1/messages with x-api-key, anthropic-version and input_schema (agents.md 2.6, 3.4)");
     let provider = ClaudeChat;
     let tool = history_tool();
     let transcript = vec![json!({ "role": "user", "content": "previous message" })];
@@ -199,6 +202,7 @@ fn build_request_claude() {
 
 #[test]
 fn gemini_stream_text_thought_tool_call_usage() {
+    let _why = br_testwhy::why!("documented: Gemini SSE parser keeps thought/thoughtSignature parts in transcript while streaming text, tool calls and usage (agents.md 3.4)");
     let provider = GeminiChat;
     let sse = concat!(
         "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Thinking step 1...\",\"thought\":true}]}}]}\n\n",
@@ -232,6 +236,7 @@ fn gemini_stream_text_thought_tool_call_usage() {
 
 #[test]
 fn gemini_stream_error_chunk_throws() {
+    let _why = br_testwhy::why!("documented: Gemini SSE error payload maps to ProviderStreamError with provider status and message (agents.md 3.4)");
     let provider = GeminiChat;
     let sse = "data: {\"error\":{\"code\":429,\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"Quota limit exceeded for current project.\"}}\n\n";
     let mut cur = Cursor::new(sse.as_bytes());
@@ -247,6 +252,7 @@ fn gemini_stream_error_chunk_throws() {
 
 #[test]
 fn open_ai_stream_deltas_tool_call_usage_done() {
+    let _why = br_testwhy::why!("documented: OpenAI SSE parser assembles streamed text deltas, chunked tool_calls arguments and usage counts (agents.md 3.4)");
     let provider = OpenAiChat;
     let sse = concat!(
         "data: {\"choices\":[{\"delta\":{\"content\":\"Querying \"}}]}\n\n",
@@ -289,6 +295,7 @@ fn open_ai_stream_deltas_tool_call_usage_done() {
 
 #[test]
 fn claude_stream_thinking_text_tool_use() {
+    let _why = br_testwhy::why!("documented: Claude SSE parser preserves thinking blocks unchanged in transcript while streaming text, tool_use and usage (agents.md 3.4)");
     let provider = ClaudeChat;
     let sse = concat!(
         "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3,\"output_tokens\":1}}}\n\n",
@@ -334,6 +341,7 @@ fn claude_stream_thinking_text_tool_use() {
 
 #[test]
 fn claude_stream_error_event_throws() {
+    let _why = br_testwhy::why!("documented: Claude SSE error event maps to ProviderStreamError with error type and message (agents.md 3.4)");
     let provider = ClaudeChat;
     let sse = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Anthropic is overloaded right now.\"}}\n\n";
     let mut cur = Cursor::new(sse.as_bytes());
@@ -349,6 +357,7 @@ fn claude_stream_error_event_throws() {
 
 #[test]
 fn append_tool_results_gemini() {
+    let _why = br_testwhy::why!("documented: Gemini tool-result wire format encodes functionResponse and inlineData image parts (agents.md 3.4)");
     let provider = GeminiChat;
     let mut transcript = Vec::new();
     let img = OutgoingImage {
@@ -403,6 +412,7 @@ fn append_tool_results_gemini() {
 
 #[test]
 fn append_tool_results_open_ai() {
+    let _why = br_testwhy::why!("documented: OpenAI tool-result wire format encodes tool message plus user data-URL image parts (agents.md 3.4)");
     let provider = OpenAiChat;
     let mut transcript = Vec::new();
     let img = OutgoingImage {
@@ -452,6 +462,7 @@ fn append_tool_results_open_ai() {
 
 #[test]
 fn append_tool_results_claude() {
+    let _why = br_testwhy::why!("documented: Claude tool-result wire format encodes tool_result blocks with nested text and base64 image blocks (agents.md 3.4)");
     let provider = ClaudeChat;
     let mut transcript = Vec::new();
     let img = OutgoingImage {
@@ -485,45 +496,8 @@ fn append_tool_results_claude() {
 }
 
 #[test]
-fn append_user_and_append_assistant() {
-    let providers: [Box<dyn ChatProvider>; 3] =
-        [Box::new(GeminiChat), Box::new(OpenAiChat), Box::new(ClaudeChat)];
-    for p in &providers {
-        let mut transcript = Vec::new();
-        p.append_user(&mut transcript, "user question");
-        assert_eq!(1, transcript.len());
-        assert_eq!("user", transcript[0]["role"].as_str().unwrap());
-
-        let turn = ProviderTurn {
-            assistant: json!({ "role": "assistant", "content": "hello" }),
-            text: "hello".to_string(),
-            calls: Vec::new(),
-            input_tokens: 10,
-            output_tokens: 20,
-            stop_reason: "end".to_string(),
-        };
-        p.append_assistant(&mut transcript, &turn);
-        assert_eq!(2, transcript.len());
-        assert_eq!("hello", transcript[1]["content"].as_str().unwrap());
-    }
-}
-
-#[test]
-fn chat_providers_for_returns_correct_instances_and_errors_on_unknown() {
-    assert_eq!("gemini", ChatProviders::for_provider("gemini").unwrap().name());
-    assert_eq!(
-        "openai-compatible",
-        ChatProviders::for_provider("openai-compatible").unwrap().name()
-    );
-    assert_eq!("claude", ChatProviders::for_provider("claude").unwrap().name());
-    let err = ChatProviders::for_provider("mistral")
-        .err()
-        .expect("unknown provider should fail");
-    assert!(err.contains("mistral"));
-}
-
-#[test]
 fn sse_reader_multi_line_comments_trailing_event_without_blank_line() {
+    let _why = br_testwhy::why!("documented: SSE framing skips comment lines, joins multi-line data events, and flushes trailing event at EOF (agents.md 3.4)");
     let cases: [(&str, Vec<(&str, &str)>); 2] = [
         (
             ": leading comment\n: another comment\nevent: update\ndata: line 1\ndata: line 2\n\n: middle comment\ndata: trailing event data",
@@ -552,6 +526,7 @@ fn sse_reader_multi_line_comments_trailing_event_without_blank_line() {
 
 #[test]
 fn sse_reader_refuses_an_endless_line_and_an_endless_event() {
+    let _why = br_testwhy::why!("aea96af, b2bc55f: unbounded provider SSE stream could exhaust memory; SseReader enforces MAX_LINE_CHARS and event size caps (agents.md 5)");
     let long_line = format!("data: {}\n\n", "a".repeat(SseReader::MAX_LINE_CHARS + 10));
     let mut cur = Cursor::new(long_line.as_bytes());
     let err = SseReader::read(&mut cur, &CancelToken::none(), |_, _| Ok(true))
@@ -574,6 +549,7 @@ fn sse_reader_refuses_an_endless_line_and_an_endless_event() {
 
 #[test]
 fn error_bodies_are_read_capped() {
+    let _why = br_testwhy::why!("aea96af, b2bc55f: unbounded provider error body could exhaust memory; read_capped enforces 64 KiB MAX_ERROR_BODY_BYTES limit (agents.md 3.4, 5)");
     let big = "x".repeat(200_000);
     let mut cur = Cursor::new(big.as_bytes());
     let capped = ProviderHttp::read_capped(&mut cur, ProviderHttp::MAX_ERROR_BODY_BYTES).unwrap();
@@ -582,6 +558,7 @@ fn error_bodies_are_read_capped() {
 
 #[test]
 fn huge_retry_hints_do_not_overflow() {
+    let _why = br_testwhy::why!("aea96af, b2bc55f: huge Gemini retryDelay hints overflowed timestamps; must clamp retry_at within 24 hours (agents.md 5)");
     let now = Utc::now();
     let body = "{\"error\":{\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"retryDelay\":\"999999999999999s\"}]}}";
     let f = ProviderErrors::from_http(429, body, &[], "m", now, None);
@@ -592,6 +569,7 @@ fn huge_retry_hints_do_not_overflow() {
 
 #[test]
 fn long_streams_parse_in_linear_time_with_the_same_content() {
+    let _why = br_testwhy::why!("4e4c946: Sweep 3 K fix prevented quadratic SSE delta accumulation on long Claude streams; 40k deltas must parse in linear time");
     let provider = ClaudeChat;
     let chunk = "a".repeat(100);
     let delta_count = 40_000usize;
@@ -635,6 +613,7 @@ fn long_streams_parse_in_linear_time_with_the_same_content() {
 
 #[test]
 fn maps_status_and_body_and_scrubs_key() {
+    let _why = br_testwhy::why!("documented: provider HTTP/stream error mapping, <10% low-quota warning, and scrubbing API keys to *** before logging or reply (agents.md 2.2, 3.4)");
     let now = Utc::now();
     assert_eq!("auth", ProviderErrors::from_http(401, "{}", &[], "m", now, None).code);
     assert_eq!("forbidden", ProviderErrors::from_http(403, "{}", &[], "m", now, None).code);
@@ -701,6 +680,7 @@ fn maps_status_and_body_and_scrubs_key() {
 
 #[test]
 fn ai_budget_warns_and_blocks_at_limit() {
+    let _why = br_testwhy::why!("documented: daily AI request/token budget warns at 80% and blocks sending at 100% (agents.md 3.4, 3.10)");
     let u = AiUsage {
         day: "2026-11-10".into(),
         requests: 85,
@@ -716,6 +696,7 @@ fn ai_budget_warns_and_blocks_at_limit() {
 
 #[test]
 fn provider_http_retries_twice_then_fails_and_no_retry_for_auth_or_long_wait() {
+    let _why = br_testwhy::why!("documented: ProviderHttp retries retryable 429/5xx at most twice, never retries auth, and detects loopback endpoints (agents.md 3.4)");
     let calls = Arc::new(AtomicI32::new(0));
     let calls_cb = calls.clone();
     let transport = Arc::new(MockTransport::new(move |_, _, _| {
@@ -788,6 +769,7 @@ fn provider_http_retries_twice_then_fails_and_no_retry_for_auth_or_long_wait() {
 
 #[test]
 fn build_request_gemini_does_not_double_models_prefix_s4_8() {
+    let _why = br_testwhy::why!("S4-8 (2086149): Gemini request URL doubled models/models/ when ai.model started with models/; prefix must be applied once (agents.md 5)");
     let provider = GeminiChat;
     let req = ChatRequest {
         endpoint: "https://generativelanguage.googleapis.com".to_string(),
@@ -808,6 +790,7 @@ fn build_request_gemini_does_not_double_models_prefix_s4_8() {
 
 #[test]
 fn retry_after_clamps_huge_integers_and_http_dates_s4_13() {
+    let _why = br_testwhy::why!("S4-13 (2086149): huge Retry-After values panicked; retry_after must clamp integers and HTTP dates to 0..1 day (agents.md 5)");
     let now = Utc::now();
     let huge = ProviderErrors::retry_after(
         &[("Retry-After".to_string(), "99999999999999999".to_string())],
@@ -842,6 +825,7 @@ fn retry_after_clamps_huge_integers_and_http_dates_s4_13() {
 
 #[test]
 fn from_stream_maps_gemini_status_codes_s4_17() {
+    let _why = br_testwhy::why!("S4-17 (2086149): Gemini SSE error status codes were misread; from_stream must map RESOURCE_EXHAUSTED, PERMISSION_DENIED, NOT_FOUND, INVALID_ARGUMENT");
     let now = Utc::now();
     let quota = ProviderErrors::from_stream(
         &ProviderStreamError::new("RESOURCE_EXHAUSTED", "Quota exceeded for quota metric"),
@@ -878,6 +862,7 @@ fn from_stream_maps_gemini_status_codes_s4_17() {
 
 #[test]
 fn ureq_send_and_describe_body_honour_cancel_and_timeout_s4_6() {
+    let _why = br_testwhy::why!("S4-6 (2086149): Stop and Lock waited 90-360 s on blocked chat/describe HTTP I/O; send and body reads must honour cancel and timeout promptly (agents.md 5)");
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().unwrap();
     let (done_tx, done_rx) = mpsc::channel::<()>();

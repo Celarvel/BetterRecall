@@ -26,6 +26,7 @@ use common::{TempHome, audio};
 
 #[test]
 fn open_store_then_purge_all_starts_empty_with_a_new_key() {
+    let _why = br_testwhy::why!("documented: purge all destroys data key, deletes store and replays, and opens a fresh empty store with a new key (agents.md 2.2, 3.4)");
     let h = TempHome::new(Some("dpapi"));
     let host = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -85,6 +86,7 @@ fn open_store_then_purge_all_starts_empty_with_a_new_key() {
 
 #[test]
 fn purge_all_when_the_store_never_opened_deletes_its_files_and_starts_fresh() {
+    let _why = br_testwhy::why!("29a8ddf: purge all failed when the store had never opened; must delete store and keyframe files by path and start fresh (agents.md 3.4, 5)");
     let h = TempHome::new(Some("dpapi"));
     let db = DataPaths::store_db(h.path());
     fs::create_dir_all(db.parent().unwrap()).unwrap();
@@ -112,6 +114,7 @@ fn purge_all_when_the_store_never_opened_deletes_its_files_and_starts_fresh() {
 
 #[test]
 fn store_purges_and_purge_all_reach_core_host_listeners() {
+    let _why = br_testwhy::why!("b3b066b: post-purge caches kept deleted content without purge signals; CoreHost must forward scoped purges and purge all to listeners (agents.md 5)");
     let h = TempHome::new(Some("dpapi"));
     let host = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -146,6 +149,7 @@ fn store_purges_and_purge_all_reach_core_host_listeners() {
 
 #[test]
 fn purge_all_runs_while_the_store_waits_for_a_forgotten_passphrase() {
+    let _why = br_testwhy::why!("8b24383: purge all hung while open_store waited on a forgotten passphrase; wait must stay outside store gate and wake onto new key (agents.md 5)");
     let h = TempHome::new(Some("passphrase"));
     {
         let seed_host = CoreHost::create_with_hello_probe(
@@ -229,6 +233,7 @@ fn purge_all_runs_while_the_store_waits_for_a_forgotten_passphrase() {
 
 #[test]
 fn purge_all_notice_comes_before_the_new_store_opens() {
+    let _why = br_testwhy::why!("dfe4d72: in-flight frames entered fresh store after purge all; all notice must fire with purging_all=true and old store disposed before reopen (agents.md 5)");
     let h = TempHome::new(Some("dpapi"));
     let host = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -268,6 +273,7 @@ fn purge_all_notice_comes_before_the_new_store_opens() {
 
 #[test]
 fn purge_all_reports_a_replay_file_it_could_not_delete_and_the_next_start_deletes_it() {
+    let _why = br_testwhy::why!("dfe4d72: held-open replay clips survived purge all silently; must report undeleted count and journal deletion for next startup (agents.md 3.4, 5)");
     let h = TempHome::new(Some("dpapi"));
     let host = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -308,6 +314,7 @@ fn purge_all_reports_a_replay_file_it_could_not_delete_and_the_next_start_delete
 
 #[test]
 fn pipe_manager_stops_all_three_pipes_and_core_host_dedupes_in_flight_stop() {
+    let _why = br_testwhy::why!("C4 (5bdf397, 7ca50f3): sequential pipe stop let one handler keep other pipes serving at logoff; stop_pipes must stop all three in parallel and dedupe (agents.md 5)");
     let h = TempHome::new(Some("dpapi"));
     let host = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -358,6 +365,7 @@ fn pipe_manager_stops_all_three_pipes_and_core_host_dedupes_in_flight_stop() {
 
 #[test]
 fn on_purged_guard_unregisters_listener_on_drop_s3_13() {
+    let _why = br_testwhy::why!("S3-13 (13f64ff): on_purged listeners were never unregistered; dropping ListenerGuard must remove the callback (agents.md 5)");
     let h = TempHome::new(Some("dpapi"));
     let host = CoreHost::create_with_hello_probe(
         CoreHostOptions {

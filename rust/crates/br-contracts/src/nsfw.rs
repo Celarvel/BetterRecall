@@ -52,6 +52,7 @@ mod tests {
 
     #[test]
     fn filter_runs_when_the_loaded_embedder_has_no_head() {
+        let _why = br_testwhy::why!("ac6e8f6: NSFW gate was skipped after embedder fallback to a model without an NSFW head; fast must fall back to balanced CNN filter");
         let pre = effective_level("fast", true);
         let now = effective_level("fast", false);
         assert!(!runs_filter(pre));

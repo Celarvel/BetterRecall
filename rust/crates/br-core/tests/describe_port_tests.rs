@@ -22,6 +22,7 @@ use common::{audio, screen, vec_info, vec_seeded};
 
 #[test]
 fn api_key_encrypted_never_returned_and_legacy_provider_binding() {
+    let _why = br_testwhy::why!("1617602, cf515a5: ai setkey stores DPAPI-encrypted BRA2 key bound to provider+endpoint, never returns the key, and enforces legacy BRA1 prefixes (agents.md 2.2, 3.4, 5)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
 
@@ -122,6 +123,7 @@ fn api_key_encrypted_never_returned_and_legacy_provider_binding() {
 
 #[test]
 fn describe_gates_preview_expiry_settings_changed_locked_purged_and_cross_connection() {
+    let _why = br_testwhy::why!("cf515a5: describe send ignored preview binding; enforces ai.enabled, keySet, 120 s per-connection one-use ticket, provider/endpoint/model binding, lock and purge (agents.md 2.2, 5)");
     let srv = FakeHttpServer::start();
     let srv2 = FakeHttpServer::start();
     srv.set_response_body(
@@ -265,6 +267,7 @@ fn describe_gates_preview_expiry_settings_changed_locked_purged_and_cross_connec
 
 #[test]
 fn describe_provider_request_shapes_redactor_error_and_unreachable() {
+    let _why = br_testwhy::why!("documented: describe sends redacted image to Gemini/OpenAI/Claude wire formats, fails closed on OCR/redactor failure, and maps unreachable errors (agents.md 2.2, 3.4)");
     let srv = FakeHttpServer::start();
     let f = PortFixture::with_opts(PortFixtureOpts {
         redactor: Some(Arc::new(FixedRedactor::ok())),
@@ -425,6 +428,7 @@ fn describe_provider_request_shapes_redactor_error_and_unreachable() {
 
 #[test]
 fn cloud_describer_parse_text_and_error_text_shapes() {
+    let _why = br_testwhy::why!("documented: CloudDescriber extracts text from Gemini/OpenAI/Claude JSON responses and scrubs API key to *** before 200-char error truncation (agents.md 3.4)");
     assert_eq!(
         Some("Hello world".to_string()),
         CloudDescriber::parse_text(
@@ -471,6 +475,7 @@ fn cloud_describer_parse_text_and_error_text_shapes() {
 
 #[test]
 fn api_key_clear_reports_error_and_audits_zero_when_locked_s4_18() {
+    let _why = br_testwhy::why!("S4-18 (2086149, 641a0f8): ai clearkey returned ok when ai-key.bin could not be deleted; must return ERR_API_KEY_REMOVE and audit count 0 (agents.md 5)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
     let (ok, _, _) = f.call(&mut ui_s, "ai setkey AIza-s4-18-test-key");

@@ -22,6 +22,7 @@ use common::{
 
 #[test]
 fn files_are_encrypted_not_plaintext_sqlite() {
+    let _why = br_testwhy::why!("documented: store.db and keyframe month DBs are SQLCipher-encrypted with no plaintext SQLite header or capture data (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     add_ready(t.store(), t0, "Acme invoice 4471 - Gmail", &vec_seeded(1), "chrome.exe", true);
@@ -45,6 +46,7 @@ fn files_are_encrypted_not_plaintext_sqlite() {
 
 #[test]
 fn wrong_key_cannot_open() {
+    let _why = br_testwhy::why!("documented: opening SQLCipher store.db with a wrong 32-byte key fails with SQLITE_NOTADB (agents.md 3.4)");
     let mut t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     add_ready(t.store(), t0, "x", &vec_seeded(1), "chrome.exe", true);
@@ -59,6 +61,7 @@ fn wrong_key_cannot_open() {
 
 #[test]
 fn spike_fts5_and_vector_blobs_under_sqlite3mc_survive_reopen() {
+    let _why = br_testwhy::why!("documented: FTS5 text index and vector blobs under SQLite3MC survive store close and reopen (agents.md 3.4)");
     let mut t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     let v = vec_seeded(42);
@@ -77,6 +80,7 @@ fn spike_fts5_and_vector_blobs_under_sqlite3mc_survive_reopen() {
 
 #[test]
 fn pending_rows_are_invisible_until_embedded() {
+    let _why = br_testwhy::why!("documented: unembedded screen captures stay invisible to search, get, keyframe reads, and timeline until set_embedding (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     let id = t
@@ -113,6 +117,7 @@ fn pending_rows_are_invisible_until_embedded() {
 
 #[test]
 fn take_does_not_hand_out_the_same_job_twice() {
+    let _why = br_testwhy::why!("documented: RAM job leases prevent take_pending_embeddings from handing out the same capture job twice (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     for i in 0..5 {
@@ -166,6 +171,7 @@ fn add_pending(t: &TempStore, ts: chrono::DateTime<Utc>, title: &str) -> String 
 
 #[test]
 fn pending_capture_is_taken_before_1000_stale_jobs() {
+    let _why = br_testwhy::why!("P0 (eb85be0): new captures waited behind re-embed backlog; take_pending_embeddings must serve fresh state-0 rows first");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(3);
     stale_screens(&t, t0, 1000);
@@ -185,6 +191,7 @@ fn pending_capture_is_taken_before_1000_stale_jobs() {
 
 #[test]
 fn pending_captures_are_taken_newest_first() {
+    let _why = br_testwhy::why!("P0 (eb85be0): fresh pending captures (state 0) must be served newest first with PendingJob.fresh true");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(1);
     let ids: Vec<String> = (0..4)
@@ -199,6 +206,7 @@ fn pending_captures_are_taken_newest_first() {
 
 #[test]
 fn stale_jobs_are_taken_newest_first() {
+    let _why = br_testwhy::why!("P0 (eb85be0): backlog re-embed jobs (state != 0) must be served newest first after fresh captures with fresh false");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(1);
     let stale = stale_screens(&t, t0, 4);
@@ -214,6 +222,7 @@ fn stale_jobs_are_taken_newest_first() {
 
 #[test]
 fn audio_item_is_taken_before_older_stale_screens() {
+    let _why = br_testwhy::why!("P0 (eb85be0): audio rows are already text-visible so they queue after fresh screens and ahead of older stale screens");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(1);
     let stale = stale_screens(&t, t0, 3);
@@ -234,6 +243,7 @@ fn audio_item_is_taken_before_older_stale_screens() {
 
 #[test]
 fn leased_jobs_are_skipped_with_new_order() {
+    let _why = br_testwhy::why!("P0 (eb85be0): RAM job leases must still prevent duplicate delivery under the fresh-first embedding job ordering");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(1);
     let stale = stale_screens(&t, t0, 3);
@@ -255,6 +265,7 @@ fn leased_jobs_are_skipped_with_new_order() {
 
 #[test]
 fn take_pending_query_plan_uses_state_index() {
+    let _why = br_testwhy::why!("P0 (eb85be0): take_pending_embeddings must use ix_captures_state_ts without a temp B-tree sort over backlog");
     let t = TempStore::new();
     let plan = t.store().take_pending_query_plan_for_test().expect("plan");
     assert!(plan.contains("ix_captures_state_ts"), "plan: {plan}");
@@ -264,6 +275,7 @@ fn take_pending_query_plan_uses_state_index() {
 #[test]
 #[ignore = "perf: 20,000 stale jobs; run by hand on the dev PC"]
 fn take_with_20000_stale_jobs_is_fast() {
+    let _why = br_testwhy::why!("P0 (eb85be0): taking fresh captures ahead of 20,000 stale re-embed jobs must stay under 50 ms via ix_captures_state_ts");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::days(1);
     stale_screens(&t, t0, 20_000);
@@ -280,6 +292,7 @@ fn take_with_20000_stale_jobs_is_fast() {
 
 #[test]
 fn nsfw_drop_leaves_no_trace() {
+    let _why = br_testwhy::why!("documented: NSFW drop_capture removes capture, keyframe, FTS, and job with no trace and ignores late set_embedding (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     let mut cap = screen(t0, "chrome.exe", "Dropped frame title", true);
@@ -320,6 +333,7 @@ fn nsfw_drop_leaves_no_trace() {
 
 #[test]
 fn failed_embedding_stays_invisible() {
+    let _why = br_testwhy::why!("documented: fail_embedding keeps a capture hidden from get and removes it from pending embedding jobs (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     let id = t
@@ -333,6 +347,7 @@ fn failed_embedding_stays_invisible() {
 
 #[test]
 fn keep_keyframe_false_deletes_image_after_embedding() {
+    let _why = br_testwhy::why!("documented: keep_keyframe false deletes the stored keyframe image once embedding completes (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     let id = add_ready(t.store(), t0, "No keyframe kept", &vec_seeded(9), "chrome.exe", false);
@@ -342,6 +357,7 @@ fn keep_keyframe_false_deletes_image_after_embedding() {
 
 #[test]
 fn audio_is_text_searchable_at_once_and_gets_a_job() {
+    let _why = br_testwhy::why!("documented: audio captures are text-searchable immediately with <=300-char snippet and still receive an embedding job (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     let text = format!(
@@ -371,6 +387,7 @@ fn audio_is_text_searchable_at_once_and_gets_a_job() {
 
 #[test]
 fn screen_ocr_text_is_searchable_snippeted_and_returned() {
+    let _why = br_testwhy::why!("documented: screen OCR text stays hidden until embedded, then becomes text-searchable with <=300-char snippet and falls back to title (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     let ocr = format!(
@@ -410,6 +427,7 @@ fn screen_ocr_text_is_searchable_snippeted_and_returned() {
 
 #[test]
 fn hybrid_ranking_fuses_text_and_vector() {
+    let _why = br_testwhy::why!("documented: hybrid search fuses FTS5 text and vector hits via normalized RRF in 0..=1 descending order (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     let target = vec_seeded(100);
@@ -468,6 +486,7 @@ fn hybrid_ranking_fuses_text_and_vector() {
 
 #[test]
 fn search_filters_time_app_and_kind() {
+    let _why = br_testwhy::why!("documented: search enforces from/to time bounds, case-insensitive app filter, and CaptureKind filter (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     let v = vec_seeded(7);
@@ -557,6 +576,7 @@ fn search_filters_time_app_and_kind() {
 
 #[test]
 fn max_response_bytes_trims_from_the_end_and_sets_truncated() {
+    let _why = br_testwhy::why!("documented: maxResponseBytes trims search results from the end to fit the JSON envelope and sets truncated and has_more (agents.md 2.2)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     for i in 0..40 {
@@ -598,6 +618,7 @@ fn max_response_bytes_trims_from_the_end_and_sets_truncated() {
 
 #[test]
 fn offset_paging_applies_byte_budget_per_page_and_respects_max_results() {
+    let _why = br_testwhy::why!("3228960: search offset paging applies the byte budget per page, respects max_results, and validates offset in 0..=10000");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     for i in 0..25 {
@@ -717,6 +738,7 @@ fn offset_paging_applies_byte_budget_per_page_and_respects_max_results() {
 
 #[test]
 fn purge_scopes_and_wal_truncate() {
+    let _why = br_testwhy::why!("documented: purge last/id/site/app/range delete matching rows, clear vector index, and truncate store.db-wal to 0 bytes (agents.md 3.4)");
     let t = TempStore::new();
     let now = Utc::now();
     let old = add_ready(t.store(), now - ChronoDuration::hours(3), "old one", &vec_seeded(1), "a.exe", true);
@@ -761,6 +783,7 @@ fn purge_scopes_and_wal_truncate() {
 
 #[test]
 fn retention_deletes_old_rows_and_old_month_files() {
+    let _why = br_testwhy::why!("documented: retention.days maintenance deletes expired captures, audit entries, and empty old keyframe month files (agents.md 3.4)");
     let t = TempStore::new();
     let now = Utc::now();
     let ancient = add_ready(t.store(), now - ChronoDuration::days(100), "ancient", &vec_seeded(1), "chrome.exe", true);
@@ -790,6 +813,7 @@ fn retention_deletes_old_rows_and_old_month_files() {
 
 #[test]
 fn embedding_space_dim_truncation_and_model_change() {
+    let _why = br_testwhy::why!("documented: lowering dim truncates vectors in place while model change defers re-embedding to opt-in queue_stale_vectors (agents.md 3.4, 1c31ecf)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     let v = vec_seeded(11);
@@ -839,6 +863,7 @@ fn embedding_space_dim_truncation_and_model_change() {
 
 #[test]
 fn audit_round_trip_newest_first() {
+    let _why = br_testwhy::why!("documented: encrypted audit log appends and returns entries newest first with client metadata and query hash (agents.md 3.4)");
     let t = TempStore::new();
     t.store()
         .append_audit(&AuditEntry {
@@ -870,6 +895,7 @@ fn audit_round_trip_newest_first() {
 
 #[test]
 fn concurrent_writes_and_searches_are_safe() {
+    let _why = br_testwhy::why!("documented: concurrent writes and hybrid searches use separate reader connections safely without losing rows or index entries (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     let store = t.store();
@@ -899,6 +925,7 @@ fn concurrent_writes_and_searches_are_safe() {
 
 #[test]
 fn fts_query_escapes_operators() {
+    let _why = br_testwhy::why!("documented: fts_query quotes FTS5 operators into OR tokens with last-term prefix so operator characters cannot cause syntax errors (agents.md 3.4)");
     assert_eq!(
         EncryptedStore::fts_query("a AND bc").as_deref(),
         Some("\"a\" OR \"AND\" OR \"bc\"*")
@@ -921,6 +948,7 @@ fn add_site(s: &EncryptedStore, ts: chrono::DateTime<Utc>, title: &str, v: &[f32
 
 #[test]
 fn site_is_stored_normalised_and_filters_text_and_vector_search() {
+    let _why = br_testwhy::why!("documented: captures.site stores normalised domains and filters text, vector, and hybrid search across reopen (agents.md 3.4)");
     let mut t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     let gh = add_site(t.store(), t0, "Pull request 12 - review", &vec_seeded(1), "WWW.GitHub.com");
@@ -1045,6 +1073,7 @@ fn site_is_stored_normalised_and_filters_text_and_vector_search() {
 
 #[test]
 fn facets_count_apps_and_sites_in_the_window() {
+    let _why = br_testwhy::why!("documented: facets aggregates app and site counts within optional time bounds and honors limit (agents.md 2.2)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     add_site(t.store(), t0, "a", &vec_seeded(1), "github.com");
@@ -1071,6 +1100,7 @@ fn facets_count_apps_and_sites_in_the_window() {
 
 #[test]
 fn search_history_is_newest_first_deduplicated_capped_and_encrypted() {
+    let _why = br_testwhy::why!("documented: encrypted search_history deduplicates trimmed queries newest-first, caps count, and respects range purge (agents.md 3.4)");
     let mut t = TempStore::new();
     let now = Utc::now();
     t.store().add_history("acme invoice", now - ChronoDuration::minutes(3), 3).expect("h");
@@ -1110,6 +1140,7 @@ fn search_history_is_newest_first_deduplicated_capped_and_encrypted() {
 
 #[test]
 fn schema_1_store_gains_site_and_history_on_open() {
+    let _why = br_testwhy::why!("documented: schema-1 store migrates in place on open to add captures.site and search_history without rewriting data (agents.md 3.4)");
     let mut t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     let id = add_ready(t.store(), t0, "Acme invoice", &vec_seeded(1), "chrome.exe", true);
@@ -1135,6 +1166,7 @@ fn schema_1_store_gains_site_and_history_on_open() {
 
 #[test]
 fn transaction_left_open_by_a_failed_begin_does_not_wedge_writes() {
+    let _why = br_testwhy::why!("documented: BeginWrite rolls back any transaction left open by a failed BEGIN so subsequent writes do not wedge (agents.md 3.4)");
     let mut t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(2);
     t.store().begin_raw_for_test().expect("raw begin");
@@ -1156,6 +1188,7 @@ fn transaction_left_open_by_a_failed_begin_does_not_wedge_writes() {
 
 #[test]
 fn native_callback_warm_up_runs_without_a_store() {
+    let _why = br_testwhy::why!("documented: warm_native_callbacks runs idempotently without an open store before ACG locks down JIT (agents.md 3.1)");
     EncryptedStore::warm_native_callbacks().expect("warm 1");
     EncryptedStore::warm_native_callbacks().expect("warm 2");
 }
@@ -1189,6 +1222,7 @@ fn add_ready_replay(t: &TempStore, f: &NewReplayFrame, v: &[f32]) -> String {
 
 #[test]
 fn replay_frames_are_searchable_by_kind_and_carry_offset() {
+    let _why = br_testwhy::why!("documented: replay frames are searchable by CaptureKind::Replay in hybrid/vector search and carry replay_id and offset_ms (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(1);
     let v = vec_seeded(11);
@@ -1276,6 +1310,7 @@ fn replay_frames_are_searchable_by_kind_and_carry_offset() {
 
 #[test]
 fn timeline_skips_replay_frames_and_delete_removes_them() {
+    let _why = br_testwhy::why!("documented: timeline excludes replay frames and delete_replay_frames removes all rows for a replay_id from store and search (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(1);
     let v = vec_seeded(12);
@@ -1306,6 +1341,7 @@ fn timeline_skips_replay_frames_and_delete_removes_them() {
 
 #[test]
 fn migration_is_idempotent_and_keeps_frames() {
+    let _why = br_testwhy::why!("documented: store Migrate is idempotent across repeated reopens and preserves replay_frames metadata (agents.md 3.4)");
     let mut t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::hours(1);
     let f = add_ready_replay(&t, &replay_frame(t0, "rC", 2500, "map"), &vec_seeded(13));
@@ -1316,6 +1352,7 @@ fn migration_is_idempotent_and_keeps_frames() {
 
 #[test]
 fn embedding_leases_hold_jobs_back_until_they_expire() {
+    let _why = br_testwhy::why!("documented: RAM embedding job leases default to 120 s and hold jobs back until lease expiry (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::minutes(30);
     assert_eq!(t.store().embedding_lease_timeout(), Duration::from_secs(120));
@@ -1348,6 +1385,7 @@ fn embedding_leases_hold_jobs_back_until_they_expire() {
 
 #[test]
 fn going_back_up_in_dim_queues_the_truncated_rows() {
+    let _why = br_testwhy::why!("documented: raising index.dim on the same model queues rows with shorter vectors that still have keyframes via QueueShortVectors (agents.md 3.4)");
     let t = TempStore::new();
     let t0 = Utc::now() - ChronoDuration::minutes(30);
     t.store().ensure_embedding_space(&vec_info()).expect("space");
@@ -1384,6 +1422,7 @@ fn going_back_up_in_dim_queues_the_truncated_rows() {
 
 #[test]
 fn wrong_key_for_the_store_is_reported_as_lost() {
+    let _why = br_testwhy::why!("documented: opening store.db with a swapped key or missing key file reports KeyLost without silently creating a new key (agents.md 3.4)");
     let other = TempHome::new(Some("dpapi"));
     let home = TempHome::new(Some("dpapi"));
 
@@ -1423,6 +1462,7 @@ fn wrong_key_for_the_store_is_reported_as_lost() {
 
 #[test]
 fn purge_last_deletes_rows_stamped_in_the_future() {
+    let _why = br_testwhy::why!("documented: purge last with span >=1 s also deletes captures stamped in the future after a clock step (agents.md 3.4)");
     let t = TempStore::new();
     let future = t
         .store()
@@ -1448,6 +1488,7 @@ fn purge_last_deletes_rows_stamped_in_the_future() {
 
 #[test]
 fn panic_with_zero_minutes_still_deletes_nothing() {
+    let _why = br_testwhy::why!("documented: panic with 0 minutes deletes nothing including future-stamped rows (agents.md 3.4)");
     let t = TempStore::new();
     let future = t
         .store()
@@ -1460,6 +1501,7 @@ fn panic_with_zero_minutes_still_deletes_nothing() {
 
 #[test]
 fn history_needles() {
+    let _why = br_testwhy::why!("X1 (7ca50f3): purge history needles strip www/tld/.exe safely on multi-byte names without mid-char slicing panics");
     assert_eq!(
         EncryptedStore::history_needles(&PurgeScope::for_site("www.pornhub.com")),
         vec!["pornhub.com", "pornhub"]
@@ -1481,6 +1523,7 @@ fn history_needles() {
 
 #[test]
 fn app_and_site_purges_forget_matching_saved_searches() {
+    let _why = br_testwhy::why!("documented: app and site purges remove matching entries from encrypted search_history (agents.md 3.4)");
     let t = TempStore::new();
     let now = Utc::now();
     for q in ["pornhub", "PornHub videos", "chrome tips", "weather", "acme invoice"] {
@@ -1499,6 +1542,7 @@ fn app_and_site_purges_forget_matching_saved_searches() {
 
 #[test]
 fn hybrid_search_without_text_hits_reports_the_cosine() {
+    let _why = br_testwhy::why!("documented: hybrid search with no keyword hits reports raw cosine score instead of RRF 0.5 so weakMatchBelow works (agents.md 3.4)");
     let t = TempStore::new();
     let id = t
         .store()
@@ -1563,6 +1607,7 @@ fn hybrid_search_without_text_hits_reports_the_cosine() {
 
 #[test]
 fn snippet_does_not_panic_on_turkish_i_length_growth_a2() {
+    let _why = br_testwhy::why!("A2 (eae89fb): snippet panicked on Turkish dotted I when lowercasing grew text past original byte offsets; offset map must clamp safely");
     let text = "İ ".repeat(150) + "zebrafinch";
     let snip = EncryptedStore::snippet(&text, &["zebrafinch".to_string()]);
     assert!(snip.contains("zebrafinch"));
@@ -1574,6 +1619,7 @@ fn snippet_does_not_panic_on_turkish_i_length_growth_a2() {
 
 #[test]
 fn snippet_centres_on_greek_final_sigma_e4() {
+    let _why = br_testwhy::why!("E4 (175c6aa): Greek uppercase sigma snippets were off-centre due to final sigma lowercasing; must fold per-char and map final sigma");
     let text = format!("{} ΟΔΟΣ {}", "x".repeat(400), "y".repeat(400));
 
     let snip_upper = EncryptedStore::snippet(&text, &["ΟΔΟΣ".to_string()]);
@@ -1591,6 +1637,7 @@ fn snippet_centres_on_greek_final_sigma_e4() {
 
 #[test]
 fn clear_audit_query_hashes_checkpoints_wal_s3_5() {
+    let _why = br_testwhy::why!("S3-5 (13f64ff): cleared audit query hashes lingered in store.db-wal; clear_audit_query_hashes must checkpoint and truncate WAL");
     let t = TempStore::new();
     let hash = "abc123deadbeef".to_string();
     t.store()
@@ -1629,6 +1676,7 @@ fn clear_audit_query_hashes_checkpoints_wal_s3_5() {
 
 #[test]
 fn purge_clears_vector_index_and_raises_notice_on_keyframe_db_failure_s3_6() {
+    let _why = br_testwhy::why!("S3-6 (13f64ff): purge returning Err on corrupt keyframe DB left vectors in RAM and skipped PurgeNotice; both must run right after store.db commit");
     use std::sync::Mutex;
     use br_contracts::PurgeNotice;
 
@@ -1683,6 +1731,7 @@ fn purge_clears_vector_index_and_raises_notice_on_keyframe_db_failure_s3_6() {
 
 #[test]
 fn ensure_embedding_space_is_atomic_with_job_requeue_s3_7() {
+    let _why = br_testwhy::why!("S3-7 (13f64ff): ensure_embedding_space updated meta.space before job requeue succeeded; space write and requeue must share one transaction");
     let t = TempStore::new();
     let old_info = vec_info();
     t.store().ensure_embedding_space(&old_info).expect("space1");
@@ -1744,6 +1793,7 @@ fn ensure_embedding_space_is_atomic_with_job_requeue_s3_7() {
 
 #[test]
 fn exec_batch_sensitive_executes_and_rejects_interior_nul_s3_16() {
+    let _why = br_testwhy::why!("S3-16 (13f64ff): SQLCipher key SQL must run via zeroizing exec_batch_sensitive and reject interior NUL bytes");
     let h = TempHome::new(None);
     let path = h.path().join("s3_16.db");
     let conn = Connection::open(&path).expect("open");
@@ -1756,6 +1806,7 @@ fn exec_batch_sensitive_executes_and_rejects_interior_nul_s3_16() {
 
 #[test]
 fn screen_snippet_folds_greek_final_sigma_s3_17() {
+    let _why = br_testwhy::why!("S3-17 (13f64ff): screen_snippet did not fold Greek final sigma when matching OCR text and title; must fold final sigma");
     let text = "Αυτό είναι λόγος εδώ";
     let snip_lower = EncryptedStore::screen_snippet("Window Title", Some(text), &["λόγοσ".to_string()]);
     assert!(
@@ -1773,6 +1824,7 @@ fn screen_snippet_folds_greek_final_sigma_s3_17() {
 
 #[test]
 fn settle_without_vector_keeps_the_row_and_requeues_on_space_change() {
+    let _why = br_testwhy::why!("M2 (90aa342): textless Lite screens were dropped; settle_without_vector keeps them visible and requeues them when switching to Full");
     let t = TempStore::new();
     t.store().ensure_embedding_space(&vec_info()).expect("space");
     let ts = Utc::now() - ChronoDuration::minutes(5);
@@ -1803,6 +1855,7 @@ fn settle_without_vector_keeps_the_row_and_requeues_on_space_change() {
 
 #[test]
 fn vectorless_screens_are_queued_without_a_space_change() {
+    let _why = br_testwhy::why!("R1 (453cd67): screens stored without a vector in Lite were not queued after switching to Full without a space change; queue_vectorless_screens queues them");
     let t = TempStore::new();
     t.store().ensure_embedding_space(&vec_info()).expect("space");
     let ts = Utc::now() - ChronoDuration::minutes(5);
@@ -1826,6 +1879,7 @@ fn vectorless_screens_are_queued_without_a_space_change() {
 
 #[test]
 fn replace_capture_text_updates_text_fts_and_optional_requeue() {
+    let _why = br_testwhy::why!("documented: replace_capture_text updates stored text, FTS5 index, ocr_rev, and optionally requeues embedding (agents.md 3.4, 1c31ecf)");
     let t = TempStore::new();
     t.store().ensure_embedding_space(&vec_info()).expect("space");
     let ts = Utc::now() - ChronoDuration::minutes(10);
@@ -1911,6 +1965,7 @@ fn replace_capture_text_updates_text_fts_and_optional_requeue() {
 
 #[test]
 fn stale_ocr_count_batch_and_mark_ocr_rev() {
+    let _why = br_testwhy::why!("344fc44: captures with failed OCR kept NULL ocr_rev and triggered bogus re-OCR offers; UNREAD_OCR_REV must be excluded from stale OCR count and batch");
     let t = TempStore::new();
     t.store().ensure_embedding_space(&vec_info()).expect("space");
     let t0 = Utc::now() - ChronoDuration::minutes(30);
@@ -1964,6 +2019,7 @@ fn stale_ocr_count_batch_and_mark_ocr_rev() {
 
 #[test]
 fn ensure_embedding_space_new_revision_defers_old_space_but_queues_vectorless() {
+    let _why = br_testwhy::why!("documented: new embedding revision defers old vectors to opt-in reindex while immediately queueing vectorless screens (agents.md 3.4, 1c31ecf)");
     let t = TempStore::new();
     t.store().ensure_embedding_space(&vec_info()).expect("first space");
     assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
@@ -2007,6 +2063,7 @@ fn ensure_embedding_space_new_revision_defers_old_space_but_queues_vectorless() 
 
 #[test]
 fn reembed_text_revision_equal_requeues_only_image_rows_and_keeps_them_searchable() {
+    let _why = br_testwhy::why!("documented: model upgrade sharing text_revision keeps text/audio vectors and only queues image rows while keeping old vectors searchable (agents.md 3.4, c629c26)");
     let t = TempStore::new();
     let old_space = EmbeddingInfo {
         model_id: "google/embeddinggemma-2".to_string(),
@@ -2067,6 +2124,7 @@ fn reembed_text_revision_equal_requeues_only_image_rows_and_keeps_them_searchabl
 
 #[test]
 fn reembed_text_revision_different_requeues_all_rows() {
+    let _why = br_testwhy::why!("documented: model upgrade with a different text_revision marks both screen and audio vectors stale for opt-in reindex (agents.md 3.4, c629c26)");
     let t = TempStore::new();
     let old_space = EmbeddingInfo {
         model_id: "google/embeddinggemma-2".to_string(),
@@ -2110,6 +2168,7 @@ fn reembed_text_revision_different_requeues_all_rows() {
 
 #[test]
 fn reembed_lite_text_only_with_matching_text_revision_requeues_nothing() {
+    let _why = br_testwhy::why!("documented: text-only Lite upgrade sharing text_revision marks zero rows stale and queues nothing (agents.md 3.4, c629c26)");
     let t = TempStore::new();
     let old_space = EmbeddingInfo {
         model_id: "google/embeddinggemma-2".to_string(),
@@ -2145,6 +2204,7 @@ fn reembed_lite_text_only_with_matching_text_revision_requeues_nothing() {
 
 #[test]
 fn get_info_returns_stored_fields_and_hides_pending_rows() {
+    let _why = br_testwhy::why!("documented: UI-only get_info returns stored capture facts for viewer and hides pending unembedded rows (agents.md 3.4, 648bed5)");
     let t = TempStore::new();
     let mut c = screen(Utc::now(), "app", "info test", true);
     c.exe_path = r"C:\Users\x\app.exe".to_string();
@@ -2167,6 +2227,7 @@ fn get_info_returns_stored_fields_and_hides_pending_rows() {
 
 #[test]
 fn take_pending_new_only_skips_captures_with_vectors() {
+    let _why = br_testwhy::why!("S2 (4360965): fake inference overwrote real vectors during re-embed backlog; take_new_embeddings must take only state-0 captures");
     let t = TempStore::new();
     let now = Utc::now();
     let old = t
@@ -2189,6 +2250,7 @@ fn take_pending_new_only_skips_captures_with_vectors() {
 
 #[test]
 fn same_id_revision_with_head_keeps_vectors() {
+    let _why = br_testwhy::why!("documented: Embedding 1.1 head update keeping same model_id and revision leaves existing vectors valid without re-embed (agents.md 3.4, 8b84d4f)");
     let t = TempStore::new();
     let v10 = EmbeddingInfo {
         model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
@@ -2222,6 +2284,7 @@ fn same_id_revision_with_head_keeps_vectors() {
 
 #[test]
 fn switch_to_siglip_marks_all_stale() {
+    let _why = br_testwhy::why!("documented: switching embeddingModel to siglip2 estimates switch count and marks all existing vectors stale (agents.md 3.4, 1a19709)");
     let t = TempStore::new();
     let betterrecall = EmbeddingInfo {
         model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
@@ -2257,6 +2320,7 @@ fn switch_to_siglip_marks_all_stale() {
 
 #[test]
 fn switch_to_text_keeps_vectors() {
+    let _why = br_testwhy::why!("documented: switching from BetterRecall full to text-only with matching text_revision keeps existing vectors valid (agents.md 3.4, 1a19709)");
     let t = TempStore::new();
     let betterrecall = EmbeddingInfo {
         model_id: br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string(),
@@ -2290,6 +2354,7 @@ fn switch_to_text_keeps_vectors() {
 
 #[test]
 fn small_screen_changes_count_as_near_duplicates() {
+    let _why = br_testwhy::why!("documented: near-duplicate skipping while behind drops non-switch screens below NEAR_DUP_MAX_CHANGE but never drops switches, first frames, or audio (de2aed1)");
     use br_core::store::encrypted_store::{NEAR_DUP_MAX_CHANGE, is_near_duplicate};
     assert!(is_near_duplicate(0, Some(3.0), Some(0)));
     assert!(is_near_duplicate(0, Some(NEAR_DUP_MAX_CHANGE - 0.1), None));

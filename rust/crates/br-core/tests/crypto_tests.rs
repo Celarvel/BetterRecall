@@ -67,6 +67,7 @@ fn settings_fn(s: &Arc<Mutex<Settings>>) -> impl Fn() -> Settings + Send + Sync 
 
 #[test]
 fn round_trip() {
+    let _why = br_testwhy::why!("documented: BlobCipher BRB1 64 KiB chunked AES-256-GCM format round-trips empty, boundary and multi-chunk payloads (agents.md 3.4)");
     let h = new_home();
     for size in [0usize, 1, 65_535, 65_536, 65_537, 3 * 65_536, 200_001] {
         let key = rand_bytes(32);
@@ -84,6 +85,7 @@ fn round_trip() {
 
 #[test]
 fn ciphertext_does_not_contain_plaintext() {
+    let _why = br_testwhy::why!("documented: BlobCipher AES-256-GCM encrypted output contains no plaintext bytes on disk (agents.md 3.4)");
     let h = new_home();
     let data = "SECRET-PLAINTEXT ".repeat(1000).into_bytes();
     let p = write_blob(&cipher(rand_bytes(32)), h.path(), &data);
@@ -93,6 +95,7 @@ fn ciphertext_does_not_contain_plaintext() {
 
 #[test]
 fn tamper_throws() {
+    let _why = br_testwhy::why!("documented: BlobCipher AES-256-GCM authentication rejects tampering in header, ciphertext or tag bytes (agents.md 3.4)");
     let h = new_home();
     for offset in [5isize, 25, 65_536 + 20 + 3, -1] {
         let key = rand_bytes(32);
@@ -111,6 +114,7 @@ fn tamper_throws() {
 
 #[test]
 fn truncation_at_chunk_boundary_throws() {
+    let _why = br_testwhy::why!("documented: BlobCipher AAD binds final-chunk flag so truncation at an exact 64 KiB chunk boundary fails decryption (agents.md 3.4)");
     let h = new_home();
     let key = rand_bytes(32);
     let p = write_blob(&cipher(key.clone()), h.path(), &rand_bytes(3 * 65_536 + 100));
@@ -121,6 +125,7 @@ fn truncation_at_chunk_boundary_throws() {
 
 #[test]
 fn truncation_mid_chunk_and_wrong_key_throw() {
+    let _why = br_testwhy::why!("documented: BlobCipher rejects mid-chunk truncation and decryption with the wrong 256-bit key (agents.md 3.4)");
     let h = new_home();
     let key = rand_bytes(32);
     let p = write_blob(&cipher(key.clone()), h.path(), &rand_bytes(100_000));
@@ -132,6 +137,7 @@ fn truncation_mid_chunk_and_wrong_key_throw() {
 
 #[test]
 fn chunk_swap_throws() {
+    let _why = br_testwhy::why!("documented: BlobCipher per-chunk nonce XOR with BE chunk index rejects reordered or swapped chunks (agents.md 3.4)");
     let h = new_home();
     let key = rand_bytes(32);
     let p = write_blob(&cipher(key.clone()), h.path(), &rand_bytes(3 * 65_536 + 5));
@@ -146,6 +152,7 @@ fn chunk_swap_throws() {
 
 #[test]
 fn dpapi_creates_and_reloads_same_key() {
+    let _why = br_testwhy::why!("documented: KeyVault DPAPI mode writes BRK1 mode-3 key file, reloads same key, and derives distinct HKDF subkeys (agents.md 3.4)");
     let h = new_home();
     let s = with_mode("dpapi");
     let a = {
@@ -170,6 +177,7 @@ fn dpapi_creates_and_reloads_same_key() {
 
 #[test]
 fn passphrase_mode_waits_then_unlocks_and_rejects_wrong_passphrase() {
+    let _why = br_testwhy::why!("documented: KeyVault passphrase mode waits for unlock_with_passphrase, rejects wrong passphrase, and reloads wrapped key (agents.md 3.4)");
     let h = new_home();
     let s = with_mode("passphrase");
     let a = {
@@ -194,6 +202,7 @@ fn passphrase_mode_waits_then_unlocks_and_rejects_wrong_passphrase() {
 
 #[test]
 fn switching_dpapi_to_passphrase_keeps_the_key() {
+    let _why = br_testwhy::why!("documented: switching keyProtection from dpapi to passphrase rewraps the existing data key without changing derived subkeys (agents.md 3.4)");
     let h = new_home();
     let s = with_mode("dpapi");
     let v = KeyVault::new(h.path(), settings_fn(&s), None, false);
@@ -209,6 +218,7 @@ fn switching_dpapi_to_passphrase_keeps_the_key() {
 
 #[test]
 fn destroy_removes_key_file_and_memory() {
+    let _why = br_testwhy::why!("documented: KeyVault destroy_key removes datakey.bin and clears in-memory key material so subkey derivation fails (agents.md 3.4)");
     let h = new_home();
     let s = with_mode("dpapi");
     let v = KeyVault::new(h.path(), settings_fn(&s), None, false);
@@ -221,6 +231,7 @@ fn destroy_removes_key_file_and_memory() {
 
 #[test]
 fn destroy_with_key_file_held_open_drops_the_key_and_never_reloads_it() {
+    let _why = br_testwhy::why!("S4-3 (8fab01f): purge all could reuse old key if datakey.bin delete failed; destroy_key must drop RAM key and refuse reload until shredded (agents.md 5)");
     let h = new_home();
     let s = with_mode("dpapi");
     let kf = DataPaths::key_file(h.path());
@@ -239,6 +250,7 @@ fn destroy_with_key_file_held_open_drops_the_key_and_never_reloads_it() {
 
 #[test]
 fn damaged_key_file_reports_key_lost_and_purge_replaces_it() {
+    let _why = br_testwhy::why!("bbb4259: truncated/garbled key files must report KeyLost (not needs_passphrase) and allow fresh creation after destroy_key (agents.md 3.4, 5)");
     for keep in [3usize, 6, 20] {
         let h = new_home();
         let s = with_mode("dpapi");
@@ -268,6 +280,7 @@ fn damaged_key_file_reports_key_lost_and_purge_replaces_it() {
 
 #[test]
 fn locked_key_file_is_io_error_then_loads_after_release() {
+    let _why = br_testwhy::why!("C5 (7ca50f3): datakey.bin held by AV reported keylost instead of retryable storeerror; sharing violations must return CryptoError::Io (agents.md 5)");
     use std::os::windows::fs::OpenOptionsExt;
     let h = new_home();
     let s = with_mode("dpapi");
@@ -291,6 +304,7 @@ fn locked_key_file_is_io_error_then_loads_after_release() {
 
 #[test]
 fn argon2id_matches_rfc9106_shape_and_is_deterministic() {
+    let _why = br_testwhy::why!("documented: KeyVault Argon2id KDF produces deterministic 32-byte keys sensitive to password, salt and iterations (agents.md 3.4)");
     let salt = [0u8; 16];
     let salt2 = [1u8; 16];
     let a = KeyVault::argon("pw", &salt, 8192, 1, 1).unwrap();
@@ -309,6 +323,7 @@ fn argon2id_matches_rfc9106_shape_and_is_deterministic() {
 
 #[test]
 fn winrt_parameterized_iid_matches_known_value() {
+    let _why = br_testwhy::why!("documented: HelloInterop WinRT parameterized IID derivation must match Windows UserConsentVerifier GUID for raw COM interop (agents.md 3.4)");
     assert_eq!(
         GUID::from_u128(0xcdb5efb3_5788_509d_9be1_71ccb8a3362a),
         HelloInterop::parameterized_iid("pinterface({9fc2b0bb-e446-44e2-aa61-9cab8f636af2};b1)")
@@ -321,11 +336,13 @@ fn winrt_parameterized_iid_matches_known_value() {
 
 #[test]
 fn hello_availability_check_returns_without_prompt() {
+    let _why = br_testwhy::why!("SAFETY tag (hello_interop.rs): sole test exercising WinRT UserConsentVerifier::CheckAvailabilityAsync FFI without blocking or prompting");
     let _available = HelloInterop::check_available();
 }
 
 #[test]
 fn tpm_key_name_is_per_data_folder_and_never_the_legacy_shared_name() {
+    let _why = br_testwhy::why!("29a8ddf, 9f158b6: dev/test agents shared one TPM key name and destroyed installed keys; name must be BetterRecall.DataKeyWrap.<16 hex> per home (agents.md 3.4, 5)");
     let a = KeyVault::tpm_key_name_for(Path::new(r"C:\Users\x\AppData\Local\BetterRecall"));
     assert!(a.starts_with(&format!("{}.", KeyVault::LEGACY_TPM_KEY_NAME)));
     assert_eq!(KeyVault::LEGACY_TPM_KEY_NAME.len() + 17, a.len());
@@ -341,6 +358,7 @@ fn tpm_key_name_is_per_data_folder_and_never_the_legacy_shared_name() {
 
 #[test]
 fn destroy_deletes_only_this_folders_own_tpm_key() {
+    let _why = br_testwhy::why!("29a8ddf: purge must delete only this home folder's scoped TPM key and never the legacy shared key name (agents.md 2.1, 3.4, 5)");
     let own = KeyVault::tpm_key_name_for(Path::new(r"K:\t\h-1"));
     assert_eq!(Some(own.as_str()), KeyVault::owned_tpm_key(&own));
     assert_eq!(None, KeyVault::owned_tpm_key(KeyVault::LEGACY_TPM_KEY_NAME));
@@ -348,6 +366,7 @@ fn destroy_deletes_only_this_folders_own_tpm_key() {
 
 #[test]
 fn tpm_name_is_read_from_a_tpm_key_file_only() {
+    let _why = br_testwhy::why!("documented: BRK1 key file format stores the TPM key name only in mode-1 TPM wrap payloads (agents.md 3.4)");
     let name = b"BetterRecall.DataKeyWrap";
     let mut file = vec![0u8; 7 + name.len() + 4 + 3];
     file[..4].copy_from_slice(b"BRK1");
@@ -366,6 +385,7 @@ fn tpm_name_is_read_from_a_tpm_key_file_only() {
 #[test]
 #[ignore = "needs TPM hardware"]
 fn dpapi_destroy_leaves_a_tpm_key_it_does_not_own() {
+    let _why = br_testwhy::why!("29a8ddf: destroying a DPAPI-protected vault must never delete an unrelated TPM key in the Platform Crypto Provider (agents.md 3.4, 5)");
     let other = format!("BetterRecall.Test.{:08x}", std::process::id());
     win32::tpm_ensure_key(&other).expect("create test tpm key");
     let h = new_home();
@@ -381,6 +401,7 @@ fn dpapi_destroy_leaves_a_tpm_key_it_does_not_own() {
 #[test]
 #[ignore = "needs TPM hardware"]
 fn tpm_wrap_round_trip_when_enabled() {
+    let _why = br_testwhy::why!("documented: KeyVault TPM mode wraps, reloads same key, and deletes its own TPM key on destroy (agents.md 3.4)");
     let h = new_home();
     let s = with_mode("tpm");
     let name = format!("BetterRecall.Test.rt.{:08x}", std::process::id());
@@ -401,6 +422,7 @@ fn tpm_wrap_round_trip_when_enabled() {
 
 #[test]
 fn set_verify_and_clear() {
+    let _why = br_testwhy::why!("documented: UnlockPassword sets, case-sensitively verifies, and clears keys/unlock.bin (agents.md 3.4)");
     let h = new_home();
     let now = Arc::new(Mutex::new(Utc::now()));
     let now_c = now.clone();
@@ -425,6 +447,7 @@ fn set_verify_and_clear() {
 
 #[test]
 fn file_holds_no_password_and_new_salt_each_time() {
+    let _why = br_testwhy::why!("documented: keys/unlock.bin BRU1 stores salted Argon2id hash with fresh 16-byte salt and never stores plaintext password (agents.md 3.4)");
     let h = new_home();
     let pw = UnlockPassword::with_options(h.path(), Arc::new(Utc::now), 1024, 1, 1);
     pw.set("correct horse").unwrap();
@@ -442,6 +465,7 @@ fn file_holds_no_password_and_new_salt_each_time() {
 
 #[test]
 fn rate_limit_after_five_wrong_tries_survives_restart_and_doubles() {
+    let _why = br_testwhy::why!("documented: UnlockPassword allows 5 free tries then enforces 30 s doubling lockout up to 900 s persisting across restart (agents.md 3.4)");
     let h = new_home();
     let now = Arc::new(Mutex::new(Utc::now()));
     let mk = || {
@@ -470,6 +494,7 @@ fn rate_limit_after_five_wrong_tries_survives_restart_and_doubles() {
 
 #[test]
 fn damaged_file_counts_as_not_set() {
+    let _why = br_testwhy::why!("8b24383: missing or damaged keys/unlock.bin must report NotSet so password unlock falls back cleanly to Windows Hello (agents.md 3.4, 5)");
     let h = new_home();
     let path = DataPaths::unlock_password_file(h.path());
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -480,6 +505,7 @@ fn damaged_file_counts_as_not_set() {
 
 #[test]
 fn new_password_rule() {
+    let _why = br_testwhy::why!("documented: unlock password validation requires 6 to 256 characters and rejects blank whitespace (agents.md 2.2, 3.4)");
     assert!(!UnlockPassword::valid_new("12345"));
     assert!(UnlockPassword::valid_new("123456"));
     assert!(!UnlockPassword::valid_new("      "));
@@ -487,6 +513,7 @@ fn new_password_rule() {
 
 #[test]
 fn passphrase_tries_are_throttled_like_the_unlock_password() {
+    let _why = br_testwhy::why!("6368726: key passphrase tries were unthrottled; KeyVault must enforce 5 free tries then 30 s doubling backoff without running Argon2id (agents.md 3.4, 5)");
     let h = new_home();
     let s = with_mode("passphrase");
     {
@@ -511,6 +538,7 @@ fn passphrase_tries_are_throttled_like_the_unlock_password() {
 
 #[test]
 fn key_vault_passphrase_lockout_caps_on_backward_clock_step_s4_15() {
+    let _why = br_testwhy::why!("S4-15 (2086149): backward clock step stretched passphrase lockout past max wait; lockout end must cap at now+MAX_WAIT_SECONDS (agents.md 5)");
     let h = new_home();
     let s = with_mode("passphrase");
     {
@@ -538,6 +566,7 @@ fn key_vault_passphrase_lockout_caps_on_backward_clock_step_s4_15() {
 
 #[test]
 fn missing_key_file_next_to_data_is_lost_and_no_new_key_is_written() {
+    let _why = br_testwhy::why!("bbb4259: missing datakey.bin next to store.db was silently replaced causing permanent storeerror; must return KeyLost and write no key (agents.md 3.4, 5)");
     let h = new_home();
     let s = with_mode("dpapi");
     let v = KeyVault::new(h.path(), settings_fn(&s), None, false);
@@ -559,6 +588,7 @@ fn missing_key_file_next_to_data_is_lost_and_no_new_key_is_written() {
 
 #[test]
 fn truncated_passphrase_key_file_is_lost_not_locked() {
+    let _why = br_testwhy::why!("bbb4259: truncated passphrase key file fell into needs_passphrase loop; must validate payload upfront and report KeyLost (agents.md 3.4, 5)");
     let h = new_home();
     let s = with_mode("passphrase");
     {
@@ -576,6 +606,7 @@ fn truncated_passphrase_key_file_is_lost_not_locked() {
 
 #[test]
 fn payload_checks_per_mode() {
+    let _why = br_testwhy::why!("bbb4259: BRK1 upfront payload validation per mode and TPM transient vs permanent HRESULT classification (agents.md 3.4, 5)");
     let f = |mode: u8, payload: &[u8]| -> Vec<u8> {
         let mut v = Vec::with_capacity(5 + payload.len());
         v.extend_from_slice(b"BRK1");
@@ -611,6 +642,7 @@ fn payload_checks_per_mode() {
 
 #[test]
 fn lockout_survives_no_clock_step_back() {
+    let _why = br_testwhy::why!("documented: UnlockPassword clamps stored lockout end > 900 s ahead after backward clock step to now+900 s (agents.md 3.4)");
     let h = new_home();
     let now = Arc::new(Mutex::new(Utc::now()));
     let now_c = now.clone();
@@ -637,6 +669,7 @@ fn lockout_survives_no_clock_step_back() {
 
 #[test]
 fn short_passphrase_neither_creates_nor_rewraps_the_key() {
+    let _why = br_testwhy::why!("documented: new data-key passphrase must be 8 to 1024 non-blank chars for both initial wrap and rewrap (agents.md 2.2, 3.4)");
     let h = new_home();
     let s = with_mode("passphrase");
     {
@@ -663,6 +696,7 @@ fn short_passphrase_neither_creates_nor_rewraps_the_key() {
 
 #[test]
 fn hmac_sha256_matches_rfc_4231() {
+    let _why = br_testwhy::why!("C-7 (8dbf9cf): shared zeroizing HMAC-SHA256 primitive used by SettingsGuard and audit query hashing must match RFC 4231 vectors (agents.md 3.4)");
     let hex = |b: [u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     assert_eq!(
         "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
@@ -679,6 +713,7 @@ fn hmac_sha256_matches_rfc_4231() {
 
 #[test]
 fn api_key_store_and_legacy_provider_binding() {
+    let _why = br_testwhy::why!("1617602, cf515a5: API key was sent to changed provider/endpoint; BRA2 binds provider+endpoint and legacy BRA1 binds by key prefix (agents.md 3.4, 5)");
     let h = TempHome::new(Some("dpapi"));
     let ks = ApiKeyStore::new(h.path());
     let ai = AiSettings {

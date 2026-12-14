@@ -153,6 +153,7 @@ impl CmdFixture {
 
 #[test]
 fn ping_version_and_case_insensitive_verbs() {
+    let _why = br_testwhy::why!("documented: line-protocol verbs are case-insensitive and ping/version return exact wire payloads with protocol 1 (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     let (ok, d, _) = f.call(&mut pub_s, "PING");
@@ -166,6 +167,7 @@ fn ping_version_and_case_insensitive_verbs() {
 
 #[test]
 fn unknown_verbs_per_pipe() {
+    let _why = br_testwhy::why!("documented: UI-only and unsupported verbs return exact Unknown command error on public and MCP pipes (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     let mut mcp_s = CmdFixture::mcp_sess();
@@ -193,6 +195,7 @@ fn unknown_verbs_per_pipe() {
 
 #[test]
 fn help_lists_only_enabled_verbs() {
+    let _why = br_testwhy::why!("documented: help returns only verbs enabled on the calling pipe under active settings (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     let mut ui_s = CmdFixture::ui_sess();
@@ -226,6 +229,7 @@ fn help_lists_only_enabled_verbs() {
 
 #[test]
 fn status_comes_from_agent() {
+    let _why = br_testwhy::why!("documented: status verb returns AgentStatus JSON including capturing state on public pipe (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     let (ok, d, _) = f.call(&mut pub_s, "status");
@@ -235,6 +239,7 @@ fn status_comes_from_agent() {
 
 #[test]
 fn search_free_text_and_json_and_result_shape() {
+    let _why = br_testwhy::why!("documented: search verb accepts free text or JSON query and returns SearchResponse with count and results (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     let id = f
@@ -264,6 +269,7 @@ fn search_free_text_and_json_and_result_shape() {
 
 #[test]
 fn public_errors_and_long_query() {
+    let _why = br_testwhy::why!("documented: public pipe rejects malformed JSON, invalid search params, and queries exceeding 1024 chars with exact wire errors (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     let cases = [
@@ -285,6 +291,7 @@ fn public_errors_and_long_query() {
 
 #[test]
 fn read_gate_closes_data_verbs_and_ipc_require_unlocked_false_opens_ipc_only() {
+    let _why = br_testwhy::why!("Fc1 (34a400d): with ipc.requireUnlocked off, MCP/public kept reading after user Lock; user lock must close every pipe until unlock (agents.md 2.2, 5)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     let mut ui_s = CmdFixture::ui_sess();
@@ -306,6 +313,7 @@ fn read_gate_closes_data_verbs_and_ipc_require_unlocked_false_opens_ipc_only() {
 
 #[test]
 fn rate_limit_per_pipe_survives_reconnects() {
+    let _why = br_testwhy::why!("d2ac660: reconnecting reset public search rate limit; ipc.maxSearchPerMinute must be tracked per pipe across reconnects (agents.md 3.10, 5)");
     let f = CmdFixture::new();
     f.set(json!({"ipc": {"maxSearchPerMinute": 2}}));
     let mut s1 = CmdFixture::pub_sess();
@@ -320,6 +328,7 @@ fn rate_limit_per_pipe_survives_reconnects() {
 
 #[test]
 fn embedder_failure_falls_back_to_text_in_hybrid_and_degrades_in_vector() {
+    let _why = br_testwhy::why!("5726e65: embedder failure returned Internal error in vector mode; hybrid falls back to text and vector degrades with vector-unavailable (agents.md 2.2, 5)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     let id = f
@@ -344,6 +353,7 @@ fn embedder_failure_falls_back_to_text_in_hybrid_and_degrades_in_vector() {
 
 #[test]
 fn get_returns_text_and_fit_detail_cuts_to_budget() {
+    let _why = br_testwhy::why!("documented: get verb returns capture text and fit_detail trims responses to ipc.maxResponseBytes (agents.md 2.2, 3.10)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     let id = f
@@ -374,6 +384,7 @@ fn get_returns_text_and_fit_detail_cuts_to_budget() {
 
 #[test]
 fn thumb_needs_allow_thumbnails_on_public_and_validates_width() {
+    let _why = br_testwhy::why!("documented: thumb requires ipc.allowThumbnails on public pipe, enforces 64-1280 width bounds, and audits public reads only (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     let mut ui_s = CmdFixture::ui_sess();
@@ -399,6 +410,7 @@ fn thumb_needs_allow_thumbnails_on_public_and_validates_width() {
 
 #[test]
 fn pause_resume_need_allow_control_and_s10_public_resume_is_ipc() {
+    let _why = br_testwhy::why!("D5 (5726e65): public resume cleared user pause; public pause/resume require ipc.allowControl and public resume clears IPC pause only (agents.md 2.2, 5)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     assert_eq!(Some(CommandProcessor::ERR_CONTROL_OFF.to_string()), f.err(&mut pub_s, "pause"));
@@ -414,6 +426,7 @@ fn pause_resume_need_allow_control_and_s10_public_resume_is_ipc() {
 
 #[test]
 fn addon_verbs_045_gpu_lock_replay_pauses_on_public_pipe() {
+    let _why = br_testwhy::why!("documented: public pipe exposes gpu, lock, replay save/list and pauses with allowControl and read-gate checks (agents.md 2.1, 2.2)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     let (ok, d, _) = f.call(&mut pub_s, "gpu");
@@ -462,6 +475,7 @@ fn addon_verbs_045_gpu_lock_replay_pauses_on_public_pipe() {
 
 #[test]
 fn purge_two_step_tokens_and_purge_all_recent_unlock() {
+    let _why = br_testwhy::why!("documented: purge requires two-step confirm token and purge all requires fresh unlock within 60 s on UI pipe (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     let mut ui_s = CmdFixture::ui_sess();
@@ -499,6 +513,7 @@ fn purge_two_step_tokens_and_purge_all_recent_unlock() {
 
 #[test]
 fn public_pipe_may_not_take_a_reserved_name() {
+    let _why = br_testwhy::why!("d2ac660: ipc.pipeName may not use reserved UI, MCP or worker pipe prefixes (agents.md 3.10, 5)");
     let f = CmdFixture::new();
     for name in ["BetterRecall.ui", "BetterRecall.mcp", "BetterRecall.worker"] {
         assert!(PipeNames::reserved(name));
@@ -512,6 +527,7 @@ fn public_pipe_may_not_take_a_reserved_name() {
 
 #[test]
 fn unlock_lock_consent_panic_and_bench_verbs() {
+    let _why = br_testwhy::why!("documented: UI-only unlock, lock, consent, panic and bench verbs dispatch to AgentControl and update gate state (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     assert!(f.call(&mut ui_s, "lock").0);
@@ -533,6 +549,7 @@ fn unlock_lock_consent_panic_and_bench_verbs() {
 
 #[test]
 fn timeline_keyframe_audit_and_replay_verbs() {
+    let _why = br_testwhy::why!("documented: UI-only keyframe, timeline, audit and replay save/list verbs return documented wire JSON shapes (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     let now = Utc::now();
@@ -584,6 +601,7 @@ fn timeline_keyframe_audit_and_replay_verbs() {
 
 #[test]
 fn history_and_facets_and_export_verbs() {
+    let _why = br_testwhy::why!("documented: UI-only history CRUD, facets and export verbs enforce wire contracts and storage updates (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     assert!(f.call(&mut ui_s, "history add hello world").0);
@@ -632,6 +650,7 @@ fn history_and_facets_and_export_verbs() {
 
 #[test]
 fn password_method_and_unlock_flow() {
+    let _why = br_testwhy::why!("documented: security.unlockMethod=password requires password set first, rejects wrong password, and unlocks with valid password (agents.md 2.2, 3.10)");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     assert_eq!(
@@ -674,6 +693,7 @@ impl DescribeRedactor for StubRedactor {
 
 #[test]
 fn describe_preview_send_redactor_and_fake_http_server() {
+    let _why = br_testwhy::why!("documented: describe requires ai.enabled, runs describe redactor on preview, and sends exact redacted image via one-use token (agents.md 2.2, 3.4)");
     let srv = FakeHttpServer::start();
     srv.set_response_body(r#"{"candidates":[{"content":{"parts":[{"text":"A browser window."}]}}]}"#);
 
@@ -719,6 +739,7 @@ fn describe_preview_send_redactor_and_fake_http_server() {
 
 #[test]
 fn describe_ticket_dropped_on_lock() {
+    let _why = br_testwhy::why!("A4 (8d46ade): Describe preview tickets survived Lock; lock must clear all pending describe tickets and reject subsequent send (agents.md 2.2, 5)");
     let srv = FakeHttpServer::start();
     let f = CmdFixture::with_options("dpapi", true, Some(Arc::new(StubRedactor)));
     let mut ui_s = CmdFixture::ui_sess();
@@ -783,6 +804,7 @@ fn describe_fixture_with_hook() -> (CmdFixture, PreviewHook, String) {
 
 #[test]
 fn describe_preview_refused_when_locked_during_redaction() {
+    let _why = br_testwhy::why!("A4 (8d46ade): Describe preview finished after Lock occurred during OCR redaction; describe epoch must refuse overtaken preview and leave no ticket (agents.md 5)");
     let (f, hook, id) = describe_fixture_with_hook();
     let agent = f.agent.clone();
     *hook.lock().unwrap() = Some(Box::new(move || {
@@ -799,6 +821,7 @@ fn describe_preview_refused_when_locked_during_redaction() {
 
 #[test]
 fn describe_preview_refused_when_panic_clears_during_redaction() {
+    let _why = br_testwhy::why!("A4 (8d46ade): Describe preview finished after Panic occurred during OCR redaction; describe epoch must refuse overtaken preview (agents.md 5)");
     let (f, hook, id) = describe_fixture_with_hook();
     let agent = f.agent.clone();
     *hook.lock().unwrap() = Some(Box::new(move || agent.raise_panic()));
@@ -815,6 +838,7 @@ fn describe_preview_refused_when_panic_clears_during_redaction() {
 
 #[test]
 fn purge_app_name_and_site_host() {
+    let _why = br_testwhy::why!("X1 (7ca50f3): purge app panicked on multi-byte names; purge_app_name strips path/.exe safely and purge_site_host extracts normalized host (agents.md 2.2, 5)");
     assert_eq!("claude", CommandProcessor::purge_app_name(r"C:\Apps\claude.exe"));
     assert_eq!("CHROME", CommandProcessor::purge_app_name("CHROME.EXE"));
     assert_eq!("日日", CommandProcessor::purge_app_name("日日"));
@@ -830,6 +854,7 @@ fn purge_app_name_and_site_host() {
 
 #[test]
 fn guarded_settings_refused_while_locked() {
+    let _why = br_testwhy::why!("d2ac660: security and AI settings were changeable while locked; guarded settings groups must fail with Store is locked. (agents.md 2.2, 5)");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     f.agent.unlocked.store(false, Ordering::Release);
@@ -846,6 +871,7 @@ fn guarded_settings_refused_while_locked() {
 
 #[test]
 fn public_status_hides_store_stats_while_locked() {
+    let _why = br_testwhy::why!("5726e65: public status/heartbeat leaked store row counts while locked; public status must zero store stats and queue counts when locked (agents.md 2.2, 5)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     f.agent.unlocked.store(false, Ordering::Release);
@@ -860,6 +886,7 @@ fn public_status_hides_store_stats_while_locked() {
 
 #[test]
 fn replay_purge_refusal_becomes_err_purged_during() {
+    let _why = br_testwhy::why!("dfe4d72: replay save cut by purge all must map to exact wire error ERR_PURGED_DURING (agents.md 2.2, 5)");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     *f.agent.on_save_replay.lock().unwrap() = Some(Box::new(|_| {
@@ -875,6 +902,7 @@ fn replay_purge_refusal_becomes_err_purged_during() {
 
 #[test]
 fn removed_event_caps_ids_at_max_removed_ids() {
+    let _why = br_testwhy::why!("documented: subscribe removed event clears ids and sets truncated=true when more than 500 capture IDs are removed (agents.md 2.2)");
     let notice = PurgeNotice {
         reason: "purge".to_string(),
         ids: (0..600).map(|i| format!("s_{i}")).collect(),
@@ -890,6 +918,7 @@ fn removed_event_caps_ids_at_max_removed_ids() {
 
 #[test]
 fn cold_worker_gives_text_results_quickly_and_flags_them() {
+    let _why = br_testwhy::why!("a875bbe: hybrid search against a cold worker must fall back to text after the short cold wait and flag degraded=vector (agents.md 2.2, 5)");
     let f = CmdFixture::new();
     f.p.set_cold_embed_wait_for_test(Duration::from_millis(200));
     let mut pub_s = CmdFixture::pub_sess();
@@ -918,6 +947,7 @@ fn cold_worker_gives_text_results_quickly_and_flags_them() {
 
 #[test]
 fn hello_missing_refuses_passphrase_protection_and_inline_verify() {
+    let _why = br_testwhy::why!("D2/D3 (5bdf397): passphrase+hello without Hello locked users out and password unlock lacked inline passphrase verify (agents.md 2.2, 5)");
     let f = CmdFixture::with_options("dpapi", false, None);
     let mut ui_s = CmdFixture::ui_sess();
     assert_eq!(
@@ -945,6 +975,7 @@ fn hello_missing_refuses_passphrase_protection_and_inline_verify() {
 
 #[test]
 fn password_set_and_clear_report_error_when_io_fails_e2() {
+    let _why = br_testwhy::why!("E2 (eae89fb): password set and clear reported ok when file I/O failed; must return exact save/remove error and leave state intact (agents.md 5)");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
 
@@ -992,6 +1023,7 @@ fn password_set_and_clear_report_error_when_io_fails_e2() {
 
 #[test]
 fn backward_clock_step_does_not_pin_search_rate_limit_b3() {
+    let _why = br_testwhy::why!("B3 (eae89fb): setting system clock back pinned search rate limit indefinitely; limiter must use monotonic clock (agents.md 5)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     f.settings.try_update(&json!({
@@ -1028,6 +1060,7 @@ fn backward_clock_step_does_not_pin_search_rate_limit_b3() {
 
 #[test]
 fn replay_save_when_replay_off_returns_exact_error_b2() {
+    let _why = br_testwhy::why!("B2 (175c6aa): replay save while replay was off returned Internal error.; must return exact ERR_REPLAY_OFF message (agents.md 5)");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     *f.agent.on_save_replay.lock().unwrap() = Some(Box::new(|_| {
@@ -1042,6 +1075,7 @@ fn replay_save_when_replay_off_returns_exact_error_b2() {
 
 #[test]
 fn replay_export_marks_export_running_for_auto_update_s3_10() {
+    let _why = br_testwhy::why!("S3-10 (13f64ff): replay export did not block silent auto-update; ActiveExportGuard must set is_export_running while exporting (agents.md 5)");
     let f = Arc::new(CmdFixture::new());
     let mut ui_s = CmdFixture::ui_sess();
     let saw_running = Arc::new(AtomicBool::new(false));
@@ -1069,6 +1103,7 @@ fn replay_export_marks_export_running_for_auto_update_s3_10() {
 
 #[test]
 fn bypass_patch_for_both_audits_both() {
+    let _why = br_testwhy::why!("L3 (3c7ee44, 283a808): enabling both ai and mcp bypassPermissions in one patch wrote only one audit line; must audit both keys (agents.md 5)");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     assert!(f.call(&mut ui_s, "unlock").0);
@@ -1084,6 +1119,7 @@ fn bypass_patch_for_both_audits_both() {
 
 #[test]
 fn password_setup_unlocks_a_pc_with_no_hello_and_no_password() {
+    let _why = br_testwhy::why!("17d36d9: PCs without Hello or password could not unlock after lock; password setup sets password, switches method and unlocks (agents.md 2.2, 5)");
     use br_core::AgentControl;
     let f = CmdFixture::with_options("dpapi", false, None);
     let mut ui_s = CmdFixture::ui_sess();
@@ -1110,6 +1146,7 @@ fn password_setup_unlocks_a_pc_with_no_hello_and_no_password() {
 
 #[test]
 fn password_setup_is_refused_while_hello_works() {
+    let _why = br_testwhy::why!("documented: password setup is refused with ERR_SETUP_NOT_NEEDED when Windows Hello is available (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     assert_eq!(
@@ -1121,6 +1158,7 @@ fn password_setup_is_refused_while_hello_works() {
 
 #[test]
 fn password_reset_with_recovery_code_or_hello() {
+    let _why = br_testwhy::why!("17d36d9: password reset (Forgot password) verifies recovery code or Windows Hello without touching the key file, then sets password and unlocks (agents.md 2.2, 5)");
     use br_core::AgentControl;
     let f = CmdFixture::with_options("dpapi", false, None);
     let mut ui_s = CmdFixture::ui_sess();
@@ -1160,6 +1198,7 @@ fn password_reset_with_recovery_code_or_hello() {
 
 #[test]
 fn password_clear_without_hello_resets_method_to_hello() {
+    let _why = br_testwhy::why!("V2 (159fd02): unlock password could not be removed without Hello; password clear without Hello verifies current password and resets method to hello (agents.md 5)");
     use br_core::AgentControl;
     let f = CmdFixture::with_options("dpapi", false, None);
     let mut ui_s = CmdFixture::ui_sess();
@@ -1189,6 +1228,7 @@ fn password_clear_without_hello_resets_method_to_hello() {
 
 #[test]
 fn password_clear_with_hello_still_needs_method_switch() {
+    let _why = br_testwhy::why!("V2 (159fd02): when Windows Hello is available, password clear must still refuse while security.unlockMethod is password (agents.md 2.2, 5)");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     assert!(f.call(&mut ui_s, "password set {\"new\":\"secret123\"}").0);
@@ -1220,6 +1260,7 @@ fn no_hello_passphrase_setting_fixture() -> CmdFixture {
 
 #[test]
 fn passphrase_setting_without_passphrase_key_and_no_hello() {
+    let _why = br_testwhy::why!("V30 (159fd02): keyProtection=passphrase over an unwrapped key prompted for a nonexistent passphrase; key file decides unlockNeeds=newpassphrase (agents.md 5)");
     use br_core::AgentControl;
     let f = no_hello_passphrase_setting_fixture();
     let mut ui_s = CmdFixture::ui_sess();
@@ -1250,6 +1291,7 @@ fn passphrase_setting_without_passphrase_key_and_no_hello() {
 
 #[test]
 fn new_passphrase_without_hello_wraps_the_key_and_unlocks() {
+    let _why = br_testwhy::why!("66f6326: in newpassphrase state without Hello, unlock with a valid new passphrase wraps the key and unlocks the gate (agents.md 2.2, 5)");
     use br_core::AgentControl;
     let f = no_hello_passphrase_setting_fixture();
     let mut ui_s = CmdFixture::ui_sess();
@@ -1273,6 +1315,7 @@ fn new_passphrase_without_hello_wraps_the_key_and_unlocks() {
 
 #[test]
 fn info_is_ui_only_audited_and_reads_stored_facts() {
+    let _why = br_testwhy::why!("documented: info <id> verb is UI-only, audited, returns CaptureInfo metadata and rejects public/MCP pipes (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     let mut pub_s = CmdFixture::pub_sess();
@@ -1306,6 +1349,7 @@ fn info_is_ui_only_audited_and_reads_stored_facts() {
 
 #[test]
 fn developer_mode_unlocks_an_empty_password_field() {
+    let _why = br_testwhy::why!("0fa32b4: Developer Mode rejected an empty unlock password field; active Developer Mode must skip the password check on empty unlock");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     assert!(f.call(&mut ui_s, "password set {\"new\":\"secret123\"}").0);

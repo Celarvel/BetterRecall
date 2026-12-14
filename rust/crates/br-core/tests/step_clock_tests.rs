@@ -11,6 +11,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
 #[test]
 fn start_bound_follows_the_boot_clock_only_after_a_step_back() {
+    let _why = br_testwhy::why!("documented: pipe client PID-reuse start bound falls back to boot clock only after a backward wall-clock step (agents.md 2.2)");
     let boot = DateTime::parse_from_rfc3339("2026-11-10T08:00:00Z")
         .unwrap()
         .with_timezone(&Utc);
@@ -28,6 +29,7 @@ fn start_bound_follows_the_boot_clock_only_after_a_step_back() {
 
 #[test]
 fn boot_bound_lasts_only_for_the_catch_up_period_and_is_logged_once_per_step() {
+    let _why = br_testwhy::why!("documented: StepClock boot bound lasts only for the catch-up window and logs once per clock step (agents.md 2.2)");
     let logs = Arc::new(AtomicI32::new(0));
     let logs_cb = logs.clone();
     let clock = StepClock::new(Some(Box::new(move |_| {
@@ -57,6 +59,7 @@ fn boot_bound_lasts_only_for_the_catch_up_period_and_is_logged_once_per_step() {
 
 #[test]
 fn step_clock_preserves_until_across_multiple_backward_steps_and_sub_tolerance_steps() {
+    let _why = br_testwhy::why!("C3 (23eb638): second backward clock step shrank StepClock until bound; must keep max(until) across repeated steps");
     let clock = StepClock::new(None);
     let boot = DateTime::parse_from_rfc3339("2026-11-10T08:00:00Z")
         .unwrap()
@@ -71,6 +74,7 @@ fn step_clock_preserves_until_across_multiple_backward_steps_and_sub_tolerance_s
 
 #[test]
 fn boot_anchor_fallback_still_detects_a_clock_step() {
+    let _why = br_testwhy::why!("N3 (3f00a47): standard users cannot open PID 4 for boot time; boot_anchor falls back to wall minus uptime to detect clock steps");
     let t0 = DateTime::parse_from_rfc3339("2026-11-22T12:00:00Z")
         .unwrap()
         .with_timezone(&Utc);
@@ -87,6 +91,7 @@ fn boot_anchor_fallback_still_detects_a_clock_step() {
 
 #[test]
 fn step_clock_ignores_steps_under_the_tolerance() {
+    let _why = br_testwhy::why!("C3 (23eb638): sub-10 s backward clock steps must be ignored without creeping gap up or triggering catch-up logging");
     let logs = Arc::new(AtomicI32::new(0));
     let logs_cb = logs.clone();
     let clock = StepClock::new(Some(Box::new(move |_| {
@@ -109,6 +114,7 @@ fn step_clock_ignores_steps_under_the_tolerance() {
 
 #[test]
 fn image_path_while_connected_needs_the_pipe_open() {
+    let _why = br_testwhy::why!("F1r1 (2cba37b): renamed-away pipe clients passed path checks; image_path_while must require an open pipe and live process");
     let me = std::process::id() as i32;
     let own = br_core::ProcessInfo::image_path_while(me, || true);
     assert!(

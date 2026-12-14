@@ -12,6 +12,7 @@ use common::TempHome;
 
 #[test]
 fn cli_purge_applies_to_previews_and_takes_yes() {
+    let _why = br_testwhy::why!("aea96af: CliPurge recognises purge preview commands and strips --yes without triggering on purge confirm (agents.md 3.7, 5)");
     assert!(CliPurge::applies(&["purge", "last", "60"]));
     assert!(!CliPurge::applies(&["purge", "confirm", "abc"]));
     assert!(!CliPurge::applies(&["purge"]));
@@ -22,6 +23,7 @@ fn cli_purge_applies_to_previews_and_takes_yes() {
 
 #[test]
 fn cli_purge_with_yes_confirms_on_the_same_connection() {
+    let _why = br_testwhy::why!("aea96af: CLI purge failed because confirm tokens are per-connection; CliPurge --yes must send preview and confirm on one connection (agents.md 5)");
     let mut sent = Vec::new();
     let mut out = Vec::new();
     let mut prompt = Vec::new();
@@ -47,6 +49,7 @@ fn cli_purge_with_yes_confirms_on_the_same_connection() {
 
 #[test]
 fn cli_purge_prompt_yes_deletes_and_no_keeps() {
+    let _why = br_testwhy::why!("documented: interactive CliPurge sends purge confirm only on yes and aborts without deleting on no (agents.md 3.7, System Capabilities)");
     let mut sent_yes = Vec::new();
     let mut out = Vec::new();
     let mut prompt = Vec::new();
@@ -92,6 +95,7 @@ fn cli_purge_prompt_yes_deletes_and_no_keeps() {
 
 #[test]
 fn cli_says_ipc_is_off_when_the_agent_mutex_is_held() {
+    let _why = br_testwhy::why!("documented: CLI returns exit 3 (IPC off) when home agent mutex is held with ipc.enabled off, and exit 2 when not running (agents.md 3.4, 3.7)");
     let home = TempHome::new(Some("dpapi"));
     assert_eq!(
         (AgentPresence::ERR_NOT_RUNNING, 2),

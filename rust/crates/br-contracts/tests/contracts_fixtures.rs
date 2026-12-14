@@ -99,6 +99,7 @@ where
 
 #[test]
 fn contract_fixtures_round_trip_identically() {
+    let _why = br_testwhy::why!("documented: golden JSON files in tests/fixtures/contracts pin the IPC and worker wire format (agents.md 3.5)");
     assert_fixture_roundtrip::<WorkerRequest>("WorkerRequest");
     assert_fixture_roundtrip::<WorkerResponse>("WorkerResponse");
     assert_fixture_roundtrip::<WorkerHello>("WorkerHello");
@@ -123,6 +124,7 @@ fn contract_fixtures_round_trip_identically() {
 
 #[test]
 fn frame_write_and_read_round_trip_with_start_token() {
+    let _why = br_testwhy::why!("documented: worker protocol frame is u32 LE hdrLen + JSON header + u32 LE payLen + payload (agents.md 2.3)");
     let mut buf = Vec::new();
     BinaryFrame::write(&mut buf, br#"{"id":1}"#, &[1, 2, 3]).expect("write frame");
     assert_eq!(4 + 8 + 4 + 3, buf.len());
@@ -138,6 +140,7 @@ fn frame_write_and_read_round_trip_with_start_token() {
 
 #[test]
 fn frame_rejects_oversized_header_and_mid_frame_eof() {
+    let _why = br_testwhy::why!("8b24383: worker binary frame enforces the 4 MiB MAX_HEADER_BYTES cap and rejects mid-frame EOF (agents.md 2.3)");
     let mut too_big = Vec::new();
     too_big.extend_from_slice(&((BinaryFrame::MAX_HEADER_BYTES as u32) + 1).to_le_bytes());
     let mut cur = Cursor::new(too_big);
@@ -155,6 +158,7 @@ fn frame_rejects_oversized_header_and_mid_frame_eof() {
 
 #[test]
 fn floats_and_bytes_round_trip() {
+    let _why = br_testwhy::why!("documented: worker embedding vector payloads use packed f32 little-endian bytes (agents.md 2.3)");
     let input = [1.5f32, -0.25, 0.0, 42.125];
     let bytes = BinaryFrame::floats_to_bytes(&input);
     assert_eq!(16, bytes.len());
@@ -163,6 +167,7 @@ fn floats_and_bytes_round_trip() {
 
 #[test]
 fn whisper_languages_has_100_codes_and_is_case_sensitive() {
+    let _why = br_testwhy::why!("6368726: arbitrary 2-3 letter codes passed audio.language; WhisperLanguages enforces the exact case-sensitive code list (agents.md 3.10)");
     assert_eq!(100, WhisperLanguages::ALL_CODES.len());
     assert!(WhisperLanguages::is_valid("auto"));
     assert!(WhisperLanguages::is_valid("en"));
@@ -173,6 +178,7 @@ fn whisper_languages_has_100_codes_and_is_case_sensitive() {
 
 #[test]
 fn pipe_names_and_layout_paths() {
+    let _why = br_testwhy::why!("documented: worker pipe naming (BetterRecall.worker.<32hex>), InstallLayout paths, DataPaths and user SID lookup (agents.md 2.1, 2.3)");
     let w = PipeNames::new_worker();
     assert!(w.starts_with("BetterRecall.worker."));
     assert_eq!("BetterRecall.worker.".len() + 32, w.len());
@@ -196,6 +202,7 @@ fn pipe_names_and_layout_paths() {
 
 #[test]
 fn exactly_4096_bytes_is_accepted_4097_is_rejected() {
+    let _why = br_testwhy::why!("documented: public and MCP line-protocol requests are capped at 4096 bytes with exact TooLong error (agents.md 2.2)");
     let ok = format!("{}\n", "a".repeat(4096));
     let mut cur = Cursor::new(ok.as_bytes());
     assert_eq!(
@@ -221,6 +228,7 @@ fn exactly_4096_bytes_is_accepted_4097_is_rejected() {
 
 #[test]
 fn bom_and_cr_are_stripped() {
+    let _why = br_testwhy::why!("documented: line-protocol framing strips UTF-8 BOM and trailing CR on every request line (agents.md 2.2)");
     let mut bytes = vec![0xEFu8, 0xBB, 0xBF];
     bytes.extend_from_slice(b"ping\r\nversion\r\n");
     let mut cur = Cursor::new(bytes.as_slice());
@@ -242,6 +250,7 @@ fn bom_and_cr_are_stripped() {
 
 #[test]
 fn last_line_without_newline_and_utf8() {
+    let _why = br_testwhy::why!("documented: line-protocol framing accepts UTF-8 requests including a final line without trailing newline (agents.md 2.2)");
     let mut cur = Cursor::new("search cà phê 東京".as_bytes());
     assert_eq!(
         Some("search cà phê 東京".to_string()),
@@ -252,6 +261,7 @@ fn last_line_without_newline_and_utf8() {
 
 #[test]
 fn empty_lines_come_back_empty() {
+    let _why = br_testwhy::why!("documented: line-protocol reader returns empty strings for blank lines without closing the stream (agents.md 2.2)");
     let mut cur = Cursor::new(b"\n\r\nping\n".as_slice());
     assert_eq!(
         Some(String::new()),
@@ -269,6 +279,7 @@ fn empty_lines_come_back_empty() {
 
 #[test]
 fn envelope_shapes() {
+    let _why = br_testwhy::why!("documented: pipe response envelope wire format is {ok:true,data:..} or {ok:false,error:..} (agents.md 2.2)");
     assert_eq!(r#"{"ok":true,"data":null}"#, Envelope::ok_raw("null"));
     assert_eq!(
         r#"{"ok":false,"error":"Store is locked."}"#,
@@ -281,6 +292,7 @@ fn envelope_shapes() {
 
 #[test]
 fn purge_result_omits_undeleted_when_nothing_is_left() {
+    let _why = br_testwhy::why!("documented: purge all wire reply omits undeleted when zero files remain (agents.md 2.2)");
     let r = PurgeResult {
         purged: 3,
         undeleted: None,
@@ -290,6 +302,7 @@ fn purge_result_omits_undeleted_when_nothing_is_left() {
 
 #[test]
 fn thumb_data_base64_round_trip() {
+    let _why = br_testwhy::why!("documented: ThumbData wire JSON encodes image bytes in base64 field (agents.md 2.2)");
     let t = ThumbData {
         id: "s_1".into(),
         mime: "image/webp".into(),
@@ -312,6 +325,7 @@ fn default_home_path() -> PathBuf {
 
 #[test]
 fn default_home_keeps_plain_names_other_homes_get_the_mutex_suffix() {
+    let _why = br_testwhy::why!("c22f453, bbb4259: dev/test instances shared pipes and mutexes with installed home; non-default homes must append .<16 hex SHA-256> (agents.md 2.4)");
     let default = default_home_path();
     let sid = "S-1-5-21-1";
     assert_eq!(format!("BetterRecall.ui.{sid}"), PipeNames::ui(sid, &default));
@@ -369,6 +383,7 @@ fn default_home_keeps_plain_names_other_homes_get_the_mutex_suffix() {
 
 #[test]
 fn dev_build_refuses_the_default_home_without_the_flag() {
+    let _why = br_testwhy::why!("PRIVACY tag (layout.rs), bbb4259: dev builds opened the user's real default home; .devbuild must refuse default home unless explicitly allowed");
     let default = default_home_path();
     let dir = ScopedDir::new("dev-guard");
     assert!(!InstallLayout::refuses_home(dir.path(), &default, false));
@@ -387,6 +402,7 @@ fn dev_build_refuses_the_default_home_without_the_flag() {
 
 #[test]
 fn real_path_resolves_junctions() {
+    let _why = br_testwhy::why!("23eb638: SUBST and junction paths broke pipe trust and allowClients; InstallLayout::real_path must resolve junctions via GetFinalPathNameByHandleW");
     let mut dir = ScopedDir::new("s5l-b8");
     let real_app = dir.path().join("b8-real");
     let ver_real = real_app.join("0.2.4-bbbbbbbbbbbb");
@@ -424,6 +440,7 @@ fn real_path_resolves_junctions() {
 
 #[test]
 fn envelope_parse_raw_keeps_data_text_exactly() {
+    let _why = br_testwhy::why!("5971307: Rust MCP server reordered agent JSON data keys; Envelope::parse_raw must preserve exact raw data text (agents.md 5)");
     let line = r#"{"ok":true,"data":{"zeta":1,"alpha":2.50,"name":"ä"}}"#;
     let (ok, data, err) = Envelope::parse_raw(line).unwrap();
     assert!(ok);
@@ -443,6 +460,7 @@ fn envelope_parse_raw_keeps_data_text_exactly() {
 
 #[test]
 fn hotkey_ok_detects_reordered_and_spaced_duplicates_s6_9() {
+    let _why = br_testwhy::why!("S6-9 (2086149): reordered or spaced duplicate hotkeys passed validation; hotkey_ok must compare canonical modifier order (agents.md 5)");
     let mut h = HotkeySettings {
         pause: "Ctrl+Alt+P".to_string(),
         timeline: "Alt+Ctrl+P".to_string(),
@@ -462,6 +480,7 @@ fn hotkey_ok_detects_reordered_and_spaced_duplicates_s6_9() {
 
 #[test]
 fn valid_ai_endpoint_rejects_path_whitespace_control_and_unbracketed_colons_s6_11() {
+    let _why = br_testwhy::why!("S6-11 (2086149): AI endpoints with whitespace, control chars or unbracketed colons passed validation; valid_ai_endpoint must reject them (agents.md 5)");
     assert!(!valid_ai_endpoint("https://api.example.com/v1 /chat"));
     assert!(!valid_ai_endpoint("https://api.example.com/v1\t/chat"));
     assert!(!valid_ai_endpoint("https://api.example.com/v1\n/chat"));
@@ -474,6 +493,7 @@ fn valid_ai_endpoint_rejects_path_whitespace_control_and_unbracketed_colons_s6_1
 
 #[test]
 fn reindex_status_and_worker_hello_ocr_model_serde_roundtrip() {
+    let _why = br_testwhy::why!("documented: ReindexStatus and WorkerHello.ocrModel wire JSON format omits None optionals and uses camelCase (agents.md 2.2, 2.3, 3.5)");
     let offer = ReindexStatus {
         offer_ocr: 42,
         offer_embed: 17,
@@ -545,6 +565,7 @@ fn reindex_status_and_worker_hello_ocr_model_serde_roundtrip() {
 
 #[test]
 fn worker_response_nsfw_scores_round_trip() {
+    let _why = br_testwhy::why!("documented: WorkerResponse.nsfwScores wire format omits None and deserializes older responses without the field (agents.md 2.3, 3.5)");
     let plain = WorkerResponse::ok(7);
     let j_plain = to_json_string(&plain).expect("ser plain");
     assert!(!j_plain.contains("nsfwScores"));
@@ -572,6 +593,7 @@ fn worker_response_nsfw_scores_round_trip() {
 
 #[test]
 fn audio_state_no_device_flags_serde() {
+    let _why = br_testwhy::why!("documented: AgentStatus.audio omits false noOutputDevice/noMicDevice flags and reads older JSON (agents.md 2.2, 3.5)");
     let old: br_contracts::AudioState =
         serde_json::from_str(r#"{"system":true,"mic":false}"#).expect("de old audio state");
     assert!(!old.no_output_device && !old.no_mic_device);
@@ -594,6 +616,7 @@ fn audio_state_no_device_flags_serde() {
 
 #[test]
 fn capture_drops_serde_round_trip_and_old_status_compat() {
+    let _why = br_testwhy::why!("documented: AgentStatus.captureDrops wire JSON omits empty guard map and remains backward-compatible with AgentStatus.json (agents.md 2.2, 3.5)");
     let drops = br_contracts::CaptureDrops {
         unchecked: 2,
         ocr_timeouts: 3,
@@ -622,6 +645,7 @@ fn capture_drops_serde_round_trip_and_old_status_compat() {
 
 #[test]
 fn replay_text_status_serde_round_trip() {
+    let _why = br_testwhy::why!("documented: AgentStatus.replayText wire JSON uses lowercase reason enum and camelCase fields (agents.md 2.2, 3.5)");
     use br_contracts::{ReplayTextReason, ReplayTextStatus};
     let rt = ReplayTextStatus {
         reason: ReplayTextReason::Behind,
@@ -638,6 +662,7 @@ fn replay_text_status_serde_round_trip() {
 
 #[test]
 fn audio_state_dropping_and_models_missing_serde() {
+    let _why = br_testwhy::why!("documented: AgentStatus.audio dropping/modelsMissing wire JSON defaults false on older payloads (agents.md 2.2, 3.5)");
     let old: br_contracts::AudioState =
         serde_json::from_str(r#"{"system":true,"mic":false}"#).expect("de old audio state");
     assert!(!old.dropping && !old.models_missing);
@@ -656,6 +681,7 @@ fn audio_state_dropping_and_models_missing_serde() {
 
 #[test]
 fn capture_info_round_trip_and_missing_optionals() {
+    let _why = br_testwhy::why!("documented: info verb CaptureInfo wire JSON uses camelCase, omits None optionals and reads minimal payloads (agents.md 2.2, 3.5)");
     let info = br_contracts::CaptureInfo {
         id: "s_1".to_string(),
         exe: "chrome.exe".to_string(),
@@ -684,6 +710,7 @@ fn capture_info_round_trip_and_missing_optionals() {
 
 #[test]
 fn transcribe_result_without_speech_ms_deserialises() {
+    let _why = br_testwhy::why!("documented: worker TranscribeResult defaults speechMs to 0 when reading older JSON payloads (agents.md 2.3, 3.5)");
     let r: br_contracts::models::TranscribeResult = serde_json::from_str(
         r#"{"speech":true,"text":"hi","language":"en","segments":[],"ms":5}"#,
     )
@@ -695,6 +722,7 @@ fn transcribe_result_without_speech_ms_deserialises() {
 
 #[test]
 fn new_audio_capture_without_fg_app_deserialises() {
+    let _why = br_testwhy::why!("documented: NewAudioCapture wire JSON defaults missing fgApp to empty string for backward compatibility (agents.md 3.5)");
     let c: br_contracts::NewAudioCapture = serde_json::from_str(
         r#"{"ts":"2026-12-09T01:00:00Z","source":"system","durationMs":4200,"text":"hi","language":"en","app":"teams"}"#,
     )
@@ -704,6 +732,7 @@ fn new_audio_capture_without_fg_app_deserialises() {
 
 #[test]
 fn capture_recheck_and_wgc_border_serde() {
+    let _why = br_testwhy::why!("documented: capture recheck reply and AgentStatus.wgcBorder wire JSON format omit None and round-trip (agents.md 2.2, 3.5)");
     let r = br_contracts::CaptureRecheck {
         borderless: "allowed".to_string(),
     };
@@ -726,6 +755,7 @@ fn capture_recheck_and_wgc_border_serde() {
 
 #[test]
 fn index_queue_long_rule() {
+    let _why = br_testwhy::why!("documented: IndexQueueStatus long-queue hysteresis thresholds (600/300 s wait, 500/250 count) and camelCase JSON format (agents.md 3.5)");
     use br_contracts::index_queue_long as f;
     assert!(f(10, Some(601), false));
     assert!(!f(10, Some(600), false));
@@ -746,6 +776,7 @@ fn index_queue_long_rule() {
 
 #[test]
 fn ocr_bench_rows_round_trip_and_old_json_reads() {
+    let _why = br_testwhy::why!("documented: BenchResult.ocr OcrBenchRow wire/cache JSON format and backward compatibility with old BenchResult JSON (agents.md 2.3, 3.5)");
     let row = br_contracts::OcrBenchRow {
         engine: "br".into(),
         model: Some("lite".into()),
@@ -772,6 +803,7 @@ fn ocr_bench_rows_round_trip_and_old_json_reads() {
 
 #[test]
 fn ocr_pick_applies_to_auto_settings_only() {
+    let _why = br_testwhy::why!("documented: OCR benchmark pick applies only to auto settings while explicit user choices win (agents.md 3.10, System Capabilities)");
     use br_contracts::model_pick::{ModelPick, PickKey, PickSource};
     use br_contracts::ocr_models::apply_pick;
     let p = ModelPick {

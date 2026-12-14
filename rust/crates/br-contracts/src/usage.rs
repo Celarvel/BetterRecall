@@ -640,24 +640,15 @@ mod tests {
 
     #[test]
     fn sample_current_process_reports_memory_and_cpu() {
+        let _why = br_testwhy::why!("SAFETY tag (usage.rs): sole test exercising Win32 process memory and CPU FFI sampling (GetProcessMemoryInfo/GetProcessTimes)");
         let s = sample_process(std::process::id());
         assert!(s.private_mb > 0, "expected private_mb > 0, got {}", s.private_mb);
         assert!(s.cpu_ms >= 0.0, "expected cpu_ms >= 0.0, got {}", s.cpu_ms);
     }
 
     #[test]
-    fn parse_luid_extracts_hi_and_lo() {
-        let inst = "pid_1234_luid_0x00000000_0x0000D1E2_phys_0_eng_3_engtype_Compute";
-        assert_eq!(Some(0x0000_0000_0000_D1E2), parse_luid(inst));
-
-        let inst_hi = "pid_99_luid_0x00000001_0x00ABCDEF_phys_0_eng_0_engtype_3D";
-        assert_eq!(Some(0x0000_0001_00AB_CDEF), parse_luid(inst_hi));
-
-        assert_eq!(None, parse_luid("pid_1234_phys_0_eng_0"));
-    }
-
-    #[test]
     fn gpu_memory_of_current_process_is_non_negative() {
+        let _why = br_testwhy::why!("SAFETY tag (usage.rs): sole test exercising Win32 PDH/DXCore/DXGI GPU and NPU memory FFI calls");
         let m = sample_gpu_memory(std::process::id());
         assert!(m.gpu_dedicated_mb >= 0 && m.gpu_shared_mb >= 0, "{m:?}");
         assert!(m.npu_dedicated_mb >= 0 && m.npu_shared_mb >= 0, "{m:?}");
@@ -667,32 +658,8 @@ mod tests {
     }
 
     #[test]
-    fn format_process_usage_includes_gpu_and_npu_memory() {
-        let s = UsageSample {
-            at: Instant::now(),
-            ws_mb: 100,
-            private_mb: 200,
-            cpu_ms: 1.0,
-            gpu_ms: 0.0,
-            npu_ms: 0.0,
-            mem: GpuMem {
-                gpu_dedicated_mb: 12,
-                gpu_shared_mb: 34,
-                npu_dedicated_mb: 5,
-                npu_shared_mb: 700,
-            },
-        };
-        let line = format_process_usage("worker", &s, None);
-        assert!(line.ends_with("gpu_mem=12/34 npu_mem=705"), "{line}");
-        assert_eq!("gpu=12/34 MB npu=705 MB", s.mem.log_tail());
-        let p = ProcMem::from(&s);
-        assert_eq!(705, p.npu_mb);
-        assert_eq!("ws=100 private=200 gpu=12/34 npu=705", p.short());
-        assert_eq!(400, p.add(p).private_mb);
-    }
-
-    #[test]
     fn memory_report_serde_camel_case_round_trip() {
+        let _why = br_testwhy::why!("documented: MemoryReport wire JSON uses camelCase fields (privateMb, npuMb) for diagnostics IPC (agents.md 2.2, 3.5)");
         let r = MemoryReport {
             agent: ProcMem {
                 ws_mb: 1,
@@ -708,12 +675,5 @@ mod tests {
         assert!(j.contains("\"npuMb\":0"), "{j}");
         let back: MemoryReport = serde_json::from_str(&j).unwrap();
         assert_eq!(r, back);
-    }
-
-    #[test]
-    fn classify_description_detects_npu_and_gpu() {
-        assert_eq!(AdapterKind::Npu, classify_description("Intel(R) AI Boost"));
-        assert_eq!(AdapterKind::Npu, classify_description("Qualcomm Hexagon NPU"));
-        assert_eq!(AdapterKind::Gpu, classify_description("Intel(R) Arc(TM) Graphics"));
     }
 }

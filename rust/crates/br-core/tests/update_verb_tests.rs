@@ -40,6 +40,7 @@ fn sample_update_status(state: &str) -> UpdateStatus {
 
 #[test]
 fn update_status_check_and_apply_replies_even_when_locked() {
+    let _why = br_testwhy::why!("documented: UI-only update status, check, and apply verbs stay callable while store is locked (agents.md 2.2, 1425311)");
     let f = VerbFixture::new();
     let status_expected = sample_update_status("idle");
     *f.agent.update_status_reply.lock().unwrap() = Some(status_expected.clone());
@@ -74,6 +75,7 @@ fn update_status_check_and_apply_replies_even_when_locked() {
 
 #[test]
 fn update_download_passes_through_agent_errors() {
+    let _why = br_testwhy::why!("documented: update download streams agent InvalidOperation error codes without masking them as internal error (agents.md 2.2)");
     let f = VerbFixture::new();
     let mut ui_s = VerbFixture::ui();
 
@@ -96,6 +98,7 @@ fn update_download_passes_through_agent_errors() {
 
 #[test]
 fn update_unknown_subverb_and_cancel_behaviour() {
+    let _why = br_testwhy::why!("documented: update verb rejects unknown subverbs with USAGE_UPDATE and emits cancelled progress on cancel (agents.md 2.2, 1425311)");
     let f = VerbFixture::new();
     *f.agent.on_update_download.lock().unwrap() = Some(Arc::new(|_emit, ct| {
         if ct.is_cancelled() {

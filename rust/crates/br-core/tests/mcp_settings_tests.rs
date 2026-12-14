@@ -15,6 +15,7 @@ use common::ports::PortFixture;
 
 #[test]
 fn tool_switches_default_from_the_catalog() {
+    let _why = br_testwhy::why!("documented: mcp.tools defaults follow the 17-tool catalog (9 default-on) and only Ask tools such as save_replay are bypassable (agents.md 3.4, 3.10)");
     let mut m = McpSettings::default();
     assert!(m.tool_on("search_history") && m.tool_on("lock"));
     assert!(!m.tool_on("get_images") && !m.tool_on("change_settings"));
@@ -46,6 +47,7 @@ fn tool_switches_default_from_the_catalog() {
 
 #[test]
 fn unknown_tool_names_are_refused() {
+    let _why = br_testwhy::why!("documented: settings validation rejects unknown tool names in mcp.tools while allowing known catalog tool names (agents.md 3.10)");
     let f = PortFixture::new();
     let mut ui = PortFixture::ui();
     f.agent.unlocked.store(true, Ordering::Release);
@@ -63,6 +65,7 @@ fn unknown_tool_names_are_refused() {
 
 #[test]
 fn bypass_on_needs_a_fresh_unlock_and_off_needs_nothing() {
+    let _why = br_testwhy::why!("documented: enabling ai.bypassPermissions or mcp.bypassPermissions requires fresh unlock/presence within 60 s while disabling requires none (agents.md 3.4, 3.10)");
     let f = PortFixture::new();
     let mut ui = PortFixture::ui();
     f.agent.unlocked.store(true, Ordering::Release);

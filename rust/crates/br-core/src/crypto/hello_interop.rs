@@ -340,6 +340,7 @@ mod tests {
 
     #[test]
     fn run_mta_balances_ro_initialize_and_handles_panic_s4_19() {
+        let _why = br_testwhy::why!("S4-19 (2086149): unbalanced RoInitialize leaked WinRT MTA state; RAII RoGuard must balance init/uninit even across panics (agents.md 5)");
         assert!(run_mta(|| {
             let nested = RoGuard::init_mta().expect("nested MTA init");
             assert!(nested.should_uninit);

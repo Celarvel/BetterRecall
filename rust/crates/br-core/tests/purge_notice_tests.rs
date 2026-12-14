@@ -16,6 +16,7 @@ use common::{FAKE_WEBP, TempStore, audio, screen};
 
 #[test]
 fn purge_last_tells_the_ids_and_the_window() {
+    let _why = br_testwhy::why!("documented: purge last raises PurgeNotice with reason purge, deleted ids, window bounds, and newest timestamp (agents.md 3.4)");
     let t = TempStore::new();
     let seen = Arc::new(Mutex::new(Vec::<PurgeNotice>::new()));
     let s2 = seen.clone();
@@ -48,6 +49,7 @@ fn purge_last_tells_the_ids_and_the_window() {
 
 #[test]
 fn purge_of_an_empty_window_still_tells_so_live_buffers_are_cleared() {
+    let _why = br_testwhy::why!("documented: empty-window purge still raises PurgeNotice with window bounds so live RAM buffers clear (agents.md 3.4)");
     let t = TempStore::new();
     let seen = Arc::new(Mutex::new(Vec::<PurgeNotice>::new()));
     let s2 = seen.clone();
@@ -64,6 +66,7 @@ fn purge_of_an_empty_window_still_tells_so_live_buffers_are_cleared() {
 
 #[test]
 fn scoped_purges_tell_the_ids_without_a_window() {
+    let _why = br_testwhy::why!("documented: app, site, and id purges raise PurgeNotice with deleted ids and no time window (agents.md 3.4)");
     for kind in ["app", "site", "id"] {
         let t = TempStore::new();
         let seen = Arc::new(Mutex::new(Vec::<PurgeNotice>::new()));
@@ -93,6 +96,7 @@ fn scoped_purges_tell_the_ids_without_a_window() {
 
 #[test]
 fn retention_space_drop_and_replay_deletes_tell_their_reason() {
+    let _why = br_testwhy::why!("documented: retention, space, NSFW drop, and replay deletes raise PurgeNotice with exact reason and by_user false (agents.md 3.4)");
     let t = TempStore::new();
     let seen = Arc::new(Mutex::new(Vec::<PurgeNotice>::new()));
     let s2 = seen.clone();
@@ -166,6 +170,7 @@ fn retention_space_drop_and_replay_deletes_tell_their_reason() {
 
 #[test]
 fn listener_failure_does_not_break_the_purge_or_later_listeners() {
+    let _why = br_testwhy::why!("documented: a panicking PurgeNotice listener must not break the purge or stop later listeners clearing RAM state (agents.md 3.4)");
     let t = TempStore::new();
     let later = Arc::new(Mutex::new(Vec::<PurgeNotice>::new()));
     let l2 = later.clone();
@@ -186,6 +191,7 @@ fn listener_failure_does_not_break_the_purge_or_later_listeners() {
 
 #[test]
 fn maintenance_that_throws_still_raises_the_retention_notice() {
+    let _why = br_testwhy::why!("documented: retention PurgeNotice is still raised if a later maintenance step fails (agents.md 3.4)");
     let t = TempStore::new();
     let old = t
         .store()
@@ -213,6 +219,7 @@ fn maintenance_that_throws_still_raises_the_retention_notice() {
 
 #[test]
 fn app_purge_notice_names_its_scope_even_with_no_row() {
+    let _why = br_testwhy::why!("documented: app and site purges raise PurgeNotice with scope even when 0 rows matched so live buffers clear (agents.md 3.4)");
     let t = TempStore::new();
     let notices = Arc::new(Mutex::new(Vec::<PurgeNotice>::new()));
     let n2 = notices.clone();

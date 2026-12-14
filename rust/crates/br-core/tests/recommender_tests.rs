@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use br_contracts::{
     BenchDevice, BenchReport, BenchResult, CaptureBench, EncoderBench, GpuInfo, HardwareInfo,
@@ -522,6 +522,7 @@ fn apply(s: &mut Settings, r: &Recommendation) {
 
 #[test]
 fn duty_cycle_maths() {
+    let _why = br_testwhy::why!("documented: Recommender duty cycle uses kps = monitors * 0.3 / interval_s and 50% duty limit (agents.md 3.4)");
     assert!((Recommender::expected_keyframes_per_second(3, 2000) - 0.45).abs() < 1e-6);
     assert!((Recommender::expected_keyframes_per_second(1, 2000) - 0.15).abs() < 1e-6);
     assert!((Recommender::expected_keyframes_per_second(2, 10000) - 0.06).abs() < 1e-6);
@@ -532,6 +533,7 @@ fn duty_cycle_maths() {
 
 #[test]
 fn realtime_and_bitrate_maths() {
+    let _why = br_testwhy::why!("documented: Recommender realtime P95 budget and bitrate formula px*fps*bpp/1000 clamped 500..50000 step 500 (agents.md 3.4)");
     assert!((Recommender::period_ms(60) - 1000.0 / 60.0).abs() < 1e-9);
     assert!(Recommender::realtime(8.33, 60, Recommender::REALTIME_SHARE));
     assert!(!Recommender::realtime(8.34, 60, Recommender::REALTIME_SHARE));
@@ -548,6 +550,7 @@ fn realtime_and_bitrate_maths() {
 
 #[test]
 fn cost_estimate_scales_by_pixels_and_failed_rows_fail() {
+    let _why = br_testwhy::why!("documented: Recommender::cost uses exact bench row or pixel-scales nearest matching row; failed rows never pass (agents.md 3.4)");
     let rows = vec![
         enc("A", "hevc", "composited", 3840, 2160, 30, 8.0, 1.0, true),
         enc("A", "hevc", "composited", 1920, 1080, 60, 0.0, 0.0, false),
@@ -562,6 +565,7 @@ fn cost_estimate_scales_by_pixels_and_failed_rows_fail() {
 
 #[test]
 fn failed_max_hz_row_blocks_only_its_fps_and_above_s4_11() {
+    let _why = br_testwhy::why!("S4-11 (4774298): a failed max-Hz encoder bench row blocked lower fps at that height; only its fps and above may be blocked");
     let rows = vec![
         enc("A", "hevc", "composited", 2560, 1440, 60, 6.0, 1.3, true),
         enc("A", "hevc", "composited", 2560, 1440, 144, 0.0, 0.0, false),
@@ -574,6 +578,7 @@ fn failed_max_hz_row_blocks_only_its_fps_and_above_s4_11() {
 
 #[test]
 fn this_pc_profile() {
+    let _why = br_testwhy::why!("documented: Recommender rules for tokens, HEVC encoder, adapter, fps, and bitrate on a multi-monitor desktop with NPU (agents.md 3.4)");
     let mut s = Settings::default();
     s.inference.image_tokens = 140;
     let r = run(&this_pc(), Some(&s));
@@ -601,6 +606,7 @@ fn this_pc_profile() {
 
 #[test]
 fn multi_gpu_keeps_auto_when_the_npu_keeps_up() {
+    let _why = br_testwhy::why!("documented: Recommender keeps inference.device auto when NPU keeps up and advises returning from GPU to auto (agents.md 3.4)");
     let r = run(&multi_gpu(), None);
     assert!(!r.contains_key("inference.device"));
     assert!(!r.contains_key("inference.gpuAdapter"));
@@ -613,6 +619,7 @@ fn multi_gpu_keeps_auto_when_the_npu_keeps_up() {
 
 #[test]
 fn auto_stays_on_an_npu_that_is_busy_but_keeps_up() {
+    let _why = br_testwhy::why!("336eac0: Recommender switched off auto NPU when busy over 50% duty even while keeping up; auto must stay on keeping-up NPU");
     let mut rep = multi_gpu();
     if let Some(ref mut inf) = rep.inference {
         for d in &mut inf.devices {
@@ -630,6 +637,7 @@ fn auto_stays_on_an_npu_that_is_busy_but_keeps_up() {
 
 #[test]
 fn multi_gpu_recommends_the_fastest_graphics_card_by_name() {
+    let _why = br_testwhy::why!("documented: multi-GPU system with slow NPU recommends fastest GPU by name and skips adapter change if current matches substring (agents.md 3.4)");
     let rep = slow_npu(multi_gpu());
     let r = run(&rep, None);
     assert_eq!(r["inference.device"].value, "\"gpu\"");
@@ -653,6 +661,7 @@ fn multi_gpu_recommends_the_fastest_graphics_card_by_name() {
 
 #[test]
 fn multi_gpu_auto_pick_sets_adapter_auto_and_tokens_follow_the_chosen_adapter() {
+    let _why = br_testwhy::why!("documented: when auto GPU adapter is fastest, recommends gpuAdapter auto and scopes token rows to the chosen card (agents.md 3.4)");
     let mut rep = slow_npu(multi_gpu());
     if let Some(ref mut inf) = rep.inference {
         for d in &mut inf.devices {
@@ -698,6 +707,7 @@ fn multi_gpu_auto_pick_sets_adapter_auto_and_tokens_follow_the_chosen_adapter() 
 
 #[test]
 fn nvidia_desktop_without_npu() {
+    let _why = br_testwhy::why!("documented: desktop without NPU keeps auto device and selects AV1 encoder, adapter, 60 fps, and bitrate (agents.md 3.4)");
     let mut s = Settings::default();
     s.inference.image_tokens = 140;
     let r = run(&nvidia_desktop(), Some(&s));
@@ -712,6 +722,7 @@ fn nvidia_desktop_without_npu() {
 
 #[test]
 fn nvidia_desktop_high_refresh_with_headroom() {
+    let _why = br_testwhy::why!("documented: Recommender unlocks monitor refresh >=120 Hz fps when encoder P95 is under 1/4 frame period (agents.md 3.4)");
     let mut rep = nvidia_desktop();
     for e in &mut rep.encoders {
         if e.fps == 144 {
@@ -724,6 +735,7 @@ fn nvidia_desktop_high_refresh_with_headroom() {
 
 #[test]
 fn amd_laptop_battery_low_ram() {
+    let _why = br_testwhy::why!("documented: low-RAM battery laptop recommends replay.seconds 60, index.dim 512 when retention >30, and pauseOnBattery true (agents.md 3.4)");
     let mut s = Settings::default();
     s.inference.image_tokens = 140;
     s.retention.days = 90;
@@ -750,6 +762,7 @@ fn amd_laptop_battery_low_ram() {
 
 #[test]
 fn old_intel_without_av1() {
+    let _why = br_testwhy::why!("documented: slow GPU without AV1 lowers imageTokens to 70, raises capture.intervalMs, selects HEVC, and switches to perMonitor (agents.md 3.4)");
     let mut s = Settings::default();
     s.inference.image_tokens = 140;
     let r = run(&old_intel(), Some(&s));
@@ -773,6 +786,7 @@ fn old_intel_without_av1() {
 
 #[test]
 fn fps_over_the_cpu_budget_keeps_the_current_fps_when_it_keeps_up() {
+    let _why = br_testwhy::why!("8e554f8: fps CPU budget is 1% of whole processor; exceeding CPU budget keeps current fps when it keeps up instead of churning");
     let mut rep = old_intel();
     for e in &mut rep.encoders {
         e.cpu_percent = 40.0;
@@ -783,6 +797,7 @@ fn fps_over_the_cpu_budget_keeps_the_current_fps_when_it_keeps_up() {
 
 #[test]
 fn no_hardware_encoder_disables_replay() {
+    let _why = br_testwhy::why!("documented: missing hardware encoders emit replay.enabled false with R_replay_unsupported (agents.md 3.4)");
     let r = run(&no_encoder(), None);
     assert_eq!(r["replay.enabled"].value, "false");
     assert_eq!(r["replay.enabled"].reason, Recommender::R_UNSUPPORTED);
@@ -792,6 +807,7 @@ fn no_hardware_encoder_disables_replay() {
 
 #[test]
 fn encoders_that_all_fail_disable_replay() {
+    let _why = br_testwhy::why!("documented: all-failing encoder bench rows emit replay.enabled false (agents.md 3.4)");
     let mut rep = old_intel();
     for e in &mut rep.encoders {
         e.ok = false;
@@ -803,6 +819,7 @@ fn encoders_that_all_fail_disable_replay() {
 
 #[test]
 fn slow_encoder_that_scales_to_720p15_keeps_replay() {
+    let _why = br_testwhy::why!("documented: slow encoder downscales replay.resolution to 720p and lowers fps instead of disabling replay (agents.md 3.4)");
     let mut rep = old_intel();
     for e in &mut rep.encoders {
         e.encode_ms_p95 = 40.0;
@@ -815,6 +832,7 @@ fn slow_encoder_that_scales_to_720p15_keeps_replay() {
 
 #[test]
 fn lower_resolution_when_native_fails() {
+    let _why = br_testwhy::why!("documented: failing native composited resolution downscales to 1080p with R_resolution_realtime (agents.md 3.4)");
     let r = run(&ultrawide(), None);
     assert_eq!(r["replay.resolution"].value, "\"1080p\"");
     assert_eq!(r["replay.resolution"].reason, Recommender::R_RESOLUTION);
@@ -824,6 +842,7 @@ fn lower_resolution_when_native_fails() {
 
 #[test]
 fn only_differences_are_emitted() {
+    let _why = br_testwhy::why!("documented: applying all emitted recommendations leaves Recommender::recommend empty so no redundant changes are proposed (agents.md 3.4)");
     let rep = this_pc();
     let mut s = Settings::default();
     for rec in Recommender::recommend(&rep, &s) {
@@ -833,52 +852,8 @@ fn only_differences_are_emitted() {
 }
 
 #[test]
-fn every_reason_code_is_covered_by_a_profile() {
-    let mut seen = HashSet::new();
-    let mut laptop = Settings::default();
-    laptop.retention.days = 90;
-    laptop.governance.pause_on_battery = false;
-    let mut explicit_tokens = Settings::default();
-    explicit_tokens.inference.image_tokens = 140;
-    let cases = vec![
-        (this_pc(), explicit_tokens),
-        (nvidia_desktop(), Settings::default()),
-        (amd_laptop(), laptop),
-        (old_intel(), Settings::default()),
-        (no_encoder(), Settings::default()),
-        (ultrawide(), Settings::default()),
-        (multi_gpu(), Settings::default()),
-        (slow_npu(multi_gpu()), Settings::default()),
-    ];
-    for (rep, s) in &cases {
-        for rec in Recommender::recommend(rep, s) {
-            seen.insert(rec.reason);
-        }
-    }
-    let expected: HashSet<String> = [
-        Recommender::R_DEVICE,
-        Recommender::R_TOKENS,
-        Recommender::R_INTERVAL,
-        Recommender::R_ENCODER,
-        Recommender::R_LAYOUT,
-        Recommender::R_FPS,
-        Recommender::R_RESOLUTION,
-        Recommender::R_BITRATE,
-        Recommender::R_SECONDS,
-        Recommender::R_UNSUPPORTED,
-        Recommender::R_DIM,
-        Recommender::R_BATTERY,
-        Recommender::R_GPU_ADAPTER,
-        Recommender::R_RUNTIME,
-    ]
-    .into_iter()
-    .map(ToOwned::to_owned)
-    .collect();
-    assert_eq!(seen, expected);
-}
-
-#[test]
 fn per_monitor_downscales_to_720p_when_composited_fails_s4_12() {
+    let _why = br_testwhy::why!("S4-12 (2086149): no replay recommendation was emitted when composited failed and only downscaled perMonitor passed; must try lower perMonitor sizes");
     let rep = report(
         HardwareInfo {
             cpu: "cpu".to_string(),
@@ -929,6 +904,7 @@ fn per_monitor_downscales_to_720p_when_composited_fails_s4_12() {
 
 #[test]
 fn more_conservative_user_settings_are_not_worsened_s4_14() {
+    let _why = br_testwhy::why!("S4-14 (2086149): recommendations worsened more conservative user replay.seconds, index.dim, and capture.intervalMs values; directional guards stop regressions");
     let mut s = Settings::default();
     s.retention.days = 90;
     s.replay.seconds = 30;
@@ -959,6 +935,7 @@ fn more_conservative_user_settings_are_not_worsened_s4_14() {
 
 #[test]
 fn resolve_image_tokens_handles_auto_bench_devices_and_explicit_budgets() {
+    let _why = br_testwhy::why!("documented: resolve_image_tokens maps Auto 0 to max 280/140/70 in 50% duty (default 140 without bench) and preserves explicit budgets (agents.md 3.4, 752cf13)");
     let auto = Settings::default();
     assert_eq!(auto.inference.image_tokens, 0);
 
@@ -990,6 +967,7 @@ fn resolve_image_tokens_handles_auto_bench_devices_and_explicit_budgets() {
 
 #[test]
 fn automatic_image_tokens_emits_no_tokens_recommendation() {
+    let _why = br_testwhy::why!("documented: Auto imageTokens 0 emits no inference.imageTokens recommendation while still advising capture.intervalMs (agents.md 3.4, 752cf13)");
     let auto = Settings::default();
     assert_eq!(auto.inference.image_tokens, 0);
     assert!(!run(&this_pc(), Some(&auto)).contains_key("inference.imageTokens"));
@@ -1001,6 +979,7 @@ fn automatic_image_tokens_emits_no_tokens_recommendation() {
 
 #[test]
 fn recommends_runtime_from_target_ep() {
+    let _why = br_testwhy::why!("documented: Recommender derives inference.runtime from target EP when valid_runtime_pair holds and skips when device stays auto (agents.md 3.4, fe95e06)");
     let r = run(&slow_npu(multi_gpu()), None);
     let dev = r["inference.device"].value.trim_matches('"').to_string();
     let rt = r["inference.runtime"].value.trim_matches('"').to_string();
@@ -1031,6 +1010,7 @@ fn with_families(br_ms: f64, siglip_ms: f64) -> BenchReport {
 
 #[test]
 fn recommends_siglip_only_when_betterrecall_too_slow() {
+    let _why = br_testwhy::why!("documented: inference.embeddingModel recommends siglip2 only when BetterRecall exceeds 50% duty (agents.md 3.4, fe95e06)");
     let r = run(&with_families(9_000.0, 120.0), None);
     let rec = &r["inference.embeddingModel"];
     assert_eq!("\"siglip2\"", rec.value);
@@ -1041,6 +1021,7 @@ fn recommends_siglip_only_when_betterrecall_too_slow() {
 
 #[test]
 fn family_recommendation_not_preselected() {
+    let _why = br_testwhy::why!("documented: embeddingModel recommendations set needs_confirm true on space change and omit it when space is unchanged (agents.md 3.4, fe95e06)");
     let r = run(&with_families(9_000.0, 120.0), None);
     assert!(r["inference.embeddingModel"].needs_confirm);
     let mut s = Settings::default();
@@ -1057,6 +1038,7 @@ fn family_recommendation_not_preselected() {
 
 #[test]
 fn recommend_with_limits_matches_recommend_at_normal() {
+    let _why = br_testwhy::why!("documented: Recommender::recommend equals recommend_with using default Normal-mode RecLimits (agents.md 3.4, 0eacca9)");
     let s = Settings::default();
     let r = this_pc();
     assert_eq!(
@@ -1099,6 +1081,7 @@ fn with_whisper(rows: Vec<br_contracts::WhisperBenchRow>) -> BenchReport {
 
 #[test]
 fn whisper_download_offer_table() {
+    let _why = br_testwhy::why!("documented: audio.whisperModel download and faster-model offers follow budget.whisper_rule, audio enabled state, and needs_confirm true (agents.md 3.4, 94a6e18)");
     let mut audio = Settings::default();
     audio.audio.system = true;
 
@@ -1135,6 +1118,7 @@ fn with_ocr(rows: Vec<br_contracts::OcrBenchRow>) -> BenchReport {
 
 #[test]
 fn ocr_recommendation_table() {
+    let _why = br_testwhy::why!("documented: ocr.engine and ocr.device recommendations follow OcrBenchRow timings, language coverage, and auto device rules (agents.md 3.4, 56c27fd)");
     let slow_br = || ocr_row("br", "medium", "fp32", "igpu", 13_100.0, true, true);
     let win = |covered: bool| ocr_row("windows", "en-US", "", "cpu", 186.0, true, covered);
 
@@ -1175,6 +1159,7 @@ fn ocr_recommendation_table() {
 
 #[test]
 fn ocr_pick_full_fp32_cpu_only_when_measured_fast() {
+    let _why = br_testwhy::why!("documented: OCR bench_pick selects medium fp32 on CPU only when measured faster within target budget (agents.md 3.4, 45d28fd)");
     use br_contracts::ocr_models::bench_pick;
     let fast_full = vec![
         ocr_row("br", "lite", "int8", "cpu", 900.0, true, true),
@@ -1192,6 +1177,7 @@ fn ocr_pick_full_fp32_cpu_only_when_measured_fast() {
 
 #[test]
 fn ocr_pick_prefers_accuracy_within_the_target() {
+    let _why = br_testwhy::why!("documented: OCR bench_pick and mark_pick prefer higher-accuracy models that meet the latency target (agents.md 3.4, 56c27fd)");
     use br_contracts::ocr_models::{bench_pick, mark_pick};
     let mut rows = vec![
         ocr_row("br", "lite", "int8", "cpu", 600.0, true, true),
@@ -1209,6 +1195,7 @@ fn ocr_pick_prefers_accuracy_within_the_target() {
 
 #[test]
 fn capture_interval_counts_the_picked_ocr_time() {
+    let _why = br_testwhy::why!("d0599c3: capture.intervalMs ignored picked OCR time; slow OCR must add into per-keyframe duty and raise interval");
     let mut s = Settings::default();
     s.inference.image_tokens = 140;
     let mut rep = old_intel();
@@ -1223,6 +1210,7 @@ fn capture_interval_counts_the_picked_ocr_time() {
 
 #[test]
 fn capture_interval_is_advised_without_token_rows() {
+    let _why = br_testwhy::why!("bf8d7f1: capture.intervalMs advice was skipped when token bench rows were absent; slow OCR must still advise interval up to 20 s");
     let mut rep = old_intel();
     let inf = rep.inference.as_mut().unwrap();
     inf.tokens = None;

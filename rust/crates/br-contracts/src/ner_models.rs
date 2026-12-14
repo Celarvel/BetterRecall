@@ -148,6 +148,7 @@ mod tests {
 
     #[test]
     fn bench_pick_prefers_full_within_150_ms_and_spans_match_by_overlap() {
+        let _why = br_testwhy::why!("documented: NER model pick prefers full precision within the 150 ms target and falls back to fastest runnable (agents.md 3.5)");
         let row = |p: &str, d: &str, ms: f64| crate::NerBenchRow {
             precision: p.to_string(),
             device: d.to_string(),
@@ -169,6 +170,7 @@ mod tests {
 
     #[test]
     fn gpu_pick_gives_way_to_cpu_device_settings() {
+        let _why = br_testwhy::why!("ac6e8f6: NER GPU bench pick ignored explicit CPU or GPU-yield device settings; apply_pick must honour CPU and NPU settings");
         let gpu = crate::model_pick::ModelPick::of(
             crate::model_pick::KIND_NER,
             &pick_candidate(&crate::NerBenchRow {
@@ -190,6 +192,7 @@ mod tests {
 
     #[test]
     fn apply_pick_follows_the_pick_for_auto_only() {
+        let _why = br_testwhy::why!("documented: NER bench pick applies only when settings are auto; explicit user precision overrides it (agents.md 3.10)");
         let pick = crate::model_pick::ModelPick::of(
             crate::model_pick::KIND_NER,
             &pick_candidate(&crate::NerBenchRow {
@@ -211,6 +214,7 @@ mod tests {
 
     #[test]
     fn amd_npu_pick_is_applied_and_selects_the_full_file() {
+        let _why = br_testwhy::why!("D-2 (2c6aea8): AMD NPU NER picks were dropped because npu was missing from NER_PICK_DEVICES; npu pick must apply and select full model");
         let npu = crate::model_pick::ModelPick::of(
             crate::model_pick::KIND_NER,
             &pick_candidate(&crate::NerBenchRow {
@@ -233,6 +237,7 @@ mod tests {
 
     #[test]
     fn precision_rules() {
+        let _why = br_testwhy::why!("documented: inference.nerPrecision int8 runs on CPU model.int8.onnx while full selects model.onnx (agents.md 3.10)");
         assert!(uses_cpu_file("auto", "auto", "auto"));
         assert!(!uses_cpu_file("igpu", "auto", "auto"));
         assert!(!uses_cpu_file("auto", "auto", "full"));
@@ -244,6 +249,7 @@ mod tests {
 
     #[test]
     fn device_setting_rules() {
+        let _why = br_testwhy::why!("documented: NER device routing follows OCR/inference device settings and falls back to CPU on auto/npu or yield (agents.md 3.5, 3.10)");
         assert_eq!("cpu", device_setting("auto", "auto"));
         assert_eq!("cpu", device_setting("npu", "auto"));
         assert_eq!("cpu", device_setting("cpu", "auto"));
@@ -259,6 +265,7 @@ mod tests {
 
     #[test]
     fn keep_files_cpu_and_gpu_and_transition() {
+        let _why = br_testwhy::why!("documented: NER variant pruning keeps the active file until the newly chosen variant is on disk (agents.md 3.2)");
         assert_eq!(vec![CPU_FILE], keep_files(true, |_| false));
         assert_eq!(vec![FULL_FILE], keep_files(false, |_| false));
         assert_eq!(vec![CPU_FILE], keep_files(true, |_| true));

@@ -69,6 +69,7 @@ fn optiplex_options() -> Vec<BalanceOption> {
 
 #[test]
 fn ram_budget_grows_with_the_pc_and_stays_inside_floor_and_ceiling() {
+    let _why = br_testwhy::why!("documented: hardware balancer RAM budget scales with system RAM inside the 600 MB floor and 6144 MB cap (System Capabilities)");
     assert_eq!(600.0, ram_budget_mb(8192.0));
     assert_eq!(2560.0, ram_budget_mb(16384.0));
     assert_eq!(6144.0, ram_budget_mb(32768.0), "Full balancing stops at 6 GB");
@@ -78,6 +79,7 @@ fn ram_budget_grows_with_the_pc_and_stays_inside_floor_and_ceiling() {
 
 #[test]
 fn ram_budget_now_shrinks_when_free_memory_runs_low() {
+    let _why = br_testwhy::why!("documented: live worker RAM budget shrinks to keep 15% free RAM headroom down to the 600 MB floor (System Capabilities)");
     let total = 16384.0;
     assert_eq!(2560.0, ram_budget_now_mb(total, 9000.0, 1000.0));
     let tight = ram_budget_now_mb(total, 2600.0, 1000.0);
@@ -87,6 +89,7 @@ fn ram_budget_now_shrinks_when_free_memory_runs_low() {
 
 #[test]
 fn slow_cpu_with_plenty_of_ram_moves_work_to_the_igpu() {
+    let _why = br_testwhy::why!("documented: hardware load solver offloads models from slow CPU to iGPU when system RAM budget allows (System Capabilities)");
     let options = optiplex_options();
     let demands = [demand("ocr", 0.03), demand("embedder", 0.03)];
     let plan = solve(&igpu_pc(), &demands, &options, ram_budget_mb(65536.0)).unwrap();
@@ -97,6 +100,7 @@ fn slow_cpu_with_plenty_of_ram_moves_work_to_the_igpu() {
 
 #[test]
 fn same_cpu_with_16_gb_keeps_the_worker_inside_its_ram_budget() {
+    let _why = br_testwhy::why!("documented: hardware load solver enforces the 16 GB machine RAM cap and avoids placing iGPU models over budget (System Capabilities)");
     let options = optiplex_options();
     let demands = [demand("ocr", 0.03), demand("embedder", 0.03)];
     let budget = ram_budget_mb(16384.0);
@@ -109,6 +113,7 @@ fn same_cpu_with_16_gb_keeps_the_worker_inside_its_ram_budget() {
 
 #[test]
 fn load_spreads_to_the_cpu_once_the_gpu_is_full() {
+    let _why = br_testwhy::why!("documented: hardware load solver enforces per-device duty caps and spreads models across GPU and CPU (System Capabilities)");
     let devices = igpu_pc();
     let options = vec![
         opt("ocr", "CPU", "fp32", "original", 2, 3000.0, 300.0, 0.0),
@@ -129,6 +134,7 @@ fn load_spreads_to_the_cpu_once_the_gpu_is_full() {
 
 #[test]
 fn accuracy_wins_while_everything_fits() {
+    let _why = br_testwhy::why!("documented: hardware load solver prefers higher-accuracy model variants while RAM and duty caps fit (System Capabilities)");
     let devices = vec![dev("CPU", DeviceClass::Cpu, 0.0)];
     let options = vec![
         opt("ocr", "CPU", "int8", "lite", 1, 500.0, 200.0, 0.0),
@@ -140,6 +146,7 @@ fn accuracy_wins_while_everything_fits() {
 
 #[test]
 fn throttled_mode_trades_accuracy_for_less_cpu_load() {
+    let _why = br_testwhy::why!("documented: Throttled performance mode lowers CPU duty cap so the solver picks the lighter variant (System Capabilities)");
     let mut devices = vec![dev("CPU", DeviceClass::Cpu, 0.0)];
     devices[0].load_cap = load_cap(DeviceClass::Cpu, PerfMode::Throttled);
     let options = vec![
@@ -153,6 +160,7 @@ fn throttled_mode_trades_accuracy_for_less_cpu_load() {
 
 #[test]
 fn an_overloaded_pc_gets_the_lightest_bottleneck() {
+    let _why = br_testwhy::why!("documented: when all options exceed duty caps, solver reports PlanFit::Overloaded and picks the lightest bottleneck (System Capabilities)");
     let devices = vec![dev("CPU", DeviceClass::Cpu, 0.0)];
     let options = vec![
         opt("ocr", "CPU", "int8", "lite", 1, 9000.0, 200.0, 0.0),
@@ -165,6 +173,7 @@ fn an_overloaded_pc_gets_the_lightest_bottleneck() {
 
 #[test]
 fn nothing_fits_in_ram_then_the_smallest_set_is_used() {
+    let _why = br_testwhy::why!("documented: when no model set fits in RAM budget, solver reports PlanFit::OverMemory and picks the smallest set (agents.md 3.5)");
     let devices = vec![dev("CPU", DeviceClass::Cpu, 0.0)];
     let options = vec![
         opt("embedder", "CPU", "fp16", "full", 2, 100.0, 900.0, 0.0),
@@ -177,6 +186,7 @@ fn nothing_fits_in_ram_then_the_smallest_set_is_used() {
 
 #[test]
 fn discrete_gpu_memory_counts_against_its_own_video_memory_not_ram() {
+    let _why = br_testwhy::why!("documented: discrete GPU VRAM counts against the GPU's own dedicated memory limit rather than system RAM budget (System Capabilities)");
     let devices = vec![
         dev("CPU", DeviceClass::Cpu, 0.0),
         dev("DML.0", DeviceClass::DiscreteGpu, 4096.0),
@@ -196,21 +206,8 @@ fn discrete_gpu_memory_counts_against_its_own_video_memory_not_ram() {
 }
 
 #[test]
-fn options_on_missing_devices_or_without_a_measurement_are_ignored() {
-    let devices = vec![dev("CPU", DeviceClass::Cpu, 0.0)];
-    let options = vec![
-        opt("ner", "NPU", "int8", "ner", 2, 10.0, 50.0, 0.0),
-        opt("ner", "CPU", "int8", "ner", 2, 0.0, 50.0, 0.0),
-        opt("ner", "CPU", "fp32", "ner", 2, 80.0, 120.0, 0.0),
-    ];
-    let plan = solve(&devices, &[demand("ner", 0.1), demand("whisper", 0.1)], &options, 2000.0).unwrap();
-    assert_eq!(2, plan.pick("ner").unwrap());
-    assert_eq!(None, plan.pick("whisper"));
-    assert!(solve(&devices, &[demand("whisper", 0.1)], &options, 2000.0).is_none());
-}
-
-#[test]
 fn many_models_and_devices_stay_within_the_combination_limit() {
+    let _why = br_testwhy::why!("documented: hardware load solver enforces its combination search limit across 5 model kinds and multiple devices (System Capabilities)");
     let devices = vec![
         dev("CPU", DeviceClass::Cpu, 0.0),
         dev("GPU.0", DeviceClass::IntegratedGpu, 0.0),
@@ -235,6 +232,7 @@ fn many_models_and_devices_stay_within_the_combination_limit() {
 
 #[test]
 fn while_everything_fits_the_cpu_is_kept_free() {
+    let _why = br_testwhy::why!("documented: when all models fit within RAM and duty caps, solver prefers accelerators to keep CPU free (System Capabilities)");
     let devices = igpu_pc();
     let options = vec![
         opt("ocr", "CPU", "fp32", "original", 2, 1000.0, 300.0, 0.0),

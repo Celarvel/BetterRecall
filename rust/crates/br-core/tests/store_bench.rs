@@ -16,6 +16,7 @@ use common::{TempStore, vec_info, vec_near, vec_seeded};
 #[test]
 #[ignore = "benchmark, minutes"]
 fn search_latency_at_250k_rows() {
+    let _why = br_testwhy::why!("documented: 250k-row search stays under 100 ms median with >=0.90 binary prefilter recall (agents.md 3.4)");
     const TOTAL: usize = 250_000;
     const BATCH: usize = 10_000;
     let mut t = TempStore::new();
@@ -126,6 +127,7 @@ fn search_latency_at_250k_rows() {
 #[test]
 #[ignore = "benchmark"]
 fn stats_cost_at_30k_rows() {
+    let _why = br_testwhy::why!("O53-06 (fea80a7): count(*) on encrypted vectors took 330 ms at 30k rows on 5 s status tick; ix_vectors_dim keeps stats count cheap");
     const TOTAL: usize = 30_000;
     let mut t = TempStore::new();
     let info = vec_info();

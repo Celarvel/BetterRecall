@@ -284,6 +284,7 @@ mod tests {
 
     #[test]
     fn create_command_layout() {
+        let _why = br_testwhy::why!("documented: TPM 2.0 TPM2_Create command format seals 32-byte key as TPM_ALG_KEYEDHASH SHA-256 under SRK 0x81000001 (agents.md 3.4)");
         let c = cmd_create_sealed(SRK_HANDLE, &[0xAB; 32]);
         assert_eq!(&c[0..2], &TPM_ST_SESSIONS.to_be_bytes());
         assert_eq!(u32::from_be_bytes(c[2..6].try_into().unwrap()) as usize, c.len());
@@ -302,6 +303,7 @@ mod tests {
 
     #[test]
     fn create_response_gives_blob_that_validates() {
+        let _why = br_testwhy::why!("documented: TPM sealed key blob format is TPM2B_PRIVATE+TPM2B_PUBLIC and rejects trailing bytes or altered attributes (agents.md 3.4)");
         let private = vec![9u8; 120];
         let public = sealed_public();
         let mut params = Vec::new();
@@ -325,6 +327,7 @@ mod tests {
 
     #[test]
     fn error_codes_map_to_tpm20_hresults() {
+        let _why = br_testwhy::why!("documented: TPM response codes map to 0x80280000|rc so transient TPM errors are retried and truncated frames fail (agents.md 3.4)");
         assert_eq!(parse_load(&resp(0x922, &[])), Err(0x8028_0922_u32 as i32));
         assert!(crate::win32::tpm_transient(rc_to_hr(0x922)));
         assert_eq!(response_rc(&[0; 4]), Err(E_UNEXPECTED));
@@ -335,6 +338,7 @@ mod tests {
 
     #[test]
     fn unseal_and_load_responses() {
+        let _why = br_testwhy::why!("documented: TPM2_Load, TPM2_Unseal and TPM2_FlushContext wire framing extracts handle and 32-byte unsealed key (agents.md 3.4)");
         let mut body = 0x8000_0001_u32.to_be_bytes().to_vec();
         body.extend_from_slice(&[0, 0, 0, 0]);
         assert_eq!(parse_load(&resp(0, &body)), Ok(0x8000_0001));

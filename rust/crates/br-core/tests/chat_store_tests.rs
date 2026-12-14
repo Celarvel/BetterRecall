@@ -51,6 +51,7 @@ fn rec(id: &str, messages: i32, start: DateTime<Utc>, transcript: &str) -> ChatR
 
 #[test]
 fn save_appends_and_reads_back() {
+    let _why = br_testwhy::why!("documented: encrypted chat store persists messages, provider transcript and capture sources across updates (agents.md 3.4)");
     let t = TempStore::new();
     let start = Utc::now() - ChronoDuration::hours(2);
     t.store().save_chat(&rec("c1", 2, start, "[]")).expect("save 1");
@@ -67,6 +68,7 @@ fn save_appends_and_reads_back() {
 
 #[test]
 fn list_rename_delete() {
+    let _why = br_testwhy::why!("documented: chat list orders newest first, rename enforces CHAT_TITLE_MAX length cap, and delete/clear remove saved chats (agents.md 2.2, 3.4)");
     let t = TempStore::new();
     let start = Utc::now() - ChronoDuration::hours(2);
     t.store().save_chat(&rec("old", 2, start, "[]")).expect("save");
@@ -97,6 +99,7 @@ fn list_rename_delete() {
 
 #[test]
 fn purging_a_capture_removes_chats_that_cite_it() {
+    let _why = br_testwhy::why!("1617602, bbb4259: purge left saved chats quoting deleted captures; purging by id or range must delete every citing chat (agents.md 5)");
     for by_range in [false, true] {
         let t = TempStore::new();
         let old = Utc::now() - ChronoDuration::days(3);
@@ -130,6 +133,7 @@ fn purging_a_capture_removes_chats_that_cite_it() {
 
 #[test]
 fn retention_removes_old_chats_and_searches() {
+    let _why = br_testwhy::why!("1617602: retention left expired chats and search history behind; maintenance must prune chats and searches past retention.days (agents.md 3.4, 5)");
     let t = TempStore::new();
     let now = Utc::now();
     t.store()
@@ -153,6 +157,7 @@ fn retention_removes_old_chats_and_searches() {
 
 #[test]
 fn time_purge_removes_chats_active_in_the_window() {
+    let _why = br_testwhy::why!("documented: purge range and purge last remove saved chats with messages inside the purged time window (agents.md 3.4)");
     let t = TempStore::new();
     let start = Utc::now() - ChronoDuration::hours(2);
     t.store().save_chat(&rec("inside", 2, start, "[]")).expect("save");
@@ -176,6 +181,7 @@ fn time_purge_removes_chats_active_in_the_window() {
 
 #[test]
 fn usage_accumulates_per_day_and_survives_reopen() {
+    let _why = br_testwhy::why!("documented: ai_usage daily request and token budget counters accumulate per local day and persist across store reopen (agents.md 3.4)");
     let mut t = TempStore::new();
     let start = Utc::now() - ChronoDuration::hours(2);
     assert_eq!(t.store().ai_usage("2026-11-12").expect("u"), (0, 0));
@@ -258,6 +264,7 @@ fn citing_chat(chat_id: &str, capture_id: &str, at: DateTime<Utc>) -> ChatRecord
 
 #[test]
 fn purged_words_leave_the_fts_index_and_the_file() {
+    let _why = br_testwhy::why!("bbb4259: FTS5 kept deleted terms on disk after purge; FTS5 secure-delete must erase purged words from every decrypted database page (agents.md 5)");
     let mut t = TempStore::new();
     let id = add_ready(
         t.store(),
@@ -287,6 +294,7 @@ fn purged_words_leave_the_fts_index_and_the_file() {
 
 #[test]
 fn existing_store_gets_secure_delete_and_loses_words_of_earlier_deletes() {
+    let _why = br_testwhy::why!("bbb4259: migrating an existing store to FTS5 secure-delete + one-time optimize must erase terms deleted before the upgrade (agents.md 3.4, 5)");
     let mut t = TempStore::new();
     add_ready(
         t.store(),
@@ -338,6 +346,7 @@ fn existing_store_gets_secure_delete_and_loses_words_of_earlier_deletes() {
 
 #[test]
 fn retention_drops_recent_chats_citing_expired_captures() {
+    let _why = br_testwhy::why!("bbb4259: retention kept recent chats quoting expired captures; any capture expiry must delete chats citing it (agents.md 3.4, 5)");
     let t = TempStore::new();
     let cap = add_ready(
         t.store(),
@@ -367,6 +376,7 @@ fn retention_drops_recent_chats_citing_expired_captures() {
 
 #[test]
 fn open_once_drops_saved_chats_citing_captures_deleted_before_the_fix() {
+    let _why = br_testwhy::why!("bbb4259: one-time chat_cite_sweep at store open must remove saved chats citing captures deleted before the fix (agents.md 3.4, 5)");
     let mut t = TempStore::new();
     let cap = add_ready(
         t.store(),

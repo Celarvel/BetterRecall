@@ -139,6 +139,7 @@ fn wait_for(cond: impl Fn() -> bool) {
 
 #[test]
 fn public_pipe_round_trip_with_client_trust_check() {
+    let _why = br_testwhy::why!("documented: PipeClient verifies server PID and image path on connect, exchanges JSON lines, and server writes connect audit row (agents.md 2.2)");
     let f = PipeFixture::new();
     let mut c = f.connect(PipeKind::Public);
     assert_eq!(ProcessInfo::current_pid(), c.server_pid());
@@ -157,6 +158,7 @@ fn public_pipe_round_trip_with_client_trust_check() {
 
 #[test]
 fn client_rejects_wrong_server_image_and_reports_not_running() {
+    let _why = br_testwhy::why!("documented: PipeClient rejects a server whose executable does not match expected agent image with NotTrusted and missing pipe with NotRunning (agents.md 2.2)");
     let f = PipeFixture::new();
     let self_exe = ProcessInfo::current_image().unwrap();
     let (r, c) = PipeClient::connect(
@@ -180,6 +182,7 @@ fn client_rejects_wrong_server_image_and_reports_not_running() {
 
 #[test]
 fn ui_pipe_rejects_other_images() {
+    let _why = br_testwhy::why!("documented: UI pipe rejects any process other than ui/BetterRecall.UI.exe with Client not allowed. and closes immediately (agents.md 2.1, 2.2)");
     let f = PipeFixture::new();
     let mut c = f.connect(PipeKind::Ui);
     let line = c.read_line(&CancelToken::none()).unwrap().unwrap();
@@ -196,6 +199,7 @@ fn ui_pipe_rejects_other_images() {
 
 #[test]
 fn allow_clients_narrows_the_public_pipe() {
+    let _why = br_testwhy::why!("documented: non-empty ipc.allowClients restricts public pipe access to listed executable paths only (agents.md 2.1, 3.10)");
     let f = PipeFixture::new();
     let self_exe = ProcessInfo::current_image().unwrap();
     f.set(serde_json::json!({"ipc": {"allowClients": [r"C:\Tools\other.exe"]}}));
@@ -217,6 +221,7 @@ fn allow_clients_narrows_the_public_pipe() {
 
 #[test]
 fn security_descriptor_has_deny_network_user_only_and_medium_label() {
+    let _why = br_testwhy::why!("documented: named pipe SDDL enforces current-user-only protected DACL, denies NETWORK (NU), and sets medium integrity label (ME) (agents.md 2.2)");
     let probe = PipeServer::new(
         &test_pipe_name("sddl"),
         PipeKind::Public,
@@ -238,6 +243,7 @@ fn security_descriptor_has_deny_network_user_only_and_medium_label() {
 
 #[test]
 fn first_pipe_instance_flag_refuses_a_second_server() {
+    let _why = br_testwhy::why!("documented: PipeServer uses FILE_FLAG_FIRST_PIPE_INSTANCE to stop pipe squatting by a second server (agents.md 2.2)");
     let f = PipeFixture::new();
     let other = PipeServer::new(
         &f.name(PipeKind::Public),
@@ -251,6 +257,7 @@ fn first_pipe_instance_flag_refuses_a_second_server() {
 
 #[test]
 fn settings_toggle_pipes_live() {
+    let _why = br_testwhy::why!("documented: PipeManager starts and stops public and MCP pipes live when ipc.enabled or mcp.enabled changes (agents.md 2.2)");
     let f = PipeFixture::new();
     let self_exe = ProcessInfo::current_image().unwrap();
     assert!(f.pipes.mcp().is_none());
@@ -286,6 +293,7 @@ fn settings_toggle_pipes_live() {
 
 #[test]
 fn stop_does_not_wait_for_one_slow_pipe_before_the_others() {
+    let _why = br_testwhy::why!("C4 (7ca50f3): sequential pipe stop let one slow client keep other pipes serving at shutdown; PipeManager must stop all pipes in parallel (agents.md 5)");
     let f = PipeFixture::new();
     let self_exe = ProcessInfo::current_image().unwrap();
     f.set(serde_json::json!({"mcp": {"enabled": true}}));
@@ -341,6 +349,7 @@ fn stop_does_not_wait_for_one_slow_pipe_before_the_others() {
 
 #[test]
 fn four_concurrent_clients() {
+    let _why = br_testwhy::why!("documented: public named pipe serves 4 concurrent client instances (agents.md 2.2)");
     let f = PipeFixture::new();
     let mut clients: Vec<PipeClient> = (0..4).map(|_| f.connect(PipeKind::Public)).collect();
     for c in &mut clients {
@@ -351,6 +360,7 @@ fn four_concurrent_clients() {
 
 #[test]
 fn oversized_line_gets_error_and_close() {
+    let _why = br_testwhy::why!("documented: public pipe request exceeding 4096 bytes returns Line exceeds 4096 bytes. and closes the connection (agents.md 2.2)");
     let f = PipeFixture::new();
     let mut c = f.connect(PipeKind::Public);
     let big = format!("search {}", "x".repeat(5000));
@@ -361,6 +371,7 @@ fn oversized_line_gets_error_and_close() {
 
 #[test]
 fn bom_and_crlf_on_the_wire() {
+    let _why = br_testwhy::why!("documented: pipe server strips leading UTF-8 BOM and CRLF line endings on the wire (agents.md 2.2)");
     let f = PipeFixture::new();
     let stream = PipeClient::connect_raw(&f.name(PipeKind::Public), 2000).expect("raw connect");
     let raw = [0xEFu8, 0xBB, 0xBF, b'p', b'i', b'n', b'g', b'\r', b'\n'];
@@ -376,6 +387,7 @@ fn bom_and_crlf_on_the_wire() {
 
 #[test]
 fn subscribe_status_and_captures_streams() {
+    let _why = br_testwhy::why!("documented: subscribe streams status updates and subscribe captures streams capture events without leaking full OCR text (agents.md 2.2)");
     let f = PipeFixture::new();
     let mut s = f.connect(PipeKind::Public);
     assert_eq!(
@@ -428,6 +440,7 @@ fn subscribe_status_and_captures_streams() {
 
 #[test]
 fn slow_subscriber_is_disconnected() {
+    let _why = br_testwhy::why!("documented: subscribe drops slow subscribers once 64 queued events overflow instead of growing memory unboundedly (agents.md 2.2)");
     let f = PipeFixture::new();
     let mut s = f.connect(PipeKind::Public);
     assert!(
@@ -450,6 +463,7 @@ fn slow_subscriber_is_disconnected() {
 
 #[test]
 fn idle_connection_is_closed() {
+    let _why = br_testwhy::why!("documented: non-UI pipe connections close after ipc.idleTimeoutS of inactivity (agents.md 2.2, 3.10)");
     let f = PipeFixture::new();
     f.pipes
         .set_idle_timeout_for_test(Some(Duration::from_millis(500)));
@@ -465,6 +479,7 @@ fn idle_connection_is_closed() {
 
 #[test]
 fn server_check_rejects_a_peer_that_started_after_the_connection() {
+    let _why = br_testwhy::why!("aea96af: PID reuse bypassed image-only pipe trust; PipeServer must reject peers whose process start time is after connect time (agents.md 2.2, 5)");
     let server = PipeServer::new(
         &test_pipe_name("b14"),
         PipeKind::Public,
@@ -492,6 +507,7 @@ fn server_check_rejects_a_peer_that_started_after_the_connection() {
 
 #[test]
 fn client_image_lookup_refuses_a_process_newer_than_the_connection() {
+    let _why = br_testwhy::why!("aea96af: PID reuse guard on client image lookup rejects processes started after the connection timestamp bound (agents.md 2.2, 5)");
     let pid = ProcessInfo::current_pid();
     let past = Utc::now() - ChronoDuration::days(365);
     assert!(ProcessInfo::image_path_if_started_before(pid, past).is_none());
@@ -501,6 +517,7 @@ fn client_image_lookup_refuses_a_process_newer_than_the_connection() {
 
 #[test]
 fn throttle_merges_repeats_per_key_and_caps_the_total() {
+    let _why = br_testwhy::why!("aea96af: AuditThrottle merges repeated connect/reject events per key (case-insensitive) and enforces per-minute global cap (agents.md 2.2, 5)");
     let t = AuditThrottle::new(Duration::from_secs(60), 3, 512);
     let t0 = std::time::Instant::now();
     assert_eq!(1, t.admit("a", t0));
@@ -517,6 +534,7 @@ fn throttle_merges_repeats_per_key_and_caps_the_total() {
 
 #[test]
 fn pipe_server_reject_throttle_uses_monotonic_clock_b4() {
+    let _why = br_testwhy::why!("B4 (175c6aa): after system clock stepped back, rejected pipe connects stopped being audited; AuditThrottle must use monotonic clock (agents.md 5)");
     let name = format!("brtest.b4.{}", std::process::id());
     let rejects: Arc<Mutex<Vec<i32>>> = Arc::new(Mutex::new(Vec::new()));
     let rejects_cb = rejects.clone();
@@ -558,6 +576,7 @@ fn pipe_server_reject_throttle_uses_monotonic_clock_b4() {
 
 #[test]
 fn revoked_means_a_permission_turned_off() {
+    let _why = br_testwhy::why!("documented: turning off any public IPC permission switch triggers live connection drop via PipeManager::revoked (agents.md 2.2)");
     let on = br_contracts::IpcSettings {
         allow_control: true,
         allow_purge: true,
@@ -598,6 +617,7 @@ fn revoked_means_a_permission_turned_off() {
 
 #[test]
 fn removing_a_client_from_allow_clients_drops_its_live_connection() {
+    let _why = br_testwhy::why!("aea96af: changing ipc.allowClients kept already-connected clients alive; removing a client must drop its live public connection immediately (agents.md 2.2, 5)");
     let f = PipeFixture::new();
     let self_exe = ProcessInfo::current_image().unwrap();
     f.set(serde_json::json!({"ipc": {"allowClients": [self_exe]}}));
@@ -616,6 +636,7 @@ fn removing_a_client_from_allow_clients_drops_its_live_connection() {
 
 #[test]
 fn turning_a_permission_off_drops_live_connections() {
+    let _why = br_testwhy::why!("documented: turning off a public IPC permission (such as ipc.allowControl) drops live public connections immediately (agents.md 2.2)");
     let f = PipeFixture::new();
     f.set(serde_json::json!({"ipc": {"allowControl": true}}));
     let mut c = f.connect(PipeKind::Public);
@@ -633,6 +654,7 @@ fn turning_a_permission_off_drops_live_connections() {
 
 #[test]
 fn pipe_manager_names_follow_home() {
+    let _why = br_testwhy::why!("bbb4259: dev/test instances shared pipe names with installed home; PipeManager must scope UI, public and MCP pipe names to the data home (agents.md 2.4, 5)");
     let home = TempHome::new(Some("dpapi"));
     let s = Settings::default();
     let ui = PipeManager::default_name_for_home(PipeKind::Ui, &s, home.path());
@@ -646,6 +668,7 @@ fn pipe_manager_names_follow_home() {
 
 #[test]
 fn same_install_file_fixed_install_and_home_shim() {
+    let _why = br_testwhy::why!("B12 (7ca50f3), F3 (4e45a58): allowClients entries for 0.2.x versioned files and app/bin/betterrecall.cmd must map to the fixed install folder only (agents.md 2.2, 5)");
     let install = Path::new(r"C:\Users\u\AppData\Local\Programs\BetterRecall");
     let cli = Some(r"C:\Users\u\AppData\Local\Programs\BetterRecall\betterrecall.exe");
     let shim = r"C:\Users\u\AppData\Local\BetterRecall\app\bin\betterrecall.cmd";
@@ -687,6 +710,7 @@ fn same_install_file_fixed_install_and_home_shim() {
 
 #[test]
 fn pipe_stream_overlapped_read_cancellation_completes_cleanly_s3_12() {
+    let _why = br_testwhy::why!("S3-12 (13f64ff, a82244e): overlapped cancel event was created after I/O started; event must be armed before ReadFile so cancellation returns Interrupted cleanly (agents.md 5)");
     use br_core::CancelSource;
 
     let f = PipeFixture::new();
@@ -717,6 +741,7 @@ fn pipe_stream_overlapped_read_cancellation_completes_cleanly_s3_12() {
 
 #[test]
 fn audit_throttle_globally_capped_key_not_starved_next_window_s3_14() {
+    let _why = br_testwhy::why!("S3-14 (13f64ff): globally capped audit key got a cooldown without a logged row and starved next window; must emit merged count in next window (agents.md 5)");
     let t = AuditThrottle::new(Duration::from_secs(60), 2, 512);
     let t0 = Instant::now();
     assert_eq!(1, t.admit("k1", t0));
@@ -727,6 +752,7 @@ fn audit_throttle_globally_capped_key_not_starved_next_window_s3_14() {
 
 #[test]
 fn peer_gone_turns_true_when_the_client_end_closes_sweep11_c4() {
+    let _why = br_testwhy::why!("C4 (34a400d): killed MCP client left its approval prompt blocking until 60 s timeout; PipeStream::peer_gone must detect client disconnect (agents.md 3.4, 5)");
     use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE};
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
@@ -772,6 +798,7 @@ fn peer_gone_turns_true_when_the_client_end_closes_sweep11_c4() {
 
 #[test]
 fn image_moved_away_after_start_is_not_still_at_path() {
+    let _why = br_testwhy::why!("F1r1 (2cba37b): renamed-away and replaced pipe client passed path/hash trust; pipe trust must compare volume and file ID of the running image (agents.md 3.4, 5)");
     let dir = common::test_tmp_root().join(format!("f1r1-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

@@ -4944,6 +4944,7 @@ mod describe_ticket_tests {
 
     #[test]
     fn sweep_drops_expired_and_returns_next_deadline() {
+        let _why = br_testwhy::why!("A4 (8d46ade): Describe preview tickets survived expiry; sweeper must drop expired tickets and schedule the next deadline (agents.md 5)");
         let now = Instant::now();
         let later = now + Duration::from_secs(60);
         let latest = now + Duration::from_secs(90);
@@ -4970,6 +4971,7 @@ mod describe_ticket_tests {
 
     #[test]
     fn clear_bumps_epoch_and_drops_all() {
+        let _why = br_testwhy::why!("A4 (8d46ade): Describe preview could finish after lock/panic during redaction; clear must bump describe epoch and drop all tickets (agents.md 5)");
         let tickets: DescribeTickets = Arc::new(Mutex::new(HashMap::new()));
         tickets
             .lock()
@@ -4985,6 +4987,7 @@ mod describe_ticket_tests {
 
     #[test]
     fn sweeper_drops_expired_ticket_then_stops() {
+        let _why = br_testwhy::why!("A4 (8d46ade): Describe ticket sweeper must drop expired screenshot tickets and stop its background thread when empty (agents.md 5)");
         let tickets: DescribeTickets = Arc::new(Mutex::new(HashMap::new()));
         tickets.lock().unwrap().entry(1).or_default().insert(
             "t".into(),

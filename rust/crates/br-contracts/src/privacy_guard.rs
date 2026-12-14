@@ -581,12 +581,14 @@ mod tests {
 
     #[test]
     fn unchanged_settings_report_nothing() {
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): unchanged settings must report no weakened privacy keys (agents.md 3.5)");
         let a = s();
         assert!(weakened_keys(&a, &a).is_empty());
     }
 
     #[test]
     fn guarded_keys_list_matches_extract() {
+        let _why = br_testwhy::why!("documented: extracted HMAC map must cover all 48 GUARDED_PRIVACY_KEYS with no omissions (agents.md 3.4, 3.5)");
         let vals = extract_guarded_values(&s());
         assert_eq!(vals.len(), GUARDED_PRIVACY_KEYS.len());
         for &k in GUARDED_PRIVACY_KEYS {
@@ -596,6 +598,7 @@ mod tests {
 
     #[test]
     fn security_keys_both_directions() {
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): weakening any guarded security.* key must trigger presence check while strengthening does not (agents.md 3.10)");
         let base = s();
 
         let cases: Vec<Case> = vec![
@@ -648,6 +651,7 @@ mod tests {
 
     #[test]
     fn privacy_bools_and_thresholds_both_directions() {
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): weakening any guarded privacy.* bool or threshold requires presence confirmation (agents.md 3.10)");
         let base = s();
         let cases: Vec<Case> = vec![
             ("privacy.honorDisplayAffinity", |x| x.privacy.honor_display_affinity = true, |x| x.privacy.honor_display_affinity = false),
@@ -681,6 +685,7 @@ mod tests {
 
     #[test]
     fn deny_lists_order_and_add_ok_removal_weakens() {
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): removing an entry from deny lists weakens privacy while adding or reordering does not (agents.md 3.5)");
         let mut a = s();
         a.privacy.deny_processes = vec!["a.exe".into(), "b.exe".into()];
         a.privacy.deny_path_prefixes = vec![r"C:\secret".into(), r"D:\vault".into()];
@@ -707,6 +712,7 @@ mod tests {
 
     #[test]
     fn audio_and_replay_both_directions() {
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): enabling audio capture or disabling replay.encryptExports weakens privacy (agents.md 3.5, 3.10)");
         let base = s();
         let cases: Vec<Case> = vec![
             ("audio.system", |x| x.audio.system = false, |x| x.audio.system = true),
@@ -725,6 +731,7 @@ mod tests {
 
     #[test]
     fn ai_keys_both_directions() {
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): enabling cloud AI, fullImages, bypassPermissions or wider ai.share weakens privacy (agents.md 3.10)");
         let base = s();
         let cases: Vec<Case> = vec![
             ("ai.enabled", |x| x.ai.enabled = false, |x| x.ai.enabled = true),
@@ -746,6 +753,7 @@ mod tests {
 
     #[test]
     fn ai_endpoint_and_provider_weaken_only_while_ai_is_on() {
+        let _why = br_testwhy::why!("F-3 (e37291d): ai.endpoint and ai.provider were unguarded; changing them while ai.enabled is true must require presence confirmation");
         let mut a = s();
         let mut b = s();
         b.ai.endpoint = "https://elsewhere.example/v1".into();
@@ -767,6 +775,7 @@ mod tests {
 
     #[test]
     fn restore_brings_back_background_relock_and_ai_endpoint() {
+        let _why = br_testwhy::why!("F-3 (e37291d): security.backgroundRelockMin and ai.endpoint were unguarded; SettingsGuard restore must revert out-of-app weakenings");
         let mut guard = s();
         guard.ai.enabled = true;
         let vals = extract_guarded_values(&guard);
@@ -781,6 +790,7 @@ mod tests {
 
     #[test]
     fn ipc_keys_both_directions() {
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): broadening public IPC switches or allowClients weakens privacy and requires presence confirmation (agents.md 3.10)");
         let base = s();
         let cases: Vec<Case> = vec![
             ("ipc.enabled", |x| x.ipc.enabled = false, |x| x.ipc.enabled = true),
@@ -815,6 +825,7 @@ mod tests {
 
     #[test]
     fn mcp_keys_and_tools_both_directions() {
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): enabling MCP, fullImages, bypassPermissions or any tool weakens privacy (agents.md 3.10)");
         let base = s();
         let cases: Vec<Case> = vec![
             ("mcp.enabled", |x| x.mcp.enabled = false, |x| x.mcp.enabled = true),
@@ -844,6 +855,7 @@ mod tests {
 
     #[test]
     fn log_level_both_directions() {
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): making log.level more verbose weakens privacy while raising severity does not (agents.md 3.10)");
         let levels = ["error", "warn", "info", "debug", "trace"];
         for i in 0..levels.len() {
             for j in 0..levels.len() {
@@ -873,6 +885,7 @@ mod tests {
 
     #[test]
     fn developer_mode_both_directions() {
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): turning developer.mode on weakens privacy while turning it off does not (agents.md 3.10)");
         let off = s();
         let mut on = s();
         on.developer.mode = true;
@@ -884,6 +897,7 @@ mod tests {
 
     #[test]
     fn nsfw_level_and_precision_guard_rules() {
+        let _why = br_testwhy::why!("documented: lowering privacy.nsfwLevel from strongest or setting privacy.nsfwPrecision to int8 weakens privacy (agents.md 3.10)");
         let mut strongest = s();
         strongest.privacy.nsfw_level = "strongest".into();
         let mut fast = s();

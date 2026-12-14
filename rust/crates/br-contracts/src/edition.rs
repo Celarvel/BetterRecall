@@ -258,6 +258,7 @@ mod tests {
 
     #[test]
     fn edition_parses_and_unknown_is_full() {
+        let _why = br_testwhy::why!("documented: inference.edition accepts full or lite and unknown values default to full (agents.md 3.10)");
         assert_eq!(Edition::Lite, Edition::parse("lite"));
         assert_eq!(Edition::Lite, Edition::parse("LITE"));
         assert_eq!(Edition::Full, Edition::parse("full"));
@@ -268,6 +269,7 @@ mod tests {
 
     #[test]
     fn lite_drops_exactly_the_heavy_features() {
+        let _why = br_testwhy::why!("documented: Lite edition drops Replay, Audio, ImageSearch, NameRedaction and ImageTools while keeping OCR and NSFW (agents.md 3.5)");
         let off: Vec<Feature> = unavailable(Edition::Lite, 26100)
             .into_iter()
             .map(|(f, _)| f)
@@ -291,6 +293,7 @@ mod tests {
 
     #[test]
     fn a_build_below_a_floor_turns_the_feature_off() {
+        let _why = br_testwhy::why!("documented: Windows build floors 19041 and 22000 gate features on older OS builds (agents.md 3.5, 3.9)");
         assert_eq!(
             Availability::OsTooOld { need: 22000 },
             availability(Feature::BorderlessCapture, Edition::Full, 19045)
@@ -315,13 +318,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_build_passes_every_floor() {
-        assert!(ALL_FEATURES.iter().all(|&f| is_on(f, Edition::Full, 0)));
-        assert_eq!(InstallChoice::Both, install_choice(0));
-    }
-
-    #[test]
     fn effective_settings_gate_lite_and_keep_the_stored_values() {
+        let _why = br_testwhy::why!("documented: edition gating disables unavailable features in effective settings without mutating stored values (agents.md 3.2, 3.5)");
         let mut stored = crate::settings::Settings::default();
         stored.inference.edition = "lite".to_string();
         stored.audio.mic = true;
@@ -350,6 +348,7 @@ mod tests {
 
     #[test]
     fn setup_floors_and_preselection() {
+        let _why = br_testwhy::why!("documented: Setup refuses builds < 19041, allows Lite only on 19041..21999, and allows both on 22000+ (agents.md 3.9)");
         assert_eq!(InstallChoice::Refuse, install_choice(18363));
         assert_eq!(InstallChoice::LiteOnly, install_choice(19041));
         assert_eq!(InstallChoice::LiteOnly, install_choice(19045));

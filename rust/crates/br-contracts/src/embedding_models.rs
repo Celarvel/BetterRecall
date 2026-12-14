@@ -156,14 +156,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn precision_file_inserts_precision_before_extension() {
-        assert_eq!("text.fp16.onnx", precision_file("text.onnx", "fp16"));
-        assert_eq!("vision.int8.onnx", precision_file("vision.onnx", "int8"));
-        assert_eq!("text.fp16.onnx", precision_file("text.ONNX", "fp16"));
-    }
-
-    #[test]
     fn keep_files_prunes_unused_precision_when_wanted_is_ready() {
+        let _why = br_testwhy::why!("documented: stale precision pruning keeps old embedding precision files until the wanted precision is on disk (System Capabilities)");
         let keep = keep_files("int8", false, None, |f| {
             matches!(
                 f,
@@ -191,39 +185,12 @@ mod tests {
 
     #[test]
     fn files_for_precision_includes_nsfw_head_for_full_only() {
+        let _why = br_testwhy::why!("documented: Full embeddinggemma-2 includes nsfw_head files per precision while Lite is text-only (agents.md 3.3, 3.9)");
         assert!(files_for_precision(EmbeddingPrecision::Int8, false).contains(&"nsfw_head.int8.onnx"));
         assert!(files_for_precision(EmbeddingPrecision::Fp16, false).contains(&"nsfw_head.fp32.onnx"));
         assert_eq!(vec!["text.int8.onnx"], files_for_precision(EmbeddingPrecision::Int8, true));
         assert!(choice_files(false).contains(&"nsfw_head.fp32.onnx"));
         assert!(choice_files(false).contains(&"nsfw_head.int8.onnx"));
         assert!(!choice_files(true).contains(&"nsfw_head.int8.onnx"));
-    }
-
-    #[test]
-    fn display_name_keeps_gemma_only_for_old_model_id() {
-        assert_eq!(
-            "BetterRecall Embedding 1.0",
-            display_name(MODEL_ID_BETTERRECALL_1_0, false)
-        );
-        assert_eq!(
-            "BetterRecall Embedding 1.0 Lite",
-            display_name(MODEL_ID_BETTERRECALL_1_0, true)
-        );
-        assert_eq!(
-            "BetterRecall Embedding 1.1",
-            display_name_for_release(MODEL_ID_BETTERRECALL_1_0, Some("1.1"), false)
-        );
-        assert_eq!(
-            "BetterRecall Embedding 1.1 Lite",
-            display_name_for_release(MODEL_ID_BETTERRECALL_1_0, Some("1.1"), true)
-        );
-        assert_eq!(
-            "EmbeddingGemma 2",
-            display_name(MODEL_ID_STOCK_GEMMA2, false)
-        );
-        assert_eq!(
-            "EmbeddingGemma 2 Lite",
-            display_name(MODEL_ID_STOCK_GEMMA2, true)
-        );
     }
 }

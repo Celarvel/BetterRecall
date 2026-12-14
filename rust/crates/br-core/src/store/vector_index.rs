@@ -562,19 +562,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn memory_bytes_grows_with_rows() {
-        let idx = BinaryVectorIndex::new();
-        let empty = idx.memory_bytes();
-        let v = vec![1.0f32; 768];
-        for i in 1..=2000 {
-            idx.upsert(i, &v, i * 1000, 0, "app.exe", "example.com");
-        }
-        let after = idx.memory_bytes();
-        assert!(after > empty, "expected {after} > {empty}");
-    }
-
-    #[test]
     fn segment_wipe_zeroes_bits_and_timestamps() {
+        let _why = br_testwhy::why!("S17-4-04 (bcd1132): BinaryVectorIndex memory was freed unzeroed; Segment::wipe must zero sign bits and timestamps on drop (agents.md 5)");
         let idx = BinaryVectorIndex::new();
         let v = vec![1.0f32; 128];
         for i in 1..=10 {

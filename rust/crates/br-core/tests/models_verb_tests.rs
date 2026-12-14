@@ -39,6 +39,7 @@ fn sample_models_list() -> ModelsList {
 
 #[test]
 fn models_is_ui_only_and_listed_in_ui_help() {
+    let _why = br_testwhy::why!("documented: UI-only verbs (models, update, etc.) appear only in UI help and return Unknown command on public and MCP pipes (agents.md 2.2)");
     let f = VerbFixture::new();
     let mut ui_s = VerbFixture::ui();
     let r_help = f.p.handle(&mut ui_s, "help", &CancelToken::none());
@@ -80,6 +81,7 @@ fn models_is_ui_only_and_listed_in_ui_help() {
 
 #[test]
 fn models_list_returns_fake_data_even_when_locked() {
+    let _why = br_testwhy::why!("documented: models list works while the store is locked so users can manage model downloads before unlocking (agents.md 2.2)");
     let f = VerbFixture::new();
     let expected = sample_models_list();
     *f.agent.models_list_reply.lock().unwrap() = Some(expected.clone());
@@ -95,6 +97,7 @@ fn models_list_returns_fake_data_even_when_locked() {
 
 #[test]
 fn models_download_streams_progress_and_ends() {
+    let _why = br_testwhy::why!("documented: models download and update download stream ModelsProgress/UpdateProgress JSON lines ending in done (agents.md 2.2)");
     let f = VerbFixture::new();
     *f.agent.on_models_download.lock().unwrap() = Some(Arc::new(|target, emit, _ct| {
         assert_eq!(target, "minimal");
@@ -190,6 +193,7 @@ fn models_download_streams_progress_and_ends() {
 
 #[test]
 fn models_download_passes_through_agent_errors() {
+    let _why = br_testwhy::why!("documented: models download maps concurrent-download conflict to exact ERR_MODELS_BUSY wire error (agents.md 2.2)");
     let f = VerbFixture::new();
     let seen_target = Arc::new(Mutex::new(String::new()));
     let seen_c = seen_target.clone();
@@ -215,6 +219,7 @@ fn models_download_passes_through_agent_errors() {
 
 #[test]
 fn models_download_maps_cancelled_and_rejects_bad_usage() {
+    let _why = br_testwhy::why!("documented: models download maps cancellation to phase=cancelled, unexpected errors to ERR_INTERNAL, and rejects bad usage (agents.md 2.2)");
     let f = VerbFixture::new();
     *f.agent.on_models_download.lock().unwrap() = Some(Arc::new(|target, _emit, ct| {
         if ct.is_cancelled() {

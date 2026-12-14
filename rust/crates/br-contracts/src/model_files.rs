@@ -85,6 +85,7 @@ mod tests {
 
     #[test]
     fn add_set_and_whole_component() {
+        let _why = br_testwhy::why!("documented: ModelFileList empty file list denotes whole component and replaces single-file entries in models-needed/used.json (agents.md 2.1)");
         let mut l = ModelFileList::default();
         assert!(l.add("ocr", &["rec-br-lite.onnx"]));
         assert!(!l.add("ocr", &["rec-br-lite.onnx"]));
@@ -97,6 +98,7 @@ mod tests {
 
     #[test]
     fn record_round_trips_through_a_file() {
+        let _why = br_testwhy::why!("documented: models-needed.json and models-used.json persist components map atomically in JSON format (agents.md 2.1)");
         let dir = std::env::temp_dir().join(format!("br-mfl-{}", std::process::id()));
         let path = dir.join("cache").join("models-needed.json");
         let _ = fs::remove_dir_all(&dir);

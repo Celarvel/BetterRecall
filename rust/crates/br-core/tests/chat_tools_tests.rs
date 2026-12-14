@@ -82,6 +82,7 @@ fn service_ed(
 
 #[test]
 fn extra_tools_follow_the_share_level() {
+    let _why = br_testwhy::why!("documented: chat period tools expose app_timeline at all tiers and get_transcript only at text/textImages share tiers (agents.md 3.4)");
     let mut t = TempStore::new();
     let store = Arc::new(t.store.take().unwrap());
     let names = |share: &str| {
@@ -117,6 +118,7 @@ fn transcript_store() -> (TempStore, Arc<br_core::EncryptedStore>, String) {
 
 #[test]
 fn transcript_tool_goes_through_the_approval_card() {
+    let _why = br_testwhy::why!("documented: chat get_transcript results require user approval card before sending unless bypassPermissions is enabled (agents.md 3.4)");
     let (_t, store, from) = transcript_store();
     let (svc, audit) = service(
         store,
@@ -151,6 +153,7 @@ fn transcript_tool_goes_through_the_approval_card() {
 
 #[test]
 fn bypass_skips_the_card_for_text_and_audits_it() {
+    let _why = br_testwhy::why!("documented: ai.bypassPermissions skips the approval card for text-only period tools and writes a chat bypass audit entry (agents.md 3.4)");
     let (_t, store, from) = transcript_store();
     let (svc, audit) = service(
         store,
@@ -179,6 +182,7 @@ fn bypass_skips_the_card_for_text_and_audits_it() {
 
 #[test]
 fn bypass_audit_goes_to_the_turn_audit() {
+    let _why = br_testwhy::why!("C-4 (c4e84bf): chat bypass audit went to a no-op callback instead of turn.audit; bypass entries must record on the active turn audit (agents.md 5)");
     let (_t, store, from) = transcript_store();
     let (svc, deps_audit) = service(
         store,
@@ -210,6 +214,7 @@ fn bypass_audit_goes_to_the_turn_audit() {
 
 #[test]
 fn period_over_24_hours_is_refused_to_the_model() {
+    let _why = br_testwhy::why!("documented: chat period tools enforce the 24-hour maximum window limit on from/to queries (agents.md 3.4)");
     let (_t, store, _) = transcript_store();
     let from = (Utc::now() - ChronoDuration::hours(30)).to_rfc3339_opts(SecondsFormat::Secs, true);
     let (svc, _) = service(
@@ -234,6 +239,7 @@ fn period_over_24_hours_is_refused_to_the_model() {
 
 #[test]
 fn lite_chat_has_no_transcript_tool() {
+    let _why = br_testwhy::why!("L5 (3c7ee44, 283a808): Lite edition chat still offered get_transcript; Lite must hide and refuse the transcript tool (agents.md 3.4, 5)");
     let (_t, store, from) = transcript_store();
     let (svc, _) = service_ed(store.clone(), AiShare::TEXT, true, vec![], "lite");
     let mut s = Settings::default();
