@@ -46,7 +46,7 @@ use crate::vectors::VectorMath;
 pub const RUN_FAILURES_BEFORE_REPLAN: usize = 2;
 pub const OCR_LOAD_WAIT: Duration = Duration::from_secs(20);
 const WHISPER_RETRY_AFTER: Duration = Duration::from_secs(60);
-pub const MODELS_LOG_EVERY: Duration = Duration::from_secs(600);
+pub const MODELS_LOG_EVERY: Duration = Duration::from_secs(3600);
 const EMBEDDER_LOADING: &str = "embedder";
 const NSFW_LOADING: &str = "nsfw gate";
 pub const BENCH_TEXT: &str =
