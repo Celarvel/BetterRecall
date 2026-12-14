@@ -218,6 +218,7 @@ mod tests {
 
     #[test]
     fn memory_priority_can_set_normal_and_read_back() {
+        let _why = br_testwhy::why!("documented: workerMemoryLow toggles Windows ProcessMemoryPriority via SetProcessInformation (f946fce, agents.md 2.3, 3.3)");
         set_memory_priority(false);
         let mut info = MEMORY_PRIORITY_INFORMATION::default();
         // SAFETY: GetCurrentProcess returns a valid pseudo-handle and info is a valid stack MEMORY_PRIORITY_INFORMATION matching the byte size.
@@ -236,6 +237,7 @@ mod tests {
 
     #[test]
     fn bench_rows_measure_from_the_kind_start_until_the_floor_drops() {
+        let _why = br_testwhy::why!("d0599c3: bench rows measured against already-inflated RSS; bench_floor records baseline from kind start until dropped");
         let high = 1_000_000_000;
         assert_eq!(high, bench_before(high), "no floor outside a bench kind");
         let floor = bench_floor();

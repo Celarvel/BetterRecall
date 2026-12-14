@@ -131,6 +131,7 @@ mod tests {
 
     #[test]
     fn seed_round_trips_plain_and_encrypted() {
+        let _why = br_testwhy::why!("documented: ML-DSA-65 private keys use PKCS#8 seed format with optional passphrase (agents.md 3.14, PRIVACY pq_keys.rs:30) and never overwrite");
         let base = std::env::var_os("BR_TEST_TMP")
             .filter(|v| !v.to_string_lossy().trim().is_empty())
             .map(PathBuf::from)

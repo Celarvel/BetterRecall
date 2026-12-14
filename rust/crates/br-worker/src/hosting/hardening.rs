@@ -373,6 +373,7 @@ mod tests {
 
     #[test]
     fn hardening_priority_follows_setting() {
+        let _why = br_testwhy::why!("documented: workerPriority maps Idle, BelowNormal, and Normal to Windows process priority classes (agents.md 3.3)");
         assert_eq!(IDLE_PRIORITY_CLASS, priority_class_for(WorkerPriority::Idle));
         assert_eq!(
             BELOW_NORMAL_PRIORITY_CLASS,

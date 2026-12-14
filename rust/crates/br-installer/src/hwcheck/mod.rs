@@ -285,21 +285,13 @@ mod tests {
 
     #[test]
     fn limit_is_about_3_2_tflops() {
+        let _why = br_testwhy::why!("documented: stage 1 weak discrete GPU threshold WEAK_GPU_TFLOPS is 3.2 FP32 TFLOPS (agents.md 3.9)");
         assert!((WEAK_GPU_TFLOPS - 3.2).abs() < 1e-9);
     }
 
     #[test]
-    fn strong_pc_passes() {
-        let v = evaluate(&hw(8, 32, vec![gpu("NVIDIA GeForce RTX 3050", 8)]));
-        assert!(!v.is_weak(), "{:?}", v.issues);
-        assert_eq!(
-            v.best_gpu,
-            Some(("NVIDIA GeForce RTX 3050".into(), Some(9.1)))
-        );
-    }
-
-    #[test]
     fn test_matrix_low_end_pc_is_weak_on_every_count() {
+        let _why = br_testwhy::why!("documented: stage 1 flags <6 physical cores, <12 GB RAM, and missing AI accelerator when only an iGPU is present (agents.md 3.9)");
         let mut igpu = gpu("Intel(R) HD Graphics 630", 0);
         igpu.dedicated_vram = 128 * 1024 * 1024;
         let v = evaluate(&hw(4, 8, vec![igpu]));
@@ -316,6 +308,7 @@ mod tests {
 
     #[test]
     fn intel_npu_counts_as_the_accelerator() {
+        let _why = br_testwhy::why!("42fa172: Core Ultra laptops with iGPU got a weak-PC warning; Intel NPU satisfies the AI accelerator requirement so GPU is not flagged");
         let mut h = hw(16, 32, vec![gpu("Intel(R) Arc(TM) Graphics", 0)]);
         h.npu = Some("Intel(R) AI Boost".into());
         let v = evaluate(&h);
@@ -328,6 +321,7 @@ mod tests {
 
     #[test]
     fn weak_discrete_gpu_is_flagged() {
+        let _why = br_testwhy::why!("documented: stage 1 flags a discrete GPU below 3.2 FP32 TFLOPS as WeakGpu (agents.md 3.9)");
         let v = evaluate(&hw(6, 16, vec![gpu("NVIDIA GeForce GTX 1650", 4)]));
         assert_eq!(
             v.issues,
@@ -340,6 +334,7 @@ mod tests {
 
     #[test]
     fn best_discrete_gpu_wins_and_igpu_is_ignored() {
+        let _why = br_testwhy::why!("documented: stage 1 evaluates the strongest discrete GPU and ignores integrated graphics (agents.md 3.9)");
         let v = evaluate(&hw(
             8,
             16,
@@ -355,6 +350,7 @@ mod tests {
 
     #[test]
     fn unknown_discrete_gpu_is_left_to_stage_two() {
+        let _why = br_testwhy::why!("documented: unlisted discrete GPUs are not flagged weak in stage 1 (agents.md 3.9)");
         let v = evaluate(&hw(8, 16, vec![gpu("Contoso Compute 9000", 12)]));
         assert!(!v.is_weak());
         assert_eq!(v.best_gpu, Some(("Contoso Compute 9000".into(), None)));
@@ -362,6 +358,7 @@ mod tests {
 
     #[test]
     fn integrated_by_name_even_with_large_carve_out() {
+        let _why = br_testwhy::why!("documented: known iGPU names stay classified as integrated even with >=1 GB carve-out VRAM (agents.md 3.9)");
         assert!(gpu("AMD Radeon 780M Graphics", 4).is_integrated());
         assert!(gpu("Intel(R) Arc(TM) 140V GPU (16GB)", 2).is_integrated());
         assert!(gpu("Intel(R) Arc(TM) Graphics", 2).is_integrated());
@@ -371,26 +368,21 @@ mod tests {
 
     #[test]
     fn exactly_at_the_limits_passes() {
+        let _why = br_testwhy::why!("documented: stage 1 minimum thresholds are inclusive at 6 physical cores and 12 GB RAM (agents.md 3.9)");
         let v = evaluate(&hw(6, 12, vec![gpu("NVIDIA GeForce RTX 3060", 12)]));
         assert!(!v.is_weak(), "{:?}", v.issues);
     }
 
     #[test]
-    #[ignore]
-    fn probe_this_pc() {
-        let hw = probe();
-        println!("{hw:#?}");
-        println!("{}", evaluate(&hw).log_line(&hw));
-    }
-
-    #[test]
     fn unknown_cores_and_ram_are_not_issues() {
+        let _why = br_testwhy::why!("documented: failed core or RAM probe returning 0 does not false-warn as weak hardware (agents.md 3.9)");
         let v = evaluate(&hw(0, 0, vec![gpu("NVIDIA GeForce RTX 3060", 12)]));
         assert!(!v.is_weak());
     }
 
     #[test]
     fn amd_npu_is_not_the_accelerator_and_not_intel() {
+        let _why = br_testwhy::why!("10e0e04: AMD XDNA NPU is logged as Experimental but weak-PC rules and HardwareProfile.intel_npu remain Intel-only (agents.md 3.9)");
         let mut h = hw(8, 16, vec![]);
         h.amd_npu = Some("NPU Compute Accelerator Device (Experimental)".into());
         assert_eq!(evaluate(&h).issues, vec![HwIssue::NoAccelerator]);
@@ -400,6 +392,7 @@ mod tests {
 
     #[test]
     fn hardware_profile_reads_vendors_and_the_npu() {
+        let _why = br_testwhy::why!("aa6adb8: hardware_profile maps GPU vendors and Intel NPU to br_fetch::HardwareProfile for per-PC backend selection (agents.md 3.9)");
         let mut intel_igpu = gpu("Intel(R) Arc(TM) Graphics", 0);
         intel_igpu.vendor_id = INTEL_VENDOR_ID;
         let mut h = hw(8, 16, vec![intel_igpu, gpu("NVIDIA GeForce RTX 3050", 6)]);

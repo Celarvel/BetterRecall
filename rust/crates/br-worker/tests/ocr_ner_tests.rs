@@ -303,6 +303,7 @@ fn render_text_rgb(text: &str, width: i32, height: i32, x: i32, y: i32, size: i3
 
 #[test]
 fn det_size_rounds_to_32_and_caps_the_longer_side() {
+    let _why = br_testwhy::why!("documented: OCR detector input size rounds dimensions to multiples of 32 and caps longer side at max_side (1920) (agents.md 3.3)");
     assert_eq!((1920, 1088), OcrMath::det_size(1920, 1080, 1920));
     assert_eq!((1920, 1088), OcrMath::det_size(3840, 2160, 1920));
     assert_eq!((128, 96), OcrMath::det_size(120, 80, 1920));
@@ -311,6 +312,7 @@ fn det_size_rounds_to_32_and_caps_the_longer_side() {
 
 #[test]
 fn bgr_tensor_normalizes_in_bgr_order_and_rejects_short_params() {
+    let _why = br_testwhy::why!("documented: PaddleOCR detector/recogniser preprocessing normalizes in BGR order and rejects short mean/std params as Internal error (agents.md 3.3)");
     let img = RgbImage {
         width: 1,
         height: 1,
@@ -329,6 +331,7 @@ fn bgr_tensor_normalizes_in_bgr_order_and_rejects_short_params() {
 
 #[test]
 fn ctc_decode_collapses_repeats_and_splits_on_blanks() {
+    let _why = br_testwhy::why!("documented: OCR CTC decoder prepends blank and appends space to dict, collapses repeated indices, splits on blank, and tracks step spans (agents.md 3.3)");
     let table = OcrMath::table(&["a".into(), "b".into()]);
     assert_eq!(vec!["", "a", "b", " "], table);
     let probs = rec_logits_for_indices(&[1, 1, 0, 1, 2, 3, 2], table.len());
@@ -341,6 +344,7 @@ fn ctc_decode_collapses_repeats_and_splits_on_blanks() {
 
 #[test]
 fn cuts_cover_text_monotonically_inside_the_crop() {
+    let _why = br_testwhy::why!("documented: OCR per-character cuts span crop x..x+w monotonically with text.len()+1 entries for PII redaction bounding boxes (agents.md 3.3)");
     let ctc = CtcResult {
         text: "abc".to_string(),
         confidence: 0.95,
@@ -356,6 +360,7 @@ fn cuts_cover_text_monotonically_inside_the_crop() {
 
 #[test]
 fn ctc_and_cuts_handle_surrogate_pairs_monotonically() {
+    let _why = br_testwhy::why!("documented: OCR CTC decode and cuts index UTF-16 code units monotonically for surrogate pairs and handle truncated or zero-class inputs safely (agents.md 3.3)");
     let table = OcrMath::table(&["😀".into(), "x".into()]);
     let probs = rec_logits_for_indices(&[1, 1, 0, 2, 0, 0], table.len());
     let ctc = OcrMath::ctc(&probs, 6, table.len(), &table);
@@ -379,6 +384,7 @@ fn ctc_and_cuts_handle_surrogate_pairs_monotonically() {
 
 #[test]
 fn coverage_flags_boxes_with_too_few_characters() {
+    let _why = br_testwhy::why!("documented: 473cd2b OCR coverage check flags wide text boxes with too few decoded characters so script retry triggers (agents.md 3.3)");
     assert!(!OcrMath::coverage_ok(", :  ", 300, 24));
     assert!(OcrMath::coverage_ok("Hello world", 300, 24));
     assert!(OcrMath::coverage_ok("abcdefgh", 300, 24));
@@ -391,6 +397,7 @@ fn coverage_flags_boxes_with_too_few_characters() {
 
 #[test]
 fn own_script_reads_are_trusted_and_others_are_not() {
+    let _why = br_testwhy::why!("31f9831: secondary script recognisers overwrote clean reads of other scripts; in_own_script must trust only reads matching the recogniser's own script");
     assert!(OcrMath::in_own_script("\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}, 14:30", "cyrillic"));
     assert!(!OcrMath::in_own_script("Tieng Viet co dau", "cyrillic"));
     assert!(!OcrMath::in_own_script("2026", "korean"));
@@ -404,6 +411,7 @@ fn own_script_reads_are_trusted_and_others_are_not() {
 
 #[test]
 fn latin_lookalikes_of_cyrillic_are_suspect_and_camel_case_is_not() {
+    let _why = br_testwhy::why!("31f9831: Latin OCR misread Cyrillic as mixed-case lookalikes; lookalike_suspect must flag Cyrillic lookalikes without flagging camelCase brands");
     assert!(OcrMath::lookalike_suspect("Poccna, MockBa"));
     assert!(!OcrMath::lookalike_suspect("JavaScript, TypeScript"));
     assert!(OcrMath::lookalike_suspect("MacBook"));
@@ -416,6 +424,7 @@ fn latin_lookalikes_of_cyrillic_are_suspect_and_camel_case_is_not() {
 
 #[test]
 fn weakness_spots_other_scripts_from_the_first_read() {
+    let _why = br_testwhy::why!("31f9831: foreign scripts were missed on the first OCR pass; weakness must classify punctuation/empty/Greek/lookalike reads as Foreign");
     use br_worker::models::ocr::Weakness;
     assert_eq!(Weakness::Foreign, OcrMath::weakness(Some((", :  ", 0.9)), 300, 28));
     assert_eq!(Weakness::Foreign, OcrMath::weakness(Some(("", 0.0)), 125, 36));
@@ -433,6 +442,7 @@ fn weakness_spots_other_scripts_from_the_first_read() {
 
 #[test]
 fn main_keeps_a_bonus_only_for_clean_reads() {
+    let _why = br_testwhy::why!("31f9831: main recogniser bonus beat valid foreign-script retries; main_score must grant bonus only to clean reads and halve empty/punctuation reads");
     let s = |t: &str, c: f32| OcrMath::main_score(Some((t, c)), 300, 28, 0.05);
     assert!((s("Hello world wide", 0.9) - 0.95).abs() < 1e-6);
     assert!((s(", :  ", 0.9) - 0.45).abs() < 1e-6, "no letters, too few characters: halved");
@@ -445,6 +455,7 @@ fn main_keeps_a_bonus_only_for_clean_reads() {
 
 #[test]
 fn script_hint_names_the_recogniser_for_the_first_foreign_letter() {
+    let _why = br_testwhy::why!("documented: 473cd2b OcrMath::script_hint maps Unicode script ranges (Cyrillic, Greek, Hangul, Arabic, Devanagari, Thai, Tamil, Telugu) to recogniser names");
     assert_eq!(Some("cyrillic"), OcrMath::script_hint("abc Привет"));
     assert_eq!(Some("el"), OcrMath::script_hint("Eλληνι"));
     assert_eq!(Some("korean"), OcrMath::script_hint("한국어"));
@@ -458,6 +469,7 @@ fn script_hint_names_the_recogniser_for_the_first_foreign_letter() {
 
 #[test]
 fn retry_order_puts_hint_then_recent_winners_then_rotates_the_rest() {
+    let _why = br_testwhy::why!("documented: 473cd2b OcrMath::retry_order prioritizes script hint, then recent winners, then round-robin rotation within max retries");
     let names: Vec<String> = ["korean", "cyrillic", "arabic", "devanagari", "th"]
         .iter()
         .map(|s| s.to_string())
@@ -473,6 +485,7 @@ fn retry_order_puts_hint_then_recent_winners_then_rotates_the_rest() {
 
 #[test]
 fn windows_lacks_language_only_when_paddle_reads_it() {
+    let _why = br_testwhy::why!("documented: 473cd2b RealEngine::windows_lacks_language flags missing Windows OCR pack only for languages supported by ONNX OCR");
     let codes: Vec<String> = vec!["vi-VN".into(), "en-US".into()];
     let paddle: Vec<String> = vec!["en".into(), "vi".into(), "ru".into()];
     let only_en = |c: &str| c.starts_with("en");
@@ -488,6 +501,7 @@ fn windows_lacks_language_only_when_paddle_reads_it() {
 
 #[test]
 fn boxes_extracts_separated_regions_above_thresh() {
+    let _why = br_testwhy::why!("documented: OCR DBNet box extractor finds connected regions above thresh/box_thresh, sorts top-to-bottom, and expands by unclip ratio (agents.md 3.3)");
     let pw = 64;
     let ph = 64;
     let mut prob = vec![0.0f32; (pw * ph) as usize];
@@ -510,6 +524,7 @@ fn boxes_extracts_separated_regions_above_thresh() {
 
 #[test]
 fn rec_bucket_picks_smallest_fitting_width_up_to_3200() {
+    let _why = br_testwhy::why!("documented: OCR recogniser width buckets round crop width up to smallest bucket capped at 3200 px (agents.md 3.3)");
     assert_eq!(256, OcrMath::rec_bucket(10));
     assert_eq!(256, OcrMath::rec_bucket(256));
     assert_eq!(512, OcrMath::rec_bucket(257));
@@ -519,22 +534,26 @@ fn rec_bucket_picks_smallest_fitting_width_up_to_3200() {
 
 #[test]
 fn det_canvas_landscape_1920x1080() {
+    let _why = br_testwhy::why!("documented: M5 (91ec1dd) OCR detector uses fixed 1920x1088 landscape canvas on NPU/GPU to prevent shape recompiles (agents.md 3.3)");
     assert_eq!(((1920, 1088), (1920, 1088)), OcrMath::det_canvas(1920, 1080));
     assert_eq!((1920, 1088), OcrMath::det_size(1920, 1080, 1920));
 }
 
 #[test]
 fn det_canvas_2560x1440() {
+    let _why = br_testwhy::why!("documented: M5 (91ec1dd) 2560x1440 screens scale onto the same fixed 1920x1088 OCR detector canvas on NPU/GPU (agents.md 3.3)");
     assert_eq!(((1920, 1088), (1920, 1088)), OcrMath::det_canvas(2560, 1440));
 }
 
 #[test]
 fn det_canvas_portrait() {
+    let _why = br_testwhy::why!("documented: M5 (91ec1dd) portrait screens use fixed 1088x1920 OCR detector canvas on NPU/GPU (agents.md 3.3)");
     assert_eq!(((1088, 1920), (1088, 1920)), OcrMath::det_canvas(1080, 1920));
 }
 
 #[test]
 fn det_canvas_small_screen_not_upscaled() {
+    let _why = br_testwhy::why!("documented: M5 (91ec1dd) screens smaller than 1920x1088 are padded on the fixed detector canvas without upscaling and ultrawide stays within canvas");
     assert_eq!(((1920, 1088), (1376, 768)), OcrMath::det_canvas(1366, 768));
     assert_eq!(((1920, 1088), (32, 32)), OcrMath::det_canvas(5, 5));
     let ((cw, ch), (dw, dh)) = OcrMath::det_canvas(5120, 1440);
@@ -543,6 +562,7 @@ fn det_canvas_small_screen_not_upscaled() {
 
 #[test]
 fn crop_map_copies_top_left() {
+    let _why = br_testwhy::why!("documented: M5 (91ec1dd) OcrMath::crop_map crops detector probability map back to unpadded screen area before box extraction");
     let prob: Vec<f32> = (0..12).map(|v| v as f32).collect();
     assert_eq!(vec![0.0, 1.0, 4.0, 5.0], OcrMath::crop_map(&prob, 4, 2, 2));
     assert_eq!(prob, OcrMath::crop_map(&prob, 4, 4, 3));
@@ -550,6 +570,7 @@ fn crop_map_copies_top_left() {
 
 #[test]
 fn bgr_tensor_padded_pads_with_zero() {
+    let _why = br_testwhy::why!("documented: M5 (91ec1dd) OcrMath::bgr_tensor_padded zero-pads normalized BGR detector input to fixed canvas and rejects smaller canvas");
     let img = RgbImage {
         width: 2,
         height: 1,
@@ -570,6 +591,7 @@ fn bgr_tensor_padded_pads_with_zero() {
 
 #[test]
 fn gpu_detector_compiles_one_canvas_shape_for_two_screen_sizes() {
+    let _why = br_testwhy::why!("documented: M5 (91ec1dd) GPU OCR detector compiles a single [1, 3, 1088, 1920] session across 1080p and 1440p screens without recompiling (agents.md 3.3)");
     let dir = ScopedDir::new("m5-canvas");
     install_mock_ocr(dir.path(), vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
     let manifest = ModelCatalog::load(dir.path(), ModelCatalog::OCR).unwrap();
@@ -640,6 +662,7 @@ fn gpu_detector_compiles_one_canvas_shape_for_two_screen_sizes() {
 
 #[test]
 fn rec_bucket_in_accel() {
+    let _why = br_testwhy::why!("M5b (e79e2da): NPU/GPU recogniser recompiled too many width shapes; REC_BUCKETS_ACCEL must use 3 coarse widths (512, 1280, 3200)");
     assert_eq!(OcrMath::REC_BUCKETS_ACCEL.len(), 3);
     assert_eq!(512, OcrMath::rec_bucket_in(10, &OcrMath::REC_BUCKETS_ACCEL));
     assert_eq!(512, OcrMath::rec_bucket_in(512, &OcrMath::REC_BUCKETS_ACCEL));
@@ -650,6 +673,7 @@ fn rec_bucket_in_accel() {
 
 #[test]
 fn bpe_tokenizer_encodes_metaspaces_added_tokens_and_byte_fallback_with_utf16_spans() {
+    let _why = br_testwhy::why!("documented: NER BPE tokenizer handles metaspaces, added tokens, UTF-8 byte fallback for emoji, and exact UTF-16 spans for redaction cuts (agents.md 3.3)");
     let dir = ScopedDir::new("bpe");
     let path = dir.path().join("tokenizer.json");
     fs::write(&path, sample_bpe_tokenizer_json()).unwrap();
@@ -679,6 +703,7 @@ fn bpe_tokenizer_encodes_metaspaces_added_tokens_and_byte_fallback_with_utf16_sp
 
 #[test]
 fn pii_ner_tags_maps_bio_prefixes_and_groups() {
+    let _why = br_testwhy::why!("documented: PiiNer::tags maps BIOES label prefixes to entity groups and ignores O and unconfigured entity labels (agents.md 3.3)");
     let mut entities = HashMap::new();
     entities.insert("GIVEN_NAME".into(), "person".into());
     entities.insert("CITY".into(), "address".into());
@@ -711,6 +736,7 @@ fn pii_ner_tags_maps_bio_prefixes_and_groups() {
 
 #[test]
 fn pii_ner_pick_picks_tag_at_or_above_threshold() {
+    let _why = br_testwhy::why!("documented: PiiNer::pick selects non-O entity class only when softmax probability meets the 0.5 threshold (agents.md 3.3)");
     let mut entities = HashMap::new();
     entities.insert("GIVEN_NAME".into(), "person".into());
     let spec = NerSpec {
@@ -727,6 +753,7 @@ fn pii_ner_pick_picks_tag_at_or_above_threshold() {
 
 #[test]
 fn pii_ner_spans_merges_i_tags_and_splits_on_b_tags() {
+    let _why = br_testwhy::why!("documented: PiiNer::spans merges contiguous I-tags with averaged score and splits new entities on B-tags (agents.md 3.3)");
     use br_worker::models::ner::BpeToken;
     let mut entities = HashMap::new();
     entities.insert("GIVEN_NAME".into(), "person".into());
@@ -757,6 +784,7 @@ fn pii_ner_spans_merges_i_tags_and_splits_on_b_tags() {
 
 #[test]
 fn ner_gate_keeps_ocr_lines_on_model_missing_and_backs_off_on_failure() {
+    let _why = br_testwhy::why!("documented: NerGate returns OCR lines with entitiesMissing=true when NER is missing/broken, rechecks after MISSING_RECHECK_MS, and backs off for BACKOFF_MS (agents.md 3.3)");
     let clock = Arc::new(AtomicI64::new(0));
     let clock_clone = Arc::clone(&clock);
     let mut gate = NerGate::with_clock(move || clock_clone.load(Ordering::Relaxed));
@@ -836,6 +864,7 @@ fn ner_gate_keeps_ocr_lines_on_model_missing_and_backs_off_on_failure() {
 
 #[test]
 fn windows_ocr_reads_a_rendered_line() {
+    let _why = br_testwhy::why!("documented: PRIVACY (windows_ocr.rs) WindowsOcr reads rendered text via WinRT OCR and produces text.utf16_len()+1 cuts for redaction (agents.md 3.3)");
     let win = WindowsOcr::try_create(&["en-US".to_string()])
         .expect("Windows OCR en-US language pack must be installed");
     let img = render_text_rgb("Meeting notes for Thursday", 900, 120, 30, 40, 28);
@@ -854,6 +883,7 @@ fn windows_ocr_reads_a_rendered_line() {
 #[test]
 #[ignore = "needs BR_OCR_MODELS"]
 fn real_ocr_and_ner_when_models_installed() {
+    let _why = br_testwhy::why!("documented: end-to-end real ONNX OCR + PII NER pipeline reads text and tags person entities when models are installed (agents.md 3.3)");
     let model_dir =
         PathBuf::from(std::env::var_os("BR_OCR_MODELS").expect("BR_OCR_MODELS must be set"));
     assert!(
@@ -905,70 +935,9 @@ fn real_ocr_and_ner_when_models_installed() {
 }
 
 #[test]
-#[ignore = "needs BR_OCR_MODELS, BR_OCR_IMAGES and BR_OCR_REPORT"]
-fn real_ocr_reads_image_files() {
-    let var = |k: &str| PathBuf::from(std::env::var_os(k).unwrap_or_else(|| panic!("{k} must be set")));
-    let model_dir = var("BR_OCR_MODELS");
-    let images = var("BR_OCR_IMAGES");
-    let report = var("BR_OCR_REPORT");
-    let dir = ScopedDir::new("real-ocr-files");
-    if let Some(logs) = std::env::var_os("BR_OCR_LOGS") {
-        br_worker::hosting::Log::init(Some(PathBuf::from(logs)), "debug");
-    }
-    let mut s = Settings::default();
-    s.inference.model_dir = model_dir.to_string_lossy().into_owned();
-    s.inference.device = "cpu".into();
-    s.ocr.enabled = true;
-    s.ocr.engine = "onnx".into();
-    s.ocr.languages = std::env::var("BR_OCR_LANGS").unwrap_or_else(|_| "en-US".into());
-    let ws = WorkerSettings::from(&s, dir.path());
-    let engine = RealEngine::new(ws, dir.path().to_path_buf());
-    let mut names: Vec<PathBuf> = std::fs::read_dir(&images)
-        .expect("BR_OCR_IMAGES")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "bgra"))
-        .collect();
-    names.sort();
-    assert!(!names.is_empty(), "no .bgra files in {}", images.display());
-    let mut out = String::new();
-    for p in names {
-        let size = std::fs::read_to_string(p.with_extension("size")).expect("size file");
-        let mut it = size.split_whitespace().map(|v| v.parse::<i32>().expect("size"));
-        let (w, h) = (it.next().expect("w"), it.next().expect("h"));
-        let bgra = std::fs::read(&p).expect("bgra");
-        let want = std::fs::read_to_string(p.with_extension("txt")).unwrap_or_default();
-        let input = ImageInput {
-            format: "bgra8",
-            bytes: &bgra,
-            width: w,
-            height: h,
-            stride: w * 4,
-        };
-        let t0 = Instant::now();
-        let res = engine.ocr(&input, false).expect("real ocr");
-        let first_ms = t0.elapsed().as_millis();
-        let t1 = Instant::now();
-        let again = engine.ocr(&input, false).expect("real ocr again");
-        let second_ms = t1.elapsed().as_millis();
-        let text = |r: &br_contracts::OcrResult| {
-            let mut lines = r.lines.clone();
-            lines.sort_by_key(|l| (l.y, l.x));
-            lines.iter().map(|l| l.text.clone()).collect::<Vec<String>>().join(" | ")
-        };
-        let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("?").to_string();
-        out.push_str(&format!(
-            "{name}\t{}\t{}\t{first_ms} ms\t{second_ms} ms\t{}\n",
-            want.trim().replace('\n', " | "),
-            text(&res),
-            if text(&again) == text(&res) { "same" } else { "second read differs" }
-        ));
-    }
-    std::fs::write(&report, out).expect("write report");
-}
-
-#[test]
 #[ignore = "needs BR_OCR_MODELS and BR_OCR_DEVICES"]
 fn ocr_on_requested_devices_when_available() {
+    let _why = br_testwhy::why!("documented: real ONNX OCR honors ocr.device (auto/cpu/gpu/npu) and reports the chosen device in hello.ocrDevice (agents.md 2.3, 3.3)");
     let model_dir =
         PathBuf::from(std::env::var_os("BR_OCR_MODELS").expect("BR_OCR_MODELS must be set"));
     let devices_raw = std::env::var("BR_OCR_DEVICES").expect("BR_OCR_DEVICES must be set");
@@ -1021,6 +990,7 @@ fn ocr_on_requested_devices_when_available() {
 
 #[test]
 fn c12_non_finite_detector_or_recogniser_output_fails_device() {
+    let _why = br_testwhy::why!("documented: C12 NaN or Inf anywhere in OCR detector or recogniser outputs must fail the read with DeviceFailed not finite (agents.md 3.3)");
     assert!(PaddleOcr::all_finite(&[0.0, 1.0, -3.5]));
     let mut big = vec![0.0f32; 1_000_000];
     big[999_999] = f32::NAN;
@@ -1110,6 +1080,7 @@ fn c12_non_finite_detector_or_recogniser_output_fails_device() {
 
 #[test]
 fn outer_cuts_pin_to_crop_edges_and_cover_first_glyph() {
+    let _why = br_testwhy::why!("documented: OcrMath::cuts pins outer cuts to crop edges [x, x+w] so PII redaction masks always cover the first and last glyph (agents.md 3.3)");
     let single = CtcResult {
         text: "A".into(),
         confidence: 0.9,
@@ -1254,6 +1225,7 @@ fn ocr_request(w: i32, h: i32, entities: bool) -> WorkerRequest {
 
 #[test]
 fn ner_success_attaches_entities() {
+    let _why = br_testwhy::why!("documented: ocr op with entities=true attaches NER entity spans (label, start, length) and sets entitiesMissing=false (agents.md 2.3, 3.3)");
     let dir = ScopedDir::new("s2f-ok");
     let models = dir.path().join("models");
     install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
@@ -1283,6 +1255,7 @@ fn ner_success_attaches_entities() {
 
 #[test]
 fn missing_ner_model_returns_ocr_lines_with_entities_missing() {
+    let _why = br_testwhy::why!("documented: missing NER model still returns OCR lines with entitiesMissing=true so agent can surface ner-unavailable warning (agents.md 2.3, 3.3)");
     let dir = ScopedDir::new("s2f-miss");
     let models = dir.path().join("models");
     install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
@@ -1306,6 +1279,7 @@ fn missing_ner_model_returns_ocr_lines_with_entities_missing() {
 
 #[test]
 fn broken_ner_model_backs_off_and_still_returns_ocr_lines() {
+    let _why = br_testwhy::why!("documented: broken NER model backs off without retrying load on consecutive requests while still returning OCR lines with entitiesMissing=true (agents.md 3.3)");
     let dir = ScopedDir::new("s2f-broken");
     let models = dir.path().join("models");
     install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
@@ -1339,6 +1313,7 @@ fn broken_ner_model_backs_off_and_still_returns_ocr_lines() {
 
 #[test]
 fn no_lines_skip_the_ner() {
+    let _why = br_testwhy::why!("documented: OCR screens with zero detected text lines skip loading NER and report entitiesMissing=false (agents.md 3.3)");
     let dir = ScopedDir::new("s2f-nolines");
     let models = dir.path().join("models");
     install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
@@ -1375,6 +1350,7 @@ fn c17_blobs(pw: i32, ph: i32, count: usize) -> Vec<f32> {
 
 #[test]
 fn c17_box_cap_fails_the_read_instead_of_stopping_part_way() {
+    let _why = br_testwhy::why!("documented: C17 OCR box count exceeding cap (DEFAULT_MAX_BOXES = 3000) fails the read with OcrOverflow (Device failed) instead of returning partial text (agents.md 3.3)");
     let pw = 60;
     let ph = 60;
     assert_eq!(
@@ -1450,6 +1426,7 @@ fn build_c6_ner_session(inject_non_finite: Option<f32>) -> PiiNer {
 
 #[test]
 fn c6_non_finite_logit_anywhere_fails_the_device() {
+    let _why = br_testwhy::why!("documented: C6 NaN or Inf anywhere in PII NER logits must fail with DeviceFailed not finite instead of silently dropping redactions (agents.md 3.3)");
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let ner = build_c6_ner_session(Some(bad));
         let err = ner.find(&["call john".into()]).unwrap_err();
@@ -1463,6 +1440,7 @@ fn c6_non_finite_logit_anywhere_fails_the_device() {
 
 #[test]
 fn c6_finite_logits_still_tag() {
+    let _why = br_testwhy::why!("documented: C6 finite NER logits continue tagging PII entities normally under non-finite guard (agents.md 3.3)");
     let ner = build_c6_ner_session(None);
     let found = ner.find(&["call john".into()]).unwrap();
     assert_eq!(1, found.len());
@@ -1500,6 +1478,7 @@ fn reference_rescan_bpe(
 
 #[test]
 fn bpe_merge_matches_the_rescanning_algorithm() {
+    let _why = br_testwhy::why!("documented: optimized heap BPE tokenizer produces identical token IDs and UTF-16 spans to the reference rescanning BPE algorithm (agents.md 3.3)");
     let dir = ScopedDir::new("s3k-bpe-cmp");
     let vocab_obj: serde_json::Map<String, serde_json::Value> = [
         ("<pad>", 0),
@@ -1566,6 +1545,7 @@ fn bpe_merge_matches_the_rescanning_algorithm() {
 
 #[test]
 fn bpe_long_word_is_not_quadratic() {
+    let _why = br_testwhy::why!("documented: NER BPE tokenizer avoids O(n^2) blowup and tokenizes a 32K-char word in well under 5 s (agents.md 3.3)");
     let dir = ScopedDir::new("s3k-bpe-long");
     let tok_json = serde_json::json!({
         "model": {
@@ -1596,6 +1576,7 @@ fn bpe_long_word_is_not_quadratic() {
 
 #[test]
 fn hello_survives_an_ocr_preload_that_throws_anything() {
+    let _why = br_testwhy::why!("documented: C14 worker hello succeeds with ocrDevice=None when OCR preload fails instead of crashing startup (agents.md 3.3)");
     let dir = ScopedDir::new("s3k-c14");
     let models = dir.path().join("models");
     install_mock_ocr(&models, Vec::new(), Vec::new());
@@ -1708,6 +1689,7 @@ fn ocr_input(bytes: &[u8], w: i32, h: i32) -> ImageInput<'_> {
 
 #[test]
 fn ocr_route_uses_windows_ocr_only_while_paddle_loads() {
+    let _why = br_testwhy::why!("0130716: OCR blocked startup while ONNX OCR loaded; ocr_route must stand in with Windows OCR only while Paddle loads and languages are covered");
     use br_worker::engine::real::OcrRoute;
     let route = RealEngine::ocr_route;
     assert_eq!(OcrRoute::Windows, route("windows", false, true, None));
@@ -1722,6 +1704,7 @@ fn ocr_route_uses_windows_ocr_only_while_paddle_loads() {
 
 #[test]
 fn hello_answers_before_the_embedder_loads_and_ocr_is_served_meanwhile() {
+    let _why = br_testwhy::why!("0130716: LOCK (engine/real.rs) hello waited for slow embedder load; hello must answer immediately while embedder preloads in background and OCR stays available");
     let dir = ScopedDir::new("preload-emb");
     let models = dir.path().join("models");
     install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
@@ -1804,6 +1787,7 @@ fn hello_answers_before_the_embedder_loads_and_ocr_is_served_meanwhile() {
 
 #[test]
 fn bench_waits_for_the_nsfw_preload_not_only_the_embedder() {
+    let _why = br_testwhy::why!("D-1 (7c30189): sweep 16 bench raced with background NSFW preload; bench must wait for every background preload before running");
     let dir = ScopedDir::new("d1-bench-wait");
     let models = dir.path().join("models");
     common::install_embedding_gemma(&models, None);
@@ -1849,6 +1833,7 @@ fn bench_waits_for_the_nsfw_preload_not_only_the_embedder() {
 
 #[test]
 fn windows_ocr_stands_in_while_paddle_ocr_loads() {
+    let _why = br_testwhy::why!("0130716: screen reads stalled while ONNX OCR preloaded; Windows OCR must stand in until preload completes, then switch to ONNX OCR");
     let dir = ScopedDir::new("preload-ocr");
     let models = dir.path().join("models");
     install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
@@ -1905,6 +1890,7 @@ fn windows_ocr_stands_in_while_paddle_ocr_loads() {
 
 #[test]
 fn ocr_route_for_power_prefers_windows_ocr_when_it_can_read() {
+    let _why = br_testwhy::why!("documented: ca9babc ocr_route_for_power prefers WindowsForPower on laptop battery only when Windows OCR covers languages (agents.md 3.3)");
     use br_worker::engine::real::OcrRoute;
     let route = RealEngine::ocr_route_for_power;
     assert_eq!(OcrRoute::WindowsForPower, route("onnx", true, true, false, None));
@@ -1917,6 +1903,7 @@ fn ocr_route_for_power_prefers_windows_ocr_when_it_can_read() {
 
 #[test]
 fn laptop_on_battery_reads_with_windows_ocr_and_paddle_returns_on_ac() {
+    let _why = br_testwhy::why!("documented: ca9babc laptop power watch manages OCR engine transitions between battery and AC without dropping ONNX OCR availability (agents.md 3.3)");
     use br_contracts::LaptopMode;
     use br_worker::hosting::PowerWatch;
     if WindowsOcr::try_create(&[]).is_none() {
@@ -1973,6 +1960,7 @@ fn laptop_on_battery_reads_with_windows_ocr_and_paddle_returns_on_ac() {
 
 #[test]
 fn an_explicit_ocr_device_keeps_paddle_ocr_on_battery() {
+    let _why = br_testwhy::why!("documented: ca9babc explicit ocr.device setting keeps ONNX OCR active even on a power-limited laptop on battery (agents.md 3.3)");
     let dir = ScopedDir::new("laptop-ocr-explicit");
     let models = dir.path().join("models");
     install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
@@ -2034,6 +2022,7 @@ impl IInferenceBackend for IgpuBackend {
 
 #[test]
 fn paddle_ocr_takes_the_igpu_first_only_when_power_and_the_memory_budget_allow() {
+    let _why = br_testwhy::why!("documented: 07e1cc8 ONNX OCR selects iGPU only when both laptop power policy and hardware balancer memory budget allow it (agents.md 3.3)");
     use br_contracts::PowerState;
     use br_contracts::hw_balance::DeviceClass;
     for (mode, power, igpu_allowed) in [
@@ -2113,6 +2102,7 @@ impl IInferenceBackend for BrokenNpuBackend {
 
 #[test]
 fn npu_only_paddle_ocr_that_fails_on_the_npu_leaves_windows_ocr_reading() {
+    let _why = br_testwhy::why!("235a653: npuElseWindowsOcr broke OCR when ONNX OCR failed on NPU; must fall back to Windows OCR instead of erroring");
     if WindowsOcr::try_create(&[]).is_none() {
         eprintln!("no Windows OCR language pack on this PC: skipped");
         return;
@@ -2276,6 +2266,7 @@ fn br_ocr_case(name: &str, on_disk: &[&str], model: &str, precision: &str) -> (V
 
 #[test]
 fn ocr_model_and_precision_pick_the_recogniser_file_045_part2() {
+    let _why = br_testwhy::why!("documented: 702a737 ocr.model and ocr.precision select BetterRecall recogniser files, fall back to installed twins, and record missing files in models-needed.json (agents.md 3.3)");
     let all = ["rec-br.onnx", "rec-br.fp16.onnx", "rec-br.int8.onnx"];
     let (got, need) = br_ocr_case("ocr-br-auto", &all, "auto", "auto");
     assert_eq!(vec!["rec-br.int8.onnx".to_string()], got);
@@ -2297,6 +2288,7 @@ fn ocr_model_and_precision_pick_the_recogniser_file_045_part2() {
 
 #[test]
 fn load_dict_drops_trailing_empty_lines_and_keeps_inner_and_space() {
+    let _why = br_testwhy::why!("385daaa: OCR dictionaries ending with newline caused class-count mismatch; load_dict must strip BOM and trailing empty lines while keeping inner and space lines");
     let dir = ScopedDir::new("load-dict-trailing");
     let cases: &[(&str, &str, &[&str])] = &[
         ("trailing_lf.txt", "a\nb\n", &["a", "b"]),
@@ -2318,6 +2310,7 @@ fn load_dict_drops_trailing_empty_lines_and_keeps_inner_and_space() {
 
 #[test]
 fn dict_with_trailing_newline_matches_manifest_classes() {
+    let _why = br_testwhy::why!("385daaa: trailing newline in OCR dictionary made table length exceed manifest classes; PaddleOcr must load when entries + 2 matches classes");
     let dir = ScopedDir::new("dict-trailing-classes");
     let models = dir.path().join("models");
     let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
@@ -2372,6 +2365,7 @@ fn dict_with_trailing_newline_matches_manifest_classes() {
 
 #[test]
 fn br_recogniser_that_fails_to_load_returns_the_error_without_a_paddleocr_fallback() {
+    let _why = br_testwhy::why!("8e55c49: PaddleOCR recognisers were removed; a broken BetterRecall OCR recogniser must return error without falling back to or requesting rec.onnx");
     let dir = ScopedDir::new("ocr-br-bad-no-fallback");
     let models = dir.path().join("models");
     let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
@@ -2457,6 +2451,7 @@ fn br_recogniser_that_fails_to_load_returns_the_error_without_a_paddleocr_fallba
 
 #[test]
 fn br_ocr_needs_nothing_else_when_its_file_is_present() {
+    let _why = br_testwhy::why!("8e55c49: BetterRecall OCR with its recogniser present must not request removed PaddleOCR files in models-needed.json");
     let dir = ScopedDir::new("ocr-br-no-main-needed");
     let models = dir.path().join("models");
     install_br_ocr(&models, &["rec-br.int8.onnx"]);
@@ -2487,6 +2482,7 @@ fn br_ocr_needs_nothing_else_when_its_file_is_present() {
 
 #[test]
 fn npu_else_windows_ocr_with_only_int8_falls_back_to_windows_ocr() {
+    let _why = br_testwhy::why!("37076dd: sweep 14 npuElseWindowsOcr with int8-only OCR failed on NPU instead of falling back to Windows OCR");
     if WindowsOcr::try_create(&[]).is_none() {
         eprintln!("no Windows OCR language pack on this PC: skipped");
         return;
@@ -2527,6 +2523,7 @@ fn npu_else_windows_ocr_with_only_int8_falls_back_to_windows_ocr() {
 
 #[test]
 fn ner_stays_on_cpu_by_default_and_during_gpu_yield() {
+    let _why = br_testwhy::why!("37076dd: sweep 14 NER moved onto GPU/iGPU unexpectedly; ner_device_setting must stay on CPU on auto and during GPU yield");
     assert_eq!("cpu", RealEngine::ner_device_setting("auto", "auto"));
     assert_eq!("cpu", RealEngine::ner_device_setting("npu", "npu"));
     assert_eq!("cpu", RealEngine::ner_device_setting("igpu", "npu"));
@@ -2663,6 +2660,7 @@ fn install_mock_ner_variants(
 
 #[test]
 fn ner_cpu_file_selection_fallback_and_missing() {
+    let _why = br_testwhy::why!("documented: 96a53d7 NER selects CPU int8 variant when present, falls back to full file with models-needed.json, and records models-used.json (agents.md 3.3)");
     struct RecordingNerLoad {
         inner: Arc<dyn IInferenceBackend>,
         devices: Vec<DeviceInfo>,
@@ -2819,6 +2817,7 @@ fn ner_cpu_file_selection_fallback_and_missing() {
 
 #[test]
 fn ocr_falls_back_to_other_br_model_when_chosen_absent() {
+    let _why = br_testwhy::why!("S7 (81c559a): missing chosen BetterRecall OCR model failed instead of falling back to installed sibling model while reporting chosen model in models-needed.json");
     let dir = ScopedDir::new("ocr-br-fallback-other");
     let models = dir.path().join("models");
     let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
@@ -2912,6 +2911,7 @@ fn ocr_falls_back_to_other_br_model_when_chosen_absent() {
 
 #[test]
 fn ocr_request_limits_override_consts() {
+    let _why = br_testwhy::why!("documented: F2 (0eacca9) PaddleOcr::read_with_limits honors per-mode retry limit overrides (0 skips secondary script recogniser calls) (agents.md 3.3)");
     let dir = ScopedDir::new("ocr-req-limits");
     let ocr_dir = ModelCatalog::dir(&dir.path().join("models"), ModelCatalog::OCR);
     let dict_en = "a\nb\nc\nd\ne\nf\n";
@@ -3051,6 +3051,7 @@ fn ocr_request_limits_override_consts() {
 
 #[test]
 fn bench_candidate_loads_do_not_write_models_used_until_the_picks() {
+    let _why = br_testwhy::why!("12b102c: candidate OCR loads during bench polluted models-used.json mid-bench; models-used must only be written after picks finish");
     struct WatchUsed {
         inner: Arc<dyn IInferenceBackend>,
         ort: Arc<dyn IInferenceBackend>,

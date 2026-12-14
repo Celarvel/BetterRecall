@@ -92,6 +92,7 @@ impl IInferenceBackend for TwoGpuBackend {
 
 #[test]
 fn engine_bench_measures_each_gpu_and_picks_the_chosen_adapter() {
+    let _why = br_testwhy::why!("documented: multi-GPU bench measures every adapter, picks inference.gpuAdapter or auto fallback, and persists device.json key (agents.md 3.3)");
     for (adapter, expected_id, expected_name) in [
         ("auto", "GPU.0", "Fake iGPU"),
         ("arc", "GPU.1", "Fake Arc dGPU"),
@@ -167,6 +168,7 @@ impl RealEngineTestExt for RealEngine {
 
 #[test]
 fn engine_bench_with_one_gpu_keeps_todays_rows() {
+    let _why = br_testwhy::why!("documented: single-GPU or CPU bench omits per-adapter labels and chosenAdapter in BenchResult (agents.md 2.3, 3.3)");
     let dir = ScopedDir::new("onegpu");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
@@ -188,6 +190,7 @@ fn engine_bench_with_one_gpu_keeps_todays_rows() {
 
 #[test]
 fn ort_and_openvino_cpu_agree_on_the_text_graph() {
+    let _why = br_testwhy::why!("documented: ONNX Runtime and OpenVINO CPU backends must produce matching text embeddings (cosine > 0.99999) on the same graph (agents.md 3.3)");
     let dir = ScopedDir::new("agree");
     let path = dir.path().join("text_16.onnx");
     fs::copy(data_path("text_16.onnxt"), &path).unwrap();
@@ -238,6 +241,7 @@ fn ort_and_openvino_cpu_agree_on_the_text_graph() {
 
 #[test]
 fn real_engine_on_cpu_end_to_end_over_the_pipe() {
+    let _why = br_testwhy::why!("documented: RealEngine end-to-end wire contract over named pipe for hello, embed_text, embed_image + NSFW drop, VAD transcribe, and bench (agents.md 2.3, 3.3)");
     let dir = ScopedDir::new("realcpu");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
@@ -420,6 +424,7 @@ fn real_engine_on_cpu_end_to_end_over_the_pipe() {
 
 #[test]
 fn nsfw_filter_drops_red_and_passes_blue_without_head() {
+    let _why = br_testwhy::why!("documented: X1e (06f4a63) balanced NSFW level reports nsfwDevice/nsfwLevel in hello and drops blocked frames with nsfwScores without head (agents.md 2.3, 3.3)");
     let dir = ScopedDir::new("nsfwfilt");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
@@ -479,6 +484,7 @@ fn nsfw_filter_drops_red_and_passes_blue_without_head() {
 
 #[test]
 fn missing_models_and_broken_models_give_the_wire_errors() {
+    let _why = br_testwhy::why!("documented: missing models report Model not installed and corrupt ONNX files report Device failed wire errors (agents.md 2.3, 3.3)");
     let dir = ScopedDir::new("missing");
     let models = dir.path().join("models");
     let s = test_settings(dir.path(), |x| x.inference.device = "cpu".into());
@@ -615,6 +621,7 @@ fn missing_models_and_broken_models_give_the_wire_errors() {
 
 #[test]
 fn siglip_fallback_when_primary_fails_everywhere() {
+    let _why = br_testwhy::why!("documented: RealEngine falls back to SigLIP 2 when primary EmbeddingGemma fails to load on all devices (agents.md 3.3)");
     let dir = ScopedDir::new("siglip");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, Some("broken"));
@@ -650,6 +657,7 @@ fn siglip_fallback_when_primary_fails_everywhere() {
 
 #[test]
 fn device_cache_is_reused_and_invalidated_by_model_change() {
+    let _why = br_testwhy::why!("documented: device.json benchmark cache is reused across restarts and invalidated when model manifest revision changes (agents.md 3.3)");
     let dir = ScopedDir::new("reuse");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
@@ -693,6 +701,7 @@ fn device_cache_is_reused_and_invalidated_by_model_change() {
 
 #[test]
 fn table_layout_agrees_across_runtimes_and_npu() {
+    let _why = br_testwhy::why!("documented: external bf16 embedding table layout produces matching vectors (cosine > 0.999) across ORT CPU, OpenVINO CPU, and NPU (agents.md 3.3)");
     let dir = ScopedDir::new("table");
     let models = dir.path().join("models");
     install_embedding_gemma_table_layout(&models);
@@ -753,6 +762,7 @@ fn table_layout_agrees_across_runtimes_and_npu() {
 
 #[test]
 fn openvino_auto_benchmark_uses_the_npu_when_present() {
+    let _why = br_testwhy::why!("documented: OpenVINO auto benchmark tests and picks an accelerator (NPU/GPU) when present and produces finite embeddings (agents.md 3.3)");
     let ov = Arc::new(OpenVinoBackend::try_create().expect("OpenVINO available"));
     
     
@@ -950,6 +960,7 @@ impl IInferenceBackend for ModelFailBackend {
 
 #[test]
 fn device_lost_after_load_is_planned_again_on_the_next_device() {
+    let _why = br_testwhy::why!("documented: RUN_FAILURES_BEFORE_REPLAN consecutive DeviceFailed runs mark the GPU failed and replan onto CPU without overwriting device.json (agents.md 3.3)");
     let dir = ScopedDir::new("devlost");
     install_embedding_gemma(&dir.path().join("models"), None);
     let s = test_settings(dir.path(), |x| x.inference.device = "gpu".into());
@@ -981,6 +992,7 @@ fn device_lost_after_load_is_planned_again_on_the_next_device() {
 
 #[test]
 fn one_failed_run_does_not_move_the_device() {
+    let _why = br_testwhy::why!("documented: a single transient DeviceFailed run does not evict the chosen GPU or trigger replan when the next run succeeds (agents.md 3.3)");
     let dir = ScopedDir::new("devonce");
     install_embedding_gemma(&dir.path().join("models"), None);
     let s = test_settings(dir.path(), |x| x.inference.device = "gpu".into());
@@ -1007,6 +1019,7 @@ fn one_failed_run_does_not_move_the_device() {
 
 #[test]
 fn replan_after_a_device_loss_keeps_the_model() {
+    let _why = br_testwhy::why!("documented: runtime replan after device loss stays on the cached model family (SigLIP) when moving to CPU so vector spaces do not mix (agents.md 3.3)");
     let dir = ScopedDir::new("s4w-replan");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
@@ -1164,6 +1177,7 @@ fn run_gpu_failure_replan_case(
 
 #[test]
 fn replan_switch_and_a5_bench_persist_device_cache() {
+    let _why = br_testwhy::why!("documented: A5 runtime model failover and bench both persist the switched model choice to device.json across worker restarts (agents.md 3.3)");
     
     let (dir, s) = run_gpu_failure_replan_case("s4w-switch", true, |_engine, h, _b| {
         let after = send_req(
@@ -1228,6 +1242,7 @@ fn replan_switch_and_a5_bench_persist_device_cache() {
 
 #[test]
 fn a5_bench_retests_failed_accelerator_and_updates_device_cache_on_recovery() {
+    let _why = br_testwhy::why!("documented: A5 bench clears failed_devices to retest a recovered GPU and updates device.json when it passes again (agents.md 3.3)");
     let dir = ScopedDir::new("s5w-a5-recover");
     install_embedding_gemma(&dir.path().join("models"), None);
     let s = test_settings(dir.path(), |x| {
@@ -1282,6 +1297,7 @@ fn a5_bench_retests_failed_accelerator_and_updates_device_cache_on_recovery() {
 
 #[test]
 fn whisper_auto_skips_the_gpu() {
+    let _why = br_testwhy::why!("documented: Whisper auto device policy tries NPU then CPU and skips GPU unless inference.device=gpu is explicitly requested (agents.md 3.3)");
     let npu = dev_npu();
     let gpu = dev_igpu();
     let cpu = dev_cpu();
@@ -1301,6 +1317,7 @@ fn whisper_auto_skips_the_gpu() {
 
 #[test]
 fn bench_drops_the_graphs_of_other_budgets() {
+    let _why = br_testwhy::why!("documented: C13 embedder bench measures all token budgets (70/140/280) and drops sessions for non-selected budgets to save memory (agents.md 3.3)");
     let dir = ScopedDir::new("s3k-c13");
     let model_dir = dir.path().join("models");
     let gdir = ModelCatalog::dir(&model_dir, ModelCatalog::EMBEDDING_GEMMA);
@@ -1397,6 +1414,7 @@ fn bench_drops_the_graphs_of_other_budgets() {
 
 #[test]
 fn vad_segmenter_rules() {
+    let _why = br_testwhy::why!("documented: Silero VAD segmenter enforces minimum speech duration, bridges brief gaps, ignores silence/blips, and separates distinct segments (agents.md 3.3)");
     
     let ort = OnnxBackend::new(true).unwrap();
     let vad = SileroVad::new(&ort, &data_path("vad.onnxt")).unwrap();
@@ -1439,6 +1457,7 @@ fn vad_segmenter_rules() {
 
 #[test]
 fn silero_vad_segment_probs_handles_long_audio_without_overflow_s5_7() {
+    let _why = br_testwhy::why!("S5-7 (2086149): SileroVad::segment_probs overflowed integer math on long audio; 5000-window input must produce exact ms bounds without overflow");
     
     let windows = 5000usize;
     let total_samples = windows * SileroVad::WINDOW;
@@ -1453,6 +1472,7 @@ fn silero_vad_segment_probs_handles_long_audio_without_overflow_s5_7() {
 
 #[test]
 fn absent_graph_is_reported_and_the_model_still_loads() {
+    let _why = br_testwhy::why!("documented: aa6adb8 absent pruned graph keeps manifest installed, writes models-needed.json on failover, while corrupt file invalidates manifest (agents.md 3.3)");
     let dir = ScopedDir::new("absent-graph");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
@@ -1499,6 +1519,7 @@ fn absent_graph_is_reported_and_the_model_still_loads() {
 
 #[test]
 fn only_absent_graphs_is_model_not_installed_not_device_failed() {
+    let _why = br_testwhy::why!("N5 (e3ee5ad): sweep 13 graphs omitted on this PC were reported as Device failed; absent graphs must return ModelNotInstalled");
     let dir = ScopedDir::new("absent-only");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
@@ -1547,6 +1568,7 @@ fn laptop_engine(tag: &str, edit: impl FnOnce(&mut br_contracts::Settings), powe
 
 #[test]
 fn laptop_mode_keeps_the_embedder_off_the_igpu() {
+    let _why = br_testwhy::why!("documented: inference.laptopMode (npuElseCpu, igpuOnAcOnly, npuElseWindowsOcr) keeps embedder off iGPU on power-limited laptops unless explicit gpu (ca9babc, agents.md 3.3)");
     for (mode, battery, want) in [
         ("npuElseCpu", false, "CPU"),
         ("npuElseCpu", true, "CPU"),
@@ -1585,6 +1607,7 @@ fn laptop_mode_keeps_the_embedder_off_the_igpu() {
 
 #[test]
 fn npu_else_windows_ocr_without_an_npu_embeds_text_only() {
+    let _why = br_testwhy::why!("documented: inference.laptopMode=npuElseWindowsOcr without an NPU sets imageEmbedding=false, refuses embed_image with laptop-mode message, and keeps text search (ca9babc, agents.md 3.3)");
     let (_dir, engine) = laptop_engine(
         "laptop-winocr",
         |x| x.inference.laptop_mode = "npuElseWindowsOcr".into(),
@@ -1626,6 +1649,7 @@ fn npu_else_windows_ocr_without_an_npu_embeds_text_only() {
 
 #[test]
 fn hello_json_says_image_embedding_only_when_off() {
+    let _why = br_testwhy::why!("documented: WorkerHello wire JSON omits imageEmbedding when None and serializes imageEmbedding:false only when disabled (ca9babc, agents.md 2.3)");
     let mut h = br_contracts::WorkerHello {
         protocol: 1,
         device: "CPU".into(),
@@ -1654,6 +1678,7 @@ fn hello_json_says_image_embedding_only_when_off() {
 
 #[test]
 fn manifest_ocr_model_id_ignores_paddleocr_recognisers() {
+    let _why = br_testwhy::why!("8e55c49: PaddleOCR recognisers were removed; ocr_model_id must return None for non-BetterRecall manifests");
     use br_worker::models::manifest::{ManifestFile, ModelManifest, OcrDetSpec, OcrRecSpec, OcrSpec};
 
     let mut m = ModelManifest {
@@ -1705,6 +1730,7 @@ fn manifest_ocr_model_id_ignores_paddleocr_recognisers() {
 
 #[test]
 fn manifest_ocr_model_id_follows_the_chosen_betterrecall_model_045_part2() {
+    let _why = br_testwhy::why!("documented: 702a737 ocr_model_id resolves BetterRecall medium/lite file@sha12 and keeps identity when only int8 twin is present (agents.md 3.3)");
     use br_worker::models::manifest::{ManifestFile, ModelManifest, OcrDetSpec, OcrRecSpec, OcrSpec};
 
     let file = |f: &str, sha: &str| ManifestFile {
@@ -2106,6 +2132,7 @@ fn make_nsfw_engine(
 
 #[test]
 fn balanced_runs_filter_only() {
+    let _why = br_testwhy::why!("documented: X1e (06f4a63) privacy.nsfwLevel=balanced runs the CNN NSFW filter only and never runs the embedding head (agents.md 3.3)");
     let dir = ScopedDir::new("x1e-bal");
     let (b, e) = make_nsfw_engine(&dir, "balanced", 768, true, (0.1, 0.1), (5.0, 5.0));
     let px = bgra(8, 8, 10, 20, 30);
@@ -2124,6 +2151,7 @@ fn balanced_runs_filter_only() {
 
 #[test]
 fn fast_runs_head_only() {
+    let _why = br_testwhy::why!("documented: X1e (06f4a63) privacy.nsfwLevel=fast runs the embedding NSFW head only and skips the CNN filter when head is installed (agents.md 3.3)");
     let dir = ScopedDir::new("x1e-fast");
     let (b, e) = make_nsfw_engine(&dir, "fast", 768, true, (0.95, 0.95), (5.0, -5.0));
     let px = bgra(8, 8, 10, 20, 30);
@@ -2142,6 +2170,7 @@ fn fast_runs_head_only() {
 
 #[test]
 fn strongest_filter_block_skips_embed() {
+    let _why = br_testwhy::why!("documented: X1e (06f4a63) privacy.nsfwLevel=strongest runs CNN filter before embedding and skips embed+head when filter blocks (agents.md 3.3)");
     let dir = ScopedDir::new("x1e-str-filt");
     let (b, e) = make_nsfw_engine(&dir, "strongest", 768, true, (0.9, 0.1), (-5.0, -5.0));
     let px = bgra(8, 8, 10, 20, 30);
@@ -2161,6 +2190,7 @@ fn strongest_filter_block_skips_embed() {
 
 #[test]
 fn strongest_head_block_after_filter_pass() {
+    let _why = br_testwhy::why!("documented: X1e (06f4a63) privacy.nsfwLevel=strongest runs head after filter passes and returns both filter and head scores on head block (agents.md 3.3)");
     let dir = ScopedDir::new("x1e-str-head");
     let (b, e) = make_nsfw_engine(&dir, "strongest", 768, true, (0.1, 0.1), (5.0, -5.0));
     let px = bgra(8, 8, 10, 20, 30);
@@ -2183,6 +2213,7 @@ fn strongest_head_block_after_filter_pass() {
 
 #[test]
 fn strongest_without_head_fails_closed() {
+    let _why = br_testwhy::why!("documented: PRIVACY (engine/real.rs) X1e (06f4a63) privacy.nsfwLevel=strongest fails closed with ModelNotInstalled when vision NSFW head is missing (agents.md 3.3)");
     let dir = ScopedDir::new("x1e-nohead-str");
     let (_b, e) = make_nsfw_engine(&dir, "strongest", 768, false, (0.1, 0.1), (0.0, 0.0));
     let px = bgra(8, 8, 10, 20, 30);
@@ -2199,6 +2230,7 @@ fn strongest_without_head_fails_closed() {
 
 #[test]
 fn fast_without_head_runs_filter() {
+    let _why = br_testwhy::why!("documented: X1e (06f4a63) privacy.nsfwLevel=fast falls back to the CNN NSFW filter when the embedding head is absent (agents.md 3.3)");
     let dir = ScopedDir::new("x1e-nohead-fast");
     let (b, e) = make_nsfw_engine(&dir, "fast", 768, false, (0.9, 0.1), (0.0, 0.0));
     let px = bgra(8, 8, 10, 20, 30);
@@ -2217,6 +2249,7 @@ fn fast_without_head_runs_filter() {
 
 #[test]
 fn nsfw_check_returns_no_vector_and_scores_in_reply() {
+    let _why = br_testwhy::why!("documented: X1e (06f4a63) nsfw_check op returns no vector/dim and populates nsfwScores from active gates (agents.md 2.3, 3.3)");
     let dir = ScopedDir::new("x1e-check");
     let (_b, e) = make_nsfw_engine(&dir, "strongest", 768, true, (0.1, 0.1), (-5.0, -5.0));
     let s = test_settings(dir.path(), |x| {
@@ -2251,6 +2284,7 @@ fn nsfw_check_returns_no_vector_and_scores_in_reply() {
 
 #[test]
 fn head_receives_768d_vector_when_index_dim_is_256() {
+    let _why = br_testwhy::why!("documented: X1e (06f4a63) NSFW head receives the full 768-dim vector before Matryoshka truncation to index.dim=256 (agents.md 3.3)");
     let dir = ScopedDir::new("x1d-dim256");
     let (b, e) = make_nsfw_engine(&dir, "fast", 256, true, (0.1, 0.1), (-5.0, -5.0));
     let s = test_settings(dir.path(), |x| {
@@ -2283,6 +2317,7 @@ fn head_receives_768d_vector_when_index_dim_is_256() {
 
 #[test]
 fn missing_family_falls_back_to_auto() {
+    let _why = br_testwhy::why!("documented: X3a (1a19709) explicit inference.embeddingModel family missing on disk falls back to auto and reports the missing component in hello (agents.md 3.3)");
     let dir = ScopedDir::new("x3a-missing-fam");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
@@ -2301,6 +2336,7 @@ fn missing_family_falls_back_to_auto() {
 
 #[test]
 fn text_family_reports_image_embedding_false() {
+    let _why = br_testwhy::why!("documented: X3a (1a19709) inference.embeddingModel=text runs text-only and reports imageEmbedding=false and embeddingModel=text in hello (agents.md 2.3, 3.3)");
     let dir = ScopedDir::new("x3a-text-fam");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
@@ -2319,6 +2355,7 @@ fn text_family_reports_image_embedding_false() {
 
 #[test]
 fn lite_without_models_reports_only_lite_components() {
+    let _why = br_testwhy::why!("A-13 (ac6e8f6): sweep 15 Lite without models reported Full-only components as missing; hello.missing must list only Lite components");
     let dir = ScopedDir::new("a13-lite-missing");
     let s = test_settings(dir.path(), |x| {
         x.inference.device = "cpu".into();
@@ -2336,6 +2373,7 @@ fn lite_without_models_reports_only_lite_components() {
 
 #[test]
 fn missing_does_not_list_whisper_with_only_whisper_small() {
+    let _why = br_testwhy::why!("documented: M3 (fc836ea) having whisper-small installed satisfies audio transcription so hello.missing does not list whisper-large-v3-turbo (agents.md 3.3)");
     let dir = ScopedDir::new("m3-whisper-small");
     let small = dir.path().join("models").join("whisper-small");
     fs::create_dir_all(&small).unwrap();
@@ -2360,6 +2398,7 @@ fn missing_does_not_list_whisper_with_only_whisper_small() {
 
 #[test]
 fn models_line_names_every_model_slot_and_residency() {
+    let _why = br_testwhy::why!("documented: 77a8273 hourly models-in-use diagnostic log line formats every model slot and residency state (MODELS_LOG_EVERY = 3600 s)");
     let dir = ScopedDir::new("models-line");
     let s = test_settings(dir.path(), |x| {
         x.inference.device = "cpu".into();
@@ -2374,6 +2413,7 @@ fn models_line_names_every_model_slot_and_residency() {
 
 #[test]
 fn embedder_users_wait_for_a_checked_out_embedder_instead_of_loading_a_copy() {
+    let _why = br_testwhy::why!("b260773: concurrent callers loaded a duplicate embedder copy while one was checked out; callers must wait for checkout return");
     let dir = ScopedDir::new("embedder-back");
     let s = test_settings(dir.path(), |x| {
         x.inference.device = "cpu".into();

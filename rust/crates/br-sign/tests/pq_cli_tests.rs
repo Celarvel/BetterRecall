@@ -93,6 +93,7 @@ fn init(out: &Path, roots: &[(PathBuf, PathBuf)], rel: &Path, pq: bool) {
 
 #[test]
 fn hybrid_ceremony_manifest_and_update() {
+    let _why = br_testwhy::why!("d0ff35b: format-2 hybrid signing requires ML-DSA-65 halves and dual update.sig.json without mldsa65 for 0.4.4 compatibility (agents.md 3.14)");
     let t = Tmp::new("flow");
     let keys = t.0.join("keys");
     let r1 = key(&keys, "root1", "root", true);
@@ -164,6 +165,7 @@ fn hybrid_ceremony_manifest_and_update() {
 
 #[test]
 fn hybrid_trust_needs_every_half() {
+    let _why = br_testwhy::why!("documented: format-2 trust init --pq requires ML-DSA-65 halves on all keys and pq-keygen checks key pair match (agents.md 3.14)");
     let t = Tmp::new("halves");
     let keys = t.0.join("keys");
     let r1 = key(&keys, "root1", "root", true);

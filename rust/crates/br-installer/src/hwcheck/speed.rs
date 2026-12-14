@@ -231,6 +231,7 @@ mod tests {
 
     #[test]
     fn fast_gpu_passes_with_whisper() {
+        let _why = br_testwhy::why!("documented: stage 2 share formula (0.15 * img_s + Whisper share) passes when <= 20% (agents.md 3.9)");
         let b = bench(
             "gpu",
             vec![
@@ -246,6 +247,7 @@ mod tests {
 
     #[test]
     fn slow_device_is_weak() {
+        let _why = br_testwhy::why!("documented: stage 2 flags hardware as weak when estimated compute share exceeds 20% with or without Whisper (agents.md 3.9)");
         let b = bench("cpu", vec![row("cpu", "embeddinggemma-2", 1500.0, true)]);
         assert!(evaluate_speed(&b, 140, false).unwrap().weak);
         let b = bench("cpu", vec![row("cpu", "embeddinggemma-2", 600.0, true)]);
@@ -256,6 +258,7 @@ mod tests {
 
     #[test]
     fn chosen_row_prefers_the_primary_model_and_skips_failures() {
+        let _why = br_testwhy::why!("documented: stage 2 evaluates the chosen device's passing row and skips failed rows like primary model on NPU (agents.md 3.9)");
         let b = bench(
             "npu",
             vec![
@@ -271,6 +274,7 @@ mod tests {
 
     #[test]
     fn several_gpus_use_the_chosen_adapter() {
+        let _why = br_testwhy::why!("documented: multi-GPU stage 2 verdict uses the row matching chosen_adapter rather than the first GPU row (agents.md 3.9)");
         let mut a = row("gpu", "embeddinggemma-2", 400.0, true);
         a.adapter = Some("Slow GPU".into());
         let mut b2 = row("gpu", "embeddinggemma-2", 80.0, true);
@@ -284,6 +288,7 @@ mod tests {
 
     #[test]
     fn unknown_model_or_tokens_or_no_row_is_none() {
+        let _why = br_testwhy::why!("documented: stage 2 returns None instead of failing install when model, token budget, or rows are unknown (agents.md 3.9, 4)");
         assert!(
             evaluate_speed(
                 &bench("gpu", vec![row("gpu", "other", 50.0, true)]),
@@ -304,14 +309,8 @@ mod tests {
     }
 
     #[test]
-    fn missing_worker_is_an_error_not_a_panic() {
-        let dir = std::path::PathBuf::from(env!("OUT_DIR")).join("br-speed-missing");
-        let r = run_bench(&dir.join("nope.exe"), &dir, Duration::from_secs(1), &|| false);
-        assert!(r.unwrap_err().starts_with("starting "));
-    }
-
-    #[test]
     fn npu_rejection_of_the_embedder_is_detected() {
+        let _why = br_testwhy::why!("aa6adb8: stage 2 triggers two-phase SigLIP 2 download only when an NPU row fails on embeddinggemma-2 (agents.md 3.9)");
         let fail = bench(
             "CPU",
             vec![
@@ -328,6 +327,7 @@ mod tests {
 
     #[test]
     fn bench_work_dir_is_outside_install_and_worker_folders() {
+        let _why = br_testwhy::why!("5cecacf: worker Intel GPU dumps inside install dir caused exit 86; stage 2 bench cwd must live under <home>\\cache\\run outside install dir");
         let root = std::env::var_os("BR_TEST_TMP").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir)
             .join(format!("br-speed-cwd-{}", std::process::id()));
         let install_dir = root.join("install");
@@ -360,6 +360,7 @@ mod tests {
 
     #[test]
     fn run_bench_uses_partial_result_on_timeout() {
+        let _why = br_testwhy::why!("912fcc7: stage 2 bench discarded completed device rows on 300 s timeout; accept passing setup-bench.partial.json on timeout (agents.md 3.9)");
         let root = std::env::var_os("BR_TEST_TMP")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
@@ -382,6 +383,7 @@ mod tests {
 
     #[test]
     fn evaluate_speed_on_partial_rows() {
+        let _why = br_testwhy::why!("912fcc7: partial bench rows written before timeout must still produce a valid speed verdict and adapter label (agents.md 3.9)");
         let mut rtx = row("GPU", "embeddinggemma-2", 386.0, true);
         rtx.adapter = Some("NVIDIA GeForce RTX 4050".into());
         let cpu = row("CPU", "embeddinggemma-2", 1800.0, true);

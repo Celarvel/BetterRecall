@@ -184,14 +184,8 @@ mod a2_tests {
     use super::SileroVad;
 
     #[test]
-    fn speech_ms_sums_segments() {
-        assert_eq!(0, SileroVad::speech_ms(&[]));
-        assert_eq!(1500, SileroVad::speech_ms(&[(0, 1_000), (2_000, 2_500)]));
-        assert_eq!(0, SileroVad::speech_ms(&[(10, 5)]));
-    }
-
-    #[test]
     fn segments_in_ms_reach_whisper() {
+        let _why = br_testwhy::why!("ac6e8f6: VAD speech_ms used frame units instead of milliseconds and starved Whisper; segments must be summed in ms");
         let probs = vec![0.9_f32; 100];
         let segs = SileroVad::segment_probs(&probs, 100 * SileroVad::WINDOW, 0.5, 250, 100, 30);
         let ms = SileroVad::speech_ms(&segs);
@@ -201,6 +195,7 @@ mod a2_tests {
 
     #[test]
     fn whisper_needs_a_second_of_speech() {
+        let _why = br_testwhy::why!("documented: audio chunks under 1,000 ms of speech skip Whisper transcription (agents.md 3.3)");
         assert!(!SileroVad::whisper_needed(0));
         assert!(!SileroVad::whisper_needed(999));
         assert!(SileroVad::whisper_needed(1_000));

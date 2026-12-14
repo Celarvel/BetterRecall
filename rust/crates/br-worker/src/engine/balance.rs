@@ -519,6 +519,7 @@ mod tests {
 
     #[test]
     fn worker_base_over_the_allowance_comes_out_of_the_model_budget() {
+        let _why = br_testwhy::why!("7cde3b5: balancer ignored worker base RSS over 512 MB allowance; excess must come out of model budget down to RAM_FLOOR_MB");
         assert_eq!(2526.0, budget_after_base(2526.0, 0.0), "no base measured yet");
         assert_eq!(2526.0, budget_after_base(2526.0, 500.0), "within the 512 MB allowance");
         assert_eq!(2249.0, budget_after_base(2526.0, 789.0));
@@ -527,6 +528,7 @@ mod tests {
 
     #[test]
     fn base_survives_a_store_round_trip() {
+        let _why = br_testwhy::why!("7cde3b5: measured worker base RSS must persist per key in balance.json across loads");
         let dir = std::env::var_os("BR_TEST_TMP")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
@@ -550,6 +552,7 @@ mod tests {
 
     #[test]
     fn unmeasured_order_puts_the_smaller_device_first_when_nothing_fits() {
+        let _why = br_testwhy::why!("S17-3-01 (bcd1132): unbenched Lite OCR and NSFW fell back to iGPU; when nothing fits budget, smallest estimate must come first");
         let igpu = unmeasured_estimate_mb(KIND_OCR, DeviceClass::IntegratedGpu);
         let cpu = unmeasured_estimate_mb(KIND_OCR, DeviceClass::Cpu);
         assert_eq!(vec![1, 0], unmeasured_rank(&[false, false], &[igpu, cpu]));
@@ -560,6 +563,7 @@ mod tests {
 
     #[test]
     fn unmeasured_order_keeps_the_plan_order_among_devices_that_fit() {
+        let _why = br_testwhy::why!("S17-3-01 (bcd1132): unmeasured device ranking must preserve plan order among devices that fit the memory budget");
         assert_eq!(vec![0, 1], unmeasured_rank(&[true, true], &[2200.0, 400.0]));
         assert_eq!(vec![1, 0], unmeasured_rank(&[false, true], &[400.0, 2200.0]));
         assert_eq!(vec![2, 1, 0], unmeasured_rank(&[false, false, true], &[2200.0, 400.0, 900.0]));
@@ -567,6 +571,7 @@ mod tests {
 
     #[test]
     fn lite_nsfw_filter_is_part_of_the_demand() {
+        let _why = br_testwhy::why!("S17-3-07 (bcd1132): Lite NSFW filter was omitted from balancer demand; KIND_NSFW must be included when nsfw_filter is enabled");
         let dir = tmp_home("lite-nsfw");
         let mut s = WorkerSettings::from(&br_contracts::Settings::default(), &dir);
         s.lite_edition = true;
@@ -579,6 +584,7 @@ mod tests {
 
     #[test]
     fn deferred_rows_stay_in_memory_until_commit() {
+        let _why = br_testwhy::why!("S17-3-05 (bcd1132): balance.json was written mid-bench; defer_writes must hold rows and base in memory until commit or discard");
         let dir = tmp_home("defer");
         BalanceStore::record_base(&dir, "k", 700.0);
         BalanceStore::defer_writes(&dir);

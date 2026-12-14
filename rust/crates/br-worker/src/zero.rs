@@ -52,6 +52,7 @@ mod tests {
 
     #[test]
     fn zero_on_drop_zeroes_buffer_on_drop_e2() {
+        let _why = br_testwhy::why!("documented: PRIVACY (zero.rs) ZeroOnDrop must wipe sensitive frame, audio, and tensor buffers on drop (175c6aa)");
         let mut backing = [0xABu8; 64];
         {
             let _guard = ZeroOnDrop::new(SliceZero(&mut backing));
@@ -64,6 +65,7 @@ mod tests {
 
     #[test]
     fn frame_read_payload_is_zero_on_drop_e2() {
+        let _why = br_testwhy::why!("documented: PRIVACY (agent_pipe.rs) FrameRead inbound headers and payloads must be wrapped in ZeroOnDrop (175c6aa)");
         let ctor: fn(ZeroOnDrop<Vec<u8>>, ZeroOnDrop<Vec<u8>>) -> FrameRead = FrameRead::Frame;
         let frame = ctor(
             ZeroOnDrop::new(b"{}".to_vec()),
@@ -80,6 +82,7 @@ mod tests {
 
     #[test]
     fn rgb_image_host_tensor_and_headers_zero_s5_5() {
+        let _why = br_testwhy::why!("S5-5 (2086149): PRIVACY (inference/mod.rs, worker_loop.rs) RgbImage, HostTensor, and FrameRead headers must zeroize on drop");
         use crate::inference::HostTensor;
         use crate::models::image_pipeline::RgbImage;
 

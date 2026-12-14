@@ -68,6 +68,7 @@ fn keygen(dir: &Path, name: &str, role: Option<&str>) -> (PathBuf, PathBuf, Stri
 
 #[test]
 fn trust_cli_end_to_end_init_next_sign_verify() {
+    let _why = br_testwhy::why!("documented: br-sign trust init/next/sign/verify builds and validates trust-N.json chains without overwriting (agents.md 3.14)");
     let tmp = TempDir::new("e2e");
     let keys_dir = tmp.path.join("keys");
     let trust_dir = tmp.path.join("trust");
@@ -282,6 +283,7 @@ fn run_with_pass(args: &[&str], pass: Option<&str>) -> Output {
 
 #[test]
 fn key_check_reports_wrong_passphrase_without_signing() {
+    let _why = br_testwhy::why!("0c88253: signed builds failed after compilation on passphrase typos; key-check validates the passphrase upfront without signing");
     let tmp = TempDir::new("keycheck");
     let d = &tmp.path;
     let p = |n: &str| d.join(n).to_str().unwrap().to_string();
@@ -302,6 +304,7 @@ fn key_check_reports_wrong_passphrase_without_signing() {
 
 #[test]
 fn encrypted_keys_need_their_passphrase_to_sign() {
+    let _why = br_testwhy::why!("documented: encrypted PKCS#8 signing keys require a >=12 char BR_SIGN_PASSPHRASE and fail without leaving plain keys on error (agents.md 3.14)");
     let tmp = TempDir::new("enc");
     let d = &tmp.path;
     let p = |n: &str| d.join(n).to_str().unwrap().to_string();
@@ -352,6 +355,7 @@ fn encrypted_keys_need_their_passphrase_to_sign() {
 
 #[test]
 fn key_check_refuses_a_key_not_allowed_on_the_version_channel() {
+    let _why = br_testwhy::why!("5a91b12 (M16): br-sign signed releases with wrong-channel keys; key-check --version refuses keys outside the version channel");
     let tmp = TempDir::new("keychan");
     let d = &tmp.path;
     let p = |n: &str| d.join(n).to_str().unwrap().to_string();

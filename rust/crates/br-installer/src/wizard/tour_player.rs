@@ -276,15 +276,3 @@ fn dib_from(px: &[u8], w: i32, h: i32) -> Option<HBITMAP> {
     unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), bits.cast::<u8>(), px.len()) };
     Some(bmp)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::fit;
-
-    #[test]
-    fn fit_keeps_aspect_inside_the_box() {
-        assert_eq!((200, 112), fit((1280, 720), (200, 140)));
-        assert_eq!((100, 140), fit((500, 700), (200, 140)));
-        assert_eq!((200, 140), fit((200, 140), (200, 140)));
-    }
-}

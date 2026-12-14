@@ -334,6 +334,7 @@ mod version_tests {
 
     #[test]
     fn version_names_the_signer() {
+        let _why = br_testwhy::why!("documented: --version prints Signed by <owner> or Unsigned build (agents.md 3.7); format drift breaks release signer inspection");
         let t = version_text(Some("Jane Doe (@jdoe)"));
         assert!(t.starts_with("BetterRecall "));
         assert!(t.ends_with("\nSigned by Jane Doe (@jdoe)"));

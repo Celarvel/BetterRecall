@@ -21,6 +21,7 @@ use common::{ScopedDir, test_settings};
 
 #[test]
 fn matryoshka_truncates_and_renormalises() {
+    let _why = br_testwhy::why!("documented: Matryoshka vector truncation supports 768/512/256 index dims with L2 renormalization and rejects dim > 768 (agents.md 2.3, 3.3)");
     let mut full: Vec<f32> = (1..=768).map(|i| (i as f64).sin() as f32).collect();
     VectorMath::l2_normalize_in_place(&mut full);
     for dim in [768usize, 512, 256] {
@@ -35,6 +36,7 @@ fn matryoshka_truncates_and_renormalises() {
 
 #[test]
 fn cosine_and_nan() {
+    let _why = br_testwhy::why!("documented: VectorMath cosine and has_non_finite detect NaN, Inf, and zero-norm vectors so corrupt model outputs are rejected (agents.md 3.3)");
     assert!((VectorMath::cosine(&[1.0, 2.0, 3.0], &[2.0, 4.0, 6.0]).unwrap() - 1.0).abs() < 1e-10);
     assert!((VectorMath::cosine(&[1.0, 0.0], &[-1.0, 0.0]).unwrap() + 1.0).abs() < 1e-10);
     assert!(VectorMath::cosine(&[1.0, f32::NAN], &[1.0, 1.0]).unwrap().is_nan());
@@ -45,6 +47,7 @@ fn cosine_and_nan() {
 
 #[test]
 fn worker_settings_fall_back_on_bad_and_out_of_range_values() {
+    let _why = br_testwhy::why!("documented: WorkerSettings defaults and validation fall back on invalid nsfw/device/dim/imageTokens/language/adapter values (agents.md 3.3)");
     let home = Path::new(r"Z:\no-such-dir");
 
     let w = WorkerSettings::from(&Settings::default(), home);
@@ -95,6 +98,7 @@ fn worker_settings_fall_back_on_bad_and_out_of_range_values() {
 
 #[test]
 fn args_and_pipe_names() {
+    let _why = br_testwhy::why!("documented: worker CLI args and pipe name validation require BetterRecall.worker.<hex> and derive expected BetterRecall.Agent.exe path (agents.md 2.3, 3.3)");
     let name = PipeNames::new_worker();
     assert_eq!(
         Some(name.clone()),
@@ -117,6 +121,7 @@ fn args_and_pipe_names() {
 
 #[test]
 fn final_path_resolves_a_junction() {
+    let _why = br_testwhy::why!("documented: PRIVACY (agent_pipe.rs) AgentPipe::final_path resolves NTFS junctions and strips extended prefix so peer exe verification cannot be spoofed");
     let dir = ScopedDir::new("junction");
     let real = dir.path().join("real");
     let link = dir.path().join("link");
@@ -159,6 +164,7 @@ fn final_path_resolves_a_junction() {
 
 #[test]
 fn language_must_be_a_whisper_code() {
+    let _why = br_testwhy::why!("documented: transcribe request language must be auto or a valid lowercase Whisper ISO code (agents.md 2.3, 3.3)");
     let cases = [
         ("auto", true),
         ("en", true),
@@ -177,6 +183,7 @@ fn language_must_be_a_whisper_code() {
 
 #[test]
 fn settings_with_bom_comments_and_trailing_commas_are_read() {
+    let _why = br_testwhy::why!("documented: WorkerSettings::load accepts UTF-8 BOM, // comments, and trailing commas in hand-edited settings.json (agents.md 3.3)");
     let dir = ScopedDir::new("lenient");
     let json = concat!(
         "\u{FEFF}{\n",
@@ -194,6 +201,7 @@ fn settings_with_bom_comments_and_trailing_commas_are_read() {
 
 #[test]
 fn a_key_of_the_wrong_type_keeps_only_that_default() {
+    let _why = br_testwhy::why!("documented: a mistyped key in settings.json falls back to default for that key only without discarding valid sibling keys (agents.md 3.3)");
     let parsed = WorkerSettings::parse(
         r#"{ "inference": { "device": "cpu", "idleExitS": "soon" }, "index": { "dim": 512 } }"#,
     )
@@ -208,6 +216,7 @@ fn a_key_of_the_wrong_type_keeps_only_that_default() {
 
 #[test]
 fn a_bad_key_elsewhere_keeps_capture_and_performance_sections() {
+    let _why = br_testwhy::why!("D-5 (d2ae84e): sweep 16 settings fallback dropped capture and performance sections when another key had a wrong type");
     let parsed = WorkerSettings::parse(
         r#"{ "inference": { "idleExitS": "soon" }, "capture": { "intervalMs": 4500, "monitors": [2] }, "performance": { "mode": "eco" } }"#,
     )
@@ -220,6 +229,7 @@ fn a_bad_key_elsewhere_keeps_capture_and_performance_sections() {
 
 #[test]
 fn agent_settings_input_wins_over_settings_json_and_fails_closed() {
+    let _why = br_testwhy::why!("documented: --settings-stdin JSON from agent overrides settings.json, validates cpuThreads 0..=64 and 64 KiB cap, and fails closed on bad input (agents.md 2.3, 3.3)");
     let dir = ScopedDir::new("s4w-args");
     let file = test_settings(dir.path(), |x| {
         x.index.dim = 768;
@@ -291,6 +301,7 @@ fn to_system_time(dt: DateTime<FixedOffset>) -> SystemTime {
 
 #[test]
 fn c8_worker_log_rotates_at_10mib_and_prunes_beyond_14_files() {
+    let _why = br_testwhy::why!("documented: C8 worker log rotates at 10 MiB MAX_FILE_BYTES and prunes beyond 14 KEEP_FILES (agents.md 3.3)");
     let dir = ScopedDir::new("s5w-log");
     let utc = FixedOffset::east_opt(0).unwrap();
     let start_day = Utc::now().date_naive().and_hms_opt(10, 0, 0).unwrap();
@@ -368,6 +379,7 @@ fn c8_worker_log_rotates_at_10mib_and_prunes_beyond_14_files() {
 
 #[test]
 fn c8_static_log_facade_writes_and_prunes_beyond_14_files() {
+    let _why = br_testwhy::why!("documented: C8 static Log facade (LOCK hosting/log.rs) writes worker-*.log and prunes old log files beyond KEEP_FILES (agents.md 3.3)");
     let dir = ScopedDir::new("s5w-log-static");
     let utc = FixedOffset::east_opt(0).unwrap();
     let today = Utc::now().date_naive().and_hms_opt(0, 0, 0).unwrap();
@@ -409,6 +421,7 @@ fn c8_static_log_facade_writes_and_prunes_beyond_14_files() {
 
 #[test]
 fn cpu_threads_bench_round_trips_through_the_cache() {
+    let _why = br_testwhy::why!("documented: cpu-threads.json cache round-trips CpuThreadsBench results and returns None on corrupt JSON (14e8115, agents.md 3.3)");
     use br_worker::hosting::cpu_topology::{read_bench, write_bench};
     let dir = ScopedDir::new("cpu-threads");
     assert_eq!(None, read_bench(dir.path()));

@@ -384,6 +384,7 @@ mod tests {
 
     #[test]
     fn only_amd_providers_are_kept() {
+        let _why = br_testwhy::why!("documented: WinML catalog keeps only VitisAIExecutionProvider and AMDGPUExecutionProvider for AMD experimental mode (agents.md 3.3)");
         let all = vec![
             provider("OpenVINOExecutionProvider", ReadyState::Ready),
             provider("VitisAIExecutionProvider", ReadyState::NotPresent),
@@ -400,6 +401,7 @@ mod tests {
 
     #[test]
     fn ready_states_map_and_only_missing_ones_get_ensure_ready() {
+        let _why = br_testwhy::why!("documented: PRIVACY (winml_catalog.rs) only NotReady and NotPresent WinML providers trigger Store WinMLEpEnsureReady (agents.md 3.3)");
         assert_eq!(ReadyState::Ready, ReadyState::from_raw(0));
         assert_eq!(ReadyState::NotReady, ReadyState::from_raw(1));
         assert_eq!(ReadyState::NotPresent, ReadyState::from_raw(2));
@@ -424,6 +426,7 @@ mod tests {
 
     #[test]
     fn status_follows_the_catalog_and_the_download() {
+        let _why = br_testwhy::why!("documented: amd-ep-status.json state transitions map catalog and WinMLEpEnsureReady results to documented status values (agents.md 3.3)");
         use br_contracts::{
             AMD_EP_DOWNLOADED, AMD_EP_DOWNLOADING, AMD_EP_FAILED, AMD_EP_READY, AMD_EP_UNAVAILABLE,
             AMD_EP_UNSUPPORTED,
@@ -449,6 +452,7 @@ mod tests {
 
     #[test]
     fn windows_24h2_is_the_minimum() {
+        let _why = br_testwhy::why!("documented: WinML AMD experimental providers require Windows 11 24H2 build 26100 or newer (agents.md 3.3)");
         assert!(!build_supported(22631));
         assert!(build_supported(26100));
         assert!(build_supported(26200));

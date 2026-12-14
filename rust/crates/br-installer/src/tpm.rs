@@ -69,6 +69,7 @@ mod tests {
 
     #[test]
     fn key_name_matches_br_core_scheme() {
+        let _why = br_testwhy::why!("094986a: uninstall TPM key deletion must match br-core per-home BetterRecall.DataKeyWrap.<16HEX> name (PRIVACY tpm.rs:31, agents.md 3.9)");
         let a = tpm_key_name_for(Path::new(r"C:\Users\x\AppData\Local\BetterRecall"));
         let b = tpm_key_name_for(Path::new(r"c:\users\X\AppData\Local\BetterRecall\"));
         assert_eq!(a, b, "case and a trailing slash do not change the name");

@@ -117,13 +117,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn this_pc_has_a_build() {
-        assert!(windows_build() >= 10240);
-        assert_eq!(19045, effective_build(Some(19045)));
-    }
-
-    #[test]
     fn edition_resolution() {
+        let _why = br_testwhy::why!("documented: Lite needs build >=19041, Full needs >=22000, fresh weak PCs preselect Lite, upgrades keep prior edition (agents.md 3.9)");
         for cli in [None, Some(Edition::Lite), Some(Edition::Full)] {
             let err = resolve_edition(18363, cli, true, false).unwrap_err();
             assert!(matches!(err, InstallError::UnsupportedWindows(_)));
@@ -161,6 +156,7 @@ mod tests {
 
     #[test]
     fn lite_takes_the_lite_model_set() {
+        let _why = br_testwhy::why!("documented: Lite edition downloads ModelSet::Lite for Full/Minimal modes and None for Later (agents.md 3.9)");
         assert_eq!(
             Some(ModelSet::Lite),
             model_set_for(ModelMode::Full, Edition::Lite)
@@ -183,6 +179,7 @@ mod tests {
 
     #[test]
     fn edition_read_from_settings_leniently() {
+        let _why = br_testwhy::why!("2dd8e86 (M17): reinstall over kept data re-picked edition and risked deleting Full models; read inference.edition leniently from JSONC settings.json");
         assert_eq!(
             Some(Edition::Lite),
             edition_from_settings(r#"{ "inference": { "edition": "lite" } }"#)

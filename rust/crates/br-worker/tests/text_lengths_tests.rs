@@ -84,6 +84,7 @@ fn recording_backend(is_ov: bool, fail_seq: Option<i64>) -> (Arc<dyn IInferenceB
 
 #[test]
 fn kept_lengths_ort_keeps_all() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) ONNX Runtime keeps all manifest text sequence lengths in one dynamic session (agents.md 3.3)");
     assert_eq!(
         MANIFEST_SEQS.to_vec(),
         kept_lengths(&MANIFEST_SEQS, false, OPENVINO_TEXT_LENGTHS)
@@ -93,11 +94,13 @@ fn kept_lengths_ort_keeps_all() {
 
 #[test]
 fn kept_lengths_openvino_keeps_512() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) OpenVINO TextLayout::B keeps only sequence length 512 to avoid redundant compiled copies (agents.md 3.3)");
     assert_eq!(vec![512], kept_lengths(&MANIFEST_SEQS, true, TextLayout::B.lengths()));
 }
 
 #[test]
 fn kept_lengths_openvino_keeps_512_320() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) OpenVINO TextLayout::D keeps sequence lengths 320 and 512 (agents.md 3.3)");
     assert_eq!(
         vec![320, 512],
         kept_lengths(&MANIFEST_SEQS, true, TextLayout::D.lengths())
@@ -106,6 +109,7 @@ fn kept_lengths_openvino_keeps_512_320() {
 
 #[test]
 fn kept_lengths_openvino_keeps_512_64() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) OpenVINO TextLayout::C keeps sequence lengths 64 and 512 (agents.md 3.3)");
     assert_eq!(
         vec![64, 512],
         kept_lengths(&MANIFEST_SEQS, true, TextLayout::C.lengths())
@@ -114,6 +118,7 @@ fn kept_lengths_openvino_keeps_512_64() {
 
 #[test]
 fn kept_lengths_openvino_layout_a_keeps_all() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) OpenVINO TextLayout::A keeps all four manifest sequence lengths for baseline comparison (agents.md 3.3)");
     assert_eq!(
         MANIFEST_SEQS.to_vec(),
         kept_lengths(&MANIFEST_SEQS, true, TextLayout::A.lengths())
@@ -122,18 +127,21 @@ fn kept_lengths_openvino_layout_a_keeps_all() {
 
 #[test]
 fn kept_lengths_openvino_unknown_falls_back_to_longest() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) OpenVINO kept_lengths falls back to the longest manifest length when requested list matches nothing");
     assert_eq!(vec![512], kept_lengths(&MANIFEST_SEQS, true, &[100]));
     assert_eq!(vec![512], kept_lengths(&MANIFEST_SEQS, true, &[]));
 }
 
 #[test]
 fn openvino_default_layout_is_512_only() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) default OpenVINO text layout is TextLayout::B (512 only) to minimize worker RAM (agents.md 3.3)");
     assert_eq!(TextLayout::B, OPENVINO_TEXT_LAYOUT);
     assert_eq!(&[512], OPENVINO_TEXT_LENGTHS);
 }
 
 #[test]
 fn parse_text_lengths_reads_comma_lists() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) BR_TEXT_LENGTHS parser reads positive comma-separated integers and rejects empty or non-positive input");
     assert_eq!(Some(vec![512, 64]), parse_text_lengths("512,64"));
     assert_eq!(
         Some(vec![64, 256, 320, 512]),
@@ -146,6 +154,7 @@ fn parse_text_lengths_reads_comma_lists() {
 
 #[test]
 fn openvino_embedder_compiles_one_text_shape() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) OpenVINO embedder compiles a single static [1, 512, dim] text session instead of 4 lengths (agents.md 3.3)");
     let dir = ScopedDir::new("m1-ov-one");
     let m = four_length_manifest(&dir);
     let (ov, loads) = recording_backend(true, None);
@@ -163,6 +172,7 @@ fn openvino_embedder_compiles_one_text_shape() {
 
 #[test]
 fn ort_embedder_keeps_one_dynamic_session() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) ONNX Runtime embedder serves all manifest text lengths through one dynamic session (agents.md 3.3)");
     let dir = ScopedDir::new("m1-ort-one");
     let m = four_length_manifest(&dir);
     let (ort, loads) = recording_backend(false, None);
@@ -175,6 +185,7 @@ fn ort_embedder_keeps_one_dynamic_session() {
 
 #[test]
 fn single_length_compile_failure_fails_device() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) when only one OpenVINO text length is kept, its compile failure must fail the device rather than dropping it");
     let dir = ScopedDir::new("m1-ov-fail");
     let m = four_length_manifest(&dir);
     let (ov, _loads) = recording_backend(true, Some(512));
@@ -187,6 +198,7 @@ fn single_length_compile_failure_fails_device() {
 
 #[test]
 fn fusion_seq_lands_on_kept_length() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) vision-text fusion selects a sequence length present in the kept OpenVINO layout for all token budgets");
     let fusion = FusionGraph {
         file: "text.onnx".to_string(),
         inputs_embeds: Some("inputs_embeds".to_string()),
@@ -215,6 +227,7 @@ fn fusion_seq_lands_on_kept_length() {
 
 #[test]
 fn openvino_fusion_uses_the_kept_512_length() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) OpenVINO embedder image fusion targets the kept 512-token text session (agents.md 3.3)");
     let dir = ScopedDir::new("m1-ov-fusion");
     let m = four_length_manifest(&dir);
     let (ov, _loads) = recording_backend(true, None);

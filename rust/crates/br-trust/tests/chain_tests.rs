@@ -117,6 +117,7 @@ fn time_at(ts: &str) -> SystemTime {
 
 #[test]
 fn valid_three_root_threshold_two_chain_v1_to_v3() {
+    let _why = br_testwhy::why!("documented: trust chain anchors at v1 and validates sequential 2-of-3 root rotations and release statuses (PRIVACY lib.rs:585, agents.md 3.14)");
     let r1 = KeyPair::generate();
     let r2 = KeyPair::generate();
     let r3 = KeyPair::generate();
@@ -188,6 +189,7 @@ fn valid_three_root_threshold_two_chain_v1_to_v3() {
 
 #[test]
 fn too_few_signatures_and_non_root_signatures_ignored() {
+    let _why = br_testwhy::why!("documented: verify_root and verify_next enforce root threshold and ignore non-root signatures (agents.md 3.14)");
     let r1 = KeyPair::generate();
     let r2 = KeyPair::generate();
     let r3 = KeyPair::generate();
@@ -230,6 +232,7 @@ fn too_few_signatures_and_non_root_signatures_ignored() {
 
 #[test]
 fn signature_from_removed_root_key_is_rejected() {
+    let _why = br_testwhy::why!("documented: signatures from a removed root key no longer count toward threshold after rotation (agents.md 3.14)");
     let r1 = KeyPair::generate();
     let r2 = KeyPair::generate();
     let r3 = KeyPair::generate();
@@ -275,6 +278,7 @@ fn signature_from_removed_root_key_is_rejected() {
 
 #[test]
 fn root_set_change_requires_both_old_and_new_thresholds() {
+    let _why = br_testwhy::why!("documented: changing the root key set requires meeting threshold of both old and new root sets (agents.md 3.14)");
     let r1 = KeyPair::generate();
     let r2 = KeyPair::generate();
     let r3 = KeyPair::generate();
@@ -327,6 +331,7 @@ fn root_set_change_requires_both_old_and_new_thresholds() {
 
 #[test]
 fn version_skip_and_rollback_rejected() {
+    let _why = br_testwhy::why!("documented: trust chain enforces sequential N+1 versions and newer_of adopts only strictly newer files (PRIVACY lib.rs:585, agents.md 3.14)");
     let r1 = KeyPair::generate();
     let r2 = KeyPair::generate();
     let r3 = KeyPair::generate();
@@ -384,6 +389,7 @@ fn version_skip_and_rollback_rejected() {
 
 #[test]
 fn expired_flag_and_update_rejection() {
+    let _why = br_testwhy::why!("documented: now >= expires sets expired flag; Startup and Installer still pass while Update fails with Expired (agents.md 3.14)");
     let r1 = KeyPair::generate();
     let r2 = KeyPair::generate();
     let r3 = KeyPair::generate();
@@ -427,6 +433,7 @@ fn expired_flag_and_update_rejection() {
 
 #[test]
 fn release_signature_rules_for_all_statuses_and_purposes() {
+    let _why = br_testwhy::why!("documented: active/retired/revoked/unknown/root key rules per Startup, Installer, and Update; tampered bytes always BadSignature (agents.md 3.14)");
     let r1 = KeyPair::generate();
     let r2 = KeyPair::generate();
     let r3 = KeyPair::generate();
@@ -555,6 +562,7 @@ fn release_signature_rules_for_all_statuses_and_purposes() {
 
 #[test]
 fn channel_restrictions_enforced_on_updates() {
+    let _why = br_testwhy::why!("documented: release key channels restrict Update verification to dev or stable (agents.md 3.14)");
     let r1 = KeyPair::generate();
     let r2 = KeyPair::generate();
     let r3 = KeyPair::generate();
@@ -632,6 +640,7 @@ fn channel_restrictions_enforced_on_updates() {
 
 #[test]
 fn max_eight_active_release_keys_enforced() {
+    let _why = br_testwhy::why!("documented: trust file allows at most MAX_ACTIVE_RELEASE_KEYS (8) active release keys (agents.md 3.14)");
     let r1 = KeyPair::generate();
     let r2 = KeyPair::generate();
     let r3 = KeyPair::generate();
@@ -662,6 +671,7 @@ fn max_eight_active_release_keys_enforced() {
 
 #[test]
 fn canonical_bytes_stable_regardless_of_input_key_order() {
+    let _why = br_testwhy::why!("documented: trust file canonical bytes sort keys lexicographically with LF and no BOM regardless of input order (agents.md 3.14)");
     let r1 = KeyPair::generate();
     let r2 = KeyPair::generate();
     let r3 = KeyPair::generate();
@@ -730,6 +740,7 @@ fn canonical_bytes_stable_regardless_of_input_key_order() {
 
 #[test]
 fn bom_rejected() {
+    let _why = br_testwhy::why!("documented: trust and signature JSON files with a UTF-8 BOM are rejected as BadFormat (agents.md 3.14)");
     let r1 = KeyPair::generate();
     let r2 = KeyPair::generate();
     let r3 = KeyPair::generate();
@@ -757,6 +768,7 @@ fn bom_rejected() {
 
 #[test]
 fn duplicate_signatures_counted_once_and_add_signature_replaces() {
+    let _why = br_testwhy::why!("documented: duplicate root keyid signatures count once toward threshold and add_signature replaces existing entry (agents.md 3.14)");
     let r1 = KeyPair::generate();
     let r2 = KeyPair::generate();
     let r3 = KeyPair::generate();
@@ -793,6 +805,7 @@ fn duplicate_signatures_counted_once_and_add_signature_replaces() {
 
 #[test]
 fn validation_rejects_malformed_fields() {
+    let _why = br_testwhy::why!("documented: TrustFile::validate rejects invalid format, version, thresholds, revoke fields, channels, keyid mismatch, and missing owner (agents.md 3.14)");
     let r1 = KeyPair::generate();
     let r2 = KeyPair::generate();
     let r3 = KeyPair::generate();

@@ -472,6 +472,7 @@ fn run_pass(
 #[test]
 #[ignore = "needs BR_MEM_MODELS"]
 fn breakdown_cold_then_warm() {
+    let _why = br_testwhy::why!("documented: hf2 worker memory measurement (v0.4.6-plan section 1, 0.4.5-beta.part3.hf2); BR_MEM_MODELS run gives per-step private memory");
     let models_dir = PathBuf::from(
         std::env::var_os("BR_MEM_MODELS").expect("BR_MEM_MODELS must be set to an existing models root"),
     );
@@ -908,6 +909,7 @@ fn print_graph_row(r: &GraphRow) {
 #[test]
 #[ignore = "needs BR_MEM_MODELS"]
 fn per_graph_breakdown() {
+    let _why = br_testwhy::why!("documented: hf2 per-graph load memory table (v0.4.6-plan); one graph loaded alone, private memory added by the load");
     let models_dir = PathBuf::from(
         std::env::var_os("BR_MEM_MODELS")
             .expect("BR_MEM_MODELS must be set to an existing models root"),
@@ -1123,6 +1125,7 @@ fn text_of_tokens(tok: &GemmaTokenizer, template: &str, target: usize) -> (Strin
 #[test]
 #[ignore = "needs BR_MEM_MODELS"]
 fn text_length_latency() {
+    let _why = br_testwhy::why!("documented: M1 (3bda281) OpenVINO single text length layout must keep vector cosine >= 0.999 against multi-length reference so no re-embed is needed");
     let models_dir = PathBuf::from(
         std::env::var_os("BR_MEM_MODELS")
             .expect("BR_MEM_MODELS must be set to an existing models root"),
@@ -1355,6 +1358,7 @@ fn text_length_latency() {
 #[test]
 #[ignore = "needs BR_MEM_MODELS and OpenVINO"]
 fn ov_import_roundtrip() {
+    let _why = br_testwhy::why!("documented: M4 (5f27c63) OpenVINO compiled .blob export and import roundtrip must reproduce inference output with cosine >= 0.9999 (agents.md 3.3)");
     let models_dir = PathBuf::from(
         std::env::var_os("BR_MEM_MODELS")
             .expect("BR_MEM_MODELS must be set to an existing models root"),
@@ -1408,6 +1412,7 @@ fn ov_import_roundtrip() {
 #[test]
 #[ignore = "requires GPU + BR_MEM_MODELS; run manually to check OpenVINO GPU pool release"]
 fn gpu_pool_release() {
+    let _why = br_testwhy::why!("documented: M6/M7 (f946fce) dropping an OpenVINO GPU session and trimming working set must release or hold dedicated GPU memory (agents.md 3.3)");
     let models_dir = PathBuf::from(
         std::env::var("BR_MEM_MODELS")
             .expect("set BR_MEM_MODELS to a directory containing models (e.g. embeddinggemma/siglip2)"),

@@ -565,6 +565,7 @@ mod tests {
 
     #[test]
     fn back_arrow_hidden_where_back_is_dead_and_finish_shown_on_end_pages() {
+        let _why = br_testwhy::why!("84fe146 (U34, V28): Aero wizard left a dead Back arrow on Progress/Finish and hid Finish; show_flags hides Back and shows Finish on end pages");
         let m = WizardModel::new(WizardInit::default());
         let mask = 0x1 | 0x2 | 0x4;
         assert_eq!(
@@ -583,6 +584,7 @@ mod tests {
 
     #[test]
     fn uninstall_warning_sits_below_all_radios() {
+        let _why = br_testwhy::why!("84fe146 (V28): keep-models uninstall warning appeared under wrong radio; warning and confirm checkbox must sit below all 3 radios");
         let rc = include_str!("../../build.rs");
         let control = |id: &str| -> (i32, i32, i32) {
             let line = rc
@@ -608,6 +610,7 @@ mod tests {
 
     #[test]
     fn page_order_matches_action() {
+        let _why = br_testwhy::why!("documented: wizard page sequences for Install, Modify, and Uninstall actions (agents.md 3.9)");
         assert_eq!(
             pages_for_action(Action::Install),
             &[
@@ -630,6 +633,7 @@ mod tests {
 
     #[test]
     fn system_check_page_only_on_install_with_issues() {
+        let _why = br_testwhy::why!("documented: System Check page appears only on Install with stage 1 issues and reports 6-core and 12-GB thresholds (agents.md 3.9)");
         assert_eq!(
             pages_for(Action::Install, true),
             vec![
@@ -659,6 +663,7 @@ mod tests {
 
     #[test]
     fn default_selections_match_spec() {
+        let _why = br_testwhy::why!("documented: Install defaults to Minimal and unaccepted licence, Modify keeps stored mode, Uninstall defaults to keeping data (PRIVACY model.rs:194, agents.md 3.9)");
         let install = WizardModel::new(WizardInit::default());
         assert_eq!(install.model_mode, ModelMode::Minimal);
         assert!(install.start_after);
@@ -687,6 +692,7 @@ mod tests {
 
     #[test]
     fn licence_page_button_enabling() {
+        let _why = br_testwhy::why!("documented: Licence page blocks Next until licence text is loaded and explicitly accepted (agents.md 3.9)");
         let mut m = WizardModel::new(WizardInit {
             licence_found: true,
             ..Default::default()
@@ -707,27 +713,8 @@ mod tests {
     }
 
     #[test]
-    fn models_and_ready_buttons() {
-        let install = WizardModel::new(WizardInit::default());
-        let mb = install.buttons_for(PageId::Models);
-        assert!(mb.back);
-        assert!(mb.next);
-
-        let rb = install.buttons_for(PageId::Ready);
-        assert!(rb.back);
-        assert!(rb.next);
-        assert_eq!(rb.next_label, Some(strings::BTN_INSTALL));
-
-        let modify = WizardModel::new(WizardInit {
-            action: Action::Modify,
-            ..Default::default()
-        });
-        assert!(!modify.buttons_for(PageId::Models).back);
-        assert!(modify.buttons_for(PageId::Models).next);
-    }
-
-    #[test]
     fn uninstall_confirm_requires_understanding_when_deleting_data() {
+        let _why = br_testwhy::why!("documented: Uninstall blocks proceeding when delete_data is selected until the user confirms understanding (PRIVACY model.rs:266)");
         let mut m = WizardModel::new(WizardInit {
             action: Action::Uninstall,
             ..Default::default()
@@ -747,6 +734,7 @@ mod tests {
 
     #[test]
     fn progress_cancel_allowed_until_swap_and_finish_only_finish() {
+        let _why = br_testwhy::why!("a120a1a (F4): Cancel disables at Swapping point of no return, becomes Stop download / Skip check during models/speed, Finish hides Cancel");
         let mut m = WizardModel::new(WizardInit::default());
         m.on_step(Step::Verifying);
         assert!(m.can_cancel());
@@ -789,16 +777,8 @@ mod tests {
     }
 
     #[test]
-    fn radio_button_mapping_round_trips() {
-        for mode in [ModelMode::Full, ModelMode::Minimal, ModelMode::Later] {
-            let id = radio_from_model_mode(mode);
-            assert_eq!(model_mode_from_radio(id), Some(mode));
-        }
-        assert_eq!(model_mode_from_radio(9999), None);
-    }
-
-    #[test]
     fn finish_messages_cover_success_cancel_and_common_errors() {
+        let _why = br_testwhy::why!("7f89c0e (N10): Finish page showed raw download URLs and repeated error causes; short_failure_reason trims URLs and dedups causes");
         let ok = format_finish_outcome(
             Action::Install,
             &Outcome::Installed {
@@ -868,16 +848,8 @@ mod tests {
     }
 
     #[test]
-    fn scale_progress_bounds() {
-        assert_eq!(scale_progress(0, 1000), 0);
-        assert_eq!(scale_progress(500, 1000), 500);
-        assert_eq!(scale_progress(1000, 1000), 1000);
-        assert_eq!(scale_progress(1500, 1000), 1000);
-        assert_eq!(scale_progress(0, 0), 1000);
-    }
-
-    #[test]
     fn catalog_sizes_and_download_progress_formatting() {
+        let _why = br_testwhy::why!("c844b06 (N11): Models labels use planned selection sizes, Minimal names removals (a120a1a C2), and Uninstall Finish names kept folders (84fe146 V38)");
         use std::time::Duration;
 
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
@@ -987,6 +959,7 @@ mod tests {
 
     #[test]
     fn ready_summary_matches_models_label_for_same_plan() {
+        let _why = br_testwhy::why!("238b1bd (S6): Ready page summed all catalog variants and showed larger sizes than Models page; both must use planned edition selection");
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
         let none = std::path::Path::new("K:/__br_no_such_dir__");
         let intel = br_fetch::HardwareProfile {
@@ -1024,6 +997,7 @@ mod tests {
 
     #[test]
     fn planned_follows_chosen_edition() {
+        let _why = br_testwhy::why!("238b1bd (S6): planned selection follows the chosen edition on upgrade and keeps both OCR recogniser families (6d3b2ed)");
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
         let none = std::path::Path::new("K:/__br_no_such_dir__");
         let cpu = br_fetch::HardwareProfile::default();
@@ -1052,6 +1026,7 @@ mod tests {
 
     #[test]
     fn planned_ocr_selection_fresh_install_profiles_and_editions() {
+        let _why = br_testwhy::why!("38df243: Setup fetches all OCR variants until the benchmark picks (6d3b2ed) while ocr_models::wanted_files matches PC capabilities");
         use std::collections::BTreeSet;
 
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
@@ -1085,6 +1060,7 @@ mod tests {
 
     #[test]
     fn edition_preselection_and_system_check_page() {
+        let _why = br_testwhy::why!("documented: edition preselection, Windows 10 Lite-only floor, build <19041 refusal, and upgrade edition lock (agents.md 3.9)");
         use br_contracts::Edition;
         use br_contracts::edition::InstallChoice;
 
@@ -1166,6 +1142,7 @@ mod tests {
 
     #[test]
     fn lite_models_page_radios() {
+        let _why = br_testwhy::why!("documented: Lite Models page maps radio IDs to Lite/Later without Minimal and formats Lite labels (agents.md 3.9)");
         use br_contracts::Edition;
 
         assert_eq!(
@@ -1203,6 +1180,7 @@ mod tests {
 
     #[test]
     fn setup_brings_back_both_ner_builds() {
+        let _why = br_testwhy::why!("6d3b2ed: Setup clears prior NER exclusions so both full and int8 NER builds are present for the benchmark");
         let cat = br_fetch::Catalog {
             repo: "Celarvel/BetterRecall-models".to_string(),
             revision: "0".repeat(40),

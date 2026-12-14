@@ -97,6 +97,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
 
 #[test]
 fn manifest_round_trip_deterministic_and_strict_validation() {
+    let _why = br_testwhy::why!("documented: integrity.json is format 1, ASCII-ci sorted backslash paths, no BOM, LF, rejecting traversal and unlisted special files (agents.md 3.9)");
     let valid_hash = "a".repeat(64);
     let m = IntegrityManifest {
         format: MANIFEST_FORMAT,
@@ -221,6 +222,7 @@ fn manifest_round_trip_deterministic_and_strict_validation() {
 
 #[test]
 fn check_dir_detects_all_tampering_and_allows_install_marker() {
+    let _why = br_testwhy::why!("documented: check_dir detects changed, missing, unlisted files and bad signatures while allowing .install and trust-N.* (agents.md 3.9)");
     let tmp = TempDir::new("check-dir");
     let key = KeyPair::generate();
     let (_chain, trust) = single_key_trust(&key);
@@ -299,6 +301,7 @@ fn check_dir_detects_all_tampering_and_allows_install_marker() {
 
 #[test]
 fn check_install_skips_without_trust_root() {
+    let _why = br_testwhy::why!("documented: dev and test builds without an embedded trust root skip startup integrity checks (agents.md 2.5, 3.9)");
     let tmp = TempDir::new("skip");
     assert!(matches!(check_install(&tmp.path), CheckOutcome::Skipped));
     assert!(br_integrity::embedded_trust_root().is_none());
@@ -306,6 +309,7 @@ fn check_install_skips_without_trust_root() {
 
 #[test]
 fn enforce_without_trust_root_does_not_walk_the_folder() {
+    let _why = br_testwhy::why!("5298e8f: dev/test builds walked the directory tree for driver dumps and timed out; enforce_or_exit returns immediately without an embedded trust root");
     assert!(br_integrity::embedded_trust_root().is_none());
     let tmp = TempDir::new("enforce-skip");
     let dump = tmp.path.join("worker").join("kernel.errors.txt");
@@ -317,6 +321,7 @@ fn enforce_without_trust_root_does_not_walk_the_folder() {
 
 #[test]
 fn update_manifest_sign_verify_and_tamper_detection() {
+    let _why = br_testwhy::why!("documented: update.json and update.sig.json verification rejects tampered version or size fields (agents.md 3.9)");
     let tmp = TempDir::new("update");
     let installer_path = tmp.path.join("BetterRecall-Setup-0.3.1.exe");
     fs::write(&installer_path, b"MZ-FAKE-INSTALLER-PAYLOAD").expect("write installer");
@@ -349,6 +354,7 @@ fn update_manifest_sign_verify_and_tamper_detection() {
 
 #[test]
 fn startup_active_retired_revoked_unknown() {
+    let _why = br_testwhy::why!("documented: Startup allows active and retired keys, flags revoked keys with revoked_warning, and exits 86 on unknown keys (agents.md 3.9, 3.14)");
     let t = TempDir::new("k2-startup");
     let home = t.path.join("home");
     let a = KeyPair::generate();
@@ -403,6 +409,7 @@ fn startup_active_retired_revoked_unknown() {
 
 #[test]
 fn startup_uses_trust_shipped_in_install_root() {
+    let _why = br_testwhy::why!("documented: startup integrity loads trust files shipped in the install root alongside embedded v1 (agents.md 3.14)");
     let t = TempDir::new("k2-root-trust");
     let home = t.path.join("home");
     let a = KeyPair::generate();
@@ -420,6 +427,7 @@ fn startup_uses_trust_shipped_in_install_root() {
 
 #[test]
 fn tampered_stored_trust_is_ignored() {
+    let _why = br_testwhy::why!("documented: tampered stored trust files are ignored and logged without key bytes while keeping verified v1 (agents.md 3.14)");
     let t = TempDir::new("k2-tamper");
     let a = KeyPair::generate();
     let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
@@ -444,6 +452,7 @@ fn tampered_stored_trust_is_ignored() {
 
 #[test]
 fn stored_chain_with_gap_is_ignored() {
+    let _why = br_testwhy::why!("documented: stored trust chain with a version gap is ignored until the missing step is present (agents.md 3.14)");
     let t = TempDir::new("k2-gap");
     let a = KeyPair::generate();
     let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
@@ -465,6 +474,7 @@ fn stored_chain_with_gap_is_ignored() {
 
 #[test]
 fn load_trust_dir_is_strict() {
+    let _why = br_testwhy::why!("documented: load_trust_dir rejects a trust directory with missing signature files instead of silently falling back (agents.md 3.14)");
     let t = TempDir::new("k2-strict");
     let a = KeyPair::generate();
     let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
@@ -477,6 +487,7 @@ fn load_trust_dir_is_strict() {
 
 #[test]
 fn golden_fixture_verifies_and_detects_modified_copy() {
+    let _why = br_testwhy::why!("32ca43e: git autocrlf broke golden integrity fixtures; byte-exact golden fixture must verify and catch any modified byte");
     let fixture_root = golden_fixture_root();
     let trust = load_trust_dir(&fixture_root.join("trust"), SystemTime::now())
         .expect("golden trust must verify");
@@ -499,6 +510,7 @@ fn golden_fixture_verifies_and_detects_modified_copy() {
 #[test]
 #[ignore]
 fn regenerate_golden_fixture() {
+    let _why = br_testwhy::why!("tool: rebuilds the golden layout/trust fixture after an intended format change (test rule 1); never run in CI");
     let fixture_root = golden_fixture_root();
     for sub in ["layout", "trust"] {
         let d = fixture_root.join(sub);
@@ -534,6 +546,7 @@ fn regenerate_golden_fixture() {
 
 #[test]
 fn copy_outside_root_checked_against_manifest_f4() {
+    let _why = br_testwhy::why!("8d46ade (F4): MCP relay copy outside install dir was never verified; check_copy_of checks copy bytes against signed manifest");
     let t = TempDir::new("f4-copy");
     let root = t.path.join("install");
     fs::create_dir_all(&root).unwrap();
@@ -559,6 +572,7 @@ fn copy_outside_root_checked_against_manifest_f4() {
 
 #[test]
 fn io_error_has_its_own_exit_code() {
+    let _why = br_testwhy::why!("8d46ade (F2): integrity tamper exits 86 (stop retries) while transient I/O errors exit 87 (allow retry) (agents.md 3.9)");
     use br_integrity::{INTEGRITY_EXIT_CODE, INTEGRITY_IO_EXIT_CODE, exit_code_for};
     let io = IntegrityError::Io {
         path: "onnxruntime.dll".to_string(),
@@ -579,6 +593,7 @@ fn io_error_has_its_own_exit_code() {
 
 #[test]
 fn junk_above_a_good_stored_chain_keeps_the_verified_prefix() {
+    let _why = br_testwhy::why!("5a91b12 (M18): one bad stored trust file dropped the whole chain; load_trust_from_dir must keep the longest verified prefix");
     let t = TempDir::new("m18-prefix");
     let a = KeyPair::generate();
     let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
@@ -600,6 +615,7 @@ fn junk_above_a_good_stored_chain_keeps_the_verified_prefix() {
 
 #[test]
 fn remove_known_driver_dumps_cleans_only_kernel_errors_txt() {
+    let _why = br_testwhy::why!("5cecacf: Intel GPU compiler kernel.errors.txt triggered exit 86; remove_known_driver_dumps deletes only kernel.errors.txt");
     let tmp = TempDir::new("driver-dumps");
     let key = KeyPair::generate();
     let (_chain, trust) = single_key_trust(&key);

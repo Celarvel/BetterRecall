@@ -7,6 +7,7 @@ use br_worker::parse_bench_once;
 
 #[test]
 fn bench_once_takes_out_and_home() {
+    let _why = br_testwhy::why!("documented: worker --bench-once <out.json> --home <dir> CLI interface for installer stage-2 check (f6f0d84, agents.md 3.3, 3.8)");
     let (out, home) = parse_bench_once(&[r"C:\t\bench.json", "--home", r"C:\t\home"]).unwrap();
     assert_eq!(out, std::path::PathBuf::from(r"C:\t\bench.json"));
     assert_eq!(home, std::path::PathBuf::from(r"C:\t\home"));
@@ -14,6 +15,7 @@ fn bench_once_takes_out_and_home() {
 
 #[test]
 fn bench_once_rejects_anything_else() {
+    let _why = br_testwhy::why!("documented: worker --bench-once rejects missing, blank, or unexpected flags to avoid misparsed CLI args (f6f0d84, agents.md 3.3)");
     assert!(parse_bench_once::<&str>(&[]).is_none());
     assert!(parse_bench_once(&["out.json"]).is_none());
     assert!(parse_bench_once(&["out.json", "--pipe", "x"]).is_none());
@@ -24,6 +26,7 @@ fn bench_once_rejects_anything_else() {
 
 #[test]
 fn bench_once_writes_partial_after_each_device() {
+    let _why = br_testwhy::why!("documented: C7b (912fcc7) --bench-once writes partial JSON after each device for 300 s installer timeout recovery and deletes it on finish (agents.md 3.3)");
     use br_contracts::{BenchDevice, BenchResult, OcrResult, TranscribeResult, WorkerHello};
     use br_worker::engine::{IWorkerEngine, ImageInput, ImageEmbedding, NsfwVerdict, TextKind};
     use br_worker::protocol::WorkerError;

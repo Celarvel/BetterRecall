@@ -105,6 +105,7 @@ mod tests {
 
     #[test]
     fn parses_known_utc_timestamps() {
+        let _why = br_testwhy::why!("documented: trust expires field parses exact RFC 3339 UTC timestamps via Hinnant civil-date math (agents.md 3.14)");
         assert_eq!(parse_rfc3339_utc("1970-01-01T00:00:00Z").unwrap(), UNIX_EPOCH);
         assert_eq!(
             parse_rfc3339_utc("2000-02-29T00:00:00Z").unwrap(),
@@ -118,6 +119,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_timestamps() {
+        let _why = br_testwhy::why!("documented: trust expires rejects offsets, subseconds, pre-1970 dates, and invalid calendar dates (agents.md 3.14)");
         for bad in [
             "",
             "2027-01-01",

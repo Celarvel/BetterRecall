@@ -78,6 +78,7 @@ fn input<'a>(
 
 #[test]
 fn warm_up_over_ten_times_the_best_skips_the_runs() {
+    let _why = br_testwhy::why!("bcec984: slow OCR candidates wasted bench time across all samples; warm-up over 10x best skips remaining samples and timed runs (45d28fd, O2e)");
     let private = || 0i64;
     let yes = || true;
     let image = img();
@@ -109,6 +110,7 @@ fn warm_up_over_ten_times_the_best_skips_the_runs() {
 
 #[test]
 fn bench_samples_add_small_text_and_jpeg() {
+    let _why = br_testwhy::why!("d0599c3: OCR bench needs 4 realistic samples (3 at 1280x720 incl. JPEG plus 1920x1080 full-HD text) so timing reflects real screens (45d28fd, O2e)");
     let s = br_worker::models::ocr::bench::ocr_bench_samples().expect("samples");
     assert_eq!(4, s.len());
     assert!(s[..3].iter().all(|i| (i.width, i.height) == (1280, 720)));
@@ -136,6 +138,7 @@ impl OcrBenchTarget for BySize {
 
 #[test]
 fn row_time_is_the_slowest_sample_not_the_average() {
+    let _why = br_testwhy::why!("d0599c3: averaging OCR bench samples hid full-HD latency; row time must equal the slowest sample across warm-up + 3 runs");
     let private = || 0i64;
     let yes = || true;
     let small = img();
@@ -162,6 +165,7 @@ fn row_time_is_the_slowest_sample_not_the_average() {
 
 #[test]
 fn bench_fills_both_rows_with_fake_backends() {
+    let _why = br_testwhy::why!("documented: O1/O2 (56c27fd) OCR bench runs warm-up + 3 timed reads for BetterRecall and Windows OCR and records memory and ms (agents.md 3.3)");
     let mem = Cell::new(1_000i64);
     let private = || {
         let v = mem.get();
@@ -191,6 +195,7 @@ fn bench_fills_both_rows_with_fake_backends() {
 
 #[test]
 fn no_windows_pack_gives_no_windows_row() {
+    let _why = br_testwhy::why!("documented: O1/O2 (56c27fd) absent Windows OCR language pack produces no Windows bench row and zero reads (agents.md 3.3)");
     let private = || 0i64;
     let yes = || true;
     let image = img();
@@ -202,6 +207,7 @@ fn no_windows_pack_gives_no_windows_row() {
 
 #[test]
 fn failed_load_wrong_text_and_low_memory_fail_the_row() {
+    let _why = br_testwhy::why!("documented: O1/O2 (56c27fd) OCR bench fails rows on load error, garbled text mismatch, or low memory headroom without running reads (agents.md 3.3)");
     let private = || 0i64;
     let yes = || true;
     let no = || false;
@@ -223,6 +229,7 @@ fn failed_load_wrong_text_and_low_memory_fail_the_row() {
 
 #[test]
 fn candidates_cover_both_families_on_every_device() {
+    let _why = br_testwhy::why!("bcec984: OCR bench must order cheapest CPU candidates first (lite int8, lite fp32, medium int8, medium fp32) and exclude unsupported device precisions");
     let all = candidates(|_| true);
     let has = |d: &str, m: OcrModel, p: OcrPrecision| {
         all.iter().any(|c| c.device == d && c.model == m && c.precision == p)
@@ -250,6 +257,7 @@ fn candidates_cover_both_families_on_every_device() {
 
 #[test]
 fn languages_are_covered_only_when_every_code_has_a_pack() {
+    let _why = br_testwhy::why!("documented: O1/O2 (56c27fd) Windows OCR covers user languages only when every non-empty language code has an installed pack (agents.md 3.3)");
     let codes = vec!["en-US".to_string(), "vi-VN".to_string()];
     assert!(languages_covered(&codes, |_| true));
     assert!(!languages_covered(&codes, |c| c == "en-US"));
@@ -258,6 +266,7 @@ fn languages_are_covered_only_when_every_code_has_a_pack() {
 
 #[test]
 fn bench_text_image_is_screen_sized() {
+    let _why = br_testwhy::why!("documented: O1/O2 (56c27fd) OCR bench GDI reference image is 1280x720 with rendered dark text matching expected_text (agents.md 3.3)");
     let img = br_worker::models::ocr::bench::ocr_bench_image().expect("gdi text image");
     assert_eq!((1280, 720), (img.width, img.height));
     let dark = img.rgb.chunks(3).filter(|p| p[0] < 128).count();
@@ -295,6 +304,7 @@ impl OcrBenchTarget for AmdFake {
 
 #[test]
 fn amd_rows_must_match_the_cpu_reference_text() {
+    let _why = br_testwhy::why!("documented: AMD experimental OCR bench fails closed without CPU reference and rejects text mismatch against CPU (88d0161, agents.md 3.3)");
     use br_worker::models::ocr::bench::NO_CPU_REFERENCE;
     let private = || 0i64;
     let yes = || true;

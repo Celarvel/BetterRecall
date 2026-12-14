@@ -23,6 +23,7 @@ fn sig(bytes: &[u8]) -> SigFile {
 
 #[test]
 fn hybrid_chain_verifies_and_needs_both_halves_for_releases() {
+    let _why = br_testwhy::why!("d0ff35b: format-2 hybrid release verification requires both valid P-256 and ML-DSA-65 signature halves (agents.md 3.14)");
     let rel = KeyPair::generate();
     let mut chain = TestChain::new_pq(&[(&rel, "maintainer")], FAR);
     chain.next(FAR, |_| {});
@@ -56,6 +57,7 @@ fn hybrid_chain_verifies_and_needs_both_halves_for_releases() {
 
 #[test]
 fn hybrid_trust_step_signed_only_with_p256_is_refused() {
+    let _why = br_testwhy::why!("d0ff35b: format-2 trust rotation signed only with P-256 must not count toward root threshold (agents.md 3.14)");
     let rel = KeyPair::generate();
     let mut chain = TestChain::new_pq(&[(&rel, "maintainer")], FAR);
     chain.next(FAR, |_| {});
@@ -70,6 +72,7 @@ fn hybrid_trust_step_signed_only_with_p256_is_refused() {
 
 #[test]
 fn key_halves_must_match_the_format() {
+    let _why = br_testwhy::why!("d0ff35b: format-2 keys must include valid mldsa65 and format-1 keys must omit it so 0.4.4 parsers stay compatible (agents.md 3.14)");
     let rel = KeyPair::generate();
     let chain = TestChain::new_pq(&[(&rel, "maintainer")], FAR);
     let mut t: TrustFile = chain.current.clone();
@@ -89,6 +92,7 @@ fn key_halves_must_match_the_format() {
 
 #[test]
 fn a_chain_cannot_switch_format() {
+    let _why = br_testwhy::why!("d0ff35b: trust chain cannot switch between format 1 and format 2 across versions (agents.md 3.14)");
     let rel = KeyPair::generate();
     let chain = TestChain::new(&[(&rel, "maintainer")], FAR);
     let mut t2 = chain.current.clone();
@@ -109,6 +113,7 @@ fn a_chain_cannot_switch_format() {
 
 #[test]
 fn classical_signature_files_keep_their_old_shape() {
+    let _why = br_testwhy::why!("d0ff35b: format-1 trust and sig files omit mldsa65 for 0.4.4 compatibility while format-1 verification ignores extra mldsa65 (agents.md 3.14)");
     let rel = KeyPair::generate();
     let classical = rel.sign_json(b"update.json");
     let text = String::from_utf8(classical).unwrap();

@@ -66,6 +66,7 @@ mod tests {
 
     #[test]
     fn sorts_keys_recursively_and_appends_lf() {
+        let _why = br_testwhy::why!("documented: canonical JSON sorts object keys lexicographically at every level with a single trailing LF, immune to preserve_order (agents.md 3.14)");
         let v = json!({
             "z": 1,
             "a": { "d": true, "b": "hi\n\"there\"" },

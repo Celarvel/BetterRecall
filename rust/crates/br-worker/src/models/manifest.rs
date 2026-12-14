@@ -676,6 +676,7 @@ mod tests {
 
     #[test]
     fn new_onnx_precision_manifest_parses_and_resolves_files() {
+        let _why = br_testwhy::why!("documented: BetterRecall Embedding 1.0 manifest format resolves fp16/int8 ONNX files and textRevision identity (agents.md 3.3)");
         let json = r#"{
             "name": "embeddinggemma-2",
             "id": "Celarvel/BetterRecall-Embedding-1.0",
@@ -713,6 +714,7 @@ mod tests {
 
     #[test]
     fn old_ir_manifest_still_parses_and_loads() {
+        let _why = br_testwhy::why!("documented: legacy OpenVINO IR + ONNX map manifest format remains loadable without precisions field (agents.md 3.3)");
         let json = r#"{
             "name": "embeddinggemma-2",
             "id": "google/embeddinggemma-2",
@@ -742,6 +744,7 @@ mod tests {
 
     #[test]
     fn nsfw_filter_and_embedding_head_manifests_parse() {
+        let _why = br_testwhy::why!("documented: nsfw-filter CNN and Embedding 1.1 nsfwHead manifest schemas parse fit/pad, thresholds, and calibration (agents.md 3.3)");
         let filter_json = r#"{
             "name": "nsfw-filter",
             "id": "Celarvel/Celarvel-NSFW-Filter-1.0",

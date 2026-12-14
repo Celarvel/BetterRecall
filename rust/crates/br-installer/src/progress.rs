@@ -138,6 +138,7 @@ mod tests {
 
     #[test]
     fn cancel_before_commit_aborts() {
+        let _why = br_testwhy::why!("c6eec8e (C1, X1): Cancel before swap must abort commit so swap cannot run after Cancel (LOCK progress.rs:65)");
         let g = CancelGate::new();
         assert_eq!(g.press(), Press::Cancel);
         assert!(g.cancelled());
@@ -147,6 +148,7 @@ mod tests {
 
     #[test]
     fn cancel_after_commit_is_ignored() {
+        let _why = br_testwhy::why!("c6eec8e (C1, X1): once worker commits point of no return, Cancel must be ignored without cancelling or stopping models (LOCK progress.rs:65)");
         let g = CancelGate::new();
         assert!(g.commit());
         assert_eq!(g.press(), Press::Ignored);
@@ -157,6 +159,7 @@ mod tests {
 
     #[test]
     fn press_while_downloading_stops_models_only() {
+        let _why = br_testwhy::why!("c6eec8e (C1, X2): Stop download must only stop models during DownloadingModels and revert to Ignored once download finishes");
         let g = CancelGate::new();
         assert!(g.commit());
         g.on_step(Step::DownloadingModels);
@@ -169,6 +172,7 @@ mod tests {
 
     #[test]
     fn press_while_checking_speed_skips_only_the_check() {
+        let _why = br_testwhy::why!("8d46ade (C2): stage 2 speed check had no skip path; pressing Skip during CheckingSpeed sets stop_models without failing install");
         let g = CancelGate::new();
         assert!(g.commit());
         g.on_step(Step::CheckingSpeed);

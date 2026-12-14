@@ -237,6 +237,7 @@ mod tests {
 
     #[test]
     fn threads_rule_maps_auto() {
+        let _why = br_testwhy::why!("documented: performance mode ThreadsRule maps Auto, AutoHalf, AutoDouble, HalfLogical, and AllButOne to thread counts (agents.md 3.3, 3.10)");
         assert_eq!(1, performance::threads(ThreadsRule::One, 4, 16));
         assert_eq!(2, performance::threads(ThreadsRule::AutoHalf, 4, 16));
         assert_eq!(1, performance::threads(ThreadsRule::AutoHalf, 1, 16));

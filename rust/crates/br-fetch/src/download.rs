@@ -1323,6 +1323,7 @@ mod tests {
 
     #[test]
     fn rename_over_an_open_file_is_file_open_and_keeps_the_part() {
+        let _why = br_testwhy::why!("9524fd3: replacing an open model file failed as generic I/O; rename_part returns FileOpen and keeps the verified .part for retry");
         use std::os::windows::fs::OpenOptionsExt;
         let dir = std::env::var_os("BR_TEST_TMP")
             .map(PathBuf::from)
@@ -1352,6 +1353,7 @@ mod tests {
 
     #[test]
     fn content_range_parses_and_rejects_junk() {
+        let _why = br_testwhy::why!("aebd9e8: resumable Range downloads must parse strict Content-Range headers and reject malformed or unsized ranges (agents.md 2.6)");
         assert_eq!(parse_content_range("bytes 100-199/200"), Some((100, 199, 200)));
         assert_eq!(parse_content_range(" bytes 0-0/1 "), Some((0, 0, 1)));
         assert_eq!(parse_content_range("bytes 0-99/*"), None);
@@ -1362,6 +1364,7 @@ mod tests {
 
     #[test]
     fn stall_watch_idle_timeout() {
+        let _why = br_testwhy::why!("aebd9e8: update installer downloads hung at 0 Mbps; StallWatch triggers reconnect after idle_timeout with no bytes (agents.md 2.6)");
         let t0 = Instant::now();
         let policy = StallPolicy {
             idle_timeout: Duration::from_secs(20),
@@ -1376,6 +1379,7 @@ mod tests {
 
     #[test]
     fn stall_watch_throughput_floor() {
+        let _why = br_testwhy::why!("aebd9e8: trickling GitHub asset downloads stalled indefinitely; StallWatch triggers reconnect when average rate drops below floor (agents.md 2.6)");
         let t0 = Instant::now();
         let policy = StallPolicy {
             idle_timeout: Duration::from_secs(20),
@@ -1398,6 +1402,7 @@ mod tests {
 
     #[test]
     fn stall_watch_slow_link_is_not_a_stall() {
+        let _why = br_testwhy::why!("09d4c6e (L14): slow links reconnected every 30 s under the full throughput floor; use 1/16 floor until full floor is reached once");
         let t0 = Instant::now();
         let policy = StallPolicy {
             idle_timeout: Duration::from_secs(20),
@@ -1418,6 +1423,7 @@ mod tests {
 
     #[test]
     fn default_stall_policy_matches_old_behaviour() {
+        let _why = br_testwhy::why!("aebd9e8: default model download stall policy keeps 60 s idle timeout and no throughput floor (agents.md 2.6)");
         let p = StallPolicy::default();
         assert_eq!(p.idle_timeout, Duration::from_secs(60));
         assert!(p.min_rate.is_none());
@@ -1427,6 +1433,7 @@ mod tests {
 
     #[test]
     fn dns_failure_counts_as_offline_o1() {
+        let _why = br_testwhy::why!("8d46ade (O1): offline installs reported broken download (exit 9) on WSAHOST_NOT_FOUND 11001; Winsock lookup/network codes classify as Offline");
         assert!(is_offline_io(&io::Error::from_raw_os_error(11001)));
         assert!(is_offline_io(&io::Error::from_raw_os_error(10051)));
         assert!(is_offline_io(&io::Error::from(io::ErrorKind::ConnectionRefused)));
@@ -1438,6 +1445,7 @@ mod tests {
 
     #[test]
     fn redirect_downgrade_and_query_fragment_s7_7() {
+        let _why = br_testwhy::why!("bddd1bf (S7-7): redirects could downgrade https to loopback http or resolve query slashes as paths; block downgrades and strip query/fragment");
         assert!(!is_allowed_redirect(
             "https://huggingface.co/a/b",
             "http://127.0.0.1:8080/c"

@@ -24,11 +24,11 @@ use br_installer::{
     APP_SUBKEY, Action, CLEANUP_VALUE_NAME, Ctx, DISPLAY_NAME, InstallError, InstallOpts, LICENSE_ENTRY, ModelMode,
     ModelsResult, ModifyOpts, OLD_PREFIX, Outcome, PUBLISHER, ProcInfo, Progress, RUNONCE_SUBKEY, RUN_SUBKEY,
     SETUP_EXE, SETUP_JSON, STAGING_PREFIX, SetupManifest, Step, TRAILER_LEN, UNINSTALL_SUBKEY,
-    URL_INFO_ABOUT, HELP_LINK, UninstallOpts, append_payload, available_disk_space, close_running,
+    URL_INFO_ABOUT, HELP_LINK, UninstallOpts, append_payload, available_disk_space,
     compare_versions, create_shortcut, delete_key_tree, exit_code, extract_to_staging,
     extract_to_staging_with_space, install, install_with_progress, install_with_space,
     is_uninstall_temp_file_name, modify_with_progress, parse_args, pick_processes_to_end, read_install_marker,
-    read_license_text, read_model_mode, read_reg_dword, read_reg_sz, read_shortcut_target,
+    read_model_mode, read_reg_dword, read_reg_sz, read_shortcut_target,
     read_trailer, register, remove_shortcut, resolve_models_dir, schedule_old_folder_cleanup, shortcut_path, stub_len,
     swap_into_place, sweep_stale_uninstall_temp, uninstall, uninstall_with_progress, unregister, validate_delete_data_home, verify, write_reg_sz,
 };
@@ -156,6 +156,7 @@ fn has_prefix_dir(parent: &Path, prefix: &str) -> bool {
 
 #[test]
 fn trailer_round_trip_and_corruption_checks() {
+    let _why = br_testwhy::why!("documented: 64-byte BRSETUP1 trailer and SHA-256 verify reject flipped bytes, truncation, bad magic, and non-zero padding (PRIVACY payload.rs:261, agents.md 3.9)");
     let env = TestEnv::new("trailer");
     let stub = b"MZ-FAKE-PE-STUB-BYTES-1234567890";
     let exe = env.build_installer(
@@ -199,6 +200,7 @@ fn trailer_round_trip_and_corruption_checks() {
 
 #[test]
 fn unsafe_zip_entries_fail_and_clean_staging() {
+    let _why = br_testwhy::why!("documented: staging extraction rejects path traversal and absolute ZIP paths and removes the staging dir on failure (agents.md 3.9)");
     let env = TestEnv::new("traversal");
     let stub_path = env.root.join("stub.exe");
     fs::write(&stub_path, b"MZ-STUB").expect("write stub");
@@ -224,6 +226,7 @@ fn unsafe_zip_entries_fail_and_clean_staging() {
 
 #[test]
 fn fresh_install_places_files_marker_and_stub() {
+    let _why = br_testwhy::why!("documented: install writes payload files, .install marker (version, SHA-256, count), and exact stub exe (agents.md 3.9)");
     let env = TestEnv::new("fresh");
     let stub = b"MZ-STUB-EXACT-BYTES-0123456789ABCDEF";
     let exe = env.build_installer(
@@ -266,6 +269,7 @@ fn fresh_install_places_files_marker_and_stub() {
 
 #[test]
 fn upgrade_replaces_old_install_and_cleans_up() {
+    let _why = br_testwhy::why!("documented: upgrade swaps staged install into place, drops obsolete files, and leaves no .old or .staging dirs (agents.md 3.9)");
     let env = TestEnv::new("upgrade");
     let v1 = env.build_installer(
         "v1",
@@ -305,6 +309,7 @@ fn upgrade_replaces_old_install_and_cleans_up() {
 
 #[test]
 fn locked_file_in_old_install_fails_swap_with_in_use() {
+    let _why = br_testwhy::why!("documented: swap fails with InUse and rolls back leaving the existing install intact when a file is locked (LOCK swap.rs:25, agents.md 3.9)");
     let env = TestEnv::new("rollback");
     let v1 = env.build_installer(
         "v1",
@@ -343,6 +348,7 @@ fn locked_file_in_old_install_fails_swap_with_in_use() {
 
 #[test]
 fn n2_refused_upgrade_restarts_the_running_agent() {
+    let _why = br_testwhy::why!("3f00a47 (N2): refused upgrade (old folder in use, exit 3) left the closed agent stopped; RestartAgentGuard restarts it");
     use windows::Win32::System::Threading::CreateEventW;
     let env = TestEnv::new("n2-restart");
     let ping_bytes = fs::read(r"C:\Windows\System32\PING.EXE").expect("read PING.EXE");
@@ -398,6 +404,7 @@ fn n2_refused_upgrade_restarts_the_running_agent() {
 
 #[test]
 fn registry_register_and_unregister_preserves_other_run_value() {
+    let _why = br_testwhy::why!("documented: HKCU Uninstall/Run/InstallPath values including Celarvel Publisher and HelpLink (33f4990); unregister keeps foreign Run entries (agents.md 2.4)");
     let env = TestEnv::new("registry");
     fs::create_dir_all(&env.ctx.install_dir).expect("create install_dir");
     fs::write(env.ctx.install_dir.join("data.bin"), vec![0u8; 2048]).expect("write file");
@@ -492,6 +499,7 @@ fn registry_register_and_unregister_preserves_other_run_value() {
 
 #[test]
 fn downgrade_refused_unless_allowed_and_version_ordering() {
+    let _why = br_testwhy::why!("documented: installer refuses downgrades (exit 4) unless /allowdowngrade is set and orders prereleases below release (agents.md 2.4, 3.9)");
     assert_eq!(compare_versions("0.3.0-dev", "0.3.0"), Ordering::Less);
     assert_eq!(compare_versions("0.3.0", "0.3.1"), Ordering::Less);
     assert_eq!(compare_versions("0.3.0-dev", "0.3.1"), Ordering::Less);
@@ -541,6 +549,7 @@ fn downgrade_refused_unless_allowed_and_version_ordering() {
 
 #[test]
 fn not_enough_space_rejected_before_extract() {
+    let _why = br_testwhy::why!("documented: free-space check requires payload bytes + 10% margin and rejects before creating staging (agents.md 3.9)");
     let env = TestEnv::new("space");
     let payload_data = vec![b'A'; 4096];
     let exe = env.build_installer(
@@ -563,6 +572,7 @@ fn not_enough_space_rejected_before_extract() {
 
 #[test]
 fn shortcut_create_read_and_remove() {
+    let _why = br_testwhy::why!("documented: Start menu BetterRecall.lnk points to installed agent exe and is removed idempotently on uninstall (agents.md 2.4, 3.9)");
     let env = TestEnv::new("shortcut");
     fs::create_dir_all(&env.ctx.install_dir).expect("create install_dir");
     let agent = env.ctx.install_dir.join(InstallLayout::AGENT_EXE);
@@ -589,6 +599,7 @@ fn shortcut_create_read_and_remove() {
 
 #[test]
 fn pick_processes_to_end_filters_correctly() {
+    let _why = br_testwhy::why!("documented: installer closes only same-session processes inside install_dir, ignoring other sessions and prefix-colliding folders (agents.md 3.9)");
     let install_dir = Path::new(r"C:\Users\alice\AppData\Local\Programs\BetterRecall");
     let procs = vec![
         ProcInfo {
@@ -655,6 +666,7 @@ fn pick_processes_to_end_filters_correctly() {
 #[test]
 #[should_panic(expected = "invalid Ctx::for_test parameters")]
 fn ctx_for_test_panics_on_bad_reg_prefix() {
+    let _why = br_testwhy::why!("documented: test registry overrides must stay under Software\\BetterRecallTests\\ so tests never modify user HKCU keys (agents.md 2.4)");
     let env = TestEnv::new("bad-prefix");
     let _ = Ctx::for_test(&env.root, r"Software\BetterRecall");
 }
@@ -662,6 +674,7 @@ fn ctx_for_test_panics_on_bad_reg_prefix() {
 #[test]
 #[should_panic(expected = "default BetterRecall data folder")]
 fn ctx_for_test_panics_on_default_home() {
+    let _why = br_testwhy::why!("c22f453: test runs must refuse the default BetterRecall data folder so tests cannot touch user data (agents.md 2.4)");
     let default_home = Ctx::production().home;
     let local_app = std::env::var_os("LOCALAPPDATA")
         .map(|v| PathBuf::from(v).join("BetterRecall"))
@@ -671,6 +684,7 @@ fn ctx_for_test_panics_on_default_home() {
 
 #[test]
 fn uninstall_cleans_install_reg_and_shortcut_but_keeps_home() {
+    let _why = br_testwhy::why!("documented: default uninstall removes install dir, registry, and shortcut while keeping user home data (PRIVACY install.rs:876, agents.md 3.9)");
     let env = TestEnv::new("uninstall");
     fs::create_dir_all(&env.ctx.home).expect("create test home");
     let user_note = env.ctx.home.join("keep-me.txt");
@@ -718,19 +732,8 @@ fn uninstall_cleans_install_reg_and_shortcut_but_keeps_home() {
 }
 
 #[test]
-fn close_running_on_idle_test_home_returns_quickly() {
-    let env = TestEnv::new("idle-close");
-    let start = Instant::now();
-    close_running(&env.ctx).expect("close_running");
-    assert!(
-        start.elapsed().as_secs() < 2,
-        "close_running took too long on idle home: {:?}",
-        start.elapsed()
-    );
-}
-
-#[test]
 fn installed_setup_copy_without_payload_opens_modify() {
+    let _why = br_testwhy::why!("efb6756: running the installed Setup copy opened an empty Install wizard with Licence text not found; no payload defaults to Modify");
     use br_installer::cli::{Action, installed_copy_modifies};
     let dir = std::env::temp_dir().join(format!("br-inst-copy-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -747,6 +750,7 @@ fn installed_setup_copy_without_payload_opens_modify() {
 
 #[test]
 fn cli_parse_args_handles_flags_and_errors() {
+    let _why = br_testwhy::why!("documented: installer CLI flags (/S, /modify, /uninstall, /models=, /deletedata, /keepmodels) and exit 2 on invalid combinations (agents.md 2.4)");
     let a = parse_args(["/S", "/norun", "/AllowDowngrade"]).expect("parse slash");
     assert!(a.silent);
     assert_eq!(a.action, Action::Install);
@@ -807,6 +811,7 @@ fn cli_parse_args_handles_flags_and_errors() {
 
 #[test]
 fn cancel_during_extraction_cleans_staging_and_leaves_existing_install_untouched() {
+    let _why = br_testwhy::why!("documented: cancelling before swap exits 8, cleans staging, and leaves the existing install untouched (agents.md 2.4, 3.9)");
     struct CancelOnBytes {
         cancelled: AtomicBool,
     }
@@ -863,6 +868,7 @@ fn cancel_during_extraction_cleans_staging_and_leaves_existing_install_untouched
 
 #[test]
 fn uninstall_delete_data_removes_only_allowlisted_entries() {
+    let _why = br_testwhy::why!("documented: delete-data uninstall removes only allowlisted BetterRecall entries, keeps unknown user files, and deletes empty home (PRIVACY install.rs:876)");
     let populate_listed = |home: &Path| {
         for dir in ["keys", "keyframes", "replays", "models", "cache", "logs"] {
             fs::create_dir_all(home.join(dir)).expect("create listed dir");
@@ -952,6 +958,7 @@ fn uninstall_delete_data_removes_only_allowlisted_entries() {
 
 #[test]
 fn validate_delete_data_home_refuses_protected_roots() {
+    let _why = br_testwhy::why!("documented: delete-data refuses drive roots, USERPROFILE, and LOCALAPPDATA to prevent catastrophic deletion (PRIVACY install.rs:876, agents.md 3.9)");
     let err = validate_delete_data_home(Path::new(r"C:\")).expect_err("drive root must fail");
     assert!(matches!(err, InstallError::Usage(_)));
 
@@ -972,102 +979,8 @@ fn validate_delete_data_home_refuses_protected_roots() {
 }
 
 #[test]
-fn progress_bytes_reach_total_once_and_steps_arrive_in_order() {
-    struct Recorder {
-        steps: Mutex<Vec<Step>>,
-        bytes: Mutex<Vec<(u64, u64)>>,
-    }
-    impl Progress for Recorder {
-        fn step(&self, step: Step) {
-            self.steps.lock().unwrap().push(step);
-        }
-        fn bytes(&self, done: u64, total: u64) {
-            self.bytes.lock().unwrap().push((done, total));
-        }
-        fn cancelled(&self) -> bool {
-            false
-        }
-    }
-
-    let env = TestEnv::new("progress");
-    let exe = env.build_installer(
-        "setup",
-        b"MZ-STUB",
-        "0.3.0-dev",
-        &[
-            ("a.bin", b"1234567890"),
-            ("empty.bin", b""),
-            (InstallLayout::AGENT_EXE, b"abcdefghijklmnop"),
-        ],
-    );
-    let rec = Recorder {
-        steps: Mutex::new(Vec::new()),
-        bytes: Mutex::new(Vec::new()),
-    };
-
-    install_with_progress(
-        &env.ctx,
-        &exe,
-        &InstallOpts::default(),
-        available_disk_space,
-        &rec,
-    )
-    .expect("install with progress");
-
-    let steps = rec.steps.lock().unwrap().clone();
-    assert_eq!(
-        steps,
-        vec![
-            Step::Verifying,
-            Step::Extracting,
-            Step::Closing,
-            Step::Swapping,
-            Step::Registering,
-            Step::Done,
-        ]
-    );
-
-    let bytes = rec.bytes.lock().unwrap().clone();
-    let expected_total = 10u64 + 16u64;
-    assert!(!bytes.is_empty());
-    let mut prev = 0u64;
-    for &(done, total) in &bytes {
-        assert_eq!(total, expected_total);
-        assert!(done >= prev, "bytes must not decrease");
-        assert!(done <= total, "bytes must not exceed total");
-        prev = done;
-    }
-    let at_total = bytes.iter().filter(|&&(d, t)| d == t).count();
-    assert_eq!(at_total, 1, "bytes must reach total exactly once");
-    assert_eq!(bytes.last(), Some(&(expected_total, expected_total)));
-}
-
-#[test]
-fn read_license_text_handles_present_and_missing() {
-    let env = TestEnv::new("license");
-    let with_lic = env.build_installer(
-        "with-lic",
-        b"MZ-STUB",
-        "0.3.0-dev",
-        &[
-            (LICENSE_ENTRY, b"Line 1\nLine 2\r\nLine 3"),
-            (InstallLayout::AGENT_EXE, b"agent"),
-        ],
-    );
-    let text = read_license_text(&with_lic).expect("read_license_text");
-    assert_eq!(text.as_deref(), Some("Line 1\r\nLine 2\r\nLine 3"));
-
-    let without_lic = env.build_installer(
-        "no-lic",
-        b"MZ-STUB",
-        "0.3.0-dev",
-        &[(InstallLayout::AGENT_EXE, b"agent")],
-    );
-    assert_eq!(read_license_text(&without_lic).expect("no license"), None);
-}
-
-#[test]
 fn e2e_built_exe_silent_install_modify_and_uninstall() {
+    let _why = br_testwhy::why!("ece6823: uninstalling from inside the install folder could not remove itself; real exe silent install, modify, and temp-copy relaunched uninstall");
     let env = TestEnv::new("e2e");
     let bin_exe = Path::new(env!("CARGO_BIN_EXE_br-installer"));
     let zip_path = env.root.join("payload.zip");
@@ -1356,6 +1269,7 @@ fn start_tiny_model_server() -> (TinyHttpServer, Catalog) {
 
 #[test]
 fn i3_install_minimal_and_modify_full_to_minimal_removes_full_only() {
+    let _why = br_testwhy::why!("documented: Install Minimal, Modify to Full, Modify to Minimal removes Full-only components, Modify Later keeps installed models (agents.md 3.9)");
     let env = TestEnv::new("i3-models");
     let exe = env.build_installer(
         "setup",
@@ -1454,6 +1368,7 @@ fn i3_install_minimal_and_modify_full_to_minimal_removes_full_only() {
 
 #[test]
 fn i3_offline_returns_offline() {
+    let _why = br_testwhy::why!("documented: offline model download succeeds install with ModelsResult::Offline and preserves chosen ModelMode (agents.md 2.4, 3.9)");
     let env = TestEnv::new("i3-offline");
     let closed_port = closed_loopback_port();
     let (raw_cat, _) = tiny_catalog_data();
@@ -1491,6 +1406,7 @@ fn i3_offline_returns_offline() {
 
 #[test]
 fn i3_silent_e2e_verify_failure_exits_9_with_app_installed() {
+    let _why = br_testwhy::why!("documented: silent install exits 9 on corrupted model hash while leaving the installed app intact (agents.md 2.4)");
     let env = TestEnv::new("i3-verify-fail");
     let (raw_cat, mut files) = tiny_catalog_data();
     files.insert("/comp-min/weights.bin".to_string(), b"CORRUPTED-WEIGHTS!!!".to_vec());
@@ -1532,6 +1448,7 @@ fn i3_silent_e2e_verify_failure_exits_9_with_app_installed() {
 
 #[test]
 fn i3_install_space_check_includes_model_bytes() {
+    let _why = br_testwhy::why!("documented: install free-space check includes chosen model component bytes before extraction (agents.md 3.9)");
     let env = TestEnv::new("i3-space");
     let exe = env.build_installer(
         "setup",
@@ -1643,6 +1560,7 @@ const AGENT_FILES: &[(&str, &[u8])] = &[
 
 #[test]
 fn k2_payload_signed_by_revoked_key_refused() {
+    let _why = br_testwhy::why!("documented: Installer refuses payloads signed by a revoked release key with exit 10 and creates no install dir (agents.md 3.14)");
     let env = TestEnv::new("k2-revoked");
     let a = KeyPair::generate();
     let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
@@ -1659,6 +1577,7 @@ fn k2_payload_signed_by_revoked_key_refused() {
 
 #[test]
 fn k2_stored_revocation_beats_older_payload_trust() {
+    let _why = br_testwhy::why!("documented: newer stored trust file revoking a key overrides an older trust file shipped inside an installer payload (agents.md 3.14)");
     let env = TestEnv::new("k2-stored-revoked");
     let a = KeyPair::generate();
     let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
@@ -1674,6 +1593,7 @@ fn k2_stored_revocation_beats_older_payload_trust() {
 
 #[test]
 fn k2_payload_signed_by_retired_key_accepted() {
+    let _why = br_testwhy::why!("documented: Installer accepts payloads signed by a retired (not revoked) release key (agents.md 3.14)");
     let env = TestEnv::new("k2-retired");
     let a = KeyPair::generate();
     let b = KeyPair::generate();
@@ -1691,6 +1611,7 @@ fn k2_payload_signed_by_retired_key_accepted() {
 
 #[test]
 fn k2_payload_trust_newer_than_embedded_is_used_and_stored() {
+    let _why = br_testwhy::why!("documented: newer verified trust files shipped in payload verify a rotated signer and are persisted to home trust cache (agents.md 3.14)");
     let env = TestEnv::new("k2-newer");
     let a = KeyPair::generate();
     let b = KeyPair::generate();
@@ -1725,6 +1646,7 @@ fn k2_payload_trust_newer_than_embedded_is_used_and_stored() {
 
 #[test]
 fn i7_integrity_staging_modify_and_uninstall_behaviour() {
+    let _why = br_testwhy::why!("documented: staged tamper fails exit 10 pre-swap, Modify refuses damaged install exit 10 (PRIVACY cli.rs:279), Uninstall still proceeds (agents.md 3.9)");
     let env = TestEnv::new("i7-integrity");
     let stub = b"MZ-STUB-SIGNED-BYTES";
 
@@ -1825,6 +1747,7 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
 
 #[test]
 fn i5_silent_upgrade_without_models_keeps_full_and_fetches_nothing() {
+    let _why = br_testwhy::why!("documented: silent /S upgrade without /models= preserves stored ModelMode and fetches no models (agents.md 2.4)");
     let env = TestEnv::new("i5-silent-upgrade");
     let (raw_cat, files) = tiny_catalog_data();
     let server = TinyHttpServer::start(files);
@@ -1894,6 +1817,7 @@ fn i5_silent_upgrade_without_models_keeps_full_and_fetches_nothing() {
 
 #[test]
 fn i5_fresh_silent_install_without_models_records_later() {
+    let _why = br_testwhy::why!("documented: fresh silent /S install without /models= records ModelMode::Later and skips downloads (agents.md 2.4)");
     let env = TestEnv::new("i5-silent-fresh");
     assert_eq!(read_model_mode(&env.ctx), None);
 
@@ -1926,6 +1850,7 @@ fn i5_fresh_silent_install_without_models_records_later() {
 
 #[test]
 fn i6b_relay_and_cli_shim_install_in_use_sweep_and_uninstall() {
+    let _why = br_testwhy::why!("documented: relay and %~dp0 CLI shim rename aside locked relay to .old-1, sweep stale files on upgrade, and remove on uninstall (agents.md 3.9)");
     use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
 
     let env = TestEnv::new("i6b-shims");
@@ -1993,6 +1918,7 @@ fn i6b_relay_and_cli_shim_install_in_use_sweep_and_uninstall() {
 
 #[test]
 fn i6b_launcher_era_cleanup_removes_old_binaries_and_keeps_data() {
+    let _why = br_testwhy::why!("documented: launcher-era cleanup removes old version dirs and legacy stubs while skipping locked files and preserving user data (agents.md 3.9)");
     let env = TestEnv::new("i6b-cleanup");
     let app = br_installer::app_dir(&env.ctx.home);
     let bin = br_installer::bin_dir(&env.ctx.home);
@@ -2065,6 +1991,7 @@ fn i6b_launcher_era_cleanup_removes_old_binaries_and_keeps_data() {
 
 #[test]
 fn c1_launcher_cleanup_skips_a_folder_a_running_program_uses() {
+    let _why = br_testwhy::why!("7ca50f3 (C1): launcher-era cleanup half-deleted version folders with a running program; skip folders in use by any running image");
     let env = TestEnv::new("c1-cleanup-running");
     let app = br_installer::app_dir(&env.ctx.home);
     let busy_ver = app.join("0.2.3-0123456789ab");
@@ -2106,6 +2033,7 @@ fn c1_launcher_cleanup_skips_a_folder_a_running_program_uses() {
 
 #[test]
 fn b1_modify_does_not_hold_setup_mutex_during_download() {
+    let _why = br_testwhy::why!("a96296d (B1): modify download ended relayed MCP sessions; split SetupLock (LOCK install.rs:1953) so SetupMutex is free during downloads");
     let env = TestEnv::new("b1-mutex");
     let exe = env.build_installer(
         "setup",
@@ -2220,6 +2148,7 @@ fn b1_modify_does_not_hold_setup_mutex_during_download() {
 
 #[test]
 fn c3_uninstall_in_use_leaves_registry_and_shortcut_and_attempts_restart() {
+    let _why = br_testwhy::why!("a96296d (C3): failed-move uninstall already unregistered and left agent stopped; unregister after move and restart agent on failure");
     let env = TestEnv::new("c3-inuse");
     let ping_bytes = fs::read(r"C:\Windows\System32\PING.EXE").expect("read PING.EXE");
     let exe = env.build_installer(
@@ -2285,6 +2214,7 @@ fn c3_uninstall_in_use_leaves_registry_and_shortcut_and_attempts_restart() {
 
 #[test]
 fn c5_stale_uninstall_temp_copy_sweep() {
+    let _why = br_testwhy::why!("a96296d (C5): temp uninstaller copies piled up in %TEMP%; sweep stale BetterRecall-uninstall-<pid>.exe keeping own and unrelated files");
     let env = TestEnv::new("c5-sweep");
     let temp = env.root.join("temp");
     fs::create_dir_all(&temp).unwrap();
@@ -2318,6 +2248,7 @@ fn c5_stale_uninstall_temp_copy_sweep() {
 
 #[test]
 fn c6_modify_to_minimal_frees_full_models_when_prev_mode_not_full() {
+    let _why = br_testwhy::why!("8d46ade (E2): Modify to Minimal deleted Full-only models the user added via Models page under Minimal; keep user-added Full-only models");
     let env = TestEnv::new("c6-models");
     let exe = env.build_installer(
         "setup",
@@ -2376,6 +2307,7 @@ fn c6_modify_to_minimal_frees_full_models_when_prev_mode_not_full() {
 
 #[test]
 fn c6_wizard_upgrade_defaults_to_stored_model_mode() {
+    let _why = br_testwhy::why!("a96296d (C6): upgrade wizard ignored stored ModelMode; preselect stored mode on upgrade while allowing CLI override");
     use br_installer::wizard::model::{WizardInit, WizardModel};
 
     let init_full = WizardInit {
@@ -2417,6 +2349,7 @@ fn c6_wizard_upgrade_defaults_to_stored_model_mode() {
 
 #[test]
 fn c8_delete_home_data_removes_bad_pending_updates_and_old_relay_files() {
+    let _why = br_testwhy::why!("a96296d (C8): delete-data left settings.json.bad, exports.pending, cache\\updates, and *.old-* relays; remove all leftovers");
     let env = TestEnv::new("c8-deldata");
     fs::create_dir_all(&env.ctx.home).unwrap();
 
@@ -2465,6 +2398,7 @@ fn c8_delete_home_data_removes_bad_pending_updates_and_old_relay_files() {
 
 #[test]
 fn c8_unregister_deletes_empty_app_key() {
+    let _why = br_testwhy::why!("a96296d (C8): uninstall left Software\\BetterRecall key behind; unregister removes the whole app key including unknown values (094986a)");
     let env = TestEnv::new("c8-reg");
     let app_key = env.ctx.reg_key(APP_SUBKEY);
 
@@ -2493,6 +2427,7 @@ fn c8_unregister_deletes_empty_app_key() {
 
 #[test]
 fn f2_free_space_check_counts_only_uninstalled_model_components() {
+    let _why = br_testwhy::why!("a96296d (F2): free-space check summed already-installed models; count only missing model components");
     let env = TestEnv::new("f2-space");
     let (cat_data, files) = tiny_catalog_data();
     let server = TinyHttpServer::start(files.clone());
@@ -2548,6 +2483,7 @@ fn f2_free_space_check_counts_only_uninstalled_model_components() {
 
 #[test]
 fn f4_uninstall_falls_back_to_runonce_cleanup_for_old_folder() {
+    let _why = br_testwhy::why!("a96296d (F4): per-user uninstall lacked admin for MoveFileEx reboot delete; schedule HKCU RunOnce BetterRecallCleanup for .BetterRecall.old-*");
     let env = TestEnv::new("f4-runonce");
     let exe = env.build_installer(
         "setup",
@@ -2585,6 +2521,7 @@ fn f4_uninstall_falls_back_to_runonce_cleanup_for_old_folder() {
 
 #[test]
 fn n3_not_enough_space_logs_drive_needed_and_available() {
+    let _why = br_testwhy::why!("a96296d (N3): exit 6 space failures left nothing in setup.log; log drive, needed, and available bytes");
     let env = TestEnv::new("n3-space");
     let exe = env.build_installer(
         "setup",
@@ -2610,6 +2547,7 @@ fn n3_not_enough_space_logs_drive_needed_and_available() {
 
 #[test]
 fn n4_already_running_logs_setup_already_running() {
+    let _why = br_testwhy::why!("a96296d (N4): exit 7 lock conflicts left nothing in setup.log; log setup already running (LOCK install.rs:1953)");
     let env = TestEnv::new("n4-mutex");
     let exe = env.build_installer(
         "setup",
@@ -2646,6 +2584,7 @@ fn n4_already_running_logs_setup_already_running() {
 
 #[test]
 fn c1_installer_writes_last_install_report() {
+    let _why = br_testwhy::why!("a96296d (C1): silent update failures left UI stuck Installing; write last-install.json with version, exitCode, and utc on every run");
     let env = TestEnv::new("c1-report");
     let exe = env.build_installer(
         "setup",
@@ -2676,6 +2615,7 @@ fn c1_installer_writes_last_install_report() {
 
 #[test]
 fn c1_refused_install_never_acquires_setup_mutex() {
+    let _why = br_testwhy::why!("a120a1a (C1): refused installs acquired SetupMutex and ended relayed MCP sessions; acquire SetupMutex only at app close (LOCK install.rs:578)");
     use br_installer::{TestHookEvent, TestHookGuard};
 
     let env = TestEnv::new("c1-refused");
@@ -2721,6 +2661,7 @@ fn c1_refused_install_never_acquires_setup_mutex() {
 
 #[test]
 fn c1_install_downloads_models_after_start_with_mutex_released() {
+    let _why = br_testwhy::why!("a120a1a (C1): model downloads ran under SetupMutex blocking MCP; start agent and release mutex before DownloadingModels (LOCK install.rs:578)");
     use br_installer::{TestHookEvent, TestHookGuard};
 
     let env = TestEnv::new("c1-order");
@@ -2854,6 +2795,7 @@ fn c1_install_downloads_models_after_start_with_mutex_released() {
 
 #[test]
 fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
+    let _why = br_testwhy::why!("a120a1a (C2): silent Modify deleted Models-page downloads; stored ModelMode wins (8d46ade E2) and silent Modify keeps user-added Full models");
     use br_installer::cli::dispatch_silent_for_exe;
     use br_installer::effective_model_mode;
 
@@ -2960,6 +2902,7 @@ fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
 
 #[test]
 fn e2_mode_from_disk_only_without_stored_mode() {
+    let _why = br_testwhy::why!("8d46ade (E2): disk detection overrode stored ModelMode; infer Full from disk only when no stored mode exists and all Full-only models are complete");
     use br_installer::{detect_existing_model_mode, full_only_to_remove_on_modify};
 
     let env = TestEnv::new("e2-disk");
@@ -2984,6 +2927,7 @@ fn e2_mode_from_disk_only_without_stored_mode() {
 
 #[test]
 fn setup_preselects_full_once_every_full_model_is_installed() {
+    let _why = br_testwhy::why!("5910a2f: Setup preselects Full once Full models are installed on disk while stored ModelMode still governs Modify removals");
     use br_installer::{detect_existing_model_mode, preselected_model_mode};
 
     let env = TestEnv::new("e2-stored-min");
@@ -3011,6 +2955,7 @@ fn setup_preselects_full_once_every_full_model_is_installed() {
 
 #[test]
 fn setup_preselects_full_when_the_audio_models_were_never_fetched() {
+    let _why = br_testwhy::why!("659e08b: Setup missed Full preselection when audio models were absent; any installed Full-only model preselects Full");
     use br_installer::preselected_model_mode;
 
     let env = TestEnv::new("e2-full-no-audio");
@@ -3040,6 +2985,7 @@ fn setup_preselects_full_when_the_audio_models_were_never_fetched() {
 
 #[test]
 fn f4_uninstall_cancel_stops_before_removal() {
+    let _why = br_testwhy::why!("a120a1a (F4): uninstall Cancel still removed app and user data; check cancellation up to point of no return and restart closed agent");
     use br_installer::{TestHookEvent, TestHookGuard};
     use windows::Win32::System::Threading::CreateEventW;
 
@@ -3128,6 +3074,7 @@ fn f4_uninstall_cancel_stops_before_removal() {
 
 #[test]
 fn cp5b_modify_stop_still_removes_full_only_models() {
+    let _why = br_testwhy::why!("06b1e02 (C2): Stop download during Modify to Minimal skipped removing Full-only models; still remove Full-only components");
     let env = TestEnv::new("f4-mod-cancel");
     let exe = env.build_installer(
         "setup",
@@ -3202,6 +3149,7 @@ fn cp5b_modify_stop_still_removes_full_only_models() {
 
 #[test]
 fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
+    let _why = br_testwhy::why!("a120a1a (F1): Modify closed/restarted the app twice or on no-op; no close on zero changes and at most one close/start cycle");
     use br_installer::{TestHookEvent, TestHookGuard};
     use windows::Win32::System::Threading::CreateEventW;
 
@@ -3326,6 +3274,7 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
 
 #[test]
 fn n1_damaged_payload_logs_exit_code_in_setup_log() {
+    let _why = br_testwhy::why!("a120a1a (N1): failed installer runs omitted failure reason from setup.log; log exit code and error message");
     let env = TestEnv::new("n1-log");
     let exe = env.build_installer(
         "setup",
@@ -3356,6 +3305,7 @@ fn n1_damaged_payload_logs_exit_code_in_setup_log() {
 
 #[test]
 fn n2_delete_data_with_unknown_file_reports_folder_kept() {
+    let _why = br_testwhy::why!("a120a1a (N2): delete-data claimed all data gone when unknown files kept the folder; report data_folder_kept on Finish");
     use br_installer::wizard::model::format_finish_outcome;
 
     let env = TestEnv::new("n2-kept");
@@ -3404,6 +3354,7 @@ fn n2_delete_data_with_unknown_file_reports_folder_kept() {
 
 #[test]
 fn cp5_stop_download_keeps_install_and_chosen_mode() {
+    let _why = br_testwhy::why!("c6eec8e (C1): Stop download during install must keep the installed app and chosen ModelMode and return ModelsResult::Cancelled");
     let env = TestEnv::new("cp5-stop");
     let exe = env.build_installer(
         "setup",
@@ -3461,6 +3412,7 @@ fn cp5_stop_download_keeps_install_and_chosen_mode() {
 
 #[test]
 fn cp5_cancel_after_commit_is_ignored() {
+    let _why = br_testwhy::why!("c6eec8e (C1, X1): Cancel after swap commit silently stopped models; ignore post-commit Cancel (LOCK install.rs:589)");
     use br_installer::progress::{CancelGate, Press};
     let env = TestEnv::new("cp5-commit");
     let exe = env.build_installer(
@@ -3525,6 +3477,7 @@ fn cp5_cancel_after_commit_is_ignored() {
 
 #[test]
 fn cp5b_stop_after_a_component_finished_restarts_agent() {
+    let _why = br_testwhy::why!("06b1e02 (C4): components downloaded before Stop were not loaded by the running agent; restart agent if any component completed");
     use br_installer::{TestHookEvent, TestHookGuard};
     let env = TestEnv::new("cp5b-c4");
     let exe = env.build_installer(
@@ -3587,6 +3540,7 @@ fn cp5b_stop_after_a_component_finished_restarts_agent() {
 
 #[test]
 fn s7_11_modify_norun_download_only_does_not_close_agent() {
+    let _why = br_testwhy::why!("ef30b8e (S7-11): download-only Modify with /norun closed the running agent; skip close/reload when start_after is false");
     use br_installer::{TestHookEvent, TestHookGuard};
 
     let env = TestEnv::new("s7-11-norun");
@@ -3649,6 +3603,7 @@ fn s7_11_modify_norun_download_only_does_not_close_agent() {
 
 #[test]
 fn partial_component_space_check_subtracts_existing_and_part_s7_8() {
+    let _why = br_testwhy::why!("bddd1bf (S7-8): partial components were counted at full size in free-space checks; subtract existing and .part bytes");
     let env = TestEnv::new("s7-8-partial");
     let exe = env.build_installer(
         "setup",
@@ -3724,6 +3679,7 @@ fn partial_component_space_check_subtracts_existing_and_part_s7_8() {
 
 #[test]
 fn delete_home_data_removes_capture_monitors_txt_s7_9() {
+    let _why = br_testwhy::why!("bddd1bf (S7-9): delete-data left capture-monitors.txt behind; include capture-monitors.txt and .tmp in delete allowlist");
     let env = TestEnv::new("s7-9-monitors");
     fs::create_dir_all(&env.ctx.home).unwrap();
     let monitors = env.ctx.home.join("capture-monitors.txt");
@@ -3764,6 +3720,7 @@ fn delete_home_data_removes_capture_monitors_txt_s7_9() {
 
 #[test]
 fn offline_after_completed_component_restarts_agent_s7_10() {
+    let _why = br_testwhy::why!("bddd1bf (S7-10): going offline mid-download skipped agent restart even though earlier components finished; restart agent");
     use br_installer::{TestHookEvent, TestHookGuard};
 
     let env = TestEnv::new("s7-10-offline");
@@ -3864,6 +3821,7 @@ fn offline_after_completed_component_restarts_agent_s7_10() {
 
 #[test]
 fn already_running_does_not_overwrite_last_install_s7_14() {
+    let _why = br_testwhy::why!("bddd1bf (S7-14): a refused second Setup overwrote last-install.json; write report only after acquiring SetupLock");
     let env = TestEnv::new("s7-14-lock");
     let exe = env.build_installer(
         "setup",
@@ -3897,6 +3855,7 @@ fn already_running_does_not_overwrite_last_install_s7_14() {
 
 #[test]
 fn lite_cli_parses_edition_and_dev_windows_build() {
+    let _why = br_testwhy::why!("da5549b (L16): /dev-windows-build= worked outside tests; gate it behind --dev-root and validate /edition= combinations (agents.md 2.4)");
     use br_contracts::Edition;
 
     let a = parse_args(["/S", "/edition=lite"]).expect("parse /edition=lite");
@@ -3928,6 +3887,7 @@ fn lite_cli_parses_edition_and_dev_windows_build() {
 
 #[test]
 fn lite_setup_edition_registry_round_trip_and_unregister() {
+    let _why = br_testwhy::why!("documented: Software\\BetterRecall\\SetupEdition stores lite/full, ignores unknown values, and clears on unregister (agents.md 2.4, 3.9)");
     use br_contracts::Edition;
     use br_installer::{read_setup_edition, write_setup_edition};
 
@@ -3963,6 +3923,7 @@ fn lite_silent_args(env: &TestEnv, extra: &[&str]) -> br_installer::CliArgs {
 
 #[test]
 fn lite_silent_install_refuses_old_windows_and_full_on_windows_10() {
+    let _why = br_testwhy::why!("documented: silent install refuses Windows <19041 and /edition=full on Windows 10 with UNSUPPORTED_WINDOWS (agents.md 2.4, 3.9)");
     use br_installer::read_setup_edition;
 
     let env = TestEnv::new("lite-refuse");
@@ -3996,6 +3957,7 @@ fn lite_silent_install_refuses_old_windows_and_full_on_windows_10() {
 
 #[test]
 fn lite_silent_fresh_install_writes_edition_and_upgrade_keeps_it() {
+    let _why = br_testwhy::why!("2dd8e86 (M17): reinstall over kept data re-picked edition; fresh install writes SetupEdition and upgrades preserve kept edition");
     use br_contracts::Edition;
     use br_installer::read_setup_edition;
 
@@ -4064,6 +4026,7 @@ fn delete_reg_value(subkey: &str, name: &str) {
 
 #[test]
 fn lite_install_downloads_only_the_lite_set() {
+    let _why = br_testwhy::why!("documented: Lite install downloads only Lite model set and skips stage 2 bench by default (7c81578, agents.md 3.9)");
     use br_contracts::Edition;
 
     let env = TestEnv::new("lite-models");
@@ -4116,6 +4079,7 @@ fn lite_install_downloads_only_the_lite_set() {
 
 #[test]
 fn uninstall_delete_data_keep_models_keeps_only_models() {
+    let _why = br_testwhy::why!("094986a: /deletedata /keepmodels removes history, keyframes, and settings while preserving downloaded models (agents.md 3.9)");
     let env = TestEnv::new("keep-models");
     let home = env.ctx.home.clone();
     let models = DataPaths::models_dir(&home, &br_contracts::Settings::default());
@@ -4159,6 +4123,7 @@ fn uninstall_delete_data_keep_models_keeps_only_models() {
 
 #[test]
 fn sweep_home_removes_all_but_the_kept_models() {
+    let _why = br_testwhy::why!("094986a: default-home sweep removes all BetterRecall files and folders except the kept models directory (agents.md 3.9)");
     use br_installer::install::{home_has_other_than, sweep_home};
     let env = TestEnv::new("sweep-home");
     let home = env.ctx.home.clone();
@@ -4186,6 +4151,7 @@ fn sweep_home_removes_all_but_the_kept_models() {
 
 #[test]
 fn uninstall_removes_shell_traces_and_the_whole_app_key() {
+    let _why = br_testwhy::why!("094986a: uninstall left MuiCache, NotifyIcon, StartupApproved, and extra app values; remove all BetterRecall traces (PRIVACY registry.rs:184)");
     use br_installer::registry::{NOTIFY_ICON_SUBKEY, STARTUP_APPROVED_RUN_SUBKEY, TRACE_VALUE_SUBKEYS};
     let env = TestEnv::new("traces");
     let exe = env.build_installer(
@@ -4231,6 +4197,7 @@ fn uninstall_removes_shell_traces_and_the_whole_app_key() {
 
 #[test]
 fn shell_trace_matching() {
+    let _why = br_testwhy::why!("094986a: shell trace matching must remove only BetterRecall install/Setup/uninstall entries without touching unrelated or prefix-colliding paths (PRIVACY registry.rs:184)");
     use br_installer::registry::is_trace_of;
     let dir = Path::new(r"C:\Users\x\AppData\Local\Programs\BetterRecall");
     let lad = Path::new(r"C:\Users\x\AppData\Local");

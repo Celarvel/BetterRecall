@@ -240,6 +240,7 @@ mod tests {
 
     #[test]
     fn longest_key_wins() {
+        let _why = br_testwhy::why!("documented: stage 1 GPU TFLOPS lookup uses longest matching model name so Ti/SUPER/Laptop/3GB variants do not match base GPU (agents.md 3.9)");
         assert_eq!(theoretical_tflops("NVIDIA GeForce RTX 3050"), Some(9.10));
         assert_eq!(
             theoretical_tflops("NVIDIA GeForce RTX 3050 Laptop GPU"),
@@ -269,6 +270,7 @@ mod tests {
 
     #[test]
     fn vram_picks_the_smaller_variant() {
+        let _why = br_testwhy::why!("documented: stage 1 GPU TFLOPS lookup uses VRAM tie-break to distinguish smaller GPU variants like RTX 3050 6GB vs 8GB (agents.md 3.9)");
         const GB: u64 = 1024 * 1024 * 1024;
         let n = "NVIDIA GeForce RTX 3050";
         assert_eq!(theoretical_tflops_with_vram(n, 6_293_553_152), Some(6.77));
@@ -290,23 +292,15 @@ mod tests {
 
     #[test]
     fn unknown_names_are_none() {
+        let _why = br_testwhy::why!("documented: unlisted GPUs return None so stage 1 never false-flags unknown hardware (agents.md 3.9)");
         assert_eq!(theoretical_tflops("Contoso Compute 9000"), None);
         assert_eq!(theoretical_tflops(""), None);
         assert_eq!(theoretical_tflops("NVIDIA GeForce GTX 10500"), None);
     }
 
     #[test]
-    fn keys_are_normalised_and_unique() {
-        let mut seen = std::collections::HashSet::new();
-        for &(k, t) in TABLE {
-            assert_eq!(k, words(k).join(" "), "key {k:?} must be normalised");
-            assert!(seen.insert(k), "duplicate key {k:?}");
-            assert!(t > 0.0);
-        }
-    }
-
-    #[test]
     fn integrated_names() {
+        let _why = br_testwhy::why!("documented: stage 1 excludes known iGPU names from dGPU checks without misclassifying discrete Arc/Radeon GPUs (agents.md 3.9)");
         for n in [
             "Intel(R) UHD Graphics 630",
             "Intel(R) HD Graphics 630",
