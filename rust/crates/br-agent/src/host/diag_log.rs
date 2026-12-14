@@ -207,11 +207,13 @@ impl ResourceLimits {
 pub struct ResourceMonitor {
     over: BTreeMap<&'static str, Instant>,
     last_memory_line: Option<Instant>,
+    worker_over_samples: u32,
 }
 
 impl ResourceMonitor {
     pub const REPEAT: Duration = Duration::from_secs(15 * 60);
     pub const MEMORY_LINE_EVERY: Duration = Duration::from_secs(10 * 60);
+    pub const WORKER_OVER_SAMPLES: u32 = 2;
 
     pub fn memory_line(&mut self, m: &MemoryReport, now: Instant) -> Option<String> {
         if self
@@ -226,6 +228,15 @@ impl ResourceMonitor {
 
     pub fn check(&mut self, r: ResourceSample, l: ResourceLimits, now: Instant) -> Vec<String> {
         let worker = r.worker_gate_mb();
+        let worker_over = worker.is_some_and(|w| w > l.worker_mb);
+        self.worker_over_samples = if worker_over {
+            self.worker_over_samples.saturating_add(1)
+        } else {
+            0
+        };
+        let worker_reported = self.over.contains_key("worker memory");
+        let worker_over = worker_over
+            && (worker_reported || self.worker_over_samples >= Self::WORKER_OVER_SAMPLES);
         let checks: [(&'static str, bool, String); 5] = [
             (
                 "agent memory",
@@ -234,7 +245,7 @@ impl ResourceMonitor {
             ),
             (
                 "worker memory",
-                worker.is_some_and(|w| w > l.worker_mb),
+                worker_over,
                 format!(
                     "{} MB private (ws {} MB, device {} MB; limit {} MB)",
                     worker.unwrap_or(0),
@@ -549,6 +560,9 @@ mod tests {
             worker_device_mb: Some(500),
             ..ok
         };
+        assert!(m.check(hot, l, t0 + Duration::from_secs(30)).is_empty(), "one sample over is a job peak");
+        assert!(m.check(ok, l, t0 + Duration::from_secs(45)).is_empty(), "a peak that ends logs nothing");
+        assert!(m.check(hot, l, t0 + Duration::from_secs(50)).is_empty());
         let first = m.check(hot, l, t0 + Duration::from_secs(60));
         assert_eq!(1, first.len(), "{first:?}");
         assert!(

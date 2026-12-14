@@ -1248,6 +1248,79 @@ fn relax_only_lowers_estimates_of_unused_levels_toward_their_initial_value() {
 }
 
 #[test]
+fn a_level_that_keeps_costing_far_more_than_estimated_is_retried_less_often() {
+    let clock = Arc::new(Mutex::new(0i64));
+    let c1 = clock.clone();
+    let normal = Arc::new(Mutex::new(1500.0));
+    let n1 = normal.clone();
+    let mut g = EncodeGovernor::<()>::new(
+        move || *c1.lock().unwrap(),
+        4,
+        move |_, level| if level == EncodeLevel::Normal { *n1.lock().unwrap() } else { 15.0 },
+        |_, _| {},
+        KeyframeEncoder::INITIAL_ESTIMATE_MS,
+    );
+    let base = EncodeGovernor::<()>::RELAX_AFTER_MS;
+    g.offer(());
+    assert_eq!(EncodeLevel::Normal, g.level());
+    assert_eq!(2 * base, g.relax_after_ms(EncodeLevel::Normal));
+    let mut normal_runs = Vec::new();
+    for step in 1..=60 {
+        *clock.lock().unwrap() = step * 30_000;
+        g.offer(());
+        if g.level() == EncodeLevel::Normal {
+            normal_runs.push(step * 30_000);
+        }
+    }
+    assert!(normal_runs.len() <= 4, "{normal_runs:?}");
+    assert_eq!(
+        EncodeGovernor::<()>::RELAX_AFTER_MAX_MS,
+        g.relax_after_ms(EncodeLevel::Normal),
+        "{normal_runs:?}"
+    );
+    *normal.lock().unwrap() = 100.0;
+    *clock.lock().unwrap() += EncodeGovernor::<()>::RELAX_AFTER_MAX_MS * 4;
+    for _ in 0..4 {
+        *clock.lock().unwrap() += 20_000;
+        g.offer(());
+    }
+    assert_eq!(base, g.relax_after_ms(EncodeLevel::Normal));
+}
+
+#[test]
+fn a_stale_frame_is_encoded_over_budget_once_per_wait_window_instead_of_dropped() {
+    let drops = Arc::new(Mutex::new(Vec::<String>::new()));
+    let d1 = drops.clone();
+    let clock = Arc::new(Mutex::new(0i64));
+    let c1 = clock.clone();
+    let mut g = EncodeGovernor::<u32>::new(
+        move || *c1.lock().unwrap(),
+        4,
+        |_, level| if level.index() >= EncodeLevel::Reduced.index() { 40.0 } else { 5000.0 },
+        move |_, why| d1.lock().unwrap().push(why.to_string()),
+        [5000.0, 5000.0, 40.0, 40.0],
+    );
+    g.charge(g.limit60_ms());
+    g.offer(1);
+    g.offer(2);
+    assert_eq!(2, g.waiting());
+    *clock.lock().unwrap() = EncodeGovernor::<u32>::MAX_WAIT_MS + 1;
+    g.charge(g.limit60_ms());
+    g.pump();
+    assert_eq!(1, g.overdrafts);
+    assert_eq!(1, g.encoded);
+    assert_eq!(1, g.dropped);
+    assert_eq!(vec!["waited too long".to_string()], *drops.lock().unwrap());
+    assert_eq!(EncodeLevel::Reduced, g.level());
+    g.offer(3);
+    *clock.lock().unwrap() = 2 * EncodeGovernor::<u32>::MAX_WAIT_MS + 2;
+    g.charge(g.limit60_ms());
+    g.pump();
+    assert_eq!(2, g.overdrafts, "the next window allows another one");
+    assert_eq!(1, g.dropped);
+}
+
+#[test]
 fn same_sizes_and_rotation_reuse_the_frames() {
     assert!(OutputCapture::same_frames(
         true,

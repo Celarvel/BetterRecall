@@ -36,6 +36,8 @@ pub struct EncodeGovernor<T> {
     estimate: [f64; 4],
     initial: [f64; 4],
     last_run: [i64; 4],
+    relax_after: [i64; 4],
+    last_overdraft: Option<i64>,
     used10: f64,
     used60: f64,
     limit10_ms: f64,
@@ -46,6 +48,7 @@ pub struct EncodeGovernor<T> {
     pub deferred: u64,
     pub dropped: u64,
     pub webp_fallbacks: u64,
+    pub overdrafts: u64,
     pub downgraded: u64,
     pub samples_deferred: u64,
 }
@@ -58,6 +61,8 @@ impl<T> EncodeGovernor<T> {
     pub const QUEUE_CAPACITY: usize = 6;
     pub const MAX_WAIT_MS: i64 = 30_000;
     pub const RELAX_AFTER_MS: i64 = 60_000;
+    pub const RELAX_AFTER_MAX_MS: i64 = 16 * 60_000;
+    pub const OVERDRAFT_EVERY_MS: i64 = Self::MAX_WAIT_MS;
 
     pub fn new(
         mut clock_ms: impl FnMut() -> i64 + Send + 'static,
@@ -78,6 +83,8 @@ impl<T> EncodeGovernor<T> {
             estimate: initial_estimate_ms,
             initial: initial_estimate_ms,
             last_run: [t0; 4],
+            relax_after: [Self::RELAX_AFTER_MS; 4],
+            last_overdraft: None,
             used10: 0.0,
             used60: 0.0,
             limit10_ms: Self::PEAK_PERCENT / 100.0 * procs * 10_000.0,
@@ -88,6 +95,7 @@ impl<T> EncodeGovernor<T> {
             deferred: 0,
             dropped: 0,
             webp_fallbacks: 0,
+            overdrafts: 0,
             downgraded: 0,
             samples_deferred: 0,
         }
@@ -187,6 +195,10 @@ impl<T> EncodeGovernor<T> {
             if self.fits(EncodeLevel::WebP) {
                 self.webp_fallbacks += 1;
                 return Some((item, EncodeLevel::WebP));
+            } else if let Some(level) = self.overdraft_level(now).filter(|_| !full) {
+                self.overdrafts += 1;
+                self.last_overdraft = Some(now);
+                return Some((item, level));
             } else {
                 self.dropped += 1;
                 let reason = if full { "queue full" } else { "waited too long" };
@@ -211,9 +223,26 @@ impl<T> EncodeGovernor<T> {
         EncodeLevel::ALL_AVIF[start..].iter().find(|&&l| self.fits(l)).copied()
     }
 
+    fn overdraft_level(&self, now: i64) -> Option<EncodeLevel> {
+        if self
+            .last_overdraft
+            .is_some_and(|t| now - t < Self::OVERDRAFT_EVERY_MS)
+        {
+            return None;
+        }
+        let level = [EncodeLevel::Reduced, EncodeLevel::WebP]
+            .into_iter()
+            .min_by(|a, b| self.estimate[a.index()].total_cmp(&self.estimate[b.index()]))?;
+        (self.estimate[level.index()] <= self.limit10_ms).then_some(level)
+    }
+
+    pub fn relax_after_ms(&self, level: EncodeLevel) -> i64 {
+        self.relax_after[level.index()]
+    }
+
     fn relax(&mut self, now: i64) {
         for i in 0..self.estimate.len() {
-            if now - self.last_run[i] < Self::RELAX_AFTER_MS {
+            if now - self.last_run[i] < self.relax_after[i] {
                 continue;
             }
             self.last_run[i] = now;
@@ -274,6 +303,12 @@ impl<T> EncodeGovernor<T> {
         self.used10 += ms;
         self.used60 += ms;
         let idx = level.index();
+        let expected = self.estimate[idx];
+        if ms > expected * 1.5 {
+            self.relax_after[idx] = (self.relax_after[idx] * 2).min(Self::RELAX_AFTER_MAX_MS);
+        } else if ms <= expected {
+            self.relax_after[idx] = Self::RELAX_AFTER_MS;
+        }
         self.estimate[idx] = self.estimate[idx] * 0.7 + ms * 0.3;
         self.last_run[idx] = now;
         if level != EncodeLevel::Normal {

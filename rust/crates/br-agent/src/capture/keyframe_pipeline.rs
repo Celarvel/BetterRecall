@@ -472,6 +472,7 @@ struct PipelineInner {
     budget_deferred: AtomicU64,
     budget_dropped: AtomicU64,
     budget_webp: AtomicU64,
+    budget_overdrafts: AtomicU64,
     last_encode_ms: AtomicU64,
     last_ocr_ms: AtomicU64,
     encode_ms_total: AtomicU64,
@@ -993,6 +994,7 @@ impl KeyframePipeline {
             budget_deferred: AtomicU64::new(0),
             budget_dropped: AtomicU64::new(0),
             budget_webp: AtomicU64::new(0),
+            budget_overdrafts: AtomicU64::new(0),
             last_encode_ms: AtomicU64::new(0),
             last_ocr_ms: AtomicU64::new(0),
             encode_ms_total: AtomicU64::new(0),
@@ -2415,6 +2417,15 @@ fn drain_governor(inner: &PipelineInner, ticket: Option<u64>) -> usize {
             inner
                 .budget_webp
                 .store(gov.webp_fallbacks, Ordering::Relaxed);
+            let before = inner
+                .budget_overdrafts
+                .swap(gov.overdrafts, Ordering::Relaxed);
+            if gov.overdrafts > before {
+                AgentLog::info(&format!(
+                    "keyframe encoded over the CPU budget instead of dropped (waited too long; {} so far)",
+                    gov.overdrafts
+                ));
+            }
             match job {
                 Some(j) => j,
                 None => return gov.waiting(),
