@@ -397,6 +397,7 @@ mod tests {
 
     #[test]
     fn config_lines_cover_every_section_and_hide_lists_and_paths() {
+        let _why = br_testwhy::why!("PRIVACY: diag config lines must cover every section while hiding deny-list contents and export paths as counts or set/empty (agents.md 3.2)");
         let mut s = Settings::default();
         s.privacy.deny_processes = vec!["secret-app.exe".into(), "b.exe".into()];
         s.replay.export_dir = r"C:\Users\someone\Videos".into();
@@ -414,6 +415,7 @@ mod tests {
 
     #[test]
     fn config_lines_log_effective_fake_inference_and_developer_mode() {
+        let _why = br_testwhy::why!("documented: release builds ignore inference.fake without active Developer Mode + HKLM flag and log the effective state (f810c62, e5dd349, agents.md 3.2)");
         let mut s = Settings::default();
         let inf_line = |s: &Settings, release: bool| {
             config_lines_with(s, release, s.developer.mode)
@@ -449,6 +451,7 @@ mod tests {
 
     #[test]
     fn config_lines_mark_require_unlock_off_in_developer_mode() {
+        let _why = br_testwhy::why!("0.4.6 S1 (e5dd349): diagnostics must mark security.requireUnlock as effectively off while Developer Mode is active");
         let mut s = Settings::default();
         s.security.require_unlock = true;
         let sec_line = |s: &Settings, active: bool| {
@@ -470,6 +473,7 @@ mod tests {
 
     #[test]
     fn config_changes_name_each_changed_key() {
+        let _why = br_testwhy::why!("PRIVACY: diag config changed lines must name changed keys without leaking deny-list entries (agents.md 3.2)");
         let old = Settings::default();
         let mut new = old.clone();
         new.replay.enabled = !old.replay.enabled;
@@ -483,6 +487,7 @@ mod tests {
 
     #[test]
     fn resource_monitor_logs_crossings_once_and_repeats_after_15_minutes() {
+        let _why = br_testwhy::why!("documented: ResourceMonitor logs over-limit crossings once, repeats every 15 min, and logs recovery under limit (agents.md 3.2)");
         let l = ResourceLimits {
             agent_private_mb: 1024,
             agent_cpu_pct: 25.0,
@@ -522,6 +527,7 @@ mod tests {
 
     #[test]
     fn resource_monitor_warns_on_worker_memory() {
+        let _why = br_testwhy::why!("29ea0a0 / 7cde3b5 / 97e89a6: single job peaks and shared GPU memory caused false worker over-limit warnings; check private memory for 2 consecutive samples");
         let mut s = Settings::default();
         s.inference.edition = "lite".into();
         assert_eq!(1024, ResourceLimits::from_settings(&s).worker_mb);
@@ -588,6 +594,7 @@ mod tests {
 
     #[test]
     fn memory_line_lists_three_processes_every_ten_minutes() {
+        let _why = br_testwhy::why!("documented: diag memory line logs agent, worker, and UI ws/private/gpu/npu memory every 10 minutes (agents.md 3.2)");
         let w = ProcMem {
             ws_mb: 500,
             private_mb: 800,

@@ -34,6 +34,7 @@ fn real_home() -> PathBuf {
 
 #[test]
 fn installed_folder_keeps_the_plain_names_others_get_their_own() {
+    let _why = br_testwhy::why!("c22f453 / bbb4259: dev/test agents shared installed mutex and quit event; default home keeps plain names while other homes get SHA-256 scoped names");
     let real = real_home();
     let real_slash = PathBuf::from(format!("{}\\", real.display()));
     assert!(DataPaths::is_default_home(&real_slash));
@@ -60,6 +61,7 @@ fn installed_folder_keeps_the_plain_names_others_get_their_own() {
 
 #[test]
 fn only_the_installed_layout_registers_autostart() {
+    let _why = br_testwhy::why!("c22f453: dev/test agents overwrote HKCU Run autostart; only an installed layout with .install marker on the default home may register autostart");
     let dir = TempDir::new("installed-check");
     let install_dir = dir.path();
 
@@ -95,6 +97,7 @@ fn only_the_installed_layout_registers_autostart() {
 
 #[test]
 fn autostart_exe_always_returns_agent_exe() {
+    let _why = br_testwhy::why!("documented: HKCU Run autostart points directly to BetterRecall.Agent.exe in the install folder (agents.md 2.4)");
     let dir = TempDir::new("autostart-exe");
     let install = dir.path().join("BetterRecall");
     fs::create_dir_all(&install).unwrap();
@@ -106,6 +109,7 @@ fn autostart_exe_always_returns_agent_exe() {
 
 #[test]
 fn parses() {
+    let _why = br_testwhy::why!("documented: HotkeyParser parses shortcut strings into Win32 modifier masks and virtual-key codes (System Capabilities.md)");
     let cases = [
         ("Ctrl+Alt+Space", Hotkey::MOD_CONTROL | Hotkey::MOD_ALT, 0x20u32),
         ("Ctrl+Alt+P", Hotkey::MOD_CONTROL | Hotkey::MOD_ALT, b'P' as u32),
@@ -136,6 +140,7 @@ fn parses() {
 
 #[test]
 fn rejects() {
+    let _why = br_testwhy::why!("documented: HotkeyParser rejects empty, modifier-only, duplicate-modifier, multi-key, unknown, and F25 shortcut strings (agents.md 3.2)");
     for text in [
         Some(""),
         Some("Ctrl+Alt"),
@@ -154,6 +159,7 @@ fn rejects() {
 
 #[test]
 fn round_trips_format() {
+    let _why = br_testwhy::why!("documented: HotkeyParser::format round-trips canonical shortcut strings for Settings and Shortcuts UI (System Capabilities.md)");
     for s in [
         "Ctrl+Alt+Space",
         "Ctrl+Alt+Shift+X",
@@ -196,6 +202,7 @@ fn advance_min(mono: &AtomicI64, min: i64) {
 
 #[test]
 fn ui_gate_follows_idle_time_in_front_and_pipes_keep_their_window() {
+    let _why = br_testwhy::why!("documented: two-sided ReadGate keeps UI open via foregroundRelockMin activity while MCP/CLI pipe window expires at unlockTimeoutMin (88e8163, agents.md 3.2)");
     let (gate, mono) = mono_gate();
     gate.open(15, RELOCK);
     assert!(gate.is_ui_open(true) && gate.is_open(true));
@@ -215,6 +222,7 @@ fn ui_gate_follows_idle_time_in_front_and_pipes_keep_their_window() {
 
 #[test]
 fn ui_gate_relocks_at_once_in_the_background_but_pipes_stay_open() {
+    let _why = br_testwhy::why!("documented: backgroundRelockMin=0 relocks UI side immediately on background while pipes stay open; presence never reopens (88e8163, agents.md 3.2)");
     let (gate, mono) = mono_gate();
     gate.open(15, RELOCK);
     mono.fetch_add(UNLOCK_GRACE_MS, Ordering::AcqRel);
@@ -229,6 +237,7 @@ fn ui_gate_relocks_at_once_in_the_background_but_pipes_stay_open() {
 
 #[test]
 fn ui_gate_instant_background_waits_out_the_unlock_prompt() {
+    let _why = br_testwhy::why!("Cc1/Dc1 (34a400d): Hello prompt stole focus right after unlock and triggered instant background relock; UNLOCK_GRACE_MS (10 s) must defer instant relock");
     let (gate, mono) = mono_gate();
     gate.open(15, RELOCK);
     gate.presence(UiPresence::Background, RELOCK);
@@ -247,6 +256,7 @@ fn ui_gate_instant_background_waits_out_the_unlock_prompt() {
 
 #[test]
 fn ui_gate_background_waits_for_running_ui_work() {
+    let _why = br_testwhy::why!("Ac1 (34a400d): instant background relock aborted running exports and streaming chat; hold_ui must defer background relock until work ends");
     let (gate, mono) = mono_gate();
     gate.open(15, RELOCK);
     mono.fetch_add(UNLOCK_GRACE_MS, Ordering::AcqRel);
@@ -266,6 +276,7 @@ fn ui_gate_background_waits_for_running_ui_work() {
 
 #[test]
 fn ui_gate_idle_timer_waits_for_running_ui_work() {
+    let _why = br_testwhy::why!("N6/N7 (d9cd1f5): long exports were aborted by the foreground idle timer; hold_ui must keep UI open past foregroundRelockMin until release");
     let (gate, mono) = mono_gate();
     gate.open(15, RELOCK);
     gate.presence(UiPresence::Foreground, RELOCK);
@@ -280,6 +291,7 @@ fn ui_gate_idle_timer_waits_for_running_ui_work() {
 
 #[test]
 fn ui_gate_background_timer_and_coming_back_in_time() {
+    let _why = br_testwhy::why!("documented: non-zero backgroundRelockMin keeps UI unlocked if user returns to foreground before the background timer elapses (88e8163, agents.md 3.2)");
     let relock = UiRelock {
         foreground_min: 15,
         background_min: 5,
@@ -299,6 +311,7 @@ fn ui_gate_background_timer_and_coming_back_in_time() {
 
 #[test]
 fn lock_and_close_shut_both_sides_and_presence_parses() {
+    let _why = br_testwhy::why!("documented: user lock and close shut both UI and pipe gate sides, and presence parses only foreground/background/activity (88e8163, agents.md 2.2, 3.2)");
     let (gate, _mono) = mono_gate();
     gate.open(15, RELOCK);
     gate.lock_by_user();
@@ -316,6 +329,7 @@ fn lock_and_close_shut_both_sides_and_presence_parses() {
 
 #[test]
 fn read_gate_opens_for_timeout_and_closes() {
+    let _why = br_testwhy::why!("documented: ReadGate stays open for unlockTimeoutMin, closes on expiry or close(), and stays open when requireUnlock is false (agents.md 3.2)");
     let now = Arc::new(Mutex::new(
         Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0).unwrap(),
     ));
@@ -336,6 +350,7 @@ fn read_gate_opens_for_timeout_and_closes() {
 
 #[test]
 fn pause_reasons_priority_and_expiry() {
+    let _why = br_testwhy::why!("documented: PauseController merges pause holds by priority (consent > user > fullscreen), expires timed holds, and honors replay.duringFullscreen (agents.md 3.2)");
     let now = Arc::new(Mutex::new(DateTime::<Utc>::UNIX_EPOCH));
     let n = now.clone();
     let p = PauseController::with_clock(move || *n.lock().unwrap());
@@ -357,6 +372,7 @@ fn pause_reasons_priority_and_expiry() {
 
 #[test]
 fn backoff_doubles_caps_and_resets() {
+    let _why = br_testwhy::why!("documented: RetryBackoff doubles delay per failure up to its cap and resets on success for worker/encoder/updater retries (agents.md 2.3, 3.2)");
     let b = RetryBackoff::new(1000, 4000);
     assert!(b.due(0));
     assert_eq!(1000, b.failed(0));
@@ -373,6 +389,7 @@ fn backoff_doubles_caps_and_resets() {
 
 #[test]
 fn bench_pause_is_set_while_held_and_cleared_on_success_cancel_and_failure() {
+    let _why = br_testwhy::why!("documented: PauseHold sets bench pause across success, cancel, and failure and ranks below user pause (7c81578, agents.md 3.2)");
     let p = PauseController::new();
     let run = |outcome: Result<(), &'static str>| -> Result<(), &'static str> {
         let _held = p.hold("bench");
@@ -393,6 +410,7 @@ fn bench_pause_is_set_while_held_and_cleared_on_success_cancel_and_failure() {
 
 #[test]
 fn setting_the_same_pause_reason_again_does_not_raise_changed() {
+    let _why = br_testwhy::why!("a6a1160: replay rebuilt every 30 s in storeerror because PauseController::set fired on_changed without an actual change");
     let p = PauseController::new();
     let changed = Arc::new(AtomicI64::new(0));
     let c = changed.clone();
@@ -412,6 +430,7 @@ fn setting_the_same_pause_reason_again_does_not_raise_changed() {
 
 #[test]
 fn store_error_retry_never_leaves_a_moment_without_a_pause_reason() {
+    let _why = br_testwhy::why!("a6a1160: transitioning from keylocked to storeerror must set storeerror before clearing keylocked so capture never briefly unpauses");
     let p = Arc::new(PauseController::new());
     p.set("keylocked", None);
     let seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
@@ -431,6 +450,7 @@ fn store_error_retry_never_leaves_a_moment_without_a_pause_reason() {
 
 #[test]
 fn pause_survives_a_wall_clock_step() {
+    let _why = br_testwhy::why!("documented: PauseController deadlines run on monotonic tick count so wall-clock jumps forward cannot prematurely expire a timed pause (agents.md 3.2)");
     let wall = Arc::new(Mutex::new(Utc::now()));
     let mono = Arc::new(AtomicI64::new(1_000_000));
     let w = wall.clone();
@@ -454,6 +474,7 @@ fn pause_survives_a_wall_clock_step() {
 
 #[test]
 fn read_gate_timeout_ignores_a_backwards_step() {
+    let _why = br_testwhy::why!("documented: ReadGate unlock timeout runs on monotonic tick count so stepping the wall clock backward cannot extend an unlock window (agents.md 3.2)");
     let wall = Arc::new(Mutex::new(Utc::now()));
     let mono = Arc::new(AtomicI64::new(5_000));
     let w = wall.clone();
@@ -470,6 +491,7 @@ fn read_gate_timeout_ignores_a_backwards_step() {
 
 #[test]
 fn user_lock_closes_the_gate_without_require_unlock() {
+    let _why = br_testwhy::why!("documented: explicit user lock closes ReadGate even when security.requireUnlock is off until released or unlocked (agents.md 2.2, 3.2)");
     let gate = ReadGate::new();
     assert!(gate.is_open(false));
     gate.lock_by_user();
@@ -487,6 +509,7 @@ fn user_lock_closes_the_gate_without_require_unlock() {
 
 #[test]
 fn expired_timed_pause_is_reported_once_whichever_call_sees_it() {
+    let _why = br_testwhy::why!("documented: expired timed pause fires on_expired exactly once regardless of whether has, continuous_paused, or current sees it first (agents.md 3.2)");
     for via in ["has", "continuous", "current"] {
         let now = Arc::new(Mutex::new(DateTime::<Utc>::UNIX_EPOCH));
         let n = now.clone();
@@ -515,6 +538,7 @@ fn expired_timed_pause_is_reported_once_whichever_call_sees_it() {
 
 #[test]
 fn manual_clear_is_not_an_expiry() {
+    let _why = br_testwhy::why!("documented: manually clearing a timed pause must not trigger on_expired callbacks or expiry logs (agents.md 3.2)");
     let p = PauseController::new();
     let expired = Arc::new(Mutex::new(Vec::<String>::new()));
     let e = expired.clone();
@@ -527,6 +551,7 @@ fn manual_clear_is_not_an_expiry() {
 
 #[test]
 fn embedding_and_reindex_pause_on_panic_and_bench() {
+    let _why = br_testwhy::why!("B-4 (67c64a6): embedding scheduler and reindex ignored panic and bench pauses; both must pause on panic, bench, keylocked, and consent");
     for reason in ["panic", "bench", "keylocked", "consent"] {
         let p = PauseController::new();
         assert!(!AgentHost::embedding_paused(&p));
@@ -542,6 +567,7 @@ fn embedding_and_reindex_pause_on_panic_and_bench() {
 
 #[test]
 fn guard_probes_stay_on_while_audio_is_captured() {
+    let _why = br_testwhy::why!("B-1 (0f9c7ae): pausing UIA guard probes when capture and replay were off broke Chromium audio guarding; probes must stay on while audio runs");
     let p = PauseController::new();
     let mut s = Settings::default();
     s.capture.enabled = false;
@@ -557,6 +583,7 @@ fn guard_probes_stay_on_while_audio_is_captured() {
 
 #[test]
 fn resume_clears_ipc_and_optionally_user_pause() {
+    let _why = br_testwhy::why!("D5 (agents.md 2.2, 3.2): public pipe resume clears IPC pause only and must never clear an active user pause");
     let cases: &[(&str, bool, Option<&str>)] = &[
         ("ipc", true, Some("user")),
         ("user", false, None),
@@ -578,6 +605,7 @@ fn resume_clears_ipc_and_optionally_user_pause() {
 
 #[test]
 fn agent_log_stamps_local_time_with_offset() {
+    let _why = br_testwhy::why!("documented: AgentLog timestamp format is local time with UTC offset yyyy-MM-ddTHH:mm:ss.fffzzz (agents.md 3.2)");
     let offset = FixedOffset::east_opt(7 * 3600).unwrap();
     let dt = offset
         .with_ymd_and_hms(2026, 11, 16, 4, 5, 6)
@@ -588,6 +616,7 @@ fn agent_log_stamps_local_time_with_offset() {
 
 #[test]
 fn audio_sources_are_retried_while_wanted_and_missing() {
+    let _why = br_testwhy::why!("a6a1160: loopback and mic never recovered after loss; audio_needs_sync must retry whenever a wanted audio source is closed or lost");
     let cases = [
         (false, false, false, false, false, false),
         (true, true, true, true, false, false),
@@ -607,6 +636,7 @@ fn audio_sources_are_retried_while_wanted_and_missing() {
 
 #[test]
 fn audio_status_follows_loopback_and_mic_loss() {
+    let _why = br_testwhy::why!("A13 (7ca50f3): status reported system audio on whenever the object existed and lost mic on; audio_state_of must reflect live running state");
     let on = |sys: bool, mic: bool| (sys, mic);
     let st = |a: br_contracts::AudioState| (a.system, a.mic);
     assert_eq!(
@@ -629,6 +659,7 @@ fn audio_status_follows_loopback_and_mic_loss() {
 
 #[test]
 fn reaches_ring_table() {
+    let _why = br_testwhy::why!("b3b066b / dfe4d72 / A1 (6b6a810): app/site purges and paused-ring overlapping ranges must clear replay rings while retention/drop/old ranges do not");
     let now = Utc.with_ymd_and_hms(2026, 11, 12, 10, 0, 0).unwrap();
     let old = now - ChronoDuration::days(10);
 
@@ -825,6 +856,7 @@ fn reaches_ring_table() {
 
 #[test]
 fn turning_text_detection_on_is_noticed() {
+    let _why = br_testwhy::why!("documented: turning OCR or any text redaction flag on must be detected so replay text masks are refreshed (agents.md 3.2)");
     let mut old = Settings::default();
     old.ocr.enabled = false;
     let mut s = Settings::default();
@@ -838,6 +870,7 @@ fn turning_text_detection_on_is_noticed() {
 
 #[test]
 fn retention_waits_for_a_readable_settings_file_and_runs_after_reset() {
+    let _why = br_testwhy::why!("S11 / D4 (592a674): unreadable settings.json caused maintenance to delete old captures using default retention; retention must pause until settings reset");
     let rs = RealStore::new("s11");
     fs::write(
         DataPaths::settings_file(rs.dir.path()),
@@ -890,6 +923,7 @@ fn retention_waits_for_a_readable_settings_file_and_runs_after_reset() {
 
 #[test]
 fn sync_key_lock_pause_and_replay_pause_cover_passphrase_purge_all_window() {
+    let _why = br_testwhy::why!("5bdf397: post-purge-all in passphrase mode left replay recording with store=None; sync_key_lock_pause and should_pause_replay must hold keylocked");
     let pause = PauseController::new();
     assert!(AgentHost::should_pause_replay(&pause, false, false, true));
     assert!(!AgentHost::should_pause_replay(&pause, false, true, true));
@@ -905,6 +939,7 @@ fn sync_key_lock_pause_and_replay_pause_cover_passphrase_purge_all_window() {
 
 #[test]
 fn on_purged_all_in_passphrase_mode_sets_keylocked_pause_and_clears_capturing() {
+    let _why = br_testwhy::why!("5bdf397: post-purge-all in passphrase mode still reported capturing=true without keylocked pause; on_purged(all) must set keylocked and clear capturing");
     let dir = TempDir::new("b5");
     fs::write(
         DataPaths::settings_file(dir.path()),
@@ -947,6 +982,7 @@ fn on_purged_all_in_passphrase_mode_sets_keylocked_pause_and_clears_capturing() 
 
 #[test]
 fn end_session_cancels_maintenance_and_checkpoints_real_store() {
+    let _why = br_testwhy::why!("dfe4d72 / 5bdf397: logoff skipped shutdown and risked corrupting WAL; WM_ENDSESSION must cancel maintenance and checkpoint the real store WAL");
     let dir = TempDir::new("c4");
     fs::write(
         DataPaths::settings_file(dir.path()),
@@ -1014,6 +1050,7 @@ fn end_session_cancels_maintenance_and_checkpoints_real_store() {
 
 #[test]
 fn end_session_shutdown_does_not_wait_past_the_writer_budget() {
+    let _why = br_testwhy::why!("c4be0f3: Rust agent stalled Windows logoff when a writer or pipe hung; end_session_shutdown must not wait past its writer budget");
     let dir = TempDir::new("end_session_budget");
     let core = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -1054,6 +1091,7 @@ fn end_session_shutdown_does_not_wait_past_the_writer_budget() {
 
 #[test]
 fn end_session_stops_pipes_once_and_dedupes_with_shutdown() {
+    let _why = br_testwhy::why!("5bdf397: WM_ENDSESSION followed by normal shutdown must stop named pipes exactly once without racing or double-stopping (agents.md 3.4)");
     let dir = TempDir::new("c3_c4_end_session");
     let core = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -1110,6 +1148,7 @@ fn make_storage_guard(
 
 #[test]
 fn low_disk_pauses_once_and_resumes_with_margin() {
+    let _why = br_testwhy::why!("documented: StorageGuard pauses once when free disk drops below storage.minFreeGb and resumes only above the resume margin (agents.md 3.2)");
     let gb = StorageGuard::GB;
     let (g, store, disk) = make_storage_guard(24 * gb, 5 * gb, 0, false);
     let d = g.check();
@@ -1126,6 +1165,7 @@ fn low_disk_pauses_once_and_resumes_with_margin() {
 
 #[test]
 fn reusable_free_pages_count_as_free_space() {
+    let _why = br_testwhy::why!("documented: StorageGuard counts reusable SQLite free pages as available space against storage.minFreeGb (agents.md 3.2)");
     let gb = StorageGuard::GB;
     let (g, _, _) = make_storage_guard(24 * gb, 6 * gb, 2 * gb, false);
     assert!(!g.check().pause);
@@ -1133,6 +1173,7 @@ fn reusable_free_pages_count_as_free_space() {
 
 #[test]
 fn over_size_pauses_without_overwrite() {
+    let _why = br_testwhy::why!("documented: StorageGuard pauses with reason size when store live bytes exceed storage.maxGb and storage.overwrite is off (agents.md 3.2)");
     let gb = StorageGuard::GB;
     let (g, _, _) = make_storage_guard(500 * gb, 21 * gb, 0, false);
     let d = g.check();
@@ -1142,6 +1183,7 @@ fn over_size_pauses_without_overwrite() {
 
 #[test]
 fn overwrite_deletes_until_margin_instead_of_pausing() {
+    let _why = br_testwhy::why!("documented: with storage.overwrite enabled, StorageGuard deletes oldest captures down to maxGb minus margin instead of pausing (agents.md 3.2)");
     let gb = StorageGuard::GB;
     let (g, store, _) = make_storage_guard(500 * gb, 21 * gb, 0, true);
     {
@@ -1160,6 +1202,7 @@ fn overwrite_deletes_until_margin_instead_of_pausing() {
 
 #[test]
 fn overwrite_inside_the_resume_band_deletes_and_resumes_s2_8() {
+    let _why = br_testwhy::why!("S2-8 (a9a7222): capture stayed stuck in storage pause inside the hysteresis band; overwrite must delete down to resume margin while paused");
     let gb = StorageGuard::GB;
     let (g, store, _) = make_storage_guard(500 * gb, 21 * gb, 0, true);
     assert!(g.check().pause, "nothing deletable yet: paused");
@@ -1178,6 +1221,7 @@ fn overwrite_inside_the_resume_band_deletes_and_resumes_s2_8() {
 
 #[test]
 fn overwrite_pauses_when_nothing_is_left_to_delete() {
+    let _why = br_testwhy::why!("documented: with storage.overwrite on, StorageGuard pauses only after exhausting deletable captures if disk is still below minFreeGb (agents.md 3.2)");
     let gb = StorageGuard::GB;
     let (g, store, _) = make_storage_guard(24 * gb, 5 * gb, 0, true);
     {
@@ -1193,6 +1237,7 @@ fn overwrite_pauses_when_nothing_is_left_to_delete() {
 
 #[test]
 fn overwrite_keeps_the_store_when_deleting_cannot_free_enough() {
+    let _why = br_testwhy::why!("documented: StorageGuard refuses to empty the store on low disk when live store bytes cannot cover the shortfall caused by other apps (agents.md 3.2)");
     let gb = StorageGuard::GB;
     let (g, store, _) = make_storage_guard(10 * gb, gb, 0, true);
     {
@@ -1210,6 +1255,7 @@ fn overwrite_keeps_the_store_when_deleting_cannot_free_enough() {
 
 #[test]
 fn overwrite_deletes_for_disk_when_the_store_covers_the_shortfall() {
+    let _why = br_testwhy::why!("documented: StorageGuard deletes oldest rows for low disk when live store bytes are sufficient to cover the shortfall (agents.md 3.2)");
     let gb = StorageGuard::GB;
     let (g, store, _) = make_storage_guard(24 * gb, 5 * gb, 0, true);
     {
@@ -1234,6 +1280,7 @@ fn b2_panicking_tick(_: &Arc<AgentHost>) {
 
 #[test]
 fn b2_timer_survives_panic_and_keeps_running() {
+    let _why = br_testwhy::why!("B2 (8bfca25): an uncaught panic in a timer tick killed the timer for the entire session; spawn_timer must catch panics and keep firing");
     let dir = TempDir::new("b2-timer");
     let core = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -1274,6 +1321,7 @@ fn b2_timer_survives_panic_and_keeps_running() {
 
 #[test]
 fn c4_stop_auto_updater_returns_within_two_seconds_when_thread_stalls() {
+    let _why = br_testwhy::why!("C4 (f7db10e, 8bfca25): quit stalled 10 s while an update check hung; stopping the auto-updater must return within 2 s");
     let dir = TempDir::new("c4-updater");
     let core = CoreHost::create_with_hello_probe(
         CoreHostOptions {
@@ -1315,6 +1363,7 @@ fn c4_stop_auto_updater_returns_within_two_seconds_when_thread_stalls() {
 
 #[test]
 fn b1_second_instance_action_shows_launcher_only_without_args() {
+    let _why = br_testwhy::why!("B1 (6b6a810): Start menu shortcut did nothing while agent ran; bare second launch must show the launcher while flagged launches exit silently");
     use br_agent::{SecondInstanceAction, second_instance_action};
 
     assert_eq!(
@@ -1338,6 +1387,7 @@ fn b1_second_instance_action_shows_launcher_only_without_args() {
 
 #[test]
 fn d1_try_lock_recover_handles_poison_and_preserves_would_block() {
+    let _why = br_testwhy::why!("D1 (6b6a810): after a caught timer panic, poisoned try_lock treated mutexes as busy forever; try_lock_recover must clear poison while preserving WouldBlock");
     use std::sync::{Barrier, Mutex};
     use br_agent::util::try_lock_recover;
 
@@ -1380,6 +1430,7 @@ fn d1_try_lock_recover_handles_poison_and_preserves_would_block() {
 
 #[test]
 fn session_lock_clears_thumbnail_cache_when_lock_on_session_lock_enabled_s2_11() {
+    let _why = br_testwhy::why!("S2-11 (13f64ff): Win+L left decrypted thumbnails in RAM; session lock must clear the thumbnail cache when security.lockOnSessionLock is on");
     use br_contracts::ThumbData;
 
     const WTS_SESSION_LOCK: i32 = 7;
@@ -1460,6 +1511,7 @@ fn session_lock_clears_thumbnail_cache_when_lock_on_session_lock_enabled_s2_11()
 
 #[test]
 fn expired_timed_pause_raises_changed_from_has_and_continuous_s2_14() {
+    let _why = br_testwhy::why!("S2-14 (13f64ff): timed pause expiry was silent; has() and continuous_paused() must notify on_changed listeners when a timed pause expires");
     for via in ["has", "continuous"] {
         let now = Arc::new(Mutex::new(DateTime::<Utc>::UNIX_EPOCH));
         let n = now.clone();
@@ -1488,6 +1540,7 @@ fn expired_timed_pause_raises_changed_from_has_and_continuous_s2_14() {
 
 #[test]
 fn message_window_disposes_on_creator_thread_when_run_exits_s2_15() {
+    let _why = br_testwhy::why!("S2-15 (13f64ff): MessageWindow was destroyed off its creator thread; run() exit must destroy the HWND on its creator thread");
     use std::ffi::c_void;
     use br_agent::host::MessageWindow;
     use windows::Win32::Foundation::HWND;
@@ -1514,6 +1567,7 @@ fn message_window_disposes_on_creator_thread_when_run_exits_s2_15() {
 
 #[test]
 fn setup_gate_only_setup_start_waits() {
+    let _why = br_testwhy::why!("C2 (8d46ade): agent started mid-upgrade ran hidden on old exe; non-Setup starts must exit 4 while Setup holds the mutex, only --from-setup waits");
     use br_agent::{SetupGate, setup_gate};
     assert_eq!(SetupGate::Start, setup_gate(false, false));
     assert_eq!(SetupGate::Start, setup_gate(true, false));
@@ -1527,6 +1581,7 @@ fn setup_gate_only_setup_start_waits() {
 
 #[test]
 fn mcp_resume_clears_only_the_mcp_pause() {
+    let _why = br_testwhy::why!("documented: MCP resume clears only the mcp pause hold and never clears a user pause, whereas user resume clears both (1d27f15, agents.md 3.2)");
     let p = PauseController::new();
     p.set("user", None);
     p.set("mcp", Some(Utc::now() + ChronoDuration::minutes(30)));
@@ -1539,6 +1594,7 @@ fn mcp_resume_clears_only_the_mcp_pause() {
 
 #[test]
 fn stalled_capture_is_not_reported_as_capturing() {
+    let _why = br_testwhy::why!("V14 (7206a67): status reported Capturing while every duplication output was stalled; capturing must be false when all outputs are stalled");
     assert_eq!(
         (true, false),
         AgentHost::capture_state(true, false, true, false)
@@ -1563,6 +1619,7 @@ fn stalled_capture_is_not_reported_as_capturing() {
 
 #[test]
 fn no_output_device_reports_system_audio_off() {
+    let _why = br_testwhy::why!("documented: missing audio output or mic sets noOutputDevice/noMicDevice and reports system/mic capture off in AgentStatus (7ee9cb9, agents.md 2.2)");
     let a = AgentHost::audio_state_with_devices(true, true, true, false, true, false);
     assert!(!a.system && a.mic);
     assert!(a.no_output_device && !a.no_mic_device);
@@ -1577,6 +1634,7 @@ fn no_output_device_reports_system_audio_off() {
 
 #[test]
 fn capture_drops_of_none_when_all_zero() {
+    let _why = br_testwhy::why!("documented: status.captureDrops is omitted when all counts are zero and capture_drops_log_line formats 10-min drop deltas (91acdae, agents.md 2.2, 3.2)");
     use br_agent::host::agent_host::{DropLogSnapshot, capture_drops_log_line, capture_drops_of};
     use br_agent::seams::KeyframeDropCounts;
 
@@ -1649,6 +1707,7 @@ fn capture_drops_of_none_when_all_zero() {
 
 #[test]
 fn thread_cpu_line_groups_threads_by_name_and_ranks_them() {
+    let _why = br_testwhy::why!("documented: O53-05 10-min agent thread CPU log line groups duplicate names with xN, ranks top N, sums other, and omits zero deltas (128f8c5, agents.md 3.2)");
     use br_agent::native::{ThreadCpu, own_thread_cpu, thread_cpu_log_line};
 
     let t = |tid: u32, name: &str, s: f64| ThreadCpu { tid, name: name.into(), cpu_100ns: (s * 10_000_000.0) as u64 };
@@ -1671,6 +1730,7 @@ fn thread_cpu_line_groups_threads_by_name_and_ranks_them() {
 
 #[test]
 fn index_backlog_line_counts_takes_keep_reasons_and_text_embeds_per_window() {
+    let _why = br_testwhy::why!("documented: O53-03 10-min index backlog log line formats behind flag, takes behind/total, keep reasons, low-change keeps, and near-dup text embeds (77a8273, agents.md 3.2)");
     use br_agent::capture::change_map::{ChangeResult, KeepReason, KeepReasonCounts};
     use br_agent::host::agent_host::{BacklogLogSnapshot, index_backlog_log_line};
     use br_agent::scheduling::embedding_scheduler::IndexBacklogCounts;
@@ -1700,6 +1760,7 @@ fn index_backlog_line_counts_takes_keep_reasons_and_text_embeds_per_window() {
 
 #[test]
 fn status_carries_replay_text_and_warnings_map_reasons() {
+    let _why = br_testwhy::why!("documented: ReplayTextReason maps to replay-text-unchecked/starting/behind status warnings and populates AgentStatus.replayText (efefc81, agents.md 2.2, 3.2)");
     use br_agent::capture::CaptureService;
     use br_contracts::ReplayTextReason;
 
@@ -1777,6 +1838,7 @@ fn status_carries_replay_text_and_warnings_map_reasons() {
 
 #[test]
 fn quit_watchdog_due_only_after_limit_without_loop_end() {
+    let _why = br_testwhy::why!("0.4.6 C5 (6d08834): stuck drivers hung normal agent quit; QuitWatchdog must trigger only once QUIT_LOOP_LIMIT_MS elapses without message loop exit");
     use br_agent::host::agent_host::{QUIT_LOOP_LIMIT_MS, quit_watchdog_due};
 
     assert!(!quit_watchdog_due(0, false, 100_000));
@@ -1787,6 +1849,7 @@ fn quit_watchdog_due_only_after_limit_without_loop_end() {
 
 #[test]
 fn display_change_does_not_block_message_thread() {
+    let _why = br_testwhy::why!("0.4.6 C5 (6d08834): display change blocked the Win32 message thread during capture rebuild; rebuild must run asynchronously off the message thread");
     use br_agent::capture::CaptureService;
     use br_agent::guardrails::GuardrailService;
 
@@ -1845,6 +1908,7 @@ fn display_change_does_not_block_message_thread() {
 
 #[test]
 fn session_connect_requests_capture_rebuild() {
+    let _why = br_testwhy::why!("0.4.6 C4 (467248f): capture remained stuck after RDP or console reconnect; WTS_CONSOLE_CONNECT must request an async capture rebuild");
     use br_agent::capture::CaptureService;
     use br_agent::guardrails::GuardrailService;
     use br_agent::native::WTS_CONSOLE_CONNECT;
@@ -1895,6 +1959,7 @@ fn session_connect_requests_capture_rebuild() {
 
 #[test]
 fn capture_stall_balloon_once_per_episode() {
+    let _why = br_testwhy::why!("0.4.6 C4 (467248f): capture stall balloon fires once after 60 s stalled per episode and resets only when capture recovers (agents.md 3.2)");
     use br_agent::host::agent_host::capture_stall_balloon_step;
 
     let t0 = Instant::now();
@@ -1920,6 +1985,7 @@ fn capture_stall_balloon_once_per_episode() {
 
 #[test]
 fn wgc_border_warnings_and_status_fields() {
+    let _why = br_testwhy::why!("documented: borderless WGC states map to AgentStatus.wgcBorder and capture-border-off:apps, capture-border-policy, or capture-wgc warnings (a95d513, agents.md 2.2, 3.2)");
     use br_agent::capture::{Borderless, CaptureService, DownReason, OutputCapture, OutputInfo};
     use br_agent::guardrails::GuardrailService;
     use br_agent::seams::CaptureSubsystem;
@@ -2011,6 +2077,7 @@ fn wgc_border_warnings_and_status_fields() {
 
 #[test]
 fn ui_opens_at_start_for_first_run_and_after_setup_upgrades() {
+    let _why = br_testwhy::why!("cd70e2b: fresh install skipped onboarding and Setup upgrade skipped What's new when ui.startMinimized was on; ui_due_at_start must open UI in those cases");
     use br_agent::host::agent_host::ui_due_at_start;
     assert!(ui_due_at_start(false, true, false, "0.5.0-beta", "0.5.0-beta"));
     assert!(ui_due_at_start(true, false, false, "", "0.5.0-beta"));

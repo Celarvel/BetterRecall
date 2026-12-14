@@ -15,6 +15,7 @@ use br_core::ipc::mcp_gate::{
 
 #[test]
 fn prompt_buttons_and_content_match_the_in_app_dialogs() {
+    let _why = br_testwhy::why!("V27 (4a30d72): MCP approval prompt used mismatched button labels and layout; buttons and request-first text must match in-app dialogs");
     assert_eq!("Allow once", answer_label(McpApprovalAnswer::Once));
     assert_eq!(
         "Always allow this program",
@@ -34,6 +35,7 @@ fn prompt_buttons_and_content_match_the_in_app_dialogs() {
 
 #[test]
 fn fluent_prompt_request_and_answers_v27() {
+    let _why = br_testwhy::why!("documented: --approval-prompt stdin JSON wire format and stdout answer-id whitelist accept only offered choices (920d008, agents.md 2.1)");
     let def = mcp_tool("search_history").unwrap();
     let req = McpApprovalRequest {
         tool: def.name,
@@ -83,6 +85,7 @@ fn fluent_prompt_request_and_answers_v27() {
 
 #[test]
 fn fluent_prompt_without_ui_exe_keeps_the_abandoned_rule_v27() {
+    let _why = br_testwhy::why!("documented: MCP approval prompt must fail closed as Deny when abandoned or UI exe is missing (920d008, a5040fc, agents.md 2.1, 3.2)");
     let def = mcp_tool("search_history").unwrap();
     let req = McpApprovalRequest {
         tool: def.name,
@@ -106,6 +109,7 @@ fn fluent_prompt_without_ui_exe_keeps_the_abandoned_rule_v27() {
 
 #[test]
 fn hello_owner_is_the_ui_window_only_while_it_is_the_uis() {
+    let _why = br_testwhy::why!("f86b074: Windows Hello opened behind BetterRecall windows; hello-owner HWND must be used only while it belongs to the verified UI client PID");
     use br_agent::host::agent_host::pick_hello_owner;
     let own = 7;
     assert_eq!(42, pick_hello_owner(Some((42, 900)), |_| Some(900), own));
@@ -117,6 +121,7 @@ fn hello_owner_is_the_ui_window_only_while_it_is_the_uis() {
 
 #[test]
 fn walk_reaches_this_process_parent_and_rejects_dead_pids() {
+    let _why = br_testwhy::why!("documented: McpIdentity::resolve walks parent processes and returns unknown for dead or invalid PIDs (1b0d2c9, agents.md 3.2)");
     let id = McpIdentity::new(std::path::PathBuf::from(r"C:\nowhere\betterrecall-mcp.exe"));
     let me = std::process::id() as i32;
     let info = id.resolve(me);
@@ -130,6 +135,7 @@ fn walk_reaches_this_process_parent_and_rejects_dead_pids() {
 
 #[test]
 fn prompt_names_the_verified_program_first_and_the_claim_second() {
+    let _why = br_testwhy::why!("documented: MCP prompt shows checked program identity first, labels handshake claim as unverified, and warns on screenshots/AskEveryCall (agents.md 3.2)");
     let def = mcp_tool("get_images").unwrap();
     let req = McpApprovalRequest {
         tool: def.name,
@@ -179,6 +185,7 @@ fn body_for(client: McpClientInfo) -> String {
 
 #[test]
 fn prompt_text_follows_the_check_result() {
+    let _why = br_testwhy::why!("97d0742: MCP prompt copy must match the real Signed/Unsigned/RelayCopy/ScriptHost check result without falsely claiming verification");
     let unsigned = body_for(McpClientInfo {
         key: Some("sha256:00".into()),
         display: r"tool (C:\t\tool.exe, not signed)".into(),
@@ -232,6 +239,7 @@ fn args(line: &str) -> Vec<String> {
 
 #[test]
 fn script_hosts_get_one_identity_per_script() {
+    let _why = br_testwhy::why!("PRIVACY / M10 (4d5670f): script hosts must be keyed by host path plus specific script/module/inline code, and rejected when no script is present");
     let node = r"C:\Program Files\nodejs\node.exe";
     let a = script_of(
         "node.exe",
@@ -297,6 +305,7 @@ fn fact(parent: u32, image: &str, created: u64) -> ProcFact {
 
 #[test]
 fn parent_pid_reuse_and_mismatch_are_rejected() {
+    let _why = br_testwhy::why!("PRIVACY / M10 (4d5670f): parent process chain must check creation time <= child and matching image so PID reuse cannot spoof an approved MCP client");
     use std::collections::HashMap;
     let relay = std::path::Path::new(r"C:\br\app\bin\betterrecall-mcp.exe");
     let chain = |client_created: u64, client_exe: &str| {
@@ -336,6 +345,7 @@ fn parent_pid_reuse_and_mismatch_are_rejected() {
 
 #[test]
 fn unknown_clients_get_per_request_prompts_only() {
+    let _why = br_testwhy::why!("PRIVACY / M10 (4d5670f): unknown clients and keyless script hosts must only get Allow once and Don't allow, never standing or 15-min grants");
     for name in ["save_replay", "get_images", "pause_capture"] {
         let def = mcp_tool(name).unwrap();
         let req = McpApprovalRequest {

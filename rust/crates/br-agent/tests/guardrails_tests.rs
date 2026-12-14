@@ -58,6 +58,7 @@ fn freshness_snap(fg: isize, epoch: i64) -> GuardSnapshot {
 
 #[test]
 fn process_deny_list() {
+    let _why = br_testwhy::why!("PRIVACY: default privacy.denyProcesses list must block password managers and remote desktop while allowing normal apps (agents.md 3.2)");
     let cases = [
         (r"C:\Program Files\KeePassXC\KeePassXC.exe", GuardReason::DenyProcess),
         (r"C:\Windows\System32\mstsc.exe", GuardReason::DenyProcess),
@@ -82,6 +83,7 @@ fn process_deny_list() {
 
 #[test]
 fn path_prefix_matches_on_boundary_only() {
+    let _why = br_testwhy::why!("PRIVACY: privacy.denyPathPrefixes must match case-insensitively on directory boundaries so C:\\Secret does not match C:\\SecretStuff (agents.md 3.2)");
     let prefixes = vec![r"C:\Secret".to_string()];
     assert!(GuardrailPolicy::is_denied_path(r"C:\Secret\app.exe", &prefixes));
     assert!(GuardrailPolicy::is_denied_path(r"c:\secret\sub\APP.exe", &prefixes));
@@ -91,6 +93,7 @@ fn path_prefix_matches_on_boundary_only() {
 
 #[test]
 fn denied_exe_checks_both_process_names_and_path_prefixes() {
+    let _why = br_testwhy::why!("PRIVACY / bcd1132: is_denied_exe must check both privacy.denyProcesses names and privacy.denyPathPrefixes so background audio deny-checks honor both");
     let p = PrivacySettings {
         deny_processes: vec!["signal".to_string()],
         deny_path_prefixes: vec![r"C:\Private".to_string()],
@@ -104,6 +107,7 @@ fn denied_exe_checks_both_process_names_and_path_prefixes() {
 
 #[test]
 fn title_patterns_are_case_insensitive_with_globs() {
+    let _why = br_testwhy::why!("PRIVACY: privacy.denyTitlePatterns must match case-insensitively with * globs and blank out matched window titles (agents.md 3.2)");
     let pats = vec!["InPrivate".to_string(), "bank*statement".to_string()];
     assert!(GuardrailPolicy::title_matches(
         "New tab - [InPrivate] - Microsoft Edge",
@@ -127,6 +131,7 @@ fn title_patterns_are_case_insensitive_with_globs() {
 
 #[test]
 fn session_lock_affinity_badge_and_deny_priority() {
+    let _why = br_testwhy::why!("PRIVACY: guardrail policy precedence is session lock > no foreground > deny process > display affinity > private/failed badge, honoring per-rule toggles (agents.md 3.2)");
     let p = PrivacySettings::default();
     let chrome = win(r"C:\Program Files\Google\Chrome\Application\chrome.exe", "Google");
     let onepass = win(r"C:\x\1Password.exe", "Doc");
@@ -161,6 +166,7 @@ fn session_lock_affinity_badge_and_deny_priority() {
 
 #[test]
 fn site_from_address_bar_keeps_the_host_only() {
+    let _why = br_testwhy::why!("PRIVACY / S2-5 (a9a7222): scheme-less URLs with colons in path or query were dropped; site_from_address must keep host only and strip paths, queries, and internal URLs");
     let cases = [
         ("github.com/Celarvel/BetterRecall", "github.com"),
         ("https://www.Example.org/a?b=c#d", "example.org"),
@@ -191,6 +197,7 @@ fn site_from_address_bar_keeps_the_host_only() {
 
 #[test]
 fn guard_tolerates_events_after_dispose_and_double_dispose() {
+    let _why = br_testwhy::why!("77a1eb7: late foreground events or a second stop after GuardrailService::stop must be ignored without panicking or deadlocking");
     let g = GuardrailService::new(
         Settings::default,
         || false,
@@ -205,6 +212,7 @@ fn guard_tolerates_events_after_dispose_and_double_dispose() {
 
 #[test]
 fn root_name_private_tag() {
+    let _why = br_testwhy::why!("PRIVACY: BrowserBadgeDetector must flag Chromium, Edge, Brave, and localized private browsing root window names without false positives (agents.md 3.2)");
     let cases = [
         (Some("New Tab - Google Chrome (Incognito)"), true),
         (Some("Bing and 2 more pages - Personal - Microsoft Edge (InPrivate)"), true),
@@ -226,6 +234,7 @@ fn root_name_private_tag() {
 
 #[test]
 fn no_toolbar_result() {
+    let _why = br_testwhy::why!("PRIVACY: toolbar-less browser windows (PWA, DevTools, PiP) allow only when root name is non-empty and non-private; empty or missing root fails closed (agents.md 3.2)");
     let cases = [
         (Some("Mail - Outlook"), BadgeResult::NoBadge),
         (Some("DevTools - example.com/"), BadgeResult::NoBadge),
@@ -245,6 +254,7 @@ fn no_toolbar_result() {
 
 #[test]
 fn failed_uia_search_fails_closed() {
+    let _why = br_testwhy::why!("PRIVACY: UI Automation badge search errors must fail closed as CheckFailed instead of allowing capture (agents.md 3.2)");
     assert_eq!(
         BadgeResult::NoBadge,
         BrowserBadgeDetector::search_error_result(true, BadgeResult::NoBadge)
@@ -263,11 +273,13 @@ fn failed_uia_search_fails_closed() {
 
 #[test]
 fn edge_badge_name_is_matched() {
+    let _why = br_testwhy::why!("PRIVACY: Edge's UIA badge label 'InPrivate browsing' must remain in BADGE_NAMES so InPrivate windows are blocked (agents.md 3.2)");
     assert!(BrowserBadgeDetector::BADGE_NAMES.contains(&"InPrivate browsing"));
 }
 
 #[test]
 fn session_lock_state() {
+    let _why = br_testwhy::why!("PRIVACY: WTS session lock decoding must treat locked flags or non-active session states as locked and unknown flags as None (agents.md 3.2)");
     assert_eq!(Some(true), session_locked(0, 0));
     assert_eq!(Some(false), session_locked(0, 1));
     assert_eq!(Some(true), session_locked(4, 1));
@@ -276,11 +288,13 @@ fn session_lock_state() {
 
 #[test]
 fn query_answers_on_this_session() {
+    let _why = br_testwhy::why!("SAFETY: sole test exercising unsafe WTSQuerySessionInformationW WTSINFOEXW byte-offset parsing in session_locked_now (agents.md 3.2)");
     assert!(session_locked_now().is_some());
 }
 
 #[test]
 fn failed_password_search_returns_null() {
+    let _why = br_testwhy::why!("SAFETY: PasswordFieldProbe::find on a nonexistent HWND must return None cleanly without COM failure or panic");
     let handle = thread::spawn(|| {
         // SAFETY: initializes COM as MTA on this spawned test thread for UI Automation.
         let com = unsafe {
@@ -305,6 +319,7 @@ fn failed_password_search_returns_null() {
 
 #[test]
 fn password_warning_is_rate_limited_and_fires_first() {
+    let _why = br_testwhy::why!("documented: password-field detection warning fires immediately on first hit and is rate-limited to once per 10 minutes (agents.md 3.2)");
     assert!(GuardrailService::warn_due(i64::MIN, 5));
     assert!(GuardrailService::warn_due(i64::MIN, i64::MIN + 1));
     assert!(!GuardrailService::warn_due(1_000, 1_000 + 599_999));
@@ -313,6 +328,7 @@ fn password_warning_is_rate_limited_and_fires_first() {
 
 #[test]
 fn audio_verdict_follows_the_guard_snapshot() {
+    let _why = br_testwhy::why!("PRIVACY: audio_now_pure must block denied or closed guard snapshots, allow NoForeground, and return Unknown when fg_epoch advances (agents.md 3.2)");
     let fg = WindowInfo {
         hwnd: 42,
         pid: 1,
@@ -406,6 +422,7 @@ fn audio_verdict_follows_the_guard_snapshot() {
 
 #[test]
 fn snapshot_of_the_current_foreground_is_used() {
+    let _why = br_testwhy::why!("PRIVACY: fresh_for_grab must accept a live GuardSnapshot whose foreground HWND and fg_epoch match the capture grab (agents.md 3.2)");
     let s = freshness_snap(100, 7);
     let r = GuardrailService::fresh_for_grab(&s, 7, 100);
     assert_eq!(s.taken_at_ms, r.taken_at_ms);
@@ -416,6 +433,7 @@ fn snapshot_of_the_current_foreground_is_used() {
 
 #[test]
 fn foreground_change_after_the_scan_started_denies() {
+    let _why = br_testwhy::why!("PRIVACY: fresh_for_grab must deny with ForegroundChanged if foreground HWND or fg_epoch changed after the guardrail scan started (agents.md 3.2)");
     let s = freshness_snap(100, 7);
     let r = GuardrailService::fresh_for_grab(&s, 8, 100);
     assert!(!r.decision.allow);
@@ -427,6 +445,7 @@ fn foreground_change_after_the_scan_started_denies() {
 
 #[test]
 fn closed_snapshot_stays_closed() {
+    let _why = br_testwhy::why!("PRIVACY: GuardSnapshot::closed fail-closed sentinel must stay denied through fresh_for_grab (agents.md 3.2)");
     let closed = GuardSnapshot::closed();
     let r = GuardrailService::fresh_for_grab(&closed, 0, 0);
     assert!(r.is_closed_sentinel);
@@ -436,6 +455,7 @@ fn closed_snapshot_stays_closed() {
 
 #[test]
 fn background_browser_window_is_hidden_unless_its_probe_says_normal() {
+    let _why = br_testwhy::why!("PRIVACY: visible background browser windows must be black-masked unless badge probe returns NoBadge or NotBrowser; failures fail closed (agents.md 3.2)");
     let cases = [
         (BadgeResult::Private, true),
         (BadgeResult::CheckFailed, true),
@@ -457,6 +477,7 @@ fn background_browser_window_is_hidden_unless_its_probe_says_normal() {
 
 #[test]
 fn no_ui_automation_hides_every_titled_browser_window_only() {
+    let _why = br_testwhy::why!("PRIVACY: when UI Automation is unavailable, every titled browser window must be masked while non-browser or untitled windows stay visible (agents.md 3.2)");
     assert!(GuardrailPolicy::hides_browser_window::<fn(isize) -> BadgeResult>(
         &browser_win("msedge.exe", "Some page"),
         None,
@@ -477,6 +498,7 @@ fn no_ui_automation_hides_every_titled_browser_window_only() {
 
 #[test]
 fn d1_path_cache_keyed_by_pid_and_creation_time() {
+    let _why = br_testwhy::why!("PRIVACY / D1 (8bfca25): Windows PID reuse let a denied app inherit a cached allowed path; cache must key on (pid, creation_time) and skip failed lookups (agents.md 5)");
     use br_agent::guardrails::WindowInspector;
     use std::sync::atomic::{AtomicUsize, Ordering as O};
     WindowInspector::clear_path_cache();
@@ -510,6 +532,7 @@ fn d1_path_cache_keyed_by_pid_and_creation_time() {
 
 #[test]
 fn root_name_private_tag_in_the_middle_and_firefox() {
+    let _why = br_testwhy::why!("PRIVACY / 1b63af3: Edge, Firefox, and localized private tags mid-title or with zero-width spaces were missed; root_name_is_private must detect them without false positives");
     let cases = [
         ("Bing - [InPrivate] - Microsoft\u{200B} Edge", true),
         ("Bing - InPrivate - Microsoft Edge", true),
@@ -532,6 +555,7 @@ fn root_name_private_tag_in_the_middle_and_firefox() {
 
 #[test]
 fn avatar_button_name_marks_a_private_window() {
+    let _why = br_testwhy::why!("PRIVACY / 1b63af3: Brave private windows (BraveAvatarToolbarButton / You're Private) and localized private avatars bypassed badge detection (agents.md 5)");
     for name in [
         "You're Private",
         "You\u{2019}re Private",
@@ -551,6 +575,7 @@ fn avatar_button_name_marks_a_private_window() {
 
 #[test]
 fn badge_cache_rechecks_on_title_change() {
+    let _why = br_testwhy::why!("PRIVACY / 1b63af3: NoBadge cache must expire at NO_BADGE_TTL_MS or on title change while Private stays cached permanently for that window (agents.md 3.2)");
     let ttl = BrowserBadgeDetector::NO_BADGE_TTL_MS;
     assert!(BrowserBadgeDetector::cached_still_good(BadgeResult::NoBadge, ttl - 1, true));
     assert!(!BrowserBadgeDetector::cached_still_good(BadgeResult::NoBadge, ttl, true));
@@ -564,6 +589,7 @@ fn badge_cache_rechecks_on_title_change() {
 
 #[test]
 fn badge_title_change_settles_before_recheck() {
+    let _why = br_testwhy::why!("32f5002: rapid tab title updates triggered constant UIA badge walks; NoBadge title changes settle for 1000 ms while CheckFailed rechecks immediately (agents.md 5)");
     assert!(BrowserBadgeDetector::title_settling(BadgeResult::NoBadge, 0));
     assert!(BrowserBadgeDetector::title_settling(BadgeResult::NoBadge, 999));
     assert!(!BrowserBadgeDetector::title_settling(BadgeResult::NoBadge, 1_000));
@@ -573,6 +599,7 @@ fn badge_title_change_settles_before_recheck() {
 
 #[test]
 fn badge_walk_skips_web_content() {
+    let _why = br_testwhy::why!("32f5002: UIA badge walk descended into web DOM (Document, Chrome_RenderWidgetHostHWND, BraveTab) spiking CPU; prune_subtree must skip web content (agents.md 5)");
     let document = windows::Win32::UI::Accessibility::UIA_DocumentControlTypeId.0;
     let pane = windows::Win32::UI::Accessibility::UIA_PaneControlTypeId.0;
     assert!(BrowserBadgeDetector::prune_subtree(document, ""));
@@ -583,6 +610,7 @@ fn badge_walk_skips_web_content() {
 
 #[test]
 fn badge_walk_marks_private_elements() {
+    let _why = br_testwhy::why!("PRIVACY / 32f5002: UIA badge element check must flag private avatar and toolbar views while ignoring benign text like 'Privacy settings' (agents.md 3.2)");
     assert!(BrowserBadgeDetector::element_marks_private(
         "AvatarToolbarButton",
         "Incognito (2)"
@@ -604,6 +632,7 @@ fn badge_walk_marks_private_elements() {
 
 #[test]
 fn password_search_due_rules() {
+    let _why = br_testwhy::why!("documented: PasswordFieldProbe re-runs every 5 s while a password is visible and after 1 s idle when none is visible (32f5002, agents.md 3.2)");
     assert!(PasswordFieldProbe::due(false, false, 0, 0));
     assert!(!PasswordFieldProbe::due(true, true, 4_999, 0));
     assert!(PasswordFieldProbe::due(true, true, 5_000, 0));
@@ -614,6 +643,7 @@ fn password_search_due_rules() {
 
 #[test]
 fn brave_window_without_profile_button_counts_as_unchecked() {
+    let _why = br_testwhy::why!("PRIVACY / f505945: Brave private windows slipped through the 0.4.5 badge walk when no profile button was seen; missing avatar on Brave must count as unchecked (agents.md 5)");
     assert!(BrowserBadgeDetector::brave_avatar_missing(true, false, false));
     assert!(!BrowserBadgeDetector::brave_avatar_missing(true, true, false));
     assert!(!BrowserBadgeDetector::brave_avatar_missing(true, false, true));
@@ -622,6 +652,7 @@ fn brave_window_without_profile_button_counts_as_unchecked() {
 
 #[test]
 fn paused_checks_mask_every_browser_window() {
+    let _why = br_testwhy::why!("PRIVACY / f505945: while browser badge checks are paused (NotChecked), every browser window must be masked while non-browsers stay unmasked");
     let brave = browser_win("brave.exe", "Some page - Brave");
     assert!(GuardrailPolicy::hides_browser_window(&brave, Some(|_| BadgeResult::NotChecked)));
     let notepad = win("notepad.exe", "notes.txt - Notepad");
@@ -630,6 +661,7 @@ fn paused_checks_mask_every_browser_window() {
 
 #[test]
 fn paused_probe_snapshot_is_rejected_by_fresh_for_grab() {
+    let _why = br_testwhy::why!("PRIVACY / 37076dd: a snapshot taken with probes_off was accepted when capture resumed; fresh_for_grab must return closed sentinel when probes_off is set (agents.md 5)");
     let mut snap = freshness_snap(100, 1);
     snap.probes_off = true;
     let out = GuardrailService::fresh_for_grab(&snap, 1, 100);
@@ -639,6 +671,7 @@ fn paused_probe_snapshot_is_rejected_by_fresh_for_grab() {
 
 #[test]
 fn popup_inherits_check_failed_and_not_checked_from_owner() {
+    let _why = br_testwhy::why!("PRIVACY / 37076dd: browser popups inherited only Private from owner window; owner_hides_popup must also inherit CheckFailed and NotChecked (agents.md 5)");
     assert_eq!(
         Some(BadgeResult::Private),
         BrowserBadgeDetector::owner_hides_popup(BadgeResult::Private)
@@ -657,6 +690,7 @@ fn popup_inherits_check_failed_and_not_checked_from_owner() {
 
 #[test]
 fn static_gate_blocks_a_denied_process_without_a_scan() {
+    let _why = br_testwhy::why!("PRIVACY / A6 (d014279): static_audio_gate must immediately block denied processes before the async UIA scan finishes (agents.md 3.2)");
     let p = Settings::default().privacy;
     let keepass = win(r"C:\Apps\KeePass.exe", "Database");
     assert_eq!(
@@ -672,6 +706,7 @@ fn static_gate_blocks_a_denied_process_without_a_scan() {
 
 #[test]
 fn static_gate_is_unknown_for_chromium_with_badge_detection() {
+    let _why = br_testwhy::why!("PRIVACY / A6 (d014279): static_audio_gate must return Unknown for Chromium browsers when browser_badge_detection is on until UIA scan resolves (agents.md 3.2)");
     let mut p = Settings::default().privacy;
     p.browser_badge_detection = true;
     let chrome = browser_win("chrome.exe", "News - Google Chrome");
@@ -688,6 +723,7 @@ fn static_gate_is_unknown_for_chromium_with_badge_detection() {
 
 #[test]
 fn audio_now_uses_the_event_window_label_not_the_old_snapshot() {
+    let _why = br_testwhy::why!("PRIVACY / A6 (d014279): audio_now_with_event must use the matching FgEvent gate and app label immediately on foreground change instead of the stale snapshot (agents.md 3.2)");
     let old = GuardSnapshot {
         foreground: Some(win(r"C:\Apps\teams.exe", "Call")),
         fg_epoch: 3,
@@ -713,6 +749,7 @@ fn audio_now_uses_the_event_window_label_not_the_old_snapshot() {
 
 #[test]
 fn guard_reason_index_is_unique_and_below_count() {
+    let _why = br_testwhy::why!("documented: C6 (3a0a9e3) per-reason guardrail skip counters index a fixed array of GuardReason::COUNT; every variant index must be unique and in bounds");
     use std::collections::HashSet;
     let mut seen = HashSet::new();
     for r in GuardReason::ALL {
@@ -725,6 +762,7 @@ fn guard_reason_index_is_unique_and_below_count() {
 
 #[test]
 fn guard_reason_names_are_kebab_and_unique() {
+    let _why = br_testwhy::why!("documented: C6 (3a0a9e3) GuardReason::as_str names are exported in diag and status telemetry and must stay unique kebab-case keys (agents.md 3.2)");
     use std::collections::HashSet;
     let mut seen = HashSet::new();
     for r in GuardReason::ALL {

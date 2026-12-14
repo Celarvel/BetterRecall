@@ -345,6 +345,7 @@ mod tests {
 
     #[test]
     fn full_screen_program_counts_as_a_game_once_it_uses_the_gpu() {
+        let _why = br_testwhy::why!("documented: fullscreen app using >= 256 MB VRAM or >= 10% 3D counts as a game for GPU yield (959103c, System Capabilities.md)");
         assert!(fullscreen_uses_gpu(4096, 0.0));
         assert!(fullscreen_uses_gpu(0, 45.0));
         assert!(!fullscreen_uses_gpu(120, 3.0));
@@ -352,6 +353,7 @@ mod tests {
 
     #[test]
     fn retry_on_bad_length_retries_transient_errors_and_stops_on_other_errors() {
+        let _why = br_testwhy::why!("37076dd: Toolhelp module probe hit transient ERROR_BAD_LENGTH and failed; retry must retry ERROR_BAD_LENGTH up to cap and stop on other errors");
         let mut calls = 0usize;
         let ok = retry_on_bad_length(5, |&e: &u32| e == ERROR_BAD_LENGTH.0, || {
             calls += 1;

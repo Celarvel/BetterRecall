@@ -216,6 +216,7 @@ impl BenchTarget for FakeBenchTarget {
 
 #[test]
 fn run_adaptive_plan_probes_each_option_then_per_monitor_then_max_refresh() {
+    let _why = br_testwhy::why!("documented: adaptive bench probes composited 60 fps per adapter, then perMonitor on multi-monitor, then max refresh > 60 Hz (agents.md 3.2, 5)");
     let fake = FakeBenchTarget {
         on_max_refresh_hz: Box::new(|| 144),
         on_monitor_count: Box::new(|| 3),
@@ -247,6 +248,7 @@ fn run_adaptive_plan_probes_each_option_then_per_monitor_then_max_refresh() {
 
 #[test]
 fn run_slow_at_60_retries_at_30_and_single_monitor_skips_per_monitor() {
+    let _why = br_testwhy::why!("documented: adaptive bench retries at 30 fps when 60 fps keeps up < 90% and skips perMonitor on single-monitor PCs (agents.md 3.2)");
     let fake = FakeBenchTarget {
         on_monitor_count: Box::new(|| 1),
         on_run_encoder: Box::new(|spec, _, _| {
@@ -292,6 +294,7 @@ fn run_slow_at_60_retries_at_30_and_single_monitor_skips_per_monitor() {
 
 #[test]
 fn run_when_run_encoder_throws_for_one_adapter_records_ok_false_and_continues() {
+    let _why = br_testwhy::why!("documented: one adapter encoder failure during bench records ok=false, continues testing remaining adapters, and resumes replay (agents.md 3.2)");
     let fake = FakeBenchTarget {
         on_run_encoder: Box::new(|spec, _, _| {
             if spec.adapter.name == "Intel" {
@@ -339,6 +342,7 @@ fn run_when_run_encoder_throws_for_one_adapter_records_ok_false_and_continues() 
 
 #[test]
 fn run_when_worker_bench_throws_continues_with_null_inference() {
+    let _why = br_testwhy::why!("documented: worker bench failure leaves inference null, still runs encoder trials, and always resumes replay (agents.md 3.2)");
     let fake = FakeBenchTarget {
         on_worker_bench: Box::new(|_| {
             Err(BenchError::Failed("Worker connection lost".to_string()))
@@ -357,6 +361,7 @@ fn run_when_worker_bench_throws_continues_with_null_inference() {
 
 #[test]
 fn run_when_cancelled_throws_and_resumes_replay() {
+    let _why = br_testwhy::why!("documented: cancelling a benchmark returns BenchError::Cancelled and always resumes paused replay (agents.md 3.2)");
     let cts = Arc::new(CancelSource::new());
     let cts_cb = cts.clone();
     let call_count = Arc::new(AtomicI32::new(0));
@@ -397,6 +402,7 @@ fn run_when_cancelled_throws_and_resumes_replay() {
 
 #[test]
 fn run_when_run_capture_throws_capture_null_and_resumes_replay() {
+    let _why = br_testwhy::why!("documented: capture bench failure leaves capture null and still resumes paused replay (agents.md 3.2)");
     let fake = FakeBenchTarget {
         on_run_capture: Box::new(|_| Err(BenchError::Failed("Capture failed".to_string()))),
         ..Default::default()
@@ -412,6 +418,7 @@ fn run_when_run_capture_throws_capture_null_and_resumes_replay() {
 
 #[test]
 fn cpu_thread_candidates_are_2_4_half_and_all_but_one() {
+    let _why = br_testwhy::why!("documented: benchThreads tests 2, 4, half, and all-but-1 logical processors (14e8115, agents.md 2.3)");
     assert_eq!(vec![2, 4, 8, 15], CpuThreadsBench::candidates(16));
     assert_eq!(vec![2, 4, 6, 11], CpuThreadsBench::candidates(12));
     assert_eq!(vec![2, 3, 4], CpuThreadsBench::candidates(4));
@@ -422,6 +429,7 @@ fn cpu_thread_candidates_are_2_4_half_and_all_but_one() {
 
 #[test]
 fn cpu_threads_recommend_the_fewest_within_ten_percent_of_the_fastest() {
+    let _why = br_testwhy::why!("documented: benchThreads recommends the fewest threads within 10% of the fastest run (14e8115, agents.md 2.3)");
     let r = [(2, 100.0), (4, 70.0), (8, 57.0), (15, 55.0)];
     assert_eq!(Some(8), CpuThreadsBench::recommend(&r, 16));
     let r = [(2, 100.0), (4, 60.0), (8, 57.0), (15, 55.0)];
@@ -432,6 +440,7 @@ fn cpu_threads_recommend_the_fewest_within_ten_percent_of_the_fastest() {
 
 #[test]
 fn cpu_threads_recommendation_is_capped_at_half_the_logical_processors() {
+    let _why = br_testwhy::why!("documented: auto CPU thread recommendation is capped at half the logical processors so background AI does not starve the PC (14e8115)");
     let r = [(2, 200.0), (4, 120.0), (8, 80.0), (15, 50.0)];
     assert_eq!(Some(8), CpuThreadsBench::recommend(&r, 16));
     assert_eq!(Some(1), CpuThreadsBench::recommend(&[(1, 90.0), (2, 50.0)], 2));
@@ -439,6 +448,7 @@ fn cpu_threads_recommendation_is_capped_at_half_the_logical_processors() {
 
 #[test]
 fn cpu_threads_ties_go_to_the_fewest_and_bad_runs_are_ignored() {
+    let _why = br_testwhy::why!("documented: benchThreads breaks ties toward fewest threads and rejects NaN, zero, infinity, and out-of-range thread counts (14e8115)");
     let r = [(2, 50.0), (4, 50.0), (8, 50.0)];
     assert_eq!(Some(2), CpuThreadsBench::recommend(&r, 16));
     let r = [(8, 40.0), (2, f64::NAN), (4, 0.0), (32, 1.0)];
@@ -449,6 +459,7 @@ fn cpu_threads_ties_go_to_the_fewest_and_bad_runs_are_ignored() {
 
 #[test]
 fn cpu_threads_result_is_stale_on_another_cpu() {
+    let _why = br_testwhy::why!("documented: cached cpu-threads.json pick is rejected when logical processor count changes (14e8115, agents.md 3.3)");
     let b = CpuThreadsBench::from_runs(&[(2, 100.0), (4, 61.04), (8, 60.0)], 16).unwrap();
     assert_eq!(4, b.recommended);
     assert_eq!(16, b.logical);
@@ -473,6 +484,7 @@ fn threads_bench() -> CpuThreadsBench {
 
 #[test]
 fn run_times_cpu_threads_before_the_device_bench_and_keeps_the_result() {
+    let _why = br_testwhy::why!("documented: full bench runs benchThreads before device bench and serializes cpuThreads in BenchReport JSON (14e8115, agents.md 2.3)");
     let ran = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&ran);
     let fake = FakeBenchTarget {
@@ -494,6 +506,7 @@ fn run_times_cpu_threads_before_the_device_bench_and_keeps_the_result() {
 
 #[test]
 fn run_without_cpu_threads_result_leaves_it_out() {
+    let _why = br_testwhy::why!("documented: BenchReport JSON omits cpuThreads when benchThreads returns None (e.g. hybrid CPUs, 14e8115, agents.md 2.3)");
     let fake = FakeBenchTarget::default();
     let report = BenchRunner::run(&fake, Duration::from_secs(1), Utc::now, &CancelToken::none())
         .unwrap();
@@ -504,6 +517,7 @@ fn run_without_cpu_threads_result_leaves_it_out() {
 
 #[test]
 fn run_continues_when_the_cpu_threads_step_fails_and_stops_when_cancelled() {
+    let _why = br_testwhy::why!("documented: benchThreads failure continues into device bench, whereas Cancelled stops before running device or encoder trials (14e8115)");
     let fake = FakeBenchTarget {
         on_cpu_threads: Box::new(|_| Err(BenchError::Failed("no CPU device".to_string()))),
         ..Default::default()

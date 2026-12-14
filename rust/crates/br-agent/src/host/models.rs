@@ -868,6 +868,7 @@ pub fn variant_missing_bytes(models_dir: &Path, catalog: &Catalog, lite: bool) -
 mod tests {
     #[test]
     fn audio_models_ready_needs_vad_and_whisper_complete() {
+        let _why = br_testwhy::why!("documented: enabling audio capture requires both Silero VAD and Whisper complete, else Audio models are not installed (743fc5d, agents.md 2.2)");
         let needed = audio_components(&br_contracts::Settings::default(), &|_| false);
         let st = |w: ComponentState, v: Option<ComponentState>| {
             let mut out = vec![("whisper-large-v3-turbo".to_string(), w)];
@@ -886,6 +887,7 @@ mod tests {
 
     #[test]
     fn audio_components_follow_the_chosen_or_installed_whisper() {
+        let _why = br_testwhy::why!("C-4/C-8 (edaf4e3): audio component checks ignored chosen or installed Whisper models; audio_components must follow whisperModel, WhisperRule, or installed Whisper");
         let mut s = br_contracts::Settings::default();
         let none = |_: &str| false;
         assert_eq!(vec!["silero-vad", "whisper-large-v3-turbo"], audio_components(&s, &none));
@@ -900,6 +902,7 @@ mod tests {
 
     #[test]
     fn settings_needs_lists_a_chosen_model_that_is_not_installed() {
+        let _why = br_testwhy::why!("C-5/D-1 (edaf4e3): needed models missed settings-chosen models or listed Whisper while audio was off; settings_needs must list missing active speech and embedding models");
         let base = std::env::var_os("BR_TEST_TMP")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
@@ -931,6 +934,7 @@ mod tests {
 
     #[test]
     fn runtime_setting_needs_lists_chosen_ocr_and_ner_files_that_are_missing() {
+        let _why = br_testwhy::why!("C-5/D-1 (94a0082): saved-setting OCR/NER file needs waited for worker start; runtime_setting_needs must record missing chosen files immediately");
         let base = std::env::var_os("BR_TEST_TMP")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
@@ -980,6 +984,7 @@ mod tests {
 
     #[test]
     fn resolve_target_audio_lists_vad_and_whisper() {
+        let _why = br_testwhy::why!("documented: models download audio resolves to Silero VAD plus active Whisper component (7eb976e, agents.md 2.2, 3.2)");
         let mut cat = test_catalog(false);
         let audio = ["silero-vad", "whisper-large-v3-turbo"];
         assert!(resolve_target(&cat, "audio", &audio).is_none());
@@ -1024,6 +1029,7 @@ mod tests {
 
     #[test]
     fn partial_embedding_update_shows_new_name() {
+        let _why = br_testwhy::why!("documented: list_models sets updatePending and shows the new embedding model title while an update is partially downloaded (12aa188, agents.md 2.2)");
         let base = std::env::var_os("BR_TEST_TMP")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
@@ -1105,6 +1111,7 @@ mod tests {
 
     #[test]
     fn auto_fetch_ocr_decision_rules() {
+        let _why = br_testwhy::why!("38df243: OCR stopped after fallback on fresh install until manual Download; agent must auto-fetch missing OCR files once per set/run when allowed");
         let cat = test_catalog(true);
         let mut tried: HashSet<Vec<String>> = HashSet::new();
 

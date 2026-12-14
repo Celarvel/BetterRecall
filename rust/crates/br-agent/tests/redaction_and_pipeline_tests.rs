@@ -149,6 +149,7 @@ fn outgoing_white(w: i32, h: i32) -> OutgoingImage {
 
 #[test]
 fn defaults_are_the_sensitive_detectors_only() {
+    let _why = br_testwhy::why!("documented: default privacy settings enable passwords, cards, IDs, birth dates, and OCR while leaving emails, phones, names, and addresses off (agents.md 3.2)");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
     assert!(d.passwords && d.cards && d.ids && d.birth_dates);
     assert!(!(d.emails || d.phones || d.names || d.addresses));
@@ -157,6 +158,7 @@ fn defaults_are_the_sensitive_detectors_only() {
 
 #[test]
 fn default_detectors() {
+    let _why = br_testwhy::why!("PRIVACY: default redaction detectors must scrub Luhn cards, mod-97 IBANs, SSN/CCCD/passports, passwords, API keys, and birth dates without false-matching benign text (agents.md 3.2)");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
     let cases = [
         ("Card 4111 1111 1111 1111 exp 12/29", "Card exp 12/29"),
@@ -194,6 +196,7 @@ fn default_detectors() {
 
 #[test]
 fn email_and_phone_detectors() {
+    let _why = br_testwhy::why!("PRIVACY: opt-in email and phone redactors must scrub addresses and international/local phone numbers while sparing version strings and timestamps (agents.md 3.2)");
     let cases = [
         ("Mail anna.schmidt@example.de now", "Mail now"),
         ("Call +49 30 1234567 today", "Call today"),
@@ -215,6 +218,7 @@ fn email_and_phone_detectors() {
 
 #[test]
 fn label_value_in_the_next_field_to_the_right_or_below() {
+    let _why = br_testwhy::why!("PRIVACY: form-field redaction must black out and remove sensitive values in the OCR line immediately to the right of or below a password or birth-date label (agents.md 3.2)");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
     let r = Redactor::apply(
         &[
@@ -244,6 +248,7 @@ fn label_value_in_the_next_field_to_the_right_or_below() {
 
 #[test]
 fn boxes_follow_character_cuts_with_padding() {
+    let _why = br_testwhy::why!("PRIVACY: pixel redaction boxes must follow OCR character cuts expanded by Redactor::PAD on all sides so glyphs are fully blacked out (agents.md 3.2)");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
     let r = Redactor::apply(&[ocr_line("Password: hunter2", 100, 50, 20, None)], &[], d, "");
     assert_eq!(1, r.boxes.len());
@@ -260,6 +265,7 @@ fn boxes_follow_character_cuts_with_padding() {
 
 #[test]
 fn entities_redact_names_and_addresses_by_setting() {
+    let _why = br_testwhy::why!("PRIVACY: NER person and address spans must be redacted only when privacy.redactNames or privacy.redactAddresses is enabled (agents.md 3.2)");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
     let line = ocr_line(
         "Ship to John Carter, 742 Evergreen Terrace",
@@ -301,6 +307,7 @@ fn entities_redact_names_and_addresses_by_setting() {
 
 #[test]
 fn a1_ner_utf16_offsets_with_astral_characters() {
+    let _why = br_testwhy::why!("PRIVACY / A1 (8bfca25): NER UTF-16 offsets shifted past surrogate-pair emojis leaving names unredacted; Redactor must convert UTF-16 code units accurately (agents.md 5)");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
     let mut names = d;
     names.names = true;
@@ -318,6 +325,7 @@ fn a1_ner_utf16_offsets_with_astral_characters() {
 
 #[test]
 fn ner_wanted_vs_entities() {
+    let _why = br_testwhy::why!("PRIVACY / 8653ab5: ner_wanted() must be true whenever any redaction category is enabled while entities() tracks names and addresses specifically (agents.md 3.2)");
     assert!(!RedactionOptions::NONE.ner_wanted());
     assert!(!RedactionOptions::NONE.entities());
 
@@ -334,6 +342,7 @@ fn ner_wanted_vs_entities() {
 
 #[test]
 fn entity_labels_follow_their_own_switch_only() {
+    let _why = br_testwhy::why!("PRIVACY / 8653ab5: every NER entity label must obey only its own PrivacySettings switch and ignore unsupported labels like organization (agents.md 3.2)");
     fn single_switch(idx: usize) -> RedactionOptions {
         let mut o = RedactionOptions::NONE;
         match idx {
@@ -411,6 +420,7 @@ fn entity_labels_follow_their_own_switch_only() {
 
 #[test]
 fn entity_deterministic_gates() {
+    let _why = br_testwhy::why!("PRIVACY / 8653ab5: NER spans for cards, IBANs, IDs, birth dates, emails, and phones must pass deterministic validation gates to prevent false redactions (agents.md 3.2)");
     let mut cards = RedactionOptions::NONE;
     cards.cards = true;
     let card_line = ocr_line(
@@ -630,6 +640,7 @@ fn entity_deterministic_gates() {
 
 #[test]
 fn entity_and_regex_spans_union_and_merge() {
+    let _why = br_testwhy::why!("PRIVACY / 8653ab5: overlapping regex and NER redaction spans must union and merge into one redacted span and one pixel box");
     let mut cards = RedactionOptions::NONE;
     cards.cards = true;
 
@@ -661,6 +672,7 @@ fn entity_and_regex_spans_union_and_merge() {
 
 #[test]
 fn entity_utf16_after_emoji_maps_to_right_chars() {
+    let _why = br_testwhy::why!("PRIVACY / 8653ab5: NER UTF-16 span offsets following a 4-byte emoji must map to the exact characters without corrupting surrounding text");
     let mut emails = RedactionOptions::NONE;
     emails.emails = true;
     let line = ocr_line(
@@ -681,6 +693,7 @@ fn entity_utf16_after_emoji_maps_to_right_chars() {
 
 #[test]
 fn password_fields_black_out_and_drop_the_characters_inside() {
+    let _why = br_testwhy::why!("PRIVACY: UIA password field rectangles must be blacked out and any OCR characters inside them dropped, gated by privacy.redactPasswords (agents.md 3.2)");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
     let field = PixelBox::new(118, 0, 62, 24);
     let line = ocr_line("Login: anna ●●●●●● done", 0, 2, 20, None);
@@ -694,12 +707,14 @@ fn password_fields_black_out_and_drop_the_characters_inside() {
 
 #[test]
 fn title_gets_the_string_detectors() {
+    let _why = br_testwhy::why!("PRIVACY: window titles must run through the active string redaction detectors before storage (agents.md 3.2)");
     let r = Redactor::apply(&[], &[], RedactionOptions::ALL, "Inbox - anna@example.com - Gmail");
     assert_eq!("Inbox - - Gmail", r.title);
 }
 
 #[test]
 fn reading_order_groups_rows_then_left_to_right() {
+    let _why = br_testwhy::why!("documented: OCR lines are grouped into rows top-to-bottom then sorted left-to-right for stored text and form-field matching (agents.md 3.2)");
     let lines = [
         ocr_line("right", 300, 11, 20, None),
         ocr_line("second row", 0, 40, 20, None),
@@ -718,6 +733,7 @@ fn reading_order_groups_rows_then_left_to_right() {
 
 #[test]
 fn checksums() {
+    let _why = br_testwhy::why!("PRIVACY / e335b90: Luhn, IBAN mod-97 (rejecting non-ASCII chars without panicking), and card span bounds guard card and bank account redaction (agents.md 5)");
     assert!(Redactor::luhn("4111111111111111"));
     assert!(!Redactor::luhn("4111111111111112"));
     assert_eq!(Some(18), Redactor::iban_span("NL91ABNA0417164300"));
@@ -732,6 +748,7 @@ fn checksums() {
 
 #[test]
 fn keyframe_boxes_map_to_desktop_and_back() {
+    let _why = br_testwhy::why!("PRIVACY: RedactionMasks coordinate transforms must map keyframe boxes to virtual-desktop rects and back per monitor with edge clipping (agents.md 3.2)");
     let mon = Rect::new(1920, 0, 1920 + 2560, 1440);
     let d = RedactionMasks::to_desktop(&[PixelBox::new(100, 50, 20, 10)], 1280, 720, mon);
     assert_eq!(1, d.len());
@@ -747,6 +764,7 @@ fn keyframe_boxes_map_to_desktop_and_back() {
 
 #[test]
 fn masks_replace_per_monitor_and_merge_for_the_replay() {
+    let _why = br_testwhy::why!("PRIVACY: RedactionMasks replace per monitor, merge with guardrail and password rects for replay, and return MASK_EVERYTHING on closed snapshots (agents.md 3.2)");
     let m = RedactionMasks::new();
     m.set(0, vec![Rect::new(0, 0, 10, 10)]);
     m.set(1, vec![Rect::new(100, 0, 110, 10), Rect::new(120, 0, 130, 10)]);
@@ -770,6 +788,7 @@ fn masks_replace_per_monitor_and_merge_for_the_replay() {
 
 #[test]
 fn fill_blacks_out_clipped_boxes() {
+    let _why = br_testwhy::why!("SAFETY: sole test exercising unsafe RedactionMasks::fill clipping out-of-bounds boxes without writing past the BGRA buffer");
     let mut px = vec![255u8; 8 * 4 * 4];
     // SAFETY: `px` owns `8 * 4 * 4` writable BGRA bytes matching width 8, height 4, and stride 32.
     unsafe {
@@ -810,6 +829,7 @@ fn run_pipe_once(
 
 #[test]
 fn stored_keyframe_has_black_boxes_and_redacted_text() {
+    let _why = br_testwhy::why!("PRIVACY: KeyframePipeline must black out cards, passwords, and UIA password boxes on stored WebP keyframes, strip sensitive text, and update replay masks (agents.md 3.2)");
     let mut s = Settings::default();
     s.keyframes.quality = 95;
     let reader = SwitchReader::with_answer(|| {
@@ -853,6 +873,7 @@ fn stored_keyframe_has_black_boxes_and_redacted_text() {
 
 #[test]
 fn avif_keyframe_is_encoded_after_redaction() {
+    let _why = br_testwhy::why!("PRIVACY: AVIF encoding must happen after pixel redaction so black boxes are baked into stored AVIF keyframes (agents.md 3.2)");
     if !Avif::try_load() {
         return;
     }
@@ -893,6 +914,7 @@ fn avif_keyframe_is_encoded_after_redaction() {
 
 #[test]
 fn replay_sample_is_redacted_and_titled_like_a_keyframe() {
+    let _why = br_testwhy::why!("PRIVACY: searchable replay samples must undergo pixel and title redaction before delivery to the sampler without creating a keyframe row (agents.md 3.2)");
     let mut s = Settings::default();
     s.keyframes.quality = 95;
     let reader = SwitchReader::with_answer(|| {
@@ -930,6 +952,7 @@ fn replay_sample_is_redacted_and_titled_like_a_keyframe() {
 
 #[test]
 fn ocr_failure_drops_the_keyframe_when_text_redaction_is_on() {
+    let _why = br_testwhy::why!("PRIVACY: when any text redactor is enabled, OCR failure must fail closed and drop the keyframe rather than store unredacted pixels (agents.md 3.2)");
     let reader = SwitchReader::with_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
     let (_, pipe) = run_pipe_once(
         Settings::default(),
@@ -944,6 +967,7 @@ fn ocr_failure_drops_the_keyframe_when_text_redaction_is_on() {
 
 #[test]
 fn ocr_failure_stores_without_text_when_no_text_detector_is_on() {
+    let _why = br_testwhy::why!("documented: when all text redactors are off, OCR failure still stores the keyframe without OCR text and increments ocr_failed (agents.md 3.2)");
     let mut s = Settings::default();
     s.privacy.redact_passwords = false;
     s.privacy.redact_cards = false;
@@ -964,6 +988,7 @@ fn ocr_failure_stores_without_text_when_no_text_detector_is_on() {
 
 #[test]
 fn missing_ocr_model_stores_without_text() {
+    let _why = br_testwhy::why!("documented: when the OCR model is not installed, KeyframePipeline stores keyframes without text and increments ocr_unavailable (agents.md 3.2)");
     let reader = SwitchReader::with_answer(|| Err(WorkerError::Reply("Model not installed: ocr.".to_string())));
     let (store, pipe) = run_pipe_once(
         Settings::default(),
@@ -979,6 +1004,7 @@ fn missing_ocr_model_stores_without_text() {
 
 #[test]
 fn ocr_off_skips_the_worker_and_entities_follow_the_name_setting() {
+    let _why = br_testwhy::why!("documented: ocr.enabled = false bypasses the OCR worker completely while enabling redactNames requests NER entities from the worker (agents.md 3.2)");
     let mut s = Settings::default();
     s.ocr.enabled = false;
     let reader = SwitchReader::new();
@@ -1012,6 +1038,7 @@ fn ocr_off_skips_the_worker_and_entities_follow_the_name_setting() {
 
 #[test]
 fn card_number_is_blacked_out_and_marked_redacted() {
+    let _why = br_testwhy::why!("PRIVACY: AgentDescribeRedactor must black out card numbers on outgoing AI/MCP images and mark them redacted = true (agents.md 3.2)");
     let reader = SwitchReader::with_answer(|| Ok(card_ocr_result(10, 10, false)));
     let r = AgentDescribeRedactor::new(reader.clone(), Arc::new(Settings::default), None, None);
     let outp = r
@@ -1026,6 +1053,7 @@ fn card_number_is_blacked_out_and_marked_redacted() {
 
 #[test]
 fn clean_text_goes_out_unchanged_but_checked() {
+    let _why = br_testwhy::why!("PRIVACY: AgentDescribeRedactor passes clean images through unchanged while marking redacted = true after OCR verification (agents.md 3.2)");
     let input = outgoing_white(200, 60);
     let reader = SwitchReader::with_answer(|| {
         let text = "Meeting notes";
@@ -1054,6 +1082,7 @@ fn clean_text_goes_out_unchanged_but_checked() {
 
 #[test]
 fn missing_model_or_ocr_off_sends_as_stored_and_says_so() {
+    let _why = br_testwhy::why!("PRIVACY: when OCR is off or not installed, AgentDescribeRedactor returns stored bytes with redacted = false so callers know it was not re-checked (agents.md 3.2)");
     let input = outgoing_white(200, 60);
     let missing_r = SwitchReader::with_answer(|| {
         Err(WorkerError::Reply("Model not installed: ocr.".to_string()))
@@ -1076,6 +1105,7 @@ fn missing_model_or_ocr_off_sends_as_stored_and_says_so() {
 
 #[test]
 fn chat_may_send_its_checked_images() {
+    let _why = br_testwhy::why!("PRIVACY: AgentDescribeRedactor::redacts_images() must return true so br-core chat permits sending redacted images (agents.md 3.2)");
     let r: Box<dyn DescribeRedactor> = Box::new(AgentDescribeRedactor::new(
         SwitchReader::new(),
         Arc::new(Settings::default),
@@ -1087,6 +1117,7 @@ fn chat_may_send_its_checked_images() {
 
 #[test]
 fn ocr_failure_blocks_the_send() {
+    let _why = br_testwhy::why!("PRIVACY: OCR failure in AgentDescribeRedactor must fail closed and refuse to send an unredacted image to AI or MCP callers (agents.md 3.2)");
     let reader =
         SwitchReader::with_answer(|| Err(WorkerError::Reply("Device failed: x.".to_string())));
     let r = AgentDescribeRedactor::new(reader, Arc::new(Settings::default), None, None);
@@ -1098,6 +1129,7 @@ fn ocr_failure_blocks_the_send() {
 
 #[test]
 fn no_text_detector_on_needs_no_ocr() {
+    let _why = br_testwhy::why!("documented: when every text redactor is disabled, AgentDescribeRedactor skips calling the OCR worker and marks the image checked (agents.md 3.2)");
     let mut s = Settings::default();
     s.privacy.redact_passwords = false;
     s.privacy.redact_cards = false;
@@ -1113,6 +1145,7 @@ fn no_text_detector_on_needs_no_ocr() {
 
 #[test]
 fn purged_capture_is_not_served_from_the_thumbnail_cache() {
+    let _why = br_testwhy::why!("PRIVACY: clearing the thumbnail cache on purge must ensure a purged capture is never served again from RAM (agents.md 3.2)");
     let store = FakeStore::new();
     let id = store.add_screen(NewScreenCapture {
         ts: Utc::now(),
@@ -1145,6 +1178,7 @@ fn purged_capture_is_not_served_from_the_thumbnail_cache() {
 
 #[test]
 fn thumbnail_read_while_a_purge_runs_is_not_cached() {
+    let _why = br_testwhy::why!("PRIVACY / aafcc58: a thumbnail read racing with a purge clear_cache must not be stored into the thumbnail cache after the purge generation advances");
     let store = FakeStore::new();
     let id = store.add_screen(NewScreenCapture {
         ts: Utc::now(),
@@ -1186,6 +1220,7 @@ fn thumbnail_read_while_a_purge_runs_is_not_cached() {
 
 #[test]
 fn samples_stop_while_a_pause_stops_keyframes_and_inference() {
+    let _why = br_testwhy::why!("documented: CaptureService::sample_due gates replay sampling on replay.enabled, searchable, pause flags, monitor count, and interval (agents.md 3.2)");
     let r = ReplaySettings {
         enabled: true,
         searchable: true,
@@ -1201,6 +1236,7 @@ fn samples_stop_while_a_pause_stops_keyframes_and_inference() {
 
 #[test]
 fn sample_interval_stretches_with_ocr_time() {
+    let _why = br_testwhy::why!("P3 (fcf4c4b): replay sample interval scales with measured OCR time x monitor count clamped to [2 s, 60 s] so slow OCR cannot saturate the worker (agents.md 3.2)");
     assert_eq!(15_000, CaptureService::sample_interval_ms(5, 4_000.0, 3));
     assert_eq!(5_000, CaptureService::sample_interval_ms(5, 500.0, 3));
     assert_eq!(60_000, CaptureService::sample_interval_ms(5, 40_000.0, 3));
@@ -1221,6 +1257,7 @@ fn sample_interval_stretches_with_ocr_time() {
 
 #[test]
 fn ocr_ewma_seeds_then_smooths() {
+    let _why = br_testwhy::why!("P3 (fcf4c4b): OCR time EWMA must seed from the first valid sample, smooth with alpha 0.3, and ignore NaN or negative durations");
     assert_eq!(1_000.0, CaptureService::ocr_ewma_ms(0.0, 1_000.0));
     let next = CaptureService::ocr_ewma_ms(1_000.0, 2_000.0);
     assert!((next - 1_300.0).abs() < 1e-9);
@@ -1287,6 +1324,7 @@ fn p3_settings() -> Settings {
 
 #[test]
 fn sample_skips_ocr_when_monitor_read_recently() {
+    let _why = br_testwhy::why!("P3 (6042438): replay samples skip redundant OCR when the monitor's text masks are fresher than sample_seconds while still applying those masks (agents.md 3.2)");
     let reader = p3_card_reader();
     let masks = Arc::new(RedactionMasks::new());
     let (pipe, sink) = p3_sample_pipe(p3_settings(), reader.clone(), masks.clone());
@@ -1311,6 +1349,7 @@ fn sample_skips_ocr_when_monitor_read_recently() {
 
 #[test]
 fn sample_reads_when_masks_are_older_than_sample_seconds() {
+    let _why = br_testwhy::why!("PRIVACY / P3 (6042438): replay samples must run fresh OCR once cached text masks are older than replay.sampleSeconds (agents.md 3.2)");
     let reader = p3_card_reader();
     let masks = Arc::new(RedactionMasks::new());
     let (pipe, sink) = p3_sample_pipe(p3_settings(), reader.clone(), masks.clone());
@@ -1329,6 +1368,7 @@ fn sample_reads_when_masks_are_older_than_sample_seconds() {
 
 #[test]
 fn sample_skips_ocr_without_text_redaction() {
+    let _why = br_testwhy::why!("P3 (6042438): replay samples skip worker OCR when all text redactors are turned off (agents.md 3.2)");
     let mut s = p3_settings();
     s.privacy.redact_passwords = false;
     s.privacy.redact_cards = false;
@@ -1352,6 +1392,7 @@ fn sample_skips_ocr_without_text_redaction() {
 
 #[test]
 fn unchecked_monitor_sample_still_reads() {
+    let _why = br_testwhy::why!("PRIVACY / P3 (6042438): replay samples must run OCR when a monitor is marked unchecked even if a prior read happened recently (agents.md 3.2)");
     let reader = p3_card_reader();
     let masks = Arc::new(RedactionMasks::new());
     let (pipe, sink) = p3_sample_pipe(p3_settings(), reader.clone(), masks.clone());
@@ -1370,6 +1411,7 @@ fn unchecked_monitor_sample_still_reads() {
 
 #[test]
 fn repeated_failures_mark_ocr_failing_and_warn_at_most_every_ten_minutes() {
+    let _why = br_testwhy::why!("documented: OcrHealth marks OCR failing after FAILING_AFTER consecutive failures, rate-limits warnings to 10 minutes, and clears on success (agents.md 3.2)");
     let now = Arc::new(AtomicI64::new(0));
     let n1 = now.clone();
     let h = OcrHealth::new(Arc::new(move || n1.load(Ordering::Acquire)));
@@ -1388,6 +1430,7 @@ fn repeated_failures_mark_ocr_failing_and_warn_at_most_every_ten_minutes() {
 
 #[test]
 fn missing_entities_are_reported_only_when_names_or_addresses_were_asked() {
+    let _why = br_testwhy::why!("documented: OcrHealth reports entities_missing only when names or addresses were requested, warns once, and clears when NER returns (agents.md 3.2)");
     let now = Arc::new(AtomicI64::new(0));
     let n1 = now.clone();
     let h = OcrHealth::new(Arc::new(move || n1.load(Ordering::Acquire)));
@@ -1402,6 +1445,7 @@ fn missing_entities_are_reported_only_when_names_or_addresses_were_asked() {
 
 #[test]
 fn persistent_ocr_error_is_reported_instead_of_silently_dropping_every_keyframe() {
+    let _why = br_testwhy::why!("aafcc58: repeated OCR device errors silently dropped every keyframe; pipeline must flip ocr_health().failing() after FAILING_AFTER drops");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -1430,6 +1474,7 @@ fn persistent_ocr_error_is_reported_instead_of_silently_dropping_every_keyframe(
 
 #[test]
 fn ocr_retry_clears_failing_and_restarts_the_unchecked_warning_delay_but_keeps_masks() {
+    let _why = br_testwhy::why!("PRIVACY / 23b6c48: retry_ocr clears failing/entities_missing and resets timeout and warning clock while keeping masks_unchecked until a real read succeeds");
     let s = Settings::default();
     let store = FakeStore::new();
     let st_cb = store.clone();
@@ -1468,6 +1513,7 @@ fn ocr_retry_clears_failing_and_restarts_the_unchecked_warning_delay_but_keeps_m
 
 #[test]
 fn broken_name_detector_keeps_storing_with_pattern_redaction() {
+    let _why = br_testwhy::why!("PRIVACY: when NER is missing, KeyframePipeline must still run pattern redaction, store keyframes, and flag entities_missing without marking OCR failing (agents.md 3.2)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     s.privacy.redact_names = true;
@@ -1503,6 +1549,7 @@ fn broken_name_detector_keeps_storing_with_pattern_redaction() {
 
 #[test]
 fn names_on_with_the_detector_missing_or_present() {
+    let _why = br_testwhy::why!("PRIVACY / 77a1eb7: AgentDescribeRedactor must set redacted = false when redactNames is on and NER is missing while still blacking out pattern-matched boxes");
     let cases = [
         (true, true, false),
         (false, true, true),
@@ -1526,6 +1573,7 @@ fn names_on_with_the_detector_missing_or_present() {
 
 #[test]
 fn a3_card_followed_or_preceded_by_digits_is_redacted() {
+    let _why = br_testwhy::why!("PRIVACY / A3 (aafcc58): card numbers next to expiry, CVV, or order digits were missed by digit boundaries; Redactor must redact the card and keep adjacent digits");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
     let cases = [
         ("4111 1111 1111 1111 12/26", "12/26"),
@@ -1551,6 +1599,7 @@ fn a3_card_followed_or_preceded_by_digits_is_redacted() {
 
 #[test]
 fn a3_window_is_the_card_groups_only() {
+    let _why = br_testwhy::why!("PRIVACY / A3 (aafcc58): Redactor::card_span must match only the exact Luhn-valid card groups without consuming adjacent numbers");
     assert_eq!(Some((0, 19)), Redactor::card_span("4111 1111 1111 1111 12"));
     assert_eq!(Some((3, 19)), Redactor::card_span("12 4111 1111 1111 1111"));
     assert_eq!(Some((0, 19)), Redactor::card_span("4111 1111 1111 1111"));
@@ -1559,6 +1608,7 @@ fn a3_window_is_the_card_groups_only() {
 
 #[test]
 fn card_after_order_number_and_two_cards_are_redacted_s2_6() {
+    let _why = br_testwhy::why!("PRIVACY / S2-6 (e335b90): a card after an order number or two cards on one line were missed; card_spans must find and redact every valid card (agents.md 5)");
     assert_eq!(vec![(5, 19)], Redactor::card_spans("1234 4111 1111 1111 1111"));
     assert_eq!(
         vec![(0, 19), (20, 19)],
@@ -1604,6 +1654,7 @@ fn fresh_snap(per_monitor: HashMap<i32, MonitorTop>, decision: GuardDecision) ->
 
 #[test]
 fn a1_stale_snapshot_masks_the_new_foreground_window_not_the_canvas() {
+    let _why = br_testwhy::why!("PRIVACY / A1 (aafcc58): on foreground switch before scan finishes, unscanned_foreground_pure must mask only the new window rect (or full screen if bounds missing)");
     let fg_window = WindowInfo {
         hwnd: 42,
         pid: 1,
@@ -1657,6 +1708,7 @@ fn a1_stale_snapshot_masks_the_new_foreground_window_not_the_canvas() {
 
 #[test]
 fn a1_replay_masks_are_not_empty_while_keyframes_refuse_the_snapshot() {
+    let _why = br_testwhy::why!("PRIVACY / A1 (aafcc58): while current_for_keyframe denies a stale snapshot after foreground switch, CaptureService::masks() must still mask the unscanned foreground for replay");
     let guard = make_guard();
     let mut per = HashMap::new();
     per.insert(
@@ -1697,6 +1749,7 @@ fn a1_replay_masks_are_not_empty_while_keyframes_refuse_the_snapshot() {
 
 #[test]
 fn a7_snapshot_from_before_a_rebuild_is_not_applied_to_renumbered_monitors() {
+    let _why = br_testwhy::why!("PRIVACY / A7 (aafcc58): a guardrail snapshot from before a monitor topology rebuild must not allow keyframes on renumbered monitors");
     let guard = make_guard();
     let cs = CaptureService::new(
         Arc::new(Settings::default),
@@ -1800,6 +1853,7 @@ fn a7_snapshot_from_before_a_rebuild_is_not_applied_to_renumbered_monitors() {
 
 #[test]
 fn a9_panic_keeps_replay_redaction_masks() {
+    let _why = br_testwhy::why!("PRIVACY / A9 (aafcc58): Panic clears rings and pending grabs but must retain RedactionMasks so replay cannot resume with unmasked text");
     let guard = make_guard();
     let mut per = HashMap::new();
     per.insert(
@@ -1891,6 +1945,7 @@ impl KeyframeReader for BlockedReader {
 
 #[test]
 fn grabs_the_full_queue_refuses_are_freed_at_once() {
+    let _why = br_testwhy::why!("aafcc58: superseded or queue-full dropped KeyframeGrab pixel buffers leaked RAM; pipeline must drop refused grabs immediately");
     let reader = BlockedReader::new();
     let store = FakeStore::new();
     let st_cb = store.clone();
@@ -1926,6 +1981,7 @@ fn grabs_the_full_queue_refuses_are_freed_at_once() {
 
 #[test]
 fn grab_in_ocr_during_flush_is_dropped_s1_3() {
+    let _why = br_testwhy::why!("PRIVACY / S1-3 (fb506b5): a grab already in worker OCR during Panic or purge flush was stored afterward; flush generation must drop it on return (agents.md 5)");
     let reader = BlockedReader::new();
     let store = FakeStore::new();
     let st_cb = store.clone();
@@ -1954,6 +2010,7 @@ fn grab_in_ocr_during_flush_is_dropped_s1_3() {
 
 #[test]
 fn ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept() {
+    let _why = br_testwhy::why!("P1 (8b810a0, aafcc58): OCR slower than initial timeout doubles adaptive wait and recovers the held keyframe instead of dropping it (agents.md 3.2)");
     let reader = SwitchReader::new();
     reader.set_delay(Duration::from_millis(280));
     let mut s = Settings::default();
@@ -1986,6 +2043,7 @@ fn ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept() {
 
 #[test]
 fn ocr_wait_follows_the_read_time() {
+    let _why = br_testwhy::why!("documented: adaptive OCR timeout doubles on timeout up to 120 s and shrinks to 2x actual read time floored at base 30 s (agents.md 3.2)");
     let cases = [
         (30, 30, 0, true, 60),
         (30, 60, 0, true, 120),
@@ -2009,6 +2067,7 @@ fn ocr_wait_follows_the_read_time() {
 
 #[test]
 fn a_h1_keyframe_in_ocr_during_purge_all_is_not_stored_in_the_new_store() {
+    let _why = br_testwhy::why!("PRIVACY / A-H1 (aafcc58): a keyframe in worker OCR when purge_all swaps the store must be discarded instead of written into the new store (agents.md 5)");
     let dir = TempDir::new("s4p-ah1");
     std::fs::write(
         DataPaths::settings_file(dir.path()),
@@ -2112,6 +2171,7 @@ fn a_h1_keyframe_in_ocr_during_purge_all_is_not_stored_in_the_new_store() {
 
 #[test]
 fn c2_th1_masks_are_unchecked_until_ocr_reads_and_again_while_it_fails() {
+    let _why = br_testwhy::why!("PRIVACY / C2-TH1 (aafcc58): masks_unchecked must stay true until OCR reads, flip back true on OCR failure while notifying ocr_dropped, and clear on recovery");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -2158,6 +2218,7 @@ fn c2_th1_masks_are_unchecked_until_ocr_reads_and_again_while_it_fails() {
 
 #[test]
 fn c2_ocr_not_installed_turns_the_text_mask_check_off() {
+    let _why = br_testwhy::why!("C2 (aafcc58): when OCR is not installed, masks_unchecked clears so replay is not permanently black-masked");
     let reader = SwitchReader::with_answer(|| {
         Err(WorkerError::Reply("Model not installed: ocr.".to_string()))
     });
@@ -2178,6 +2239,7 @@ fn c2_ocr_not_installed_turns_the_text_mask_check_off() {
 
 #[test]
 fn c2_sample_grab_with_searchable_off_refreshes_the_masks_only() {
+    let _why = br_testwhy::why!("PRIVACY / C2 (aafcc58): with replay.searchable off, sample grabs still run OCR to refresh replay RedactionMasks without storing keyframes or samples");
     let mut s = Settings::default();
     s.replay.searchable = false;
     let store = FakeStore::new();
@@ -2211,6 +2273,7 @@ fn c2_sample_grab_with_searchable_off_refreshes_the_masks_only() {
 
 #[test]
 fn c2_samples_keep_running_through_storage_battery_and_fullscreen_pauses() {
+    let _why = br_testwhy::why!("PRIVACY / C2 (aafcc58): storage, battery, and fullscreen pauses stop keyframes while keeping replay mask-refresh samples active; user pause stops both");
     let r = ReplaySettings {
         searchable: false,
         ..ReplaySettings::default()
@@ -2232,6 +2295,7 @@ fn c2_samples_keep_running_through_storage_battery_and_fullscreen_pauses() {
 
 #[test]
 fn c2_replay_masks_the_foreground_while_text_masks_are_unchecked_and_warns() {
+    let _why = br_testwhy::why!("PRIVACY / C2, P9 (aafcc58, efefc81): unchecked text masks black out the foreground in replay and surface Failing or Behind status after configured thresholds");
     let settings = Arc::new(Mutex::new(Settings::default()));
     let s1 = settings.clone();
     let s2 = settings.clone();
@@ -2300,6 +2364,7 @@ fn c2_replay_masks_the_foreground_while_text_masks_are_unchecked_and_warns() {
 
 #[test]
 fn th1_retry_reaches_the_output_of_that_monitor() {
+    let _why = br_testwhy::why!("TH1 (aafcc58): an OCR drop on monitor 1 must set the keyframe retry flag on monitor 1's OutputCapture only and not on monitor 0");
     let reader = SwitchReader::with_answer(|| Err(WorkerError::Transport("down".to_string())));
     let store = FakeStore::new();
     let st_cb = store.clone();
@@ -2364,6 +2429,7 @@ fn th1_retry_reaches_the_output_of_that_monitor() {
 
 #[test]
 fn th2_a_cold_worker_start_is_not_counted_as_slow_ocr() {
+    let _why = br_testwhy::why!("TH2 (aafcc58): waiting for a cold worker startup must not trigger an OCR timeout or inflate adaptive ocr_wait()");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -2396,6 +2462,7 @@ fn th2_a_cold_worker_start_is_not_counted_as_slow_ocr() {
 
 #[test]
 fn am6_describe_waits_as_long_as_keyframe_ocr_and_not_for_the_worker_start() {
+    let _why = br_testwhy::why!("AM6 (aafcc58): AgentDescribeRedactor inherits adaptive keyframe OCR wait without counting worker start time and distinguishes TIMED_OUT vs BUSY");
     let reader = SwitchReader::with_answer(|| Ok(card_ocr_result(10, 10, false)));
     reader.set_delay(Duration::from_millis(350));
     reader.set_ready(false, |ct| {
@@ -2437,6 +2504,7 @@ fn am6_describe_waits_as_long_as_keyframe_ocr_and_not_for_the_worker_start() {
 
 #[test]
 fn cas1_downscaled_image_is_checked_against_the_full_size_keyframe() {
+    let _why = br_testwhy::why!("PRIVACY / CAS1 (aafcc58): downscaled outgoing AI/MCP images must run OCR against the full-size WebP or AVIF keyframe so small text is not missed");
     let mut formats: Vec<(&str, &str, Vec<u8>)> = vec![(
         "webp",
         "image/webp",
@@ -2502,6 +2570,7 @@ fn cas1_downscaled_image_is_checked_against_the_full_size_keyframe() {
 
 #[test]
 fn cas1_unreadable_keyframe_leaves_the_image_not_checked() {
+    let _why = br_testwhy::why!("PRIVACY / CAS1 (aafcc58): when the stored full-size keyframe is unreadable, AgentDescribeRedactor falls back to the downscaled image and sets redacted = false");
     let store = FakeStore::new();
     let id = store.add_screen(NewScreenCapture {
         ts: Utc::now(),
@@ -2540,6 +2609,7 @@ fn cas1_unreadable_keyframe_leaves_the_image_not_checked() {
 
 #[test]
 fn cas1_boxes_scale_outwards() {
+    let _why = br_testwhy::why!("PRIVACY / CAS1 (aafcc58): redaction boxes mapped from full-size keyframe to downscaled outgoing image must scale outwards with padding and clamp to image bounds");
     let b = AgentDescribeRedactor::scale_boxes(&[PixelBox::new(101, 41, 191, 21)], 800, 120, 400, 60);
     assert_eq!(vec![PixelBox::new(48, 18, 100, 15)], b);
     let edge = AgentDescribeRedactor::scale_boxes(
@@ -2555,6 +2625,7 @@ fn cas1_boxes_scale_outwards() {
 
 #[test]
 fn m2_worker_start_and_queue_drops_mark_masks_unchecked_until_a_newer_grab_reads() {
+    let _why = br_testwhy::why!("PRIVACY / M2 (aafcc58): worker restart marks masks unchecked until a newer grab reads while superseding a waiting grab is not counted as an OCR drop");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -2611,6 +2682,7 @@ fn m2_worker_start_and_queue_drops_mark_masks_unchecked_until_a_newer_grab_reads
 
 #[test]
 fn s1_text_masks_are_checked_per_monitor() {
+    let _why = br_testwhy::why!("PRIVACY / S1 (aafcc58): masks_unchecked tracks each monitor independently so reading monitor 0 never clears monitor 1's unchecked state");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -2638,6 +2710,7 @@ fn s1_text_masks_are_checked_per_monitor() {
 
 #[test]
 fn s2_denied_foreground_still_refreshes_the_masks_of_other_monitors() {
+    let _why = br_testwhy::why!("PRIVACY / S2 (aafcc58): while a denied window is foreground on one monitor, capture still posts mask-only grabs for other visible monitors except on session lock");
     assert!(CaptureService::refresh_masks_while_denied(GuardReason::DenyProcess));
     assert!(CaptureService::refresh_masks_while_denied(GuardReason::PrivateBadge));
     assert!(!CaptureService::refresh_masks_while_denied(GuardReason::SessionLocked));
@@ -2726,6 +2799,7 @@ fn s2_denied_foreground_still_refreshes_the_masks_of_other_monitors() {
 
 #[test]
 fn s9_describe_does_not_hang_behind_a_worker_start() {
+    let _why = br_testwhy::why!("S9 (aafcc58): AgentDescribeRedactor must return STARTING after start_wait instead of hanging indefinitely behind a slow worker boot");
     let reader = SwitchReader::with_answer(|| Ok(card_ocr_result(10, 10, false)));
     reader.set_ready(false, |ct| {
         if ct.wait_timeout(Duration::from_secs(3)) {
@@ -2743,6 +2817,7 @@ fn s9_describe_does_not_hang_behind_a_worker_start() {
 
 #[test]
 fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds() {
+    let _why = br_testwhy::why!("A1, P9 (aafcc58, efefc81): cold or restarted worker reports Starting after WARN_AFTER_STARTING_MS and clears masks_unchecked and banner after CLEAR_AFTER_OK_MS");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -2873,6 +2948,7 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
 
 #[test]
 fn a1_static_second_monitor_stays_checked_and_queued_monitor_clears_after_worker_starts() {
+    let _why = br_testwhy::why!("A1 (aafcc58): an unchanged second monitor stays checked during worker restart until it posts a grab, then clears once the worker starts and reads it");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -2946,6 +3022,7 @@ fn a1_static_second_monitor_stays_checked_and_queued_monitor_clears_after_worker
 
 #[test]
 fn a2_describe_redactor_preserves_bytes_when_thumbnail_cache_clears() {
+    let _why = br_testwhy::why!("A2 (aafcc58): AgentDescribeRedactor must own copied output bytes so clearing the thumbnail cache never corrupts or zeroes an already-returned image");
     let store = FakeStore::new();
     let webp = outgoing_white(640, 360);
     let id = store.add_screen(NewScreenCapture {
@@ -3086,6 +3163,7 @@ fn a2_describe_redactor_preserves_bytes_when_thumbnail_cache_clears() {
 
 #[test]
 fn a2_seam_unrelated_purge_through_agent_keeps_describe_redactor_bytes_intact() {
+    let _why = br_testwhy::why!("A2 (aafcc58): purging an unrelated capture through CoreHost and AgentHost clears the thumbnail cache while leaving redacted outgoing image bytes intact");
     let dir = TempDir::new("s5p-a2");
     std::fs::write(
         DataPaths::settings_file(dir.path()),
@@ -3223,6 +3301,7 @@ fn a2_seam_unrelated_purge_through_agent_keeps_describe_redactor_bytes_intact() 
 
 #[test]
 fn d4_bench_keyframe_request_is_refused_by_pipeline_and_cleared_on_output() {
+    let _why = br_testwhy::why!("D4 (6b6a810): benchmark grabs leaked into capture storage; KeyframePipeline must refuse bench grabs and clear_pending_bench_keyframe must clear only bench requests (agents.md 5)");
     use br_agent::capture::{GpuDeviceCache, OutputCapture, OutputInfo};
 
     let store = FakeStore::new();
@@ -3288,6 +3367,7 @@ fn d4_bench_keyframe_request_is_refused_by_pipeline_and_cleared_on_output() {
 
 #[test]
 fn track_monitors_rejects_pre_rebuild_grab_for_mask_check_s1_11() {
+    let _why = br_testwhy::why!("PRIVACY / S1-11 (13f64ff): a grab captured before track_monitors rebuild must not mark the rebuilt monitor checked or write stale boxes into RedactionMasks (agents.md 5)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -3333,6 +3413,7 @@ fn track_monitors_rejects_pre_rebuild_grab_for_mask_check_s1_11() {
 
 #[test]
 fn input_burst_does_not_retrigger_while_idle_s1_14() {
+    let _why = br_testwhy::why!("S1-14 (13f64ff): advance_input_burst retriggered repeatedly while idle; after firing once at burst end it must remain quiet for arbitrary idle spans (agents.md 5)");
     let mut last_tick = 0u32;
     let mut burst = false;
     assert!(!CaptureService::advance_input_burst(&mut last_tick, &mut burst, 10_000, 0));
@@ -3348,6 +3429,7 @@ fn input_burst_does_not_retrigger_while_idle_s1_14() {
 
 #[test]
 fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
+    let _why = br_testwhy::why!("S1-15 (13f64ff): set_pending_keyframe must merge keyframe, sample, force, and trigger flags without letting mask-only or bench requests overwrite real keyframes (agents.md 5)");
     use br_agent::capture::{GpuDeviceCache, OutputCapture, OutputInfo};
 
     let out = OutputCapture::new(
@@ -3427,6 +3509,7 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
 
 #[test]
 fn bc2_panic_drops_pending_keyframe_requests() {
+    let _why = br_testwhy::why!("PRIVACY / BC2 (f88a64a): Panic left pending keyframe requests armed on OutputCapture; CaptureService::panic must clear them at once (agents.md 5)");
     let guard = make_guard();
     let cs = CaptureService::new(
         Arc::new(Settings::default),
@@ -3481,6 +3564,7 @@ fn bc2_panic_drops_pending_keyframe_requests() {
 
 #[test]
 fn span_box_maps_utf16_cuts_and_falling_cuts() {
+    let _why = br_testwhy::why!("PRIVACY / 971b90d: Redactor::span_box miscalculated pixel boxes for UTF-16 surrogate pairs and right-to-left (falling) character cut arrays (agents.md 5)");
     let text = "\u{1F600} ab";
     let cuts: Vec<i32> = (0..=5).map(|i| i * 10).collect();
     let line = OcrLine {
@@ -3536,6 +3620,7 @@ fn n20_pipe(reader: Arc<SwitchReader>, masks: Arc<RedactionMasks>) -> Arc<Keyfra
 
 #[test]
 fn failed_read_of_a_removed_monitor_does_not_keep_masks_unchecked_n20() {
+    let _why = br_testwhy::why!("N20 (edf24ab): a failed OCR read for a disconnected monitor kept masks_unchecked stuck on; grabs for removed monitors must not hold the warning on (agents.md 5)");
     let reader = SwitchReader::with_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
     let pipe = n20_pipe(reader.clone(), Arc::new(RedactionMasks::new()));
     pipe.track_monitors(&[0, 1]);
@@ -3562,6 +3647,7 @@ fn failed_read_of_a_removed_monitor_does_not_keep_masks_unchecked_n20() {
 
 #[test]
 fn read_of_a_removed_monitor_writes_no_replay_masks_n20() {
+    let _why = br_testwhy::why!("N20 (edf24ab): a completed OCR read for a disconnected monitor must not write stale boxes into RedactionMasks (agents.md 5)");
     let masks = Arc::new(RedactionMasks::new());
     let pipe = n20_pipe(SwitchReader::new(), masks.clone());
     pipe.track_monitors(&[0, 1]);
@@ -3576,6 +3662,7 @@ fn read_of_a_removed_monitor_writes_no_replay_masks_n20() {
 
 #[test]
 fn grab_dropped_while_the_store_is_closed_asks_for_a_new_one_n21() {
+    let _why = br_testwhy::why!("N21 (edf24ab): a grab dropped while the store was closed left the monitor unchecked without retrying; pipeline must fire ocr_dropped to request a fresh grab (agents.md 5)");
     let s = Settings::default();
     let asked = Arc::new(Mutex::new(Vec::<i32>::new()));
     let pipe = KeyframePipeline::new(
@@ -3597,6 +3684,7 @@ fn grab_dropped_while_the_store_is_closed_asks_for_a_new_one_n21() {
 
 #[test]
 fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
+    let _why = br_testwhy::why!("f3d6acb: Model loading: ocr. replies triggered false Failing warnings; pipeline must treat them as worker_starting (Starting reason) until OCR succeeds (agents.md 5)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -3666,6 +3754,7 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
 
 #[test]
 fn full_queue_keeps_the_newest_grab_so_the_screen_gets_checked() {
+    let _why = br_testwhy::why!("fd6d97b: a full OCR queue dropped new grabs leaving screens unchecked; superseding with the newest grab ensures the monitor becomes checked (agents.md 5)");
     let reader = BlockedReader::new();
     let store = FakeStore::new();
     let st_cb = store.clone();
@@ -3719,6 +3808,7 @@ fn slot_grab(monitor: i32, keyframe: bool, sample: bool, foreground: bool, ticks
 
 #[test]
 fn newer_grab_of_same_monitor_replaces_waiting_one() {
+    let _why = br_testwhy::why!("P4 (63f0074): latest-wins per-monitor pending slot replaces and frees an older waiting grab at once so OCR never wastes time on stale frames (agents.md 3.2)");
     let reader = BlockedReader::new();
     let pipe = blocked_pipeline(&reader);
     pipe.post(white_grab(1, 64, 32, None, 0, None));
@@ -3743,6 +3833,7 @@ fn newer_grab_of_same_monitor_replaces_waiting_one() {
 
 #[test]
 fn replaced_sample_keeps_keyframe_flag() {
+    let _why = br_testwhy::why!("P4 (63f0074): when a newer replay sample replaces a waiting keyframe on the same monitor, the merged grab must preserve keyframe = true");
     let reader = BlockedReader::new();
     let pipe = blocked_pipeline(&reader);
     pipe.post(white_grab(1, 64, 32, None, 0, None));
@@ -3763,6 +3854,7 @@ fn replaced_sample_keeps_keyframe_flag() {
 
 #[test]
 fn mask_only_grab_never_becomes_a_keyframe() {
+    let _why = br_testwhy::why!("PRIVACY / edaf4e3: a mask-only grab taken while a denied window was foreground must never supersede or merge into a pending keyframe slot (agents.md 5)");
     let reader = BlockedReader::new();
     let pipe = blocked_pipeline(&reader);
     pipe.post(white_grab(1, 64, 32, None, 0, None));
@@ -3794,6 +3886,7 @@ fn mask_only_grab_never_becomes_a_keyframe() {
 
 #[test]
 fn foreground_keyframe_is_taken_first() {
+    let _why = br_testwhy::why!("P4 (63f0074): KeyframePipeline::pick_next must pick the foreground monitor's keyframe ahead of background monitors and samples (agents.md 3.2)");
     let slots = vec![
         slot_grab(0, true, false, false, 10),
         slot_grab(2, false, true, false, 1),
@@ -3806,6 +3899,7 @@ fn foreground_keyframe_is_taken_first() {
 
 #[test]
 fn keyframe_is_taken_before_sample() {
+    let _why = br_testwhy::why!("P4 (63f0074): KeyframePipeline::pick_next must pick keyframes ahead of replay samples and rank mask-only grabs with samples (agents.md 3.2)");
     let slots = vec![
         slot_grab(0, false, true, true, 1),
         slot_grab(1, true, false, false, 9),
@@ -3821,6 +3915,7 @@ fn keyframe_is_taken_before_sample() {
 
 #[test]
 fn warning_clock_follows_each_screen_not_any_screen() {
+    let _why = br_testwhy::why!("fd6d97b: unchecked-text warning clock must track each monitor separately so a newly unchecked monitor does not inherit another monitor's old timer (agents.md 5)");
     let fail = Arc::new(AtomicBool::new(false));
     let f2 = fail.clone();
     let reader = SwitchReader::with_answer(move || {
@@ -3873,6 +3968,7 @@ fn warning_clock_follows_each_screen_not_any_screen() {
 
 #[test]
 fn held_screen_is_left_out_of_the_warning_clock() {
+    let _why = br_testwhy::why!("d41afa8: guardrail-held monitors triggered false replay-text warnings; unchecked_for_ms_except must exclude held screens and restart their clock on release (agents.md 5)");
     let fail = Arc::new(AtomicBool::new(true));
     let f2 = fail.clone();
     let reader = SwitchReader::with_answer(move || {
@@ -3927,6 +4023,7 @@ fn held_screen_is_left_out_of_the_warning_clock() {
 
 #[test]
 fn transcription_waits_for_screen_reads() {
+    let _why = br_testwhy::why!("fd6d97b: ScreenReadsFirst holds Whisper transcription behind active OCR screen reads up to max wait and exits immediately on cancel (agents.md 5)");
     use br_agent::worker::ScreenReadsFirst;
     use br_core::CancelSource;
     let gate = Arc::new(ScreenReadsFirst::new());
@@ -3959,6 +4056,7 @@ fn transcription_waits_for_screen_reads() {
 
 #[test]
 fn sample_lane_promotes_screen_unchecked_over_30_s() {
+    let _why = br_testwhy::why!("P2 (0470c06): sample_lane promotes a replay sample to WorkerLane::Keyframe once a screen has been unchecked for more than 30 s (agents.md 3.2)");
     use br_agent::capture::keyframe_pipeline::{UNCHECKED_PROMOTE_MS, sample_lane};
     use br_agent::worker::WorkerLane;
     let now = 100_000;
@@ -3976,6 +4074,7 @@ fn sample_lane_promotes_screen_unchecked_over_30_s() {
 
 #[test]
 fn timed_out_keyframe_is_held_and_stored_after_a_later_read() {
+    let _why = br_testwhy::why!("P1 (8b810a0): a timed-out keyframe is held in RAM and stored with its original timestamp once a retry OCR read succeeds (agents.md 3.2)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -4021,6 +4120,7 @@ fn timed_out_keyframe_is_held_and_stored_after_a_later_read() {
 
 #[test]
 fn held_keyframe_is_never_stored_without_a_read() {
+    let _why = br_testwhy::why!("PRIVACY / P1 (8b810a0): a held keyframe whose hold age expires without a successful OCR read must be dropped and never stored unredacted (agents.md 3.2)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -4052,6 +4152,7 @@ fn held_keyframe_is_never_stored_without_a_read() {
 
 #[test]
 fn hold_is_bounded_per_monitor() {
+    let _why = br_testwhy::why!("P1 (8b810a0): held keyframe queue is capped at HOLD_PER_MONITOR per monitor, evicting the oldest and notifying ocr_dropped when full (agents.md 3.2)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -4092,6 +4193,7 @@ fn hold_is_bounded_per_monitor() {
 
 #[test]
 fn flush_clears_hold_and_zeroes_pixels() {
+    let _why = br_testwhy::why!("PRIVACY / P1 (8b810a0): pipe.flush() on Panic or purge must immediately clear held keyframes and release/zero their pixel buffers (agents.md 3.2)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -4122,6 +4224,7 @@ fn flush_clears_hold_and_zeroes_pixels() {
 
 #[test]
 fn pause_clears_hold() {
+    let _why = br_testwhy::why!("PRIVACY / P1 (8b810a0): pausing capture clears held keyframes via clear_hold without counting them as redaction drops (agents.md 3.2)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -4148,6 +4251,7 @@ fn pause_clears_hold() {
 
 #[test]
 fn samples_are_not_held() {
+    let _why = br_testwhy::why!("P1 (8b810a0): timed-out replay samples are dropped immediately rather than held in RAM like keyframes (agents.md 3.2)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -4175,6 +4279,7 @@ fn samples_are_not_held() {
 
 #[test]
 fn late_retry_of_an_older_frame_keeps_newer_masks() {
+    let _why = br_testwhy::why!("PRIVACY / edaf4e3: a late OCR retry of an older held frame must not overwrite fresher RedactionMasks written by a newer frame (agents.md 5)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -4213,6 +4318,7 @@ fn late_retry_of_an_older_frame_keeps_newer_masks() {
 
 #[test]
 fn retry_waits_for_worker_free() {
+    let _why = br_testwhy::why!("P1 (8b810a0): held keyframes wait until the OCR worker reports free before retrying so retries do not starve live screen reads (agents.md 3.2)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -4249,6 +4355,7 @@ fn retry_waits_for_worker_free() {
 
 #[test]
 fn no_text_redaction_stores_without_text_unchanged() {
+    let _why = br_testwhy::why!("P1 (8b810a0): when all text redactors are off, a timed-out keyframe is stored directly without text instead of being held (agents.md 3.2)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     s.privacy.redact_passwords = false;
@@ -4280,6 +4387,7 @@ fn no_text_redaction_stores_without_text_unchanged() {
 
 #[test]
 fn permanent_missing_ocr_sets_ocr_not_installed() {
+    let _why = br_testwhy::why!("P1 (8b810a0): Model not installed: ocr. sets ocr_not_installed() for UI/status reporting and clears it once a subsequent OCR read succeeds (agents.md 3.2)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -4316,6 +4424,7 @@ fn permanent_missing_ocr_sets_ocr_not_installed() {
 
 #[test]
 fn forced_timeout_increments_ocr_timeouts() {
+    let _why = br_testwhy::why!("P6 (91acdae): OCR timeouts must increment both ocr_timeouts() and drop_counts().ocr_timeouts for per-reason pipeline diagnostics (agents.md 3.2)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -4338,6 +4447,7 @@ fn forced_timeout_increments_ocr_timeouts() {
 
 #[test]
 fn full_queue_eviction_increments_worker_busy() {
+    let _why = br_testwhy::why!("P6 (91acdae): full-queue eviction across distinct monitors must increment drop_counts().worker_busy for per-reason pipeline diagnostics (agents.md 3.2)");
     let reader = BlockedReader::new();
     let pipe = blocked_pipeline(&reader);
     pipe.post(white_grab(0, 16, 8, None, 0, None));
@@ -4353,6 +4463,7 @@ fn full_queue_eviction_increments_worker_busy() {
 
 #[test]
 fn missing_recogniser_with_ocr_installed_drops_keyframe_when_redaction_on() {
+    let _why = br_testwhy::why!("PRIVACY / S7 (81c559a): when OCR is installed but a script recogniser is missing, Model not installed: ocr. must fail closed and drop the keyframe (agents.md 5)");
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -4377,6 +4488,7 @@ fn missing_recogniser_with_ocr_installed_drops_keyframe_when_redaction_on() {
 
 #[test]
 fn password_label_needs_an_assignment_or_its_own_line() {
+    let _why = br_testwhy::why!("fc43519: prose mentioning password or quoted Password: falsely redacted adjacent text; password labels must be an assignment or standalone form label");
     let mut pw = RedactionOptions::NONE;
     pw.passwords = true;
     let prose = "Black out password boxes in the active window";
@@ -4398,6 +4510,7 @@ fn password_label_needs_an_assignment_or_its_own_line() {
 
 #[test]
 fn ner_birth_date_needs_a_birth_label_nearby() {
+    let _why = br_testwhy::why!("fc43519: NER falsely tagged ordinary dates as birthDate; NER birth-date redaction must require a birth label nearby");
     let mut bday = RedactionOptions::NONE;
     bday.birth_dates = true;
     let date = |y: i32| {

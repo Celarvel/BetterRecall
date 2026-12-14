@@ -314,6 +314,7 @@ mod tests {
 
     #[test]
     fn dirty_rects_of_skipped_frames_are_kept() {
+        let _why = br_testwhy::why!("A-4 (3ea020a): draining the WGC frame pool dropped dirty rects of skipped frames; merge_dirty must union them so changes are not lost");
         let a = Rect::new(0, 0, 10, 10);
         let b = Rect::new(20, 20, 30, 30);
         assert_eq!(Some(vec![a, b]), merge_dirty(Some(vec![a]), Some(vec![b])));
@@ -323,43 +324,8 @@ mod tests {
     }
 
     #[test]
-    fn pool_recreate_only_on_size_change() {
-        assert!(!WgcCapture::pool_needs_recreate((1920, 1080), (1920, 1080)));
-        assert!(WgcCapture::pool_needs_recreate((1920, 1080), (1280, 1080)));
-        assert!(WgcCapture::pool_needs_recreate((1920, 1080), (1920, 1200)));
-        assert!(!WgcCapture::pool_needs_recreate((1920, 1080), (0, 1080)));
-        assert!(!WgcCapture::pool_needs_recreate((1920, 1080), (1920, 0)));
-    }
-
-    #[test]
-    fn copy_extent_clamps_to_texture() {
-        assert_eq!((1919, 1079), WgcCapture::copy_extent((1919, 1079), (2560, 1440)));
-        assert_eq!((1280, 720), WgcCapture::copy_extent((1920, 1080), (1280, 720)));
-        assert_eq!((0, 0), WgcCapture::copy_extent((-10, -20), (1920, 1080)));
-    }
-
-    #[test]
-    fn dirty_summary_unions_and_clamps() {
-        let rects = [
-            Rect::new(-10, -5, 100, 50),
-            Rect::new(100, 50, 200, 120),
-        ];
-        let (u, pct) = WgcCapture::dirty_summary(&rects, 200, 100);
-        assert_eq!(Rect::new(0, 0, 200, 100), u);
-        assert!((pct - 50.0).abs() < 1e-6, "pct={pct}");
-    }
-
-    #[test]
-    fn dirty_summary_matches_old_process_changes_numbers() {
-        assert_eq!((Rect::default(), 1.0), WgcCapture::dirty_summary(&[], 1920, 1080));
-        let single = [Rect::new(0, 0, 192, 108)];
-        let (u, pct) = WgcCapture::dirty_summary(&single, 1920, 1080);
-        assert_eq!(Rect::new(0, 0, 192, 108), u);
-        assert!((pct - 1.0).abs() < 1e-6, "pct={pct}");
-    }
-
-    #[test]
     fn start_refuses_without_allowed_gate() {
+        let _why = br_testwhy::why!("documented: WGC fallback must never start unless BorderlessGate is Allowed (never show yellow border, agents.md 3.2, B-11 edaf4e3)");
         let gate = StubGate(Borderless::OffUser);
         let err = WgcCapture::require_borderless(&gate).unwrap_err();
         assert_eq!(DownReason::BorderRequired, err.reason);

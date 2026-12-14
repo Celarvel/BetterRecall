@@ -1109,6 +1109,7 @@ mod tests {
 
     #[test]
     fn a3_write_job_zeroizes_payload_on_drop() {
+        let _why = br_testwhy::why!("PRIVACY / A3 (8bfca25): freed worker write buffers retained plaintext screen/audio bytes; WriteJob must zeroize payload on drop");
         let job = WriteJob {
             header: vec![1, 2, 3],
             payload: vec![42u8; 128],
@@ -1151,6 +1152,7 @@ mod tests {
 
     #[test]
     fn gate_grants_lanes_in_priority_order() {
+        let _why = br_testwhy::why!("documented: worker 5-lane WriteGate serves Query > Keyframe > Sample > Normal > Backlog in priority order (0470c06, agents.md 2.3)");
         use WorkerLane::*;
         let order = grant_order(&[Backlog, Normal, Sample, Keyframe, Query]);
         assert_eq!(vec![Query, Keyframe, Sample, Normal, Backlog], order);
@@ -1158,6 +1160,7 @@ mod tests {
 
     #[test]
     fn normal_lane_gets_one_turn_after_four_keyframe_or_sample_grants() {
+        let _why = br_testwhy::why!("documented: WriteGate caps Keyframe/Sample runs at MAX_ABOVE_NORMAL_RUN (4) so Normal lane is not starved (0470c06, agents.md 2.3)");
         use WorkerLane::*;
         let order = grant_order(&[Normal, Keyframe, Sample, Keyframe, Sample, Keyframe, Keyframe]);
         assert_eq!(
@@ -1168,6 +1171,7 @@ mod tests {
 
     #[test]
     fn query_fairness_cap_unchanged() {
+        let _why = br_testwhy::why!("documented: WriteGate caps Query runs at MAX_URGENT_RUN (8) so search queries cannot starve Normal lane (0470c06, agents.md 2.3)");
         use WorkerLane::*;
         let mut lanes = vec![Normal];
         lanes.extend(std::iter::repeat_n(Query, 10));
@@ -1180,6 +1184,7 @@ mod tests {
 
     #[test]
     fn backlog_runs_only_when_nothing_else_waits() {
+        let _why = br_testwhy::why!("documented: WriteGate Backlog lane runs only when all higher-priority lanes are idle (0470c06, agents.md 2.3)");
         use WorkerLane::*;
         let order = grant_order(&[Backlog, Backlog, Normal, Normal, Normal, Normal, Normal, Normal]);
         assert_eq!(&[Backlog, Backlog], &order[6..]);
@@ -1187,6 +1192,7 @@ mod tests {
 
     #[test]
     fn cancelled_waiter_leaves_its_lane() {
+        let _why = br_testwhy::why!("LOCK / S2-1 (3227358, 0470c06): cancelled waiter at WriteGate hand-over wedged the worker pipe; cancellation in any lane must clean up waiting counts");
         for lane in WorkerLane::ALL {
             let gate = Arc::new(WriteGate::new());
             gate.enter(WorkerLane::Normal, &CancelToken::none()).unwrap();

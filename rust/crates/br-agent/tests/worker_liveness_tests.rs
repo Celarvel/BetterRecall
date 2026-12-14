@@ -22,6 +22,7 @@ use common::{FakeWorker, cancel_after, until};
 
 #[test]
 fn unresponsive_rule() {
+    let _why = br_testwhy::why!("4e4c946 / a875bbe: worker liveness recycles after 90 s without a frame while exempting hello and bench (agents.md 2.3)");
     assert!(WorkerSupervisor::is_unresponsive("embed_image", 90_000, 90_000));
     assert!(!WorkerSupervisor::is_unresponsive("embed_text", 89_000, 90_000));
     assert!(WorkerSupervisor::is_unresponsive("transcribe", 90_000, 90_000));
@@ -31,6 +32,7 @@ fn unresponsive_rule() {
 
 #[test]
 fn hung_worker_is_recycled_with_untimed_callers() {
+    let _why = br_testwhy::why!("4e4c946 / a875bbe: hung worker never restarted when callers waited without timeouts; supervisor must recycle, back off, and recover");
     let now = Arc::new(AtomicI64::new(1_000));
     let n_cb = now.clone();
     let hung = Arc::new(AtomicBool::new(true));
@@ -98,6 +100,7 @@ fn hung_worker_is_recycled_with_untimed_callers() {
 
 #[test]
 fn hung_worker_is_recycled_after_caller_timeouts() {
+    let _why = br_testwhy::why!("4e4c946 / a875bbe: worker hung after caller timed out was never recycled; abandoned owed request must still trigger recycle");
     let now = Arc::new(AtomicI64::new(1_000));
     let n_cb = now.clone();
     let launcher = FakeWorker::new();
@@ -136,6 +139,7 @@ fn hung_worker_is_recycled_after_caller_timeouts() {
 
 #[test]
 fn late_replies_keep_a_slow_worker_alive() {
+    let _why = br_testwhy::why!("4e4c946 / a875bbe: old 3-timeout rule killed slow but replying workers; late replies must keep worker alive without recycling");
     let launcher = FakeWorker::new();
     launcher.set_handler(|req, _| {
         if req.op == "embed_text" {
@@ -168,6 +172,7 @@ fn late_replies_keep_a_slow_worker_alive() {
 
 #[test]
 fn keepalives_prevent_recycling_slow_transcribe_and_embed() {
+    let _why = br_testwhy::why!("a875bbe: long transcribe and embed ops tripped the 90 s liveness cutoff; id-0 keepalives must reset liveness timer (agents.md 2.3)");
     let now = Arc::new(AtomicI64::new(1_000));
     let n_cb = now.clone();
     let gate = Arc::new((Mutex::new(0usize), Condvar::new()));
@@ -257,6 +262,7 @@ fn keepalives_prevent_recycling_slow_transcribe_and_embed() {
 
 #[test]
 fn abandoned_request_is_recycled_once_keepalives_stop() {
+    let _why = br_testwhy::why!("a875bbe: keepalives protect an abandoned request while worker progresses, then recycle triggers once keepalives stop (agents.md 2.3)");
     let now = Arc::new(AtomicI64::new(1_000));
     let n_cb = now.clone();
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
@@ -320,6 +326,7 @@ fn abandoned_request_is_recycled_once_keepalives_stop() {
 
 #[test]
 fn request_cancelled_mid_write_stays_owed() {
+    let _why = br_testwhy::why!("8b24383: started writes are never cancelled mid-frame; cancelled request stays owed so a stuck worker is still recycled");
     let launcher = FakeWorker::new();
     launcher.set_handler(|req, _| {
         if req.op == "embed_text" && req.text.as_deref() == Some("busy") {
@@ -357,6 +364,7 @@ fn request_cancelled_mid_write_stays_owed() {
 
 #[test]
 fn liveness_runs_on_the_injected_clock_and_blames_only_the_served_request() {
+    let _why = br_testwhy::why!("62f7d8f: sleep time falsely triggered liveness kills and blamed queued jobs; liveness uses LivenessClock and blames only the served op");
     let now = Arc::new(AtomicI64::new(1_000));
     let n_cb = now.clone();
     let launcher = FakeWorker::new();
@@ -407,6 +415,7 @@ fn liveness_runs_on_the_injected_clock_and_blames_only_the_served_request() {
 
 #[test]
 fn default_liveness_clock_follows_the_tick_count_while_awake() {
+    let _why = br_testwhy::why!("62f7d8f: liveness_now_ms (QueryUnbiasedInterruptTime) must track awake elapsed time consistently with tick_count64 (agents.md 2.3)");
     let t0 = liveness_now_ms();
     let k0 = tick_count64();
     thread::sleep(Duration::from_millis(300));
@@ -420,6 +429,7 @@ fn default_liveness_clock_follows_the_tick_count_while_awake() {
 
 #[test]
 fn liveness_gives_a_grace_after_the_agent_itself_was_frozen() {
+    let _why = br_testwhy::why!("62f7d8f: Modern Standby or > 30 s agent freeze falsely recycled healthy workers; liveness must grant 45 s grace after a freeze (agents.md 2.3)");
     let live = Arc::new(AtomicI64::new(1_000));
     let check = Arc::new(AtomicI64::new(1_000));
     let jump = |ms: i64| {
@@ -473,6 +483,7 @@ fn liveness_gives_a_grace_after_the_agent_itself_was_frozen() {
 
 #[test]
 fn self_crash_blames_only_the_served_request() {
+    let _why = br_testwhy::why!("62f7d8f: worker crash poisoned innocent queued jobs; crash must blame only the served request and return CRASHED_ELSEWHERE_MESSAGE to others");
     let launcher = FakeWorker::new();
     launcher.set_no_reply(|r| r.text.as_deref() == Some("served"));
     launcher.set_crash_when(|r| r.text.as_deref() == Some("behind"));
@@ -520,6 +531,7 @@ impl br_agent::worker::worker_supervisor::WorkerLauncher for ExitingLauncher {
 
 #[test]
 fn worker_exit_86_stops_retries() {
+    let _why = br_testwhy::why!("F2 (8d46ade): worker failing integrity (exit 86) restarted every 30 s forever; must fail fast, latch integrity_failed, and stop retries");
     let launcher = Arc::new(ExitingLauncher {
         code: 86,
         starts: std::sync::atomic::AtomicUsize::new(0),
@@ -551,6 +563,7 @@ fn worker_exit_86_stops_retries() {
 
 #[test]
 fn worker_early_exit_other_code_retries() {
+    let _why = br_testwhy::why!("F2 (8d46ade): non-86 worker early exit must report exit code without latching files-damaged and retry after backoff");
     let launcher = Arc::new(ExitingLauncher {
         code: 1,
         starts: std::sync::atomic::AtomicUsize::new(0),
@@ -576,6 +589,7 @@ fn worker_early_exit_other_code_retries() {
 
 #[test]
 fn worker_exit_87_io_error_retries_without_latch() {
+    let _why = br_testwhy::why!("F2 (8d46ade): worker integrity I/O error (exit 87) must retry after backoff without latching files-damaged (agents.md 2.3)");
     let launcher = Arc::new(ExitingLauncher {
         code: br_core::install_integrity::INTEGRITY_IO_EXIT_CODE,
         starts: std::sync::atomic::AtomicUsize::new(0),
@@ -603,6 +617,7 @@ fn worker_exit_87_io_error_retries_without_latch() {
 
 #[test]
 fn keepalives_of_a_worker_loading_after_hello_hold_off_the_idle_stop() {
+    let _why = br_testwhy::why!("f3d6acb: worker preloading models after hello was killed by idle stop; keepalives during background preload must hold off idle shutdown");
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::with_options(
         launcher.clone(),

@@ -20,6 +20,7 @@ use br_core::{CancelToken, StaleOcrRow};
 
 #[test]
 fn rate_tracker_requires_30s_window_and_computes_ewma_eta() {
+    let _why = br_testwhy::why!("documented: 1c31ecf reindex RateTracker requires a 30 s measurement window, computes EWMA rate and ETA, preserves rate across pauses, and clears on reset (agents.md 3.2)");
     let mut rt = RateTracker::default();
     assert_eq!(None, rt.eta_secs(100, true));
 
@@ -49,6 +50,7 @@ fn rate_tracker_requires_30s_window_and_computes_ewma_eta() {
 
 #[test]
 fn map_gate_state_maps_paused_governance_and_laptop_deferral() {
+    let _why = br_testwhy::why!("documented: 1c31ecf map_gate_state maps pause, battery, fullscreen, CPU/GPU load, and laptop battery deferral into reindex UI states (agents.md 3.2)");
     let ok = GovernanceDecision {
         run: true,
         reason: "ok",
@@ -274,6 +276,7 @@ fn sample_hello(ocr_model: Option<&str>, image_embedding: Option<bool>) -> Worke
 
 #[test]
 fn runner_runs_ocr_then_embed_phase_and_clears_meta_on_finish() {
+    let _why = br_testwhy::why!("documented: 1c31ecf ReindexRunner offers stale counts, persists META_REINDEX_ACTIVE, runs OCR then embed phase, marks missing keyframes, and clears meta on finish (agents.md 3.2)");
     let mut fs = FakeStoreState::default();
     fs.ocr_rows.push((
         StaleOcrRow {
@@ -370,6 +373,7 @@ fn runner_runs_ocr_then_embed_phase_and_clears_meta_on_finish() {
 
 #[test]
 fn stop_reindex_clears_meta_and_returns_remaining_as_offer() {
+    let _why = br_testwhy::why!("documented: 1c31ecf stop_reindex clears META_REINDEX_ACTIVE and returns remaining stale work as an inactive offer (agents.md 3.2)");
     let fs = FakeStoreState {
         stale_vectors: 5,
         ..Default::default()
@@ -401,6 +405,7 @@ fn stop_reindex_clears_meta_and_returns_remaining_as_offer() {
 
 #[test]
 fn persisted_reindex_waits_for_hello_before_deciding_ocr_phase() {
+    let _why = br_testwhy::why!("37076dd: a persisted active reindex cleared itself before worker hello reported ocr_model; runner must wait 5 s for hello before deciding OCR phase (agents.md 5)");
     let mut fs = FakeStoreState::default();
     fs.ocr_rows.push((
         StaleOcrRow {
@@ -445,6 +450,7 @@ fn persisted_reindex_waits_for_hello_before_deciding_ocr_phase() {
 
 #[test]
 fn reindex_ocr_backs_off_on_windows_ocr_stand_in() {
+    let _why = br_testwhy::why!("37076dd: reindex overwrote history and stamped ONNX ocr_rev when worker fell back to Windows OCR; runner must back off without storing stand-in text (agents.md 5)");
     struct WindowsReader;
     impl KeyframeReader for WindowsReader {
         fn read(
@@ -518,6 +524,7 @@ fn reindex_ocr_backs_off_on_windows_ocr_stand_in() {
 
 #[test]
 fn reindex_ocr_backs_off_when_ner_detector_missing_and_names_wanted() {
+    let _why = br_testwhy::why!("PRIVACY / B-2 (13ed5f9): reindex rewrote capture text without redacting names when NER was missing; runner must back off when redactNames is on and entities_missing is true");
     struct NoNerReader;
     impl KeyframeReader for NoNerReader {
         fn read(
@@ -603,6 +610,7 @@ fn reindex_ocr_backs_off_when_ner_detector_missing_and_names_wanted() {
 
 #[test]
 fn reindex_ocr_on_lite_requeues_embeddings() {
+    let _why = br_testwhy::why!("37076dd: Lite edition re-OCR replaced capture text without requeuing text embeddings; replace_capture_text must set requeue_embedding = true and signal scheduler (agents.md 5)");
     let mut fs = FakeStoreState::default();
     fs.ocr_rows.push((
         StaleOcrRow {
@@ -657,6 +665,7 @@ fn reindex_ocr_on_lite_requeues_embeddings() {
 
 #[test]
 fn reindex_allowed_truth_table() {
+    let _why = br_testwhy::why!("S1 (f810c62, e5dd349): reindex_allowed must block reindexing whenever fake inference is active (requiring developer mode + HKLM flag in release) so fake outputs never overwrite history");
     let mut s = Settings::default();
     assert!(reindex_allowed(&s, false));
     assert!(reindex_allowed(&s, true));
@@ -682,6 +691,7 @@ fn reindex_allowed_truth_table() {
 
 #[test]
 fn reindex_blocked_and_pauses_while_fake_inference_is_active() {
+    let _why = br_testwhy::why!("f810c62: enabling inference.fake must refuse start_reindex and pause an active reindex without modifying rows until fake inference turns off (agents.md 3.2)");
     let mut fs = FakeStoreState::default();
     fs.ocr_rows.push((
         StaleOcrRow {
@@ -747,6 +757,7 @@ fn reindex_blocked_and_pauses_while_fake_inference_is_active() {
 
 #[test]
 fn reindex_ocr_pauses_while_keyframe_waits() {
+    let _why = br_testwhy::why!("P2 (0470c06): background reindex OCR must pause while a live keyframe waits on the worker write gate so reindexing never delays live screen redaction (agents.md 3.2)");
     use br_agent::worker::WorkerLane;
     use std::sync::atomic::AtomicBool;
 

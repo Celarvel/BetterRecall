@@ -651,6 +651,7 @@ mod tests {
 
     #[test]
     fn policy_deny_wins() {
+        let _why = br_testwhy::why!("documented: Group Policy deny overrides all user switches for borderless WGC consent (agents.md 3.2); prevents bypassing policy");
         let r = ConsentRegs {
             device: Some(true),
             user: Some(true),
@@ -663,6 +664,7 @@ mod tests {
 
     #[test]
     fn policy_allow_ignores_user_switches() {
+        let _why = br_testwhy::why!("documented: Group Policy force-allow overrides off user switches for borderless WGC consent (agents.md 3.2)");
         let r = ConsentRegs {
             device: Some(false),
             user: Some(false),
@@ -674,6 +676,7 @@ mod tests {
 
     #[test]
     fn first_off_switch_is_named_device_then_user_then_desktop() {
+        let _why = br_testwhy::why!("documented: borderless WGC warning code reports the highest off switch in device > apps > desktop order (agents.md 2.2, 3.2)");
         assert_eq!(
             Some(Borderless::OffDevice),
             regs_block(&ConsentRegs {
@@ -705,6 +708,7 @@ mod tests {
 
     #[test]
     fn request_allowed_is_the_authority() {
+        let _why = br_testwhy::why!("documented: WinRT RequestAccessAsync Allowed is authoritative for borderless WGC consent (agents.md 3.2)");
         let r = ConsentRegs {
             device: Some(false),
             user: Some(false),
@@ -716,6 +720,7 @@ mod tests {
 
     #[test]
     fn denied_with_allow_regs_is_unknown() {
+        let _why = br_testwhy::why!("documented: WinRT denial despite allowed registry switches reports capture-border-off:unknown and blocks WGC (agents.md 2.2, 3.2)");
         let r = ConsentRegs {
             device: Some(true),
             user: Some(true),
@@ -728,6 +733,7 @@ mod tests {
 
     #[test]
     fn no_api_is_no_api() {
+        let _why = br_testwhy::why!("documented: OS without borderless WGC API returns NoApi so WGC never starts with a yellow border (agents.md 3.2)");
         let r = ConsentRegs {
             device: Some(true),
             user: Some(true),
@@ -739,11 +745,13 @@ mod tests {
 
     #[test]
     fn missing_values_do_not_block() {
+        let _why = br_testwhy::why!("documented: absent registry privacy values must not spuriously block borderless WGC consent (agents.md 3.2)");
         assert_eq!(None, regs_block(&ConsentRegs::default()));
     }
 
     #[test]
     fn watcher_stops_on_quit_within_a_second() {
+        let _why = br_testwhy::why!("LOCK: BorderlessGate::stop_within releases watcher mutex before joining so registry watcher cannot deadlock or hang quit (agents.md 3.2)");
         let gate = BorderlessGate::new(Arc::new(|| {}));
         gate.set_skip_reg_watch_for_test(true);
         gate.ensure_watching();

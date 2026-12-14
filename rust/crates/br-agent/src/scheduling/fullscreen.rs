@@ -92,6 +92,7 @@ mod tests {
 
     #[test]
     fn borderless_window_covering_the_monitor_is_full_screen() {
+        let _why = br_testwhy::why!("documented: borderless no-caption foreground window covering the monitor triggers fullscreen pause (959103c, agents.md 3.2)");
         let mon = r(1920, 0, 3840, 1080);
         let popup = (WS_POPUP | WS_VISIBLE).0;
         assert!(is_fullscreen("UnrealWindow", popup, covers(r(1920, 0, 3840, 1080), mon)));
@@ -100,6 +101,7 @@ mod tests {
 
     #[test]
     fn captioned_partial_and_shell_windows_are_not_full_screen() {
+        let _why = br_testwhy::why!("documented: captioned, partial, and shell desktop windows must not trigger borderless fullscreen pause (959103c, agents.md 3.2)");
         let mon = r(0, 0, 1920, 1080);
         let maximized = (WS_CAPTION | WS_MAXIMIZE | WS_VISIBLE).0;
         assert!(!is_fullscreen("Notepad", maximized, covers(r(-8, -8, 1928, 1088), mon)));

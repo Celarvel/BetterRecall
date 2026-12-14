@@ -217,6 +217,7 @@ mod tests {
 
     #[test]
     fn mode_switch_restarts_only_for_restart_keys() {
+        let _why = br_testwhy::why!("documented: WorkerSettingsDiff triggers idle worker restart only when worker-side settings or perf keys change, not agent-only keys (0eacca9, agents.md 2.3)");
         let mut high = Settings::default();
         high.performance.mode = PerfMode::High.as_str().to_string();
         performance::apply(&mut high, &PerfContext::default());

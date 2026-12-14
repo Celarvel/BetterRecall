@@ -45,6 +45,7 @@ fn make_test_catalog(base_url: &str, components: Vec<Component>) -> Catalog {
 
 #[test]
 fn models_list_reports_missing_partial_and_complete_on_test_home() {
+    let _why = br_testwhy::why!("I4 (0f66959, 0734de4, 52f412e): models_list must report missing, partial, and complete component states and current display titles (BetterRecall OCR, BetterRecall NER 1.0, Silero VAD)");
     let dir = TempDir::new("models-list");
     let host = make_test_host(&dir);
 
@@ -111,6 +112,7 @@ fn models_list_reports_missing_partial_and_complete_on_test_home() {
 
 #[test]
 fn models_download_writes_manifest_last_and_restarts_worker_only_when_fetched() {
+    let _why = br_testwhy::why!("I4 (0f66959): models_download writes manifest.json last for atomic completion, restarts the worker only when files were fetched, rejects unknown targets, and emits cancelled (agents.md 3.2)");
     let dir = TempDir::new("models-dl");
     let host = make_test_host(&dir);
 
@@ -197,6 +199,7 @@ fn models_download_writes_manifest_last_and_restarts_worker_only_when_fetched() 
 
 #[test]
 fn models_download_rejects_concurrent_download_with_busy_error() {
+    let _why = br_testwhy::why!("B-5 (77a1eb7, 72e35b1): concurrent models_download must fail with ERR_MODELS_BUSY before touching models-used.json or selection state (agents.md 5)");
     let dir = TempDir::new("models-busy");
     let host = make_test_host(&dir);
 
@@ -272,6 +275,7 @@ fn models_download_rejects_concurrent_download_with_busy_error() {
 
 #[test]
 fn models_download_refuses_while_update_download_is_running() {
+    let _why = br_testwhy::why!("documented: 77a1eb7 models_download must refuse with ERR_UPDATE_RUNNING_FOR_MODELS while an app update download is in progress (agents.md 3.2)");
     let dir = TempDir::new("models-vs-upd");
     let host = make_test_host(&dir);
 
@@ -363,6 +367,7 @@ fn models_download_refuses_while_update_download_is_running() {
 
 #[test]
 fn f2_ui_bytes_count_only_incomplete_components() {
+    let _why = br_testwhy::why!("F2 (8bfca25): models_list minimal_bytes and full_bytes included already-installed components; totals must sum only incomplete components (agents.md 5)");
     let dir = TempDir::new("f2-ui-bytes");
     let host = make_test_host(&dir);
 
@@ -408,6 +413,7 @@ fn f2_ui_bytes_count_only_incomplete_components() {
 
 #[test]
 fn left_out_model_is_not_needed_and_installed_sets_have_nothing_left() {
+    let _why = br_testwhy::why!("cc7929c: excluded components showed as missing and produced 0.0 MB set buttons; excluded models must report NOT_NEEDED with 0 remaining set bytes (agents.md 5)");
     let dir = TempDir::new("not-needed");
     let host = make_test_host(&dir);
 
@@ -457,6 +463,7 @@ fn left_out_model_is_not_needed_and_installed_sets_have_nothing_left() {
 
 #[test]
 fn c7_models_download_rechecks_update_downloading_and_clears_flag() {
+    let _why = br_testwhy::why!("C7 (8bfca25): download_models raced with update download and left models_downloading stuck true; it must recheck update_downloading_flag and clear its own flag on refusal (agents.md 5)");
     let dir = TempDir::new("c7-models");
     let downloading_flag = std::sync::atomic::AtomicBool::new(false);
     let update_flag = std::sync::atomic::AtomicBool::new(true);
@@ -507,6 +514,7 @@ fn c7_models_download_rechecks_update_downloading_and_clears_flag() {
 
 #[test]
 fn models_download_refused_while_update_applies_s2_9p3() {
+    let _why = br_testwhy::why!("S2-9p3 (8d46ade): download_models must refuse with ERR_UPDATE_APPLYING_FOR_MODELS and clear models_downloading while an app update is applying (agents.md 5)");
     let dir = TempDir::new("s2-9p3-models");
     let downloading_flag = std::sync::atomic::AtomicBool::new(false);
     let catalog = make_test_catalog(
@@ -547,6 +555,7 @@ fn models_download_refused_while_update_applies_s2_9p3() {
 
 #[test]
 fn models_download_restarts_worker_after_partial_failure_s2_10() {
+    let _why = br_testwhy::why!("S2-10 (13f64ff): when a multi-component download finishes one component and fails on a later one, the worker must still restart so completed models load (agents.md 5)");
     let dir = TempDir::new("s2-10-models");
     let host = make_test_host(&dir);
 
@@ -608,6 +617,7 @@ fn models_download_restarts_worker_after_partial_failure_s2_10() {
 
 #[test]
 fn edition_switch_keeps_one_embedder_until_the_other_is_complete() {
+    let _why = br_testwhy::why!("4dbc43e: stale_components must keep the previous edition's embedder on disk until the target edition's embedder is fully installed (agents.md 3.2)");
     use br_agent::host::models::stale_components;
     use br_contracts::Edition;
     let dir = TempDir::new("edition-stale");
@@ -652,6 +662,7 @@ fn edition_switch_keeps_one_embedder_until_the_other_is_complete() {
 
 #[test]
 fn edition_switch_in_settings_file_queues_lite_download() {
+    let _why = br_testwhy::why!("S8 (7099325): switching inference.edition marks edition_set_pending until the target embedder is installed, then marks the other edition's components stale (agents.md 5)");
     use br_agent::host::models::{edition_set_pending, stale_components};
     use br_contracts::Edition;
     let dir = TempDir::new("edition-pending");
@@ -694,6 +705,7 @@ fn edition_switch_in_settings_file_queues_lite_download() {
 
 #[test]
 fn setup_edition_becomes_the_setting_and_junk_is_ignored() {
+    let _why = br_testwhy::why!("4dbc43e: apply_setup_edition persists valid inference.edition values (lite/full) into settings.jsonc and ignores unknown strings (agents.md 3.2)");
     let dir = TempDir::new("setup-edition");
     let host = make_test_host(&dir);
     let file = DataPaths::settings_file(&dir.path().join("home"));
@@ -708,6 +720,7 @@ fn setup_edition_becomes_the_setting_and_junk_is_ignored() {
 
 #[test]
 fn ocr_retry_keeps_the_warning_without_the_ocr_model_and_restarts_the_worker_with_it() {
+    let _why = br_testwhy::why!("23b6c48: ocr_retry must report retried = false with models_missing = [ocr] when OCR is not installed, and restart the worker once OCR is present (agents.md 3.2)");
     let dir = TempDir::new("ocr-retry");
     let host = make_test_host(&dir);
     let m_ocr = br#"{"id":"ocr"}"#.to_vec();
@@ -745,6 +758,7 @@ fn ocr_retry_keeps_the_warning_without_the_ocr_model_and_restarts_the_worker_wit
 
 #[test]
 fn models_remove_deletes_one_component() {
+    let _why = br_testwhy::why!("9a5943c: models_remove deletes a single complete or partial model component directory and refuses missing or unknown component IDs (agents.md 3.2)");
     let dir = TempDir::new("models-remove");
     let host = make_test_host(&dir);
     let m_a = br#"{"id":"ocr"}"#.to_vec();
@@ -791,6 +805,7 @@ fn models_remove_deletes_one_component() {
 
 #[test]
 fn empty_component_folders_are_removed_but_partial_files_stay() {
+    let _why = br_testwhy::why!("a5040fc: leftover empty component folders confused model status; remove_empty_dir_tree must delete empty trees while preserving .part download files (agents.md 5)");
     let dir = TempDir::new("models-empty-tree");
     let root = dir.path();
     let empty = root.join("embeddinggemma-2-lite");
@@ -807,6 +822,7 @@ fn empty_component_folders_are_removed_but_partial_files_stay() {
 
 #[test]
 fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
+    let _why = br_testwhy::why!("aa6adb8: post-benchmark pruning removes unused siglip2-base, legacy clip-vit, unreferenced OCR files, and unused NSFW precisions while keeping active files (agents.md 3.2)");
     let dir = TempDir::new("post-bench-prune");
     let host = make_test_host(&dir);
     let home = dir.path().join("home");
@@ -900,6 +916,7 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
 
 #[test]
 fn siglip_installed_after_the_benchmark_is_kept() {
+    let _why = br_testwhy::why!("N1 (f2ce158): pruning deleted SigLIP 2 installed after an older device.json benchmark; prune_stale_models must keep SigLIP 2 until a newer benchmark excludes it (agents.md 5)");
     let dir = TempDir::new("siglip-after-bench");
     let host = make_test_host(&dir);
     let home = dir.path().join("home");
@@ -962,6 +979,7 @@ fn siglip_installed_after_the_benchmark_is_kept() {
 
 #[test]
 fn lite_does_not_offer_or_download_full_only_needed_models() {
+    let _why = br_testwhy::why!("N4 (7645c1c): Lite edition offered Full-only components from models-needed.json; models_list must filter needed models to Lite-set components (agents.md 5)");
     let dir = TempDir::new("needed-lite");
     let host = make_test_host(&dir);
     let home = dir.path().join("home");
@@ -997,6 +1015,7 @@ fn lite_does_not_offer_or_download_full_only_needed_models() {
 
 #[test]
 fn needed_files_are_listed_and_downloaded_on_request() {
+    let _why = br_testwhy::why!("aa6adb8: models-needed.json lists missing script/variant files in models_list().needed, survives failed downloads, and clears needed + selection exclusions once downloaded (agents.md 3.2)");
     let dir = TempDir::new("needed-download");
     let host = make_test_host(&dir);
     let home = dir.path().join("home");
@@ -1087,6 +1106,7 @@ fn needed_files_are_listed_and_downloaded_on_request() {
 
 #[test]
 fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
+    let _why = br_testwhy::why!("S7 (37076dd, 7ba708a): concurrent apply_ocr_choice and models_download(ocr) must serialize without file-lock races and keep the previous recogniser until the new one loads (agents.md 5)");
     let dir = TempDir::new("ocr-choice-race");
     let home = dir.path().join("home");
     let install = dir.path().join("install");
@@ -1177,6 +1197,7 @@ fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
 
 #[test]
 fn ner_choice_downloads_only_active_variant_and_prunes_old_on_switch() {
+    let _why = br_testwhy::why!("96a53d7: NER downloads only the variant for the active device (int8 on CPU, fp32 on iGPU) and prunes the replaced variant before emitting done (agents.md 3.2)");
     let dir = TempDir::new("ner-choice");
     let home = dir.path().join("home");
     let install = dir.path().join("install");
@@ -1265,6 +1286,7 @@ fn ner_choice_downloads_only_active_variant_and_prunes_old_on_switch() {
 
 #[test]
 fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
+    let _why = br_testwhy::why!("38df243: auto_fetch_ocr fetches only missing OCR files without touching other needed models, retries at most once per run on failure, and restarts worker on success (agents.md 5)");
     let dir = TempDir::new("auto-fetch-ocr");
     let host = make_test_host(&dir);
     let home = dir.path().join("home");
@@ -1393,6 +1415,7 @@ fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
 
 #[test]
 fn ensure_ner_choice_writes_the_cpu_variant_once_and_keeps_other_choices() {
+    let _why = br_testwhy::why!("52f412e: ensure_ner_choice waits until benchmarked, excludes fp32 on CPU once while keeping other components' exclusions and any existing NER selection (agents.md 5)");
     let dir = TempDir::new("ner-choice-start");
     let home = dir.path().join("home");
     let install = dir.path().join("install");
@@ -1464,6 +1487,7 @@ fn ensure_ner_choice_writes_the_cpu_variant_once_and_keeps_other_choices() {
 
 #[test]
 fn component_meta_for_nsfw_filter() {
+    let _why = br_testwhy::why!("X1g (302987b): component_meta(nsfw-filter) returns the documented Models page title 'Celarvel NSFW Filter 1.0' and description (agents.md 3.2)");
     let (title, desc) = br_agent::host::models::component_meta("nsfw-filter");
     assert_eq!("Celarvel NSFW Filter 1.0", title);
     assert_eq!("Explicit-image filter", desc);
@@ -1471,6 +1495,7 @@ fn component_meta_for_nsfw_filter() {
 
 #[test]
 fn fetch_nsfw_models_when_missing() {
+    let _why = br_testwhy::why!("PRIVACY / X1g (302987b): fetch_nsfw_models skips download while privacy.nsfwFilter is off and auto-fetches nsfw-filter when enabled (agents.md 3.2)");
     let dir = TempDir::new("fetch-nsfw");
     let manifest_bytes = br#"{"id":"nsfw-filter"}"#.to_vec();
     let weights_bytes = b"nsfw-cnn-bytes".to_vec();
@@ -1518,6 +1543,7 @@ fn fetch_nsfw_models_when_missing() {
 
 #[test]
 fn prune_after_bench_keeps_used_nsfw_precision() {
+    let _why = br_testwhy::why!("X1g (302987b): prune_stale_models respects explicit privacy.nsfwPrecision overrides and, on auto after benchmark, prunes unused NSFW precision files (agents.md 3.2)");
     let dir = TempDir::new("prune-nsfw-prec");
     let (core, host) = host_with_core(&dir);
     let home = dir.path().join("home");
@@ -1567,6 +1593,7 @@ fn prune_after_bench_keeps_used_nsfw_precision() {
 
 #[test]
 fn prune_after_bench_keeps_the_files_the_pick_caches_name() {
+    let _why = br_testwhy::why!("edaf4e3: post-bench pruning deleted files chosen in ner-device.json and ocr-device.json pick caches; prune_stale_models must retain picked NER and OCR files (agents.md 5)");
     let dir = TempDir::new("prune-picks");
     let (_core, host) = host_with_core(&dir);
     let home = dir.path().join("home");
@@ -1627,6 +1654,7 @@ fn prune_after_bench_keeps_the_files_the_pick_caches_name() {
 
 #[test]
 fn prune_keeps_the_bench_picks_even_when_settings_name_other_files() {
+    let _why = br_testwhy::why!("3c478fd: pruning deleted benchmark-picked OCR and NSFW files when settings named another override; prune_stale_models must keep both benchmark picks and settings-named files");
     let dir = TempDir::new("prune-picks-explicit");
     let (core, host) = host_with_core(&dir);
     let home = dir.path().join("home");
@@ -1709,6 +1737,7 @@ fn prune_keeps_the_bench_picks_even_when_settings_name_other_files() {
 
 #[test]
 fn siglip_not_pruned_when_chosen() {
+    let _why = br_testwhy::why!("X3a (1a19709): setting inference.embeddingModel to siglip2 must prevent prune_stale_models from deleting siglip2-base even when device.json names embeddinggemma-2 (agents.md 3.2)");
     let dir = TempDir::new("siglip-keep-x3a");
     let (core, host) = host_with_core(&dir);
     let home = dir.path().join("home");
@@ -1784,6 +1813,7 @@ fn host_with_core(
 
 #[test]
 fn saved_settings_record_the_files_they_need_at_once() {
+    let _why = br_testwhy::why!("C-5/D-1 (94a0082): saving settings that select an uninstalled variant did not surface needed downloads until restart; record_settings_needs must write models-needed.json at once");
     use br_agent::host::{AgentHost, AgentOptions};
     use br_contracts::CoreHostOptions;
     use br_core::CoreHost;
@@ -1864,6 +1894,7 @@ fn mark_benchmarked(home: &std::path::Path) {
 
 #[test]
 fn variants_stay_until_a_benchmark_measured_them() {
+    let _why = br_testwhy::why!("6d3b2ed: benchmarked_kinds returns empty before benchmarking and skips any kind whose manifest is newer than balance-cache so new variants are not pruned before measurement");
     use br_agent::host::models::benchmarked_kinds;
     let dir = TempDir::new("bench-gate");
     let home = dir.path().join("home");
@@ -1892,6 +1923,7 @@ fn variants_stay_until_a_benchmark_measured_them() {
 
 #[test]
 fn rebenchmark_brings_back_every_version_of_installed_models_but_not_siglip() {
+    let _why = br_testwhy::why!("6c8cfd4: variant_components includes every variant of installed models (including sibling Whisper models) while excluding siglip2-base, uninstalled models, and Full-only sets in Lite");
     use br_agent::host::models::{variant_components, variant_missing_bytes};
     let dir = TempDir::new("variants");
     let models = dir.path().join("models");

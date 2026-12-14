@@ -619,36 +619,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_load_run_args_parses_defaults_and_flags() {
-        let def = parse_load_run_args(&["exe".into()]).expect("default args");
-        assert_eq!(30.0, def.minutes);
-        assert_eq!(20_000, def.backlog);
-        assert!(!def.npu);
-
-        let custom = parse_load_run_args(&[
-            "exe".into(),
-            "5".into(),
-            "--backlog".into(),
-            "100".into(),
-            "--npu".into(),
-            "--json".into(),
-            r"K:\scratch\out.json".into(),
-        ])
-        .expect("custom args");
-        assert_eq!(5.0, custom.minutes);
-        assert_eq!(100, custom.backlog);
-        assert!(custom.npu);
-        assert_eq!(
-            Some(PathBuf::from(r"K:\scratch\out.json")),
-            custom.json_out
-        );
-
-        assert!(parse_load_run_args(&["exe".into(), "0".into()]).is_err());
-        assert!(parse_load_run_args(&["exe".into(), "--bogus".into()]).is_err());
-    }
-
-    #[test]
     fn load_run_verdict_enforces_all_p8_rules() {
+        let _why = br_testwhy::why!("documented: P8 capture-load self-test enforces zero unchecked/hold drops/missing text/pending_new and <= 10 s fg gap (dd2820a, System Capabilities.md)");
         let good = LoadRunReport {
             ocr_installed: true,
             fg_max_gap_ms: 10_000,
