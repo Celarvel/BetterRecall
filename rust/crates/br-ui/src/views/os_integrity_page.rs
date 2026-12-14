@@ -439,6 +439,7 @@ mod tests {
 
     #[test]
     fn last_check_is_local_short_time() {
+        let _why = br_testwhy::why!("U24 (86e9aac): OS Integrity page displayed raw UTC timestamps; last_check_text must format valid timestamps in local time (agents.md 5)");
         let s = last_check_text("2026-12-01T14:05:03.123Z");
         assert!(!s.contains('T') && !s.contains(".123"), "{s}");
         assert!(s.contains("2026") && (s.ends_with("AM") || s.ends_with("PM")), "{s}");

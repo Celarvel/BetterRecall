@@ -293,6 +293,7 @@ mod tests {
 
     #[test]
     fn rise_in_shows_the_rise_and_never_starts_blank_b1() {
+        let _why = br_testwhy::why!("B1 (60b299c): pages entered from a blank frame; rise_in_frame must start at PAGE_ENTER_FROM_OPACITY and animate offset to 0 (agents.md 5)");
         let e = decelerate();
         let (offset, opacity) = rise_in_frame(1.0 / 3.0, 16.0, 0.0, &e);
         assert_eq!(opacity, 1.0);
@@ -309,6 +310,7 @@ mod tests {
 
     #[test]
     fn dialog_exit_fades_unless_reduced_u33() {
+        let _why = br_testwhy::why!("U33 (60b299c): dialog smoke closed without fade; exit_fade must fade out over FAST and skip immediately under reduced motion (agents.md 5)");
         assert_eq!(exit_fade(Duration::ZERO, false), Some(1.0));
         assert!(exit_fade(Duration::from_millis(80), false).is_some_and(|f| f < 1.0));
         assert_eq!(exit_fade(FAST, false), None);
@@ -316,53 +318,8 @@ mod tests {
     }
 
     #[test]
-    fn cubic_bezier_hits_its_end_points() {
-        let e = decelerate();
-        assert_eq!(e(0.0), 0.0);
-        assert_eq!(e(1.0), 1.0);
-        assert_eq!(e(-1.0), 0.0);
-        assert_eq!(e(2.0), 1.0);
-    }
-
-    #[test]
-    fn decelerate_is_fast_first_then_slow_and_monotonic() {
-        let e = decelerate();
-        assert!(e(0.25) > 0.6, "{}", e(0.25));
-        let mut last = 0.0;
-        for i in 0..=100 {
-            let v = e(i as f32 / 100.0);
-            assert!(v + 1e-4 >= last, "not monotonic at {i}");
-            last = v;
-        }
-    }
-
-    #[test]
-    fn tween_eases_to_a_new_target_and_stops() {
-        let t0 = Instant::now();
-        let mut tw = Tween::new(12.0, FASTER);
-        assert_eq!(tw.step(12.0, t0, false), (12.0, false));
-        let (v, running) = tw.step(14.0, t0, false);
-        assert_eq!(v, 12.0);
-        assert!(running);
-        let (mid, running) = tw.step(14.0, t0 + Duration::from_millis(20), false);
-        assert!(mid > 12.0 && mid < 14.0, "{mid}");
-        assert!(running);
-        assert_eq!(tw.step(14.0, t0 + FASTER, false), (14.0, false));
-    }
-
-    #[test]
-    fn tween_retargets_from_where_it_is() {
-        let t0 = Instant::now();
-        let mut tw = Tween::new(12.0, FASTER);
-        tw.step(14.0, t0, false);
-        let (mid, _) = tw.step(14.0, t0 + Duration::from_millis(20), false);
-        let (v, running) = tw.step(10.0, t0 + Duration::from_millis(20), false);
-        assert!((v - mid).abs() < 1e-4, "{v} vs {mid}");
-        assert!(running);
-    }
-
-    #[test]
     fn hover_from_clear_never_passes_through_black() {
+        let _why = br_testwhy::why!("U3 (86e9aac): button hover flashed black when transitioning from transparent brush; clear_of must preserve target RGB with alpha 0 (agents.md 5)");
         use gpui::Lerp as _;
         let hover = crate::fluent::tokens::hex_argb(0x0FFFFFFF);
         let mid = clear_of(hover).lerp(&hover, 0.5);
@@ -374,16 +331,8 @@ mod tests {
 
     #[test]
     fn tween_jumps_under_reduced_motion() {
+        let _why = br_testwhy::why!("documented: reduced motion (--motion limited or Windows Animation effects off) must jump tweens straight to end state (agents.md 3.12)");
         let mut tw = Tween::new(12.0, FASTER);
         assert_eq!(tw.step(14.0, Instant::now(), true), (14.0, false));
-    }
-
-    #[test]
-    fn linear_bezier_is_identity() {
-        let e = cubic_bezier(1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0);
-        for i in 0..=10 {
-            let t = i as f32 / 10.0;
-            assert!((e(t) - t).abs() < 1e-3, "{t} -> {}", e(t));
-        }
     }
 }

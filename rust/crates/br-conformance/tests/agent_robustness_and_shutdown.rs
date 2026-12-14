@@ -12,6 +12,7 @@ use br_core::{CancelToken, PipeClient as RawPipe};
 
 #[test]
 fn truncated_and_oversized_frames_drop_or_reject_client_and_agent_keeps_serving() {
+    let _why = br_testwhy::why!("documented: line pipes enforce 4096 B public and 65536 B UI frame caps and reject truncated/oversized clients while serving others (agents.md 2.2)");
     let Some(h) = agent_harness!(|s| s.ipc.enabled = true) else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);
@@ -88,6 +89,7 @@ fn truncated_and_oversized_frames_drop_or_reject_client_and_agent_keeps_serving(
 
 #[test]
 fn eight_concurrent_ui_pipe_clients_are_served() {
+    let _why = br_testwhy::why!("documented: UI pipe server maintains 8 concurrent pipe instances serving parallel requests (agents.md 2.2)");
     let Some(h) = agent_harness!() else { return };
     let (agent, _) = h.start_and_connect_ui("c0", None);
     h.setup_passphrase_and_wait_store("c0", None);
@@ -119,6 +121,7 @@ fn eight_concurrent_ui_pipe_clients_are_served() {
 
 #[test]
 fn quit_event_exits_zero_within_10s_stops_worker_child_and_removes_pid_file() {
+    let _why = br_testwhy::why!("documented: scoped quit event stops agent within 10 s with exit 0, terminates worker child, and removes agent.pid (agents.md 2.1, 3.2)");
     let Some(h) = agent_harness!() else { return };
     let (agent, _) = h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);

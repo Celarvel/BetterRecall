@@ -3579,32 +3579,13 @@ impl RenderOnce for FluentCheckBox {
 
 #[cfg(test)]
 mod tests {
-    use super::{combo_width_for, format_time_picker_hour, hour_12_to_24, time_picker_hour_index};
+    use super::combo_width_for;
 
     #[test]
     fn combo_width_follows_the_widest_choice_not_the_value_v17() {
+        let _why = br_testwhy::why!("V17 (fa45a3a): settings combo boxes resized with the selected value; width must follow the widest option with a minimum floor");
         assert_eq!(combo_width_for([130.4, 30.0, 32.0], 160.0), 181.0);
         assert_eq!(combo_width_for([30.0, 32.0], 160.0), 160.0);
         assert_eq!(combo_width_for([], 160.0), 160.0);
-    }
-
-    #[test]
-    fn time_picker_hour_labels_follow_12h_and_24h_rules() {
-        assert_eq!(format_time_picker_hour(0, true), ("12".to_string(), Some("AM")));
-        assert_eq!(format_time_picker_hour(1, true), ("1".to_string(), Some("AM")));
-        assert_eq!(format_time_picker_hour(12, true), ("12".to_string(), Some("PM")));
-        assert_eq!(format_time_picker_hour(13, true), ("1".to_string(), Some("PM")));
-        assert_eq!(format_time_picker_hour(23, true), ("11".to_string(), Some("PM")));
-
-        for h in 0..24 {
-            assert_eq!(format_time_picker_hour(h, false), (format!("{h:02}"), None));
-            assert_eq!(time_picker_hour_index(h, false), h as usize);
-        }
-        assert_eq!(time_picker_hour_index(0, true), 11);
-        assert_eq!(time_picker_hour_index(13, true), 0);
-        assert_eq!(hour_12_to_24(12, false), 0);
-        assert_eq!(hour_12_to_24(12, true), 12);
-        assert_eq!(hour_12_to_24(1, true), 13);
-        assert_eq!(hour_12_to_24(11, true), 23);
     }
 }

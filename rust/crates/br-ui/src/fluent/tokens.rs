@@ -805,6 +805,7 @@ mod tests {
 
     #[test]
     fn dark_and_light_tokens_match_generic_xaml() {
+        let _why = br_testwhy::why!("documented: GPUI copies WinUI exactly; dark/light tokens are WinAppSDK 2.6.5 generic.xaml colours (agents.md 3.12)");
         let accent = AccentPalette::default();
         let dark = FluentTheme::dark(accent);
         let light = FluentTheme::light(accent);
@@ -822,6 +823,7 @@ mod tests {
 
     #[test]
     fn dark_text_on_a_light_accent_is_black() {
+        let _why = br_testwhy::why!("05b1bbe: Dark theme accent fills use the Windows accent color with black or white text chosen by WCAG luminance (agents.md 3.12)");
         let accent = AccentPalette {
             base: hex_argb(0xFFFFB900),
             ..AccentPalette::default()
@@ -833,6 +835,7 @@ mod tests {
 
     #[test]
     fn destructive_buttons_read_in_dark_and_light() {
+        let _why = br_testwhy::why!("V1 (c0585d6): destructive buttons were unreadable in Dark and Light themes; danger fills must keep WCAG contrast ratio >= 4.5");
         for t in [
             FluentTheme::dark(AccentPalette::default()),
             FluentTheme::light(AccentPalette::default()),
@@ -851,6 +854,7 @@ mod tests {
 
     #[test]
     fn high_contrast_uses_opaque_system_window_bg() {
+        let _why = br_testwhy::why!("documented: high contrast uses opaque GetSysColor window background (agents.md 3.12 Fluent kit)");
         let hc = FluentTheme::high_contrast(HighContrastColors::default());
         assert!(hc.is_high_contrast());
         assert_eq!(hc.window_bg.alpha, 1.0);

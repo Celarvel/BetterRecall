@@ -83,6 +83,7 @@ fn compare(fixtures: &[(&str, String)]) {
 
 #[test]
 fn mcp_tool_list_fixture_matches_tools_json() {
+    let _why = br_testwhy::why!("documented: MCP TOOLS_JSON wire schema must match tests/fixtures/contracts/McpToolList.json byte for byte (agents.md 3.8)");
     compare(&[("McpToolList", mcp_tool_list())]);
 }
 
@@ -135,6 +136,7 @@ fn segment() -> TranscriptSegment {
 
 #[test]
 fn worker_contract_fixtures_match_contracts_json() {
+    let _why = br_testwhy::why!("documented: br-contracts wire JSON formats must match tests/fixtures/contracts/*.json byte for byte across agent, worker, UI, and MCP (agents.md 2.3, 3.11)");
     let fixtures: Vec<(&str, String)> = vec![
         (
             "WorkerRequest",

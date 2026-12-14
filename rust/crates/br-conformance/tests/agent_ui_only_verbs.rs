@@ -25,6 +25,7 @@ const EXPECTED_CATALOG_IDS: [&str; 10] = [
 
 #[test]
 fn ui_only_verbs_answer_on_ui_pipe_and_are_refused_on_public_pipe() {
+    let _why = br_testwhy::why!("documented: UI-only verbs models list and update status succeed on the UI pipe and return Unknown command on the public pipe (agents.md 2.2)");
     let Some(h) = agent_harness!(|s| s.ipc.enabled = true) else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);

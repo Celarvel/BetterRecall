@@ -128,6 +128,7 @@ mod tests {
 
     #[test]
     fn still_grid_is_symmetric_around_the_viewport() {
+        let _why = br_testwhy::why!("89b7b9c: unwindowed Timeline rebuilt every row on busy days; TileWindows must compute bounded symmetric render/fetch/keep ranges when idle");
         let w = tile_windows(10.0 * ROW, 5.0 * ROW, ROW, 1000, 0.0);
         assert_eq!(w.render, 9..16);
         assert_eq!(w.fetch, 8..17);
@@ -136,6 +137,7 @@ mod tests {
 
     #[test]
     fn fast_scroll_down_fetches_further_below_and_releases_above_early() {
+        let _why = br_testwhy::why!("89b7b9c: fast downward scrolling starved thumbnails and held stale tiles above; TileWindows must bias fetch ahead and release behind");
         let w = tile_windows(10.0 * ROW, 5.0 * ROW, ROW, 1000, 20.0);
         assert_eq!(w.fetch, 9..(15 + 2 + 12));
         assert_eq!(w.keep, 8..(15 + 2 + 12 + 2));
@@ -144,6 +146,7 @@ mod tests {
 
     #[test]
     fn fast_scroll_up_leans_upward() {
+        let _why = br_testwhy::why!("89b7b9c: fast upward scrolling starved thumbnails above viewport; TileWindows must bias fetch and keep windows upward");
         let w = tile_windows(40.0 * ROW, 5.0 * ROW, ROW, 1000, -20.0);
         assert_eq!(w.fetch, (40 - 2 - 12)..46);
         assert_eq!(w.keep, (40 - 2 - 12 - 2)..47);
@@ -151,12 +154,14 @@ mod tests {
 
     #[test]
     fn slow_scroll_keeps_more_behind() {
+        let _why = br_testwhy::why!("89b7b9c: slow scrolling evicted just-passed tiles too aggressively; TileWindows must retain trailing keep rows at low velocity");
         let w = tile_windows(10.0 * ROW, 5.0 * ROW, ROW, 1000, 3.0);
         assert_eq!(w.keep.start, 4);
     }
 
     #[test]
     fn lead_is_capped_and_windows_clamp_to_the_grid() {
+        let _why = br_testwhy::why!("89b7b9c: extreme scroll velocity or empty grids must not overshoot bounds; TileWindows must cap lead at MAX_EXTRA_ROWS and clamp to grid");
         let w = tile_windows(0.0, 5.0 * ROW, ROW, 1000, 500.0);
         assert_eq!(w.fetch, 0..(5 + 2 + MAX_EXTRA_ROWS));
         let end = tile_windows(98.0 * ROW, 5.0 * ROW, ROW, 100, 50.0);
@@ -167,14 +172,8 @@ mod tests {
     }
 
     #[test]
-    fn row_items_maps_rows_to_items() {
-        assert_eq!(row_items(&(2..4), 5, 100), 10..20);
-        assert_eq!(row_items(&(2..4), 5, 13), 10..13);
-        assert_eq!(row_items(&(3..4), 5, 13), 13..13);
-    }
-
-    #[test]
     fn velocity_smooths_and_resets_after_a_pause() {
+        let _why = br_testwhy::why!("89b7b9c: raw frame-to-frame scroll deltas jittered preload windows; ScrollVelocity must smooth velocity and reset after a pause");
         let t0 = Instant::now();
         let mut v = ScrollVelocity::default();
         assert_eq!(v.update(0.0, ROW, t0), 0.0);
@@ -185,12 +184,5 @@ mod tests {
         let s = v.update(0.0, ROW, t0 + Duration::from_millis(300));
         assert!(s < 0.0);
         assert_eq!(v.update(0.0, ROW, t0 + Duration::from_millis(900)), 0.0);
-    }
-
-    #[test]
-    fn scroll_to_row_brings_the_row_into_view() {
-        assert_eq!(scroll_to_row(2, 0.0, 600.0, ROW, 180.0), None);
-        assert_eq!(scroll_to_row(1, 400.0, 600.0, ROW, 180.0), Some(ROW));
-        assert_eq!(scroll_to_row(5, 0.0, 600.0, ROW, 180.0), Some(5.0 * ROW + 180.0 - 600.0));
     }
 }

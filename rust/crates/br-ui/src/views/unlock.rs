@@ -620,6 +620,7 @@ mod tests {
 
     #[test]
     fn errors_sit_next_to_their_field() {
+        let _why = br_testwhy::why!("214cdbb: unlock panel showed field errors away from their inputs; error_field must route code, confirm, new-password and panel errors to their fields");
         assert_eq!(ErrField::Code, error_field("Wrong recovery code."));
         assert_eq!(ErrField::Code, error_field("Enter your recovery code."));
         assert_eq!(
@@ -635,6 +636,7 @@ mod tests {
 
     #[test]
     fn translated_errors_still_sit_next_to_their_field_s17_5_06() {
+        let _why = br_testwhy::why!("S17-5-06 (bcd1132): unlock errors were misplaced in non-English UI because matching used English substrings; error_field_in must match translated strings");
         let de = crate::i18n::parse_catalog(include_str!("../../locales/de.json")).unwrap();
         let tr_de = |en: &'static str| -> &'static str { de.get(en).copied().unwrap_or(en) };
         let rule = tr_de("The password must be 6 to 256 characters.");
@@ -658,6 +660,7 @@ mod tests {
 
     #[test]
     fn panel_top_is_one_value_per_window_height() {
+        let _why = br_testwhy::why!("214cdbb: unlock panel jumped vertically across states; panel_top must be deterministic per window height within [24, 160] px");
         assert_eq!(panel_top(800.0), panel_top(800.0));
         assert!(panel_top(200.0) >= 24.0);
         assert!(panel_top(2000.0) <= 160.0);
@@ -665,6 +668,7 @@ mod tests {
 
     #[test]
     fn body_line_does_not_repeat_the_title() {
+        let _why = br_testwhy::why!("214cdbb: unlock panel body line repeated the 'is locked' title across unlock modes; body_line must not duplicate the heading");
         for mode in [
             EffectiveUnlockMode::Hello,
             EffectiveUnlockMode::Password,

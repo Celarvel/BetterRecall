@@ -355,6 +355,7 @@ mod ocr_text_tests {
 
     #[test]
     fn tokens_flow_into_paragraphs_without_junk() {
+        let _why = br_testwhy::why!("78601f7: detail pane showed raw OCR one token per line with icon glyphs; ocr_paragraphs must strip junk symbols and flow words into paragraphs (agents.md 5)");
         let raw = "1\nBetterRecall\n\u{25A1}\nX\nRecycle Bin\n\u{E700}\nTimeline\n<\n12/1/2026\nHome\u{0007}";
         assert_eq!(
             vec!["BetterRecall Recycle Bin Timeline 12/1/2026 Home".to_string()],
@@ -364,6 +365,7 @@ mod ocr_text_tests {
 
     #[test]
     fn a_sentence_ends_a_paragraph() {
+        let _why = br_testwhy::why!("78601f7: readable on-screen OCR formatting must break paragraphs at sentence-ending punctuation instead of merging all text (agents.md 5)");
         let raw = "Save the file.\nThen close\nthe window.\nDone";
         assert_eq!(
             vec![
@@ -377,6 +379,7 @@ mod ocr_text_tests {
 
     #[test]
     fn only_junk_gives_nothing() {
+        let _why = br_testwhy::why!("78601f7: OCR containing only UI icon/glyph noise must produce no paragraphs instead of showing garbage lines (agents.md 5)");
         assert!(ocr_paragraphs("\u{25A1}\n<\n>\nX").is_empty());
     }
 }

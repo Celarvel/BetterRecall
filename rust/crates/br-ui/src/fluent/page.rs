@@ -29,6 +29,7 @@ mod tests {
 
     #[test]
     fn rows_fill_the_area_less_the_side_padding() {
+        let _why = br_testwhy::why!("V8/V33 (0d7ac6e): page content column widths varied across views; shared row_width must fill available width minus padding with a 240 px floor");
         assert_eq!(row_width(1000.0), 952.0);
         assert_eq!(row_width(100.0), 240.0);
     }

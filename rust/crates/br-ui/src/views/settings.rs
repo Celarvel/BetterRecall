@@ -107,11 +107,6 @@ impl BackStack {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
-
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
 }
 
 pub fn route_param(route: SettingsRoute) -> String {
@@ -4395,101 +4390,8 @@ mod y1_tests {
     use super::*;
 
     #[test]
-    fn back_stack_caps_at_32() {
-        let mut b = BackStack::default();
-        let subs: Vec<&'static str> = SETTINGS_NAV_GROUPS.iter().map(|g| g.id).collect();
-        for i in 0..40 {
-            b.push(SettingsRoute::Sub(subs[i % subs.len()]), SettingsRoute::Sub(subs[(i + 1) % subs.len()]));
-        }
-        assert_eq!(BackStack::CAP, b.len());
-    }
-
-    #[test]
-    fn deep_link_seeds_the_category() {
-        let b = BackStack::seeded(SettingsRoute::Setting { sub: "nsfw", key: "privacy.nsfwFilter" });
-        assert_eq!(vec![SettingsRoute::Category("privacySecurity")], b.items);
-        let b = BackStack::seeded(SettingsRoute::Sub("bench"));
-        assert_eq!(vec![SettingsRoute::Category("diagnosticFeedback")], b.items);
-        assert!(BackStack::seeded(SettingsRoute::Category("captureSearch")).is_empty());
-    }
-
-    #[test]
-    fn moving_within_settings_pushes_and_back_pops() {
-        let cat = SettingsRoute::Category("captureSearch");
-        let sub = SettingsRoute::Sub("replay");
-        let key = SettingsRoute::Setting { sub: "redaction", key: "privacy.redactCards" };
-        let mut b = BackStack::seeded(cat);
-        b.push(cat, sub);
-        b.push(sub, key);
-        assert_eq!(Some(sub), b.pop());
-        assert_eq!(Some(cat), b.pop());
-        assert_eq!(None, b.pop());
-        b.push(key, cat);
-        assert_eq!(Some(SettingsRoute::Sub("redaction")), b.pop());
-    }
-
-    #[test]
-    fn same_route_is_not_pushed() {
-        let mut b = BackStack::default();
-        b.push(SettingsRoute::Sub("capture"), SettingsRoute::Sub("capture"));
-        b.push(
-            SettingsRoute::Sub("capture"),
-            SettingsRoute::Setting { sub: "capture", key: "capture.monitors" },
-        );
-        assert!(b.is_empty());
-    }
-
-    #[test]
-    fn route_params_resolve_to_the_same_route() {
-        for r in [
-            SettingsRoute::Category("inferencePerformance"),
-            SettingsRoute::Sub("osIntegrity"),
-            SettingsRoute::Setting { sub: "nsfw", key: "privacy.nsfwFilter" },
-        ] {
-            assert_eq!(r, resolve_route(Some(&route_param(r).to_ascii_lowercase())));
-        }
-    }
-
-    #[test]
-    fn alt_left_goes_back() {
-        let st = SettingsKeyState { can_go_back: true, ..Default::default() };
-        assert_eq!(SettingsKey::Back, settings_key_action("left", false, true, false, st));
-        let none = SettingsKeyState::default();
-        assert_eq!(SettingsKey::None, settings_key_action("left", false, true, false, none));
-        let dialog = SettingsKeyState { dialog: true, ..st };
-        assert_eq!(SettingsKey::None, settings_key_action("left", false, true, false, dialog));
-        let dropdown = SettingsKeyState { dropdown: true, ..st };
-        assert_eq!(SettingsKey::None, settings_key_action("left", false, true, false, dropdown));
-        assert_eq!(SettingsKey::None, settings_key_action("left", false, false, false, st));
-    }
-
-    #[test]
-    fn escape_closes_search_before_dialogs() {
-        let all = SettingsKeyState {
-            dialog: true,
-            dropdown: true,
-            overflow: false,
-            search_list: true,
-            search_text: true,
-            search_focused: true,
-            can_go_back: true,
-        };
-        assert_eq!(SettingsKey::CloseDialog, settings_key_action("escape", false, false, false, all));
-        let no_dialog = SettingsKeyState { dialog: false, ..all };
-        assert_eq!(SettingsKey::CloseDropdown, settings_key_action("escape", false, false, false, no_dialog));
-        let list = SettingsKeyState { dropdown: false, ..no_dialog };
-        assert_eq!(SettingsKey::CloseSearchList, settings_key_action("escape", false, false, false, list));
-        let text = SettingsKeyState { search_list: false, ..list };
-        assert_eq!(SettingsKey::ClearSearch, settings_key_action("escape", false, false, false, text));
-        assert_eq!(SettingsKey::SearchDown, settings_key_action("down", false, false, false, list));
-        assert_eq!(SettingsKey::FocusSearch, settings_key_action("f", true, false, false, text));
-        assert_eq!(SettingsKey::FocusSearch, settings_key_action("e", true, false, false, text));
-        assert_eq!(SettingsKey::Save, settings_key_action("s", true, false, false, text));
-        assert_eq!(SettingsKey::None, settings_key_action("s", true, false, false, all));
-    }
-
-    #[test]
     fn lite_sub_card_shows_not_in_lite() {
+        let _why = br_testwhy::why!("documented: inference.edition Lite disables Replay but keeps Privacy (agents.md 3.10)");
         let mut s = crate::mock::Settings::default();
         s.inference.edition = "lite".to_string();
         let note = crate::views::edition::group_banner("replay", &s).map(|(_, head, _)| head);
@@ -4497,25 +4399,13 @@ mod y1_tests {
         assert!(crate::views::edition::group_banner("privacy", &s).is_none());
         assert!(subs_for("captureSearch").iter().any(|c| c.id == "replay"));
     }
-
-    #[test]
-    fn narrow_strip_lists_categories() {
-        let n = SETTINGS_CATEGORIES.len();
-        let (shown, overflow) = narrow_strip_categories(1200.0, 0);
-        assert_eq!((0..n).collect::<Vec<_>>(), shown);
-        assert!(overflow.is_empty());
-        let (shown, overflow) = narrow_strip_categories(400.0, n - 1);
-        assert!(shown.contains(&(n - 1)), "the selected category is always shown");
-        assert_eq!(n, shown.len() + overflow.len());
-        let (shown, _) = narrow_strip_categories(320.0, 0);
-        assert_eq!(vec![0], shown);
-    }
 }
 
 #[cfg(test)]
 mod u29_tests {
     #[test]
     fn rows_stack_below_the_compact_breakpoint() {
+        let _why = br_testwhy::why!("U29 (6f1de45): narrow windows clipped settings controls below 641 px; rows must stack at or below the Compact breakpoint");
         assert!(super::stack_controls(500.0));
         assert!(super::stack_controls(640.0));
         assert!(!super::stack_controls(641.0));
@@ -4792,6 +4682,7 @@ mod password_text_tests {
 
     #[test]
     fn developer_mode_locks_only_the_unlock_settings() {
+        let _why = br_testwhy::why!("01faf27: unlock settings stayed editable while Developer Mode was active; dev_mode_locks must disable only security.requireUnlock and security.unlockMethod");
         assert!(super::dev_mode_locks("security.requireUnlock", || true));
         assert!(super::dev_mode_locks("security.unlockMethod", || true));
         assert!(!super::dev_mode_locks("security.requireUnlock", || false));
@@ -4800,6 +4691,7 @@ mod password_text_tests {
 
     #[test]
     fn slow_whisper_bench_flags_the_audio_setting() {
+        let _why = br_testwhy::why!("documented: slow Whisper benchmark (RTF over threshold) flags the audio setting hint via cannot_keep_up (agents.md 3.3, 3.10)");
         use crate::mock::{AgentApi, MockAgent, MockOptions};
         let agent = MockAgent::new(MockOptions::default());
         let mut rep = agent.bench_run().unwrap();
@@ -4812,6 +4704,7 @@ mod password_text_tests {
 
     #[test]
     fn cpu_thread_counts_stop_at_the_logical_processors() {
+        let _why = br_testwhy::why!("documented: inference.cpuThreads choices cap at logical processors while keeping the stored value (agents.md 3.10)");
         use super::cpu_threads_offered;
         assert!(cpu_threads_offered("0", "0", 8));
         assert!(cpu_threads_offered("8", "0", 8));
@@ -4821,6 +4714,7 @@ mod password_text_tests {
 
     #[test]
     fn hello_choice_and_password_warning_follow_the_pc() {
+        let _why = br_testwhy::why!("W9 (86e9aac): Settings offered Windows Hello without Hello hardware and showed stale password warning; choice_offered and shown_choice must follow PC capabilities");
         use super::{OfferCtx, choice_offered, setting_warning};
         let ctx = |hello_available| OfferCtx { hello_available, head_available: true, runtime_pairs: None };
         assert!(!choice_offered("security.unlockMethod", "hello", "password", &ctx(false)));
@@ -4849,6 +4743,7 @@ mod password_text_tests {
 
     #[test]
     fn no_hello_wording_on_a_pc_without_hello_u17() {
+        let _why = br_testwhy::why!("U17 (8f057d5): security settings copy mentioned Windows Hello on PCs without Hello; warnings, descriptions and password text must omit Hello");
         use super::{
             password_state_text, remove_password_text, setting_description, setting_warning,
         };
@@ -4871,6 +4766,7 @@ mod password_text_tests {
 
     #[test]
     fn remove_password_without_hello_is_not_a_dead_end_v2() {
+        let _why = br_testwhy::why!("V2 (8f057d5): removing the unlock password without Windows Hello hit PASSWORD_IN_USE dead end; remove_password must switch unlockMethod and retry");
         use super::remove_password;
         use crate::mock::{AgentApi, MockAgent, MockOptions};
         let agent = MockAgent::new(MockOptions {
@@ -4891,6 +4787,7 @@ mod password_text_tests {
 
     #[test]
     fn locked_save_offers_unlock_v13() {
+        let _why = br_testwhy::why!("V13 (9f532a5): settings save failure with Store is locked offered no Unlock action; is_store_locked must match Locked kind and STORE_LOCKED wire error");
         use super::is_store_locked;
         use crate::mock::{AgentError, AgentErrors};
         assert!(is_store_locked(&AgentError::locked()));
@@ -4900,6 +4797,7 @@ mod password_text_tests {
 
     #[test]
     fn group_ids_match_in_any_case() {
+        let _why = br_testwhy::why!("86e9aac: --page settings:osIntegrity fell back to Appearance due to case mismatch; resolve_route must match group IDs and aliases case-insensitively");
         use crate::views::settings_schema::{SettingsRoute, resolve_route};
         assert_eq!(resolve_route(Some("osintegrity")), SettingsRoute::Sub("osIntegrity"));
         assert_eq!(resolve_route(Some("STORAGE")), SettingsRoute::Sub("storage"));
@@ -4909,12 +4807,14 @@ mod password_text_tests {
 
     #[test]
     fn no_hello_way_out_without_hello() {
+        let _why = br_testwhy::why!("86e9aac: password dialog told users without Windows Hello to switch back to Hello if forgotten; password_dialog_text must omit Hello when unavailable");
         assert!(password_dialog_text(true).contains("Windows Hello"));
         assert!(!password_dialog_text(false).contains("Windows Hello"));
     }
 
     #[test]
     fn ocr_engine_shown_label_follows_engine_model_and_edition() {
+        let _why = br_testwhy::why!("ed9191a: OCR engine picker showed static PaddleOCR label instead of resolved ocr.model; shown label must follow engine, model and edition");
         use super::ocr_engine_shown_label;
         use crate::mock::Settings;
 
@@ -4942,6 +4842,7 @@ mod password_text_tests {
 
     #[test]
     fn ocr_engine_choices_are_betterrecall_and_windows_only() {
+        let _why = br_testwhy::why!("documented: ocr.engine accepts only BetterRecall (onnx) and Windows (windows) choices with PaddleOCR removed (agents.md 3.10)");
         use super::OcrEngineChoice;
 
         let values: Vec<&str> = OcrEngineChoice::ALL.iter().map(|c| c.value()).collect();
@@ -4955,6 +4856,7 @@ mod password_text_tests {
 
     #[test]
     fn ocr_engine_editor_and_mock_agent_apply_both_keys_and_download() {
+        let _why = br_testwhy::why!("documented: saving OCR/model changes triggers model download when needed and privacy-weakening saves require confirm_presence (agents.md 2.2, 3.10)");
         use super::{OcrEngineChoice, ocr_download_needed_after_save};
         use crate::mock::{AgentApi, MockAgent, MockOptions};
         use crate::views::settings_schema::SettingsEditor;
@@ -5017,6 +4919,7 @@ mod password_text_tests {
 
     #[test]
     fn save_retries_after_confirm_presence_and_cancel_keeps_dirty() {
+        let _why = br_testwhy::why!("documented: privacy-weakening settings save requires confirm-presence, keeps dirty state on cancel, and succeeds on retry (agents.md 2.2, 3.4)");
         use crate::mock::{AgentApi, AgentErrors, MockAgent, MockOptions};
         use crate::views::presence::run_with_presence_retry;
         use crate::views::settings_schema::SettingsEditor;

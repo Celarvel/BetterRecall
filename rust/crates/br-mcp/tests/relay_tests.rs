@@ -179,6 +179,7 @@ fn read_json_line(reader: &mut io::BufReader<PipeReader>) -> Value {
 
 #[test]
 fn message_id_tells_requests_from_responses() {
+    let _why = br_testwhy::why!("documented: relay tracks pending calls by kind-prefixed JSON-RPC id (n:/s:), ignoring notifications and BOM/malformed lines (agents.md 3.8)");
     assert_eq!(
         message_id(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n", true),
         Some(("n:7".to_string(), "7".to_string()))
@@ -217,6 +218,7 @@ fn message_id_tells_requests_from_responses() {
 
 #[test]
 fn resolve_install_dir_order() {
+    let _why = br_testwhy::why!("documented: relay resolves install dir in order --install, install.path/registry, then default, rejecting bare --install (agents.md 2.1, 3.8)");
     let args = vec![
         "--install".to_string(),
         r"C:\custom\br".to_string(),
@@ -255,6 +257,7 @@ fn resolve_install_dir_order() {
 
 #[test]
 fn unanswered_requests_are_resent_after_exit_75_and_notifications_are_not() {
+    let _why = br_testwhy::why!("documented: relay restarts server on exit 75 and resends only unanswered requests, never notifications (agents.md 2.1, 3.8)");
     let (mut client_w, relay_in) = mem_pipe();
     let (relay_out, client_r) = mem_pipe();
     let mut client_reader = io::BufReader::new(client_r);
@@ -330,6 +333,7 @@ fn unanswered_requests_are_resent_after_exit_75_and_notifications_are_not() {
 
 #[test]
 fn restart_waits_while_setup_mutex_exists() {
+    let _why = br_testwhy::why!("documented: relay waits for the scoped setup mutex to clear before spawning the replacement MCP server after exit 75 (agents.md 2.1, 3.8)");
     let (mut client_w, relay_in) = mem_pipe();
     let (relay_out, client_r) = mem_pipe();
     let mut client_reader = io::BufReader::new(client_r);
@@ -412,6 +416,7 @@ fn restart_waits_while_setup_mutex_exists() {
 
 #[test]
 fn non_75_exit_without_mutex_ends_relay_and_fails_pending() {
+    let _why = br_testwhy::why!("documented: unexpected non-75 server exit without setup mutex fails pending calls with JSON-RPC -32603 and returns the server exit code (agents.md 3.8)");
     let (mut client_w, relay_in) = mem_pipe();
     let (relay_out, client_r) = mem_pipe();
     let mut client_reader = io::BufReader::new(client_r);
@@ -447,6 +452,7 @@ fn non_75_exit_without_mutex_ends_relay_and_fails_pending() {
 
 #[test]
 fn non_75_exit_restarts_when_mutex_appeared_recently() {
+    let _why = br_testwhy::why!("documented: non-75 server exit within grace after setup mutex appeared triggers relay restart and replays pending calls (agents.md 3.8)");
     let (mut client_w, relay_in) = mem_pipe();
     let (relay_out, client_r) = mem_pipe();
     let mut client_reader = io::BufReader::new(client_r);
@@ -520,6 +526,7 @@ fn non_75_exit_restarts_when_mutex_appeared_recently() {
 
 #[test]
 fn integrity_failure_exits_86_with_stderr_line() {
+    let _why = br_testwhy::why!("documented: relay exits with code 86 and prints a stderr diagnostic when install integrity verification fails (agents.md 3.8)");
     let (_client_w, relay_in) = mem_pipe();
     let (relay_out, _client_r) = mem_pipe();
     let mut stderr = Vec::new();
@@ -541,6 +548,7 @@ fn integrity_failure_exits_86_with_stderr_line() {
 
 #[test]
 fn piped_requests_before_eof_are_answered_even_if_child_starts_slowly_s6_2() {
+    let _why = br_testwhy::why!("S6-2 (2086149): relay exited on client EOF and dropped piped requests; pending calls must flush and receive answers before shutdown");
     let (mut client_w, relay_in) = mem_pipe();
     let (relay_out, client_r) = mem_pipe();
     let mut client_reader = io::BufReader::new(client_r);
@@ -607,6 +615,7 @@ fn piped_requests_before_eof_are_answered_even_if_child_starts_slowly_s6_2() {
 
 #[test]
 fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
+    let _why = br_testwhy::why!("S6-3 (2086149): relay restart lost legacy protocol version and emitted outputSchema; relay must replay initialize with negotiated version and clientInfo");
     let (mut client_w, relay_in) = mem_pipe();
     let (relay_out, client_r) = mem_pipe();
     let mut client_reader = io::BufReader::new(client_r);
@@ -694,6 +703,7 @@ fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
 
 #[test]
 fn install_record_next_to_relay_wins_over_registry() {
+    let _why = br_testwhy::why!("D3 (8d46ade): relay only checked HKCU InstallPath and launched the wrong install for dev/moved homes; install.path beside relay must win over registry");
     assert_eq!(
         br_mcp::RELAY_INSTALL_FILE,
         br_mcp_clients::RELAY_INSTALL_FILE,
@@ -752,6 +762,7 @@ fn install_record_next_to_relay_wins_over_registry() {
 
 #[test]
 fn reinit_request_replays_the_client_params() {
+    let _why = br_testwhy::why!("Fc4 (3ebd3f2): after relay restart approval prompts named client betterrecall-relay; reinit_request must replay client initialize params");
     let client = serde_json::json!({
         "protocolVersion": "2025-06-18",
         "capabilities": {"roots": {}},
@@ -775,6 +786,7 @@ fn reinit_request_replays_the_client_params() {
 
 #[test]
 fn modern_client_without_initialize_is_told_to_list_again_after_restart() {
+    let _why = br_testwhy::why!("N24 (8fea699): modern MCP clients that skip initialize never got notifications/tools/list_changed after relay restart");
     let (mut client_w, relay_in) = mem_pipe();
     let (relay_out, client_r) = mem_pipe();
     let mut client_reader = io::BufReader::new(client_r);
@@ -827,6 +839,7 @@ fn modern_client_without_initialize_is_told_to_list_again_after_restart() {
 
 #[test]
 fn list_changed_without_reinit_only_after_a_listed_restart_n24() {
+    let _why = br_testwhy::why!("N24 (8fea699): restart_needs_list_changed must emit list_changed only on non-initial restarts without reinit after the client listed tools");
     assert!(restart_needs_list_changed(false, false, true));
     assert!(!restart_needs_list_changed(true, false, true), "first start");
     assert!(!restart_needs_list_changed(false, true, true), "re-initialize answer sends it");

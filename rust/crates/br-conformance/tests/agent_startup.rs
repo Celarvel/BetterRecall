@@ -30,6 +30,7 @@ fn starts_with_semver(v: &str) -> bool {
 
 #[test]
 fn starts_writes_pid_serves_ping_and_version_and_rejects_second_agent_on_same_home() {
+    let _why = br_testwhy::why!("documented: one agent per home writes agent.pid, serves ping/version protocol 1, and a second launch on the same home exits 0 cleanly (agents.md 1, 2.2)");
     let Some(h) = agent_harness!() else { return };
     let (agent, server_pid) = h.start_and_connect_ui("ui", None);
     let ui = h.ui();
@@ -58,6 +59,7 @@ fn starts_writes_pid_serves_ping_and_version_and_rejects_second_agent_on_same_ho
 
 #[test]
 fn two_agents_on_different_homes_run_side_by_side() {
+    let _why = br_testwhy::why!("documented: BETTERRECALL_HOME scopes mutexes, pipes, and agent.pid so two agents on distinct homes run side by side (agents.md 2.1, 2.4)");
     let Some(h) = agent_harness!() else { return };
     let home2 = h.new_extra_home(|_| {});
 
@@ -80,6 +82,7 @@ fn two_agents_on_different_homes_run_side_by_side() {
 
 #[test]
 fn untrusted_client_is_rejected_on_ui_and_mcp_pipes() {
+    let _why = br_testwhy::why!("documented: UI and MCP pipes reject any client whose executable path is not the installed UI or MCP binary with Client not allowed. (agents.md 2.1, 2.2)");
     let Some(h) = agent_harness!(|s| s.mcp.enabled = true) else { return };
     h.start_and_connect_ui("ui", None);
 

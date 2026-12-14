@@ -88,6 +88,7 @@ fn set_mtime(path: &Path, t: SystemTime) {
 
 #[test]
 fn worker_exe_fake_mode_end_to_end_with_hardening() {
+    let _why = br_testwhy::why!("documented: worker fake mode honours stdin settings, Matryoshka dim, hardening, 3-day log pruning/rotation, and never logs user content (agents.md 2.3, 3.10)");
     let layout = require_layout!();
     let install = stage("e2e-layout", &layout, WorkerFiles::FakeOnly);
     let scratch = scoped("e2e");
@@ -237,21 +238,25 @@ fn bad_settings_input(kind: &str) {
 
 #[test]
 fn worker_exe_exits_on_bad_settings_input_missing() {
+    let _why = br_testwhy::why!("62f7d8f: worker --settings-stdin must exit 2 on empty stdin and never fall back to default settings (agents.md 2.3)");
     bad_settings_input("missing");
 }
 
 #[test]
 fn worker_exe_exits_on_bad_settings_input_garbage() {
+    let _why = br_testwhy::why!("62f7d8f: worker --settings-stdin must exit 2 on invalid JSON stdin and never fall back to default settings (agents.md 2.3)");
     bad_settings_input("garbage");
 }
 
 #[test]
 fn worker_exe_exits_on_bad_settings_input_huge() {
+    let _why = br_testwhy::why!("62f7d8f: worker --settings-stdin must exit 2 on stdin over the 64 KB limit and never fall back to default settings (agents.md 2.3)");
     bad_settings_input("huge");
 }
 
 #[test]
 fn worker_exe_real_mode_loads_runtimes_under_hardening() {
+    let _why = br_testwhy::why!("58cb483: real worker loads OpenVINO runtime under memory isolation hardening, emits 768-d vectors, and reports missing whisper model (agents.md 2.3)");
     let layout = require_layout!();
     let install = stage("e2ereal", &layout, WorkerFiles::All);
     let root = install.scratch().to_path_buf();
@@ -289,6 +294,7 @@ fn worker_exe_real_mode_loads_runtimes_under_hardening() {
 
 #[test]
 fn worker_exe_rejects_a_pipe_server_that_is_not_the_agent() {
+    let _why = br_testwhy::why!("documented: worker verifies pipe server final path is parent BetterRecall.Agent.exe (exit 4) and rejects invalid pipe names (exit 2) (agents.md 2.3)");
     let layout = require_layout!();
     let exe = direct_worker_exe(&layout);
     let scratch = scoped("reject");

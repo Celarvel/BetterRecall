@@ -462,6 +462,7 @@ mod tests {
 
     #[test]
     fn lite_hides_the_replay_shortcut_v25() {
+        let _why = br_testwhy::why!("V25 (7048818): BetterRecall Lite still showed the replay shortcut row; shortcut_shown must hide replay when replay is unavailable");
         assert!(!shortcut_shown("replay", false));
         assert!(shortcut_shown("replay", true));
         assert!(shortcut_shown("search", false));

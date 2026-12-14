@@ -786,6 +786,7 @@ mod tests {
 
     #[test]
     fn verify_install_outcome_logs_to_integrity_log_s6_7() {
+        let _why = br_testwhy::why!("S6-7 (2086149): relay integrity failure was not logged; verify_install_outcome must write a headless entry to integrity.log");
         let dir = std::env::temp_dir().join(format!(
             "br-mcp-s6-7-{}-{}",
             std::process::id(),
@@ -812,6 +813,7 @@ mod tests {
 
     #[test]
     fn verify_install_outcome_allows_a_changed_file_in_developer_mode() {
+        let _why = br_testwhy::why!("F-5 (fddbb27): relay install check ignored Developer Mode; verify_install_outcome must allow changed files only when developer.mode and HKLM flag are active");
         let tmp = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
         let dir = tmp.join(format!(
             "br-mcp-f5-{}-{}",
@@ -840,6 +842,7 @@ mod tests {
 
     #[test]
     fn relay_copy_check_logs_and_honours_developer_mode_s17_6_03() {
+        let _why = br_testwhy::why!("S17-6-03 (bcd1132): relay self-check skipped integrity.log and Developer Mode; verify_relay_copy must route through enforce_outcome_in");
         let tmp = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
         let dir = tmp.join(format!(
             "br-mcp-s17-6-03-{}-{}",

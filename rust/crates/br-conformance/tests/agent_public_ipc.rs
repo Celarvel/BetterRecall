@@ -22,6 +22,7 @@ fn ui_status(h: &AgentHarness) -> AgentStatus {
 
 #[test]
 fn public_pipe_is_off_by_default_and_toggles_live_via_settings() {
+    let _why = br_testwhy::why!("documented: public pipe is off by default (CLI exit 3), toggles live via ipc.enabled, and exposes only enabled verbs in help (agents.md 2.2, 3.7)");
     let Some(h) = agent_harness!() else { return };
     let (agent, _) = h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);
@@ -67,6 +68,7 @@ fn public_pipe_is_off_by_default_and_toggles_live_via_settings() {
 
 #[test]
 fn public_pipe_allow_clients_filters_connecting_executables() {
+    let _why = br_testwhy::why!("documented: ipc.allowClients enforces executable allow-listing live on the public pipe, returning Client not allowed. for others (agents.md 2.2)");
     let Some(h) = agent_harness!(|s| s.ipc.enabled = true) else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);
@@ -98,6 +100,7 @@ fn public_pipe_allow_clients_filters_connecting_executables() {
 
 #[test]
 fn public_pipe_require_unlocked_refuses_while_locked_and_allows_when_disabled() {
+    let _why = br_testwhy::why!("Fc1 (7957487): public pipe enforces ipc.requireUnlocked and still refuses reads after user lock even when ipc.requireUnlocked is off (agents.md 2.2)");
     let Some(h) = agent_harness!(|s| s.ipc.enabled = true) else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);
@@ -139,6 +142,7 @@ fn public_pipe_require_unlocked_refuses_while_locked_and_allows_when_disabled() 
 
 #[test]
 fn public_pipe_verb_table_and_documented_errors() {
+    let _why = br_testwhy::why!("documented: public pipe returns documented errors for unknown verbs, disabled allowControl/allowPurge/allowThumbnails, and invalid args (agents.md 2.2)");
     let Some(h) = agent_harness!(|s| s.ipc.enabled = true) else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);
@@ -171,6 +175,7 @@ fn public_pipe_verb_table_and_documented_errors() {
 
 #[test]
 fn public_pipe_resume_clears_only_ipc_pause() {
+    let _why = br_testwhy::why!("D5 (agents.md 2.2): public pipe resume clears only an IPC pause and must never clear a user pause");
     let Some(h) = agent_harness!(|s| {
         s.ipc.enabled = true;
         s.ipc.allow_control = true;
@@ -200,6 +205,7 @@ fn public_pipe_resume_clears_only_ipc_pause() {
 
 #[test]
 fn cli_executes_public_ipc_commands_against_running_agent() {
+    let _why = br_testwhy::why!("documented: betterrecall.exe CLI connects to the verified public pipe and executes ipc ping and ipc search with exit 0 (agents.md 3.7)");
     let Some(h) = agent_harness!(|s| {
         s.ipc.enabled = true;
         s.ipc.require_unlocked = false;

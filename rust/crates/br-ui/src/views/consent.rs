@@ -444,6 +444,7 @@ mod tests {
 
     #[test]
     fn limit_names_the_real_unlock_method() {
+        let _why = br_testwhy::why!("V24 (9b2dcaa): Consent page mentioned Windows Hello even on PCs without Hello or using password; limit_text must name the real unlock method (agents.md 3.12, 5)");
         assert!(limit_text(true, "hello").contains("Windows Hello"));
         assert!(!limit_text(false, "hello").contains("Hello"));
         assert!(!limit_text(true, "password").contains("Hello"));

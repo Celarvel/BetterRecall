@@ -1761,6 +1761,7 @@ mod tests {
 
     #[test]
     fn speech_step_sees_real_whisper_component_ids() {
+        let _why = br_testwhy::why!("01faf27: onboarding audio step rejected non-default Whisper models like whisper-small; model_ready must accept any complete Whisper component (agents.md 3.12, 5)");
         let comp = |id: &str, state: &str| ModelComponent {
             id: id.to_string(),
             title: String::new(),
@@ -1786,6 +1787,7 @@ mod tests {
 
     #[test]
     fn w3_w4_card_text_fits_the_pc() {
+        let _why = br_testwhy::why!("W3/W4 (d821e57): Lite onboarding claimed visual search and no-Hello mentioned Windows Hello; adapted_text must fit Lite and no-Hello PCs (agents.md 3.12, 5)");
         let texts: Vec<&str> = PAGES
             .iter()
             .flat_map(|p| p.cards.iter())
@@ -1801,6 +1803,7 @@ mod tests {
 
     #[test]
     fn every_card_writes_a_real_setting_key() {
+        let _why = br_testwhy::why!("documented: every onboarding and What's new card must target a real key present in settings_schema or Settings (agents.md 3.10)");
         let s = Settings::default();
         for c in all_cards() {
             for k in written_keys(c) {
@@ -1815,6 +1818,7 @@ mod tests {
 
     #[test]
     fn s11b_one_decision_per_page_and_few_choices() {
+        let _why = br_testwhy::why!("S11b (991210d, v0.4.6 spec): onboarding like Windows setup, one decision per page with few choices");
         for p in PAGES {
             assert!(!p.cards.is_empty() && p.cards.len() <= 3, "{}", p.id);
         }
@@ -1822,6 +1826,7 @@ mod tests {
 
     #[test]
     fn chip_values_pass_validation() {
+        let _why = br_testwhy::why!("documented: every onboarding chip choice (ui.theme, security.unlockMethod, security.backgroundRelockMin) must pass br_contracts::validate_settings (agents.md 3.10)");
         for c in PAGES.iter().flat_map(|p| p.cards.iter()) {
             let mut s = br_contracts::Settings::default();
             match c.ctl {
@@ -1851,6 +1856,7 @@ mod tests {
 
     #[test]
     fn art_collapses_on_small_windows() {
+        let _why = br_testwhy::why!("documented: onboarding art uses 2-pane layout >=760 px wide, stacked >=560 px tall, and hides below those thresholds (agents.md 3.12)");
         assert!(matches!(art_layout(1200.0, 400.0), ArtLayout::Side(_)));
         assert_eq!(ArtLayout::Top, art_layout(TWO_PANE_MIN_W - 1.0, STACKED_ART_MIN_H));
         assert_eq!(
@@ -1868,6 +1874,7 @@ mod tests {
 
     #[test]
     fn no_filler_lines_and_state_neutral_notes() {
+        let _why = br_testwhy::why!("9b2dcaa: onboarding cards carried filler copy and state-contradicting On./Off. notes; notes must stay state-neutral without filler lines (agents.md 5)");
         let fillers = [
             "Never captured.",
             "Shorter is safer.",
@@ -1888,6 +1895,7 @@ mod tests {
 
     #[test]
     fn info_values_fit_the_value_column() {
+        let _why = br_testwhy::why!("9b2dcaa: long onboarding info values overflowed the value column; every Ctl::Info text must stay <= 40 characters (agents.md 5)");
         let s = Settings::default();
         for c in all_cards() {
             if let Ctl::Info(f) = c.ctl {
@@ -1898,6 +1906,7 @@ mod tests {
 
     #[test]
     fn nothing_that_sends_data_is_switched_on_by_default() {
+        let _why = br_testwhy::why!("documented: privacy defaults keep mcp.enabled, ai.enabled, and update.auto off, and onboarding never writes ai.enabled (agents.md 1, 3.10)");
         let s = Settings::default();
         for k in ["mcp.enabled", "ai.enabled", "update.auto"] {
             assert_eq!(Some(false), s.get_bool(k), "{k}");
@@ -1909,6 +1918,7 @@ mod tests {
 
     #[test]
     fn versions_and_whats_new() {
+        let _why = br_testwhy::why!("documented: ui.onboarded semver comparison triggers What's new only when upgraded past the stored version (agents.md 3.10, 3.12)");
         assert_eq!(Some((0, 4, 2)), parse_version("0.4.2-dev"));
         assert_eq!(Some((1, 2, 0)), parse_version("1.2"));
         assert_eq!(None, parse_version(""));
@@ -1924,6 +1934,7 @@ mod tests {
 
     #[test]
     fn steps_audio_only_when_ready_and_protections_last() {
+        let _why = br_testwhy::why!("documented: onboarding includes Audio only when Whisper is ready, runs Bench before Protections, ends on Protections, and omits Bench in What's new (agents.md 3.12)");
         let audio = PAGES.iter().position(|p| p.id == "audio").unwrap();
         let without = steps(OnboardingMode::Full, "", false);
         let with = steps(OnboardingMode::Full, "", true);
@@ -1959,6 +1970,7 @@ mod tests {
 
     #[test]
     fn only_language_and_theme_apply_live() {
+        let _why = br_testwhy::why!("documented: onboarding applies only ui.language and ui.theme immediately while deferring all other setting writes until Finish (agents.md 3.12)");
         assert!(Write::Str("ui.language", "vi").is_live());
         assert!(Write::Str("ui.theme", "dark").is_live());
         assert!(!Write::Bool("capture.enabled", false).is_live());
@@ -1968,6 +1980,7 @@ mod tests {
 
     #[test]
     fn finish_puts_choices_on_top_of_current_settings() {
+        let _why = br_testwhy::why!("documented: onboarding Finish layers choices onto current settings, stamps ui.onboarded, and flags needs_presence only on privacy weakening (agents.md 3.12)");
         let mut current = Settings::default();
         current.capture.enabled = true;
         current.privacy.nsfw_filter = true;
@@ -1989,6 +2002,7 @@ mod tests {
 
     #[test]
     fn guarded_choices_saved_once_at_finish_with_one_presence() {
+        let _why = br_testwhy::why!("documented: onboarding Finish saves guarded privacy choices once with at most one presence confirmation (agents.md 3.12)");
         let agent = MockAgent::new(MockOptions::default());
         let current = agent.settings();
         assert!(current.privacy.redact_cards && current.security.lock_on_session_lock);
@@ -2014,6 +2028,7 @@ mod tests {
 
     #[test]
     fn skip_writes_only_the_marker() {
+        let _why = br_testwhy::why!("documented: skipping onboarding writes only ui.onboarded without modifying any other user setting (agents.md 3.12)");
         let agent = MockAgent::new(MockOptions::default());
         let before = serde_json::to_value(agent.settings()).unwrap();
         agent

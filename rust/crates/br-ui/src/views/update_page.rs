@@ -786,6 +786,7 @@ mod tests {
 
     #[test]
     fn installed_notes_url_uses_tag_and_passes_prefix_check() {
+        let _why = br_testwhy::why!("documented: installed release notes URL uses Celarvel/BetterRecall tag format and passes the allowed-prefix security check (agents.md 1, 3.9)");
         let url = installed_notes_url();
         assert_eq!(
             url,
@@ -799,6 +800,7 @@ mod tests {
 
     #[test]
     fn notes_url_allowed_rejects_other_hosts() {
+        let _why = br_testwhy::why!("documented: release notes URL security check allows only https://github.com/Celarvel/BetterRecall/releases/ without whitespace (agents.md 1, 3.9)");
         assert!(!notes_url_allowed("https://github.com/evil/BetterRecall/releases/tag/v1"));
         assert!(!notes_url_allowed("https://example.com/Celarvel/BetterRecall/releases/"));
         assert!(!notes_url_allowed("http://github.com/Celarvel/BetterRecall/releases/tag/v1"));

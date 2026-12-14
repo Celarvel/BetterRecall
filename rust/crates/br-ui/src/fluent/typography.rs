@@ -103,6 +103,7 @@ mod tests {
 
     #[test]
     fn ramp_matches_winui3_metrics() {
+        let _why = br_testwhy::why!("documented: GPUI copies WinUI exactly; type ramp mirrors WinUI 3 Segoe UI Variable metrics (agents.md 3.12)");
         let cases = [
             (TypeStyle::Caption, 12.0, 16.0, FONT_TEXT),
             (TypeStyle::Body, 14.0, 19.0, FONT_TEXT),

@@ -67,6 +67,7 @@ fn privacy_log(h: &AgentHarness) -> String {
 
 #[test]
 fn outside_edit_to_guarded_settings_is_restored_at_start_and_reported() {
+    let _why = br_testwhy::why!("F-9 (3cce723): out-of-app weakening edits to guarded settings must be restored at start, raise privacy-restored warning, and log to privacy.log (agents.md 2.1)");
     let Some(h) = agent_harness!() else { return };
     let (first, _) = h.start_and_connect_ui("ui1", None);
     h.setup_passphrase_and_wait_store("ui1", None);
@@ -92,6 +93,7 @@ fn outside_edit_to_guarded_settings_is_restored_at_start_and_reported() {
 
 #[test]
 fn replaced_guard_file_is_reported_as_tampered_and_settings_still_restored() {
+    let _why = br_testwhy::why!("F-9 (3cce723): replacing settings-guard.json must raise privacy-tampered warning, log settings_guard_tampered, and still restore weakened settings (agents.md 2.1)");
     let Some(h) = agent_harness!() else { return };
     let (first, _) = h.start_and_connect_ui("ui1", None);
     h.setup_passphrase_and_wait_store("ui1", None);

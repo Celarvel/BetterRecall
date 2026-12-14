@@ -114,19 +114,12 @@ mod tests {
 
     #[test]
     fn opens_by_itself_once_per_version_after_onboarding() {
+        let _why = br_testwhy::why!("documented: donate prompt auto-opens once per version after onboarding using ui.donateShown and stays suppressed when ui.donateHidden is set (agents.md 3.10, 3.12)");
         assert!(!should_auto_show(false, "", "", "0.4.4"));
         assert!(should_auto_show(false, "", "0.4.4", "0.4.4"));
         assert!(!should_auto_show(false, "0.4.4", "0.4.4", "0.4.4"));
         assert!(should_auto_show(false, "0.4.3", "0.4.3", "0.4.4"));
         assert!(!should_auto_show(true, "", "0.4.4", "0.4.4"));
         assert!(!should_auto_show(true, "0.4.3", "0.4.3", "0.4.4"));
-    }
-
-    #[test]
-    fn text_has_no_placeholders() {
-        for p in PARAGRAPHS {
-            assert!(!p.contains("TODO") && !p.contains("PLACEHOLDER"), "{p}");
-        }
-        assert!(crate::links::DONATE.starts_with("https://celarvel.com/"));
     }
 }

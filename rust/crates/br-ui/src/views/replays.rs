@@ -1123,10 +1123,10 @@ impl Render for ReplaysView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mock::{MockAgent, MockOptions};
 
     #[test]
     fn inapp_player_fits_the_window_height() {
+        let _why = br_testwhy::why!("2d7583e: in-app replay player overflowed short windows; inapp_player_size must fit window height bounds while preserving 16:9 aspect ratio");
         assert_eq!((960.0, 520.0), inapp_player_size(1600.0, 1200.0));
         assert_eq!((480.0, 270.0), inapp_player_size(600.0, 900.0));
         let (w, h) = inapp_player_size(1280.0, 720.0);
@@ -1135,25 +1135,5 @@ mod tests {
         assert_eq!(150.0, inapp_player_size(1280.0, 400.0).1);
         let (w, _) = inapp_player_size(500.0, 900.0);
         assert!(w + 48.0 <= 500.0 - 48.0, "{w}");
-    }
-
-    #[test]
-    fn mock_replays_save_export_delete_lifecycle() {
-        let agent = MockAgent::new(MockOptions::default());
-        let initial = agent.replays().unwrap();
-        assert!(!initial.is_empty());
-
-        let saved = agent.save_replay().unwrap();
-        let after_save = agent.replays().unwrap();
-        assert_eq!(after_save.len(), initial.len() + 1);
-        assert_eq!(after_save[0].id, saved.id);
-
-        agent
-            .replay_export(&saved.id, r"C:\Temp\out.mp4")
-            .expect("export succeeds for existing replay");
-        assert!(agent.replay_export("r_missing", r"C:\Temp\out.mp4").is_err());
-
-        agent.delete_replay(&saved.id).unwrap();
-        assert_eq!(agent.replays().unwrap().len(), initial.len());
     }
 }

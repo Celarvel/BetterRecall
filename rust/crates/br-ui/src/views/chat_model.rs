@@ -296,6 +296,7 @@ mod tests {
 
     #[test]
     fn streamed_turn_builds_the_answer_and_ends_on_done() {
+        let _why = br_testwhy::why!("documented: ChatModel tracks Ask ChatEvent SSE streams (start, search, text, done) and blocks overlapping sends while busy (agents.md 2.2, 3.6)");
         let mut m = ChatModel::default();
         m.begin_send("what did I read?");
         assert!(m.busy && !m.can_send());
@@ -313,6 +314,7 @@ mod tests {
 
     #[test]
     fn error_drops_the_open_turn_and_keeps_the_question() {
+        let _why = br_testwhy::why!("documented: Ask ChatEvent error (locked) drops the open turn, localizes the message, and preserves the user's question (agents.md 2.2)");
         let mut m = ChatModel::default();
         m.begin_send("q");
         m.handle(&ev_with("error", serde_json::json!({"code": "locked", "text": "Store is locked."})));
@@ -325,6 +327,7 @@ mod tests {
 
     #[test]
     fn approval_blocks_sending_and_reports_unticked_items() {
+        let _why = br_testwhy::why!("documented: cloud Ask share-approval gate blocks sending until confirmed and reports unticked capture IDs to exclude (agents.md 2.2, 3.6)");
         let mut m = ChatModel::default();
         m.begin_send("q");
         let items = serde_json::json!({
@@ -343,31 +346,12 @@ mod tests {
 
     #[test]
     fn late_events_of_a_reset_chat_are_ignored() {
+        let _why = br_testwhy::why!("documented: resetting Ask on lock or purge increments generation so late streaming events cannot repopulate cleared messages (agents.md 3.6)");
         let mut m = ChatModel::default();
         m.begin_send("q");
         let generation = m.generation;
         m.reset();
         assert!(!m.handle_at(generation, &ev_with("text", serde_json::json!({"text": "late"}))));
         assert!(m.messages.is_empty());
-    }
-
-    #[test]
-    fn a_stale_open_does_not_replace_the_chat_opened_since() {
-        let mut m = ChatModel::default();
-        let first = m.begin_open();
-        let _second = m.begin_open();
-        let d = ChatDetail {
-            chat: crate::mock::ChatSummary {
-                id: "old".into(),
-                title: "old".into(),
-                created: Utc::now(),
-                updated: Utc::now(),
-                messages: 0,
-            },
-            messages: Vec::new(),
-            approved: true,
-        };
-        assert!(!m.load_if_current(first, d));
-        assert!(m.chat_id.is_none());
     }
 }

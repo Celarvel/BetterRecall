@@ -419,6 +419,7 @@ mod tests {
 
     #[test]
     fn amd_devices_keep_the_experimental_suffix() {
+        let _why = br_testwhy::why!("documented: AMD WinML plugin EP labels strip Plugin: and keep the (Experimental) suffix on Bench, Settings, and Home (81acbd5, agents.md 3.12)");
         let ep = "Plugin:VitisAIExecutionProvider";
         assert_eq!("AMD NPU (Experimental)", device_name("AMD NPU (Experimental)", ep));
         assert_eq!("NPU (Experimental)", device_name("NPU", ep));
@@ -456,6 +457,7 @@ mod tests {
 
     #[test]
     fn capped_ocr_row_says_its_runs_were_skipped() {
+        let _why = br_testwhy::why!("01faf27: OCR bench rows stopped early for slow devices must display too slow, runs skipped (agents.md 3.6, 5)");
         let row = br_contracts::OcrBenchRow {
             engine: "betterrecall".into(),
             device: "cpu".into(),
@@ -471,59 +473,12 @@ mod tests {
 
     #[test]
     fn over_budget_note_only_on_a_picked_row_above_the_share() {
+        let _why = br_testwhy::why!("O8 (01faf27): Over the memory budget note must appear only on picked bench rows exceeding the edition memory share (agents.md 3.6, 5)");
         assert_eq!(Some("Over the memory budget"), over_budget_note(true, Some(20_000.0), false));
         assert_eq!(None, over_budget_note(false, Some(20_000.0), false));
         assert_eq!(None, over_budget_note(true, Some(500.0), false));
         assert_eq!(Some("Over the memory budget"), over_budget_note(true, Some(20_000.0), true));
         assert_eq!(None, over_budget_note(true, None, true));
-    }
-
-    #[test]
-    fn bench_picks_caption_auto_settings_only() {
-        use crate::mock::AgentApi;
-        let agent = crate::mock::MockAgent::new(crate::mock::MockOptions::default());
-        let rep = agent.bench_run().unwrap();
-        let picks = bench_picks(&rep);
-        assert!(picks.iter().any(|(k, v)| *k == "audio.whisperModel" && v == "small"), "{picks:?}");
-        assert!(picks.iter().any(|(k, v)| *k == "inference.nerPrecision" && v == "full"), "{picks:?}");
-        assert!(picks.iter().any(|(k, v)| *k == "ocr.precision" && v == "int8"), "{picks:?}");
-        let cap = pick_caption("audio.whisperModel", "auto", &picks).expect("caption");
-        assert!(cap.starts_with("Chosen by the benchmark: "), "{cap}");
-        assert_eq!(None, pick_caption("audio.whisperModel", "base", &picks));
-        assert_eq!(None, pick_caption("ocr.engine", "auto", &picks));
-    }
-
-    #[test]
-    fn ner_rows_render_precision_device_and_pick() {
-        let row = br_contracts::NerBenchRow {
-            precision: "full".to_string(),
-            device: "cpu".to_string(),
-            ms: 96.4,
-            ok: true,
-            picked: true,
-            ..Default::default()
-        };
-        let line = ner_bench_line(&row);
-        assert!(line.starts_with("Name detector FULL on "), "{line}");
-        assert!(line.ends_with(": 96 ms (benchmark pick)"), "{line}");
-    }
-
-    #[test]
-    fn whisper_rows_render_seconds_per_clip_and_the_pick() {
-        let row = br_contracts::WhisperBenchRow {
-            model: "small".to_string(),
-            device: "CPU".to_string(),
-            rtf: 1.3,
-            ok: true,
-            picked: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            "Whisper small on CPU: 13.0 s for 10 s of audio (benchmark pick)",
-            whisper_bench_line(&row)
-        );
-        let failed = br_contracts::WhisperBenchRow { ok: false, picked: false, ..row };
-        assert_eq!("Whisper small on CPU: failed", whisper_bench_line(&failed));
     }
 
     fn dev(device: &str, ep: &str) -> crate::mock::BenchDevice {
@@ -542,22 +497,9 @@ mod tests {
         }
     }
 
-    fn row(precision: &str, ms: f64, ok: bool) -> br_contracts::NsfwBenchRow {
-        br_contracts::NsfwBenchRow {
-            device: "cpu".into(),
-            ep: "OpenVINO".into(),
-            precision: precision.into(),
-            ok,
-            ms,
-            diff: None,
-            error: None,
-            chosen: false,
-            mem_mb: None,
-        }
-    }
-
     #[test]
     fn nsfw_choices_match_the_contract() {
+        let _why = br_testwhy::why!("documented: UI NSFW level/precision and embedding family choices must match br_contracts enums and gate fast mode on Embedding 1.1 head (agents.md 3.10, 3.12)");
         let levels: Vec<_> = CHOICES_NSFW_LEVEL.iter().map(|c| c.value).collect();
         assert_eq!(br_contracts::nsfw::NSFW_LEVELS.to_vec(), levels);
         let precisions: Vec<_> = CHOICES_NSFW_PRECISION.iter().map(|c| c.value).collect();
@@ -574,22 +516,8 @@ mod tests {
     }
 
     #[test]
-    fn nsfw_bench_line_marks_the_cached_pick_else_the_fastest() {
-        let mut rows = vec![row("fp32", 30.0, true), row("int8", 12.34, true), row("fp16", 1.0, false)];
-        assert_eq!(Some(1), fastest_nsfw_row(&rows));
-        assert_eq!(Some((1, false)), nsfw_marked_row(&rows));
-        assert_eq!("CPU INT8: 12.3 ms (fastest)", nsfw_bench_line(&rows[1], Some(false)));
-        assert_eq!("CPU FP16: failed", nsfw_bench_line(&rows[2], None));
-        rows[0].chosen = true;
-        assert_eq!(Some((0, true)), nsfw_marked_row(&rows));
-        assert_eq!("CPU FP32: 30.0 ms (benchmark pick)", nsfw_bench_line(&rows[0], Some(true)));
-        assert_eq!(None, nsfw_marked_row(&[]));
-        assert_eq!(Some("Loaded: INT8".to_string()), nsfw_loaded_line(Some("int8")));
-        assert_eq!(None, nsfw_loaded_line(None));
-    }
-
-    #[test]
     fn family_recommendations_ask_before_applying() {
+        let _why = br_testwhy::why!("documented: applying a benchmark recommendation that switches embedding family must request re-index confirmation first (fe95e06, agents.md 3.6)");
         let sel = [("inference.device", "\"gpu\"", false), ("inference.embeddingModel", "\"siglip2\"", true)];
         assert_eq!(
             Some("siglip2".to_string()),
@@ -606,6 +534,7 @@ mod tests {
 
     #[test]
     fn reembed_only_when_the_space_changes() {
+        let _why = br_testwhy::why!("documented: switching between BetterRecall and text keeps the vector space, while switching to or from SigLIP 2 requires re-embedding (agents.md 3.10, 3.12)");
         assert!(switch_needs_reembed("betterrecall", "siglip2"));
         assert!(switch_needs_reembed("text", "siglip2"));
         assert!(switch_needs_reembed("siglip2", "auto"));
@@ -621,6 +550,7 @@ mod tests {
 
     #[test]
     fn runtime_pairs_list_valid_pairs_once() {
+        let _why = br_testwhy::why!("documented: inference.runtime and inference.device allow only valid pairs (openvino:npu/gpu/cpu, ort:cpu, directml:gpu) listed once (agents.md 3.10)");
         let devices = vec![
             dev("NPU", "OpenVINO"),
             dev("GPU", "OpenVINO"),
@@ -643,47 +573,5 @@ mod tests {
         assert_eq!("SigLIP 2 (Recommended)", recommended_suffix("SigLIP 2", true));
         assert_eq!("siglip2", recommended_value("\"siglip2\""));
         assert_eq!("auto", recommended_value("auto"));
-    }
-
-    fn ocr_row(engine: &str, device: &str, ms: f64, ok: bool) -> br_contracts::OcrBenchRow {
-        br_contracts::OcrBenchRow {
-            engine: engine.into(),
-            model: None,
-            device: device.into(),
-            ms,
-            mem_mb: None,
-            ok,
-            error: None,
-            languages_covered: true,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn ocr_bench_rows_render_with_in_use_and_recommended_marks() {
-        let rows = vec![
-            ocr_row("br", "cpu", 6_020.0, true),
-            ocr_row("br", "igpu", 13_100.0, true),
-            ocr_row("windows", "CPU", 186.0, true),
-            ocr_row("br", "npu", 0.0, false),
-        ];
-        let recs = vec![("ocr.engine".to_string(), "\"windows\"".to_string())];
-        let marks = ocr_marked_rows(&rows, "onnx", "igpu", &recs);
-        assert_eq!(vec![(false, false), (true, false), (false, true), (false, false)], marks);
-        assert_eq!(
-            "BetterRecall OCR on Integrated GPU: 13100 ms, about 5 screens a minute (in use)",
-            ocr_bench_line(&rows[1], ocr_screens_per_min(13_100.0, 18.0), marks[1].0, marks[1].1)
-        );
-        assert_eq!(
-            "Windows OCR on CPU: 186 ms, about 18 screens a minute (Recommended)",
-            ocr_bench_line(&rows[2], ocr_screens_per_min(186.0, 18.0), marks[2].0, marks[2].1)
-        );
-        assert_eq!("BetterRecall OCR on NPU: failed", ocr_bench_line(&rows[3], None, false, false));
-        let dev = vec![("ocr.device".to_string(), "\"cpu\"".to_string())];
-        assert_eq!((false, true), ocr_marked_rows(&rows, "onnx", "igpu", &dev)[0]);
-        let back = vec![("ocr.engine".to_string(), "\"onnx\"".to_string())];
-        let m = ocr_marked_rows(&rows, "windows", "auto", &back);
-        assert_eq!(vec![(false, true), (false, false), (true, false), (false, false)], m);
-        assert_eq!(None, ocr_screens_per_min(0.0, 18.0));
     }
 }

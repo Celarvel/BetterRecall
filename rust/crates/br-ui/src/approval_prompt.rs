@@ -316,6 +316,7 @@ mod tests {
 
     #[test]
     fn parses_a_three_answer_request_v27() {
+        let _why = br_testwhy::why!("documented: --approval-prompt stdin JSON wire format parses main, body, footer, answers, and timeoutMs (agents.md 2.1, 3.12)");
         let s = parse_spec(&req(
             r#"[{"id":"once","label":"Allow once"},{"id":"always","label":"Always allow this program"},{"id":"deny","label":"Don't allow"}]"#,
         ))
@@ -327,6 +328,7 @@ mod tests {
 
     #[test]
     fn refuses_requests_without_deny_or_with_unknown_answers_v27() {
+        let _why = br_testwhy::why!("documented: PRIVACY approval_prompt.rs rejects stdin specs omitting deny, containing unknown or duplicate answers, or malformed JSON (agents.md 2.1)");
         assert!(parse_spec(&req(r#"[{"id":"once","label":"Allow once"}]"#)).is_err());
         assert!(
             parse_spec(&req(
@@ -346,6 +348,7 @@ mod tests {
 
     #[test]
     fn refuses_out_of_range_time_limits_v27() {
+        let _why = br_testwhy::why!("documented: PRIVACY approval_prompt.rs validates timeoutMs bounds so prompts cannot wait forever or fire immediately (agents.md 2.1)");
         let j = req(r#"[{"id":"deny","label":"Don't allow"}]"#);
         assert!(parse_spec(&j.replace("60000", "0")).is_err());
         assert!(parse_spec(&j.replace("60000", "9999999")).is_err());
@@ -353,6 +356,7 @@ mod tests {
 
     #[test]
     fn window_height_grows_with_text_and_stays_bounded_v27() {
+        let _why = br_testwhy::why!("V27 (v0.4.4-plan): MCP approval prompt is a Fluent window; its height must grow with the text and stay on screen");
         let base = parse_spec(&req(r#"[{"id":"deny","label":"Don't allow"}]"#)).unwrap();
         let short = window_height(&base);
         let mut long = base.clone();

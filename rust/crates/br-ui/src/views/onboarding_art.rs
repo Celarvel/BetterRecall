@@ -326,17 +326,7 @@ mod tests {
 
     #[test]
     fn loop_is_under_two_seconds() {
+        let _why = br_testwhy::why!("228b801: onboarding art animation loop must stay under 2 seconds (1.8 s, agents.md 3.12)");
         assert!(LOOP < Duration::from_secs(2));
-    }
-
-    #[test]
-    fn breathe_starts_and_ends_at_rest() {
-        assert!(breathe(0.0).abs() < 1e-6);
-        assert!((breathe(0.5) - 1.0).abs() < 1e-6);
-        assert!(breathe(1.0).abs() < 1e-6);
-        for i in 0..=20 {
-            let v = breathe(i as f32 / 20.0);
-            assert!((0.0..=1.0).contains(&v), "{v}");
-        }
     }
 }

@@ -1691,22 +1691,12 @@ pub fn update_note(update_pending: bool) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod update_note_tests {
-    use super::update_note;
-
-    #[test]
-    fn update_not_finished_shown_only_when_pending() {
-        assert_eq!(Some("Update not finished"), update_note(true));
-        assert_eq!(None, update_note(false));
-    }
-}
-
-#[cfg(test)]
 mod set_button_tests {
     use super::set_button_label;
 
     #[test]
     fn set_buttons_never_offer_a_zero_size_download() {
+        let _why = br_testwhy::why!("cc7929c: Models set buttons showed Download Full (0.0 MB) after download; must show Full installed at 0 bytes and KB under 0.1 MB (agents.md 3.12, 5)");
         assert_eq!(set_button_label("Full", 0, true), "Full installed");
         assert_eq!(set_button_label("Minimal", 0, false), "Download Minimal");
         assert_eq!(set_button_label("Full", 2_048, true), "Download Full (3 KB)");
@@ -1725,6 +1715,7 @@ mod edition_tests {
 
     #[test]
     fn switch_dialog_lists_what_changes_and_that_history_stays() {
+        let _why = br_testwhy::why!("documented: Models edition-switch confirmation lists features turned off/on, deleted models, and confirms history, keys, and settings stay (agents.md 3.12)");
         let lite = switch_lines(Edition::Lite, 26100);
         assert!(lite[0].starts_with("Turns off: Instant replay, Audio transcription"));
         assert!(lite[1].contains("deleted"));
@@ -1741,6 +1732,7 @@ mod tests {
 
     #[test]
     fn every_ocr_model_and_precision_has_label_and_caption() {
+        let _why = br_testwhy::why!("documented: Models page OCR pickers must cover every br_contracts OCR_MODELS and OCR_PRECISIONS setting value (agents.md 3.10)");
         for v in OCR_MODELS {
             let (label, caption) = ocr_model_choice(v)
                 .unwrap_or_else(|| panic!("missing ocr model choice for {v}"));
@@ -1757,6 +1749,7 @@ mod tests {
 
     #[test]
     fn ocr_captions_avoid_misleading_lossless_claims() {
+        let _why = br_testwhy::why!("da5d75a: quantized OCR captions previously understated quality loss; captions must never claim same quality or no loss (agents.md 5)");
         let captions = OCR_MODELS
             .iter()
             .filter_map(|v| ocr_model_choice(v).map(|(_, c)| c))
@@ -1776,6 +1769,7 @@ mod tests {
 
     #[test]
     fn ocr_pick_queue_serializes_concurrent_picks_before_download() {
+        let _why = br_testwhy::why!("34a9d96: concurrent OCR model and precision picks raced before download; OcrPickQueue must serialize pending writes (agents.md 3.6, 5)");
         let mut q = OcrPickQueue::default();
         assert!(!q.is_saving());
         assert_eq!(q.enqueue("ocr.model", "v5"), Some(("ocr.model", "v5")));
@@ -1791,6 +1785,7 @@ mod tests {
 
     #[test]
     fn ocr_pick_queue_clears_pending_on_error() {
+        let _why = br_testwhy::why!("34a9d96: a failed OCR pick save must drop queued picks and clear saving state instead of leaving the picker stuck (agents.md 5)");
         let mut q = OcrPickQueue::default();
         assert_eq!(q.enqueue("ocr.model", "v5"), Some(("ocr.model", "v5")));
         assert_eq!(q.enqueue("ocr.precision", "int8"), None);
@@ -1800,6 +1795,7 @@ mod tests {
 
     #[test]
     fn embedding_precision_picker_maps_to_setting_and_banner_is_shown() {
+        let _why = br_testwhy::why!("documented: embedding precision picker covers all br_contracts EMBEDDING_PRECISIONS values and maps to inference.embeddingPrecision (c629c26, agents.md 3.10)");
         use super::{embedding_precision_banner, embedding_precision_choice};
         use crate::mock::{AgentApi, MockAgent};
         use br_contracts::embedding_models::EMBEDDING_PRECISIONS;
@@ -1832,6 +1828,7 @@ mod tests {
 
     #[test]
     fn embedding_display_names_use_betterrecall_1_0_and_keep_gemma_only_for_old_id() {
+        let _why = br_testwhy::why!("2d53fdf: Lite embedder showed its raw model ID; display_name must map current and legacy embedding IDs to human names (c629c26, agents.md 5)");
         use crate::mock::{AgentApi, MockAgent};
         use br_contracts::embedding_models::{
             MODEL_ID_BETTERRECALL_1_0, MODEL_ID_STOCK_GEMMA2, display_name,

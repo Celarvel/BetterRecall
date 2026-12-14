@@ -40,6 +40,7 @@ fn call_tool(mcp: &mut McpProcessClient, name: &str, args: Value) -> Value {
 
 #[test]
 fn mcp_lists_tools_and_reports_disabled_when_mcp_is_off() {
+    let _why = br_testwhy::why!("documented: MCP server lists the 9 default-on tools and reports mcp.enabled disabled error when MCP is off (agents.md 2.2, 3.8)");
     let Some(h) = agent_harness!() else { return };
     h.start_and_connect_ui("ui", None);
 
@@ -63,6 +64,7 @@ fn mcp_lists_tools_and_reports_disabled_when_mcp_is_off() {
 
 #[test]
 fn mcp_answers_status_and_search_and_respects_locked_gate() {
+    let _why = br_testwhy::why!("documented: MCP server answers recall_status and search_history while unlocked and returns Store is locked. after lock (agents.md 2.2, 3.8)");
     let Some(h) = agent_harness!(|s| s.mcp.enabled = true) else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);
@@ -97,6 +99,7 @@ fn mcp_answers_status_and_search_and_respects_locked_gate() {
 
 #[test]
 fn mcp_relay_restarts_server_after_setup_mutex_and_answers_pending_request() {
+    let _why = br_testwhy::why!("documented: MCP relay waits while the scoped setup mutex is held, restarts the server on exit 75, and answers pending calls (agents.md 2.1, 3.8)");
     let Some(h) = agent_harness!(|s| s.mcp.enabled = true) else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);
@@ -141,6 +144,7 @@ fn mcp_relay_restarts_server_after_setup_mutex_and_answers_pending_request() {
 
 #[test]
 fn mcp_sends_list_changed_when_a_tool_is_switched_off() {
+    let _why = br_testwhy::why!("F-9 (3cce723): disabling a tool in mcp.tools must emit notifications/tools/list_changed, omit it from tools/list, and refuse calls");
     let Some(h) = agent_harness!(|s| s.mcp.enabled = true) else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);
@@ -186,6 +190,7 @@ fn cursor(offset: u32, to: &str, degraded: Option<&str>, q: &str) -> String {
 
 #[test]
 fn mcp_search_cursor_is_checked_against_the_query_and_anchor() {
+    let _why = br_testwhy::why!("F-9 (3cce723): MCP search_history cursor must reject mismatched query, anchor to, malformed values, or changed degraded state");
     let Some(h) = agent_harness!(|s| s.mcp.enabled = true) else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);

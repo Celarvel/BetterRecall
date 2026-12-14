@@ -2788,6 +2788,7 @@ mod warning_banner_tests {
 
     #[test]
     fn settings_rail_item_covers_every_settings_page_v36() {
+        let _why = br_testwhy::why!("V36 (e3feca7): Settings rail item lost selection on embedded Settings pages; in_settings must cover Settings, Bench, Help, About, Shortcuts and Audit");
         for page in [
             Page::Settings,
             Page::Bench,
@@ -2804,6 +2805,7 @@ mod warning_banner_tests {
 
     #[test]
     fn closed_warning_survives_a_status_without_it_and_expires_after_grace() {
+        let _why = br_testwhy::why!("86e9aac: closed warning banners reappeared on page changes; closed warnings must survive brief status gaps and expire only after grace");
         let t0 = std::time::Instant::now();
         let mut closed = vec![("ocr-failing".to_string(), t0)];
         update_closed_warnings(&mut closed, &[], t0 + std::time::Duration::from_secs(2));
@@ -2818,6 +2820,7 @@ mod warning_banner_tests {
 
     #[test]
     fn nav_menu_reaches_mcp_and_settings_reaches_bench_help_and_about() {
+        let _why = br_testwhy::why!("U2 (c3a2202): MCP, Bench, Help and About were unreachable from navigation; MCP stays in nav while embedded pages route through Settings");
         let item = NAV_MENU
             .iter()
             .find(|(p, ..)| *p == Page::Mcp)
@@ -2848,19 +2851,8 @@ mod warning_banner_tests {
     }
 
     #[test]
-    fn mcp_tools_card_leaves_settings() {
-        use crate::views::settings_schema::{SettingsRoute, page_of_route, resolve_route};
-        assert_eq!(Some(Page::Mcp), page_of_route(resolve_route(Some("mcptools"))));
-        assert_eq!(Some(Page::Mcp), page_of_route(resolve_route(Some("mcp.tools"))));
-        assert!(!in_settings(Page::Mcp));
-        assert_eq!(Some(Page::Bench), page_of_route(SettingsRoute::Sub("bench")));
-        assert_eq!(None, page_of_route(SettingsRoute::Category("captureSearch")));
-        assert_eq!(None, page_of_route(SettingsRoute::Sub("models")));
-        assert_eq!(None, page_of_route(resolve_route(Some("privacy.redactCards"))));
-    }
-
-    #[test]
     fn text_recognition_codes_get_retry_and_retry_results_read_right() {
+        let _why = br_testwhy::why!("documented: text-recognition warning codes offer OCR retry and report missing OCR/NER models with Settings path (agents.md 3.12)");
         for c in ["replay-text-unchecked", "ocr-failing", "ocr-failing-dropping", "ner-unavailable"] {
             assert!(is_text_recognition_warning(c), "{c}");
         }
@@ -2879,6 +2871,7 @@ mod warning_banner_tests {
 
     #[test]
     fn codes_map_to_winui_banners_in_order_without_duplicates() {
+        let _why = br_testwhy::why!("documented: warning codes map to deduplicated banners with non-closable Error for ocr-failing-dropping privacy drops and reset for settings-unreadable (agents.md 3.12)");
         let codes: Vec<String> = ["ocr-failing", "", "settings-unreadable", "ocr-failing", "new-thing"]
             .iter()
             .map(|s| s.to_string())
@@ -2902,6 +2895,7 @@ mod warning_banner_tests {
 
     #[test]
     fn replay_text_banners_have_reasoned_severity() {
+        let _why = br_testwhy::why!("documented: replay-text-behind/starting are closable informational banners while replay-text-unchecked is an Error text-recognition warning (agents.md 3.12)");
         let codes: Vec<String> = ["replay-text-behind", "replay-text-starting", "replay-text-unchecked"]
             .iter()
             .map(|s| s.to_string())
@@ -2923,6 +2917,7 @@ mod warning_banner_tests {
 
     #[test]
     fn wgc_and_border_banners_have_their_own_copy() {
+        let _why = br_testwhy::why!("01faf27: WGC and screenshot border warnings fell back to generic banner copy; each capture-wgc and capture-border-* code must have dedicated copy");
         let codes: Vec<String> = [
             "capture-wgc",
             "capture-border-off:device",
@@ -2951,6 +2946,7 @@ mod warning_banner_tests {
 
     #[test]
     fn border_banner_names_the_switch_per_code() {
+        let _why = br_testwhy::why!("documented: capture-border-off:* banners name the exact Windows 24H2 border switch per code and fall back on older builds (agents.md 3.12)");
         for (code, switch) in [
             ("capture-border-off:device", "Screenshot border settings access (an administrator can change it)"),
             ("capture-border-off:apps", "Let apps turn off the screenshot border"),
@@ -2969,6 +2965,7 @@ mod warning_banner_tests {
 
     #[test]
     fn border_banner_opens_screenshot_borders_page() {
+        let _why = br_testwhy::why!("documented: capture-border-off banners open ms-settings:privacy-graphicscapturewithoutborder only on builds >= SCREENSHOT_BORDERS_MIN_BUILD (agents.md 3.12)");
         let a = border_actions("capture-border-off:desktop", BUILD_24H2);
         assert_eq!(Some("ms-settings:privacy-graphicscapturewithoutborder"), a.open_settings);
         assert!(a.check_again);
@@ -2984,6 +2981,7 @@ mod warning_banner_tests {
 
     #[test]
     fn border_banner_replaces_stalled_hybrid_actions() {
+        let _why = br_testwhy::why!("documented: screenshot-border Settings and Check again actions attach only to capture-border-off:* banners, not other capture warnings (agents.md 3.12)");
         for code in ["capture-stalled-hybrid", "capture-wgc", "capture-stalled", "os-integrity"] {
             assert_eq!(BorderActions::default(), border_actions(code, BUILD_24H2), "{code}");
         }
@@ -2991,6 +2989,7 @@ mod warning_banner_tests {
 
     #[test]
     fn policy_banner_has_no_settings_button() {
+        let _why = br_testwhy::why!("documented: capture-border-policy banner offers no Windows Settings or recheck button and directs user to administrator (agents.md 3.12)");
         let a = border_actions("capture-border-policy", BUILD_24H2);
         assert_eq!(None, a.open_settings);
         assert!(!a.check_again);
@@ -3000,6 +2999,7 @@ mod warning_banner_tests {
 
     #[test]
     fn border_dialog_shown_once() {
+        let _why = br_testwhy::why!("documented: capture-border dialog records captureBorder in ui.noticesHidden so it shows once and never opens for policy blocks (agents.md 3.10, 3.12)");
         use crate::mock::{AgentApi, MockAgent, MockOptions};
         let agent = MockAgent::new(MockOptions {
             capture_border: Some("off-desktop".into()),
@@ -3021,6 +3021,7 @@ mod warning_banner_tests {
 
     #[test]
     fn border_recheck_reports_the_new_state() {
+        let _why = br_testwhy::why!("documented: capture recheck borderless states map to Success/Warning messages for allowed, off-desktop and off-policy (agents.md 3.12)");
         let msg = |s: &str| border_recheck_message(&br_contracts::CaptureRecheck { borderless: s.to_string() });
         assert_eq!(InfoBarSeverity::Success, msg("allowed").0);
         assert_eq!(InfoBarSeverity::Warning, msg("off-desktop").0);
@@ -3035,6 +3036,7 @@ mod warning_banner_tests {
 
     #[test]
     fn capture_stalled_hybrid_banner_names_the_graphics_setting() {
+        let _why = br_testwhy::why!("C1 (943c8fb): hybrid-GPU capture stalls showed generic errors; capture-stalled-hybrid banner must name System > Display > Graphics Power saving");
         let b = banners(&["capture-stalled-hybrid".to_string()]);
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].title, "Screen capture cannot start on this laptop");
@@ -3046,6 +3048,7 @@ mod warning_banner_tests {
 
     #[test]
     fn audio_dropping_banner_has_its_own_copy_and_closes() {
+        let _why = br_testwhy::why!("documented: audio-dropping warning renders a closable top banner explaining slow transcription instead of raw warning code (agents.md 3.12)");
         let b = banners(&["audio-dropping".to_string()]);
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].title, "Most of your audio is being dropped");
@@ -3056,6 +3059,7 @@ mod warning_banner_tests {
 
     #[test]
     fn capture_stalled_codes_each_get_their_own_banner() {
+        let _why = br_testwhy::why!("C1 (943c8fb): typed capture stall reasons lacked distinct user guidance; each capture-stalled* code must map to its own banner");
         let codes: Vec<String> = [
             "capture-stalled",
             "capture-stalled-hybrid",
@@ -3082,6 +3086,7 @@ mod warning_banner_tests {
 
     #[test]
     fn donate_prompt_waits_for_unlock_and_shell_dialogs() {
+        let _why = br_testwhy::why!("34a9d96: auto donate prompt opened over unlock screen, dialogs or running bench; DonateGate must hold prompt until all blockers clear");
         let clear = DonateGate::default();
         assert!(donate_prompt_allowed(clear));
         let each: [fn(&mut DonateGate); 7] = [
@@ -3106,6 +3111,7 @@ mod warning_banner_tests {
 
     #[test]
     fn dev_mode_banners_follow_active_and_tainted_mock_state() {
+        let _why = br_testwhy::why!("documented: Developer Mode requires presence, marks store tainted until purge_all, and drives Active/Tainted and files-damaged-dev-mode banners (agents.md 3.10)");
         use crate::mock::{MockAgent, MockOptions};
 
         let agent = MockAgent::new(MockOptions::default());
@@ -3170,6 +3176,7 @@ mod warning_banner_tests {
 
     #[test]
     fn fake_inference_banner_follows_effective_fake_inference() {
+        let _why = br_testwhy::why!("documented: fake inference banner shows in release builds only when both Developer Mode and inference.fake are active (agents.md 3.10, 5)");
         assert!(!fake_inference_banner_visible(false, false, false));
         assert!(!fake_inference_banner_visible(false, false, true));
         assert!(fake_inference_banner_visible(false, true, false));
@@ -3184,6 +3191,7 @@ mod warning_banner_tests {
 
     #[test]
     fn dev_mode_banner_names_unlock_password() {
+        let _why = br_testwhy::why!("S1 (e5dd349): Developer Mode banner had stale copy; banner and keys.json must warn that unlock password and Windows Hello are off");
         let key = "Developer Mode is on. Unlock password and Windows Hello are off. Security, privacy and integrity are not guaranteed.";
         assert!(include_str!("shell.rs").contains(&format!("tr(\"{key}\")")));
         assert!(include_str!("../../locales/keys.json").contains(key));

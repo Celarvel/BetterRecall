@@ -14,6 +14,7 @@ fn pub_req(pipe: &mut PipeClient, line: &str) -> UiReply {
 
 #[test]
 fn os_integrity_changes_are_refused_while_locked() {
+    let _why = br_testwhy::why!("F-9 (55b29ef): os-integrity ignore and ignore-all verbs must be refused with Store is locked. while the gate is closed (agents.md 2.2)");
     let Some(h) = agent_harness!() else { return };
     h.start_and_connect_ui("ui", None);
     let ui = h.ui();
@@ -27,6 +28,7 @@ fn os_integrity_changes_are_refused_while_locked() {
 
 #[test]
 fn weakening_setting_needs_fresh_presence_and_confirm_presence_lifts_it() {
+    let _why = br_testwhy::why!("F-9 (55b29ef): weakening guarded privacy settings requires fresh presence (<60 s), lifted only by UI-pipe confirm-presence (agents.md 2.2)");
     let Some(h) = agent_harness!() else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);

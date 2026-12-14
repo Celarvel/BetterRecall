@@ -8,6 +8,7 @@ use br_contracts::{DataPaths, Settings};
 
 #[test]
 fn settings_get_locked_guards_and_reset_when_valid() {
+    let _why = br_testwhy::why!("documented: locked gate blocks guarded settings edits and reset while allowing ui.theme, and settings reset refuses when settings.json loaded (agents.md 2.2, 3.10)");
     let Some(h) = agent_harness!() else { return };
     h.start_and_connect_ui("ui", None);
     let ui = h.ui();
@@ -47,6 +48,7 @@ fn settings_get_locked_guards_and_reset_when_valid() {
 
 #[test]
 fn settings_set_updates_valid_key_persists_to_disk_and_survives_restart() {
+    let _why = br_testwhy::why!("documented: valid settings set persists to settings.json on disk and reloads across agent restart (agents.md 2.2, 3.10)");
     let Some(h) = agent_harness!() else { return };
     let (first, _) = h.start_and_connect_ui("ui1", None);
     h.setup_passphrase_and_wait_store("ui1", None);
@@ -73,6 +75,7 @@ fn settings_set_updates_valid_key_persists_to_disk_and_survives_restart() {
 
 #[test]
 fn settings_set_rejects_out_of_range_unknown_keys_and_bad_json() {
+    let _why = br_testwhy::why!("documented: settings set rejects out-of-range values, reserved pipe names, unknown keys/sections, and invalid JSON without mutating stored settings (agents.md 2.2, 3.10)");
     let Some(h) = agent_harness!() else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);

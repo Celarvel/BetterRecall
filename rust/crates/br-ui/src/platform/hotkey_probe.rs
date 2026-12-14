@@ -121,6 +121,7 @@ mod tests {
 
     #[test]
     fn parses_canonical_combos() {
+        let _why = br_testwhy::why!("documented: global hotkey grammar requires Ctrl/Alt/Win modifier once each plus key and rejects bare, Shift-only, or duplicate modifiers (agents.md 3.10)");
         assert_eq!(parse("Ctrl+Alt+K"), Some((MOD_CONTROL | MOD_ALT, 0x4B)));
         assert_eq!(parse("Win+Shift+F12"), Some((MOD_WIN | MOD_SHIFT, 0x7B)));
         assert_eq!(parse("Ctrl+="), Some((MOD_CONTROL, 0xBB)));
