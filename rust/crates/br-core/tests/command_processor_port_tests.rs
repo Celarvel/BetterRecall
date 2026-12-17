@@ -290,6 +290,7 @@ fn public_errors_all_19_cases() {
         assert!(!ok, "expected failure for {cmd}");
         assert_eq!(want, e.unwrap(), "cmd={cmd}");
     }
+    f.set_settings(json!({"ipc": {"workWhileLocked": false}}));
     f.agent.unlocked.store(false, Ordering::Release);
     let (ok, _, e) = f.call(&mut s, "search hello");
     assert!(!ok);

@@ -99,8 +99,8 @@ fn public_pipe_allow_clients_filters_connecting_executables() {
 }
 
 #[test]
-fn public_pipe_require_unlocked_refuses_while_locked_and_allows_when_disabled() {
-    let _why = br_testwhy::why!("Fc1 (7957487): public pipe enforces ipc.requireUnlocked and still refuses reads after user lock even when ipc.requireUnlocked is off (agents.md 2.2)");
+fn public_pipe_work_while_locked_refuses_after_user_lock() {
+    let _why = br_testwhy::why!("Fc1 (7957487): public pipe enforces ipc.workWhileLocked and still refuses reads after user lock even when ipc.workWhileLocked is on (agents.md 2.2)");
     let Some(h) = agent_harness!(|s| s.ipc.enabled = true) else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);
@@ -126,7 +126,7 @@ fn public_pipe_require_unlocked_refuses_while_locked_and_allows_when_disabled() 
     assert_eq!(st.store.rows, 0);
 
     assert!(ui.request("ui", &format!("unlock {}", h.password)).ok);
-    assert!(ui.request("ui", r#"settings set {"ipc":{"requireUnlocked":false}}"#).ok);
+    assert!(ui.request("ui", r#"settings set {"ipc":{"workWhileLocked":true}}"#).ok);
     let r = pub_req(&mut pipe, r#"search {"q":"acme","mode":"text"}"#);
     assert!(r.ok, "{:?}", r.error);
     assert_eq!(r.data_as::<SearchResponse>().count, 0);
@@ -208,7 +208,7 @@ fn cli_executes_public_ipc_commands_against_running_agent() {
     let _why = br_testwhy::why!("documented: betterrecall.exe CLI connects to the verified public pipe and executes ipc ping and ipc search with exit 0 (agents.md 3.7)");
     let Some(h) = agent_harness!(|s| {
         s.ipc.enabled = true;
-        s.ipc.require_unlocked = false;
+        s.ipc.work_while_locked = true;
     }) else {
         return;
     };

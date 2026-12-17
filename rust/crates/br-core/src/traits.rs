@@ -40,6 +40,30 @@ pub enum EmbedError {
     Failed(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateSource {
+    Ui,
+    Outside,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateCall {
+    List,
+    Get,
+    Export,
+    Set { toml: String, presence_ok: bool },
+    Import { toml: String, presence_ok: bool },
+    Run { rule: String, dry: bool, source: GateSource },
+    Enable { rule: String, on: bool, presence_ok: bool },
+    History { rule: String },
+    Rejected,
+    AcceptRejected { name: String, presence_ok: bool },
+    DiscardRejected { name: String },
+    EditBegin,
+    EditApply { nonce: String, presence_ok: bool },
+    EditCancel { nonce: String },
+}
+
 pub trait AgentControl: Send + Sync {
     fn get_status(&self) -> AgentStatus;
     fn pause(&self, duration: Option<Duration>, reason: &str);
@@ -151,6 +175,10 @@ pub trait AgentControl: Send + Sync {
     }
 
     fn update_apply(&self) -> Result<UpdateStatus, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    fn gate(&self, _call: GateCall) -> Result<String, AgentError> {
         Err(AgentError::NotSupported)
     }
 

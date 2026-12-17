@@ -310,6 +310,22 @@ impl DataPaths {
         home.join("keys").join("settings-guard.json")
     }
 
+    pub fn gate_dir(home: &Path) -> PathBuf {
+        home.join("gate")
+    }
+
+    pub fn gate_rules_file(home: &Path) -> PathBuf {
+        Self::gate_dir(home).join("rules.toml")
+    }
+
+    pub fn gate_guard_file(home: &Path) -> PathBuf {
+        home.join("keys").join("recall-gate-guard.json")
+    }
+
+    pub fn gate_rejected_dir(home: &Path) -> PathBuf {
+        Self::gate_dir(home).join("rejected")
+    }
+
     pub fn models_dir(home: &Path, s: &Settings) -> PathBuf {
         if s.inference.model_dir.trim().is_empty() {
             home.join("models")

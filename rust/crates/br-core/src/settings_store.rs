@@ -406,6 +406,22 @@ impl SettingsStore {
         true
     }
 
+    pub fn migrate_ipc_work_while_locked_060(obj: &mut Map<String, Value>) -> bool {
+        let Some(Value::Object(ipc)) = obj.get_mut("ipc") else {
+            return false;
+        };
+        let Some(old) = ipc.remove("requireUnlocked") else {
+            return false;
+        };
+        if !ipc.contains_key("workWhileLocked")
+            && let Some(req) = old.as_bool()
+        {
+            ipc.insert("workWhileLocked".to_string(), Value::Bool(!req));
+        }
+        Log::info("settings: ipc.requireUnlocked migrated to ipc.workWhileLocked");
+        true
+    }
+
     fn raise_changed(&self, seq: u64, s: &Settings) {
         let me = thread::current().id();
         let mut to_deliver = {
@@ -646,6 +662,7 @@ fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
     let mut changed = SettingsStore::migrate_legacy(obj);
     changed |= SettingsStore::migrate_nsfw_046(obj);
     changed |= SettingsStore::migrate_ocr_original_050(obj);
+    changed |= SettingsStore::migrate_ipc_work_while_locked_060(obj);
     let Value::Object(schema) =
         serde_json::to_value(Settings::default()).expect("default settings serialize")
     else {

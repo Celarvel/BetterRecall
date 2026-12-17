@@ -246,6 +246,9 @@ pub const HIDDEN_KEYS: &[&str] = &[
     "ui.noticesHidden",
     "ui.settingsCollapsed",
     "inference.residencyEnabled",
+    "gate.allowOutsideTrigger",
+    "gate.writeFolders",
+    "gate.allowHosts",
 ];
 
 pub fn sub_of_key(key: &str) -> Option<&'static str> {
@@ -1573,9 +1576,9 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "ipc.requireUnlocked", group: "ipc", kind: SettingKind::Bool,
-        label: "Require unlock",
-        description: Some("Data requests fail while the store is locked."),
+        key: "ipc.workWhileLocked", group: "ipc", kind: SettingKind::Bool,
+        label: "Keep working while locked",
+        description: Some("Keep scripts, MCP and Recall Gate working while BetterRecall locks itself."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1911,7 +1914,8 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "ipc.allowControl" => s.ipc.allow_control = v,
         "ipc.allowPurge" => s.ipc.allow_purge = v,
         "ipc.allowThumbnails" => s.ipc.allow_thumbnails = v,
-        "ipc.requireUnlocked" => s.ipc.require_unlocked = v,
+        "ipc.workWhileLocked" => s.ipc.work_while_locked = v,
+        "gate.allowOutsideTrigger" => s.gate.allow_outside_trigger = v,
         "storage.overwrite" => s.storage.overwrite = v,
         "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = v,
         "ui.startMinimized" => s.ui.start_minimized = v,

@@ -290,18 +290,19 @@ fn public_errors_and_long_query() {
 }
 
 #[test]
-fn read_gate_closes_data_verbs_and_ipc_require_unlocked_false_opens_ipc_only() {
-    let _why = br_testwhy::why!("Fc1 (34a400d): with ipc.requireUnlocked off, MCP/public kept reading after user Lock; user lock must close every pipe until unlock (agents.md 2.2, 5)");
+fn read_gate_closes_data_verbs_and_ipc_work_while_locked_opens_ipc_only() {
+    let _why = br_testwhy::why!("Fc1 (34a400d): with ipc.workWhileLocked on, MCP/public kept reading after user Lock; user lock must close every pipe until unlock (agents.md 2.2, 5)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
     let mut ui_s = CmdFixture::ui_sess();
+    f.set(json!({"ipc": {"workWhileLocked": false}}));
     f.agent.unlocked.store(false, Ordering::Release);
 
     assert_eq!(Some(CommandProcessor::ERR_LOCKED.to_string()), f.err(&mut pub_s, "search hello"));
     assert_eq!(Some(CommandProcessor::ERR_LOCKED.to_string()), f.err(&mut pub_s, "get s_1"));
     assert_eq!(Some(CommandProcessor::ERR_LOCKED.to_string()), f.err(&mut ui_s, "search hello"));
 
-    f.set(json!({"ipc": {"requireUnlocked": false}}));
+    f.set(json!({"ipc": {"workWhileLocked": true}}));
     assert!(f.call(&mut pub_s, "search hello").0);
     assert_eq!(Some(CommandProcessor::ERR_LOCKED.to_string()), f.err(&mut ui_s, "search hello"));
 
@@ -874,6 +875,7 @@ fn public_status_hides_store_stats_while_locked() {
     let _why = br_testwhy::why!("5726e65: public status/heartbeat leaked store row counts while locked; public status must zero store stats and queue counts when locked (agents.md 2.2, 5)");
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();
+    f.set(json!({"ipc": {"workWhileLocked": false}}));
     f.agent.unlocked.store(false, Ordering::Release);
     f.agent.status.lock().unwrap().store.rows = 999;
     f.agent.status.lock().unwrap().queue.pending = 12;

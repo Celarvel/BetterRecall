@@ -11,6 +11,7 @@ pub mod cancel;
 pub mod core_host;
 pub mod core_json;
 pub mod crypto;
+pub mod gate_guard;
 pub mod install_integrity;
 pub mod ipc;
 pub mod log;
@@ -44,6 +45,9 @@ pub use crypto::{
     HelloVerifyResult, KeyVault, PasswordCheck, SecureKey, TpmProvider, UnlockPassword,
     Win32DpapiProvider, Win32HelloProvider, Win32TpmProvider,
 };
+pub use gate_guard::{
+    GATE_GUARD_KEY_LABEL, GATE_GUARD_META_KEY, GATE_RULES_META_KEY, GateGuard, GateStartOutcome,
+};
 pub use ipc::{
     AgentPresence, AuditThrottle, CliPurge, CliPurgeOptions, ClientSession, ClientsChangedFn,
     CommandDeps, CommandProcessor, ConnectedChangedFn, ConnectionHandlerFn, ImageAllowedFn,
@@ -61,4 +65,6 @@ pub use store::{
     BinaryVectorIndex, CaptureExporter, EncryptedStore, ExportJournal, Ids, StaleOcrRow,
     StoreError, VectorCandidate, VectorFilter, VectorIndex,
 };
-pub use traits::{AgentControl, AgentError, EmbedError, QueryEmbedder, Thumbnailer};
+pub use traits::{
+    AgentControl, AgentError, EmbedError, GateCall, GateSource, QueryEmbedder, Thumbnailer,
+};

@@ -43,7 +43,9 @@ use crate::log::Log;
 use crate::recommender::Recommender;
 use crate::settings_store::SettingsStore;
 use crate::store::{CaptureExporter, EncryptedStore, StoreError};
-use crate::traits::{AgentControl, AgentError, EmbedError, QueryEmbedder, Thumbnailer};
+use crate::traits::{
+    AgentControl, AgentError, EmbedError, GateCall, GateSource, QueryEmbedder, Thumbnailer,
+};
 use crate::win32;
 
 type PendingRead = (PipeLineReader, Result<Option<String>, LineError>);
@@ -517,7 +519,7 @@ impl CommandProcessor {
         "A purge ran during the replay save; the clip was discarded.",
     ];
 
-    const PUBLIC_VERBS: [&'static str; 16] = [
+    const PUBLIC_VERBS: [&'static str; 17] = [
         "ping",
         "version",
         "help",
@@ -534,6 +536,7 @@ impl CommandProcessor {
         "lock",
         "replay",
         "pauses",
+        "gate",
     ];
     const MCP_VERBS: [&'static str; 9] = [
         "ping", "version", "status", "search", "latest", "get", "tools", "client", "tool",
@@ -1483,6 +1486,7 @@ impl CommandProcessor {
             "update" => self.update_verb(&args, ct),
             "os-integrity" => self.os_integrity_verb(s, &args, ct),
             "mcp-approvals" => self.mcp_approvals_verb(s, raw_rest(line)),
+            "gate" => self.gate_verb(s, rest, raw_rest(line), ct),
             _ => Reply::err(&format!("Unknown command '{verb_raw}'.")),
         }
     }
@@ -1510,6 +1514,9 @@ impl CommandProcessor {
         }
         for v in ["gpu", "lock", "replay", "pauses"] {
             list.push(v.to_string());
+        }
+        if ui || self.settings().gate.allow_outside_trigger {
+            list.push("gate".to_string());
         }
         if ui {
             for v in Self::UI_ONLY_VERBS {
@@ -4746,6 +4753,196 @@ impl CommandProcessor {
             _ => Reply::err(Self::USAGE_UPDATE),
         }
     }
+
+    fn gate_verb(
+        &self,
+        s: &ClientSession,
+        rest: &str,
+        raw_rest_str: &str,
+        _ct: &CancelToken,
+    ) -> Reply {
+        let (sub_raw, sub_rest) = split_verb(rest);
+        let sub = sub_raw.to_ascii_lowercase();
+
+        if s.kind == PipeKind::Public {
+            // PRIVACY: public pipe only allows 'gate run <rule>' when gate.allowOutsideTrigger is enabled.
+            if !self.settings().gate.allow_outside_trigger {
+                return Reply::err("Outside triggers are off.");
+            }
+            if sub != "run" {
+                return Reply::err("Usage: gate run <rule>");
+            }
+            let rule = sub_rest.trim();
+            if !valid_gate_rule_name(rule) {
+                return Reply::err("Invalid rule name.");
+            }
+            if let Some(locked) = self.lock_error(s.kind) {
+                return Reply::err(locked);
+            }
+            if self.rate_limited(s) {
+                return Reply::err(Self::ERR_RATE);
+            }
+            let res = self.d.agent.gate(GateCall::Run {
+                rule: rule.to_string(),
+                dry: false,
+                source: GateSource::Outside,
+            });
+            self.audit(s, "gate run", if res.is_ok() { 1 } else { 0 }, "");
+            return map_gate_reply(res);
+        }
+
+        if s.kind != PipeKind::Ui {
+            return Reply::err("Unknown command 'gate'.");
+        }
+
+        let raw_payload = raw_rest(raw_rest_str).trim();
+        let call = match sub.as_str() {
+            "list" if sub_rest.is_empty() => GateCall::List,
+            "get" if sub_rest.is_empty() => GateCall::Get,
+            "export" if sub_rest.is_empty() => GateCall::Export,
+            "set" => {
+                let Ok(toml) = serde_json::from_str::<String>(raw_payload) else {
+                    return Reply::err("Invalid TOML string.");
+                };
+                GateCall::Set {
+                    toml,
+                    presence_ok: self.fresh_presence(),
+                }
+            }
+            "import" => {
+                let Ok(toml) = serde_json::from_str::<String>(raw_payload) else {
+                    return Reply::err("Invalid TOML string.");
+                };
+                GateCall::Import {
+                    toml,
+                    presence_ok: self.fresh_presence(),
+                }
+            }
+            "run" => {
+                let rule = sub_rest.trim();
+                if !valid_gate_rule_name(rule) {
+                    return Reply::err("Invalid rule name.");
+                }
+                GateCall::Run {
+                    rule: rule.to_string(),
+                    dry: false,
+                    source: GateSource::Ui,
+                }
+            }
+            "dry-run" => {
+                let rule = sub_rest.trim();
+                if !valid_gate_rule_name(rule) {
+                    return Reply::err("Invalid rule name.");
+                }
+                GateCall::Run {
+                    rule: rule.to_string(),
+                    dry: true,
+                    source: GateSource::Ui,
+                }
+            }
+            "enable" => {
+                let rule = sub_rest.trim();
+                if !valid_gate_rule_name(rule) {
+                    return Reply::err("Invalid rule name.");
+                }
+                GateCall::Enable {
+                    rule: rule.to_string(),
+                    on: true,
+                    presence_ok: self.fresh_presence(),
+                }
+            }
+            "disable" => {
+                let rule = sub_rest.trim();
+                if !valid_gate_rule_name(rule) {
+                    return Reply::err("Invalid rule name.");
+                }
+                GateCall::Enable {
+                    rule: rule.to_string(),
+                    on: false,
+                    presence_ok: self.fresh_presence(),
+                }
+            }
+            "history" => {
+                let rule = sub_rest.trim();
+                if !valid_gate_rule_name(rule) {
+                    return Reply::err("Invalid rule name.");
+                }
+                GateCall::History {
+                    rule: rule.to_string(),
+                }
+            }
+            "rejected" if sub_rest.is_empty() => GateCall::Rejected,
+            "accept-rejected" => {
+                let name = sub_rest.trim();
+                if !valid_gate_token(name, 128) {
+                    return Reply::err("Invalid file name.");
+                }
+                GateCall::AcceptRejected {
+                    name: name.to_string(),
+                    presence_ok: self.fresh_presence(),
+                }
+            }
+            "discard-rejected" => {
+                let name = sub_rest.trim();
+                if !valid_gate_token(name, 128) {
+                    return Reply::err("Invalid file name.");
+                }
+                GateCall::DiscardRejected {
+                    name: name.to_string(),
+                }
+            }
+            "edit-begin" if sub_rest.is_empty() => GateCall::EditBegin,
+            "edit-apply" => {
+                let nonce = sub_rest.trim();
+                if !valid_gate_token(nonce, 64) {
+                    return Reply::err("Invalid nonce.");
+                }
+                GateCall::EditApply {
+                    nonce: nonce.to_string(),
+                    presence_ok: self.fresh_presence(),
+                }
+            }
+            "edit-cancel" => {
+                let nonce = sub_rest.trim();
+                if !valid_gate_token(nonce, 64) {
+                    return Reply::err("Invalid nonce.");
+                }
+                GateCall::EditCancel {
+                    nonce: nonce.to_string(),
+                }
+            }
+            _ => return Reply::err("Usage: gate list|get|export|set|import|run|dry-run|enable|disable|history|rejected|accept-rejected|discard-rejected|edit-begin|edit-apply|edit-cancel"),
+        };
+
+        map_gate_reply(self.d.agent.gate(call))
+    }
+}
+
+fn valid_gate_rule_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    (1..=64).contains(&b.len())
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'.' | b'-'))
+}
+
+fn valid_gate_token(token: &str, max_len: usize) -> bool {
+    let b = token.as_bytes();
+    (1..=max_len).contains(&b.len())
+        && !token.contains("..")
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+}
+
+fn map_gate_reply(res: Result<String, AgentError>) -> Reply {
+    match res {
+        Ok(json) => Reply::ok(json),
+        Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+        Err(AgentError::NotSupported) => Reply::err("Not supported."),
+        Err(e) => {
+            Log::error_err("gate failed", &e.to_string());
+            Reply::err(CommandProcessor::ERR_INTERNAL)
+        }
+    }
 }
 
 fn cancel_lock_cts(lock_cts: &Mutex<CancelSource>) {
@@ -4760,7 +4957,8 @@ fn unlocked_for(kind: PipeKind, s: &Settings, agent: &dyn AgentControl) -> bool 
     if kind == PipeKind::Ui {
         agent.is_unlocked()
     } else {
-        !agent.is_user_locked() && (!s.ipc.require_unlocked || agent.is_unlocked_for_pipes())
+        // LOCK: public/MCP pipes stay allowed while auto-locked when workWhileLocked is on, never after user Lock.
+        !agent.is_user_locked() && (s.ipc.work_while_locked || agent.is_unlocked_for_pipes())
     }
 }
 

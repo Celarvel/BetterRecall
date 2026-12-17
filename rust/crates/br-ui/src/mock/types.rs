@@ -1371,7 +1371,7 @@ pub struct IpcSettings {
     pub allow_purge: bool,
     pub allow_thumbnails: bool,
     pub allow_clients: Vec<String>,
-    pub require_unlocked: bool,
+    pub work_while_locked: bool,
     pub max_results: i32,
     pub default_results: i32,
     pub max_response_bytes: i32,
@@ -1389,7 +1389,7 @@ impl Default for IpcSettings {
             allow_purge: false,
             allow_thumbnails: false,
             allow_clients: Vec::new(),
-            require_unlocked: true,
+            work_while_locked: true,
             max_results: 50,
             default_results: 10,
             max_response_bytes: 262_144,
@@ -1592,6 +1592,24 @@ impl Default for PerformanceSettings {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GateSettings {
+    pub allow_outside_trigger: bool,
+    pub write_folders: Vec<String>,
+    pub allow_hosts: Vec<String>,
+}
+
+impl Default for GateSettings {
+    fn default() -> Self {
+        Self {
+            allow_outside_trigger: false,
+            write_folders: vec![r"%USERPROFILE%\Documents\BetterRecall Gate".to_string()],
+            allow_hosts: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EffectiveSettingsReply {
@@ -1626,6 +1644,7 @@ pub struct Settings {
     pub inference: InferenceSettings,
     pub governance: GovernanceSettings,
     pub performance: PerformanceSettings,
+    pub gate: GateSettings,
     pub security: SecuritySettings,
     pub hotkeys: HotkeySettings,
     pub ipc: IpcSettings,
@@ -1683,7 +1702,8 @@ impl Settings {
             "ipc.allowControl" => self.ipc.allow_control,
             "ipc.allowPurge" => self.ipc.allow_purge,
             "ipc.allowThumbnails" => self.ipc.allow_thumbnails,
-            "ipc.requireUnlocked" => self.ipc.require_unlocked,
+            "ipc.workWhileLocked" => self.ipc.work_while_locked,
+            "gate.allowOutsideTrigger" => self.gate.allow_outside_trigger,
             "mcp.enabled" => self.mcp.enabled,
             "mcp.fullImages" => self.mcp.full_images,
             "mcp.bypassPermissions" => self.mcp.bypass_permissions,

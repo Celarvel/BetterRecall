@@ -140,6 +140,11 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
 
     let self_exe = ProcessInfo::current_image().unwrap();
 
+    assert!(
+        settings
+            .try_update(&json!({"ipc": {"workWhileLocked": false}}))
+            .is_none()
+    );
     {
         let mut st = agent.status.lock().unwrap();
         st.store.rows = 4242;
@@ -298,7 +303,7 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
 
     assert!(
         settings
-            .try_update(&json!({"ipc": {"requireUnlocked": false}}))
+            .try_update(&json!({"ipc": {"workWhileLocked": true}}))
             .is_none()
     );
     let (r, c_ui) = PipeClient::connect(&ui_pipe, &self_exe, 2000, &CancelToken::none());
@@ -320,7 +325,7 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
     assert!(proc.is_locked(PipeKind::Ui), "UI gate must be closed");
     assert!(
         !proc.is_locked(PipeKind::Public),
-        "requireUnlocked=false keeps the public pipe open: the regression condition"
+        "workWhileLocked=true keeps the public pipe open: the regression condition"
     );
     agent.raise_capture(&mk_meta("s_SECRET"));
     agent.unlocked.store(true, Ordering::Release);
@@ -337,7 +342,7 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
     assert!(got_marker.is_some(), "expected s_MARKER");
     assert!(
         !seen_ids.iter().any(|id| id == "s_SECRET"),
-        "locked capture leaked under ipc.requireUnlocked=false: {seen_ids:?}"
+        "locked capture leaked under ipc.workWhileLocked=true: {seen_ids:?}"
     );
 
     proc.on_store_purged(&PurgeNotice {

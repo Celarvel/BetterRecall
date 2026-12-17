@@ -211,7 +211,7 @@ impl PipeManager {
         (before.allow_control && !now.allow_control)
             || (before.allow_purge && !now.allow_purge)
             || (before.allow_thumbnails && !now.allow_thumbnails)
-            || (!before.require_unlocked && now.require_unlocked)
+            || (before.work_while_locked && !now.work_while_locked)
     }
 
     pub fn stop(&self) {
@@ -354,7 +354,7 @@ fn apply_settings(inner: &Arc<ManagerInner>) {
             allow_control: s.ipc.allow_control,
             allow_purge: s.ipc.allow_purge,
             allow_thumbnails: s.ipc.allow_thumbnails,
-            require_unlocked: s.ipc.require_unlocked,
+            work_while_locked: s.ipc.work_while_locked,
             ..IpcSettings::default()
         });
 

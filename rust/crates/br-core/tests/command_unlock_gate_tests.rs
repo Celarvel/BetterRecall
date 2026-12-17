@@ -103,7 +103,7 @@ fn read_gate_closes_all_data_verbs_and_store_not_open_vs_locked() {
     assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
 
     f.agent.unlocked.store(true, Ordering::Release);
-    f.set_settings(json!({"ipc": {"allowControl": true, "allowPurge": true}}));
+    f.set_settings(json!({"ipc": {"allowControl": true, "allowPurge": true, "workWhileLocked": false}}));
     f.agent.unlocked.store(false, Ordering::Release);
     let (ok, data, err) = f.call(&mut pub_s, "purge app chrome.exe");
     assert!(!ok);

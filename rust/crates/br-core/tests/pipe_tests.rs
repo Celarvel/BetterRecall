@@ -581,7 +581,7 @@ fn revoked_means_a_permission_turned_off() {
         allow_control: true,
         allow_purge: true,
         allow_thumbnails: true,
-        require_unlocked: false,
+        work_while_locked: true,
         ..Default::default()
     };
     assert!(!PipeManager::revoked(&on, &on));
@@ -609,7 +609,7 @@ fn revoked_means_a_permission_turned_off() {
     assert!(PipeManager::revoked(
         &on,
         &br_contracts::IpcSettings {
-            require_unlocked: true,
+            work_while_locked: false,
             ..on.clone()
         }
     ));

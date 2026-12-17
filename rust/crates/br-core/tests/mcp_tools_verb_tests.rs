@@ -159,6 +159,7 @@ fn read_tools_on_the_store_with_period_limits() {
     assert!(!ok);
     assert_eq!("Not found.", err.unwrap());
 
+    f.set_settings(json!({"ipc": {"workWhileLocked": false}}));
     f.agent.unlocked.store(false, Ordering::Release);
     let (ok, _, _) = f.call(&mut mcp, "tool list_replays {}");
     assert!(!ok);
@@ -568,7 +569,7 @@ fn image_reply_stays_under_the_budget() {
             true,
         );
     }
-    f.set_settings(json!({"mcp": {"tools": {"get_images": true}}}));
+    f.set_settings(json!({"ipc": {"workWhileLocked": false}, "mcp": {"tools": {"get_images": true}}}));
     *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
     let from = iso(base - ChronoDuration::minutes(1));
     let (ok, data, err) = f.call(&mut mcp, &format!(r#"tool get_images {{"from":"{from}"}}"#));
@@ -587,7 +588,7 @@ fn ui_relock_leaves_the_mcp_window_open_and_presence_is_ui_only() {
     let f = PortFixture::new();
     let mut ui = PortFixture::ui();
     let mut mcp = PortFixture::mcp();
-    f.set_settings(json!({"mcp": {"tools": {"recall_status": true}}}));
+    f.set_settings(json!({"ipc": {"workWhileLocked": false}, "mcp": {"tools": {"recall_status": true}}}));
 
     f.agent.unlocked.store(false, Ordering::Release);
     f.agent.status.lock().unwrap().locked = true;
@@ -686,7 +687,7 @@ fn lock_after_the_approval_stops_the_images() {
             true,
         );
     }
-    f.set_settings(json!({"mcp": {"tools": {"get_images": true}}}));
+    f.set_settings(json!({"ipc": {"workWhileLocked": false}, "mcp": {"tools": {"get_images": true}}}));
     *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
     let agent = f.agent.clone();
     let _ = hook.set(Box::new(move || {
