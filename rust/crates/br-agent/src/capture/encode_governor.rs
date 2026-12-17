@@ -23,12 +23,10 @@ impl EncodeLevel {
 }
 
 type ClockFn = Box<dyn FnMut() -> i64 + Send>;
-type EncodeFn<T> = Box<dyn FnMut(&mut T, EncodeLevel) -> f64 + Send>;
 type DropFn<T> = Box<dyn FnMut(&mut T, &str) + Send>;
 
 pub struct EncodeGovernor<T> {
     clock_ms: ClockFn,
-    encode: EncodeFn<T>,
     on_drop: DropFn<T>,
     samples: VecDeque<(i64, f64)>,
     waiting: VecDeque<(u64, T, i64)>,
@@ -67,7 +65,6 @@ impl<T> EncodeGovernor<T> {
     pub fn new(
         mut clock_ms: impl FnMut() -> i64 + Send + 'static,
         logical_processors: usize,
-        encode: impl FnMut(&mut T, EncodeLevel) -> f64 + Send + 'static,
         on_drop: impl FnMut(&mut T, &str) + Send + 'static,
         initial_estimate_ms: [f64; 4],
     ) -> Self {
@@ -75,7 +72,6 @@ impl<T> EncodeGovernor<T> {
         let procs = logical_processors.max(1) as f64;
         Self {
             clock_ms: Box::new(clock_ms),
-            encode: Box::new(encode),
             on_drop: Box::new(on_drop),
             samples: VecDeque::new(),
             waiting: VecDeque::new(),
@@ -145,12 +141,6 @@ impl<T> EncodeGovernor<T> {
             .max(self.used60 / (Self::WINDOW60_TARGET * self.limit60_ms))
     }
 
-    pub fn offer(&mut self, item: T) {
-        let ticket = self.enqueue(item);
-        self.pump();
-        self.note_if_deferred(ticket);
-    }
-
     pub fn enqueue(&mut self, item: T) -> u64 {
         let ticket = self.next_ticket;
         self.next_ticket = self.next_ticket.wrapping_add(1);
@@ -162,14 +152,6 @@ impl<T> EncodeGovernor<T> {
     pub fn note_if_deferred(&mut self, ticket: u64) {
         if self.waiting.iter().any(|(tid, _, _)| *tid == ticket) {
             self.deferred += 1;
-        }
-    }
-
-    pub fn pump(&mut self) {
-        while let Some((mut item, level)) = self.next_job() {
-            let ms = (self.encode)(&mut item, level);
-            drop(item);
-            self.finish(level, ms);
         }
     }
 

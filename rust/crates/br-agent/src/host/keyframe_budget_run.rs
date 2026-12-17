@@ -286,90 +286,90 @@ impl KeyframeBudgetRun {
                     let store_cb = store.clone();
                     let sc_cb = store_counters.clone();
                     let s_cb = settings.clone();
+                    let encode = move |item: &mut BudgetItem, level: EncodeLevel| -> f64 {
+                        let g = &item.grab;
+                        let cpu0 = current_thread_cpu_ms();
+                        let sw = Instant::now();
+                        // SAFETY: g.pixels() holds g.height * g.stride initialized BGRA bytes from OutputCapture and encode does not retain the pointer.
+                        let enc = unsafe {
+                            KeyframeEncoder::encode(
+                                g.pixels().as_ptr(),
+                                g.width,
+                                g.height,
+                                g.stride,
+                                &s_cb,
+                                level,
+                            )
+                        };
+                        let cpu = current_thread_cpu_ms() - cpu0;
+                        let Ok((mut bytes, format, ew, eh)) = enc else {
+                            return cpu;
+                        };
+                        if let Some(ref st) = store_cb {
+                            let cap = NewScreenCapture {
+                                ts: g.request.ts,
+                                app: "selftest".to_string(),
+                                exe_path: String::new(),
+                                title: String::new(),
+                                monitor: g.monitor,
+                                width: ew,
+                                height: eh,
+                                d_hash: 0,
+                                image: bytes.clone(),
+                                image_mime: ImageCodec::mime(format).to_string(),
+                                keep_keyframe: true,
+                                site: String::new(),
+                                change: None,
+                                switch: false,
+                                text: item.text.clone(),
+                                ocr_rev: None,
+                            };
+                            match st.add_screen_capture(&cap) {
+                                Ok(_) => {
+                                    sc_cb.lock().unwrap_or_else(|e| e.into_inner()).stored += 1;
+                                }
+                                Err(e) => {
+                                    let msg = format!("StoreError: {e}");
+                                    let mut sc = sc_cb.lock().unwrap_or_else(|e| e.into_inner());
+                                    sc.failed += 1;
+                                    if sc.first_error.is_empty() {
+                                        sc.first_error = msg.clone();
+                                    }
+                                    sc.last_error = msg.clone();
+                                    println!("  store failed: {msg}");
+                                }
+                            }
+                        }
+                        let bytes_len = bytes.len();
+                        encodes_cb.lock().unwrap_or_else(|e| e.into_inner()).push(Encoded {
+                            t: clock.elapsed().as_millis() as i64,
+                            level,
+                            cpu_ms: cpu,
+                            wall_ms: sw.elapsed().as_secs_f64() * 1000.0,
+                            bytes: bytes_len,
+                        });
+                        if format == "avif" && level == EncodeLevel::Normal && compare_cb.len() < 2
+                        {
+                            let len = (g.width * g.height * 4) as usize;
+                            let mut px = vec![0u8; len];
+                            px.copy_from_slice(&g.pixels()[..len]);
+                            if let Err(mut rejected) = compare_cb.try_add(CompareItem {
+                                px,
+                                w: g.width,
+                                h: g.height,
+                                avif: bytes,
+                            }) {
+                                rejected.px.zeroize();
+                                rejected.avif.zeroize();
+                            }
+                        } else {
+                            bytes.zeroize();
+                        }
+                        cpu
+                    };
                     let mut governor = EncodeGovernor::<BudgetItem>::new(
                         move || clock.elapsed().as_millis() as i64,
                         procs,
-                        move |item, level| {
-                            let g = &item.grab;
-                            let cpu0 = current_thread_cpu_ms();
-                            let sw = Instant::now();
-                            // SAFETY: g.pixels() holds g.height * g.stride initialized BGRA bytes from OutputCapture and encode does not retain the pointer.
-                            let enc = unsafe {
-                                KeyframeEncoder::encode(
-                                    g.pixels().as_ptr(),
-                                    g.width,
-                                    g.height,
-                                    g.stride,
-                                    &s_cb,
-                                    level,
-                                )
-                            };
-                            let cpu = current_thread_cpu_ms() - cpu0;
-                            let Ok((mut bytes, format, ew, eh)) = enc else {
-                                return cpu;
-                            };
-                            if let Some(ref st) = store_cb {
-                                let cap = NewScreenCapture {
-                                    ts: g.request.ts,
-                                    app: "selftest".to_string(),
-                                    exe_path: String::new(),
-                                    title: String::new(),
-                                    monitor: g.monitor,
-                                    width: ew,
-                                    height: eh,
-                                    d_hash: 0,
-                                    image: bytes.clone(),
-                                    image_mime: ImageCodec::mime(format).to_string(),
-                                    keep_keyframe: true,
-                                    site: String::new(),
-                                    change: None,
-                                    switch: false,
-                                    text: item.text.clone(),
-                                    ocr_rev: None,
-                                };
-                                match st.add_screen_capture(&cap) {
-                                    Ok(_) => {
-                                        sc_cb.lock().unwrap_or_else(|e| e.into_inner()).stored += 1;
-                                    }
-                                    Err(e) => {
-                                        let msg = format!("StoreError: {e}");
-                                        let mut sc = sc_cb.lock().unwrap_or_else(|e| e.into_inner());
-                                        sc.failed += 1;
-                                        if sc.first_error.is_empty() {
-                                            sc.first_error = msg.clone();
-                                        }
-                                        sc.last_error = msg.clone();
-                                        println!("  store failed: {msg}");
-                                    }
-                                }
-                            }
-                            let bytes_len = bytes.len();
-                            encodes_cb.lock().unwrap_or_else(|e| e.into_inner()).push(Encoded {
-                                t: clock.elapsed().as_millis() as i64,
-                                level,
-                                cpu_ms: cpu,
-                                wall_ms: sw.elapsed().as_secs_f64() * 1000.0,
-                                bytes: bytes_len,
-                            });
-                            if format == "avif" && level == EncodeLevel::Normal && compare_cb.len() < 2
-                            {
-                                let len = (g.width * g.height * 4) as usize;
-                                let mut px = vec![0u8; len];
-                                px.copy_from_slice(&g.pixels()[..len]);
-                                if let Err(mut rejected) = compare_cb.try_add(CompareItem {
-                                    px,
-                                    w: g.width,
-                                    h: g.height,
-                                    avif: bytes,
-                                }) {
-                                    rejected.px.zeroize();
-                                    rejected.avif.zeroize();
-                                }
-                            } else {
-                                bytes.zeroize();
-                            }
-                            cpu
-                        },
                         |_, why| println!("  dropped ({why})"),
                         KeyframeEncoder::INITIAL_ESTIMATE_MS,
                     );
@@ -460,8 +460,13 @@ impl KeyframeBudgetRun {
                         }
                         d.accept(hash, g.request.context.clone(), map);
                         kept.fetch_add(1, Ordering::Relaxed);
-                        governor.offer(BudgetItem { grab: g, text });
-                        governor.pump();
+                        let ticket = governor.enqueue(BudgetItem { grab: g, text });
+                        while let Some((mut item, level)) = governor.next_job() {
+                            let ms = encode(&mut item, level);
+                            drop(item);
+                            governor.finish(level, ms);
+                        }
+                        governor.note_if_deferred(ticket);
                         gov_waiting.store(governor.waiting() as i64, Ordering::Relaxed);
                         gov_dropped.store(governor.dropped as i64, Ordering::Relaxed);
                     }

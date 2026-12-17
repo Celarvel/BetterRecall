@@ -461,10 +461,59 @@ impl Drop for GovItem {
 
 type EncodeRecord = (i64, EncodeLevel, f64, i32);
 
+type TestEncodeFn<T> = Box<dyn FnMut(&mut T, EncodeLevel) -> f64 + Send>;
+
+struct TestGov<T> {
+    gov: EncodeGovernor<T>,
+    enc: TestEncodeFn<T>,
+}
+
+impl<T> TestGov<T> {
+    fn new(
+        clock_ms: impl FnMut() -> i64 + Send + 'static,
+        logical_processors: usize,
+        encode: impl FnMut(&mut T, EncodeLevel) -> f64 + Send + 'static,
+        on_drop: impl FnMut(&mut T, &str) + Send + 'static,
+        initial_estimate_ms: [f64; 4],
+    ) -> Self {
+        Self {
+            gov: EncodeGovernor::new(clock_ms, logical_processors, on_drop, initial_estimate_ms),
+            enc: Box::new(encode),
+        }
+    }
+
+    fn offer(&mut self, item: T) {
+        let ticket = self.gov.enqueue(item);
+        self.pump();
+        self.gov.note_if_deferred(ticket);
+    }
+
+    fn pump(&mut self) {
+        while let Some((mut item, level)) = self.gov.next_job() {
+            let ms = (self.enc)(&mut item, level);
+            drop(item);
+            self.gov.finish(level, ms);
+        }
+    }
+}
+
+impl<T> std::ops::Deref for TestGov<T> {
+    type Target = EncodeGovernor<T>;
+    fn deref(&self) -> &EncodeGovernor<T> {
+        &self.gov
+    }
+}
+
+impl<T> std::ops::DerefMut for TestGov<T> {
+    fn deref_mut(&mut self) -> &mut EncodeGovernor<T> {
+        &mut self.gov
+    }
+}
+
 struct GovHarness {
     clock: Arc<Mutex<i64>>,
     encodes: Arc<Mutex<Vec<EncodeRecord>>>,
-    gov: EncodeGovernor<GovItem>,
+    gov: TestGov<GovItem>,
 }
 
 impl GovHarness {
@@ -474,7 +523,7 @@ impl GovHarness {
         let c1 = clock.clone();
         let c2 = clock.clone();
         let e1 = encodes.clone();
-        let gov = EncodeGovernor::new(
+        let gov = TestGov::new(
             move || *c1.lock().unwrap(),
             procs,
             move |item: &mut GovItem, level| {
@@ -522,11 +571,11 @@ fn assert_within_budget(encodes: &[EncodeRecord], limit10: f64, limit60: f64) {
 #[test]
 fn limits_calculate_correctly_from_processor_count() {
     let _why = br_testwhy::why!("documented: Normal EncodeGovernor CPU caps are 1.5% over 10 s and 1.0% over 60 s scaled by logical processor count (2e72289, agents.md 3.2)");
-    let gov20 = EncodeGovernor::<GovItem>::new(|| 0, 20, |_, _| 0.0, |_, _| {}, [10.0; 4]);
+    let gov20 = TestGov::<GovItem>::new(|| 0, 20, |_, _| 0.0, |_, _| {}, [10.0; 4]);
     assert_eq!(3000.0, gov20.limit10_ms());
     assert_eq!(12000.0, gov20.limit60_ms());
 
-    let gov8 = EncodeGovernor::<GovItem>::new(|| 0, 8, |_, _| 0.0, |_, _| {}, [10.0; 4]);
+    let gov8 = TestGov::<GovItem>::new(|| 0, 8, |_, _| 0.0, |_, _| {}, [10.0; 4]);
     assert_eq!(1200.0, gov8.limit10_ms());
     assert_eq!(4800.0, gov8.limit60_ms());
 }
@@ -595,7 +644,7 @@ fn newest_is_never_dropped() {
     let lo1 = last_offered.clone();
     let v1 = violations.clone();
     let d1 = drops.clone();
-    let mut gov = EncodeGovernor::new(
+    let mut gov = TestGov::new(
         move || *c1.lock().unwrap(),
         20,
         move |_: &mut GovItem, level| costs[level.index()],
@@ -1052,7 +1101,7 @@ fn sample_encodes_are_deferred_when_the_budget_is_spent() {
     let _why = br_testwhy::why!("d2ac660 / a6a1160: uncounted replay sample encodes exceeded keyframe CPU budget; samples must ask EncodeGovernor and defer when budget is spent");
     let clock = Arc::new(Mutex::new(0i64));
     let c1 = clock.clone();
-    let mut g = EncodeGovernor::<()>::new(
+    let mut g = TestGov::<()>::new(
         move || *c1.lock().unwrap(),
         4,
         |_, _| 10.0,
@@ -1074,7 +1123,7 @@ fn sample_encodes_are_deferred_when_the_budget_is_spent() {
 #[test]
 fn sample_waits_while_a_keyframe_waits_for_budget() {
     let _why = br_testwhy::why!("d2ac660 / a6a1160: replay sample encodes must defer whenever a keyframe is already queued waiting for EncodeGovernor CPU budget");
-    let mut g = EncodeGovernor::<()>::new(|| 0, 4, |_, _| 10.0, |_, _| {}, [500.0, 500.0, 500.0, 5.0]);
+    let mut g = TestGov::<()>::new(|| 0, 4, |_, _| 10.0, |_, _| {}, [500.0, 500.0, 500.0, 5.0]);
     g.offer(());
     assert_eq!(1, g.waiting());
     assert!(!g.try_admit_sample());
@@ -1085,7 +1134,7 @@ fn next_job_hands_out_work_without_encoding_and_finish_charges_it() {
     let _why = br_testwhy::why!("A-7 (5924ce5): holding the governor lock across AVIF encode blocked callers; next_job must pop work without encoding and finish must charge cost");
     let runs = Arc::new(AtomicUsize::new(0));
     let r = runs.clone();
-    let mut g = EncodeGovernor::<u32>::new(
+    let mut g = TestGov::<u32>::new(
         || 0,
         4,
         move |_, _| {
@@ -1254,7 +1303,7 @@ fn one_slow_encode_does_not_disable_a_level_for_good() {
     let c1 = clock.clone();
     let costs = Arc::new(Mutex::new(VecDeque::from([1500.0])));
     let cs = costs.clone();
-    let mut g = EncodeGovernor::<()>::new(
+    let mut g = TestGov::<()>::new(
         move || *c1.lock().unwrap(),
         4,
         move |_, _| cs.lock().unwrap().pop_front().unwrap_or(130.0),
@@ -1278,7 +1327,7 @@ fn relax_only_lowers_estimates_of_unused_levels_toward_their_initial_value() {
     let _why = br_testwhy::why!("documented: EncodeGovernor relaxation only halves excess above initial cost and must not inflate a faster measured estimate (agents.md 3.2)");
     let clock = Arc::new(Mutex::new(0i64));
     let c1 = clock.clone();
-    let mut g = EncodeGovernor::<()>::new(
+    let mut g = TestGov::<()>::new(
         move || *c1.lock().unwrap(),
         20,
         |_, _| 50.0,
@@ -1300,7 +1349,7 @@ fn a_level_that_keeps_costing_far_more_than_estimated_is_retried_less_often() {
     let c1 = clock.clone();
     let normal = Arc::new(Mutex::new(1500.0));
     let n1 = normal.clone();
-    let mut g = EncodeGovernor::<()>::new(
+    let mut g = TestGov::<()>::new(
         move || *c1.lock().unwrap(),
         4,
         move |_, level| if level == EncodeLevel::Normal { *n1.lock().unwrap() } else { 15.0 },
@@ -1341,19 +1390,21 @@ fn stale_frames_wait_for_the_next_over_budget_window_instead_of_dropping() {
     let d1 = drops.clone();
     let clock = Arc::new(Mutex::new(0i64));
     let c1 = clock.clone();
-    let mut g = EncodeGovernor::<u32>::new(
+    let mut g = TestGov::<u32>::new(
         move || *c1.lock().unwrap(),
         4,
         |_, level| if level.index() >= EncodeLevel::Reduced.index() { 40.0 } else { 5000.0 },
         move |_, why| d1.lock().unwrap().push(why.to_string()),
         [5000.0, 5000.0, 40.0, 40.0],
     );
-    g.charge(g.limit60_ms());
+    let l60 = g.limit60_ms();
+    g.charge(l60);
     g.offer(1);
     g.offer(2);
     assert_eq!(2, g.waiting());
     *clock.lock().unwrap() = EncodeGovernor::<u32>::MAX_WAIT_MS + 1;
-    g.charge(g.limit60_ms());
+    let l60 = g.limit60_ms();
+    g.charge(l60);
     g.pump();
     assert_eq!(1, g.overdrafts);
     assert_eq!(1, g.encoded);
@@ -1363,7 +1414,8 @@ fn stale_frames_wait_for_the_next_over_budget_window_instead_of_dropping() {
     assert_eq!(EncodeLevel::Reduced, g.level());
     g.offer(3);
     *clock.lock().unwrap() = 2 * EncodeGovernor::<u32>::MAX_WAIT_MS + 2;
-    g.charge(g.limit60_ms());
+    let l60 = g.limit60_ms();
+    g.charge(l60);
     g.pump();
     assert_eq!(2, g.overdrafts, "the next window allows another one");
     assert_eq!(2, g.encoded);
@@ -2526,7 +2578,7 @@ fn governor_set_limits_changes_budget() {
     let _why = br_testwhy::why!("documented: EncodeGovernor::set_limits updates 10 s and 60 s CPU caps when performance mode changes (0eacca9 F2, agents.md 3.2)");
     let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let clk = clock.clone();
-    let mut gov = EncodeGovernor::new(
+    let mut gov = TestGov::new(
         move || clk.load(std::sync::atomic::Ordering::Acquire),
         4,
         |_x: &mut i32, _| 100.0,
@@ -2546,7 +2598,7 @@ fn governor_no_cap_never_drops_for_budget() {
     let clk = clock.clone();
     let encoded = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let enc_c = encoded.clone();
-    let mut gov = EncodeGovernor::new(
+    let mut gov = TestGov::new(
         move || clk.load(std::sync::atomic::Ordering::Acquire),
         4,
         move |_x: &mut i32, lvl| {

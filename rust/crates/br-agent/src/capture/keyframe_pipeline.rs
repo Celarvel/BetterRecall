@@ -1004,16 +1004,12 @@ impl KeyframePipeline {
             hash_ms_total: AtomicU64::new(0),
         });
 
-        let inner_for_enc = inner.clone();
         let procs = std::thread::available_parallelism()
             .map(|p| p.get())
             .unwrap_or(4);
         let gov = EncodeGovernor::new(
             tick_count64,
             procs,
-            move |pending: &mut PendingEncode, level: EncodeLevel| {
-                encode_and_store(&inner_for_enc, pending, level).unwrap_or(0.0)
-            },
             |_pending, why| {
                 AgentLog::warn(&format!("keyframe dropped by the CPU budget ({why})"));
             },
