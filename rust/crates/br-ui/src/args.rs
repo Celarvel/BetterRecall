@@ -504,8 +504,8 @@ mod tests {
         let mb = parse_slice(&["--mock-page", "settings/diagnostic-feedback/bench"]).unwrap();
         assert_eq!((mb.page, mb.settings_group), (Page::Bench, None));
         assert!(parse_slice(&["--mock-page", "settings/nowhere"]).is_err());
-        assert!(parse_slice(&["--mock-onboarding", "8"]).is_ok());
-        assert!(parse_slice(&["--mock-onboarding", "9"]).is_err());
+        assert!(parse_slice(&["--mock-onboarding", "9"]).is_ok());
+        assert!(parse_slice(&["--mock-onboarding", "10"]).is_err());
         let br = parse_slice(&["--mock-bench-running"]).unwrap();
         assert!(br.mock && br.mock_options().bench_running);
 

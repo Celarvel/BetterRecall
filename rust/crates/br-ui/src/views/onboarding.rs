@@ -3,7 +3,8 @@
 
 //! Onboarding after the first install, and "What's new" after an upgrade (plan 0.4.2 item 4).
 
-use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -39,6 +40,7 @@ pub enum Ctl {
     Toggle(&'static str),
     Chips(&'static str, &'static [(&'static str, &'static str)]),
     IntChips(&'static str, &'static [(i64, &'static str)]),
+    Dropdown(&'static str),
     Checks(&'static [(&'static str, &'static str)]),
     Info(fn(&Settings) -> String),
     SettingsLink(&'static str, &'static str),
@@ -106,28 +108,38 @@ pub(crate) fn model_ready(components: &[ModelComponent], id: &str) -> bool {
     complete(&|c| c == id)
 }
 
-const THEMES: &[(&str, &str)] = &[
-    ("system", "System"),
-    ("light", "Light"),
-    ("dark", "Dark"),
-    ("catppuccin-latte", "Latte"),
-    ("catppuccin-frappe", "Frappe"),
-    ("catppuccin-macchiato", "Macchiato"),
-    ("catppuccin-mocha", "Mocha"),
-];
-
 pub const PAGES: &[OnboardingPage] = &[
     OnboardingPage {
-        id: "look",
-        title: "Language and theme",
-        intro: "Both change right away.",
-        art: Art::Look,
+        id: "language",
+        title: "Language",
+        intro: "Changes right away.",
+        art: Art::Language,
         cards: &[card(
-            "Theme",
-            "Windows look or a Catppuccin flavor.",
+            "Language",
+            "Language of the BetterRecall windows.",
             "",
-            Ctl::Chips("ui.theme", THEMES),
+            Ctl::Dropdown("ui.language"),
         )],
+    },
+    OnboardingPage {
+        id: "themes",
+        title: "Themes",
+        intro: "Pick a look. Changes right away.",
+        art: Art::Look,
+        cards: &[
+            card(
+                "Theme",
+                "Windows light, dark, high contrast, or a Catppuccin flavor.",
+                "",
+                Ctl::Dropdown("ui.theme"),
+            ),
+            card(
+                "Catppuccin accent",
+                "Accent color for the Catppuccin themes. The Windows themes use the system accent.",
+                "",
+                Ctl::Dropdown("ui.catppuccinAccent"),
+            ),
+        ],
     },
     OnboardingPage {
         id: "capture",
@@ -266,6 +278,12 @@ pub const PAGES: &[OnboardingPage] = &[
                 "Turning it on in Settings asks for the provider and key and shows exactly what is sent.",
                 Ctl::SettingsLink("ai.enabled", "ai"),
             ),
+            card(
+                "Automatic updates",
+                "BetterRecall checks for signed updates every 12 hours and installs them when your PC is idle. You can turn this off here or in Settings.",
+                "",
+                Ctl::Toggle("update.auto"),
+            ),
         ],
     },
 ];
@@ -374,14 +392,15 @@ pub fn start_mode(onboarded: &str, current: &str) -> Option<OnboardingMode> {
 }
 
 pub const MOCK_PAGES: &[(usize, &str)] = &[
-    (1, "look"),
-    (2, "capture"),
-    (3, "privacy"),
-    (4, "lock"),
-    (5, "audio"),
-    (6, "connections"),
-    (7, "bench"),
-    (8, "protections"),
+    (1, "language"),
+    (2, "themes"),
+    (3, "capture"),
+    (4, "privacy"),
+    (5, "lock"),
+    (6, "audio"),
+    (7, "connections"),
+    (8, "bench"),
+    (9, "protections"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,7 +448,7 @@ pub fn steps(mode: OnboardingMode, onboarded: &str, audio_ready: bool) -> Vec<St
 
 pub fn written_keys(c: &Card) -> Vec<&'static str> {
     match c.ctl {
-        Ctl::Toggle(k) | Ctl::Chips(k, _) | Ctl::IntChips(k, _) => vec![k],
+        Ctl::Toggle(k) | Ctl::Chips(k, _) | Ctl::IntChips(k, _) | Ctl::Dropdown(k) => vec![k],
         Ctl::Checks(list) => list.iter().map(|(k, _)| *k).collect(),
         Ctl::Info(_) | Ctl::SettingsLink(..) => Vec::new(),
     }
@@ -450,7 +469,7 @@ impl Write {
     }
 
     pub fn is_live(&self) -> bool {
-        matches!(self.key(), "ui.language" | "ui.theme")
+        matches!(self.key(), "ui.language" | "ui.theme" | "ui.catppuccinAccent")
     }
 }
 
@@ -500,8 +519,8 @@ pub struct OnboardingView {
     pw_lang: &'static str,
     pw_busy: bool,
     pw_msg: Option<(bool, String)>,
-    lang_open: bool,
-    lang_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    open_dropdown: Option<&'static str>,
+    dropdown_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     finish_busy: bool,
     finish_to: (Page, Option<String>),
     presence_input: Option<Entity<InputState>>,
@@ -527,8 +546,8 @@ impl OnboardingView {
             pw_lang: crate::i18n::current(),
             pw_busy: false,
             pw_msg: None,
-            lang_open: false,
-            lang_bounds: Rc::new(Cell::new(None)),
+            open_dropdown: None,
+            dropdown_bounds: Rc::new(RefCell::new(HashMap::new())),
             finish_busy: false,
             finish_to: (Page::Home, None),
             presence_input: None,
@@ -677,6 +696,7 @@ impl OnboardingView {
         self.touched.clear();
         self.page = page.min(self.steps().len().saturating_sub(1));
         self.error = None;
+        self.open_dropdown = None;
         self.finish_busy = false;
         self.presence_dialog = None;
         cx.notify();
@@ -719,6 +739,16 @@ impl OnboardingView {
         self.touched.retain(|x| x.key() != w.key());
         self.touched.push(w);
         self.error = None;
+        if w.key() == "ui.language" {
+            crate::i18n::apply_language_setting(&self.settings.ui.language, cx);
+        } else if matches!(w.key(), "ui.theme" | "ui.catppuccinAccent") {
+            crate::theme::apply_theme_setting(
+                &self.settings.ui.theme,
+                &self.settings.ui.catppuccin_accent,
+                cx,
+            );
+            cx.refresh_windows();
+        }
         if w.is_live() {
             let agent = self.agent.clone();
             cx.spawn(async move |weak, cx| {
@@ -739,6 +769,17 @@ impl OnboardingView {
                             crate::i18n::apply_language_setting(&saved, cx);
                             this.settings.ui.language = saved;
                             this.touched.retain(|x| x.key() != "ui.language");
+                        } else if matches!(w.key(), "ui.theme" | "ui.catppuccinAccent") {
+                            let saved = this.agent.settings().ui;
+                            crate::theme::apply_theme_setting(
+                                &saved.theme,
+                                &saved.catppuccin_accent,
+                                cx,
+                            );
+                            this.settings.ui.theme = saved.theme;
+                            this.settings.ui.catppuccin_accent = saved.catppuccin_accent;
+                            this.touched.retain(|x| x.key() != w.key());
+                            cx.refresh_windows();
                         }
                     }
                     cx.notify();
@@ -943,7 +984,7 @@ impl OnboardingView {
         }
         self.page = (cur as isize + delta).clamp(0, last as isize) as usize;
         self.error = None;
-        self.lang_open = false;
+        self.open_dropdown = None;
         cx.notify();
     }
 
@@ -1032,6 +1073,55 @@ impl OnboardingView {
                                     });
                                 })
                         }))
+                        .into_any_element()
+                }
+                Ctl::Dropdown(key) => {
+                    let desc = crate::views::settings_schema::find_descriptor(key);
+                    let enabled = !blocked && desc.is_none_or(|d| d.is_enabled(s));
+                    let cur = crate::views::settings_schema::get_string(s, key);
+                    let choices = desc.map_or(&[][..], |d| d.choices);
+                    let cur_label = choices
+                        .iter()
+                        .find(|c| c.value == cur)
+                        .map(|c| crate::views::settings_schema::choice_label(key, c))
+                        .unwrap_or(&cur);
+                    let fit_choices: Vec<SharedString> = choices
+                        .iter()
+                        .map(|c| {
+                            SharedString::new_static(crate::views::settings_schema::choice_label(
+                                key, c,
+                            ))
+                        })
+                        .collect();
+                    let bounds = self.dropdown_bounds.clone();
+                    let is_open = self.open_dropdown == Some(key);
+                    div()
+                        .relative()
+                        .child(
+                            FluentDropdownButton::new(("onb-dropdown", idx), cur_label.to_string())
+                                .min_w(px(160.0))
+                                .fit_choices(fit_choices)
+                                .disabled(!enabled)
+                                .open(is_open)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_dropdown = if this.open_dropdown == Some(key) {
+                                        None
+                                    } else {
+                                        Some(key)
+                                    };
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            canvas(
+                                move |b, _, _| {
+                                    bounds.borrow_mut().insert(key, b);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
                         .into_any_element()
                 }
                 Ctl::Checks(list) => v_flex()
@@ -1197,85 +1287,55 @@ impl OnboardingView {
             .into_any_element()
     }
 
-    fn render_language_row(&self, disabled: bool, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
-        let cur = self.settings.ui.language.as_str();
-        let choices = language_choices();
-        let cur_label = choices
+    fn render_open_dropdown(
+        &self,
+        t: &FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let key = self.open_dropdown?;
+        let desc = crate::views::settings_schema::find_descriptor(key)?;
+        let cur = crate::views::settings_schema::get_string(&self.settings, key);
+        let selected = desc
+            .choices
             .iter()
-            .find(|(v, _)| *v == cur)
-            .map(|(_, l)| l.clone())
-            .unwrap_or_else(|| choices[0].1.clone());
-        let bounds = self.lang_bounds.clone();
-        h_flex()
-            .flex_none()
-            .gap(px(8.0))
-            .items_center()
-            .child(body(tr("Language")).text_color(t.text_primary))
-            .child(
-                div()
-                    .relative()
-                    .child(
-                        FluentDropdownButton::new("onb-language", cur_label)
-                            .min_w(px(140.0))
-                            .fit_choices(choices.into_iter().map(|(_, l)| l).collect())
-                            .disabled(disabled)
-                            .open(self.lang_open)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.lang_open = !this.lang_open;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
-                            .absolute()
-                            .inset_0(),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn render_language_popup(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.lang_open {
-            return None;
-        }
-        let choices = language_choices();
-        let selected = choices
-            .iter()
-            .position(|(v, _)| *v == self.settings.ui.language)
+            .position(|c| c.value == cur)
             .unwrap_or(0);
-        let codes: Vec<&'static str> = choices.iter().map(|(v, _)| *v).collect();
-        let labels: Vec<SharedString> = choices.into_iter().map(|(_, l)| l).collect();
-        let anchor = self.lang_bounds.get();
+        let values: Vec<&'static str> = desc.choices.iter().map(|c| c.value).collect();
+        let labels: Vec<SharedString> = desc
+            .choices
+            .iter()
+            .map(|c| SharedString::new_static(crate::views::settings_schema::choice_label(key, c)))
+            .collect();
+        let anchor = self.dropdown_bounds.borrow().get(key).copied();
         let weak = cx.entity().downgrade();
         let popup = render_dropdown_popup(
-            "onb-language-popup",
+            "onb-dropdown-popup",
             &labels,
             selected,
             None,
-            anchor.map_or(140.0, |b| f32::from(b.size.width)),
+            anchor.map_or(160.0, |b| f32::from(b.size.width).max(160.0)),
             t,
             move |idx, _window, cx| {
-                let Some(value) = codes.get(idx).copied() else {
+                let Some(value) = values.get(idx).copied() else {
                     return;
                 };
-                crate::i18n::apply_language_setting(value, cx);
                 let _ = weak.update(cx, |this, cx| {
-                    this.lang_open = false;
-                    if this.settings.ui.language != value {
-                        this.write(Write::Str("ui.language", value), cx);
+                    this.open_dropdown = None;
+                    if crate::views::settings_schema::get_string(&this.settings, key) != value {
+                        this.write(Write::Str(key, value), cx);
                     }
                     cx.notify();
                 });
             },
         );
         let backdrop = div()
-            .id("onb-language-backdrop")
+            .id("onb-dropdown-backdrop")
             .absolute()
             .inset_0()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.lang_open = false;
+                    this.open_dropdown = None;
                     cx.notify();
                 }),
             );
@@ -1296,16 +1356,6 @@ impl OnboardingView {
                 .into_any_element(),
         })
     }
-}
-
-fn language_choices() -> Vec<(&'static str, SharedString)> {
-    std::iter::once(("auto", SharedString::new_static(tr("Same as Windows"))))
-        .chain(
-            crate::i18n::LANGUAGES
-                .iter()
-                .map(|(code, name)| (*code, SharedString::new_static(name))),
-        )
-        .collect()
 }
 
 pub const VALUE_MAX_W: f32 = 360.0;
@@ -1441,7 +1491,6 @@ impl Render for OnboardingView {
         let vw = f32::from(viewport.width).max(360.0);
         let vh = f32::from(viewport.height);
         let blocked = self.blocked();
-        let whats_new = self.mode == OnboardingMode::WhatsNew;
         let steps = self.steps();
         let count = steps.len().max(1);
         let idx = self.page.min(count - 1);
@@ -1540,13 +1589,7 @@ impl Render for OnboardingView {
         } else {
             tr("Next")
         };
-        let show_lang = !whats_new && matches!(step, Step::Page(i) if PAGES[i].id == "look");
-        let lang_row = show_lang.then(|| self.render_language_row(blocked.is_some(), &t, cx));
-        let lang_popup = if show_lang {
-            self.render_language_popup(&t, cx)
-        } else {
-            None
-        };
+        let dropdown_popup = self.render_open_dropdown(&t, cx);
 
         let layout = art_layout(vw, vh);
         let animate = !crate::motion::is_reduced(cx);
@@ -1609,20 +1652,9 @@ impl Render for OnboardingView {
                             .children(dots),
                     )
                     .child(
-                        h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(16.0))
-                            .child(
-                                title(heading)
-                                    .text_color(t.text_primary)
-                                    .min_h(px(38.0))
-                                    .flex_1()
-                                    .min_w(px(160.0)),
-                            )
-                            .children(lang_row),
+                        title(heading)
+                            .text_color(t.text_primary)
+                            .min_h(px(38.0)),
                     )
                     .when(!intro.is_empty(), |d| {
                         d.child(body(intro).text_color(t.text_secondary))
@@ -1672,8 +1704,8 @@ impl Render for OnboardingView {
                 if this.presence_dialog.is_some() {
                     this.presence_dialog = None;
                     this.error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
-                } else if this.lang_open {
-                    this.lang_open = false;
+                } else if this.open_dropdown.is_some() {
+                    this.open_dropdown = None;
                 } else {
                     this.done(Page::Home, None, cx);
                 }
@@ -1749,7 +1781,7 @@ impl Render for OnboardingView {
                         )
                     }),
             )
-            .when_some(lang_popup, |d, p| d.child(p))
+            .when_some(dropdown_popup, |d, p| d.child(p))
             .when_some(presence_overlay, |d, p| d.child(p))
     }
 }
@@ -1906,9 +1938,9 @@ mod tests {
 
     #[test]
     fn nothing_that_sends_data_is_switched_on_by_default() {
-        let _why = br_testwhy::why!("documented: privacy defaults keep mcp.enabled, ai.enabled, and update.auto off, and onboarding never writes ai.enabled (agents.md 1, 3.10)");
+        let _why = br_testwhy::why!("documented: privacy defaults keep mcp.enabled and ai.enabled off (update.auto on by default since 0.6.0, user decision 2026-12-17), and onboarding never writes ai.enabled (agents.md 1, 3.10)");
         let s = Settings::default();
-        for k in ["mcp.enabled", "ai.enabled", "update.auto"] {
+        for k in ["mcp.enabled", "ai.enabled"] {
             assert_eq!(Some(false), s.get_bool(k), "{k}");
         }
         for c in all_cards() {

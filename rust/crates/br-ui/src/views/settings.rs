@@ -4494,14 +4494,6 @@ fn ocr_download_needed_after_save(
     working.ocr.engine.eq_ignore_ascii_case("onnx") && original.ocr.model != working.ocr.model
 }
 
-fn choice_label(key: &str, c: &crate::views::settings_schema::SettingChoice) -> &'static str {
-    if key == "ui.language" && c.value != "auto" {
-        c.label
-    } else {
-        tr(c.label)
-    }
-}
-
 fn is_store_locked(err: &crate::mock::AgentError) -> bool {
     err.kind == crate::mock::AgentErrorKind::Locked || err.message == AgentErrors::STORE_LOCKED
 }
@@ -4574,7 +4566,10 @@ impl SettingsShellView {
                     || (key == "inference.runtime"
                         && crate::views::engine_choice::split_runtime_pair(c.value).0 == *v))
         });
-        crate::views::engine_choice::recommended_suffix(choice_label(key, c), recommended)
+        crate::views::engine_choice::recommended_suffix(
+            crate::views::settings_schema::choice_label(key, c),
+            recommended,
+        )
     }
 }
 

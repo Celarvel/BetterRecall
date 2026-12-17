@@ -675,11 +675,20 @@ const CHOICES_THEME: &[SettingChoice] = &[
     SettingChoice { value: "system", label: "Use Windows setting" },
     SettingChoice { value: "light", label: "Light" },
     SettingChoice { value: "dark", label: "Dark" },
+    SettingChoice { value: "high-contrast", label: "High Contrast" },
     SettingChoice { value: "catppuccin-latte", label: "Catppuccin Latte" },
     SettingChoice { value: "catppuccin-frappe", label: "Catppuccin Frappé" },
     SettingChoice { value: "catppuccin-macchiato", label: "Catppuccin Macchiato" },
     SettingChoice { value: "catppuccin-mocha", label: "Catppuccin Mocha" },
 ];
+
+pub fn choice_label(key: &str, c: &SettingChoice) -> &'static str {
+    if key == "ui.language" && c.value != "auto" {
+        c.label
+    } else {
+        tr(c.label)
+    }
+}
 const CHOICES_LANGUAGE: &[SettingChoice] = &[
     SettingChoice { value: "auto", label: "Same as Windows" },
     SettingChoice { value: "en", label: "English" },

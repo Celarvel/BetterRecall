@@ -56,7 +56,7 @@ pub const OFFLINE_ERROR: &str = "No internet connection.";
 
 pub const AUTO_INITIAL_DELAY: Duration = Duration::from_secs(10 * 60);
 pub const AUTO_WAKE_INTERVAL: Duration = Duration::from_secs(15 * 60);
-pub const AUTO_CHECK_AGE_HOURS: i64 = 24;
+pub const AUTO_CHECK_AGE_HOURS: i64 = 12;
 pub const AUTO_IDLE_THRESHOLD_MS: i64 = 10 * 60 * 1000;
 
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
