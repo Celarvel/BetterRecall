@@ -25,7 +25,7 @@ UI_EXE = "BetterRecall.UI.exe"
 DEFAULT_SHOTS = [
     ("settings-redaction", "--mock --page settings:redaction"),
     ("settings-privacy", "--mock --page settings:privacy"),
-    ("onboarding-privacy", "--mock-onboarding 3"),
+    ("onboarding-privacy", "--mock-onboarding 4"),
 ]
 
 SANDBOX_PS1 = r"""
