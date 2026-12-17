@@ -95,6 +95,7 @@ pub(crate) fn run_powershell(
     command: Option<&str>,
     args: &[String],
     timeout_ms: Option<u64>,
+    data_home: &Path,
     cancel: &Arc<AtomicBool>,
     shutdown: &Arc<AtomicBool>,
 ) -> Result<Value, String> {
@@ -112,23 +113,39 @@ pub(crate) fn run_powershell(
         "-ExecutionPolicy".to_string(),
         "Bypass".to_string(),
     ];
+    let mut temp_script: Option<PathBuf> = None;
     if let Some(f) = file {
         full_args.push("-File".to_string());
         full_args.push(f.to_string());
     } else if let Some(c) = command {
-        full_args.push("-Command".to_string());
-        full_args.push(c.to_string());
+        let dir = data_home.join("gate").join("run");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create script folder: {e}"))?;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = dir.join(format!("cmd-{}-{nonce}.ps1", std::process::id()));
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(c.as_bytes());
+        std::fs::write(&path, bytes).map_err(|e| format!("cannot write script: {e}"))?;
+        full_args.push("-File".to_string());
+        full_args.push(path.to_string_lossy().into_owned());
+        temp_script = Some(path);
     } else {
         return Err("powershell requires file or command".to_string());
     }
     full_args.extend(args.iter().cloned());
-    run_program_outbound(
+    let result = run_program_outbound(
         &exe.to_string_lossy(),
         &full_args,
         timeout_ms,
         cancel,
         shutdown,
-    )
+    );
+    if let Some(path) = temp_script {
+        let _ = std::fs::remove_file(path);
+    }
+    result
 }
 
 pub(crate) fn run_program_outbound(
@@ -140,6 +157,9 @@ pub(crate) fn run_program_outbound(
 ) -> Result<Value, String> {
     if cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
         return Err("cancelled".to_string());
+    }
+    if !Path::new(exe_path).is_absolute() {
+        return Err("program path must be absolute".to_string());
     }
     let timeout = Duration::from_millis(
         timeout_ms
@@ -294,7 +314,7 @@ fn build_filtered_env_block() -> Vec<u16> {
             Some((ks, v.to_string_lossy().into_owned()))
         })
         .collect();
-    entries.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    entries.sort_by_key(|a| a.0.to_ascii_lowercase());
     let mut block = Vec::new();
     for (k, v) in entries {
         block.extend(k.encode_utf16());

@@ -30,6 +30,8 @@ const SAVE_VARS_DEBOUNCE_MS: i64 = 5_000;
 const MAX_RULE_QUEUE: usize = 16;
 const ACTION_POOL_THREADS: usize = 2;
 
+type OldRuleMeta = (Option<i64>, Option<i64>, Option<String>, bool);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateLogLevel {
     Info,
@@ -395,6 +397,7 @@ fn action_worker(
                 command.as_deref(),
                 &args,
                 timeout_ms,
+                &job.cfg.data_home,
                 &job.cancel,
                 &shutdown,
             ),
@@ -721,8 +724,7 @@ impl Scheduler {
         self.vars = new_vars;
 
         let mut old_history: HashMap<String, VecDeque<RunRecord>> = HashMap::new();
-        let mut old_meta: HashMap<String, (Option<i64>, Option<i64>, Option<String>, bool)> =
-            HashMap::new();
+        let mut old_meta: HashMap<String, OldRuleMeta> = HashMap::new();
         for rt in self.rules.drain(..) {
             old_meta.insert(
                 rt.def.name.clone(),

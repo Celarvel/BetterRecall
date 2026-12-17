@@ -414,35 +414,20 @@ impl RuleSet {
 
 pub fn extract_http_host(url: &str) -> Option<String> {
     let trimmed = url.trim();
-    let rest = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .or_else(|| {
-            let lower = trimmed.to_ascii_lowercase();
-            if lower.starts_with("http://") {
-                Some(&trimmed[7..])
-            } else if lower.starts_with("https://") {
-                Some(&trimmed[8..])
-            } else {
-                None
-            }
-        })?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    if host_port.is_empty() {
+    if trimmed.contains('\\') {
         return None;
     }
-    if let Some(after_open) = host_port.strip_prefix('[') {
-        let end = after_open.find(']')?;
-        Some(after_open[..end].to_ascii_lowercase())
-    } else {
-        let host = host_port.split(':').next().unwrap_or("");
-        if host.is_empty() {
-            None
-        } else {
-            Some(host.to_ascii_lowercase())
-        }
+    let uri: ureq::http::Uri = trimmed.parse().ok()?;
+    let scheme = uri.scheme_str()?.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
     }
+    let host = uri
+        .host()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if host.is_empty() { None } else { Some(host) }
 }
 
 pub fn is_local_host(host: &str) -> bool {
@@ -1082,7 +1067,7 @@ impl<'a> DocParser<'a> {
         let timeout_ms = match tbl.get("timeout") {
             None => None,
             Some(item) => match item.as_str().map(parse_duration_ms) {
-                Some(Ok(ms)) if ms >= GateLimits::MIN_TIMER_MS && ms <= MAX_ACTION_TIMEOUT_MS => {
+                Some(Ok(ms)) if (GateLimits::MIN_TIMER_MS..=MAX_ACTION_TIMEOUT_MS).contains(&ms) => {
                     Some(ms)
                 }
                 Some(Ok(_)) => {
@@ -1314,8 +1299,7 @@ impl<'a> DocParser<'a> {
                             None => None,
                             Some(ti) => match ti.as_str().map(parse_duration_ms) {
                                 Some(Ok(ms))
-                                    if ms >= GateLimits::MIN_TIMER_MS
-                                        && ms <= MAX_ACTION_TIMEOUT_MS =>
+                                    if (GateLimits::MIN_TIMER_MS..=MAX_ACTION_TIMEOUT_MS).contains(&ms) =>
                                 {
                                     Some(ms)
                                 }
@@ -1365,8 +1349,7 @@ impl<'a> DocParser<'a> {
                             None => DEFAULT_ACTION_TIMEOUT_MS,
                             Some(ti) => match ti.as_str().map(parse_duration_ms) {
                                 Some(Ok(ms))
-                                    if ms >= GateLimits::MIN_TIMER_MS
-                                        && ms <= GateLimits::MAX_WAIT_MS =>
+                                    if (GateLimits::MIN_TIMER_MS..=GateLimits::MAX_WAIT_MS).contains(&ms) =>
                                 {
                                     ms
                                 }
@@ -1543,7 +1526,7 @@ impl<'a> DocParser<'a> {
         let backoff_ms = match tbl.get("backoff") {
             None => GateLimits::MIN_TIMER_MS,
             Some(bi) => match bi.as_str().map(parse_duration_ms) {
-                Some(Ok(ms)) if ms >= GateLimits::MIN_TIMER_MS && ms <= GateLimits::MAX_WAIT_MS => {
+                Some(Ok(ms)) if (GateLimits::MIN_TIMER_MS..=GateLimits::MAX_WAIT_MS).contains(&ms) => {
                     ms
                 }
                 _ => {
