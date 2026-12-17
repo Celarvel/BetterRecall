@@ -52,8 +52,11 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "ipc.allowControl",
     "ipc.allowPurge",
     "ipc.allowThumbnails",
-    "ipc.requireUnlocked",
+    "ipc.workWhileLocked",
     "ipc.allowClients",
+    "gate.allowOutsideTrigger",
+    "gate.writeFolders",
+    "gate.allowHosts",
     "mcp.enabled",
     "mcp.fullImages",
     "mcp.bypassPermissions",
@@ -76,6 +79,11 @@ fn log_level_rank(level: &str) -> i32 {
 fn any_removed(old: &[String], new: &[String]) -> bool {
     let new_set: HashSet<&str> = new.iter().map(String::as_str).collect();
     old.iter().any(|item| !new_set.contains(item.as_str()))
+}
+
+fn any_added(old: &[String], new: &[String]) -> bool {
+    let old_set: HashSet<&str> = old.iter().map(String::as_str).collect();
+    new.iter().any(|item| !old_set.contains(item.as_str()))
 }
 
 fn allow_clients_weakened(old: &[String], new: &[String]) -> bool {
@@ -236,11 +244,21 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     if !old.ipc.allow_thumbnails && new.ipc.allow_thumbnails {
         out.push("ipc.allowThumbnails");
     }
-    if old.ipc.require_unlocked && !new.ipc.require_unlocked {
-        out.push("ipc.requireUnlocked");
+    if !old.ipc.work_while_locked && new.ipc.work_while_locked {
+        out.push("ipc.workWhileLocked");
     }
     if allow_clients_weakened(&old.ipc.allow_clients, &new.ipc.allow_clients) {
         out.push("ipc.allowClients");
+    }
+
+    if !old.gate.allow_outside_trigger && new.gate.allow_outside_trigger {
+        out.push("gate.allowOutsideTrigger");
+    }
+    if any_added(&old.gate.write_folders, &new.gate.write_folders) {
+        out.push("gate.writeFolders");
+    }
+    if any_added(&old.gate.allow_hosts, &new.gate.allow_hosts) {
+        out.push("gate.allowHosts");
     }
 
     if !old.mcp.enabled && new.mcp.enabled {
@@ -314,8 +332,12 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("ipc.allowControl".to_string(), json!(s.ipc.allow_control));
     map.insert("ipc.allowPurge".to_string(), json!(s.ipc.allow_purge));
     map.insert("ipc.allowThumbnails".to_string(), json!(s.ipc.allow_thumbnails));
-    map.insert("ipc.requireUnlocked".to_string(), json!(s.ipc.require_unlocked));
+    map.insert("ipc.workWhileLocked".to_string(), json!(s.ipc.work_while_locked));
     map.insert("ipc.allowClients".to_string(), json!(s.ipc.allow_clients));
+
+    map.insert("gate.allowOutsideTrigger".to_string(), json!(s.gate.allow_outside_trigger));
+    map.insert("gate.writeFolders".to_string(), json!(s.gate.write_folders));
+    map.insert("gate.allowHosts".to_string(), json!(s.gate.allow_hosts));
 
     map.insert("mcp.enabled".to_string(), json!(s.mcp.enabled));
     map.insert("mcp.fullImages".to_string(), json!(s.mcp.full_images));
@@ -515,13 +537,25 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
             let Some(v) = value.as_bool() else { return false };
             target.ipc.allow_thumbnails = v;
         }
-        "ipc.requireUnlocked" => {
+        "ipc.workWhileLocked" => {
             let Some(v) = value.as_bool() else { return false };
-            target.ipc.require_unlocked = v;
+            target.ipc.work_while_locked = v;
         }
         "ipc.allowClients" => {
             let Some(v) = parse_string_vec(value) else { return false };
             target.ipc.allow_clients = v;
+        }
+        "gate.allowOutsideTrigger" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.gate.allow_outside_trigger = v;
+        }
+        "gate.writeFolders" => {
+            let Some(v) = parse_string_vec(value) else { return false };
+            target.gate.write_folders = v;
+        }
+        "gate.allowHosts" => {
+            let Some(v) = parse_string_vec(value) else { return false };
+            target.gate.allow_hosts = v;
         }
         "mcp.enabled" => {
             let Some(v) = value.as_bool() else { return false };
@@ -588,7 +622,7 @@ mod tests {
 
     #[test]
     fn guarded_keys_list_matches_extract() {
-        let _why = br_testwhy::why!("documented: extracted HMAC map must cover all 48 GUARDED_PRIVACY_KEYS with no omissions (agents.md 3.4, 3.5)");
+        let _why = br_testwhy::why!("documented: extracted HMAC map must cover all 51 GUARDED_PRIVACY_KEYS with no omissions (agents.md 3.4, 3.5)");
         let vals = extract_guarded_values(&s());
         assert_eq!(vals.len(), GUARDED_PRIVACY_KEYS.len());
         for &k in GUARDED_PRIVACY_KEYS {
@@ -797,7 +831,7 @@ mod tests {
             ("ipc.allowControl", |x| x.ipc.allow_control = false, |x| x.ipc.allow_control = true),
             ("ipc.allowPurge", |x| x.ipc.allow_purge = false, |x| x.ipc.allow_purge = true),
             ("ipc.allowThumbnails", |x| x.ipc.allow_thumbnails = false, |x| x.ipc.allow_thumbnails = true),
-            ("ipc.requireUnlocked", |x| x.ipc.require_unlocked = true, |x| x.ipc.require_unlocked = false),
+            ("ipc.workWhileLocked", |x| x.ipc.work_while_locked = false, |x| x.ipc.work_while_locked = true),
         ];
         for (key, strong, weak) in cases {
             let mut a = base.clone();

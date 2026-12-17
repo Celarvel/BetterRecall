@@ -317,7 +317,7 @@ fn canonical_mac_payload(
     Ok(format!("{seq}:{json}"))
 }
 
-fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
+pub(crate) fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
     let mut diff = 0u8;
     for i in 0..32 {
         diff |= a[i] ^ b[i];
@@ -325,7 +325,7 @@ fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
     diff == 0
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
         use std::fmt::Write;
@@ -334,7 +334,7 @@ fn hex_lower(bytes: &[u8]) -> String {
     s
 }
 
-fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
+pub(crate) fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
     let b = hex.as_bytes();
     if b.len() != 64 {
         return None;
@@ -357,7 +357,7 @@ fn hex_nibble(c: u8) -> Option<u8> {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

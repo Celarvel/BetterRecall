@@ -68,6 +68,8 @@ pub struct Settings {
     pub developer: DeveloperSettings,
     #[serde(deserialize_with = "deser_or_default")]
     pub performance: PerformanceSettings,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub gate: GateSettings,
     #[serde(skip)]
     pub budget: crate::performance::PerfBudget,
 }
@@ -722,24 +724,91 @@ impl Default for HotkeySettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct IpcSettings {
     pub enabled: bool,
-    #[serde(deserialize_with = "deser_string_default_on_null")]
     pub pipe_name: String,
     pub allow_control: bool,
     pub allow_purge: bool,
     pub allow_thumbnails: bool,
-    #[serde(deserialize_with = "deser_or_default")]
     pub allow_clients: Vec<String>,
-    pub require_unlocked: bool,
+    pub work_while_locked: bool,
     pub max_results: i32,
     pub default_results: i32,
     pub max_response_bytes: i32,
     pub max_search_per_minute: i32,
     pub max_pause_s: i32,
     pub idle_timeout_s: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct IpcSettingsRaw {
+    enabled: bool,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pipe_name: String,
+    allow_control: bool,
+    allow_purge: bool,
+    allow_thumbnails: bool,
+    #[serde(deserialize_with = "deser_or_default")]
+    allow_clients: Vec<String>,
+    work_while_locked: Option<bool>,
+    require_unlocked: Option<bool>,
+    max_results: i32,
+    default_results: i32,
+    max_response_bytes: i32,
+    max_search_per_minute: i32,
+    max_pause_s: i32,
+    idle_timeout_s: i32,
+}
+
+impl Default for IpcSettingsRaw {
+    fn default() -> Self {
+        let d = IpcSettings::default();
+        Self {
+            enabled: d.enabled,
+            pipe_name: d.pipe_name,
+            allow_control: d.allow_control,
+            allow_purge: d.allow_purge,
+            allow_thumbnails: d.allow_thumbnails,
+            allow_clients: d.allow_clients,
+            work_while_locked: None,
+            require_unlocked: None,
+            max_results: d.max_results,
+            default_results: d.default_results,
+            max_response_bytes: d.max_response_bytes,
+            max_search_per_minute: d.max_search_per_minute,
+            max_pause_s: d.max_pause_s,
+            idle_timeout_s: d.idle_timeout_s,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for IpcSettings {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = IpcSettingsRaw::deserialize(d)?;
+        let work_while_locked = match (raw.work_while_locked, raw.require_unlocked) {
+            (Some(w), _) => w,
+            (None, Some(req)) => !req,
+            (None, None) => true,
+        };
+        Ok(Self {
+            enabled: raw.enabled,
+            pipe_name: raw.pipe_name,
+            allow_control: raw.allow_control,
+            allow_purge: raw.allow_purge,
+            allow_thumbnails: raw.allow_thumbnails,
+            allow_clients: raw.allow_clients,
+            work_while_locked,
+            max_results: raw.max_results,
+            default_results: raw.default_results,
+            max_response_bytes: raw.max_response_bytes,
+            max_search_per_minute: raw.max_search_per_minute,
+            max_pause_s: raw.max_pause_s,
+            idle_timeout_s: raw.idle_timeout_s,
+        })
+    }
 }
 
 impl Default for IpcSettings {
@@ -751,13 +820,33 @@ impl Default for IpcSettings {
             allow_purge: false,
             allow_thumbnails: false,
             allow_clients: Vec::new(),
-            require_unlocked: true,
+            work_while_locked: true,
             max_results: 50,
             default_results: 10,
             max_response_bytes: 262_144,
             max_search_per_minute: 60,
             max_pause_s: 86_400,
             idle_timeout_s: 300,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GateSettings {
+    pub allow_outside_trigger: bool,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub write_folders: Vec<String>,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub allow_hosts: Vec<String>,
+}
+
+impl Default for GateSettings {
+    fn default() -> Self {
+        Self {
+            allow_outside_trigger: false,
+            write_folders: vec![r"%USERPROFILE%\Documents\BetterRecall Gate".to_string()],
+            allow_hosts: Vec::new(),
         }
     }
 }
@@ -1028,6 +1117,40 @@ pub fn is_abs_path(p: &str) -> bool {
 
 fn abs_or_empty(p: &str) -> bool {
     p.is_empty() || is_abs_path(p)
+}
+
+fn valid_gate_write_folder(p: &str) -> bool {
+    let n = p.encode_utf16().count();
+    if !(1..=260).contains(&n) || p.trim().is_empty() {
+        return false;
+    }
+    if p.chars().any(|c| c == '|' || (c as u32) < 32) {
+        return false;
+    }
+    if is_abs_path(p) {
+        return true;
+    }
+    const PREFIX: &str = "%USERPROFILE%";
+    p.len() >= PREFIX.len()
+        && p.is_char_boundary(PREFIX.len())
+        && p[..PREFIX.len()].eq_ignore_ascii_case(PREFIX)
+        && (p.len() == PREFIX.len() || matches!(p.as_bytes()[PREFIX.len()], b'\\' | b'/'))
+}
+
+fn valid_gate_host(h: &str) -> bool {
+    let b = h.as_bytes();
+    if !(1..=253).contains(&b.len()) {
+        return false;
+    }
+    h.split('.').all(|label| {
+        let lb = label.as_bytes();
+        (1..=63).contains(&lb.len())
+            && (lb[0].is_ascii_lowercase() || lb[0].is_ascii_digit())
+            && (lb[lb.len() - 1].is_ascii_lowercase() || lb[lb.len() - 1].is_ascii_digit())
+            && lb
+                .iter()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+    })
 }
 
 fn non_empty_trimmed_len_128(s: &str) -> bool {
@@ -1306,6 +1429,16 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
                 .iter()
                 .all(|k| crate::performance::MODE_KEYS.contains(&k.as_str()))
                 && s.performance.custom.len() <= crate::performance::MODE_KEYS.len(),
+        ),
+        (
+            "gate.writeFolders",
+            s.gate.write_folders.len() <= 20
+                && s.gate.write_folders.iter().all(|f| valid_gate_write_folder(f)),
+        ),
+        (
+            "gate.allowHosts",
+            s.gate.allow_hosts.len() <= 20
+                && s.gate.allow_hosts.iter().all(|h| valid_gate_host(h)),
         ),
     ];
     for (key, ok) in rules {
