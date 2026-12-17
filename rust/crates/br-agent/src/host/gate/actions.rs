@@ -491,6 +491,7 @@ fn path_starts_with_ci(path: &Path, base: &Path) -> bool {
     p.starts_with(&b) && p.as_bytes().get(b.len()) == Some(&b'\\')
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_http(
     url: &str,
     method: HttpMethod,

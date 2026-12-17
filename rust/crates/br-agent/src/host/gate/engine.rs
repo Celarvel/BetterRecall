@@ -37,6 +37,7 @@ const MAX_STEP_RECORDS: usize = 200;
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
 
 type OldRuleMeta = (Option<i64>, Option<i64>, Option<String>, bool);
+type FinishAction = (Result<Vec<BranchMergeData>, String>, Vec<u64>);
 type BranchMergeData = (HashMap<String, Value>, HashMap<String, Value>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2709,7 +2710,7 @@ impl Scheduler {
         branch_steps: Vec<StepRecord>,
         merge_data: BranchMergeData,
     ) {
-        let mut finish_action: Option<(Result<Vec<BranchMergeData>, String>, Vec<u64>)> = None;
+        let mut finish_action: Option<FinishAction> = None;
         if let Some(parent) = self.runs.get_mut(&parent_id) {
             for rec in branch_steps {
                 push_step_record(parent, rec.step, rec.result);
