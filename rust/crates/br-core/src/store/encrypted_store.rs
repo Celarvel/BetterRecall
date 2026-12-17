@@ -2032,6 +2032,117 @@ impl EncryptedStore {
         Ok(list)
     }
 
+    pub fn latest(
+        &self,
+        limit: i32,
+        max_response_bytes: usize,
+    ) -> Result<SearchResponse, StoreError> {
+        let sw = Instant::now();
+        let limit = limit.clamp(1, 20);
+        let mut hits = Vec::with_capacity(limit as usize);
+        {
+            let rl = self.rl.lock().expect("rl");
+            let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+            let mut stmt = r.prepare(
+                "SELECT c.id, c.ts, c.kind, c.app, c.title, c.text, c.has_keyframe, c.duration_ms, c.site, r.replay_id, r.offset_ms
+                 FROM captures c LEFT JOIN replay_frames r ON r.rid = c.rid
+                 WHERE c.state = 1 AND c.kind <> 2
+                 ORDER BY c.ts DESC, c.rid DESC
+                 LIMIT $n",
+            )?;
+            stmt.bind_named("$n", Value::Int(limit))?;
+            while stmt.step()? {
+                let id = stmt.get_string(0)?;
+                let ts = stmt.get_i64(1)?;
+                let kind_i = stmt.get_i32(2)?;
+                let app = stmt.get_string(3)?;
+                let title = stmt.get_string(4)?;
+                let text = stmt.get_opt_string(5)?;
+                let kf = stmt.get_i32(6)? == 1;
+                let dur = stmt.get_i32(7)?;
+                let site = stmt.get_string(8)?;
+                let replay_id = stmt.get_opt_string(9)?;
+                let replay_offset_ms = stmt.get_opt_i32(10)?;
+                let audio = kind_i == KIND_AUDIO;
+                let snippet = if audio {
+                    Self::snippet(text.as_deref().unwrap_or(""), &[])
+                } else {
+                    Self::screen_snippet(&title, text.as_deref(), &[])
+                };
+                hits.push(SearchHit {
+                    id,
+                    ts: ms_to_utc(ts),
+                    kind: kind_of(kind_i),
+                    app,
+                    title,
+                    score: 0.0,
+                    snippet,
+                    has_thumb: kf && !audio,
+                    duration_s: if audio {
+                        Some((dur + 500) / 1000)
+                    } else {
+                        None
+                    },
+                    cosine: None,
+                    text_match: false,
+                    weak: false,
+                    site,
+                    replay_id,
+                    replay_offset_ms,
+                });
+            }
+        }
+        let truncated = Self::trim_search_hits(
+            &mut hits,
+            sw.elapsed().as_millis() as i64,
+            max_response_bytes,
+        )?;
+        hits.reverse();
+        Ok(SearchResponse {
+            count: hits.len() as i32,
+            truncated,
+            took_ms: sw.elapsed().as_millis() as i64,
+            results: hits,
+            degraded: None,
+            has_more: truncated,
+        })
+    }
+
+    fn trim_search_hits(
+        hits: &mut Vec<SearchHit>,
+        took_ms: i64,
+        max_response_bytes: usize,
+    ) -> Result<bool, StoreError> {
+        if max_response_bytes == 0 {
+            return Ok(false);
+        }
+        let empty = SearchResponse {
+            count: 0,
+            truncated: true,
+            took_ms,
+            results: Vec::new(),
+            degraded: None,
+            has_more: true,
+        };
+        let empty_len = CoreJson::to_string(&empty)?.len();
+        let budget = (max_response_bytes as i64) - (empty_len as i64) - 64;
+        let mut used = 0i64;
+        let mut keep = 0usize;
+        for h in hits.iter() {
+            let size = CoreJson::to_string(h)?.len() as i64 + 1;
+            if used + size > budget {
+                break;
+            }
+            used += size;
+            keep += 1;
+        }
+        if keep < hits.len() {
+            hits.truncate(keep);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub fn transcript(
         &self,
         from: DateTime<Utc>,
@@ -2443,33 +2554,11 @@ impl EncryptedStore {
         }
 
         let t_meta_ms = sw.elapsed().as_secs_f64() * 1000.0;
-        let mut truncated = false;
-        if max_response_bytes > 0 {
-            let empty = SearchResponse {
-                count: 0,
-                truncated: true,
-                took_ms: sw.elapsed().as_millis() as i64,
-                results: Vec::new(),
-                degraded: None,
-                has_more: true,
-            };
-            let empty_len = CoreJson::to_string(&empty)?.len();
-            let budget = (max_response_bytes as i64) - (empty_len as i64) - 64;
-            let mut used = 0i64;
-            let mut keep = 0usize;
-            for h in &hits {
-                let size = CoreJson::to_string(h)?.len() as i64 + 1;
-                if used + size > budget {
-                    break;
-                }
-                used += size;
-                keep += 1;
-            }
-            if keep < hits.len() {
-                hits.truncate(keep);
-                truncated = true;
-            }
-        }
+        let truncated = Self::trim_search_hits(
+            &mut hits,
+            sw.elapsed().as_millis() as i64,
+            max_response_bytes,
+        )?;
         let has_more = had_more_after_slice || truncated;
         let total_ms = sw.elapsed().as_secs_f64() * 1000.0;
         *self.last_timings.lock().expect("timings") = Some(format!(
