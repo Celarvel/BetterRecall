@@ -10,13 +10,16 @@ use gpui::{
     div, px,
 };
 
+use crate::fluent::catppuccin::{Flavor, accent_color};
 use crate::fluent::icons::{
-    CHECKMARK_GLYPH, CLOUD, LIGHTNING, LOCK, MICROPHONE, MONITOR, ROBOT, SHIELD, glyph_icon,
+    CHECKMARK_GLYPH, CLOUD, FONT_SIZE, LIGHTNING, LOCK, MICROPHONE, MONITOR, ROBOT, SHIELD,
+    glyph_icon,
 };
-use crate::fluent::tokens::{FluentTheme, hex_argb};
+use crate::fluent::tokens::FluentTheme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Art {
+    Language,
     Look,
     Capture,
     Privacy,
@@ -112,13 +115,27 @@ pub fn render_art(art: Art, t: &FluentTheme, scale: f32, animate: bool) -> AnyEl
         .w(px(ART_W * s))
         .h(px(ART_H * s));
     match art {
+        Art::Language => {
+            root = root
+                .child(pulse(
+                    at(s, 64.0, 28.0, 112.0, 112.0)
+                        .rounded_full()
+                        .border_2()
+                        .border_color(accent),
+                    "onb-art-lang",
+                    0.25,
+                    animate,
+                ))
+                .child(
+                    badge(FONT_SIZE, 88.0 * s, accent, on_accent)
+                        .absolute()
+                        .left(px(76.0 * s))
+                        .top(px(40.0 * s)),
+                );
+        }
         Art::Look => {
-            let swatches = [
-                hex_argb(0xFFCBA6F7),
-                hex_argb(0xFFFAB387),
-                hex_argb(0xFFA6E3A1),
-                hex_argb(0xFF89B4FA),
-            ];
+            let swatches = ["mauve", "peach", "green", "blue"]
+                .map(|name| accent_color(Flavor::Mocha, name));
             root = root.child(
                 window(t, s, 20.0, 14.0, 200.0, 136.0)
                     .child(at(s, 0.0, 18.0, 44.0, 118.0).bg(t.subtle_fill_secondary))

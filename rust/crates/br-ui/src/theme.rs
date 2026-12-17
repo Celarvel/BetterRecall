@@ -7,7 +7,7 @@ use native_theme::SystemTheme;
 use native_theme::theme::ColorMode;
 
 use crate::fluent::catppuccin::Flavor;
-use crate::fluent::tokens::FluentTheme;
+use crate::fluent::tokens::{FluentTheme, HighContrastColors};
 use crate::fluent::typography::FONT_TEXT;
 
 #[derive(Debug, Clone)]
@@ -64,8 +64,20 @@ fn apply_choice(mode: &str, accent: &str, cx: &mut App) {
     match mode {
         "light" => apply_fluent_mode(false, false, mono(), cx),
         "dark" => apply_fluent_mode(true, false, mono(), cx),
+        "high-contrast" => apply_high_contrast(mono(), cx),
         _ => apply_system_theme(cx),
     }
+}
+
+fn apply_high_contrast(mono_family: SharedString, cx: &mut App) {
+    let sys_hc = SystemTheme::from_system().is_ok_and(|sys| sys.accessibility.high_contrast);
+    let colors = if sys_hc {
+        HighContrastColors::from_system()
+    } else {
+        HighContrastColors::default()
+    };
+    let fluent = FluentTheme::high_contrast(colors);
+    install_fluent(fluent, true, true, None, mono_family, cx);
 }
 
 pub fn apply_fluent_mode(

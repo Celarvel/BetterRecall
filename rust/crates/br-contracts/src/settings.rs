@@ -93,10 +93,16 @@ impl Default for PerformanceSettings {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UpdateSettings {
     pub auto: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { auto: true }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,6 +284,7 @@ pub const UI_THEMES: &[&str] = &[
     "system",
     "light",
     "dark",
+    "high-contrast",
     "catppuccin-latte",
     "catppuccin-frappe",
     "catppuccin-macchiato",

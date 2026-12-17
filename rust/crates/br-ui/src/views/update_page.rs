@@ -678,7 +678,7 @@ impl Render for UpdateView {
             )
             .child(
                 caption(tr(
-                    "When on, BetterRecall checks GitHub once a day and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates. Revocations reach this PC only through update checks.",
+                    "When on, BetterRecall checks GitHub every 12 hours and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates. Revocations reach this PC only through update checks.",
                 ))
                 .text_color(t.text_secondary),
             );
