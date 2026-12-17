@@ -5,7 +5,7 @@
 //! lines on its stdin and stdout (`UiDriverClient.cs`).
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
@@ -58,6 +58,7 @@ struct Io {
 }
 
 pub struct UiDriverClient {
+    exe: PathBuf,
     child: Mutex<Child>,
     io: Mutex<Io>,
     stderr: Arc<Mutex<String>>,
@@ -65,6 +66,17 @@ pub struct UiDriverClient {
 
 impl UiDriverClient {
     pub fn start(ui_exe: &Path) -> Self {
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let (child, io) = Self::spawn(ui_exe, &stderr);
+        Self {
+            exe: ui_exe.to_path_buf(),
+            child: Mutex::new(child),
+            io: Mutex::new(io),
+            stderr,
+        }
+    }
+
+    fn spawn(ui_exe: &Path, stderr: &Arc<Mutex<String>>) -> (Child, Io) {
         use std::os::windows::process::CommandExt;
         let mut child = Command::new(ui_exe)
             .current_dir(ui_exe.parent().expect("ui exe has a folder"))
@@ -86,26 +98,32 @@ impl UiDriverClient {
                 }
             }
         });
-        let stderr = Arc::new(Mutex::new(String::new()));
         let sink = stderr.clone();
         std::thread::spawn(move || {
             let mut buf = String::new();
             let _ = stderr_pipe.read_to_string(&mut buf);
             sink.lock().unwrap_or_else(|e| e.into_inner()).push_str(&buf);
         });
-        Self {
-            child: Mutex::new(child),
-            io: Mutex::new(Io {
+        (
+            child,
+            Io {
                 stdin,
                 lines: rx,
                 next_id: 0,
-            }),
-            stderr,
-        }
+            },
+        )
     }
 
     fn call(&self, mut cmd: Value, timeout_ms: u64) -> Value {
         let mut io = self.io.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                let (c, fresh) = Self::spawn(&self.exe, &self.stderr);
+                *child = c;
+                *io = fresh;
+            }
+        }
         io.next_id += 1;
         let id = io.next_id;
         cmd["id"] = json!(id);
