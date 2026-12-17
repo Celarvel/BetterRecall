@@ -1228,8 +1228,10 @@ impl McpView {
             cx,
         ));
         if self.tools_open {
+            let mut tools_body = v_flex().w_full();
             for (group, header, desc) in TOOL_GROUPS {
-                tools = tools.child(expander_item(t, tr(header).to_string(), tr(desc).to_string(), None));
+                tools_body =
+                    tools_body.child(expander_item(t, tr(header).to_string(), tr(desc).to_string(), None));
                 for d in br_contracts::mcp_tools::MCP_TOOLS.iter().filter(|d| d.group == group) {
                     let caption = match br_contracts::edition::tool_feature(d.name)
                         .and_then(|f| crate::views::edition::feature(f, &s).reason())
@@ -1237,7 +1239,7 @@ impl McpView {
                         Some(why) => format!("{} \u{b7} {why}", tool_caption(d)),
                         None => tool_caption(d),
                     };
-                    tools = tools.child(expander_item(
+                    tools_body = tools_body.child(expander_item(
                         t,
                         tr(d.title).to_string(),
                         caption,
@@ -1251,6 +1253,11 @@ impl McpView {
                     ));
                 }
             }
+            tools = tools.child(crate::motion::expand_reveal(
+                tools_body,
+                "mcp-tools-reveal",
+                crate::motion::NORMAL,
+            ));
         }
         out.push(tools.into_any_element());
 
@@ -1268,8 +1275,9 @@ impl McpView {
             cx,
         ));
         if self.approvals_open {
+            let mut approvals_body = v_flex().w_full();
             if self.approvals.is_empty() {
-                approvals = approvals.child(expander_item(
+                approvals_body = approvals_body.child(expander_item(
                     t,
                     tr("No approvals").to_string(),
                     tr("When you choose Always for this client in a prompt, the program shows here.")
@@ -1281,7 +1289,7 @@ impl McpView {
                 let client = a.client.clone();
                 let name = a.display.split(" (").next().unwrap_or(&a.display).to_string();
                 let detail = trf("{0}. Tools: {1}", &[&a.display, &a.tools.join(", ")]);
-                approvals = approvals.child(expander_item(
+                approvals_body = approvals_body.child(expander_item(
                     t,
                     name,
                     detail,
@@ -1295,6 +1303,11 @@ impl McpView {
                     ),
                 ));
             }
+            approvals = approvals.child(crate::motion::expand_reveal(
+                approvals_body,
+                "mcp-approvals-reveal",
+                crate::motion::NORMAL,
+            ));
         }
         out.push(approvals.into_any_element());
 

@@ -1971,12 +1971,14 @@ impl SettingsShellView {
             .w_full()
             .gap(px(2.0))
             .child(card)
-            .child(
+            .child(crate::motion::expand_reveal(
                 fluent_card(t)
                     .px(px(16.0))
                     .py(px(12.0))
                     .child(v_flex().w_full().gap(px(8.0)).children(rows)),
-            )
+                "settings-protections-reveal",
+                crate::motion::NORMAL,
+            ))
             .into_any_element()
     }
 
@@ -3568,7 +3570,7 @@ impl SettingsShellView {
                     })),
             )
             .when(show_footer, |col| {
-                col.child(
+                col.child(crate::motion::enter(
                     h_flex()
                         .id("settings-footer-bar")
                         .w_full()
@@ -3632,7 +3634,10 @@ impl SettingsShellView {
                                     this.save_changes(window, cx);
                                 })),
                         ),
-                )
+                    "settings-footer-enter",
+                    crate::motion::SUBPAGE_ENTER_DY,
+                    crate::motion::FAST,
+                ))
             })
             .into_any_element()
     }
@@ -3878,7 +3883,12 @@ impl SettingsShellView {
                     anchored()
                         .position(point(anchor.left(), anchor.bottom()))
                         .offset(point(px(0.0), px(4.0)))
-                        .child(list),
+                        .child(crate::motion::enter(
+                            list,
+                            "settings-search-flyout-enter",
+                            crate::motion::FLYOUT_ENTER_DY,
+                            crate::motion::FAST,
+                        )),
                 )
                 .into_any_element(),
         )
@@ -4020,6 +4030,12 @@ impl Render for SettingsShellView {
                 },
             },
         };
+        let route_key: SharedString = match self.route {
+            SettingsRoute::Category(cat) => format!("settings-route-cat-{cat}").into(),
+            SettingsRoute::Sub(sub) | SettingsRoute::Setting { sub, .. } => {
+                format!("settings-route-sub-{sub}").into()
+            }
+        };
         let active_body = v_flex()
             .size_full()
             .min_w_0()
@@ -4033,7 +4049,20 @@ impl Render for SettingsShellView {
                     .px(px(PAGE_PAD_X))
                     .child(self.render_breadcrumb(cx)),
             )
-            .child(div().flex_1().min_w_0().min_h_0().child(page_body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(crate::motion::rise_in(
+                        div().size_full().child(page_body),
+                        gpui::ElementId::Name(route_key),
+                        crate::motion::SUBPAGE_ENTER_DY,
+                        crate::motion::NORMAL,
+                        crate::motion::PAGE_ENTER_FROM_OPACITY,
+                    )),
+            )
             .into_any_element();
 
         let hover_bg = t.subtle_fill_secondary;

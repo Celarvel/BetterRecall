@@ -4,8 +4,8 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationElement, AnimationExt, App, ElementId, Global, Hsla, IntoElement, Motion,
-    StyleTransitions, Styled, Window, px,
+    Animation, AnimationElement, AnimationExt, App, Div, ElementId, Global, Hsla, IntoElement,
+    Motion, ParentElement as _, StyleTransitions, Styled, Window, div, px,
 };
 
 use crate::args::MotionArg;
@@ -101,6 +101,22 @@ fn compute_reduced(mode: MotionMode) -> bool {
 pub const FASTER: Duration = Duration::from_millis(83);
 pub const FAST: Duration = Duration::from_millis(167);
 pub const NORMAL: Duration = Duration::from_millis(250);
+pub const SLOW: Duration = Duration::from_millis(333);
+pub const EXIT_FAST: Duration = Duration::from_millis(110);
+pub const EXIT_NORMAL: Duration = FAST;
+pub const RING_CYCLE: Duration = Duration::from_millis(1200);
+pub const BAR_CYCLE: Duration = Duration::from_millis(1400);
+pub const AMBIENT_LOOP: Duration = Duration::from_millis(1800);
+
+pub const PAGE_ENTER_DY: f32 = 28.0;
+pub const SUBPAGE_ENTER_DY: f32 = 16.0;
+pub const DIALOG_ENTER_DY: f32 = 16.0;
+pub const FLYOUT_ENTER_DY: f32 = -8.0;
+pub const BANNER_ENTER_DY: f32 = -8.0;
+pub const EXPAND_REVEAL_DY: f32 = -12.0;
+pub const LIST_ITEM_DY: f32 = 8.0;
+pub const STEP_SLIDE_DX: f32 = 24.0;
+pub const EXIT_DY: f32 = 8.0;
 
 pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32) -> impl Fn(f32) -> f32 + Clone {
     move |t: f32| {
@@ -129,6 +145,10 @@ pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32) -> impl Fn(f32) -> f32 +
 
 pub fn decelerate() -> impl Fn(f32) -> f32 + Clone {
     cubic_bezier(0.0, 0.0, 0.0, 1.0)
+}
+
+pub fn accelerate() -> impl Fn(f32) -> f32 + Clone {
+    cubic_bezier(0.7, 0.0, 1.0, 0.5)
 }
 
 pub fn brush() -> Motion {
@@ -269,11 +289,35 @@ where
     )
 }
 
-pub fn exit_fade(elapsed: Duration, reduced: bool) -> Option<f32> {
-    if reduced || elapsed >= FAST {
+pub fn exit_progress(elapsed: Duration, duration: Duration, reduced: bool) -> Option<f32> {
+    if reduced || duration.is_zero() || elapsed >= duration {
         return None;
     }
-    Some(1.0 - decelerate()(elapsed.as_secs_f32() / FAST.as_secs_f32()))
+    let t = (elapsed.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
+    Some(accelerate()(t))
+}
+
+pub fn exit_fade(elapsed: Duration, reduced: bool) -> Option<f32> {
+    exit_progress(elapsed, EXIT_NORMAL, reduced).map(|p| 1.0 - p)
+}
+
+pub fn exit_frame(
+    elapsed: Duration,
+    duration: Duration,
+    dy: f32,
+    reduced: bool,
+) -> Option<(f32, f32)> {
+    exit_progress(elapsed, duration, reduced).map(|p| ((1.0 - p).clamp(0.0, 1.0), dy * p))
+}
+
+pub fn expand_reveal<E>(el: E, id: impl Into<ElementId>, duration: Duration) -> Div
+where
+    E: IntoElement + Styled + 'static,
+{
+    div()
+        .w_full()
+        .overflow_hidden()
+        .child(enter(el, id, EXPAND_REVEAL_DY, duration))
 }
 
 pub fn fade_in<E>(el: E, id: impl Into<ElementId>, duration: Duration) -> AnimationElement<E>

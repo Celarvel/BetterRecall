@@ -514,26 +514,31 @@ impl Render for ChatView {
                 .enumerate()
                 .map(|(idx, msg)| {
                     if msg.role == "user" {
-                        h_flex()
-                            .w_full()
-                            .justify_end()
-                            .py(px(4.0))
-                            .child(
-                                div()
-                                    .max_w(px(620.0))
-                                    .px(px(12.0))
-                                    .py(px(8.0))
-                                    .rounded_tl(px(12.0))
-                                    .rounded_tr(px(12.0))
-                                    .rounded_bl(px(12.0))
-                                    .rounded_br(px(2.0))
-                                    .bg(t.accent_fill_default)
-                                    .child(
-                                        body(msg.text.clone())
-                                            .text_color(t.text_on_accent_primary),
-                                    ),
-                            )
-                            .into_any_element()
+                        crate::motion::enter(
+                            h_flex()
+                                .w_full()
+                                .justify_end()
+                                .py(px(4.0))
+                                .child(
+                                    div()
+                                        .max_w(px(620.0))
+                                        .px(px(12.0))
+                                        .py(px(8.0))
+                                        .rounded_tl(px(12.0))
+                                        .rounded_tr(px(12.0))
+                                        .rounded_bl(px(12.0))
+                                        .rounded_br(px(2.0))
+                                        .bg(t.accent_fill_default)
+                                        .child(
+                                            body(msg.text.clone())
+                                                .text_color(t.text_on_accent_primary),
+                                        ),
+                                ),
+                            ("chat-msg-enter", idx),
+                            crate::motion::LIST_ITEM_DY,
+                            crate::motion::FAST,
+                        )
+                        .into_any_element()
                     } else {
                         let source_chips: Vec<AnyElement> = msg
                             .sources
@@ -580,41 +585,46 @@ impl Render for ChatView {
                             })
                             .collect();
 
-                        h_flex()
-                            .w_full()
-                            .justify_start()
-                            .py(px(4.0))
-                            .child(
-                                v_flex()
-                                    .max_w(px(720.0))
-                                    .px(px(12.0))
-                                    .py(px(10.0))
-                                    .gap(px(6.0))
-                                    .rounded_tl(px(12.0))
-                                    .rounded_tr(px(12.0))
-                                    .rounded_br(px(12.0))
-                                    .rounded_bl(px(2.0))
-                                    .bg(t.card_bg_default)
-                                    .border_1()
-                                    .border_color(t.card_stroke_default)
-                                    .child(body(msg.text.clone()).text_color(t.text_primary))
-                                    .when(idx == last_idx && !status_line.is_empty(), |col| {
-                                        col.child(
-                                            body(status_line.clone())
-                                                .italic()
-                                                .text_color(t.text_secondary),
-                                        )
-                                    })
-                                    .when(!source_chips.is_empty(), |col| {
-                                        col.child(
-                                            h_flex()
-                                                .flex_wrap()
-                                                .gap(px(6.0))
-                                                .children(source_chips),
-                                        )
-                                    }),
-                            )
-                            .into_any_element()
+                        crate::motion::enter(
+                            h_flex()
+                                .w_full()
+                                .justify_start()
+                                .py(px(4.0))
+                                .child(
+                                    v_flex()
+                                        .max_w(px(720.0))
+                                        .px(px(12.0))
+                                        .py(px(10.0))
+                                        .gap(px(6.0))
+                                        .rounded_tl(px(12.0))
+                                        .rounded_tr(px(12.0))
+                                        .rounded_br(px(12.0))
+                                        .rounded_bl(px(2.0))
+                                        .bg(t.card_bg_default)
+                                        .border_1()
+                                        .border_color(t.card_stroke_default)
+                                        .child(body(msg.text.clone()).text_color(t.text_primary))
+                                        .when(idx == last_idx && !status_line.is_empty(), |col| {
+                                            col.child(
+                                                body(status_line.clone())
+                                                    .italic()
+                                                    .text_color(t.text_secondary),
+                                            )
+                                        })
+                                        .when(!source_chips.is_empty(), |col| {
+                                            col.child(
+                                                h_flex()
+                                                    .flex_wrap()
+                                                    .gap(px(6.0))
+                                                    .children(source_chips),
+                                            )
+                                        }),
+                                ),
+                            ("chat-msg-enter", idx),
+                            crate::motion::LIST_ITEM_DY,
+                            crate::motion::FAST,
+                        )
+                        .into_any_element()
                     }
                 })
                 .collect();

@@ -653,7 +653,13 @@ impl ModelsView {
                             .text_color(t.text_primary),
                     ),
             )
-            .when(open, |col| col.child(body_el))
+            .when(open, |col| {
+                col.child(crate::motion::expand_reveal(
+                    div().w_full().child(body_el),
+                    gpui::ElementId::Name(format!("models-choices-reveal-{id}").into()),
+                    crate::motion::NORMAL,
+                ))
+            })
             .into_any_element()
     }
 
@@ -1562,7 +1568,12 @@ impl Render for ModelsView {
                             })
                             .child(actions_card)
                             .child(edition_card)
-                            .child(v_flex().w_full().gap(px(8.0)).children(component_cards))
+                            .child(crate::motion::enter(
+                                v_flex().w_full().gap(px(8.0)).children(component_cards),
+                                ("models-list-enter", self.list.components.len()),
+                                crate::motion::LIST_ITEM_DY,
+                                crate::motion::FAST,
+                            ))
                             .child(folder_card),
                     ),
             )

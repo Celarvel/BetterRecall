@@ -158,6 +158,9 @@ pub struct LauncherView {
     last_viewport_h: f32,
     last_lang: &'static str,
     viewer: Option<ViewerState>,
+    show_gen: u64,
+    closing: Option<std::time::Instant>,
+    close_seq: u64,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -369,6 +372,9 @@ impl LauncherView {
             last_viewport_h: 732.0,
             last_lang: crate::i18n::current(),
             viewer: None,
+            show_gen: 0,
+            closing: None,
+            close_seq: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -834,6 +840,9 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) {
         self.is_shown = true;
+        self.closing = None;
+        self.close_seq = self.close_seq.wrapping_add(1);
+        self.show_gen = self.show_gen.wrapping_add(1);
         self.shown_at = Some(std::time::Instant::now());
         if let Some(ref cb) = self.on_visibility_changed {
             cb(true, cx);
@@ -903,6 +912,30 @@ impl LauncherView {
     }
 
     pub fn hide_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_shown || crate::motion::is_reduced(cx) || self.agent.status().locked {
+            self.finish_hide_launcher(window, cx);
+            return;
+        }
+        if self.closing.is_some() {
+            return;
+        }
+        self.closing = Some(std::time::Instant::now());
+        self.close_seq = self.close_seq.wrapping_add(1);
+        let seq = self.close_seq;
+        cx.notify();
+        cx.spawn_in(window, async move |weak, cx| {
+            cx.background_executor().timer(crate::motion::EXIT_FAST).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                if this.close_seq == seq {
+                    this.finish_hide_launcher(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn finish_hide_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.closing = None;
         if !self.query_text.trim().is_empty() && !self.flat_results.is_empty() {
             self.commit_history(cx);
         }
@@ -2407,11 +2440,17 @@ impl LauncherView {
 
     fn render_results_area(&mut self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         if self.ask_mode {
-            return div()
-                .id("launcher-ask-pane")
-                .size_full()
-                .child(self.chat_view.clone())
-                .into_any_element();
+            return crate::motion::rise_in(
+                div()
+                    .id("launcher-ask-pane")
+                    .size_full()
+                    .child(self.chat_view.clone()),
+                "launcher-ask-enter",
+                crate::motion::SUBPAGE_ENTER_DY,
+                crate::motion::NORMAL,
+                crate::motion::PAGE_ENTER_FROM_OPACITY,
+            )
+            .into_any_element();
         }
 
         if !self.flat_results.is_empty() {
@@ -2543,7 +2582,12 @@ impl LauncherView {
                 .pl(px(12.0))
                 .pr(px(4.0))
                 .pb(px(8.0))
-                .child(v_flex().w_full().children(sections))
+                .child(crate::motion::enter(
+                    v_flex().w_full().children(sections),
+                    ("launcher-results-enter", self.search_seq),
+                    crate::motion::LIST_ITEM_DY,
+                    crate::motion::FAST,
+                ))
                 .into_any_element();
         }
 
@@ -2656,7 +2700,12 @@ impl LauncherView {
                                         })),
                                 ),
                         )
-                        .child(v_flex().w_full().children(history_items)),
+                        .child(crate::motion::enter(
+                            v_flex().w_full().children(history_items),
+                            ("launcher-history-enter", self.history.len()),
+                            crate::motion::LIST_ITEM_DY,
+                            crate::motion::FAST,
+                        )),
                 )
                 .into_any_element();
         }
@@ -3185,7 +3234,7 @@ impl Render for LauncherView {
         let modal_overlay = self.render_modal_overlay(&t, cx);
 
         let bar_avail_w = (self.last_viewport_w - 32.0).max(240.0);
-        v_flex()
+        let root = v_flex()
             .id("launcher-root")
             .font(crate::i18n::ui_font())
             .relative()
@@ -3317,8 +3366,33 @@ impl Render for LauncherView {
             .when_some(dropdown_overlay, |d, ov| d.child(ov))
             .when_some(menu_overlay, |d, ov| d.child(ov))
             .when_some(viewer_overlay, |d, ov| d.child(ov))
-            .when_some(modal_overlay, |d, ov| d.child(ov))
-
+            .when_some(modal_overlay, |d, ov| d.child(ov));
+        if let Some(start) = self.closing {
+            let (opacity, dy) = crate::motion::exit_frame(
+                start.elapsed(),
+                crate::motion::EXIT_FAST,
+                crate::motion::EXIT_DY,
+                false,
+            )
+            .unwrap_or((0.0, crate::motion::EXIT_DY));
+            return root
+                .opacity(opacity)
+                .top(px(dy))
+                .child(
+                    gpui::canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())
+                        .absolute()
+                        .size_0(),
+                )
+                .into_any_element();
+        }
+        crate::motion::rise_in(
+            root,
+            ("launcher-open", self.show_gen),
+            crate::motion::DIALOG_ENTER_DY,
+            crate::motion::NORMAL,
+            crate::motion::PAGE_ENTER_FROM_OPACITY,
+        )
+        .into_any_element()
     }
 }
 
