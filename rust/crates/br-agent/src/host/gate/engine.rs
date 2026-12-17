@@ -59,7 +59,7 @@ pub trait GateHost: Send + Sync + 'static {
 #[derive(Debug, Clone)]
 pub enum GateEvent {
     Capture {
-        id: i64,
+        id: String,
         ts: i64,
         kind: String,
         app: String,

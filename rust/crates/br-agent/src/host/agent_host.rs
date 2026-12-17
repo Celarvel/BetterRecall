@@ -421,6 +421,9 @@ pub struct AgentHost {
     catalog_for_test: Mutex<Option<br_fetch::Catalog>>,
     on_worker_restart_for_test: Mutex<Option<RestartHook>>,
     settings_guard: Mutex<Option<ListenerGuard>>,
+    gate_rt: Mutex<Option<Arc<crate::host::gate_host::GateRuntime>>>,
+    gate_guards: Mutex<Vec<ListenerGuard>>,
+    gate_flags: Mutex<(bool, bool)>,
     purged_guard: Mutex<Option<ListenerGuard>>,
     dev_mode_active: AtomicBool,
     dev_guard_logged: AtomicBool,
@@ -699,6 +702,9 @@ impl AgentHost {
             catalog_for_test: Mutex::new(None),
             on_worker_restart_for_test: Mutex::new(None),
             settings_guard: Mutex::new(None),
+            gate_rt: Mutex::new(None),
+            gate_guards: Mutex::new(Vec::new()),
+            gate_flags: Mutex::new((false, false)),
             purged_guard: Mutex::new(None),
             dev_mode_active: AtomicBool::new(false),
             dev_guard_logged: AtomicBool::new(false),
@@ -1084,6 +1090,7 @@ impl AgentHost {
         window.show_tray("BetterRecall");
         self.register_hotkeys();
 
+        self.gate_init();
         {
             let me = Arc::downgrade(self);
             let guard = self.core.settings().on_changed_guarded(move |next| {
@@ -1320,6 +1327,17 @@ impl AgentHost {
                     && let Some(c) = h.capture()
                 {
                     c.on_foreground_changed();
+                }
+            }));
+        }
+        if let Some(rt) = self.gate_rt() {
+            let rt = Arc::downgrade(&rt);
+            guard.on_foreground_changed(Arc::new(move |info| {
+                if let (Some(rt), Some(w)) = (rt.upgrade(), info) {
+                    rt.event(crate::host::gate::GateEvent::AppSwitch {
+                        app: w.process_name().to_string(),
+                        title: w.title.clone(),
+                    });
                 }
             }));
         }
@@ -1792,6 +1810,7 @@ impl AgentHost {
                     if let Some(sc) = self.scheduler() {
                         sc.signal();
                     }
+                    self.gate_start();
                     self.raise_status(true);
                     return;
                 }
@@ -2378,6 +2397,9 @@ impl AgentHost {
     }
 
     fn on_settings_changed(self: &Arc<Self>, s: Settings) {
+        if let Some(g) = self.gate_rt() {
+            g.settings_changed(&s);
+        }
         let stored = s;
         let ctx = self.core.settings().perf_context();
         let s = self.core.settings().effective_of(&stored);
@@ -3084,6 +3106,12 @@ impl AgentHost {
         if self.core.settings().set_perf_context(ctx.clone()) {
             let stored = self.core.settings().current();
             let mode = br_contracts::performance::active_mode(&stored.performance, &ctx);
+            if let Some(g) = self.gate_rt() {
+                g.event(crate::host::gate::GateEvent::Power {
+                    on_battery: ctx.has_battery && ctx.on_battery,
+                    percent: None,
+                });
+            }
             AgentLog::info(&format!(
                 "power: {} -> mode {}",
                 if ctx.has_battery && ctx.on_battery {
@@ -3102,6 +3130,71 @@ impl AgentHost {
         if t.restart_worker {
             self.supervisor.request_restart("power");
         }
+    }
+
+    fn gate_rt(&self) -> Option<Arc<crate::host::gate_host::GateRuntime>> {
+        self.gate_rt.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn gate_init(self: &Arc<Self>) {
+        let me = Arc::downgrade(self);
+        let notify: crate::host::gate_host::NotifyFn = Arc::new(move |title: &str, text: &str| {
+            if let Some(h) = me.upgrade() {
+                h.notify_privacy(title, text);
+            }
+        });
+        let rt = crate::host::gate_host::GateRuntime::new(self.core.clone(), notify);
+        *self.gate_rt.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt.clone());
+        let mut guards = Vec::new();
+        {
+            let rt = Arc::downgrade(&rt);
+            guards.push(AgentControl::on_capture_stored(
+                self.as_ref(),
+                Arc::new(move |m: &CaptureMeta| {
+                    if let Some(rt) = rt.upgrade() {
+                        rt.event(crate::host::gate::GateEvent::Capture {
+                            id: m.id.clone(),
+                            ts: m.ts.timestamp_millis(),
+                            kind: format!("{:?}", m.kind).to_ascii_lowercase(),
+                            app: m.app.clone(),
+                            title: Some(m.title.clone()),
+                            text: None,
+                        });
+                    }
+                }),
+            ));
+        }
+        *self.gate_guards.lock().unwrap_or_else(|e| e.into_inner()) = guards;
+    }
+
+    fn gate_start(&self) {
+        if let Some(g) = self.gate_rt() {
+            g.start();
+        }
+    }
+
+    fn gate_tick(&self, s: &Settings, store_open: bool) {
+        let Some(g) = self.gate_rt() else {
+            return;
+        };
+        if !store_open {
+            return;
+        }
+        let user_locked = self.gate.is_user_locked();
+        // LOCK: rules stop on user Lock, panic and passphrase wait; after an automatic relock only when ipc.workWhileLocked is off.
+        let allowed = !user_locked && (s.ipc.work_while_locked || self.is_unlocked_for_pipes());
+        let keylocked = self.pause.has("keylocked") || self.pause.has("panic");
+        let locked = !self.is_unlocked_for_pipes();
+        g.update_lock(!allowed || keylocked, locked);
+        let paused = self.pause.has("user") || self.pause.has("ipc") || self.pause.has("mcp");
+        {
+            let mut f = self.gate_flags.lock().unwrap_or_else(|e| e.into_inner());
+            if f.0 != paused {
+                f.0 = paused;
+                g.pause_changed(paused);
+            }
+        }
+        g.idle_tick();
     }
 
     fn status_tick(self: &Arc<Self>) {
@@ -3146,6 +3239,7 @@ impl AgentHost {
                 sc.signal();
             }
         }
+        self.gate_tick(&s, store_open);
         self.raise_status(false);
         if let Some(win) = self
             .window
@@ -5023,6 +5117,11 @@ impl AgentHost {
     }
 
     pub fn shutdown(&self) {
+        self.gate_guards.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let gate = self.gate_rt.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(g) = gate {
+            g.stop();
+        }
         let ui_pid = self.ui_tether.release();
         let ui_signalled = crate::host::ui_tether::UiTether::signal_ui_quit(&self.opt.home);
         if let Some(mut w) = self
@@ -5397,6 +5496,13 @@ impl AgentControl for AgentHost {
             .verify_user_detailed(hwnd, message, Some(&cancel_flag))
     }
 
+    fn gate(&self, call: br_core::GateCall) -> Result<String, AgentError> {
+        let Some(g) = self.gate_rt() else {
+            return Err(AgentError::NotSupported);
+        };
+        g.call(call, self.is_unlocked())
+    }
+
     fn notify_privacy(&self, title: &str, body: &str) {
         if let Some(win) = self
             .window
@@ -5418,6 +5524,7 @@ impl AgentControl for AgentHost {
     fn on_key_recovered(&self) {
         match self.core.open_store_if_loaded(&self.cts.token()) {
             Ok(true) => {
+                self.gate_start();
                 self.pause.clear("keylost");
                 self.pause.clear("keylocked");
                 self.pause.clear("storeerror");

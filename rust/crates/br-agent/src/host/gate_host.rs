@@ -1,0 +1,614 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Recall Gate runtime in the agent: engine start/stop, guarded rules file, watcher, events, `gate` verb.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+use std::thread;
+use std::time::Duration;
+
+use br_contracts::{DataPaths, Settings};
+use br_core::{
+    AgentError, ClientSession, CoreHost, GateCall, GateGuard, GateSource, GateStartOutcome,
+    PipeKind,
+};
+use br_core::cancel::CancelToken;
+use serde_json::{Value, json};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Storage::FileSystem::{
+    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
+use windows::core::PCWSTR;
+
+use super::gate::{
+    GateConfig, GateEngine, GateEvent, GateHost, GateLogLevel, RuleSet,
+};
+use crate::native::{idle_milliseconds, to_wide_z};
+use crate::util::AgentLog;
+
+const VARS_META_KEY: &str = "recall_gate_vars";
+const IDLE_AFTER_MS: i64 = 5 * 60 * 1000;
+const MAX_RULES_BYTES: usize = 1024 * 1024;
+const IPC_VERBS: [&str; 14] = [
+    "ping", "version", "status", "search", "latest", "get", "thumb", "timeline", "pauses",
+    "pause", "resume", "lock", "replay", "gpu",
+];
+const ERR_PRESENCE: &str = "Confirm presence first.";
+const ERR_LOCKED: &str = "Store is locked.";
+const ERR_NOT_RUNNING: &str = "Recall Gate is not running.";
+
+pub type NotifyFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+struct Bridge {
+    core: Arc<CoreHost>,
+    notify: NotifyFn,
+}
+
+impl GateHost for Bridge {
+    fn ipc(&self, rule: &str, line: &str) -> Result<String, String> {
+        let verb = line.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+        if !IPC_VERBS.contains(&verb.as_str()) {
+            return Err(format!("Recall Gate can't run '{verb}'."));
+        }
+        if verb == "replay" {
+            let sub = line.split_whitespace().nth(1).unwrap_or("").to_ascii_lowercase();
+            if sub != "save" {
+                return Err("Recall Gate can only run 'replay save'.".to_string());
+            }
+        }
+        let Some(processor) = self.core.processor() else {
+            return Err("BetterRecall is starting.".to_string());
+        };
+        let mut session =
+            ClientSession::new(PipeKind::Public, std::process::id() as i32, format!("Recall Gate: {rule}"));
+        let reply = processor.handle(&mut session, line, &CancelToken::none());
+        if reply.stream.is_some() || reply.subscribe != br_core::Subscription::None {
+            return Err(format!("Recall Gate can't run '{verb}'."));
+        }
+        match br_contracts::framing::Envelope::parse(&reply.line) {
+            Ok((true, data, _)) => Ok(data.map(|d| d.to_string()).unwrap_or_else(|| "null".to_string())),
+            Ok((false, _, err)) => Err(err.unwrap_or_else(|| "error".to_string())),
+            Err(_) => Err("bad reply".to_string()),
+        }
+    }
+
+    fn notify(&self, title: &str, text: &str) {
+        (self.notify)(title, text);
+    }
+
+    fn log(&self, level: GateLogLevel, line: &str) {
+        match level {
+            GateLogLevel::Info => AgentLog::info(line),
+            GateLogLevel::Warn => AgentLog::warn(line),
+            GateLogLevel::Error => AgentLog::error(line),
+        }
+    }
+
+    fn save_vars(&self, vars_json: &str) {
+        if let Some(st) = self.core.store()
+            && let Err(e) = st.set_meta(VARS_META_KEY, Some(vars_json))
+        {
+            AgentLog::warn_err("recall gate vars save failed", &e.to_string());
+        }
+    }
+}
+
+struct DirWatcher {
+    stop: HANDLE,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+// SAFETY: the stop event handle is only signalled and closed; event handles may be used from any thread.
+unsafe impl Send for DirWatcher {}
+
+impl DirWatcher {
+    fn start(dir: &Path, on_change: impl Fn() + Send + 'static) -> Option<DirWatcher> {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            AgentLog::warn_err("recall gate folder create failed", &e.to_string());
+            return None;
+        }
+        // SAFETY: anonymous manual-reset event, no security attributes; handle owned by DirWatcher.
+        let stop = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
+        let wide = to_wide_z(&dir.to_string_lossy());
+        // SAFETY: wide is a NUL-terminated path buffer alive for the call; the returned handle is closed by the thread.
+        let change = unsafe {
+            FindFirstChangeNotificationW(
+                PCWSTR(wide.as_ptr()),
+                false,
+                FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE,
+            )
+        };
+        let change = match change {
+            Ok(h) if !h.is_invalid() => h,
+            _ => {
+                // SAFETY: stop is a valid event handle created above.
+                unsafe {
+                    let _ = CloseHandle(stop);
+                }
+                AgentLog::warn("recall gate folder watch failed");
+                return None;
+            }
+        };
+        let stop_raw = stop.0 as usize;
+        let change_raw = change.0 as usize;
+        let thread = thread::Builder::new()
+            .name("BetterRecall.RecallGateWatch".to_string())
+            .spawn(move || {
+                let stop = HANDLE(stop_raw as *mut _);
+                let change = HANDLE(change_raw as *mut _);
+                loop {
+                    // SAFETY: both handles stay valid until this thread exits (stop is closed only after join).
+                    let w = unsafe { WaitForMultipleObjects(&[stop, change], false, u32::MAX) };
+                    if w == WAIT_OBJECT_0 {
+                        break;
+                    }
+                    if w.0 == WAIT_OBJECT_0.0 + 1 {
+                        thread::sleep(Duration::from_millis(200));
+                        on_change();
+                        // SAFETY: change is the live notification handle owned by this thread.
+                        if unsafe { FindNextChangeNotification(change) }.is_err() {
+                            break;
+                        }
+                    } else if w != WAIT_TIMEOUT {
+                        break;
+                    }
+                }
+                // SAFETY: change is owned by this thread and closed exactly once here.
+                unsafe {
+                    let _ = FindCloseChangeNotification(change);
+                }
+            })
+            .ok();
+        Some(DirWatcher { stop, thread })
+    }
+
+    fn stop(mut self) {
+        // SAFETY: stop is a valid event handle owned by self.
+        unsafe {
+            let _ = SetEvent(self.stop);
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        // SAFETY: the watcher thread has exited, so nothing else uses the handle.
+        unsafe {
+            let _ = CloseHandle(self.stop);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    engine: Option<GateEngine>,
+    rules: Option<RuleSet>,
+    watcher: Option<DirWatcher>,
+    edits: HashMap<String, PathBuf>,
+    idle: bool,
+    lock_state: Option<(bool, bool)>,
+}
+
+pub struct GateRuntime {
+    core: Arc<CoreHost>,
+    notify: NotifyFn,
+    inner: Mutex<Inner>,
+    me: Mutex<Weak<GateRuntime>>,
+}
+
+impl GateRuntime {
+    pub fn new(core: Arc<CoreHost>, notify: NotifyFn) -> Arc<Self> {
+        let rt = Arc::new(Self {
+            core,
+            notify,
+            inner: Mutex::new(Inner::default()),
+            me: Mutex::new(Weak::new()),
+        });
+        *rt.me.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&rt);
+        rt
+    }
+
+    fn home(&self) -> PathBuf {
+        self.core.home().to_path_buf()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn config(&self, s: &Settings) -> GateConfig {
+        let profile = std::env::var("USERPROFILE").unwrap_or_default();
+        let write_folders = s
+            .gate
+            .write_folders
+            .iter()
+            .filter_map(|f| {
+                let expanded = if f.len() >= 13 && f[..13].eq_ignore_ascii_case("%USERPROFILE%") {
+                    if profile.is_empty() {
+                        return None;
+                    }
+                    format!("{profile}{}", &f[13..])
+                } else {
+                    f.clone()
+                };
+                Some(PathBuf::from(expanded))
+            })
+            .collect();
+        GateConfig {
+            write_folders,
+            allow_hosts: s.gate.allow_hosts.clone(),
+            data_home: self.home(),
+        }
+    }
+
+    pub fn start(&self) {
+        if self.lock().engine.is_some() {
+            return;
+        }
+        let Some(store) = self.core.store() else {
+            return;
+        };
+        let home = self.home();
+        let outcome = GateGuard::check_at_start(&home, self.core.keys(), Some(&store));
+        let text = match outcome {
+            GateStartOutcome::Empty => None,
+            GateStartOutcome::Trusted(t) => Some(t),
+            GateStartOutcome::Restored { text, .. } => {
+                (self.notify)(
+                    "Recall Gate",
+                    "The rules file was changed while BetterRecall was off. The last saved rules were restored.",
+                );
+                Some(text)
+            }
+            GateStartOutcome::Untrusted { .. } => {
+                (self.notify)(
+                    "Recall Gate",
+                    "A rules file BetterRecall did not save was set aside. Review it in Settings > Recall Gate.",
+                );
+                None
+            }
+        };
+        let rules = match text.as_deref().map(RuleSet::parse) {
+            Some(Ok(set)) => Some(set),
+            Some(Err(errs)) => {
+                AgentLog::warn(&format!("recall gate: saved rules invalid ({} errors), none loaded", errs.len()));
+                None
+            }
+            None => None,
+        };
+        let vars = store.get_meta(VARS_META_KEY).ok().flatten();
+        let bridge = Arc::new(Bridge {
+            core: self.core.clone(),
+            notify: self.notify.clone(),
+        });
+        let settings = self.core.settings().current();
+        let engine = GateEngine::start(bridge, self.config(&settings), vars.as_deref());
+        if let Some(set) = &rules {
+            engine.load(set.clone());
+        }
+        let me = self.me.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let watcher = DirWatcher::start(&DataPaths::gate_dir(&home), move || {
+            if let Some(rt) = me.upgrade() {
+                rt.on_file_changed();
+            }
+        });
+        let mut g = self.lock();
+        engine.event(GateEvent::Started);
+        if let Some((paused, locked)) = g.lock_state {
+            engine.set_paused(paused, locked);
+        }
+        g.engine = Some(engine);
+        g.rules = rules;
+        g.watcher = watcher;
+        AgentLog::info(&format!(
+            "recall gate started, {} rules",
+            g.rules.as_ref().map(|r| r.rule_names().len()).unwrap_or(0)
+        ));
+    }
+
+    pub fn stop(&self) {
+        let (engine, watcher, edits) = {
+            let mut g = self.lock();
+            (g.engine.take(), g.watcher.take(), std::mem::take(&mut g.edits))
+        };
+        if let Some(w) = watcher {
+            w.stop();
+        }
+        if let Some(e) = engine {
+            e.shutdown();
+        }
+        for (_, p) in edits {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    fn on_file_changed(&self) {
+        let home = self.home();
+        let path = DataPaths::gate_rules_file(&home);
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        let has_rules = self.lock().rules.is_some();
+        if GateGuard::is_own_write(&home, &bytes) || (!has_rules && !path.exists()) {
+            return;
+        }
+        let Some(store) = self.core.store() else {
+            return;
+        };
+        match GateGuard::restore_last_good(&home, self.core.keys(), Some(&store)) {
+            Ok(_) => {
+                AgentLog::warn("recall gate: rules file changed outside BetterRecall; restored");
+                (self.notify)(
+                    "Recall Gate",
+                    "The rules file was changed outside BetterRecall. The change was undone and your rules keep running.",
+                );
+            }
+            Err(e) => AgentLog::warn_err("recall gate restore failed", &e.to_string()),
+        }
+    }
+
+    pub fn event(&self, e: GateEvent) {
+        if let Some(engine) = &self.lock().engine {
+            engine.event(e);
+        }
+    }
+
+    pub fn update_lock(&self, paused: bool, locked: bool) {
+        let mut g = self.lock();
+        let prev = g.lock_state.replace((paused, locked));
+        if prev == Some((paused, locked)) {
+            return;
+        }
+        if let Some(engine) = &g.engine {
+            engine.set_paused(paused, locked);
+            match prev {
+                Some((_, was_locked)) if was_locked != locked => {
+                    engine.event(if locked { GateEvent::Locked } else { GateEvent::Unlocked });
+                }
+                None if locked => engine.event(GateEvent::Locked),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn pause_changed(&self, paused: bool) {
+        self.event(if paused { GateEvent::Paused } else { GateEvent::Resumed });
+    }
+
+    pub fn idle_tick(&self) {
+        let idle = idle_milliseconds() >= IDLE_AFTER_MS;
+        let mut g = self.lock();
+        if g.idle != idle {
+            g.idle = idle;
+            if let Some(engine) = &g.engine {
+                engine.event(if idle { GateEvent::Idle } else { GateEvent::Active });
+            }
+        }
+    }
+
+    pub fn settings_changed(&self, s: &Settings) {
+        let cfg = self.config(s);
+        if let Some(engine) = &self.lock().engine {
+            engine.set_config(cfg);
+        }
+    }
+
+    fn current_text(&self) -> String {
+        self.lock()
+            .rules
+            .as_ref()
+            .map(|r| r.text().to_string())
+            .unwrap_or_default()
+    }
+
+    fn needs_presence(&self, new: &RuleSet) -> bool {
+        let old: Vec<String> = self
+            .lock()
+            .rules
+            .as_ref()
+            .map(|r| r.powerful_rules())
+            .unwrap_or_default();
+        new.powerful_rules().iter().any(|n| !old.contains(n))
+    }
+
+    fn apply(&self, text: &str, presence_ok: bool) -> Result<String, AgentError> {
+        if text.len() > MAX_RULES_BYTES {
+            return Err(AgentError::InvalidOperation("This rules file is too large.".to_string()));
+        }
+        let set = RuleSet::parse(text).map_err(|errs| {
+            AgentError::InvalidOperation(
+                errs.iter()
+                    .take(20)
+                    .map(|e| match (e.line, e.column) {
+                        (Some(l), Some(c)) => format!("Line {l}, column {c}: {}", e.message),
+                        (Some(l), None) => format!("Line {l}: {}", e.message),
+                        _ => e.message.clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        })?;
+        if self.needs_presence(&set) && !presence_ok {
+            return Err(AgentError::InvalidOperation(ERR_PRESENCE.to_string()));
+        }
+        self.save(set)
+    }
+
+    fn save(&self, set: RuleSet) -> Result<String, AgentError> {
+        let Some(store) = self.core.store() else {
+            return Err(AgentError::InvalidOperation("Store is not open.".to_string()));
+        };
+        GateGuard::write(&self.home(), self.core.keys(), Some(&store), set.text())
+            .map_err(|e| AgentError::InvalidOperation(format!("Couldn't save the rules: {e}")))?;
+        let mut g = self.lock();
+        if let Some(engine) = &g.engine {
+            engine.load(set.clone());
+        }
+        g.rules = Some(set);
+        Ok("null".to_string())
+    }
+
+    fn list_json(&self) -> Value {
+        let g = self.lock();
+        let (rules, status) = match &g.engine {
+            Some(e) => (json!(e.list()), json!(e.status())),
+            None => (json!([]), Value::Null),
+        };
+        let powerful = g.rules.as_ref().map(|r| r.powerful_rules()).unwrap_or_default();
+        drop(g);
+        json!({
+            "rules": rules,
+            "status": status,
+            "rejected": self.rejected_json(),
+            "powerful": powerful,
+        })
+    }
+
+    fn rejected_json(&self) -> Vec<Value> {
+        GateGuard::rejected_files(&self.home())
+            .iter()
+            .map(|p| {
+                let time = std::fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                json!({
+                    "name": p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    "time": time,
+                })
+            })
+            .collect()
+    }
+
+    fn rejected_path(&self, name: &str) -> Result<PathBuf, AgentError> {
+        GateGuard::rejected_files(&self.home())
+            .into_iter()
+            .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)))
+            .ok_or_else(|| AgentError::InvalidOperation("That file is gone.".to_string()))
+    }
+
+    pub fn call(&self, call: GateCall, unlocked: bool) -> Result<String, AgentError> {
+        let needs_unlock = !matches!(call, GateCall::Run { source: GateSource::Outside, .. });
+        if needs_unlock && !unlocked {
+            return Err(AgentError::InvalidOperation(ERR_LOCKED.to_string()));
+        }
+        if self.core.store().is_none() {
+            return Err(AgentError::InvalidOperation("Store is not open.".to_string()));
+        }
+        let ser = |v: Value| Ok(v.to_string());
+        match call {
+            GateCall::List => ser(self.list_json()),
+            GateCall::Get | GateCall::Export => ser(json!({ "toml": self.current_text() })),
+            GateCall::Set { toml, presence_ok } | GateCall::Import { toml, presence_ok } => {
+                self.apply(&toml, presence_ok)
+            }
+            GateCall::Run { rule, dry, source } => {
+                let g = self.lock();
+                let Some(engine) = &g.engine else {
+                    return Err(AgentError::InvalidOperation(ERR_NOT_RUNNING.to_string()));
+                };
+                let src = match source {
+                    GateSource::Ui => "ui",
+                    GateSource::Outside => "outside",
+                };
+                engine
+                    .run(&rule, dry, src)
+                    .map(|id| json!({ "runId": id }).to_string())
+                    .map_err(AgentError::InvalidOperation)
+            }
+            GateCall::Enable { rule, on, presence_ok } => {
+                let cur = self.lock().rules.clone();
+                let Some(cur) = cur else {
+                    return Err(AgentError::InvalidOperation("No such rule.".to_string()));
+                };
+                let next = cur
+                    .set_enabled(&rule, on)
+                    .map_err(|e| AgentError::InvalidOperation(e.message))?;
+                if on && self.needs_presence(&next) && !presence_ok {
+                    return Err(AgentError::InvalidOperation(ERR_PRESENCE.to_string()));
+                }
+                self.save(next)
+            }
+            GateCall::History { rule } => {
+                let g = self.lock();
+                let hist = g.engine.as_ref().map(|e| e.history(&rule)).unwrap_or_default();
+                ser(json!(hist))
+            }
+            GateCall::Rejected => {
+                let files = self.rejected_json();
+                let first = GateGuard::rejected_files(&self.home())
+                    .first()
+                    .and_then(|p| {
+                        let text = GateGuard::read_rejected(p).ok()?;
+                        Some(json!({
+                            "name": p.file_name()?.to_string_lossy(),
+                            "toml": text,
+                        }))
+                    })
+                    .unwrap_or(Value::Null);
+                ser(json!({ "files": files, "first": first }))
+            }
+            GateCall::AcceptRejected { name, presence_ok } => {
+                if !presence_ok {
+                    return Err(AgentError::InvalidOperation(ERR_PRESENCE.to_string()));
+                }
+                let path = self.rejected_path(&name)?;
+                let text = GateGuard::read_rejected(&path)
+                    .map_err(|e| AgentError::InvalidOperation(format!("Couldn't read the file: {e}")))?;
+                let r = self.apply(&text, true)?;
+                let _ = GateGuard::delete_rejected(&path);
+                Ok(r)
+            }
+            GateCall::DiscardRejected { name } => {
+                let path = self.rejected_path(&name)?;
+                GateGuard::delete_rejected(&path)
+                    .map_err(|e| AgentError::InvalidOperation(format!("Couldn't delete the file: {e}")))?;
+                Ok("null".to_string())
+            }
+            GateCall::EditBegin => {
+                let dir = DataPaths::gate_dir(&self.home()).join("edit");
+                std::fs::create_dir_all(&dir)
+                    .map_err(|e| AgentError::InvalidOperation(format!("Couldn't create the edit folder: {e}")))?;
+                let nonce = new_nonce();
+                let path = dir.join(format!("rules-{nonce}.toml"));
+                std::fs::write(&path, self.current_text())
+                    .map_err(|e| AgentError::InvalidOperation(format!("Couldn't create the edit file: {e}")))?;
+                self.lock().edits.insert(nonce.clone(), path.clone());
+                ser(json!({ "nonce": nonce, "path": path.to_string_lossy() }))
+            }
+            GateCall::EditApply { nonce, presence_ok } => {
+                let path = self
+                    .lock()
+                    .edits
+                    .get(&nonce)
+                    .cloned()
+                    .ok_or_else(|| AgentError::InvalidOperation("That edit has ended.".to_string()))?;
+                let meta = std::fs::metadata(&path)
+                    .map_err(|e| AgentError::InvalidOperation(format!("Couldn't read the edit file: {e}")))?;
+                if meta.len() as usize > MAX_RULES_BYTES {
+                    return Err(AgentError::InvalidOperation("This rules file is too large.".to_string()));
+                }
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| AgentError::InvalidOperation(format!("Couldn't read the edit file: {e}")))?;
+                let r = self.apply(&text, presence_ok)?;
+                self.lock().edits.remove(&nonce);
+                let _ = std::fs::remove_file(&path);
+                Ok(r)
+            }
+            GateCall::EditCancel { nonce } => {
+                if let Some(p) = self.lock().edits.remove(&nonce) {
+                    let _ = std::fs::remove_file(p);
+                }
+                Ok("null".to_string())
+            }
+        }
+    }
+}
+
+fn new_nonce() -> String {
+    let mut b = [0u8; 12];
+    br_core::win32::fill_random(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
