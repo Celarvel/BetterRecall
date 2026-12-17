@@ -6,7 +6,6 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use chrono::{Datelike as _, NaiveDate};
 use gpui::{
@@ -15,7 +14,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, Pixels, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div,
-    ease_out_quint, point, prelude::FluentBuilder as _, px, Role, Toggled,
+    point, prelude::FluentBuilder as _, px, Role, Toggled,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::{h_flex, v_flex};
@@ -770,7 +769,7 @@ impl RenderOnce for FluentToggleSwitch {
             knob_base
                 .with_animation(
                     ("fluent-toggle-knob", anim_gen),
-                    Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+                    Animation::new(motion::FAST).with_easing(motion::decelerate()),
                     move |el, delta| {
                         let x = start_x + (end_x - start_x) * delta;
                         el.left(px(x))
@@ -1175,6 +1174,12 @@ impl RenderOnce for FluentInfoBar {
                 .into_any_element()
         };
 
+        let close_state = window.use_keyed_state(
+            ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "fluent-infobar-close".into()),
+            cx,
+            |_, _| None::<std::time::Instant>,
+        );
+        let closing_start = *close_state.read(cx);
         let enter_id = ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "fluent-infobar-enter".into());
         let bar = h_flex()
             .id(self.id.clone())
@@ -1210,7 +1215,31 @@ impl RenderOnce for FluentInfoBar {
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                     .content(glyph_icon(DISMISS, 12.0).text_color(t.text_primary));
                 if let Some(cb) = on_close {
-                    close_btn = close_btn.on_click(move |ev, window, cx| cb(ev, window, cx));
+                    let close_state_click = close_state.clone();
+                    close_btn = close_btn.on_click(move |ev, window, cx| {
+                        if close_state_click.read(cx).is_some() {
+                            return;
+                        }
+                        if motion::is_reduced(cx) {
+                            cb(ev, window, cx);
+                            return;
+                        }
+                        close_state_click.update(cx, |s, _| *s = Some(std::time::Instant::now()));
+                        window.refresh();
+                        let ev = ev.clone();
+                        let cb = cb.clone();
+                        let close_state_done = close_state_click.clone();
+                        window
+                            .spawn(cx, async move |cx| {
+                                cx.background_executor().timer(motion::EXIT_FAST).await;
+                                let _ = cx.update(|window, cx| {
+                                    close_state_done.update(cx, |s, _| *s = None);
+                                    cb(&ev, window, cx);
+                                    window.refresh();
+                                });
+                            })
+                            .detach();
+                    });
                 }
                 d.child(
                     div()
@@ -1219,7 +1248,21 @@ impl RenderOnce for FluentInfoBar {
                         .child(close_btn),
                 )
             });
-        motion::enter(bar, enter_id, -8.0, motion::FAST).into_any_element()
+        if let Some(start) = closing_start {
+            let (opacity, offset) =
+                motion::exit_frame(start.elapsed(), motion::EXIT_FAST, motion::BANNER_ENTER_DY, false)
+                    .unwrap_or((0.0, motion::BANNER_ENTER_DY));
+            return bar
+                .opacity(opacity)
+                .top(px(offset))
+                .child(
+                    canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())
+                        .absolute()
+                        .size_0(),
+                )
+                .into_any_element();
+        }
+        motion::enter(bar, enter_id, motion::BANNER_ENTER_DY, motion::NORMAL).into_any_element()
     }
 }
 
@@ -1296,7 +1339,7 @@ impl RenderOnce for FluentProgressRing {
                 .h(px(size_px))
                 .with_animation(
                     gpui::ElementId::NamedChild(std::sync::Arc::new(self.id), "fluent-ring".into()),
-                    Animation::new(Duration::from_millis(1200)).repeat(),
+                    Animation::new(motion::RING_CYCLE).repeat(),
                     move |el, delta| el.child(paint_arc(-90.0 + delta * 360.0)),
                 )
                 .into_any_element()
@@ -1581,7 +1624,7 @@ pub fn render_dropdown_popup(
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let popup = dropdown_popup_div(id, items, selected_idx, highlighted_idx, min_w_px, t, on_select);
-    motion::enter(popup, (id, usize::MAX), -6.0, motion::FAST).into_any_element()
+    motion::enter(popup, (id, usize::MAX), motion::FLYOUT_ENTER_DY, motion::FAST).into_any_element()
 }
 
 fn dropdown_popup_div(
@@ -1700,7 +1743,7 @@ pub fn render_menu_flyout(
     t: &FluentTheme,
 ) -> AnyElement {
     let menu = menu_flyout_div(entries, highlighted_item_idx, show_focus_ring, compact, t);
-    motion::enter(menu, "fluent-menu-flyout-enter", -6.0, motion::FAST).into_any_element()
+    motion::enter(menu, "fluent-menu-flyout-enter", motion::FLYOUT_ENTER_DY, motion::FAST).into_any_element()
 }
 
 fn menu_flyout_div(
@@ -1867,7 +1910,7 @@ fn fade_then(
         let handler = handler.clone();
         window
             .spawn(cx, async move |cx| {
-                cx.background_executor().timer(motion::FAST).await;
+                cx.background_executor().timer(motion::EXIT_NORMAL).await;
                 let _ = cx.update(|window, cx| {
                     CLOSING.with(|c| c.borrow_mut().remove(id_prefix));
                     FADED_OUT.with(|f| f.set(true));
@@ -1879,9 +1922,12 @@ fn fade_then(
     }
 }
 
-fn closing_opacity(id_prefix: &'static str) -> Option<f32> {
+fn closing_frame(id_prefix: &'static str) -> Option<(f32, f32)> {
     let start = CLOSING.with(|c| c.borrow().get(id_prefix).copied())?;
-    Some(motion::exit_fade(start.elapsed(), false).unwrap_or(0.0))
+    Some(
+        motion::exit_frame(start.elapsed(), motion::EXIT_NORMAL, motion::EXIT_DY, false)
+            .unwrap_or((0.0, motion::EXIT_DY)),
+    )
 }
 
 pub fn begin_modal_frame() {
@@ -2064,10 +2110,39 @@ fn render_content_dialog_with(
     }
     note_modal();
     clear_faded_out();
-    let exit = closing_opacity(id_prefix);
-    if let Some(f) = exit {
+    let exit = closing_frame(id_prefix);
+    if let Some((f, _)) = exit {
         MODAL_OPACITY.with(|m| m.set(m.get().min(f)));
     }
+
+    let card = v_flex()
+        .min_w(px(340.0))
+        .max_w(px(548.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(t.surface_stroke_default)
+        .overflow_hidden()
+        .shadow(flyout_shadows(t))
+        .child(
+            v_flex()
+                .w_full()
+                .bg(t.solid_bg_tertiary)
+                .p(px(24.0))
+                .gap(px(12.0))
+                .child(subtitle(title_text).text_color(t.text_primary))
+                .child(body_el),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .bg(t.solid_bg_base)
+                .border_t_1()
+                .border_color(t.card_stroke_default)
+                .p(px(24.0))
+                .gap(px(8.0))
+                .child(div().flex_1().min_w_0().child(primary_btn))
+                .child(div().flex_1().min_w_0().child(close_btn)),
+        );
 
     let backdrop = div()
         .id((id_prefix, 0usize))
@@ -2082,43 +2157,10 @@ fn render_content_dialog_with(
         })
         .on_scroll_wheel(|_, _, cx| {
             cx.stop_propagation();
-        })
-        .child(motion::rise_in(
-            v_flex()
-                .min_w(px(340.0))
-                .max_w(px(548.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(t.surface_stroke_default)
-                .overflow_hidden()
-                .shadow(flyout_shadows(t))
-                .child(
-                    v_flex()
-                        .w_full()
-                        .bg(t.solid_bg_tertiary)
-                        .p(px(24.0))
-                        .gap(px(12.0))
-                        .child(subtitle(title_text).text_color(t.text_primary))
-                        .child(body_el),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .bg(t.solid_bg_base)
-                        .border_t_1()
-                        .border_color(t.card_stroke_default)
-                        .p(px(24.0))
-                        .gap(px(8.0))
-                        .child(div().flex_1().min_w_0().child(primary_btn))
-                        .child(div().flex_1().min_w_0().child(close_btn)),
-                ),
-            (id_prefix, 8usize),
-            16.0,
-            motion::NORMAL,
-            0.0,
-        ));
-    if let Some(f) = exit {
+        });
+    if let Some((f, dy)) = exit {
         return backdrop
+            .child(card.top(px(dy)))
             .opacity(f)
             .child(
                 canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())
@@ -2127,7 +2169,14 @@ fn render_content_dialog_with(
             )
             .into_any_element();
     }
-    motion::fade_in(backdrop, (id_prefix, 9usize), motion::FAST).into_any_element()
+    let backdrop = backdrop.child(motion::rise_in(
+        card,
+        (id_prefix, 8usize),
+        motion::DIALOG_ENTER_DY,
+        motion::NORMAL,
+        0.0,
+    ));
+    motion::fade_in(backdrop, (id_prefix, 9usize), motion::NORMAL).into_any_element()
 }
 
 struct SliderInteractionState {
@@ -2640,7 +2689,7 @@ pub fn render_calendar_popup(
     let popup = calendar_popup_div(
         id, view_year, view_month, selected, today, t, on_prev_month, on_next_month, on_select,
     );
-    motion::enter(popup, (id, usize::MAX), -6.0, motion::FAST).into_any_element()
+    motion::enter(popup, (id, usize::MAX), motion::FLYOUT_ENTER_DY, motion::FAST).into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3134,7 +3183,7 @@ pub fn render_time_picker_popup(
                 ),
         );
 
-    motion::enter(popup, (id, usize::MAX), -6.0, motion::FAST).into_any_element()
+    motion::enter(popup, (id, usize::MAX), motion::FLYOUT_ENTER_DY, motion::FAST).into_any_element()
 }
 
 #[derive(IntoElement)]
@@ -3210,7 +3259,7 @@ impl RenderOnce for FluentProgressBar {
                 .h(px(4.0))
                 .with_animation(
                     gpui::ElementId::NamedChild(std::sync::Arc::new(self.id), "fluent-pbar".into()),
-                    Animation::new(Duration::from_millis(1400)).repeat(),
+                    Animation::new(motion::BAR_CYCLE).repeat(),
                     move |el, delta| {
                         let start = (delta * 1.35 - 0.35).clamp(0.0, 1.0);
                         let end = (delta * 1.35).clamp(0.0, 1.0);

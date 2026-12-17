@@ -2162,7 +2162,7 @@ impl Render for MainShell {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(
+                        .child(crate::motion::rise_in(
                             fluent_card(&t)
                                 .w(px(420.0))
                                 .p(px(20.0))
@@ -2221,9 +2221,13 @@ impl Render for MainShell {
                                                 ),
                                         ),
                                 ),
-                        ),
+                            "shell-reset-card-enter",
+                            crate::motion::DIALOG_ENTER_DY,
+                            crate::motion::NORMAL,
+                            0.0,
+                        )),
                     "shell-reset-enter",
-                    crate::motion::FAST,
+                    crate::motion::NORMAL,
                 ))
             })
     }
@@ -2263,7 +2267,7 @@ impl MainShell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
+                .child(crate::motion::rise_in(
                     fluent_card(t).w(px(480.0)).p(px(20.0)).child(
                         v_flex()
                             .w_full()
@@ -2272,9 +2276,13 @@ impl MainShell {
                             .child(body(b.message).text_color(t.text_secondary))
                             .child(buttons),
                     ),
-                ),
+                    "shell-border-card-enter",
+                    crate::motion::DIALOG_ENTER_DY,
+                    crate::motion::NORMAL,
+                    0.0,
+                )),
             "shell-border-enter",
-            crate::motion::FAST,
+            crate::motion::NORMAL,
         )
         .into_any_element()
     }
@@ -2293,7 +2301,7 @@ impl MainShell {
             .flex()
             .items_center()
             .justify_center()
-            .child(
+            .child(crate::motion::rise_in(
                 fluent_card(t).w(px(460.0)).p(px(20.0)).child(
                     v_flex()
                         .w_full()
@@ -2377,8 +2385,12 @@ impl MainShell {
                                 ),
                         ),
                 ),
-            );
-        crate::motion::fade_in(backdrop, "shell-recovery-enter", crate::motion::FAST).into_any_element()
+                "shell-recovery-card-enter",
+                crate::motion::DIALOG_ENTER_DY,
+                crate::motion::NORMAL,
+                0.0,
+            ));
+        crate::motion::fade_in(backdrop, "shell-recovery-enter", crate::motion::NORMAL).into_any_element()
     }
 }
 

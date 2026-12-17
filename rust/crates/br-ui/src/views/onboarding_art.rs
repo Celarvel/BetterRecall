@@ -33,7 +33,7 @@ pub enum Art {
 pub const ART_W: f32 = 240.0;
 pub const ART_H: f32 = 168.0;
 
-pub const LOOP: Duration = Duration::from_millis(1800);
+pub const LOOP: Duration = crate::motion::AMBIENT_LOOP;
 
 pub fn breathe(p: f32) -> f32 {
     (1.0 - (p * std::f32::consts::TAU).cos()) / 2.0

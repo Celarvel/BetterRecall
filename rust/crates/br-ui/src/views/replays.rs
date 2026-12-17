@@ -988,8 +988,10 @@ impl Render for ReplaysView {
                     let clip_del = clip.clone();
                     let clip_ctx = clip.clone();
 
-                    h_flex()
-                        .id(("replay-row", i))
+                    let enter_id = gpui::ElementId::Name(format!("replay-enter-{}", clip.id).into());
+                    crate::motion::enter(
+                        h_flex()
+                            .id(("replay-row", i))
                         .bg(crate::motion::clear_of(hover_bg))
                         .w_full()
                         .min_h(px(57.0))
@@ -1058,8 +1060,12 @@ impl Render for ReplaysView {
                                             this.start_delete_flow(clip_del.clone(), cx);
                                         })),
                                 ),
-                        )
-                        .into_any_element()
+                        ),
+                        enter_id,
+                        crate::motion::LIST_ITEM_DY,
+                        crate::motion::FAST,
+                    )
+                    .into_any_element()
                 })
                 .collect();
 

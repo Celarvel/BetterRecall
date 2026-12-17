@@ -6,12 +6,11 @@
 //! - `OpenPaneLength = 260`, `CompactPaneLength = 48`
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, ElementId, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, ease_out_quint,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
@@ -65,8 +64,6 @@ struct PillAnimState {
     started: Option<std::time::Instant>,
     generation: u64,
 }
-
-const PILL_SLIDE: Duration = Duration::from_millis(180);
 
 #[derive(IntoElement)]
 pub struct FluentNavigationView {
@@ -340,7 +337,7 @@ impl RenderOnce for FluentNavigationView {
                 st.started = Some(std::time::Instant::now());
                 st.generation = st.generation.wrapping_add(1);
             }
-            let sliding = st.started.is_some_and(|t| t.elapsed() < PILL_SLIDE);
+            let sliding = st.started.is_some_and(|t| t.elapsed() < motion::FAST);
             (st.from_index, st.generation, sliding)
         });
 
@@ -372,7 +369,7 @@ impl RenderOnce for FluentNavigationView {
                         .bg(pill_color)
                         .with_animation(
                             ("fluent-nav-pill", pill_gen),
-                            Animation::new(PILL_SLIDE).with_easing(ease_out_quint()),
+                            Animation::new(motion::FAST).with_easing(motion::decelerate()),
                             move |el, delta| el.top(px(from_y + (to_y - from_y) * delta)),
                         )
                         .into_any_element(),
@@ -506,8 +503,8 @@ impl RenderOnce for FluentNavigationView {
                     .when(is_minimal, |d| d.pl(px(MINIMAL_CONTENT_INDENT)))
                     .child(self.content),
                 ("fluent-nav-page", page_key),
-                28.0,
-                motion::NORMAL,
+                motion::PAGE_ENTER_DY,
+                motion::SLOW,
                 motion::PAGE_ENTER_FROM_OPACITY,
             ));
 

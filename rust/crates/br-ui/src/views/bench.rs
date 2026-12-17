@@ -1725,7 +1725,13 @@ impl Render for BenchView {
                                     .text_color(t.text_primary),
                                 ),
                         )
-                        .when_some(body_content, |col, el| col.child(el)),
+                        .when_some(body_content, |col, el| {
+                            col.child(crate::motion::expand_reveal(
+                                el,
+                                "bench-raw-reveal",
+                                crate::motion::NORMAL,
+                            ))
+                        }),
                 )
                 .into_any_element()
         });

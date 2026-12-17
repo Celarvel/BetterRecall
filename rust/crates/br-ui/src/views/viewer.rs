@@ -472,14 +472,20 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
             .w_full()
             .child(image_area)
             .child(
-                div()
-                    .w(px(VIEWER_DETAILS_W))
-                    .h_full()
-                    .flex_none()
-                    .bg(t.solid_bg_secondary)
-                    .border_l_1()
-                    .border_color(t.card_stroke_default)
-                    .child(details),
+                crate::motion::slide_in(
+                    div()
+                        .w(px(VIEWER_DETAILS_W))
+                        .h_full()
+                        .flex_none()
+                        .bg(t.solid_bg_secondary)
+                        .border_l_1()
+                        .border_color(t.card_stroke_default)
+                        .child(details),
+                    "viewer-details-right-enter",
+                    crate::motion::SUBPAGE_ENTER_DY,
+                    0.0,
+                    crate::motion::FAST,
+                ),
             )
             .into_any_element(),
         DetailsPlace::Below(h) => v_flex()
@@ -488,14 +494,19 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
             .w_full()
             .child(image_area)
             .child(
-                div()
-                    .w_full()
-                    .h(px(h))
-                    .flex_none()
-                    .bg(t.solid_bg_secondary)
-                    .border_t_1()
-                    .border_color(t.card_stroke_default)
-                    .child(details),
+                crate::motion::enter(
+                    div()
+                        .w_full()
+                        .h(px(h))
+                        .flex_none()
+                        .bg(t.solid_bg_secondary)
+                        .border_t_1()
+                        .border_color(t.card_stroke_default)
+                        .child(details),
+                    "viewer-details-below-enter",
+                    crate::motion::SUBPAGE_ENTER_DY,
+                    crate::motion::FAST,
+                ),
             )
             .into_any_element(),
         DetailsPlace::Hidden => v_flex()
@@ -530,20 +541,30 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
             .absolute()
             .inset_0()
             .bg(t.solid_bg_base)
-            .child(card)
+            .child(crate::motion::fade_in(card, "viewer-full-enter", crate::motion::FAST))
             .into_any_element();
     }
     note_modal();
     let close = cb.on_close.clone();
-    div()
-        .id("viewer-host")
-        .absolute()
-        .inset_0()
-        .bg(t.smoke_fill_default)
-        .p(px(layout.margin))
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| close(window, cx))
-        .child(card)
-        .into_any_element()
+    crate::motion::fade_in(
+        div()
+            .id("viewer-host")
+            .absolute()
+            .inset_0()
+            .bg(t.smoke_fill_default)
+            .p(px(layout.margin))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| close(window, cx))
+            .child(crate::motion::rise_in(
+                card,
+                "viewer-card-enter",
+                crate::motion::DIALOG_ENTER_DY,
+                crate::motion::NORMAL,
+                0.0,
+            )),
+        "viewer-backdrop-enter",
+        crate::motion::NORMAL,
+    )
+    .into_any_element()
 }
 
 fn render_details(

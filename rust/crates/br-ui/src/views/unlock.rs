@@ -418,6 +418,14 @@ impl Render for UnlockPanelView {
         );
         let top = panel_top(f32::from(window.viewport_size().height));
 
+        let unlock_mode_key: usize = if reset_mode {
+            2
+        } else if new_form {
+            1
+        } else {
+            0
+        };
+
         div()
             .id("unlock-panel-root")
             .track_focus(&self.focus_handle)
@@ -427,7 +435,7 @@ impl Render for UnlockPanelView {
             .flex_col()
             .items_center()
             .pt(px(top))
-            .child(
+            .child(crate::motion::rise_in(
                 v_flex()
                     .w_full()
                     .max_w(px(440.0))
@@ -610,7 +618,11 @@ impl Render for UnlockPanelView {
                             .closable(false),
                         )
                     }),
-            )
+                ("unlock-form-enter", unlock_mode_key),
+                crate::motion::SUBPAGE_ENTER_DY,
+                crate::motion::NORMAL,
+                crate::motion::PAGE_ENTER_FROM_OPACITY,
+            ))
     }
 }
 

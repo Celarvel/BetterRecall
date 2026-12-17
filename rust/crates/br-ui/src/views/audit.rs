@@ -274,7 +274,12 @@ impl Render for AuditView {
                     .min_h_0()
                     .w_full()
                     .overflow_y_scroll()
-                    .child(v_flex().w_full().children(rows))
+                    .child(crate::motion::enter(
+                        v_flex().w_full().children(rows),
+                        ("audit-list-enter", self.entries.len()),
+                        crate::motion::LIST_ITEM_DY,
+                        crate::motion::FAST,
+                    ))
                     .into_any_element()
             })
     }

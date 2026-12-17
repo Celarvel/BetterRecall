@@ -106,6 +106,7 @@ impl RenderOnce for FluentBreadcrumb {
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .child(label.clone());
+            let enter_label = label.clone();
             let item = div().id(item_id.clone()).aria_label(label).min_w_0().rounded(px(4.0));
             let item = match kind {
                 CrumbKind::Heading => item
@@ -154,7 +155,18 @@ impl RenderOnce for FluentBreadcrumb {
                         })
                 }
             };
-            row = row.child(item.child(text));
+            let item = item.child(text);
+            if kind == CrumbKind::Heading && len > 1 {
+                row = row.child(motion::slide_in(
+                    item,
+                    ElementId::NamedChild(parent.clone(), format!("crumb-enter-{i}-{enter_label}").into()),
+                    motion::LIST_ITEM_DY,
+                    0.0,
+                    motion::FAST,
+                ));
+            } else {
+                row = row.child(item);
+            }
         }
         row
     }

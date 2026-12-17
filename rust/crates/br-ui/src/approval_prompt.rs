@@ -199,37 +199,48 @@ impl Render for PromptView {
                 }
             })
             .child(FluentTitleBar::new("BetterRecall"))
-            .child(
+            .child(motion::rise_in(
                 v_flex()
-                    .id("approval-content")
+                    .id("approval-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .bg(t.solid_bg_tertiary)
-                    .px(px(24.0))
-                    .pb(px(24.0))
-                    .gap(px(12.0))
-                    .child(subtitle(format!("{}.", self.spec.main)).text_color(t.text_primary))
-                    .children(paragraphs.into_iter().map(|p| {
-                        v_flex().gap(px(2.0)).children(
-                            p.split('\n')
-                                .map(|l| body(l.to_string()).text_color(t.text_primary))
-                                .collect::<Vec<_>>(),
-                        )
-                    }))
-                    .when(!self.spec.footer.is_empty(), |d| {
-                        d.child(caption(self.spec.footer.clone()).text_color(t.text_secondary))
-                    }),
-            )
-            .child(
-                h_flex()
                     .w_full()
-                    .bg(t.solid_bg_base)
-                    .border_t_1()
-                    .border_color(t.card_stroke_default)
-                    .p(px(24.0))
-                    .child(buttons),
-            )
+                    .child(
+                        v_flex()
+                            .id("approval-content")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .bg(t.solid_bg_tertiary)
+                            .px(px(24.0))
+                            .pb(px(24.0))
+                            .gap(px(12.0))
+                            .child(subtitle(format!("{}.", self.spec.main)).text_color(t.text_primary))
+                            .children(paragraphs.into_iter().map(|p| {
+                                v_flex().gap(px(2.0)).children(
+                                    p.split('\n')
+                                        .map(|l| body(l.to_string()).text_color(t.text_primary))
+                                        .collect::<Vec<_>>(),
+                                )
+                            }))
+                            .when(!self.spec.footer.is_empty(), |d| {
+                                d.child(caption(self.spec.footer.clone()).text_color(t.text_secondary))
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .bg(t.solid_bg_base)
+                            .border_t_1()
+                            .border_color(t.card_stroke_default)
+                            .p(px(24.0))
+                            .child(buttons),
+                    ),
+                "approval-prompt-enter",
+                motion::DIALOG_ENTER_DY,
+                motion::NORMAL,
+                motion::PAGE_ENTER_FROM_OPACITY,
+            ))
     }
 }
 
@@ -277,6 +288,7 @@ pub fn run() -> ! {
                     platform::set_launcher_topmost(hwnd, true);
                 }
                 theme::follow_app_theme(window, cx);
+                motion::apply_to_window(window, cx);
                 window.on_window_should_close(cx, |_, cx| {
                     answer("deny", cx);
                     true

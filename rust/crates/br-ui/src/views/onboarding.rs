@@ -511,6 +511,9 @@ pub struct OnboardingView {
     agent: Arc<dyn AgentApi>,
     mode: OnboardingMode,
     page: usize,
+    last_page: usize,
+    page_dir: f32,
+    page_gen: u64,
     settings: Settings,
     touched: Vec<Write>,
     error: Option<String>,
@@ -538,6 +541,9 @@ impl OnboardingView {
             agent,
             mode: OnboardingMode::Full,
             page: 0,
+            last_page: 0,
+            page_dir: 0.0,
+            page_gen: 0,
             settings,
             touched: Vec::new(),
             error: None,
@@ -1593,6 +1599,13 @@ impl Render for OnboardingView {
 
         let layout = art_layout(vw, vh);
         let animate = !crate::motion::is_reduced(cx);
+        if self.page != self.last_page {
+            self.page_dir = if self.page > self.last_page { 1.0 } else { -1.0 };
+            self.last_page = self.page;
+            self.page_gen = self.page_gen.wrapping_add(1);
+        }
+        let page_gen = self.page_gen;
+        let step_dx = self.page_dir * crate::motion::STEP_SLIDE_DX;
         let art_el: Option<AnyElement> = match layout {
             ArtLayout::Side(pane_w) => {
                 let scale = ((pane_w - 64.0) / ART_W).clamp(1.0, 1.6);
@@ -1606,7 +1619,11 @@ impl Render for OnboardingView {
                         .items_center()
                         .justify_center()
                         .overflow_hidden()
-                        .child(render_art(art, &t, scale, animate))
+                        .child(crate::motion::fade_in(
+                            div().child(render_art(art, &t, scale, animate)),
+                            ("onb-art-enter", page_gen),
+                            crate::motion::NORMAL,
+                        ))
                         .into_any_element(),
                 )
             }
@@ -1619,7 +1636,11 @@ impl Render for OnboardingView {
                     .items_center()
                     .justify_center()
                     .overflow_hidden()
-                    .child(render_art(art, &t, STACKED_ART_SCALE, animate))
+                    .child(crate::motion::fade_in(
+                        div().child(render_art(art, &t, STACKED_ART_SCALE, animate)),
+                        ("onb-art-enter", page_gen),
+                        crate::motion::NORMAL,
+                    ))
                     .into_any_element(),
             ),
             ArtLayout::Hidden => None,
@@ -1634,7 +1655,8 @@ impl Render for OnboardingView {
             .min_h_0()
             .h_full()
             .overflow_y_scroll()
-            .child(
+            .overflow_x_hidden()
+            .child(crate::motion::slide_in(
                 v_flex()
                     .w_full()
                     .min_w_0()
@@ -1671,7 +1693,11 @@ impl Render for OnboardingView {
                         d.child(caption(msg).text_color(t.system_critical))
                     })
                     .child(body_el),
-            );
+                ("onb-step-enter", page_gen),
+                step_dx,
+                0.0,
+                crate::motion::SLOW,
+            ));
 
         let presence_overlay = self.presence_dialog.clone().and_then(|err| {
             let input = self.presence_input.clone()?;
