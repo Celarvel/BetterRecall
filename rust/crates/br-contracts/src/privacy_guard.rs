@@ -541,6 +541,10 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
             let Some(v) = value.as_bool() else { return false };
             target.ipc.work_while_locked = v;
         }
+        "ipc.requireUnlocked" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.ipc.work_while_locked = !v;
+        }
         "ipc.allowClients" => {
             let Some(v) = parse_string_vec(value) else { return false };
             target.ipc.allow_clients = v;
