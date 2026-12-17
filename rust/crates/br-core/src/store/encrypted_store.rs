@@ -2092,12 +2092,12 @@ impl EncryptedStore {
                 });
             }
         }
-        hits.reverse();
         let truncated = Self::trim_search_hits(
             &mut hits,
             sw.elapsed().as_millis() as i64,
             max_response_bytes,
         )?;
+        hits.reverse();
         Ok(SearchResponse {
             count: hits.len() as i32,
             truncated,
