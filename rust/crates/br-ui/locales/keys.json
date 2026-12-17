@@ -1531,7 +1531,6 @@
 "When off, images are deleted after indexing, and older results show only time, app and title.",
 "When off, saved replays are written as plain MP4 files that anyone with access to the folder can watch.",
 "When on, BetterRecall checks GitHub every 12 hours and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates. Revocations reach this PC only through update checks.",
-"When on, BetterRecall checks GitHub once a day and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates. Revocations reach this PC only through update checks.",
 "When you choose Always for this client in a prompt, the program shows here.",
 "Where it is stored",
 "Where the filter runs. If the chosen device fails, the CPU is used.",

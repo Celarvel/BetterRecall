@@ -1531,7 +1531,6 @@
  "When off, images are deleted after indexing, and older results show only time, app and title.": "オフにするとインデックス作成後に画像は削除され、古い結果には時刻、アプリ、タイトルのみが表示されます。",
  "When off, saved replays are written as plain MP4 files that anyone with access to the folder can watch.": "オフの場合、保存したリプレイはフォルダーにアクセスできる誰でも視聴できる通常の MP4 ファイルとして書き出されます。",
  "When on, BetterRecall checks GitHub every 12 hours and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates. Revocations reach this PC only through update checks.": "オンにすると、12 時間ごとに GitHub を確認し、PC を離れている間に署名付き更新をインストールします。オフの場合、「更新プログラムの確認」を選択したときのみ接続します。失効情報は更新確認を通じてのみこの PC に届きます。",
- "When on, BetterRecall checks GitHub once a day and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates. Revocations reach this PC only through update checks.": "オンにすると、1 日 1 回 GitHub を確認し、PC を離れている間に署名付き更新をインストールします。オフの場合、「更新プログラムの確認」を選択したときのみ接続します。失効情報は更新確認を通じてのみこの PC に届きます。",
  "When you choose Always for this client in a prompt, the program shows here.": "確認ダイアログで「このクライアントに常に許可」を選ぶと、ここに表示されます。",
  "Where it is stored": "保存場所と保護",
  "Where the filter runs. If the chosen device fails, the CPU is used.": "フィルターの実行先です。選択したデバイスが失敗した場合は CPU を使用します。",

@@ -1938,9 +1938,9 @@ mod tests {
 
     #[test]
     fn nothing_that_sends_data_is_switched_on_by_default() {
-        let _why = br_testwhy::why!("documented: privacy defaults keep mcp.enabled, ai.enabled, and update.auto off, and onboarding never writes ai.enabled (agents.md 1, 3.10)");
+        let _why = br_testwhy::why!("documented: privacy defaults keep mcp.enabled and ai.enabled off (update.auto on by default since 0.6.0, user decision 2026-12-17), and onboarding never writes ai.enabled (agents.md 1, 3.10)");
         let s = Settings::default();
-        for k in ["mcp.enabled", "ai.enabled", "update.auto"] {
+        for k in ["mcp.enabled", "ai.enabled"] {
             assert_eq!(Some(false), s.get_bool(k), "{k}");
         }
         for c in all_cards() {
