@@ -3177,12 +3177,13 @@ impl AgentHost {
         let Some(g) = self.gate_rt() else {
             return;
         };
-        if !store_open {
-            return;
-        }
         let user_locked = self.gate.is_user_locked();
         // LOCK: rules stop on user Lock, panic and passphrase wait; after an automatic relock only when ipc.workWhileLocked is off.
         let allowed = !user_locked && (s.ipc.work_while_locked || self.is_unlocked_for_pipes());
+        g.wait_check(store_open, self.core.keys().needs_passphrase(), allowed, user_locked);
+        if !store_open {
+            return;
+        }
         let keylocked = self.pause.has("keylocked") || self.pause.has("panic");
         let locked = !self.is_unlocked_for_pipes();
         g.update_lock(!allowed || keylocked, locked);

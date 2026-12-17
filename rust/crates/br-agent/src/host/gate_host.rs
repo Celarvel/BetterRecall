@@ -189,6 +189,9 @@ struct Inner {
     edits: HashMap<String, PathBuf>,
     idle: bool,
     lock_state: Option<(bool, bool)>,
+    told_passphrase: bool,
+    told_unlock: bool,
+    ever_allowed: bool,
 }
 
 pub struct GateRuntime {
@@ -368,6 +371,35 @@ impl GateRuntime {
                 None if locked => engine.event(GateEvent::Locked),
                 _ => {}
             }
+        }
+    }
+
+    pub fn wait_check(&self, store_open: bool, needs_passphrase: bool, allowed: bool, user_locked: bool) {
+        let mut g = self.lock();
+        if allowed {
+            g.ever_allowed = true;
+        }
+        let has_rules = if store_open {
+            g.rules.as_ref().is_some_and(|r| !r.rule_names().is_empty())
+        } else {
+            DataPaths::gate_rules_file(&self.home()).exists()
+        };
+        if !has_rules {
+            return;
+        }
+        let message = if !store_open && needs_passphrase && !g.told_passphrase {
+            g.told_passphrase = true;
+            Some("Your Recall Gate rules are waiting. Open BetterRecall and enter your passphrase to start them.")
+        } else if store_open && !allowed && !user_locked && !g.ever_allowed && !g.told_unlock {
+            g.told_unlock = true;
+            Some("Your Recall Gate rules are waiting. Unlock BetterRecall to start them.")
+        } else {
+            None
+        };
+        drop(g);
+        if let Some(m) = message {
+            AgentLog::info("recall gate: rules waiting for unlock");
+            (self.notify)("Recall Gate", m);
         }
     }
 
