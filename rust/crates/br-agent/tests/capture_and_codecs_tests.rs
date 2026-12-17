@@ -1335,8 +1335,8 @@ fn a_level_that_keeps_costing_far_more_than_estimated_is_retried_less_often() {
 }
 
 #[test]
-fn a_stale_frame_is_encoded_over_budget_once_per_wait_window_instead_of_dropped() {
-    let _why = br_testwhy::why!("O53-07 (29ea0a0): keyframes were dropped after a costly full-effort retry; stale frame must be encoded over budget once per 30 s");
+fn stale_frames_wait_for_the_next_over_budget_window_instead_of_dropping() {
+    let _why = br_testwhy::why!("O53-07 (29ea0a0) + 0.6.0 Optiplex log (17 drops in 3.1 days, in bursts after an over-budget encode): a stale frame is encoded over budget once per 30 s, and other stale frames wait for the next window instead of being dropped; only a full queue drops");
     let drops = Arc::new(Mutex::new(Vec::<String>::new()));
     let d1 = drops.clone();
     let clock = Arc::new(Mutex::new(0i64));
@@ -1357,15 +1357,18 @@ fn a_stale_frame_is_encoded_over_budget_once_per_wait_window_instead_of_dropped(
     g.pump();
     assert_eq!(1, g.overdrafts);
     assert_eq!(1, g.encoded);
-    assert_eq!(1, g.dropped);
-    assert_eq!(vec!["waited too long".to_string()], *drops.lock().unwrap());
+    assert_eq!(0, g.dropped);
+    assert_eq!(1, g.waiting(), "the second stale frame waits for the next window");
+    assert!(drops.lock().unwrap().is_empty());
     assert_eq!(EncodeLevel::Reduced, g.level());
     g.offer(3);
     *clock.lock().unwrap() = 2 * EncodeGovernor::<u32>::MAX_WAIT_MS + 2;
     g.charge(g.limit60_ms());
     g.pump();
     assert_eq!(2, g.overdrafts, "the next window allows another one");
-    assert_eq!(1, g.dropped);
+    assert_eq!(2, g.encoded);
+    assert_eq!(0, g.dropped);
+    assert_eq!(1, g.waiting());
 }
 
 #[test]

@@ -191,20 +191,24 @@ impl<T> EncodeGovernor<T> {
             if !full && !stale {
                 return None;
             }
-            let (_, mut item, _) = self.waiting.pop_front()?;
             if self.fits(EncodeLevel::WebP) {
+                let (_, item, _) = self.waiting.pop_front()?;
                 self.webp_fallbacks += 1;
                 return Some((item, EncodeLevel::WebP));
-            } else if let Some(level) = self.overdraft_level(now).filter(|_| !full) {
+            }
+            if let Some(level) = self.overdraft_level(now).filter(|_| !full) {
+                let (_, item, _) = self.waiting.pop_front()?;
                 self.overdrafts += 1;
                 self.last_overdraft = Some(now);
                 return Some((item, level));
-            } else {
-                self.dropped += 1;
-                let reason = if full { "queue full" } else { "waited too long" };
-                (self.on_drop)(&mut item, reason);
-                drop(item);
             }
+            if !full {
+                return None;
+            }
+            let (_, mut item, _) = self.waiting.pop_front()?;
+            self.dropped += 1;
+            (self.on_drop)(&mut item, "queue full");
+            drop(item);
         }
         None
     }
