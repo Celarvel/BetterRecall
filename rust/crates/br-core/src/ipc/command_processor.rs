@@ -401,6 +401,7 @@ impl CommandProcessor {
     pub const DESCRIBE_TICKET_TTL: Duration = Duration::from_secs(120);
 
     pub const USAGE_SEARCH: &'static str = "Usage: search <text> | search <json>";
+    pub const USAGE_LATEST: &'static str = "Usage: latest [1-20]";
     pub const USAGE_GET: &'static str = "Usage: get <id>";
     pub const USAGE_PAUSE: &'static str = "Usage: pause [seconds]";
     pub const USAGE_GPU: &'static str = "Usage: gpu | gpu yield <seconds> [name] | gpu release";
@@ -514,12 +515,13 @@ impl CommandProcessor {
         "A purge ran during the replay save; the clip was discarded.",
     ];
 
-    const PUBLIC_VERBS: [&'static str; 15] = [
+    const PUBLIC_VERBS: [&'static str; 16] = [
         "ping",
         "version",
         "help",
         "status",
         "search",
+        "latest",
         "get",
         "thumb",
         "subscribe",
@@ -531,8 +533,8 @@ impl CommandProcessor {
         "replay",
         "pauses",
     ];
-    const MCP_VERBS: [&'static str; 8] = [
-        "ping", "version", "status", "search", "get", "tools", "client", "tool",
+    const MCP_VERBS: [&'static str; 9] = [
+        "ping", "version", "status", "search", "latest", "get", "tools", "client", "tool",
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
@@ -1382,6 +1384,12 @@ impl CommandProcessor {
                 }
                 self.search(s, rest, ct)
             }
+            "latest" => {
+                if let Some(off) = self.mcp_switch_error(s, "search_history") {
+                    return off;
+                }
+                self.latest(s, &args)
+            }
             "get" => {
                 if let Some(off) = self.mcp_switch_error(s, "get_capture") {
                     return off;
@@ -1481,7 +1489,7 @@ impl CommandProcessor {
         if kind == PipeKind::Mcp {
             return Self::MCP_VERBS.iter().map(|s| (*s).to_string()).collect();
         }
-        let mut list: Vec<String> = ["ping", "version", "help", "status", "search", "get"]
+        let mut list: Vec<String> = ["ping", "version", "help", "status", "search", "latest", "get"]
             .into_iter()
             .map(String::from)
             .collect();
@@ -1951,6 +1959,38 @@ impl CommandProcessor {
         Reply::ok(CoreJson::to_string(&resp).unwrap())
     }
 
+    fn latest(&self, s: &ClientSession, args: &[&str]) -> Reply {
+        let n = match args {
+            [] => 1i32,
+            [raw] if raw.bytes().all(|b| b.is_ascii_digit()) => match raw.parse::<i32>() {
+                Ok(v) if (1..=20).contains(&v) => v,
+                _ => return Reply::err(Self::USAGE_LATEST),
+            },
+            _ => return Reply::err(Self::USAGE_LATEST),
+        };
+        if let Some(locked) = self.lock_error(s.kind) {
+            return Reply::err(locked);
+        }
+        if self.rate_limited(s) {
+            return Reply::err(Self::ERR_RATE);
+        }
+        let Some(store) = (self.d.store)() else {
+            return Reply::err(self.not_open_error());
+        };
+        let resp = match store.latest(n, self.max_response_bytes(s.kind)) {
+            Ok(r) => r,
+            Err(e) => {
+                Log::error_err("latest failed", &e.to_string());
+                return Reply::err(Self::ERR_INTERNAL);
+            }
+        };
+        if let Some(locked) = self.lock_error(s.kind) {
+            return Reply::err(locked);
+        }
+        self.audit(s, "latest", resp.count, "");
+        Reply::ok(CoreJson::to_string(&resp).unwrap())
+    }
+
     fn get_capture(&self, s: &ClientSession, args: &[&str]) -> Reply {
         if args.len() != 1 {
             return Reply::err(Self::USAGE_GET);
@@ -1965,6 +2005,9 @@ impl CommandProcessor {
             Ok(v) => v,
             Err(_) => return Reply::err(Self::ERR_INTERNAL),
         };
+        if let Some(locked) = self.lock_error(s.kind) {
+            return Reply::err(locked);
+        }
         self.audit(s, "get", i32::from(d.is_some()), "");
         let Some(detail) = d else {
             return Reply::err(Self::ERR_NOT_FOUND);
@@ -2016,6 +2059,9 @@ impl CommandProcessor {
             return Reply::err(locked);
         }
         let t = self.d.thumbnailer.get_thumb(args[0], width, ct);
+        if let Some(locked) = self.lock_error(s.kind) {
+            return Reply::err(locked);
+        }
         if s.kind != PipeKind::Ui {
             self.audit(s, "thumb", i32::from(t.is_some()), "");
         }
