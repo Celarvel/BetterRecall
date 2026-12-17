@@ -3180,7 +3180,19 @@ impl AgentHost {
         let user_locked = self.gate.is_user_locked();
         // LOCK: rules stop on user Lock, panic and passphrase wait; after an automatic relock only when ipc.workWhileLocked is off.
         let allowed = !user_locked && (s.ipc.work_while_locked || self.is_unlocked_for_pipes());
-        g.wait_check(store_open, self.core.keys().needs_passphrase(), allowed, user_locked);
+        let needs_pass = self.core.keys().needs_passphrase();
+        g.wait_check(store_open, needs_pass, allowed, user_locked);
+        g.set_wait_reason(if !store_open && needs_pass {
+            crate::host::gate_host::WaitReason::Passphrase
+        } else if user_locked && self.pause.has("panic") {
+            crate::host::gate_host::WaitReason::Panic
+        } else if user_locked {
+            crate::host::gate_host::WaitReason::UserLock
+        } else if !allowed {
+            crate::host::gate_host::WaitReason::TimedRelock
+        } else {
+            crate::host::gate_host::WaitReason::None
+        });
         if !store_open {
             return;
         }

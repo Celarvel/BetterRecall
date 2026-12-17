@@ -54,6 +54,7 @@ pub trait GateHost: Send + Sync + 'static {
     fn notify(&self, title: &str, text: &str);
     fn log(&self, level: GateLogLevel, line: &str);
     fn save_vars(&self, vars_json: &str);
+    fn missed_while_paused(&self, _rule: &str) {}
 }
 
 #[derive(Debug, Clone)]
@@ -1421,6 +1422,7 @@ impl Scheduler {
             return;
         }
         if self.paused {
+            self.host.missed_while_paused(&self.rules[idx].def.name);
             self.rules[idx].missed_while_paused = Some((payload, trigger_desc, hop));
             return;
         }
@@ -1436,6 +1438,7 @@ impl Scheduler {
         skip_cooldown: bool,
     ) {
         if self.paused {
+            self.host.missed_while_paused(&self.rules[idx].def.name);
             self.rules[idx].missed_while_paused = Some((payload, trigger_desc, hop));
             return;
         }
@@ -1529,6 +1532,7 @@ impl Scheduler {
                         self.rules[idx].debounce_pending.take()
                     {
                         if self.paused {
+                            self.host.missed_while_paused(&self.rules[idx].def.name);
                             self.rules[idx].missed_while_paused =
                                 Some((payload, trigger_desc, hop));
                         } else {

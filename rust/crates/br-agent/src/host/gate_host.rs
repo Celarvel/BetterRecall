@@ -43,9 +43,20 @@ const ERR_NOT_RUNNING: &str = "Recall Gate is not running.";
 
 pub type NotifyFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WaitReason {
+    #[default]
+    None,
+    TimedRelock,
+    UserLock,
+    Panic,
+    Passphrase,
+}
+
 struct Bridge {
     core: Arc<CoreHost>,
     notify: NotifyFn,
+    missed: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 impl GateHost for Bridge {
@@ -86,6 +97,10 @@ impl GateHost for Bridge {
             GateLogLevel::Warn => AgentLog::warn(line),
             GateLogLevel::Error => AgentLog::error(line),
         }
+    }
+
+    fn missed_while_paused(&self, rule: &str) {
+        (self.missed)(rule);
     }
 
     fn save_vars(&self, vars_json: &str) {
@@ -190,6 +205,8 @@ struct Inner {
     idle: bool,
     lock_state: Option<(bool, bool)>,
     told_passphrase: bool,
+    wait_reason: WaitReason,
+    told_missed: bool,
     told_unlock: bool,
     ever_allowed: bool,
 }
@@ -282,9 +299,15 @@ impl GateRuntime {
             None => None,
         };
         let vars = store.get_meta(VARS_META_KEY).ok().flatten();
+        let me_missed = self.me.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let bridge = Arc::new(Bridge {
             core: self.core.clone(),
             notify: self.notify.clone(),
+            missed: Arc::new(move |_rule: &str| {
+                if let Some(rt) = me_missed.upgrade() {
+                    rt.on_missed();
+                }
+            }),
         });
         let settings = self.core.settings().current();
         let engine = GateEngine::start(bridge, self.config(&settings), vars.as_deref());
@@ -354,6 +377,37 @@ impl GateRuntime {
         if let Some(engine) = &self.lock().engine {
             engine.event(e);
         }
+    }
+
+    pub fn set_wait_reason(&self, reason: WaitReason) {
+        let mut g = self.lock();
+        if g.wait_reason != reason {
+            g.wait_reason = reason;
+            g.told_missed = false;
+        }
+    }
+
+    fn on_missed(&self) {
+        let mut g = self.lock();
+        if g.told_missed {
+            return;
+        }
+        let message = match g.wait_reason {
+            WaitReason::TimedRelock => Some(
+                "A Recall Gate rule couldn't run because BetterRecall locked itself. It runs once you unlock. To keep rules running, turn on \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" in Settings.",
+            ),
+            WaitReason::UserLock => Some(
+                "A Recall Gate rule couldn't run because BetterRecall is locked. It runs once you unlock.",
+            ),
+            _ => None,
+        };
+        let Some(m) = message else {
+            return;
+        };
+        g.told_missed = true;
+        drop(g);
+        AgentLog::info("recall gate: rule held while locked");
+        (self.notify)("Recall Gate", m);
     }
 
     pub fn update_lock(&self, paused: bool, locked: bool) {
