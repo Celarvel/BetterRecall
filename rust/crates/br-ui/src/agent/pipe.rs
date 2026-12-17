@@ -1660,6 +1660,82 @@ impl AgentApi for PipeAgent {
         res
     }
 
+    fn gate_list(&self) -> Result<ui::GateListReply, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).gate_list(&ct)
+    }
+
+    fn gate_get(&self) -> Result<String, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).gate_toml("get", &ct)
+    }
+
+    fn gate_export(&self) -> Result<String, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).gate_toml("export", &ct)
+    }
+
+    fn gate_set(&self, toml: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).gate_write("set", toml, &ct)
+    }
+
+    fn gate_import(&self, toml: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).gate_write("import", toml, &ct)
+    }
+
+    fn gate_run(&self, rule: &str, dry: bool) -> Result<u64, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).gate_run(rule, dry, &ct)
+    }
+
+    fn gate_enable(&self, rule: &str, on: bool) -> Result<(), AgentError> {
+        let ct = self.ct();
+        let sub = if on { "enable" } else { "disable" };
+        let line = format!("gate {sub} {}", super::convert::one_line(rule));
+        WireAgentApi::new(&*self.main_client).gate_unit(&line, &ct)
+    }
+
+    fn gate_history(&self, rule: &str) -> Result<Vec<ui::GateRunRecord>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).gate_history(rule, &ct)
+    }
+
+    fn gate_rejected(&self) -> Result<ui::GateRejectedReply, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).gate_rejected(&ct)
+    }
+
+    fn gate_accept_rejected(&self, name: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        let line = format!("gate accept-rejected {}", super::convert::one_line(name));
+        WireAgentApi::new(&*self.main_client).gate_unit(&line, &ct)
+    }
+
+    fn gate_discard_rejected(&self, name: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        let line = format!("gate discard-rejected {}", super::convert::one_line(name));
+        WireAgentApi::new(&*self.main_client).gate_unit(&line, &ct)
+    }
+
+    fn gate_edit_begin(&self) -> Result<ui::GateEditBeginReply, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).gate_edit_begin(&ct)
+    }
+
+    fn gate_edit_apply(&self, nonce: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        let line = format!("gate edit-apply {}", super::convert::one_line(nonce));
+        WireAgentApi::new(&*self.main_client).gate_unit(&line, &ct)
+    }
+
+    fn gate_edit_cancel(&self, nonce: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        let line = format!("gate edit-cancel {}", super::convert::one_line(nonce));
+        WireAgentApi::new(&*self.main_client).gate_unit(&line, &ct)
+    }
+
     fn notice_dismiss(&self, code: &str) {
         let ct = self.ct();
         let _ = WireAgentApi::new(&*self.main_client).notice_dismiss(code, &ct);

@@ -32,6 +32,7 @@ pub struct MockOptions {
     pub reindex: bool,
     pub index_queue: bool,
     pub bench_running: bool,
+    pub gate_rejected: bool,
 }
 
 impl Default for MockOptions {
@@ -53,12 +54,57 @@ impl Default for MockOptions {
             reindex: false,
             index_queue: false,
             bench_running: false,
+            gate_rejected: false,
         }
     }
 }
 
 pub const MOCK_RECOVERY_CODE: &str = "K7QX2-MZ4PA-9TRWE-HB3NC-YD6FV-LS8GJ";
 const MOCK_WRONG_ACCOUNT: &str = "This BetterRecall data belongs to another Windows account.";
+
+const MOCK_GATE_TOML: &str = r#"version = 1
+
+[limits]
+actions_per_minute = 60
+
+[[rule]]
+name = "invoice-alert"
+enabled = true
+[rule.trigger]
+capture = { app = "Telegram.exe", text_contains = "invoice" }
+[[rule.step]]
+emit = "chat.seen"
+payload = { app = "{{payload.app}}" }
+
+[[rule]]
+name = "daily-backup"
+enabled = true
+[rule.trigger]
+schedule = { at = "08:00", days = ["mon", "tue", "wed", "thu", "fri"] }
+[[rule.step]]
+powershell = { file = "C:\\Scripts\\backup.ps1", args = ["{{now}}"] }
+[[rule.step]]
+notify = { title = "Backup", text = "Backup finished" }
+
+[[rule]]
+name = "notify-on-chat"
+enabled = false
+[rule.trigger]
+message = "chat.seen"
+[[rule.step]]
+notify = { title = "Chat", text = "Seen in {{payload.app}}" }
+"#;
+
+const MOCK_GATE_REJECTED_TOML: &str = r#"version = 1
+
+[[rule]]
+name = "external-change"
+enabled = true
+[rule.trigger]
+schedule = { every = "5m" }
+[[rule.step]]
+notify = { title = "External", text = "Edited outside BetterRecall" }
+"#;
 
 struct DotNetRandom {
     inext: usize,
@@ -200,6 +246,14 @@ struct MockState {
     index_queue: bool,
     developer_mode_used: bool,
     dev_machine_flag: bool,
+    gate_rules: Vec<GateRuleInfo>,
+    gate_powerful: Vec<String>,
+    gate_toml: String,
+    gate_history: Vec<GateRunRecord>,
+    gate_rejected: Vec<GateRejectedFile>,
+    gate_rejected_toml: String,
+    gate_run_seq: u64,
+    gate_edit_nonce: Option<String>,
 }
 
 pub struct MockAgent {
@@ -766,6 +820,88 @@ impl MockAgent {
                     display: r"Claude (C:\Users\demo\AppData\Local\AnthropicClaude\claude.exe, signed by Anthropic, PBC)".to_string(),
                     tools: vec!["save_replay".to_string()],
                 }],
+                gate_rules: vec![
+                    GateRuleInfo {
+                        name: "invoice-alert".to_string(),
+                        enabled: true,
+                        trigger: "capture: Telegram.exe".to_string(),
+                        last_run: Some((now - Duration::minutes(14)).timestamp()),
+                        last_result: Some("ok".to_string()),
+                        running: 0,
+                        locked_run: false,
+                    },
+                    GateRuleInfo {
+                        name: "daily-backup".to_string(),
+                        enabled: true,
+                        trigger: "schedule: weekdays 08:00".to_string(),
+                        last_run: Some((now - Duration::hours(2)).timestamp()),
+                        last_result: Some("ok".to_string()),
+                        running: 0,
+                        locked_run: true,
+                    },
+                    GateRuleInfo {
+                        name: "notify-on-chat".to_string(),
+                        enabled: false,
+                        trigger: "message: chat.seen".to_string(),
+                        last_run: None,
+                        last_result: None,
+                        running: 0,
+                        locked_run: false,
+                    },
+                ],
+                gate_powerful: vec!["daily-backup".to_string()],
+                gate_toml: MOCK_GATE_TOML.to_string(),
+                gate_history: vec![
+                    GateRunRecord {
+                        run_id: 2,
+                        rule: "daily-backup".to_string(),
+                        start: (now - Duration::hours(2)).timestamp(),
+                        end: (now - Duration::hours(2) + Duration::seconds(4)).timestamp(),
+                        result: "ok".to_string(),
+                        dry: false,
+                        trigger: "schedule: weekdays 08:00".to_string(),
+                        steps: vec![
+                            GateRunStep {
+                                step: "powershell".to_string(),
+                                result: "exit 0".to_string(),
+                            },
+                            GateRunStep {
+                                step: "notify".to_string(),
+                                result: "sent".to_string(),
+                            },
+                        ],
+                    },
+                    GateRunRecord {
+                        run_id: 1,
+                        rule: "daily-backup".to_string(),
+                        start: (now - Duration::hours(26)).timestamp(),
+                        end: (now - Duration::hours(26) + Duration::seconds(1)).timestamp(),
+                        result: "dry".to_string(),
+                        dry: true,
+                        trigger: "manual".to_string(),
+                        steps: vec![
+                            GateRunStep {
+                                step: "powershell".to_string(),
+                                result: "dry-run skipped".to_string(),
+                            },
+                            GateRunStep {
+                                step: "notify".to_string(),
+                                result: "dry-run skipped".to_string(),
+                            },
+                        ],
+                    },
+                ],
+                gate_rejected: if options.gate_rejected {
+                    vec![GateRejectedFile {
+                        name: "rules-20261217-120000.toml".to_string(),
+                        time: (now - Duration::minutes(40)).timestamp(),
+                    }]
+                } else {
+                    Vec::new()
+                },
+                gate_rejected_toml: MOCK_GATE_REJECTED_TOML.to_string(),
+                gate_run_seq: 10,
+                gate_edit_nonce: None,
             }),
         }
     }
@@ -2506,6 +2642,164 @@ impl AgentApi for MockAgent {
             .collect();
         st.osi_ignored.extend(all);
         Ok(mock_os_integrity(&st))
+    }
+
+    fn gate_list(&self) -> Result<GateListReply, AgentError> {
+        let st = self.state.lock().unwrap();
+        let enabled = st.gate_rules.iter().filter(|r| r.enabled).count() as u32;
+        let running = st.gate_rules.iter().map(|r| r.running).sum();
+        Ok(GateListReply {
+            rules: st.gate_rules.clone(),
+            status: GateStatusInfo {
+                rules: st.gate_rules.len() as u32,
+                enabled,
+                running,
+                paused: st.locked && !st.settings.ipc.work_while_locked,
+            },
+            rejected: st.gate_rejected.clone(),
+            powerful: st.gate_powerful.clone(),
+        })
+    }
+
+    fn gate_get(&self) -> Result<String, AgentError> {
+        Ok(self.state.lock().unwrap().gate_toml.clone())
+    }
+
+    fn gate_export(&self) -> Result<String, AgentError> {
+        Ok(self.state.lock().unwrap().gate_toml.clone())
+    }
+
+    fn gate_set(&self, toml: &str) -> Result<(), AgentError> {
+        let encoded = serde_json::to_string(toml)
+            .map_err(|_| AgentError::server("Invalid TOML string."))?;
+        if encoded.len() > GATE_MAX_ENCODED_BYTES {
+            return Err(AgentError::server(crate::i18n::tr(
+                "This rules file is too large (limit 60 KB).",
+            )));
+        }
+        let mut st = self.state.lock().unwrap();
+        st.gate_toml = toml.to_string();
+        Ok(())
+    }
+
+    fn gate_import(&self, toml: &str) -> Result<(), AgentError> {
+        self.gate_set(toml)
+    }
+
+    fn gate_run(&self, rule: &str, dry: bool) -> Result<u64, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now_ts = (st.clock_base
+            + Duration::milliseconds(st.started_at.elapsed().as_millis() as i64))
+        .timestamp();
+        st.gate_run_seq += 1;
+        let run_id = st.gate_run_seq;
+        let result = if dry { "dry" } else { "ok" }.to_string();
+        let Some(r) = st.gate_rules.iter_mut().find(|r| r.name == rule) else {
+            return Err(AgentError::server(AgentErrors::NOT_FOUND));
+        };
+        r.last_run = Some(now_ts);
+        r.last_result = Some(result.clone());
+        st.gate_history.insert(
+            0,
+            GateRunRecord {
+                run_id,
+                rule: rule.to_string(),
+                start: now_ts,
+                end: now_ts + 1,
+                result,
+                dry,
+                trigger: "manual".to_string(),
+                steps: vec![GateRunStep {
+                    step: "notify".to_string(),
+                    result: if dry { "dry-run skipped" } else { "sent" }.to_string(),
+                }],
+            },
+        );
+        Ok(run_id)
+    }
+
+    fn gate_enable(&self, rule: &str, on: bool) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let Some(r) = st.gate_rules.iter_mut().find(|r| r.name == rule) else {
+            return Err(AgentError::server(AgentErrors::NOT_FOUND));
+        };
+        r.enabled = on;
+        Ok(())
+    }
+
+    fn gate_history(&self, rule: &str) -> Result<Vec<GateRunRecord>, AgentError> {
+        let st = self.state.lock().unwrap();
+        let matching: Vec<GateRunRecord> = st
+            .gate_history
+            .iter()
+            .filter(|h| h.rule == rule)
+            .cloned()
+            .collect();
+        if !matching.is_empty() {
+            return Ok(matching);
+        }
+        Ok(st
+            .gate_history
+            .iter()
+            .cloned()
+            .map(|mut h| {
+                h.rule = rule.to_string();
+                h
+            })
+            .collect())
+    }
+
+    fn gate_rejected(&self) -> Result<GateRejectedReply, AgentError> {
+        let st = self.state.lock().unwrap();
+        let first = st.gate_rejected.first().map(|f| GateRejectedFirst {
+            name: f.name.clone(),
+            toml: st.gate_rejected_toml.clone(),
+        });
+        Ok(GateRejectedReply {
+            files: st.gate_rejected.clone(),
+            first,
+        })
+    }
+
+    fn gate_accept_rejected(&self, name: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.gate_rejected.retain(|f| f.name != name);
+        st.gate_toml = st.gate_rejected_toml.clone();
+        Ok(())
+    }
+
+    fn gate_discard_rejected(&self, name: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.gate_rejected.retain(|f| f.name != name);
+        Ok(())
+    }
+
+    fn gate_edit_begin(&self) -> Result<GateEditBeginReply, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let nonce = "mock-edit-1".to_string();
+        st.gate_edit_nonce = Some(nonce.clone());
+        Ok(GateEditBeginReply {
+            nonce,
+            path: r"C:\Users\demo\AppData\Local\BetterRecall\gate\edit\rules-mock-edit-1.toml"
+                .to_string(),
+        })
+    }
+
+    fn gate_edit_apply(&self, nonce: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        if st.gate_edit_nonce.as_deref() != Some(nonce) {
+            return Err(AgentError::server(AgentErrors::INVALID_TOKEN));
+        }
+        st.gate_edit_nonce = None;
+        Ok(())
+    }
+
+    fn gate_edit_cancel(&self, nonce: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        if st.gate_edit_nonce.as_deref() == Some(nonce) {
+            st.gate_edit_nonce = None;
+        }
+        Ok(())
     }
 
     fn capture_recheck(&self) -> Result<br_contracts::CaptureRecheck, AgentError> {

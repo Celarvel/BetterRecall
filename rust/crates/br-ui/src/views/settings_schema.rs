@@ -11,9 +11,9 @@ use std::path::Path;
 use gpui::Keystroke;
 
 use crate::fluent::icons::{
-    CLOUD, COLOR_PALETTE, DIAGNOSTIC, DOCUMENT, DOWNLOAD, FEEDBACK, FILTER, FONT_SIZE, HELP, HIDE,
-    INFO, KEYBOARD, LIGHTNING, LINK, LOCK, MONITOR, PHOTO, ROBOT, SEARCH, SHIELD, SPEED_HIGH,
-    STOPWATCH, STORAGE, VIDEO, VOLUME,
+    CLOUD, CODE_PROMPT, COLOR_PALETTE, DIAGNOSTIC, DOCUMENT, DOWNLOAD, FEEDBACK, FILTER, FONT_SIZE,
+    HELP, HIDE, INFO, KEYBOARD, LIGHTNING, LINK, LOCK, MONITOR, PHOTO, ROBOT, SEARCH, SHIELD,
+    SPEED_HIGH, STOPWATCH, STORAGE, VIDEO, VOLUME,
 };
 use crate::i18n::{tr, trf};
 use crate::views::engine_choice;
@@ -37,6 +37,7 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "osIntegrity", label: "OS Integrity", glyph: SHIELD },
     SettingsNavGroup { id: "ipc", label: "IPC and MCP", glyph: LINK },
     SettingsNavGroup { id: "mcpTools", label: "MCP tools and approvals", glyph: ROBOT },
+    SettingsNavGroup { id: "gate", label: "Recall Gate", glyph: CODE_PROMPT },
     SettingsNavGroup { id: "audit", label: "Audit log", glyph: DIAGNOSTIC },
     SettingsNavGroup { id: "capture", label: "Screen capture", glyph: MONITOR },
     SettingsNavGroup { id: "keyframes", label: "Keyframes", glyph: PHOTO },
@@ -75,7 +76,7 @@ pub const SETTINGS_CATEGORIES: &[SettingsCategory] = &[
         id: "privacySecurity",
         label: "Privacy & Security",
         glyph: SHIELD,
-        subs: &["privacy", "redaction", "nsfw", "security", "osIntegrity", "ipc", "mcpTools", "audit"],
+        subs: &["privacy", "redaction", "nsfw", "security", "osIntegrity", "ipc", "mcpTools", "gate", "audit"],
     },
     SettingsCategory {
         id: "captureSearch",
@@ -141,6 +142,10 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
         "Tools and approvals for AI assistants",
         SubTarget::MainPage(crate::args::Page::Mcp),
     ),
+    SubCategory {
+        related: &[("ipc", "IPC and MCP")],
+        ..sub("gate", "Rules and automation", SubTarget::Schema)
+    },
     sub(
         "audit",
         "What left this PC and what assistants did",
@@ -246,9 +251,6 @@ pub const HIDDEN_KEYS: &[&str] = &[
     "ui.noticesHidden",
     "ui.settingsCollapsed",
     "inference.residencyEnabled",
-    "gate.allowOutsideTrigger",
-    "gate.writeFolders",
-    "gate.allowHosts",
 ];
 
 pub fn sub_of_key(key: &str) -> Option<&'static str> {
@@ -1577,8 +1579,8 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
     SettingDescriptor {
         key: "ipc.workWhileLocked", group: "ipc", kind: SettingKind::Bool,
-        label: "Keep working while locked",
-        description: Some("Keep scripts, MCP and Recall Gate working while BetterRecall locks itself."),
+        label: "Keep scripts, MCP and Recall Gate working while BetterRecall locks itself",
+        description: Some("Pressing Lock or the panic key still stops them."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1610,6 +1612,25 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Idle timeout (seconds)",
         description: None,
         min: Some(10.0), max: Some(3600.0), choices: &[], warning: None, enabled_when: None,
+    },
+
+    SettingDescriptor {
+        key: "gate.allowOutsideTrigger", group: "gate", kind: SettingKind::Bool,
+        label: "Let other programs run rules",
+        description: Some("Lets allowed scripts and the BetterRecall CLI start a rule with gate run."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "gate.writeFolders", group: "gate", kind: SettingKind::StringList,
+        label: "Folders rules can write to",
+        description: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "gate.allowHosts", group: "gate", kind: SettingKind::StringList,
+        label: "Websites rules can call",
+        description: Some("localhost always works."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
 
     SettingDescriptor {
@@ -2148,6 +2169,8 @@ pub fn get_string_list(s: &Settings, key: &str) -> Vec<String> {
         "privacy.denyPathPrefixes" => s.privacy.deny_path_prefixes.clone(),
         "privacy.denyTitlePatterns" => s.privacy.deny_title_patterns.clone(),
         "ipc.allowClients" => s.ipc.allow_clients.clone(),
+        "gate.writeFolders" => s.gate.write_folders.clone(),
+        "gate.allowHosts" => s.gate.allow_hosts.clone(),
         _ => Vec::new(),
     }
 }
@@ -2158,6 +2181,8 @@ pub fn set_string_list(s: &mut Settings, key: &str, v: Vec<String>) {
         "privacy.denyPathPrefixes" => s.privacy.deny_path_prefixes = v,
         "privacy.denyTitlePatterns" => s.privacy.deny_title_patterns = v,
         "ipc.allowClients" => s.ipc.allow_clients = v,
+        "gate.writeFolders" => s.gate.write_folders = v,
+        "gate.allowHosts" => s.gate.allow_hosts = v,
         _ => {}
     }
 }

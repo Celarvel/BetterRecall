@@ -1081,6 +1081,70 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
+    pub fn gate_list(&self, ct: &CancelToken) -> Result<ui::GateListReply, AgentError> {
+        self.client
+            .send("gate list", ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    pub fn gate_toml(&self, sub: &str, ct: &CancelToken) -> Result<String, AgentError> {
+        self.client.send(&format!("gate {sub}"), ct).into_typed(|d| {
+            d.get("toml")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .ok_or(())
+        })
+    }
+
+    pub fn gate_write(&self, sub: &str, toml: &str, ct: &CancelToken) -> Result<(), AgentError> {
+        let encoded = serde_json::to_string(toml)
+            .map_err(|_| AgentError::server("Invalid TOML string."))?;
+        if encoded.len() > ui::GATE_MAX_ENCODED_BYTES {
+            return Err(AgentError::server(crate::i18n::tr(
+                "This rules file is too large (limit 60 KB).",
+            )));
+        }
+        let line = format!("gate {sub} {encoded}");
+        self.client.send(&line, ct).into_unit()
+    }
+
+    pub fn gate_run(&self, rule: &str, dry: bool, ct: &CancelToken) -> Result<u64, AgentError> {
+        let sub = if dry { "dry-run" } else { "run" };
+        let line = format!("gate {sub} {}", convert::one_line(rule));
+        self.client.send(&line, ct).into_typed(|d| {
+            d.get("runId")
+                .and_then(|v| v.as_u64())
+                .ok_or(())
+        })
+    }
+
+    pub fn gate_unit(&self, line: &str, ct: &CancelToken) -> Result<(), AgentError> {
+        self.client.send(line, ct).into_unit()
+    }
+
+    pub fn gate_history(
+        &self,
+        rule: &str,
+        ct: &CancelToken,
+    ) -> Result<Vec<ui::GateRunRecord>, AgentError> {
+        let line = format!("gate history {}", convert::one_line(rule));
+        self.client
+            .send(&line, ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    pub fn gate_rejected(&self, ct: &CancelToken) -> Result<ui::GateRejectedReply, AgentError> {
+        self.client
+            .send("gate rejected", ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    pub fn gate_edit_begin(&self, ct: &CancelToken) -> Result<ui::GateEditBeginReply, AgentError> {
+        self.client
+            .send("gate edit-begin", ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     pub fn mcp_approvals(
         &self,
         line: &str,

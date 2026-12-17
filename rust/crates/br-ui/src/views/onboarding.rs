@@ -284,6 +284,12 @@ pub const PAGES: &[OnboardingPage] = &[
                 "",
                 Ctl::Toggle("update.auto"),
             ),
+            card(
+                "Keep scripts, MCP and Recall Gate working while BetterRecall locks itself",
+                "Pressing Lock or the panic key still stops them.",
+                "",
+                Ctl::Toggle("ipc.workWhileLocked"),
+            ),
         ],
     },
 ];
