@@ -187,6 +187,7 @@
  "BetterRecall checks for signed updates every 12 hours and installs them when your PC is idle. You can turn this off here or in Settings.": "BetterRecall kiểm tra bản cập nhật có chữ ký mỗi 12 giờ và cài đặt khi máy tính rảnh. Bạn có thể tắt tùy chọn này tại đây hoặc trong Cài đặt.",
  "BetterRecall hides the private details it recognizes, but it can miss some and hide harmless text by mistake. Pause BetterRecall before you type passwords or do anything sensitive.": "BetterRecall che những thông tin riêng tư mà nó nhận ra, nhưng có thể bỏ sót một số và che nhầm văn bản vô hại. Hãy tạm dừng BetterRecall trước khi nhập mật khẩu hoặc làm việc gì nhạy cảm.",
  "BetterRecall is Celarvel's first project. It's free to use and will stay free. If you find it useful, please consider donating or sponsoring us. No contribution is too small, every bit helps, and we're truly grateful for your support. 😊": "BetterRecall là dự án đầu tiên của Celarvel. Ứng dụng miễn phí và sẽ luôn miễn phí. Nếu thấy hữu ích, bạn hãy cân nhắc quyên góp hoặc tài trợ cho nhóm. Mọi đóng góp dù nhỏ đều vô cùng đáng quý. 😊",
+ "BetterRecall is busy. Try again in a moment.": "BetterRecall đang bận. Hãy thử lại sau giây lát.",
  "BetterRecall is locked": "BetterRecall đang khóa",
  "BetterRecall is not running": "BetterRecall chưa chạy",
  "BetterRecall is not running, so these options cannot be saved now. Skip, and change them later in Settings.": "BetterRecall chưa chạy nên chưa lưu được các tùy chọn này. Hãy bỏ qua và chỉnh lại sau trong Cài đặt.",

@@ -187,6 +187,7 @@
  "BetterRecall checks for signed updates every 12 hours and installs them when your PC is idle. You can turn this off here or in Settings.": "BetterRecall は 12 時間ごとに署名付き更新を確認し、PC のアイドル時にインストールします。ここまたは設定からオフにできます。",
  "BetterRecall hides the private details it recognizes, but it can miss some and hide harmless text by mistake. Pause BetterRecall before you type passwords or do anything sensitive.": "BetterRecall は認識した個人情報を隠しますが、見落としたり、問題のない文字を誤って隠したりすることがあります。パスワードの入力や機密性の高い操作の前には BetterRecall を一時停止してください。",
  "BetterRecall is Celarvel's first project. It's free to use and will stay free. If you find it useful, please consider donating or sponsoring us. No contribution is too small, every bit helps, and we're truly grateful for your support. 😊": "BetterRecall は Celarvel 最初のプロジェクトです。無料で利用でき、今後も無料のままです。お役に立ちましたら、寄付やスポンサー支援をご検討いただけると幸いです。どんなご支援も大きな励みになります。いつもありがとうございます。😊",
+ "BetterRecall is busy. Try again in a moment.": "BetterRecall は処理中です。少し待ってからもう一度お試しください。",
  "BetterRecall is locked": "BetterRecall ロック中",
  "BetterRecall is not running": "BetterRecall が起動していません",
  "BetterRecall is not running, so these options cannot be saved now. Skip, and change them later in Settings.": "BetterRecall が起動していないため、これらのオプションを今は保存できません。スキップして、後で設定から変更してください。",

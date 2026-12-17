@@ -44,6 +44,18 @@ impl PipeClient {
         self.server_pid
     }
 
+    pub fn server_listening(pipe_name: &str) -> bool {
+        let base = PipeNames::base(pipe_name);
+        let path = format!(r"\\.\pipe\{base}");
+        let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: wide is a valid NUL-terminated UTF-16 named pipe path.
+        if unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), 1) }.as_bool() {
+            return true;
+        }
+        let err = io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+        err != ERROR_FILE_NOT_FOUND.0
+    }
+
     pub fn connect(
         pipe_name: &str,
         expected_server_image: &str,

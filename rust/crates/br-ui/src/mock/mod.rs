@@ -23,6 +23,7 @@ pub enum AgentErrorKind {
     None,
     NotRunning,
     NotTrusted,
+    Busy,
     Locked,
     NotOpen,
     Server,
@@ -96,6 +97,7 @@ pub fn friendly_error_text(kind: AgentErrorKind, error: Option<&str>) -> String 
     match kind {
         AgentErrorKind::NotRunning => tr("BetterRecall is not running").to_string(),
         AgentErrorKind::NotTrusted => tr("BetterRecall is not trusted").to_string(),
+        AgentErrorKind::Busy => tr("BetterRecall is busy. Try again in a moment.").to_string(),
         AgentErrorKind::Locked => tr("The store is locked.").to_string(),
         AgentErrorKind::NotOpen => {
             tr("Your history cannot be shown because the store is not open. The banner says why.")

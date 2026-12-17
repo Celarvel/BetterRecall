@@ -187,6 +187,7 @@
  "BetterRecall checks for signed updates every 12 hours and installs them when your PC is idle. You can turn this off here or in Settings.": "BetterRecall 每 12 小时检查一次已签名的更新，并在电脑空闲时自动安装。你可以在此处或“设置”中关闭。",
  "BetterRecall hides the private details it recognizes, but it can miss some and hide harmless text by mistake. Pause BetterRecall before you type passwords or do anything sensitive.": "BetterRecall 会隐藏它识别出的隐私信息，但可能漏掉一些，也可能误隐藏无害的文字。在输入密码或进行敏感操作前，请暂停 BetterRecall。",
  "BetterRecall is Celarvel's first project. It's free to use and will stay free. If you find it useful, please consider donating or sponsoring us. No contribution is too small, every bit helps, and we're truly grateful for your support. 😊": "BetterRecall 是 Celarvel 的首个项目。它免费使用，且将一直免费。如果它对你有帮助，欢迎向我们捐赠或赞助。点滴支持皆为鼓励，衷心感谢你的陪伴。😊",
+ "BetterRecall is busy. Try again in a moment.": "BetterRecall 正忙，请稍后再试。",
  "BetterRecall is locked": "BetterRecall 已锁定",
  "BetterRecall is not running": "BetterRecall 未运行",
  "BetterRecall is not running, so these options cannot be saved now. Skip, and change them later in Settings.": "BetterRecall 未在运行，暂无法保存这些选项。请先跳过，稍后在设置中更改。",

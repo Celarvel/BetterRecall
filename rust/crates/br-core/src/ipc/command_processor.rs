@@ -398,6 +398,8 @@ impl CommandProcessor {
     pub const UI_MAX_RESULTS: i32 = 500;
     pub const MAX_REMOVED_IDS: usize = 500;
     pub const COLD_EMBED_WAIT: Duration = Duration::from_secs(3);
+    pub const WARM_EMBED_WAIT: Duration = Duration::from_secs(4);
+    pub const VECTOR_EMBED_WAIT: Duration = Duration::from_secs(20);
     pub const DESCRIBE_TICKET_TTL: Duration = Duration::from_secs(120);
 
     pub const USAGE_SEARCH: &'static str = "Usage: search <text> | search <json>";
@@ -1889,8 +1891,10 @@ impl CommandProcessor {
             let cold = worker_cold && req.mode != SearchMode::Vector;
             let wait_dur = if cold {
                 Duration::from_millis(self.cold_embed_wait_ms.load(Ordering::Acquire).max(1) as u64)
+            } else if req.mode == SearchMode::Vector {
+                Self::VECTOR_EMBED_WAIT
             } else {
-                Duration::from_secs(15)
+                Self::WARM_EMBED_WAIT
             };
             let to = CancelSource::with_timeout(ct, wait_dur);
             match self.d.embedder.embed_query(&req.q, &to.token()) {
@@ -1907,7 +1911,7 @@ impl CommandProcessor {
                     });
                     qv.clear();
                     degraded = Some(
-                        if (cold || (req.mode == SearchMode::Vector && worker_cold)) && is_timeout {
+                        if is_timeout {
                             "vector".to_string()
                         } else {
                             "vector-unavailable".to_string()

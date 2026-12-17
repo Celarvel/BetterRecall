@@ -75,6 +75,9 @@ impl PipeTrust {
                 Ok(c)
             }
             (PipeConnectResult::NotTrusted, _) => Err(AgentErrorKind::NotTrusted),
+            _ if !ct.is_cancelled() && PipeClient::server_listening(pipe_name) => {
+                Err(AgentErrorKind::Busy)
+            }
             _ => {
                 if timeout_ms > 0 && !ct.is_cancelled() {
                     LAST_ABSENT_MS.store(process_ms().max(1), Ordering::Release);
