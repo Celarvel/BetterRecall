@@ -55,7 +55,7 @@ fn ui_only_verbs_answer_on_ui_pipe_and_are_refused_on_public_pipe() {
 
     let version: VersionReply = ui.request("ui", "version").expect_ok("version");
     let status: UpdateStatus = ui.request("ui", "update status").expect_ok("update status");
-    assert!(!status.auto);
+    assert!(status.auto, "update.auto is on by default since 0.6.0");
     assert_eq!(status.current_version, version.app);
     assert_eq!(status.state, "idle");
     assert!(!status.available);
