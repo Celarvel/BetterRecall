@@ -6,7 +6,7 @@
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -34,11 +34,13 @@ const MAX_MESSAGE_HOPS: u8 = 8;
 const MAX_DRAIN_PER_PASS: usize = 64;
 const MAX_STEPS_PER_RUN: u32 = 10_000;
 const MAX_STEP_RECORDS: usize = 200;
+const MAX_ERROR_CHARS: usize = 300;
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
 
 type OldRuleMeta = (Option<i64>, Option<i64>, Option<String>, bool);
 type FinishAction = (Result<Vec<BranchMergeData>, String>, Vec<u64>);
 type BranchMergeData = (HashMap<String, Value>, HashMap<String, Value>);
+type SavedMissed = (String, (Value, String, u8));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateLogLevel {
@@ -499,7 +501,7 @@ fn action_worker(
                         Ok(serde_json::from_str::<Value>(&reply).unwrap_or(Value::String(reply)))
                     }
                 }
-                Err(_) => Err("ipc error".to_string()),
+                Err(e) => Err(format!("ipc: {e}")),
             },
             ActionJobKind::Notify { title, text } => {
                 host.notify(&title, &text);
@@ -568,6 +570,8 @@ enum TimerKind {
     RunRetry { run_id: u64, token: u64 },
     WaitTimeout { run_id: u64, token: u64 },
     ActionTimeout { run_id: u64, token: u64 },
+    CallTimeout { run_id: u64, token: u64 },
+    ParallelTimeout { run_id: u64, token: u64 },
     SaveVars,
 }
 
@@ -599,6 +603,7 @@ struct QueuedTrigger {
     trigger_desc: String,
     hop: u8,
     parent_call: Option<(u64, u64)>,
+    call_chain: Option<Vec<String>>,
 }
 
 struct RuleRuntime {
@@ -694,7 +699,8 @@ struct RunState {
     dry_vars: Option<HashMap<String, Value>>,
     step_records: Vec<StepRecord>,
     suppressed_records: u32,
-    steps_executed: u32,
+    steps_executed: Arc<AtomicU32>,
+    call_chain: Vec<String>,
     stack: Vec<ExecFrame>,
     wait: WaitState,
     cancel: Arc<AtomicBool>,
@@ -722,6 +728,7 @@ struct Scheduler {
     rate_limiter: RateLimiter,
     paused: bool,
     locked: bool,
+    current_run: Option<u64>,
     act_tx: mpsc::Sender<ActionJob>,
     sched_tx: mpsc::Sender<SchedMsg>,
     snapshot: Arc<Mutex<SharedSnapshot>>,
@@ -757,6 +764,7 @@ impl Scheduler {
             rate_limiter: RateLimiter::new(60),
             paused: false,
             locked: false,
+            current_run: None,
             act_tx,
             sched_tx,
             snapshot,
@@ -779,12 +787,20 @@ impl Scheduler {
     fn drain_ready(&mut self) {
         while let Some(run_id) = self.ready_queue.pop_front() {
             self.ready_set.remove(&run_id);
+            self.current_run = Some(run_id);
             let res = catch_unwind(AssertUnwindSafe(|| self.advance_run_one_burst(run_id)));
+            self.current_run = None;
             if res.is_err() {
                 self.host
                     .log(GateLogLevel::Error, "gate run recovered from internal panic");
-                self.finish_run(run_id, "error: internal panic".to_string(), false);
+                self.finish_run(run_id, "error: internal error".to_string(), false);
             }
+        }
+    }
+
+    fn recover_panicked_run(&mut self) {
+        if let Some(run_id) = self.current_run.take() {
+            self.finish_run(run_id, "error: internal error".to_string(), false);
         }
     }
 
@@ -800,6 +816,7 @@ impl Scheduler {
             {
                 self.host
                     .log(GateLogLevel::Error, "gate scheduler timer pass recovered from panic");
+                self.recover_panicked_run();
             }
             self.publish_snapshot();
 
@@ -825,6 +842,7 @@ impl Scheduler {
                             GateLogLevel::Error,
                             "gate scheduler recovered from panic in message handler",
                         );
+                        self.recover_panicked_run();
                     }
                 }
             }
@@ -846,6 +864,7 @@ impl Scheduler {
                             GateLogLevel::Error,
                             "gate scheduler recovered from panic in message handler",
                         );
+                        self.recover_panicked_run();
                     }
                 }
             }
@@ -858,6 +877,7 @@ impl Scheduler {
             {
                 self.host
                     .log(GateLogLevel::Error, "gate scheduler drain recovered from panic");
+                self.recover_panicked_run();
             }
             self.publish_snapshot();
         }
@@ -922,7 +942,9 @@ impl Scheduler {
                 false
             }
             SchedMsg::ActionDone { run_id, token, res } => {
+                self.current_run = Some(run_id);
                 self.handle_action_done(run_id, token, res);
+                self.current_run = None;
                 false
             }
             SchedMsg::Shutdown => true,
@@ -966,6 +988,8 @@ impl Scheduler {
                         | WaitState::Retrying(_)
                         | WaitState::WaitingForMsg { .. }
                         | WaitState::WaitingForAction { .. }
+                        | WaitState::WaitingForCall { .. }
+                        | WaitState::WaitingForParallel { .. }
                 )
             })
             .count();
@@ -997,6 +1021,12 @@ impl Scheduler {
             TimerKind::ActionTimeout { run_id, token } => self.runs.get(run_id).is_some_and(|r| {
                 matches!(r.wait, WaitState::WaitingForAction { token: t, .. } if t == *token)
             }),
+            TimerKind::CallTimeout { run_id, token } => self.runs.get(run_id).is_some_and(|r| {
+                matches!(r.wait, WaitState::WaitingForCall { token: t, .. } if t == *token)
+            }),
+            TimerKind::ParallelTimeout { run_id, token } => self.runs.get(run_id).is_some_and(|r| {
+                matches!(r.wait, WaitState::WaitingForParallel { token: t, .. } if t == *token)
+            }),
             TimerKind::SaveVars => self.vars_save_scheduled,
         }
     }
@@ -1025,11 +1055,15 @@ impl Scheduler {
 
         let mut old_history: HashMap<String, VecDeque<RunRecord>> = HashMap::new();
         let mut old_meta: HashMap<String, OldRuleMeta> = HashMap::new();
+        let mut old_missed: HashMap<String, SavedMissed> = HashMap::new();
         for rt in self.rules.drain(..) {
             old_meta.insert(
                 rt.def.name.clone(),
                 (rt.last_run, rt.last_finished, rt.last_result, rt.locked_run),
             );
+            if let Some(m) = rt.missed_while_paused {
+                old_missed.insert(rt.def.name.clone(), (rt.def.trigger.trigger_key.clone(), m));
+            }
             old_history.insert(rt.def.name, rt.history);
         }
         self.rule_index.clear();
@@ -1049,6 +1083,13 @@ impl Scheduler {
             }
             if let Some(h) = old_history.remove(&name) {
                 rt.history = h;
+            }
+            if self.paused
+                && rt.def.enabled
+                && let Some((old_key, missed)) = old_missed.remove(&name)
+                && old_key == rt.def.trigger.trigger_key
+            {
+                rt.missed_while_paused = Some(missed);
             }
             let idx = self.rules.len();
             self.rule_index.insert(name, idx);
@@ -1154,6 +1195,7 @@ impl Scheduler {
                 false,
                 queued.hop,
                 queued.parent_call,
+                queued.call_chain,
             );
             if let Some((caller_id, caller_token)) = queued.parent_call
                 && let Some(caller) = self.runs.get_mut(&caller_id)
@@ -1181,7 +1223,7 @@ impl Scheduler {
         }
         let payload = clamp_json_payload(json!({ "source": source }));
         let trigger_desc = format!("manual:{source}");
-        let run_id = self.start_run(idx, payload, trigger_desc, dry, 0, None);
+        let run_id = self.start_run(idx, payload, trigger_desc, dry, 0, None, None);
         self.drain_ready();
         self.publish_snapshot();
         Ok(run_id)
@@ -1428,6 +1470,7 @@ impl Scheduler {
                             trigger_desc,
                             hop,
                             parent_call: None,
+                            call_chain: None,
                         });
                     } else {
                         self.rules[idx].last_result = Some("skipped: queue full".to_string());
@@ -1451,7 +1494,7 @@ impl Scheduler {
             self.rules[idx].last_result = Some("skipped: max runs".to_string());
             return;
         }
-        self.start_run(idx, payload, trigger_desc, false, hop, None);
+        self.start_run(idx, payload, trigger_desc, false, hop, None, None);
     }
 
     fn process_due_timers(&mut self) {
@@ -1500,6 +1543,7 @@ impl Scheduler {
                     }
                 }
                 TimerKind::RunResume { run_id, token } => {
+                    self.current_run = Some(run_id);
                     let ready = self.runs.get(&run_id).is_some_and(|r| {
                         matches!(r.wait, WaitState::Sleeping(t) if t == token)
                     });
@@ -1513,8 +1557,10 @@ impl Scheduler {
                         }
                         self.enqueue_ready(run_id);
                     }
+                    self.current_run = None;
                 }
                 TimerKind::RunRetry { run_id, token } => {
+                    self.current_run = Some(run_id);
                     let ready = self.runs.get(&run_id).is_some_and(|r| {
                         matches!(r.wait, WaitState::Retrying(t) if t == token)
                     });
@@ -1524,8 +1570,10 @@ impl Scheduler {
                         }
                         self.enqueue_ready(run_id);
                     }
+                    self.current_run = None;
                 }
                 TimerKind::WaitTimeout { run_id, token } => {
+                    self.current_run = Some(run_id);
                     let msg_name = self.runs.get(&run_id).and_then(|r| match &r.wait {
                         WaitState::WaitingForMsg {
                             token: t, message, ..
@@ -1544,8 +1592,10 @@ impl Scheduler {
                         }
                         self.handle_step_error(run_id, "wait_for", "timed out".to_string());
                     }
+                    self.current_run = None;
                 }
                 TimerKind::ActionTimeout { run_id, token } => {
+                    self.current_run = Some(run_id);
                     let cancel_and_label = self.runs.get(&run_id).and_then(|r| {
                         let WaitState::WaitingForAction {
                             token: t,
@@ -1572,6 +1622,53 @@ impl Scheduler {
                         }
                         self.handle_step_error(run_id, &label, "timed out".to_string());
                     }
+                    self.current_run = None;
+                }
+                TimerKind::CallTimeout { run_id, token } => {
+                    self.current_run = Some(run_id);
+                    let call_info = self.runs.get(&run_id).and_then(|r| match &r.wait {
+                        WaitState::WaitingForCall {
+                            token: t,
+                            child_id,
+                            target_rule,
+                        } if *t == token => Some((*child_id, target_rule.clone())),
+                        _ => None,
+                    });
+                    if let Some((child_id, target_rule)) = call_info {
+                        if let Some(run) = self.runs.get_mut(&run_id) {
+                            run.wait = WaitState::Ready;
+                        }
+                        if let Some(cid) = child_id {
+                            self.cancel_run(cid, "cancelled: timed out");
+                        } else if let Some(&ridx) = self.rule_index.get(&target_rule) {
+                            self.rules[ridx]
+                                .queue
+                                .retain(|q| q.parent_call != Some((run_id, token)));
+                        }
+                        self.handle_step_error(run_id, "call", "timed out".to_string());
+                    }
+                    self.current_run = None;
+                }
+                TimerKind::ParallelTimeout { run_id, token } => {
+                    self.current_run = Some(run_id);
+                    let cids = self.runs.get_mut(&run_id).and_then(|r| match &mut r.wait {
+                        WaitState::WaitingForParallel {
+                            token: t,
+                            child_ids,
+                            ..
+                        } if *t == token => Some(std::mem::take(child_ids)),
+                        _ => None,
+                    });
+                    if let Some(child_ids) = cids {
+                        if let Some(run) = self.runs.get_mut(&run_id) {
+                            run.wait = WaitState::Ready;
+                        }
+                        for cid in child_ids {
+                            self.cancel_run(cid, "cancelled: timed out");
+                        }
+                        self.handle_step_error(run_id, "parallel", "timed out".to_string());
+                    }
+                    self.current_run = None;
                 }
                 TimerKind::SaveVars => {
                     self.vars_save_scheduled = false;
@@ -1583,6 +1680,7 @@ impl Scheduler {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_run(
         &mut self,
         rule_idx: usize,
@@ -1591,6 +1689,7 @@ impl Scheduler {
         dry: bool,
         hop: u8,
         parent_call: Option<(u64, u64)>,
+        call_chain: Option<Vec<String>>,
     ) -> u64 {
         let run_id = self.next_run_id;
         self.next_run_id = self.next_run_id.wrapping_add(1).max(1);
@@ -1612,6 +1711,13 @@ impl Scheduler {
             GateLogLevel::Info,
             &format!("gate run {rule_name} #{run_id} start ({trigger_desc}){locked_tag}"),
         );
+        let chain = match call_chain {
+            Some(mut c) => {
+                c.push(rule_name.clone());
+                c
+            }
+            None => vec![rule_name.clone()],
+        };
         let run = RunState {
             run_id,
             rule_name,
@@ -1629,7 +1735,8 @@ impl Scheduler {
             dry_vars,
             step_records: Vec::new(),
             suppressed_records: 0,
-            steps_executed: 0,
+            steps_executed: Arc::new(AtomicU32::new(0)),
+            call_chain: chain,
             stack: vec![ExecFrame {
                 steps,
                 idx: 0,
@@ -1654,7 +1761,19 @@ impl Scheduler {
         branch_idx: usize,
         steps: Vec<StepDef>,
     ) -> Option<u64> {
-        let (rule_name, trigger_desc, dry, locked_run, hop, payload, steps_results, locals, dry_vars) = {
+        let (
+            rule_name,
+            trigger_desc,
+            dry,
+            locked_run,
+            hop,
+            payload,
+            steps_results,
+            locals,
+            dry_vars,
+            steps_executed,
+            call_chain,
+        ) = {
             let parent = self.runs.get(&parent_id)?;
             (
                 parent.rule_name.clone(),
@@ -1666,6 +1785,8 @@ impl Scheduler {
                 parent.steps_results.clone(),
                 parent.locals.clone(),
                 parent.dry_vars.clone(),
+                parent.steps_executed.clone(),
+                parent.call_chain.clone(),
             )
         };
         let branch_id = self.next_run_id;
@@ -1687,7 +1808,8 @@ impl Scheduler {
             dry_vars,
             step_records: Vec::new(),
             suppressed_records: 0,
-            steps_executed: 0,
+            steps_executed,
+            call_chain,
             stack: vec![ExecFrame {
                 steps,
                 idx: 0,
@@ -1750,9 +1872,8 @@ impl Scheduler {
                 return;
             };
 
-            let over_budget = if let Some(run) = self.runs.get_mut(&run_id) {
-                run.steps_executed = run.steps_executed.saturating_add(1);
-                run.steps_executed > MAX_STEPS_PER_RUN
+            let over_budget = if let Some(run) = self.runs.get(&run_id) {
+                run.steps_executed.fetch_add(1, Ordering::AcqRel) + 1 > MAX_STEPS_PER_RUN
             } else {
                 return;
             };
@@ -1769,7 +1890,7 @@ impl Scheduler {
                     self.handle_step_error(run_id, &label, err);
                 }
                 Err(_) => {
-                    self.finish_run(run_id, "error: internal panic".to_string(), false);
+                    self.finish_run(run_id, "error: internal error".to_string(), false);
                     return;
                 }
             }
@@ -2211,8 +2332,22 @@ impl Scheduler {
                     );
                     return StepControl::Continue;
                 }
-                let hop = self.runs.get(&run_id).map(|r| r.hop).unwrap_or(0);
+                let (caller_hop, caller_chain) = match self.runs.get(&run_id) {
+                    Some(r) => (r.hop, r.call_chain.clone()),
+                    None => return StepControl::Parked,
+                };
+                if caller_chain.iter().any(|r| r == rule) {
+                    return StepControl::Failed("call".to_string(), "call cycle".to_string());
+                }
+                if caller_chain.len() >= GateLimits::MAX_DEPTH {
+                    return StepControl::Failed(
+                        "call".to_string(),
+                        "call depth exceeded".to_string(),
+                    );
+                }
+                let child_hop = caller_hop.saturating_add(1);
                 let token = self.alloc_token();
+                let wait_timeout_ms = step.timeout_ms.unwrap_or(MAX_ACTION_TIMEOUT_MS);
                 let active_for_target = self.active_runs_for_rule(rule);
                 if active_for_target >= self.rules[target_idx].def.max_running {
                     match self.rules[target_idx].def.on_busy {
@@ -2236,9 +2371,12 @@ impl Scheduler {
                             self.rules[target_idx].queue.push_back(QueuedTrigger {
                                 payload: val,
                                 trigger_desc: format!("call:{run_id}"),
-                                hop,
+                                hop: child_hop,
                                 parent_call: Some((run_id, token)),
+                                call_chain: Some(caller_chain),
                             });
+                            let due = now_ms().saturating_add(wait_timeout_ms as i64);
+                            self.push_timer(due, TimerKind::CallTimeout { run_id, token });
                             return StepControl::Parked;
                         }
                         OnBusy::Replace => {
@@ -2265,8 +2403,9 @@ impl Scheduler {
                     val,
                     format!("call:{run_id}"),
                     false,
-                    hop,
+                    child_hop,
                     Some((run_id, token)),
+                    Some(caller_chain),
                 );
                 if let Some(run) = self.runs.get_mut(&run_id) {
                     run.wait = WaitState::WaitingForCall {
@@ -2275,6 +2414,8 @@ impl Scheduler {
                         target_rule: rule.clone(),
                     };
                 }
+                let due = now_ms().saturating_add(wait_timeout_ms as i64);
+                self.push_timer(due, TimerKind::CallTimeout { run_id, token });
                 StepControl::Parked
             }
             ActionDef::Stop { rule } => {
@@ -2405,6 +2546,9 @@ impl Scheduler {
                         branch_merges: vec![None; total],
                     };
                 }
+                let wait_timeout_ms = step.timeout_ms.unwrap_or(MAX_ACTION_TIMEOUT_MS);
+                let due = now_ms().saturating_add(wait_timeout_ms as i64);
+                self.push_timer(due, TimerKind::ParallelTimeout { run_id, token });
                 StepControl::Parked
             }
         }
@@ -2508,6 +2652,7 @@ impl Scheduler {
             return;
         };
         let err_class = classify_error(&err);
+        let full_err = cap_error_msg(&err);
         let id_tag = step_id
             .as_deref()
             .map(|id| format!(" id={id}"))
@@ -2524,7 +2669,7 @@ impl Scheduler {
             Some((f.attempt, s.retry.clone(), s.on_error.clone()))
         });
         let Some((attempt, retry, on_error)) = retry_and_fallback else {
-            self.finish_run(run_id, format!("error: {err_class}"), false);
+            self.finish_run(run_id, format!("error: {full_err}"), false);
             return;
         };
 
@@ -2539,7 +2684,7 @@ impl Scheduler {
                 push_step_record(
                     run,
                     label.to_string(),
-                    format!("retry {}: {err_class}", attempt + 1),
+                    format!("retry {}: {full_err}", attempt + 1),
                 );
                 run.wait = WaitState::Retrying(token);
             }
@@ -2553,12 +2698,12 @@ impl Scheduler {
                 push_step_record(
                     run,
                     label.to_string(),
-                    format!("error (handled): {err_class}"),
+                    format!("error (handled): {full_err}"),
                 );
                 run.locals
-                    .insert("error".to_string(), Value::String(err_class.clone()));
+                    .insert("error".to_string(), Value::String(full_err.clone()));
                 run.locals_written
-                    .insert("error".to_string(), Value::String(err_class));
+                    .insert("error".to_string(), Value::String(full_err));
                 if let Some(frame) = run.stack.last_mut() {
                     frame.idx += 1;
                     frame.attempt = 0;
@@ -2576,9 +2721,9 @@ impl Scheduler {
         }
 
         if let Some(run) = self.runs.get_mut(&run_id) {
-            push_step_record(run, label.to_string(), format!("error: {err_class}"));
+            push_step_record(run, label.to_string(), format!("error: {full_err}"));
         }
-        self.finish_run(run_id, format!("error: {err_class}"), false);
+        self.finish_run(run_id, format!("error: {full_err}"), false);
     }
 
     fn finish_run(&mut self, run_id: u64, result: String, ok: bool) {
@@ -3145,6 +3290,15 @@ fn is_pause_gated_action(action: &ActionDef) -> bool {
     )
 }
 
+fn cap_error_msg(err: &str) -> String {
+    if err.chars().count() <= MAX_ERROR_CHARS {
+        err.to_string()
+    } else {
+        let cut: String = err.chars().take(MAX_ERROR_CHARS.saturating_sub(1)).collect();
+        format!("{cut}…")
+    }
+}
+
 fn classify_error(err: &str) -> String {
     let lower = err.to_ascii_lowercase();
     if let Some(code) = lower.strip_prefix("exit code ")
@@ -3165,6 +3319,10 @@ fn classify_error(err: &str) -> String {
         "invalid http url".to_string()
     } else if lower.contains("http") {
         "http error".to_string()
+    } else if lower.contains("call cycle") {
+        "call cycle".to_string()
+    } else if lower.contains("call depth") {
+        "call depth exceeded".to_string()
     } else if lower.contains("ipc") {
         "ipc error".to_string()
     } else if lower.contains("reply too large") {

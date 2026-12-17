@@ -99,6 +99,7 @@ pub(crate) struct TriggerDef {
     pub when: Option<Expr>,
     pub cancel_on: Option<CancelOnDef>,
     pub summary: String,
+    pub trigger_key: String,
 }
 
 #[derive(Debug, Clone)]
@@ -917,11 +918,13 @@ impl<'a> DocParser<'a> {
             return None;
         };
         let summary = trigger_summary(&kind);
+        let trigger_key = item.to_string().trim().to_string();
         Some(TriggerDef {
             kind,
             when,
             cancel_on,
             summary,
+            trigger_key,
         })
     }
 
@@ -1743,42 +1746,46 @@ pub(crate) fn check_json_payload_size(v: &Value) -> Result<(), String> {
 }
 
 pub(crate) fn clamp_json_payload(mut v: Value) -> Value {
-    if check_json_payload_size(&v).is_ok() {
-        return v;
+    loop {
+        let Ok(bytes) = serde_json::to_vec(&v) else {
+            return Value::Null;
+        };
+        if bytes.len() <= GateLimits::MAX_PAYLOAD_BYTES {
+            return v;
+        }
+        let excess = bytes.len() - GateLimits::MAX_PAYLOAD_BYTES;
+        let Some(largest) = find_largest_string_mut(&mut v) else {
+            return Value::Null;
+        };
+        if largest.len() <= 3 {
+            return Value::Null;
+        }
+        let cut = if excess + 3 < largest.len() {
+            largest.len() - excess - 3
+        } else {
+            largest.len() / 2
+        };
+        let mut end = cut.min(largest.len().saturating_sub(4));
+        while end > 0 && !largest.is_char_boundary(end) {
+            end -= 1;
+        }
+        largest.truncate(end);
+        largest.push('…');
     }
-    truncate_strings_in_value(&mut v, 4096);
-    if check_json_payload_size(&v).is_ok() {
-        return v;
-    }
-    truncate_strings_in_value(&mut v, 256);
-    if check_json_payload_size(&v).is_ok() {
-        return v;
-    }
-    Value::Null
 }
 
-fn truncate_strings_in_value(v: &mut Value, max_bytes: usize) {
+fn find_largest_string_mut(v: &mut Value) -> Option<&mut String> {
     match v {
-        Value::String(s) => {
-            if s.len() > max_bytes {
-                let mut end = max_bytes;
-                while end > 0 && !s.is_char_boundary(end) {
-                    end -= 1;
-                }
-                s.truncate(end);
-            }
-        }
-        Value::Array(arr) => {
-            for item in arr {
-                truncate_strings_in_value(item, max_bytes);
-            }
-        }
-        Value::Object(map) => {
-            for val in map.values_mut() {
-                truncate_strings_in_value(val, max_bytes);
-            }
-        }
-        _ => {}
+        Value::String(s) => Some(s),
+        Value::Array(arr) => arr
+            .iter_mut()
+            .filter_map(find_largest_string_mut)
+            .max_by_key(|s| s.len()),
+        Value::Object(map) => map
+            .values_mut()
+            .filter_map(find_largest_string_mut)
+            .max_by_key(|s| s.len()),
+        _ => None,
     }
 }
 

@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::io::{self, Write};
 
 use serde_json::{Map, Number, Value};
 
@@ -12,6 +13,7 @@ const MAX_EVAL_BUDGET: usize = 10_000;
 const MAX_PARSE_DEPTH: usize = 64;
 const MAX_AST_NODES: usize = 2_000;
 const MAX_AST_DEPTH: usize = 256;
+const MAX_ROOT_SERIALIZED_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct Expr {
@@ -766,6 +768,7 @@ fn eval_node<'a>(
             match name.as_str() {
                 "payload" => Ok(Cow::Borrowed(ctx.payload)),
                 "state" => {
+                    check_serialized_cap(ctx.state, MAX_ROOT_SERIALIZED_BYTES, "state")?;
                     let mut m = Map::new();
                     for (k, v) in ctx.state {
                         m.insert(k.clone(), v.clone());
@@ -783,6 +786,12 @@ fn eval_node<'a>(
                     Ok(Cow::Owned(Value::Object(m)))
                 }
                 "steps" => {
+                    let wrapper_overhead = ctx.steps.len().saturating_mul(12);
+                    check_serialized_cap(
+                        ctx.steps,
+                        MAX_ROOT_SERIALIZED_BYTES.saturating_sub(wrapper_overhead),
+                        "steps",
+                    )?;
                     let mut m = Map::new();
                     for (k, v) in ctx.steps {
                         let mut entry = Map::new();
@@ -919,21 +928,43 @@ fn eval_node<'a>(
             let rv = eval_node(r, ctx, budget, depth + 1)?;
             eval_binary(*op, &lv, &rv).map(Cow::Owned)
         }
+        Node::Call(BuiltinFn::Len, args) => {
+            if let Some(Node::Ident(name)) = args.first()
+                && !ctx.locals.contains_key(name)
+            {
+                match name.as_str() {
+                    "state" => {
+                        return Ok(Cow::Owned(Value::Number(Number::from(
+                            ctx.state.len() as u64,
+                        ))));
+                    }
+                    "steps" => {
+                        return Ok(Cow::Owned(Value::Number(Number::from(
+                            ctx.steps.len() as u64,
+                        ))));
+                    }
+                    "run" => {
+                        return Ok(Cow::Owned(Value::Number(Number::from(3u64))));
+                    }
+                    _ => {}
+                }
+            }
+            let val = eval_node(&args[0], ctx, budget, depth + 1)?;
+            let n = match val.as_ref() {
+                Value::String(s) => s.chars().count(),
+                Value::Array(a) => a.len(),
+                Value::Object(o) => o.len(),
+                _ => 0,
+            };
+            Ok(Cow::Owned(Value::Number(Number::from(n as u64))))
+        }
         Node::Call(func, args) => {
             let mut vals = Vec::with_capacity(args.len());
             for a in args {
                 vals.push(eval_node(a, ctx, budget, depth + 1)?);
             }
             match func {
-                BuiltinFn::Len => {
-                    let n = match vals[0].as_ref() {
-                        Value::String(s) => s.chars().count(),
-                        Value::Array(a) => a.len(),
-                        Value::Object(o) => o.len(),
-                        _ => 0,
-                    };
-                    Ok(Cow::Owned(Value::Number(Number::from(n as u64))))
-                }
+                BuiltinFn::Len => unreachable!(),
                 BuiltinFn::Contains => {
                     eval_binary(BinaryOp::Contains, &vals[0], &vals[1]).map(Cow::Owned)
                 }
@@ -947,6 +978,35 @@ fn eval_node<'a>(
             }
         }
     }
+}
+
+struct CapCounter {
+    used: usize,
+    cap: usize,
+}
+
+impl Write for CapCounter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.used = self.used.saturating_add(buf.len());
+        if self.used > self.cap {
+            return Err(io::Error::other("cap exceeded"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn check_serialized_cap<T: serde::Serialize>(
+    value: &T,
+    cap: usize,
+    label: &str,
+) -> Result<(), String> {
+    let mut counter = CapCounter { used: 0, cap };
+    serde_json::to_writer(&mut counter, value)
+        .map_err(|_| format!("{label} exceeds 64 KB limit"))
 }
 
 fn num_f64(f: f64) -> Result<Value, String> {
