@@ -3,12 +3,15 @@
 
 //! Safe expression evaluator and `{{ }}` template renderer for Recall Gate.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use serde_json::{Map, Number, Value};
 
 const MAX_EVAL_BUDGET: usize = 10_000;
 const MAX_PARSE_DEPTH: usize = 64;
+const MAX_AST_NODES: usize = 2_000;
+const MAX_AST_DEPTH: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct Expr {
@@ -92,22 +95,55 @@ impl Expr {
             tokens: &tokens,
             pos: 0,
             depth: 0,
+            nodes: 0,
         };
         let root = p.parse_or()?;
         if p.pos < p.tokens.len() {
             return Err(format!("unexpected token {:?}", p.tokens[p.pos]));
+        }
+        if ast_depth(&root) > MAX_AST_DEPTH {
+            return Err("expression AST too deep".to_string());
         }
         Ok(Self { root })
     }
 
     pub fn eval(&self, ctx: &EvalContext<'_>) -> Result<Value, String> {
         let mut budget = MAX_EVAL_BUDGET;
-        eval_node(&self.root, ctx, &mut budget)
+        eval_node(&self.root, ctx, &mut budget, 0).map(Cow::into_owned)
     }
 
     pub fn eval_bool(&self, ctx: &EvalContext<'_>) -> Result<bool, String> {
-        Ok(is_truthy(&self.eval(ctx)?))
+        let mut budget = MAX_EVAL_BUDGET;
+        let v = eval_node(&self.root, ctx, &mut budget, 0)?;
+        Ok(is_truthy(&v))
     }
+}
+
+fn ast_depth(root: &Node) -> usize {
+    let mut stack: Vec<(&Node, usize)> = vec![(root, 1)];
+    let mut max_d = 1usize;
+    while let Some((node, d)) = stack.pop() {
+        if d > max_d {
+            max_d = d;
+        }
+        if max_d > MAX_AST_DEPTH {
+            return max_d;
+        }
+        match node {
+            Node::Lit(_) | Node::Ident(_) => {}
+            Node::Field(a, _) | Node::Unary(_, a) => stack.push((a, d + 1)),
+            Node::Index(a, b) | Node::Binary(_, a, b) => {
+                stack.push((a, d + 1));
+                stack.push((b, d + 1));
+            }
+            Node::Call(_, args) => {
+                for a in args {
+                    stack.push((a, d + 1));
+                }
+            }
+        }
+    }
+    max_d
 }
 
 impl Template {
@@ -438,6 +474,7 @@ struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
     depth: usize,
+    nodes: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -465,6 +502,14 @@ impl<'a> Parser<'a> {
         self.depth = self.depth.saturating_sub(1);
     }
 
+    fn bump_node(&mut self) -> Result<(), String> {
+        self.nodes += 1;
+        if self.nodes > MAX_AST_NODES {
+            return Err("expression exceeds node limit".to_string());
+        }
+        Ok(())
+    }
+
     fn parse_or(&mut self) -> Result<Node, String> {
         self.enter()?;
         let mut left = self.parse_and()?;
@@ -472,6 +517,7 @@ impl<'a> Parser<'a> {
             || matches!(self.peek(), Some(Token::Ident(s)) if s == "or")
         {
             self.next();
+            self.bump_node()?;
             let right = self.parse_and()?;
             left = Node::Binary(BinaryOp::Or, Box::new(left), Box::new(right));
         }
@@ -486,6 +532,7 @@ impl<'a> Parser<'a> {
             || matches!(self.peek(), Some(Token::Ident(s)) if s == "and")
         {
             self.next();
+            self.bump_node()?;
             let right = self.parse_not()?;
             left = Node::Binary(BinaryOp::And, Box::new(left), Box::new(right));
         }
@@ -499,6 +546,7 @@ impl<'a> Parser<'a> {
             || matches!(self.peek(), Some(Token::Ident(s)) if s == "not")
         {
             self.next();
+            self.bump_node()?;
             let inner = self.parse_not()?;
             Ok(Node::Unary(UnaryOp::Not, Box::new(inner)))
         } else {
@@ -513,6 +561,7 @@ impl<'a> Parser<'a> {
         let mut left = self.parse_add()?;
         while let Some(op) = self.peek_cmp_op() {
             self.next();
+            self.bump_node()?;
             let right = self.parse_add()?;
             left = Node::Binary(op, Box::new(left), Box::new(right));
         }
@@ -549,6 +598,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
             self.next();
+            self.bump_node()?;
             let right = self.parse_mul()?;
             left = Node::Binary(op, Box::new(left), Box::new(right));
         }
@@ -566,6 +616,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
             self.next();
+            self.bump_node()?;
             let right = self.parse_unary()?;
             left = Node::Binary(op, Box::new(left), Box::new(right));
         }
@@ -578,11 +629,13 @@ impl<'a> Parser<'a> {
         let res = match self.peek() {
             Some(Token::Minus) => {
                 self.next();
+                self.bump_node()?;
                 let inner = self.parse_unary()?;
                 Ok(Node::Unary(UnaryOp::Neg, Box::new(inner)))
             }
             Some(Token::Plus) => {
                 self.next();
+                self.bump_node()?;
                 let inner = self.parse_unary()?;
                 Ok(Node::Unary(UnaryOp::Pos, Box::new(inner)))
             }
@@ -599,6 +652,7 @@ impl<'a> Parser<'a> {
             match self.peek() {
                 Some(Token::Dot) => {
                     self.next();
+                    self.bump_node()?;
                     let Some(Token::Ident(field)) = self.next() else {
                         self.leave();
                         return Err("expected field name after '.'".to_string());
@@ -607,6 +661,7 @@ impl<'a> Parser<'a> {
                 }
                 Some(Token::LBracket) => {
                     self.next();
+                    self.bump_node()?;
                     let idx = self.parse_or()?;
                     if !matches!(self.next(), Some(Token::RBracket)) {
                         self.leave();
@@ -622,6 +677,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_primary(&mut self) -> Result<Node, String> {
+        self.bump_node()?;
         let Some(tok) = self.next() else {
             return Err("unexpected end of expression".to_string());
         };
@@ -691,22 +747,30 @@ fn spend(budget: &mut usize) -> Result<(), String> {
     Ok(())
 }
 
-fn eval_node(node: &Node, ctx: &EvalContext<'_>, budget: &mut usize) -> Result<Value, String> {
+fn eval_node<'a>(
+    node: &Node,
+    ctx: &'a EvalContext<'a>,
+    budget: &mut usize,
+    depth: usize,
+) -> Result<Cow<'a, Value>, String> {
+    if depth > MAX_AST_DEPTH {
+        return Err("expression nesting too deep".to_string());
+    }
     spend(budget)?;
     match node {
-        Node::Lit(v) => Ok(v.clone()),
+        Node::Lit(v) => Ok(Cow::Owned(v.clone())),
         Node::Ident(name) => {
             if let Some(v) = ctx.locals.get(name) {
-                return Ok(v.clone());
+                return Ok(Cow::Borrowed(v));
             }
             match name.as_str() {
-                "payload" => Ok(ctx.payload.clone()),
+                "payload" => Ok(Cow::Borrowed(ctx.payload)),
                 "state" => {
                     let mut m = Map::new();
                     for (k, v) in ctx.state {
                         m.insert(k.clone(), v.clone());
                     }
-                    Ok(Value::Object(m))
+                    Ok(Cow::Owned(Value::Object(m)))
                 }
                 "run" => {
                     let mut m = Map::new();
@@ -716,7 +780,7 @@ fn eval_node(node: &Node, ctx: &EvalContext<'_>, budget: &mut usize) -> Result<V
                         "start".to_string(),
                         Value::Number(Number::from(ctx.run_start)),
                     );
-                    Ok(Value::Object(m))
+                    Ok(Cow::Owned(Value::Object(m)))
                 }
                 "steps" => {
                     let mut m = Map::new();
@@ -725,47 +789,100 @@ fn eval_node(node: &Node, ctx: &EvalContext<'_>, budget: &mut usize) -> Result<V
                         entry.insert("result".to_string(), v.clone());
                         m.insert(k.clone(), Value::Object(entry));
                     }
-                    Ok(Value::Object(m))
+                    Ok(Cow::Owned(Value::Object(m)))
                 }
-                "now" => Ok(Value::String(ctx.now.to_string())),
-                _ => Ok(Value::Null),
+                "now" => Ok(Cow::Owned(Value::String(ctx.now.to_string()))),
+                _ => Ok(Cow::Owned(Value::Null)),
             }
         }
         Node::Field(target, field) => {
-            let base = eval_node(target, ctx, budget)?;
+            if let Node::Ident(root) = target.as_ref()
+                && !ctx.locals.contains_key(root)
+            {
+                if root == "state" {
+                    return Ok(ctx
+                        .state
+                        .get(field)
+                        .map(Cow::Borrowed)
+                        .unwrap_or(Cow::Owned(Value::Null)));
+                }
+                if root == "run" {
+                    return Ok(Cow::Owned(match field.as_str() {
+                        "id" => Value::Number(Number::from(ctx.run_id)),
+                        "rule" => Value::String(ctx.rule_name.to_string()),
+                        "start" => Value::Number(Number::from(ctx.run_start)),
+                        _ => Value::Null,
+                    }));
+                }
+            }
+            if field == "result"
+                && let Node::Field(inner, step_id) = target.as_ref()
+                && let Node::Ident(root) = inner.as_ref()
+                && root == "steps"
+                && !ctx.locals.contains_key("steps")
+            {
+                return Ok(ctx
+                    .steps
+                    .get(step_id)
+                    .map(Cow::Borrowed)
+                    .unwrap_or(Cow::Owned(Value::Null)));
+            }
+            let base = eval_node(target, ctx, budget, depth + 1)?;
             match base {
-                Value::Object(map) => Ok(map.get(field).cloned().unwrap_or(Value::Null)),
-                _ => Ok(Value::Null),
+                Cow::Borrowed(Value::Object(map)) => Ok(map
+                    .get(field)
+                    .map(Cow::Borrowed)
+                    .unwrap_or(Cow::Owned(Value::Null))),
+                Cow::Owned(Value::Object(mut map)) => {
+                    Ok(Cow::Owned(map.remove(field).unwrap_or(Value::Null)))
+                }
+                _ => Ok(Cow::Owned(Value::Null)),
             }
         }
         Node::Index(target, idx) => {
-            let base = eval_node(target, ctx, budget)?;
-            let key = eval_node(idx, ctx, budget)?;
-            match (base, key) {
-                (Value::Array(arr), Value::Number(n)) => {
+            let base = eval_node(target, ctx, budget, depth + 1)?;
+            let key = eval_node(idx, ctx, budget, depth + 1)?;
+            match (base, key.as_ref()) {
+                (Cow::Borrowed(Value::Array(arr)), Value::Number(n)) => {
                     if let Some(i) = n.as_u64() {
-                        Ok(arr.get(i as usize).cloned().unwrap_or(Value::Null))
+                        Ok(arr
+                            .get(i as usize)
+                            .map(Cow::Borrowed)
+                            .unwrap_or(Cow::Owned(Value::Null)))
                     } else {
-                        Ok(Value::Null)
+                        Ok(Cow::Owned(Value::Null))
                     }
                 }
-                (Value::Object(map), Value::String(k)) => {
-                    Ok(map.get(&k).cloned().unwrap_or(Value::Null))
+                (Cow::Owned(mut arr_val), Value::Number(n)) => {
+                    if let Value::Array(ref mut arr) = arr_val
+                        && let Some(i) = n.as_u64()
+                        && (i as usize) < arr.len()
+                    {
+                        return Ok(Cow::Owned(arr.swap_remove(i as usize)));
+                    }
+                    Ok(Cow::Owned(Value::Null))
                 }
-                _ => Ok(Value::Null),
+                (Cow::Borrowed(Value::Object(map)), Value::String(k)) => Ok(map
+                    .get(k)
+                    .map(Cow::Borrowed)
+                    .unwrap_or(Cow::Owned(Value::Null))),
+                (Cow::Owned(Value::Object(mut map)), Value::String(k)) => {
+                    Ok(Cow::Owned(map.remove(k).unwrap_or(Value::Null)))
+                }
+                _ => Ok(Cow::Owned(Value::Null)),
             }
         }
         Node::Unary(op, inner) => {
-            let v = eval_node(inner, ctx, budget)?;
+            let v = eval_node(inner, ctx, budget, depth + 1)?;
             match op {
-                UnaryOp::Not => Ok(Value::Bool(!is_truthy(&v))),
+                UnaryOp::Not => Ok(Cow::Owned(Value::Bool(!is_truthy(&v)))),
                 UnaryOp::Neg => {
                     if let Some(i) = v.as_i64() {
                         i.checked_neg()
-                            .map(|n| Value::Number(Number::from(n)))
+                            .map(|n| Cow::Owned(Value::Number(Number::from(n))))
                             .ok_or_else(|| "integer overflow".to_string())
                     } else if let Some(f) = v.as_f64() {
-                        num_f64(-f)
+                        num_f64(-f).map(Cow::Owned)
                     } else {
                         Err("unary '-' requires a number".to_string())
                     }
@@ -780,45 +897,53 @@ fn eval_node(node: &Node, ctx: &EvalContext<'_>, budget: &mut usize) -> Result<V
             }
         }
         Node::Binary(BinaryOp::Or, l, r) => {
-            let lv = eval_node(l, ctx, budget)?;
+            let lv = eval_node(l, ctx, budget, depth + 1)?;
             if is_truthy(&lv) {
-                Ok(Value::Bool(true))
+                Ok(Cow::Owned(Value::Bool(true)))
             } else {
-                Ok(Value::Bool(is_truthy(&eval_node(r, ctx, budget)?)))
+                let rv = eval_node(r, ctx, budget, depth + 1)?;
+                Ok(Cow::Owned(Value::Bool(is_truthy(&rv))))
             }
         }
         Node::Binary(BinaryOp::And, l, r) => {
-            let lv = eval_node(l, ctx, budget)?;
+            let lv = eval_node(l, ctx, budget, depth + 1)?;
             if !is_truthy(&lv) {
-                Ok(Value::Bool(false))
+                Ok(Cow::Owned(Value::Bool(false)))
             } else {
-                Ok(Value::Bool(is_truthy(&eval_node(r, ctx, budget)?)))
+                let rv = eval_node(r, ctx, budget, depth + 1)?;
+                Ok(Cow::Owned(Value::Bool(is_truthy(&rv))))
             }
         }
         Node::Binary(op, l, r) => {
-            let lv = eval_node(l, ctx, budget)?;
-            let rv = eval_node(r, ctx, budget)?;
-            eval_binary(*op, &lv, &rv)
+            let lv = eval_node(l, ctx, budget, depth + 1)?;
+            let rv = eval_node(r, ctx, budget, depth + 1)?;
+            eval_binary(*op, &lv, &rv).map(Cow::Owned)
         }
         Node::Call(func, args) => {
             let mut vals = Vec::with_capacity(args.len());
             for a in args {
-                vals.push(eval_node(a, ctx, budget)?);
+                vals.push(eval_node(a, ctx, budget, depth + 1)?);
             }
             match func {
                 BuiltinFn::Len => {
-                    let n = match &vals[0] {
+                    let n = match vals[0].as_ref() {
                         Value::String(s) => s.chars().count(),
                         Value::Array(a) => a.len(),
                         Value::Object(o) => o.len(),
                         _ => 0,
                     };
-                    Ok(Value::Number(Number::from(n as u64)))
+                    Ok(Cow::Owned(Value::Number(Number::from(n as u64))))
                 }
-                BuiltinFn::Contains => eval_binary(BinaryOp::Contains, &vals[0], &vals[1]),
-                BuiltinFn::StartsWith => eval_binary(BinaryOp::StartsWith, &vals[0], &vals[1]),
-                BuiltinFn::EndsWith => eval_binary(BinaryOp::EndsWith, &vals[0], &vals[1]),
-                BuiltinFn::Glob => eval_binary(BinaryOp::Glob, &vals[0], &vals[1]),
+                BuiltinFn::Contains => {
+                    eval_binary(BinaryOp::Contains, &vals[0], &vals[1]).map(Cow::Owned)
+                }
+                BuiltinFn::StartsWith => {
+                    eval_binary(BinaryOp::StartsWith, &vals[0], &vals[1]).map(Cow::Owned)
+                }
+                BuiltinFn::EndsWith => {
+                    eval_binary(BinaryOp::EndsWith, &vals[0], &vals[1]).map(Cow::Owned)
+                }
+                BuiltinFn::Glob => eval_binary(BinaryOp::Glob, &vals[0], &vals[1]).map(Cow::Owned),
             }
         }
     }
@@ -944,17 +1069,23 @@ fn eval_binary(op: BinaryOp, lv: &Value, rv: &Value) -> Result<Value, String> {
         },
         BinaryOp::Div => match (lv, rv) {
             (Value::Number(na), Value::Number(nb)) => {
+                if let (Some(ia), Some(ib)) = (na.as_i64(), nb.as_i64()) {
+                    if ib == 0 {
+                        return Err("division by zero".to_string());
+                    }
+                    let Some(rem) = ia.checked_rem(ib) else {
+                        return Err("integer overflow".to_string());
+                    };
+                    if rem == 0 {
+                        return ia
+                            .checked_div(ib)
+                            .map(|n| Value::Number(Number::from(n)))
+                            .ok_or_else(|| "integer overflow".to_string());
+                    }
+                }
                 let fb = nb.as_f64().ok_or_else(|| "invalid divisor".to_string())?;
                 if fb == 0.0 {
                     return Err("division by zero".to_string());
-                }
-                if let (Some(ia), Some(ib)) = (na.as_i64(), nb.as_i64())
-                    && ia % ib == 0
-                {
-                    return ia
-                        .checked_div(ib)
-                        .map(|n| Value::Number(Number::from(n)))
-                        .ok_or_else(|| "integer overflow".to_string());
                 }
                 let fa = na.as_f64().ok_or_else(|| "invalid dividend".to_string())?;
                 num_f64(fa / fb)

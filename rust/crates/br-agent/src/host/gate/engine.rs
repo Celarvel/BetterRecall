@@ -4,12 +4,12 @@
 //! Recall Gate scheduler thread, timer heap, action pool and run state machine.
 
 use std::cmp::Ordering as CmpOrdering;
-use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 use serde::Serialize;
@@ -22,15 +22,22 @@ use super::actions::{
 };
 use super::expr::{EvalContext, Expr, glob_match};
 use super::model::{
-    ActionDef, GateLimits, HttpMethod, JoinMode, OnBusy, PayloadTemplate, RuleDef, RuleSet,
-    StepDef, TriggerKind, ValueExpr, check_json_payload_size,
+    ActionDef, DEFAULT_ACTION_TIMEOUT_MS, GateLimits, HttpMethod, JoinMode, MAX_ACTION_TIMEOUT_MS,
+    OnBusy, PayloadTemplate, RuleDef, RuleSet, StepDef, TriggerKind, ValueExpr,
+    check_json_payload_size, clamp_json_payload,
 };
 
 const SAVE_VARS_DEBOUNCE_MS: i64 = 5_000;
 const MAX_RULE_QUEUE: usize = 16;
 const ACTION_POOL_THREADS: usize = 2;
+const MAX_MESSAGE_HOPS: u8 = 8;
+const MAX_DRAIN_PER_PASS: usize = 64;
+const MAX_STEPS_PER_RUN: u32 = 10_000;
+const MAX_STEP_RECORDS: usize = 200;
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
 
 type OldRuleMeta = (Option<i64>, Option<i64>, Option<String>, bool);
+type BranchMergeData = (HashMap<String, Value>, HashMap<String, Value>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateLogLevel {
@@ -125,10 +132,62 @@ struct SharedSnapshot {
     status: GateStatus,
 }
 
+struct LiveThreads {
+    count: Mutex<usize>,
+    cvar: Condvar,
+}
+
+impl LiveThreads {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            count: Mutex::new(0),
+            cvar: Condvar::new(),
+        })
+    }
+
+    fn inc(&self) {
+        let mut c = self.count.lock().unwrap_or_else(|e| e.into_inner());
+        *c += 1;
+    }
+
+    fn dec(&self) {
+        let mut c = self.count.lock().unwrap_or_else(|e| e.into_inner());
+        *c = c.saturating_sub(1);
+        self.cvar.notify_all();
+    }
+
+    fn wait_zero(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        let mut c = self.count.lock().unwrap_or_else(|e| e.into_inner());
+        while *c > 0 {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return false;
+            }
+            let (guard, _) = self
+                .cvar
+                .wait_timeout(c, rem)
+                .unwrap_or_else(|e| e.into_inner());
+            c = guard;
+        }
+        true
+    }
+}
+
+struct ThreadGuard(Arc<LiveThreads>);
+
+impl Drop for ThreadGuard {
+    fn drop(&mut self) {
+        self.0.dec();
+    }
+}
+
 struct EngineInner {
+    host: Arc<dyn GateHost>,
     tx: Mutex<Option<mpsc::Sender<SchedMsg>>>,
     snapshot: Arc<Mutex<SharedSnapshot>>,
     shutdown: Arc<AtomicBool>,
+    live: Arc<LiveThreads>,
     threads: Mutex<Vec<thread::JoinHandle<()>>>,
 }
 
@@ -148,6 +207,7 @@ impl GateEngine {
         let act_rx = Arc::new(Mutex::new(act_rx));
         let snapshot = Arc::new(Mutex::new(SharedSnapshot::default()));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let live = LiveThreads::new();
         let mut threads = Vec::with_capacity(1 + ACTION_POOL_THREADS);
 
         for _ in 0..ACTION_POOL_THREADS {
@@ -155,27 +215,44 @@ impl GateEngine {
             let tx_back = sched_tx.clone();
             let host_c = host.clone();
             let shutdown_c = shutdown.clone();
-            if let Ok(h) = thread::Builder::new()
+            let live_c = live.clone();
+            live_c.inc();
+            match thread::Builder::new()
                 .name("BetterRecall.GateAction".to_string())
-                .spawn(move || action_worker(rx, tx_back, host_c, shutdown_c))
-            {
-                threads.push(h);
+                .spawn(move || {
+                    let _guard = ThreadGuard(live_c);
+                    action_worker(rx, tx_back, host_c, shutdown_c);
+                }) {
+                Ok(h) => threads.push(h),
+                Err(_) => live.dec(),
             }
         }
 
         let initial_vars: HashMap<String, Value> = vars_json
             .and_then(|s| serde_json::from_str::<HashMap<String, Value>>(s).ok())
+            .map(|mut m| {
+                if serde_json::to_vec(&m)
+                    .is_ok_and(|b| b.len() > GateLimits::MAX_PAYLOAD_BYTES)
+                {
+                    m.clear();
+                }
+                m
+            })
             .unwrap_or_default();
 
         let snap_c = snapshot.clone();
         let shutdown_c = shutdown.clone();
         let sched_tx_c = sched_tx.clone();
-        if let Ok(h) = thread::Builder::new()
+        let host_c = host.clone();
+        let live_c = live.clone();
+        live_c.inc();
+        match thread::Builder::new()
             .name("BetterRecall.RecallGate".to_string())
             .spawn(move || {
+                let _guard = ThreadGuard(live_c);
                 Governance::apply_eco_qos_to_current_thread();
                 let mut sched = Scheduler::new(
-                    host,
+                    host_c,
                     cfg,
                     initial_vars,
                     act_tx,
@@ -184,16 +261,18 @@ impl GateEngine {
                     shutdown_c,
                 );
                 sched.run_loop(sched_rx);
-            })
-        {
-            threads.push(h);
+            }) {
+            Ok(h) => threads.push(h),
+            Err(_) => live.dec(),
         }
 
         GateEngine {
             inner: Arc::new(EngineInner {
+                host,
                 tx: Mutex::new(Some(sched_tx)),
                 snapshot,
                 shutdown,
+                live,
                 threads: Mutex::new(threads),
             }),
         }
@@ -278,8 +357,16 @@ impl GateEngine {
             .unwrap_or_else(|e| e.into_inner())
             .drain(..)
             .collect();
-        for h in handles {
-            let _ = h.join();
+        if self.inner.live.wait_zero(SHUTDOWN_DEADLINE) {
+            for h in handles {
+                let _ = h.join();
+            }
+        } else {
+            self.inner.host.log(
+                GateLogLevel::Warn,
+                "gate shutdown timed out after 2s; detaching remaining threads",
+            );
+            drop(handles);
         }
     }
 
@@ -297,6 +384,11 @@ enum SchedMsg {
     Load(RuleSet),
     SetConfig(GateConfig),
     Event(GateEvent),
+    EmittedMessage {
+        name: String,
+        payload: Value,
+        hop: u8,
+    },
     ManualRun {
         rule: String,
         dry: bool,
@@ -320,7 +412,9 @@ struct ActionJob {
     token: u64,
     rule_name: String,
     cfg: GateConfig,
-    cancel: Arc<AtomicBool>,
+    deadline: Instant,
+    action_cancel: Arc<AtomicBool>,
+    run_cancel: Arc<AtomicBool>,
     kind: ActionJobKind,
 }
 
@@ -371,7 +465,10 @@ fn action_worker(
         let Ok(job) = job else {
             break;
         };
-        if shutdown.load(Ordering::Acquire) || job.cancel.load(Ordering::Acquire) {
+        if shutdown.load(Ordering::Acquire)
+            || job.action_cancel.load(Ordering::Acquire)
+            || job.run_cancel.load(Ordering::Acquire)
+        {
             let _ = tx_back.send(SchedMsg::ActionDone {
                 run_id: job.run_id,
                 token: job.token,
@@ -379,10 +476,30 @@ fn action_worker(
             });
             continue;
         }
+        if Instant::now() >= job.deadline {
+            let _ = tx_back.send(SchedMsg::ActionDone {
+                run_id: job.run_id,
+                token: job.token,
+                res: Err("timed out".to_string()),
+            });
+            continue;
+        }
+        let combined_cancel = if job.run_cancel.load(Ordering::Acquire) {
+            job.run_cancel.clone()
+        } else {
+            job.action_cancel.clone()
+        };
         let res = catch_unwind(AssertUnwindSafe(|| match job.kind {
-            ActionJobKind::Ipc { line } => host.ipc(&job.rule_name, &line).map(|reply| {
-                serde_json::from_str::<Value>(&reply).unwrap_or(Value::String(reply))
-            }),
+            ActionJobKind::Ipc { line } => match host.ipc(&job.rule_name, &line) {
+                Ok(reply) => {
+                    if reply.len() > GateLimits::MAX_PAYLOAD_BYTES {
+                        Err("reply too large".to_string())
+                    } else {
+                        Ok(serde_json::from_str::<Value>(&reply).unwrap_or(Value::String(reply)))
+                    }
+                }
+                Err(_) => Err("ipc error".to_string()),
+            },
             ActionJobKind::Notify { title, text } => {
                 host.notify(&title, &text);
                 Ok(Value::Null)
@@ -398,14 +515,14 @@ fn action_worker(
                 &args,
                 timeout_ms,
                 &job.cfg.data_home,
-                &job.cancel,
+                &combined_cancel,
                 &shutdown,
             ),
             ActionJobKind::Program {
                 path,
                 args,
                 timeout_ms,
-            } => run_program_outbound(&path, &args, timeout_ms, &job.cancel, &shutdown),
+            } => run_program_outbound(&path, &args, timeout_ms, &combined_cancel, &shutdown),
             ActionJobKind::WriteFile { path, text, append } => {
                 run_write_file(&path, &text, append, &job.cfg)
             }
@@ -414,7 +531,16 @@ fn action_worker(
                 method,
                 body,
                 timeout_ms,
-            } => run_http(&url, method, body.as_deref(), timeout_ms, &job.cfg),
+            } => run_http(
+                &url,
+                method,
+                body.as_deref(),
+                timeout_ms,
+                &job.cfg,
+                job.deadline,
+                &combined_cancel,
+                &shutdown,
+            ),
         }))
         .unwrap_or_else(|_| Err("action panicked".to_string()));
 
@@ -435,11 +561,12 @@ struct TimerEntry {
 
 #[derive(Debug, Clone)]
 enum TimerKind {
-    Schedule { rule: String, generation: u64 },
+    Schedule { rule: String, token: u64 },
     Debounce { rule: String, token: u64 },
     RunResume { run_id: u64, token: u64 },
     RunRetry { run_id: u64, token: u64 },
     WaitTimeout { run_id: u64, token: u64 },
+    ActionTimeout { run_id: u64, token: u64 },
     SaveVars,
 }
 
@@ -466,30 +593,37 @@ impl Ord for TimerEntry {
     }
 }
 
+struct QueuedTrigger {
+    payload: Value,
+    trigger_desc: String,
+    hop: u8,
+    parent_call: Option<(u64, u64)>,
+}
+
 struct RuleRuntime {
     def: RuleDef,
     last_run: Option<i64>,
     last_finished: Option<i64>,
     last_result: Option<String>,
     locked_run: bool,
-    sched_gen: u64,
+    sched_token: u64,
     debounce_token: u64,
-    debounce_pending: Option<(Value, String)>,
-    missed_while_paused: Option<(Value, String)>,
-    queue: VecDeque<(Value, String)>,
+    debounce_pending: Option<(Value, String, u8)>,
+    missed_while_paused: Option<(Value, String, u8)>,
+    queue: VecDeque<QueuedTrigger>,
     history: VecDeque<RunRecord>,
 }
 
 impl RuleRuntime {
-    fn new(def: RuleDef) -> Self {
+    fn new(def: RuleDef, sched_token: u64, debounce_token: u64) -> Self {
         Self {
             def,
             last_run: None,
             last_finished: None,
             last_result: None,
             locked_run: false,
-            sched_gen: 0,
-            debounce_token: 0,
+            sched_token,
+            debounce_token,
             debounce_pending: None,
             missed_while_paused: None,
             queue: VecDeque::new(),
@@ -513,9 +647,13 @@ struct ForEachState {
 
 enum WaitState {
     Ready,
+    PausedAtStep,
     Sleeping(u64),
     Retrying(u64),
-    WaitingForAction(u64),
+    WaitingForAction {
+        token: u64,
+        action_cancel: Arc<AtomicBool>,
+    },
     WaitingForMsg {
         token: u64,
         message: String,
@@ -523,7 +661,8 @@ enum WaitState {
     },
     WaitingForCall {
         token: u64,
-        child_id: u64,
+        child_id: Option<u64>,
+        target_rule: String,
     },
     WaitingForParallel {
         token: u64,
@@ -533,6 +672,7 @@ enum WaitState {
         failed: usize,
         last_err: Option<String>,
         child_ids: Vec<u64>,
+        branch_merges: Vec<Option<BranchMergeData>>,
     },
 }
 
@@ -543,18 +683,22 @@ struct RunState {
     dry: bool,
     locked_run: bool,
     internal: bool,
+    hop: u8,
     start_ms: i64,
     payload: Value,
     steps_results: HashMap<String, Value>,
     locals: HashMap<String, Value>,
+    steps_written: HashMap<String, Value>,
+    locals_written: HashMap<String, Value>,
     dry_vars: Option<HashMap<String, Value>>,
     step_records: Vec<StepRecord>,
+    suppressed_records: u32,
+    steps_executed: u32,
     stack: Vec<ExecFrame>,
     wait: WaitState,
-    token: u64,
     cancel: Arc<AtomicBool>,
     parent_call: Option<(u64, u64)>,
-    parent_parallel: Option<(u64, u64)>,
+    parent_parallel: Option<(u64, u64, usize)>,
     last_value: Value,
 }
 
@@ -567,9 +711,12 @@ struct Scheduler {
     rules: Vec<RuleRuntime>,
     rule_index: HashMap<String, usize>,
     runs: HashMap<u64, RunState>,
+    ready_queue: VecDeque<u64>,
+    ready_set: HashSet<u64>,
     waiters: HashMap<String, Vec<u64>>,
     timers: BinaryHeap<TimerEntry>,
     timer_seq: u64,
+    next_token: u64,
     next_run_id: u64,
     rate_limiter: RateLimiter,
     paused: bool,
@@ -599,9 +746,12 @@ impl Scheduler {
             rules: Vec::new(),
             rule_index: HashMap::new(),
             runs: HashMap::new(),
+            ready_queue: VecDeque::new(),
+            ready_set: HashSet::new(),
             waiters: HashMap::new(),
             timers: BinaryHeap::new(),
             timer_seq: 0,
+            next_token: 1,
             next_run_id: 1,
             rate_limiter: RateLimiter::new(60),
             paused: false,
@@ -613,12 +763,47 @@ impl Scheduler {
         }
     }
 
+    fn alloc_token(&mut self) -> u64 {
+        let t = self.next_token;
+        self.next_token = self.next_token.wrapping_add(1).max(1);
+        t
+    }
+
+    fn enqueue_ready(&mut self, run_id: u64) {
+        if self.ready_set.insert(run_id) {
+            self.ready_queue.push_back(run_id);
+        }
+    }
+
+    fn drain_ready(&mut self) {
+        while let Some(run_id) = self.ready_queue.pop_front() {
+            self.ready_set.remove(&run_id);
+            let res = catch_unwind(AssertUnwindSafe(|| self.advance_run_one_burst(run_id)));
+            if res.is_err() {
+                self.host
+                    .log(GateLogLevel::Error, "gate run recovered from internal panic");
+                self.finish_run(run_id, "error: internal panic".to_string(), false);
+            }
+        }
+    }
+
     fn run_loop(&mut self, rx: mpsc::Receiver<SchedMsg>) {
         self.publish_snapshot();
         loop {
-            self.process_due_timers();
+            if catch_unwind(AssertUnwindSafe(|| {
+                self.process_due_timers();
+                self.drain_ready();
+                self.maybe_compact_timers();
+            }))
+            .is_err()
+            {
+                self.host
+                    .log(GateLogLevel::Error, "gate scheduler timer pass recovered from panic");
+            }
+            self.publish_snapshot();
+
             let wait = self.next_timeout();
-            let msg = match wait {
+            let first = match wait {
                 Some(d) => match rx.recv_timeout(d) {
                     Ok(m) => Some(m),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -629,16 +814,49 @@ impl Scheduler {
                     Err(_) => break,
                 },
             };
-            if let Some(m) = msg
-                && self.handle_msg(m)
-            {
-                break;
-            }
-            while let Ok(m) = rx.try_recv() {
-                if self.handle_msg(m) {
-                    self.flush_shutdown();
-                    return;
+
+            if let Some(m) = first {
+                match catch_unwind(AssertUnwindSafe(|| self.handle_msg(m))) {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(_) => {
+                        self.host.log(
+                            GateLogLevel::Error,
+                            "gate scheduler recovered from panic in message handler",
+                        );
+                    }
                 }
+            }
+
+            let mut drained = 1usize;
+            while drained < MAX_DRAIN_PER_PASS {
+                let Ok(m) = rx.try_recv() else {
+                    break;
+                };
+                drained += 1;
+                match catch_unwind(AssertUnwindSafe(|| self.handle_msg(m))) {
+                    Ok(true) => {
+                        self.flush_shutdown();
+                        return;
+                    }
+                    Ok(false) => {}
+                    Err(_) => {
+                        self.host.log(
+                            GateLogLevel::Error,
+                            "gate scheduler recovered from panic in message handler",
+                        );
+                    }
+                }
+            }
+
+            if catch_unwind(AssertUnwindSafe(|| {
+                self.drain_ready();
+                self.maybe_compact_timers();
+            }))
+            .is_err()
+            {
+                self.host
+                    .log(GateLogLevel::Error, "gate scheduler drain recovered from panic");
             }
             self.publish_snapshot();
         }
@@ -647,13 +865,15 @@ impl Scheduler {
 
     fn flush_shutdown(&mut self) {
         self.shutdown.store(true, Ordering::Release);
-        let ids: Vec<u64> = self.runs.keys().copied().collect();
-        for id in ids {
-            if let Some(r) = self.runs.get(&id) {
-                r.cancel.store(true, Ordering::Release);
+        for r in self.runs.values() {
+            r.cancel.store(true, Ordering::Release);
+            if let WaitState::WaitingForAction { ref action_cancel, .. } = r.wait {
+                action_cancel.store(true, Ordering::Release);
             }
         }
         self.runs.clear();
+        self.ready_queue.clear();
+        self.ready_set.clear();
         self.waiters.clear();
         if self.vars_dirty {
             self.persist_vars();
@@ -672,7 +892,18 @@ impl Scheduler {
                 false
             }
             SchedMsg::Event(ev) => {
-                self.handle_event(ev);
+                self.handle_event(ev, 0);
+                false
+            }
+            SchedMsg::EmittedMessage { name, payload, hop } => {
+                if hop > MAX_MESSAGE_HOPS {
+                    self.host.log(
+                        GateLogLevel::Warn,
+                        "gate message dropped: hop limit exceeded",
+                    );
+                    return false;
+                }
+                self.handle_event(GateEvent::Message { name, payload }, hop);
                 false
             }
             SchedMsg::ManualRun {
@@ -713,6 +944,74 @@ impl Scheduler {
         });
     }
 
+    fn live_timer_estimate(&self) -> usize {
+        let sched = self
+            .rules
+            .iter()
+            .filter(|r| r.def.enabled && matches!(r.def.trigger.kind, TriggerKind::Schedule(_)))
+            .count();
+        let debounce = self
+            .rules
+            .iter()
+            .filter(|r| r.debounce_pending.is_some())
+            .count();
+        let run_timers = self
+            .runs
+            .values()
+            .filter(|r| {
+                matches!(
+                    r.wait,
+                    WaitState::Sleeping(_)
+                        | WaitState::Retrying(_)
+                        | WaitState::WaitingForMsg { .. }
+                        | WaitState::WaitingForAction { .. }
+                )
+            })
+            .count();
+        sched + debounce + run_timers + usize::from(self.vars_save_scheduled)
+    }
+
+    fn timer_is_live(&self, kind: &TimerKind) -> bool {
+        match kind {
+            TimerKind::Schedule { rule, token } => self
+                .rule_index
+                .get(rule)
+                .is_some_and(|&i| self.rules[i].def.enabled && self.rules[i].sched_token == *token),
+            TimerKind::Debounce { rule, token } => self.rule_index.get(rule).is_some_and(|&i| {
+                self.rules[i].def.enabled
+                    && self.rules[i].debounce_token == *token
+                    && self.rules[i].debounce_pending.is_some()
+            }),
+            TimerKind::RunResume { run_id, token } => self
+                .runs
+                .get(run_id)
+                .is_some_and(|r| matches!(r.wait, WaitState::Sleeping(t) if t == *token)),
+            TimerKind::RunRetry { run_id, token } => self
+                .runs
+                .get(run_id)
+                .is_some_and(|r| matches!(r.wait, WaitState::Retrying(t) if t == *token)),
+            TimerKind::WaitTimeout { run_id, token } => self.runs.get(run_id).is_some_and(|r| {
+                matches!(r.wait, WaitState::WaitingForMsg { token: t, .. } if t == *token)
+            }),
+            TimerKind::ActionTimeout { run_id, token } => self.runs.get(run_id).is_some_and(|r| {
+                matches!(r.wait, WaitState::WaitingForAction { token: t, .. } if t == *token)
+            }),
+            TimerKind::SaveVars => self.vars_save_scheduled,
+        }
+    }
+
+    fn maybe_compact_timers(&mut self) {
+        let live = self.live_timer_estimate();
+        if self.timers.len() > 64 && self.timers.len() > live * 2 + 16 {
+            let old = std::mem::take(&mut self.timers);
+            for entry in old {
+                if self.timer_is_live(&entry.kind) {
+                    self.timers.push(entry);
+                }
+            }
+        }
+    }
+
     fn handle_load(&mut self, set: RuleSet) {
         self.rate_limiter.set_limit(set.actions_per_minute);
 
@@ -738,7 +1037,9 @@ impl Scheduler {
         for def in set.rules {
             let name = def.name.clone();
             enabled_names.insert(name.clone(), def.enabled);
-            let mut rt = RuleRuntime::new(def);
+            let st = self.alloc_token();
+            let dt = self.alloc_token();
+            let mut rt = RuleRuntime::new(def, st, dt);
             if let Some((lr, lf, lres, locked_run)) = old_meta.remove(&name) {
                 rt.last_run = lr;
                 rt.last_finished = lf;
@@ -767,23 +1068,28 @@ impl Scheduler {
         for i in 0..self.rules.len() {
             self.schedule_rule_next(i, now);
         }
+        self.maybe_compact_timers();
         self.publish_snapshot();
     }
 
     fn schedule_rule_next(&mut self, rule_idx: usize, after_ms: i64) {
-        let (name, enabled, due, generation) = {
+        let token = self.alloc_token();
+        let now = now_ms();
+        let floor = after_ms.max(now);
+        let (name, enabled, due) = {
             let rt = &mut self.rules[rule_idx];
-            rt.sched_gen = rt.sched_gen.wrapping_add(1);
+            rt.sched_token = token;
             let due = match &rt.def.trigger.kind {
-                TriggerKind::Schedule(spec) if rt.def.enabled => spec.next_due_ms(after_ms),
+                TriggerKind::Schedule(spec) if rt.def.enabled => spec.next_due_ms(floor),
                 _ => None,
             };
-            (rt.def.name.clone(), rt.def.enabled, due, rt.sched_gen)
+            (rt.def.name.clone(), rt.def.enabled, due)
         };
         if enabled
             && let Some(due_ms) = due
+            && due_ms > floor
         {
-            self.push_timer(due_ms, TimerKind::Schedule { rule: name, generation });
+            self.push_timer(due_ms, TimerKind::Schedule { rule: name, token });
         }
     }
 
@@ -792,19 +1098,74 @@ impl Scheduler {
         self.paused = paused;
         self.locked = locked;
         if was_paused && !paused {
+            let paused_runs: Vec<u64> = self
+                .runs
+                .iter()
+                .filter(|(_, r)| matches!(r.wait, WaitState::PausedAtStep))
+                .map(|(id, _)| *id)
+                .collect();
+            for run_id in paused_runs {
+                if let Some(run) = self.runs.get_mut(&run_id) {
+                    run.wait = WaitState::Ready;
+                }
+                self.enqueue_ready(run_id);
+            }
+
             let mut to_run = Vec::new();
             for (idx, rt) in self.rules.iter_mut().enumerate() {
                 if rt.def.enabled
-                    && let Some((payload, trigger_desc)) = rt.missed_while_paused.take()
+                    && let Some((payload, trigger_desc, hop)) = rt.missed_while_paused.take()
                 {
-                    to_run.push((idx, payload, trigger_desc));
+                    to_run.push((idx, payload, trigger_desc, hop));
                 }
             }
-            for (idx, payload, trigger_desc) in to_run {
-                self.trigger_rule_after_debounce(idx, payload, trigger_desc);
+            for (idx, payload, trigger_desc, hop) in to_run {
+                self.trigger_rule_after_debounce(idx, payload, trigger_desc, hop, false);
+            }
+
+            let rule_count = self.rules.len();
+            for idx in 0..rule_count {
+                self.drain_rule_queue(idx);
             }
         }
         self.publish_snapshot();
+    }
+
+    fn drain_rule_queue(&mut self, idx: usize) {
+        if self.paused || !self.rules[idx].def.enabled {
+            return;
+        }
+        loop {
+            if self.active_top_runs() >= GateLimits::MAX_RUNS {
+                break;
+            }
+            let rule_name = self.rules[idx].def.name.clone();
+            if self.active_runs_for_rule(&rule_name) >= self.rules[idx].def.max_running {
+                break;
+            }
+            let Some(queued) = self.rules[idx].queue.pop_front() else {
+                break;
+            };
+            let child_id = self.start_run(
+                idx,
+                queued.payload,
+                queued.trigger_desc,
+                false,
+                queued.hop,
+                queued.parent_call,
+            );
+            if let Some((caller_id, caller_token)) = queued.parent_call
+                && let Some(caller) = self.runs.get_mut(&caller_id)
+                && let WaitState::WaitingForCall {
+                    token,
+                    child_id: ref mut cid,
+                    ..
+                } = caller.wait
+                && token == caller_token
+            {
+                *cid = Some(child_id);
+            }
+        }
     }
 
     fn handle_manual_run(&mut self, rule: &str, dry: bool, source: &str) -> Result<u64, String> {
@@ -817,24 +1178,21 @@ impl Scheduler {
         if self.active_top_runs() >= GateLimits::MAX_RUNS {
             return Err("maximum concurrent runs reached".to_string());
         }
-        let payload = json!({ "source": source });
+        let payload = clamp_json_payload(json!({ "source": source }));
         let trigger_desc = format!("manual:{source}");
-        let run_id = self.start_run(idx, payload, trigger_desc, dry, None);
+        let run_id = self.start_run(idx, payload, trigger_desc, dry, 0, None);
+        self.drain_ready();
         self.publish_snapshot();
         Ok(run_id)
     }
 
-    fn handle_event(&mut self, ev: GateEvent) {
-        if let GateEvent::Message {
-            ref name,
-            ref payload,
-        } = ev
-        {
-            self.deliver_message_to_waiters(name, payload);
-            self.deliver_cancel_on(name, payload);
+    fn handle_event(&mut self, ev: GateEvent, hop: u8) {
+        let payload = clamp_json_payload(event_to_payload(&ev));
+        if let GateEvent::Message { ref name, .. } = ev {
+            self.deliver_message_to_waiters(name, &payload);
+            self.deliver_cancel_on(name, &payload);
         }
 
-        let payload = event_to_payload(&ev);
         let trigger_desc = event_trigger_desc(&ev);
         let matched: Vec<usize> = self
             .rules
@@ -845,7 +1203,7 @@ impl Scheduler {
             .collect();
 
         for idx in matched {
-            self.offer_trigger(idx, payload.clone(), trigger_desc.clone());
+            self.offer_trigger(idx, payload.clone(), trigger_desc.clone(), hop);
         }
     }
 
@@ -876,7 +1234,10 @@ impl Scheduler {
                                 locals: &run.locals,
                                 now: &now_str,
                             };
-                            expr.eval_bool(&ctx).unwrap_or(false)
+                            catch_unwind(AssertUnwindSafe(|| expr.eval_bool(&ctx)))
+                                .ok()
+                                .and_then(Result::ok)
+                                .unwrap_or(false)
                         }
                     },
                     _ => false,
@@ -899,22 +1260,23 @@ impl Scheduler {
         for run_id in resumed {
             if let Some(run) = self.runs.get_mut(&run_id) {
                 run.wait = WaitState::Ready;
+                let sid = run
+                    .stack
+                    .last()
+                    .and_then(|f| f.steps.get(f.idx))
+                    .and_then(|s| s.id.clone());
+                if let Some(sid) = sid {
+                    run.steps_results.insert(sid.clone(), payload.clone());
+                    run.steps_written.insert(sid, payload.clone());
+                }
+                run.last_value = payload.clone();
+                push_step_record(run, "wait_for".to_string(), "ok".to_string());
                 if let Some(frame) = run.stack.last_mut() {
-                    if let Some(step) = frame.steps.get(frame.idx)
-                        && let Some(ref sid) = step.id
-                    {
-                        run.steps_results.insert(sid.clone(), payload.clone());
-                    }
-                    run.last_value = payload.clone();
-                    run.step_records.push(StepRecord {
-                        step: format!("wait_for {msg_name}"),
-                        result: "ok".to_string(),
-                    });
                     frame.idx += 1;
                     frame.attempt = 0;
                 }
             }
-            self.advance_run(run_id);
+            self.enqueue_ready(run_id);
         }
     }
 
@@ -948,7 +1310,10 @@ impl Scheduler {
                         locals: &run.locals,
                         now: &now_str,
                     };
-                    expr.eval_bool(&ctx).unwrap_or(false)
+                    catch_unwind(AssertUnwindSafe(|| expr.eval_bool(&ctx)))
+                        .ok()
+                        .and_then(Result::ok)
+                        .unwrap_or(false)
                 }
             };
             if ok {
@@ -956,15 +1321,11 @@ impl Scheduler {
             }
         }
         for id in to_cancel {
-            self.cancel_run(id, &format!("cancelled: message {msg_name}"));
+            self.cancel_run(id, "cancelled: cancel_on");
         }
     }
 
-    fn offer_trigger(&mut self, idx: usize, payload: Value, trigger_desc: String) {
-        if self.paused {
-            self.rules[idx].missed_while_paused = Some((payload, trigger_desc));
-            return;
-        }
+    fn offer_trigger(&mut self, idx: usize, payload: Value, trigger_desc: String, hop: u8) {
         if let Some(w) = self.rules[idx].def.between
             && !w.contains_now()
         {
@@ -985,24 +1346,27 @@ impl Scheduler {
                 locals: &empty_locals,
                 now: &now_str,
             };
-            match when_expr.eval_bool(&ctx) {
-                Ok(true) => {}
-                Ok(false) => {
+            let eval = catch_unwind(AssertUnwindSafe(|| when_expr.eval_bool(&ctx)));
+            match eval {
+                Ok(Ok(true)) => {}
+                Ok(Ok(false)) => {
                     self.rules[idx].last_result = Some("skipped: condition false".to_string());
                     return;
                 }
-                Err(e) => {
-                    self.rules[idx].last_result = Some(format!("error: {e}"));
+                Ok(Err(_)) | Err(_) => {
+                    self.rules[idx].last_result = Some("error: expression error".to_string());
                     return;
                 }
             }
         }
         if let Some(debounce_ms) = self.rules[idx].def.debounce_ms {
-            let rt = &mut self.rules[idx];
-            rt.debounce_token = rt.debounce_token.wrapping_add(1);
-            let token = rt.debounce_token;
-            let rule_name = rt.def.name.clone();
-            rt.debounce_pending = Some((payload, trigger_desc));
+            let token = self.alloc_token();
+            let rule_name = {
+                let rt = &mut self.rules[idx];
+                rt.debounce_token = token;
+                rt.debounce_pending = Some((payload, trigger_desc, hop));
+                rt.def.name.clone()
+            };
             let due = now_ms().saturating_add(debounce_ms as i64);
             self.push_timer(
                 due,
@@ -1013,12 +1377,23 @@ impl Scheduler {
             );
             return;
         }
-        self.trigger_rule_after_debounce(idx, payload, trigger_desc);
+        if self.paused {
+            self.rules[idx].missed_while_paused = Some((payload, trigger_desc, hop));
+            return;
+        }
+        self.trigger_rule_after_debounce(idx, payload, trigger_desc, hop, false);
     }
 
-    fn trigger_rule_after_debounce(&mut self, idx: usize, payload: Value, trigger_desc: String) {
+    fn trigger_rule_after_debounce(
+        &mut self,
+        idx: usize,
+        payload: Value,
+        trigger_desc: String,
+        hop: u8,
+        skip_cooldown: bool,
+    ) {
         if self.paused {
-            self.rules[idx].missed_while_paused = Some((payload, trigger_desc));
+            self.rules[idx].missed_while_paused = Some((payload, trigger_desc, hop));
             return;
         }
         let now = now_ms();
@@ -1029,7 +1404,8 @@ impl Scheduler {
             self.rules[idx].last_result = Some("skipped: throttled".to_string());
             return;
         }
-        if let Some(cooldown_ms) = self.rules[idx].def.cooldown_ms
+        if !skip_cooldown
+            && let Some(cooldown_ms) = self.rules[idx].def.cooldown_ms
             && let Some(last_fin) = self.rules[idx].last_finished
             && now.saturating_sub(last_fin) < cooldown_ms as i64
         {
@@ -1046,7 +1422,12 @@ impl Scheduler {
                 }
                 OnBusy::Queue => {
                     if self.rules[idx].queue.len() < MAX_RULE_QUEUE {
-                        self.rules[idx].queue.push_back((payload, trigger_desc));
+                        self.rules[idx].queue.push_back(QueuedTrigger {
+                            payload,
+                            trigger_desc,
+                            hop,
+                            parent_call: None,
+                        });
                     } else {
                         self.rules[idx].last_result = Some("skipped: queue full".to_string());
                     }
@@ -1060,7 +1441,7 @@ impl Scheduler {
                         .map(|(id, _)| *id)
                         .collect();
                     for id in existing {
-                        self.cancel_run(id, "cancelled: replaced");
+                        self.cancel_run_inner(id, "cancelled: replaced", false);
                     }
                 }
             }
@@ -1069,7 +1450,7 @@ impl Scheduler {
             self.rules[idx].last_result = Some("skipped: max runs".to_string());
             return;
         }
-        self.start_run(idx, payload, trigger_desc, false, None);
+        self.start_run(idx, payload, trigger_desc, false, hop, None);
     }
 
     fn process_due_timers(&mut self) {
@@ -1082,16 +1463,16 @@ impl Scheduler {
                 break;
             };
             match entry.kind {
-                TimerKind::Schedule { rule, generation } => {
+                TimerKind::Schedule { rule, token } => {
                     let Some(&idx) = self.rule_index.get(&rule) else {
                         continue;
                     };
-                    if self.rules[idx].sched_gen != generation || !self.rules[idx].def.enabled {
+                    if self.rules[idx].sched_token != token || !self.rules[idx].def.enabled {
                         continue;
                     }
                     self.schedule_rule_next(idx, now.max(entry.due_ms));
                     let payload = json!({ "scheduledAt": entry.due_ms });
-                    self.offer_trigger(idx, payload, "schedule".to_string());
+                    self.offer_trigger(idx, payload, "schedule".to_string(), 0);
                 }
                 TimerKind::Debounce { rule, token } => {
                     let Some(&idx) = self.rule_index.get(&rule) else {
@@ -1100,8 +1481,21 @@ impl Scheduler {
                     if self.rules[idx].debounce_token != token || !self.rules[idx].def.enabled {
                         continue;
                     }
-                    if let Some((payload, trigger_desc)) = self.rules[idx].debounce_pending.take() {
-                        self.trigger_rule_after_debounce(idx, payload, trigger_desc);
+                    if let Some((payload, trigger_desc, hop)) =
+                        self.rules[idx].debounce_pending.take()
+                    {
+                        if self.paused {
+                            self.rules[idx].missed_while_paused =
+                                Some((payload, trigger_desc, hop));
+                        } else {
+                            self.trigger_rule_after_debounce(
+                                idx,
+                                payload,
+                                trigger_desc,
+                                hop,
+                                false,
+                            );
+                        }
                     }
                 }
                 TimerKind::RunResume { run_id, token } => {
@@ -1116,7 +1510,7 @@ impl Scheduler {
                                 frame.attempt = 0;
                             }
                         }
-                        self.advance_run(run_id);
+                        self.enqueue_ready(run_id);
                     }
                 }
                 TimerKind::RunRetry { run_id, token } => {
@@ -1127,14 +1521,14 @@ impl Scheduler {
                         if let Some(run) = self.runs.get_mut(&run_id) {
                             run.wait = WaitState::Ready;
                         }
-                        self.advance_run(run_id);
+                        self.enqueue_ready(run_id);
                     }
                 }
                 TimerKind::WaitTimeout { run_id, token } => {
                     let msg_name = self.runs.get(&run_id).and_then(|r| match &r.wait {
-                        WaitState::WaitingForMsg { token: t, message, .. } if *t == token => {
-                            Some(message.clone())
-                        }
+                        WaitState::WaitingForMsg {
+                            token: t, message, ..
+                        } if *t == token => Some(message.clone()),
                         _ => None,
                     });
                     if let Some(msg_name) = msg_name {
@@ -1144,11 +1538,38 @@ impl Scheduler {
                                 self.waiters.remove(&msg_name);
                             }
                         }
-                        self.handle_step_error(
-                            run_id,
-                            &format!("wait_for {msg_name}"),
-                            "wait_for timed out".to_string(),
-                        );
+                        if let Some(run) = self.runs.get_mut(&run_id) {
+                            run.wait = WaitState::Ready;
+                        }
+                        self.handle_step_error(run_id, "wait_for", "timed out".to_string());
+                    }
+                }
+                TimerKind::ActionTimeout { run_id, token } => {
+                    let cancel_and_label = self.runs.get(&run_id).and_then(|r| {
+                        let WaitState::WaitingForAction {
+                            token: t,
+                            ref action_cancel,
+                        } = r.wait
+                        else {
+                            return None;
+                        };
+                        if t != token {
+                            return None;
+                        }
+                        let label = r
+                            .stack
+                            .last()
+                            .and_then(|f| f.steps.get(f.idx))
+                            .map(|s| step_label(&s.action))
+                            .unwrap_or_else(|| "action".to_string());
+                        Some((action_cancel.clone(), label))
+                    });
+                    if let Some((action_cancel, label)) = cancel_and_label {
+                        action_cancel.store(true, Ordering::Release);
+                        if let Some(run) = self.runs.get_mut(&run_id) {
+                            run.wait = WaitState::Ready;
+                        }
+                        self.handle_step_error(run_id, &label, "timed out".to_string());
                     }
                 }
                 TimerKind::SaveVars => {
@@ -1167,6 +1588,7 @@ impl Scheduler {
         payload: Value,
         trigger_desc: String,
         dry: bool,
+        hop: u8,
         parent_call: Option<(u64, u64)>,
     ) -> u64 {
         let run_id = self.next_run_id;
@@ -1196,12 +1618,17 @@ impl Scheduler {
             dry,
             locked_run,
             internal: false,
+            hop,
             start_ms,
             payload,
             steps_results: HashMap::new(),
             locals: HashMap::new(),
+            steps_written: HashMap::new(),
+            locals_written: HashMap::new(),
             dry_vars,
             step_records: Vec::new(),
+            suppressed_records: 0,
+            steps_executed: 0,
             stack: vec![ExecFrame {
                 steps,
                 idx: 0,
@@ -1209,14 +1636,13 @@ impl Scheduler {
                 for_each: None,
             }],
             wait: WaitState::Ready,
-            token: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             parent_call,
             parent_parallel: None,
             last_value: Value::Null,
         };
         self.runs.insert(run_id, run);
-        self.advance_run(run_id);
+        self.enqueue_ready(run_id);
         run_id
     }
 
@@ -1224,15 +1650,17 @@ impl Scheduler {
         &mut self,
         parent_id: u64,
         parent_token: u64,
+        branch_idx: usize,
         steps: Vec<StepDef>,
     ) -> Option<u64> {
-        let (rule_name, trigger_desc, dry, locked_run, payload, steps_results, locals, dry_vars) = {
+        let (rule_name, trigger_desc, dry, locked_run, hop, payload, steps_results, locals, dry_vars) = {
             let parent = self.runs.get(&parent_id)?;
             (
                 parent.rule_name.clone(),
                 parent.trigger_desc.clone(),
                 parent.dry,
                 parent.locked_run,
+                parent.hop,
                 parent.payload.clone(),
                 parent.steps_results.clone(),
                 parent.locals.clone(),
@@ -1248,12 +1676,17 @@ impl Scheduler {
             dry,
             locked_run,
             internal: true,
+            hop,
             start_ms: now_ms(),
             payload,
             steps_results,
             locals,
+            steps_written: HashMap::new(),
+            locals_written: HashMap::new(),
             dry_vars,
             step_records: Vec::new(),
+            suppressed_records: 0,
+            steps_executed: 0,
             stack: vec![ExecFrame {
                 steps,
                 idx: 0,
@@ -1261,19 +1694,23 @@ impl Scheduler {
                 for_each: None,
             }],
             wait: WaitState::Ready,
-            token: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             parent_call: None,
-            parent_parallel: Some((parent_id, parent_token)),
+            parent_parallel: Some((parent_id, parent_token, branch_idx)),
             last_value: Value::Null,
         };
         self.runs.insert(branch_id, run);
+        self.enqueue_ready(branch_id);
         Some(branch_id)
     }
 
-    fn advance_run(&mut self, run_id: u64) {
+    fn advance_run_one_burst(&mut self, run_id: u64) {
         loop {
-            let Some(is_ready) = self.runs.get(&run_id).map(|r| matches!(r.wait, WaitState::Ready)) else {
+            let Some(is_ready) = self
+                .runs
+                .get(&run_id)
+                .map(|r| matches!(r.wait, WaitState::Ready))
+            else {
                 return;
             };
             if !is_ready {
@@ -1297,7 +1734,8 @@ impl Scheduler {
                             let var = fe.item_var.clone();
                             frame.idx = 0;
                             frame.attempt = 0;
-                            run.locals.insert(var, val);
+                            run.locals.insert(var.clone(), val.clone());
+                            run.locals_written.insert(var, val);
                             continue;
                         }
                     }
@@ -1310,6 +1748,17 @@ impl Scheduler {
                 self.finish_run(run_id, result.to_string(), true);
                 return;
             };
+
+            let over_budget = if let Some(run) = self.runs.get_mut(&run_id) {
+                run.steps_executed = run.steps_executed.saturating_add(1);
+                run.steps_executed > MAX_STEPS_PER_RUN
+            } else {
+                return;
+            };
+            if over_budget {
+                self.finish_run(run_id, "error: step budget exceeded".to_string(), false);
+                return;
+            }
 
             let step_outcome = catch_unwind(AssertUnwindSafe(|| self.exec_step(run_id, &step)));
             match step_outcome {
@@ -1331,7 +1780,11 @@ impl Scheduler {
         if let Some(w) = step.between
             && !w.contains_now()
         {
-            self.record_and_advance(run_id, step_label(&step.action), "skipped: outside time window");
+            self.record_and_advance(
+                run_id,
+                step_label(&step.action),
+                "skipped: outside time window",
+            );
             return StepControl::Continue;
         }
         if let Some(ref guard) = step.guard {
@@ -1355,7 +1808,11 @@ impl Scheduler {
             match guard_res {
                 Ok(true) => {}
                 Ok(false) => {
-                    self.record_and_advance(run_id, step_label(&step.action), "skipped: condition false");
+                    self.record_and_advance(
+                        run_id,
+                        step_label(&step.action),
+                        "skipped: condition false",
+                    );
                     return StepControl::Continue;
                 }
                 Err(e) => return StepControl::Failed(step_label(&step.action), e),
@@ -1363,42 +1820,63 @@ impl Scheduler {
         }
 
         let dry = self.runs.get(&run_id).is_some_and(|r| r.dry);
+        if self.paused && !dry && is_pause_gated_action(&step.action) {
+            if let Some(run) = self.runs.get_mut(&run_id) {
+                run.wait = WaitState::PausedAtStep;
+            }
+            return StepControl::Parked;
+        }
+
         match &step.action {
             ActionDef::Sleep { ms } => {
                 if dry {
-                    self.record_and_advance(run_id, "sleep".to_string(), &format!("dry: would sleep {ms}ms"));
+                    self.record_and_advance(
+                        run_id,
+                        "sleep".to_string(),
+                        &format!("dry: would sleep {ms}ms"),
+                    );
                     return StepControl::Continue;
                 }
-                let token = self.bump_token(run_id);
+                let token = self.alloc_token();
                 if let Some(run) = self.runs.get_mut(&run_id) {
                     run.wait = WaitState::Sleeping(token);
-                    run.step_records.push(StepRecord {
-                        step: format!("sleep {ms}ms"),
-                        result: "ok".to_string(),
-                    });
+                    push_step_record(run, format!("sleep {ms}ms"), "ok".to_string());
                 }
                 let due = now_ms().saturating_add(*ms as i64);
                 self.push_timer(due, TimerKind::RunResume { run_id, token });
                 StepControl::Parked
             }
             ActionDef::Emit { message, payload } => {
-                let (msg_name, val) = match self.render_emit(run_id, message, payload.as_ref(), &now_str) {
-                    Ok(v) => v,
-                    Err(e) => return StepControl::Failed("emit".to_string(), e),
-                };
+                let (msg_name, val) =
+                    match self.render_emit(run_id, message, payload.as_ref(), &now_str) {
+                        Ok(v) => v,
+                        Err(e) => return StepControl::Failed("emit".to_string(), e),
+                    };
                 if dry {
-                    self.record_and_advance(
-                        run_id,
-                        format!("emit {msg_name}"),
-                        &format!("dry: would emit {msg_name}"),
-                    );
+                    self.record_and_advance(run_id, "emit".to_string(), "dry: would emit");
                     return StepControl::Continue;
                 }
-                self.record_and_advance(run_id, format!("emit {msg_name}"), "ok");
-                let _ = self.sched_tx.send(SchedMsg::Event(GateEvent::Message {
-                    name: msg_name,
-                    payload: val,
-                }));
+                if !self.rate_limiter.try_take() {
+                    return StepControl::Failed("emit".to_string(), "rate limited".to_string());
+                }
+                let next_hop = self
+                    .runs
+                    .get(&run_id)
+                    .map(|r| r.hop.saturating_add(1))
+                    .unwrap_or(1);
+                self.record_and_advance(run_id, "emit".to_string(), "ok");
+                if next_hop > MAX_MESSAGE_HOPS {
+                    self.host.log(
+                        GateLogLevel::Warn,
+                        "gate message dropped: hop limit exceeded",
+                    );
+                } else {
+                    let _ = self.sched_tx.send(SchedMsg::EmittedMessage {
+                        name: msg_name,
+                        payload: val,
+                        hop: next_hop,
+                    });
+                }
                 StepControl::Continue
             }
             ActionDef::Set { assignments } => {
@@ -1417,14 +1895,24 @@ impl Scheduler {
                     self.record_and_advance(run_id, "set".to_string(), "dry: set state");
                     return StepControl::Continue;
                 }
+                let mut candidate = self.vars.clone();
                 let mut changed = false;
                 for (k, v) in evaluated {
-                    if self.vars.get(&k) != Some(&v) {
-                        self.vars.insert(k, v);
+                    if candidate.get(&k) != Some(&v) {
+                        candidate.insert(k, v);
                         changed = true;
                     }
                 }
                 if changed {
+                    if serde_json::to_vec(&candidate)
+                        .is_ok_and(|b| b.len() > GateLimits::MAX_PAYLOAD_BYTES)
+                    {
+                        return StepControl::Failed(
+                            "set".to_string(),
+                            "state size limit exceeded".to_string(),
+                        );
+                    }
+                    self.vars = candidate;
                     self.mark_vars_dirty();
                 }
                 self.record_and_advance(run_id, "set".to_string(), "ok");
@@ -1437,7 +1925,8 @@ impl Scheduler {
                 };
                 if let Some(run) = self.runs.get_mut(&run_id) {
                     for (k, v) in evaluated {
-                        run.locals.insert(k, v);
+                        run.locals.insert(k.clone(), v.clone());
+                        run.locals_written.insert(k, v);
                     }
                 }
                 self.record_and_advance(run_id, "let".to_string(), "ok");
@@ -1449,13 +1938,17 @@ impl Scheduler {
                     Err(e) => return StepControl::Failed("ipc".to_string(), e),
                 };
                 if dry {
-                    self.record_and_advance(run_id, "ipc".to_string(), &format!("dry: would run ipc '{rendered}'"));
+                    self.record_and_advance(run_id, "ipc".to_string(), "dry: would run ipc");
                     return StepControl::Continue;
                 }
                 if !self.rate_limiter.try_take() {
                     return StepControl::Failed("ipc".to_string(), "rate limited".to_string());
                 }
-                self.dispatch_action(run_id, ActionJobKind::Ipc { line: rendered })
+                self.dispatch_action(
+                    run_id,
+                    step.timeout_ms,
+                    ActionJobKind::Ipc { line: rendered },
+                )
             }
             ActionDef::Notify { title, text } => {
                 let (t, body) = match (
@@ -1466,13 +1959,17 @@ impl Scheduler {
                     (Err(e), _) | (_, Err(e)) => return StepControl::Failed("notify".to_string(), e),
                 };
                 if dry {
-                    self.record_and_advance(run_id, "notify".to_string(), &format!("dry: would notify '{t}'"));
+                    self.record_and_advance(run_id, "notify".to_string(), "dry: would notify");
                     return StepControl::Continue;
                 }
                 if !self.rate_limiter.try_take() {
                     return StepControl::Failed("notify".to_string(), "rate limited".to_string());
                 }
-                self.dispatch_action(run_id, ActionJobKind::Notify { title: t, text: body })
+                self.dispatch_action(
+                    run_id,
+                    step.timeout_ms,
+                    ActionJobKind::Notify { title: t, text: body },
+                )
             }
             ActionDef::PowerShell {
                 file,
@@ -1501,19 +1998,22 @@ impl Scheduler {
                     }
                 }
                 if dry {
-                    let target = f.as_deref().unwrap_or("<command>");
                     self.record_and_advance(
                         run_id,
                         "powershell".to_string(),
-                        &format!("dry: would run powershell {target}"),
+                        "dry: would run powershell",
                     );
                     return StepControl::Continue;
                 }
                 if !self.rate_limiter.try_take() {
-                    return StepControl::Failed("powershell".to_string(), "rate limited".to_string());
+                    return StepControl::Failed(
+                        "powershell".to_string(),
+                        "rate limited".to_string(),
+                    );
                 }
                 self.dispatch_action(
                     run_id,
+                    step.timeout_ms,
                     ActionJobKind::PowerShell {
                         file: f,
                         command: c,
@@ -1538,7 +2038,7 @@ impl Scheduler {
                     self.record_and_advance(
                         run_id,
                         "program".to_string(),
-                        &format!("dry: would run program {p}"),
+                        "dry: would run program",
                     );
                     return StepControl::Continue;
                 }
@@ -1547,6 +2047,7 @@ impl Scheduler {
                 }
                 self.dispatch_action(
                     run_id,
+                    step.timeout_ms,
                     ActionJobKind::Program {
                         path: p,
                         args: r_args,
@@ -1567,7 +2068,7 @@ impl Scheduler {
                     self.record_and_advance(
                         run_id,
                         label.to_string(),
-                        &format!("dry: would {label} {p}"),
+                        &format!("dry: would {label} file"),
                     );
                     return StepControl::Continue;
                 }
@@ -1576,6 +2077,7 @@ impl Scheduler {
                 }
                 self.dispatch_action(
                     run_id,
+                    step.timeout_ms,
                     ActionJobKind::WriteFile {
                         path: p,
                         text: body,
@@ -1604,20 +2106,22 @@ impl Scheduler {
                     self.record_and_advance(
                         run_id,
                         "http".to_string(),
-                        &format!("dry: would {} {u}", method.as_str()),
+                        &format!("dry: would http {}", method.as_str()),
                     );
                     return StepControl::Continue;
                 }
                 if !self.rate_limiter.try_take() {
                     return StepControl::Failed("http".to_string(), "rate limited".to_string());
                 }
+                let eff_timeout = timeout_ms.or(step.timeout_ms);
                 self.dispatch_action(
                     run_id,
+                    eff_timeout,
                     ActionJobKind::Http {
                         url: u,
                         method: *method,
                         body: b,
-                        timeout_ms: timeout_ms.or(step.timeout_ms),
+                        timeout_ms: eff_timeout,
                     },
                 )
             }
@@ -1629,12 +2133,12 @@ impl Scheduler {
                 if dry {
                     self.record_and_advance(
                         run_id,
-                        format!("wait_for {message}"),
-                        &format!("dry: would wait_for {message}"),
+                        "wait_for".to_string(),
+                        "dry: would wait_for",
                     );
                     return StepControl::Continue;
                 }
-                let token = self.bump_token(run_id);
+                let token = self.alloc_token();
                 if let Some(run) = self.runs.get_mut(&run_id) {
                     run.wait = WaitState::WaitingForMsg {
                         token,
@@ -1649,18 +2153,55 @@ impl Scheduler {
             }
             ActionDef::Call { rule, payload } => {
                 let Some(&target_idx) = self.rule_index.get(rule) else {
-                    return StepControl::Failed(
-                        format!("call {rule}"),
-                        format!("target rule not found: {rule}"),
-                    );
+                    return StepControl::Failed("call".to_string(), "rule not found".to_string());
                 };
+                if !self.rules[target_idx].def.enabled {
+                    return StepControl::Failed("call".to_string(), "rule disabled".to_string());
+                }
                 let val = match payload {
                     Some(pt) => match self.render_payload(run_id, pt, &now_str) {
                         Ok(v) => v,
-                        Err(e) => return StepControl::Failed(format!("call {rule}"), e),
+                        Err(e) => return StepControl::Failed("call".to_string(), e),
                     },
                     None => Value::Null,
                 };
+                if let Some(w) = self.rules[target_idx].def.between
+                    && !w.contains_now()
+                {
+                    return StepControl::Failed(
+                        "call".to_string(),
+                        "outside time window".to_string(),
+                    );
+                }
+                if let Some(ref when_expr) = self.rules[target_idx].def.trigger.when {
+                    let empty_steps = HashMap::new();
+                    let empty_locals = HashMap::new();
+                    let state_ref = self
+                        .runs
+                        .get(&run_id)
+                        .and_then(|r| r.dry_vars.as_ref())
+                        .unwrap_or(&self.vars);
+                    let ctx = EvalContext {
+                        payload: &val,
+                        state: state_ref,
+                        run_id: 0,
+                        rule_name: rule,
+                        run_start: now_ms(),
+                        steps: &empty_steps,
+                        locals: &empty_locals,
+                        now: &now_str,
+                    };
+                    match when_expr.eval_bool(&ctx) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            return StepControl::Failed(
+                                "call".to_string(),
+                                "condition false".to_string(),
+                            );
+                        }
+                        Err(e) => return StepControl::Failed("call".to_string(), e),
+                    }
+                }
                 if dry {
                     self.record_and_advance(
                         run_id,
@@ -1669,27 +2210,71 @@ impl Scheduler {
                     );
                     return StepControl::Continue;
                 }
+                let hop = self.runs.get(&run_id).map(|r| r.hop).unwrap_or(0);
+                let token = self.alloc_token();
+                let active_for_target = self.active_runs_for_rule(rule);
+                if active_for_target >= self.rules[target_idx].def.max_running {
+                    match self.rules[target_idx].def.on_busy {
+                        OnBusy::Drop => {
+                            return StepControl::Failed("call".to_string(), "busy".to_string());
+                        }
+                        OnBusy::Queue => {
+                            if self.rules[target_idx].queue.len() >= MAX_RULE_QUEUE {
+                                return StepControl::Failed(
+                                    "call".to_string(),
+                                    "queue full".to_string(),
+                                );
+                            }
+                            if let Some(run) = self.runs.get_mut(&run_id) {
+                                run.wait = WaitState::WaitingForCall {
+                                    token,
+                                    child_id: None,
+                                    target_rule: rule.clone(),
+                                };
+                            }
+                            self.rules[target_idx].queue.push_back(QueuedTrigger {
+                                payload: val,
+                                trigger_desc: format!("call:{run_id}"),
+                                hop,
+                                parent_call: Some((run_id, token)),
+                            });
+                            return StepControl::Parked;
+                        }
+                        OnBusy::Replace => {
+                            let existing: Vec<u64> = self
+                                .runs
+                                .iter()
+                                .filter(|(_, r)| !r.internal && r.rule_name == *rule)
+                                .map(|(id, _)| *id)
+                                .collect();
+                            for id in existing {
+                                self.cancel_run_inner(id, "cancelled: replaced", false);
+                            }
+                        }
+                    }
+                }
                 if self.active_top_runs() >= GateLimits::MAX_RUNS {
                     return StepControl::Failed(
-                        format!("call {rule}"),
+                        "call".to_string(),
                         "maximum concurrent runs reached".to_string(),
                     );
                 }
-                let token = self.bump_token(run_id);
                 let child_id = self.start_run(
                     target_idx,
                     val,
                     format!("call:{run_id}"),
                     false,
+                    hop,
                     Some((run_id, token)),
                 );
-                if self.runs.contains_key(&child_id)
-                    && let Some(run) = self.runs.get_mut(&run_id)
-                {
-                    run.wait = WaitState::WaitingForCall { token, child_id };
-                    return StepControl::Parked;
+                if let Some(run) = self.runs.get_mut(&run_id) {
+                    run.wait = WaitState::WaitingForCall {
+                        token,
+                        child_id: Some(child_id),
+                        target_rule: rule.clone(),
+                    };
                 }
-                StepControl::Continue
+                StepControl::Parked
             }
             ActionDef::Stop { rule } => {
                 if dry {
@@ -1715,11 +2300,12 @@ impl Scheduler {
                 }
                 self.stop_rule_runs(rule, Some(run_id));
                 if let Some(&ridx) = self.rule_index.get(rule) {
+                    let dt = self.alloc_token();
                     let rt = &mut self.rules[ridx];
                     rt.last_run = None;
                     rt.last_finished = None;
                     rt.debounce_pending = None;
-                    rt.debounce_token = rt.debounce_token.wrapping_add(1);
+                    rt.debounce_token = dt;
                     rt.missed_while_paused = None;
                     rt.queue.clear();
                     self.schedule_rule_next(ridx, now_ms());
@@ -1776,7 +2362,8 @@ impl Scheduler {
                     && let Some(run) = self.runs.get_mut(&run_id)
                 {
                     let first = items[0].clone();
-                    run.locals.insert(item_var.clone(), first);
+                    run.locals.insert(item_var.clone(), first.clone());
+                    run.locals_written.insert(item_var.clone(), first);
                     run.stack.push(ExecFrame {
                         steps: body.clone(),
                         idx: 0,
@@ -1795,10 +2382,12 @@ impl Scheduler {
                     self.record_and_advance(run_id, "parallel".to_string(), "ok");
                     return StepControl::Continue;
                 }
-                let token = self.bump_token(run_id);
+                let token = self.alloc_token();
                 let mut child_ids = Vec::with_capacity(branches.len());
-                for b in branches {
-                    if let Some(cid) = self.start_parallel_branch(run_id, token, b.clone()) {
+                for (b_idx, b) in branches.iter().enumerate() {
+                    if let Some(cid) =
+                        self.start_parallel_branch(run_id, token, b_idx, b.clone())
+                    {
                         child_ids.push(cid);
                     }
                 }
@@ -1811,40 +2400,47 @@ impl Scheduler {
                         succeeded: 0,
                         failed: 0,
                         last_err: None,
-                        child_ids: child_ids.clone(),
+                        child_ids,
+                        branch_merges: vec![None; total],
                     };
                 }
-                for cid in child_ids {
-                    self.advance_run(cid);
-                }
-                if self
-                    .runs
-                    .get(&run_id)
-                    .is_some_and(|r| matches!(r.wait, WaitState::Ready))
-                {
-                    StepControl::Continue
-                } else {
-                    StepControl::Parked
-                }
+                StepControl::Parked
             }
         }
     }
 
-    fn dispatch_action(&mut self, run_id: u64, kind: ActionJobKind) -> StepControl {
-        let token = self.bump_token(run_id);
-        let (rule_name, cancel) = match self.runs.get_mut(&run_id) {
+    fn dispatch_action(
+        &mut self,
+        run_id: u64,
+        timeout_ms: Option<u64>,
+        kind: ActionJobKind,
+    ) -> StepControl {
+        let token = self.alloc_token();
+        let eff_ms = timeout_ms
+            .unwrap_or(DEFAULT_ACTION_TIMEOUT_MS)
+            .clamp(GateLimits::MIN_TIMER_MS, MAX_ACTION_TIMEOUT_MS);
+        let action_cancel = Arc::new(AtomicBool::new(false));
+        let (rule_name, run_cancel) = match self.runs.get_mut(&run_id) {
             Some(run) => {
-                run.wait = WaitState::WaitingForAction(token);
+                run.wait = WaitState::WaitingForAction {
+                    token,
+                    action_cancel: action_cancel.clone(),
+                };
                 (run.rule_name.clone(), run.cancel.clone())
             }
             None => return StepControl::Parked,
         };
+        let deadline = Instant::now() + Duration::from_millis(eff_ms);
+        let due_ms = now_ms().saturating_add(eff_ms as i64);
+        self.push_timer(due_ms, TimerKind::ActionTimeout { run_id, token });
         let job = ActionJob {
             run_id,
             token,
             rule_name,
             cfg: self.cfg.clone(),
-            cancel,
+            deadline,
+            action_cancel,
+            run_cancel,
             kind,
         };
         if self.act_tx.send(job).is_err() {
@@ -1855,7 +2451,7 @@ impl Scheduler {
 
     fn handle_action_done(&mut self, run_id: u64, token: u64, res: Result<Value, String>) {
         let valid = self.runs.get(&run_id).is_some_and(|r| {
-            matches!(r.wait, WaitState::WaitingForAction(t) if t == token)
+            matches!(r.wait, WaitState::WaitingForAction { token: t, .. } if t == token)
         });
         if !valid {
             return;
@@ -1870,22 +2466,25 @@ impl Scheduler {
         };
         match res {
             Ok(val) => {
+                let val = if check_json_payload_size(&val).is_ok() {
+                    val
+                } else {
+                    clamp_json_payload(val)
+                };
                 if let Some(run) = self.runs.get_mut(&run_id) {
                     run.wait = WaitState::Ready;
                     if let Some(sid) = step_id {
-                        run.steps_results.insert(sid, val.clone());
+                        run.steps_results.insert(sid.clone(), val.clone());
+                        run.steps_written.insert(sid, val.clone());
                     }
                     run.last_value = val;
-                    run.step_records.push(StepRecord {
-                        step: label,
-                        result: "ok".to_string(),
-                    });
+                    push_step_record(run, label, "ok".to_string());
                     if let Some(frame) = run.stack.last_mut() {
                         frame.idx += 1;
                         frame.attempt = 0;
                     }
                 }
-                self.advance_run(run_id);
+                self.enqueue_ready(run_id);
             }
             Err(err) => {
                 if let Some(run) = self.runs.get_mut(&run_id) {
@@ -1897,12 +2496,26 @@ impl Scheduler {
     }
 
     fn handle_step_error(&mut self, run_id: u64, label: &str, err: String) {
-        let Some(rule_name) = self.runs.get(&run_id).map(|r| r.rule_name.clone()) else {
+        let Some((rule_name, step_idx, step_id)) = self.runs.get(&run_id).map(|r| {
+            let (idx, sid) = r
+                .stack
+                .last()
+                .map(|f| (f.idx, f.steps.get(f.idx).and_then(|s| s.id.clone())))
+                .unwrap_or((0, None));
+            (r.rule_name.clone(), idx, sid)
+        }) else {
             return;
         };
+        let err_class = classify_error(&err);
+        let id_tag = step_id
+            .as_deref()
+            .map(|id| format!(" id={id}"))
+            .unwrap_or_default();
         self.host.log(
             GateLogLevel::Warn,
-            &format!("gate run {rule_name} #{run_id} step {label} failed: {err}"),
+            &format!(
+                "gate run {rule_name} #{run_id} step #{step_idx}{id_tag} ({label}) failed: {err_class}"
+            ),
         );
         let retry_and_fallback = self.runs.get(&run_id).and_then(|r| {
             let f = r.stack.last()?;
@@ -1910,22 +2523,23 @@ impl Scheduler {
             Some((f.attempt, s.retry.clone(), s.on_error.clone()))
         });
         let Some((attempt, retry, on_error)) = retry_and_fallback else {
-            self.finish_run(run_id, format!("error: {err}"), false);
+            self.finish_run(run_id, format!("error: {err_class}"), false);
             return;
         };
 
         if let Some(ref rt) = retry
             && attempt < rt.times
         {
-            let token = self.bump_token(run_id);
+            let token = self.alloc_token();
             if let Some(run) = self.runs.get_mut(&run_id) {
                 if let Some(frame) = run.stack.last_mut() {
                     frame.attempt += 1;
                 }
-                run.step_records.push(StepRecord {
-                    step: label.to_string(),
-                    result: format!("retry {}: {err}", attempt + 1),
-                });
+                push_step_record(
+                    run,
+                    label.to_string(),
+                    format!("retry {}: {err_class}", attempt + 1),
+                );
                 run.wait = WaitState::Retrying(token);
             }
             let due = now_ms().saturating_add(rt.backoff_ms as i64);
@@ -1935,11 +2549,15 @@ impl Scheduler {
 
         if !on_error.is_empty() {
             if let Some(run) = self.runs.get_mut(&run_id) {
-                run.step_records.push(StepRecord {
-                    step: label.to_string(),
-                    result: format!("error (handled): {err}"),
-                });
-                run.locals.insert("error".to_string(), Value::String(err));
+                push_step_record(
+                    run,
+                    label.to_string(),
+                    format!("error (handled): {err_class}"),
+                );
+                run.locals
+                    .insert("error".to_string(), Value::String(err_class.clone()));
+                run.locals_written
+                    .insert("error".to_string(), Value::String(err_class));
                 if let Some(frame) = run.stack.last_mut() {
                     frame.idx += 1;
                     frame.attempt = 0;
@@ -1952,39 +2570,53 @@ impl Scheduler {
                 });
                 run.wait = WaitState::Ready;
             }
-            self.advance_run(run_id);
+            self.enqueue_ready(run_id);
             return;
         }
 
         if let Some(run) = self.runs.get_mut(&run_id) {
-            run.step_records.push(StepRecord {
-                step: label.to_string(),
-                result: format!("error: {err}"),
-            });
+            push_step_record(run, label.to_string(), format!("error: {err_class}"));
         }
-        self.finish_run(run_id, format!("error: {err}"), false);
+        self.finish_run(run_id, format!("error: {err_class}"), false);
     }
 
     fn finish_run(&mut self, run_id: u64, result: String, ok: bool) {
-        let Some(run) = self.runs.remove(&run_id) else {
+        let Some(mut run) = self.runs.remove(&run_id) else {
             return;
         };
         run.cancel.store(true, Ordering::Release);
         self.cleanup_run_children(&run);
 
-        if let Some((parent_id, parent_token)) = run.parent_parallel {
-            self.on_parallel_branch_done(parent_id, parent_token, run_id, ok, result, run.step_records);
+        if let Some((parent_id, parent_token, branch_idx)) = run.parent_parallel {
+            self.on_parallel_branch_done(
+                parent_id,
+                parent_token,
+                branch_idx,
+                run_id,
+                ok,
+                result,
+                run.step_records,
+                (run.locals_written, run.steps_written),
+            );
             return;
+        }
+
+        if run.suppressed_records > 0 {
+            run.step_records.push(StepRecord {
+                step: "...".to_string(),
+                result: format!("... {} more", run.suppressed_records),
+            });
         }
 
         let end_ms = now_ms();
         let elapsed = end_ms.saturating_sub(run.start_ms);
         let locked_tag = if run.locked_run { " [locked]" } else { "" };
+        let log_res = classify_result(&result);
         self.host.log(
             GateLogLevel::Info,
             &format!(
                 "gate run {} #{} {} in {} ms{}",
-                run.rule_name, run.run_id, result, elapsed, locked_tag
+                run.rule_name, run.run_id, log_res, elapsed, locked_tag
             ),
         );
 
@@ -1999,7 +2631,8 @@ impl Scheduler {
             steps: run.step_records,
         };
 
-        let next_queued = if let Some(&ridx) = self.rule_index.get(&run.rule_name) {
+        let ridx_opt = self.rule_index.get(&run.rule_name).copied();
+        if let Some(ridx) = ridx_opt {
             let rt = &mut self.rules[ridx];
             if !run.dry {
                 rt.last_finished = Some(end_ms);
@@ -2009,21 +2642,16 @@ impl Scheduler {
             while rt.history.len() > GateLimits::HISTORY_PER_RULE {
                 rt.history.pop_back();
             }
-            if !run.dry && !self.paused {
-                rt.queue.pop_front().map(|q| (ridx, q))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        }
 
         if let Some((caller_id, caller_token)) = run.parent_call {
             self.on_call_child_done(caller_id, caller_token, ok, result, run.last_value);
         }
 
-        if let Some((ridx, (payload, tdesc))) = next_queued {
-            self.trigger_rule_after_debounce(ridx, payload, tdesc);
+        if !run.dry
+            && let Some(ridx) = ridx_opt
+        {
+            self.drain_rule_queue(ridx);
         }
     }
 
@@ -2044,22 +2672,23 @@ impl Scheduler {
         if ok {
             if let Some(run) = self.runs.get_mut(&caller_id) {
                 run.wait = WaitState::Ready;
+                let sid = run
+                    .stack
+                    .last()
+                    .and_then(|f| f.steps.get(f.idx))
+                    .and_then(|s| s.id.clone());
+                if let Some(sid) = sid {
+                    run.steps_results.insert(sid.clone(), val.clone());
+                    run.steps_written.insert(sid, val.clone());
+                }
+                run.last_value = val;
+                push_step_record(run, "call".to_string(), "ok".to_string());
                 if let Some(frame) = run.stack.last_mut() {
-                    if let Some(step) = frame.steps.get(frame.idx)
-                        && let Some(ref sid) = step.id
-                    {
-                        run.steps_results.insert(sid.clone(), val.clone());
-                    }
-                    run.last_value = val;
-                    run.step_records.push(StepRecord {
-                        step: "call".to_string(),
-                        result: "ok".to_string(),
-                    });
                     frame.idx += 1;
                     frame.attempt = 0;
                 }
             }
-            self.advance_run(caller_id);
+            self.enqueue_ready(caller_id);
         } else {
             if let Some(run) = self.runs.get_mut(&caller_id) {
                 run.wait = WaitState::Ready;
@@ -2068,18 +2697,23 @@ impl Scheduler {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn on_parallel_branch_done(
         &mut self,
         parent_id: u64,
         parent_token: u64,
+        branch_idx: usize,
         branch_id: u64,
         ok: bool,
         result: String,
         branch_steps: Vec<StepRecord>,
+        merge_data: BranchMergeData,
     ) {
-        let mut finish_action: Option<(Result<(), String>, Vec<u64>)> = None;
+        let mut finish_action: Option<(Result<Vec<BranchMergeData>, String>, Vec<u64>)> = None;
         if let Some(parent) = self.runs.get_mut(&parent_id) {
-            parent.step_records.extend(branch_steps);
+            for rec in branch_steps {
+                push_step_record(parent, rec.step, rec.result);
+            }
             if let WaitState::WaitingForParallel {
                 token,
                 join,
@@ -2088,12 +2722,16 @@ impl Scheduler {
                 failed,
                 last_err,
                 child_ids,
+                branch_merges,
             } = &mut parent.wait
                 && *token == parent_token
             {
                 child_ids.retain(|id| *id != branch_id);
                 if ok {
                     *succeeded += 1;
+                    if let Some(slot) = branch_merges.get_mut(branch_idx) {
+                        *slot = Some(merge_data);
+                    }
                 } else {
                     *failed += 1;
                     *last_err = Some(result);
@@ -2109,13 +2747,22 @@ impl Scheduler {
                                 rem,
                             ));
                         } else if *succeeded >= *total {
-                            finish_action = Some((Ok(()), Vec::new()));
+                            let merges = std::mem::take(branch_merges)
+                                .into_iter()
+                                .flatten()
+                                .collect();
+                            finish_action = Some((Ok(merges), Vec::new()));
                         }
                     }
                     JoinMode::First => {
                         if ok {
                             let rem = std::mem::take(child_ids);
-                            finish_action = Some((Ok(()), rem));
+                            let winner = branch_merges
+                                .get_mut(branch_idx)
+                                .and_then(Option::take)
+                                .into_iter()
+                                .collect();
+                            finish_action = Some((Ok(winner), rem));
                         } else if *failed >= *total {
                             finish_action = Some((
                                 Err(last_err
@@ -2133,19 +2780,26 @@ impl Scheduler {
                 self.cancel_run(cid, "cancelled: parallel finished");
             }
             match outcome {
-                Ok(()) => {
+                Ok(merges) => {
                     if let Some(parent) = self.runs.get_mut(&parent_id) {
+                        for (loc_w, step_w) in merges {
+                            for (k, v) in loc_w {
+                                parent.locals.insert(k.clone(), v.clone());
+                                parent.locals_written.insert(k, v);
+                            }
+                            for (k, v) in step_w {
+                                parent.steps_results.insert(k.clone(), v.clone());
+                                parent.steps_written.insert(k, v);
+                            }
+                        }
                         parent.wait = WaitState::Ready;
-                        parent.step_records.push(StepRecord {
-                            step: "parallel".to_string(),
-                            result: "ok".to_string(),
-                        });
+                        push_step_record(parent, "parallel".to_string(), "ok".to_string());
                         if let Some(frame) = parent.stack.last_mut() {
                             frame.idx += 1;
                             frame.attempt = 0;
                         }
                     }
-                    self.advance_run(parent_id);
+                    self.enqueue_ready(parent_id);
                 }
                 Err(e) => {
                     if let Some(parent) = self.runs.get_mut(&parent_id) {
@@ -2158,13 +2812,29 @@ impl Scheduler {
     }
 
     fn cancel_run(&mut self, run_id: u64, reason: &str) {
-        let Some(run) = self.runs.remove(&run_id) else {
+        self.cancel_run_inner(run_id, reason, true);
+    }
+
+    fn cancel_run_inner(&mut self, run_id: u64, reason: &str, drain_queue: bool) {
+        let Some(mut run) = self.runs.remove(&run_id) else {
             return;
         };
         run.cancel.store(true, Ordering::Release);
+        if let WaitState::WaitingForAction {
+            ref action_cancel, ..
+        } = run.wait
+        {
+            action_cancel.store(true, Ordering::Release);
+        }
         self.cleanup_run_children(&run);
         if run.internal {
             return;
+        }
+        if run.suppressed_records > 0 {
+            run.step_records.push(StepRecord {
+                step: "...".to_string(),
+                result: format!("... {} more", run.suppressed_records),
+            });
         }
         let end_ms = now_ms();
         let elapsed = end_ms.saturating_sub(run.start_ms);
@@ -2185,7 +2855,8 @@ impl Scheduler {
             trigger: run.trigger_desc,
             steps: run.step_records,
         };
-        if let Some(&ridx) = self.rule_index.get(&run.rule_name) {
+        let ridx_opt = self.rule_index.get(&run.rule_name).copied();
+        if let Some(ridx) = ridx_opt {
             let rt = &mut self.rules[ridx];
             if !run.dry {
                 rt.last_finished = Some(end_ms);
@@ -2205,6 +2876,12 @@ impl Scheduler {
                 Value::Null,
             );
         }
+        if drain_queue
+            && !run.dry
+            && let Some(ridx) = ridx_opt
+        {
+            self.drain_rule_queue(ridx);
+        }
     }
 
     fn cleanup_run_children(&mut self, run: &RunState) {
@@ -2217,8 +2894,18 @@ impl Scheduler {
                     }
                 }
             }
-            WaitState::WaitingForCall { child_id, .. } => {
-                self.cancel_run(*child_id, "cancelled: caller stopped");
+            WaitState::WaitingForCall {
+                token,
+                child_id,
+                target_rule,
+            } => {
+                if let Some(cid) = child_id {
+                    self.cancel_run(*cid, "cancelled: caller stopped");
+                } else if let Some(&ridx) = self.rule_index.get(target_rule) {
+                    self.rules[ridx]
+                        .queue
+                        .retain(|q| q.parent_call != Some((run.run_id, *token)));
+                }
             }
             WaitState::WaitingForParallel { child_ids, .. } => {
                 for cid in child_ids.clone() {
@@ -2231,7 +2918,18 @@ impl Scheduler {
 
     fn stop_rule_runs(&mut self, rule_name: &str, exclude_run: Option<u64>) {
         if let Some(&ridx) = self.rule_index.get(rule_name) {
-            self.rules[ridx].queue.clear();
+            let dropped: Vec<QueuedTrigger> = self.rules[ridx].queue.drain(..).collect();
+            for q in dropped {
+                if let Some((caller_id, caller_token)) = q.parent_call {
+                    self.on_call_child_done(
+                        caller_id,
+                        caller_token,
+                        false,
+                        "cancelled: stopped".to_string(),
+                        Value::Null,
+                    );
+                }
+            }
         }
         let ids: Vec<u64> = self
             .runs
@@ -2242,7 +2940,7 @@ impl Scheduler {
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
-            self.cancel_run(id, "cancelled: stopped");
+            self.cancel_run_inner(id, "cancelled: stopped", false);
         }
     }
 
@@ -2262,21 +2960,9 @@ impl Scheduler {
         self.vars_dirty = false;
     }
 
-    fn bump_token(&mut self, run_id: u64) -> u64 {
-        if let Some(run) = self.runs.get_mut(&run_id) {
-            run.token = run.token.wrapping_add(1);
-            run.token
-        } else {
-            0
-        }
-    }
-
     fn record_and_advance(&mut self, run_id: u64, step: String, result: &str) {
         if let Some(run) = self.runs.get_mut(&run_id) {
-            run.step_records.push(StepRecord {
-                step,
-                result: result.to_string(),
-            });
+            push_step_record(run, step, result.to_string());
             if let Some(frame) = run.stack.last_mut() {
                 frame.idx += 1;
                 frame.attempt = 0;
@@ -2436,6 +3122,97 @@ impl Scheduler {
     }
 }
 
+fn push_step_record(run: &mut RunState, step: String, result: String) {
+    if run.step_records.len() < MAX_STEP_RECORDS {
+        run.step_records.push(StepRecord { step, result });
+    } else {
+        run.suppressed_records = run.suppressed_records.saturating_add(1);
+    }
+}
+
+fn is_pause_gated_action(action: &ActionDef) -> bool {
+    matches!(
+        action,
+        ActionDef::Ipc { .. }
+            | ActionDef::Notify { .. }
+            | ActionDef::PowerShell { .. }
+            | ActionDef::Program { .. }
+            | ActionDef::WriteFile { .. }
+            | ActionDef::Http { .. }
+            | ActionDef::Emit { .. }
+            | ActionDef::Call { .. }
+    )
+}
+
+fn classify_error(err: &str) -> String {
+    let lower = err.to_ascii_lowercase();
+    if let Some(code) = lower.strip_prefix("exit code ")
+        && code.trim().chars().all(|c| c.is_ascii_digit())
+        && !code.trim().is_empty()
+    {
+        return format!("exit code {}", code.trim());
+    }
+    if lower.contains("timed out") {
+        "timed out".to_string()
+    } else if lower.contains("cancelled") {
+        "cancelled".to_string()
+    } else if lower.contains("rate limited") {
+        "rate limited".to_string()
+    } else if lower.contains("host not allowed") {
+        "host not allowed".to_string()
+    } else if lower.contains("invalid http url") {
+        "invalid http url".to_string()
+    } else if lower.contains("http") {
+        "http error".to_string()
+    } else if lower.contains("ipc") {
+        "ipc error".to_string()
+    } else if lower.contains("reply too large") {
+        "reply too large".to_string()
+    } else if lower.contains("rule disabled") {
+        "rule disabled".to_string()
+    } else if lower.contains("rule not found") {
+        "rule not found".to_string()
+    } else if lower.contains("outside time window") {
+        "outside time window".to_string()
+    } else if lower.contains("condition false") {
+        "condition false".to_string()
+    } else if lower.contains("queue full") {
+        "queue full".to_string()
+    } else if lower.contains("busy") {
+        "busy".to_string()
+    } else if lower.contains("maximum concurrent runs") {
+        "max runs reached".to_string()
+    } else if lower.contains("reparse") {
+        "reparse point blocked".to_string()
+    } else if lower.contains("write") || lower.contains("parent directory") {
+        "write error".to_string()
+    } else if lower.contains("program path must be absolute") {
+        "invalid program path".to_string()
+    } else if lower.contains("createprocess") || lower.contains("jobobject") {
+        "process error".to_string()
+    } else if lower.contains("payload") || lower.contains("state size") {
+        "payload too large".to_string()
+    } else if lower.contains("budget") {
+        "step budget exceeded".to_string()
+    } else if lower.contains("division by zero") || lower.contains("overflow") {
+        "arithmetic error".to_string()
+    } else if lower.contains("panic") {
+        "internal panic".to_string()
+    } else {
+        "step error".to_string()
+    }
+}
+
+fn classify_result(result: &str) -> String {
+    if result == "ok" || result == "dry" || result.starts_with("cancelled") || result.starts_with("skipped") {
+        result.to_string()
+    } else if let Some(rest) = result.strip_prefix("error: ") {
+        format!("error: {}", classify_error(rest))
+    } else {
+        classify_error(result)
+    }
+}
+
 enum StepControl {
     Continue,
     Parked,
@@ -2455,7 +3232,7 @@ fn step_label(action: &ActionDef) -> String {
         ActionDef::WriteFile { append: true, .. } => "append".to_string(),
         ActionDef::WriteFile { append: false, .. } => "write".to_string(),
         ActionDef::Http { .. } => "http".to_string(),
-        ActionDef::WaitFor { message, .. } => format!("wait_for {message}"),
+        ActionDef::WaitFor { .. } => "wait_for".to_string(),
         ActionDef::Call { rule, .. } => format!("call {rule}"),
         ActionDef::Stop { rule } => format!("stop {rule}"),
         ActionDef::Reset { rule } => format!("reset {rule}"),
@@ -2605,7 +3382,7 @@ fn event_trigger_desc(ev: &GateEvent) -> String {
         GateEvent::Resumed => "resumed".to_string(),
         GateEvent::Power { .. } => "power".to_string(),
         GateEvent::Started => "started".to_string(),
-        GateEvent::Message { name, .. } => format!("message:{name}"),
+        GateEvent::Message { .. } => "message".to_string(),
     }
 }
 

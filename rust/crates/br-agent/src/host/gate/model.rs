@@ -32,6 +32,7 @@ impl GateLimits {
 pub const DEFAULT_ACTIONS_PER_MINUTE: u32 = 60;
 pub const DEFAULT_ACTION_TIMEOUT_MS: u64 = 60_000;
 pub const MAX_ACTION_TIMEOUT_MS: u64 = 3_600_000;
+pub const MAX_EVERY_MS: u64 = 366 * 24 * 60 * 60 * 1_000;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -317,6 +318,9 @@ impl RuleSet {
                                 Err(msg) => p.err_item(vv, msg),
                             }
                         }
+                        if serde_json::to_vec(&vars).is_ok_and(|b| b.len() > GateLimits::MAX_PAYLOAD_BYTES) {
+                            p.err_item(item, "[vars] total serialized size exceeds 64 KB");
+                        }
                     } else {
                         p.err_item(item, "[vars] must be a table");
                     }
@@ -390,10 +394,15 @@ impl RuleSet {
         let Some(arr) = doc.get_mut("rule").and_then(Item::as_array_of_tables_mut) else {
             return Err(GateError::new(None, None, format!("rule not found: {rule}")));
         };
+        let wanted = rule.trim();
         let mut found = false;
         for tbl in arr.iter_mut() {
-            if tbl.get("name").and_then(Item::as_str) == Some(rule) {
-                tbl["enabled"] = toml_edit::value(on);
+            if tbl.get("name").and_then(Item::as_str).map(str::trim) == Some(wanted) {
+                let mut new_val = TomlValue::from(on);
+                if let Some(old_val) = tbl.get("enabled").and_then(Item::as_value) {
+                    *new_val.decor_mut() = old_val.decor().clone();
+                }
+                tbl["enabled"] = Item::Value(new_val);
                 found = true;
                 break;
             }
@@ -948,6 +957,10 @@ impl<'a> DocParser<'a> {
                             GateLimits::MIN_TIMER_MS
                         ),
                     );
+                    None
+                }
+                Ok(ms) if ms > MAX_EVERY_MS => {
+                    self.err_item(ev, "schedule.every exceeds maximum 366d");
                     None
                 }
                 Ok(ms) => Some(ScheduleSpec::Every {
@@ -1719,29 +1732,53 @@ fn val_to_json(val: &TomlValue) -> Result<Value, String> {
 }
 
 pub(crate) fn check_json_payload_size(v: &Value) -> Result<(), String> {
+    let bytes = serde_json::to_vec(v).map_err(|_| "payload serialization failed".to_string())?;
+    if bytes.len() > GateLimits::MAX_PAYLOAD_BYTES {
+        return Err(format!(
+            "payload exceeds {} bytes",
+            GateLimits::MAX_PAYLOAD_BYTES
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn clamp_json_payload(mut v: Value) -> Value {
+    if check_json_payload_size(&v).is_ok() {
+        return v;
+    }
+    truncate_strings_in_value(&mut v, 4096);
+    if check_json_payload_size(&v).is_ok() {
+        return v;
+    }
+    truncate_strings_in_value(&mut v, 256);
+    if check_json_payload_size(&v).is_ok() {
+        return v;
+    }
+    Value::Null
+}
+
+fn truncate_strings_in_value(v: &mut Value, max_bytes: usize) {
     match v {
         Value::String(s) => {
-            if s.len() > GateLimits::MAX_PAYLOAD_BYTES {
-                return Err(format!(
-                    "payload string exceeds {} bytes",
-                    GateLimits::MAX_PAYLOAD_BYTES
-                ));
+            if s.len() > max_bytes {
+                let mut end = max_bytes;
+                while end > 0 && !s.is_char_boundary(end) {
+                    end -= 1;
+                }
+                s.truncate(end);
             }
-            Ok(())
         }
         Value::Array(arr) => {
             for item in arr {
-                check_json_payload_size(item)?;
+                truncate_strings_in_value(item, max_bytes);
             }
-            Ok(())
         }
         Value::Object(map) => {
-            for val in map.values() {
-                check_json_payload_size(val)?;
+            for val in map.values_mut() {
+                truncate_strings_in_value(val, max_bytes);
             }
-            Ok(())
         }
-        _ => Ok(()),
+        _ => {}
     }
 }
 

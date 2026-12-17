@@ -142,7 +142,7 @@ impl CronExpr {
         let dom = parse_cron_field(fields[2], 1, 31, false)? as u32;
         let months = parse_cron_field(fields[3], 1, 12, false)? as u16;
         let dow_any = fields[4] == "*";
-        let dow = parse_cron_field(fields[4], 0, 6, true)? as u8;
+        let dow = parse_cron_field(fields[4], 0, 7, true)? as u8;
         if minutes == 0 || hours == 0 || dom == 0 || months == 0 || dow == 0 {
             return Err(format!("cron expression matches no time: '{src}'"));
         }
@@ -333,9 +333,6 @@ fn parse_cron_atom(atom: &str, min: u32, max: u32, is_dow: bool) -> Result<u32, 
     let v = atom
         .parse::<u32>()
         .map_err(|_| format!("invalid cron value '{atom}'"))?;
-    if is_dow && v == 7 {
-        return Ok(0);
-    }
     if v < min || v > max {
         return Err(format!("cron value {v} out of range {min}..={max}"));
     }
@@ -360,7 +357,11 @@ impl ScheduleSpec {
     pub fn next_due_ms(&self, after_ms: i64) -> Option<i64> {
         match self {
             ScheduleSpec::Every { interval_ms, .. } => {
-                Some(after_ms.saturating_add(*interval_ms as i64))
+                let delta = i64::try_from(*interval_ms).ok()?;
+                if delta <= 0 {
+                    return None;
+                }
+                after_ms.checked_add(delta)
             }
             ScheduleSpec::At { hour, minute, days } => {
                 let dt = Local.timestamp_millis_opt(after_ms).single()?;

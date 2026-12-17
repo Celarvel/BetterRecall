@@ -32,7 +32,7 @@ use super::model::{
 };
 
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
-const MAX_HTTP_BODY_BYTES: u64 = 64 * 1024;
+const MAX_HTTP_BODY_BYTES: u64 = 60 * 1024;
 const JOB_MEMORY_LIMIT_BYTES: usize = 1024 * 1024 * 1024;
 const JOB_ACTIVE_PROCESS_LIMIT: u32 = 16;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -497,7 +497,13 @@ pub(crate) fn run_http(
     body: Option<&str>,
     timeout_ms: Option<u64>,
     cfg: &GateConfig,
+    deadline: Instant,
+    cancel: &Arc<AtomicBool>,
+    shutdown: &Arc<AtomicBool>,
 ) -> Result<Value, String> {
+    if cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
+        return Err("cancelled".to_string());
+    }
     let Some(host) = extract_http_host(url) else {
         return Err("invalid http url".to_string());
     };
@@ -507,13 +513,18 @@ pub(crate) fn run_http(
             .iter()
             .any(|h| h.trim().eq_ignore_ascii_case(&host));
     if !host_ok {
-        return Err(format!("http host '{host}' not allowed"));
+        return Err("host not allowed".to_string());
     }
-    let timeout = Duration::from_millis(
+    let step_timeout = Duration::from_millis(
         timeout_ms
             .unwrap_or(DEFAULT_ACTION_TIMEOUT_MS)
             .clamp(1_000, MAX_ACTION_TIMEOUT_MS),
     );
+    let rem = deadline.saturating_duration_since(Instant::now());
+    if rem.is_zero() {
+        return Err("timed out".to_string());
+    }
+    let timeout = step_timeout.min(rem);
     let proxy = if is_local_host(&host) {
         None
     } else {
@@ -538,8 +549,14 @@ pub(crate) fn run_http(
             agent.post(url).send(payload.as_bytes())
         }
     }
-    .map_err(|e| format!("http request failed: {e}"))?;
+    .map_err(|e| match e {
+        ureq::Error::Timeout(_) => "timed out".to_string(),
+        _ => "http error".to_string(),
+    })?;
 
+    if cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
+        return Err("cancelled".to_string());
+    }
     let status = resp.status().as_u16();
     let mut reader = resp.into_body().into_reader().take(MAX_HTTP_BODY_BYTES);
     let mut bytes = Vec::new();
