@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Recall Gate automation engine: TOML rules, expression evaluator, scheduler and outbound actions.
+
+pub mod actions;
+pub mod engine;
+pub mod expr;
+pub mod model;
+pub mod schedule;
+
+pub use actions::GateConfig;
+pub use engine::{
+    GateEngine, GateEvent, GateHost, GateLogLevel, GateStatus, RuleStatus, RunRecord, StepRecord,
+};
+pub use model::{GateError, GateLimits, RuleSet};

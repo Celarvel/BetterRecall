@@ -1,0 +1,1821 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! TOML rule model, validation, limits and lossless `enabled` editing for Recall Gate.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use serde::Serialize;
+use serde_json::{Map, Number, Value};
+use toml_edit::{DocumentMut, Item, Table, Value as TomlValue};
+
+use super::expr::{Expr, Template};
+use super::schedule::{
+    ClockWindow, CronExpr, ScheduleSpec, parse_clock_hm, parse_duration_ms, parse_weekday,
+};
+
+pub struct GateLimits;
+
+impl GateLimits {
+    pub const MAX_RULES: usize = 200;
+    pub const MAX_STEPS: usize = 100;
+    pub const MAX_FOR_EACH: usize = 100;
+    pub const MAX_DEPTH: usize = 4;
+    pub const MAX_RUNS: usize = 32;
+    pub const MIN_TIMER_MS: u64 = 1_000;
+    pub const MAX_WAIT_MS: u64 = 24 * 60 * 60 * 1_000;
+    pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+    pub const HISTORY_PER_RULE: usize = 50;
+}
+
+pub const DEFAULT_ACTIONS_PER_MINUTE: u32 = 60;
+pub const DEFAULT_ACTION_TIMEOUT_MS: u64 = 60_000;
+pub const MAX_ACTION_TIMEOUT_MS: u64 = 3_600_000;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GateError {
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub message: String,
+}
+
+impl GateError {
+    pub fn new(line: Option<u32>, column: Option<u32>, message: impl Into<String>) -> Self {
+        Self {
+            line,
+            column,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for GateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.line, self.column) {
+            (Some(l), Some(c)) => write!(f, "line {l}, col {c}: {}", self.message),
+            (Some(l), None) => write!(f, "line {l}: {}", self.message),
+            _ => write!(f, "{}", self.message),
+        }
+    }
+}
+
+impl std::error::Error for GateError {}
+
+#[derive(Debug, Clone)]
+pub struct RuleSet {
+    pub(crate) text: String,
+    pub(crate) actions_per_minute: u32,
+    pub(crate) vars: HashMap<String, Value>,
+    pub(crate) rules: Vec<RuleDef>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RuleDef {
+    pub name: String,
+    pub enabled: bool,
+    pub max_running: u32,
+    pub on_busy: OnBusy,
+    pub debounce_ms: Option<u64>,
+    pub throttle_ms: Option<u64>,
+    pub cooldown_ms: Option<u64>,
+    pub between: Option<ClockWindow>,
+    pub trigger: TriggerDef,
+    pub steps: Vec<StepDef>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnBusy {
+    Drop,
+    Queue,
+    Replace,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TriggerDef {
+    pub kind: TriggerKind,
+    pub when: Option<Expr>,
+    pub cancel_on: Option<CancelOnDef>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CancelOnDef {
+    pub message: String,
+    pub where_expr: Option<Expr>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum TriggerKind {
+    Capture {
+        app: Option<String>,
+        title_contains: Option<String>,
+        text_contains: Option<String>,
+        kind: Option<String>,
+    },
+    AppSwitch {
+        app: Option<String>,
+        title_contains: Option<String>,
+    },
+    Idle,
+    Active,
+    Locked,
+    Unlocked,
+    Paused,
+    Resumed,
+    Power {
+        on_battery: Option<bool>,
+        below: Option<u8>,
+    },
+    Started,
+    Message(String),
+    Schedule(ScheduleSpec),
+    Manual,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StepDef {
+    pub id: Option<String>,
+    pub guard: Option<Expr>,
+    pub between: Option<ClockWindow>,
+    pub timeout_ms: Option<u64>,
+    pub retry: Option<RetryDef>,
+    pub on_error: Vec<StepDef>,
+    pub action: ActionDef,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RetryDef {
+    pub times: u32,
+    pub backoff_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinMode {
+    All,
+    First,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ValueExpr {
+    Expr(Expr),
+    Literal(Value),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PayloadTemplate {
+    Bool(bool),
+    Number(Number),
+    Str(Template),
+    Array(Vec<PayloadTemplate>),
+    Object(Vec<(String, PayloadTemplate)>),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ActionDef {
+    Sleep {
+        ms: u64,
+    },
+    Emit {
+        message: Template,
+        payload: Option<PayloadTemplate>,
+    },
+    Set {
+        assignments: Vec<(String, ValueExpr)>,
+    },
+    Let {
+        bindings: Vec<(String, ValueExpr)>,
+    },
+    Ipc {
+        line: Template,
+    },
+    Notify {
+        title: Template,
+        text: Template,
+    },
+    PowerShell {
+        file: Option<Template>,
+        command: Option<Template>,
+        args: Vec<Template>,
+    },
+    Program {
+        path: Template,
+        args: Vec<Template>,
+    },
+    WriteFile {
+        path: Template,
+        text: Template,
+        append: bool,
+    },
+    Http {
+        url: Template,
+        method: HttpMethod,
+        body: Option<Template>,
+        timeout_ms: Option<u64>,
+    },
+    WaitFor {
+        message: String,
+        where_expr: Option<Expr>,
+        timeout_ms: u64,
+    },
+    Call {
+        rule: String,
+        payload: Option<PayloadTemplate>,
+    },
+    Stop {
+        rule: String,
+    },
+    Reset {
+        rule: String,
+    },
+    ForEach {
+        expr: Expr,
+        item_var: String,
+        max: usize,
+        body: Vec<StepDef>,
+    },
+    Parallel {
+        branches: Vec<Vec<StepDef>>,
+        join: JoinMode,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HttpMethod {
+    Get,
+    Post,
+}
+
+impl HttpMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HttpMethod::Get => "GET",
+            HttpMethod::Post => "POST",
+        }
+    }
+}
+
+impl RuleSet {
+    pub fn parse(toml_text: &str) -> Result<RuleSet, Vec<GateError>> {
+        let doc: DocumentMut = match toml_text.parse() {
+            Ok(d) => d,
+            Err(e) => {
+                let (line, col) = e
+                    .span()
+                    .map(|s| offset_to_line_col(toml_text, s.start))
+                    .map(|(l, c)| (Some(l), Some(c)))
+                    .unwrap_or((None, None));
+                return Err(vec![GateError::new(line, col, e.message().to_string())]);
+            }
+        };
+
+        let mut p = DocParser {
+            src: toml_text,
+            errors: Vec::new(),
+        };
+        let mut actions_per_minute = DEFAULT_ACTIONS_PER_MINUTE;
+        let mut vars = HashMap::new();
+        let mut rules = Vec::new();
+
+        for (key, item) in doc.iter() {
+            match key {
+                "version" => match item.as_integer() {
+                    Some(1) => {}
+                    Some(other) => p.err_item(item, format!("unsupported version {other}, expected 1")),
+                    None => p.err_item(item, "version must be integer 1"),
+                },
+                "limits" => {
+                    if let Some(tbl) = item.as_table_like() {
+                        for (lk, lv) in tbl.iter() {
+                            if lk == "actions_per_minute" {
+                                match lv.as_integer() {
+                                    Some(n) if n >= 1 && n <= i64::from(u32::MAX) => {
+                                        actions_per_minute = n as u32;
+                                    }
+                                    _ => p.err_item(lv, "actions_per_minute must be a positive integer"),
+                                }
+                            } else {
+                                p.err_item(lv, format!("unknown [limits] key '{lk}'"));
+                            }
+                        }
+                    } else {
+                        p.err_item(item, "[limits] must be a table");
+                    }
+                }
+                "vars" => {
+                    if let Some(tbl) = item.as_table_like() {
+                        for (vk, vv) in tbl.iter() {
+                            match item_to_json(vv) {
+                                Ok(v) => {
+                                    if let Err(msg) = check_json_payload_size(&v) {
+                                        p.err_item(vv, msg);
+                                    } else {
+                                        vars.insert(vk.to_string(), v);
+                                    }
+                                }
+                                Err(msg) => p.err_item(vv, msg),
+                            }
+                        }
+                    } else {
+                        p.err_item(item, "[vars] must be a table");
+                    }
+                }
+                "rule" => {
+                    if let Some(arr) = item.as_array_of_tables() {
+                        if arr.len() > GateLimits::MAX_RULES {
+                            p.err_item(
+                                item,
+                                format!("too many rules: {} (max {})", arr.len(), GateLimits::MAX_RULES),
+                            );
+                        }
+                        let mut seen = HashSet::new();
+                        for tbl in arr.iter() {
+                            if let Some(rule) = p.parse_rule(tbl) {
+                                if !seen.insert(rule.name.clone()) {
+                                    p.err_span(
+                                        tbl.span(),
+                                        format!("duplicate rule name '{}'", rule.name),
+                                    );
+                                } else {
+                                    rules.push(rule);
+                                }
+                            }
+                        }
+                    } else {
+                        p.err_item(item, "[[rule]] must be an array of tables");
+                    }
+                }
+                other => p.err_item(item, format!("unknown top-level key '{other}'")),
+            }
+        }
+
+        if !p.errors.is_empty() {
+            return Err(p.errors);
+        }
+
+        Ok(RuleSet {
+            text: toml_text.to_string(),
+            actions_per_minute,
+            vars,
+            rules,
+        })
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn rule_names(&self) -> Vec<String> {
+        self.rules.iter().map(|r| r.name.clone()).collect()
+    }
+
+    pub fn powerful_rules(&self) -> Vec<String> {
+        self.rules
+            .iter()
+            .filter(|r| r.enabled && steps_are_powerful(&r.steps))
+            .map(|r| r.name.clone())
+            .collect()
+    }
+
+    pub fn set_enabled(&self, rule: &str, on: bool) -> Result<RuleSet, GateError> {
+        let mut doc: DocumentMut = self.text.parse().map_err(|e: toml_edit::TomlError| {
+            let (line, col) = e
+                .span()
+                .map(|s| offset_to_line_col(&self.text, s.start))
+                .map(|(l, c)| (Some(l), Some(c)))
+                .unwrap_or((None, None));
+            GateError::new(line, col, e.message().to_string())
+        })?;
+        let Some(arr) = doc.get_mut("rule").and_then(Item::as_array_of_tables_mut) else {
+            return Err(GateError::new(None, None, format!("rule not found: {rule}")));
+        };
+        let mut found = false;
+        for tbl in arr.iter_mut() {
+            if tbl.get("name").and_then(Item::as_str) == Some(rule) {
+                tbl["enabled"] = toml_edit::value(on);
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(GateError::new(None, None, format!("rule not found: {rule}")));
+        }
+        let new_text = doc.to_string();
+        RuleSet::parse(&new_text).map_err(|mut errs| {
+            if errs.is_empty() {
+                GateError::new(None, None, "failed to re-parse edited rules")
+            } else {
+                errs.remove(0)
+            }
+        })
+    }
+}
+
+pub fn extract_http_host(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .or_else(|| {
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.starts_with("http://") {
+                Some(&trimmed[7..])
+            } else if lower.starts_with("https://") {
+                Some(&trimmed[8..])
+            } else {
+                None
+            }
+        })?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    if host_port.is_empty() {
+        return None;
+    }
+    if let Some(after_open) = host_port.strip_prefix('[') {
+        let end = after_open.find(']')?;
+        Some(after_open[..end].to_ascii_lowercase())
+    } else {
+        let host = host_port.split(':').next().unwrap_or("");
+        if host.is_empty() {
+            None
+        } else {
+            Some(host.to_ascii_lowercase())
+        }
+    }
+}
+
+pub fn is_local_host(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "[::1]"
+    )
+}
+
+fn steps_are_powerful(steps: &[StepDef]) -> bool {
+    for step in steps {
+        let action_powerful = match &step.action {
+            ActionDef::PowerShell { .. }
+            | ActionDef::Program { .. }
+            | ActionDef::WriteFile { .. } => true,
+            ActionDef::Http { url, .. } => {
+                if url.has_expr() {
+                    true
+                } else {
+                    !extract_http_host(url.raw()).is_some_and(|h| is_local_host(&h))
+                }
+            }
+            ActionDef::ForEach { body, .. } => steps_are_powerful(body),
+            ActionDef::Parallel { branches, .. } => {
+                branches.iter().any(|b| steps_are_powerful(b))
+            }
+            _ => false,
+        };
+        if action_powerful || steps_are_powerful(&step.on_error) {
+            return true;
+        }
+    }
+    false
+}
+
+fn offset_to_line_col(text: &str, offset: usize) -> (u32, u32) {
+    let clamped = offset.min(text.len());
+    let mut line = 1u32;
+    let mut col = 1u32;
+    for (idx, ch) in text.char_indices() {
+        if idx >= clamped {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else if ch != '\r' {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+struct DocParser<'a> {
+    src: &'a str,
+    errors: Vec<GateError>,
+}
+
+impl<'a> DocParser<'a> {
+    fn err_span(&mut self, span: Option<std::ops::Range<usize>>, msg: impl Into<String>) {
+        let (line, col) = span
+            .map(|s| offset_to_line_col(self.src, s.start))
+            .map(|(l, c)| (Some(l), Some(c)))
+            .unwrap_or((None, None));
+        self.errors.push(GateError::new(line, col, msg));
+    }
+
+    fn err_item(&mut self, item: &Item, msg: impl Into<String>) {
+        self.err_span(item.span(), msg);
+    }
+
+    fn err_val(&mut self, val: &TomlValue, msg: impl Into<String>) {
+        self.err_span(val.span(), msg);
+    }
+
+    fn parse_rule(&mut self, tbl: &Table) -> Option<RuleDef> {
+        let name = match tbl.get("name").and_then(Item::as_str) {
+            Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+            _ => {
+                self.err_span(tbl.span(), "rule must have a non-empty 'name'");
+                return None;
+            }
+        };
+        let enabled = match tbl.get("enabled") {
+            None => true,
+            Some(item) => match item.as_bool() {
+                Some(b) => b,
+                None => {
+                    self.err_item(item, "'enabled' must be a boolean");
+                    true
+                }
+            },
+        };
+        let max_running = match tbl.get("max_running") {
+            None => 1u32,
+            Some(item) => match item.as_integer() {
+                Some(n) if n >= 1 && (n as usize) <= GateLimits::MAX_RUNS => n as u32,
+                _ => {
+                    self.err_item(
+                        item,
+                        format!("'max_running' must be between 1 and {}", GateLimits::MAX_RUNS),
+                    );
+                    1
+                }
+            },
+        };
+        let on_busy = match tbl.get("on_busy") {
+            None => OnBusy::Drop,
+            Some(item) => match item.as_str() {
+                Some("drop") => OnBusy::Drop,
+                Some("queue") => OnBusy::Queue,
+                Some("replace") => OnBusy::Replace,
+                _ => {
+                    self.err_item(item, "'on_busy' must be 'drop', 'queue', or 'replace'");
+                    OnBusy::Drop
+                }
+            },
+        };
+        let mut debounce_ms = self.parse_opt_timer_item(tbl.get("debounce"), "debounce");
+        let mut throttle_ms = self.parse_opt_timer_item(tbl.get("throttle"), "throttle");
+        let mut cooldown_ms = self.parse_opt_timer_item(tbl.get("cooldown"), "cooldown");
+        let mut between = self.parse_opt_between_item(tbl.get("between"));
+
+        for (k, v) in tbl.iter() {
+            if !matches!(
+                k,
+                "name"
+                    | "enabled"
+                    | "max_running"
+                    | "on_busy"
+                    | "debounce"
+                    | "throttle"
+                    | "cooldown"
+                    | "between"
+                    | "trigger"
+                    | "step"
+            ) {
+                self.err_item(v, format!("unknown rule key '{k}'"));
+            }
+        }
+
+        let trigger_item = match tbl.get("trigger") {
+            Some(t) => t,
+            None => {
+                self.err_span(tbl.span(), format!("rule '{name}' missing [rule.trigger]"));
+                return None;
+            }
+        };
+        let trigger = self.parse_trigger(
+            trigger_item,
+            &mut debounce_ms,
+            &mut throttle_ms,
+            &mut cooldown_ms,
+            &mut between,
+        )?;
+
+        let mut step_count = 0usize;
+        let mut steps = Vec::new();
+        if let Some(step_item) = tbl.get("step") {
+            if let Some(arr) = step_item.as_array_of_tables() {
+                for st in arr.iter() {
+                    if let Some(s) = self.parse_step_table(st, 1, &mut step_count) {
+                        steps.push(s);
+                    }
+                }
+            } else if let Some(arr) = step_item.as_array() {
+                for sv in arr.iter() {
+                    if let Some(s) = self.parse_step_value(sv, 1, &mut step_count) {
+                        steps.push(s);
+                    }
+                }
+            } else {
+                self.err_item(step_item, "'step' must be an array of tables");
+            }
+        }
+        if step_count > GateLimits::MAX_STEPS {
+            self.err_span(
+                tbl.span(),
+                format!(
+                    "rule '{name}' has {step_count} steps (max {})",
+                    GateLimits::MAX_STEPS
+                ),
+            );
+        }
+
+        Some(RuleDef {
+            name,
+            enabled,
+            max_running,
+            on_busy,
+            debounce_ms,
+            throttle_ms,
+            cooldown_ms,
+            between,
+            trigger,
+            steps,
+        })
+    }
+
+    fn parse_opt_timer_item(&mut self, item: Option<&Item>, field: &str) -> Option<u64> {
+        let item = item?;
+        let Some(s) = item.as_str() else {
+            self.err_item(item, format!("'{field}' must be a duration string"));
+            return None;
+        };
+        match parse_duration_ms(s) {
+            Ok(ms) if ms < GateLimits::MIN_TIMER_MS => {
+                self.err_item(
+                    item,
+                    format!(
+                        "'{field}' must be at least {}ms",
+                        GateLimits::MIN_TIMER_MS
+                    ),
+                );
+                None
+            }
+            Ok(ms) if ms > GateLimits::MAX_WAIT_MS => {
+                self.err_item(
+                    item,
+                    format!("'{field}' exceeds maximum 24h"),
+                );
+                None
+            }
+            Ok(ms) => Some(ms),
+            Err(e) => {
+                self.err_item(item, e);
+                None
+            }
+        }
+    }
+
+    fn parse_opt_between_item(&mut self, item: Option<&Item>) -> Option<ClockWindow> {
+        let item = item?;
+        let Some(arr) = item.as_array() else {
+            self.err_item(item, "'between' must be an array [\"HH:MM\", \"HH:MM\"]");
+            return None;
+        };
+        if arr.len() != 2 {
+            self.err_item(item, "'between' must have exactly 2 times");
+            return None;
+        }
+        let (Some(a), Some(b)) = (arr.get(0).and_then(TomlValue::as_str), arr.get(1).and_then(TomlValue::as_str)) else {
+            self.err_item(item, "'between' entries must be strings");
+            return None;
+        };
+        match ClockWindow::parse(a, b) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                self.err_item(item, e);
+                None
+            }
+        }
+    }
+
+    fn parse_trigger(
+        &mut self,
+        item: &Item,
+        debounce_ms: &mut Option<u64>,
+        throttle_ms: &mut Option<u64>,
+        cooldown_ms: &mut Option<u64>,
+        between: &mut Option<ClockWindow>,
+    ) -> Option<TriggerDef> {
+        let Some(tbl) = item.as_table_like() else {
+            self.err_item(item, "[rule.trigger] must be a table");
+            return None;
+        };
+        let mut kind: Option<TriggerKind> = None;
+        let mut when: Option<Expr> = None;
+        let mut cancel_on: Option<CancelOnDef> = None;
+
+        for (k, v) in tbl.iter() {
+            match k {
+                "when" => match v.as_str() {
+                    Some(s) => match Expr::parse(s) {
+                        Ok(e) => when = Some(e),
+                        Err(err) => self.err_item(v, format!("invalid trigger.when: {err}")),
+                    },
+                    None => self.err_item(v, "trigger.when must be a string"),
+                },
+                "between" => {
+                    if let Some(w) = self.parse_opt_between_item(Some(v)) {
+                        *between = Some(w);
+                    }
+                }
+                "debounce" => {
+                    if let Some(ms) = self.parse_opt_timer_item(Some(v), "debounce") {
+                        *debounce_ms = Some(ms);
+                    }
+                }
+                "throttle" => {
+                    if let Some(ms) = self.parse_opt_timer_item(Some(v), "throttle") {
+                        *throttle_ms = Some(ms);
+                    }
+                }
+                "cooldown" => {
+                    if let Some(ms) = self.parse_opt_timer_item(Some(v), "cooldown") {
+                        *cooldown_ms = Some(ms);
+                    }
+                }
+                "cancel_on" => {
+                    if let Some(msg) = v.as_str() {
+                        cancel_on = Some(CancelOnDef {
+                            message: msg.to_string(),
+                            where_expr: None,
+                        });
+                    } else if let Some(ct) = v.as_table_like() {
+                        let msg = ct.get("message").and_then(Item::as_str);
+                        let where_expr = match ct.get("where") {
+                            None => None,
+                            Some(wi) => match wi.as_str() {
+                                Some(ws) => match Expr::parse(ws) {
+                                    Ok(e) => Some(e),
+                                    Err(err) => {
+                                        self.err_item(wi, format!("invalid cancel_on.where: {err}"));
+                                        None
+                                    }
+                                },
+                                None => {
+                                    self.err_item(wi, "cancel_on.where must be a string");
+                                    None
+                                }
+                            },
+                        };
+                        if let Some(m) = msg {
+                            cancel_on = Some(CancelOnDef {
+                                message: m.to_string(),
+                                where_expr,
+                            });
+                        } else {
+                            self.err_item(v, "cancel_on requires 'message'");
+                        }
+                    } else {
+                        self.err_item(v, "cancel_on must be a table or message name string");
+                    }
+                }
+                "capture" => {
+                    if kind.is_some() {
+                        self.err_item(v, "trigger may only have one event source");
+                        continue;
+                    }
+                    if v.as_bool() == Some(true) {
+                        kind = Some(TriggerKind::Capture {
+                            app: None,
+                            title_contains: None,
+                            text_contains: None,
+                            kind: None,
+                        });
+                    } else if let Some(ct) = v.as_table_like() {
+                        let mut app = None;
+                        let mut title_contains = None;
+                        let mut text_contains = None;
+                        let mut cap_kind = None;
+                        for (ck, cv) in ct.iter() {
+                            match ck {
+                                "app" => app = self.req_str_item(cv, "capture.app"),
+                                "title_contains" => {
+                                    title_contains = self.req_str_item(cv, "capture.title_contains")
+                                }
+                                "text_contains" => {
+                                    text_contains = self.req_str_item(cv, "capture.text_contains")
+                                }
+                                "kind" => cap_kind = self.req_str_item(cv, "capture.kind"),
+                                _ => self.err_item(cv, format!("unknown capture key '{ck}'")),
+                            }
+                        }
+                        kind = Some(TriggerKind::Capture {
+                            app,
+                            title_contains,
+                            text_contains,
+                            kind: cap_kind,
+                        });
+                    } else {
+                        self.err_item(v, "trigger.capture must be a table or true");
+                    }
+                }
+                "app_switch" => {
+                    if kind.is_some() {
+                        self.err_item(v, "trigger may only have one event source");
+                        continue;
+                    }
+                    if v.as_bool() == Some(true) {
+                        kind = Some(TriggerKind::AppSwitch {
+                            app: None,
+                            title_contains: None,
+                        });
+                    } else if let Some(at) = v.as_table_like() {
+                        let mut app = None;
+                        let mut title_contains = None;
+                        for (ak, av) in at.iter() {
+                            match ak {
+                                "app" => app = self.req_str_item(av, "app_switch.app"),
+                                "title_contains" => {
+                                    title_contains =
+                                        self.req_str_item(av, "app_switch.title_contains")
+                                }
+                                _ => self.err_item(av, format!("unknown app_switch key '{ak}'")),
+                            }
+                        }
+                        kind = Some(TriggerKind::AppSwitch {
+                            app,
+                            title_contains,
+                        });
+                    } else {
+                        self.err_item(v, "trigger.app_switch must be a table or true");
+                    }
+                }
+                "idle" | "active" | "locked" | "unlocked" | "paused" | "resumed" | "started"
+                | "manual" => {
+                    if v.as_bool() != Some(true) {
+                        self.err_item(v, format!("trigger.{k} must be true"));
+                        continue;
+                    }
+                    if kind.is_some() {
+                        self.err_item(v, "trigger may only have one event source");
+                        continue;
+                    }
+                    kind = Some(match k {
+                        "idle" => TriggerKind::Idle,
+                        "active" => TriggerKind::Active,
+                        "locked" => TriggerKind::Locked,
+                        "unlocked" => TriggerKind::Unlocked,
+                        "paused" => TriggerKind::Paused,
+                        "resumed" => TriggerKind::Resumed,
+                        "started" => TriggerKind::Started,
+                        _ => TriggerKind::Manual,
+                    });
+                }
+                "power" => {
+                    if kind.is_some() {
+                        self.err_item(v, "trigger may only have one event source");
+                        continue;
+                    }
+                    if let Some(pt) = v.as_table_like() {
+                        let mut on_battery = None;
+                        let mut below = None;
+                        for (pk, pv) in pt.iter() {
+                            match pk {
+                                "on_battery" => match pv.as_bool() {
+                                    Some(b) => on_battery = Some(b),
+                                    None => self.err_item(pv, "power.on_battery must be bool"),
+                                },
+                                "below" => match pv.as_integer() {
+                                    Some(n) if (0..=100).contains(&n) => below = Some(n as u8),
+                                    _ => self.err_item(pv, "power.below must be 0..=100"),
+                                },
+                                _ => self.err_item(pv, format!("unknown power key '{pk}'")),
+                            }
+                        }
+                        kind = Some(TriggerKind::Power { on_battery, below });
+                    } else {
+                        self.err_item(v, "trigger.power must be a table");
+                    }
+                }
+                "message" => {
+                    if kind.is_some() {
+                        self.err_item(v, "trigger may only have one event source");
+                        continue;
+                    }
+                    if let Some(m) = self.req_str_item(v, "trigger.message") {
+                        kind = Some(TriggerKind::Message(m));
+                    }
+                }
+                "schedule" => {
+                    if kind.is_some() {
+                        self.err_item(v, "trigger may only have one event source");
+                        continue;
+                    }
+                    if let Some(spec) = self.parse_schedule(v) {
+                        kind = Some(TriggerKind::Schedule(spec));
+                    }
+                }
+                other => self.err_item(v, format!("unknown trigger key '{other}'")),
+            }
+        }
+
+        let Some(kind) = kind else {
+            self.err_item(item, "trigger must specify an event source");
+            return None;
+        };
+        let summary = trigger_summary(&kind);
+        Some(TriggerDef {
+            kind,
+            when,
+            cancel_on,
+            summary,
+        })
+    }
+
+    fn parse_schedule(&mut self, item: &Item) -> Option<ScheduleSpec> {
+        let Some(tbl) = item.as_table_like() else {
+            self.err_item(item, "trigger.schedule must be a table");
+            return None;
+        };
+        let has_every = tbl.get("every").is_some();
+        let has_at = tbl.get("at").is_some();
+        let has_cron = tbl.get("cron").is_some();
+        let count = usize::from(has_every) + usize::from(has_at) + usize::from(has_cron);
+        if count != 1 {
+            self.err_item(
+                item,
+                "schedule must specify exactly one of 'every', 'at', or 'cron'",
+            );
+            return None;
+        }
+        for (k, v) in tbl.iter() {
+            if !matches!(k, "every" | "at" | "days" | "cron") {
+                self.err_item(v, format!("unknown schedule key '{k}'"));
+            }
+        }
+        if let Some(ev) = tbl.get("every") {
+            let s = self.req_str_item(ev, "schedule.every")?;
+            match parse_duration_ms(&s) {
+                Ok(ms) if ms < GateLimits::MIN_TIMER_MS => {
+                    self.err_item(
+                        ev,
+                        format!(
+                            "schedule.every must be at least {}ms",
+                            GateLimits::MIN_TIMER_MS
+                        ),
+                    );
+                    None
+                }
+                Ok(ms) => Some(ScheduleSpec::Every {
+                    raw: s,
+                    interval_ms: ms,
+                }),
+                Err(e) => {
+                    self.err_item(ev, e);
+                    None
+                }
+            }
+        } else if let Some(at) = tbl.get("at") {
+            let s = self.req_str_item(at, "schedule.at")?;
+            let (hour, minute) = match parse_clock_hm(&s) {
+                Ok(hm) => hm,
+                Err(e) => {
+                    self.err_item(at, e);
+                    return None;
+                }
+            };
+            let days = if let Some(di) = tbl.get("days") {
+                let Some(arr) = di.as_array() else {
+                    self.err_item(di, "schedule.days must be an array of day names");
+                    return None;
+                };
+                let mut out = Vec::new();
+                for dv in arr.iter() {
+                    let Some(ds) = dv.as_str() else {
+                        self.err_val(dv, "schedule.days entries must be strings");
+                        continue;
+                    };
+                    match parse_weekday(ds) {
+                        Ok(w) => out.push(w),
+                        Err(e) => self.err_val(dv, e),
+                    }
+                }
+                Some(out)
+            } else {
+                None
+            };
+            Some(ScheduleSpec::At { hour, minute, days })
+        } else if let Some(cr) = tbl.get("cron") {
+            let s = self.req_str_item(cr, "schedule.cron")?;
+            match CronExpr::parse(&s) {
+                Ok(c) => Some(ScheduleSpec::Cron(c)),
+                Err(e) => {
+                    self.err_item(cr, e);
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    }
+
+    fn parse_step_table(
+        &mut self,
+        tbl: &Table,
+        depth: usize,
+        step_count: &mut usize,
+    ) -> Option<StepDef> {
+        self.parse_step_like(tbl, tbl.span(), depth, step_count)
+    }
+
+    fn parse_step_value(
+        &mut self,
+        val: &TomlValue,
+        depth: usize,
+        step_count: &mut usize,
+    ) -> Option<StepDef> {
+        let Some(tbl) = val.as_inline_table() else {
+            self.err_val(val, "step must be a table");
+            return None;
+        };
+        self.parse_step_like(tbl, val.span(), depth, step_count)
+    }
+
+    fn parse_step_like(
+        &mut self,
+        tbl: &dyn toml_edit::TableLike,
+        span: Option<std::ops::Range<usize>>,
+        depth: usize,
+        step_count: &mut usize,
+    ) -> Option<StepDef> {
+        *step_count += 1;
+        if depth > GateLimits::MAX_DEPTH {
+            self.err_span(
+                span,
+                format!("step nesting exceeds max depth {}", GateLimits::MAX_DEPTH),
+            );
+            return None;
+        }
+
+        let mut id = tbl.get("id").and_then(Item::as_str).map(String::from);
+        if let Some(id_item) = tbl.get("id")
+            && id_item.as_str().is_none()
+        {
+            self.err_item(id_item, "step.id must be a string");
+        }
+        let guard = match tbl.get("if") {
+            None => None,
+            Some(item) => match item.as_str() {
+                Some(s) => match Expr::parse(s) {
+                    Ok(e) => Some(e),
+                    Err(err) => {
+                        self.err_item(item, format!("invalid step.if: {err}"));
+                        None
+                    }
+                },
+                None => {
+                    self.err_item(item, "step.if must be a string");
+                    None
+                }
+            },
+        };
+        let between = self.parse_opt_between_item(tbl.get("between"));
+        let timeout_ms = match tbl.get("timeout") {
+            None => None,
+            Some(item) => match item.as_str().map(parse_duration_ms) {
+                Some(Ok(ms)) if ms >= GateLimits::MIN_TIMER_MS && ms <= MAX_ACTION_TIMEOUT_MS => {
+                    Some(ms)
+                }
+                Some(Ok(_)) => {
+                    self.err_item(item, "step.timeout must be between 1s and 1h");
+                    None
+                }
+                Some(Err(e)) => {
+                    self.err_item(item, e);
+                    None
+                }
+                None => {
+                    self.err_item(item, "step.timeout must be a duration string");
+                    None
+                }
+            },
+        };
+        let retry = self.parse_opt_retry(tbl.get("retry"));
+        let mut on_error = Vec::new();
+        if let Some(oe) = tbl.get("on_error") {
+            if let Some(arr) = oe.as_array() {
+                for sv in arr.iter() {
+                    if let Some(s) = self.parse_step_value(sv, depth + 1, step_count) {
+                        on_error.push(s);
+                    }
+                }
+            } else {
+                self.err_item(oe, "step.on_error must be an array of step tables");
+            }
+        }
+
+        let mut action: Option<ActionDef> = None;
+        let mut set_action = |this: &mut Self, item: &Item, act: ActionDef| {
+            if action.is_some() {
+                this.err_item(item, "step may only define one action");
+            } else {
+                action = Some(act);
+            }
+        };
+
+        for (k, v) in tbl.iter() {
+            match k {
+                "id" | "if" | "between" | "timeout" | "retry" | "on_error" | "payload" | "max"
+                | "as" | "do" | "join" => {}
+                "sleep" => {
+                    if let Some(s) = self.req_str_item(v, "sleep") {
+                        match parse_duration_ms(&s) {
+                            Ok(ms) if ms < GateLimits::MIN_TIMER_MS => self.err_item(
+                                v,
+                                format!("sleep must be at least {}ms", GateLimits::MIN_TIMER_MS),
+                            ),
+                            Ok(ms) if ms > GateLimits::MAX_WAIT_MS => {
+                                self.err_item(v, "sleep exceeds maximum 24h")
+                            }
+                            Ok(ms) => set_action(self, v, ActionDef::Sleep { ms }),
+                            Err(e) => self.err_item(v, e),
+                        }
+                    }
+                }
+                "emit" => {
+                    if let Some(s) = v.as_str() {
+                        if let Some(msg) = self.parse_template_item(v, s) {
+                            let payload = tbl
+                                .get("payload")
+                                .and_then(|pi| self.parse_payload_template_item(pi));
+                            set_action(self, v, ActionDef::Emit { message: msg, payload });
+                        }
+                    } else if let Some(et) = v.as_table_like() {
+                        let msg_str = et
+                            .get("message")
+                            .or_else(|| et.get("name"))
+                            .and_then(Item::as_str);
+                        if let Some(ms) = msg_str {
+                            if let Some(msg) = self.parse_template_item(v, ms) {
+                                let payload = et
+                                    .get("payload")
+                                    .or_else(|| tbl.get("payload"))
+                                    .and_then(|pi| self.parse_payload_template_item(pi));
+                                set_action(self, v, ActionDef::Emit { message: msg, payload });
+                            }
+                        } else {
+                            self.err_item(v, "emit table requires 'message'");
+                        }
+                    } else {
+                        self.err_item(v, "emit must be a string or table");
+                    }
+                }
+                "set" => {
+                    if let Some(assignments) = self.parse_value_expr_map(v, "set") {
+                        set_action(self, v, ActionDef::Set { assignments });
+                    }
+                }
+                "let" => {
+                    if let Some(bindings) = self.parse_value_expr_map(v, "let") {
+                        set_action(self, v, ActionDef::Let { bindings });
+                    }
+                }
+                "ipc" => {
+                    if let Some(s) = v.as_str() {
+                        if let Some(line) = self.parse_template_item(v, s) {
+                            set_action(self, v, ActionDef::Ipc { line });
+                        }
+                    } else if let Some(it) = v.as_table_like() {
+                        if id.is_none()
+                            && let Some(sub_id) = it.get("id").and_then(Item::as_str)
+                        {
+                            id = Some(sub_id.to_string());
+                        }
+                        if let Some(ls) = it.get("line").and_then(Item::as_str) {
+                            if let Some(line) = self.parse_template_item(v, ls) {
+                                set_action(self, v, ActionDef::Ipc { line });
+                            }
+                        } else {
+                            self.err_item(v, "ipc table requires 'line'");
+                        }
+                    } else {
+                        self.err_item(v, "ipc must be a string or table");
+                    }
+                }
+                "notify" => {
+                    if let Some(nt) = v.as_table_like() {
+                        let title_s = nt
+                            .get("title")
+                            .and_then(Item::as_str)
+                            .unwrap_or("Recall Gate");
+                        let text_item = nt.get("text");
+                        let Some(text_s) = text_item.and_then(Item::as_str) else {
+                            self.err_item(v, "notify requires 'text'");
+                            continue;
+                        };
+                        if let (Some(title), Some(text)) = (
+                            self.parse_template_item(v, title_s),
+                            self.parse_template_item(text_item.unwrap_or(v), text_s),
+                        ) {
+                            set_action(self, v, ActionDef::Notify { title, text });
+                        }
+                    } else {
+                        self.err_item(v, "notify must be a table");
+                    }
+                }
+                "powershell" => {
+                    if let Some(pt) = v.as_table_like() {
+                        let file = pt
+                            .get("file")
+                            .and_then(|fi| self.req_template_item(fi, "powershell.file"));
+                        let command = pt
+                            .get("command")
+                            .and_then(|ci| self.req_template_item(ci, "powershell.command"));
+                        if file.is_some() == command.is_some() {
+                            self.err_item(
+                                v,
+                                "powershell requires exactly one of 'file' or 'command'",
+                            );
+                            continue;
+                        }
+                        let args = self.parse_opt_template_array(pt.get("args"), "powershell.args");
+                        set_action(
+                            self,
+                            v,
+                            ActionDef::PowerShell {
+                                file,
+                                command,
+                                args,
+                            },
+                        );
+                    } else {
+                        self.err_item(v, "powershell must be a table");
+                    }
+                }
+                "program" => {
+                    if let Some(pt) = v.as_table_like() {
+                        let Some(path_item) = pt.get("path") else {
+                            self.err_item(v, "program requires 'path'");
+                            continue;
+                        };
+                        if let Some(path) = self.req_template_item(path_item, "program.path") {
+                            let args =
+                                self.parse_opt_template_array(pt.get("args"), "program.args");
+                            set_action(self, v, ActionDef::Program { path, args });
+                        }
+                    } else {
+                        self.err_item(v, "program must be a table");
+                    }
+                }
+                "write" | "append" => {
+                    let append = k == "append";
+                    if let Some(wt) = v.as_table_like() {
+                        let (Some(pi), Some(ti)) = (wt.get("path"), wt.get("text")) else {
+                            self.err_item(v, format!("{k} requires 'path' and 'text'"));
+                            continue;
+                        };
+                        if let (Some(path), Some(text)) = (
+                            self.req_template_item(pi, "path"),
+                            self.req_template_item(ti, "text"),
+                        ) {
+                            set_action(
+                                self,
+                                v,
+                                ActionDef::WriteFile { path, text, append },
+                            );
+                        }
+                    } else {
+                        self.err_item(v, format!("{k} must be a table"));
+                    }
+                }
+                "http" => {
+                    if let Some(ht) = v.as_table_like() {
+                        let Some(ui) = ht.get("url") else {
+                            self.err_item(v, "http requires 'url'");
+                            continue;
+                        };
+                        let Some(url) = self.req_template_item(ui, "http.url") else {
+                            continue;
+                        };
+                        let method = match ht.get("method") {
+                            None => HttpMethod::Get,
+                            Some(mi) => match mi.as_str() {
+                                Some(m) if m.eq_ignore_ascii_case("GET") => HttpMethod::Get,
+                                Some(m) if m.eq_ignore_ascii_case("POST") => HttpMethod::Post,
+                                _ => {
+                                    self.err_item(mi, "http.method must be 'GET' or 'POST'");
+                                    HttpMethod::Get
+                                }
+                            },
+                        };
+                        let body = ht
+                            .get("body")
+                            .and_then(|bi| self.req_template_item(bi, "http.body"));
+                        let http_timeout = match ht.get("timeout") {
+                            None => None,
+                            Some(ti) => match ti.as_str().map(parse_duration_ms) {
+                                Some(Ok(ms))
+                                    if ms >= GateLimits::MIN_TIMER_MS
+                                        && ms <= MAX_ACTION_TIMEOUT_MS =>
+                                {
+                                    Some(ms)
+                                }
+                                _ => {
+                                    self.err_item(ti, "http.timeout must be between 1s and 1h");
+                                    None
+                                }
+                            },
+                        };
+                        set_action(
+                            self,
+                            v,
+                            ActionDef::Http {
+                                url,
+                                method,
+                                body,
+                                timeout_ms: http_timeout,
+                            },
+                        );
+                    } else {
+                        self.err_item(v, "http must be a table");
+                    }
+                }
+                "wait_for" => {
+                    if let Some(wt) = v.as_table_like() {
+                        let Some(msg) = wt.get("message").and_then(Item::as_str) else {
+                            self.err_item(v, "wait_for requires 'message'");
+                            continue;
+                        };
+                        let where_expr = match wt.get("where") {
+                            None => None,
+                            Some(wi) => match wi.as_str() {
+                                Some(ws) => match Expr::parse(ws) {
+                                    Ok(e) => Some(e),
+                                    Err(err) => {
+                                        self.err_item(wi, format!("invalid wait_for.where: {err}"));
+                                        None
+                                    }
+                                },
+                                None => {
+                                    self.err_item(wi, "wait_for.where must be a string");
+                                    None
+                                }
+                            },
+                        };
+                        let wait_timeout = match wt.get("timeout").or_else(|| tbl.get("timeout")) {
+                            None => DEFAULT_ACTION_TIMEOUT_MS,
+                            Some(ti) => match ti.as_str().map(parse_duration_ms) {
+                                Some(Ok(ms))
+                                    if ms >= GateLimits::MIN_TIMER_MS
+                                        && ms <= GateLimits::MAX_WAIT_MS =>
+                                {
+                                    ms
+                                }
+                                Some(Ok(_)) => {
+                                    self.err_item(ti, "wait_for.timeout must be between 1s and 24h");
+                                    DEFAULT_ACTION_TIMEOUT_MS
+                                }
+                                Some(Err(e)) => {
+                                    self.err_item(ti, e);
+                                    DEFAULT_ACTION_TIMEOUT_MS
+                                }
+                                None => {
+                                    self.err_item(ti, "wait_for.timeout must be a duration string");
+                                    DEFAULT_ACTION_TIMEOUT_MS
+                                }
+                            },
+                        };
+                        set_action(
+                            self,
+                            v,
+                            ActionDef::WaitFor {
+                                message: msg.to_string(),
+                                where_expr,
+                                timeout_ms: wait_timeout,
+                            },
+                        );
+                    } else {
+                        self.err_item(v, "wait_for must be a table");
+                    }
+                }
+                "call" => {
+                    if let Some(rule) = self.req_str_item(v, "call") {
+                        let payload = tbl
+                            .get("payload")
+                            .and_then(|pi| self.parse_payload_template_item(pi));
+                        set_action(self, v, ActionDef::Call { rule, payload });
+                    }
+                }
+                "stop" => {
+                    if let Some(rule) = self.req_str_item(v, "stop") {
+                        set_action(self, v, ActionDef::Stop { rule });
+                    }
+                }
+                "reset" => {
+                    if let Some(rule) = self.req_str_item(v, "reset") {
+                        set_action(self, v, ActionDef::Reset { rule });
+                    }
+                }
+                "for_each" => {
+                    if let Some(expr_s) = self.req_str_item(v, "for_each") {
+                        let expr = match Expr::parse(&expr_s) {
+                            Ok(e) => e,
+                            Err(err) => {
+                                self.err_item(v, format!("invalid for_each expression: {err}"));
+                                continue;
+                            }
+                        };
+                        let max = match tbl.get("max") {
+                            None => GateLimits::MAX_FOR_EACH,
+                            Some(mi) => match mi.as_integer() {
+                                Some(n) if n >= 1 && (n as usize) <= GateLimits::MAX_FOR_EACH => {
+                                    n as usize
+                                }
+                                _ => {
+                                    self.err_item(
+                                        mi,
+                                        format!(
+                                            "for_each max must be 1..={}",
+                                            GateLimits::MAX_FOR_EACH
+                                        ),
+                                    );
+                                    GateLimits::MAX_FOR_EACH
+                                }
+                            },
+                        };
+                        let item_var = tbl
+                            .get("as")
+                            .and_then(Item::as_str)
+                            .unwrap_or("item")
+                            .to_string();
+                        let mut body = Vec::new();
+                        if let Some(do_item) = tbl.get("do") {
+                            if let Some(arr) = do_item.as_array() {
+                                for sv in arr.iter() {
+                                    if let Some(s) =
+                                        self.parse_step_value(sv, depth + 1, step_count)
+                                    {
+                                        body.push(s);
+                                    }
+                                }
+                            } else {
+                                self.err_item(do_item, "for_each 'do' must be an array of steps");
+                            }
+                        } else {
+                            self.err_item(v, "for_each requires 'do' step array");
+                        }
+                        set_action(
+                            self,
+                            v,
+                            ActionDef::ForEach {
+                                expr,
+                                item_var,
+                                max,
+                                body,
+                            },
+                        );
+                    }
+                }
+                "parallel" => {
+                    let Some(arr) = v.as_array() else {
+                        self.err_item(v, "parallel must be an array of step arrays");
+                        continue;
+                    };
+                    let join = match tbl.get("join") {
+                        None => JoinMode::All,
+                        Some(ji) => match ji.as_str() {
+                            Some("all") => JoinMode::All,
+                            Some("first") => JoinMode::First,
+                            _ => {
+                                self.err_item(ji, "parallel.join must be 'all' or 'first'");
+                                JoinMode::All
+                            }
+                        },
+                    };
+                    let mut branches = Vec::new();
+                    for bv in arr.iter() {
+                        let Some(b_arr) = bv.as_array() else {
+                            self.err_val(bv, "each parallel branch must be an array of steps");
+                            continue;
+                        };
+                        let mut b_steps = Vec::new();
+                        for sv in b_arr.iter() {
+                            if let Some(s) = self.parse_step_value(sv, depth + 1, step_count) {
+                                b_steps.push(s);
+                            }
+                        }
+                        branches.push(b_steps);
+                    }
+                    set_action(self, v, ActionDef::Parallel { branches, join });
+                }
+                other => self.err_item(v, format!("unknown step key '{other}'")),
+            }
+        }
+
+        let Some(action) = action else {
+            self.err_span(span, "step must specify an action");
+            return None;
+        };
+
+        Some(StepDef {
+            id,
+            guard,
+            between,
+            timeout_ms,
+            retry,
+            on_error,
+            action,
+        })
+    }
+
+    fn parse_opt_retry(&mut self, item: Option<&Item>) -> Option<RetryDef> {
+        let item = item?;
+        let Some(tbl) = item.as_table_like() else {
+            self.err_item(item, "retry must be a table");
+            return None;
+        };
+        let times = match tbl.get("times").and_then(Item::as_integer) {
+            Some(n) if (1..=20).contains(&n) => n as u32,
+            _ => {
+                self.err_item(item, "retry.times must be an integer 1..=20");
+                return None;
+            }
+        };
+        let backoff_ms = match tbl.get("backoff") {
+            None => GateLimits::MIN_TIMER_MS,
+            Some(bi) => match bi.as_str().map(parse_duration_ms) {
+                Some(Ok(ms)) if ms >= GateLimits::MIN_TIMER_MS && ms <= GateLimits::MAX_WAIT_MS => {
+                    ms
+                }
+                _ => {
+                    self.err_item(bi, "retry.backoff must be between 1s and 24h");
+                    GateLimits::MIN_TIMER_MS
+                }
+            },
+        };
+        Some(RetryDef { times, backoff_ms })
+    }
+
+    fn parse_value_expr_map(
+        &mut self,
+        item: &Item,
+        field: &str,
+    ) -> Option<Vec<(String, ValueExpr)>> {
+        let Some(tbl) = item.as_table_like() else {
+            self.err_item(item, format!("'{field}' must be a table"));
+            return None;
+        };
+        let mut out = Vec::new();
+        for (k, v) in tbl.iter() {
+            if let Some(s) = v.as_str() {
+                match Expr::parse(s) {
+                    Ok(e) => out.push((k.to_string(), ValueExpr::Expr(e))),
+                    Err(err) => self.err_item(v, format!("invalid {field}.{k}: {err}")),
+                }
+            } else {
+                match item_to_json(v) {
+                    Ok(val) => out.push((k.to_string(), ValueExpr::Literal(val))),
+                    Err(err) => self.err_item(v, err),
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn req_str_item(&mut self, item: &Item, field: &str) -> Option<String> {
+        match item.as_str() {
+            Some(s) => Some(s.to_string()),
+            None => {
+                self.err_item(item, format!("'{field}' must be a string"));
+                None
+            }
+        }
+    }
+
+    fn parse_template_item(&mut self, item: &Item, raw: &str) -> Option<Template> {
+        match Template::parse(raw) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                self.err_item(item, e);
+                None
+            }
+        }
+    }
+
+    fn req_template_item(&mut self, item: &Item, field: &str) -> Option<Template> {
+        let s = self.req_str_item(item, field)?;
+        self.parse_template_item(item, &s)
+    }
+
+    fn parse_opt_template_array(&mut self, item: Option<&Item>, field: &str) -> Vec<Template> {
+        let Some(item) = item else {
+            return Vec::new();
+        };
+        let Some(arr) = item.as_array() else {
+            self.err_item(item, format!("'{field}' must be an array of strings"));
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for v in arr.iter() {
+            match v.as_str() {
+                Some(s) => match Template::parse(s) {
+                    Ok(t) => out.push(t),
+                    Err(e) => self.err_val(v, e),
+                },
+                None => self.err_val(v, format!("'{field}' items must be strings")),
+            }
+        }
+        out
+    }
+
+    fn parse_payload_template_item(&mut self, item: &Item) -> Option<PayloadTemplate> {
+        match item {
+            Item::Value(v) => self.parse_payload_template_val(v),
+            Item::Table(t) => {
+                let mut entries = Vec::new();
+                for (k, v) in t.iter() {
+                    if let Some(pt) = self.parse_payload_template_item(v) {
+                        entries.push((k.to_string(), pt));
+                    }
+                }
+                Some(PayloadTemplate::Object(entries))
+            }
+            _ => {
+                self.err_item(item, "unsupported payload value");
+                None
+            }
+        }
+    }
+
+    fn parse_payload_template_val(&mut self, val: &TomlValue) -> Option<PayloadTemplate> {
+        match val {
+            TomlValue::String(s) => {
+                let raw = s.value();
+                if raw.len() > GateLimits::MAX_PAYLOAD_BYTES {
+                    self.err_val(val, "payload string exceeds 64 KB limit");
+                    return None;
+                }
+                match Template::parse(raw) {
+                    Ok(t) => Some(PayloadTemplate::Str(t)),
+                    Err(e) => {
+                        self.err_val(val, e);
+                        None
+                    }
+                }
+            }
+            TomlValue::Integer(i) => Some(PayloadTemplate::Number(Number::from(*i.value()))),
+            TomlValue::Float(f) => Number::from_f64(*f.value())
+                .map(PayloadTemplate::Number)
+                .or_else(|| {
+                    self.err_val(val, "invalid float in payload");
+                    None
+                }),
+            TomlValue::Boolean(b) => Some(PayloadTemplate::Bool(*b.value())),
+            TomlValue::Array(arr) => {
+                let mut out = Vec::new();
+                for v in arr.iter() {
+                    if let Some(pt) = self.parse_payload_template_val(v) {
+                        out.push(pt);
+                    }
+                }
+                Some(PayloadTemplate::Array(out))
+            }
+            TomlValue::InlineTable(it) => {
+                let mut entries = Vec::new();
+                for (k, v) in it.iter() {
+                    if let Some(pt) = self.parse_payload_template_val(v) {
+                        entries.push((k.to_string(), pt));
+                    }
+                }
+                Some(PayloadTemplate::Object(entries))
+            }
+            TomlValue::Datetime(d) => Some(PayloadTemplate::Str(
+                Template::parse(&d.value().to_string()).ok()?,
+            )),
+        }
+    }
+}
+
+fn item_to_json(item: &Item) -> Result<Value, String> {
+    match item {
+        Item::Value(v) => val_to_json(v),
+        Item::Table(t) => {
+            let mut m = Map::new();
+            for (k, v) in t.iter() {
+                m.insert(k.to_string(), item_to_json(v)?);
+            }
+            Ok(Value::Object(m))
+        }
+        _ => Err("unsupported TOML value".to_string()),
+    }
+}
+
+fn val_to_json(val: &TomlValue) -> Result<Value, String> {
+    match val {
+        TomlValue::String(s) => Ok(Value::String(s.value().clone())),
+        TomlValue::Integer(i) => Ok(Value::Number(Number::from(*i.value()))),
+        TomlValue::Float(f) => Number::from_f64(*f.value())
+            .map(Value::Number)
+            .ok_or_else(|| "invalid float".to_string()),
+        TomlValue::Boolean(b) => Ok(Value::Bool(*b.value())),
+        TomlValue::Datetime(d) => Ok(Value::String(d.value().to_string())),
+        TomlValue::Array(arr) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for v in arr.iter() {
+                out.push(val_to_json(v)?);
+            }
+            Ok(Value::Array(out))
+        }
+        TomlValue::InlineTable(it) => {
+            let mut m = Map::new();
+            for (k, v) in it.iter() {
+                m.insert(k.to_string(), val_to_json(v)?);
+            }
+            Ok(Value::Object(m))
+        }
+    }
+}
+
+pub(crate) fn check_json_payload_size(v: &Value) -> Result<(), String> {
+    match v {
+        Value::String(s) => {
+            if s.len() > GateLimits::MAX_PAYLOAD_BYTES {
+                return Err(format!(
+                    "payload string exceeds {} bytes",
+                    GateLimits::MAX_PAYLOAD_BYTES
+                ));
+            }
+            Ok(())
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                check_json_payload_size(item)?;
+            }
+            Ok(())
+        }
+        Value::Object(map) => {
+            for val in map.values() {
+                check_json_payload_size(val)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn trigger_summary(kind: &TriggerKind) -> String {
+    match kind {
+        TriggerKind::Capture {
+            app,
+            title_contains,
+            text_contains,
+            kind,
+        } => {
+            let mut parts = Vec::new();
+            if let Some(a) = app {
+                parts.push(format!("app={a}"));
+            }
+            if let Some(k) = kind {
+                parts.push(format!("kind={k}"));
+            }
+            if title_contains.is_some() {
+                parts.push("title".to_string());
+            }
+            if text_contains.is_some() {
+                parts.push("text".to_string());
+            }
+            if parts.is_empty() {
+                "capture".to_string()
+            } else {
+                format!("capture {}", parts.join(" "))
+            }
+        }
+        TriggerKind::AppSwitch { app, .. } => match app {
+            Some(a) => format!("app_switch app={a}"),
+            None => "app_switch".to_string(),
+        },
+        TriggerKind::Idle => "idle".to_string(),
+        TriggerKind::Active => "active".to_string(),
+        TriggerKind::Locked => "locked".to_string(),
+        TriggerKind::Unlocked => "unlocked".to_string(),
+        TriggerKind::Paused => "paused".to_string(),
+        TriggerKind::Resumed => "resumed".to_string(),
+        TriggerKind::Power { on_battery, below } => {
+            let mut parts = Vec::new();
+            if let Some(b) = on_battery {
+                parts.push(format!("on_battery={b}"));
+            }
+            if let Some(p) = below {
+                parts.push(format!("below={p}%"));
+            }
+            if parts.is_empty() {
+                "power".to_string()
+            } else {
+                format!("power {}", parts.join(" "))
+            }
+        }
+        TriggerKind::Started => "started".to_string(),
+        TriggerKind::Message(m) => format!("message {m}"),
+        TriggerKind::Schedule(spec) => spec.summary(),
+        TriggerKind::Manual => "manual".to_string(),
+    }
+}
