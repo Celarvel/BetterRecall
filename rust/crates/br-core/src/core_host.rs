@@ -99,9 +99,25 @@ impl CoreHost {
         let blobs = Arc::new(BlobCipher::from_vault(vault.clone()));
 
         let vault_for_cb = vault.clone();
+        let last_protection = Mutex::new(settings.current().security.key_protection);
         let settings_guard = settings.on_changed_guarded(move |s| {
             Log::set_level(Log::parse_level(Some(&s.log.level)));
-            vault_for_cb.migrate_if_needed();
+            // LOCK: the vault gate is held across TPM calls (load, health check), so a save only re-wraps when key protection changed, off the saving thread.
+            {
+                let mut last = last_protection.lock().unwrap_or_else(|e| e.into_inner());
+                if *last == s.security.key_protection {
+                    return;
+                }
+                *last = s.security.key_protection.clone();
+            }
+            let vault = vault_for_cb.clone();
+            if thread::Builder::new()
+                .name("BetterRecall.KeyRewrap".to_string())
+                .spawn(move || vault.migrate_if_needed())
+                .is_err()
+            {
+                vault_for_cb.migrate_if_needed();
+            }
         });
 
         Arc::new(Self {
