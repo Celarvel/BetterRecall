@@ -1,6 +1,6 @@
 # Recall Gate: technical design (0.6.0)
 
-Draft for review, 2026-12-17. Plan: `docs\v0.6.0-plan.md` section 2.4. Nothing here is built yet. Decisions marked **[review]** need a yes/no before code starts.
+Reviewed 2026-12-17 22:00; decisions in section 10. Plan: `docs\v0.6.0-plan.md` section 2.4.
 
 ## 1. Where it runs
 
@@ -23,7 +23,7 @@ All come from things the agent already produces. No new hooks.
 | BetterRecall start | after store open and rules load |
 | schedule | gate timer heap: `every = "30s"`, `at = "08:00"`, `days = ["mon".."fri"]`, and 5-field cron (own small parser, no new crate) |
 | message | gate bus (`emit` action) |
-| manual | UI button (UI pipe verb `gate run <rule>`), hotkey (`RegisterHotKey`, same table as the existing hotkeys). **[review]** CLI/public-pipe manual trigger: off in 0.6.0, since it would let any allowed outside program start rules |
+| manual | UI button (UI pipe verb `gate run <rule>`), hotkey (`RegisterHotKey`, same table as the existing hotkeys). CLI/public pipe: public verb `gate run <rule>`, only when setting `gate.allowOutsideTrigger` is on (default off) and the client passes `ipc.allowClients`; audited like other public verbs |
 
 ## 3. Rules file format (TOML)
 
@@ -104,7 +104,7 @@ Hard limits (checked at load): 200 rules, 100 steps per rule, for-each 100 items
 | Windows notification | existing tray balloon (`message_window.rs` `notify`) | none |
 | PowerShell | `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -File <script> <args...>` or `-Command <text>` with values only as `$args` | outbound only (below) |
 | Run a program | `CreateProcessW` with exe path + argument list, no shell string | outbound only |
-| Write / append file | only inside folders listed in a new setting `gate.writeFolders` (default `Documents\BetterRecall Gate`) | **[review]** |
+| Write / append file | only inside folders listed in a new setting `gate.writeFolders` (default `Documents\BetterRecall Gate`); path canonicalised, no reparse points | |
 | Local endpoint | `ureq` (already in `br-core`), `localhost`/`127.0.0.1`/`::1` only unless the host is in `gate.allowHosts` | |
 | emit / set / call / stop / reset | in the engine | |
 
@@ -119,16 +119,16 @@ Reuses the `settings_guard.rs` pattern.
 - Load once at start into RAM. Reload only after the write path above.
 - While running: a `ReadDirectoryChangesW` watcher on `gate\`. On any change, hash the file. Same hash as the last write = own write, ignore. Different: keep the rules in RAM, write the last-good copy back from meta, notify the user, add a `privacy.log` line (`rules file changed outside BetterRecall; restored`).
 - At start, file hash doesn't match the guard (changed while the app was off): don't load it. Move it to `gate\rejected\rules-<time>.toml`, load the meta copy, notify. Settings > Recall Gate shows "A changed rules file was found" with View and Accept. Accept needs `confirm-presence` (Hello or password), then goes through the normal write path.
-- Guard and meta both missing (first run, or keys reset): start with no rules, never trust the file. **[review]** Or ask once with presence to accept the file found.
+- Guard and meta both missing (first run, or keys reset) but a rules file exists: start with no rules, move the file to `gate\rejected\`, and offer it through the same View / Accept banner (Accept needs presence).
 - Store not open (key waiting for the passphrase): the engine doesn't start, since nothing can be verified or read. It starts after unlock.
 
 Direct Edit: UI verb `gate edit-begin` makes `gate\edit\rules-<nonce>.toml` (copy of RAM rules), the UI opens it in the user's editor (`ShellExecute` "edit") and watches it. On save the UI shows a diff and Apply; Apply needs presence, then `gate edit-apply <nonce>` re-reads, validates and writes through the guarded path. The temp file is deleted after apply or cancel.
 
-**[review]** Presence for powerful edits: adding or enabling a rule with PowerShell, run program, file write or a non-local host could also ask for presence in the GUI (like weakening privacy settings). Recommended: yes.
+Presence for powerful edits: any save, import or apply that adds or enables a rule with PowerShell, run program, file write or a non-local host needs `confirm-presence` (like weakening privacy settings).
 
 ## 6. Locked use
 
-- `ipc.requireUnlocked` already does what the plan's new switch does: when false, public pipe and MCP keep answering after an automatic relock, and never after a user Lock or the panic key (`unlocked_for`, `AgentState::is_open` fails closed on `user_locked`). **[review]** Proposal: reuse it instead of a new key. Flip its default to false (locked use on), show it in Settings > IPC and MCP and onboarding as "Keep scripts, MCP and Recall Gate working while BetterRecall locks itself", and keep saved choices (a saved `true` stays). Recall Gate follows the same switch.
+- New setting `ipc.workWhileLocked` (default true) replaces `ipc.requireUnlocked`: when on, public pipe, MCP and Recall Gate keep working after an automatic relock, never after a user Lock or the panic key. Allowed = `!user_locked && (workWhileLocked || unlocked_for_pipes)`. Upgrades keep their behaviour: a saved `ipc.requireUnlocked` maps to `workWhileLocked = !requireUnlocked`; new installs get true. Turning it on is a privacy weakening (presence). Shown in Settings > IPC and MCP and onboarding as "Keep scripts, MCP and Recall Gate working while BetterRecall locks itself".
 - Rules pause on user Lock, panic key and passphrase wait. Timers keep their due times; a run that was due during the pause runs once at unlock (no catch-up storm). Each locked run is logged and marked in Settings.
 - Stricter clients while locked: `ipc.allowClients` entries gain an optional pin, `path|sha256:<hex>` or `path|signer:<subject>`. While locked, only pinned entries whose file hash or Authenticode signer matches at connect are accepted; everything else gets `Client not allowed.` even with an empty list. Unlocked behaviour is unchanged. The Settings list shows a "Pin" action that fills in the current hash or signer.
 
@@ -150,11 +150,11 @@ Settings > Recall Gate (new page): rule list (toggle, name, trigger summary, las
 6. UI page and editor; translations.
 7. Docs: System Capabilities + architecture doc (new thread, verbs, setting keys).
 
-## 10. Open points for review
+## 10. Review decisions (2026-12-17)
 
-1. Reuse `ipc.requireUnlocked` (default flipped) instead of a new setting key.
-2. Manual trigger from the CLI/public pipe: off in 0.6.0?
-3. File write restricted to `gate.writeFolders`?
-4. Presence when adding or enabling rules with powerful actions?
-5. First run with a rules file but no guard: ignore it, or offer to accept with presence?
-6. DeskMatey items left in 2.2 (an `allowClients` preset needs a known DeskMatey exe path; a split `PipeClient` crate depends on DeskMatey's language): wait for DeskMatey's runtime decision?
+1. New setting key `ipc.workWhileLocked` instead of reusing `ipc.requireUnlocked` (section 6).
+2. Manual trigger from CLI/public pipe: built in 0.6.0, default off (`gate.allowOutsideTrigger`).
+3. File write only inside `gate.writeFolders`.
+4. Presence when adding or enabling rules with powerful actions.
+5. Rules file found with no guard: offer to accept with presence.
+6. DeskMatey items in 2.2 wait for DeskMatey's runtime decision.
