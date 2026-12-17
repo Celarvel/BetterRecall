@@ -497,6 +497,29 @@ impl GateRuntime {
         new.powerful_rules().iter().any(|n| !old.contains(n))
     }
 
+    fn presence_error(&self, new: &RuleSet, all: bool) -> AgentError {
+        let old: Vec<String> = if all {
+            Vec::new()
+        } else {
+            self.lock()
+                .rules
+                .as_ref()
+                .map(|r| r.powerful_rules())
+                .unwrap_or_default()
+        };
+        let names: Vec<String> = new
+            .powerful_rules()
+            .into_iter()
+            .filter(|n| !old.contains(n))
+            .collect();
+        let mut msg = ERR_PRESENCE.to_string();
+        for line in new.powerful_summary(&names) {
+            msg.push('\n');
+            msg.push_str(&line);
+        }
+        AgentError::InvalidOperation(msg)
+    }
+
     fn apply(&self, text: &str, presence_ok: bool) -> Result<String, AgentError> {
         if text.len() > MAX_RULES_BYTES {
             return Err(AgentError::InvalidOperation("This rules file is too large.".to_string()));
@@ -515,7 +538,7 @@ impl GateRuntime {
             )
         })?;
         if self.needs_presence(&set) && !presence_ok {
-            return Err(AgentError::InvalidOperation(ERR_PRESENCE.to_string()));
+            return Err(self.presence_error(&set, false));
         }
         self.save(set)
     }
@@ -613,7 +636,7 @@ impl GateRuntime {
                     .set_enabled(&rule, on)
                     .map_err(|e| AgentError::InvalidOperation(e.message))?;
                 if on && self.needs_presence(&next) && !presence_ok {
-                    return Err(AgentError::InvalidOperation(ERR_PRESENCE.to_string()));
+                    return Err(self.presence_error(&next, false));
                 }
                 self.save(next)
             }
@@ -637,12 +660,15 @@ impl GateRuntime {
                 ser(json!({ "files": files, "first": first }))
             }
             GateCall::AcceptRejected { name, presence_ok } => {
-                if !presence_ok {
-                    return Err(AgentError::InvalidOperation(ERR_PRESENCE.to_string()));
-                }
                 let path = self.rejected_path(&name)?;
                 let text = GateGuard::read_rejected(&path)
                     .map_err(|e| AgentError::InvalidOperation(format!("Couldn't read the file: {e}")))?;
+                if !presence_ok {
+                    return Err(match RuleSet::parse(&text) {
+                        Ok(set) => self.presence_error(&set, true),
+                        Err(_) => AgentError::InvalidOperation(ERR_PRESENCE.to_string()),
+                    });
+                }
                 let r = self.apply(&text, true)?;
                 let _ = GateGuard::delete_rejected(&path);
                 Ok(r)

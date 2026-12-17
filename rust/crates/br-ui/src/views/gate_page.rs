@@ -64,6 +64,9 @@ enum GateDialog {
     Presence {
         error: Option<String>,
     },
+    Review {
+        lines: Vec<(String, String)>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -213,7 +216,7 @@ impl GateView {
                     Ok(()) => this.reload(cx),
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
                         this.pending_presence = Some(PendingGateAction::EnableRule { rule, on });
-                        this.start_presence(window, cx);
+                        this.review_then_presence(&e.message, window, cx);
                     }
                     Err(e) => {
                         this.banner = Some((
@@ -392,7 +395,7 @@ impl GateView {
                     }
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
                         this.pending_presence = Some(PendingGateAction::SetToml { toml, is_add });
-                        this.start_presence(window, cx);
+                        this.review_then_presence(&e.message, window, cx);
                     }
                     Err(e) => {
                         this.dialog = Some(GateDialog::Editor {
@@ -477,7 +480,7 @@ impl GateView {
                     }
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
                         this.pending_presence = Some(PendingGateAction::ImportToml(toml));
-                        this.start_presence(window, cx);
+                        this.review_then_presence(&e.message, window, cx);
                     }
                     Err(e) => {
                         this.banner = Some((
@@ -602,7 +605,7 @@ impl GateView {
                     }
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
                         this.pending_presence = Some(PendingGateAction::EditApply(nonce));
-                        this.start_presence(window, cx);
+                        this.review_then_presence(&e.message, window, cx);
                     }
                     Err(e) => {
                         this.banner = Some((
@@ -692,7 +695,7 @@ impl GateView {
                     }
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
                         this.pending_presence = Some(PendingGateAction::AcceptRejected(name));
-                        this.start_presence(window, cx);
+                        this.review_then_presence(&e.message, window, cx);
                     }
                     Err(e) => {
                         this.banner = Some((
@@ -745,6 +748,16 @@ impl GateView {
             i.focus(window, cx);
         });
         self.dialog = Some(GateDialog::Presence { error });
+    }
+
+    fn review_then_presence(&mut self, message: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let lines = review_lines(message);
+        if lines.is_empty() {
+            self.start_presence(window, cx);
+            return;
+        }
+        self.dialog = Some(GateDialog::Review { lines });
+        cx.notify();
     }
 
     fn start_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -903,6 +916,39 @@ impl GateView {
     ) -> Option<AnyElement> {
         let dialog = self.dialog.clone()?;
         match dialog {
+            GateDialog::Review { lines } => {
+                let mut col = v_flex()
+                    .w(px(520.0))
+                    .max_h(px(380.0))
+                    .gap(px(6.0))
+                    .child(
+                        body(tr("Check what these rules will do. Only continue if you wrote them or trust where they came from."))
+                            .text_color(t.text_primary),
+                    );
+                let mut last_rule = String::new();
+                for (rule, what) in lines {
+                    if rule != last_rule {
+                        col = col.child(body_strong(rule.clone()).text_color(t.text_primary));
+                        last_rule = rule;
+                    }
+                    col = col.child(caption(what).text_color(t.text_secondary));
+                }
+                Some(render_content_dialog_async(
+                    "gate-review-dialog",
+                    tr("Review rule actions"),
+                    col.into_any_element(),
+                    tr("Continue"),
+                    tr("Cancel"),
+                    false,
+                    false,
+                    t,
+                    cx.listener(|this, _, window, cx| {
+                        this.dialog = None;
+                        this.start_presence(window, cx);
+                    }),
+                    cx.listener(|this, _, window, cx| this.cancel_presence(window, cx)),
+                ))
+            }
             GateDialog::Presence { error } => Some(render_presence_password_dialog(
                 "gate-presence-dialog",
                 "gate-presence-input",
@@ -1460,4 +1506,28 @@ impl Render for GateView {
                 col.child(v_flex().w_full().gap(px(6.0)).children(rules_els))
             })
     }
+}
+
+fn review_lines(message: &str) -> Vec<(String, String)> {
+    message
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let rule = parts.next()?.to_string();
+            let kind = parts.next()?;
+            let detail = parts.next().unwrap_or("");
+            let what = match kind {
+                "powershell-file" => trf("Runs the PowerShell script {0}", &[&detail]),
+                "powershell" if detail.is_empty() => tr("Runs a PowerShell command").to_string(),
+                "powershell" => trf("Runs the PowerShell command {0}", &[&detail]),
+                "program" => trf("Runs the program {0}", &[&detail]),
+                "write" => trf("Writes to the file {0}", &[&detail]),
+                "http" => trf("Sends data to {0}", &[&detail]),
+                "http-dynamic" => trf("Sends data to an address built when it runs: {0}", &[&detail]),
+                _ => detail.to_string(),
+            };
+            Some((rule, what))
+        })
+        .collect()
 }

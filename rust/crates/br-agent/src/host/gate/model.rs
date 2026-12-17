@@ -383,6 +383,21 @@ impl RuleSet {
             .collect()
     }
 
+    pub fn powerful_summary(&self, names: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for r in self.rules.iter().filter(|r| names.contains(&r.name)) {
+            let mut items = Vec::new();
+            collect_powerful(&r.steps, &mut items);
+            for (kind, detail) in items {
+                let line = format!("{}\t{kind}\t{detail}", one_line(&r.name));
+                if !out.contains(&line) {
+                    out.push(line);
+                }
+            }
+        }
+        out
+    }
+
     pub fn set_enabled(&self, rule: &str, on: bool) -> Result<RuleSet, GateError> {
         let mut doc: DocumentMut = self.text.parse().map_err(|e: toml_edit::TomlError| {
             let (line, col) = e
@@ -471,6 +486,49 @@ fn steps_are_powerful(steps: &[StepDef]) -> bool {
         }
     }
     false
+}
+
+fn collect_powerful(steps: &[StepDef], out: &mut Vec<(&'static str, String)>) {
+    for step in steps {
+        match &step.action {
+            ActionDef::PowerShell { file: Some(f), .. } => {
+                out.push(("powershell-file", one_line(f.raw())));
+            }
+            ActionDef::PowerShell { command, .. } => {
+                out.push(("powershell", command.as_ref().map(|c| one_line(c.raw())).unwrap_or_default()));
+            }
+            ActionDef::Program { path, .. } => out.push(("program", one_line(path.raw()))),
+            ActionDef::WriteFile { path, .. } => out.push(("write", one_line(path.raw()))),
+            ActionDef::Http { url, .. } => {
+                if url.has_expr() {
+                    out.push(("http-dynamic", one_line(url.raw())));
+                } else {
+                    match extract_http_host(url.raw()) {
+                        Some(h) if is_local_host(&h) => {}
+                        Some(h) => out.push(("http", one_line(&h))),
+                        None => out.push(("http-dynamic", one_line(url.raw()))),
+                    }
+                }
+            }
+            ActionDef::ForEach { body, .. } => collect_powerful(body, out),
+            ActionDef::Parallel { branches, .. } => {
+                for b in branches {
+                    collect_powerful(b, out);
+                }
+            }
+            _ => {}
+        }
+        collect_powerful(&step.on_error, out);
+    }
+}
+
+fn one_line(s: &str) -> String {
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if s.chars().count() > 120 {
+        s.chars().take(117).collect::<String>() + "..."
+    } else {
+        s
+    }
 }
 
 fn offset_to_line_col(text: &str, offset: usize) -> (u32, u32) {
