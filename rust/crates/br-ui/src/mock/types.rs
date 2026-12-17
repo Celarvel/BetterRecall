@@ -8,6 +8,7 @@
 
 use crate::i18n::{tr, trf};
 use chrono::{DateTime, Local, Timelike, Utc};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CaptureKind {
@@ -1930,6 +1931,104 @@ pub fn format_duration(ms: i32) -> String {
     } else {
         format!("{m}:{s:02}")
     }
+}
+
+pub const GATE_MAX_ENCODED_BYTES: usize = 60 * 1024;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateRuleInfo {
+    pub name: String,
+    pub enabled: bool,
+    pub trigger: String,
+    #[serde(default)]
+    pub last_run: Option<i64>,
+    #[serde(default)]
+    pub last_result: Option<String>,
+    #[serde(default)]
+    pub running: u32,
+    #[serde(default)]
+    pub locked_run: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateStatusInfo {
+    #[serde(default)]
+    pub rules: u32,
+    #[serde(default)]
+    pub enabled: u32,
+    #[serde(default)]
+    pub running: u32,
+    #[serde(default)]
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateRejectedFile {
+    pub name: String,
+    #[serde(default)]
+    pub time: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateListReply {
+    #[serde(default)]
+    pub rules: Vec<GateRuleInfo>,
+    #[serde(default)]
+    pub status: GateStatusInfo,
+    #[serde(default)]
+    pub rejected: Vec<GateRejectedFile>,
+    #[serde(default)]
+    pub powerful: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateRunStep {
+    pub step: String,
+    pub result: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateRunRecord {
+    pub run_id: u64,
+    pub rule: String,
+    pub start: i64,
+    pub end: i64,
+    pub result: String,
+    #[serde(default)]
+    pub dry: bool,
+    #[serde(default)]
+    pub trigger: String,
+    #[serde(default)]
+    pub steps: Vec<GateRunStep>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateRejectedFirst {
+    pub name: String,
+    pub toml: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateRejectedReply {
+    #[serde(default)]
+    pub files: Vec<GateRejectedFile>,
+    #[serde(default)]
+    pub first: Option<GateRejectedFirst>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateEditBeginReply {
+    pub nonce: String,
+    pub path: String,
 }
 
 pub fn format_relative_time(ts: DateTime<Utc>, now: DateTime<Utc>) -> String {

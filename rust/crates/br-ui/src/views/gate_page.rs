@@ -1,0 +1,1463 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Settings > Recall Gate view: rejected-file banner, status line, toolbar, rule expanders,
+//! raw TOML editor, run history, direct edit bar, and confirm-presence retry flow.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::{h_flex, v_flex};
+
+use crate::fluent::controls::{
+    FluentButton, FluentInfoBar, FluentToggleSwitch, InfoBarSeverity, render_content_dialog_async,
+};
+use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
+use crate::fluent::page::row_width;
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, body_strong, caption};
+use crate::i18n::{tr, trf};
+use crate::mock::{
+    AgentApi, AgentError, AgentErrors, GATE_MAX_ENCODED_BYTES, GateEditBeginReply, GateListReply,
+    GateRuleInfo, GateRunRecord, format_date_time_g, format_relative_time, friendly_error_text,
+};
+use crate::views::presence::{
+    HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
+    decide_presence_start, render_presence_password_dialog,
+};
+use crate::views::settings::settings_page_width;
+
+const MAX_IMPORT_FILE_BYTES: u64 = 1024 * 1024;
+
+const NEW_RULE_TEMPLATE: &str = r#"[[rule]]
+name = "new-rule"
+enabled = true
+[rule.trigger]
+schedule = { every = "5m" }
+[[rule.step]]
+notify = { title = "Recall Gate", text = "Rule ran" }
+"#;
+
+#[derive(Debug, Clone)]
+enum GateDialog {
+    Editor {
+        is_add: bool,
+        errors: Vec<String>,
+        saving: bool,
+    },
+    History {
+        rule: String,
+        runs: Vec<GateRunRecord>,
+        error: Option<String>,
+    },
+    RejectedView {
+        name: String,
+        toml: String,
+    },
+    Presence {
+        error: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
+enum PendingGateAction {
+    SetToml { toml: String, is_add: bool },
+    ImportToml(String),
+    EnableRule { rule: String, on: bool },
+    AcceptRejected(String),
+    EditApply(String),
+}
+
+pub struct GateView {
+    agent: Arc<dyn AgentApi>,
+    list: GateListReply,
+    expanded: HashSet<String>,
+    busy: bool,
+    banner: Option<(InfoBarSeverity, String)>,
+    edit_session: Option<GateEditBeginReply>,
+    dialog: Option<GateDialog>,
+    editor_input: Entity<TextareaState>,
+    presence_input: Entity<InputState>,
+    presence_busy: bool,
+    pending_presence: Option<PendingGateAction>,
+    _presence_sub: Subscription,
+}
+
+fn check_toml_size(toml: &str) -> Result<(), String> {
+    let encoded = serde_json::to_string(toml).map_err(|_| tr("Invalid TOML string.").to_string())?;
+    if encoded.len() > GATE_MAX_ENCODED_BYTES {
+        return Err(tr("This rules file is too large (limit 60 KB).").to_string());
+    }
+    Ok(())
+}
+
+fn split_error_lines(msg: &str) -> Vec<String> {
+    let lines: Vec<String> = msg
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    if lines.is_empty() {
+        vec![msg.to_string()]
+    } else {
+        lines
+    }
+}
+
+fn format_unix_relative(ts: i64, now: DateTime<Utc>) -> String {
+    DateTime::from_timestamp(ts, 0)
+        .map(|dt| format_relative_time(dt, now))
+        .unwrap_or_default()
+}
+
+fn format_unix_datetime(ts: i64) -> String {
+    DateTime::from_timestamp(ts, 0)
+        .map(format_date_time_g)
+        .unwrap_or_default()
+}
+
+impl GateView {
+    pub fn new(agent: Arc<dyn AgentApi>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let list = if agent.is_live() {
+            GateListReply::default()
+        } else {
+            agent.gate_list().unwrap_or_default()
+        };
+        let editor_input = cx.new(|cx| TextareaState::new(window, cx));
+        let presence_input =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Unlock password")));
+        let presence_sub = cx.subscribe_in(
+            &presence_input,
+            window,
+            |this, _state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. })
+                    && matches!(this.dialog, Some(GateDialog::Presence { .. }))
+                {
+                    this.submit_presence(window, cx);
+                }
+            },
+        );
+        Self {
+            agent,
+            list,
+            expanded: HashSet::new(),
+            busy: false,
+            banner: None,
+            edit_session: None,
+            dialog: None,
+            editor_input,
+            presence_input,
+            presence_busy: false,
+            pending_presence: None,
+            _presence_sub: presence_sub,
+        }
+    }
+
+    pub fn has_dialog(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.dialog, Some(GateDialog::Presence { .. })) {
+            self.cancel_presence(window, cx);
+            return;
+        }
+        self.dialog = None;
+        cx.notify();
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.gate_list() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(list) => this.list = list,
+                    Err(e) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_rule(&mut self, rule: String, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.banner = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        let rule_call = rule.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.gate_enable(&rule_call, on) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match res {
+                    Ok(()) => this.reload(cx),
+                    Err(e) if AgentErrors::is_presence_required(&e.message) => {
+                        this.pending_presence = Some(PendingGateAction::EnableRule { rule, on });
+                        this.start_presence(window, cx);
+                    }
+                    Err(e) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_rule(&mut self, rule: String, dry: bool, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.banner = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        let rule_call = rule.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.gate_run(&rule_call, dry) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(_) => {
+                        let msg = if dry {
+                            trf("Dry run started for {0}.", &[&rule])
+                        } else {
+                            trf("Started {0}.", &[&rule])
+                        };
+                        this.banner = Some((InfoBarSeverity::Success, msg));
+                        this.reload(cx);
+                    }
+                    Err(e) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_history(&mut self, rule: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.banner = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        let rule_call = rule.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.gate_history(&rule_call) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(runs) => {
+                        this.dialog = Some(GateDialog::History {
+                            rule,
+                            runs,
+                            error: None,
+                        });
+                    }
+                    Err(e) => {
+                        this.dialog = Some(GateDialog::History {
+                            rule,
+                            runs: Vec::new(),
+                            error: Some(friendly_error_text(e.kind, Some(&e.message))),
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_editor(&mut self, is_add: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.banner = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.gate_get() }).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match res {
+                    Ok(mut toml) => {
+                        if is_add {
+                            if toml.trim().is_empty() {
+                                toml = format!("version = 1\n\n{NEW_RULE_TEMPLATE}");
+                            } else {
+                                if !toml.ends_with('\n') {
+                                    toml.push('\n');
+                                }
+                                toml.push('\n');
+                                toml.push_str(NEW_RULE_TEMPLATE);
+                            }
+                        }
+                        this.editor_input.update(cx, |st, cx| {
+                            st.set_value(toml, window, cx);
+                            st.focus(window, cx);
+                        });
+                        this.dialog = Some(GateDialog::Editor {
+                            is_add,
+                            errors: Vec::new(),
+                            saving: false,
+                        });
+                    }
+                    Err(e) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(GateDialog::Editor { is_add, saving, .. }) = self.dialog else {
+            return;
+        };
+        if saving {
+            return;
+        }
+        let toml = self.editor_input.read(cx).value().to_string();
+        if let Err(err) = check_toml_size(&toml) {
+            self.dialog = Some(GateDialog::Editor {
+                is_add,
+                errors: vec![err],
+                saving: false,
+            });
+            cx.notify();
+            return;
+        }
+        self.dialog = Some(GateDialog::Editor {
+            is_add,
+            errors: Vec::new(),
+            saving: true,
+        });
+        cx.notify();
+        let agent = self.agent.clone();
+        let toml_call = toml.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.gate_set(&toml_call) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(()) => {
+                        this.dialog = None;
+                        this.banner = Some((
+                            InfoBarSeverity::Success,
+                            tr("Rules saved.").to_string(),
+                        ));
+                        this.reload(cx);
+                    }
+                    Err(e) if AgentErrors::is_presence_required(&e.message) => {
+                        this.pending_presence = Some(PendingGateAction::SetToml { toml, is_add });
+                        this.start_presence(window, cx);
+                    }
+                    Err(e) => {
+                        this.dialog = Some(GateDialog::Editor {
+                            is_add,
+                            errors: split_error_lines(&friendly_error_text(e.kind, Some(&e.message))),
+                            saving: false,
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if !self.agent.is_live() {
+            let sample = self.agent.gate_get().unwrap_or_default();
+            self.finish_import(sample, window, cx);
+            return;
+        }
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("Import rules (.toml)").into()),
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let read_res = cx
+                .background_spawn(async move {
+                    let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+                    if meta.len() > MAX_IMPORT_FILE_BYTES {
+                        return Err(tr("This rules file is too large (limit 60 KB).").to_string());
+                    }
+                    std::fs::read_to_string(&path).map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| match read_res {
+                Ok(toml) => this.finish_import(toml, window, cx),
+                Err(msg) => {
+                    this.banner = Some((InfoBarSeverity::Error, msg));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn finish_import(&mut self, toml: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(err) = check_toml_size(&toml) {
+            self.banner = Some((InfoBarSeverity::Error, err));
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        self.banner = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        let toml_call = toml.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.gate_import(&toml_call) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match res {
+                    Ok(()) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Success,
+                            tr("Rules imported.").to_string(),
+                        ));
+                        this.reload(cx);
+                    }
+                    Err(e) if AgentErrors::is_presence_required(&e.message) => {
+                        this.pending_presence = Some(PendingGateAction::ImportToml(toml));
+                        this.start_presence(window, cx);
+                    }
+                    Err(e) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if !self.agent.is_live() {
+            self.banner = Some((
+                InfoBarSeverity::Success,
+                tr("Rules exported.").to_string(),
+            ));
+            cx.notify();
+            return;
+        }
+        let start_dir = std::env::var_os("USERPROFILE")
+            .map(|h| std::path::PathBuf::from(h).join("Documents"))
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let picked = cx.prompt_for_new_path(&start_dir, Some("rules.toml"));
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let Ok(Ok(Some(dest))) = picked.await else {
+                return;
+            };
+            let res = cx
+                .background_spawn(async move {
+                    let toml = agent.gate_export().map_err(|e| friendly_error_text(e.kind, Some(&e.message)))?;
+                    std::fs::write(&dest, toml).map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, _window, cx| {
+                match res {
+                    Ok(()) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Success,
+                            tr("Rules exported.").to_string(),
+                        ));
+                    }
+                    Err(msg) => {
+                        this.banner = Some((InfoBarSeverity::Error, msg));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn begin_direct_edit(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.banner = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        let is_live = agent.is_live();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.gate_edit_begin() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(session) => {
+                        if is_live
+                            && let Err(err) = crate::platform::shell::open_in_editor(&session.path)
+                        {
+                            this.banner = Some((InfoBarSeverity::Warning, err));
+                        }
+                        this.edit_session = Some(session);
+                    }
+                    Err(e) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_direct_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.edit_session.clone() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.banner = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        let nonce = session.nonce.clone();
+        let nonce_call = nonce.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.gate_edit_apply(&nonce_call) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match res {
+                    Ok(()) => {
+                        this.edit_session = None;
+                        this.banner = Some((
+                            InfoBarSeverity::Success,
+                            tr("Rules saved.").to_string(),
+                        ));
+                        this.reload(cx);
+                    }
+                    Err(e) if AgentErrors::is_presence_required(&e.message) => {
+                        this.pending_presence = Some(PendingGateAction::EditApply(nonce));
+                        this.start_presence(window, cx);
+                    }
+                    Err(e) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn cancel_direct_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.edit_session.take() else {
+            return;
+        };
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let _ = cx
+                .background_spawn(async move { agent.gate_edit_cancel(&session.nonce) })
+                .await;
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn view_rejected(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.banner = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.gate_rejected() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(reply) => {
+                        if let Some(first) = reply.first {
+                            this.dialog = Some(GateDialog::RejectedView {
+                                name: first.name,
+                                toml: first.toml,
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn accept_rejected(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.banner = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        let name_call = name.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.gate_accept_rejected(&name_call) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match res {
+                    Ok(()) => {
+                        this.dialog = None;
+                        this.banner = Some((
+                            InfoBarSeverity::Success,
+                            tr("Changed rules file accepted.").to_string(),
+                        ));
+                        this.reload(cx);
+                    }
+                    Err(e) if AgentErrors::is_presence_required(&e.message) => {
+                        this.pending_presence = Some(PendingGateAction::AcceptRejected(name));
+                        this.start_presence(window, cx);
+                    }
+                    Err(e) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn discard_rejected(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.banner = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.gate_discard_rejected(&name) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(()) => {
+                        this.dialog = None;
+                        this.reload(cx);
+                    }
+                    Err(e) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_presence_dialog(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.presence_input.update(cx, |i, cx| {
+            i.set_value(String::new(), window, cx);
+            i.focus(window, cx);
+        });
+        self.dialog = Some(GateDialog::Presence { error });
+    }
+
+    fn start_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if decide_presence_start(self.agent.as_ref()) == PresenceStart::NeedsPassword {
+            self.open_presence_dialog(None, window, cx);
+            cx.notify();
+            return;
+        }
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn({
+                    let agent = agent.clone();
+                    async move { agent.confirm_presence(None) }
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match classify_hello_presence(res, agent.password_status().set) {
+                    HelloPresenceOutcome::Confirmed => this.retry_pending_presence(window, cx),
+                    HelloPresenceOutcome::FallbackToPassword => {
+                        this.open_presence_dialog(None, window, cx);
+                        cx.notify();
+                    }
+                    HelloPresenceOutcome::Cancelled => {
+                        this.cancel_presence(window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn submit_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pass = self.presence_input.read(cx).value().to_string();
+        if pass.is_empty() || self.presence_busy {
+            return;
+        }
+        self.presence_busy = true;
+        self.presence_input
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.confirm_presence(Some(&pass)) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.presence_busy = false;
+                match res {
+                    Ok(()) => {
+                        this.dialog = None;
+                        this.retry_pending_presence(window, cx);
+                    }
+                    Err(e) => {
+                        this.dialog = Some(GateDialog::Presence {
+                            error: Some(friendly_error_text(e.kind, Some(&e.message))),
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn cancel_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.presence_input
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        let pending = self.pending_presence.take();
+        if let Some(PendingGateAction::SetToml { is_add, .. }) = pending {
+            self.dialog = Some(GateDialog::Editor {
+                is_add,
+                errors: vec![tr(PRESENCE_CANCEL_TEXT).to_string()],
+                saving: false,
+            });
+        } else {
+            self.dialog = None;
+            self.banner = Some((
+                InfoBarSeverity::Warning,
+                tr(PRESENCE_CANCEL_TEXT).to_string(),
+            ));
+        }
+        cx.notify();
+    }
+
+    fn retry_pending_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self.pending_presence.take() else {
+            return;
+        };
+        let agent = self.agent.clone();
+        let action_bg = action.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res: Result<(), AgentError> = cx
+                .background_spawn(async move {
+                    match action_bg {
+                        PendingGateAction::SetToml { toml, .. } => agent.gate_set(&toml),
+                        PendingGateAction::ImportToml(toml) => agent.gate_import(&toml),
+                        PendingGateAction::EnableRule { rule, on } => agent.gate_enable(&rule, on),
+                        PendingGateAction::AcceptRejected(name) => agent.gate_accept_rejected(&name),
+                        PendingGateAction::EditApply(nonce) => agent.gate_edit_apply(&nonce),
+                    }
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, _window, cx| {
+                this.busy = false;
+                match res {
+                    Ok(()) => {
+                        this.dialog = None;
+                        if matches!(action, PendingGateAction::EditApply(_)) {
+                            this.edit_session = None;
+                        }
+                        let msg = match action {
+                            PendingGateAction::SetToml { .. } | PendingGateAction::EditApply(_) => {
+                                Some(tr("Rules saved.").to_string())
+                            }
+                            PendingGateAction::ImportToml(_) => {
+                                Some(tr("Rules imported.").to_string())
+                            }
+                            PendingGateAction::AcceptRejected(_) => {
+                                Some(tr("Changed rules file accepted.").to_string())
+                            }
+                            PendingGateAction::EnableRule { .. } => None,
+                        };
+                        if let Some(m) = msg {
+                            this.banner = Some((InfoBarSeverity::Success, m));
+                        }
+                        this.reload(cx);
+                    }
+                    Err(e) => {
+                        let text = friendly_error_text(e.kind, Some(&e.message));
+                        if let PendingGateAction::SetToml { is_add, .. } = action {
+                            this.dialog = Some(GateDialog::Editor {
+                                is_add,
+                                errors: split_error_lines(&text),
+                                saving: false,
+                            });
+                        } else {
+                            this.dialog = None;
+                            this.banner = Some((InfoBarSeverity::Error, text));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn render_dialog(
+        &mut self,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let dialog = self.dialog.clone()?;
+        match dialog {
+            GateDialog::Presence { error } => Some(render_presence_password_dialog(
+                "gate-presence-dialog",
+                "gate-presence-input",
+                &self.presence_input,
+                error,
+                t,
+                cx.listener(|this, _, window, cx| this.submit_presence(window, cx)),
+                cx.listener(|this, _, window, cx| this.cancel_presence(window, cx)),
+                window,
+                cx,
+            )),
+            GateDialog::Editor {
+                is_add,
+                errors,
+                saving,
+            } => {
+                let title = if is_add {
+                    tr("Add rule")
+                } else {
+                    tr("Edit rules")
+                };
+                let body_el = v_flex()
+                    .w(px(600.0))
+                    .max_w(px(640.0))
+                    .gap(px(8.0))
+                    .child(
+                        caption(tr("TOML"))
+                            .text_color(t.text_secondary),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(300.0))
+                            .rounded(px(4.0))
+                            .bg(t.control_fill_input_active)
+                            .border_1()
+                            .border_color(t.text_control_border_default)
+                            .p(px(6.0))
+                            .child(
+                                Textarea::new(&self.editor_input)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .h(px(286.0))
+                                    .font_family(SharedString::new_static("Consolas"))
+                                    .text_size(px(13.0))
+                                    .text_color(t.text_primary),
+                            ),
+                    )
+                    .when(!errors.is_empty(), |col| {
+                        col.child(
+                            v_flex()
+                                .w_full()
+                                .gap(px(2.0))
+                                .children(errors.into_iter().map(|line| {
+                                    caption(line).text_color(t.system_critical)
+                                })),
+                        )
+                    })
+                    .into_any_element();
+
+                Some(render_content_dialog_async(
+                    "gate-editor-dialog",
+                    title,
+                    body_el,
+                    tr("Save"),
+                    tr("Cancel"),
+                    false,
+                    saving,
+                    t,
+                    cx.listener(|this, _, window, cx| this.save_editor(window, cx)),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            GateDialog::History { rule, runs, error } => {
+                let now = self.agent.now();
+                let body_el = v_flex()
+                    .w(px(540.0))
+                    .max_h(px(380.0))
+                    .gap(px(8.0))
+                    .when_some(error, |col, err| {
+                        col.child(caption(err).text_color(t.system_critical))
+                    })
+                    .when(runs.is_empty(), |col| {
+                        col.child(body(tr("No runs yet.")).text_color(t.text_secondary))
+                    })
+                    .when(!runs.is_empty(), |col| {
+                        col.child(
+                            v_flex()
+                                .id("gate-history-list")
+                                .overflow_y_scroll()
+                                .max_h(px(340.0))
+                                .gap(px(8.0))
+                                .children(runs.into_iter().map(|run| {
+                                    let is_err = run.result.starts_with("error");
+                                    let when_text = format!(
+                                        "{} ({})",
+                                        format_unix_relative(run.start, now),
+                                        format_unix_datetime(run.start)
+                                    );
+                                    let result_color = if is_err {
+                                        t.system_critical
+                                    } else {
+                                        t.text_primary
+                                    };
+                                    v_flex()
+                                        .w_full()
+                                        .p(px(10.0))
+                                        .gap(px(4.0))
+                                        .bg(t.layer_fill_default)
+                                        .border_1()
+                                        .border_color(t.card_stroke_default)
+                                        .rounded(px(6.0))
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .justify_between()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    body_strong(run.result)
+                                                        .text_color(result_color),
+                                                )
+                                                .child(
+                                                    caption(when_text)
+                                                        .text_color(t.text_secondary),
+                                                ),
+                                        )
+                                        .when(!run.trigger.is_empty(), |card| {
+                                            card.child(
+                                                caption(trf("Trigger: {0}", &[&run.trigger]))
+                                                    .text_color(t.text_secondary),
+                                            )
+                                        })
+                                        .children(run.steps.into_iter().map(|step| {
+                                            caption(format!("{} — {}", step.step, step.result))
+                                                .text_color(t.text_secondary)
+                                                .pl(px(8.0))
+                                        }))
+                                })),
+                        )
+                    })
+                    .into_any_element();
+
+                Some(render_content_dialog_async(
+                    "gate-history-dialog",
+                    trf("History: {0}", &[&rule]),
+                    body_el,
+                    tr("Close"),
+                    "",
+                    false,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            GateDialog::RejectedView { name, toml } => {
+                let body_el = v_flex()
+                    .w(px(600.0))
+                    .max_w(px(640.0))
+                    .gap(px(8.0))
+                    .child(caption(name).text_color(t.text_secondary))
+                    .child(
+                        div()
+                            .id("gate-rejected-toml-scroll")
+                            .w_full()
+                            .max_h(px(320.0))
+                            .overflow_y_scroll()
+                            .rounded(px(4.0))
+                            .bg(t.layer_fill_default)
+                            .border_1()
+                            .border_color(t.card_stroke_default)
+                            .p(px(10.0))
+                            .child(
+                                div()
+                                    .font_family(SharedString::new_static("Consolas"))
+                                    .text_size(px(12.0))
+                                    .line_height(px(18.0))
+                                    .text_color(t.text_primary)
+                                    .child(toml),
+                            ),
+                    )
+                    .into_any_element();
+
+                Some(render_content_dialog_async(
+                    "gate-rejected-dialog",
+                    tr("Changed rules file"),
+                    body_el,
+                    tr("Close"),
+                    "",
+                    false,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+        }
+    }
+
+    fn render_rule_expander(
+        &self,
+        idx: usize,
+        rule: &GateRuleInfo,
+        is_powerful: bool,
+        now: DateTime<Utc>,
+        t: &FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let expanded = self.expanded.contains(&rule.name);
+        let name_toggle = rule.name.clone();
+        let name_expand = rule.name.clone();
+        let name_run = rule.name.clone();
+        let name_dry = rule.name.clone();
+        let name_hist = rule.name.clone();
+        let hover_bg = t.control_fill_secondary;
+
+        let last_summary = match (rule.last_run, rule.last_result.as_deref()) {
+            (Some(ts), Some(res)) => Some((
+                format!("{} · {}", format_unix_relative(ts, now), res),
+                res.starts_with("error"),
+            )),
+            (Some(ts), None) => Some((format_unix_relative(ts, now), false)),
+            (None, Some(res)) => Some((res.to_string(), res.starts_with("error"))),
+            (None, None) => None,
+        };
+
+        v_flex()
+            .w_full()
+            .bg(t.card_bg_default)
+            .border_1()
+            .border_color(t.card_stroke_default)
+            .rounded(px(8.0))
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .id(("gate-rule-header", idx))
+                    .w_full()
+                    .min_h(px(56.0))
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .items_center()
+                    .gap(px(12.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded.remove(&name_expand) {
+                            this.expanded.insert(name_expand.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child({
+                        let weak = cx.entity().downgrade();
+                        FluentToggleSwitch::new(("gate-rule-toggle", idx), rule.enabled)
+                            .accessible_name(rule.name.clone())
+                            .disabled(self.busy)
+                            .on_toggle(move |on, window, cx| {
+                                let name = name_toggle.clone();
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.toggle_rule(name, on, window, cx);
+                                });
+                            })
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.0))
+                            .child(
+                                body_strong(rule.name.clone())
+                                    .text_color(t.text_primary)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis(),
+                            )
+                            .child(
+                                caption(rule.trigger.clone())
+                                    .text_color(t.text_secondary)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis(),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(10.0))
+                            .when_some(last_summary, |row, (text, is_err)| {
+                                row.child(caption(text).text_color(if is_err {
+                                    t.system_critical
+                                } else {
+                                    t.text_secondary
+                                }))
+                            })
+                            .when(rule.locked_run, |row| {
+                                row.child(caption(tr("Locked")).text_color(t.text_secondary))
+                            })
+                            .child(
+                                glyph_icon(if expanded { CHEVRON_UP } else { CHEVRON_DOWN }, 12.0)
+                                    .text_color(t.text_secondary),
+                            ),
+                    ),
+            )
+            .when(expanded, |card| {
+                card.child(
+                    v_flex()
+                        .w_full()
+                        .px(px(16.0))
+                        .py(px(12.0))
+                        .gap(px(8.0))
+                        .bg(t.layer_fill_default)
+                        .border_t_1()
+                        .border_color(t.divider_stroke_default)
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    FluentButton::new(("gate-rule-run", idx))
+                                        .label(tr("Run"))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.run_rule(name_run.clone(), false, cx);
+                                        })),
+                                )
+                                .child(
+                                    FluentButton::new(("gate-rule-dry", idx))
+                                        .label(tr("Dry run"))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.run_rule(name_dry.clone(), true, cx);
+                                        })),
+                                )
+                                .child(
+                                    FluentButton::new(("gate-rule-history", idx))
+                                        .label(tr("History"))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_history(name_hist.clone(), cx);
+                                        })),
+                                )
+                                .child(
+                                    FluentButton::new(("gate-rule-edit", idx))
+                                        .label(tr("Edit"))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_editor(false, window, cx);
+                                        })),
+                                ),
+                        )
+                        .when(is_powerful, |col| {
+                            col.child(
+                                caption(tr(
+                                    "Runs programs, scripts, writes files or calls the network.",
+                                ))
+                                .text_color(t.text_secondary),
+                            )
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for GateView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
+        let bar_w = row_width(settings_page_width(viewport_w));
+        let now = self.agent.now();
+
+        let rejected_first = self.list.rejected.first().map(|f| f.name.clone());
+        let status_line = trf(
+            "{0} rules, {1} on",
+            &[&self.list.status.rules, &self.list.status.enabled],
+        );
+
+        let rules_els: Vec<AnyElement> = self
+            .list
+            .rules
+            .iter()
+            .enumerate()
+            .map(|(idx, rule)| {
+                let is_powerful = self.list.powerful.iter().any(|p| p == &rule.name);
+                self.render_rule_expander(idx, rule, is_powerful, now, &t, cx)
+            })
+            .collect();
+
+        v_flex()
+            .w_full()
+            .gap(px(10.0))
+            .mb(px(8.0))
+            .when_some(rejected_first, |col, name| {
+                let name_accept = name.clone();
+                let name_discard = name;
+                col.child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(6.0))
+                        .child(
+                            FluentInfoBar::new(
+                                "gate-rejected-banner",
+                                InfoBarSeverity::Warning,
+                                "",
+                                tr("A rules file was changed outside BetterRecall and was not loaded."),
+                            )
+                            .closable(false)
+                            .available_width(bar_w),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(8.0))
+                                .child(
+                                    FluentButton::new("gate-rejected-view")
+                                        .label(tr("View"))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.view_rejected(cx);
+                                        })),
+                                )
+                                .child(
+                                    FluentButton::new("gate-rejected-accept")
+                                        .label(tr("Accept"))
+                                        .accent()
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.accept_rejected(name_accept.clone(), window, cx);
+                                        })),
+                                )
+                                .child(
+                                    FluentButton::new("gate-rejected-discard")
+                                        .label(tr("Discard"))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.discard_rejected(name_discard.clone(), cx);
+                                        })),
+                                ),
+                        ),
+                )
+            })
+            .when(self.edit_session.is_some(), |col| {
+                col.child(
+                    FluentInfoBar::new(
+                        "gate-direct-edit-bar",
+                        InfoBarSeverity::Informational,
+                        "",
+                        tr("Editing in your editor. Save the file, then select Apply."),
+                    )
+                    .closable(false)
+                    .available_width(bar_w)
+                    .action(
+                        tr("Apply"),
+                        cx.listener(|this, _, window, cx| this.apply_direct_edit(window, cx)),
+                    )
+                    .secondary_action(
+                        tr("Cancel"),
+                        cx.listener(|this, _, _, cx| this.cancel_direct_edit(cx)),
+                    ),
+                )
+            })
+            .when_some(self.banner.clone(), |col, (sev, msg)| {
+                col.child(
+                    FluentInfoBar::new("gate-feedback-bar", sev, "", msg)
+                        .available_width(bar_w)
+                        .on_close(cx.listener(|this, _, _, cx| {
+                            this.banner = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(body(status_line).text_color(t.text_primary))
+                    .when(self.list.status.paused, |row| {
+                        row.child(
+                            caption(tr("Paused while BetterRecall is locked"))
+                                .text_color(t.system_caution),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(
+                        FluentButton::new("gate-add-rule")
+                            .label(tr("Add rule"))
+                            .accent()
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_editor(true, window, cx);
+                            })),
+                    )
+                    .child(
+                        FluentButton::new("gate-import")
+                            .label(tr("Import"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_import(window, cx);
+                            })),
+                    )
+                    .child(
+                        FluentButton::new("gate-export")
+                            .label(tr("Export"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_export(window, cx);
+                            })),
+                    )
+                    .child(
+                        FluentButton::new("gate-direct-edit")
+                            .label(tr("Edit in editor"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.begin_direct_edit(cx);
+                            })),
+                    )
+                    .child(
+                        FluentButton::new("gate-refresh")
+                            .label(tr("Refresh"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reload(cx);
+                            })),
+                    ),
+            )
+            .when(rules_els.is_empty(), |col| {
+                col.child(
+                    body(tr("No rules yet."))
+                        .text_color(t.text_secondary)
+                        .py(px(8.0)),
+                )
+            })
+            .when(!rules_els.is_empty(), |col| {
+                col.child(v_flex().w_full().gap(px(6.0)).children(rules_els))
+            })
+    }
+}

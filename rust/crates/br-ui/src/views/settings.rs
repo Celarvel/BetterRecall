@@ -37,6 +37,7 @@ use crate::mock::{
     format_int_commas, friendly_error_text, provider_display_name,
 };
 use crate::theme;
+use crate::views::gate_page::GateView;
 use crate::views::models_page::ModelsView;
 use crate::views::presence::{
     HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
@@ -226,6 +227,7 @@ pub struct SettingsShellView {
 
     models_view: Entity<ModelsView>,
     os_integrity_view: Entity<OsIntegrityView>,
+    gate_view: Entity<GateView>,
     page_views: Vec<(&'static str, AnyView)>,
     group_extras: Vec<(&'static str, AnyView)>,
 
@@ -295,6 +297,7 @@ impl SettingsShellView {
 
         let os_integrity_view =
             cx.new(|cx| OsIntegrityView::new(agent.clone(), on_settings_changed.clone(), cx));
+        let gate_view = cx.new(|cx| GateView::new(agent.clone(), window, cx));
 
         let (gpu_adapters, bench_hints) = if agent.is_live() {
             (Vec::new(), BenchHints::default())
@@ -350,6 +353,7 @@ impl SettingsShellView {
             on_settings_changed,
             models_view,
             os_integrity_view,
+            gate_view,
             page_views: Vec::new(),
             group_extras: Vec::new(),
             inputs: HashMap::new(),
@@ -579,6 +583,9 @@ impl SettingsShellView {
             self.rebase_on(self.agent.settings(), window, cx);
             self.ensure_group_inputs(window, cx);
             self.load_perf_state(window, cx);
+            if self.active_group == "gate" {
+                self.gate_view.update(cx, |v, cx| v.reload(cx));
+            }
         }
         cx.notify();
     }
@@ -3298,6 +3305,10 @@ impl SettingsShellView {
             );
         }
 
+        if group == "gate" {
+            cards.push(self.gate_view.clone().into_any_element());
+        }
+
         if group == "audio" {
             let audio = self.agent.status().audio;
             if audio.dropping {
@@ -4304,19 +4315,22 @@ impl Render for SettingsShellView {
 
         let search_overlay = self.render_search_flyout(&t, cx);
         let dropdown_overlay = self.render_active_dropdown_overlay(&t, cx);
-        let dialog_overlay = self.render_dialog(&t, window, cx).or_else(|| {
-            self.bypass.render(
-                "settings-bypass-dialog",
-                &t,
-                window,
-                cx,
-                cx.listener(|this, _, window, cx| this.confirm_bypass(window, cx)),
-                cx.listener(|this, _, window, cx| {
-                    this.bypass.close(window, cx);
-                    cx.notify();
-                }),
-            )
-        });
+        let dialog_overlay = self
+            .render_dialog(&t, window, cx)
+            .or_else(|| {
+                self.bypass.render(
+                    "settings-bypass-dialog",
+                    &t,
+                    window,
+                    cx,
+                    cx.listener(|this, _, window, cx| this.confirm_bypass(window, cx)),
+                    cx.listener(|this, _, window, cx| {
+                        this.bypass.close(window, cx);
+                        cx.notify();
+                    }),
+                )
+            })
+            .or_else(|| self.gate_view.update(cx, |v, cx| v.render_dialog(&t, window, cx)));
 
         div()
             .id("settings-shell-page")
@@ -4333,7 +4347,9 @@ impl Render for SettingsShellView {
                 let search_focused =
                     gpui::Focusable::focus_handle(search, cx).is_focused(window);
                 let st = SettingsKeyState {
-                    dialog: this.dialog.is_some() || this.bypass.key.is_some(),
+                    dialog: this.dialog.is_some()
+                        || this.bypass.key.is_some()
+                        || this.gate_view.read(cx).has_dialog(),
                     dropdown: this.open_dropdown.is_some(),
                     overflow: this.overflow_open,
                     search_list: this.search_open,
@@ -4347,8 +4363,10 @@ impl Render for SettingsShellView {
                     SettingsKey::CloseDialog => {
                         if this.dialog.is_some() {
                             this.dialog = None;
-                        } else {
+                        } else if this.bypass.key.is_some() {
                             this.bypass.close(window, cx);
+                        } else {
+                            this.gate_view.update(cx, |v, cx| v.close_dialog(window, cx));
                         }
                     }
                     SettingsKey::CloseDropdown => this.open_dropdown = None,

@@ -41,6 +41,7 @@ impl AgentErrors {
     pub const WRONG_PASSPHRASE: &'static str = "Wrong passphrase.";
     pub const UNLOCK_REQUIRED: &'static str = "Unlock required.";
     pub const PRESENCE_REQUIRED: &'static str = "Presence confirmation required.";
+    pub const GATE_PRESENCE_REQUIRED: &'static str = "Confirm presence first.";
     pub const AUDIO_MODELS: &'static str = "Audio models are not installed.";
     pub const NOT_FOUND: &'static str = "Not found.";
     pub const INVALID_TOKEN: &'static str = "Invalid or expired token.";
@@ -73,6 +74,7 @@ impl AgentErrors {
 
     pub fn is_presence_required(error: &str) -> bool {
         error.starts_with(Self::PRESENCE_REQUIRED)
+            || error.starts_with(Self::GATE_PRESENCE_REQUIRED)
     }
 
     pub fn invalid_key(error: Option<&str>) -> Option<&str> {
@@ -568,6 +570,48 @@ pub trait AgentApi: Send + Sync {
         Err(AgentError::server("Not supported."))
     }
     fn os_integrity_ignore_all(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_list(&self) -> Result<GateListReply, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_get(&self) -> Result<String, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_export(&self) -> Result<String, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_set(&self, _toml: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_import(&self, _toml: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_run(&self, _rule: &str, _dry: bool) -> Result<u64, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_enable(&self, _rule: &str, _on: bool) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_history(&self, _rule: &str) -> Result<Vec<GateRunRecord>, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_rejected(&self) -> Result<GateRejectedReply, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_accept_rejected(&self, _name: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_discard_rejected(&self, _name: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_edit_begin(&self) -> Result<GateEditBeginReply, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_edit_apply(&self, _nonce: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_edit_cancel(&self, _nonce: &str) -> Result<(), AgentError> {
         Err(AgentError::server("Not supported."))
     }
     fn ai_status(&self) -> AiStatus;

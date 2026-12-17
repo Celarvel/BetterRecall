@@ -36,6 +36,43 @@ pub fn open_url(url: &str) -> Result<(), String> {
     }
 }
 
+pub fn open_in_editor(path: &str) -> Result<(), String> {
+    let wide_path: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: wide_path is NUL-terminated UTF-16 alive across the call and verb is a static UTF-16 literal.
+    let h = unsafe {
+        ShellExecuteW(
+            None,
+            w!("edit"),
+            PCWSTR(wide_path.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (h.0 as isize) > 32 {
+        return Ok(());
+    }
+    let quoted = format!("\"{path}\"");
+    let wide_args: Vec<u16> = quoted.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: wide_args is NUL-terminated UTF-16 alive across the call and verb/file are static UTF-16 literals.
+    let h2 = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            w!("notepad.exe"),
+            PCWSTR(wide_args.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = h2.0 as isize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW failed with code {code}"))
+    }
+}
+
 pub fn windows_build_string() -> String {
     let mut info = OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
