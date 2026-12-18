@@ -4474,7 +4474,18 @@ impl RealState {
                 "nsfw" => self.unload(Slot::Nsfw),
                 "ocr" => self.unload(Slot::Ocr),
                 "ner" => self.unload(Slot::Ner),
-                "whisper" => self.unload(Slot::Whisper),
+                "whisper" => {
+                    if !self.out.contains(&Slot::Whisper)
+                        && self.whisper_device.as_ref().is_some_and(|d| d.kind != DeviceKind::Cpu)
+                        && let Some(w) = self.whisper.take()
+                    {
+                        std::mem::forget(w);
+                        Log::warn(
+                            "whisper: the failed graphics pipeline is kept in memory until the worker restarts (freeing it after a device error ends the worker)",
+                        );
+                    }
+                    self.unload(Slot::Whisper)
+                }
                 _ => {}
             }
         }
